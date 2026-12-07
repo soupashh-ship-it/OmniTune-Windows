@@ -88,6 +88,14 @@ powershell -ExecutionPolicy Bypass -File .\tools\package.ps1
 Outputs are written to `dist/`:
 - `dist\OmniTune-<version>-setup.exe` (+ `.sha256`)
 - `dist\OmniTune-<version>-win64.zip` (+ `.sha256`)
+- `dist\RELEASE_NOTES.md` (auto-generated patch notes from `CHANGELOG.md`, commits since the last tag, and SHA-256 checksums)
+
+### Publishing a Release
+```powershell
+# Update <Version> in OmniTune.App.csproj / OmniTune.Setup.csproj and add a ## [<version>] section to CHANGELOG.md, then:
+powershell -ExecutionPolicy Bypass -File .\tools\release.ps1
+```
+Or push a version tag (`git tag v0.14.6 && git push origin v0.14.6`) to let GitHub Actions build and attach the patch notes and installers automatically.
 
 ---
 

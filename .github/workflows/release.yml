@@ -1,0 +1,54 @@
+name: Release Windows Build
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.14.6)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Package portable zip, custom setup, and release notes
+        shell: pwsh
+        run: |
+          .\tools\package.ps1
+
+      - name: Publish GitHub Release with Patch Notes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart('v', 'V')
+          $notes = "dist\RELEASE_NOTES.md"
+          if (-not (Test-Path $notes)) { throw "Generated release notes missing: $notes" }
+
+          $assets = @(
+            "dist\OmniTune-$ver-setup.exe",
+            "dist\OmniTune-$ver-setup.exe.sha256",
+            "dist\OmniTune-$ver-win64.zip",
+            "dist\OmniTune-$ver-win64.zip.sha256"
+          )
+
+          gh release create $tag @assets `
+            --title "OmniTune $ver (Windows x64)" `
+            --notes-file $notes

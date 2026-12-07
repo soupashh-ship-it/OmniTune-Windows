@@ -136,6 +136,11 @@ foreach ($f in $artifacts) {
     $lines += "sha256: $hash  $leaf"
 }
 
+$notesScript = Join-Path $PSScriptRoot 'generate-release-notes.ps1'
+if (Test-Path $notesScript) {
+    & $notesScript -Version $version
+}
+
 Write-Output ''
 Write-Output 'Release notes checksums:'
 $lines | ForEach-Object { Write-Output $_ }
