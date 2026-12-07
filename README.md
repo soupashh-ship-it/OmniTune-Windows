@@ -4,7 +4,7 @@
 
 # OmniTune for Windows
 
-**Your Spotify library, played from YouTube — in a fast, native Windows desktop app.**<br/>
+**Your Spotify library, played from YouTube - in a fast, native Windows desktop app.**<br/>
 No ads. No Premium. Built with .NET 10, WPF, SkiaSharp & Direct WASAPI.
 
 [![Release](https://img.shields.io/github/v/release/soupashh-ship-it/OmniTune-Windows?style=flat-square&color=DDFF47&labelColor=0F0D0B)](https://github.com/soupashh-ship-it/OmniTune-Windows/releases/latest)
