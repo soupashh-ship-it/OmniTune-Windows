@@ -22,7 +22,7 @@ No ads. No Premium. Built with .NET 10, WPF, SkiaSharp & Direct WASAPI.
 
 ---
 
-OmniTune is a native music player for Windows. Sign in with your Spotify account to access your playlists, Liked Songs, saved albums, followed artists, and personalized home feed — or browse YouTube Music and MusicBrainz without an account. Every track plays ad-free from its matching YouTube stream through a custom WASAPI audio pipeline.
+OmniTune is a native music player for Windows. Sign in with your Spotify account to access your playlists, Liked Songs, saved albums, followed artists, and personalized home feed - or browse YouTube Music and MusicBrainz without an account. Every track plays ad-free from its matching YouTube stream through a custom WASAPI audio pipeline.
 
 ## ✨ Features
 
