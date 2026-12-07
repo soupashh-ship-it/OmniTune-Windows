@@ -219,7 +219,7 @@ public sealed class PodcastService
             if (string.IsNullOrEmpty(xml))
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, feedUrl);
-                req.Headers.TryAddWithoutValidation("User-Agent", "OmniTune/0.14.5 (+https://github.com/soupashh-ship-it/OmniTune-Windows)");
+                req.Headers.TryAddWithoutValidation("User-Agent", "OmniTune/0.14.6 (+https://github.com/soupashh-ship-it/OmniTune-Windows)");
                 using var resp = await HttpHelper.Client.SendAsync(req, ct);
                 resp.EnsureSuccessStatusCode();
                 xml = await resp.Content.ReadAsStringAsync(ct);

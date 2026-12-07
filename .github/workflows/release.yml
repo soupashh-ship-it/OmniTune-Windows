@@ -49,6 +49,11 @@ jobs:
             "dist\OmniTune-$ver-win64.zip.sha256"
           )
 
-          gh release create $tag @assets `
-            --title "OmniTune $ver (Windows x64)" `
-            --notes-file $notes
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists; skipping duplicate upload."
+          } else {
+            gh release create $tag @assets `
+              --title "OmniTune $ver (Windows x64)" `
+              --notes-file $notes
+          }

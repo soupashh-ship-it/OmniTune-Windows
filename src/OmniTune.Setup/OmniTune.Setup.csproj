@@ -8,7 +8,7 @@
     <AssemblyName>OmniTuneSetup</AssemblyName>
     <RootNamespace>OmniTune.Setup</RootNamespace>
     <ApplicationIcon>..\..\assets\app.ico</ApplicationIcon>
-    <Version>0.14.5</Version>
+    <Version>0.14.6</Version>
     <Product>OmniTune Setup</Product>
     <Company>OmniTune</Company>
     <Platforms>x64;AnyCPU</Platforms>

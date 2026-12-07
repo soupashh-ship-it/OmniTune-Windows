@@ -10,7 +10,7 @@
     <RootNamespace>OmniTune.App</RootNamespace>
     <ApplicationIcon>..\..\assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.14.5</Version>
+    <Version>0.14.6</Version>
     <Product>OmniTune</Product>
     <Company>OmniTune</Company>
     <Platforms>x64;AnyCPU</Platforms>

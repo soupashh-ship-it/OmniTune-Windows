@@ -63,7 +63,7 @@ public partial class SetupWindow : Window
         ApplyTypography();
         ImgTitleLogo.Source = SetupTheme.LogoBitmap;
 
-        string ver = payload?.Version ?? "0.14.5";
+        string ver = payload?.Version ?? "0.14.6";
         long sizeBytes = payload?.UnpackedSize ?? 224_000_000;
         TxtVersionMeta.Text = $"VERSION {ver}";
         TxtSizeMeta.Text = $"WINDOWS · X64 · {FormatSize(sizeBytes)}";
@@ -283,7 +283,7 @@ public partial class SetupWindow : Window
     private UIElement BuildWelcomePage()
     {
         bool fresh = !_existing.Installed;
-        string setupV = _payload?.Version ?? "0.14.5";
+        string setupV = _payload?.Version ?? "0.14.6";
         string installedV = _existing.Version;
 
         var (eyebrow, h1, h2, sub) = _action switch
@@ -599,7 +599,7 @@ public partial class SetupWindow : Window
     private UIElement BuildDonePage(bool isError)
     {
         bool removed = _jobAction == SetupAction.Uninstall;
-        string ver = _payload?.Version ?? "0.14.5";
+        string ver = _payload?.Version ?? "0.14.6";
 
         string eyebrow, h1, h2, sub;
         if (isError)
@@ -976,7 +976,7 @@ public partial class SetupWindow : Window
 
         Snap("installed.png", () =>
         {
-            _existing = new ExistingInstall { Installed = true, Version = "0.14.5", Dir = SetupEngine.DefaultFolder, StartMenu = true, Desktop = true };
+            _existing = new ExistingInstall { Installed = true, Version = "0.14.6", Dir = SetupEngine.DefaultFolder, StartMenu = true, Desktop = true };
             _action = SetupAction.Repair;
             _installDir = SetupEngine.DefaultFolder;
             ShowPage(PageKind.Maintenance, animate: false);
