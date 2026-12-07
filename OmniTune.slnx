@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OmniTune.App/OmniTune.App.csproj" />
+    <Project Path="src/OmniTune.Audio/OmniTune.Audio.csproj" />
+    <Project Path="src/OmniTune.Core/OmniTune.Core.csproj" />
+    <Project Path="src/OmniTune.Services/OmniTune.Services.csproj" />
+  </Folder>
+</Solution>

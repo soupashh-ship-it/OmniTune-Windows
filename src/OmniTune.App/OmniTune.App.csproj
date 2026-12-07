@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>OmniTune</AssemblyName>
+    <RootNamespace>OmniTune.App</RootNamespace>
+    <ApplicationIcon>..\..\assets\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.14.5</Version>
+    <Product>OmniTune</Product>
+    <Company>OmniTune</Company>
+    <Platforms>x64;AnyCPU</Platforms>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\OmniTune.Core\OmniTune.Core.csproj" />
+    <ProjectReference Include="..\OmniTune.Audio\OmniTune.Audio.csproj" />
+    <ProjectReference Include="..\OmniTune.Services\OmniTune.Services.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp" Version="3.116.1" />
+    <PackageReference Include="SkiaSharp.Views.WPF" Version="3.116.1" />
+    <PackageReference Include="Svg.Skia" Version="2.0.0.4" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3065.39" />
+  </ItemGroup>
+  <ItemGroup>
+    <Resource Include="..\..\assets\fonts\*.ttf" Link="Assets\Fonts\%(Filename)%(Extension)" />
+    <Resource Include="..\..\assets\textures\*.png" Link="Assets\Textures\%(Filename)%(Extension)" />
+    <Resource Include="..\..\assets\logo\*.svg" Link="Assets\Logo\%(Filename)%(Extension)" />
+    <Resource Include="..\..\assets\logo\*.png" Link="Assets\Logo\%(Filename)%(Extension)" />
+    <Resource Include="..\..\assets\placeholders\*.svg" Link="Assets\Placeholders\%(Filename)%(Extension)" />
+    <Content Include="..\..\assets\**\*.*">
+      <Link>assets\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+</Project>

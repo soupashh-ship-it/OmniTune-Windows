@@ -1,0 +1,25 @@
+{
+  "$schema": "omnitune-theme/1",
+  "name": "Nocturne (Volt)",
+  "base": "dark",
+  "note": "Warm obsidian with electric volt accent.",
+  "color": {
+    "bg": {
+      "base": "#0F0D0B",
+      "raised": "#161311",
+      "overlay": "#211D19",
+      "sunken": "#0A0908",
+      "elevated": "#2A251F"
+    },
+    "fg": {
+      "primary": "#F3EDE4",
+      "secondary": "#A69E93",
+      "tertiary": "#6B645B",
+      "disabled": "#4A453F",
+      "inverse": "#0F0D0B"
+    },
+    "accent": {
+      "base": "#DDFF47"
+    }
+  }
+}

@@ -1,0 +1,341 @@
+<Application x:Class="OmniTune.App.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ShutdownMode="OnMainWindowClose">
+    <Application.Resources>
+        <ResourceDictionary>
+            <CornerRadius x:Key="RadiusSurface">4</CornerRadius>
+            <CornerRadius x:Key="RadiusArt">4</CornerRadius>
+            <CornerRadius x:Key="RadiusBadge">3</CornerRadius>
+            <FontFamily x:Key="FontDisplay">Segoe UI</FontFamily>
+            <FontFamily x:Key="FontMono">Consolas</FontFamily>
+
+            <SolidColorBrush x:Key="BgBase" Color="#08080A"/>
+            <SolidColorBrush x:Key="BgRaised" Color="#111114"/>
+            <SolidColorBrush x:Key="BgOverlay" Color="#19191E"/>
+            <SolidColorBrush x:Key="BgSunken" Color="#050506"/>
+            <SolidColorBrush x:Key="BgElevated" Color="#222229"/>
+            <SolidColorBrush x:Key="FgPrimary" Color="#F4F5F7"/>
+            <SolidColorBrush x:Key="FgSecondary" Color="#A1A3AA"/>
+            <SolidColorBrush x:Key="FgTertiary" Color="#686A72"/>
+            <SolidColorBrush x:Key="FgDisabled" Color="#44464D"/>
+            <SolidColorBrush x:Key="FgInverse" Color="#08080A"/>
+            <SolidColorBrush x:Key="HairSubtle" Color="#10F4F5F7"/>
+            <SolidColorBrush x:Key="HairDefault" Color="#1AF4F5F7"/>
+            <SolidColorBrush x:Key="HairStrong" Color="#29F4F5F7"/>
+            <SolidColorBrush x:Key="HairControl" Color="#38F4F5F7"/>
+            <SolidColorBrush x:Key="OverlayHover" Color="#0DF4F5F7"/>
+            <SolidColorBrush x:Key="OverlayPressed" Color="#17F4F5F7"/>
+            <SolidColorBrush x:Key="OverlaySelected" Color="#14F4F5F7"/>
+            <SolidColorBrush x:Key="ScrimBrush" Color="#9408080A"/>
+            <SolidColorBrush x:Key="ScrimHeavyBrush" Color="#D608080A"/>
+            <SolidColorBrush x:Key="AccentBase" Color="#E8E8EB"/>
+            <SolidColorBrush x:Key="AccentOnAccent" Color="#08080A"/>
+            <SolidColorBrush x:Key="AccentHover" Color="#FFFFFF"/>
+            <SolidColorBrush x:Key="AccentPressed" Color="#C8C8CE"/>
+            <SolidColorBrush x:Key="AccentMuted" Color="#8E8E95"/>
+            <SolidColorBrush x:Key="AccentSubtle" Color="#5A5A62"/>
+            <SolidColorBrush x:Key="AccentGlow" Color="#2EE8E8EB"/>
+            <SolidColorBrush x:Key="AccentTint06" Color="#10E8E8EB"/>
+            <SolidColorBrush x:Key="AccentTint12" Color="#1FE8E8EB"/>
+            <SolidColorBrush x:Key="AccentTint25" Color="#40E8E8EB"/>
+            <SolidColorBrush x:Key="AccentHeaderWash" Color="#1AE8E8EB"/>
+            <SolidColorBrush x:Key="StatusError" Color="#FF5C5C"/>
+            <SolidColorBrush x:Key="StatusWarning" Color="#FFB547"/>
+            <SolidColorBrush x:Key="StatusSuccess" Color="#7CE0A6"/>
+            <SolidColorBrush x:Key="StatusInfo" Color="#7CE0FF"/>
+            <SolidColorBrush x:Key="StatusYoutube" Color="#FF3D3D"/>
+            <SolidColorBrush x:Key="StatusSpotify" Color="#1ED760"/>
+            <SolidColorBrush x:Key="CaptionHover" Color="#14F4F5F7"/>
+            <SolidColorBrush x:Key="CloseHover" Color="#C42B1C"/>
+
+            <!-- True Stadium Capsule Pill Button (Primary) -->
+            <Style x:Key="PillPrimaryButton" TargetType="Button">
+                <Setter Property="Background" Value="{DynamicResource AccentBase}"/>
+                <Setter Property="Foreground" Value="{DynamicResource AccentOnAccent}"/>
+                <Setter Property="FontFamily" Value="{DynamicResource FontDisplay}"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="FontSize" Value="13.5"/>
+                <Setter Property="Height" Value="40"/>
+                <Setter Property="Padding" Value="24,0"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="20" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHover}"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentPressed}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- True Stadium Capsule Pill Button (Secondary) -->
+            <Style x:Key="PillSecondaryButton" TargetType="Button">
+                <Setter Property="Background" Value="{DynamicResource BgOverlay}"/>
+                <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource HairControl}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="FontFamily" Value="{DynamicResource FontDisplay}"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="FontSize" Value="13.5"/>
+                <Setter Property="Height" Value="40"/>
+                <Setter Property="Padding" Value="20,0"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="20" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource BgElevated}"/>
+                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource HairStrong}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- PlayerBar Iconic Thin-Ring Outline Play Circle (44px) -->
+            <Style x:Key="OutlinePlayCircle" TargetType="Button">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource FgPrimary}"/>
+                <Setter Property="BorderThickness" Value="1.5"/>
+                <Setter Property="Width" Value="44"/>
+                <Setter Property="Height" Value="44"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="22">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource OverlayHover}"/>
+                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBase}"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource OverlayPressed}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Hero / Header Solid Accent Play Circle (48px) -->
+            <Style x:Key="SolidPlayCircle" TargetType="Button">
+                <Setter Property="Background" Value="{DynamicResource AccentBase}"/>
+                <Setter Property="Foreground" Value="{DynamicResource AccentOnAccent}"/>
+                <Setter Property="Width" Value="48"/>
+                <Setter Property="Height" Value="48"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="24">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHover}"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentPressed}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Ghost / Icon Action Button -->
+            <Style x:Key="GhostButton" TargetType="Button">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="Foreground" Value="{DynamicResource FgSecondary}"/>
+                <Setter Property="FontFamily" Value="{DynamicResource FontDisplay}"/>
+                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="Height" Value="36"/>
+                <Setter Property="Padding" Value="12,0"/>
+                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="18" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource OverlayHover}"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource OverlayPressed}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Sidebar Navigation Item (1:1 ShadeTube ButtonKind::Nav) -->
+            <Style x:Key="SidebarNavButton" TargetType="Button">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="Foreground" Value="{DynamicResource FgSecondary}"/>
+                <Setter Property="FontFamily" Value="{DynamicResource FontDisplay}"/>
+                <Setter Property="FontSize" Value="13.5"/>
+                <Setter Property="Height" Value="36"/>
+                <Setter Property="Padding" Value="12,0"/>
+                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="18" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource OverlayHover}"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource OverlayPressed}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Sidebar Playlist Row (1:1 ShadeTube SidebarRow, height 30, subtle radius) -->
+            <Style x:Key="SidebarRowButton" TargetType="Button">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="Foreground" Value="{DynamicResource FgSecondary}"/>
+                <Setter Property="FontFamily" Value="{DynamicResource FontDisplay}"/>
+                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="Height" Value="30"/>
+                <Setter Property="Padding" Value="12,0,10,0"/>
+                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="15" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource OverlayHover}"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource OverlayPressed}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Thin 6px Editorial ScrollBar -->
+            <Style TargetType="ScrollBar">
+                <Setter Property="Width" Value="6"/>
+                <Setter Property="MinWidth" Value="6"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ScrollBar">
+                            <Grid Background="Transparent">
+                                <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                    <Track.Thumb>
+                                        <Thumb>
+                                            <Thumb.Template>
+                                                <ControlTemplate TargetType="Thumb">
+                                                    <Border Background="{DynamicResource HairStrong}" CornerRadius="3" Margin="1,2"/>
+                                                </ControlTemplate>
+                                            </Thumb.Template>
+                                        </Thumb>
+                                    </Track.Thumb>
+                                </Track>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Editorial TextBox -->
+            <Style x:Key="EditorialTextBox" TargetType="TextBox">
+                <Setter Property="Background" Value="{DynamicResource BgRaised}"/>
+                <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource HairDefault}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="CaretBrush" Value="{DynamicResource AccentBase}"/>
+                <Setter Property="SelectionBrush" Value="{DynamicResource AccentTint25}"/>
+                <Setter Property="FontFamily" Value="{DynamicResource FontDisplay}"/>
+                <Setter Property="FontSize" Value="14"/>
+                <Setter Property="Padding" Value="14,8"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="TextBox">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4">
+                                <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBase}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Pill Search Bar (matching search.webp / palette.webp) -->
+            <Style x:Key="SearchPillTextBox" TargetType="TextBox">
+                <Setter Property="Background" Value="{DynamicResource BgRaised}"/>
+                <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource HairControl}"/>
+                <Setter Property="BorderThickness" Value="1.5"/>
+                <Setter Property="CaretBrush" Value="{DynamicResource AccentBase}"/>
+                <Setter Property="SelectionBrush" Value="{DynamicResource AccentTint25}"/>
+                <Setter Property="FontFamily" Value="{DynamicResource FontDisplay}"/>
+                <Setter Property="FontSize" Value="15"/>
+                <Setter Property="Height" Value="48"/>
+                <Setter Property="Padding" Value="44,0,20,0"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="TextBox">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="24">
+                                <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBase}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

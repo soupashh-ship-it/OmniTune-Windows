@@ -1,0 +1,1082 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using OmniTune.App.Controls;
+using OmniTune.Core;
+using OmniTune.Core.Models;
+using OmniTune.Services.Analytics;
+
+namespace OmniTune.App.Views;
+
+public static class UiFactory
+{
+    public static string FormatDuration(int ms)
+    {
+        if (ms <= 0) return "0:00";
+        var ts = TimeSpan.FromMilliseconds(ms);
+        return ts.TotalHours >= 1 ? $"{(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}" : $"{ts.Minutes}:{ts.Seconds:D2}";
+    }
+
+    public static TextBlock MonoLabel(string text) => new()
+    {
+        Text = text.ToUpperInvariant(),
+        FontFamily = (FontFamily)Application.Current.Resources["FontMono"],
+        FontSize = 10,
+        FontWeight = FontWeights.Medium,
+        Foreground = (Brush)Application.Current.Resources["FgTertiary"]
+    };
+
+    public static TextBlock SectionTitle(string text) => new()
+    {
+        Text = text,
+        FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
+        FontSize = 20,
+        FontWeight = FontWeights.Bold,
+        Foreground = (Brush)Application.Current.Resources["FgPrimary"]
+    };
+
+    public static Image LoadArt(IReadOnlyList<MediaImage>? images, int minW = 250)
+    {
+        var img = new Image { Stretch = Stretch.UniformToFill };
+        var picked = MediaImage.Pick(images, minW);
+        if (picked != null && !string.IsNullOrEmpty(picked.Url))
+        {
+            try
+            {
+                var bi = new BitmapImage();
+                bi.BeginInit();
+                bi.UriSource = new Uri(picked.Url, UriKind.RelativeOrAbsolute);
+                bi.DecodePixelWidth = Math.Min(minW, 500);
+                bi.EndInit();
+                img.Source = bi;
+            }
+            catch { }
+        }
+        return img;
+    }
+
+    public static Border CreateMediaCard(CardItem item, Action<CardItem>? onClick, Action<CardItem>? onPlay)
+    {
+        bool isArtist = item.Kind == CardKind.Artist;
+        var card = new Border
+        {
+            Width = 176,
+            Padding = new Thickness(10),
+            Margin = new Thickness(0, 0, 14, 14),
+            Background = Brushes.Transparent,
+            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusSurface"],
+            Cursor = Cursors.Hand
+        };
+
+        var stack = new StackPanel();
+        var artWrap = new Grid { Width = 156, Height = 156 };
+        var artBorder = new Border
+        {
+            Width = 156,
+            Height = 156,
+            CornerRadius = isArtist ? new CornerRadius(9999) : (CornerRadius)Application.Current.Resources["RadiusArt"],
+            Background = (Brush)Application.Current.Resources["BgRaised"],
+            ClipToBounds = true,
+            Child = LoadArt(item.Images, 300)
+        };
+        artWrap.Children.Add(artBorder);
+
+        var playBtn = new Button
+        {
+            Style = (Style)Application.Current.Resources["SolidPlayCircle"],
+            Width = 44,
+            Height = 44,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 10, 10),
+            Visibility = Visibility.Collapsed,
+            Content = new SvgIcon { IconName = "play", IconSize = 16, Width = 16, Height = 16, Tint = (Brush)Application.Current.Resources["AccentOnAccent"] }
+        };
+        playBtn.Click += (_, e) => { e.Handled = true; onPlay?.Invoke(item); };
+        artWrap.Children.Add(playBtn);
+
+        stack.Children.Add(artWrap);
+        stack.Children.Add(new TextBlock
+        {
+            Text = item.Title,
+            FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 14,
+            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextAlignment = isArtist ? TextAlignment.Center : TextAlignment.Left,
+            Margin = new Thickness(0, 10, 0, 2)
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = isArtist && string.IsNullOrWhiteSpace(item.Subtitle) ? "Artist" : item.Subtitle,
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextAlignment = isArtist ? TextAlignment.Center : TextAlignment.Left
+        });
+
+        card.Child = stack;
+        card.MouseEnter += (_, _) =>
+        {
+            card.Background = (Brush)Application.Current.Resources["OverlayHover"];
+            playBtn.Visibility = Visibility.Visible;
+        };
+        card.MouseLeave += (_, _) =>
+        {
+            card.Background = Brushes.Transparent;
+            playBtn.Visibility = Visibility.Collapsed;
+        };
+        card.MouseLeftButtonUp += (_, _) => onClick?.Invoke(item);
+
+        // Right-click ContextMenu (Play, Pin to Home, Copy Link)
+        var cardCm = new ContextMenu
+        {
+            Background = (Brush)Application.Current.Resources["BgOverlay"],
+            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
+            BorderBrush = (Brush)Application.Current.Resources["HairDefault"]
+        };
+        var miOpen = new MenuItem { Header = "Open" };
+        miOpen.Click += (_, _) => onClick?.Invoke(item);
+        cardCm.Items.Add(miOpen);
+        if (onPlay != null)
+        {
+            var miPlay = new MenuItem { Header = "Play" };
+            miPlay.Click += (_, _) => onPlay(item);
+            cardCm.Items.Add(miPlay);
+        }
+        bool pinned = AppController.Current.IsPinnedToHome(item.Id);
+        var miPin = new MenuItem { Header = pinned ? "Unpin from Home" : "Pin to Home" };
+        miPin.Click += (_, _) => AppController.Current.TogglePinToHome(item);
+        cardCm.Items.Add(miPin);
+        var miCopy = new MenuItem { Header = "Copy Reference / ID" };
+        miCopy.Click += (_, _) =>
+        {
+            var url = item.Kind switch
+            {
+                CardKind.Track when !string.IsNullOrEmpty(item.Track?.VideoId) => $"https://music.youtube.com/watch?v={item.Track.VideoId}",
+                CardKind.Playlist when item.Id.StartsWith("ytm:playlist:", StringComparison.OrdinalIgnoreCase) => $"https://music.youtube.com/playlist?list={item.Id["ytm:playlist:".Length..].TrimStart('V', 'L')}",
+                CardKind.Artist when !item.Id.StartsWith("spotify:", StringComparison.OrdinalIgnoreCase) => $"https://music.youtube.com/channel/{item.Id}",
+                _ => item.Id
+            };
+            Clipboard.SetText(url);
+            AppController.Current.Toast("Copied link to clipboard");
+        };
+        cardCm.Items.Add(miCopy);
+        if (item.Kind is CardKind.Album or CardKind.Artist or CardKind.Playlist && !item.Id.StartsWith("local:", StringComparison.OrdinalIgnoreCase))
+        {
+            var miRadio = new MenuItem { Header = "Start Radio" };
+            miRadio.Click += async (_, _) =>
+            {
+                AppController.Current.Toast($"Starting radio for {item.Title}...");
+                var recs = item.Id.StartsWith("spotify:", StringComparison.OrdinalIgnoreCase) && AppController.Current.IsSpotifyLoggedIn
+                    ? await AppController.Current.SpotifyApi.GetRadioTracksAsync(item.Id)
+                    : await AppController.Current.YtMusic.GetCollectionRadioAsync(item.Id);
+                if (recs.Count > 0)
+                    AppController.Current.Player.PlayContext(recs, 0, new PlayContext { Kind = "radio", Id = item.Id, Name = $"{item.Title} Radio" });
+                else
+                    AppController.Current.Toast($"No radio stations found for {item.Title}");
+            };
+            cardCm.Items.Add(miRadio);
+        }
+        card.ContextMenu = cardCm;
+
+        if (item.Track != null)
+        {
+            DispatcherTimer? cHold = null;
+            bool cPrev = false;
+            card.MouseLeftButtonDown += (_, _) =>
+            {
+                cPrev = false;
+                if (AppSettings.Current.PreviewMode != "hold") return;
+                cHold = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(380) };
+                cHold.Tick += async (_, _) =>
+                {
+                    cHold.Stop();
+                    cPrev = true;
+                    await AppController.Current.Player.StartPreviewAsync(item.Track);
+                };
+                cHold.Start();
+            };
+            card.MouseLeave += (_, _) =>
+            {
+                cHold?.Stop();
+                if (cPrev) AppController.Current.Player.StopPreview();
+            };
+        }
+        return card;
+    }
+
+    public static Border CreateListRowCard(CardItem item, Action<CardItem>? onClick, Action<CardItem>? onPlay)
+    {
+        var row = new Border
+        {
+            Height = 56,
+            Padding = new Thickness(12, 0, 12, 0),
+            Margin = new Thickness(0, 0, 0, 4),
+            Background = Brushes.Transparent,
+            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusSurface"],
+            Cursor = Cursors.Hand
+        };
+        var dp = new DockPanel();
+        var art = new Border
+        {
+            Width = 40,
+            Height = 40,
+            CornerRadius = item.Kind == CardKind.Artist ? new CornerRadius(20) : (CornerRadius)Application.Current.Resources["RadiusArt"],
+            Background = (Brush)Application.Current.Resources["BgRaised"],
+            ClipToBounds = true,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = LoadArt(item.Images, 120)
+        };
+        DockPanel.SetDock(art, Dock.Left);
+        dp.Children.Add(art);
+
+        if (onPlay != null)
+        {
+            var playBtn = new Button
+            {
+                Style = (Style)Application.Current.Resources["GhostButton"],
+                Height = 32,
+                Padding = new Thickness(12, 0, 12, 0),
+                Content = "Play",
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(playBtn, Dock.Right);
+            playBtn.Click += (_, e) => { e.Handled = true; onPlay(item); };
+            dp.Children.Add(playBtn);
+        }
+
+        var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 12, 0) };
+        sp.Children.Add(new TextBlock { Text = item.Title, FontWeight = FontWeights.SemiBold, FontSize = 14, Foreground = (Brush)Application.Current.Resources["FgPrimary"], TextTrimming = TextTrimming.CharacterEllipsis });
+        sp.Children.Add(new TextBlock { Text = item.Subtitle, FontSize = 12, Foreground = (Brush)Application.Current.Resources["FgSecondary"], TextTrimming = TextTrimming.CharacterEllipsis });
+        dp.Children.Add(sp);
+        row.Child = dp;
+        row.MouseEnter += (_, _) => row.Background = (Brush)Application.Current.Resources["OverlayHover"];
+        row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+        row.MouseLeftButtonUp += (_, _) => onClick?.Invoke(item);
+        return row;
+    }
+
+    public static Border CreateTrackRow(
+        Track track,
+        int index,
+        List<Track> contextList,
+        PlayContext playContext,
+        bool showBpmKey = false)
+    {
+        bool compact = AppSettings.Current.CompactLists;
+        var row = new Border
+        {
+            Height = compact ? 44 : 56,
+            Padding = new Thickness(12, 0, 12, 0),
+            Background = Brushes.Transparent,
+            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusSurface"],
+            Cursor = Cursors.Hand,
+            Opacity = AppController.Current.Player.ShouldSkip(track) ? 0.38 : 1.0
+        };
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });  // #
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });  // Art
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) }); // Title/Artist
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) }); // Album
+        if (showBpmKey)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(95) }); // BPM/Key
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(38) }); // Like
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) }); // Duration
+
+        var numTxt = new TextBlock
+        {
+            Text = (index + 1).ToString(),
+            FontFamily = (FontFamily)Application.Current.Resources["FontMono"],
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["FgTertiary"],
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(numTxt, 0);
+        grid.Children.Add(numTxt);
+
+        var art = new Border
+        {
+            Width = compact ? 32 : 40,
+            Height = compact ? 32 : 40,
+            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusArt"],
+            Background = (Brush)Application.Current.Resources["BgRaised"],
+            ClipToBounds = true,
+            Child = LoadArt(track.Album.Images, 120)
+        };
+        Grid.SetColumn(art, 1);
+        grid.Children.Add(art);
+
+        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 12, 0) };
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = track.Name,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 14,
+            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        if (track.Recommended)
+        {
+            titleRow.Children.Add(new Border
+            {
+                Background = (Brush)Application.Current.Resources["AccentTint12"],
+                CornerRadius = new CornerRadius(2),
+                Padding = new Thickness(5, 1, 5, 1),
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = "RECOMMENDED", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = (Brush)Application.Current.Resources["AccentBase"] }
+            });
+        }
+        if (track.ExplicitContent)
+        {
+            titleRow.Children.Add(new Border
+            {
+                Background = (Brush)Application.Current.Resources["BgElevated"],
+                CornerRadius = new CornerRadius(2),
+                Padding = new Thickness(4, 1, 4, 1),
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = "E", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = (Brush)Application.Current.Resources["FgSecondary"] }
+            });
+        }
+        if (track.IsAiArtist && AppSettings.Current.AiFilter == "mark")
+        {
+            titleRow.Children.Add(new Border
+            {
+                Background = (Brush)Application.Current.Resources["AccentTint12"],
+                CornerRadius = new CornerRadius(2),
+                Padding = new Thickness(4, 1, 4, 1),
+                Margin = new Thickness(6, 0, 0, 0),
+                Child = new TextBlock { Text = "AI", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = (Brush)Application.Current.Resources["AccentBase"] }
+            });
+        }
+        info.Children.Add(titleRow);
+        info.Children.Add(new TextBlock
+        {
+            Text = track.ArtistLine,
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        Grid.SetColumn(info, 2);
+        grid.Children.Add(info);
+
+        var albumTxt = new TextBlock
+        {
+            Text = track.Album.Name,
+            FontSize = 13,
+            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 0, 12, 0)
+        };
+        Grid.SetColumn(albumTxt, 3);
+        grid.Children.Add(albumTxt);
+
+        int colOffset = 4;
+        if (showBpmKey)
+        {
+            var keyText = AppSettings.Current.KeyNotation == "musical" ? track.MusicalKey : track.CamelotKey;
+            var bpmTxt = new TextBlock
+            {
+                Text = track.Bpm.HasValue ? $"{track.Bpm:0} · {keyText ?? "-"}" : "-",
+                FontFamily = (FontFamily)Application.Current.Resources["FontMono"],
+                FontSize = 11,
+                Foreground = (Brush)Application.Current.Resources["FgTertiary"],
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(bpmTxt, colOffset++);
+            grid.Children.Add(bpmTxt);
+        }
+
+        var heartBtn = new Button
+        {
+            Style = (Style)Application.Current.Resources["GhostButton"],
+            Width = 32,
+            Height = 32,
+            Padding = new Thickness(0),
+            Content = new SvgIcon
+            {
+                IconName = AppController.Current.IsTrackLiked(track) ? "heart-filled" : "heart",
+                IconSize = 16,
+                Width = 16,
+                Height = 16,
+                Tint = AppController.Current.IsTrackLiked(track)
+                    ? (Brush)Application.Current.Resources["AccentBase"]
+                    : (Brush)Application.Current.Resources["FgTertiary"]
+            }
+        };
+        heartBtn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            AppController.Current.ToggleLike(track);
+            ((SvgIcon)heartBtn.Content).IconName = AppController.Current.IsTrackLiked(track) ? "heart-filled" : "heart";
+            ((SvgIcon)heartBtn.Content).Tint = AppController.Current.IsTrackLiked(track)
+                ? (Brush)Application.Current.Resources["AccentBase"]
+                : (Brush)Application.Current.Resources["FgTertiary"];
+        };
+        Grid.SetColumn(heartBtn, colOffset++);
+        grid.Children.Add(heartBtn);
+
+        var durTxt = new TextBlock
+        {
+            Text = FormatDuration(track.DurationMs),
+            FontFamily = (FontFamily)Application.Current.Resources["FontMono"],
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(durTxt, colOffset);
+        grid.Children.Add(durTxt);
+
+        row.Child = grid;
+        row.MouseEnter += (_, _) => row.Background = (Brush)Application.Current.Resources["OverlayHover"];
+        row.MouseLeave += (_, _) =>
+        {
+            row.Background = Brushes.Transparent;
+            if (AppController.Current.Player.IsPreviewing) AppController.Current.Player.StopPreview();
+        };
+
+        // Press-and-hold 20s Song Preview (380ms hold) + Drag-and-Drop to Sidebar Playlist / Queue
+        DispatcherTimer? holdTimer = null;
+        bool previewTriggered = false;
+        bool dragged = false;
+        Point dragStart = default;
+        row.MouseLeftButtonDown += (_, e) =>
+        {
+            previewTriggered = false;
+            dragged = false;
+            dragStart = e.GetPosition(row);
+            if (AppSettings.Current.PreviewMode != "hold") return;
+            holdTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(380) };
+            holdTimer.Tick += async (_, _) =>
+            {
+                holdTimer.Stop();
+                previewTriggered = true;
+                await AppController.Current.Player.StartPreviewAsync(track);
+            };
+            holdTimer.Start();
+        };
+        row.MouseMove += (_, e) =>
+        {
+            if (e.LeftButton != MouseButtonState.Pressed || dragged) return;
+            var pos = e.GetPosition(row);
+            if (Math.Abs(pos.X - dragStart.X) > 8 || Math.Abs(pos.Y - dragStart.Y) > 8)
+            {
+                dragged = true;
+                holdTimer?.Stop();
+                if (previewTriggered) AppController.Current.Player.StopPreview();
+                DragDrop.DoDragDrop(row, new DataObject("OmniTuneTrack", track), DragDropEffects.Copy);
+            }
+        };
+        row.MouseLeftButtonUp += (_, _) =>
+        {
+            holdTimer?.Stop();
+            if (dragged) return;
+            if (previewTriggered)
+            {
+                AppController.Current.Player.StopPreview();
+                return;
+            }
+            AppController.Current.Player.PlayContext(contextList, index, playContext);
+        };
+
+        // Rich Context Menu
+        row.ContextMenu = BuildTrackContextMenu(track);
+        return row;
+    }
+
+    public static ContextMenu BuildTrackContextMenu(Track track)
+    {
+        var cm = new ContextMenu
+        {
+            Background = (Brush)Application.Current.Resources["BgOverlay"],
+            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
+            BorderBrush = (Brush)Application.Current.Resources["HairDefault"]
+        };
+
+        void AddItem(string header, Action act)
+        {
+            var mi = new MenuItem { Header = header };
+            mi.Click += (_, _) => act();
+            cm.Items.Add(mi);
+        }
+
+        AddItem("Play Next", () => { AppController.Current.Player.PlayNext(track); AppController.Current.Toast($"Playing next: {track.Name}"); });
+        AddItem("Add to Queue", () => { AppController.Current.Player.Enqueue([track]); AppController.Current.Toast($"Added to queue: {track.Name}"); });
+        AddItem("Start Track Radio", async () =>
+        {
+            var recs = AppController.Current.IsSpotifyLoggedIn && track.Id.StartsWith("spotify:track:", StringComparison.OrdinalIgnoreCase)
+                ? await AppController.Current.SpotifyApi.GetRadioTracksAsync(track.Id)
+                : await AppController.Current.YouTube.GetRadioRecommendationsAsync(track, default);
+            if (recs.Count == 0 && track.Id.StartsWith("spotify:track:", StringComparison.OrdinalIgnoreCase))
+                recs = await AppController.Current.YouTube.GetRadioRecommendationsAsync(track, default);
+            if (recs.Count > 0)
+            {
+                if (recs.All(r => r.Id != track.Id)) recs.Insert(0, track);
+                AppController.Current.Player.PlayContext(recs, 0, new PlayContext { Kind = "radio", Id = track.Id, Name = $"{track.Name} Radio" });
+            }
+        });
+        cm.Items.Add(new Separator());
+        AddItem(AppController.Current.IsTrackLiked(track) ? "Remove from Liked Songs" : "Save to Liked Songs", () => AppController.Current.ToggleLike(track));
+        AddItem("Download Offline (with Tags & .lrc)", () => { AppController.Current.Downloads.QueueDownload(track); AppController.Current.Toast($"Downloading {track.Name}..."); });
+        if (AppController.Current.Downloads.Collections.Count > 0)
+        {
+            var addDlCol = new MenuItem { Header = "Download to Folder" };
+            foreach (var col in AppController.Current.Downloads.Collections)
+            {
+                var sub = new MenuItem { Header = col.Name };
+                sub.Click += (_, _) => { AppController.Current.Downloads.QueueDownload(track, col.Id); AppController.Current.Toast($"Added '{track.Name}' to folder '{col.Name}'"); };
+                addDlCol.Items.Add(sub);
+            }
+            cm.Items.Add(addDlCol);
+        }
+        if (AppController.Current.DownloadSync.IsWanted(track.Id))
+            AddItem("Exclude from Offline Sync", () => { AppController.Current.DownloadSync.ExcludeTrack(track); AppController.Current.Toast($"Excluded '{track.Name}' from sync"); });
+
+        var addPl = new MenuItem { Header = "Add to Local Playlist" };
+        foreach (var pl in AppController.Current.LocalLibrary.LocalPlaylists)
+        {
+            var sub = new MenuItem { Header = pl.Name };
+            sub.Click += (_, _) =>
+            {
+                AppController.Current.LocalLibrary.AddTracksToLocalPlaylist(pl.Id, [track]);
+                AppController.Current.Toast($"Added to {pl.Name}");
+            };
+            addPl.Items.Add(sub);
+        }
+        var newPlItem = new MenuItem { Header = "+ Create New Playlist..." };
+        newPlItem.Click += (_, _) =>
+        {
+            AppController.Current.LocalLibrary.CreateLocalPlaylist(track.Name, [track]);
+            AppController.Current.Toast($"Created playlist '{track.Name}'");
+        };
+        addPl.Items.Add(newPlItem);
+        cm.Items.Add(addPl);
+
+        if (AppController.Current.IsSpotifyLoggedIn && track.Id.StartsWith("spotify:track:", StringComparison.OrdinalIgnoreCase))
+        {
+            var addSp = new MenuItem { Header = "Add to Spotify Playlist" };
+            var myId = AppController.Current.SpotifySession.ActiveAccount?.AccountId ?? "";
+            foreach (var sp in AppController.Current.SpotifySession.Library.Playlists.Where(p => string.IsNullOrEmpty(p.OwnerId) || string.IsNullOrEmpty(myId) || string.Equals(p.OwnerId, myId, StringComparison.OrdinalIgnoreCase)))
+            {
+                var sub = new MenuItem { Header = sp.Name };
+                sub.Click += async (_, _) =>
+                {
+                    bool ok = await AppController.Current.SpotifyApi.AddToPlaylistAsync(sp.Id, [track.Id]);
+                    AppController.Current.Toast(ok ? $"Added to {sp.Name}" : $"Could not add to {sp.Name}");
+                };
+                addSp.Items.Add(sub);
+            }
+            var newSp = new MenuItem { Header = "+ Create Spotify Playlist..." };
+            newSp.Click += async (_, _) =>
+            {
+                var uri = await AppController.Current.SpotifyApi.CreatePlaylistAsync(track.Name);
+                if (!string.IsNullOrEmpty(uri))
+                {
+                    await AppController.Current.SpotifyApi.AddToPlaylistAsync(uri, [track.Id]);
+                    _ = AppController.Current.SpotifySession.ReloadLibraryAsync();
+                    AppController.Current.Toast($"Created Spotify playlist '{track.Name}'");
+                }
+            };
+            addSp.Items.Add(newSp);
+            cm.Items.Add(addSp);
+        }
+
+        cm.Items.Add(new Separator());
+        if (!string.IsNullOrEmpty(track.LocalPath))
+            AddItem("Edit Tags & Cover...", () => ExtraFeatures.ShowTagEditorDialog(Application.Current.MainWindow, [track]));
+        AddItem("Preview 20s", () => _ = AppController.Current.Player.StartPreviewAsync(track));
+        AddItem("Snooze for 30 Days", () => { AppController.Current.Player.SnoozeTrack30Days(track.Id); AppController.Current.Toast($"Snoozed {track.Name} for 30 days"); });
+        AddItem("Block Song", () => { AppController.Current.Player.BlacklistTrack(track.Id); AppController.Current.Toast($"Blocked {track.Name}"); });
+        return cm;
+    }
+
+    public static UIElement BuildCollapsingHeader(string kindLabel, string title, string subtitle, IReadOnlyList<MediaImage>? cover,
+        Action onPlayAll, Action? onSmartReorder = null, Action? onExport = null,
+        Action? onEnhance = null, bool isEnhanced = false,
+        Action? onOfflineSync = null, bool isOfflineSynced = false,
+        Action? onRadio = null)
+    {
+        var wrap = new Border
+        {
+            Padding = new Thickness(0, 0, 0, 24),
+            BorderBrush = (Brush)Application.Current.Resources["HairSubtle"],
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Margin = new Thickness(0, 0, 0, 20)
+        };
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(232) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var coverBox = new Border
+        {
+            Width = 232,
+            Height = 232,
+            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusArt"],
+            Background = (Brush)Application.Current.Resources["BgRaised"],
+            ClipToBounds = true,
+            Child = LoadArt(cover, 500)
+        };
+        Grid.SetColumn(coverBox, 0);
+        grid.Children.Add(coverBox);
+
+        var right = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(32, 0, 0, 0) };
+        right.Children.Add(MonoLabel(kindLabel));
+        right.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
+            FontSize = 48,
+            FontWeight = FontWeights.ExtraBold,
+            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 6, 0, 8)
+        });
+        right.Children.Add(new TextBlock
+        {
+            Text = subtitle,
+            FontSize = 14,
+            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
+            Margin = new Thickness(0, 0, 0, 20)
+        });
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal };
+        var playBtn = new Button
+        {
+            Style = (Style)Application.Current.Resources["PillPrimaryButton"],
+            Content = "Play",
+            Margin = new Thickness(0, 0, 12, 0)
+        };
+        playBtn.Click += (_, _) => onPlayAll();
+        actions.Children.Add(playBtn);
+
+        if (onEnhance != null)
+        {
+            var enhBtn = new Button
+            {
+                Style = (Style)Application.Current.Resources[isEnhanced ? "PillPrimaryButton" : "PillSecondaryButton"],
+                Content = isEnhanced ? "Enhanced" : "Enhance",
+                Margin = new Thickness(0, 0, 12, 0)
+            };
+            enhBtn.Click += (_, _) => onEnhance();
+            actions.Children.Add(enhBtn);
+        }
+        if (onRadio != null)
+        {
+            var radBtn = new Button
+            {
+                Style = (Style)Application.Current.Resources["PillSecondaryButton"],
+                Content = "Radio",
+                Margin = new Thickness(0, 0, 12, 0)
+            };
+            radBtn.Click += (_, _) => onRadio();
+            actions.Children.Add(radBtn);
+        }
+        if (onOfflineSync != null)
+        {
+            var syncBtn = new Button
+            {
+                Style = (Style)Application.Current.Resources[isOfflineSynced ? "PillPrimaryButton" : "PillSecondaryButton"],
+                Content = isOfflineSynced ? "Offline Synced" : "Make Offline",
+                Margin = new Thickness(0, 0, 12, 0)
+            };
+            syncBtn.Click += (_, _) => onOfflineSync();
+            actions.Children.Add(syncBtn);
+        }
+        if (onSmartReorder != null)
+        {
+            var smartBtn = new Button
+            {
+                Style = (Style)Application.Current.Resources["PillSecondaryButton"],
+                Content = "Smart Reorder",
+                Margin = new Thickness(0, 0, 12, 0)
+            };
+            smartBtn.Click += (_, _) => onSmartReorder();
+            actions.Children.Add(smartBtn);
+        }
+        if (onExport != null)
+        {
+            var expBtn = new Button
+            {
+                Style = (Style)Application.Current.Resources["PillSecondaryButton"],
+                Content = "Export"
+            };
+            expBtn.Click += (_, _) => onExport();
+            actions.Children.Add(expBtn);
+        }
+
+        right.Children.Add(actions);
+        Grid.SetColumn(right, 1);
+        grid.Children.Add(right);
+        wrap.Child = grid;
+        return wrap;
+    }
+
+    public static Border CreateSpecialCard(
+        string title,
+        string subtitle,
+        string iconName,
+        bool accentTile,
+        Action onClick,
+        Action? onPlay = null)
+    {
+        var card = new Border
+        {
+            Width = 176,
+            Padding = new Thickness(10),
+            Margin = new Thickness(0, 0, 14, 14),
+            Background = Brushes.Transparent,
+            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusSurface"],
+            Cursor = Cursors.Hand
+        };
+
+        var stack = new StackPanel();
+        var artWrap = new Grid { Width = 156, Height = 156 };
+        var artBorder = new Border
+        {
+            Width = 156,
+            Height = 156,
+            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusArt"],
+            Background = accentTile
+                ? (Brush)Application.Current.Resources["AccentBase"]
+                : (Brush)Application.Current.Resources["BgRaised"],
+            BorderBrush = (Brush)Application.Current.Resources["HairSubtle"],
+            BorderThickness = new Thickness(accentTile ? 0 : 1),
+            Child = new SvgIcon
+            {
+                IconName = iconName,
+                IconSize = 24,
+                Width = 30,
+                Height = 30,
+                Tint = accentTile
+                    ? (Brush)Application.Current.Resources["AccentOnAccent"]
+                    : (Brush)Application.Current.Resources["FgTertiary"]
+            }
+        };
+        artWrap.Children.Add(artBorder);
+
+        Button? playBtn = null;
+        if (onPlay != null)
+        {
+            playBtn = new Button
+            {
+                Style = (Style)Application.Current.Resources["SolidPlayCircle"],
+                Width = 44,
+                Height = 44,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 10, 10),
+                Visibility = Visibility.Collapsed,
+                Content = new SvgIcon
+                {
+                    IconName = "play",
+                    IconSize = 16,
+                    Width = 16,
+                    Height = 16,
+                    Tint = (Brush)Application.Current.Resources["AccentOnAccent"]
+                }
+            };
+            playBtn.Click += (_, e) => { e.Handled = true; onPlay(); };
+            artWrap.Children.Add(playBtn);
+        }
+
+        stack.Children.Add(artWrap);
+        stack.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 14,
+            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 10, 0, 2)
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = subtitle,
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+
+        card.Child = stack;
+        card.MouseEnter += (_, _) =>
+        {
+            card.Background = (Brush)Application.Current.Resources["OverlayHover"];
+            if (playBtn != null) playBtn.Visibility = Visibility.Visible;
+        };
+        card.MouseLeave += (_, _) =>
+        {
+            card.Background = Brushes.Transparent;
+            if (playBtn != null) playBtn.Visibility = Visibility.Collapsed;
+        };
+        card.MouseLeftButtonUp += (_, _) => onClick();
+        return card;
+    }
+
+    public static UIElement CreateHorizontalShelf(
+        string title,
+        string? metaLabel,
+        string? actionLabel,
+        Action? onAction,
+        IReadOnlyList<UIElement> cards)
+    {
+        var section = new StackPanel { Margin = new Thickness(0, 6, 0, 22), ClipToBounds = false };
+
+        var hdrRow = new DockPanel();
+        var leftHdr = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom };
+        leftHdr.Children.Add(SectionTitle(title));
+        if (!string.IsNullOrWhiteSpace(metaLabel))
+        {
+            leftHdr.Children.Add(new TextBlock
+            {
+                Text = metaLabel.ToUpperInvariant(),
+                FontFamily = (FontFamily)Application.Current.Resources["FontMono"],
+                FontSize = 10.5,
+                Foreground = (Brush)Application.Current.Resources["FgTertiary"],
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(12, 0, 0, 2)
+            });
+        }
+        hdrRow.Children.Add(leftHdr);
+
+        if (!string.IsNullOrWhiteSpace(actionLabel) && onAction != null)
+        {
+            var act = new TextBlock
+            {
+                Text = actionLabel,
+                FontSize = 12.5,
+                Foreground = (Brush)Application.Current.Resources["FgSecondary"],
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Cursor = Cursors.Hand
+            };
+            DockPanel.SetDock(act, Dock.Right);
+            act.MouseEnter += (_, _) => act.Foreground = (Brush)Application.Current.Resources["FgPrimary"];
+            act.MouseLeave += (_, _) => act.Foreground = (Brush)Application.Current.Resources["FgSecondary"];
+            act.MouseLeftButtonUp += (_, _) => onAction();
+            hdrRow.Children.Add(act);
+        }
+        section.Children.Add(hdrRow);
+
+        section.Children.Add(new Border
+        {
+            Height = 1,
+            Background = (Brush)Application.Current.Resources["HairSubtle"],
+            Margin = new Thickness(0, 8, 0, 12),
+            SnapsToDevicePixels = true
+        });
+
+        var carouselGrid = new Grid { ClipToBounds = false };
+        var strip = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var card in cards) strip.Children.Add(card);
+
+        var sv = new ScrollViewer
+        {
+            Content = strip,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            PanningMode = PanningMode.HorizontalOnly,
+            Focusable = false
+        };
+        carouselGrid.Children.Add(sv);
+
+        static Border BuildArrowButton(string iconName, HorizontalAlignment align, Thickness margin)
+        {
+            return new Border
+            {
+                Width = 36,
+                Height = 36,
+                CornerRadius = new CornerRadius(18),
+                Background = (Brush)Application.Current.Resources["BgElevated"],
+                BorderBrush = (Brush)Application.Current.Resources["HairStrong"],
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = align,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = margin,
+                Cursor = Cursors.Hand,
+                Opacity = 0,
+                IsHitTestVisible = false,
+                Effect = new System.Windows.Media.Effects.DropShadowEffect
+                {
+                    Color = Colors.Black,
+                    BlurRadius = 12,
+                    ShadowDepth = 2,
+                    Opacity = 0.55
+                },
+                Child = new SvgIcon
+                {
+                    IconName = iconName,
+                    IconSize = 16,
+                    Width = 16,
+                    Height = 16,
+                    Tint = (Brush)Application.Current.Resources["FgPrimary"]
+                }
+            };
+        }
+
+        // Vertically centered on 156px artwork (+10px top card padding -> 88px - 18px = 70px).
+        var leftArrow = BuildArrowButton("chevron-left", HorizontalAlignment.Left, new Thickness(-18, 70, 0, 0));
+        var rightArrow = BuildArrowButton("chevron-right", HorizontalAlignment.Right, new Thickness(0, 70, -18, 0));
+        carouselGrid.Children.Add(leftArrow);
+        carouselGrid.Children.Add(rightArrow);
+
+        bool shelfHovered = false;
+        double lastLeftOpacity = -1;
+        double lastRightOpacity = -1;
+        double animStart = 0;
+        double animTarget = 0;
+        long animStartTick = 0;
+        const double animDurationMs = 280.0;
+        bool animating = false;
+
+        void AnimateButtonOpacity(Border btn, double toOpacity, bool interactive, ref double lastOpacity)
+        {
+            btn.IsHitTestVisible = interactive;
+            if (Math.Abs(lastOpacity - toOpacity) < 0.001) return;
+            lastOpacity = toOpacity;
+            var anim = new DoubleAnimation(toOpacity, TimeSpan.FromMilliseconds(140))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            btn.BeginAnimation(UIElement.OpacityProperty, anim);
+        }
+
+        void UpdateArrowsAndFade()
+        {
+            double max = sv.ScrollableWidth;
+            double off = sv.HorizontalOffset;
+            double vw = sv.ViewportWidth;
+            bool canLeft = off > 1.0;
+            bool canRight = max > 1.0 && off < max - 1.0;
+
+            double leftTarget = canLeft ? (shelfHovered ? 1.0 : 0.48) : 0.0;
+            double rightTarget = canRight ? (shelfHovered ? 1.0 : 0.48) : 0.0;
+            AnimateButtonOpacity(leftArrow, leftTarget, canLeft, ref lastLeftOpacity);
+            AnimateButtonOpacity(rightArrow, rightTarget, canRight, ref lastRightOpacity);
+
+            if ((!canLeft && !canRight) || vw <= 48)
+            {
+                sv.OpacityMask = null;
+                return;
+            }
+
+            double edge = Math.Min(0.08, 28.0 / vw);
+            var stops = new GradientStopCollection
+            {
+                new GradientStop(Color.FromArgb((byte)(canLeft ? 0 : 255), 0, 0, 0), 0.0),
+                new GradientStop(Colors.Black, canLeft ? edge : 0.0),
+                new GradientStop(Colors.Black, canRight ? 1.0 - edge : 1.0),
+                new GradientStop(Color.FromArgb((byte)(canRight ? 0 : 255), 0, 0, 0), 1.0)
+            };
+            sv.OpacityMask = new LinearGradientBrush(stops, new Point(0, 0.5), new Point(1, 0.5));
+        }
+
+        var glideTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
+        glideTimer.Tick += (_, _) =>
+        {
+            double elapsed = (Environment.TickCount64 - animStartTick) / animDurationMs;
+            if (elapsed >= 1.0)
+            {
+                glideTimer.Stop();
+                animating = false;
+                sv.ScrollToHorizontalOffset(animTarget);
+                return;
+            }
+            double eased = 1.0 - Math.Pow(1.0 - elapsed, 3);
+            sv.ScrollToHorizontalOffset(animStart + (animTarget - animStart) * eased);
+        };
+
+        void GlideTo(double target)
+        {
+            double max = sv.ScrollableWidth;
+            if (max <= 0) return;
+            animStart = sv.HorizontalOffset;
+            animTarget = Math.Clamp(target, 0.0, max);
+            animStartTick = Environment.TickCount64;
+            if (!animating)
+            {
+                animating = true;
+                glideTimer.Start();
+            }
+        }
+
+        void PageScroll(int dir)
+        {
+            const double cardStep = 190.0; // 176 card + 14 margin
+            double viewW = sv.ViewportWidth > 0 ? sv.ViewportWidth : 800.0;
+            int cols = Math.Max(1, (int)Math.Floor((viewW + 14.0) / cardStep));
+            double basePos = animating ? animTarget : sv.HorizontalOffset;
+            double next = Math.Round(basePos / cardStep + dir * cols) * cardStep;
+            GlideTo(next);
+        }
+
+        void SetupArrowInteraction(Border btn, int dir)
+        {
+            btn.MouseEnter += (_, _) =>
+            {
+                btn.Background = (Brush)Application.Current.Resources["BgOverlay"];
+                btn.BorderBrush = (Brush)Application.Current.Resources["FgSecondary"];
+            };
+            btn.MouseLeave += (_, _) =>
+            {
+                btn.Background = (Brush)Application.Current.Resources["BgElevated"];
+                btn.BorderBrush = (Brush)Application.Current.Resources["HairStrong"];
+            };
+            btn.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                PageScroll(dir);
+            };
+        }
+
+        SetupArrowInteraction(leftArrow, -1);
+        SetupArrowInteraction(rightArrow, 1);
+
+        sv.ScrollChanged += (_, _) => UpdateArrowsAndFade();
+        sv.SizeChanged += (_, _) => UpdateArrowsAndFade();
+        sv.Loaded += (_, _) => UpdateArrowsAndFade();
+        sv.Unloaded += (_, _) => glideTimer.Stop();
+
+        sv.PreviewMouseWheel += (sender, e) =>
+        {
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+            {
+                e.Handled = true;
+                double basePos = animating ? animTarget : sv.HorizontalOffset;
+                GlideTo(basePos - e.Delta * 1.4);
+                return;
+            }
+            // Forward plain vertical mouse wheel directly above sv so page scrolling never stalls over shelves.
+            e.Handled = true;
+            var bubble = new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+            {
+                RoutedEvent = UIElement.MouseWheelEvent,
+                Source = sender
+            };
+            if (VisualTreeHelper.GetParent(sv) is UIElement parent)
+                parent.RaiseEvent(bubble);
+        };
+
+        carouselGrid.MouseEnter += (_, _) => { shelfHovered = true; UpdateArrowsAndFade(); };
+        carouselGrid.MouseLeave += (_, _) => { shelfHovered = false; UpdateArrowsAndFade(); };
+
+        section.Children.Add(carouselGrid);
+        return section;
+    }
+}

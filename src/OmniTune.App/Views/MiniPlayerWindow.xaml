@@ -1,0 +1,53 @@
+<Window x:Class="OmniTune.App.Views.MiniPlayerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctl="clr-namespace:OmniTune.App.Controls"
+        Title="OmniTune Mini"
+        Width="380" Height="132"
+        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True"
+        Background="Transparent" Topmost="True"
+        PreviewKeyDown="OnMiniPreviewKeyDown">
+    <Border Background="{DynamicResource BgRaised}" BorderBrush="{DynamicResource HairStrong}" BorderThickness="1" CornerRadius="{DynamicResource RadiusSurface}" Padding="14">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0" MouseLeftButtonDown="OnDragWindow">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border Width="80" Height="80" CornerRadius="{DynamicResource RadiusArt}" Background="{DynamicResource BgOverlay}" ClipToBounds="True">
+                    <Image x:Name="CoverImg" Stretch="UniformToFill"/>
+                </Border>
+                <StackPanel Grid.Column="1" Margin="14,0,8,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="TitleTxt" Text="Not Playing" Foreground="{DynamicResource FgPrimary}" FontFamily="{DynamicResource FontDisplay}" FontWeight="Bold" FontSize="15" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="ArtistTxt" Text="Select a song" Foreground="{DynamicResource FgSecondary}" FontSize="12" Margin="0,2,0,6" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="LyricTxt" Text="" Foreground="{DynamicResource AccentBase}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                        <Button Style="{StaticResource GhostButton}" Width="32" Height="32" Padding="0" Click="OnPrev">
+                            <ctl:SvgIcon IconName="prev" IconSize="16" Width="16" Height="16"/>
+                        </Button>
+                        <Button Style="{StaticResource PillPrimaryButton}" Width="36" Height="36" Padding="0" Margin="6,0" Click="OnPlayPause">
+                            <ctl:SvgIcon x:Name="PlayIcon" IconName="play" IconSize="16" Width="16" Height="16" Tint="{DynamicResource AccentOnAccent}"/>
+                        </Button>
+                        <Button Style="{StaticResource GhostButton}" Width="32" Height="32" Padding="0" Click="OnNext">
+                            <ctl:SvgIcon IconName="next" IconSize="16" Width="16" Height="16"/>
+                        </Button>
+                    </StackPanel>
+                </StackPanel>
+                <StackPanel Grid.Column="2" VerticalAlignment="Top">
+                    <Button Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" ToolTip="Cycle size (Strip / Square / Wide)" Click="OnCycleMode">
+                        <ctl:SvgIcon IconName="mini-player" IconSize="14" Width="14" Height="14"/>
+                    </Button>
+                    <Button Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" ToolTip="Expand to main window" Click="OnExpand">
+                        <ctl:SvgIcon IconName="maximize" IconSize="12" Width="12" Height="12"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+            <ctl:WaveSeekBar x:Name="SeekBar" Grid.Row="1" Height="16" Margin="0,6,0,0"/>
+        </Grid>
+    </Border>
+</Window>
