@@ -7,11 +7,11 @@
 **Your Spotify library, played from YouTube - in a fast, native Windows desktop app.**<br/>
 No ads. No Premium. Built with .NET 10, WPF, SkiaSharp & Direct WASAPI.
 
-[![Release](https://img.shields.io/github/v/release/soupashh-ship-it/OmniTune-Windows?style=flat-square&color=DDFF47&labelColor=0F0D0B)](https://github.com/soupashh-ship-it/OmniTune-Windows/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/soupashh-ship-it/OmniTune-Windows/total?style=flat-square&color=DDFF47&labelColor=0F0D0B)](https://github.com/soupashh-ship-it/OmniTune-Windows/releases)
-[![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64)-DDFF47?style=flat-square&labelColor=0F0D0B)](#-download)
-[![.NET](https://img.shields.io/badge/.NET-10.0-DDFF47?style=flat-square&labelColor=0F0D0B)](#-building-from-source)
-[![License](https://img.shields.io/badge/license-BSD--4--Clause-DDFF47?style=flat-square&labelColor=0F0D0B)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/soupashh-ship-it/OmniTune-Windows?style=flat-square&color=E8E8EB&labelColor=101013)](https://github.com/soupashh-ship-it/OmniTune-Windows/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/soupashh-ship-it/OmniTune-Windows/total?style=flat-square&color=E8E8EB&labelColor=101013)](https://github.com/soupashh-ship-it/OmniTune-Windows/releases)
+[![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64)-E8E8EB?style=flat-square&labelColor=101013)](#-download)
+[![.NET](https://img.shields.io/badge/.NET-10.0-E8E8EB?style=flat-square&labelColor=101013)](#-building-from-source)
+[![License](https://img.shields.io/badge/license-BSD--4--Clause-E8E8EB?style=flat-square&labelColor=101013)](LICENSE)
 
 [**Download**](https://github.com/soupashh-ship-it/OmniTune-Windows/releases/latest) ·
 [Features](#-features) ·
