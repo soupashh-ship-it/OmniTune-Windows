@@ -26,17 +26,17 @@ OmniTune is a native music player for Windows. Sign in with your Spotify account
 
 ## ✨ Features
 
-- 🎧 **Your Spotify library** — Playlists (with folders), Liked Songs, saved albums, followed artists, and Home shelves. Liking, saving, following, and playlist edits sync back to your account.
-- 🎵 **Browse without Spotify** — Full YouTube Music catalog (search, albums, artist discographies, moods & genres, home feed) and MusicBrainz discovery out of the box.
-- 🚫 **Ad-free playback & "Wrong match?"** — Audio resolves automatically from YouTube (with optional fallback instances / SoundCloud); swap any track's video match with one click or paste a link directly.
-- 🎚️ **Custom WASAPI audio engine** — Direct WASAPI Shared & Exclusive output, 10-band equalizer with presets, AutoEq parametric headphone profiles, Kaiser-windowed sinc resampling, smart crossfade, AutoMix beat-matched transitions, WSOLA pitch-preserving playback speed, and loudness normalization.
-- 🎤 **Synced & word-by-word lyrics** — LRCLIB, Spotify, Apple Music (TTML), KuGou (KRC), NetEase (YRC), and local `.lrc` files. Includes translation, romanization, interactive sync studio (with LRCLIB publishing), fullscreen karaoke, and shareable lyric cards.
-- ⬇️ **Offline downloads & local files** — Download tracks, playlists, and albums with embedded metadata & cover art, SponsorBlock segment skipping, and manage local MP3, FLAC, M4A, WAV, and WMA folders.
-- 🎙️ **Podcasts & internet radio** — Subscribe via Apple Podcasts or RSS feeds with chapters, synced transcripts, silence trimming, and voice boost, plus thousands of live stations from `radio-browser.info`.
-- 👥 **Social, Cast & Phone Remote** — End-to-end encrypted Listen Together sessions over MQTT, Taste Blend playlists, Last.fm / ListenBrainz scrobbling, Discord Rich Presence, Chromecast / DLNA / Sonos casting, and a QR-paired web remote on your local network.
-- 📊 **Listening stats & smart playlists** — Listening time, top tracks/artists/albums, hourly heatmap, year-in-review story, rule-based smart playlists, BPM & Camelot key detection, and Smart Reorder.
-- 🎨 **Theme Studio & Windows integration** — Built-in presets (AMOLED, Graphite, Nocturne Volt, Nord, Pastel, Sepia, Snow) plus dynamic album-art accents, optional Windows 11 Mica backdrop, 11 UI languages, 3-size mini player, system tray, media keys/SMTC, and command palette (`Ctrl+K`).
-- 🔒 **Private & self-updating** — No telemetry. Credentials and session tokens are encrypted locally via Windows DPAPI, and in-app updates are verified against SHA-256 checksums from GitHub Releases.
+- 🎧 **Your Spotify library** - Playlists (with folders), Liked Songs, saved albums, followed artists, and Home shelves. Liking, saving, following, and playlist edits sync back to your account.
+- 🎵 **Browse without Spotify** -Full YouTube Music catalog (search, albums, artist discographies, moods & genres, home feed) and MusicBrainz discovery out of the box.
+- 🚫 **Ad-free playback & "Wrong match?"** - Audio resolves automatically from YouTube (with optional fallback instances / SoundCloud); swap any track's video match with one click or paste a link directly.
+- 🎚️ **Custom WASAPI audio engine** - Direct WASAPI Shared & Exclusive output, 10-band equalizer with presets, AutoEq parametric headphone profiles, Kaiser-windowed sinc resampling, smart crossfade, AutoMix beat-matched transitions, WSOLA pitch-preserving playback speed, and loudness normalization.
+- 🎤 **Synced & word-by-word lyrics** - LRCLIB, Spotify, Apple Music (TTML), KuGou (KRC), NetEase (YRC), and local `.lrc` files. Includes translation, romanization, interactive sync studio (with LRCLIB publishing), fullscreen karaoke, and shareable lyric cards.
+- ⬇️ **Offline downloads & local files** - Download tracks, playlists, and albums with embedded metadata & cover art, SponsorBlock segment skipping, and manage local MP3, FLAC, M4A, WAV, and WMA folders.
+- 🎙️ **Podcasts & internet radio** - Subscribe via Apple Podcasts or RSS feeds with chapters, synced transcripts, silence trimming, and voice boost, plus thousands of live stations from `radio-browser.info`.
+- 👥 **Social, Cast & Phone Remote** - End-to-end encrypted Listen Together sessions over MQTT, Taste Blend playlists, Last.fm / ListenBrainz scrobbling, Discord Rich Presence, Chromecast / DLNA / Sonos casting, and a QR-paired web remote on your local network.
+- 📊 **Listening stats & smart playlists** - Listening time, top tracks/artists/albums, hourly heatmap, year-in-review story, rule-based smart playlists, BPM & Camelot key detection, and Smart Reorder.
+- 🎨 **Theme Studio & Windows integration** - Built-in presets (AMOLED, Graphite, Nocturne Volt, Nord, Pastel, Sepia, Snow) plus dynamic album-art accents, optional Windows 11 Mica backdrop, 11 UI languages, 3-size mini player, system tray, media keys/SMTC, and command palette (`Ctrl+K`).
+- 🔒 **Private & self-updating** - No telemetry. Credentials and session tokens are encrypted locally via Windows DPAPI, and in-app updates are verified against SHA-256 checksums from GitHub Releases.
 
 ---
 
