@@ -101,7 +101,7 @@ public sealed class RadioService
             try
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, $"https://{host}{pathAndQuery}");
-                req.Headers.TryAddWithoutValidation("User-Agent", "OmniTune/0.14.6 (https://github.com/soupashh-ship-it/OmniTune-Windows)");
+                req.Headers.TryAddWithoutValidation("User-Agent", "OmniTune/0.1.0 (https://github.com/soupashh-ship-it/OmniTune-Windows)");
                 using var resp = await HttpHelper.Client.SendAsync(req, ct);
                 if (resp.IsSuccessStatusCode)
                     return await resp.Content.ReadAsStringAsync(ct);

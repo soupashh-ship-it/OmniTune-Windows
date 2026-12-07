@@ -346,7 +346,7 @@ public partial class App : Application
             var yrRev = OmniTune.Services.Analytics.YearReviewService.Build(
                 [new() { TrackName = "S1", ArtistName = "Art1", PlayedMs = 60000, StartedAtUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds() }],
                 DateTime.Now.Year);
-            int upCmp = OmniTune.Services.Shipping.UpdaterService.CompareVersions("0.14.4", "0.14.5");
+            int upCmp = OmniTune.Services.Shipping.UpdaterService.CompareVersions("0.0.9", "0.1.0");
             log.AppendLine($"Social/Cast/Stats/Shell/Ship verify: jamInvOk={jamInvOk}, blendMatch={mix.MatchPercent}, blendShared={mix.SharedCount}, scrobbleHalf={scrHalf}, castProtoOk={castDec?.Namespace.Contains("heartbeat")}, revStreams={yrRev.Streams}, revStreak={yrRev.LongestStreakDays}, upCmp={upCmp}");
 
             // Keyboard Shortcuts rebinding offline verification

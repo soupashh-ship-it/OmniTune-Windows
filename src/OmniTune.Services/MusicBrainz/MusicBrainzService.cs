@@ -25,7 +25,7 @@ public sealed class MusicBrainzClient
             _lastReqUtc = DateTime.UtcNow;
 
             using var req = new HttpRequestMessage(HttpMethod.Get, $"{MbBase}/{path}&fmt=json");
-            req.Headers.UserAgent.ParseAdd("OmniTune/0.14.6 (https://github.com/soupashh-ship-it/OmniTune-Windows)");
+            req.Headers.UserAgent.ParseAdd("OmniTune/0.1.0 (https://github.com/soupashh-ship-it/OmniTune-Windows)");
             using var resp = await HttpHelper.Client.SendAsync(req, ct);
             if (!resp.IsSuccessStatusCode) return null;
             return JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));

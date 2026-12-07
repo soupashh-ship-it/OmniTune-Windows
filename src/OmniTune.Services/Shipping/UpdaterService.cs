@@ -43,7 +43,7 @@ public static class UpdaterService
             var env = Environment.GetEnvironmentVariable("OMNITUNE_VERSION_OVERRIDE");
             if (!string.IsNullOrWhiteSpace(env)) return NormalizeVersion(env);
             var v = Assembly.GetEntryAssembly()?.GetName().Version;
-            return v != null ? $"{v.Major}.{v.Minor}.{v.Build}" : "0.14.6";
+            return v != null ? $"{v.Major}.{v.Minor}.{v.Build}" : "0.1.0";
         }
     }
 
