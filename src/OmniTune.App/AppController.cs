@@ -29,6 +29,8 @@ public enum RouteKind
     LocalFiles, Radio, Podcasts, NewReleases, Stats, SmartLists, RuleLists, Blend, Settings, Profile
 }
 
+public enum RouteNavDirection { Replace, Push, Back, Forward }
+
 public sealed record AppRoute(RouteKind Kind, string Id = "", string Title = "");
 
 public sealed class AppController : IDisposable
@@ -78,6 +80,7 @@ public sealed class AppController : IDisposable
     private DateTime _trackStartedAt;
 
     public AppRoute CurrentRoute => _history[_historyIdx];
+    public RouteNavDirection LastNavigation { get; private set; } = RouteNavDirection.Replace;
     public bool CanGoBack => _historyIdx > 0;
     public bool CanGoForward => _historyIdx + 1 < _history.Count;
 
@@ -184,18 +187,30 @@ public sealed class AppController : IDisposable
     public void Navigate(RouteKind kind, string id = "", string title = "")
     {
         var route = new AppRoute(kind, id, title);
-        if (CurrentRoute == route) return;
+        if (CurrentRoute == route)
+        {
+            RefreshCurrentRoute();
+            return;
+        }
         if (_historyIdx + 1 < _history.Count)
             _history.RemoveRange(_historyIdx + 1, _history.Count - _historyIdx - 1);
         _history.Add(route);
         _historyIdx = _history.Count - 1;
+        LastNavigation = RouteNavDirection.Push;
         OnRouteChanged?.Invoke(route);
+    }
+
+    public void RefreshCurrentRoute()
+    {
+        LastNavigation = RouteNavDirection.Replace;
+        OnRouteChanged?.Invoke(CurrentRoute);
     }
 
     public void GoBack()
     {
         if (!CanGoBack) return;
         _historyIdx--;
+        LastNavigation = RouteNavDirection.Back;
         OnRouteChanged?.Invoke(CurrentRoute);
     }
 
@@ -203,6 +218,7 @@ public sealed class AppController : IDisposable
     {
         if (!CanGoForward) return;
         _historyIdx++;
+        LastNavigation = RouteNavDirection.Forward;
         OnRouteChanged?.Invoke(CurrentRoute);
     }
 

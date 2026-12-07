@@ -9,6 +9,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using OmniTune.App.Controls;
+using OmniTune.App.Theme;
 using OmniTune.Core;
 using OmniTune.Core.Models;
 using OmniTune.Services.Analytics;
@@ -82,25 +83,59 @@ public static class PagesPart1
         var heroCard = new Border
         {
             Height = 152,
-            Padding = new Thickness(18),
             Margin = new Thickness(0, 0, 0, 20),
-            CornerRadius = new CornerRadius(4),
-            BorderBrush = (Brush)Application.Current.Resources["HairSubtle"],
             BorderThickness = new Thickness(1),
             Cursor = Cursors.Hand
-        };
-        heroCard.Background = new LinearGradientBrush(
-            new GradientStopCollection
-            {
-                new GradientStop((Color)Application.Current.Resources["BgOverlayColor"], 0.0),
-                new GradientStop((Color)Application.Current.Resources["BgRaisedColor"], 0.72)
-            },
-            new Point(0, 0.5),
-            new Point(1, 0.5));
-        heroCard.MouseEnter += (_, _) => heroCard.BorderBrush = (Brush)Application.Current.Resources["HairStrong"];
-        heroCard.MouseLeave += (_, _) => heroCard.BorderBrush = (Brush)Application.Current.Resources["HairSubtle"];
+        }.Border("HairSubtle").Radius("RadiusSurface");
 
-        var heroGrid = new Grid();
+        void PaintHeroBg()
+        {
+            heroCard.Background = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new GradientStop((Color)Application.Current.Resources["BgOverlayColor"], 0.0),
+                    new GradientStop((Color)Application.Current.Resources["BgRaisedColor"], 0.72)
+                },
+                new Point(0, 0.5),
+                new Point(1, 0.5));
+        }
+        PaintHeroBg();
+        void OnHeroThemeChanged() => heroCard.Dispatcher.InvokeAsync(PaintHeroBg);
+        heroCard.Loaded += (_, _) => { ThemeManager.Instance.OnThemeChanged += OnHeroThemeChanged; PaintHeroBg(); };
+        heroCard.Unloaded += (_, _) => ThemeManager.Instance.OnThemeChanged -= OnHeroThemeChanged;
+
+        var (heroScale, _, _) = Motion.EnsureTransforms(heroCard);
+        var heroOuterGrid = new Grid();
+        var heroHoverFill = new Border { Opacity = 0.0, IsHitTestVisible = false }.Bg("OverlayHover").Radius("RadiusSurface");
+        heroOuterGrid.Children.Add(heroHoverFill);
+
+        heroCard.MouseEnter += (_, _) =>
+        {
+            heroCard.Border("HairStrong");
+            Motion.AnimateOpacity(heroHoverFill, 1.0, Motion.FastMs, MotionEase.Decelerate);
+        };
+        heroCard.MouseLeave += (_, _) =>
+        {
+            heroCard.Border("HairSubtle");
+            Motion.AnimateOpacity(heroHoverFill, 0.0, Motion.FastMs, MotionEase.Standard);
+            Motion.AnimateProperty(heroScale, ScaleTransform.ScaleXProperty, 1.0, 140.0, MotionEase.Decelerate);
+            Motion.AnimateProperty(heroScale, ScaleTransform.ScaleYProperty, 1.0, 140.0, MotionEase.Decelerate);
+        };
+        heroCard.MouseLeftButtonDown += (_, _) =>
+        {
+            Motion.AnimateProperty(heroScale, ScaleTransform.ScaleXProperty, 0.99, 80.0, MotionEase.Accelerate);
+            Motion.AnimateProperty(heroScale, ScaleTransform.ScaleYProperty, 0.99, 80.0, MotionEase.Accelerate);
+        };
+        heroCard.MouseLeftButtonUp += (_, _) =>
+        {
+            Motion.AnimateProperty(heroScale, ScaleTransform.ScaleXProperty, 1.0, 150.0, MotionEase.Decelerate);
+            Motion.AnimateProperty(heroScale, ScaleTransform.ScaleYProperty, 1.0, 150.0, MotionEase.Decelerate);
+            if (heroTrack != null) AppController.Current.Player.PlaySingle(heroTrack);
+            else if (featuredCard != null) OpenCard(featuredCard);
+            else AppController.Current.Navigate(RouteKind.Search);
+        };
+
+        var heroGrid = new Grid { Margin = new Thickness(18) };
         heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(114) });
         heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -109,13 +144,11 @@ public static class PagesPart1
         {
             Width = 114,
             Height = 114,
-            CornerRadius = new CornerRadius(3),
-            Background = (Brush)Application.Current.Resources["BgOverlay"],
             ClipToBounds = true,
             Child = heroTrack != null
                 ? UiFactory.LoadArt(heroTrack.Album.Images, 250)
-                : new SvgIcon { IconName = "disc", IconSize = 24, Width = 40, Height = 40, Tint = (Brush)Application.Current.Resources["AccentBase"] }
-        };
+                : new SvgIcon { IconName = "disc", IconSize = 24, Width = 40, Height = 40 }.Tint("AccentBase")
+        }.Bg("BgOverlay").Radius("RadiusArt");
         Grid.SetColumn(heroArt, 0);
         heroGrid.Children.Add(heroArt);
 
@@ -124,20 +157,17 @@ public static class PagesPart1
         var heroTitleTxt = new TextBlock
         {
             Text = heroTrack?.Name ?? "Explore YouTube Music",
-            FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
             FontSize = 28,
             FontWeight = FontWeights.ExtraBold,
-            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
             Margin = new Thickness(0, 4, 0, 4),
             TextTrimming = TextTrimming.CharacterEllipsis
-        };
+        }.Font("FontDisplay").Fg("FgPrimary");
         var heroSubTxt = new TextBlock
         {
             Text = heroTrack != null ? $"{heroTrack.ArtistLine} · {heroTrack.Album.Name}" : "Discover trending releases, artists, radio & local lossless files",
             FontSize = 13.5,
-            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
             TextTrimming = TextTrimming.CharacterEllipsis
-        };
+        }.Font("FontDisplay").Fg("FgSecondary");
         heroMid.Children.Add(heroTitleTxt);
         heroMid.Children.Add(heroSubTxt);
         Grid.SetColumn(heroMid, 1);
@@ -145,10 +175,10 @@ public static class PagesPart1
 
         var heroPlayBtn = new Button
         {
-            Style = (Style)Application.Current.Resources["SolidPlayCircle"],
             Margin = new Thickness(0, 0, 12, 0),
-            Content = new SvgIcon { IconName = "play", IconSize = 18, Width = 18, Height = 18, Tint = (Brush)Application.Current.Resources["AccentOnAccent"] }
+            Content = new SvgIcon { IconName = "play", IconSize = 18, Width = 18, Height = 18 }.Tint("AccentOnAccent")
         };
+        heroPlayBtn.SetResourceReference(FrameworkElement.StyleProperty, "SolidPlayCircle");
         heroPlayBtn.Click += (_, e) =>
         {
             e.Handled = true;
@@ -158,13 +188,8 @@ public static class PagesPart1
         };
         Grid.SetColumn(heroPlayBtn, 2);
         heroGrid.Children.Add(heroPlayBtn);
-        heroCard.Child = heroGrid;
-        heroCard.MouseLeftButtonUp += (_, _) =>
-        {
-            if (heroTrack != null) AppController.Current.Player.PlaySingle(heroTrack);
-            else if (featuredCard != null) OpenCard(featuredCard);
-            else AppController.Current.Navigate(RouteKind.Search);
-        };
+        heroOuterGrid.Children.Add(heroGrid);
+        heroCard.Child = heroOuterGrid;
         root.Children.Add(heroCard);
 
         // 3. 4-Column Quick-Access Grid
@@ -175,44 +200,52 @@ public static class PagesPart1
             {
                 Height = 56,
                 Margin = new Thickness(0, 0, 12, 12),
-                Background = (Brush)Application.Current.Resources["BgRaised"],
-                BorderBrush = (Brush)Application.Current.Resources["HairSubtle"],
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(3),
                 ClipToBounds = true,
                 Cursor = Cursors.Hand
-            };
+            }.Bg("BgRaised").Border("HairSubtle").Radius("RadiusArt");
+            var (tileScale, _, _) = Motion.EnsureTransforms(tile);
+
+            var rootLayer = new Grid();
+            var tileHoverBg = new Border { Opacity = 0.0, IsHitTestVisible = false }.Bg("BgOverlay");
+            rootLayer.Children.Add(tileHoverBg);
+
             var dp = new DockPanel();
             UIElement artChild;
             if (isLiked)
-                artChild = new SvgIcon { IconName = "heart-filled", IconSize = 18, Width = 18, Height = 18, Tint = (Brush)Application.Current.Resources["AccentOnAccent"] };
+                artChild = new SvgIcon { IconName = "heart-filled", IconSize = 18, Width = 18, Height = 18 }.Tint("AccentOnAccent");
             else if (img != null && img.Count > 0)
                 artChild = UiFactory.LoadArt(img, 120);
             else
-                artChild = new SvgIcon { IconName = fallbackIcon, IconSize = 18, Width = 18, Height = 18, Tint = (Brush)Application.Current.Resources["FgSecondary"] };
+                artChild = new SvgIcon { IconName = fallbackIcon, IconSize = 18, Width = 18, Height = 18 }.Tint("FgSecondary");
 
             var art = new Border
             {
                 Width = 56,
                 Height = 56,
-                Background = isLiked ? (Brush)Application.Current.Resources["AccentBase"] : (Brush)Application.Current.Resources["BgOverlay"],
                 Child = artChild
-            };
+            }.Bg(isLiked ? "AccentBase" : "BgOverlay");
             DockPanel.SetDock(art, Dock.Left);
             dp.Children.Add(art);
 
             Button? qPlay = null;
+            ScaleTransform? qPlayScale = null;
+            TranslateTransform? qPlayTrans = null;
             if (onQuickPlay != null)
             {
                 qPlay = new Button
                 {
-                    Style = (Style)Application.Current.Resources["SolidPlayCircle"],
                     Width = 28,
                     Height = 28,
                     Margin = new Thickness(0, 0, 10, 0),
-                    Visibility = Visibility.Collapsed,
-                    Content = new SvgIcon { IconName = "play", IconSize = 12, Width = 12, Height = 12, Tint = (Brush)Application.Current.Resources["AccentOnAccent"] }
+                    Opacity = 0.0,
+                    IsHitTestVisible = false,
+                    Content = new SvgIcon { IconName = "play", IconSize = 12, Width = 12, Height = 12 }.Tint("AccentOnAccent")
                 };
+                qPlay.SetResourceReference(FrameworkElement.StyleProperty, "SolidPlayCircle");
+                (qPlayScale, _, qPlayTrans) = Motion.EnsureTransforms(qPlay);
+                qPlayScale.ScaleX = qPlayScale.ScaleY = 0.90;
+                qPlayTrans.X = 4.0;
                 qPlay.Click += (_, e) => { e.Handled = true; onQuickPlay(); };
                 DockPanel.SetDock(qPlay, Dock.Right);
                 dp.Children.Add(qPlay);
@@ -223,25 +256,52 @@ public static class PagesPart1
                 Text = title,
                 FontWeight = FontWeights.SemiBold,
                 FontSize = 13.5,
-                Foreground = (Brush)Application.Current.Resources["FgPrimary"],
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(14, 0, 10, 0),
                 TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            tile.Child = dp;
+            }.Font("FontDisplay").Fg("FgPrimary"));
+            rootLayer.Children.Add(dp);
+            tile.Child = rootLayer;
+
             tile.MouseEnter += (_, _) =>
             {
-                tile.Background = (Brush)Application.Current.Resources["BgOverlay"];
-                tile.BorderBrush = (Brush)Application.Current.Resources["HairStrong"];
-                if (qPlay != null) qPlay.Visibility = Visibility.Visible;
+                tile.Border("HairStrong");
+                Motion.AnimateOpacity(tileHoverBg, 1.0, Motion.FastMs, MotionEase.Decelerate);
+                if (qPlay != null && qPlayScale != null && qPlayTrans != null)
+                {
+                    qPlay.IsHitTestVisible = true;
+                    Motion.AnimateOpacity(qPlay, 1.0, 140.0, MotionEase.Decelerate);
+                    Motion.AnimateProperty(qPlayTrans, TranslateTransform.XProperty, 0.0, 140.0, MotionEase.Decelerate);
+                    Motion.AnimateProperty(qPlayScale, ScaleTransform.ScaleXProperty, 1.0, 140.0, MotionEase.Decelerate);
+                    Motion.AnimateProperty(qPlayScale, ScaleTransform.ScaleYProperty, 1.0, 140.0, MotionEase.Decelerate);
+                }
             };
             tile.MouseLeave += (_, _) =>
             {
-                tile.Background = (Brush)Application.Current.Resources["BgRaised"];
-                tile.BorderBrush = (Brush)Application.Current.Resources["HairSubtle"];
-                if (qPlay != null) qPlay.Visibility = Visibility.Collapsed;
+                tile.Border("HairSubtle");
+                Motion.AnimateOpacity(tileHoverBg, 0.0, Motion.FastMs, MotionEase.Standard);
+                Motion.AnimateProperty(tileScale, ScaleTransform.ScaleXProperty, 1.0, 140.0, MotionEase.Decelerate);
+                Motion.AnimateProperty(tileScale, ScaleTransform.ScaleYProperty, 1.0, 140.0, MotionEase.Decelerate);
+                if (qPlay != null && qPlayScale != null && qPlayTrans != null)
+                {
+                    qPlay.IsHitTestVisible = false;
+                    Motion.AnimateOpacity(qPlay, 0.0, Motion.FastMs, MotionEase.Accelerate);
+                    Motion.AnimateProperty(qPlayTrans, TranslateTransform.XProperty, 4.0, Motion.FastMs, MotionEase.Accelerate);
+                    Motion.AnimateProperty(qPlayScale, ScaleTransform.ScaleXProperty, 0.90, Motion.FastMs, MotionEase.Accelerate);
+                    Motion.AnimateProperty(qPlayScale, ScaleTransform.ScaleYProperty, 0.90, Motion.FastMs, MotionEase.Accelerate);
+                }
             };
-            tile.MouseLeftButtonUp += (_, _) => onClick();
+            tile.MouseLeftButtonDown += (_, _) =>
+            {
+                Motion.AnimateProperty(tileScale, ScaleTransform.ScaleXProperty, 0.985, 80.0, MotionEase.Accelerate);
+                Motion.AnimateProperty(tileScale, ScaleTransform.ScaleYProperty, 0.985, 80.0, MotionEase.Accelerate);
+            };
+            tile.MouseLeftButtonUp += (_, _) =>
+            {
+                Motion.AnimateProperty(tileScale, ScaleTransform.ScaleXProperty, 1.0, 140.0, MotionEase.Decelerate);
+                Motion.AnimateProperty(tileScale, ScaleTransform.ScaleYProperty, 1.0, 140.0, MotionEase.Decelerate);
+                onClick();
+            };
             quickGrid.Children.Add(tile);
         }
 
@@ -409,7 +469,7 @@ public static class PagesPart1
             Content = root,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             PanningMode = PanningMode.VerticalOnly
-        };
+        }.EnableSmoothScroll();
     }
 
     private static async Task LoadHomeShelvesAsync(
@@ -1044,7 +1104,7 @@ public static class PagesPart1
 
         if (!string.IsNullOrEmpty(initialQuery)) _ = RunSearch(initialQuery);
         else RenderBrowseEmptyState();
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 
     public static UIElement BuildLibraryPage()
@@ -1413,7 +1473,7 @@ public static class PagesPart1
         root.Children.Add(contentHost);
         RenderLibTab();
 
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 
     public static UIElement BuildCollectionPage(AppRoute route)
@@ -1840,7 +1900,7 @@ public static class PagesPart1
             });
         }
 
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 
     public static UIElement BuildArtistPage(string artistId, string fallbackTitle)
@@ -2079,7 +2139,7 @@ public static class PagesPart1
             });
         });
 
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 
     private static void ExportPlaylistDialog(Playlist pl)

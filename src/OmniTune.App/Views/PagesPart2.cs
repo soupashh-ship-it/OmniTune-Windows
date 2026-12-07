@@ -199,24 +199,34 @@ public static class PagesPart2
             }
         }
 
+        var tabButtons = new List<(string Key, Button Btn)>();
+        void UpdateTabHighlight()
+        {
+            foreach (var (key, btn) in tabButtons)
+                btn.SetResourceReference(FrameworkElement.StyleProperty, key == activeView ? "PillPrimaryButton" : "PillSecondaryButton");
+        }
+
         foreach (var (key, lbl) in new[] { ("songs", "Songs"), ("albums", "Albums"), ("artists", "Artists"), ("folders", "Folders") })
         {
-            var tb = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 30, Content = lbl, Margin = new Thickness(0, 0, 8, 0) };
+            var tb = new Button { Height = 30, Content = lbl, Margin = new Thickness(0, 0, 8, 0) };
+            tabButtons.Add((key, tb));
             tb.Click += (_, _) =>
             {
                 activeView = key;
                 AppSettings.Current.LocalView = key;
                 AppSettings.Current.MarkDirty();
+                UpdateTabHighlight();
                 RenderView();
             };
             tabsStack.Children.Add(tb);
         }
+        UpdateTabHighlight();
         tabBar.Children.Add(tabsStack);
         root.Children.Add(tabBar);
         filterBox.TextChanged += (_, _) => RenderView();
         root.Children.Add(contentHost);
         RenderView();
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 
     public static UIElement BuildDownloadsPage()
@@ -398,7 +408,7 @@ public static class PagesPart2
         root.Children.Add(headerHost);
         root.Children.Add(bodyHost);
         Rebuild();
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 
     public static UIElement BuildRadioPage()
@@ -545,7 +555,7 @@ public static class PagesPart2
         countryCombo.SelectionChanged += (_, _) => { activeTab = "discover"; _ = LoadAsync(false); };
         searchBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { activeTab = "discover"; _ = LoadAsync(false); } };
         _ = LoadAsync(false);
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 
     public static UIElement BuildPodcastsPage()
@@ -754,7 +764,7 @@ public static class PagesPart2
         addRss.Click += (_, _) => { activeTab = "discover"; _ = RenderTabAsync(qBox.Text); };
         qBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { activeTab = "discover"; _ = RenderTabAsync(qBox.Text); } };
         _ = RenderTabAsync("");
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 
     public static UIElement BuildStatsPage()
@@ -1027,7 +1037,7 @@ public static class PagesPart2
         root.Children.Add(tabBar);
         root.Children.Add(bodyHost);
         Render();
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 
     public static UIElement BuildRuleListsPage()
@@ -1079,7 +1089,7 @@ public static class PagesPart2
             card.Child = dp;
             root.Children.Add(card);
         }
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 
     public static UIElement BuildSettingsPage() => SettingsPage.Build();

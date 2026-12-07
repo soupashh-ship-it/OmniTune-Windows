@@ -13,6 +13,7 @@ using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
 using NAudio.Wave;
 using OmniTune.App.Controls;
+using OmniTune.App.Theme;
 using OmniTune.Audio;
 using OmniTune.Core;
 using OmniTune.Core.Models;
@@ -905,7 +906,7 @@ public static class ExtraFeatures
         };
 
         RenderBlends();
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 
     public static UIElement BuildNewReleasesPage()
@@ -949,6 +950,6 @@ public static class ExtraFeatures
                     wrap.Children.Add(UiFactory.CreateMediaCard(it, PagesPart1.OpenCard, PagesPart1.PlayCard));
             });
         });
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 }

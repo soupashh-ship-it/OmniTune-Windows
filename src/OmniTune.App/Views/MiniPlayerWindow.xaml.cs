@@ -91,6 +91,7 @@ public partial class MiniPlayerWindow : Window
             TitleTxt.Text = t?.Name ?? "OmniTune";
             ArtistTxt.Text = t?.ArtistLine ?? "Ready to play";
             PlayIcon.IconName = p.Status == PlaybackStatus.Playing ? "pause" : "play";
+            SeekBar.SetPlaying(p.Status == PlaybackStatus.Playing);
 
             var img = MediaImage.Pick(t?.Album.Images, 250);
             if (img != null && Uri.TryCreate(img.Url, UriKind.RelativeOrAbsolute, out var uri))

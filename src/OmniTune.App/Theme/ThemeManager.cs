@@ -34,6 +34,7 @@ public sealed class ThemeManager
     public FontFamily MonoFont { get; private set; } = new("Consolas");
 
     public event Action? OnThemeChanged;
+    public event Action? OnAccentChanged;
 
     public void Initialize()
     {
@@ -85,11 +86,20 @@ public sealed class ThemeManager
         {
             "sharp" => 0.0,
             "round" => 8.0,
-            _ => 2.0
+            _ => 4.0
         };
+        double radArt = s.CornerStyle switch { "sharp" => 0.0, "round" => 6.0, _ => 3.0 };
+        double radBadge = s.CornerStyle switch { "sharp" => 0.0, "round" => 5.0, _ => 3.0 };
+        double radTile = s.CornerStyle switch { "sharp" => 0.0, "round" => 8.0, _ => 6.0 };
+        double radCard = s.CornerStyle switch { "sharp" => 0.0, "round" => 12.0, _ => 8.0 };
+        double radMenu = s.CornerStyle switch { "sharp" => 0.0, "round" => 10.0, _ => 6.0 };
+
         Application.Current.Resources["RadiusSurface"] = new CornerRadius(CornerRadiusSurface);
-        Application.Current.Resources["RadiusArt"] = new CornerRadius(CornerRadiusSurface);
-        Application.Current.Resources["RadiusBadge"] = new CornerRadius(CornerRadiusSurface);
+        Application.Current.Resources["RadiusArt"] = new CornerRadius(radArt);
+        Application.Current.Resources["RadiusBadge"] = new CornerRadius(radBadge);
+        Application.Current.Resources["RadiusTile"] = new CornerRadius(radTile);
+        Application.Current.Resources["RadiusCard"] = new CornerRadius(radCard);
+        Application.Current.Resources["RadiusMenu"] = new CornerRadius(radMenu);
         Application.Current.Resources["FontDisplay"] = string.IsNullOrWhiteSpace(s.UiFont)
             ? DisplayFont
             : new FontFamily(s.UiFont);
@@ -240,6 +250,7 @@ public sealed class ThemeManager
         SetBrush(r, "AccentTint12", a.Tint12);
         SetBrush(r, "AccentTint25", a.Tint25);
         SetBrush(r, "AccentHeaderWash", a.HeaderWash);
+        OnAccentChanged?.Invoke();
     }
 
     private static void SetBrush(ResourceDictionary r, string key, RgbaColor c)

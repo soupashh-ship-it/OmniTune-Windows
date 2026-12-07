@@ -32,12 +32,15 @@ public partial class MainWindow : Window
     private MiniPlayerWindow? _miniWindow;
     private bool _sidebarCollapsed;
     private bool _moreNavOpen;
+    private int _routeAnimGen;
+    private int _toastAnimGen;
     private string _activeRightPanel = "";
     private string _activeNpTab = "lyrics";
     private int _lastScrolledLyricIndex = -1;
     private Action? _pendingToastUndo;
     private DispatcherTimer? _toastTimer;
     private DispatcherTimer? _sleepTimer;
+    private bool _isScreenshotMode;
 
     private readonly List<(string Label, Action Run)> _paletteCommands = [];
 
@@ -76,9 +79,16 @@ public partial class MainWindow : Window
             GrainOverlay.Visibility = AppSettings.Current.Grain ? Visibility.Visible : Visibility.Collapsed;
             ThemeManager.ApplyWindowChromeAttributes(this, ThemeManager.Instance.CurrentPalette.IsLight, AppSettings.Current.MicaBackdrop);
             HighlightActiveNav(AppController.Current.CurrentRoute.Kind);
+            SyncPlayerBar();
+            SyncAccountBadge();
+            SettingsPage.NotifyExternalSync();
         });
 
-        AppController.Current.OnRouteChanged += route => Dispatcher.InvokeAsync(() => RenderRoute(route));
+        AppController.Current.OnRouteChanged += route => Dispatcher.InvokeAsync(() =>
+        {
+            try { RenderRoute(route); }
+            catch (Exception ex) { AppLogger.Error("UI", $"RenderRoute({route.Kind}) failed", ex); }
+        });
         AppController.Current.OnToast += ShowToast;
         AppController.Current.OnLyricsUpdated += () => Dispatcher.InvokeAsync(RebuildNowPlayingRightTab);
         AppController.Current.OnPodcastExtrasUpdated += () => Dispatcher.InvokeAsync(() => { SyncPlayerBar(); RebuildNowPlayingRightTab(); });
@@ -163,7 +173,7 @@ public partial class MainWindow : Window
         BtnForward.IsEnabled = AppController.Current.CanGoForward;
         HighlightActiveNav(route.Kind);
 
-        PageHost.Content = route.Kind switch
+        var nextContent = route.Kind switch
         {
             RouteKind.Home => PagesPart1.BuildHomePage(),
             RouteKind.Search => PagesPart1.BuildSearchPage(route.Id),
@@ -181,22 +191,47 @@ public partial class MainWindow : Window
             RouteKind.Settings => SettingsPage.Build(),
             _ => PagesPart1.BuildHomePage()
         };
+
+        var oldContent = PageHost.Content;
+        int gen = ++_routeAnimGen;
+        PrevPageHost.Content = null;
+        PrevPageHost.Visibility = Visibility.Collapsed;
+
+        if (oldContent == null || !Motion.ArePageTransitionsEnabled || !IsLoaded)
+        {
+            PageHost.Content = nextContent;
+            Motion.SlideFadeIn(PageHost, 0, 0, 1.0, Motion.ArePageTransitionsEnabled && IsLoaded ? Motion.PageReplaceMs : 0);
+            return;
+        }
+
+        var dir = AppController.Current.LastNavigation;
+        double inX = dir == RouteNavDirection.Back ? -24.0 : dir == RouteNavDirection.Replace ? 0.0 : 24.0;
+        double outX = dir == RouteNavDirection.Back ? 14.0 : dir == RouteNavDirection.Replace ? 0.0 : -14.0;
+        double dur = dir == RouteNavDirection.Replace ? Motion.PageReplaceMs : Motion.PageSlideMs;
+
+        PageHost.Content = null;
+        PrevPageHost.Opacity = 1.0;
+        PrevPageHost.Content = oldContent;
+        PrevPageHost.Visibility = Visibility.Visible;
+        PageHost.Content = nextContent;
+
+        Motion.SlideFadeOut(PrevPageHost, outX, 0, 1.0, Math.Round(dur * 0.55), MotionEase.Accelerate, true, () =>
+        {
+            if (gen == _routeAnimGen)
+                PrevPageHost.Content = null;
+        });
+        Motion.SlideFadeIn(PageHost, inX, dir == RouteNavDirection.Replace ? 4.0 : 0.0, 1.0, dur, MotionEase.Decelerate);
     }
 
     private void HighlightActiveNav(RouteKind kind)
     {
-        var activeBg = ResBrush("OverlaySelected");
-        var transparent = Brushes.Transparent;
-        var fgPrim = ResBrush("FgPrimary");
-        var fgSec = ResBrush("FgSecondary");
-        var acc = ResBrush("AccentBase");
-
         void StyleNav(Button b, SvgIcon? ic, TextBlock lbl, bool active)
         {
-            b.Background = active ? activeBg : transparent;
-            lbl.Foreground = active ? fgPrim : fgSec;
+            if (active) b.Bg("OverlaySelected");
+            else b.Background = Brushes.Transparent;
+            lbl.Fg(active ? "FgPrimary" : "FgSecondary");
             lbl.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
-            if (ic != null) ic.Tint = active ? acc : fgSec;
+            ic?.Tint(active ? "AccentBase" : "FgSecondary");
         }
 
         StyleNav(NavHome, IconHome, LblHome, kind == RouteKind.Home);
@@ -204,20 +239,24 @@ public partial class MainWindow : Window
         StyleNav(NavLibrary, IconLibrary, LblLibrary, kind is RouteKind.Library or RouteKind.Liked or RouteKind.Playlist);
         StyleNav(NavSettings, IconSettings, LblSettings, kind == RouteKind.Settings);
 
-        NavDownloads.Background = kind == RouteKind.Downloads ? activeBg : transparent;
-        NavLocalFiles.Background = kind == RouteKind.LocalFiles ? activeBg : transparent;
-        NavRadio.Background = kind == RouteKind.Radio ? activeBg : transparent;
-        NavPodcasts.Background = kind == RouteKind.Podcasts ? activeBg : transparent;
-        NavNewReleases.Background = kind == RouteKind.NewReleases ? activeBg : transparent;
-        NavStats.Background = kind == RouteKind.Stats ? activeBg : transparent;
-        NavBlend.Background = kind == RouteKind.Blend ? activeBg : transparent;
-        NavRuleLists.Background = kind == RouteKind.RuleLists ? activeBg : transparent;
+        StyleNav(NavDownloads, IconDownloads, LblDownloads, kind == RouteKind.Downloads);
+        StyleNav(NavLocalFiles, IconLocal, LblLocal, kind == RouteKind.LocalFiles);
+        StyleNav(NavRadio, IconRadio, LblRadio, kind == RouteKind.Radio);
+        StyleNav(NavPodcasts, IconPodcasts, LblPodcasts, kind == RouteKind.Podcasts);
+        StyleNav(NavNewReleases, IconReleases, LblReleases, kind == RouteKind.NewReleases);
+        StyleNav(NavStats, IconStats, LblStats, kind == RouteKind.Stats);
+        StyleNav(NavBlend, IconBlend, LblBlend, kind == RouteKind.Blend);
+        StyleNav(NavRuleLists, IconRules, LblRules, kind == RouteKind.RuleLists);
     }
 
     private void SyncPlayerBar()
     {
         var p = AppController.Current.Player;
         var t = p.CurrentTrack;
+        bool isPlaying = p.Status == PlaybackStatus.Playing;
+
+        BarSeek.SetPlaying(isPlaying);
+        NpSeek.SetPlaying(isPlaying);
 
         BarLeftCluster.Visibility = t == null ? Visibility.Hidden : Visibility.Visible;
         BarTitle.Text = t?.Name ?? "";
@@ -239,17 +278,18 @@ public partial class MainWindow : Window
             ? "NOW PLAYING"
             : $"NOW PLAYING · {p.ActiveQueue.Context.Name.ToUpperInvariant()}";
 
-        var playIcon = p.Status == PlaybackStatus.Playing ? "pause" : "play";
+        var playIcon = isPlaying ? "pause" : "play";
         IconPlayPause.IconName = playIcon;
         IconNpPlayPause.IconName = playIcon;
-        IconShuffle.Tint = p.Shuffle ? ResBrush("AccentBase") : ResBrush("FgSecondary");
+        IconShuffle.Tint(p.Shuffle ? "AccentBase" : "FgSecondary");
         IconShuffle.ToolTip = p.IsSmartShuffle ? "Smart Shuffle (On — click to turn off)" : (p.Shuffle ? "Shuffle (On — click for Smart Shuffle)" : "Shuffle (Off)");
-        IconRepeat.Tint = p.Repeat != RepeatMode.Off ? ResBrush("AccentBase") : ResBrush("FgSecondary");
+        IconRepeat.Tint(p.Repeat != RepeatMode.Off ? "AccentBase" : "FgSecondary");
         NpSpeedTxt.Text = $"{p.Speed:0.0}×";
 
         bool liked = t != null && AppController.Current.IsTrackLiked(t);
         IconBarLike.IconName = IconNpLike.IconName = liked ? "heart-filled" : "heart";
-        IconBarLike.Tint = IconNpLike.Tint = liked ? ResBrush("AccentBase") : ResBrush("FgSecondary");
+        IconBarLike.Tint(liked ? "AccentBase" : "FgSecondary");
+        IconNpLike.Tint(liked ? "AccentBase" : "FgSecondary");
 
         var img = MediaImage.Pick(t?.Album.Images, 400);
         if (img != null && Uri.TryCreate(img.Url, UriKind.RelativeOrAbsolute, out var uri))
@@ -281,7 +321,7 @@ public partial class MainWindow : Window
 
         bool priv = AppController.Current.Analytics.IsPrivateSessionActive();
         TxtPrivateBadge.Visibility = priv ? Visibility.Visible : Visibility.Collapsed;
-        TxtPrivateBadge.Foreground = ResBrush("AccentBase");
+        TxtPrivateBadge.Fg("AccentBase");
     }
 
     private void RefreshSidebarPlaylists()
@@ -295,22 +335,19 @@ public partial class MainWindow : Window
             var cntTxt = new TextBlock
             {
                 Text = count.ToString(),
-                FontFamily = ResFont("FontMono"),
                 FontSize = 11,
-                Foreground = ResBrush("FgTertiary"),
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(8, 0, 0, 0)
-            };
+            }.Font("FontMono").Fg("FgTertiary");
             DockPanel.SetDock(cntTxt, Dock.Right);
             dp.Children.Add(cntTxt);
             dp.Children.Add(new TextBlock
             {
                 Text = name,
                 FontSize = 13,
-                Foreground = ResBrush("FgSecondary"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            }.Fg("FgSecondary"));
             btn.Content = dp;
             btn.AllowDrop = true;
             btn.DragOver += (_, e) =>
@@ -318,7 +355,7 @@ public partial class MainWindow : Window
                 if (e.Data.GetDataPresent("OmniTuneTrack"))
                 {
                     e.Effects = DragDropEffects.Copy;
-                    btn.Background = ResBrush("AccentTint12");
+                    btn.Bg("AccentTint12");
                 }
                 else e.Effects = DragDropEffects.None;
                 e.Handled = true;
@@ -366,12 +403,10 @@ public partial class MainWindow : Window
             SidebarPlaylistsStack.Children.Add(new TextBlock
             {
                 Text = "SPOTIFY LIBRARY",
-                FontFamily = ResFont("FontMono"),
                 FontSize = 10,
                 FontWeight = FontWeights.Bold,
-                Foreground = ResBrush("FgTertiary"),
                 Margin = new Thickness(10, 12, 10, 4)
-            });
+            }.Font("FontMono").Fg("FgTertiary"));
             AddRow("Spotify Liked Songs", snap.LikedIds.Count, RouteKind.Playlist, SpotifyApiClient.LikedSongsUri);
 
             var rows = SpotifyPlaylistTreeBuilder.BuildTreeRows(
@@ -390,11 +425,9 @@ public partial class MainWindow : Window
                     var fCnt = new TextBlock
                     {
                         Text = f.PlaylistCount.ToString(),
-                        FontFamily = ResFont("FontMono"),
                         FontSize = 11,
-                        Foreground = ResBrush("FgTertiary"),
                         VerticalAlignment = VerticalAlignment.Center
-                    };
+                    }.Font("FontMono").Fg("FgTertiary");
                     DockPanel.SetDock(fCnt, Dock.Right);
                     fDp.Children.Add(fCnt);
                     fDp.Children.Add(new TextBlock
@@ -402,10 +435,9 @@ public partial class MainWindow : Window
                         Text = $"{(exp ? "▾" : "▸")} {f.Name}",
                         FontSize = 13,
                         FontWeight = FontWeights.SemiBold,
-                        Foreground = ResBrush("FgPrimary"),
                         TextTrimming = TextTrimming.CharacterEllipsis,
                         VerticalAlignment = VerticalAlignment.Center
-                    });
+                    }.Fg("FgPrimary"));
                     fBtn.Content = fDp;
                     fBtn.Click += (_, _) =>
                     {
@@ -424,22 +456,19 @@ public partial class MainWindow : Window
                     var sCnt = new TextBlock
                     {
                         Text = sp.TotalTracks > 0 ? sp.TotalTracks.ToString() : "",
-                        FontFamily = ResFont("FontMono"),
                         FontSize = 11,
-                        Foreground = ResBrush("FgTertiary"),
                         VerticalAlignment = VerticalAlignment.Center,
                         Margin = new Thickness(8, 0, 0, 0)
-                    };
+                    }.Font("FontMono").Fg("FgTertiary");
                     DockPanel.SetDock(sCnt, Dock.Right);
                     sDp.Children.Add(sCnt);
                     sDp.Children.Add(new TextBlock
                     {
                         Text = sp.Name,
                         FontSize = 13,
-                        Foreground = ResBrush("FgSecondary"),
                         TextTrimming = TextTrimming.CharacterEllipsis,
                         VerticalAlignment = VerticalAlignment.Center
-                    });
+                    }.Fg("FgSecondary"));
                     sBtn.Content = sDp;
                     sBtn.Click += (_, _) => AppController.Current.Navigate(RouteKind.Playlist, sp.Id, sp.Name);
                     sBtn.Drop += async (_, e) =>
@@ -461,9 +490,9 @@ public partial class MainWindow : Window
     {
         NpLyricsStack.Children.Clear();
         NpLyricsTools.Visibility = _activeNpTab == "lyrics" ? Visibility.Visible : Visibility.Collapsed;
-        TabBtnLyrics.Foreground = _activeNpTab == "lyrics" ? ResBrush("FgPrimary") : ResBrush("FgTertiary");
-        TabBtnQueue.Foreground = _activeNpTab == "queue" ? ResBrush("FgPrimary") : ResBrush("FgTertiary");
-        TabBtnAbout.Foreground = _activeNpTab == "about" ? ResBrush("FgPrimary") : ResBrush("FgTertiary");
+        TabBtnLyrics.Fg(_activeNpTab == "lyrics" ? "FgPrimary" : "FgTertiary");
+        TabBtnQueue.Fg(_activeNpTab == "queue" ? "FgPrimary" : "FgTertiary");
+        TabBtnAbout.Fg(_activeNpTab == "about" ? "FgPrimary" : "FgTertiary");
 
         if (_activeNpTab == "queue")
         {
@@ -478,13 +507,13 @@ public partial class MainWindow : Window
                 {
                     Padding = new Thickness(12, 8, 12, 8),
                     Margin = new Thickness(0, 0, 0, 4),
-                    Background = isNow ? ResBrush("AccentTint12") : Brushes.Transparent,
-                    CornerRadius = new CornerRadius(4),
                     Cursor = Cursors.Hand
-                };
+                }.Radius("RadiusSurface");
+                if (isNow) b.Bg("AccentTint12");
+                else b.Background = Brushes.Transparent;
                 var sp = new StackPanel();
-                sp.Children.Add(new TextBlock { Text = (isNow ? "▶ " : "") + tr.Name, FontWeight = FontWeights.Bold, FontSize = 14, Foreground = isNow ? ResBrush("AccentBase") : ResBrush("FgPrimary") });
-                sp.Children.Add(new TextBlock { Text = tr.ArtistLine, FontSize = 12, Foreground = ResBrush("FgSecondary") });
+                sp.Children.Add(new TextBlock { Text = (isNow ? "▶ " : "") + tr.Name, FontWeight = FontWeights.Bold, FontSize = 14 }.Fg(isNow ? "AccentBase" : "FgPrimary"));
+                sp.Children.Add(new TextBlock { Text = tr.ArtistLine, FontSize = 12 }.Fg("FgSecondary"));
                 b.Child = sp;
                 b.MouseLeftButtonUp += (_, _) => p.JumpTo(idx);
                 NpLyricsStack.Children.Add(b);
@@ -498,7 +527,7 @@ public partial class MainWindow : Window
             var m = AppController.Current.Player.CurrentMatch;
             NpLyricsStack.Children.Add(UiFactory.MonoLabel("TRACK CREDITS & SOURCE"));
             NpLyricsStack.Children.Add(new TextBlock { Text = tr?.Name ?? "No track playing", FontSize = 24, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 8, 0, 4) });
-            NpLyricsStack.Children.Add(new TextBlock { Text = $"Artist(s): {tr?.ArtistLine ?? "—"}\nAlbum: {tr?.Album.Name ?? "—"}\nSource: {m?.Title ?? tr?.VideoId ?? (tr?.IsRadio == true ? "Internet Radio" : tr?.IsPodcast == true ? "Podcast RSS" : "Local / Direct")}\nAuthor/Channel: {m?.Author ?? "—"}\nAudio Output: {AppController.Current.Engine.OutputInfo}", FontSize = 14, LineHeight = 24, Foreground = ResBrush("FgSecondary"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 16) });
+            NpLyricsStack.Children.Add(new TextBlock { Text = $"Artist(s): {tr?.ArtistLine ?? "—"}\nAlbum: {tr?.Album.Name ?? "—"}\nSource: {m?.Title ?? tr?.VideoId ?? (tr?.IsRadio == true ? "Internet Radio" : tr?.IsPodcast == true ? "Podcast RSS" : "Local / Direct")}\nAuthor/Channel: {m?.Author ?? "—"}\nAudio Output: {AppController.Current.Engine.OutputInfo}", FontSize = 14, LineHeight = 24, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 16) }.Fg("FgSecondary"));
 
             if (tr?.IsPodcast == true && AppController.Current.ActivePodcastChapters.Count > 0)
             {
@@ -524,7 +553,7 @@ public partial class MainWindow : Window
                 foreach (var (atUnix, heardTitle) in AppController.Current.Radio.HeardTitles)
                 {
                     var ts = DateTimeOffset.FromUnixTimeSeconds(atUnix).LocalDateTime.ToString("HH:mm");
-                    NpLyricsStack.Children.Add(new TextBlock { Text = $"{ts}  ·  {heardTitle}", FontSize = 13, Foreground = ResBrush("FgSecondary"), Margin = new Thickness(0, 4, 0, 2) });
+                    NpLyricsStack.Children.Add(new TextBlock { Text = $"{ts}  ·  {heardTitle}", FontSize = 13, Margin = new Thickness(0, 4, 0, 2) }.Fg("FgSecondary"));
                 }
             }
             return;
@@ -534,11 +563,11 @@ public partial class MainWindow : Window
         var lyr = AppController.Current.ActiveLyrics;
         var trans = AppController.Current.ActiveLyricsTranslation;
         TxtLyricsOffset.Text = lyr != null ? $"{lyr.OffsetMs / 1000.0:+0.0;-0.0;0.0}s" : "0.0s";
-        BtnLyricsTranslate.Foreground = AppSettings.Current.LyricsTranslate ? ResBrush("AccentBase") : ResBrush("FgSecondary");
-        BtnLyricsRomanize.Foreground = AppSettings.Current.LyricsRomanize ? ResBrush("AccentBase") : ResBrush("FgSecondary");
+        BtnLyricsTranslate.Fg(AppSettings.Current.LyricsTranslate ? "AccentBase" : "FgSecondary");
+        BtnLyricsRomanize.Fg(AppSettings.Current.LyricsRomanize ? "AccentBase" : "FgSecondary");
         if (lyr == null)
         {
-            NpLyricsStack.Children.Add(new TextBlock { Text = "No lyrics found for this track.", FontSize = 24, Foreground = ResBrush("FgTertiary"), Margin = new Thickness(0, 48, 0, 14) });
+            NpLyricsStack.Children.Add(new TextBlock { Text = "No lyrics found for this track.", FontSize = 24, Margin = new Thickness(0, 48, 0, 14) }.Fg("FgTertiary"));
             if (trCur != null && !trCur.IsRadio && !trCur.IsPodcast)
             {
                 var emptyRow = new StackPanel { Orientation = Orientation.Horizontal };
@@ -554,7 +583,7 @@ public partial class MainWindow : Window
         }
         if (lyr.Instrumental)
         {
-            NpLyricsStack.Children.Add(new TextBlock { Text = "♪ Instrumental ♪", FontSize = 32, FontWeight = FontWeights.Bold, Foreground = ResBrush("AccentBase"), Margin = new Thickness(0, 60, 0, 0) });
+            NpLyricsStack.Children.Add(new TextBlock { Text = "♪ Instrumental ♪", FontSize = 32, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 60, 0, 0) }.Fg("AccentBase"));
             return;
         }
         bool isDuet = lyr.IsDuet;
@@ -578,11 +607,9 @@ public partial class MainWindow : Window
             NpLyricsStack.Children.Add(new TextBlock
             {
                 Text = $"SOURCE · {LyricsWordSources.SourceLabel(lyr.Source)}{(wordSynced ? " · WORD-SYNCED" : "")}",
-                FontFamily = ResFont("FontMono"),
                 FontSize = 10.5,
-                Foreground = ResBrush("FgTertiary"),
                 Margin = new Thickness(0, 18, 0, 0)
-            });
+            }.Font("FontMono").Fg("FgTertiary"));
         }
     }
 
@@ -596,19 +623,22 @@ public partial class MainWindow : Window
 
     private void OpenRightPanel(string kind, string title)
     {
-        if (_activeRightPanel == kind && SidePanelCol.Width.Value > 0)
+        bool alreadyOpen = SidePanelCol.Width.Value > 10;
+        if (_activeRightPanel == kind && alreadyOpen)
         {
             OnCloseRightPanel(this, new RoutedEventArgs());
             return;
         }
         _activeRightPanel = kind;
         RightPanelTitle.Text = title;
-        SidePanelCol.Width = new GridLength(320);
 
         if (kind == "queue") RebuildQueuePanel();
         else if (kind == "jam") RebuildJamPanel();
         else if (kind == "cast") RebuildCastPanel();
         else if (kind == "friends") RebuildFriendsPanel();
+
+        Motion.AnimateColumnWidth(SidePanelCol, 320.0, Motion.MediumMs, MotionEase.Decelerate);
+        Motion.SlideFadeIn(RightPanelContent, alreadyOpen ? 0.0 : 20.0, 0.0, 1.0, Motion.MediumMs, MotionEase.Decelerate);
     }
 
     private void RebuildFriendsPanel()
@@ -619,12 +649,11 @@ public partial class MainWindow : Window
             RightPanelContent.Children.Add(new TextBlock
             {
                 Text = "Connect a Spotify account to view live Friend Activity.",
-                Foreground = ResBrush("FgSecondary"),
                 TextWrapping = TextWrapping.Wrap
-            });
+            }.Fg("FgSecondary"));
             return;
         }
-        var statusTxt = new TextBlock { Text = "Loading Friend Activity...", Foreground = ResBrush("FgSecondary"), Margin = new Thickness(0, 0, 0, 10) };
+        var statusTxt = new TextBlock { Text = "Loading Friend Activity...", Margin = new Thickness(0, 0, 0, 10) }.Fg("FgSecondary");
         RightPanelContent.Children.Add(statusTxt);
         _ = Task.Run(async () =>
         {
@@ -637,9 +666,8 @@ public partial class MainWindow : Window
                     RightPanelContent.Children.Add(new TextBlock
                     {
                         Text = "No friend activity visible right now.",
-                        Foreground = ResBrush("FgSecondary"),
                         TextWrapping = TextWrapping.Wrap
-                    });
+                    }.Fg("FgSecondary"));
                     return;
                 }
                 foreach (var fa in friends)
@@ -648,36 +676,32 @@ public partial class MainWindow : Window
                     {
                         Padding = new Thickness(10),
                         Margin = new Thickness(0, 0, 0, 8),
-                        Background = ResBrush("BgRaised"),
                         CornerRadius = new CornerRadius(6),
                         Cursor = Cursors.Hand
-                    };
+                    }.Bg("BgRaised");
                     var sp = new StackPanel();
                     sp.Children.Add(new TextBlock
                     {
                         Text = fa.UserName,
                         FontWeight = FontWeights.SemiBold,
-                        FontSize = 13,
-                        Foreground = ResBrush("FgPrimary")
-                    });
+                        FontSize = 13
+                    }.Fg("FgPrimary"));
                     sp.Children.Add(new TextBlock
                     {
                         Text = $"{fa.Track.Name} · {fa.Track.ArtistLine}",
                         FontSize = 12,
-                        Foreground = ResBrush("FgSecondary"),
                         TextTrimming = TextTrimming.CharacterEllipsis,
                         Margin = new Thickness(0, 2, 0, 0)
-                    });
+                    }.Fg("FgSecondary"));
                     if (!string.IsNullOrEmpty(fa.ContextName))
                     {
                         sp.Children.Add(new TextBlock
                         {
                             Text = fa.ContextName,
                             FontSize = 11,
-                            Foreground = ResBrush("FgTertiary"),
                             TextTrimming = TextTrimming.CharacterEllipsis,
                             Margin = new Thickness(0, 2, 0, 0)
-                        });
+                        }.Fg("FgTertiary"));
                     }
                     card.Child = sp;
                     card.MouseLeftButtonUp += (_, _) =>
@@ -778,20 +802,19 @@ public partial class MainWindow : Window
             {
                 Padding = new Thickness(8, 6, 8, 6),
                 Margin = new Thickness(0, 0, 0, 4),
-                Background = isNow ? ResBrush("AccentTint12") : Brushes.Transparent,
-                CornerRadius = ResCorner("RadiusSurface"),
                 Cursor = Cursors.Hand
-            };
+            }.Radius("RadiusSurface");
+            if (isNow) b.Bg("AccentTint12");
+            else b.Background = Brushes.Transparent;
             var sp = new StackPanel();
             sp.Children.Add(new TextBlock
             {
                 Text = (isNow ? "▶ " : "") + tr.Name + (string.IsNullOrEmpty(tr.AddedBy) ? "" : $"  [+{tr.AddedBy.ToUpperInvariant()}]"),
                 FontWeight = isNow ? FontWeights.Bold : FontWeights.SemiBold,
                 FontSize = 13,
-                Foreground = isNow ? ResBrush("AccentBase") : ResBrush("FgPrimary"),
                 TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            sp.Children.Add(new TextBlock { Text = tr.ArtistLine, FontSize = 11, Foreground = ResBrush("FgSecondary"), TextTrimming = TextTrimming.CharacterEllipsis });
+            }.Fg(isNow ? "AccentBase" : "FgPrimary"));
+            sp.Children.Add(new TextBlock { Text = tr.ArtistLine, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis }.Fg("FgSecondary"));
             b.Child = sp;
             b.MouseLeftButtonUp += (_, _) => p.JumpTo(orderIndex);
             RightPanelContent.Children.Add(b);
@@ -808,9 +831,8 @@ public partial class MainWindow : Window
             Text = "Encrypted Listen Together (AES-256-GCM over MQTT). Friends hear the exact beat with zero server accounts.",
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
-            Foreground = ResBrush("FgSecondary"),
             Margin = new Thickness(0, 0, 0, 14)
-        });
+        }.Fg("FgSecondary"));
 
         if (!jam.IsActive)
         {
@@ -844,21 +866,18 @@ public partial class MainWindow : Window
             RightPanelContent.Children.Add(new TextBlock
             {
                 Text = $"ROOM {jam.RoomCode} · {(jam.IsHost ? "HOST" : "GUEST")} · {jam.ActiveBroker}",
-                FontFamily = ResFont("FontMono"),
                 FontSize = 12,
                 FontWeight = FontWeights.Bold,
-                Foreground = ResBrush("AccentBase"),
                 Margin = new Thickness(0, 0, 0, 6)
-            });
+            }.Font("FontMono").Fg("AccentBase"));
             if (!jam.IsHost && !string.IsNullOrEmpty(jam.SyncStatusText))
             {
                 RightPanelContent.Children.Add(new TextBlock
                 {
                     Text = jam.SyncStatusText,
                     FontSize = 11.5,
-                    Foreground = ResBrush(jam.IsSyncAligned ? "FgPrimary" : "FgSecondary"),
                     Margin = new Thickness(0, 0, 0, 10)
-                });
+                }.Fg(jam.IsSyncAligned ? "FgPrimary" : "FgSecondary"));
             }
 
             if (jam.IsHost)
@@ -883,9 +902,8 @@ public partial class MainWindow : Window
                 {
                     Content = "Guests can control playback",
                     IsChecked = jam.GuestsCanControl,
-                    Foreground = ResBrush("FgPrimary"),
                     Margin = new Thickness(0, 2, 0, 12)
-                };
+                }.Fg("FgPrimary");
                 ctrlCb.Checked += (_, _) => jam.SetGuestsControl(true);
                 ctrlCb.Unchecked += (_, _) => jam.SetGuestsControl(false);
                 RightPanelContent.Children.Add(ctrlCb);
@@ -895,11 +913,9 @@ public partial class MainWindow : Window
             RightPanelContent.Children.Add(new TextBlock
             {
                 Text = $"LISTENERS ({membersSnap.Count(m => m.Online)})",
-                FontFamily = ResFont("FontMono"),
                 FontSize = 11,
-                Foreground = ResBrush("FgTertiary"),
                 Margin = new Thickness(0, 0, 0, 6)
-            });
+            }.Font("FontMono").Fg("FgTertiary"));
 
             foreach (var m in membersSnap)
             {
@@ -916,9 +932,8 @@ public partial class MainWindow : Window
                 {
                     Text = $"{(m.Online ? "●" : "○")} {m.Name}" + (m.Host ? " (Host)" : ""),
                     FontSize = 13,
-                    Foreground = ResBrush(m.Online ? "FgPrimary" : "FgTertiary"),
                     VerticalAlignment = VerticalAlignment.Center
-                });
+                }.Fg(m.Online ? "FgPrimary" : "FgTertiary"));
                 RightPanelContent.Children.Add(row);
             }
 
@@ -938,18 +953,16 @@ public partial class MainWindow : Window
             RightPanelContent.Children.Add(new TextBlock
             {
                 Text = $"CONNECTED TO {cast.ActiveDevice.KindDisplay.ToUpperInvariant()}",
-                FontFamily = ResFont("FontMono"),
                 FontSize = 11,
-                Foreground = ResBrush("AccentBase"),
                 Margin = new Thickness(0, 0, 0, 4)
-            });
+            }.Font("FontMono").Fg("AccentBase"));
             RightPanelContent.Children.Add(new TextBlock
             {
                 Text = cast.ActiveDevice.Name,
                 FontSize = 18,
                 FontWeight = FontWeights.Bold,
                 Margin = new Thickness(0, 0, 0, 10)
-            });
+            }.Fg("FgPrimary"));
 
             var ctrlRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
             var ppBtn = new Button
@@ -973,17 +986,22 @@ public partial class MainWindow : Window
             ctrlRow.Children.Add(hereBtn);
             RightPanelContent.Children.Add(ctrlRow);
 
-            RightPanelContent.Children.Add(new TextBlock { Text = $"Device Volume ({cast.Status.VolumePercent}%)", FontSize = 12, Foreground = ResBrush("FgSecondary") });
+            var devVolLabel = new TextBlock { Text = $"Device Volume ({cast.Status.VolumePercent}%)", FontSize = 12 }.Fg("FgSecondary");
+            RightPanelContent.Children.Add(devVolLabel);
             var volSl = new Slider { Minimum = 0, Maximum = 100, Value = cast.Status.VolumePercent, Margin = new Thickness(0, 4, 0, 14) };
-            volSl.ValueChanged += async (_, e) => await cast.SetVolumeAsync((int)e.NewValue);
+            volSl.ValueChanged += async (_, e) =>
+            {
+                devVolLabel.Text = $"Device Volume ({(int)e.NewValue}%)";
+                await cast.SetVolumeAsync((int)e.NewValue);
+            };
             RightPanelContent.Children.Add(volSl);
         }
         else
         {
-            RightPanelContent.Children.Add(new TextBlock { Text = "This Computer (Active)", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 10) });
+            RightPanelContent.Children.Add(new TextBlock { Text = "This Computer (Active)", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 10) }.Fg("FgPrimary"));
         }
 
-        RightPanelContent.Children.Add(new TextBlock { Text = "Scanning LAN for Chromecast, Sonos & DLNA...", FontSize = 12, Foreground = ResBrush("FgSecondary"), Margin = new Thickness(0, 0, 0, 8) });
+        RightPanelContent.Children.Add(new TextBlock { Text = "Scanning LAN for Chromecast, Sonos & DLNA...", FontSize = 12, Margin = new Thickness(0, 0, 0, 8) }.Fg("FgSecondary"));
         var devs = await AppController.Current.Cast.DiscoverAsync();
         await Dispatcher.InvokeAsync(() =>
         {
@@ -997,7 +1015,7 @@ public partial class MainWindow : Window
 
             if (devs.Count == 0)
             {
-                RightPanelContent.Children.Add(new TextBlock { Text = "No Chromecast, Sonos, or DLNA renderers found.", FontSize = 12, Foreground = ResBrush("FgTertiary") });
+                RightPanelContent.Children.Add(new TextBlock { Text = "No Chromecast, Sonos, or DLNA renderers found.", FontSize = 12 }.Fg("FgTertiary"));
                 return;
             }
             foreach (var d in devs)
@@ -1040,14 +1058,27 @@ public partial class MainWindow : Window
     private void ShowToast(string msg, bool isError, Action? undo)
     {
         TxtToast.Text = msg;
-        ToastBorder.BorderBrush = isError ? ResBrush("StatusError") : ResBrush("HairStrong");
+        ToastBorder.Border(isError ? "StatusError" : "HairStrong");
+        ToastProgressFill.Bg(isError ? "StatusError" : "AccentBase");
         _pendingToastUndo = undo;
         BtnToastUndo.Visibility = undo != null ? Visibility.Visible : Visibility.Collapsed;
-        ToastBorder.Visibility = Visibility.Visible;
+
+        int gen = ++_toastAnimGen;
+        Motion.SlideFadeIn(ToastBorder, 0, 22, 1.0, Motion.MediumMs, MotionEase.Decelerate);
+
+        if (!Motion.IsReduced)
+            Motion.AnimateProperty(ToastProgressFill, FrameworkElement.WidthProperty, 360.0, 0.0, 4000.0, MotionEase.Linear);
+        else
+            ToastProgressFill.Width = 0;
 
         _toastTimer?.Stop();
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
-        _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); ToastBorder.Visibility = Visibility.Collapsed; };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer.Stop();
+            if (gen == _toastAnimGen)
+                Motion.SlideFadeOut(ToastBorder, 0, 12, 1.0, Motion.NormalMs, MotionEase.Accelerate);
+        };
         _toastTimer.Start();
     }
 
@@ -1075,7 +1106,7 @@ public partial class MainWindow : Window
         _paletteCommands.Add(("Lyrics Synchronizer Studio", () => OnLyricsTapSync(this, new RoutedEventArgs())));
         _paletteCommands.Add(("Toggle Visualizer (V)", () => OnToggleVisualizer(this, new RoutedEventArgs())));
         _paletteCommands.Add(("Open Mini Player", () => OnOpenMiniPlayer(this, new RoutedEventArgs())));
-        _paletteCommands.Add(("Connect Spotify Account", () => ConnectOverlay.Visibility = Visibility.Visible));
+        _paletteCommands.Add(("Connect Spotify Account", () => Motion.SlideFadeIn(ConnectOverlay, 0, 0, 1.0, Motion.MediumMs, MotionEase.Decelerate)));
         _paletteCommands.Add(("Friend Activity (Spotify)", () => OpenRightPanel("friends", "Friend Activity")));
         _paletteCommands.Add(("Share Lyrics Card", () => OnLyricsShareCard(this, new RoutedEventArgs())));
         _paletteCommands.Add(("Toggle Private Session", () => OnTogglePrivateSession(this, new RoutedEventArgs())));
@@ -1095,25 +1126,102 @@ public partial class MainWindow : Window
         _sidebarCollapsed = !_sidebarCollapsed;
         AppSettings.Current.SidebarCollapsed = _sidebarCollapsed;
         AppSettings.Current.MarkDirty();
-        ApplySidebarVisualState();
+        ApplySidebarVisualState(animate: true);
     }
 
-    private void ApplySidebarVisualState()
+    private void SetSidebarLabelsOpacityAndVis(bool collapsed, bool animate)
     {
-        SidebarCol.Width = new GridLength(_sidebarCollapsed ? 72 : Math.Clamp(AppSettings.Current.SidebarWidth, 200, 420));
-        var vis = _sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
-        LblHome.Visibility = LblSearch.Visibility = LblLibrary.Visibility = LblSettings.Visibility = vis;
-        LblDownloads.Visibility = LblLocal.Visibility = LblRadio.Visibility = LblPodcasts.Visibility = LblReleases.Visibility = LblBlend.Visibility = LblStats.Visibility = LblRules.Visibility = vis;
-        LblMoreHeader.Visibility = PlaylistsHeader.Visibility = SidebarPlaylistsStack.Visibility = vis;
+        TextBlock[] lbls =
+        [
+            LblHome, LblSearch, LblLibrary, LblSettings,
+            LblDownloads, LblLocal, LblRadio, LblPodcasts,
+            LblReleases, LblBlend, LblStats, LblRules
+        ];
+        UIElement[] blocks = [LblMoreHeader, MoreChevron, MoreDot, PlaylistsHeader, SidebarPlaylistsStack];
+
+        if (!animate || Motion.IsReduced)
+        {
+            var vis = collapsed ? Visibility.Collapsed : Visibility.Visible;
+            foreach (var l in lbls) { l.Visibility = vis; l.Opacity = collapsed ? 0 : 1; }
+            foreach (var b in blocks) { b.Visibility = vis; b.Opacity = collapsed ? 0 : 1; }
+            return;
+        }
+
+        if (collapsed)
+        {
+            foreach (var l in lbls) Motion.AnimateProperty(l, UIElement.OpacityProperty, 0.0, Motion.FastMs, MotionEase.Accelerate, () => { if (_sidebarCollapsed) l.Visibility = Visibility.Collapsed; });
+            foreach (var b in blocks) Motion.AnimateProperty(b, UIElement.OpacityProperty, 0.0, Motion.FastMs, MotionEase.Accelerate, () => { if (_sidebarCollapsed) b.Visibility = Visibility.Collapsed; });
+        }
+        else
+        {
+            foreach (var l in lbls) { l.Visibility = Visibility.Visible; Motion.AnimateProperty(l, UIElement.OpacityProperty, 1.0, Motion.MediumMs, MotionEase.Decelerate); }
+            foreach (var b in blocks) { b.Visibility = Visibility.Visible; Motion.AnimateProperty(b, UIElement.OpacityProperty, 1.0, Motion.MediumMs, MotionEase.Decelerate); }
+        }
+    }
+
+    private void ApplySidebarVisualState(bool animate = false)
+    {
+        double targetW = _sidebarCollapsed ? 72.0 : Math.Clamp(AppSettings.Current.SidebarWidth, 200, 420);
+        if (animate && !Motion.IsReduced)
+            Motion.AnimateColumnWidth(SidebarCol, targetW, Motion.MediumMs, MotionEase.Standard);
+        else
+            SidebarCol.Width = new GridLength(targetW);
+
+        SetSidebarLabelsOpacityAndVis(_sidebarCollapsed, animate);
+    }
+
+    private void ApplyMoreNavState(bool animate)
+    {
+        double rotTarget = _moreNavOpen ? 180.0 : 0.0;
+        if (!animate || Motion.IsReduced)
+        {
+            MoreChevronRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+            MoreChevronRotate.Angle = rotTarget;
+            MoreNavClip.BeginAnimation(FrameworkElement.HeightProperty, null);
+            MoreNavStack.BeginAnimation(UIElement.OpacityProperty, null);
+            MoreNavClip.Visibility = _moreNavOpen ? Visibility.Visible : Visibility.Collapsed;
+            MoreNavClip.Height = _moreNavOpen ? double.NaN : 0.0;
+            MoreNavStack.Opacity = _moreNavOpen ? 1.0 : 0.0;
+            return;
+        }
+
+        Motion.AnimateProperty(MoreChevronRotate, RotateTransform.AngleProperty, rotTarget, 200.0, MotionEase.Standard);
+        if (_moreNavOpen)
+        {
+            MoreNavClip.Visibility = Visibility.Visible;
+            MoreNavStack.Measure(new Size(260, double.PositiveInfinity));
+            double targetH = Math.Max(0, MoreNavStack.DesiredSize.Height);
+            double startH = MoreNavClip.ActualHeight;
+            MoreNavClip.Height = startH;
+            Motion.AnimateProperty(MoreNavStack, UIElement.OpacityProperty, 1.0, 200.0, MotionEase.Decelerate);
+            Motion.AnimateProperty(MoreNavClip, FrameworkElement.HeightProperty, startH, targetH, 210.0, MotionEase.Standard, () =>
+            {
+                if (_moreNavOpen)
+                {
+                    MoreNavClip.BeginAnimation(FrameworkElement.HeightProperty, null);
+                    MoreNavClip.Height = double.NaN;
+                }
+            });
+        }
+        else
+        {
+            double startH = MoreNavClip.ActualHeight > 0.5 ? MoreNavClip.ActualHeight : MoreNavStack.ActualHeight;
+            MoreNavClip.BeginAnimation(FrameworkElement.HeightProperty, null);
+            MoreNavClip.Height = startH;
+            Motion.AnimateProperty(MoreNavStack, UIElement.OpacityProperty, 0.0, 150.0, MotionEase.Accelerate);
+            Motion.AnimateProperty(MoreNavClip, FrameworkElement.HeightProperty, startH, 0.0, 200.0, MotionEase.Standard, () =>
+            {
+                if (!_moreNavOpen) MoreNavClip.Visibility = Visibility.Collapsed;
+            });
+        }
     }
 
     private void RestoreSidebarAndWindowState()
     {
         _sidebarCollapsed = AppSettings.Current.SidebarCollapsed;
-        ApplySidebarVisualState();
+        ApplySidebarVisualState(animate: false);
         _moreNavOpen = AppSettings.Current.SidebarMore == 1;
-        MoreNavStack.Visibility = _moreNavOpen ? Visibility.Visible : Visibility.Collapsed;
-        LblMoreHeader.Text = _moreNavOpen ? "MORE  ▴" : "MORE  ▾";
+        ApplyMoreNavState(animate: false);
 
         var w = AppSettings.Current.Window;
         if (w.Width >= 900 && w.Height >= 600)
@@ -1142,8 +1250,7 @@ public partial class MainWindow : Window
         _moreNavOpen = !_moreNavOpen;
         AppSettings.Current.SidebarMore = _moreNavOpen ? 1 : 0;
         AppSettings.Current.MarkDirty();
-        MoreNavStack.Visibility = _moreNavOpen ? Visibility.Visible : Visibility.Collapsed;
-        LblMoreHeader.Text = _moreNavOpen ? "MORE  ▴" : "MORE  ▾";
+        ApplyMoreNavState(animate: true);
     }
 
     private void OnNewPlaylistMenu(object sender, RoutedEventArgs e)
@@ -1220,7 +1327,7 @@ public partial class MainWindow : Window
         var mPriv = new MenuItem { Header = AppController.Current.Analytics.IsPrivateSessionActive() ? "✓ Private Session (Active)" : "Start Private Session (6h)" };
         mPriv.Click += (_, _) => OnTogglePrivateSession(this, new RoutedEventArgs());
         var mConn = new MenuItem { Header = "Show Welcome / Connect Screen" };
-        mConn.Click += (_, _) => ConnectOverlay.Visibility = Visibility.Visible;
+        mConn.Click += (_, _) => Motion.SlideFadeIn(ConnectOverlay, 0, 0, 1.0, Motion.MediumMs, MotionEase.Decelerate);
         cm.Items.Add(mSp);
         cm.Items.Add(new Separator());
         cm.Items.Add(mYtm);
@@ -1247,7 +1354,7 @@ public partial class MainWindow : Window
             {
                 AppSettings.Current.FirstRunCompleted = true;
                 AppSettings.Current.MarkDirty();
-                ConnectOverlay.Visibility = Visibility.Collapsed;
+                Motion.SlideFadeOut(ConnectOverlay, 0, 0, 1.0, Motion.MediumMs, MotionEase.Accelerate);
                 SyncAccountBadge();
                 AppController.Current.Toast("Connected Spotify account!");
             }
@@ -1259,7 +1366,7 @@ public partial class MainWindow : Window
         AppSettings.Current.OpenCatalog = "ytmusic";
         AppSettings.Current.FirstRunCompleted = true;
         AppSettings.Current.MarkDirty();
-        ConnectOverlay.Visibility = Visibility.Collapsed;
+        Motion.SlideFadeOut(ConnectOverlay, 0, 0, 1.0, Motion.MediumMs, MotionEase.Accelerate);
         SyncAccountBadge();
         AppController.Current.Navigate(RouteKind.Home);
     }
@@ -1269,7 +1376,7 @@ public partial class MainWindow : Window
         AppSettings.Current.OpenCatalog = "musicbrainz";
         AppSettings.Current.FirstRunCompleted = true;
         AppSettings.Current.MarkDirty();
-        ConnectOverlay.Visibility = Visibility.Collapsed;
+        Motion.SlideFadeOut(ConnectOverlay, 0, 0, 1.0, Motion.MediumMs, MotionEase.Accelerate);
         SyncAccountBadge();
         AppController.Current.Navigate(RouteKind.Home);
     }
@@ -1292,15 +1399,15 @@ public partial class MainWindow : Window
             {
                 _sleepTimer?.Stop();
                 _sleepTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(m) };
-                _sleepTimer.Tick += (_, _) => { _sleepTimer.Stop(); AppController.Current.Player.TogglePause(); IconSleep.Tint = ResBrush("FgSecondary"); };
+                _sleepTimer.Tick += (_, _) => { _sleepTimer.Stop(); AppController.Current.Player.TogglePause(); IconSleep.Tint("FgSecondary"); };
                 _sleepTimer.Start();
-                IconSleep.Tint = ResBrush("AccentBase");
+                IconSleep.Tint("AccentBase");
                 AppController.Current.Toast($"Sleep timer set for {m} minutes");
             };
             cm.Items.Add(mi);
         }
         var off = new MenuItem { Header = "Turn off sleep timer" };
-        off.Click += (_, _) => { _sleepTimer?.Stop(); IconSleep.Tint = ResBrush("FgSecondary"); AppController.Current.Toast("Sleep timer cancelled"); };
+        off.Click += (_, _) => { _sleepTimer?.Stop(); IconSleep.Tint("FgSecondary"); AppController.Current.Toast("Sleep timer cancelled"); };
         cm.Items.Add(new Separator());
         cm.Items.Add(off);
         cm.IsOpen = true;
@@ -1314,7 +1421,13 @@ public partial class MainWindow : Window
     private void OnBarLikeClick(object sender, RoutedEventArgs e)
     {
         var cur = AppController.Current.Player.CurrentTrack;
-        if (cur != null) AppController.Current.ToggleLike(cur);
+        if (cur != null)
+        {
+            AppController.Current.ToggleLike(cur);
+            bool liked = AppController.Current.IsTrackLiked(cur);
+            Motion.PulseHeart(IconBarLike, liked);
+            Motion.PulseHeart(IconNpLike, liked);
+        }
         SyncPlayerBar();
     }
 
@@ -1339,15 +1452,13 @@ public partial class MainWindow : Window
             Width = 580,
             Height = 520,
             Owner = this,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Background = ResBrush("BgBase"),
-            Foreground = ResBrush("FgPrimary")
-        };
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        }.Bg("BgBase").Fg("FgPrimary");
 
         var root = new StackPanel { Margin = new Thickness(24) };
         var curMatch = AppController.Current.Player.CurrentMatch;
         root.Children.Add(UiFactory.MonoLabel($"CURRENT SOURCE · {(curMatch?.SourceProvider ?? "YouTube").ToUpperInvariant()} · {curMatch?.VideoId ?? cur.VideoId ?? "NONE"}"));
-        root.Children.Add(new TextBlock { Text = $"{cur.Name} — {cur.ArtistLine}", FontSize = 18, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 6, 0, 14), TextTrimming = TextTrimming.CharacterEllipsis });
+        root.Children.Add(new TextBlock { Text = $"{cur.Name} — {cur.ArtistLine}", FontSize = 18, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 6, 0, 14), TextTrimming = TextTrimming.CharacterEllipsis }.Fg("FgPrimary"));
 
         var urlRow = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
         var useUrlBtn = new Button { Style = ResStyle("PillPrimaryButton"), Height = 34, Content = "Use Link / ID", Margin = new Thickness(8, 0, 0, 0) };
@@ -1377,26 +1488,22 @@ public partial class MainWindow : Window
             {
                 Padding = new Thickness(12, 10, 12, 10),
                 Margin = new Thickness(0, 0, 0, 6),
-                Background = c.VideoId == cur.VideoId ? ResBrush("AccentTint12") : ResBrush("BgRaised"),
-                BorderBrush = ResBrush("HairSubtle"),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
                 Cursor = Cursors.Hand
-            };
+            }.Bg(c.VideoId == cur.VideoId ? "AccentTint12" : "BgRaised").Border("HairSubtle");
             var dp = new DockPanel();
             var right = new TextBlock
             {
                 Text = $"{UiFactory.FormatDuration(c.DurationMs)} · {c.Score:0}%",
-                FontFamily = ResFont("FontMono"),
                 FontSize = 11,
-                Foreground = ResBrush("AccentBase"),
                 VerticalAlignment = VerticalAlignment.Center
-            };
+            }.Font("FontMono").Fg("AccentBase");
             DockPanel.SetDock(right, Dock.Right);
             dp.Children.Add(right);
             var info = new StackPanel();
-            info.Children.Add(new TextBlock { Text = c.Title, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-            info.Children.Add(new TextBlock { Text = $"{c.Author} · {c.VideoId}", FontSize = 12, Foreground = ResBrush("FgSecondary"), TextTrimming = TextTrimming.CharacterEllipsis });
+            info.Children.Add(new TextBlock { Text = c.Title, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis }.Fg("FgPrimary"));
+            info.Children.Add(new TextBlock { Text = $"{c.Author} · {c.VideoId}", FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis }.Fg("FgSecondary"));
             dp.Children.Add(info);
             card.Child = dp;
             card.MouseLeftButtonUp += (_, _) =>
@@ -1408,15 +1515,22 @@ public partial class MainWindow : Window
             };
             list.Children.Add(card);
         }
-        root.Children.Add(new ScrollViewer { Height = 320, Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        root.Children.Add(new ScrollViewer { Height = 320, Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll());
         win.Content = root;
         win.ShowDialog();
     }
 
     private void OnToggleNowPlaying(object sender, RoutedEventArgs e)
     {
-        NowPlayingOverlay.Visibility = NowPlayingOverlay.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-        if (NowPlayingOverlay.Visibility == Visibility.Visible) RebuildNowPlayingRightTab();
+        if (NowPlayingOverlay.Visibility == Visibility.Visible)
+        {
+            Motion.SlideFadeOut(NowPlayingOverlay, 0, 28, 1.0, 170.0, MotionEase.Accelerate);
+        }
+        else
+        {
+            RebuildNowPlayingRightTab();
+            Motion.SlideFadeIn(NowPlayingOverlay, 0, 36, 1.0, Motion.MediumMs, MotionEase.Decelerate);
+        }
     }
 
     private void OnNpTabClick(object sender, RoutedEventArgs e)
@@ -1494,12 +1608,23 @@ public partial class MainWindow : Window
     private void OnToggleQueuePanel(object sender, RoutedEventArgs e) => OpenRightPanel("queue", "Queue");
     private void OnToggleJamPanel(object sender, RoutedEventArgs e) => OpenRightPanel("jam", "Listen Together");
     private void OnToggleCastPanel(object sender, RoutedEventArgs e) => OpenRightPanel("cast", "Cast to Device");
-    private void OnCloseRightPanel(object sender, RoutedEventArgs e) { _activeRightPanel = ""; SidePanelCol.Width = new GridLength(0); }
+    private void OnCloseRightPanel(object sender, RoutedEventArgs e)
+    {
+        _activeRightPanel = "";
+        Motion.AnimateColumnWidth(SidePanelCol, 0.0, 200.0, MotionEase.Standard);
+    }
 
     private void OnToggleVisualizer(object sender, RoutedEventArgs e)
     {
-        VisualizerCtrl.Mode = AppSettings.Current.VisualizerMode;
-        VisualizerOverlay.Visibility = VisualizerOverlay.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        if (VisualizerOverlay.Visibility == Visibility.Visible)
+        {
+            Motion.SlideFadeOut(VisualizerOverlay, 0, 0, 1.0, 170.0, MotionEase.Accelerate);
+        }
+        else
+        {
+            VisualizerCtrl.Mode = AppSettings.Current.VisualizerMode;
+            Motion.SlideFadeIn(VisualizerOverlay, 0, 0, 1.0, Motion.MediumMs, MotionEase.Decelerate);
+        }
     }
 
     private void OnVisualizerModeClick(object sender, RoutedEventArgs e)
@@ -1534,15 +1659,23 @@ public partial class MainWindow : Window
         _miniWindow.Show();
     }
 
+    private void CloseCommandPalette()
+    {
+        if (CommandPaletteOverlay.Visibility != Visibility.Visible) return;
+        Motion.SlideFadeOut(PaletteCard, 0, 6, 0.98, 130.0, MotionEase.Accelerate, collapseOnComplete: false);
+        Motion.SlideFadeOut(CommandPaletteOverlay, 0, 0, 1.0, 140.0, MotionEase.Accelerate);
+    }
+
     private void OnOpenCommandPalette(object sender, RoutedEventArgs e)
     {
-        CommandPaletteOverlay.Visibility = Visibility.Visible;
         PaletteInput.Text = "";
         UpdatePaletteList("");
+        Motion.SlideFadeIn(CommandPaletteOverlay, 0, 0, 1.0, Motion.NormalMs, MotionEase.Decelerate);
+        Motion.SlideFadeIn(PaletteCard, 0, -10, 0.975, Motion.MediumMs, MotionEase.Decelerate);
         PaletteInput.Focus();
     }
 
-    private void OnCloseCommandPaletteBackdrop(object sender, MouseButtonEventArgs e) => CommandPaletteOverlay.Visibility = Visibility.Collapsed;
+    private void OnCloseCommandPaletteBackdrop(object sender, MouseButtonEventArgs e) => CloseCommandPalette();
     private void OnStopPropagation(object sender, MouseButtonEventArgs e) => e.Handled = true;
     private void OnPaletteTextChanged(object sender, TextChangedEventArgs e) => UpdatePaletteList(PaletteInput.Text);
 
@@ -1558,7 +1691,7 @@ public partial class MainWindow : Window
 
     private void OnPaletteKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape) CommandPaletteOverlay.Visibility = Visibility.Collapsed;
+        if (e.Key == Key.Escape) CloseCommandPalette();
         else if (e.Key == Key.Enter) ExecuteSelectedPaletteItem();
     }
 
@@ -1567,7 +1700,7 @@ public partial class MainWindow : Window
     private void ExecuteSelectedPaletteItem()
     {
         if (PaletteResults.SelectedItem is not string sel) return;
-        CommandPaletteOverlay.Visibility = Visibility.Collapsed;
+        CloseCommandPalette();
         var match = _paletteCommands.FirstOrDefault(c => c.Label == sel);
         if (match.Run != null) match.Run();
         else AppController.Current.Navigate(RouteKind.Search, PaletteInput.Text);
@@ -1576,7 +1709,7 @@ public partial class MainWindow : Window
     private void OnToastUndoClick(object sender, RoutedEventArgs e)
     {
         _pendingToastUndo?.Invoke();
-        ToastBorder.Visibility = Visibility.Collapsed;
+        Motion.SlideFadeOut(ToastBorder, 0, 10, 1.0, Motion.FastMs);
     }
 
     private void OnFilesDropped(object sender, DragEventArgs e)
@@ -1629,19 +1762,19 @@ public partial class MainWindow : Window
         {
             if (CommandPaletteOverlay.Visibility == Visibility.Visible)
             {
-                CommandPaletteOverlay.Visibility = Visibility.Collapsed;
+                CloseCommandPalette();
                 e.Handled = true;
                 return;
             }
             if (VisualizerOverlay.Visibility == Visibility.Visible)
             {
-                VisualizerOverlay.Visibility = Visibility.Collapsed;
+                Motion.SlideFadeOut(VisualizerOverlay, 0, 0, 1.0, 170.0, MotionEase.Accelerate);
                 e.Handled = true;
                 return;
             }
             if (NowPlayingOverlay.Visibility == Visibility.Visible)
             {
-                NowPlayingOverlay.Visibility = Visibility.Collapsed;
+                Motion.SlideFadeOut(NowPlayingOverlay, 0, 28, 1.0, 170.0, MotionEase.Accelerate);
                 e.Handled = true;
                 return;
             }
@@ -1752,31 +1885,34 @@ public partial class MainWindow : Window
                 bool isLight = ThemeManager.Instance.CurrentPalette.IsLight;
                 AppSettings.Current.Theme = isLight ? OmniTune.Core.ThemeMode.Dark : OmniTune.Core.ThemeMode.Light;
                 AppSettings.Current.MarkDirty();
-                ThemeManager.Instance.ApplyCurrentSettings(animateAccent: false);
-                if (app.CurrentRoute.Kind == RouteKind.Settings)
-                    app.Navigate(RouteKind.Settings);
+                ThemeManager.Instance.ApplyCurrentSettings(animateAccent: true);
+                SettingsPage.NotifyExternalSync();
                 break;
             }
             case "zoom-in":
                 AppSettings.Current.UiZoom = Math.Clamp(AppSettings.Current.UiZoom + 10, 80, 150);
                 AppSettings.Current.MarkDirty();
                 ApplyUiZoom();
+                SettingsPage.NotifyExternalSync();
                 break;
             case "zoom-out":
                 AppSettings.Current.UiZoom = Math.Clamp(AppSettings.Current.UiZoom - 10, 80, 150);
                 AppSettings.Current.MarkDirty();
                 ApplyUiZoom();
+                SettingsPage.NotifyExternalSync();
                 break;
             case "zoom-reset":
                 AppSettings.Current.UiZoom = 100;
                 AppSettings.Current.MarkDirty();
                 ApplyUiZoom();
+                SettingsPage.NotifyExternalSync();
                 break;
             case "compact-lists":
                 AppSettings.Current.CompactLists = !AppSettings.Current.CompactLists;
                 AppSettings.Current.MarkDirty();
                 app.Toast(AppSettings.Current.CompactLists ? "Compact song lists on" : "Compact song lists off");
-                app.Navigate(app.CurrentRoute.Kind, app.CurrentRoute.Id, app.CurrentRoute.Title);
+                app.RefreshCurrentRoute();
+                SettingsPage.NotifyExternalSync();
                 break;
             case "mini-strip":
                 if (_miniWindow != null) _miniWindow.SetMiniMode("strip");
@@ -1824,6 +1960,7 @@ public partial class MainWindow : Window
 
     public void ScheduleScreenshotAndExit(string outputPath)
     {
+        _isScreenshotMode = true;
         var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(3200) };
         t.Tick += (_, _) =>
         {
@@ -1852,10 +1989,8 @@ public partial class MainWindow : Window
             Width = 360,
             Height = 160,
             Owner = this,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Background = ResBrush("BgBase"),
-            Foreground = ResBrush("FgPrimary")
-        };
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        }.Bg("BgBase").Fg("FgPrimary");
         var sp = new StackPanel { Margin = new Thickness(18) };
         var tb = new TextBox { Style = ResStyle("EditorialTextBox"), Height = 36, Text = initial };
         var ok = new Button { Style = ResStyle("PillPrimaryButton"), Height = 32, Content = "Save", HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
@@ -1870,15 +2005,18 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        AppSettings.Current.Window = new WindowPlacementData
+        if (!_isScreenshotMode)
         {
-            X = (int)Left,
-            Y = (int)Top,
-            Width = (int)Width,
-            Height = (int)Height,
-            Maximized = WindowState == WindowState.Maximized
-        };
-        AppSettings.Current.SaveImmediate();
+            AppSettings.Current.Window = new WindowPlacementData
+            {
+                X = (int)Left,
+                Y = (int)Top,
+                Width = (int)Width,
+                Height = (int)Height,
+                Maximized = WindowState == WindowState.Maximized
+            };
+            AppSettings.Current.SaveImmediate();
+        }
         _uiTick.Stop();
         _winShell.Dispose();
         base.OnClosed(e);

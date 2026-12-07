@@ -5,13 +5,13 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using OmniTune.App.Controls;
+using OmniTune.App.Theme;
+using OmniTune.Audio;
 using OmniTune.Core;
 using OmniTune.Core.Models;
-using OmniTune.Services.Analytics;
 
 namespace OmniTune.App.Views;
 
@@ -24,23 +24,19 @@ public static class UiFactory
         return ts.TotalHours >= 1 ? $"{(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}" : $"{ts.Minutes}:{ts.Seconds:D2}";
     }
 
-    public static TextBlock MonoLabel(string text) => new()
+    public static TextBlock MonoLabel(string text) => new TextBlock
     {
         Text = text.ToUpperInvariant(),
-        FontFamily = (FontFamily)Application.Current.Resources["FontMono"],
         FontSize = 10,
-        FontWeight = FontWeights.Medium,
-        Foreground = (Brush)Application.Current.Resources["FgTertiary"]
-    };
+        FontWeight = FontWeights.Medium
+    }.Font("FontMono").Fg("FgTertiary");
 
-    public static TextBlock SectionTitle(string text) => new()
+    public static TextBlock SectionTitle(string text) => new TextBlock
     {
         Text = text,
-        FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
         FontSize = 20,
-        FontWeight = FontWeights.Bold,
-        Foreground = (Brush)Application.Current.Resources["FgPrimary"]
-    };
+        FontWeight = FontWeights.Bold
+    }.Font("FontDisplay").Fg("FgPrimary");
 
     public static Image LoadArt(IReadOnlyList<MediaImage>? images, int minW = 250)
     {
@@ -62,43 +58,136 @@ public static class UiFactory
         return img;
     }
 
+    private static void AttachCardMotionAndPlay(
+        Border card,
+        Border hoverLayer,
+        Border artLiftTarget,
+        Border edgeRing,
+        Button? playBtn)
+    {
+        var (cardScale, _, _) = Motion.EnsureTransforms(card);
+        var (_, _, artTrans) = Motion.EnsureTransforms(artLiftTarget);
+        ScaleTransform? playScale = null;
+        TranslateTransform? playTrans = null;
+        if (playBtn != null)
+        {
+            (playScale, _, playTrans) = Motion.EnsureTransforms(playBtn);
+            playBtn.Visibility = Visibility.Visible;
+            playBtn.Opacity = 0.0;
+            playBtn.IsHitTestVisible = false;
+            playTrans.Y = 8.0;
+            playScale.ScaleX = playScale.ScaleY = 0.90;
+        }
+
+        card.MouseEnter += (_, _) =>
+        {
+            Motion.AnimateOpacity(hoverLayer, 1.0, Motion.FastMs, MotionEase.Decelerate);
+            Motion.AnimateOpacity(edgeRing, 1.0, Motion.FastMs, MotionEase.Decelerate);
+            Motion.AnimateProperty(artTrans, TranslateTransform.YProperty, -2.5, Motion.FastMs, MotionEase.Decelerate);
+            if (playBtn != null && playTrans != null && playScale != null)
+            {
+                playBtn.IsHitTestVisible = true;
+                Motion.AnimateOpacity(playBtn, 1.0, 150.0, MotionEase.Decelerate);
+                Motion.AnimateProperty(playTrans, TranslateTransform.YProperty, 0.0, 150.0, MotionEase.Decelerate);
+                Motion.AnimateProperty(playScale, ScaleTransform.ScaleXProperty, 1.0, 150.0, MotionEase.Decelerate);
+                Motion.AnimateProperty(playScale, ScaleTransform.ScaleYProperty, 1.0, 150.0, MotionEase.Decelerate);
+            }
+        };
+
+        card.MouseLeave += (_, _) =>
+        {
+            Motion.AnimateOpacity(hoverLayer, 0.0, Motion.FastMs, MotionEase.Standard);
+            Motion.AnimateOpacity(edgeRing, 0.0, Motion.FastMs, MotionEase.Standard);
+            Motion.AnimateProperty(artTrans, TranslateTransform.YProperty, 0.0, Motion.FastMs, MotionEase.Standard);
+            Motion.AnimateProperty(cardScale, ScaleTransform.ScaleXProperty, 1.0, 140.0, MotionEase.Decelerate);
+            Motion.AnimateProperty(cardScale, ScaleTransform.ScaleYProperty, 1.0, 140.0, MotionEase.Decelerate);
+            if (playBtn != null && playTrans != null && playScale != null)
+            {
+                playBtn.IsHitTestVisible = false;
+                Motion.AnimateOpacity(playBtn, 0.0, Motion.FastMs, MotionEase.Accelerate);
+                Motion.AnimateProperty(playTrans, TranslateTransform.YProperty, 6.0, Motion.FastMs, MotionEase.Accelerate);
+                Motion.AnimateProperty(playScale, ScaleTransform.ScaleXProperty, 0.90, Motion.FastMs, MotionEase.Accelerate);
+                Motion.AnimateProperty(playScale, ScaleTransform.ScaleYProperty, 0.90, Motion.FastMs, MotionEase.Accelerate);
+            }
+        };
+
+        card.MouseLeftButtonDown += (_, _) =>
+        {
+            Motion.AnimateProperty(artTrans, TranslateTransform.YProperty, 0.0, 80.0, MotionEase.Accelerate);
+            Motion.AnimateProperty(cardScale, ScaleTransform.ScaleXProperty, 0.985, 80.0, MotionEase.Accelerate);
+            Motion.AnimateProperty(cardScale, ScaleTransform.ScaleYProperty, 0.985, 80.0, MotionEase.Accelerate);
+        };
+
+        card.MouseLeftButtonUp += (_, _) =>
+        {
+            Motion.AnimateProperty(artTrans, TranslateTransform.YProperty, card.IsMouseOver ? -2.5 : 0.0, 150.0, MotionEase.Decelerate);
+            Motion.AnimateProperty(cardScale, ScaleTransform.ScaleXProperty, 1.0, 150.0, MotionEase.Decelerate);
+            Motion.AnimateProperty(cardScale, ScaleTransform.ScaleYProperty, 1.0, 150.0, MotionEase.Decelerate);
+        };
+    }
+
     public static Border CreateMediaCard(CardItem item, Action<CardItem>? onClick, Action<CardItem>? onPlay)
     {
         bool isArtist = item.Kind == CardKind.Artist;
         var card = new Border
         {
             Width = 176,
-            Padding = new Thickness(10),
             Margin = new Thickness(0, 0, 14, 14),
             Background = Brushes.Transparent,
-            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusSurface"],
             Cursor = Cursors.Hand
-        };
+        }.Radius("RadiusSurface");
 
-        var stack = new StackPanel();
+        var cardGrid = new Grid();
+        var hoverLayer = new Border
+        {
+            Opacity = 0.0,
+            IsHitTestVisible = false
+        }.Bg("OverlayHover").Radius("RadiusSurface");
+        cardGrid.Children.Add(hoverLayer);
+
+        var stack = new StackPanel { Margin = new Thickness(10) };
         var artWrap = new Grid { Width = 156, Height = 156 };
+
         var artBorder = new Border
         {
             Width = 156,
             Height = 156,
-            CornerRadius = isArtist ? new CornerRadius(9999) : (CornerRadius)Application.Current.Resources["RadiusArt"],
-            Background = (Brush)Application.Current.Resources["BgRaised"],
             ClipToBounds = true,
             Child = LoadArt(item.Images, 300)
-        };
+        }.Bg("BgRaised");
+        if (isArtist) artBorder.CornerRadius = new CornerRadius(9999);
+        else artBorder.Radius("RadiusArt");
         artWrap.Children.Add(artBorder);
+
+        var edgeRing = new Border
+        {
+            Width = 156,
+            Height = 156,
+            BorderThickness = new Thickness(1.2),
+            Opacity = 0.0,
+            IsHitTestVisible = false
+        };
+        if (isArtist)
+        {
+            edgeRing.CornerRadius = new CornerRadius(9999);
+            edgeRing.Border("AccentBase");
+        }
+        else
+        {
+            edgeRing.Radius("RadiusArt").Border("HairStrong");
+        }
+        artWrap.Children.Add(edgeRing);
 
         var playBtn = new Button
         {
-            Style = (Style)Application.Current.Resources["SolidPlayCircle"],
             Width = 44,
             Height = 44,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0, 0, 10, 10),
-            Visibility = Visibility.Collapsed,
-            Content = new SvgIcon { IconName = "play", IconSize = 16, Width = 16, Height = 16, Tint = (Brush)Application.Current.Resources["AccentOnAccent"] }
+            Content = new SvgIcon { IconName = "play", IconSize = 16, Width = 16, Height = 16 }.Tint("AccentOnAccent")
         };
+        playBtn.SetResourceReference(FrameworkElement.StyleProperty, "SolidPlayCircle");
         playBtn.Click += (_, e) => { e.Handled = true; onPlay?.Invoke(item); };
         artWrap.Children.Add(playBtn);
 
@@ -106,34 +195,25 @@ public static class UiFactory
         stack.Children.Add(new TextBlock
         {
             Text = item.Title,
-            FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
             FontWeight = FontWeights.SemiBold,
             FontSize = 14,
-            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
             TextTrimming = TextTrimming.CharacterEllipsis,
             TextAlignment = isArtist ? TextAlignment.Center : TextAlignment.Left,
             Margin = new Thickness(0, 10, 0, 2)
-        });
+        }.Font("FontDisplay").Fg("FgPrimary"));
         stack.Children.Add(new TextBlock
         {
             Text = isArtist && string.IsNullOrWhiteSpace(item.Subtitle) ? "Artist" : item.Subtitle,
             FontSize = 12,
-            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
             TextTrimming = TextTrimming.CharacterEllipsis,
             TextAlignment = isArtist ? TextAlignment.Center : TextAlignment.Left
-        });
+        }.Font("FontDisplay").Fg("FgSecondary"));
 
-        card.Child = stack;
-        card.MouseEnter += (_, _) =>
-        {
-            card.Background = (Brush)Application.Current.Resources["OverlayHover"];
-            playBtn.Visibility = Visibility.Visible;
-        };
-        card.MouseLeave += (_, _) =>
-        {
-            card.Background = Brushes.Transparent;
-            playBtn.Visibility = Visibility.Collapsed;
-        };
+        cardGrid.Children.Add(stack);
+        card.Child = cardGrid;
+
+        AttachCardMotionAndPlay(card, hoverLayer, artBorder, edgeRing, playBtn);
+
         if (item.Track != null)
         {
             DispatcherTimer? cHold = null;
@@ -174,13 +254,8 @@ public static class UiFactory
             card.MouseLeftButtonUp += (_, _) => onClick?.Invoke(item);
         }
 
-        // Right-click ContextMenu (Play, Pin to Home, Copy Link)
-        var cardCm = new ContextMenu
-        {
-            Background = (Brush)Application.Current.Resources["BgOverlay"],
-            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
-            BorderBrush = (Brush)Application.Current.Resources["HairDefault"]
-        };
+        // Right-click ContextMenu
+        var cardCm = new ContextMenu();
         var miOpen = new MenuItem { Header = "Open" };
         miOpen.Click += (_, _) => onClick?.Invoke(item);
         cardCm.Items.Add(miOpen);
@@ -226,10 +301,6 @@ public static class UiFactory
         }
         card.ContextMenu = cardCm;
 
-        if (item.Track != null)
-        {
-            // Preview + release click are handled above alongside cHold cancellation.
-        }
         return card;
     }
 
@@ -238,23 +309,26 @@ public static class UiFactory
         var row = new Border
         {
             Height = 56,
-            Padding = new Thickness(12, 0, 12, 0),
             Margin = new Thickness(0, 0, 0, 4),
             Background = Brushes.Transparent,
-            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusSurface"],
             Cursor = Cursors.Hand
-        };
-        var dp = new DockPanel();
+        }.Radius("RadiusSurface");
+
+        var grid = new Grid();
+        var hoverBg = new Border { Opacity = 0.0, IsHitTestVisible = false }.Bg("OverlayHover").Radius("RadiusSurface");
+        grid.Children.Add(hoverBg);
+
+        var dp = new DockPanel { Margin = new Thickness(12, 0, 12, 0) };
         var art = new Border
         {
             Width = 40,
             Height = 40,
-            CornerRadius = item.Kind == CardKind.Artist ? new CornerRadius(20) : (CornerRadius)Application.Current.Resources["RadiusArt"],
-            Background = (Brush)Application.Current.Resources["BgRaised"],
             ClipToBounds = true,
             VerticalAlignment = VerticalAlignment.Center,
             Child = LoadArt(item.Images, 120)
-        };
+        }.Bg("BgRaised");
+        if (item.Kind == CardKind.Artist) art.CornerRadius = new CornerRadius(20);
+        else art.Radius("RadiusArt");
         DockPanel.SetDock(art, Dock.Left);
         dp.Children.Add(art);
 
@@ -262,24 +336,26 @@ public static class UiFactory
         {
             var playBtn = new Button
             {
-                Style = (Style)Application.Current.Resources["GhostButton"],
                 Height = 32,
                 Padding = new Thickness(12, 0, 12, 0),
                 Content = "Play",
                 VerticalAlignment = VerticalAlignment.Center
             };
+            playBtn.SetResourceReference(FrameworkElement.StyleProperty, "GhostButton");
             DockPanel.SetDock(playBtn, Dock.Right);
             playBtn.Click += (_, e) => { e.Handled = true; onPlay(item); };
             dp.Children.Add(playBtn);
         }
 
         var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 12, 0) };
-        sp.Children.Add(new TextBlock { Text = item.Title, FontWeight = FontWeights.SemiBold, FontSize = 14, Foreground = (Brush)Application.Current.Resources["FgPrimary"], TextTrimming = TextTrimming.CharacterEllipsis });
-        sp.Children.Add(new TextBlock { Text = item.Subtitle, FontSize = 12, Foreground = (Brush)Application.Current.Resources["FgSecondary"], TextTrimming = TextTrimming.CharacterEllipsis });
+        sp.Children.Add(new TextBlock { Text = item.Title, FontWeight = FontWeights.SemiBold, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis }.Font("FontDisplay").Fg("FgPrimary"));
+        sp.Children.Add(new TextBlock { Text = item.Subtitle, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis }.Font("FontDisplay").Fg("FgSecondary"));
         dp.Children.Add(sp);
-        row.Child = dp;
-        row.MouseEnter += (_, _) => row.Background = (Brush)Application.Current.Resources["OverlayHover"];
-        row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+        grid.Children.Add(dp);
+        row.Child = grid;
+
+        row.MouseEnter += (_, _) => Motion.AnimateOpacity(hoverBg, 1.0, Motion.FastMs, MotionEase.Decelerate);
+        row.MouseLeave += (_, _) => Motion.AnimateOpacity(hoverBg, 0.0, Motion.FastMs, MotionEase.Standard);
         row.MouseLeftButtonUp += (_, _) => onClick?.Invoke(item);
         return row;
     }
@@ -295,15 +371,17 @@ public static class UiFactory
         var row = new Border
         {
             Height = compact ? 44 : 56,
-            Padding = new Thickness(12, 0, 12, 0),
             Background = Brushes.Transparent,
-            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusSurface"],
             Cursor = Cursors.Hand,
             Opacity = AppController.Current.Player.ShouldSkip(track) ? 0.38 : 1.0
-        };
+        }.Radius("RadiusSurface");
 
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });  // #
+        var rootGrid = new Grid();
+        var hoverBg = new Border { Opacity = 0.0, IsHitTestVisible = false }.Bg("OverlayHover").Radius("RadiusSurface");
+        rootGrid.Children.Add(hoverBg);
+
+        var grid = new Grid { Margin = new Thickness(12, 0, 12, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });  // # / EQ
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });  // Art
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) }); // Title/Artist
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) }); // Album
@@ -312,83 +390,77 @@ public static class UiFactory
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(38) }); // Like
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) }); // Duration
 
+        var numHost = new Grid { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
         var numTxt = new TextBlock
         {
             Text = (index + 1).ToString(),
-            FontFamily = (FontFamily)Application.Current.Resources["FontMono"],
             FontSize = 12,
-            Foreground = (Brush)Application.Current.Resources["FgTertiary"],
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
-        };
-        Grid.SetColumn(numTxt, 0);
-        grid.Children.Add(numTxt);
+        }.Font("FontMono").Fg("FgTertiary");
+        var eqBars = new EqualizerBars { Visibility = Visibility.Collapsed };
+        numHost.Children.Add(numTxt);
+        numHost.Children.Add(eqBars);
+        Grid.SetColumn(numHost, 0);
+        grid.Children.Add(numHost);
 
         var art = new Border
         {
             Width = compact ? 32 : 40,
             Height = compact ? 32 : 40,
-            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusArt"],
-            Background = (Brush)Application.Current.Resources["BgRaised"],
             ClipToBounds = true,
             Child = LoadArt(track.Album.Images, 120)
-        };
+        }.Bg("BgRaised").Radius("RadiusArt");
         Grid.SetColumn(art, 1);
         grid.Children.Add(art);
 
         var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 12, 0) };
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
-        titleRow.Children.Add(new TextBlock
+        var titleTb = new TextBlock
         {
             Text = track.Name,
             FontWeight = FontWeights.SemiBold,
             FontSize = 14,
-            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
             TextTrimming = TextTrimming.CharacterEllipsis
-        });
+        }.Font("FontDisplay").Fg("FgPrimary");
+        titleRow.Children.Add(titleTb);
+
         if (track.Recommended)
         {
             titleRow.Children.Add(new Border
             {
-                Background = (Brush)Application.Current.Resources["AccentTint12"],
-                CornerRadius = new CornerRadius(2),
                 Padding = new Thickness(5, 1, 5, 1),
                 Margin = new Thickness(6, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = "RECOMMENDED", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = (Brush)Application.Current.Resources["AccentBase"] }
-            });
+                Child = new TextBlock { Text = "RECOMMENDED", FontSize = 9, FontWeight = FontWeights.Bold }.Font("FontMono").Fg("AccentBase")
+            }.Bg("AccentTint12").Radius("RadiusBadge"));
         }
         if (track.ExplicitContent)
         {
             titleRow.Children.Add(new Border
             {
-                Background = (Brush)Application.Current.Resources["BgElevated"],
-                CornerRadius = new CornerRadius(2),
                 Padding = new Thickness(4, 1, 4, 1),
                 Margin = new Thickness(6, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = "E", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = (Brush)Application.Current.Resources["FgSecondary"] }
-            });
+                Child = new TextBlock { Text = "E", FontSize = 9, FontWeight = FontWeights.Bold }.Font("FontMono").Fg("FgSecondary")
+            }.Bg("BgElevated").Radius("RadiusBadge"));
         }
         if (track.IsAiArtist && AppSettings.Current.AiFilter == "mark")
         {
             titleRow.Children.Add(new Border
             {
-                Background = (Brush)Application.Current.Resources["AccentTint12"],
-                CornerRadius = new CornerRadius(2),
                 Padding = new Thickness(4, 1, 4, 1),
                 Margin = new Thickness(6, 0, 0, 0),
-                Child = new TextBlock { Text = "AI", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = (Brush)Application.Current.Resources["AccentBase"] }
-            });
+                Child = new TextBlock { Text = "AI", FontSize = 9, FontWeight = FontWeights.Bold }.Font("FontMono").Fg("AccentBase")
+            }.Bg("AccentTint12").Radius("RadiusBadge"));
         }
         info.Children.Add(titleRow);
         info.Children.Add(new TextBlock
         {
             Text = track.ArtistLine,
             FontSize = 12,
-            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
             TextTrimming = TextTrimming.CharacterEllipsis
-        });
+        }.Font("FontDisplay").Fg("FgSecondary"));
         Grid.SetColumn(info, 2);
         grid.Children.Add(info);
 
@@ -396,11 +468,10 @@ public static class UiFactory
         {
             Text = track.Album.Name,
             FontSize = 13,
-            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(0, 0, 12, 0)
-        };
+        }.Font("FontDisplay").Fg("FgSecondary");
         Grid.SetColumn(albumTxt, 3);
         grid.Children.Add(albumTxt);
 
@@ -411,40 +482,37 @@ public static class UiFactory
             var bpmTxt = new TextBlock
             {
                 Text = track.Bpm.HasValue ? $"{track.Bpm:0} · {keyText ?? "-"}" : "-",
-                FontFamily = (FontFamily)Application.Current.Resources["FontMono"],
                 FontSize = 11,
-                Foreground = (Brush)Application.Current.Resources["FgTertiary"],
                 VerticalAlignment = VerticalAlignment.Center
-            };
+            }.Font("FontMono").Fg("FgTertiary");
             Grid.SetColumn(bpmTxt, colOffset++);
             grid.Children.Add(bpmTxt);
         }
 
+        var heartIcon = new SvgIcon
+        {
+            IconName = AppController.Current.IsTrackLiked(track) ? "heart-filled" : "heart",
+            IconSize = 16,
+            Width = 16,
+            Height = 16
+        }.Tint(AppController.Current.IsTrackLiked(track) ? "AccentBase" : "FgTertiary");
+
         var heartBtn = new Button
         {
-            Style = (Style)Application.Current.Resources["GhostButton"],
             Width = 32,
             Height = 32,
             Padding = new Thickness(0),
-            Content = new SvgIcon
-            {
-                IconName = AppController.Current.IsTrackLiked(track) ? "heart-filled" : "heart",
-                IconSize = 16,
-                Width = 16,
-                Height = 16,
-                Tint = AppController.Current.IsTrackLiked(track)
-                    ? (Brush)Application.Current.Resources["AccentBase"]
-                    : (Brush)Application.Current.Resources["FgTertiary"]
-            }
+            Content = heartIcon
         };
+        heartBtn.SetResourceReference(FrameworkElement.StyleProperty, "GhostButton");
         heartBtn.Click += (_, e) =>
         {
             e.Handled = true;
             AppController.Current.ToggleLike(track);
-            ((SvgIcon)heartBtn.Content).IconName = AppController.Current.IsTrackLiked(track) ? "heart-filled" : "heart";
-            ((SvgIcon)heartBtn.Content).Tint = AppController.Current.IsTrackLiked(track)
-                ? (Brush)Application.Current.Resources["AccentBase"]
-                : (Brush)Application.Current.Resources["FgTertiary"];
+            bool liked = AppController.Current.IsTrackLiked(track);
+            heartIcon.IconName = liked ? "heart-filled" : "heart";
+            heartIcon.Tint(liked ? "AccentBase" : "FgTertiary");
+            Motion.PulseHeart(heartIcon, liked);
         };
         Grid.SetColumn(heartBtn, colOffset++);
         grid.Children.Add(heartBtn);
@@ -452,18 +520,43 @@ public static class UiFactory
         var durTxt = new TextBlock
         {
             Text = FormatDuration(track.DurationMs),
-            FontFamily = (FontFamily)Application.Current.Resources["FontMono"],
             FontSize = 12,
-            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center
-        };
+        }.Font("FontMono").Fg("FgSecondary");
         Grid.SetColumn(durTxt, colOffset);
         grid.Children.Add(durTxt);
 
-        row.Child = grid;
-        row.MouseEnter += (_, _) => row.Background = (Brush)Application.Current.Resources["OverlayHover"];
-        // Press-and-hold 20s Song Preview (380ms hold) + Drag-and-Drop to Sidebar Playlist / Queue
+        void SyncActiveState()
+        {
+            var p = AppController.Current.Player;
+            bool isActive = p.CurrentTrack != null && p.CurrentTrack.Id == track.Id;
+            bool isPlaying = isActive && p.Status == PlaybackStatus.Playing;
+            numTxt.Visibility = isActive ? Visibility.Collapsed : Visibility.Visible;
+            eqBars.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
+            eqBars.IsPlaying = isPlaying;
+            titleTb.Fg(isActive ? "AccentBase" : "FgPrimary");
+        }
+        void OnPlayerUpdate() => row.Dispatcher.InvokeAsync(SyncActiveState);
+        void OnTrackUpdate(Track? _) => row.Dispatcher.InvokeAsync(SyncActiveState);
+        SyncActiveState();
+        row.Loaded += (_, _) =>
+        {
+            AppController.Current.Player.OnChanged += OnPlayerUpdate;
+            AppController.Current.Player.OnTrackChanged += OnTrackUpdate;
+            SyncActiveState();
+        };
+        row.Unloaded += (_, _) =>
+        {
+            AppController.Current.Player.OnChanged -= OnPlayerUpdate;
+            AppController.Current.Player.OnTrackChanged -= OnTrackUpdate;
+        };
+
+        rootGrid.Children.Add(grid);
+        row.Child = rootGrid;
+
+        row.MouseEnter += (_, _) => Motion.AnimateOpacity(hoverBg, 1.0, Motion.FastMs, MotionEase.Decelerate);
+
         DispatcherTimer? holdTimer = null;
         bool pressedOnRow = false;
         bool previewTriggered = false;
@@ -472,7 +565,7 @@ public static class UiFactory
 
         row.MouseLeave += (_, _) =>
         {
-            row.Background = Brushes.Transparent;
+            Motion.AnimateOpacity(hoverBg, 0.0, Motion.FastMs, MotionEase.Standard);
             pressedOnRow = false;
             holdTimer?.Stop();
             if (previewTriggered || AppController.Current.Player.IsPreviewing)
@@ -523,19 +616,13 @@ public static class UiFactory
             AppController.Current.Player.PlayContext(contextList, index, playContext);
         };
 
-        // Rich Context Menu
         row.ContextMenu = BuildTrackContextMenu(track);
         return row;
     }
 
     public static ContextMenu BuildTrackContextMenu(Track track)
     {
-        var cm = new ContextMenu
-        {
-            Background = (Brush)Application.Current.Resources["BgOverlay"],
-            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
-            BorderBrush = (Brush)Application.Current.Resources["HairDefault"]
-        };
+        var cm = new ContextMenu();
 
         void AddItem(string header, Action act)
         {
@@ -643,10 +730,9 @@ public static class UiFactory
         var wrap = new Border
         {
             Padding = new Thickness(0, 0, 0, 24),
-            BorderBrush = (Brush)Application.Current.Resources["HairSubtle"],
             BorderThickness = new Thickness(0, 0, 0, 1),
             Margin = new Thickness(0, 0, 0, 20)
-        };
+        }.Border("HairSubtle");
 
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(232) });
@@ -656,11 +742,9 @@ public static class UiFactory
         {
             Width = 232,
             Height = 232,
-            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusArt"],
-            Background = (Brush)Application.Current.Resources["BgRaised"],
             ClipToBounds = true,
             Child = LoadArt(cover, 500)
-        };
+        }.Bg("BgRaised").Radius("RadiusArt");
         Grid.SetColumn(coverBox, 0);
         grid.Children.Add(coverBox);
 
@@ -669,82 +753,56 @@ public static class UiFactory
         right.Children.Add(new TextBlock
         {
             Text = title,
-            FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
             FontSize = 48,
             FontWeight = FontWeights.ExtraBold,
-            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 6, 0, 8)
-        });
+        }.Font("FontDisplay").Fg("FgPrimary"));
         right.Children.Add(new TextBlock
         {
             Text = subtitle,
             FontSize = 14,
-            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
             Margin = new Thickness(0, 0, 0, 20)
-        });
+        }.Font("FontDisplay").Fg("FgSecondary"));
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
-        var playBtn = new Button
-        {
-            Style = (Style)Application.Current.Resources["PillPrimaryButton"],
-            Content = "Play",
-            Margin = new Thickness(0, 0, 12, 0)
-        };
+        var playBtn = new Button { Content = "Play", Margin = new Thickness(0, 0, 12, 0) };
+        playBtn.SetResourceReference(FrameworkElement.StyleProperty, "PillPrimaryButton");
         playBtn.Click += (_, _) => onPlayAll();
         actions.Children.Add(playBtn);
 
         if (onEnhance != null)
         {
-            var enhBtn = new Button
-            {
-                Style = (Style)Application.Current.Resources[isEnhanced ? "PillPrimaryButton" : "PillSecondaryButton"],
-                Content = isEnhanced ? "Enhanced" : "Enhance",
-                Margin = new Thickness(0, 0, 12, 0)
-            };
+            var enhBtn = new Button { Content = isEnhanced ? "Enhanced" : "Enhance", Margin = new Thickness(0, 0, 12, 0) };
+            enhBtn.SetResourceReference(FrameworkElement.StyleProperty, isEnhanced ? "PillPrimaryButton" : "PillSecondaryButton");
             enhBtn.Click += (_, _) => onEnhance();
             actions.Children.Add(enhBtn);
         }
         if (onRadio != null)
         {
-            var radBtn = new Button
-            {
-                Style = (Style)Application.Current.Resources["PillSecondaryButton"],
-                Content = "Radio",
-                Margin = new Thickness(0, 0, 12, 0)
-            };
+            var radBtn = new Button { Content = "Radio", Margin = new Thickness(0, 0, 12, 0) };
+            radBtn.SetResourceReference(FrameworkElement.StyleProperty, "PillSecondaryButton");
             radBtn.Click += (_, _) => onRadio();
             actions.Children.Add(radBtn);
         }
         if (onOfflineSync != null)
         {
-            var syncBtn = new Button
-            {
-                Style = (Style)Application.Current.Resources[isOfflineSynced ? "PillPrimaryButton" : "PillSecondaryButton"],
-                Content = isOfflineSynced ? "Offline Synced" : "Make Offline",
-                Margin = new Thickness(0, 0, 12, 0)
-            };
+            var syncBtn = new Button { Content = isOfflineSynced ? "Offline Synced" : "Make Offline", Margin = new Thickness(0, 0, 12, 0) };
+            syncBtn.SetResourceReference(FrameworkElement.StyleProperty, isOfflineSynced ? "PillPrimaryButton" : "PillSecondaryButton");
             syncBtn.Click += (_, _) => onOfflineSync();
             actions.Children.Add(syncBtn);
         }
         if (onSmartReorder != null)
         {
-            var smartBtn = new Button
-            {
-                Style = (Style)Application.Current.Resources["PillSecondaryButton"],
-                Content = "Smart Reorder",
-                Margin = new Thickness(0, 0, 12, 0)
-            };
+            var smartBtn = new Button { Content = "Smart Reorder", Margin = new Thickness(0, 0, 12, 0) };
+            smartBtn.SetResourceReference(FrameworkElement.StyleProperty, "PillSecondaryButton");
             smartBtn.Click += (_, _) => onSmartReorder();
             actions.Children.Add(smartBtn);
         }
         if (onExport != null)
         {
-            var expBtn = new Button
-            {
-                Style = (Style)Application.Current.Resources["PillSecondaryButton"],
-                Content = "Export"
-            };
+            var expBtn = new Button { Content = "Export" };
+            expBtn.SetResourceReference(FrameworkElement.StyleProperty, "PillSecondaryButton");
             expBtn.Click += (_, _) => onExport();
             actions.Children.Add(expBtn);
         }
@@ -767,59 +825,55 @@ public static class UiFactory
         var card = new Border
         {
             Width = 176,
-            Padding = new Thickness(10),
             Margin = new Thickness(0, 0, 14, 14),
             Background = Brushes.Transparent,
-            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusSurface"],
             Cursor = Cursors.Hand
-        };
+        }.Radius("RadiusSurface");
 
-        var stack = new StackPanel();
+        var cardGrid = new Grid();
+        var hoverLayer = new Border { Opacity = 0.0, IsHitTestVisible = false }.Bg("OverlayHover").Radius("RadiusSurface");
+        cardGrid.Children.Add(hoverLayer);
+
+        var stack = new StackPanel { Margin = new Thickness(10) };
         var artWrap = new Grid { Width = 156, Height = 156 };
         var artBorder = new Border
         {
             Width = 156,
             Height = 156,
-            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusArt"],
-            Background = accentTile
-                ? (Brush)Application.Current.Resources["AccentBase"]
-                : (Brush)Application.Current.Resources["BgRaised"],
-            BorderBrush = (Brush)Application.Current.Resources["HairSubtle"],
             BorderThickness = new Thickness(accentTile ? 0 : 1),
             Child = new SvgIcon
             {
                 IconName = iconName,
                 IconSize = 24,
                 Width = 30,
-                Height = 30,
-                Tint = accentTile
-                    ? (Brush)Application.Current.Resources["AccentOnAccent"]
-                    : (Brush)Application.Current.Resources["FgTertiary"]
-            }
-        };
+                Height = 30
+            }.Tint(accentTile ? "AccentOnAccent" : "FgTertiary")
+        }.Bg(accentTile ? "AccentBase" : "BgRaised").Border("HairSubtle").Radius("RadiusArt");
         artWrap.Children.Add(artBorder);
+
+        var edgeRing = new Border
+        {
+            Width = 156,
+            Height = 156,
+            BorderThickness = new Thickness(1.2),
+            Opacity = 0.0,
+            IsHitTestVisible = false
+        }.Border("HairStrong").Radius("RadiusArt");
+        artWrap.Children.Add(edgeRing);
 
         Button? playBtn = null;
         if (onPlay != null)
         {
             playBtn = new Button
             {
-                Style = (Style)Application.Current.Resources["SolidPlayCircle"],
                 Width = 44,
                 Height = 44,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Bottom,
                 Margin = new Thickness(0, 0, 10, 10),
-                Visibility = Visibility.Collapsed,
-                Content = new SvgIcon
-                {
-                    IconName = "play",
-                    IconSize = 16,
-                    Width = 16,
-                    Height = 16,
-                    Tint = (Brush)Application.Current.Resources["AccentOnAccent"]
-                }
+                Content = new SvgIcon { IconName = "play", IconSize = 16, Width = 16, Height = 16 }.Tint("AccentOnAccent")
             };
+            playBtn.SetResourceReference(FrameworkElement.StyleProperty, "SolidPlayCircle");
             playBtn.Click += (_, e) => { e.Handled = true; onPlay(); };
             artWrap.Children.Add(playBtn);
         }
@@ -828,32 +882,22 @@ public static class UiFactory
         stack.Children.Add(new TextBlock
         {
             Text = title,
-            FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
             FontWeight = FontWeights.SemiBold,
             FontSize = 14,
-            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
             TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(0, 10, 0, 2)
-        });
+        }.Font("FontDisplay").Fg("FgPrimary"));
         stack.Children.Add(new TextBlock
         {
             Text = subtitle,
             FontSize = 12,
-            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
             TextTrimming = TextTrimming.CharacterEllipsis
-        });
+        }.Font("FontDisplay").Fg("FgSecondary"));
 
-        card.Child = stack;
-        card.MouseEnter += (_, _) =>
-        {
-            card.Background = (Brush)Application.Current.Resources["OverlayHover"];
-            if (playBtn != null) playBtn.Visibility = Visibility.Visible;
-        };
-        card.MouseLeave += (_, _) =>
-        {
-            card.Background = Brushes.Transparent;
-            if (playBtn != null) playBtn.Visibility = Visibility.Collapsed;
-        };
+        cardGrid.Children.Add(stack);
+        card.Child = cardGrid;
+
+        AttachCardMotionAndPlay(card, hoverLayer, artBorder, edgeRing, playBtn);
         card.MouseLeftButtonUp += (_, _) => onClick();
         return card;
     }
@@ -875,12 +919,10 @@ public static class UiFactory
             leftHdr.Children.Add(new TextBlock
             {
                 Text = metaLabel.ToUpperInvariant(),
-                FontFamily = (FontFamily)Application.Current.Resources["FontMono"],
                 FontSize = 10.5,
-                Foreground = (Brush)Application.Current.Resources["FgTertiary"],
                 VerticalAlignment = VerticalAlignment.Bottom,
                 Margin = new Thickness(12, 0, 0, 2)
-            });
+            }.Font("FontMono").Fg("FgTertiary"));
         }
         hdrRow.Children.Add(leftHdr);
 
@@ -890,14 +932,13 @@ public static class UiFactory
             {
                 Text = actionLabel,
                 FontSize = 12.5,
-                Foreground = (Brush)Application.Current.Resources["FgSecondary"],
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Bottom,
                 Cursor = Cursors.Hand
-            };
+            }.Font("FontDisplay").Fg("FgSecondary");
             DockPanel.SetDock(act, Dock.Right);
-            act.MouseEnter += (_, _) => act.Foreground = (Brush)Application.Current.Resources["FgPrimary"];
-            act.MouseLeave += (_, _) => act.Foreground = (Brush)Application.Current.Resources["FgSecondary"];
+            act.MouseEnter += (_, _) => act.Fg("FgPrimary");
+            act.MouseLeave += (_, _) => act.Fg("FgSecondary");
             act.MouseLeftButtonUp += (_, _) => onAction();
             hdrRow.Children.Add(act);
         }
@@ -906,10 +947,9 @@ public static class UiFactory
         section.Children.Add(new Border
         {
             Height = 1,
-            Background = (Brush)Application.Current.Resources["HairSubtle"],
             Margin = new Thickness(0, 8, 0, 12),
             SnapsToDevicePixels = true
-        });
+        }.Bg("HairSubtle"));
 
         var carouselGrid = new Grid { ClipToBounds = false };
         var strip = new StackPanel { Orientation = Orientation.Horizontal };
@@ -932,8 +972,6 @@ public static class UiFactory
                 Width = 36,
                 Height = 36,
                 CornerRadius = new CornerRadius(18),
-                Background = (Brush)Application.Current.Resources["BgElevated"],
-                BorderBrush = (Brush)Application.Current.Resources["HairStrong"],
                 BorderThickness = new Thickness(1),
                 HorizontalAlignment = align,
                 VerticalAlignment = VerticalAlignment.Top,
@@ -953,13 +991,11 @@ public static class UiFactory
                     IconName = iconName,
                     IconSize = 16,
                     Width = 16,
-                    Height = 16,
-                    Tint = (Brush)Application.Current.Resources["FgPrimary"]
-                }
-            };
+                    Height = 16
+                }.Tint("FgPrimary")
+            }.Bg("BgElevated").Border("HairStrong");
         }
 
-        // Vertically centered on 156px artwork (+10px top card padding -> 88px - 18px = 70px).
         var leftArrow = BuildArrowButton("chevron-left", HorizontalAlignment.Left, new Thickness(-18, 70, 0, 0));
         var rightArrow = BuildArrowButton("chevron-right", HorizontalAlignment.Right, new Thickness(0, 70, -18, 0));
         carouselGrid.Children.Add(leftArrow);
@@ -979,11 +1015,7 @@ public static class UiFactory
             btn.IsHitTestVisible = interactive;
             if (Math.Abs(lastOpacity - toOpacity) < 0.001) return;
             lastOpacity = toOpacity;
-            var anim = new DoubleAnimation(toOpacity, TimeSpan.FromMilliseconds(140))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-            };
-            btn.BeginAnimation(UIElement.OpacityProperty, anim);
+            Motion.AnimateOpacity(btn, toOpacity, 140.0, MotionEase.Decelerate);
         }
 
         void UpdateArrowsAndFade()
@@ -1035,6 +1067,13 @@ public static class UiFactory
         {
             double max = sv.ScrollableWidth;
             if (max <= 0) return;
+            if (Motion.IsReduced)
+            {
+                glideTimer.Stop();
+                animating = false;
+                sv.ScrollToHorizontalOffset(Math.Clamp(target, 0.0, max));
+                return;
+            }
             animStart = sv.HorizontalOffset;
             animTarget = Math.Clamp(target, 0.0, max);
             animStartTick = Environment.TickCount64;
@@ -1047,7 +1086,7 @@ public static class UiFactory
 
         void PageScroll(int dir)
         {
-            const double cardStep = 190.0; // 176 card + 14 margin
+            const double cardStep = 190.0;
             double viewW = sv.ViewportWidth > 0 ? sv.ViewportWidth : 800.0;
             int cols = Math.Max(1, (int)Math.Floor((viewW + 14.0) / cardStep));
             double basePos = animating ? animTarget : sv.HorizontalOffset;
@@ -1057,15 +1096,18 @@ public static class UiFactory
 
         void SetupArrowInteraction(Border btn, int dir)
         {
+            var (sc, _, _) = Motion.EnsureTransforms(btn);
             btn.MouseEnter += (_, _) =>
             {
-                btn.Background = (Brush)Application.Current.Resources["BgOverlay"];
-                btn.BorderBrush = (Brush)Application.Current.Resources["FgSecondary"];
+                btn.Bg("BgOverlay").Border("FgSecondary");
+                Motion.AnimateProperty(sc, ScaleTransform.ScaleXProperty, 1.06, Motion.FastMs, MotionEase.Decelerate);
+                Motion.AnimateProperty(sc, ScaleTransform.ScaleYProperty, 1.06, Motion.FastMs, MotionEase.Decelerate);
             };
             btn.MouseLeave += (_, _) =>
             {
-                btn.Background = (Brush)Application.Current.Resources["BgElevated"];
-                btn.BorderBrush = (Brush)Application.Current.Resources["HairStrong"];
+                btn.Bg("BgElevated").Border("HairStrong");
+                Motion.AnimateProperty(sc, ScaleTransform.ScaleXProperty, 1.0, Motion.FastMs, MotionEase.Standard);
+                Motion.AnimateProperty(sc, ScaleTransform.ScaleYProperty, 1.0, Motion.FastMs, MotionEase.Standard);
             };
             btn.MouseLeftButtonUp += (_, e) =>
             {
@@ -1091,7 +1133,6 @@ public static class UiFactory
                 GlideTo(basePos - e.Delta * 1.4);
                 return;
             }
-            // Forward plain vertical mouse wheel directly above sv so page scrolling never stalls over shelves.
             e.Handled = true;
             var bubble = new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
             {

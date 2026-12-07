@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using OmniTune.App.Controls;
 using OmniTune.App.Services;
@@ -26,15 +27,29 @@ namespace OmniTune.App.Views;
 
 public static class SettingsPage
 {
-    internal delegate void ToggleAdder(SettingsCardEntry card, string title, string desc, bool initial, Action<bool> set, bool hairline = true);
+    internal delegate AnimatedToggleSwitch ToggleAdder(
+        SettingsCardEntry card,
+        string title,
+        string desc,
+        bool initial,
+        Action<bool> set,
+        bool hairline = true);
 
     private static readonly HashSet<string> OpenCards = [];
     private static readonly Dictionary<string, string> LastQuery = new() { ["q"] = "" };
+    private static readonly string[] SwatchHexes =
+        ["#E8E8EB", "#DDFF47", "#60A5FA", "#F472B6", "#34D399", "#FB923C", "#A78BFA"];
+
+    private static Action? _syncExternalAction;
+    private static Action? _rebuildIfOpenAction;
+
     public static bool IsRecordingShortcut { get; private set; }
 
-    private static Brush ResBrush(string key) => (Brush)Application.Current.Resources[key];
+    public static void OpenCardForTest(string id) => OpenCards.Add(id);
+    public static void NotifyExternalSync() => _syncExternalAction?.Invoke();
+    public static void RebuildIfOpen() => _rebuildIfOpenAction?.Invoke();
+
     private static Style ResStyle(string key) => (Style)Application.Current.Resources[key];
-    private static FontFamily ResFont(string key) => (FontFamily)Application.Current.Resources[key];
 
     private static long FolderBytes(string path)
     {
@@ -45,8 +60,6 @@ public static class SettingsPage
     }
 
     private static string FmtMb(long bytes) => $"{bytes / 1048576.0:0.0} MB";
-
-    public static void OpenCardForTest(string id) => OpenCards.Add(id);
 
     public static UIElement Build()
     {
@@ -63,12 +76,12 @@ public static class SettingsPage
 
         var expandBtn = new Button
         {
-            Style = ResStyle("GhostButton"),
             Height = 32,
             Margin = new Thickness(0, 0, 12, 0),
             VerticalAlignment = VerticalAlignment.Center,
             FontSize = 12.5
         };
+        expandBtn.SetResourceReference(FrameworkElement.StyleProperty, "GhostButton");
         DockPanel.SetDock(expandBtn, Dock.Right);
 
         hdrDock.Children.Add(searchBorder);
@@ -76,12 +89,10 @@ public static class SettingsPage
         hdrDock.Children.Add(new TextBlock
         {
             Text = "Settings",
-            FontFamily = ResFont("FontDisplay"),
             FontSize = 36,
             FontWeight = FontWeights.ExtraBold,
-            Foreground = ResBrush("FgPrimary"),
             VerticalAlignment = VerticalAlignment.Center
-        });
+        }.Font("FontDisplay").Fg("FgPrimary"));
         root.Children.Add(hdrDock);
 
         var cardsHost = new StackPanel();
@@ -89,18 +100,71 @@ public static class SettingsPage
         {
             Text = "No matching settings found. Try another keyword.",
             FontSize = 14,
-            Foreground = ResBrush("FgSecondary"),
             Margin = new Thickness(4, 24, 0, 0),
             Visibility = Visibility.Collapsed
-        };
+        }.Font("FontDisplay").Fg("FgSecondary");
         root.Children.Add(cardsHost);
         root.Children.Add(emptyText);
+
+        var scroll = new ScrollViewer
+        {
+            Content = root,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        }.EnableSmoothScroll();
+
+        Action? syncAppearanceExternal = null;
 
         void UpdateExpandLabel()
         {
             bool anyClosed = cards.Any(c => !OpenCards.Contains(c.Id));
             expandBtn.Content = anyClosed ? "Expand all" : "Collapse all";
             expandBtn.Visibility = string.IsNullOrWhiteSpace(searchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        void ApplyFilter(bool animate)
+        {
+            var raw = searchBox.Text.Trim();
+            LastQuery["q"] = raw;
+            var words = raw.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            int visibleCards = 0;
+
+            foreach (var c in cards)
+            {
+                if (words.Length == 0)
+                {
+                    c.CardBorder.Visibility = Visibility.Visible;
+                    foreach (var r in c.Rows)
+                    {
+                        bool condOk = r.IsConditionallyVisible();
+                        r.Container.Visibility = condOk ? Visibility.Visible : Visibility.Collapsed;
+                        r.Container.Opacity = condOk ? 1.0 : 0.0;
+                    }
+                    c.ApplyOpenState(OpenCards.Contains(c.Id), animate);
+                    visibleCards++;
+                }
+                else
+                {
+                    bool headerHit = words.All(w => c.HeaderSearchIndex.Contains(w));
+                    int rowHits = 0;
+                    foreach (var r in c.Rows)
+                    {
+                        bool condOk = r.IsConditionallyVisible();
+                        bool hit = condOk && (headerHit || words.All(w => r.SearchIndex.Contains(w)));
+                        r.Container.Visibility = hit ? Visibility.Visible : Visibility.Collapsed;
+                        r.Container.Opacity = hit ? 1.0 : 0.0;
+                        if (hit) rowHits++;
+                    }
+                    bool show = headerHit || rowHits > 0;
+                    c.CardBorder.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                    if (show)
+                    {
+                        c.ApplyOpenState(true, animate);
+                        visibleCards++;
+                    }
+                }
+            }
+            emptyText.Visibility = visibleCards == 0 ? Visibility.Visible : Visibility.Collapsed;
+            UpdateExpandLabel();
         }
 
         SettingsCardEntry AddCard(string id, string icon, string title, string summary)
@@ -115,109 +179,81 @@ public static class SettingsPage
             return entry;
         }
 
-        void Toggle(SettingsCardEntry card, string title, string desc, bool initial, Action<bool> set, bool hairline = true)
+        AnimatedToggleSwitch Toggle(SettingsCardEntry card, string title, string desc, bool initial, Action<bool> set, bool hairline = true)
         {
             var sw = SettingsControls.CreateToggleSwitch(initial, v => { set(v); s.MarkDirty(); });
             SettingsControls.AddSettingRow(card, title, desc, sw, hairline);
+            return sw;
         }
 
-        // 1. Spotify account
-        var cSpot = AddCard("spotify", "spotify-link", "Spotify account", "Account connection and new release notifications");
-        BuildSpotifySection(cSpot, Toggle);
-
-        // 2. Connections
-        var cConn = AddCard("connections", "link", "Connections", "Last.fm and ListenBrainz scrobbling, Discord status, proxy");
-        BuildConnectionsSection(cConn, Toggle);
-
-        // 3. Playback
-        var cPlay = AddCard("playback", "play", "Playback", "Audio quality, autoplay, fallback source");
-        BuildPlaybackSection(cPlay, Toggle);
-
-        // 4. Lyrics
-        var cLyr = AddCard("lyrics", "lyrics", "Lyrics", "Sources and their order, word-by-word lyrics, translation language");
-        BuildLyricsSection(cLyr, Toggle);
-
-        // 5. Audio
-        var cAud = AddCard("audio", "sliders", "Audio", "Volume normalization, crossfade, equalizer, output device");
-        BuildAudioSection(cAud, Toggle);
-
-        // 6. Appearance
-        var cApp = AddCard("appearance", "palette", "Appearance", "Themes, accent color, corners, font, language, scale, Mica");
-        BuildAppearanceSection(cApp, Toggle);
-
-        // 7. Window and system
-        var cWin = AddCard("window", "mini-player", "Window and system", "System tray, mini player, start with Windows");
-        BuildWindowSection(cWin, Toggle);
-
-        // 8. Keyboard shortcuts
-        var cKey = AddCard("keyboard", "keyboard", "Keyboard shortcuts", "In-app and global shortcuts");
-        BuildKeyboardSection(cKey);
-
-        // 9. Downloads and offline
-        var cDl = AddCard("downloads", "download", "Downloads and offline", "Download quality, folder, offline sync");
-        BuildDownloadsSection(cDl, Toggle);
-
-        // 10. Local music
-        var cLoc = AddCard("local", "folder", "Local music", "Music folders and scanning");
-        BuildLocalSection(cLoc, Toggle);
-
-        // 11. Library and storage
-        var cSto = AddCard("storage", "cache", "Library and storage", "Library file, cache, crash reports");
-        BuildStorageSection(cSto);
-
-        // 12. Phone remote
-        var cRem = AddCard("remote", "wifi", "Phone remote", "Control OmniTune from your phone on the same network");
-        BuildRemoteSection(cRem, Toggle);
-
-        // 13. Listen together
-        var cJam = AddCard("jam", "users", "Listen together", "Display name, MQTT server, privacy");
-        BuildJamSection(cJam);
-
-        // 14. Content filters
-        var cFlt = AddCard("filters", "filter", "Content filters", "AI music, explicit content, genres");
-        BuildFiltersSection(cFlt, Toggle);
-
-        // 15. Blocklist
-        var cBlk = AddCard("blocklist", "error", "Blocklist", "Blocked songs and artists");
-        BuildBlocklistSection(cBlk);
-
-        // 16. About
-        var cAbt = AddCard("about", "info", "About", "Version, updates, installation");
-        BuildAboutSection(cAbt, Toggle);
-
-        void ApplyFilter()
+        void PopulateCards()
         {
-            var raw = searchBox.Text.Trim();
-            LastQuery["q"] = raw;
-            var words = raw.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            int visibleCards = 0;
+            cards.Clear();
+            cardsHost.Children.Clear();
+            syncAppearanceExternal = null;
 
-            foreach (var c in cards)
+            Action rebuild = () => RebuildInPlace();
+
+            var cSpot = AddCard("spotify", "spotify-link", "Spotify account", "Account connection and new release notifications");
+            BuildSpotifySection(cSpot, Toggle, rebuild);
+
+            var cConn = AddCard("connections", "link", "Connections", "Last.fm and ListenBrainz scrobbling, Discord status, proxy");
+            BuildConnectionsSection(cConn, Toggle, rebuild);
+
+            var cPlay = AddCard("playback", "play", "Playback", "Audio quality, autoplay, fallback source");
+            BuildPlaybackSection(cPlay, Toggle);
+
+            var cLyr = AddCard("lyrics", "lyrics", "Lyrics", "Sources and their order, word-by-word lyrics, translation language");
+            BuildLyricsSection(cLyr, Toggle);
+
+            var cAud = AddCard("audio", "sliders", "Audio", "Volume normalization, crossfade, equalizer, output device");
+            BuildAudioSection(cAud, Toggle, rebuild);
+
+            var cApp = AddCard("appearance", "palette", "Appearance", "Themes, accent color, corners, font, language, scale, Mica");
+            syncAppearanceExternal = BuildAppearanceSection(cApp, Toggle, rebuild);
+
+            var cWin = AddCard("window", "mini-player", "Window and system", "System tray, mini player, start with Windows");
+            BuildWindowSection(cWin, Toggle);
+
+            var cKey = AddCard("keyboard", "keyboard", "Keyboard shortcuts", "In-app and global shortcuts");
+            BuildKeyboardSection(cKey);
+
+            var cDl = AddCard("downloads", "download", "Downloads and offline", "Download quality, folder, offline sync");
+            BuildDownloadsSection(cDl, Toggle, rebuild);
+
+            var cLoc = AddCard("local", "folder", "Local music", "Music folders and scanning");
+            BuildLocalSection(cLoc, Toggle, rebuild);
+
+            var cSto = AddCard("storage", "cache", "Library and storage", "Library file, cache, crash reports");
+            BuildStorageSection(cSto, rebuild);
+
+            var cRem = AddCard("remote", "wifi", "Phone remote", "Control OmniTune from your phone on the same network");
+            BuildRemoteSection(cRem, Toggle);
+
+            var cJam = AddCard("jam", "users", "Listen together", "Display name, MQTT server, privacy");
+            BuildJamSection(cJam);
+
+            var cFlt = AddCard("filters", "filter", "Content filters", "AI music, explicit content, genres");
+            BuildFiltersSection(cFlt, Toggle);
+
+            var cBlk = AddCard("blocklist", "error", "Blocklist", "Blocked songs and artists");
+            BuildBlocklistSection(cBlk, rebuild);
+
+            var cAbt = AddCard("about", "info", "About", "Version, updates, installation");
+            BuildAboutSection(cAbt, Toggle, rebuild);
+        }
+
+        void RebuildInPlace()
+        {
+            double savedOffset = scroll.VerticalOffset;
+            IsRecordingShortcut = false;
+            PopulateCards();
+            ApplyFilter(animate: false);
+            scroll.Dispatcher.InvokeAsync(() =>
             {
-                if (words.Length == 0)
-                {
-                    c.CardBorder.Visibility = Visibility.Visible;
-                    foreach (var r in c.Rows) r.Container.Visibility = Visibility.Visible;
-                    c.ApplyOpenState(OpenCards.Contains(c.Id));
-                    visibleCards++;
-                }
-                else
-                {
-                    bool headerHit = words.All(w => c.HeaderSearchIndex.Contains(w));
-                    int rowHits = 0;
-                    foreach (var r in c.Rows)
-                    {
-                        bool hit = headerHit || words.All(w => r.SearchIndex.Contains(w));
-                        r.Container.Visibility = hit ? Visibility.Visible : Visibility.Collapsed;
-                        if (hit) rowHits++;
-                    }
-                    bool show = headerHit || rowHits > 0;
-                    c.CardBorder.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-                    if (show) { c.ApplyOpenState(true); visibleCards++; }
-                }
-            }
-            emptyText.Visibility = visibleCards == 0 ? Visibility.Visible : Visibility.Collapsed;
-            UpdateExpandLabel();
+                scroll.UpdateLayout();
+                scroll.ScrollToVerticalOffset(Math.Min(savedOffset, scroll.ScrollableHeight));
+            }, DispatcherPriority.Loaded);
         }
 
         expandBtn.Click += (_, _) =>
@@ -226,17 +262,30 @@ public static class SettingsPage
             foreach (var c in cards)
             {
                 if (open) OpenCards.Add(c.Id); else OpenCards.Remove(c.Id);
-                c.ApplyOpenState(open);
+                c.ApplyOpenState(open, true);
             }
             UpdateExpandLabel();
         };
-        searchBox.TextChanged += (_, _) => ApplyFilter();
-        ApplyFilter();
+        searchBox.TextChanged += (_, _) => ApplyFilter(animate: false);
 
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        PopulateCards();
+        ApplyFilter(animate: false);
+
+        scroll.Loaded += (_, _) =>
+        {
+            _syncExternalAction = () => syncAppearanceExternal?.Invoke();
+            _rebuildIfOpenAction = RebuildInPlace;
+        };
+        scroll.Unloaded += (_, _) =>
+        {
+            _syncExternalAction = null;
+            _rebuildIfOpenAction = null;
+        };
+
+        return scroll;
     }
 
-    private static void BuildSpotifySection(SettingsCardEntry c, ToggleAdder toggle)
+    private static void BuildSpotifySection(SettingsCardEntry c, ToggleAdder toggle, Action rebuild)
     {
         var s = AppSettings.Current;
         bool connected = AppController.Current.IsSpotifyLoggedIn;
@@ -245,7 +294,7 @@ public static class SettingsPage
             {
                 AppController.Current.SpotifySession.LogoutActive();
                 AppController.Current.Toast("Disconnected Spotify account");
-                AppController.Current.Navigate(RouteKind.Settings);
+                rebuild();
             })
             : SettingsControls.CreateCtaButton("Connect Spotify", "spotify-link", true, async () =>
             {
@@ -257,7 +306,7 @@ public static class SettingsPage
                         bool ok = await AppController.Current.SpotifySession.ConnectWithSpDcAsync(win.CapturedSpDc);
                         AppController.Current.Toast(ok ? "Connected Spotify account!" : "Could not connect Spotify account.", !ok);
                     }
-                    AppController.Current.Navigate(RouteKind.Settings);
+                    rebuild();
                 }
             });
         SettingsControls.AddSettingRow(c, "Spotify",
@@ -278,7 +327,7 @@ public static class SettingsPage
             s.NewReleaseNotifications, v => s.NewReleaseNotifications = v, false);
     }
 
-    private static void BuildConnectionsSection(SettingsCardEntry c, ToggleAdder toggle)
+    private static void BuildConnectionsSection(SettingsCardEntry c, ToggleAdder toggle, Action rebuild)
     {
         var s = AppSettings.Current;
         var scr = AppController.Current.Scrobbler;
@@ -301,7 +350,7 @@ public static class SettingsPage
             ? SettingsControls.CreateCtaButton($"Disconnect ({scr.Secrets.LastfmUser})", "logout", false, () =>
             {
                 scr.LastfmDisconnect();
-                AppController.Current.Navigate(RouteKind.Settings);
+                rebuild();
             })
             : SettingsControls.CreateCtaButton(scr.LastfmAuthPending ? "Done (Finish Auth)" : "Connect", "external-link", true, async () =>
             {
@@ -313,7 +362,7 @@ public static class SettingsPage
                     {
                         Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
                         AppController.Current.Toast("Approve access in your browser, then click Done");
-                        AppController.Current.Navigate(RouteKind.Settings);
+                        rebuild();
                     }
                     else AppController.Current.Toast(err, true);
                 }
@@ -321,7 +370,7 @@ public static class SettingsPage
                 {
                     var (ok, uOrErr) = await scr.LastfmFinishAuthAsync();
                     AppController.Current.Toast(ok ? $"Connected Last.fm as {uOrErr}" : uOrErr, !ok);
-                    AppController.Current.Navigate(RouteKind.Settings);
+                    rebuild();
                 }
             });
         SettingsControls.AddSettingRow(c, "Connect to Last.fm",
@@ -337,7 +386,7 @@ public static class SettingsPage
         {
             var (ok, uOrErr) = await scr.ValidateAndSaveListenBrainzTokenAsync(draftLbTok);
             AppController.Current.Toast(ok ? (string.IsNullOrEmpty(uOrErr) ? "ListenBrainz disconnected" : $"Connected ListenBrainz as {uOrErr}") : uOrErr, !ok);
-            AppController.Current.Navigate(RouteKind.Settings);
+            rebuild();
         });
         SettingsControls.AddSettingRow(c, "Connect to ListenBrainz", "The token is verified with ListenBrainz.", lbBtn, false);
 
@@ -350,25 +399,36 @@ public static class SettingsPage
             SettingsControls.CreateTextField(s.DiscordAppId, "Application ID", v => { s.DiscordAppId = v.Trim(); s.MarkDirty(); }), false);
 
         SettingsControls.AddSubheader(c, "Proxy");
+        Border? proxyHostRow = null;
+        Border? proxyPortRow = null;
+
+        void UpdateProxyRows(bool animate)
+        {
+            bool show = s.ProxyMode is "http" or "socks5";
+            if (proxyHostRow != null) SettingsControls.SetRowVisible(proxyHostRow, show, animate);
+            if (proxyPortRow != null) SettingsControls.SetRowVisible(proxyPortRow, show, animate);
+        }
+
         int prxIdx = s.ProxyMode switch { "off" => 1, "http" => 2, "socks5" => 3, _ => 0 };
         var prxSeg = SettingsControls.CreateSegmentedControl(
         [
-            ("System", () => { s.ProxyMode = "system"; s.MarkDirty(); HttpHelper.RebuildClient(); }),
-            ("Off", () => { s.ProxyMode = "off"; s.MarkDirty(); HttpHelper.RebuildClient(); }),
-            ("HTTP", () => { s.ProxyMode = "http"; s.MarkDirty(); HttpHelper.RebuildClient(); AppController.Current.Navigate(RouteKind.Settings); }),
-            ("SOCKS5", () => { s.ProxyMode = "socks5"; s.MarkDirty(); HttpHelper.RebuildClient(); AppController.Current.Navigate(RouteKind.Settings); })
+            ("System", () => { s.ProxyMode = "system"; s.MarkDirty(); HttpHelper.RebuildClient(); UpdateProxyRows(true); }),
+            ("Off", () => { s.ProxyMode = "off"; s.MarkDirty(); HttpHelper.RebuildClient(); UpdateProxyRows(true); }),
+            ("HTTP", () => { s.ProxyMode = "http"; s.MarkDirty(); HttpHelper.RebuildClient(); UpdateProxyRows(true); }),
+            ("SOCKS5", () => { s.ProxyMode = "socks5"; s.MarkDirty(); HttpHelper.RebuildClient(); UpdateProxyRows(true); })
         ], prxIdx);
         SettingsControls.AddSettingRow(c, "Connect via",
             "System uses the Windows proxy setting. Off connects directly. HTTP/SOCKS5 routes all app requests through your proxy server.",
             prxSeg);
 
-        if (s.ProxyMode is "http" or "socks5")
-        {
-            SettingsControls.AddSettingRow(c, "Proxy host", "Server hostname or IP address.",
-                SettingsControls.CreateTextField(s.ProxyHost, "127.0.0.1", v => { s.ProxyHost = v.Trim(); s.MarkDirty(); HttpHelper.RebuildClient(); }, 200));
-            SettingsControls.AddSettingRow(c, "Proxy port", "Server port number.",
-                SettingsControls.CreateTextField(s.ProxyPort > 0 ? s.ProxyPort.ToString() : "", "7890", v => { if (int.TryParse(v, out int p)) { s.ProxyPort = p; s.MarkDirty(); HttpHelper.RebuildClient(); } }, 120));
-        }
+        proxyHostRow = SettingsControls.AddSettingRow(c, "Proxy host", "Server hostname or IP address.",
+            SettingsControls.CreateTextField(s.ProxyHost, "127.0.0.1", v => { s.ProxyHost = v.Trim(); s.MarkDirty(); HttpHelper.RebuildClient(); }, 200));
+        c.Rows[^1].IsConditionallyVisible = () => s.ProxyMode is "http" or "socks5";
+
+        proxyPortRow = SettingsControls.AddSettingRow(c, "Proxy port", "Server port number.",
+            SettingsControls.CreateTextField(s.ProxyPort > 0 ? s.ProxyPort.ToString() : "", "7890", v => { if (int.TryParse(v, out int p)) { s.ProxyPort = p; s.MarkDirty(); HttpHelper.RebuildClient(); } }, 120));
+        c.Rows[^1].IsConditionallyVisible = () => s.ProxyMode is "http" or "socks5";
+        UpdateProxyRows(false);
 
         var testBtn = SettingsControls.CreateCtaButton("Test connection", "refresh", false, async () =>
         {
@@ -416,27 +476,32 @@ public static class SettingsPage
             "While shuffle is on, matching recommendations are mixed in every 3–4 songs and marked \"Recommended\".",
             s.SmartShuffle, v => s.SmartShuffle = v);
 
+        Border? altUrlRow = null;
+        void UpdateAltUrlVisibility(bool animate)
+        {
+            if (altUrlRow != null) SettingsControls.SetRowVisible(altUrlRow, s.AltSource != "off", animate);
+        }
+
         int altIdx = s.AltSource == "piped" ? 1 : s.AltSource == "invidious" ? 2 : 0;
         SettingsControls.AddSettingRow(c, "Fallback audio source",
             "If audio can't be loaded from YouTube, fallback servers of the chosen kind are tried before SoundCloud.",
             SettingsControls.CreateSegmentedControl(
             [
-                ("Off", () => { s.AltSource = "off"; s.MarkDirty(); AppController.Current.YouTube.ClearAltStreams(); AppController.Current.Navigate(RouteKind.Settings); }),
-                ("Piped", () => { s.AltSource = "piped"; s.MarkDirty(); AppController.Current.YouTube.ClearAltStreams(); AppController.Current.Navigate(RouteKind.Settings); }),
-                ("Invidious", () => { s.AltSource = "invidious"; s.MarkDirty(); AppController.Current.YouTube.ClearAltStreams(); AppController.Current.Navigate(RouteKind.Settings); })
+                ("Off", () => { s.AltSource = "off"; s.MarkDirty(); AppController.Current.YouTube.ClearAltStreams(); UpdateAltUrlVisibility(true); }),
+                ("Piped", () => { s.AltSource = "piped"; s.MarkDirty(); AppController.Current.YouTube.ClearAltStreams(); UpdateAltUrlVisibility(true); }),
+                ("Invidious", () => { s.AltSource = "invidious"; s.MarkDirty(); AppController.Current.YouTube.ClearAltStreams(); UpdateAltUrlVisibility(true); })
             ], altIdx));
 
-        if (s.AltSource != "off")
-        {
-            SettingsControls.AddSettingRow(c, "Custom fallback instance URL",
-                "Optional custom Piped/Invidious URL (leave blank to use the built-in instance list).",
-                SettingsControls.CreateTextField(s.AltSourceInstance, "https://pipedapi.kavin.rocks", v =>
-                {
-                    s.AltSourceInstance = v.Trim();
-                    s.MarkDirty();
-                    AppController.Current.YouTube.ClearAltStreams();
-                }));
-        }
+        altUrlRow = SettingsControls.AddSettingRow(c, "Custom fallback instance URL",
+            "Optional custom Piped/Invidious URL (leave blank to use the built-in instance list).",
+            SettingsControls.CreateTextField(s.AltSourceInstance, "https://pipedapi.kavin.rocks", v =>
+            {
+                s.AltSourceInstance = v.Trim();
+                s.MarkDirty();
+                AppController.Current.YouTube.ClearAltStreams();
+            }));
+        c.Rows[^1].IsConditionallyVisible = () => s.AltSource != "off";
+        UpdateAltUrlVisibility(false);
 
         toggle(c, "SoundCloud fallback",
             "Try full-length SoundCloud tracks as a last resort when YouTube & fallback instances fail.",
@@ -524,25 +589,8 @@ public static class SettingsPage
         SettingsControls.AddSettingRow(c, "Lyrics translation language",
             "Target language shown beneath foreign lyric lines.", trCombo, false);
 
-        // Order subheader + Reset button
-        var hdrDock = new DockPanel { Margin = new Thickness(0, 18, 0, 8) };
-        var resetBtn = SettingsControls.CreateCtaButton("Reset to default", null, false, () =>
-        {
-            s.LyricsSources = "betterlyrics,apple,lrclib,spotify,kugou,-netease";
-            s.MarkDirty();
-            AppController.Current.Navigate(RouteKind.Settings);
-        });
-        DockPanel.SetDock(resetBtn, Dock.Right);
-        hdrDock.Children.Add(resetBtn);
-        var hdrLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
-        hdrLeft.Children.Add(new TextBlock { Text = "Order", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = ResBrush("FgPrimary") });
-        hdrLeft.Children.Add(new TextBlock { Text = "Sources are asked from top to bottom: the first one with word-by-word lyrics wins, otherwise the first with line-by-line synced lyrics.", FontSize = 12, Foreground = ResBrush("FgSecondary"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
-        hdrDock.Children.Add(hdrLeft);
-        var orderWrap = new Border { Child = hdrDock };
-        c.BodyPanel.Children.Add(orderWrap);
-        c.Rows.Add(new SettingsRowEntry { Container = orderWrap, SearchIndex = "order reset better lyrics apple lrclib spotify kugou netease" });
-
         var listHost = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+
         void RenderSources()
         {
             listHost.Children.Clear();
@@ -558,32 +606,54 @@ public static class SettingsPage
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                var num = new TextBlock { Text = (i + 1).ToString(), FontSize = 12, FontFamily = ResFont("FontMono"), Foreground = ResBrush("FgTertiary"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) };
+                var num = new TextBlock
+                {
+                    Text = (i + 1).ToString(),
+                    FontSize = 12,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 2, 0, 0)
+                }.Font("FontMono").Fg("FgTertiary");
                 Grid.SetColumn(num, 0);
                 row.Children.Add(num);
 
                 var mid = new StackPanel();
                 var titleLine = new StackPanel { Orientation = Orientation.Horizontal };
-                titleLine.Children.Add(new TextBlock { Text = meta.DisplayName, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = ResBrush("FgPrimary"), VerticalAlignment = VerticalAlignment.Center });
-                titleLine.Children.Add(new Border
+                titleLine.Children.Add(new TextBlock
+                {
+                    Text = meta.DisplayName,
+                    FontSize = 13.5,
+                    FontWeight = FontWeights.SemiBold,
+                    VerticalAlignment = VerticalAlignment.Center
+                }.Font("FontDisplay").Fg("FgPrimary"));
+                var badge = new Border
                 {
                     Margin = new Thickness(8, 0, 0, 0),
                     Padding = new Thickness(6, 1, 6, 1),
-                    Background = ResBrush("OverlaySelected"),
-                    BorderBrush = ResBrush("HairSubtle"),
                     BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(3),
-                    Child = new TextBlock { Text = meta.WordLevel ? "WORD BY WORD" : "LINE BY LINE", FontFamily = ResFont("FontMono"), FontSize = 9.5, Foreground = ResBrush("FgTertiary") }
-                });
+                    Child = new TextBlock
+                    {
+                        Text = meta.WordLevel ? "WORD BY WORD" : "LINE BY LINE",
+                        FontSize = 9.5
+                    }.Font("FontMono").Fg("FgTertiary")
+                }.Bg("OverlaySelected").Border("HairSubtle").Radius("RadiusBadge");
+                titleLine.Children.Add(badge);
                 mid.Children.Add(titleLine);
-                mid.Children.Add(new TextBlock { Text = meta.Description, FontSize = 12, Foreground = ResBrush("FgSecondary"), Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap });
+                mid.Children.Add(new TextBlock
+                {
+                    Text = meta.Description,
+                    FontSize = 12,
+                    Margin = new Thickness(0, 3, 0, 0),
+                    TextWrapping = TextWrapping.Wrap
+                }.Font("FontDisplay").Fg("FgSecondary"));
                 Grid.SetColumn(mid, 1);
                 row.Children.Add(mid);
 
                 var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                var up = new Button { Style = ResStyle("GhostButton"), Width = 28, Height = 26, Content = "▲", FontSize = 10, IsEnabled = idx > 0 };
+                var up = new Button { Width = 28, Height = 26, Content = "▲", FontSize = 10, IsEnabled = idx > 0 };
+                up.SetResourceReference(FrameworkElement.StyleProperty, "GhostButton");
                 up.Click += (_, _) => { (list[idx - 1], list[idx]) = (list[idx], list[idx - 1]); s.LyricsSources = LyricsWordSources.FormatSourceOrder(list); s.MarkDirty(); RenderSources(); };
-                var dn = new Button { Style = ResStyle("GhostButton"), Width = 28, Height = 26, Content = "▼", FontSize = 10, IsEnabled = idx + 1 < list.Count, Margin = new Thickness(0, 0, 10, 0) };
+                var dn = new Button { Width = 28, Height = 26, Content = "▼", FontSize = 10, IsEnabled = idx + 1 < list.Count, Margin = new Thickness(0, 0, 10, 0) };
+                dn.SetResourceReference(FrameworkElement.StyleProperty, "GhostButton");
                 dn.Click += (_, _) => { (list[idx + 1], list[idx]) = (list[idx], list[idx + 1]); s.LyricsSources = LyricsWordSources.FormatSourceOrder(list); s.MarkDirty(); RenderSources(); };
                 var sw = SettingsControls.CreateToggleSwitch(item.Enabled, v => { list[idx].Enabled = v; s.LyricsSources = LyricsWordSources.FormatSourceOrder(list); s.MarkDirty(); });
                 right.Children.Add(up);
@@ -594,20 +664,60 @@ public static class SettingsPage
 
                 listHost.Children.Add(new Border
                 {
-                    BorderBrush = ResBrush("HairSubtle"),
                     BorderThickness = i + 1 < list.Count ? new Thickness(0, 0, 0, 1) : new Thickness(0),
                     Child = row
-                });
+                }.Border("HairSubtle"));
             }
         }
+
+        // Order subheader + inline Reset button
+        var hdrDock = new DockPanel { Margin = new Thickness(0, 18, 0, 8) };
+        var resetBtn = SettingsControls.CreateCtaButton("Reset to default", "refresh", false, () =>
+        {
+            s.LyricsSources = "betterlyrics,apple,lrclib,spotify,kugou,-netease";
+            s.MarkDirty();
+            RenderSources();
+            AppController.Current.Toast("Lyrics source order reset to default");
+        });
+        DockPanel.SetDock(resetBtn, Dock.Right);
+        hdrDock.Children.Add(resetBtn);
+        var hdrLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
+        hdrLeft.Children.Add(new TextBlock { Text = "Order", FontSize = 13.5, FontWeight = FontWeights.SemiBold }.Font("FontDisplay").Fg("FgPrimary"));
+        hdrLeft.Children.Add(new TextBlock { Text = "Sources are asked from top to bottom: the first one with word-by-word lyrics wins, otherwise the first with line-by-line synced lyrics.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) }.Font("FontDisplay").Fg("FgSecondary"));
+        hdrDock.Children.Add(hdrLeft);
+        var orderWrap = new Border { Child = hdrDock };
+        c.BodyPanel.Children.Add(orderWrap);
+        c.Rows.Add(new SettingsRowEntry { Container = orderWrap, SearchIndex = "order reset better lyrics apple lrclib spotify kugou netease" });
+
         RenderSources();
         c.BodyPanel.Children.Add(listHost);
     }
 
-    private static void BuildAudioSection(SettingsCardEntry c, ToggleAdder toggle)
+    private static void BuildAudioSection(SettingsCardEntry c, ToggleAdder toggle, Action rebuild)
     {
         var s = AppSettings.Current;
         var devices = AudioEngine.GetOutputDevices();
+        var devDescTb = new TextBlock();
+        ComboBox? hpCombo = null;
+        var allProfiles = PeqProfile.GetAllProfiles();
+        bool syncingDeviceEq = false;
+
+        void SyncHeadphoneForActiveDevice()
+        {
+            if (hpCombo == null) return;
+            syncingDeviceEq = true;
+            var devKey = string.IsNullOrEmpty(s.OutputDeviceId) ? "default" : s.OutputDeviceId;
+            var activeProf = s.DeviceEqProfiles.TryGetValue(devKey, out var pn) ? pn : "";
+            hpCombo.SelectedIndex = string.IsNullOrEmpty(activeProf) ? 0
+                : Math.Max(0, allProfiles.ToList().FindIndex(p => p.Name == activeProf) + 1);
+            syncingDeviceEq = false;
+        }
+
+        void RefreshOutputFormatText()
+        {
+            devDescTb.Text = $"Active format: {AppController.Current.Engine.OutputInfo}";
+        }
+
         var devCombo = new ComboBox { Width = 300 };
         devCombo.Items.Add(new ComboBoxItem { Content = "Windows Default Output", Tag = "" });
         foreach (var d in devices) devCombo.Items.Add(new ComboBoxItem { Content = d.Name, Tag = d.Id });
@@ -619,13 +729,20 @@ public static class SettingsPage
                 s.OutputDeviceId = ci.Tag?.ToString() ?? "";
                 s.MarkDirty();
                 AppController.Current.Engine.ReopenOutputDevice();
+                RefreshOutputFormatText();
+                SyncHeadphoneForActiveDevice();
             }
         };
-        SettingsControls.AddSettingRow(c, "Output device", $"Active format: {AppController.Current.Engine.OutputInfo}", devCombo);
+        SettingsControls.AddSettingRow(c, "Output device", $"Active format: {AppController.Current.Engine.OutputInfo}", devCombo, descriptionBlock: devDescTb);
 
         toggle(c, "WASAPI exclusive mode",
             "Bypass the Windows mixer for bit-perfect hardware output when supported by your DAC.",
-            s.ExclusiveAudio, v => { s.ExclusiveAudio = v; AppController.Current.Engine.ReopenOutputDevice(); });
+            s.ExclusiveAudio, v =>
+            {
+                s.ExclusiveAudio = v;
+                AppController.Current.Engine.ReopenOutputDevice();
+                RefreshOutputFormatText();
+            });
 
         toggle(c, "Volume normalization",
             "Even out loudness differences between tracks using ReplayGain / LUFS targets.",
@@ -665,68 +782,141 @@ public static class SettingsPage
             SettingsControls.CreateSegmentedControl(
                 spdOpts.Select(sp => ($"{sp:0.##}×", (Action)(() => AppController.Current.Player.Speed = sp))).ToList(), Math.Max(0, spdIdx)));
 
-        toggle(c, "10-band equalizer",
+        var eqToggle = toggle(c, "10-band equalizer",
             "Sculpt frequency bands from 32 Hz to 16 kHz with preamp gain control.",
             s.EqEnabled, v => { s.EqEnabled = v; AppController.Current.Engine.ApplySettings(); }, false);
 
-        // EQ sliders strip + AutoEq
+        // EQ sliders strip + live dB sync
+        bool updatingEqFromPreset = false;
         var eqPanel = new StackPanel { Margin = new Thickness(0, 6, 0, 14) };
         var eqSliders = new Slider[10];
-        var eqTop = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var bandValLabels = new TextBlock[10];
+        var eqTop = new WrapPanel { Margin = new Thickness(0, 0, 0, 12), VerticalAlignment = VerticalAlignment.Center };
         var eqCombo = new ComboBox { Width = 190, Margin = new Thickness(0, 0, 16, 4) };
         foreach (var kv in Equalizer10Band.Presets) eqCombo.Items.Add(kv.Key);
-        eqCombo.SelectedItem = Equalizer10Band.Presets.ContainsKey(s.EqPreset) ? s.EqPreset : "flat";
-        var preampLbl = new TextBlock { Text = $"Preamp: {s.EqPreampDb:+0.#;-0.#;0} dB", FontSize = 12, Foreground = ResBrush("FgSecondary"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-        var preampSl = new Slider { Width = 140, Minimum = -12, Maximum = 12, Value = s.EqPreampDb, VerticalAlignment = VerticalAlignment.Center };
-        preampSl.ValueChanged += (_, e) => { s.EqPreampDb = (float)e.NewValue; preampLbl.Text = $"Preamp: {s.EqPreampDb:+0.#;-0.#;0} dB"; s.MarkDirty(); AppController.Current.Engine.ApplySettings(); };
+        eqCombo.Items.Add("Custom");
+        eqCombo.SelectedItem = Equalizer10Band.Presets.ContainsKey(s.EqPreset) ? s.EqPreset
+            : string.Equals(s.EqPreset, "custom", StringComparison.OrdinalIgnoreCase) ? "Custom"
+            : "flat";
+
+        var preampLbl = new TextBlock
+        {
+            Text = $"Preamp: {s.EqPreampDb:+0.#;-0.#;0} dB",
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0)
+        }.Font("FontMono").Fg("FgSecondary");
+        var preampSl = new Slider { Width = 150, Minimum = -12, Maximum = 12, Value = s.EqPreampDb, VerticalAlignment = VerticalAlignment.Center };
+        preampSl.ValueChanged += (_, e) =>
+        {
+            s.EqPreampDb = (float)e.NewValue;
+            preampLbl.Text = $"Preamp: {s.EqPreampDb:+0.#;-0.#;0} dB";
+            if (!updatingEqFromPreset && Math.Abs(s.EqPreampDb) > 0.1f && !s.EqEnabled)
+            {
+                s.EqEnabled = true;
+                eqToggle.SetChecked(true, animate: true);
+            }
+            s.MarkDirty();
+            AppController.Current.Engine.ApplySettings();
+        };
         eqTop.Children.Add(eqCombo);
         eqTop.Children.Add(preampLbl);
         eqTop.Children.Add(preampSl);
         eqPanel.Children.Add(eqTop);
 
-        var eqGrid = new Grid { Height = 110 };
+        var eqGrid = new Grid { Height = 124 };
         for (int i = 0; i < 10; i++) eqGrid.ColumnDefinitions.Add(new ColumnDefinition());
         for (int i = 0; i < 10; i++)
         {
             int band = i;
             var col = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
-            var sl = new Slider { Orientation = Orientation.Vertical, Minimum = -12, Maximum = 12, Height = 80, Value = s.EqGains[band] };
-            sl.ValueChanged += (_, e) => { s.EqGains[band] = (float)e.NewValue; s.MarkDirty(); AppController.Current.Engine.ApplySettings(); };
+            var valTxt = new TextBlock
+            {
+                Text = $"{s.EqGains[band]:+0;-0;0}",
+                FontSize = 9.5,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 3)
+            }.Font("FontMono").Fg("FgTertiary");
+            bandValLabels[band] = valTxt;
+            var sl = new Slider { Orientation = Orientation.Vertical, Minimum = -12, Maximum = 12, Height = 82, Value = s.EqGains[band], ToolTip = $"{s.EqGains[band]:+0.0;-0.0;0.0} dB" };
+            sl.ValueChanged += (_, e) =>
+            {
+                s.EqGains[band] = (float)e.NewValue;
+                valTxt.Text = $"{s.EqGains[band]:+0;-0;0}";
+                sl.ToolTip = $"{s.EqGains[band]:+0.0;-0.0;0.0} dB";
+                if (!updatingEqFromPreset)
+                {
+                    s.EqPreset = "custom";
+                    updatingEqFromPreset = true;
+                    eqCombo.SelectedItem = "Custom";
+                    updatingEqFromPreset = false;
+                    if (!s.EqEnabled)
+                    {
+                        s.EqEnabled = true;
+                        eqToggle.SetChecked(true, animate: true);
+                    }
+                }
+                s.MarkDirty();
+                AppController.Current.Engine.ApplySettings();
+            };
             eqSliders[band] = sl;
+            col.Children.Add(valTxt);
             col.Children.Add(sl);
-            col.Children.Add(new TextBlock { Text = Equalizer10Band.BandsHz[band] >= 1000 ? $"{Equalizer10Band.BandsHz[band] / 1000}k" : $"{Equalizer10Band.BandsHz[band]}", FontSize = 10, Foreground = ResBrush("FgTertiary"), HorizontalAlignment = HorizontalAlignment.Center });
+            col.Children.Add(new TextBlock
+            {
+                Text = Equalizer10Band.BandsHz[band] >= 1000 ? $"{Equalizer10Band.BandsHz[band] / 1000}k" : $"{Equalizer10Band.BandsHz[band]}",
+                FontSize = 10,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 3, 0, 0)
+            }.Font("FontMono").Fg("FgTertiary"));
             Grid.SetColumn(col, i);
             eqGrid.Children.Add(col);
         }
         eqCombo.SelectionChanged += (_, _) =>
         {
+            if (updatingEqFromPreset) return;
             var pk = eqCombo.SelectedItem?.ToString();
             if (!string.IsNullOrEmpty(pk) && Equalizer10Band.Presets.TryGetValue(pk, out var arr))
             {
-                s.EqPreset = pk; s.EqEnabled = pk != "flat" || s.EqEnabled;
-                for (int i = 0; i < 10; i++) { s.EqGains[i] = arr[i]; eqSliders[i].Value = arr[i]; }
-                s.MarkDirty(); AppController.Current.Engine.ApplySettings();
+                updatingEqFromPreset = true;
+                try
+                {
+                    s.EqPreset = pk;
+                    if (pk != "flat" && !s.EqEnabled)
+                    {
+                        s.EqEnabled = true;
+                        eqToggle.SetChecked(true, animate: true);
+                    }
+                    for (int i = 0; i < 10; i++)
+                    {
+                        s.EqGains[i] = arr[i];
+                        eqSliders[i].Value = arr[i];
+                        bandValLabels[i].Text = $"{arr[i]:+0;-0;0}";
+                    }
+                }
+                finally { updatingEqFromPreset = false; }
+                s.MarkDirty();
+                AppController.Current.Engine.ApplySettings();
             }
         };
         eqPanel.Children.Add(eqGrid);
-        var eqWrap = new Border { BorderBrush = ResBrush("HairSubtle"), BorderThickness = new Thickness(0, 0, 0, 1), Child = eqPanel };
+        var eqWrap = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = eqPanel }.Border("HairSubtle");
         c.BodyPanel.Children.Add(eqWrap);
         c.Rows.Add(new SettingsRowEntry { Container = eqWrap, SearchIndex = "equalizer eq preamp sliders bands" });
 
-        var allProfiles = PeqProfile.GetAllProfiles();
         var hpWrap = new StackPanel { Orientation = Orientation.Horizontal };
-        var hpCombo = new ComboBox { Width = 230, Margin = new Thickness(0, 0, 8, 0) };
+        hpCombo = new ComboBox { Width = 230, Margin = new Thickness(0, 0, 8, 0) };
         hpCombo.Items.Add("None (Flat)");
         foreach (var hp in allProfiles) hpCombo.Items.Add(hp.Name);
-        var devKey = string.IsNullOrEmpty(s.OutputDeviceId) ? "default" : s.OutputDeviceId;
-        var activeProf = s.DeviceEqProfiles.TryGetValue(devKey, out var pn) ? pn : "";
-        hpCombo.SelectedIndex = string.IsNullOrEmpty(activeProf) ? 0 : Math.Max(0, allProfiles.ToList().FindIndex(p => p.Name == activeProf) + 1);
+        SyncHeadphoneForActiveDevice();
         hpCombo.SelectionChanged += (_, _) =>
         {
+            if (syncingDeviceEq) return;
             var dk = string.IsNullOrEmpty(s.OutputDeviceId) ? "default" : s.OutputDeviceId;
             if (hpCombo.SelectedIndex == 0) s.DeviceEqProfiles.Remove(dk);
             else s.DeviceEqProfiles[dk] = hpCombo.SelectedItem?.ToString() ?? "";
-            s.MarkDirty(); AppController.Current.Engine.ApplySettings();
+            s.MarkDirty();
+            AppController.Current.Engine.ApplySettings();
         };
         var impApoBtn = SettingsControls.CreateCtaButton("Import APO...", null, false, () =>
         {
@@ -738,9 +928,10 @@ public static class SettingsPage
                 {
                     var dk = string.IsNullOrEmpty(s.OutputDeviceId) ? "default" : s.OutputDeviceId;
                     s.DeviceEqProfiles[dk] = prof.Name;
-                    s.MarkDirty(); AppController.Current.Engine.ApplySettings();
+                    s.MarkDirty();
+                    AppController.Current.Engine.ApplySettings();
                     AppController.Current.Toast($"Imported AutoEq '{prof.Name}'");
-                    AppController.Current.Navigate(RouteKind.Settings);
+                    rebuild();
                 }
             }
         });
@@ -750,44 +941,132 @@ public static class SettingsPage
             "Per-device parametric EQ calibration profiles (biquad cascade).", hpWrap, false);
     }
 
-    private static void BuildAppearanceSection(SettingsCardEntry c, ToggleAdder toggle)
+    private static Action BuildAppearanceSection(SettingsCardEntry c, ToggleAdder toggle, Action rebuild)
     {
         var s = AppSettings.Current;
-        var themeCombo = new ComboBox { Width = 240 };
+        bool syncing = false;
+
+        ComboBox? themeCombo = null;
+        AnimatedSegmentedControl? modeSeg = null;
+        AnimatedSegmentedControl? accSeg = null;
+        AccentSwatchesControl? swatches = null;
+        AnimatedSegmentedControl? zoomSeg = null;
+        AnimatedToggleSwitch? compactToggle = null;
+
+        int ModeIndex() => s.Theme switch
+        {
+            OmniTune.Core.ThemeMode.Light => 1,
+            OmniTune.Core.ThemeMode.System => 2,
+            _ => 0
+        };
+
+        void SyncThemePresetSelection()
+        {
+            if (themeCombo == null) return;
+            syncing = true;
+            string activeId = ThemeManager.Instance.CurrentPalette.Id;
+            int idx = ThemeManager.Instance.AllThemes.FindIndex(t => t.Id == activeId);
+            if (idx < 0)
+            {
+                string pref = ThemeManager.Instance.CurrentPalette.IsLight ? s.ThemeLight : s.ThemeDark;
+                idx = ThemeManager.Instance.AllThemes.FindIndex(t => t.Id == pref);
+            }
+            themeCombo.SelectedIndex = Math.Max(0, idx);
+            syncing = false;
+        }
+
+        modeSeg = SettingsControls.CreateSegmentedControl(
+        [
+            ("Dark", () =>
+            {
+                if (syncing) return;
+                s.Theme = OmniTune.Core.ThemeMode.Dark;
+                s.MarkDirty();
+                ThemeManager.Instance.ApplyCurrentSettings(animateAccent: true);
+                SyncThemePresetSelection();
+            }),
+            ("Light", () =>
+            {
+                if (syncing) return;
+                s.Theme = OmniTune.Core.ThemeMode.Light;
+                s.MarkDirty();
+                ThemeManager.Instance.ApplyCurrentSettings(animateAccent: true);
+                SyncThemePresetSelection();
+            }),
+            ("System", () =>
+            {
+                if (syncing) return;
+                s.Theme = OmniTune.Core.ThemeMode.System;
+                s.MarkDirty();
+                ThemeManager.Instance.ApplyCurrentSettings(animateAccent: true);
+                SyncThemePresetSelection();
+            })
+        ], ModeIndex());
+        SettingsControls.AddSettingRow(c, "Theme mode", "Choose Dark, Light, or follow Windows.", modeSeg);
+
+        themeCombo = new ComboBox { Width = 240 };
         foreach (var th in ThemeManager.Instance.AllThemes)
             themeCombo.Items.Add(new ComboBoxItem { Content = $"{th.Name} ({(th.IsLight ? "Light" : "Dark")})", Tag = th });
-        themeCombo.SelectedIndex = Math.Max(0, ThemeManager.Instance.AllThemes.FindIndex(t => t.Id == s.ThemeDark));
+        SyncThemePresetSelection();
         themeCombo.SelectionChanged += (_, _) =>
         {
+            if (syncing) return;
             if (themeCombo.SelectedItem is ComboBoxItem ci && ci.Tag is ThemePalette tp)
             {
                 s.Theme = tp.IsLight ? OmniTune.Core.ThemeMode.Light : OmniTune.Core.ThemeMode.Dark;
                 if (tp.IsLight) s.ThemeLight = tp.Id; else s.ThemeDark = tp.Id;
                 s.MarkDirty();
-                ThemeManager.Instance.ApplyCurrentSettings(animateAccent: false);
+                ThemeManager.Instance.ApplyCurrentSettings(animateAccent: true);
+                syncing = true;
+                modeSeg?.SetIndex(tp.IsLight ? 1 : 0, animate: true);
+                syncing = false;
             }
         };
         SettingsControls.AddSettingRow(c, "Theme preset", "Built-in and imported color themes.", themeCombo);
 
         int accIdx = s.AccentMode == AccentMode.Dynamic ? 0 : s.AccentMode == AccentMode.Theme ? 1 : 2;
+        accSeg = SettingsControls.CreateSegmentedControl(
+        [
+            ("Follow cover", () =>
+            {
+                s.AccentMode = AccentMode.Dynamic;
+                s.MarkDirty();
+                ThemeManager.Instance.ApplyCurrentSettings(true);
+                swatches?.SyncSelection(false, s.FixedAccent, true);
+            }),
+            ("Theme", () =>
+            {
+                s.AccentMode = AccentMode.Theme;
+                s.MarkDirty();
+                ThemeManager.Instance.ApplyCurrentSettings(true);
+                swatches?.SyncSelection(false, s.FixedAccent, true);
+            }),
+            ("Fixed", () =>
+            {
+                s.AccentMode = AccentMode.Fixed;
+                s.MarkDirty();
+                ThemeManager.Instance.ApplyCurrentSettings(true);
+                swatches?.SyncSelection(true, s.FixedAccent, true);
+            })
+        ], accIdx);
         SettingsControls.AddSettingRow(c, "Accent color",
             "Follow album art dynamically, use the theme's accent, or pick a fixed highlight color.",
-            SettingsControls.CreateSegmentedControl(
-            [
-                ("Follow cover", () => { s.AccentMode = AccentMode.Dynamic; s.MarkDirty(); ThemeManager.Instance.ApplyCurrentSettings(true); }),
-                ("Theme", () => { s.AccentMode = AccentMode.Theme; s.MarkDirty(); ThemeManager.Instance.ApplyCurrentSettings(true); }),
-                ("Fixed", () => { s.AccentMode = AccentMode.Fixed; s.MarkDirty(); ThemeManager.Instance.ApplyCurrentSettings(true); })
-            ], accIdx));
+            accSeg);
 
-        var swRow = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (var hex in new[] { "#E8E8EB", "#DDFF47", "#60A5FA", "#F472B6", "#34D399", "#FB923C", "#A78BFA" })
-        {
-            var h = hex;
-            var swBtn = new Button { Width = 24, Height = 24, Margin = new Thickness(0, 0, 6, 0), Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(h)), BorderBrush = ResBrush("HairStrong"), BorderThickness = new Thickness(1), Cursor = Cursors.Hand, ToolTip = h };
-            swBtn.Click += (_, _) => { s.FixedAccent = h; s.AccentMode = AccentMode.Fixed; s.MarkDirty(); ThemeManager.Instance.ApplyCurrentSettings(true); };
-            swRow.Children.Add(swBtn);
-        }
-        SettingsControls.AddSettingRow(c, "Custom accent swatch", "Pick a signature accent color (switches Accent Mode to Fixed).", swRow);
+        swatches = SettingsControls.CreateAccentSwatches(
+            SwatchHexes,
+            () => (s.AccentMode == AccentMode.Fixed, s.FixedAccent),
+            hex =>
+            {
+                s.FixedAccent = hex;
+                s.AccentMode = AccentMode.Fixed;
+                s.MarkDirty();
+                accSeg?.SetIndex(2, animate: true);
+                ThemeManager.Instance.ApplyCurrentSettings(true);
+            });
+        SettingsControls.AddSettingRow(c, "Custom accent swatch",
+            "Pick a signature accent color (switches Accent Color to Fixed).",
+            swatches);
 
         int cIdx = s.CornerStyle == "sharp" ? 0 : s.CornerStyle == "round" ? 2 : 1;
         SettingsControls.AddSettingRow(c, "Corners", "Geometry across cards, album covers, and surfaces.",
@@ -804,7 +1083,15 @@ public static class SettingsPage
             fontCombo.Items.Add(new ComboBoxItem { Content = ff.Source, Tag = ff.Source });
         fontCombo.SelectedIndex = string.IsNullOrWhiteSpace(s.UiFont) ? 0
             : Math.Max(0, Enumerable.Range(0, fontCombo.Items.Count).FirstOrDefault(i => ((ComboBoxItem)fontCombo.Items[i]).Tag?.ToString()?.Equals(s.UiFont, StringComparison.OrdinalIgnoreCase) == true));
-        fontCombo.SelectionChanged += (_, _) => { if (fontCombo.SelectedItem is ComboBoxItem ci) { s.UiFont = ci.Tag?.ToString() ?? ""; s.MarkDirty(); ThemeManager.Instance.ApplyCurrentSettings(false); } };
+        fontCombo.SelectionChanged += (_, _) =>
+        {
+            if (fontCombo.SelectedItem is ComboBoxItem ci)
+            {
+                s.UiFont = ci.Tag?.ToString() ?? "";
+                s.MarkDirty();
+                ThemeManager.Instance.ApplyCurrentSettings(false);
+            }
+        };
         SettingsControls.AddSettingRow(c, "Font", "Display typeface used throughout OmniTune.", fontCombo);
 
         var langCombo = new ComboBox { Width = 210 };
@@ -814,23 +1101,40 @@ public static class SettingsPage
         {
             if (langCombo.SelectedItem is ComboBoxItem ci)
             {
-                s.Language = ci.Tag?.ToString() ?? "en"; s.MarkDirty(); I18n.Load(s.Language);
+                s.Language = ci.Tag?.ToString() ?? "en";
+                s.MarkDirty();
+                I18n.Load(s.Language);
                 AppController.Current.Toast($"Language switched to {ci.Content}");
+                rebuild();
             }
         };
         SettingsControls.AddSettingRow(c, "Language", "Interface language (11 languages supported).", langCombo);
 
         int[] zooms = [80, 90, 100, 110, 125, 150];
-        SettingsControls.AddSettingRow(c, "UI scale", "Adjust overall interface magnification.",
-            SettingsControls.CreateSegmentedControl(
-                zooms.Select(z => ($"{z}%", (Action)(() => { s.UiZoom = z; s.MarkDirty(); (Application.Current.MainWindow as MainWindow)?.ApplyUiZoom(); }))).ToList(),
-                Math.Max(0, Array.IndexOf(zooms, s.UiZoom))));
+        zoomSeg = SettingsControls.CreateSegmentedControl(
+            zooms.Select(z => ($"{z}%", (Action)(() => { s.UiZoom = z; s.MarkDirty(); (Application.Current.MainWindow as MainWindow)?.ApplyUiZoom(); }))).ToList(),
+            Math.Max(0, Array.IndexOf(zooms, s.UiZoom)));
+        SettingsControls.AddSettingRow(c, "UI scale", "Adjust overall interface magnification.", zoomSeg);
 
         toggle(c, "Film grain texture", "Subtle 4% film grain overlay across dark surfaces.", s.Grain, v => { s.Grain = v; ThemeManager.Instance.ApplyCurrentSettings(false); });
-        toggle(c, "Compact lists", "Tighter row spacing in playlists, albums, and Local Files.", s.CompactLists, v => s.CompactLists = v);
-        toggle(c, "Reduce motion", "Page transitions and micro-animations complete immediately.", s.ReduceMotion, v => s.ReduceMotion = v);
+        compactToggle = toggle(c, "Compact lists", "Tighter row spacing in playlists, albums, and Local Files.", s.CompactLists, v => s.CompactLists = v);
+        toggle(c, "Page transitions", "Slide and fade softly between pages and shared views.", s.PageTransitions, v => s.PageTransitions = v);
+        toggle(c, "Reduce motion", "Page transitions and micro-animations complete immediately.", s.ReduceMotion, v => { s.ReduceMotion = v; ThemeManager.Instance.ApplyCurrentSettings(false); });
         toggle(c, "Windows 11 Mica backdrop", "Subtle translucent desktop tinting behind the main window.", s.MicaBackdrop,
             v => { s.MicaBackdrop = v; ThemeManager.ApplyWindowChromeAttributes(Application.Current.MainWindow, ThemeManager.Instance.CurrentPalette.IsLight, v); }, false);
+
+        return () =>
+        {
+            syncing = true;
+            modeSeg?.SetIndex(ModeIndex(), animate: true);
+            SyncThemePresetSelection();
+            accSeg?.SetIndex(s.AccentMode == AccentMode.Dynamic ? 0 : s.AccentMode == AccentMode.Theme ? 1 : 2, animate: true);
+            swatches?.SyncSelection(s.AccentMode == AccentMode.Fixed, s.FixedAccent, animate: true);
+            int zIdx = Array.IndexOf(zooms, s.UiZoom);
+            if (zIdx >= 0) zoomSeg?.SetIndex(zIdx, animate: true);
+            compactToggle?.SetChecked(s.CompactLists, animate: true);
+            syncing = false;
+        };
     }
 
     private static void BuildWindowSection(SettingsCardEntry c, ToggleAdder toggle)
@@ -917,7 +1221,6 @@ public static class SettingsPage
 
                 var resetBtn = new Button
                 {
-                    Style = ResStyle("GhostButton"),
                     Width = 28,
                     Height = 28,
                     Padding = new Thickness(0),
@@ -931,28 +1234,27 @@ public static class SettingsPage
                         Height = 14
                     }
                 };
+                resetBtn.SetResourceReference(FrameworkElement.StyleProperty, "GhostButton");
                 rightPanel.Children.Add(resetBtn);
 
                 var pillText = new TextBlock
                 {
-                    FontFamily = ResFont("FontMono"),
                     FontSize = 12,
                     FontWeight = FontWeights.SemiBold,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
-                };
+                }.Font("FontMono");
                 var pill = new Border
                 {
                     MinWidth = 104,
                     Height = 30,
                     Padding = new Thickness(12, 0, 12, 0),
                     BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(6),
                     Cursor = Cursors.Hand,
                     Focusable = true,
                     FocusVisualStyle = null,
                     Child = pillText
-                };
+                }.Radius("RadiusTile");
                 rightPanel.Children.Add(pill);
 
                 var rowWrap = SettingsControls.AddSettingRow(
@@ -970,10 +1272,9 @@ public static class SettingsPage
                         Text = "Used by another app",
                         FontSize = 11.5,
                         FontWeight = FontWeights.SemiBold,
-                        Foreground = ResBrush("StatusDanger"),
                         Margin = new Thickness(0, 3, 0, 0),
                         Visibility = Visibility.Collapsed
-                    };
+                    }.Font("FontDisplay").Fg("StatusError");
                     leftPanel.Children.Add(failedTxt);
                 }
 
@@ -988,16 +1289,14 @@ public static class SettingsPage
                     if (recording)
                     {
                         pillText.Text = "Press keys...";
-                        pillText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBase");
-                        pill.SetResourceReference(Border.BackgroundProperty, "AccentTint12");
-                        pill.SetResourceReference(Border.BorderBrushProperty, "AccentBase");
+                        pillText.Fg("AccentBase");
+                        pill.Bg("AccentTint12").Border("AccentBase");
                     }
                     else
                     {
                         pillText.Text = unbound ? "Unbound" : display;
-                        pillText.SetResourceReference(TextBlock.ForegroundProperty, unbound ? "FgMuted" : "FgPrimary");
-                        pill.SetResourceReference(Border.BackgroundProperty, hovered ? "OverlayHover" : "BgSunken");
-                        pill.SetResourceReference(Border.BorderBrushProperty, hovered ? "HairStrong" : "HairControl");
+                        pillText.Fg(unbound ? "FgTertiary" : "FgPrimary");
+                        pill.Bg(hovered ? "OverlayHover" : "BgSunken").Border(hovered ? "HairStrong" : "HairControl");
                     }
 
                     resetBtn.Visibility = ShortcutsService.IsDefault(s.Shortcuts, action.Id, globalGroup)
@@ -1111,7 +1410,7 @@ public static class SettingsPage
         AddGroup("Global shortcuts", null, globalGroup: true, isLastGroup: true);
     }
 
-    private static void BuildDownloadsSection(SettingsCardEntry c, ToggleAdder toggle)
+    private static void BuildDownloadsSection(SettingsCardEntry c, ToggleAdder toggle, Action rebuild)
     {
         var s = AppSettings.Current;
         int curKbps = s.DownloadMp3Kbps == 0 ? 3 : s.DownloadMp3Kbps >= 320 ? 0 : s.DownloadMp3Kbps >= 256 ? 1 : 2;
@@ -1133,7 +1432,12 @@ public static class SettingsPage
         dlDirBtnRow.Children.Add(SettingsControls.CreateCtaButton("Choose...", "folder", false, () =>
         {
             var dlg = new OpenFolderDialog { Title = "Select Offline Downloads Folder" };
-            if (dlg.ShowDialog() == true) { s.DownloadsDir = dlg.FolderName; s.MarkDirty(); AppController.Current.Navigate(RouteKind.Settings); }
+            if (dlg.ShowDialog() == true)
+            {
+                s.DownloadsDir = dlg.FolderName;
+                s.MarkDirty();
+                rebuild();
+            }
         }));
         var openDl = SettingsControls.CreateCtaButton("Open folder", null, false, () =>
         {
@@ -1156,7 +1460,7 @@ public static class SettingsPage
                 caps.Select(gb => ((gb == 0 ? "Unlimited" : $"{gb} GB"), (Action)(() => { s.SyncCapGb = gb; s.MarkDirty(); }))).ToList(), capIdx), false);
     }
 
-    private static void BuildLocalSection(SettingsCardEntry c, ToggleAdder toggle)
+    private static void BuildLocalSection(SettingsCardEntry c, ToggleAdder toggle, Action rebuild)
     {
         var s = AppSettings.Current;
         var lib = AppController.Current.LocalLibrary;
@@ -1170,14 +1474,14 @@ public static class SettingsPage
                 s.LocalFolders.Add(dlg.FolderName);
                 s.MarkDirty();
                 await lib.ScanFoldersAsync();
-                AppController.Current.Navigate(RouteKind.Settings);
+                rebuild();
             }
         }));
         var rescanBtn = SettingsControls.CreateCtaButton("Rescan", "refresh", false, async () =>
         {
             await lib.ScanFoldersAsync();
             AppController.Current.Toast($"Scanned {lib.LocalTracks.Count} local tracks");
-            AppController.Current.Navigate(RouteKind.Settings);
+            rebuild();
         });
         rescanBtn.Margin = new Thickness(8, 0, 0, 0);
         topBtns.Children.Add(rescanBtn);
@@ -1192,7 +1496,7 @@ public static class SettingsPage
                 s.LocalFolders.Remove(fCopy);
                 s.MarkDirty();
                 await lib.ScanFoldersAsync();
-                AppController.Current.Navigate(RouteKind.Settings);
+                rebuild();
             });
             SettingsControls.AddSettingRow(c, Path.GetFileName(fCopy) is { Length: > 0 } leaf ? leaf : fCopy, fCopy, rem);
         }
@@ -1206,7 +1510,7 @@ public static class SettingsPage
             ], s.KeyNotation == "musical" ? 1 : 0), false);
     }
 
-    private static void BuildStorageSection(SettingsCardEntry c)
+    private static void BuildStorageSection(SettingsCardEntry c, Action rebuild)
     {
         var s = AppSettings.Current;
         var lib = AppController.Current.LocalLibrary;
@@ -1240,7 +1544,7 @@ public static class SettingsPage
                 }
                 YtMusicClient.ClearCaches();
                 AppController.Current.Toast($"Cleared {FmtMb(freed)} of cached data");
-                AppController.Current.Navigate(RouteKind.Settings);
+                rebuild();
             }));
 
         int crashCount = Directory.Exists(AppPaths.CrashesDir) ? Directory.GetFiles(AppPaths.CrashesDir).Length : 0;
@@ -1256,27 +1560,47 @@ public static class SettingsPage
     private static void BuildRemoteSection(SettingsCardEntry c, ToggleAdder toggle)
     {
         var s = AppSettings.Current;
-        toggle(c, "Phone remote server",
-            "Serve a local web controller over Wi-Fi so any phone on your network can control playback and queue.",
-            s.RemoteEnabled, v =>
-            {
-                s.RemoteEnabled = v;
-                if (v) AppController.Current.PhoneRemote.Start(); else AppController.Current.PhoneRemote.Stop();
-                AppController.Current.Navigate(RouteKind.Settings);
-            }, AppController.Current.PhoneRemote.IsRunning);
+        var qrImg = new Image { Width = 112, Height = 112 };
+        var qrDescTb = new TextBlock();
+        Border? qrRow = null;
+        Border? toggleRow = null;
 
-        if (AppController.Current.PhoneRemote.IsRunning)
+        void RefreshQrVisuals(bool animate)
         {
-            var qrBytes = AppController.Current.PhoneRemote.GenerateQrPngBytes();
-            if (qrBytes.Length > 0)
+            bool running = AppController.Current.PhoneRemote.IsRunning;
+            if (running)
             {
-                var bi = new BitmapImage();
-                bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.StreamSource = new MemoryStream(qrBytes); bi.EndInit();
-                var qrImg = new Image { Source = bi, Width = 112, Height = 112 };
-                SettingsControls.AddSettingRow(c, "Pair your phone",
-                    $"Scan this QR code or open {AppController.Current.PhoneRemote.PairUrl} on the same network.", qrImg);
+                var qrBytes = AppController.Current.PhoneRemote.GenerateQrPngBytes();
+                if (qrBytes.Length > 0)
+                {
+                    var bi = new BitmapImage();
+                    bi.BeginInit();
+                    bi.CacheOption = BitmapCacheOption.OnLoad;
+                    bi.StreamSource = new MemoryStream(qrBytes);
+                    bi.EndInit();
+                    qrImg.Source = bi;
+                }
+                qrDescTb.Text = $"Scan this QR code or open {AppController.Current.PhoneRemote.PairUrl} on the same network.";
             }
+            if (qrRow != null) SettingsControls.SetRowVisible(qrRow, running, animate);
         }
+
+        var remSw = SettingsControls.CreateToggleSwitch(s.RemoteEnabled, v =>
+        {
+            s.RemoteEnabled = v;
+            s.MarkDirty();
+            if (v) AppController.Current.PhoneRemote.Start(); else AppController.Current.PhoneRemote.Stop();
+            RefreshQrVisuals(true);
+        });
+        toggleRow = SettingsControls.AddSettingRow(c, "Phone remote server",
+            "Serve a local web controller over Wi-Fi so any phone on your network can control playback and queue.",
+            remSw, true);
+
+        qrRow = SettingsControls.AddSettingRow(c, "Pair your phone",
+            $"Scan this QR code or open {AppController.Current.PhoneRemote.PairUrl} on the same network.",
+            qrImg, true, qrDescTb);
+        c.Rows[^1].IsConditionallyVisible = () => AppController.Current.PhoneRemote.IsRunning;
+        RefreshQrVisuals(false);
 
         SettingsControls.AddSettingRow(c, "Port", "TCP port used by the phone remote HTTP server.",
             SettingsControls.CreateTextField(s.RemotePort.ToString(), "48484", v => { if (int.TryParse(v, out int p) && p > 1024) { s.RemotePort = p; s.MarkDirty(); } }, 120), false);
@@ -1310,7 +1634,7 @@ public static class SettingsPage
         toggle(c, "Genre lookup", "Resolve artist genres via MusicBrainz & YouTube tags.", s.GenreLookup, v => s.GenreLookup = v, false);
     }
 
-    private static void BuildBlocklistSection(SettingsCardEntry c)
+    private static void BuildBlocklistSection(SettingsCardEntry c, Action rebuild)
     {
         var p = AppController.Current.Player;
         int blockedSongs = p.BlacklistedTrackIds.Count;
@@ -1321,10 +1645,11 @@ public static class SettingsPage
             $"{blockedSongs} blocked track(s) · {blockedArtists} blocked artist(s).",
             SettingsControls.CreateCtaButton("Clear blocklist", "trash", false, () =>
             {
-                p.BlacklistedTrackIds.Clear(); p.BlacklistedArtistIds.Clear();
+                p.BlacklistedTrackIds.Clear();
+                p.BlacklistedArtistIds.Clear();
                 SafeStorage.WriteJson(AppPaths.BlacklistFile, new List<string>());
                 AppController.Current.Toast("Cleared song & artist blocklist");
-                AppController.Current.Navigate(RouteKind.Settings);
+                rebuild();
             }));
 
         SettingsControls.AddSettingRow(c, "Snoozed tracks (30 days)",
@@ -1334,11 +1659,11 @@ public static class SettingsPage
                 p.SnoozedUntilUnix.Clear();
                 SafeStorage.WriteJson(AppPaths.SnoozeFile, p.SnoozedUntilUnix);
                 AppController.Current.Toast("Cleared snoozed tracks");
-                AppController.Current.Navigate(RouteKind.Settings);
+                rebuild();
             }), false);
     }
 
-    private static void BuildAboutSection(SettingsCardEntry c, ToggleAdder toggle)
+    private static void BuildAboutSection(SettingsCardEntry c, ToggleAdder toggle, Action rebuild)
     {
         var s = AppSettings.Current;
         toggle(c, "Check for updates automatically",
@@ -1394,7 +1719,7 @@ public static class SettingsPage
             {
                 InstallerService.InstallPerUser(createDesktopShortcut: true);
                 AppController.Current.Toast("Installed OmniTune to Start Menu, Desktop & Windows Apps");
-                AppController.Current.Navigate(RouteKind.Settings);
+                rebuild();
             }
             catch (Exception ex) { AppController.Current.Toast($"Install failed: {ex.Message}", true); }
         }));
@@ -1404,7 +1729,7 @@ public static class SettingsPage
             {
                 InstallerService.Uninstall(removeUserData: false);
                 AppController.Current.Toast("Removed shortcuts & Windows uninstall entry");
-                AppController.Current.Navigate(RouteKind.Settings);
+                rebuild();
             });
             uninst.Margin = new Thickness(8, 0, 0, 0);
             instRow.Children.Add(uninst);

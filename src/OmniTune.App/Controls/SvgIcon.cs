@@ -34,7 +34,18 @@ public sealed class SvgIcon : SKElement
 
     public SvgIcon()
     {
-        ThemeManager.Instance.OnThemeChanged += () => Dispatcher.InvokeAsync(InvalidateVisual);
+        void Redraw() => Dispatcher.InvokeAsync(InvalidateVisual);
+        Loaded += (_, _) =>
+        {
+            ThemeManager.Instance.OnThemeChanged += Redraw;
+            ThemeManager.Instance.OnAccentChanged += Redraw;
+            InvalidateVisual();
+        };
+        Unloaded += (_, _) =>
+        {
+            ThemeManager.Instance.OnThemeChanged -= Redraw;
+            ThemeManager.Instance.OnAccentChanged -= Redraw;
+        };
     }
 
     protected override void OnPaintSurface(SKPaintSurfaceEventArgs e)

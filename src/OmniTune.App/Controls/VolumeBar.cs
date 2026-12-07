@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using OmniTune.App.Theme;
 using SkiaSharp;
 using SkiaSharp.Views.Desktop;
@@ -12,7 +13,7 @@ namespace OmniTune.App.Controls;
 
 /// <summary>
 /// Practical horizontal volume bar matching WaveSeekBar's signature Platinum/Accent style:
-/// dynamic mute/speaker button + click-and-drag track + mouse wheel + mono percentage readout.
+/// dynamic mute/speaker button + smooth click-and-drag track + mouse wheel + mono percentage readout.
 /// </summary>
 public sealed class VolumeBar : UserControl
 {
@@ -92,12 +93,23 @@ public sealed class VolumeBar : UserControl
             e.Handled = true;
         };
 
-        ThemeManager.Instance.OnThemeChanged += () => Dispatcher.InvokeAsync(() =>
+        void OnThemeOrAccent() => Dispatcher.InvokeAsync(() =>
         {
             _track.InvalidateVisual();
             UpdateSpeakerIcon();
             UpdateReadoutBrush();
         });
+
+        Loaded += (_, _) =>
+        {
+            ThemeManager.Instance.OnThemeChanged += OnThemeOrAccent;
+            ThemeManager.Instance.OnAccentChanged += OnThemeOrAccent;
+        };
+        Unloaded += (_, _) =>
+        {
+            ThemeManager.Instance.OnThemeChanged -= OnThemeOrAccent;
+            ThemeManager.Instance.OnAccentChanged -= OnThemeOrAccent;
+        };
     }
 
     public void SetValue(float v, bool notify = false)
@@ -137,14 +149,9 @@ public sealed class VolumeBar : UserControl
             : "volume-3";
 
         if (Muted)
-        {
-            var dim = ThemeManager.Instance.CurrentPalette.FgTertiary;
-            _muteIcon.Tint = new SolidColorBrush(Color.FromArgb(dim.A, dim.R, dim.G, dim.B));
-        }
+            _muteIcon.SetResourceReference(SvgIcon.TintProperty, "FgTertiary");
         else
-        {
             _muteIcon.Tint = null; // Default FgPrimary from SvgIcon
-        }
     }
 
     private void UpdateReadoutBrush()
@@ -159,18 +166,60 @@ public sealed class VolumeBar : UserControl
     {
         private readonly VolumeBar _owner;
         private bool _hover;
+        private float _hoverT;
+        private long _lastTickMs;
+        private readonly DispatcherTimer _hoverTimer;
         public bool IsDragging { get; private set; }
 
         public VolumeTrack(VolumeBar owner)
         {
             _owner = owner;
             Cursor = Cursors.Hand;
+            _hoverTimer = new DispatcherTimer(DispatcherPriority.Render)
+            {
+                Interval = TimeSpan.FromMilliseconds(16)
+            };
+            _hoverTimer.Tick += OnHoverTick;
 
-            MouseEnter += (_, _) => { _hover = true; _owner.UpdateReadoutBrush(); InvalidateVisual(); };
-            MouseLeave += (_, _) => { _hover = false; _owner.UpdateReadoutBrush(); InvalidateVisual(); };
+            MouseEnter += (_, _) => { _hover = true; _owner.UpdateReadoutBrush(); StartHoverAnim(); };
+            MouseLeave += (_, _) => { _hover = false; _owner.UpdateReadoutBrush(); StartHoverAnim(); };
             MouseLeftButtonDown += OnDown;
             MouseMove += OnMove;
             MouseLeftButtonUp += OnUp;
+            Unloaded += (_, _) => _hoverTimer.Stop();
+        }
+
+        private void StartHoverAnim()
+        {
+            float target = (_hover || IsDragging) ? 1f : 0f;
+            if (Motion.IsReduced)
+            {
+                _hoverT = target;
+                _hoverTimer.Stop();
+                InvalidateVisual();
+                return;
+            }
+            if (!_hoverTimer.IsEnabled)
+            {
+                _lastTickMs = Environment.TickCount64;
+                _hoverTimer.Start();
+            }
+        }
+
+        private void OnHoverTick(object? sender, EventArgs e)
+        {
+            long now = Environment.TickCount64;
+            float dt = Math.Clamp((now - _lastTickMs) / 1000f, 0.004f, 0.05f);
+            _lastTickMs = now;
+
+            float target = (_hover || IsDragging) ? 1f : 0f;
+            float step = dt / 0.12f;
+            if (_hoverT < target) _hoverT = Math.Min(target, _hoverT + step);
+            else if (_hoverT > target) _hoverT = Math.Max(target, _hoverT - step);
+
+            InvalidateVisual();
+            if (Math.Abs(_hoverT - target) <= 0.004f)
+                _hoverTimer.Stop();
         }
 
         private float FracFromX(double x)
@@ -186,6 +235,7 @@ public sealed class VolumeBar : UserControl
             CaptureMouse();
             _owner.SetValue(FracFromX(e.GetPosition(this).X), notify: true);
             _owner.UpdateReadoutBrush();
+            StartHoverAnim();
             InvalidateVisual();
         }
 
@@ -201,6 +251,7 @@ public sealed class VolumeBar : UserControl
             IsDragging = false;
             ReleaseMouseCapture();
             _owner.UpdateReadoutBrush();
+            StartHoverAnim();
             InvalidateVisual();
         }
 
@@ -219,8 +270,8 @@ public sealed class VolumeBar : UserControl
 
             var p = ThemeManager.Instance.CurrentPalette;
             var acc = ThemeManager.Instance.CurrentAccent;
-            bool active = _hover || IsDragging;
-            float trackH = active ? 3.5f : 2.2f;
+            float ht = Motion.IsReduced ? ((_hover || IsDragging) ? 1f : 0f) : _hoverT;
+            float trackH = 2.2f + 1.4f * ht;
             float frac = Math.Clamp(_owner.Value, 0f, 1f);
             float fillEnd = padX + frac * trackW;
 
@@ -251,25 +302,30 @@ public sealed class VolumeBar : UserControl
                 canvas.DrawLine(padX, cy, fillEnd, cy, fillPaint);
             }
 
-            // Signature thumb matching WaveSeekBar: 3x11 vertical pill at rest, 5px dot on hover/drag
+            // Signature thumb matching WaveSeekBar with animated halo
             using var thumbPaint = new SKPaint
             {
                 Color = activeColor,
                 IsAntialias = true
             };
-            if (active)
+            if (ht > 0.05f)
             {
                 using var haloPaint = new SKPaint
                 {
-                    Color = new SKColor(activeColor.Red, activeColor.Green, activeColor.Blue, 46),
+                    Color = new SKColor(activeColor.Red, activeColor.Green, activeColor.Blue, (byte)(46 * ht)),
                     IsAntialias = true
                 };
-                canvas.DrawCircle(fillEnd, cy, 8f, haloPaint);
-                canvas.DrawCircle(fillEnd, cy, 5f, thumbPaint);
+                canvas.DrawCircle(fillEnd, cy, 4f + 4f * ht, haloPaint);
+            }
+            if (ht > 0.55f)
+            {
+                canvas.DrawCircle(fillEnd, cy, 3.6f + 1.4f * ht, thumbPaint);
             }
             else
             {
-                canvas.DrawRoundRect(fillEnd - 1.5f, cy - 5.5f, 3f, 11f, 1.5f, 1.5f, thumbPaint);
+                float pillW = 3f + 2f * ht;
+                float pillH = 11f - 1.5f * ht;
+                canvas.DrawRoundRect(fillEnd - pillW * 0.5f, cy - pillH * 0.5f, pillW, pillH, pillW * 0.5f, pillW * 0.5f, thumbPaint);
             }
         }
     }

@@ -15,6 +15,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using OmniTune.App.Theme;
 using OmniTune.Core;
 using OmniTune.Core.Models;
 using OmniTune.Services.Lyrics;
@@ -168,8 +169,20 @@ public static class LyricsUi
             bool isActive = i == activeIdx;
             bool isPast = i < activeIdx;
 
-            tb.FontSize = isActive ? activeFontSize : inactiveFontSize;
             tb.FontWeight = isActive ? FontWeights.ExtraBold : FontWeights.Medium;
+            double targetSize = isActive ? activeFontSize : inactiveFontSize;
+            if (Math.Abs(tb.FontSize - targetSize) > 0.2)
+            {
+                if (Motion.IsReduced)
+                {
+                    tb.BeginAnimation(TextBlock.FontSizeProperty, null);
+                    tb.FontSize = targetSize;
+                }
+                else
+                {
+                    Motion.AnimateProperty(tb, TextBlock.FontSizeProperty, targetSize, Motion.MediumMs, MotionEase.Standard);
+                }
+            }
 
             if (lyr.HasWordTiming && tb.Inlines.Count > 0 && isActive)
             {

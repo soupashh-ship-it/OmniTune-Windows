@@ -34,12 +34,20 @@ public partial class App : Application
         if (cmdIdx >= 0 && cmdIdx + 1 < e.Args.Length)
             forwardArg = $"--command {e.Args[cmdIdx + 1]}";
 
-        _singleInstanceMutex = new Mutex(true, "OmniTune.SingleInstance.Mutex", out bool isFirst);
-        if (!isFirst)
+        bool isScreenshotRun = e.Args.Contains("--screenshot", StringComparer.OrdinalIgnoreCase);
+        if (!isScreenshotRun)
         {
-            Services.WindowsShellService.SignalExistingInstance(forwardArg);
-            Shutdown();
-            return;
+            var customData = Environment.GetEnvironmentVariable("OMNITUNE_DATA_DIR");
+            var mutexName = string.IsNullOrWhiteSpace(customData)
+                ? "OmniTune.SingleInstance.Mutex"
+                : $"OmniTune.SingleInstance.Mutex.{customData.Trim().GetHashCode():X8}";
+            _singleInstanceMutex = new Mutex(true, mutexName, out bool isFirst);
+            if (!isFirst)
+            {
+                Services.WindowsShellService.SignalExistingInstance(forwardArg);
+                Shutdown();
+                return;
+            }
         }
 
         DispatcherUnhandledException += (_, args) =>
