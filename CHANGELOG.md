@@ -12,4 +12,4 @@ All notable changes to **OmniTune for Windows** are documented in this file.
 - **Offline Downloads & Local Library** — Download tracks/playlists/albums with embedded tags & cover art, SponsorBlock segment skipping, and manage local MP3/FLAC/M4A/WAV/WMA folders.
 - **Podcasts, Internet Radio & Recognition** — Apple Podcasts / RSS subscriptions with chapters & transcripts, radio-browser.info live stations, and built-in song recognition.
 - **Social, Cast & Remote** — Listen Together (end-to-end encrypted via MQTT), Taste Blend, Last.fm / ListenBrainz scrobbling, Discord Rich Presence, Chromecast/DLNA/Sonos casting, and QR-paired Phone Remote.
-- **Windows Integration & Installer** — Standalone `OmniTune-<version>-setup.exe` per-user installer (no admin required, silent `/VERYSILENT` support) and portable `OmniTune-<version>-win64.zip` with SHA-256 verified GitHub Releases self-update.
+- **Windows Integration & Installer** — Standalone `OmniTune-<version>-setup.exe` per-user installer (no admin required, silent `/S` support) and portable `OmniTune-<version>-win64.zip` with SHA-256 verified GitHub Releases self-update.

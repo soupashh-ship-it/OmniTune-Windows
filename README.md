@@ -46,7 +46,7 @@ Download either edition from the [latest release](https://github.com/soupashh-sh
 
 | Edition | File | Notes |
 |---|---|---|
-| **Windows Installer** | `OmniTune-<version>-setup.exe` | Per-user install to `%LOCALAPPDATA%\Programs\OmniTune` (no admin required), Start Menu & optional Desktop shortcut, Windows Apps & Features uninstaller. Supports silent install (`/VERYSILENT`). |
+| **Windows Installer** | `OmniTune-<version>-setup.exe` | Per-user install to `%LOCALAPPDATA%\Programs\OmniTune` (no admin required), Start Menu & optional Desktop shortcut, Windows Apps & Features uninstaller. Supports silent install (`/S`). |
 | **Portable Archive** | `OmniTune-<version>-win64.zip` | Extract anywhere and run `OmniTune.exe` directly. Self-contained — no separate .NET installation required. |
 
 > **SmartScreen note:** Releases are currently unsigned, so Windows SmartScreen may show an *Unknown publisher* prompt on first launch — click **More info → Run anyway**.
@@ -72,7 +72,6 @@ Get-FileHash .\OmniTune-0.14.5-win64.zip -Algorithm SHA256
 
 ### Prerequisites
 - [.NET 10 SDK](https://dotnet.microsoft.com/download)
-- [Inno Setup 6](https://jrsoftware.org/isinfo.php) *(optional, for compiling `OmniTune-<version>-setup.exe`)*
 
 ### Build & Package
 ```powershell
@@ -82,7 +81,7 @@ cd OmniTune-Windows
 # Build solution
 dotnet build OmniTune.slnx -c Release
 
-# Package self-contained portable zip + Inno Setup installer + .sha256 files
+# Package self-contained portable zip + custom OmniTune Setup + .sha256 files
 powershell -ExecutionPolicy Bypass -File .\tools\package.ps1
 ```
 

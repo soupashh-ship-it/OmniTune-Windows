@@ -1,6 +1,7 @@
 # Builds an OmniTune for Windows release, both editions:
 #   dist\OmniTune-<version>-win64.zip    portable: self-contained single-file OmniTune.exe + assets + licenses
-#   dist\OmniTune-<version>-setup.exe    per-user Windows installer (Inno Setup; no admin required, /VERYSILENT for CLI)
+#   dist\OmniTune-<version>-setup.exe    custom native-styled OmniTune Setup carrying the verified zip payload
+#                                        (per-user install, no admin required, /S for silent CLI install)
 # Each with a .sha256 file next to it. The printed "sha256: <hex>" lines go into the GitHub release notes
 # so the in-app updater (UpdaterService) can verify downloaded packages against them.
 param(
@@ -11,12 +12,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $proj = Join-Path $root 'src\OmniTune.App\OmniTune.App.csproj'
+$setupProj = Join-Path $root 'src\OmniTune.Setup\OmniTune.Setup.csproj'
 
 [xml]$csproj = Get-Content $proj -Raw
 $version = ($csproj.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
 if ([string]::IsNullOrWhiteSpace($version)) { throw "Version not found in $proj" }
 
 $pubDir = Join-Path $root 'src\OmniTune.App\bin\Release\net10.0-windows10.0.19041.0\win-x64\publish'
+$setupPubDir = Join-Path $root 'src\OmniTune.Setup\bin\Release\net10.0-windows10.0.19041.0\win-x64\publish'
 
 if (-not $SkipBuild) {
     if (Test-Path $pubDir) { Remove-Item $pubDir -Recurse -Force }
@@ -26,7 +29,18 @@ if (-not $SkipBuild) {
         -p:EnableCompressionInSingleFile=true `
         -p:DebugType=none `
         -p:DebugSymbols=false
-    if ($LASTEXITCODE -ne 0) { throw "Publish failed ($LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0) { throw "App publish failed ($LASTEXITCODE)" }
+
+    if (-not $SkipSetup) {
+        if (Test-Path $setupPubDir) { Remove-Item $setupPubDir -Recurse -Force }
+        dotnet publish $setupProj -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false
+        if ($LASTEXITCODE -ne 0) { throw "Setup publish failed ($LASTEXITCODE)" }
+    }
 }
 
 $exe = Join-Path $pubDir 'OmniTune.exe'
@@ -70,22 +84,45 @@ Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
 $artifacts = @($zip)
 
 if (-not $SkipSetup) {
-    $isccCandidates = @(
-        (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
-        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-        "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-        "C:\Program Files\Inno Setup 6\ISCC.exe"
-    ) | Where-Object { $_ -and (Test-Path $_) }
-
-    $iscc = $isccCandidates | Select-Object -First 1
-    if (-not $iscc) { throw "Inno Setup compiler (ISCC.exe) not found. Install Inno Setup 6 or pass -SkipSetup." }
-
-    $iss = Join-Path $root 'packaging\OmniTune.iss'
-    & $iscc "/DMyAppVersion=$version" $iss
-    if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed ($LASTEXITCODE)" }
+    $stubExe = Join-Path $setupPubDir 'OmniTuneSetup.exe'
+    if (-not (Test-Path $stubExe)) { throw "Missing setup stub executable: $stubExe" }
 
     $setupExe = Join-Path $dist "OmniTune-$version-setup.exe"
-    if (-not (Test-Path $setupExe)) { throw "Expected setup executable not found: $setupExe" }
+    if (Test-Path $setupExe) { Remove-Item $setupExe -Force }
+
+    # Compute unpacked size & SHA-256 of zip payload and append trailer ("OTSETUP1")
+    $unpackedSize = (Get-ChildItem $stage -Recurse -File | Measure-Object -Property Length -Sum).Sum
+    $zipBytes = [System.IO.File]::ReadAllBytes($zip)
+    $shaAlg = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $zipHash = $shaAlg.ComputeHash($zipBytes)
+    } finally {
+        $shaAlg.Dispose()
+    }
+
+    $metaObj = @{ version = $version; unpackedSize = [int64]$unpackedSize }
+    $metaJson = ($metaObj | ConvertTo-Json -Compress)
+    $metaBytes = [System.Text.Encoding]::UTF8.GetBytes($metaJson)
+    $magic = [System.Text.Encoding]::ASCII.GetBytes('OTSETUP1')
+
+    [System.IO.File]::Copy($stubExe, $setupExe, $true)
+    $fs = [System.IO.File]::Open($setupExe, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write)
+    try {
+        $payloadOffset = [int64]$fs.Position
+        $payloadLen = [int64]$zipBytes.Length
+        $metaLen = [int64]$metaBytes.Length
+
+        $fs.Write($zipBytes, 0, $zipBytes.Length)
+        $fs.Write($metaBytes, 0, $metaBytes.Length)
+        $fs.Write([System.BitConverter]::GetBytes($payloadOffset), 0, 8)
+        $fs.Write([System.BitConverter]::GetBytes($payloadLen), 0, 8)
+        $fs.Write([System.BitConverter]::GetBytes($metaLen), 0, 8)
+        $fs.Write($zipHash, 0, 32)
+        $fs.Write($magic, 0, 8)
+    } finally {
+        $fs.Dispose()
+    }
+
     $artifacts += $setupExe
 }
 
