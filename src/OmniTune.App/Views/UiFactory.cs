@@ -134,7 +134,45 @@ public static class UiFactory
             card.Background = Brushes.Transparent;
             playBtn.Visibility = Visibility.Collapsed;
         };
-        card.MouseLeftButtonUp += (_, _) => onClick?.Invoke(item);
+        if (item.Track != null)
+        {
+            DispatcherTimer? cHold = null;
+            bool cPrev = false;
+            card.MouseLeftButtonDown += (_, _) =>
+            {
+                cPrev = false;
+                if (AppSettings.Current.PreviewMode != "hold") return;
+                cHold?.Stop();
+                cHold = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(380) };
+                cHold.Tick += async (_, _) =>
+                {
+                    cHold.Stop();
+                    cPrev = true;
+                    await AppController.Current.Player.StartPreviewAsync(item.Track);
+                };
+                cHold.Start();
+            };
+            card.MouseLeave += (_, _) =>
+            {
+                cHold?.Stop();
+                if (cPrev) { cPrev = false; AppController.Current.Player.StopPreview(); }
+            };
+            card.MouseLeftButtonUp += (_, _) =>
+            {
+                cHold?.Stop();
+                if (cPrev)
+                {
+                    cPrev = false;
+                    AppController.Current.Player.StopPreview();
+                    return;
+                }
+                onClick?.Invoke(item);
+            };
+        }
+        else
+        {
+            card.MouseLeftButtonUp += (_, _) => onClick?.Invoke(item);
+        }
 
         // Right-click ContextMenu (Play, Pin to Home, Copy Link)
         var cardCm = new ContextMenu
@@ -190,26 +228,7 @@ public static class UiFactory
 
         if (item.Track != null)
         {
-            DispatcherTimer? cHold = null;
-            bool cPrev = false;
-            card.MouseLeftButtonDown += (_, _) =>
-            {
-                cPrev = false;
-                if (AppSettings.Current.PreviewMode != "hold") return;
-                cHold = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(380) };
-                cHold.Tick += async (_, _) =>
-                {
-                    cHold.Stop();
-                    cPrev = true;
-                    await AppController.Current.Player.StartPreviewAsync(item.Track);
-                };
-                cHold.Start();
-            };
-            card.MouseLeave += (_, _) =>
-            {
-                cHold?.Stop();
-                if (cPrev) AppController.Current.Player.StopPreview();
-            };
+            // Preview + release click are handled above alongside cHold cancellation.
         }
         return card;
     }
@@ -444,23 +463,32 @@ public static class UiFactory
 
         row.Child = grid;
         row.MouseEnter += (_, _) => row.Background = (Brush)Application.Current.Resources["OverlayHover"];
-        row.MouseLeave += (_, _) =>
-        {
-            row.Background = Brushes.Transparent;
-            if (AppController.Current.Player.IsPreviewing) AppController.Current.Player.StopPreview();
-        };
-
         // Press-and-hold 20s Song Preview (380ms hold) + Drag-and-Drop to Sidebar Playlist / Queue
         DispatcherTimer? holdTimer = null;
+        bool pressedOnRow = false;
         bool previewTriggered = false;
         bool dragged = false;
         Point dragStart = default;
+
+        row.MouseLeave += (_, _) =>
+        {
+            row.Background = Brushes.Transparent;
+            pressedOnRow = false;
+            holdTimer?.Stop();
+            if (previewTriggered || AppController.Current.Player.IsPreviewing)
+            {
+                previewTriggered = false;
+                AppController.Current.Player.StopPreview();
+            }
+        };
         row.MouseLeftButtonDown += (_, e) =>
         {
+            pressedOnRow = true;
             previewTriggered = false;
             dragged = false;
             dragStart = e.GetPosition(row);
             if (AppSettings.Current.PreviewMode != "hold") return;
+            holdTimer?.Stop();
             holdTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(380) };
             holdTimer.Tick += async (_, _) =>
             {
@@ -472,9 +500,9 @@ public static class UiFactory
         };
         row.MouseMove += (_, e) =>
         {
-            if (e.LeftButton != MouseButtonState.Pressed || dragged) return;
+            if (!pressedOnRow || e.LeftButton != MouseButtonState.Pressed || dragged) return;
             var pos = e.GetPosition(row);
-            if (Math.Abs(pos.X - dragStart.X) > 8 || Math.Abs(pos.Y - dragStart.Y) > 8)
+            if (Math.Abs(pos.X - dragStart.X) > 14 || Math.Abs(pos.Y - dragStart.Y) > 14)
             {
                 dragged = true;
                 holdTimer?.Stop();
@@ -484,6 +512,7 @@ public static class UiFactory
         };
         row.MouseLeftButtonUp += (_, _) =>
         {
+            pressedOnRow = false;
             holdTimer?.Stop();
             if (dragged) return;
             if (previewTriggered)

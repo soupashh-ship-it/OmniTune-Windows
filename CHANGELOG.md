@@ -5,6 +5,7 @@ All notable changes to **OmniTune for Windows** are documented in this file.
 ## [0.14.5] — 2026-12-07
 
 ### Highlights
+- **Fixed WASAPI Playback & Track Taps** — Fixed cross-apartment COM `InvalidCastException` (`Specified cast is not valid`) in `DirectWasapiOutput` when audio initialization ran from the WPF STA UI thread, moved decoder opening (`BuildSlotAsync`) off the UI thread, aligned `ProgressiveBuffer` user-agent headers, and fixed card/row tap handling (`UiFactory`) so tapping any song starts playback immediately.
 - **Custom Animated Platinum Setup Installer (`OmniTune.Setup`)** — Built a dedicated borderless dark-mode Windows installer matching OmniTune's Platinum Monochrome palette (`#050507` / `#0D0D10` / `#E8E8EB`), featuring an animated rotating disc & 72-tick radial progress dial, sine-wave progress bar, repair/update/uninstall flows, and silent `/S` CLI support.
 - **Horizontal PlayerBar Volume Control (`VolumeBar`)** — Replaced the rotary knob with a practical horizontal slider styled 1:1 with `WaveSeekBar`, complete with dynamic speaker/mute glyph (`mute`, `volume-1..3`), click-to-jump, drag, mouse-wheel adjustment, and live `JetBrains Mono` percentage readout.
 - **Native Windows Client (.NET 10 / WPF / SkiaSharp)** — Fast, lightweight desktop music player with adaptive album-art accents, optional Windows 11 Mica backdrop, and 11 UI languages.

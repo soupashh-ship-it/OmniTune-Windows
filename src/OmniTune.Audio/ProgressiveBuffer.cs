@@ -372,7 +372,7 @@ public sealed class ProgressiveBuffer : IDisposable
                 ? "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
                 : url.Contains("c=ANDROID", StringComparison.OrdinalIgnoreCase)
                     ? "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip"
-                    : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36";
+                    : "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
     private async Task RunHttpAsync(CancellationToken masterCt)
     {

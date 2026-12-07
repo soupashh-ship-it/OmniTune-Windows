@@ -379,22 +379,15 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         var s = AppSettings.Current;
         try
         {
-            using var enumerator = new MMDeviceEnumerator();
-            MMDevice? device = null;
-            if (!string.IsNullOrEmpty(s.OutputDeviceId))
-            {
-                try { device = enumerator.GetDevice(s.OutputDeviceId); } catch { device = null; }
-            }
-            device ??= enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-
-            int devMixRate = Math.Clamp(device.AudioClient.MixFormat.SampleRate, 44100, 192000);
+            int devMixRate = DirectWasapiOutput.GetEndpointMixRate(s.OutputDeviceId);
             if (devMixRate != WaveFormat.SampleRate)
             {
                 WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(devMixRate, 2);
                 ApplySettings();
             }
 
-            _output = new DirectWasapiOutput(device, this, s.ExclusiveAudio);
+            _output = new DirectWasapiOutput(s.OutputDeviceId, this, s.ExclusiveAudio);
+            _output.OnDeviceError += () => _ = Task.Run(ReopenOutputDevice);
             _activeOutputInfo = _output.InfoText;
             if (play) _output.Play();
         }
@@ -581,142 +574,146 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
             throw new FileNotFoundException("Audio source file not available", pathToOpen);
         }
 
-        WaveStream? waveStream = null;
-        ISampleProvider sampleProvider;
-        IDisposable? extra = null;
-        long editOffsetMs = 0;
-
-        try
+        return await Task.Run(() =>
         {
-            bool isOggOrOpus = (!string.IsNullOrEmpty(pathToOpen) && (
-                                    pathToOpen.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase) ||
-                                    pathToOpen.EndsWith(".opus", StringComparison.OrdinalIgnoreCase)))
-                                || source.MimeType.Contains("ogg", StringComparison.OrdinalIgnoreCase);
+            WaveStream? waveStream = null;
+            ISampleProvider sampleProvider;
+            IDisposable? extra = null;
+            long editOffsetMs = 0;
 
-            if (isOggOrOpus)
+            try
             {
-                Stream oggStream = progBuffer != null ? progBuffer.OpenView() : File.OpenRead(pathToOpen);
-                try
+                ct.ThrowIfCancellationRequested();
+                bool isOggOrOpus = (!string.IsNullOrEmpty(pathToOpen) && (
+                                        pathToOpen.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase) ||
+                                        pathToOpen.EndsWith(".opus", StringComparison.OrdinalIgnoreCase)))
+                                    || source.MimeType.Contains("ogg", StringComparison.OrdinalIgnoreCase);
+
+                if (isOggOrOpus)
                 {
-                    var ogg = new OggOpusSampleProvider(oggStream);
-                    extra = ogg;
-                    sampleProvider = ogg;
-                }
-                catch
-                {
-                    oggStream.Dispose();
-                    if (!string.IsNullOrEmpty(pathToOpen))
+                    Stream oggStream = progBuffer != null ? progBuffer.OpenView() : File.OpenRead(pathToOpen);
+                    try
                     {
-                        var afr = new AudioFileReader(pathToOpen);
-                        waveStream = afr;
-                        sampleProvider = afr;
+                        var ogg = new OggOpusSampleProvider(oggStream);
+                        extra = ogg;
+                        sampleProvider = ogg;
+                    }
+                    catch
+                    {
+                        oggStream.Dispose();
+                        if (!string.IsNullOrEmpty(pathToOpen))
+                        {
+                            var afr = new AudioFileReader(pathToOpen);
+                            waveStream = afr;
+                            sampleProvider = afr;
+                        }
+                        else
+                        {
+                            var view = progBuffer!.OpenView();
+                            var mf = new StreamMediaFoundationReader(view);
+                            extra = view;
+                            waveStream = mf;
+                            sampleProvider = mf.ToSampleProvider();
+                        }
+                    }
+                }
+                else if (progBuffer != null)
+                {
+                    var view = progBuffer.OpenView();
+                    var editFix = Fmp4EditFixStream.TryCreate(view);
+                    if (editFix != null)
+                    {
+                        editOffsetMs = editFix.EditUs / 1000;
+                        AppLogger.Info("AudioEngine", $"Patched progressive fMP4 edit list ({editFix.EditUs / 1000.0:0.0} ms) for MediaFoundation");
+                        var mf = new StreamMediaFoundationReader(editFix);
+                        extra = editFix;
+                        waveStream = mf;
+                        if (editOffsetMs > 0 && mf.CanSeek && mf.TotalTime.TotalMilliseconds > editOffsetMs + 100)
+                            mf.CurrentTime = TimeSpan.FromMilliseconds(editOffsetMs);
+                        sampleProvider = mf.ToSampleProvider();
                     }
                     else
                     {
-                        var view = progBuffer!.OpenView();
+                        view.Position = 0;
                         var mf = new StreamMediaFoundationReader(view);
                         extra = view;
                         waveStream = mf;
                         sampleProvider = mf.ToSampleProvider();
                     }
                 }
-            }
-            else if (progBuffer != null)
-            {
-                var view = progBuffer.OpenView();
-                var editFix = Fmp4EditFixStream.TryCreate(view);
-                if (editFix != null)
-                {
-                    editOffsetMs = editFix.EditUs / 1000;
-                    AppLogger.Info("AudioEngine", $"Patched progressive fMP4 edit list ({editFix.EditUs / 1000.0:0.0} ms) for MediaFoundation");
-                    var mf = new StreamMediaFoundationReader(editFix);
-                    extra = editFix;
-                    waveStream = mf;
-                    if (editOffsetMs > 0 && mf.CanSeek && mf.TotalTime.TotalMilliseconds > editOffsetMs + 100)
-                        mf.CurrentTime = TimeSpan.FromMilliseconds(editOffsetMs);
-                    sampleProvider = mf.ToSampleProvider();
-                }
                 else
                 {
-                    view.Position = 0;
-                    var mf = new StreamMediaFoundationReader(view);
-                    extra = view;
-                    waveStream = mf;
-                    sampleProvider = mf.ToSampleProvider();
+                    var editFix = Fmp4EditFixStream.TryCreate(pathToOpen);
+                    if (editFix != null)
+                    {
+                        editOffsetMs = editFix.EditUs / 1000;
+                        AppLogger.Info("AudioEngine", $"Patched fragmented MP4 edit list ({editFix.EditUs / 1000.0:0.0} ms) for MediaFoundation");
+                        var mf = new StreamMediaFoundationReader(editFix);
+                        extra = editFix;
+                        waveStream = mf;
+                        if (editOffsetMs > 0 && mf.CanSeek && mf.TotalTime.TotalMilliseconds > editOffsetMs + 100)
+                            mf.CurrentTime = TimeSpan.FromMilliseconds(editOffsetMs);
+                        sampleProvider = mf.ToSampleProvider();
+                    }
+                    else
+                    {
+                        var mf = new MediaFoundationReader(pathToOpen);
+                        waveStream = mf;
+                        sampleProvider = mf.ToSampleProvider();
+                    }
                 }
-            }
-            else
-            {
-                var editFix = Fmp4EditFixStream.TryCreate(pathToOpen);
-                if (editFix != null)
+
+                if (sampleProvider.WaveFormat.Channels == 1)
+                    sampleProvider = new MonoToStereoSampleProvider(sampleProvider);
+
+                KaiserResamplerSampleProvider? resampler = null;
+                if (sampleProvider.WaveFormat.SampleRate != WaveFormat.SampleRate)
                 {
-                    editOffsetMs = editFix.EditUs / 1000;
-                    AppLogger.Info("AudioEngine", $"Patched fragmented MP4 edit list ({editFix.EditUs / 1000.0:0.0} ms) for MediaFoundation");
-                    var mf = new StreamMediaFoundationReader(editFix);
-                    extra = editFix;
-                    waveStream = mf;
-                    if (editOffsetMs > 0 && mf.CanSeek && mf.TotalTime.TotalMilliseconds > editOffsetMs + 100)
-                        mf.CurrentTime = TimeSpan.FromMilliseconds(editOffsetMs);
-                    sampleProvider = mf.ToSampleProvider();
+                    resampler = new KaiserResamplerSampleProvider(sampleProvider, WaveFormat.SampleRate);
+                    sampleProvider = resampler;
                 }
-                else
+
+                var stretch = new WsolaTimeStretchSampleProvider(sampleProvider, source.Speed);
+                sampleProvider = stretch;
+
+                // Validate seekable decoders produce samples so broken/empty streams are caught before playback & cache storage.
+                if (waveStream != null && waveStream.CanSeek)
                 {
-                    var mf = new MediaFoundationReader(pathToOpen);
-                    waveStream = mf;
-                    sampleProvider = mf.ToSampleProvider();
+                    var probeBuf = new float[2048];
+                    int probeRead = sampleProvider.Read(probeBuf, 0, probeBuf.Length);
+                    if (probeRead <= 0)
+                        throw new InvalidDataException($"Decoder produced zero audio samples for {(progBuffer != null ? source.Url : Path.GetFileName(pathToOpen))}");
+                    long startMs = editOffsetMs > 0 && waveStream.TotalTime.TotalMilliseconds > editOffsetMs + 100 ? editOffsetMs : 0;
+                    waveStream.CurrentTime = TimeSpan.FromMilliseconds(startMs);
+                    resampler?.Reset();
+                    stretch.Clear();
                 }
+
+                long rawDurMs = waveStream != null ? (long)waveStream.TotalTime.TotalMilliseconds : source.DurationMsHint;
+                long durMs = rawDurMs > editOffsetMs ? rawDurMs - editOffsetMs : rawDurMs;
+                return new ActiveTrackSlot
+                {
+                    Source = source,
+                    WaveStream = waveStream,
+                    SampleProvider = sampleProvider,
+                    ExtraDisposable = extra,
+                    Buffer = progBuffer,
+                    EditOffsetMs = editOffsetMs,
+                    TimeStretch = stretch,
+                    OnSeekReset = resampler != null ? resampler.Reset : null,
+                    DurationMs = durMs > 0 ? durMs : source.DurationMsHint,
+                    SampleRate = WaveFormat.SampleRate,
+                    Channels = 2
+                };
             }
-
-            if (sampleProvider.WaveFormat.Channels == 1)
-                sampleProvider = new MonoToStereoSampleProvider(sampleProvider);
-
-            KaiserResamplerSampleProvider? resampler = null;
-            if (sampleProvider.WaveFormat.SampleRate != WaveFormat.SampleRate)
+            catch
             {
-                resampler = new KaiserResamplerSampleProvider(sampleProvider, WaveFormat.SampleRate);
-                sampleProvider = resampler;
+                waveStream?.Dispose();
+                extra?.Dispose();
+                progBuffer?.Dispose();
+                throw;
             }
-
-            var stretch = new WsolaTimeStretchSampleProvider(sampleProvider, source.Speed);
-            sampleProvider = stretch;
-
-            // Validate seekable decoders produce samples so broken/empty streams are caught before playback & cache storage.
-            if (waveStream != null && waveStream.CanSeek)
-            {
-                var probeBuf = new float[2048];
-                int probeRead = sampleProvider.Read(probeBuf, 0, probeBuf.Length);
-                if (probeRead <= 0)
-                    throw new InvalidDataException($"Decoder produced zero audio samples for {(progBuffer != null ? source.Url : Path.GetFileName(pathToOpen))}");
-                long startMs = editOffsetMs > 0 && waveStream.TotalTime.TotalMilliseconds > editOffsetMs + 100 ? editOffsetMs : 0;
-                waveStream.CurrentTime = TimeSpan.FromMilliseconds(startMs);
-                resampler?.Reset();
-                stretch.Clear();
-            }
-
-            long rawDurMs = waveStream != null ? (long)waveStream.TotalTime.TotalMilliseconds : source.DurationMsHint;
-            long durMs = rawDurMs > editOffsetMs ? rawDurMs - editOffsetMs : rawDurMs;
-            return new ActiveTrackSlot
-            {
-                Source = source,
-                WaveStream = waveStream,
-                SampleProvider = sampleProvider,
-                ExtraDisposable = extra,
-                Buffer = progBuffer,
-                EditOffsetMs = editOffsetMs,
-                TimeStretch = stretch,
-                OnSeekReset = resampler != null ? resampler.Reset : null,
-                DurationMs = durMs > 0 ? durMs : source.DurationMsHint,
-                SampleRate = WaveFormat.SampleRate,
-                Channels = 2
-            };
-        }
-        catch
-        {
-            waveStream?.Dispose();
-            extra?.Dispose();
-            progBuffer?.Dispose();
-            throw;
-        }
+        }, ct);
     }
 
     private async Task OpenLiveRadioAsync(StreamSource source, CancellationToken ct)
