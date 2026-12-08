@@ -16,6 +16,8 @@ public interface IStreamResolver
 {
     Task<(string Url, string MimeType, YouTubeMatch Match)?> ResolveAudioStreamAsync(Track track, AudioQuality quality, CancellationToken ct);
     Task<List<Track>> GetRadioRecommendationsAsync(Track seed, CancellationToken ct);
+    Task<List<(long StartMs, long EndMs)>> GetSkipSegmentsMsAsync(string videoId, long durationMs, CancellationToken ct)
+        => Task.FromResult<List<(long StartMs, long EndMs)>>([]);
     void ForgetStream(string videoId) { }
 }
 
@@ -27,6 +29,8 @@ public sealed class PlaybackController : IDisposable
     private ulong _activeTag;
     private CancellationTokenSource? _resolveCts;
     private CancellationTokenSource? _prefetchCts;
+    private CancellationTokenSource? _previewCts;
+    private ulong _previewTag;
     private ulong _prefetchForTag;
     private int _retryCount;
     private int _failStreak;
@@ -41,7 +45,11 @@ public sealed class PlaybackController : IDisposable
     public string LastError { get; private set; } = "";
     public string LiveRadioTitle { get; private set; } = "";
     public bool IsPreviewing { get; private set; }
+    public bool PreviewLoading { get; private set; }
     public Track? PreviewingTrack { get; private set; }
+    public string PreviewContextLabel { get; private set; } = "";
+    public long PreviewElapsedMs => _engine.PreviewElapsedMs;
+    public long PreviewLimitMs => AudioEngine.PreviewLimitMs;
 
     private float _preMuteVolume = 0.7f;
 
@@ -52,6 +60,8 @@ public sealed class PlaybackController : IDisposable
     public IStreamResolver? Resolver { get; set; }
     public Func<string, string?>? LocalDownloadLookup { get; set; }
     public Func<Track, (bool VoiceBoost, bool TrimSilence)>? PodcastSpeechLookup { get; set; }
+    public Func<Track, bool>? ExternalSkipCheck { get; set; }
+    public Func<Track, bool>? ExternalAutoPickExclude { get; set; }
 
     public event Action? OnChanged;
     public event Action<Track>? OnTrackChanged;
@@ -73,10 +83,19 @@ public sealed class PlaybackController : IDisposable
                 OnChanged?.Invoke();
             }
         };
-        _engine.OnPreviewStateChanged += (st, _) =>
+        _engine.OnPreviewStateChanged += (st, tag) =>
         {
+            if (tag != 0 && tag != _previewTag) return;
+            PreviewLoading = st == AudioEngineState.Loading;
             IsPreviewing = st is AudioEngineState.Loading or AudioEngineState.Playing;
-            if (!IsPreviewing) PreviewingTrack = null;
+            if (!IsPreviewing)
+            {
+                _previewCts?.Cancel();
+                PreviewingTrack = null;
+                PreviewContextLabel = "";
+            }
+            if (st == AudioEngineState.Error)
+                OnErrorToast?.Invoke(I18n.Tr("Önizleme açılamadı"));
             OnChanged?.Invoke();
         };
 
@@ -138,6 +157,7 @@ public sealed class PlaybackController : IDisposable
             return true;
         if (AppSettings.Current.SkipExplicit && t.ExplicitContent) return true;
         if (AppSettings.Current.AiFilter == "hide" && t.IsAiArtist) return true;
+        if (ExternalSkipCheck?.Invoke(t) == true) return true;
         return false;
     }
 
@@ -274,14 +294,35 @@ public sealed class PlaybackController : IDisposable
         OnChanged?.Invoke();
     }
 
+    public void Play()
+    {
+        _engine.NotifyUserChangedPlayback();
+        if (Status == PlaybackStatus.Paused)
+            _engine.Play();
+        else if (CurrentTrack != null && Status is not (PlaybackStatus.Playing or PlaybackStatus.Buffering or PlaybackStatus.Resolving))
+            _ = StartCurrentTrackAsync();
+    }
+
+    public void Pause()
+    {
+        _engine.NotifyUserChangedPlayback();
+        if (Status is PlaybackStatus.Resolving)
+        {
+            _resolveCts?.Cancel();
+            Status = PlaybackStatus.Paused;
+            OnChanged?.Invoke();
+            return;
+        }
+        if (Status is PlaybackStatus.Playing or PlaybackStatus.Buffering)
+            _engine.Pause();
+    }
+
     public void TogglePause()
     {
         if (Status is PlaybackStatus.Playing or PlaybackStatus.Buffering)
-            _engine.Pause();
-        else if (Status == PlaybackStatus.Paused)
-            _engine.Play();
-        else if (CurrentTrack != null)
-            _ = StartCurrentTrackAsync();
+            Pause();
+        else
+            Play();
     }
 
     public void Next()
@@ -351,6 +392,7 @@ public sealed class PlaybackController : IDisposable
                 int start = q.Order.Count;
                 foreach (var r in recs)
                 {
+                    if (ExternalAutoPickExclude?.Invoke(r) == true || ShouldSkip(r)) continue;
                     r.Recommended = true;
                     q.Items.Add(r);
                     q.Order.Add(q.Items.Count - 1);
@@ -611,25 +653,214 @@ public sealed class PlaybackController : IDisposable
         _ = StartCurrentTrackAsync(resumeAtMs: pos);
     }
 
-    public async Task StartPreviewAsync(Track track)
+    /// <summary>
+    /// Computes preview start offset (~35% into track), shifted cleanly past any overlapping
+    /// SponsorBlock segments so the 20s preview lands on actual music (ShadeTube PreviewSession.cpp).
+    /// </summary>
+    public static long ComputePreviewStartMs(long durationMs, IReadOnlyList<(long StartMs, long EndMs)>? skipSegments = null)
     {
-        PreviewingTrack = track;
+        const long limitMs = AudioEngine.PreviewLimitMs;
+        const long shortSongMs = limitMs + 10_000;
+        if (durationMs <= shortSongMs) return 0;
+
+        long latest = durationMs - limitMs;
+        long at = Math.Min(durationMs * 35 / 100, latest);
+
+        if (skipSegments is { Count: > 0 })
+        {
+            (long StartMs, long EndMs)? Inside(long pos)
+            {
+                foreach (var s in skipSegments)
+                    if (s.EndMs > s.StartMs && pos >= s.StartMs - 1000 && pos < s.EndMs)
+                        return s;
+                return null;
+            }
+
+            for (int round = 0; round < 8; round++)
+            {
+                var hit = Inside(at);
+                if (hit == null) break;
+                at = hit.Value.EndMs + 500;
+            }
+            if (at > latest)
+            {
+                at = latest;
+                for (int round = 0; round < 8; round++)
+                {
+                    var hit = Inside(at);
+                    if (hit == null) break;
+                    at = hit.Value.StartMs - limitMs;
+                }
+            }
+        }
+
+        return Math.Clamp(at, 0, Math.Max(0, latest));
+    }
+
+    public void BeginCollectionPreviewLoading(string collectionTitle)
+    {
+        if (AppSettings.Current.PreviewMode == "off") return;
+        StopPreview();
+        _previewTag = ++_tagCounter;
+        PreviewingTrack = null;
+        PreviewContextLabel = collectionTitle ?? "";
+        PreviewLoading = true;
         IsPreviewing = true;
         OnChanged?.Invoke();
-        if (!string.IsNullOrEmpty(track.LocalPath) && File.Exists(track.LocalPath))
+    }
+
+    public async Task StartPreviewAsync(Track track, string? contextLabel = null)
+    {
+        if (AppSettings.Current.PreviewMode == "off") return;
+        if (track == null || !track.Playable || track.IsRadio || track.IsPodcast || string.IsNullOrWhiteSpace(track.Name))
         {
-            await _engine.StartPreviewAsync(new StreamSource { LocalPath = track.LocalPath, Tag = ++_tagCounter });
+            StopPreview();
+            OnErrorToast?.Invoke(I18n.Tr("Şarkı yok"));
             return;
         }
-        if (Resolver != null)
+        if (CurrentTrack?.Id == track.Id && Status == PlaybackStatus.Playing)
         {
-            var res = await Resolver.ResolveAudioStreamAsync(track, AudioQuality.Normal, CancellationToken.None);
-            if (res != null)
-                await _engine.StartPreviewAsync(new StreamSource { Url = res.Value.Url, MimeType = res.Value.MimeType, Tag = ++_tagCounter });
+            StopPreview();
+            OnErrorToast?.Invoke(I18n.Tr("Şu an çalıyor"));
+            return;
+        }
+
+        _previewCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _previewCts = cts;
+        var ct = cts.Token;
+
+        ulong myTag = ++_tagCounter;
+        _previewTag = myTag;
+        PreviewingTrack = track;
+        PreviewContextLabel = contextLabel ?? "";
+        PreviewLoading = true;
+        IsPreviewing = true;
+        OnChanged?.Invoke();
+
+        // Fail-safe resolve timeout (12s matching ShadeTube kResolveTimeoutMs)
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(12_000, ct);
+                if (!ct.IsCancellationRequested && _previewTag == myTag && PreviewLoading)
+                {
+                    StopPreview();
+                    OnErrorToast?.Invoke(I18n.Tr("Önizleme açılamadı"));
+                }
+            }
+            catch { }
+        });
+
+        try
+        {
+            var localFile = !string.IsNullOrEmpty(track.LocalPath) && File.Exists(track.LocalPath)
+                ? track.LocalPath
+                : LocalDownloadLookup?.Invoke(track.Id) ?? GetCachedAudioPath(track);
+
+            if (!string.IsNullOrEmpty(localFile) && File.Exists(localFile))
+            {
+                List<(long StartMs, long EndMs)> skip = [];
+                if (AppSettings.Current.SponsorBlockEnabled && !string.IsNullOrEmpty(track.VideoId) && Resolver != null)
+                {
+                    try
+                    {
+                        using var sbCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        sbCts.CancelAfter(1000);
+                        skip = await Resolver.GetSkipSegmentsMsAsync(track.VideoId, track.DurationMs, sbCts.Token);
+                    }
+                    catch { }
+                }
+                if (ct.IsCancellationRequested || _previewTag != myTag) return;
+
+                long startAt = ComputePreviewStartMs(track.DurationMs, skip);
+                await _engine.StartPreviewAsync(new StreamSource
+                {
+                    LocalPath = localFile,
+                    DurationMsHint = track.DurationMs,
+                    StartAtMs = startAt,
+                    GainDb = ComputeGainDb(track.ReplayGainDb, null, track.ReplayGainPeak),
+                    Tag = myTag
+                });
+                SchedulePreviewWallTimeout(myTag, ct);
+                return;
+            }
+
+            if (Resolver != null)
+            {
+                var res = await Resolver.ResolveAudioStreamAsync(track, AudioQuality.Normal, ct);
+                if (ct.IsCancellationRequested || _previewTag != myTag) return;
+                if (res == null)
+                {
+                    StopPreview();
+                    OnErrorToast?.Invoke(I18n.Tr("Önizleme açılamadı"));
+                    return;
+                }
+
+                long durMs = track.DurationMs > 0 ? track.DurationMs : res.Value.Match.DurationMs;
+                List<(long StartMs, long EndMs)> skip = [];
+                if (AppSettings.Current.SponsorBlockEnabled && !string.IsNullOrEmpty(res.Value.Match.VideoId))
+                {
+                    try
+                    {
+                        using var sbCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        sbCts.CancelAfter(1200);
+                        skip = await Resolver.GetSkipSegmentsMsAsync(res.Value.Match.VideoId, durMs, sbCts.Token);
+                    }
+                    catch { }
+                }
+                if (ct.IsCancellationRequested || _previewTag != myTag) return;
+
+                long startAt = ComputePreviewStartMs(durMs, skip);
+                await _engine.StartPreviewAsync(new StreamSource
+                {
+                    Url = res.Value.Url,
+                    MimeType = res.Value.MimeType,
+                    DurationMsHint = durMs,
+                    StartAtMs = startAt,
+                    GainDb = ComputeGainDb(track.ReplayGainDb, res.Value.Match.LoudnessDb, track.ReplayGainPeak),
+                    Tag = myTag
+                });
+                SchedulePreviewWallTimeout(myTag, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            if (_previewTag == myTag)
+            {
+                StopPreview();
+                OnErrorToast?.Invoke(I18n.Tr("Önizleme açılamadı"));
+            }
         }
     }
 
-    public void StopPreview() => _engine.StopPreview();
+    private void SchedulePreviewWallTimeout(ulong myTag, CancellationToken ct)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(AudioEngine.PreviewLimitMs + 500), ct);
+                if (!ct.IsCancellationRequested && _previewTag == myTag && IsPreviewing)
+                    StopPreview();
+            }
+            catch { }
+        });
+    }
+
+    public void StopPreview()
+    {
+        _previewCts?.Cancel();
+        _previewTag = 0;
+        PreviewLoading = false;
+        IsPreviewing = false;
+        PreviewingTrack = null;
+        PreviewContextLabel = "";
+        _engine.StopPreview();
+        OnChanged?.Invoke();
+    }
 
     public void SnoozeTrack30Days(string trackId)
     {
@@ -690,7 +921,7 @@ public sealed class PlaybackController : IDisposable
                 Tag = myTag,
                 DurationMsHint = track.DurationMs,
                 Speed = Speed,
-                GainDb = ComputeGainDb(track.ReplayGainDb, null),
+                GainDb = ComputeGainDb(track.ReplayGainDb, null, track.ReplayGainPeak),
                 CrossfadeMs = AppSettings.Current.Transition == "gapless" ? 0 : AppSettings.Current.CrossfadeSec * 1000,
                 Transition = AppSettings.Current.Transition,
                 Live = track.IsRadio,
@@ -761,7 +992,7 @@ public sealed class PlaybackController : IDisposable
                 src.LocalPath = "";
                 src.Url = resolved.Value.Url;
                 src.MimeType = resolved.Value.MimeType;
-                src.GainDb = ComputeGainDb(track.ReplayGainDb, resolved.Value.Match.LoudnessDb);
+                src.GainDb = ComputeGainDb(track.ReplayGainDb, resolved.Value.Match.LoudnessDb, track.ReplayGainPeak);
                 src.OnCachedLocalFile = tmpFile => StoreInAudioCache(track, tmpFile);
 
                 bool opened = await _engine.OpenAsync(src, ct, suppressErrorEvent: true);
@@ -822,7 +1053,7 @@ public sealed class PlaybackController : IDisposable
                 LocalPath = cached,
                 DurationMsHint = nextTrack.DurationMs,
                 Speed = nextTrack.IsPodcast ? AppSettings.Current.PodcastSpeed : AppSettings.Current.MusicSpeed,
-                GainDb = ComputeGainDb(nextTrack.ReplayGainDb, null),
+                GainDb = ComputeGainDb(nextTrack.ReplayGainDb, null, nextTrack.ReplayGainPeak),
                 CrossfadeMs = AppSettings.Current.Transition == "gapless" ? 0 : AppSettings.Current.CrossfadeSec * 1000,
                 Transition = AppSettings.Current.Transition,
                 Tag = ++_tagCounter
@@ -841,7 +1072,7 @@ public sealed class PlaybackController : IDisposable
                     MimeType = res.Value.MimeType,
                     DurationMsHint = nextTrack.DurationMs,
                     Speed = nextTrack.IsPodcast ? AppSettings.Current.PodcastSpeed : AppSettings.Current.MusicSpeed,
-                    GainDb = ComputeGainDb(nextTrack.ReplayGainDb, res.Value.Match.LoudnessDb),
+                    GainDb = ComputeGainDb(nextTrack.ReplayGainDb, res.Value.Match.LoudnessDb, nextTrack.ReplayGainPeak),
                     CrossfadeMs = AppSettings.Current.Transition == "gapless" ? 0 : AppSettings.Current.CrossfadeSec * 1000,
                     Transition = AppSettings.Current.Transition,
                     OnCachedLocalFile = tmpFile => StoreInAudioCache(nextTrack, tmpFile),
@@ -852,14 +1083,30 @@ public sealed class PlaybackController : IDisposable
         catch { }
     }
 
-    private static float ComputeGainDb(float? replayGainDb, float? youtubeLoudnessDb)
+    private static float MaxBoostDb() => AppSettings.Current.LoudnessTarget >= -12 ? 8.0f : 4.0f;
+
+    /// <summary>
+    /// Computes normalization gain: ReplayGain tags reference -18 LUFS (unlike YouTube loudnessDb's -14 LUFS).
+    /// Applies peak clipping guard when peak amplitude is known and respects +4/+8 dB boost ceiling.
+    /// </summary>
+    public static float ComputeGainDb(float? replayGainDb, float? youtubeLoudnessDb, float? peakLinear = null)
     {
         float target = AppSettings.Current.LoudnessTarget;
+        float maxBoost = MaxBoostDb();
+        float gainDb = 0f;
+
         if (replayGainDb.HasValue && !float.IsNaN(replayGainDb.Value))
-            return Math.Clamp(replayGainDb.Value + (target + 14.0f), -12f, 12f);
-        if (youtubeLoudnessDb.HasValue && !float.IsNaN(youtubeLoudnessDb.Value))
-            return Math.Clamp((target + 14.0f) - youtubeLoudnessDb.Value, -12f, 12f);
-        return 0f;
+            gainDb = Math.Clamp(replayGainDb.Value + (target + 18.0f), -20f, maxBoost);
+        else if (youtubeLoudnessDb.HasValue && !float.IsNaN(youtubeLoudnessDb.Value))
+            gainDb = Math.Clamp((target + 14.0f) - youtubeLoudnessDb.Value, -20f, maxBoost);
+
+        if (peakLinear.HasValue && peakLinear.Value > 0.001f && !float.IsNaN(peakLinear.Value))
+        {
+            float headroomDb = -20f * MathF.Log10(peakLinear.Value);
+            if (gainDb > headroomDb) gainDb = headroomDb;
+        }
+
+        return Math.Clamp(gainDb, -20f, maxBoost);
     }
 
     private void HandleEngineState(AudioEngineState st, ulong tag)

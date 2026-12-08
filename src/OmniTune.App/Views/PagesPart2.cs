@@ -58,14 +58,14 @@ public static class PagesPart2
         var titleCol = new StackPanel();
         titleCol.Children.Add(new TextBlock
         {
-            Text = "Local Files",
+            Text = I18n.Tr("Local Files"),
             FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
             FontSize = 36,
             FontWeight = FontWeights.ExtraBold,
             Foreground = (Brush)Application.Current.Resources["FgPrimary"]
         });
         var st = lib.LastStats;
-        var statsMsg = $"{lib.LocalTracks.Count} tracks · {st.Reused} cached / {st.Read} updated" +
+        var statsMsg = $"{I18n.Plural("{} şarkı", lib.LocalTracks.Count)} · {st.Reused} cached / {st.Read} updated" +
                        (st.MissingRoots.Count > 0 ? $" · {st.MissingRoots.Count} offline drive(s)" : "");
         titleCol.Children.Add(new TextBlock { Text = statsMsg, FontSize = 12, Foreground = (Brush)Application.Current.Resources["FgSecondary"], Margin = new Thickness(0, 4, 0, 0) });
         hdr.Children.Add(titleCol);
@@ -248,7 +248,7 @@ public static class PagesPart2
             var completed = dm.Items.Where(i => i.Status == "Completed").ToList();
             int cutSegs = completed.Sum(i => i.CutSegments);
             long cutMs = completed.Sum(i => i.CutMs);
-            var stats = $"{completed.Count} songs · {(global::OmniTune.Services.Downloads.DownloadService.FormatBytes(dm.TotalBytes()))}" +
+            var stats = $"{I18n.Plural("{} şarkı", completed.Count)} · {(global::OmniTune.Services.Downloads.DownloadService.FormatBytes(dm.TotalBytes()))}" +
                         (cutSegs > 0 ? $" · {cutSegs} SponsorBlock cuts ({cutMs / 1000}s saved)" : "");
 
             var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
@@ -290,7 +290,7 @@ public static class PagesPart2
             var hLeft = new StackPanel();
             hLeft.Children.Add(new TextBlock
             {
-                Text = activeFolder?.Name ?? "Downloads",
+                Text = activeFolder?.Name ?? I18n.Tr("Downloads"),
                 FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
                 FontSize = 36,
                 FontWeight = FontWeights.ExtraBold,
@@ -432,7 +432,7 @@ public static class PagesPart2
         topDock.Children.Add(addCustomBtn);
         topDock.Children.Add(new TextBlock
         {
-            Text = "Radio",
+            Text = I18n.Tr("Radio"),
             FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
             FontSize = 36,
             FontWeight = FontWeights.ExtraBold,

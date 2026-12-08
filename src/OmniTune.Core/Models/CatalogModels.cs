@@ -60,6 +60,7 @@ public sealed class Track
     public string? CamelotKey { get; set; } // e.g. "8A"
     public double? Energy { get; set; }
     public float? ReplayGainDb { get; set; }
+    public float? ReplayGainPeak { get; set; }
     public List<string> Genres { get; set; } = [];
     public bool IsAiArtist { get; set; }
     public bool IsPodcast { get; set; }
@@ -98,6 +99,7 @@ public sealed class Track
         CamelotKey = CamelotKey,
         Energy = Energy,
         ReplayGainDb = ReplayGainDb,
+        ReplayGainPeak = ReplayGainPeak,
         Genres = [.. Genres],
         IsAiArtist = IsAiArtist,
         IsPodcast = IsPodcast,

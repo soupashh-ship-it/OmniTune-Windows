@@ -186,7 +186,7 @@
                         <!-- Playlists List with Mono Track Counts -->
                         <DockPanel Grid.Row="2" Margin="0,4,0,6">
                             <DockPanel DockPanel.Dock="Top" Margin="12,0,4,8" x:Name="PlaylistsHeader">
-                                <TextBlock Text="PLAYLISTS" FontFamily="{DynamicResource FontMono}" FontSize="10" Foreground="{DynamicResource FgTertiary}" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="LblPlaylistsHeader" Text="PLAYLISTS" FontFamily="{DynamicResource FontMono}" FontSize="10" Foreground="{DynamicResource FgTertiary}" VerticalAlignment="Center"/>
                                 <Button Style="{StaticResource GhostButton}" Width="24" Height="24" Padding="0" HorizontalAlignment="Right" Click="OnNewPlaylistMenu" ToolTip="New Playlist / Import">
                                     <ctl:SvgIcon IconName="plus" IconSize="14" Width="13" Height="13"/>
                                 </Button>
@@ -298,8 +298,11 @@
                         <Button Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" Click="OnToggleJamPanel" ToolTip="Listen Together">
                             <ctl:SvgIcon IconName="users" IconSize="16" Width="15" Height="15"/>
                         </Button>
-                        <Button Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" Margin="1,0" Click="OnSleepTimerClick" ToolTip="Sleep Timer">
-                            <ctl:SvgIcon x:Name="IconSleep" IconName="clock" IconSize="16" Width="15" Height="15"/>
+                        <Button x:Name="BtnSleepTimer" Style="{StaticResource GhostButton}" MinWidth="28" Height="28" Padding="4,0" Margin="1,0" Click="OnSleepTimerClick" ToolTip="Sleep Timer">
+                            <StackPanel Orientation="Horizontal">
+                                <ctl:SvgIcon x:Name="IconSleep" IconName="clock" IconSize="16" Width="15" Height="15"/>
+                                <TextBlock x:Name="TxtSleepCountdown" Visibility="Collapsed" Text="" FontFamily="{DynamicResource FontMono}" FontSize="10.5" Foreground="{DynamicResource AccentBase}" VerticalAlignment="Center" Margin="4,0,2,0"/>
+                            </StackPanel>
                         </Button>
                         <Button Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" Click="OnOpenVideoMode" ToolTip="Video Mode">
                             <ctl:SvgIcon IconName="video" IconSize="16" Width="15" Height="15"/>
@@ -567,7 +570,35 @@
             </Border>
         </Grid>
 
-        <!-- 8. Toast Notification Host (ShadeTube Slide + Bottom Countdown Line) -->
+        <!-- 8. Floating 20s Preview Acrylic Badge with Countdown Ring -->
+        <Border x:Name="PreviewFloatingBadge" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="24,0,0,104" MinWidth="270" MaxWidth="360" Background="{DynamicResource BgOverlay}" BorderBrush="{DynamicResource HairStrong}" BorderThickness="1" CornerRadius="{DynamicResource RadiusMenu}" Padding="10,8" Panel.ZIndex="68">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="28" ShadowDepth="8" Opacity="0.45" Color="Black"/>
+            </Border.Effect>
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Width="24" Height="24" Padding="0" Margin="6,0,0,0" Click="OnStopPreviewClick" ToolTip="Stop preview (Esc)">
+                    <ctl:SvgIcon IconName="close" IconSize="13" Width="13" Height="13"/>
+                </Button>
+                <Grid DockPanel.Dock="Right" Width="32" Height="32" Margin="8,0,0,0" VerticalAlignment="Center">
+                    <Ellipse Stroke="{DynamicResource HairSubtle}" StrokeThickness="2.5"/>
+                    <Ellipse x:Name="PreviewRingProgress" Stroke="{DynamicResource AccentBase}" StrokeThickness="2.5" StrokeDashArray="34.56, 36" StrokeDashOffset="0" RenderTransformOrigin="0.5,0.5">
+                        <Ellipse.RenderTransform>
+                            <RotateTransform Angle="-90"/>
+                        </Ellipse.RenderTransform>
+                    </Ellipse>
+                    <TextBlock x:Name="TxtPreviewCountdown" Text="20" FontFamily="{DynamicResource FontMono}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Grid>
+                <Border Width="36" Height="36" CornerRadius="6" ClipToBounds="True" Margin="0,0,10,0" Background="{DynamicResource BgElevated}">
+                    <Image x:Name="PreviewCoverImg" Stretch="UniformToFill"/>
+                </Border>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="TxtPreviewTitle" Text="Preview" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="TxtPreviewSubtitle" Text="Loading preview..." FontSize="11" Foreground="{DynamicResource FgSecondary}" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- 9. Toast Notification Host (ShadeTube Slide + Bottom Countdown Line) -->
         <Border x:Name="ToastBorder" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,24,104" Width="360" MinHeight="52" Background="{DynamicResource BgElevated}" BorderBrush="{DynamicResource HairStrong}" BorderThickness="1" CornerRadius="{DynamicResource RadiusMenu}" ClipToBounds="True" Panel.ZIndex="70">
             <Grid>
                 <DockPanel Margin="16,12,16,14">

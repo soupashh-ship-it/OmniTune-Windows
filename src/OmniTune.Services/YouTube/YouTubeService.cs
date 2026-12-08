@@ -635,6 +635,12 @@ public sealed class YouTubeStreamService : IStreamResolver
         }
     }
 
+    public async Task<List<(long StartMs, long EndMs)>> GetSkipSegmentsMsAsync(string videoId, long durationMs, CancellationToken ct)
+    {
+        var segs = await GetSponsorSegmentsAsync(videoId, durationMs, ct);
+        return segs.Select(s => ((long)Math.Round(s.StartSec * 1000.0), (long)Math.Round(s.EndSec * 1000.0))).ToList();
+    }
+
     public async Task<List<Track>> GetRadioRecommendationsAsync(Track seed, CancellationToken ct)
     {
         var ytm = new YtMusicClient();

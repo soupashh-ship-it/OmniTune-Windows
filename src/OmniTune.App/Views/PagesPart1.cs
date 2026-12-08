@@ -1058,6 +1058,13 @@ public static class PagesPart1
 
             await Application.Current.Dispatcher.InvokeAsync(() =>
             {
+                var cf = AppController.Current.ContentFilter;
+                songs = cf.ApplyFilterToList(songs);
+                if (AppSettings.Current.AiFilter == "hide")
+                {
+                    artists = artists.Where(a => !cf.IsAiArtist(new ArtistRef { Id = a.Id, Name = a.Title })).ToList();
+                    albums = albums.Where(a => !cf.IsAiArtist(new ArtistRef { Name = a.Subtitle })).ToList();
+                }
                 lastSearch = (q, songs, albums, artists, playlists);
                 RenderSearchResults();
             });
@@ -1968,8 +1975,13 @@ public static class PagesPart1
                         (Color)Application.Current.Resources["BgBaseColor"],
                         new Point(0.5, 0), new Point(0.5, 1))
                 });
+                var artRef = new ArtistRef { Id = data.Artist.Id, Name = data.Artist.Name };
+                bool artIsAi = AppController.Current.ContentFilter.IsAiArtist(artRef);
+                var filteredTop = AppController.Current.ContentFilter.ApplyFilterToList(data.TopTracks);
+
                 var bInfo = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(44, 0, 44, 24) };
-                bInfo.Children.Add(new TextBlock
+                var kindRow = new StackPanel { Orientation = Orientation.Horizontal };
+                kindRow.Children.Add(new TextBlock
                 {
                     Text = "ARTIST",
                     FontFamily = (FontFamily)Application.Current.Resources["FontMono"],
@@ -1977,6 +1989,16 @@ public static class PagesPart1
                     FontWeight = FontWeights.Bold,
                     Foreground = (Brush)Application.Current.Resources["AccentBase"]
                 });
+                if (artIsAi && AppSettings.Current.AiFilter != "off")
+                {
+                    kindRow.Children.Add(new Border
+                    {
+                        Padding = new Thickness(5, 1, 5, 1),
+                        Margin = new Thickness(8, 0, 0, 0),
+                        Child = new TextBlock { Text = "AI ARTIST", FontSize = 9.5, FontWeight = FontWeights.Bold }.Font("FontMono").Fg("AccentBase")
+                    }.Bg("AccentTint12").Radius("RadiusBadge"));
+                }
+                bInfo.Children.Add(kindRow);
                 bInfo.Children.Add(new TextBlock
                 {
                     Text = data.Artist.Name,
@@ -1985,7 +2007,7 @@ public static class PagesPart1
                     FontWeight = FontWeights.ExtraBold,
                     Foreground = (Brush)Application.Current.Resources["FgPrimary"]
                 });
-                bInfo.Children.Add(UiFactory.MonoLabel($"{data.TopTracks.Count} TOP TRACKS · {data.Albums.Count} ALBUMS{(string.IsNullOrEmpty(data.Subscribers) ? "" : " · " + data.Subscribers)}"));
+                bInfo.Children.Add(UiFactory.MonoLabel($"{filteredTop.Count} TOP TRACKS · {data.Albums.Count} ALBUMS{(string.IsNullOrEmpty(data.Subscribers) ? "" : " · " + data.Subscribers)}"));
                 banner.Children.Add(bInfo);
                 root.Children.Add(banner);
 
@@ -1997,20 +2019,21 @@ public static class PagesPart1
                     Margin = new Thickness(0, 0, 12, 0),
                     Content = new SvgIcon { IconName = "play", IconSize = 18, Width = 18, Height = 18, Tint = (Brush)Application.Current.Resources["AccentOnAccent"] }
                 };
-                playBtn.Click += (_, _) => AppController.Current.Player.PlayContext(data.TopTracks, 0, ctx);
+                playBtn.Click += (_, _) => AppController.Current.Player.PlayContext(filteredTop, 0, ctx);
                 actions.Children.Add(playBtn);
-                var radioBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 36, Margin = new Thickness(0, 0, 10, 0), Content = "Start Radio" };
+                var radioBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 36, Margin = new Thickness(0, 0, 10, 0), Content = I18n.Tr("Start Radio") };
                 radioBtn.Click += async (_, _) =>
                 {
                     AppController.Current.Toast($"Starting radio for {data.Artist.Name}...");
                     var radio = data.Artist.Id.StartsWith("spotify:", StringComparison.OrdinalIgnoreCase) && AppController.Current.IsSpotifyLoggedIn
                         ? await AppController.Current.SpotifyApi.GetRadioTracksAsync(data.Artist.Id)
                         : await AppController.Current.YtMusic.GetCollectionRadioAsync(data.Artist.Id);
+                    radio = AppController.Current.ContentFilter.ApplyFilterToList(radio);
                     if (radio.Count > 0) AppController.Current.Player.PlayContext(radio, 0, new PlayContext { Kind = "radio", Id = data.Artist.Id, Name = $"{data.Artist.Name} Radio" });
                 };
                 actions.Children.Add(radioBtn);
                 bool following = data.Artist.Id.StartsWith("spotify:artist:", StringComparison.OrdinalIgnoreCase) && AppController.Current.SpotifySession.IsFollowingArtist(data.Artist.Id);
-                var followBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 36, Content = following ? "Following" : "Follow" };
+                var followBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 36, Margin = new Thickness(0, 0, 10, 0), Content = I18n.Tr(following ? "Following" : "Follow") };
                 followBtn.Click += async (_, _) =>
                 {
                     bool next = (string)followBtn.Content == "Follow";
@@ -2028,15 +2051,25 @@ public static class PagesPart1
                         followBtn.Content = next ? "Following" : "Follow";
                 };
                 actions.Children.Add(followBtn);
+
+                var aiBtn = new Button { Style = (Style)Application.Current.Resources["GhostButton"], Height = 36, Content = artIsAi ? "Not AI" : "Mark AI" };
+                aiBtn.Click += (_, _) =>
+                {
+                    bool nextAi = !AppController.Current.ContentFilter.IsAiArtist(artRef);
+                    AppController.Current.ContentFilter.SetCorrection(artRef, nextAi);
+                    AppController.Current.Toast(nextAi ? $"Marked {data.Artist.Name} as AI artist" : $"Marked {data.Artist.Name} as human artist");
+                    AppController.Current.RefreshCurrentRoute();
+                };
+                actions.Children.Add(aiBtn);
                 body.Children.Add(actions);
 
-                if (data.TopTracks.Count > 0)
+                if (filteredTop.Count > 0)
                 {
-                    var hdr = UiFactory.SectionTitle("Popular");
+                    var hdr = UiFactory.SectionTitle(I18n.Tr("Popular"));
                     hdr.Margin = new Thickness(0, 0, 0, 12);
                     body.Children.Add(hdr);
-                    for (int i = 0; i < Math.Min(10, data.TopTracks.Count); i++)
-                        body.Children.Add(UiFactory.CreateTrackRow(data.TopTracks[i], i, data.TopTracks, ctx));
+                    for (int i = 0; i < Math.Min(10, filteredTop.Count); i++)
+                        body.Children.Add(UiFactory.CreateTrackRow(filteredTop[i], i, filteredTop, ctx));
                 }
 
                 if (data.Albums.Count > 0)

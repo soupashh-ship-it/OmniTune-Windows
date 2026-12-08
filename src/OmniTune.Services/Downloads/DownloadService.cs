@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using OmniTune.Audio;
+using OmniTune.Audio.Dsp;
 using OmniTune.Core;
 using OmniTune.Core.Models;
 using OmniTune.Core.Storage;
@@ -365,74 +366,138 @@ public sealed class DownloadService
             item.Status = "Downloading";
             OnChanged?.Invoke();
 
-            var resolved = await _resolver.ResolveAudioStreamAsync(item.Track, AudioQuality.High, cts.Token);
-            if (resolved == null) throw new Exception("Could not resolve audio stream.");
+            string videoId = item.Track.VideoId;
+            string? cachedPath = FindCachedAudioFile(videoId);
+            string? rawUrl = null;
+            string rawExt = cachedPath != null ? Path.GetExtension(cachedPath) : ".m4a";
+            float? youtubeLoudnessDb = null;
 
+            if (cachedPath == null || string.IsNullOrEmpty(videoId))
+            {
+                var resolved = await _resolver.ResolveAudioStreamAsync(item.Track, AudioQuality.High, cts.Token);
+                if (resolved == null) throw new Exception("Could not resolve audio stream.");
+                videoId = string.IsNullOrEmpty(resolved.Value.Match.VideoId) ? videoId : resolved.Value.Match.VideoId;
+                youtubeLoudnessDb = resolved.Value.Match.LoudnessDb;
+                cachedPath = FindCachedAudioFile(videoId);
+                if (cachedPath == null)
+                {
+                    rawUrl = resolved.Value.Url;
+                    rawExt = resolved.Value.MimeType.Contains("webm", StringComparison.OrdinalIgnoreCase) ? ".webm" : ".m4a";
+                }
+                else
+                {
+                    rawExt = Path.GetExtension(cachedPath);
+                }
+            }
+
+            int mp3Kbps = AppSettings.Current.DownloadMp3Kbps;
             var artistDir = Sanitize(item.Track.ArtistLine);
             var albumDir = Sanitize(string.IsNullOrWhiteSpace(item.Track.Album.Name) ? "Singles" : item.Track.Album.Name);
-            var ext = resolved.Value.MimeType.Contains("webm", StringComparison.OrdinalIgnoreCase) ? ".webm" : ".m4a";
-            var fileName = Sanitize(item.Track.Name) + ext;
+            var targetExt = mp3Kbps > 0 ? ".mp3" : rawExt;
+            var fileName = Sanitize(item.Track.Name) + targetExt;
             var destDir = Path.Combine(GetDownloadsRoot(), artistDir, albumDir);
             Directory.CreateDirectory(destDir);
             var destPath = Path.Combine(destDir, fileName);
 
-            // Deduplicate: reuse already downloaded identical destination file if present
+            item.CutSegments = 0;
+            item.CutMs = 0;
+            IReadOnlyList<CutRange> appliedCuts = [];
+            double measuredPeakLinear = 0;
+
             if (!File.Exists(destPath))
             {
-                await AudioEngine.DownloadStreamAsync(resolved.Value.Url, destPath, (readTotal, total) =>
+                string srcPath = cachedPath ?? Path.Combine(Path.GetTempPath(), $"ot_dl_{Guid.NewGuid():N}{rawExt}");
+                bool deleteTempSrc = cachedPath == null;
+                try
                 {
-                    if (total > 0)
+                    if (cachedPath == null && rawUrl != null)
                     {
-                        item.Progress = Math.Clamp((double)readTotal / total, 0, 0.95);
+                        await AudioEngine.DownloadStreamAsync(rawUrl, srcPath, (readTotal, total) =>
+                        {
+                            if (total > 0)
+                            {
+                                double span = mp3Kbps > 0 ? 0.55 : 0.90;
+                                item.Progress = Math.Clamp((double)readTotal / total * span, 0, span);
+                                OnChanged?.Invoke();
+                            }
+                        }, cts.Token);
+                    }
+                    else
+                    {
+                        item.Progress = mp3Kbps > 0 ? 0.55 : 0.75;
                         OnChanged?.Invoke();
                     }
-                }, cts.Token);
+
+                    if (mp3Kbps > 0)
+                    {
+                        List<(double StartSec, double EndSec)> sponsorSegs = [];
+                        if (AppSettings.Current.SponsorBlockEnabled && !string.IsNullOrEmpty(videoId))
+                        {
+                            try
+                            {
+                                var segs = await YouTube.YouTubeStreamService.GetSponsorSegmentsAsync(videoId, item.Track.DurationMs, cts.Token);
+                                sponsorSegs = segs.Select(s => (s.StartSec, s.EndSec)).ToList();
+                            }
+                            catch { }
+                        }
+
+                        var tx = await Task.Run(() => DownloadTranscoder.TranscodeToMp3(
+                            srcPath,
+                            destPath,
+                            mp3Kbps,
+                            sponsorSegs,
+                            item.Track.DurationMs,
+                            prog =>
+                            {
+                                item.Progress = Math.Clamp(0.55 + prog * 0.35, 0.55, 0.90);
+                                OnChanged?.Invoke();
+                            },
+                            cts.Token), cts.Token);
+
+                        item.CutSegments = tx.CutCount;
+                        item.CutMs = tx.CutMs;
+                        appliedCuts = tx.AppliedCuts;
+                        measuredPeakLinear = tx.PeakLinear;
+                        if (tx.OutputDurationMs > 0)
+                            item.Track.DurationMs = (int)Math.Min(int.MaxValue, tx.OutputDurationMs);
+                    }
+                    else
+                    {
+                        var partDest = destPath + ".part";
+                        File.Copy(srcPath, partDest, overwrite: true);
+                        File.Move(partDest, destPath, overwrite: true);
+                    }
+
+                    DeleteCachedAudioFile(videoId);
+                }
+                finally
+                {
+                    if (deleteTempSrc)
+                    {
+                        try { if (File.Exists(srcPath)) File.Delete(srcPath); } catch { }
+                    }
+                }
             }
 
-            if (AppSettings.Current.SponsorBlockEnabled && !string.IsNullOrEmpty(resolved.Value.Match.VideoId))
+            item.Progress = 0.92;
+            OnChanged?.Invoke();
+
+            // Key / BPM detection (needed for TKEY tag if not already known)
+            if (string.IsNullOrWhiteSpace(item.Track.MusicalKey) || !item.Track.Bpm.HasValue)
             {
                 try
                 {
-                    var segs = await YouTube.YouTubeStreamService.GetSponsorSegmentsAsync(resolved.Value.Match.VideoId, item.Track.DurationMs, cts.Token);
-                    if (segs.Count > 0)
-                    {
-                        item.CutSegments = segs.Count;
-                        item.CutMs = (long)segs.Sum(s => Math.Max(0, s.EndSec - s.StartSec) * 1000.0);
-                    }
+                    var (bpm, key, camelot, energy) = await Task.Run(() => BpmKeyAnalyzer.AnalyzeFile(destPath), cts.Token);
+                    if (bpm > 0 && !item.Track.Bpm.HasValue) item.Track.Bpm = bpm;
+                    if (!string.IsNullOrWhiteSpace(key) && string.IsNullOrWhiteSpace(item.Track.MusicalKey)) item.Track.MusicalKey = key;
+                    if (!string.IsNullOrWhiteSpace(camelot) && string.IsNullOrWhiteSpace(item.Track.CamelotKey)) item.Track.CamelotKey = camelot;
+                    if (energy > 0 && !item.Track.Energy.HasValue) item.Track.Energy = energy;
                 }
                 catch { }
             }
 
-            // Embed tags, cover art & lyrics
-            try
-            {
-                using var tf = TagLib.File.Create(destPath);
-                tf.Tag.Title = item.Track.Name;
-                tf.Tag.Performers = [item.Track.ArtistLine];
-                tf.Tag.Album = item.Track.Album.Name;
-                tf.Tag.Track = (uint)Math.Max(0, item.Track.TrackNumber);
-                var cover = MediaImage.Pick(item.Track.Album.Images, 500);
-                if (cover != null && !string.IsNullOrEmpty(cover.Url))
-                {
-                    var imgBytes = File.Exists(cover.Url)
-                        ? await File.ReadAllBytesAsync(cover.Url, cts.Token)
-                        : await HttpHelper.Client.GetByteArrayAsync(cover.Url, cts.Token);
-                    tf.Tag.Pictures = [new TagLib.Picture(new TagLib.ByteVector(imgBytes))];
-                }
-                if (AppSettings.Current.LyricsInDownloads)
-                {
-                    var lrcs = await _lyrics.FetchCandidatesAsync(item.Track, cts.Token);
-                    var best = lrcs.FirstOrDefault();
-                    if (best != null)
-                    {
-                        tf.Tag.Lyrics = best.PlainText;
-                        if (best.Synced)
-                            await File.WriteAllTextAsync(Path.ChangeExtension(destPath, ".lrc"), LyricsService.ExportToLrc(best, item.Track.Name, item.Track.ArtistLine, item.Track.Album.Name), cts.Token);
-                    }
-                }
-                tf.Save();
-            }
-            catch { }
+            // Embed tags, cover art & shifted USLT/SYLT + .lrc lyrics
+            await WriteTagsAndLyricsAsync(item, destPath, appliedCuts, youtubeLoudnessDb, measuredPeakLinear, cts.Token);
 
             item.Track.LocalPath = destPath;
             item.OutputPath = destPath;
@@ -457,6 +522,211 @@ public sealed class DownloadService
             _activeCts.TryRemove(item.Track.Id, out _);
             _workerGate.Release();
             OnChanged?.Invoke();
+        }
+    }
+
+    private async Task WriteTagsAndLyricsAsync(
+        DownloadItem item,
+        string destPath,
+        IReadOnlyList<CutRange> appliedCuts,
+        float? youtubeLoudnessDb,
+        double measuredPeakLinear,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var tf = TagLib.File.Create(destPath);
+            tf.Tag.Title = item.Track.Name;
+            var artists = item.Track.Artists
+                .Select(a => a.Name)
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .ToArray();
+            tf.Tag.Performers = artists.Length > 0 ? artists : [item.Track.ArtistLine];
+            tf.Tag.Album = item.Track.Album.Name;
+            if (!string.IsNullOrWhiteSpace(item.Track.AlbumArtist))
+                tf.Tag.AlbumArtists = [item.Track.AlbumArtist];
+            else if (tf.Tag.Performers.Length > 0)
+                tf.Tag.AlbumArtists = [tf.Tag.Performers[0]];
+            if (item.Track.TrackNumber > 0)
+                tf.Tag.Track = (uint)item.Track.TrackNumber;
+            if (item.Track.DiscNumber > 0)
+                tf.Tag.Disc = (uint)item.Track.DiscNumber;
+            if (item.Track.Year > 0)
+                tf.Tag.Year = (uint)item.Track.Year;
+            if (item.Track.Genres.Count > 0)
+                tf.Tag.Genres = [.. item.Track.Genres];
+            if (item.Track.Bpm is > 0)
+                tf.Tag.BeatsPerMinute = (uint)Math.Round(item.Track.Bpm.Value);
+            if (!string.IsNullOrWhiteSpace(item.Track.MusicalKey))
+                tf.Tag.InitialKey = item.Track.MusicalKey;
+
+            // Convert YouTube's -14 LUFS loudnessDb to ReplayGain's standard -18 LUFS reference
+            float? rgDb = item.Track.ReplayGainDb ?? (youtubeLoudnessDb.HasValue ? -4.0f - youtubeLoudnessDb.Value : null);
+            if (rgDb.HasValue && !float.IsNaN(rgDb.Value))
+            {
+                tf.Tag.ReplayGainTrackGain = Math.Round(rgDb.Value, 2);
+                item.Track.ReplayGainDb ??= rgDb.Value;
+            }
+            if (measuredPeakLinear > 0)
+                tf.Tag.ReplayGainTrackPeak = Math.Round(measuredPeakLinear, 6);
+
+            var cover = MediaImage.Pick(item.Track.Album.Images, 500);
+            if (cover != null && !string.IsNullOrEmpty(cover.Url))
+            {
+                var imgBytes = File.Exists(cover.Url)
+                    ? await File.ReadAllBytesAsync(cover.Url, ct)
+                    : await HttpHelper.Client.GetByteArrayAsync(cover.Url, ct);
+                tf.Tag.Pictures = [new TagLib.Picture(new TagLib.ByteVector(imgBytes))];
+            }
+
+            TagLib.Id3v2.Tag? id3v2 = destPath.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase)
+                ? tf.GetTag(TagLib.TagTypes.Id3v2, true) as TagLib.Id3v2.Tag
+                : tf.GetTag(TagLib.TagTypes.Id3v2, false) as TagLib.Id3v2.Tag;
+
+            if (id3v2 != null)
+            {
+                var tsse = TagLib.Id3v2.TextInformationFrame.Get(id3v2, "TSSE", true);
+                tsse.Text = [$"OmniTune {Shipping.UpdaterService.CurrentVersion}"];
+            }
+
+            if (AppSettings.Current.LyricsInDownloads)
+            {
+                var lrcs = await _lyrics.FetchCandidatesAsync(item.Track, ct);
+                var best = lrcs.FirstOrDefault();
+                if (best != null)
+                {
+                    var lyricsToEmbed = ShiftLyricsForCuts(best, appliedCuts);
+                    if (!string.IsNullOrWhiteSpace(lyricsToEmbed.PlainText))
+                        tf.Tag.Lyrics = lyricsToEmbed.PlainText;
+
+                    if (lyricsToEmbed.Synced && lyricsToEmbed.Lines.Count > 0)
+                    {
+                        await File.WriteAllTextAsync(
+                            Path.ChangeExtension(destPath, ".lrc"),
+                            LyricsService.ExportToLrc(lyricsToEmbed, item.Track.Name, item.Track.ArtistLine, item.Track.Album.Name),
+                            ct);
+
+                        if (id3v2 != null)
+                            WriteId3SyltFrame(id3v2, lyricsToEmbed);
+                    }
+                }
+            }
+
+            tf.Save();
+        }
+        catch { }
+    }
+
+    public static LyricsData ShiftLyricsForCuts(LyricsData source, IReadOnlyList<CutRange> cuts)
+    {
+        if (cuts.Count == 0 || !source.Synced) return source;
+
+        var shifted = new LyricsData
+        {
+            Source = source.Source,
+            LrclibId = source.LrclibId,
+            Language = source.Language,
+            Synced = source.Synced,
+            WordSynced = source.WordSynced,
+            Instrumental = source.Instrumental,
+            OffsetMs = source.OffsetMs,
+        };
+
+        foreach (var line in source.Lines)
+        {
+            long? newTime = DownloadTranscoder.ShiftTimestampMs(line.TimeMs, cuts);
+            if (newTime == null) continue;
+
+            long? newEnd = line.EndMs >= 0 ? DownloadTranscoder.ShiftTimestampMs(line.EndMs, cuts) : -1;
+            var newWords = new List<LyricWord>();
+            foreach (var w in line.Words)
+            {
+                long? wStart = DownloadTranscoder.ShiftTimestampMs(w.StartMs, cuts);
+                if (wStart == null) continue;
+                long wEnd = w.EndMs >= 0 ? (DownloadTranscoder.ShiftTimestampMs(w.EndMs, cuts) ?? -1) : -1;
+                newWords.Add(new LyricWord
+                {
+                    StartMs = wStart.Value,
+                    EndMs = wEnd,
+                    Text = w.Text,
+                    IsBackground = w.IsBackground
+                });
+            }
+
+            shifted.Lines.Add(new LyricLine
+            {
+                TimeMs = newTime.Value,
+                EndMs = newEnd ?? -1,
+                Text = newWords.Count > 0 ? string.Concat(newWords.Select(w => w.Text)).Trim() : line.Text,
+                Translation = line.Translation,
+                Romanization = line.Romanization,
+                Singer = line.Singer,
+                Voice = line.Voice,
+                Words = newWords,
+                BackgroundText = line.BackgroundText
+            });
+        }
+
+        shifted.PlainText = shifted.Lines.Count > 0
+            ? string.Join(Environment.NewLine, shifted.Lines.Select(l => l.Text))
+            : source.PlainText;
+        shifted.WordSynced = shifted.HasWordTiming;
+        return shifted;
+    }
+
+    private static void WriteId3SyltFrame(TagLib.Id3v2.Tag id3v2, LyricsData lyrics)
+    {
+        var sylt = TagLib.Id3v2.SynchronisedLyricsFrame.Get(
+            id3v2, "Lyrics", "eng", TagLib.Id3v2.SynchedTextType.Lyrics, true);
+        sylt.TextEncoding = TagLib.StringType.UTF8;
+        sylt.Format = TagLib.Id3v2.TimestampFormat.AbsoluteMilliseconds;
+        sylt.Type = TagLib.Id3v2.SynchedTextType.Lyrics;
+        sylt.Language = "eng";
+        sylt.Description = "Lyrics";
+
+        var entries = new List<TagLib.Id3v2.SynchedText>();
+        bool wordSynced = lyrics.HasWordTiming;
+
+        for (int i = 0; i < lyrics.Lines.Count; i++)
+        {
+            var line = lyrics.Lines[i];
+            if (wordSynced && line.Words.Count > 0)
+            {
+                for (int w = 0; w < line.Words.Count; w++)
+                {
+                    var word = line.Words[w];
+                    string text = w == 0 ? "\n" + word.Text : word.Text;
+                    entries.Add(new TagLib.Id3v2.SynchedText(Math.Max(0, word.StartMs), text));
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(line.Text))
+            {
+                entries.Add(new TagLib.Id3v2.SynchedText(Math.Max(0, line.TimeMs), line.Text));
+            }
+        }
+
+        if (entries.Count > 0)
+            sylt.Text = [.. entries];
+    }
+
+    private static string? FindCachedAudioFile(string? videoId)
+    {
+        if (string.IsNullOrEmpty(videoId)) return null;
+        foreach (var ext in new[] { ".m4a", ".webm", ".ogg", ".audio" })
+        {
+            var p = Path.Combine(AppPaths.AudioCacheDir, $"{videoId}{ext}");
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+
+    private static void DeleteCachedAudioFile(string? videoId)
+    {
+        if (string.IsNullOrEmpty(videoId)) return;
+        foreach (var ext in new[] { ".m4a", ".webm", ".ogg", ".audio" })
+        {
+            var p = Path.Combine(AppPaths.AudioCacheDir, $"{videoId}{ext}");
+            try { if (File.Exists(p)) File.Delete(p); } catch { }
         }
     }
 

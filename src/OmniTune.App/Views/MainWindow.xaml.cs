@@ -42,6 +42,12 @@ public partial class MainWindow : Window
     private Action? _pendingToastUndo;
     private DispatcherTimer? _toastTimer;
     private DispatcherTimer? _sleepTimer;
+    private enum SleepTimerMode { Off, Timed, EndOfTrack, EndOfChapter }
+    private SleepTimerMode _sleepMode;
+    private DateTime _sleepUntilUtc;
+    private string _sleepTargetTrackId = "";
+    private long _sleepChapterEndMs = -1;
+    private string? _lastPreviewCoverUrl;
     private bool _isScreenshotMode;
 
     private readonly List<(string Label, Action Run)> _paletteCommands = [];
@@ -111,7 +117,19 @@ public partial class MainWindow : Window
         AppController.Current.OnPodcastExtrasUpdated += () => Dispatcher.InvokeAsync(() => { SyncPlayerBar(); RebuildNowPlayingRightTab(); });
         AppController.Current.Radio.OnLiveTitleChanged += _ => Dispatcher.InvokeAsync(() => { SyncPlayerBar(); RebuildNowPlayingRightTab(); });
         AppController.Current.Player.OnChanged += () => Dispatcher.InvokeAsync(SyncPlayerBar);
-        AppController.Current.Player.OnTrackChanged += _ => Dispatcher.InvokeAsync(SyncPlayerBar);
+        AppController.Current.Player.OnTrackChanged += track => Dispatcher.InvokeAsync(() =>
+        {
+            if (_sleepMode is SleepTimerMode.EndOfTrack or SleepTimerMode.EndOfChapter &&
+                !string.IsNullOrEmpty(_sleepTargetTrackId) &&
+                track.Id != _sleepTargetTrackId)
+            {
+                bool wasChapter = _sleepMode == SleepTimerMode.EndOfChapter;
+                CancelSleepTimer();
+                AppController.Current.Player.Pause();
+                AppController.Current.Toast(wasChapter ? "Sleep timer paused at end of chapter" : "Sleep timer paused at end of track");
+            }
+            SyncPlayerBar();
+        });
         AppController.Current.LocalLibrary.OnChanged += () => Dispatcher.InvokeAsync(RefreshSidebarPlaylists);
         AppController.Current.SpotifySession.OnSessionChanged += () => Dispatcher.InvokeAsync(() => { SyncAccountBadge(); RefreshSidebarPlaylists(); });
         AppController.Current.SpotifySession.OnLibraryChanged += () => Dispatcher.InvokeAsync(RefreshSidebarPlaylists);
@@ -125,7 +143,14 @@ public partial class MainWindow : Window
         _uiTick.Tick += (_, _) => OnUiTick();
         _uiTick.Start();
 
+        I18n.OnLanguageChanged += () => Dispatcher.InvokeAsync(() =>
+        {
+            ApplyLocalization();
+            SyncPlayerBar();
+        });
+
         BuildPaletteCommands();
+        ApplyLocalization();
         RefreshSidebarPlaylists();
         SyncAccountBadge();
         SyncPlayerBar();
@@ -138,6 +163,10 @@ public partial class MainWindow : Window
         {
             ConnectOverlay.Visibility = Visibility.Visible;
         }
+
+        OmniTune.Services.Shipping.UpdaterService.ScheduleStartupAutoCheck(
+            Environment.GetCommandLineArgs().Contains("--screenshot", StringComparer.OrdinalIgnoreCase),
+            msg => Dispatcher.InvokeAsync(() => ShowToast(msg, false, null)));
     }
 
     private int _tickCount;
@@ -158,6 +187,8 @@ public partial class MainWindow : Window
         TxtDuration.Text = NpDuration.Text = durStr;
 
         AppController.Current.CheckSponsorSkip();
+        CheckSleepTimerProgress(p);
+        SyncPreviewFloatingBadge(p);
         if (_tickCount % 10 == 0) p.CheckPrefetch();
         if (p.CurrentTrack != null)
         {
@@ -365,13 +396,13 @@ public partial class MainWindow : Window
             : activeChapter != null ? $"{t.ArtistLine} · {activeChapter.Title}"
             : t.ArtistLine;
 
-        NpTitle.Text = t?.Name ?? "Not Playing";
+        NpTitle.Text = t?.Name ?? I18n.Tr("Not Playing");
         NpArtist.Text = t == null ? ""
             : t.IsRadio && !string.IsNullOrEmpty(radioLive) ? $"LIVE · {radioLive}"
             : $"{t.ArtistLine}{(string.IsNullOrEmpty(t.Album.Name) ? "" : " · " + t.Album.Name)}";
         NpContextLabel.Text = string.IsNullOrEmpty(p.ActiveQueue.Context.Name)
-            ? "NOW PLAYING"
-            : $"NOW PLAYING · {p.ActiveQueue.Context.Name.ToUpperInvariant()}";
+            ? I18n.Tr("Now Playing").ToUpperInvariant()
+            : $"{I18n.Tr("Now Playing").ToUpperInvariant()} · {p.ActiveQueue.Context.Name.ToUpperInvariant()}";
 
         var playIcon = isPlaying ? "pause" : "play";
         IconPlayPause.IconName = playIcon;
@@ -397,7 +428,57 @@ public partial class MainWindow : Window
 
         if (_activeRightPanel == "queue") RebuildQueuePanel();
         if (NowPlayingOverlay.Visibility == Visibility.Visible && _activeNpTab != "lyrics") RebuildNowPlayingRightTab();
+        SyncPreviewFloatingBadge(p);
     }
+
+    private void SyncPreviewFloatingBadge(PlaybackController p)
+    {
+        if (!p.IsPreviewing)
+        {
+            if (PreviewFloatingBadge.Visibility != Visibility.Collapsed)
+            {
+                PreviewFloatingBadge.Visibility = Visibility.Collapsed;
+                _lastPreviewCoverUrl = null;
+            }
+            return;
+        }
+
+        PreviewFloatingBadge.Visibility = Visibility.Visible;
+        var t = p.PreviewingTrack;
+        TxtPreviewTitle.Text = t != null
+            ? t.Name
+            : (string.IsNullOrEmpty(p.PreviewContextLabel) ? "Preview" : p.PreviewContextLabel);
+
+        if (p.PreviewLoading)
+        {
+            TxtPreviewSubtitle.Text = string.IsNullOrEmpty(p.PreviewContextLabel)
+                ? "Loading 20s preview..."
+                : $"Previewing · {p.PreviewContextLabel}";
+            TxtPreviewCountdown.Text = "…";
+            PreviewRingProgress.StrokeDashOffset = 0;
+        }
+        else
+        {
+            long limit = p.PreviewLimitMs;
+            long remMs = Math.Clamp(limit - p.PreviewElapsedMs, 0, limit);
+            int remSec = (int)Math.Ceiling(remMs / 1000.0);
+            TxtPreviewCountdown.Text = $"{remSec}";
+            TxtPreviewSubtitle.Text = t != null
+                ? $"{t.ArtistLine} · {remSec}s left"
+                : $"Preview · {remSec}s left";
+            double frac = limit > 0 ? Math.Clamp((double)p.PreviewElapsedMs / limit, 0.0, 1.0) : 0.0;
+            PreviewRingProgress.StrokeDashOffset = 34.56 * frac;
+        }
+
+        var coverUrl = t != null ? MediaImage.Pick(t.Album.Images, 200)?.Url : null;
+        if (!string.Equals(coverUrl, _lastPreviewCoverUrl, StringComparison.Ordinal))
+        {
+            _lastPreviewCoverUrl = coverUrl;
+            ImageLoader.SetImage(PreviewCoverImg, coverUrl, 120, keepPreviousWhileLoading: false);
+        }
+    }
+
+    private void OnStopPreviewClick(object sender, RoutedEventArgs e) => AppController.Current.Player.StopPreview();
 
     private void SyncAccountBadge()
     {
@@ -1173,31 +1254,53 @@ public partial class MainWindow : Window
         _toastTimer.Start();
     }
 
+    private void ApplyLocalization()
+    {
+        LblHome.Text = I18n.Tr("Home");
+        LblSearch.Text = I18n.Tr("Search");
+        LblLibrary.Text = I18n.Tr("Library");
+        LblMoreHeader.Text = I18n.Tr("MORE").ToUpperInvariant();
+        LblDownloads.Text = I18n.Tr("Downloads");
+        LblLocal.Text = I18n.Tr("Local Files");
+        LblRadio.Text = I18n.Tr("Radio");
+        LblPodcasts.Text = I18n.Tr("Podcasts");
+        LblReleases.Text = I18n.Tr("New Releases");
+        LblStats.Text = I18n.Tr("Stats");
+        LblBlend.Text = I18n.Tr("Blend");
+        LblRules.Text = I18n.Tr("Rule Playlists");
+        LblPlaylistsHeader.Text = I18n.Tr("PLAYLISTS").ToUpperInvariant();
+        LblSettings.Text = I18n.Tr("Settings");
+        if (_activeRightPanel == "queue") RightPanelTitle.Text = I18n.Tr("Queue");
+        _paletteCommands.Clear();
+        BuildPaletteCommands();
+    }
+
     private void BuildPaletteCommands()
     {
-        _paletteCommands.Add(("Play / Pause", () => AppController.Current.Player.TogglePause()));
-        _paletteCommands.Add(("Next track", () => AppController.Current.Player.Next()));
-        _paletteCommands.Add(("Previous track", () => AppController.Current.Player.Previous()));
-        _paletteCommands.Add(("Go to Home", () => AppController.Current.Navigate(RouteKind.Home)));
-        _paletteCommands.Add(("Go to Search", () => AppController.Current.Navigate(RouteKind.Search)));
-        _paletteCommands.Add(("Go to Library", () => AppController.Current.Navigate(RouteKind.Library)));
-        _paletteCommands.Add(("Go to Liked Songs", () => AppController.Current.Navigate(RouteKind.Liked)));
-        _paletteCommands.Add(("Go to Local Files", () => AppController.Current.Navigate(RouteKind.LocalFiles)));
-        _paletteCommands.Add(("Go to Radio", () => AppController.Current.Navigate(RouteKind.Radio)));
-        _paletteCommands.Add(("Go to Podcasts", () => AppController.Current.Navigate(RouteKind.Podcasts)));
-        _paletteCommands.Add(("Go to New Releases", () => AppController.Current.Navigate(RouteKind.NewReleases)));
-        _paletteCommands.Add(("Go to Blend", () => AppController.Current.Navigate(RouteKind.Blend)));
-        _paletteCommands.Add(("Go to Listening Stats", () => AppController.Current.Navigate(RouteKind.Stats)));
-        _paletteCommands.Add(("Go to Rule Playlists", () => AppController.Current.Navigate(RouteKind.RuleLists)));
-        _paletteCommands.Add(("Go to Settings", () => AppController.Current.Navigate(RouteKind.Settings)));
-        _paletteCommands.Add(("Recognize Song", () => ExtraFeatures.ShowRecognizeSongDialog(this)));
-        _paletteCommands.Add(("Open Video Mode", () => OnOpenVideoMode(this, new RoutedEventArgs())));
-        _paletteCommands.Add(("Fullscreen Lyrics (F11)", () => LyricsUi.ToggleLyricsFullscreen(this)));
+        _paletteCommands.Add((I18n.Tr("Play") + " / " + I18n.Tr("Pause"), () => AppController.Current.Player.TogglePause()));
+        _paletteCommands.Add((I18n.Tr("Next"), () => AppController.Current.Player.Next()));
+        _paletteCommands.Add((I18n.Tr("Previous"), () => AppController.Current.Player.Previous()));
+        _paletteCommands.Add((I18n.Tr("Home"), () => AppController.Current.Navigate(RouteKind.Home)));
+        _paletteCommands.Add((I18n.Tr("Search"), () => AppController.Current.Navigate(RouteKind.Search)));
+        _paletteCommands.Add((I18n.Tr("Library"), () => AppController.Current.Navigate(RouteKind.Library)));
+        _paletteCommands.Add((I18n.Tr("Liked Songs"), () => AppController.Current.Navigate(RouteKind.Liked)));
+        _paletteCommands.Add((I18n.Tr("Downloads"), () => AppController.Current.Navigate(RouteKind.Downloads)));
+        _paletteCommands.Add((I18n.Tr("Local Files"), () => AppController.Current.Navigate(RouteKind.LocalFiles)));
+        _paletteCommands.Add((I18n.Tr("Radio"), () => AppController.Current.Navigate(RouteKind.Radio)));
+        _paletteCommands.Add((I18n.Tr("Podcasts"), () => AppController.Current.Navigate(RouteKind.Podcasts)));
+        _paletteCommands.Add((I18n.Tr("New Releases"), () => AppController.Current.Navigate(RouteKind.NewReleases)));
+        _paletteCommands.Add((I18n.Tr("Blend"), () => AppController.Current.Navigate(RouteKind.Blend)));
+        _paletteCommands.Add((I18n.Tr("Stats"), () => AppController.Current.Navigate(RouteKind.Stats)));
+        _paletteCommands.Add((I18n.Tr("Rule Playlists"), () => AppController.Current.Navigate(RouteKind.RuleLists)));
+        _paletteCommands.Add((I18n.Tr("Settings"), () => AppController.Current.Navigate(RouteKind.Settings)));
+        _paletteCommands.Add((I18n.Tr("Recognize Song"), () => ExtraFeatures.ShowRecognizeSongDialog(this)));
+        _paletteCommands.Add((I18n.Tr("Video Mode"), () => OnOpenVideoMode(this, new RoutedEventArgs())));
+        _paletteCommands.Add((I18n.Tr("Lyrics") + " (F11)", () => LyricsUi.ToggleLyricsFullscreen(this)));
         _paletteCommands.Add(("Wrong Lyrics? / Pick Lyrics", () => OnLyricsPickerClick(this, new RoutedEventArgs())));
         _paletteCommands.Add(("Lyrics Synchronizer Studio", () => OnLyricsTapSync(this, new RoutedEventArgs())));
-        _paletteCommands.Add(("Toggle Visualizer (V)", () => OnToggleVisualizer(this, new RoutedEventArgs())));
-        _paletteCommands.Add(("Open Mini Player", () => OnOpenMiniPlayer(this, new RoutedEventArgs())));
-        _paletteCommands.Add(("Connect Spotify Account", () => Motion.SlideFadeIn(ConnectOverlay, 0, 0, 1.0, Motion.MediumMs, MotionEase.Decelerate)));
+        _paletteCommands.Add((I18n.Tr("Visualizer") + " (V)", () => OnToggleVisualizer(this, new RoutedEventArgs())));
+        _paletteCommands.Add((I18n.Tr("Mini Player"), () => OnOpenMiniPlayer(this, new RoutedEventArgs())));
+        _paletteCommands.Add((I18n.Tr("Connect Spotify"), () => Motion.SlideFadeIn(ConnectOverlay, 0, 0, 1.0, Motion.MediumMs, MotionEase.Decelerate)));
         _paletteCommands.Add(("Friend Activity (Spotify)", () => OpenRightPanel("friends", "Friend Activity")));
         _paletteCommands.Add(("Share Lyrics Card", () => OnLyricsShareCard(this, new RoutedEventArgs())));
         _paletteCommands.Add(("Toggle Private Session", () => OnTogglePrivateSession(this, new RoutedEventArgs())));
@@ -1479,26 +1582,145 @@ public partial class MainWindow : Window
         ExtraFeatures.OpenVideoWindow(cur?.VideoId ?? "", cur?.Name ?? "Video");
     }
 
+    private void CancelSleepTimer()
+    {
+        _sleepTimer?.Stop();
+        _sleepTimer = null;
+        _sleepMode = SleepTimerMode.Off;
+        _sleepTargetTrackId = "";
+        _sleepChapterEndMs = -1;
+        IconSleep.Tint("FgSecondary");
+        TxtSleepCountdown.Visibility = Visibility.Collapsed;
+        TxtSleepCountdown.Text = "";
+    }
+
+    private void CheckSleepTimerProgress(PlaybackController p)
+    {
+        if (_sleepMode == SleepTimerMode.Off) return;
+        if (_sleepMode == SleepTimerMode.Timed)
+        {
+            var rem = _sleepUntilUtc - DateTime.UtcNow;
+            if (rem <= TimeSpan.Zero)
+            {
+                CancelSleepTimer();
+                p.Pause();
+                AppController.Current.Toast("Sleep timer paused playback");
+                return;
+            }
+            TxtSleepCountdown.Visibility = Visibility.Visible;
+            TxtSleepCountdown.Text = rem.TotalHours >= 1
+                ? $"{(int)rem.TotalHours}:{rem.Minutes:D2}:{rem.Seconds:D2}"
+                : $"{(int)rem.TotalMinutes}:{rem.Seconds:D2}";
+        }
+        else if (_sleepMode == SleepTimerMode.EndOfTrack)
+        {
+            TxtSleepCountdown.Visibility = Visibility.Visible;
+            TxtSleepCountdown.Text = "Track";
+            if (p.Status == PlaybackStatus.Idle && string.IsNullOrEmpty(p.CurrentTrack?.Id))
+                CancelSleepTimer();
+        }
+        else if (_sleepMode == SleepTimerMode.EndOfChapter)
+        {
+            TxtSleepCountdown.Visibility = Visibility.Visible;
+            TxtSleepCountdown.Text = "Chap";
+            if (_sleepChapterEndMs > 0 && p.PositionMs >= _sleepChapterEndMs - 200)
+            {
+                CancelSleepTimer();
+                p.Pause();
+                AppController.Current.Toast("Sleep timer paused at end of chapter");
+            }
+        }
+    }
+
     private void OnSleepTimerClick(object sender, RoutedEventArgs e)
     {
         var cm = new ContextMenu();
-        foreach (int mins in new[] { 15, 30, 45, 60 })
+        var p = AppController.Current.Player;
+
+        if (_sleepMode != SleepTimerMode.Off)
+        {
+            string statusTxt = _sleepMode == SleepTimerMode.Timed
+                ? $"Remaining: {TxtSleepCountdown.Text}"
+                : (_sleepMode == SleepTimerMode.EndOfChapter ? "Active: End of chapter" : "Active: End of track");
+            cm.Items.Add(new MenuItem { Header = statusTxt, IsEnabled = false });
+            cm.Items.Add(new Separator());
+        }
+
+        foreach (int mins in new[] { 15, 30, 45, 60, 90 })
         {
             int m = mins;
-            var mi = new MenuItem { Header = $"Sleep in {m} minutes" };
+            var mi = new MenuItem { Header = I18n.Plural("{} dakika", m) };
             mi.Click += (_, _) =>
             {
-                _sleepTimer?.Stop();
-                _sleepTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(m) };
-                _sleepTimer.Tick += (_, _) => { _sleepTimer.Stop(); AppController.Current.Player.TogglePause(); IconSleep.Tint("FgSecondary"); };
+                CancelSleepTimer();
+                _sleepMode = SleepTimerMode.Timed;
+                _sleepUntilUtc = DateTime.UtcNow.AddMinutes(m);
+                _sleepTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+                _sleepTimer.Tick += (_, _) => CheckSleepTimerProgress(AppController.Current.Player);
                 _sleepTimer.Start();
                 IconSleep.Tint("AccentBase");
-                AppController.Current.Toast($"Sleep timer set for {m} minutes");
+                TxtSleepCountdown.Visibility = Visibility.Visible;
+                TxtSleepCountdown.Text = $"{m}:00";
+                AppController.Current.Toast(I18n.Plural("Uyku zamanlayıcı: {} dakika sonra durur", m));
             };
             cm.Items.Add(mi);
         }
-        var off = new MenuItem { Header = "Turn off sleep timer" };
-        off.Click += (_, _) => { _sleepTimer?.Stop(); IconSleep.Tint("FgSecondary"); AppController.Current.Toast("Sleep timer cancelled"); };
+
+        if (p.CurrentTrack != null)
+        {
+            cm.Items.Add(new Separator());
+            var miEndTrack = new MenuItem { Header = I18n.Tr("End of current track") };
+            miEndTrack.Click += (_, _) =>
+            {
+                var cur = AppController.Current.Player.CurrentTrack;
+                if (cur == null) return;
+                CancelSleepTimer();
+                _sleepMode = SleepTimerMode.EndOfTrack;
+                _sleepTargetTrackId = cur.Id;
+                IconSleep.Tint("AccentBase");
+                TxtSleepCountdown.Visibility = Visibility.Visible;
+                TxtSleepCountdown.Text = "Track";
+                AppController.Current.Toast(I18n.Tr("Uyku zamanlayıcı: bu parça bitince durur"));
+            };
+            cm.Items.Add(miEndTrack);
+
+            if (p.CurrentTrack.IsPodcast)
+            {
+                var chapters = AppController.Current.ActivePodcastChapters;
+                long pos = p.PositionMs;
+                var nextChap = chapters.FirstOrDefault(c => c.StartMs > pos + 500);
+                var miEndChap = new MenuItem
+                {
+                    Header = nextChap != null ? $"{I18n.Tr("End of chapter")} ({nextChap.Title})" : I18n.Tr("End of chapter")
+                };
+                miEndChap.Click += (_, _) =>
+                {
+                    var cur = AppController.Current.Player.CurrentTrack;
+                    if (cur == null) return;
+                    CancelSleepTimer();
+                    _sleepTargetTrackId = cur.Id;
+                    if (nextChap != null)
+                    {
+                        _sleepMode = SleepTimerMode.EndOfChapter;
+                        _sleepChapterEndMs = nextChap.StartMs;
+                        TxtSleepCountdown.Text = "Chap";
+                        AppController.Current.Toast(I18n.Tr("End of chapter"));
+                    }
+                    else
+                    {
+                        _sleepMode = SleepTimerMode.EndOfTrack;
+                        TxtSleepCountdown.Text = "Track";
+                        AppController.Current.Toast(I18n.Tr("Uyku zamanlayıcı: bu parça bitince durur"));
+                    }
+                    IconSleep.Tint("AccentBase");
+                    TxtSleepCountdown.Visibility = Visibility.Visible;
+                };
+                cm.Items.Add(miEndChap);
+            }
+        }
+
+        var off = new MenuItem { Header = I18n.Tr("Turn off sleep timer"), IsEnabled = _sleepMode != SleepTimerMode.Off };
+        off.Click += (_, _) => { CancelSleepTimer(); AppController.Current.Toast(I18n.Tr("Sleep timer cancelled")); };
         cm.Items.Add(new Separator());
         cm.Items.Add(off);
         cm.IsOpen = true;

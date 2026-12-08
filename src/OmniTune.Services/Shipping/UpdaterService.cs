@@ -32,9 +32,189 @@ public enum UpdateCheckStatus { UpToDate, Available, NoReleases }
 
 public sealed record UpdateCheckResult(UpdateCheckStatus Status, ReleaseInfo? Release);
 
+public enum UpdatePhase { Idle, Checking, UpToDate, NoReleases, Failed, Available, Downloading }
+
+public sealed class UpdateProgressState
+{
+    public UpdatePhase Phase { get; set; } = UpdatePhase.Idle;
+    public ReleaseInfo? Release { get; set; }
+    public string Error { get; set; } = "";
+    public long DoneBytes { get; set; }
+    public long TotalBytes { get; set; }
+}
+
 public static class UpdaterService
 {
     public const string DefaultUpdateUrl = "https://api.github.com/repos/soupashh-ship-it/OmniTune-Windows/releases/latest";
+
+    private static readonly object StateLock = new();
+    private static readonly UpdateProgressState SharedState = new();
+    private static CancellationTokenSource? _activeDownloadCts;
+    private static bool _autoCheckScheduled;
+
+    public static event Action? OnStateChanged;
+
+    public static UpdateProgressState GetStateSnapshot()
+    {
+        lock (StateLock)
+        {
+            return new UpdateProgressState
+            {
+                Phase = SharedState.Phase,
+                Release = SharedState.Release,
+                Error = SharedState.Error,
+                DoneBytes = SharedState.DoneBytes,
+                TotalBytes = SharedState.TotalBytes
+            };
+        }
+    }
+
+    private static void SetState(Action<UpdateProgressState> mutator)
+    {
+        lock (StateLock) mutator(SharedState);
+        OnStateChanged?.Invoke();
+    }
+
+    public static void CancelActiveDownload()
+    {
+        lock (StateLock)
+        {
+            try { _activeDownloadCts?.Cancel(); } catch { }
+        }
+    }
+
+    public static void SkipAvailableVersion()
+    {
+        ReleaseInfo? rel;
+        lock (StateLock) rel = SharedState.Release;
+        if (rel == null) return;
+        AppSettings.Current.SkippedVersion = rel.Version;
+        AppSettings.Current.MarkDirty();
+        SetState(s =>
+        {
+            s.Phase = UpdatePhase.Idle;
+            s.Error = "";
+        });
+    }
+
+    public static async Task<UpdateCheckResult?> RunCheckAsync(bool interactive)
+    {
+        SetState(s => { s.Phase = UpdatePhase.Checking; s.Error = ""; });
+        try
+        {
+            var res = await CheckForUpdatesAsync();
+            if (res.Status == UpdateCheckStatus.Available && res.Release != null)
+            {
+                var skipped = NormalizeVersion(AppSettings.Current.SkippedVersion);
+                var relVer = NormalizeVersion(res.Release.Version);
+                if (!interactive && !string.IsNullOrEmpty(skipped) &&
+                    string.Equals(skipped, relVer, StringComparison.OrdinalIgnoreCase))
+                {
+                    SetState(s => { s.Phase = UpdatePhase.UpToDate; s.Release = res.Release; });
+                    return new UpdateCheckResult(UpdateCheckStatus.UpToDate, res.Release);
+                }
+
+                SetState(s => { s.Phase = UpdatePhase.Available; s.Release = res.Release; });
+                return res;
+            }
+
+            SetState(s =>
+            {
+                s.Phase = res.Status == UpdateCheckStatus.NoReleases ? UpdatePhase.NoReleases : UpdatePhase.UpToDate;
+                s.Release = res.Release;
+            });
+            return res;
+        }
+        catch (Exception ex)
+        {
+            SetState(s => { s.Phase = UpdatePhase.Failed; s.Error = ex.Message; });
+            if (interactive) throw;
+            return null;
+        }
+    }
+
+    public static async Task<string> StartDownloadAndRestartPrepAsync()
+    {
+        ReleaseInfo? rel;
+        CancellationTokenSource cts;
+        lock (StateLock)
+        {
+            if (SharedState.Phase == UpdatePhase.Downloading)
+                throw new InvalidOperationException("An update download is already in progress.");
+            rel = SharedState.Release ?? throw new InvalidOperationException("No release available.");
+            _activeDownloadCts?.Dispose();
+            _activeDownloadCts = new CancellationTokenSource();
+            cts = _activeDownloadCts;
+            SharedState.Phase = UpdatePhase.Downloading;
+            SharedState.DoneBytes = 0;
+            SharedState.TotalBytes = PickAsset(rel)?.Size ?? 0;
+            SharedState.Error = "";
+        }
+        OnStateChanged?.Invoke();
+
+        var prog = new Progress<(long Done, long Total)>(p =>
+            SetState(s => { s.DoneBytes = p.Done; s.TotalBytes = p.Total; }));
+
+        try
+        {
+            var target = await DownloadAndPrepareSwapAsync(rel, prog, cts.Token);
+            AppSettings.Current.SkippedVersion = "";
+            AppSettings.Current.SaveImmediate();
+            return target;
+        }
+        catch (OperationCanceledException)
+        {
+            SetState(s => { s.Phase = UpdatePhase.Available; s.Error = "Update cancelled"; });
+            throw;
+        }
+        catch (Exception ex)
+        {
+            SetState(s => { s.Phase = UpdatePhase.Available; s.Error = ex.Message; });
+            throw;
+        }
+        finally
+        {
+            lock (StateLock)
+            {
+                if (ReferenceEquals(_activeDownloadCts, cts))
+                    _activeDownloadCts = null;
+            }
+            cts.Dispose();
+        }
+    }
+
+    public static void LaunchUpdatedAndShutdown(string targetExe, Action shutdownApp)
+    {
+        Process.Start(new ProcessStartInfo(targetExe, "--updated") { UseShellExecute = true });
+        shutdownApp();
+    }
+
+    public static void ScheduleStartupAutoCheck(bool isScreenshotMode, Action<string> onAvailableToast)
+    {
+        if (isScreenshotMode) return;
+        lock (StateLock)
+        {
+            if (_autoCheckScheduled) return;
+            _autoCheckScheduled = true;
+        }
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(20_000);
+                var s = AppSettings.Current;
+                if (!s.UpdateCheck) return;
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                if (s.LastUpdateCheck > 0 && now >= s.LastUpdateCheck && now - s.LastUpdateCheck < 86_400)
+                    return;
+
+                var res = await RunCheckAsync(interactive: false);
+                if (res?.Status == UpdateCheckStatus.Available && res.Release != null)
+                    onAvailableToast($"OmniTune v{res.Release.Version} is available (Settings → About)");
+            }
+            catch { }
+        });
+    }
 
     public static string CurrentVersion
     {
@@ -156,23 +336,99 @@ public static class UpdaterService
         return new UpdateCheckResult(cmp < 0 ? UpdateCheckStatus.Available : UpdateCheckStatus.UpToDate, rel);
     }
 
+    public static void VerifyExe(string exePath, string expectedVersion)
+    {
+        Span<byte> buf = stackalloc byte[4096];
+        int n;
+        using (var fs = File.OpenRead(exePath))
+            n = fs.Read(buf);
+
+        bool peOk = n >= 64 && buf[0] == (byte)'M' && buf[1] == (byte)'Z';
+        if (peOk)
+        {
+            int lfanew = BitConverter.ToInt32(buf.Slice(60, 4));
+            peOk = lfanew > 0 && lfanew + 264 <= n &&
+                   BitConverter.ToUInt32(buf.Slice(lfanew, 4)) == 0x00004550u && // "PE\0\0"
+                   BitConverter.ToUInt16(buf.Slice(lfanew + 4, 2)) == 0x8664 && // IMAGE_FILE_MACHINE_AMD64
+                   (BitConverter.ToUInt16(buf.Slice(lfanew + 22, 2)) & 0x0002) != 0 && // EXECUTABLE_IMAGE
+                   (BitConverter.ToUInt16(buf.Slice(lfanew + 22, 2)) & 0x2000) == 0 && // not DLL
+                   BitConverter.ToUInt16(buf.Slice(lfanew + 24, 2)) == 0x020B && // PE32+
+                   BitConverter.ToUInt16(buf.Slice(lfanew + 24 + 68, 2)) == 2; // IMAGE_SUBSYSTEM_WINDOWS_GUI
+        }
+        if (!peOk)
+            throw new InvalidOperationException("Downloaded binary is not a 64-bit Windows GUI executable.");
+
+        var vi = FileVersionInfo.GetVersionInfo(exePath);
+        if (string.IsNullOrWhiteSpace(vi.ProductName) ||
+            !vi.ProductName.Contains("OmniTune", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Unexpected update binary ProductName: {vi.ProductName}");
+        }
+
+        var rawVer = !string.IsNullOrWhiteSpace(vi.ProductVersion) ? vi.ProductVersion : vi.FileVersion ?? "";
+        var actualVer = NormalizeVersion(rawVer);
+        var expVer = NormalizeVersion(expectedVersion);
+        if (string.IsNullOrEmpty(actualVer) || !string.Equals(actualVer, expVer, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Update binary version mismatch: got {actualVer}, expected {expVer}.");
+    }
+
+    private static void MoveFileWithRetry(string src, string dst)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(src, dst, overwrite: false);
+                return;
+            }
+            catch (IOException) when (attempt < 9) { Thread.Sleep(150); }
+            catch (UnauthorizedAccessException) when (attempt < 9) { Thread.Sleep(150); }
+        }
+    }
+
+    private static void MoveDirWithRetry(string src, string dst)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                Directory.Move(src, dst);
+                return;
+            }
+            catch (IOException) when (attempt < 9) { Thread.Sleep(150); }
+            catch (UnauthorizedAccessException) when (attempt < 9) { Thread.Sleep(150); }
+        }
+    }
+
     public static async Task<string> DownloadAndPrepareSwapAsync(
         ReleaseInfo release,
         IProgress<(long Done, long Total)>? progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? targetExeOverride = null)
     {
         var asset = PickAsset(release) ?? throw new InvalidOperationException("No Windows x64 asset found in release.");
-        var targetExe = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate running executable.");
+        var targetExe = targetExeOverride ?? Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate running executable.");
         var dir = Path.GetDirectoryName(targetExe)!;
-        var tempDl = Path.Combine(dir, $"OmniTune.update-{Environment.ProcessId}-{Environment.TickCount64}{Path.GetExtension(asset.Name)}");
-        var tempExe = Path.Combine(dir, $"OmniTune.new-{Environment.ProcessId}-{Environment.TickCount64}.exe");
+        long stamp = Environment.TickCount64;
+        var tempDl = Path.Combine(dir, $"OmniTune.update-{Environment.ProcessId}-{stamp}{Path.GetExtension(asset.Name)}");
+        var tempExe = Path.Combine(dir, $"OmniTune.new-{Environment.ProcessId}-{stamp}.exe");
         var oldExe = Path.Combine(dir, "OmniTune.old.exe");
-        if (File.Exists(oldExe))
-            oldExe = Path.Combine(dir, $"OmniTune.old-{Environment.TickCount64}.exe");
+        for (int i = 1; File.Exists(oldExe) && i < 1000; i++)
+            oldExe = Path.Combine(dir, $"OmniTune.old-{i}.exe");
+
+        var assetsDir = Path.Combine(dir, "assets");
+        var tempAssets = Path.Combine(dir, $"assets.new-{Environment.ProcessId}-{stamp}");
+        var oldAssets = Path.Combine(dir, "assets.old");
+        for (int i = 1; Directory.Exists(oldAssets) && i < 1000; i++)
+            oldAssets = Path.Combine(dir, $"assets.old-{i}");
+        var tempDocs = Path.Combine(dir, $"docs.new-{Environment.ProcessId}-{stamp}");
 
         RecordLeftover(tempDl);
         RecordLeftover(tempExe);
         RecordLeftover(oldExe);
+        RecordLeftover(tempAssets);
+        RecordLeftover(oldAssets);
+        RecordLeftover(tempDocs);
 
         try
         {
@@ -213,40 +469,120 @@ public static class UpdaterService
                 throw new InvalidOperationException("Release has no SHA-256 checksum; refusing unverified binary.");
             }
 
+            bool hasUpdatedAssets = false;
+            var docNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "LICENSE.txt", "LICENSE.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "OFL.txt", "README.txt", "README.md"
+            };
+
             if (tempDl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
                 using var arc = ZipFile.OpenRead(tempDl);
-                var exeEntry = arc.Entries.FirstOrDefault(e => e.Name.Equals("OmniTune.exe", StringComparison.OrdinalIgnoreCase))
+                var exeEntry = arc.Entries
+                    .Where(e => e.Name.Equals("OmniTune.exe", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(e => e.FullName.Count(ch => ch == '/' || ch == '\\'))
+                    .FirstOrDefault()
                     ?? throw new InvalidOperationException("OmniTune.exe missing inside update zip.");
                 exeEntry.ExtractToFile(tempExe, overwrite: true);
+
+                var exePrefix = "";
+                var slashIdx = exeEntry.FullName.LastIndexOfAny(['/', '\\']);
+                if (slashIdx >= 0) exePrefix = exeEntry.FullName[..(slashIdx + 1)];
+
+                var assetsStageRoot = Path.GetFullPath(tempAssets) + Path.DirectorySeparatorChar;
+                var docsStageRoot = Path.GetFullPath(tempDocs) + Path.DirectorySeparatorChar;
+
+                foreach (var entry in arc.Entries)
+                {
+                    if (string.IsNullOrEmpty(entry.Name)) continue; // directory entry
+                    var norm = entry.FullName.Replace('\\', '/');
+                    if (!string.IsNullOrEmpty(exePrefix) &&
+                        norm.StartsWith(exePrefix.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                    {
+                        norm = norm[exePrefix.Length..];
+                    }
+                    else if (!string.IsNullOrEmpty(exePrefix))
+                    {
+                        continue;
+                    }
+
+                    if (norm.StartsWith("assets/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var rel = norm["assets/".Length..].Replace('/', Path.DirectorySeparatorChar);
+                        var dest = Path.GetFullPath(Path.Combine(tempAssets, rel));
+                        if (!dest.StartsWith(assetsStageRoot, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException("Blocked unsafe path in update archive.");
+                        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                        entry.ExtractToFile(dest, overwrite: true);
+                        hasUpdatedAssets = true;
+                    }
+                    else if (docNames.Contains(norm))
+                    {
+                        var dest = Path.GetFullPath(Path.Combine(tempDocs, norm));
+                        if (!dest.StartsWith(docsStageRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                        Directory.CreateDirectory(tempDocs);
+                        entry.ExtractToFile(dest, overwrite: true);
+                    }
+                }
             }
             else
             {
                 File.Move(tempDl, tempExe, overwrite: true);
             }
 
-            // Verify PE signature + ProductName
-            var vi = FileVersionInfo.GetVersionInfo(tempExe);
-            if (!string.IsNullOrEmpty(vi.ProductName) && !vi.ProductName.Contains("OmniTune", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException($"Unexpected update binary ProductName: {vi.ProductName}");
+            // Verify PE64 GUI signature, ProductName, and ProductVersion BEFORE touching live files
+            VerifyExe(tempExe, release.Version);
 
-            File.Move(targetExe, oldExe);
+            MoveFileWithRetry(targetExe, oldExe);
             try
             {
-                File.Move(tempExe, targetExe);
+                MoveFileWithRetry(tempExe, targetExe);
             }
             catch
             {
                 if (!File.Exists(targetExe) && File.Exists(oldExe))
-                    File.Move(oldExe, targetExe);
+                    MoveFileWithRetry(oldExe, targetExe);
                 throw;
             }
+
+            if (hasUpdatedAssets && Directory.Exists(tempAssets))
+            {
+                bool movedOld = false;
+                try
+                {
+                    if (Directory.Exists(assetsDir))
+                    {
+                        MoveDirWithRetry(assetsDir, oldAssets);
+                        movedOld = true;
+                    }
+                    MoveDirWithRetry(tempAssets, assetsDir);
+                }
+                catch
+                {
+                    if (movedOld && !Directory.Exists(assetsDir) && Directory.Exists(oldAssets))
+                    {
+                        try { MoveDirWithRetry(oldAssets, assetsDir); } catch { }
+                    }
+                    throw;
+                }
+            }
+
+            if (Directory.Exists(tempDocs))
+            {
+                foreach (var docFile in Directory.GetFiles(tempDocs))
+                {
+                    try { File.Copy(docFile, Path.Combine(dir, Path.GetFileName(docFile)), overwrite: true); } catch { }
+                }
+            }
+
             return targetExe;
         }
         finally
         {
             try { if (File.Exists(tempDl)) File.Delete(tempDl); } catch { }
             try { if (File.Exists(tempExe)) File.Delete(tempExe); } catch { }
+            try { if (Directory.Exists(tempAssets)) Directory.Delete(tempAssets, recursive: true); } catch { }
+            try { if (Directory.Exists(tempDocs)) Directory.Delete(tempDocs, recursive: true); } catch { }
         }
     }
 
@@ -274,13 +610,19 @@ public static class UpdaterService
                 var p = raw.Trim();
                 if (string.IsNullOrEmpty(p) || string.Equals(p, cur, StringComparison.OrdinalIgnoreCase)) continue;
                 var leaf = Path.GetFileName(p);
-                if (!leaf.StartsWith("OmniTune.old", StringComparison.OrdinalIgnoreCase) &&
-                    !leaf.StartsWith("OmniTune.new-", StringComparison.OrdinalIgnoreCase) &&
-                    !leaf.StartsWith("OmniTune.update-", StringComparison.OrdinalIgnoreCase))
-                    continue;
+                bool isAllowed =
+                    leaf.StartsWith("OmniTune.old", StringComparison.OrdinalIgnoreCase) ||
+                    leaf.StartsWith("OmniTune.new-", StringComparison.OrdinalIgnoreCase) ||
+                    leaf.StartsWith("OmniTune.update-", StringComparison.OrdinalIgnoreCase) ||
+                    leaf.StartsWith("assets.old", StringComparison.OrdinalIgnoreCase) ||
+                    leaf.StartsWith("assets.new-", StringComparison.OrdinalIgnoreCase) ||
+                    leaf.StartsWith("docs.new-", StringComparison.OrdinalIgnoreCase);
+                if (!isAllowed) continue;
+
                 try
                 {
                     if (File.Exists(p)) { File.Delete(p); deleted = true; }
+                    else if (Directory.Exists(p)) { Directory.Delete(p, recursive: true); deleted = true; }
                 }
                 catch { remaining.Add(p); }
             }

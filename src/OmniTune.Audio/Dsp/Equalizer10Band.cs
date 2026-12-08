@@ -60,6 +60,25 @@ public sealed class BiquadFilter
         _a2 = ((a + 1) - (a - 1) * cosW0 - twoSqrtAAlpha) / a0;
     }
 
+    public void SetHighPass(double sampleRate, double freq, double q = 0.7071)
+    {
+        if (freq <= 0 || freq >= sampleRate * 0.49)
+        {
+            _b0 = 1; _b1 = 0; _b2 = 0; _a1 = 0; _a2 = 0;
+            return;
+        }
+        double w0 = 2.0 * Math.PI * freq / sampleRate;
+        double cosW0 = Math.Cos(w0);
+        double alpha = Math.Sin(w0) / (2.0 * q);
+        double a0 = 1.0 + alpha;
+
+        _b0 = ((1.0 + cosW0) * 0.5) / a0;
+        _b1 = -(1.0 + cosW0) / a0;
+        _b2 = ((1.0 + cosW0) * 0.5) / a0;
+        _a1 = (-2.0 * cosW0) / a0;
+        _a2 = (1.0 - alpha) / a0;
+    }
+
     public void ProcessStereo(Span<float> interleaved)
     {
         if (_b0 == 1 && _b1 == 0 && _b2 == 0 && _a1 == 0 && _a2 == 0) return;

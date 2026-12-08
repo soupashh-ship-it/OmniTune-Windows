@@ -308,6 +308,8 @@ public sealed class LocalLibraryService
             float? rgGain = !double.IsNaN(tf.Tag.ReplayGainTrackGain) ? (float)tf.Tag.ReplayGainTrackGain
                 : !double.IsNaN(tf.Tag.ReplayGainAlbumGain) ? (float)tf.Tag.ReplayGainAlbumGain
                 : null;
+            float? rgPeak = !double.IsNaN(tf.Tag.ReplayGainTrackPeak) && tf.Tag.ReplayGainTrackPeak > 0 ? (float)tf.Tag.ReplayGainTrackPeak
+                : (!double.IsNaN(tf.Tag.ReplayGainAlbumPeak) && tf.Tag.ReplayGainAlbumPeak > 0 ? (float)tf.Tag.ReplayGainAlbumPeak : null);
 
             return new Track
             {
@@ -324,6 +326,7 @@ public sealed class LocalLibraryService
                 LocalPath = path,
                 Bpm = tf.Tag.BeatsPerMinute > 0 ? tf.Tag.BeatsPerMinute : null,
                 ReplayGainDb = rgGain,
+                ReplayGainPeak = rgPeak,
                 Genres = tf.Tag.Genres.ToList()
             };
         }

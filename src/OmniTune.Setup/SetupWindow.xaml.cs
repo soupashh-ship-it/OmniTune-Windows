@@ -332,7 +332,7 @@ public partial class SetupWindow : Window
 
         body.Children.Add(new TextBlock
         {
-            Text = "INSTALL FOLDER",
+            Text = SetupI18n.Tr("INSTALL FOLDER").ToUpperInvariant(),
             FontFamily = SetupTheme.FontMono,
             FontSize = 10.5,
             Foreground = SetupTheme.BrushFgTertiary,
@@ -382,13 +382,13 @@ public partial class SetupWindow : Window
         });
 
         // 4 Option toggle rows
-        var rStart = new OptionToggleRow("Start menu shortcut", null, _startMenu);
+        var rStart = new OptionToggleRow(SetupI18n.Tr("Start menu shortcut"), null, _startMenu);
         rStart.Changed += v => _startMenu = v;
-        var rDesk = new OptionToggleRow("Desktop shortcut", null, _desktop);
+        var rDesk = new OptionToggleRow(SetupI18n.Tr("Desktop shortcut"), null, _desktop);
         rDesk.Changed += v => _desktop = v;
-        var rAuto = new OptionToggleRow("Start with Windows", null, _autostart);
+        var rAuto = new OptionToggleRow(SetupI18n.Tr("Start with Windows"), null, _autostart);
         rAuto.Changed += v => _autostart = v;
-        var rLaunch = new OptionToggleRow("Open OmniTune when done", null, _launchWhenDone, isLast: true);
+        var rLaunch = new OptionToggleRow(SetupI18n.Tr("Open OmniTune when done"), null, _launchWhenDone, isLast: true);
         rLaunch.Changed += v => _launchWhenDone = v;
 
         body.Children.Add(rStart);
@@ -406,7 +406,7 @@ public partial class SetupWindow : Window
             var btnUninstall = new Button
             {
                 Style = (Style)Application.Current.Resources["DestructiveGhostBtn"],
-                Content = IconText("M 3,4 L 11,4 M 5,4 L 5,2.5 L 9,2.5 L 9,4 M 4,4 L 4.6,12.5 L 9.4,12.5 L 10,4", "Uninstall...", false, SetupTheme.BrushError),
+                Content = IconText("M 3,4 L 11,4 M 5,4 L 5,2.5 L 9,2.5 L 9,4 M 4,4 L 4.6,12.5 L 9.4,12.5 L 10,4", SetupI18n.Tr("Uninstall..."), false, SetupTheme.BrushError),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(-10, 0, 0, 0)
             };
@@ -415,15 +415,15 @@ public partial class SetupWindow : Window
         }
 
         var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var btnCancel = new Button { Style = (Style)Application.Current.Resources["GhostBtn"], Content = "Cancel", Margin = new Thickness(0, 0, 8, 0) };
+        var btnCancel = new Button { Style = (Style)Application.Current.Resources["GhostBtn"], Content = SetupI18n.Tr("Cancel"), Margin = new Thickness(0, 0, 8, 0) };
         btnCancel.Click += (_, _) => Close();
 
         string goLabel = _action switch
         {
-            SetupAction.Update => "Update",
-            SetupAction.Repair => "Repair",
-            SetupAction.Downgrade => "Install anyway",
-            _ => "Install"
+            SetupAction.Update => SetupI18n.Tr("Update"),
+            SetupAction.Repair => SetupI18n.Tr("Repair"),
+            SetupAction.Downgrade => SetupI18n.Tr("Install anyway"),
+            _ => SetupI18n.Tr("Install")
         };
         string goIcon = _action == SetupAction.Install
             ? "M 7,1.5 L 7,9.5 M 3.5,6.5 L 7,10 L 10.5,6.5 M 2.5,12.5 L 11.5,12.5"
@@ -477,8 +477,8 @@ public partial class SetupWindow : Window
         body.Children.Add(FolderBox(_existing.Dir, false));
 
         var rKeep = new OptionToggleRow(
-            "Keep my settings and library",
-            "Your Spotify session, playlists, preferences, and audio cache stay on this PC for future reinstalls.",
+            SetupI18n.Tr("Keep my settings and library"),
+            SetupI18n.Tr("Your Spotify session, playlists, preferences, and audio cache stay on this PC for future reinstalls."),
             _keepData,
             isLast: true);
         rKeep.Margin = new Thickness(0, 18, 0, 0);
@@ -489,13 +489,13 @@ public partial class SetupWindow : Window
         root.Children.Add(body);
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Height = 40 };
-        var btnBack = new Button { Style = (Style)Application.Current.Resources["GhostBtn"], Content = "Cancel", Margin = new Thickness(0, 0, 8, 0) };
+        var btnBack = new Button { Style = (Style)Application.Current.Resources["GhostBtn"], Content = SetupI18n.Tr("Cancel"), Margin = new Thickness(0, 0, 8, 0) };
         btnBack.Click += (_, _) => ShowPage(PageKind.Maintenance);
 
         var btnRemove = new Button
         {
             Style = (Style)Application.Current.Resources["DestructiveSolidBtn"],
-            Content = IconText("M 3,4 L 11,4 M 5,4 L 5,2.5 L 9,2.5 L 9,4 M 4,4 L 4.6,12.5 L 9.4,12.5 L 10,4", "Uninstall", true, null)
+            Content = IconText("M 3,4 L 11,4 M 5,4 L 5,2.5 L 9,2.5 L 9,4 M 4,4 L 4.6,12.5 L 9.4,12.5 L 10,4", SetupI18n.Tr("Uninstall"), true, null)
         };
         btnRemove.Click += (_, _) => StartJob(SetupAction.Uninstall);
 
@@ -761,7 +761,7 @@ public partial class SetupWindow : Window
             path.StrokeThickness = 1.4;
         }
         sp.Children.Add(path);
-        sp.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
+        sp.Children.Add(new TextBlock { Text = SetupI18n.Tr(text), VerticalAlignment = VerticalAlignment.Center });
         return sp;
     }
 

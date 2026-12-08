@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Windows;
 using OmniTune.App.Theme;
@@ -24,7 +25,12 @@ public partial class App : Application
         }
 
         Services.WindowsShellService.InitializeProcessIdentity();
-        OmniTune.Services.Shipping.UpdaterService.CleanupAfterUpdate();
+        if (OmniTune.Services.Shipping.UpdaterService.CleanupAfterUpdate() &&
+            OmniTune.Services.Shipping.InstallerService.IsRunningInstalled() &&
+            Environment.ProcessPath != null)
+        {
+            OmniTune.Services.Shipping.InstallerService.WriteUninstallRegistration(Environment.ProcessPath);
+        }
 
         string? forwardArg = e.Args.FirstOrDefault(a =>
             a.StartsWith("omnitune://", StringComparison.OrdinalIgnoreCase) ||
@@ -98,12 +104,18 @@ public partial class App : Application
         if (!e.Args.Contains("--autostart", StringComparer.OrdinalIgnoreCase) || !AppSettings.Current.StartInTray)
             main.Show();
 
+        if (e.Args.Contains("--updated", StringComparer.OrdinalIgnoreCase))
+            Dispatcher.InvokeAsync(() => AppController.Current.Toast($"Updated to OmniTune v{OmniTune.Services.Shipping.UpdaterService.CurrentVersion}"));
+        else if (e.Args.Contains("--installed", StringComparer.OrdinalIgnoreCase))
+            Dispatcher.InvokeAsync(() => AppController.Current.Toast("OmniTune installed. Open from the Start menu anytime."));
+
         if (!string.IsNullOrEmpty(forwardArg))
             main.HandleForwardedArg(forwardArg);
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        OmniTune.Services.Shipping.UpdaterService.CancelActiveDownload();
         AppController.Current.Dispose();
         _singleInstanceMutex?.Dispose();
         base.OnExit(e);

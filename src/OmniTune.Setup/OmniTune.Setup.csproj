@@ -17,5 +17,6 @@
     <Resource Include="..\..\assets\fonts\BricolageGrotesque.ttf" Link="Assets\Fonts\BricolageGrotesque.ttf" />
     <Resource Include="..\..\assets\fonts\JetBrainsMono.ttf" Link="Assets\Fonts\JetBrainsMono.ttf" />
     <Resource Include="..\..\assets\logo\omnitune-logo.png" Link="Assets\Logo\omnitune-logo.png" />
+    <EmbeddedResource Include="..\..\assets\i18n\*.json" Link="i18n\%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

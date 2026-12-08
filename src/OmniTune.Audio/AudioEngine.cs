@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -27,6 +28,7 @@ public sealed class StreamSource
     public string LocalPath { get; set; } = "";
     public string MimeType { get; set; } = "";
     public long DurationMsHint { get; set; }
+    public long StartAtMs { get; set; }
     public float GainDb { get; set; }
     public int CrossfadeMs { get; set; }
     public string Transition { get; set; } = "smart";
@@ -152,19 +154,23 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
     private float _volume = 0.7f;
     private float _focusGain = 1.0f;
     private float _focusGainTarget = 1.0f;
-    private bool _pausedByCall;
-    private bool _pausedByDeviceLoss;
-    private string _lastDefaultDeviceId = "";
+    private readonly AudioFocusRules _focusRules = new();
+    private readonly Stopwatch _focusClock = Stopwatch.StartNew();
+    private AudioFocusWatcher? _focusWatcher;
     private float _crossfadeProgress;
     private float _crossfadeTotalSamples;
     private float _previewFade = 0f;
     private bool _previewActive;
+    private long _previewSamplesPlayed;
+    private long _previewMaxSamples;
     private string _activeOutputInfo = "WASAPI Shared · 48 kHz";
 
     public WaveFormat WaveFormat { get; private set; } = WaveFormat.CreateIeeeFloatWaveFormat(48000, 2);
     public AudioEngineState State { get; private set; } = AudioEngineState.Idle;
     public string OutputInfo => _activeOutputInfo;
     public long SilenceTrimmedMs => _speech.SilenceTrimmedMs;
+    public const long PreviewLimitMs = 20_000;
+    public long PreviewElapsedMs { get; private set; }
 
     public event Action<AudioEngineState, ulong>? OnStateChanged;
     public event Action<ulong, ulong>? OnTrackEnded;
@@ -196,100 +202,76 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
 
     private void StartDeviceAndFocusWatcher()
     {
-        int myPid = System.Diagnostics.Process.GetCurrentProcess().Id;
-        _ = Task.Run(async () =>
+        var s = AppSettings.Current;
+        SyncFocusRulesOptions();
+        _focusWatcher = new AudioFocusWatcher(
+            HandleFocusEvent,
+            s.OutputDeviceId,
+            AudioFocusRules.ParseCallMode(s.CallAction) != FocusCallMode.Nothing);
+    }
+
+    private void SyncFocusRulesOptions()
+    {
+        var s = AppSettings.Current;
+        _focusRules.PauseOnLoss = s.PauseOnDeviceLoss;
+        _focusRules.ResumeOnReturn = s.ResumeOnDeviceReturn;
+        _focusRules.Calls = AudioFocusRules.ParseCallMode(s.CallAction);
+    }
+
+    public void NotifyUserChangedPlayback()
+    {
+        lock (_lock)
+            _focusRules.NotifyUserChangedPlayback();
+    }
+
+    private void HandleFocusEvent(AudioFocusWatcher.FocusEvent ev)
+    {
+        FocusAction act = FocusAction.None;
+        lock (_lock)
         {
-            await Task.Delay(1500, _disposeCts.Token);
-            using var enumerator = new MMDeviceEnumerator();
-            try
+            SyncFocusRulesOptions();
+            bool playing = State is AudioEngineState.Playing or AudioEngineState.Loading;
+            bool paused = State == AudioEngineState.Paused;
+            long nowMs = _focusClock.ElapsedMilliseconds;
+
+            switch (ev.Kind)
             {
-                _lastDefaultDeviceId = enumerator.HasDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia)
-                    ? enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia).ID
-                    : "";
+                case AudioFocusWatcher.EventKind.Init:
+                    _focusRules.Init(ev.Device, AppSettings.Current.OutputDeviceId, ev.Active);
+                    break;
+                case AudioFocusWatcher.EventKind.DefaultChanged:
+                    act = _focusRules.OnDefaultChanged(ev.Device, playing, paused, nowMs);
+                    break;
+                case AudioFocusWatcher.EventKind.StateChanged:
+                    act = _focusRules.OnDeviceStateChanged(ev.Device, ev.Active, playing, paused, nowMs);
+                    break;
+                case AudioFocusWatcher.EventKind.CallStarted:
+                    act = _focusRules.OnCallStarted(playing);
+                    break;
+                case AudioFocusWatcher.EventKind.CallEnded:
+                    act = _focusRules.OnCallEnded(paused);
+                    break;
             }
-            catch { }
+        }
 
-            while (!_disposeCts.Token.IsCancellationRequested)
-            {
-                await Task.Delay(1200, _disposeCts.Token);
-                try
-                {
-                    var s = AppSettings.Current;
-                    // 1. Default endpoint change / headphone unplug guard
-                    if (s.PauseOnDeviceLoss && string.IsNullOrEmpty(s.OutputDeviceId))
-                    {
-                        var curDevId = enumerator.HasDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia)
-                            ? enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia).ID
-                            : "";
-                        if (!string.IsNullOrEmpty(_lastDefaultDeviceId) && curDevId != _lastDefaultDeviceId)
-                        {
-                            _lastDefaultDeviceId = curDevId;
-                            if (State == AudioEngineState.Playing)
-                            {
-                                _pausedByDeviceLoss = true;
-                                Pause();
-                                AppLogger.Info("AudioEngine", "Paused on audio output device change");
-                            }
-                            else if (_pausedByDeviceLoss && s.ResumeOnDeviceReturn && !string.IsNullOrEmpty(curDevId))
-                            {
-                                _pausedByDeviceLoss = false;
-                                ReopenOutputDevice();
-                                Play();
-                            }
-                        }
-                    }
-
-                    // 2. Windows VoIP Communications Session Focus (Duck or Pause)
-                    if (s.CallAction != "none" && (State == AudioEngineState.Playing || _pausedByCall))
-                    {
-                        bool callActive = false;
-                        if (enumerator.HasDefaultAudioEndpoint(DataFlow.Render, Role.Communications))
-                        {
-                            using var commDev = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Communications);
-                            var sessions = commDev.AudioSessionManager.Sessions;
-                            for (int i = 0; i < sessions.Count; i++)
-                            {
-                                var sess = sessions[i];
-                                if (sess.GetProcessID != (uint)myPid &&
-                                    sess.State == NAudio.CoreAudioApi.Interfaces.AudioSessionState.AudioSessionStateActive &&
-                                    !sess.IsSystemSoundsSession)
-                                {
-                                    callActive = true;
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (callActive)
-                        {
-                            if (s.CallAction == "pause" && State == AudioEngineState.Playing)
-                            {
-                                _pausedByCall = true;
-                                Pause();
-                            }
-                            else if (s.CallAction == "duck")
-                            {
-                                _focusGainTarget = 0.25f;
-                            }
-                        }
-                        else
-                        {
-                            _focusGainTarget = 1.0f;
-                            if (_pausedByCall)
-                            {
-                                _pausedByCall = false;
-                                Play();
-                            }
-                        }
-                    }
-                    else
-                    {
-                        _focusGainTarget = 1.0f;
-                    }
-                }
-                catch { }
-            }
-        }, _disposeCts.Token);
+        switch (act)
+        {
+            case FocusAction.Pause:
+                PauseInternal(userInitiated: false);
+                AppLogger.Info("AudioFocus", "Paused playback on audio focus / device loss");
+                break;
+            case FocusAction.Resume:
+                ReopenOutputDevice();
+                PlayInternal(userInitiated: false);
+                AppLogger.Info("AudioFocus", "Resumed playback on device return / call end");
+                break;
+            case FocusAction.Duck:
+                _focusGainTarget = 0.25f;
+                break;
+            case FocusAction.Unduck:
+                _focusGainTarget = 1.0f;
+                break;
+        }
     }
 
     public static List<OutputDeviceInfo> GetOutputDevices()
@@ -351,6 +333,16 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         {
             _peq.SetProfile(null, WaveFormat.SampleRate);
         }
+
+        lock (_lock)
+        {
+            SyncFocusRulesOptions();
+            if (_focusRules.Calls == FocusCallMode.Nothing && !_focusRules.IsDucked)
+                _focusGainTarget = 1.0f;
+        }
+        _focusWatcher?.UpdateSettings(
+            s.OutputDeviceId,
+            AudioFocusRules.ParseCallMode(s.CallAction) != FocusCallMode.Nothing);
     }
 
     public void ReopenOutputDevice()
@@ -440,6 +432,7 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
                 _crossfadingOut = null;
                 _current = slot;
                 _speech.Configure(WaveFormat.SampleRate, source.SpeechVoiceBoost, source.SpeechTrimSilence);
+                _speech.ResetTrimmer();
                 EnsureOutputStarted(true);
             }
             SetState(AudioEngineState.Playing, source.Tag);
@@ -835,11 +828,17 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         {
             var slot = await BuildSlotAsync(previewSource, ct);
             if (ct.IsCancellationRequested) { slot.Dispose(); return; }
+            if (previewSource.StartAtMs > 0 && slot.WaveStream?.CanSeek == true)
+                slot.SeekMs(previewSource.StartAtMs);
             lock (_lock)
             {
                 _previewSlot?.Dispose();
                 _previewSlot = slot;
                 _previewActive = true;
+                _previewFade = 0f;
+                _previewSamplesPlayed = 0;
+                _previewMaxSamples = WaveFormat.SampleRate * (long)WaveFormat.Channels * (PreviewLimitMs / 1000);
+                PreviewElapsedMs = 0;
                 EnsureOutputStarted(true);
             }
             OnPreviewStateChanged?.Invoke(AudioEngineState.Playing, previewSource.Tag);
@@ -859,24 +858,31 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
             _previewSlot?.Dispose();
             _previewSlot = null;
             _previewFade = 0;
+            _previewSamplesPlayed = 0;
+            PreviewElapsedMs = 0;
         }
         OnPreviewStateChanged?.Invoke(AudioEngineState.Idle, 0);
     }
 
-    public void Play()
+    public void Play() => PlayInternal(userInitiated: true);
+    public void Pause() => PauseInternal(userInitiated: true);
+
+    private void PlayInternal(bool userInitiated)
     {
         lock (_lock)
         {
+            if (userInitiated) _focusRules.NotifyUserChangedPlayback();
             if (_current == null) return;
             EnsureOutputStarted(true);
             SetState(AudioEngineState.Playing, _current.Source.Tag);
         }
     }
 
-    public void Pause()
+    private void PauseInternal(bool userInitiated)
     {
         lock (_lock)
         {
+            if (userInitiated) _focusRules.NotifyUserChangedPlayback();
             _output?.Pause();
             if (_current != null)
                 SetState(AudioEngineState.Paused, _current.Source.Tag);
@@ -889,6 +895,7 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         _radioCts?.Cancel();
         lock (_lock)
         {
+            _focusRules.NotifyUserChangedPlayback();
             _output?.Stop();
             _current?.Dispose();
             _current = null;
@@ -896,6 +903,7 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
             _nextPreloaded = null;
             _crossfadingOut?.Dispose();
             _crossfadingOut = null;
+            _speech.ResetTrimmer();
             SetState(AudioEngineState.Idle, 0);
         }
     }
@@ -904,6 +912,7 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
     {
         lock (_lock)
         {
+            _speech.ResetTrimmer();
             _current?.SeekMs(positionMs);
         }
     }
@@ -911,30 +920,62 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
     public void ReadSpectrumBands(Span<float> bands) => _tap.ReadSpectrumBands(bands);
     public void ReadWaveform(Span<float> samples) => _tap.ReadWaveform(samples);
 
+    private static float SlotGainLinear(ActiveTrackSlot? slot) =>
+        AppSettings.Current.NormalizeVolume && slot != null
+            ? MathF.Pow(10f, Math.Clamp(slot.Source.GainDb, -20f, 12f) / 20f)
+            : 1.0f;
+
     public int Read(float[] buffer, int offset, int count)
     {
         Array.Clear(buffer, offset, count);
         var span = buffer.AsSpan(offset, count);
         ulong finishedTag = 0, promotedTag = 0;
         bool raiseEnded = false;
+        bool raisePreviewEnded = false;
+        ulong endedPreviewTag = 0;
 
         lock (_lock)
         {
             if (_previewActive && _previewSlot?.SampleProvider != null)
             {
                 _previewFade = Math.Min(1f, _previewFade + 0.04f);
-                if (_preBuf.Length < count) _preBuf = new float[count];
-                int preRead = _previewSlot.SampleProvider.Read(_preBuf, 0, count);
+                long remaining = Math.Max(0, _previewMaxSamples - _previewSamplesPlayed);
+                int maxRead = (int)Math.Min(count, remaining);
+                int preRead = 0;
+                if (maxRead > 0)
+                {
+                    if (_preBuf.Length < maxRead) _preBuf = new float[maxRead];
+                    preRead = _previewSlot.SampleProvider.Read(_preBuf, 0, maxRead);
+                }
+
                 if (preRead > 0)
                 {
-                    for (int i = 0; i < preRead; i++) span[i] = _preBuf[i] * _previewFade;
+                    float preScale = _previewFade * SlotGainLinear(_previewSlot);
+                    // Gentle 250ms fade-out at end of 20s preview
+                    long remAfter = Math.Max(0, _previewMaxSamples - (_previewSamplesPlayed + preRead));
+                    long fadeTailSamples = WaveFormat.SampleRate * (long)WaveFormat.Channels / 4;
+                    if (remAfter < fadeTailSamples && fadeTailSamples > 0)
+                        preScale *= Math.Clamp((float)(_previewMaxSamples - _previewSamplesPlayed) / fadeTailSamples, 0f, 1f);
+
+                    for (int i = 0; i < preRead; i++)
+                        span[i] = _preBuf[i] * preScale;
+
+                    _previewSamplesPlayed += preRead;
+                    PreviewElapsedMs = WaveFormat.SampleRate > 0
+                        ? (long)Math.Round(_previewSamplesPlayed * 1000.0 / (WaveFormat.SampleRate * WaveFormat.Channels))
+                        : 0;
                 }
-                else
+
+                if (preRead <= 0 || _previewSamplesPlayed >= _previewMaxSamples)
                 {
+                    endedPreviewTag = _previewSlot.Source.Tag;
                     _previewActive = false;
                     _previewSlot.Dispose();
                     _previewSlot = null;
-                    OnPreviewStateChanged?.Invoke(AudioEngineState.Ended, 0);
+                    _previewFade = 0;
+                    _previewSamplesPlayed = 0;
+                    PreviewElapsedMs = 0;
+                    raisePreviewEnded = true;
                 }
             }
 
@@ -942,14 +983,34 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
             {
                 float mainDuck = _previewActive ? (1f - _previewFade) : 1f;
                 if (_mainBuf.Length < count) _mainBuf = new float[count];
-                int read = _current.SampleProvider.Read(_mainBuf, 0, count);
+                int read;
+                double tempo = _current.TimeStretch?.Tempo ?? 1.0;
+
+                if (_current.Source.IsSilenceCheckEnabled() && _speech.TrimSilence)
+                {
+                    read = _speech.ReadTrimmedSamples(
+                        (dst, needed) => _current.SampleProvider.Read(dst, 0, needed),
+                        _mainBuf.AsSpan(0, count),
+                        count,
+                        out long droppedSamples,
+                        out _);
+                    _current.SamplesPlayed += (long)Math.Round((read + droppedSamples) * tempo);
+                }
+                else
+                {
+                    read = _current.SampleProvider.Read(_mainBuf, 0, count);
+                    if (read > 0)
+                        _current.SamplesPlayed += (long)Math.Round(read * tempo);
+                }
+
                 if (read > 0)
                 {
-                    double tempo = _current.TimeStretch?.Tempo ?? 1.0;
-                    _current.SamplesPlayed += (long)Math.Round(read * tempo);
-                    if (_current.Source.IsSilenceCheckEnabled() && _speech.ShouldSkipSilenceBlock(_mainBuf.AsSpan(0, read), WaveFormat.SampleRate))
+                    // Apply independent per-slot loudness normalization BEFORE mixing so _current never leaks into _crossfadingOut or preview.
+                    float mainNorm = SlotGainLinear(_current);
+                    if (Math.Abs(mainNorm - 1.0f) > 0.0005f)
                     {
-                        Array.Clear(_mainBuf, 0, read);
+                        for (int i = 0; i < read; i++)
+                            _mainBuf[i] *= mainNorm;
                     }
 
                     // Check AutoMix / Crossfade trigger into preloaded next track
@@ -973,6 +1034,12 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
                     {
                         if (_outBuf.Length < count) _outBuf = new float[count];
                         int outRead = _crossfadingOut.SampleProvider.Read(_outBuf, 0, count);
+                        float outNorm = SlotGainLinear(_crossfadingOut);
+                        if (outRead > 0 && Math.Abs(outNorm - 1.0f) > 0.0005f)
+                        {
+                            for (int i = 0; i < outRead; i++)
+                                _outBuf[i] *= outNorm;
+                        }
                         _autoMix.MixStereo(span, _mainBuf, read, _outBuf, outRead, ref _crossfadeProgress, _crossfadeTotalSamples, mainDuck, s.Transition == "smart");
                         if (_crossfadeProgress >= _crossfadeTotalSamples || outRead == 0)
                         {
@@ -994,6 +1061,8 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
                     {
                         _current = _nextPreloaded;
                         _nextPreloaded = null;
+                        _speech.Configure(WaveFormat.SampleRate, _current.Source.SpeechVoiceBoost, _current.Source.SpeechTrimSilence);
+                        _speech.ResetTrimmer();
                         promotedTag = _current.Source.Tag;
                         raiseEnded = true;
                     }
@@ -1011,14 +1080,16 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
                 _eq.Process(span);
                 _peq.Process(span);
 
-                float normLinear = 1.0f;
-                if (AppSettings.Current.NormalizeVolume && _current != null)
-                    normLinear = MathF.Pow(10f, Math.Clamp(_current.Source.GainDb, -12f, 12f) / 20f);
-
                 _focusGain += (_focusGainTarget - _focusGain) * 0.15f;
-                _limiter.Process(span, _volume * normLinear * _focusGain);
+                _limiter.Process(span, _volume * _focusGain);
                 _tap.PushStereo(span);
             }
+        }
+
+        if (raisePreviewEnded)
+        {
+            var pTag = endedPreviewTag;
+            _ = Task.Run(() => OnPreviewStateChanged?.Invoke(AudioEngineState.Ended, pTag));
         }
 
         if (raiseEnded)
@@ -1050,6 +1121,7 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
 
     public void Dispose()
     {
+        _focusWatcher?.Dispose();
         _disposeCts.Cancel();
         _loadCts?.Cancel();
         _previewCts?.Cancel();

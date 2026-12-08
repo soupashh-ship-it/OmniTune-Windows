@@ -70,7 +70,7 @@ public static class SettingsPage
 
         // Top Bar: Settings  ...  [Expand all] [Search settings]
         var hdrDock = new DockPanel { Margin = new Thickness(0, 0, 0, 22) };
-        var (searchBorder, searchBox) = SettingsControls.CreateSearchPill("Search settings");
+        var (searchBorder, searchBox) = SettingsControls.CreateSearchPill(I18n.Tr("Search settings"));
         searchBox.Text = LastQuery["q"];
         DockPanel.SetDock(searchBorder, Dock.Right);
 
@@ -88,7 +88,7 @@ public static class SettingsPage
         hdrDock.Children.Add(expandBtn);
         hdrDock.Children.Add(new TextBlock
         {
-            Text = "Settings",
+            Text = I18n.Tr("Settings"),
             FontSize = 36,
             FontWeight = FontWeights.ExtraBold,
             VerticalAlignment = VerticalAlignment.Center
@@ -98,7 +98,7 @@ public static class SettingsPage
         var cardsHost = new StackPanel();
         var emptyText = new TextBlock
         {
-            Text = "No matching settings found. Try another keyword.",
+            Text = I18n.Tr("No matching settings found. Try another keyword."),
             FontSize = 14,
             Margin = new Thickness(4, 24, 0, 0),
             Visibility = Visibility.Collapsed
@@ -117,7 +117,7 @@ public static class SettingsPage
         void UpdateExpandLabel()
         {
             bool anyClosed = cards.Any(c => !OpenCards.Contains(c.Id));
-            expandBtn.Content = anyClosed ? "Expand all" : "Collapse all";
+            expandBtn.Content = I18n.Tr(anyClosed ? "Expand all" : "Collapse all");
             expandBtn.Visibility = string.IsNullOrWhiteSpace(searchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -1094,21 +1094,32 @@ public static class SettingsPage
         };
         SettingsControls.AddSettingRow(c, "Font", "Display typeface used throughout OmniTune.", fontCombo);
 
-        var langCombo = new ComboBox { Width = 210 };
-        foreach (var (code, name) in I18n.SupportedLanguages) langCombo.Items.Add(new ComboBoxItem { Content = name, Tag = code });
-        langCombo.SelectedIndex = Math.Max(0, Array.FindIndex(I18n.SupportedLanguages, l => l.Code == I18n.CurrentLanguage));
+        var langCombo = new ComboBox { Width = 230 };
+        var sysName = I18n.SupportedLanguages.FirstOrDefault(l => l.Code == I18n.ResolveSystemLanguage()).Name ?? "English";
+        langCombo.Items.Add(new ComboBoxItem { Content = $"{I18n.Tr("System")} ({sysName})", Tag = "" });
+        foreach (var (code, name) in I18n.SupportedLanguages)
+            langCombo.Items.Add(new ComboBoxItem { Content = name, Tag = code });
+
+        int selLangIdx = 0;
+        if (!string.IsNullOrWhiteSpace(s.Language))
+        {
+            int foundIdx = Array.FindIndex(I18n.SupportedLanguages, l => l.Code == s.Language);
+            if (foundIdx >= 0) selLangIdx = foundIdx + 1;
+        }
+        langCombo.SelectedIndex = selLangIdx;
         langCombo.SelectionChanged += (_, _) =>
         {
             if (langCombo.SelectedItem is ComboBoxItem ci)
             {
-                s.Language = ci.Tag?.ToString() ?? "en";
+                s.Language = ci.Tag?.ToString() ?? "";
                 s.MarkDirty();
                 I18n.Load(s.Language);
-                AppController.Current.Toast($"Language switched to {ci.Content}");
+                AppController.Current.Toast($"{I18n.Tr("Language")}: {ci.Content}");
                 rebuild();
             }
         };
-        SettingsControls.AddSettingRow(c, "Language", "Interface language (11 languages supported).", langCombo);
+        SettingsControls.AddSettingRow(c, "Language",
+            "Interface language (11 languages supported · System follows Windows).", langCombo);
 
         int[] zooms = [80, 90, 100, 110, 125, 150];
         zoomSeg = SettingsControls.CreateSegmentedControl(
@@ -1560,17 +1571,59 @@ public static class SettingsPage
     private static void BuildRemoteSection(SettingsCardEntry c, ToggleAdder toggle)
     {
         var s = AppSettings.Current;
-        var qrImg = new Image { Width = 112, Height = 112 };
-        var qrDescTb = new TextBlock();
-        Border? qrRow = null;
-        Border? toggleRow = null;
+        var remote = AppController.Current.PhoneRemote;
 
-        void RefreshQrVisuals(bool animate)
+        var qrImg = new Image { Width = 128, Height = 128 };
+        var qrPad = new Border
         {
-            bool running = AppController.Current.PhoneRemote.IsRunning;
+            Width = 140,
+            Height = 140,
+            CornerRadius = new CornerRadius(10),
+            Background = Brushes.White,
+            Padding = new Thickness(6),
+            Child = qrImg
+        };
+        var qrDescTb = new TextBlock();
+        var liveBadge = new TextBlock { FontSize = 11, FontFamily = (FontFamily)Application.Current.Resources["FontMono"], Margin = new Thickness(0, 6, 0, 0) }
+            .Fg("FgSecondary");
+        var codeTb = new TextBlock { FontSize = 11.5, FontFamily = (FontFamily)Application.Current.Resources["FontMono"], Margin = new Thickness(0, 4, 0, 8) }
+            .Fg("FgPrimary");
+
+        var btnCopy = SettingsControls.CreateCtaButton("Copy link", "link", false, () =>
+        {
+            if (!string.IsNullOrEmpty(remote.PairUrl))
+            {
+                Clipboard.SetText(remote.PairUrl);
+                AppController.Current.Toast("Copied phone remote link");
+            }
+        });
+        var btnRotate = SettingsControls.CreateCtaButton("New code", "refresh", false, () =>
+        {
+            remote.RotateSecret();
+            AppController.Current.Toast("Generated a new pairing code");
+        });
+        btnRotate.Margin = new Thickness(8, 0, 0, 0);
+
+        var qrStack = new StackPanel();
+        qrStack.Children.Add(qrPad);
+        qrStack.Children.Add(codeTb);
+        qrStack.Children.Add(liveBadge);
+        var qrBtns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left };
+        qrBtns.Children.Add(btnCopy);
+        qrBtns.Children.Add(btnRotate);
+        qrStack.Children.Add(qrBtns);
+
+        Border? qrRow = null;
+        Border? adapterRow = null;
+        var devicesHost = new StackPanel { Margin = new Thickness(0, 2, 0, 2) };
+        Border? devicesRow = null;
+
+        void RefreshRemoteUi(bool animate)
+        {
+            bool running = remote.IsRunning;
             if (running)
             {
-                var qrBytes = AppController.Current.PhoneRemote.GenerateQrPngBytes();
+                var qrBytes = remote.GenerateQrPngBytes();
                 if (qrBytes.Length > 0)
                 {
                     var bi = new BitmapImage();
@@ -1580,30 +1633,127 @@ public static class SettingsPage
                     bi.EndInit();
                     qrImg.Source = bi;
                 }
-                qrDescTb.Text = $"Scan this QR code or open {AppController.Current.PhoneRemote.PairUrl} on the same network.";
+                qrDescTb.Text = $"Scan this QR code or open {remote.BaseUrl} on the same Wi-Fi network.";
+                codeTb.Text = $"Code: {remote.PairCode}";
+                var activeNames = remote.GetConnectedStreamNames();
+                liveBadge.Text = remote.PortInUse
+                    ? $"Port {remote.Port} is already in use"
+                    : activeNames.Count > 0
+                        ? $"Connected: {string.Join(", ", activeNames)}"
+                        : "Waiting for connection · SSE stream ready";
             }
             if (qrRow != null) SettingsControls.SetRowVisible(qrRow, running, animate);
+            if (adapterRow != null) SettingsControls.SetRowVisible(adapterRow, running, animate);
+
+            // Refresh paired devices list
+            devicesHost.Children.Clear();
+            var devs = remote.GetPairedDevices();
+            if (devs.Count == 0)
+            {
+                devicesHost.Children.Add(new TextBlock { Text = "No paired devices yet.", FontSize = 12 }.Fg("FgTertiary"));
+            }
+            else
+            {
+                foreach (var dev in devs)
+                {
+                    var captured = dev;
+                    var row = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var seen = DateTimeOffset.FromUnixTimeSeconds(dev.LastSeen).ToLocalTime().ToString("g");
+                    var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                    info.Children.Add(new TextBlock { Text = dev.Name, FontSize = 13, FontWeight = FontWeights.SemiBold }.Fg("FgPrimary"));
+                    info.Children.Add(new TextBlock { Text = $"Last seen {seen}", FontSize = 11 }.Fg("FgTertiary"));
+                    Grid.SetColumn(info, 0);
+
+                    var revokeBtn = SettingsControls.CreateCtaButton("Revoke", "trash", false, () =>
+                    {
+                        remote.RevokeDevice(captured.Id);
+                        AppController.Current.Toast($"Disconnected {captured.Name}");
+                    });
+                    Grid.SetColumn(revokeBtn, 1);
+
+                    row.Children.Add(info);
+                    row.Children.Add(revokeBtn);
+                    devicesHost.Children.Add(row);
+                }
+            }
+            if (devicesRow != null) SettingsControls.SetRowVisible(devicesRow, devs.Count > 0 || running, animate);
         }
 
         var remSw = SettingsControls.CreateToggleSwitch(s.RemoteEnabled, v =>
         {
             s.RemoteEnabled = v;
             s.MarkDirty();
-            if (v) AppController.Current.PhoneRemote.Start(); else AppController.Current.PhoneRemote.Stop();
-            RefreshQrVisuals(true);
+            if (v) remote.Start(); else remote.Stop();
+            RefreshRemoteUi(true);
         });
-        toggleRow = SettingsControls.AddSettingRow(c, "Phone remote server",
+        SettingsControls.AddSettingRow(c, "Phone remote server",
             "Serve a local web controller over Wi-Fi so any phone on your network can control playback and queue.",
             remSw, true);
 
         qrRow = SettingsControls.AddSettingRow(c, "Pair your phone",
-            $"Scan this QR code or open {AppController.Current.PhoneRemote.PairUrl} on the same network.",
-            qrImg, true, qrDescTb);
-        c.Rows[^1].IsConditionallyVisible = () => AppController.Current.PhoneRemote.IsRunning;
-        RefreshQrVisuals(false);
+            $"Scan this QR code or open {remote.BaseUrl} on the same Wi-Fi network.",
+            qrStack, true, qrDescTb);
+        c.Rows[^1].IsConditionallyVisible = () => remote.IsRunning;
+
+        var adapterCombo = new ComboBox { Width = 280 };
+        adapterCombo.Items.Add(new ComboBoxItem { Content = "Automatic (best LAN interface)", Tag = "" });
+        foreach (var ad in OmniTune.Services.Social.PhoneRemoteServer.GetLanAdapters())
+        {
+            string label = $"{ad.Ip} · {ad.Kind} ({ad.Name}){(ad.IsVirtual ? " [Virtual]" : "")}";
+            adapterCombo.Items.Add(new ComboBoxItem { Content = label, Tag = ad.Ip });
+        }
+        adapterCombo.SelectedIndex = 0;
+        for (int i = 0; i < adapterCombo.Items.Count; i++)
+        {
+            if (adapterCombo.Items[i] is ComboBoxItem ci && string.Equals(ci.Tag as string, s.RemoteAddress, StringComparison.Ordinal))
+            {
+                adapterCombo.SelectedIndex = i;
+                break;
+            }
+        }
+        adapterCombo.SelectionChanged += (_, _) =>
+        {
+            if (adapterCombo.SelectedItem is ComboBoxItem ci)
+            {
+                s.RemoteAddress = ci.Tag as string ?? "";
+                s.MarkDirty();
+                remote.RefreshLanAddress();
+                RefreshRemoteUi(false);
+            }
+        };
+        adapterRow = SettingsControls.AddSettingRow(c, "Network interface",
+            "Select which local IPv4 address appears in the QR code.",
+            adapterCombo, true);
+        c.Rows[^1].IsConditionallyVisible = () => remote.IsRunning;
+
+        devicesRow = SettingsControls.AddSettingRow(c, "Paired devices",
+            "Phones paired to control OmniTune. Revoking immediately closes that device's remote session.",
+            devicesHost, true);
+        c.Rows[^1].IsConditionallyVisible = () => remote.GetPairedDevices().Count > 0 || remote.IsRunning;
 
         SettingsControls.AddSettingRow(c, "Port", "TCP port used by the phone remote HTTP server.",
-            SettingsControls.CreateTextField(s.RemotePort.ToString(), "48484", v => { if (int.TryParse(v, out int p) && p > 1024) { s.RemotePort = p; s.MarkDirty(); } }, 120), false);
+            SettingsControls.CreateTextField(s.RemotePort.ToString(), "48484", v =>
+            {
+                if (int.TryParse(v, out int p) && p > 1024 && p <= 65535 && p != s.RemotePort)
+                {
+                    s.RemotePort = p;
+                    s.MarkDirty();
+                    if (remote.IsRunning)
+                    {
+                        remote.Stop();
+                        remote.Start();
+                        RefreshRemoteUi(false);
+                    }
+                }
+            }, 120), false);
+
+        void OnRemoteChanged() => Application.Current.Dispatcher.InvokeAsync(() => RefreshRemoteUi(false));
+        remote.OnClientsChanged += OnRemoteChanged;
+        c.CardBorder.Unloaded += (_, _) => remote.OnClientsChanged -= OnRemoteChanged;
+        RefreshRemoteUi(false);
     }
 
     private static void BuildJamSection(SettingsCardEntry c)
@@ -1620,15 +1770,94 @@ public static class SettingsPage
     private static void BuildFiltersSection(SettingsCardEntry c, ToggleAdder toggle)
     {
         var s = AppSettings.Current;
+        var cf = AppController.Current.ContentFilter;
         int aiIdx = s.AiFilter == "mark" ? 1 : s.AiFilter == "hide" ? 2 : 0;
         SettingsControls.AddSettingRow(c, "AI music filter",
             "Detect suspected AI-slop catalog entries and either mark or hide them from playlists and searches.",
             SettingsControls.CreateSegmentedControl(
             [
-                ("Off", () => { s.AiFilter = "off"; s.MarkDirty(); }),
-                ("Mark", () => { s.AiFilter = "mark"; s.MarkDirty(); }),
-                ("Hide", () => { s.AiFilter = "hide"; s.MarkDirty(); })
+                ("Off", () => { s.AiFilter = "off"; s.MarkDirty(); AppController.Current.RefreshCurrentRoute(); }),
+                ("Mark", () => { s.AiFilter = "mark"; s.MarkDirty(); _ = cf.RefreshIfDueAsync(); AppController.Current.RefreshCurrentRoute(); }),
+                ("Hide", () => { s.AiFilter = "hide"; s.MarkDirty(); _ = cf.RefreshIfDueAsync(); AppController.Current.RefreshCurrentRoute(); })
             ], aiIdx));
+
+        var listDesc = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap }.Fg("FgSecondary");
+        var btnUpdate = SettingsControls.CreateCtaButton("Update now", "refresh", false, async () =>
+        {
+            await cf.RefreshIfDueAsync(force: true);
+            var m = cf.Meta;
+            AppController.Current.Toast(string.IsNullOrEmpty(m.Error)
+                ? $"Updated AI artist blocklist ({cf.EntryCount:N0} entries)"
+                : $"AI list update failed: {m.Error}", !string.IsNullOrEmpty(m.Error));
+            AppController.Current.RefreshCurrentRoute();
+        });
+
+        var corrHost = new StackPanel { Margin = new Thickness(0, 2, 0, 2) };
+        Border? corrRow = null;
+
+        void RefreshFilterUi()
+        {
+            cf.EnsureLoaded();
+            var m = cf.Meta;
+            int cnt = cf.EntryCount;
+            if (cnt > 0)
+            {
+                var updated = m.FetchedAt > 0
+                    ? DateTimeOffset.FromUnixTimeSeconds(m.FetchedAt).ToLocalTime().ToString("d")
+                    : "cached";
+                listDesc.Text = $"{cnt:N0} artists · {m.Source} · updated {updated}" +
+                    (string.IsNullOrEmpty(m.Error) ? "" : $" · last error: {m.Error}");
+            }
+            else
+            {
+                listDesc.Text = cf.IsRefreshing
+                    ? "Downloading community AI artist list..."
+                    : (string.IsNullOrEmpty(m.Error) ? "Community AI artist list not downloaded yet." : $"Download failed: {m.Error}");
+            }
+            btnUpdate.IsEnabled = !cf.IsRefreshing;
+
+            corrHost.Children.Clear();
+            var corrs = cf.GetCorrections();
+            foreach (var item in corrs)
+            {
+                var captured = item;
+                var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var lbl = new TextBlock
+                {
+                    Text = $"{(string.IsNullOrWhiteSpace(item.Name) ? item.Id : item.Name)} · {(item.IsAi ? "Marked AI" : "Marked human")}",
+                    FontSize = 12.5,
+                    VerticalAlignment = VerticalAlignment.Center
+                }.Fg("FgPrimary");
+                Grid.SetColumn(lbl, 0);
+
+                var clrBtn = SettingsControls.CreateCtaButton("Remove", "close", false, () =>
+                {
+                    cf.SetCorrection(new OmniTune.Core.Models.ArtistRef { Id = captured.Id, Name = captured.Name }, null);
+                });
+                Grid.SetColumn(clrBtn, 1);
+                row.Children.Add(lbl);
+                row.Children.Add(clrBtn);
+                corrHost.Children.Add(row);
+            }
+            if (corrRow != null) SettingsControls.SetRowVisible(corrRow, corrs.Count > 0, false);
+        }
+
+        SettingsControls.AddSettingRow(c, "Community AI blocklist",
+            "Refreshes weekly with ETag caching (CennoxX / loved.music).",
+            btnUpdate, true, listDesc);
+
+        corrRow = SettingsControls.AddSettingRow(c, "Your artist overrides",
+            "Manual AI / human decisions override the community blocklist.",
+            corrHost, true);
+        c.Rows[^1].IsConditionallyVisible = () => cf.GetCorrections().Count > 0;
+
+        void OnCfChanged() => Application.Current.Dispatcher.InvokeAsync(RefreshFilterUi);
+        cf.OnChanged += OnCfChanged;
+        c.CardBorder.Unloaded += (_, _) => cf.OnChanged -= OnCfChanged;
+        RefreshFilterUi();
 
         toggle(c, "Skip explicit songs", "Automatically skip tracks flagged with explicit lyrics.", s.SkipExplicit, v => s.SkipExplicit = v);
         toggle(c, "Genre lookup", "Resolve artist genres via MusicBrainz & YouTube tags.", s.GenreLookup, v => s.GenreLookup = v, false);
@@ -1669,48 +1898,157 @@ public static class SettingsPage
         toggle(c, "Check for updates automatically",
             "Checks GitHub Releases at most once per day.", s.UpdateCheck, v => s.UpdateCheck = v);
 
-        var updStack = new StackPanel { Orientation = Orientation.Horizontal };
-        ReleaseInfo? pendingRel = null;
-        var updProg = new ProgressBar { Width = 140, Height = 6, Maximum = 1.0, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0), Visibility = Visibility.Collapsed };
-        var updBtn = SettingsControls.CreateCtaButton("Check for updates", "refresh", false, () => { });
-        updBtn.Click += async (_, _) =>
+        var slotHost = new StackPanel();
+        var subLine = new TextBlock
         {
-            if (pendingRel != null)
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["FgSecondary"],
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 2, 0, 0)
+        };
+        var titleLine = new TextBlock
+        {
+            FontSize = 14,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = (Brush)Application.Current.Resources["FgPrimary"]
+        };
+        var btnBar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var updProg = new ProgressBar
+        {
+            Height = 3,
+            Maximum = 1.0,
+            Margin = new Thickness(0, 10, 0, 0),
+            Visibility = Visibility.Collapsed
+        };
+
+        void RefreshUpdateSlot()
+        {
+            var st = UpdaterService.GetStateSnapshot();
+            var rel = st.Release;
+            btnBar.Children.Clear();
+
+            string last = s.LastUpdateCheck > 0
+                ? I18n.Tr("Son denetim: {}.", DateTimeOffset.FromUnixTimeSeconds(s.LastUpdateCheck).ToLocalTime().ToString("g"))
+                : I18n.Tr("Henüz denetlenmedi.");
+            string skippedNote = !string.IsNullOrEmpty(s.SkippedVersion)
+                ? " · " + I18n.Tr("{} sürümü atlandı.", s.SkippedVersion)
+                : "";
+
+            if (st.Phase == UpdatePhase.Downloading && rel != null)
             {
-                try
-                {
-                    updProg.Visibility = Visibility.Visible;
-                    var prog = new Progress<(long Done, long Total)>(p => updProg.Value = p.Total > 0 ? (double)p.Done / p.Total : 0.5);
-                    var target = await UpdaterService.DownloadAndPrepareSwapAsync(pendingRel, prog, default);
-                    AppController.Current.Toast("Update verified — relaunching...");
-                    Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
-                    Application.Current.Shutdown();
-                }
-                catch (Exception ex) { AppController.Current.Toast($"Update failed: {ex.Message}", true); }
+                titleLine.Text = I18n.Tr("ShadeTube {} indiriliyor…", rel.Version);
+                double doneMb = st.DoneBytes / 1_048_576.0;
+                double totMb = st.TotalBytes > 0 ? st.TotalBytes / 1_048_576.0 : 0.0;
+                subLine.Text = totMb > 0 ? $"{doneMb:F1} / {totMb:F1} MB" : I18n.Tr("{} indirildi…", $"{doneMb:F1} MB");
+                updProg.Visibility = Visibility.Visible;
+                updProg.Value = st.TotalBytes > 0 ? Math.Clamp((double)st.DoneBytes / st.TotalBytes, 0.0, 1.0) : 0.35;
+                btnBar.Children.Add(SettingsControls.CreateCtaButton("Cancel", "close", false, UpdaterService.CancelActiveDownload));
                 return;
             }
-            AppController.Current.Toast("Checking for updates...");
-            try
+
+            updProg.Visibility = Visibility.Collapsed;
+            if (st.Phase == UpdatePhase.Available && rel != null)
             {
-                var res = await UpdaterService.CheckForUpdatesAsync();
-                if (res.Status == UpdateCheckStatus.Available && res.Release != null)
+                var asset = UpdaterService.PickAsset(rel);
+                string szStr = asset != null && asset.Size > 0 ? $"{asset.Size / 1_048_576.0:F1} MB" : "";
+                titleLine.Text = I18n.Tr("Yeni sürüm {} hazır", rel.Version);
+                subLine.Text = $"{(string.IsNullOrEmpty(szStr) ? "" : szStr + " · ")}{I18n.Tr("İndirilen dosya doğrulanır; ShadeTube kapanıp yeni sürümle açılır, çalma sırası korunur.")}";
+
+                if (!string.IsNullOrEmpty(rel.HtmlUrl))
                 {
-                    pendingRel = res.Release;
-                    AppController.Current.Toast($"Update available: v{res.Release.Version}");
-                    if (updBtn.Content is StackPanel sp && sp.Children[^1] is TextBlock tb)
-                        tb.Text = $"Install v{res.Release.Version}";
+                    var notesBtn = SettingsControls.CreateCtaButton("Release notes", "external-link", false, () =>
+                    {
+                        try { Process.Start(new ProcessStartInfo(rel.HtmlUrl) { UseShellExecute = true }); } catch { }
+                    });
+                    notesBtn.Margin = new Thickness(0, 0, 8, 0);
+                    btnBar.Children.Add(notesBtn);
                 }
-                else if (res.Status == UpdateCheckStatus.NoReleases)
-                    AppController.Current.Toast("No public GitHub releases found yet.");
-                else
-                    AppController.Current.Toast($"Up to date (v{UpdaterService.CurrentVersion})");
+
+                var skipBtn = SettingsControls.CreateCtaButton("Skip this version", "close", false, () =>
+                {
+                    var v = rel.Version;
+                    UpdaterService.SkipAvailableVersion();
+                    AppController.Current.Toast($"Skipped OmniTune v{v}. You'll be notified on a newer release.");
+                });
+                skipBtn.Margin = new Thickness(0, 0, 8, 0);
+                btnBar.Children.Add(skipBtn);
+
+                if (asset != null)
+                {
+                    btnBar.Children.Add(SettingsControls.CreateCtaButton($"Install v{rel.Version}", "download", true, async () =>
+                    {
+                        try
+                        {
+                            var target = await UpdaterService.StartDownloadAndRestartPrepAsync();
+                            AppController.Current.Toast("Update verified — relaunching...");
+                            UpdaterService.LaunchUpdatedAndShutdown(target, () => Application.Current.Shutdown());
+                        }
+                        catch (OperationCanceledException) { AppController.Current.Toast("Update cancelled"); }
+                        catch (Exception ex) { AppController.Current.Toast($"Update failed: {ex.Message}", true); }
+                    }));
+                }
+                return;
             }
-            catch (Exception ex) { AppController.Current.Toast($"Update check failed: {ex.Message}", true); }
+
+            bool busy = st.Phase == UpdatePhase.Checking;
+            titleLine.Text = st.Phase switch
+            {
+                UpdatePhase.Checking => "Checking for updates...",
+                UpdatePhase.UpToDate => $"OmniTune is up to date (v{UpdaterService.CurrentVersion})",
+                UpdatePhase.NoReleases => $"No public GitHub releases found · v{UpdaterService.CurrentVersion}",
+                UpdatePhase.Failed => "Update check failed",
+                _ => $"OmniTune Desktop · v{UpdaterService.CurrentVersion}"
+            };
+            subLine.Text = st.Phase == UpdatePhase.Failed
+                ? $"{st.Error} · {last}{skippedNote}"
+                : $"Data directory: {AppPaths.BaseDir} · {last}{skippedNote}";
+
+            var chkBtn = SettingsControls.CreateCtaButton(
+                busy ? "Checking..." : st.Phase == UpdatePhase.Failed ? "Retry check" : "Check for updates",
+                "refresh", false, async () =>
+                {
+                    try
+                    {
+                        var res = await UpdaterService.RunCheckAsync(interactive: true);
+                        if (res?.Status == UpdateCheckStatus.Available && res.Release != null)
+                            AppController.Current.Toast($"Update available: v{res.Release.Version}");
+                        else if (res?.Status == UpdateCheckStatus.NoReleases)
+                            AppController.Current.Toast("No public GitHub releases found yet.");
+                        else if (res != null)
+                            AppController.Current.Toast($"Up to date (v{UpdaterService.CurrentVersion})");
+                    }
+                    catch (Exception ex) { AppController.Current.Toast($"Update check failed: {ex.Message}", true); }
+                });
+            chkBtn.IsEnabled = !busy;
+            btnBar.Children.Add(chkBtn);
+        }
+
+        void OnUpdChanged() => Application.Current.Dispatcher.InvokeAsync(RefreshUpdateSlot);
+        UpdaterService.OnStateChanged += OnUpdChanged;
+        c.CardBorder.Unloaded += (_, _) => UpdaterService.OnStateChanged -= OnUpdChanged;
+        RefreshUpdateSlot();
+
+        var updGrid = new Grid();
+        updGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        updGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var leftSp = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
+        leftSp.Children.Add(titleLine);
+        leftSp.Children.Add(subLine);
+        Grid.SetColumn(leftSp, 0);
+        Grid.SetColumn(btnBar, 1);
+        updGrid.Children.Add(leftSp);
+        updGrid.Children.Add(btnBar);
+        slotHost.Children.Add(updGrid);
+        slotHost.Children.Add(updProg);
+
+        var updWrap = new Border
+        {
+            Padding = new Thickness(0, 10, 0, 10),
+            BorderBrush = (Brush)Application.Current.Resources["HairSubtle"],
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = slotHost
         };
-        updStack.Children.Add(updProg);
-        updStack.Children.Add(updBtn);
-        SettingsControls.AddSettingRow(c, $"OmniTune Desktop · v{UpdaterService.CurrentVersion}",
-            $"Data directory: {AppPaths.BaseDir}", updStack);
+        c.BodyPanel.Children.Add(updWrap);
 
         var instRow = new StackPanel { Orientation = Orientation.Horizontal };
         instRow.Children.Add(SettingsControls.CreateCtaButton(InstallerService.IsRunningInstalled() ? "Installed ✓" : "Install per-user", "download", false, () =>

@@ -9,6 +9,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using OmniTune.App.Controls;
 using OmniTune.App.Theme;
+using OmniTune.Core;
 
 namespace OmniTune.App.Views;
 
@@ -194,7 +195,7 @@ internal sealed class AnimatedSegmentedControl : Border
             int idx = i;
             var lbl = new TextBlock
             {
-                Text = options[i].Label,
+                Text = I18n.Tr(options[i].Label),
                 FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center
             }.Font("FontDisplay");
@@ -454,16 +455,19 @@ internal static class SettingsControls
         Grid.SetColumn(iconTile, 0);
         hdrInner.Children.Add(iconTile);
 
+        string trTitle = I18n.Tr(title);
+        string trSummary = I18n.Tr(summary);
+
         var textCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         textCol.Children.Add(new TextBlock
         {
-            Text = title,
+            Text = trTitle,
             FontSize = 15,
             FontWeight = FontWeights.SemiBold
         }.Font("FontDisplay").Fg("FgPrimary"));
         textCol.Children.Add(new TextBlock
         {
-            Text = summary,
+            Text = trSummary,
             FontSize = 12,
             Margin = new Thickness(0, 2, 0, 0),
             TextTrimming = TextTrimming.CharacterEllipsis
@@ -603,23 +607,24 @@ internal static class SettingsControls
             IconTile = iconTile,
             Icon = icon,
             Chevron = chevron,
-            HeaderSearchIndex = $"{title} {summary}".ToLowerInvariant(),
+            HeaderSearchIndex = $"{title} {summary} {trTitle} {trSummary}".ToLowerInvariant(),
             ApplyOpenState = ApplyState
         };
     }
 
     public static void AddSubheader(SettingsCardEntry card, string title)
     {
+        string trTitle = I18n.Tr(title);
         var tb = new TextBlock
         {
-            Text = title,
+            Text = trTitle,
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 18, 0, 4)
         }.Font("FontDisplay").Fg("FgSecondary");
         var holder = new Border { Child = tb };
         card.BodyPanel.Children.Add(holder);
-        card.Rows.Add(new SettingsRowEntry { Container = holder, SearchIndex = title.ToLowerInvariant() });
+        card.Rows.Add(new SettingsRowEntry { Container = holder, SearchIndex = $"{title} {trTitle}".ToLowerInvariant() });
     }
 
     public static Border AddSettingRow(
@@ -630,6 +635,9 @@ internal static class SettingsControls
         bool hairlineBottom = true,
         TextBlock? descriptionBlock = null)
     {
+        string trTitle = I18n.Tr(title);
+        string trDesc = I18n.Tr(description);
+
         var rowGrid = new Grid { Margin = new Thickness(0, 14, 0, 14) };
         rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -637,7 +645,7 @@ internal static class SettingsControls
         var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 28, 0) };
         left.Children.Add(new TextBlock
         {
-            Text = title,
+            Text = trTitle,
             FontSize = 13.5,
             FontWeight = FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap
@@ -646,7 +654,7 @@ internal static class SettingsControls
         if (!string.IsNullOrEmpty(description) || descriptionBlock != null)
         {
             var descTb = descriptionBlock ?? new TextBlock();
-            descTb.Text = description;
+            descTb.Text = trDesc;
             descTb.FontSize = 12;
             descTb.LineHeight = 17;
             descTb.TextWrapping = TextWrapping.Wrap;
@@ -677,7 +685,7 @@ internal static class SettingsControls
         card.Rows.Add(new SettingsRowEntry
         {
             Container = rowWrap,
-            SearchIndex = $"{title} {description}".ToLowerInvariant()
+            SearchIndex = $"{title} {description} {trTitle} {trDesc}".ToLowerInvariant()
         });
         return rowWrap;
     }
@@ -761,7 +769,7 @@ internal static class SettingsControls
         var g = new Grid();
         var ph = new TextBlock
         {
-            Text = placeholder,
+            Text = I18n.Tr(placeholder),
             FontSize = 12.5,
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false,
@@ -822,7 +830,7 @@ internal static class SettingsControls
         var inner = new Grid();
         var ph = new TextBlock
         {
-            Text = placeholder,
+            Text = I18n.Tr(placeholder),
             FontSize = 12.5,
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false
@@ -866,7 +874,7 @@ internal static class SettingsControls
         }
         sp.Children.Add(new TextBlock
         {
-            Text = label,
+            Text = I18n.Tr(label),
             VerticalAlignment = VerticalAlignment.Center,
             FontSize = 12.5,
             FontWeight = FontWeights.SemiBold

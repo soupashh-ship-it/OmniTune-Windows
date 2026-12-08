@@ -34,7 +34,7 @@ public static class UiFactory
 
     public static TextBlock SectionTitle(string text) => new TextBlock
     {
-        Text = text,
+        Text = I18n.Tr(text),
         FontSize = 20,
         FontWeight = FontWeights.Bold
     }.Font("FontDisplay").Fg("FgPrimary");
@@ -201,7 +201,10 @@ public static class UiFactory
 
         AttachCardMotionAndPlay(card, hoverLayer, artBorder, edgeRing, playBtn);
 
-        if (item.Track != null)
+        bool canHoldPreview = item.Track != null
+            || (item.Kind is CardKind.Album or CardKind.Playlist or CardKind.Artist && !string.IsNullOrEmpty(item.Id));
+
+        if (canHoldPreview)
         {
             DispatcherTimer? cHold = null;
             bool cPrev = false;
@@ -210,12 +213,28 @@ public static class UiFactory
                 cPrev = false;
                 if (AppSettings.Current.PreviewMode != "hold") return;
                 cHold?.Stop();
-                cHold = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(380) };
+                cHold = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
                 cHold.Tick += async (_, _) =>
                 {
                     cHold.Stop();
                     cPrev = true;
-                    await AppController.Current.Player.StartPreviewAsync(item.Track);
+                    if (item.Track != null)
+                    {
+                        await AppController.Current.Player.StartPreviewAsync(item.Track);
+                    }
+                    else
+                    {
+                        AppController.Current.Player.BeginCollectionPreviewLoading(item.Title);
+                        var picked = await AppController.Current.ResolveCardPreviewTrackAsync(item);
+                        if (!cPrev) return;
+                        if (picked != null)
+                            await AppController.Current.Player.StartPreviewAsync(picked, item.Title);
+                        else
+                        {
+                            AppController.Current.Player.StopPreview();
+                            AppController.Current.Toast(I18n.Tr("Şarkı yok"));
+                        }
+                    }
                 };
                 cHold.Start();
             };
@@ -250,17 +269,17 @@ public static class UiFactory
 
         // Right-click ContextMenu
         var cardCm = new ContextMenu();
-        var miOpen = new MenuItem { Header = "Open" };
+        var miOpen = new MenuItem { Header = I18n.Tr("Open") };
         miOpen.Click += (_, _) => onClick?.Invoke(item);
         cardCm.Items.Add(miOpen);
         if (onPlay != null)
         {
-            var miPlay = new MenuItem { Header = "Play" };
+            var miPlay = new MenuItem { Header = I18n.Tr("Play") };
             miPlay.Click += (_, _) => onPlay(item);
             cardCm.Items.Add(miPlay);
         }
         bool pinned = AppController.Current.IsPinnedToHome(item.Id);
-        var miPin = new MenuItem { Header = pinned ? "Unpin from Home" : "Pin to Home" };
+        var miPin = new MenuItem { Header = I18n.Tr(pinned ? "Unpin from Home" : "Pin to Home") };
         miPin.Click += (_, _) => AppController.Current.TogglePinToHome(item);
         cardCm.Items.Add(miPin);
         var miCopy = new MenuItem { Header = "Copy Reference / ID" };
@@ -445,12 +464,14 @@ public static class UiFactory
                 Child = new TextBlock { Text = "E", FontSize = 9, FontWeight = FontWeights.Bold }.Font("FontMono").Fg("FgSecondary")
             }.Bg("BgElevated").Radius("RadiusBadge"));
         }
-        if (track.IsAiArtist && AppSettings.Current.AiFilter == "mark")
+        if (AppController.Current.ContentFilter.ShouldMarkTrack(track))
         {
+            track.IsAiArtist = true;
             titleRow.Children.Add(new Border
             {
                 Padding = new Thickness(4, 1, 4, 1),
                 Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock { Text = "AI", FontSize = 9, FontWeight = FontWeights.Bold }.Font("FontMono").Fg("AccentBase")
             }.Bg("AccentTint12").Radius("RadiusBadge"));
         }
@@ -644,9 +665,9 @@ public static class UiFactory
             cm.Items.Add(mi);
         }
 
-        AddItem("Play Next", () => { AppController.Current.Player.PlayNext(track); AppController.Current.Toast($"Playing next: {track.Name}"); });
-        AddItem("Add to Queue", () => { AppController.Current.Player.Enqueue([track]); AppController.Current.Toast($"Added to queue: {track.Name}"); });
-        AddItem("Start Track Radio", async () =>
+        AddItem(I18n.Tr("Play Next"), () => { AppController.Current.Player.PlayNext(track); AppController.Current.Toast(I18n.Tr("Sıradaki olarak eklendi")); });
+        AddItem(I18n.Tr("Add to Queue"), () => { AppController.Current.Player.Enqueue([track]); AppController.Current.Toast(I18n.Tr("Sıraya eklendi")); });
+        AddItem(I18n.Tr("Start Track Radio"), async () =>
         {
             var recs = AppController.Current.IsSpotifyLoggedIn && track.Id.StartsWith("spotify:track:", StringComparison.OrdinalIgnoreCase)
                 ? await AppController.Current.SpotifyApi.GetRadioTracksAsync(track.Id)
@@ -728,7 +749,31 @@ public static class UiFactory
         cm.Items.Add(new Separator());
         if (!string.IsNullOrEmpty(track.LocalPath))
             AddItem("Edit Tags & Cover...", () => ExtraFeatures.ShowTagEditorDialog(Application.Current.MainWindow, [track]));
-        AddItem("Preview 20s", () => _ = AppController.Current.Player.StartPreviewAsync(track));
+        AddItem(I18n.Tr("Preview 20s"), () => _ = AppController.Current.Player.StartPreviewAsync(track));
+        var primaryArtist = track.Artists.FirstOrDefault(a => !string.IsNullOrWhiteSpace(a.Name));
+        if (primaryArtist != null)
+        {
+            var verdict = AppController.Current.ContentFilter.CheckArtist(primaryArtist);
+            bool isAi = OmniTune.Services.Social.ContentFilterService.IsCertain(verdict);
+            AddItem(isAi ? $"Mark '{primaryArtist.Name}' as Not AI" : $"Mark '{primaryArtist.Name}' as AI", () =>
+            {
+                AppController.Current.ContentFilter.SetCorrection(primaryArtist, !isAi);
+                track.IsAiArtist = !isAi;
+                AppController.Current.Toast(!isAi
+                    ? $"Marked {primaryArtist.Name} as AI-generated"
+                    : $"Marked {primaryArtist.Name} as human artist");
+                AppController.Current.RefreshCurrentRoute();
+            });
+            if (verdict is OmniTune.Services.Social.AiVerdict.MarkedAi or OmniTune.Services.Social.AiVerdict.MarkedNotAi)
+            {
+                AddItem($"Clear AI override ({primaryArtist.Name})", () =>
+                {
+                    AppController.Current.ContentFilter.SetCorrection(primaryArtist, null);
+                    AppController.Current.ContentFilter.AnnotateTrack(track);
+                    AppController.Current.RefreshCurrentRoute();
+                });
+            }
+        }
         AddItem("Snooze for 30 Days", () => { AppController.Current.Player.SnoozeTrack30Days(track.Id); AppController.Current.Toast($"Snoozed {track.Name} for 30 days"); });
         AddItem("Block Song", () => { AppController.Current.Player.BlacklistTrack(track.Id); AppController.Current.Toast($"Blocked {track.Name}"); });
         return cm;
