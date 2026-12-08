@@ -598,8 +598,23 @@ public static class Motion
         public readonly ScrollViewer Sv;
         public readonly ScrollPhysics Vert = new();
         public readonly ScrollPhysics Horiz = new();
-        public bool DrivingV;
-        public bool DrivingH;
+
+        // WPF ScrollViewer.ScrollTo* updates offset asynchronously during layout (after OnFrame exits),
+        // so track the driven trajectory instead of resetting the spring in ScrollChanged.
+        public bool HasDrivenV;
+        public double LastDrivenV;
+        public double DrivenMinV;
+        public double DrivenMaxV;
+        public double LastDrivenAtV;
+        public bool UserDraggingV;
+
+        public bool HasDrivenH;
+        public double LastDrivenH;
+        public double DrivenMinH;
+        public double DrivenMaxH;
+        public double LastDrivenAtH;
+        public bool UserDraggingH;
+
         public Func<double, bool>? FrameCb;
 
         public ScrollController(ScrollViewer sv)
@@ -616,6 +631,10 @@ public static class Motion
 
         public void Stop()
         {
+            HasDrivenV = false;
+            HasDrivenH = false;
+            UserDraggingV = false;
+            UserDraggingH = false;
             if (FrameCb != null)
             {
                 FrameClock.Unsubscribe(FrameCb);
@@ -631,6 +650,8 @@ public static class Motion
                 Horiz.Instant = IsReduced;
                 Vert.Snap(Vert.Target);
                 Horiz.Snap(Horiz.Target);
+                HasDrivenV = false;
+                HasDrivenH = false;
                 if (Sv.ScrollableHeight > 0) Sv.ScrollToVerticalOffset(Vert.Position);
                 if (Sv.ScrollableWidth > 0) Sv.ScrollToHorizontalOffset(Horiz.Position);
                 FrameCb = null;
@@ -638,22 +659,48 @@ public static class Motion
             }
 
             bool any = false;
-            if (Vert.Moving && Sv.ScrollableHeight > 0)
+            if (!UserDraggingV && Vert.Moving && Sv.ScrollableHeight > 0)
             {
                 Vert.SetBounds(0, Sv.ScrollableHeight, nowMs);
                 Vert.Advance(nowMs);
-                DrivingV = true;
-                try { Sv.ScrollToVerticalOffset(Vert.Position); }
-                finally { DrivingV = false; }
+                double pos = Vert.Position;
+                double cur = Sv.VerticalOffset;
+                if (!HasDrivenV)
+                {
+                    DrivenMinV = Math.Min(cur, pos);
+                    DrivenMaxV = Math.Max(cur, pos);
+                }
+                else
+                {
+                    DrivenMinV = Math.Min(DrivenMinV, Math.Min(cur, pos));
+                    DrivenMaxV = Math.Max(DrivenMaxV, Math.Max(cur, pos));
+                }
+                LastDrivenV = pos;
+                LastDrivenAtV = nowMs;
+                HasDrivenV = true;
+                Sv.ScrollToVerticalOffset(pos);
                 any |= Vert.Moving;
             }
-            if (Horiz.Moving && Sv.ScrollableWidth > 0)
+            if (!UserDraggingH && Horiz.Moving && Sv.ScrollableWidth > 0)
             {
                 Horiz.SetBounds(0, Sv.ScrollableWidth, nowMs);
                 Horiz.Advance(nowMs);
-                DrivingH = true;
-                try { Sv.ScrollToHorizontalOffset(Horiz.Position); }
-                finally { DrivingH = false; }
+                double pos = Horiz.Position;
+                double cur = Sv.HorizontalOffset;
+                if (!HasDrivenH)
+                {
+                    DrivenMinH = Math.Min(cur, pos);
+                    DrivenMaxH = Math.Max(cur, pos);
+                }
+                else
+                {
+                    DrivenMinH = Math.Min(DrivenMinH, Math.Min(cur, pos));
+                    DrivenMaxH = Math.Max(DrivenMaxH, Math.Max(cur, pos));
+                }
+                LastDrivenH = pos;
+                LastDrivenAtH = nowMs;
+                HasDrivenH = true;
+                Sv.ScrollToHorizontalOffset(pos);
                 any |= Horiz.Moving;
             }
 
@@ -677,17 +724,118 @@ public static class Motion
         sv.ScrollChanged += (_, sc) =>
         {
             double now = FrameClock.RealNowMs;
-            if (!ctrl.DrivingV && Math.Abs(sc.VerticalChange) > 0.05)
+
+            if (Math.Abs(sc.VerticalChange) > 0.01 || sc.ExtentHeightChange != 0 || sc.ViewportHeightChange != 0)
             {
+                if (ctrl.UserDraggingV)
+                {
+                    ctrl.HasDrivenV = false;
+                    ctrl.Vert.SetBounds(0, sv.ScrollableHeight, now);
+                    ctrl.Vert.Snap(sv.VerticalOffset);
+                }
+                else if (ctrl.HasDrivenV &&
+                         (ctrl.Vert.Moving || (now - ctrl.LastDrivenAtV) <= 150.0) &&
+                         sv.VerticalOffset >= ctrl.DrivenMinV - 1.5 &&
+                         sv.VerticalOffset <= ctrl.DrivenMaxV + 1.5)
+                {
+                    if (sc.ExtentHeightChange != 0 || sc.ViewportHeightChange != 0)
+                        ctrl.Vert.SetBounds(0, sv.ScrollableHeight, now);
+                    if (!ctrl.Vert.Moving && Math.Abs(sv.VerticalOffset - ctrl.LastDrivenV) <= 1.0)
+                        ctrl.HasDrivenV = false;
+                }
+                else if (Math.Abs(sc.VerticalChange) > 0.05)
+                {
+                    ctrl.HasDrivenV = false;
+                    ctrl.Vert.SetBounds(0, sv.ScrollableHeight, now);
+                    ctrl.Vert.Snap(sv.VerticalOffset);
+                }
+                else if (sc.ExtentHeightChange != 0 || sc.ViewportHeightChange != 0)
+                {
+                    ctrl.Vert.SetBounds(0, sv.ScrollableHeight, now);
+                }
+            }
+
+            if (Math.Abs(sc.HorizontalChange) > 0.01 || sc.ExtentWidthChange != 0 || sc.ViewportWidthChange != 0)
+            {
+                if (ctrl.UserDraggingH)
+                {
+                    ctrl.HasDrivenH = false;
+                    ctrl.Horiz.SetBounds(0, sv.ScrollableWidth, now);
+                    ctrl.Horiz.Snap(sv.HorizontalOffset);
+                }
+                else if (ctrl.HasDrivenH &&
+                         (ctrl.Horiz.Moving || (now - ctrl.LastDrivenAtH) <= 150.0) &&
+                         sv.HorizontalOffset >= ctrl.DrivenMinH - 1.5 &&
+                         sv.HorizontalOffset <= ctrl.DrivenMaxH + 1.5)
+                {
+                    if (sc.ExtentWidthChange != 0 || sc.ViewportWidthChange != 0)
+                        ctrl.Horiz.SetBounds(0, sv.ScrollableWidth, now);
+                    if (!ctrl.Horiz.Moving && Math.Abs(sv.HorizontalOffset - ctrl.LastDrivenH) <= 1.0)
+                        ctrl.HasDrivenH = false;
+                }
+                else if (Math.Abs(sc.HorizontalChange) > 0.05)
+                {
+                    ctrl.HasDrivenH = false;
+                    ctrl.Horiz.SetBounds(0, sv.ScrollableWidth, now);
+                    ctrl.Horiz.Snap(sv.HorizontalOffset);
+                }
+                else if (sc.ExtentWidthChange != 0 || sc.ViewportWidthChange != 0)
+                {
+                    ctrl.Horiz.SetBounds(0, sv.ScrollableWidth, now);
+                }
+            }
+        };
+
+        void SnapAxisForScrollbar(ScrollBar sb, bool draggingStart, bool draggingEnd)
+        {
+            double now = FrameClock.RealNowMs;
+            if (sb.Orientation == Orientation.Vertical)
+            {
+                if (draggingStart) ctrl.UserDraggingV = true;
+                else if (draggingEnd) ctrl.UserDraggingV = false;
+                ctrl.HasDrivenV = false;
                 ctrl.Vert.SetBounds(0, sv.ScrollableHeight, now);
                 ctrl.Vert.Snap(sv.VerticalOffset);
             }
-            if (!ctrl.DrivingH && Math.Abs(sc.HorizontalChange) > 0.05)
+            else
             {
+                if (draggingStart) ctrl.UserDraggingH = true;
+                else if (draggingEnd) ctrl.UserDraggingH = false;
+                ctrl.HasDrivenH = false;
                 ctrl.Horiz.SetBounds(0, sv.ScrollableWidth, now);
                 ctrl.Horiz.Snap(sv.HorizontalOffset);
             }
-        };
+        }
+
+        sv.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject src &&
+                FindAncestor<ScrollBar>(src) is { } sb &&
+                FindAncestor<ScrollViewer>(sb) == sv)
+                SnapAxisForScrollbar(sb, draggingStart: true, draggingEnd: false);
+        }), true);
+
+        sv.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject src &&
+                FindAncestor<ScrollBar>(src) is { } sb &&
+                FindAncestor<ScrollViewer>(sb) == sv)
+                SnapAxisForScrollbar(sb, draggingStart: false, draggingEnd: true);
+        }), true);
+
+        sv.AddHandler(ScrollBar.ScrollEvent, new ScrollEventHandler((_, se) =>
+        {
+            if (se.OriginalSource is ScrollBar sb && FindAncestor<ScrollViewer>(sb) == sv)
+                SnapAxisForScrollbar(sb, draggingStart: false, draggingEnd: se.ScrollEventType == ScrollEventType.EndScroll);
+        }), true);
+
+        sv.AddHandler(UIElement.PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler((_, me) =>
+        {
+            if (me.OriginalSource is DependencyObject src &&
+                FindAncestor<ScrollBar>(src) is { } sb &&
+                FindAncestor<ScrollViewer>(sb) == sv)
+                SnapAxisForScrollbar(sb, draggingStart: false, draggingEnd: false);
+        }), true);
 
         sv.Unloaded += (_, _) => ctrl.Stop();
         return ctrl;
@@ -770,7 +918,7 @@ public static class Motion
         while (d != null)
         {
             if (d is T match) return match;
-            d = VisualTreeHelper.GetParent(d);
+            d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
         }
         return null;
     }
@@ -797,10 +945,11 @@ public static class Motion
 
             me.Handled = true;
             double max = sv.ScrollableHeight;
-            double step = FrameClock.ComputeWheelStep(108.0, sv.ViewportHeight);
+            double step = FrameClock.ComputeWheelStep(120.0, sv.ViewportHeight);
             if (step <= 0) return;
 
             double now = FrameClock.RealNowMs;
+            ctrl.UserDraggingV = false;
             ctrl.Vert.Instant = IsReduced;
             ctrl.Vert.SetBounds(0, max, now);
             if (!ctrl.Vert.Moving)

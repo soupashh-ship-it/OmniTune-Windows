@@ -13,7 +13,7 @@
         Drop="OnFilesDropped"
         PreviewKeyDown="OnWindowPreviewKeyDown">
     <WindowChrome.WindowChrome>
-        <WindowChrome CaptionHeight="40" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0"/>
+        <WindowChrome CaptionHeight="40" ResizeBorderThickness="4" GlassFrameThickness="0" CornerRadius="0"/>
     </WindowChrome.WindowChrome>
 
     <Grid x:Name="RootGrid" Background="{DynamicResource BgBase}">
