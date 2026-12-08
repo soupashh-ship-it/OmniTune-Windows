@@ -67,7 +67,7 @@ public static class PayloadReader
 
             using var doc = JsonDocument.Parse(metaBytes);
             var root = doc.RootElement;
-            string version = root.TryGetProperty("version", out var vEl) ? (vEl.GetString() ?? "0.1.0") : "0.1.0";
+            string version = root.TryGetProperty("version", out var vEl) ? (vEl.GetString() ?? "0.1.5") : "0.1.5";
             long unpacked = root.TryGetProperty("unpackedSize", out var uEl) ? uEl.GetInt64() : payloadLen * 2;
 
             info = new PayloadInfo(version, unpacked, sha, payloadOffset, payloadLen);

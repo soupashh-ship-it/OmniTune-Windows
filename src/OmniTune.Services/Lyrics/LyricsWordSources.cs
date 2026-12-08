@@ -50,7 +50,7 @@ public static class LyricsWordSources
     public const string SourceUserFile = "userfile";
 
     public const int MatchToleranceSec = 3;
-    public const string LrclibUserAgent = "OmniTune/0.1.0 (https://github.com/soupashh-ship-it/OmniTune-Windows)";
+    public const string LrclibUserAgent = "OmniTune/0.1.5 (https://github.com/soupashh-ship-it/OmniTune-Windows)";
 
     private static readonly byte[] KugouKey =
         [0x40, 0x47, 0x61, 0x77, 0x5e, 0x32, 0x74, 0x47, 0x51, 0x36, 0x31, 0x2d, 0xce, 0xd2, 0x6e, 0x69];
