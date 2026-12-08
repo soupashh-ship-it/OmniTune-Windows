@@ -119,8 +119,7 @@ public static class PagesPart2
             if (activeView == "songs")
             {
                 var ctx = new PlayContext { Kind = "local", Id = "local", Name = "Local Files" };
-                for (int i = 0; i < tracks.Count; i++)
-                    contentHost.Children.Add(UiFactory.CreateTrackRow(tracks[i], i, tracks, ctx, showBpmKey: true));
+                Motion.PopulateChunked(contentHost, tracks, (tr, i) => UiFactory.CreateTrackRow(tr, i, tracks, ctx, showBpmKey: true));
             }
             else if (activeView == "albums")
             {
@@ -193,8 +192,9 @@ public static class PagesPart2
                 {
                     var dTracks = tree[curIdx].DirectTracks;
                     var ctx = new PlayContext { Kind = "local", Id = tree[curIdx].FullPath, Name = tree[curIdx].Name };
-                    for (int i = 0; i < dTracks.Count; i++)
-                        contentHost.Children.Add(UiFactory.CreateTrackRow(dTracks[i], i, dTracks, ctx, showBpmKey: true));
+                    var dirHost = new StackPanel();
+                    contentHost.Children.Add(dirHost);
+                    Motion.PopulateChunked(dirHost, dTracks, (tr, i) => UiFactory.CreateTrackRow(tr, i, dTracks, ctx, showBpmKey: true));
                 }
             }
         }
@@ -400,8 +400,9 @@ public static class PagesPart2
                 tHdr.Margin = new Thickness(0, 16, 0, 8);
                 bodyHost.Children.Add(tHdr);
                 var ctx = new PlayContext { Kind = "downloads", Id = activeFolder?.Id ?? "downloads", Name = activeFolder?.Name ?? "Downloads" };
-                for (int i = 0; i < tracks.Count; i++)
-                    bodyHost.Children.Add(UiFactory.CreateTrackRow(tracks[i], i, tracks, ctx));
+                var dlHost = new StackPanel();
+                bodyHost.Children.Add(dlHost);
+                Motion.PopulateChunked(dlHost, tracks, (tr, i) => UiFactory.CreateTrackRow(tr, i, tracks, ctx));
             }
         }
 

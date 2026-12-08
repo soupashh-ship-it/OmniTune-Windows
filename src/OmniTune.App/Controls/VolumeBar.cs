@@ -167,26 +167,34 @@ public sealed class VolumeBar : UserControl
         private readonly VolumeBar _owner;
         private bool _hover;
         private float _hoverT;
-        private long _lastTickMs;
-        private readonly DispatcherTimer _hoverTimer;
+        private double _lastFrameMs;
+        private Func<double, bool>? _frameCb;
+        private readonly SKPaint _bgPaint = new() { StrokeCap = SKStrokeCap.Round, IsAntialias = true };
+        private readonly SKPaint _fillPaint = new() { StrokeCap = SKStrokeCap.Round, IsAntialias = true };
+        private readonly SKPaint _thumbPaint = new() { IsAntialias = true };
+        private readonly SKPaint _haloPaint = new() { IsAntialias = true };
         public bool IsDragging { get; private set; }
 
         public VolumeTrack(VolumeBar owner)
         {
             _owner = owner;
             Cursor = Cursors.Hand;
-            _hoverTimer = new DispatcherTimer(DispatcherPriority.Render)
-            {
-                Interval = TimeSpan.FromMilliseconds(16)
-            };
-            _hoverTimer.Tick += OnHoverTick;
 
             MouseEnter += (_, _) => { _hover = true; _owner.UpdateReadoutBrush(); StartHoverAnim(); };
             MouseLeave += (_, _) => { _hover = false; _owner.UpdateReadoutBrush(); StartHoverAnim(); };
             MouseLeftButtonDown += OnDown;
             MouseMove += OnMove;
             MouseLeftButtonUp += OnUp;
-            Unloaded += (_, _) => _hoverTimer.Stop();
+            Unloaded += (_, _) => StopHoverAnim();
+        }
+
+        private void StopHoverAnim()
+        {
+            if (_frameCb != null)
+            {
+                FrameClock.Unsubscribe(_frameCb);
+                _frameCb = null;
+            }
         }
 
         private void StartHoverAnim()
@@ -195,22 +203,22 @@ public sealed class VolumeBar : UserControl
             if (Motion.IsReduced)
             {
                 _hoverT = target;
-                _hoverTimer.Stop();
+                StopHoverAnim();
                 InvalidateVisual();
                 return;
             }
-            if (!_hoverTimer.IsEnabled)
+            if (_frameCb == null)
             {
-                _lastTickMs = Environment.TickCount64;
-                _hoverTimer.Start();
+                _lastFrameMs = FrameClock.RealNowMs;
+                _frameCb = OnHoverFrame;
+                FrameClock.Subscribe(_frameCb);
             }
         }
 
-        private void OnHoverTick(object? sender, EventArgs e)
+        private bool OnHoverFrame(double nowMs)
         {
-            long now = Environment.TickCount64;
-            float dt = Math.Clamp((now - _lastTickMs) / 1000f, 0.004f, 0.05f);
-            _lastTickMs = now;
+            float dt = Math.Clamp((float)((nowMs - _lastFrameMs) * 0.001), 0.002f, 0.05f);
+            _lastFrameMs = nowMs;
 
             float target = (_hover || IsDragging) ? 1f : 0f;
             float step = dt / 0.12f;
@@ -219,7 +227,12 @@ public sealed class VolumeBar : UserControl
 
             InvalidateVisual();
             if (Math.Abs(_hoverT - target) <= 0.004f)
-                _hoverTimer.Stop();
+            {
+                _hoverT = target;
+                _frameCb = null;
+                return false;
+            }
+            return true;
         }
 
         private float FracFromX(double x)
@@ -275,57 +288,36 @@ public sealed class VolumeBar : UserControl
             float frac = Math.Clamp(_owner.Value, 0f, 1f);
             float fillEnd = padX + frac * trackW;
 
-            // Background track
-            using var bgPaint = new SKPaint
-            {
-                Color = new SKColor(p.FgPrimary.R, p.FgPrimary.G, p.FgPrimary.B, 42),
-                StrokeWidth = trackH,
-                StrokeCap = SKStrokeCap.Round,
-                IsAntialias = true
-            };
-            canvas.DrawLine(padX, cy, padX + trackW, cy, bgPaint);
+            _bgPaint.Color = new SKColor(p.FgPrimary.R, p.FgPrimary.G, p.FgPrimary.B, 42);
+            _bgPaint.StrokeWidth = trackH;
+            canvas.DrawLine(padX, cy, padX + trackW, cy, _bgPaint);
 
-            // Active fill
             var activeColor = _owner.Muted
                 ? new SKColor(p.FgTertiary.R, p.FgTertiary.G, p.FgTertiary.B, 255)
                 : new SKColor(acc.Base.R, acc.Base.G, acc.Base.B, 255);
 
             if (fillEnd > padX + 0.5f)
             {
-                using var fillPaint = new SKPaint
-                {
-                    Color = activeColor,
-                    StrokeWidth = trackH,
-                    StrokeCap = SKStrokeCap.Round,
-                    IsAntialias = true
-                };
-                canvas.DrawLine(padX, cy, fillEnd, cy, fillPaint);
+                _fillPaint.Color = activeColor;
+                _fillPaint.StrokeWidth = trackH;
+                canvas.DrawLine(padX, cy, fillEnd, cy, _fillPaint);
             }
 
-            // Signature thumb matching WaveSeekBar with animated halo
-            using var thumbPaint = new SKPaint
-            {
-                Color = activeColor,
-                IsAntialias = true
-            };
+            _thumbPaint.Color = activeColor;
             if (ht > 0.05f)
             {
-                using var haloPaint = new SKPaint
-                {
-                    Color = new SKColor(activeColor.Red, activeColor.Green, activeColor.Blue, (byte)(46 * ht)),
-                    IsAntialias = true
-                };
-                canvas.DrawCircle(fillEnd, cy, 4f + 4f * ht, haloPaint);
+                _haloPaint.Color = new SKColor(activeColor.Red, activeColor.Green, activeColor.Blue, (byte)(46 * ht));
+                canvas.DrawCircle(fillEnd, cy, 4f + 4f * ht, _haloPaint);
             }
             if (ht > 0.55f)
             {
-                canvas.DrawCircle(fillEnd, cy, 3.6f + 1.4f * ht, thumbPaint);
+                canvas.DrawCircle(fillEnd, cy, 3.6f + 1.4f * ht, _thumbPaint);
             }
             else
             {
                 float pillW = 3f + 2f * ht;
                 float pillH = 11f - 1.5f * ht;
-                canvas.DrawRoundRect(fillEnd - pillW * 0.5f, cy - pillH * 0.5f, pillW, pillH, pillW * 0.5f, pillW * 0.5f, thumbPaint);
+                canvas.DrawRoundRect(fillEnd - pillW * 0.5f, cy - pillH * 0.5f, pillW, pillH, pillW * 0.5f, pillW * 0.5f, _thumbPaint);
             }
         }
     }

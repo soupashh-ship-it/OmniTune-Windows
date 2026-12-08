@@ -33,6 +33,39 @@ public static class UiBind
         return b;
     }
 
+    public static WpfBorder ClipRounded(this WpfBorder b, bool isCircle = false)
+    {
+        b.ClipToBounds = true;
+        void UpdateClip()
+        {
+            double w = b.ActualWidth;
+            double h = b.ActualHeight;
+            if (w <= 0) w = b.Width;
+            if (h <= 0) h = b.Height;
+            if (double.IsNaN(w) || double.IsNaN(h) || w <= 0 || h <= 0) return;
+
+            if (isCircle)
+            {
+                b.Clip = new EllipseGeometry(new Point(w * 0.5, h * 0.5), w * 0.5, h * 0.5);
+            }
+            else
+            {
+                double r = b.CornerRadius.TopLeft;
+                b.Clip = r > 0.2
+                    ? new RectangleGeometry(new Rect(0, 0, w, h), r, r)
+                    : null;
+            }
+        }
+
+        b.SizeChanged += (_, _) => UpdateClip();
+        b.Loaded += (_, _) => UpdateClip();
+        void OnThemeSync() => b.Dispatcher.InvokeAsync(UpdateClip);
+        b.Loaded += (_, _) => ThemeManager.Instance.OnThemeChanged += OnThemeSync;
+        b.Unloaded += (_, _) => ThemeManager.Instance.OnThemeChanged -= OnThemeSync;
+        UpdateClip();
+        return b;
+    }
+
     public static T Fg<T>(this T el, string key) where T : FrameworkElement
     {
         if (el is TextBlock) el.SetResourceReference(TextBlock.ForegroundProperty, key);

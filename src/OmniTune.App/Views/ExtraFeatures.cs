@@ -13,6 +13,7 @@ using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
 using NAudio.Wave;
 using OmniTune.App.Controls;
+using OmniTune.App.Services;
 using OmniTune.App.Theme;
 using OmniTune.Audio;
 using OmniTune.Core;
@@ -347,10 +348,7 @@ public static class ExtraFeatures
 
             string? cover = cachedTrack?.Album.Images.FirstOrDefault()?.Url;
             if (string.IsNullOrEmpty(cover)) cover = song.CoverUrl;
-            if (!string.IsNullOrEmpty(cover) && Uri.TryCreate(cover, UriKind.Absolute, out var uri))
-                coverImg.Source = new BitmapImage(uri);
-            else
-                coverImg.Source = null;
+            ImageLoader.SetImage(coverImg, cover, 240);
 
             SyncResultButtons();
             if (resolvedTrack == null) _ = ResolveMatchedTrackAsync(song, resolveAndSave);
@@ -389,8 +387,12 @@ public static class ExtraFeatures
                 var dp = new DockPanel();
                 var artUrl = entry.Track?.Album.Images.FirstOrDefault()?.Url ?? entry.Song.CoverUrl;
                 var thumb = new Border { Width = 36, Height = 36, CornerRadius = new CornerRadius(4), Background = B("BgSunken"), ClipToBounds = true, Margin = new Thickness(0, 0, 12, 0) };
-                if (!string.IsNullOrEmpty(artUrl) && Uri.TryCreate(artUrl, UriKind.Absolute, out var u))
-                    thumb.Child = new Image { Source = new BitmapImage(u), Stretch = Stretch.UniformToFill };
+                if (!string.IsNullOrEmpty(artUrl))
+                {
+                    var img = new Image { Stretch = Stretch.UniformToFill };
+                    ImageLoader.SetImage(img, artUrl, 80);
+                    thumb.Child = img;
+                }
                 DockPanel.SetDock(thumb, Dock.Left);
                 dp.Children.Add(thumb);
 

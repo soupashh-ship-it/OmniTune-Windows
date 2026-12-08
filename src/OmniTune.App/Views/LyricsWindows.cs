@@ -85,6 +85,12 @@ public static class LyricsUi
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = tAlign
         };
+        double anchorX = centeredByDefault || line.Voice == LyricVoice.Both ? 0.5
+            : line.Voice == LyricVoice.Two ? 1.0 : 0.0;
+        var (tbSc, _, _) = Motion.EnsureTransforms(mainTb, centerOrigin: false);
+        mainTb.RenderTransformOrigin = new Point(anchorX, 0.5);
+        tbSc.ScaleX = tbSc.ScaleY = 1.0;
+        sp.Opacity = 0.55;
 
         if (wordSynced && line.Words.Count > 0)
         {
@@ -142,13 +148,16 @@ public static class LyricsUi
         return sp;
     }
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<StackPanel, int[]> LyricStateMap = new();
+
     public static int UpdateLyricsHighlight(
         StackPanel container,
         LyricsData lyr,
         long clockMs,
         double activeFontSize,
         double inactiveFontSize,
-        ref int lastScrolledIndex)
+        ref int lastScrolledIndex,
+        ScrollViewer? scroller = null)
     {
         if (!lyr.Synced || container.Children.Count == 0) return -1;
         int activeIdx = -1;
@@ -158,10 +167,20 @@ public static class LyricsUi
             else break;
         }
 
+        var st = LyricStateMap.GetValue(container, _ => [-99]);
+        bool lineChanged = st[0] != activeIdx;
+        if (lineChanged) st[0] = activeIdx;
+
+        // Avoid Word-Timing inner-loop unless word synced or line transitioned
+        if (!lineChanged && !lyr.HasWordTiming)
+            return activeIdx;
+
         var fgPrimary = ResBrush("FgPrimary");
         var fgSecondary = ResBrush("FgSecondary");
         var fgTertiary = ResBrush("FgTertiary");
         var accent = ResBrush("AccentBase");
+
+        double activeScale = Math.Clamp(activeFontSize / Math.Max(12.0, inactiveFontSize), 1.0, 1.24);
 
         for (int i = 0; i < container.Children.Count && i < lyr.Lines.Count; i++)
         {
@@ -169,18 +188,30 @@ public static class LyricsUi
             bool isActive = i == activeIdx;
             bool isPast = i < activeIdx;
 
-            tb.FontWeight = isActive ? FontWeights.ExtraBold : FontWeights.Medium;
-            double targetSize = isActive ? activeFontSize : inactiveFontSize;
-            if (Math.Abs(tb.FontSize - targetSize) > 0.2)
+            if (lineChanged)
             {
+                tb.FontWeight = isActive ? FontWeights.ExtraBold : FontWeights.Medium;
+                double targetScale = isActive ? activeScale : 1.0;
+                double targetOpacity = isActive ? 1.0 : (isPast ? 0.52 : 0.62);
+                var (tbSc, _, _) = Motion.EnsureTransforms(tb, centerOrigin: false);
+
                 if (Motion.IsReduced)
                 {
-                    tb.BeginAnimation(TextBlock.FontSizeProperty, null);
-                    tb.FontSize = targetSize;
+                    tbSc.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                    tbSc.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    sp.BeginAnimation(UIElement.OpacityProperty, null);
+                    tbSc.ScaleX = tbSc.ScaleY = targetScale;
+                    sp.Opacity = targetOpacity;
                 }
                 else
                 {
-                    Motion.AnimateProperty(tb, TextBlock.FontSizeProperty, targetSize, Motion.MediumMs, MotionEase.Standard);
+                    if (Math.Abs(tbSc.ScaleX - targetScale) > 0.005)
+                    {
+                        Motion.AnimateProperty(tbSc, ScaleTransform.ScaleXProperty, targetScale, Motion.MediumMs, MotionEase.Standard);
+                        Motion.AnimateProperty(tbSc, ScaleTransform.ScaleYProperty, targetScale, Motion.MediumMs, MotionEase.Standard);
+                    }
+                    if (Math.Abs(sp.Opacity - targetOpacity) > 0.01)
+                        Motion.AnimateOpacity(sp, targetOpacity, Motion.MediumMs, MotionEase.Standard);
                 }
             }
 
@@ -196,7 +227,7 @@ public static class LyricsUi
                     }
                 }
             }
-            else
+            else if (lineChanged)
             {
                 var lineColor = isActive ? fgPrimary : isPast ? fgSecondary : fgTertiary;
                 tb.Foreground = lineColor;
@@ -207,7 +238,20 @@ public static class LyricsUi
             if (isActive && activeIdx != lastScrolledIndex)
             {
                 lastScrolledIndex = activeIdx;
-                sp.BringIntoView();
+                if (scroller != null && sp.IsLoaded && scroller.ViewportHeight > 20)
+                {
+                    try
+                    {
+                        double relY = sp.TransformToAncestor(scroller).Transform(new Point(0, 0)).Y;
+                        double targetY = scroller.VerticalOffset + relY - Math.Max(40.0, scroller.ViewportHeight * 0.36) + sp.ActualHeight * 0.5;
+                        Motion.GlideTo(scroller, targetY, ScrollFeel.Follow);
+                    }
+                    catch { sp.BringIntoView(); }
+                }
+                else
+                {
+                    sp.BringIntoView();
+                }
             }
         }
         return activeIdx;
@@ -1061,7 +1105,7 @@ public static class LyricsUi
         layout.Children.Add(topHud);
 
         var linesStack = new StackPanel { MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 24, 0, 80) };
-        var scroll = new ScrollViewer { Content = linesStack, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
+        var scroll = new ScrollViewer { Content = linesStack, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden }.EnableSmoothScroll();
         Grid.SetRow(scroll, 1);
         layout.Children.Add(scroll);
         root.Children.Add(layout);
@@ -1101,7 +1145,7 @@ public static class LyricsUi
                     isDuet,
                     lyr.HasWordTiming,
                     trLine,
-                    34,
+                    30,
                     !isDuet,
                     () => SeekToLyricsTime(lyr, line.TimeMs)));
             }
@@ -1140,26 +1184,42 @@ public static class LyricsUi
         };
         closeBtn.Click += (_, _) => win.Close();
 
-        DateTime lastMouseMove = DateTime.UtcNow;
-        win.MouseMove += (_, _) => { lastMouseMove = DateTime.UtcNow; topHud.Opacity = 1.0; };
+        double lastMouseMoveMs = FrameClock.RealNowMs;
+        bool hudDimmed = false;
+        win.MouseMove += (_, _) =>
+        {
+            lastMouseMoveMs = FrameClock.RealNowMs;
+            if (hudDimmed)
+            {
+                hudDimmed = false;
+                Motion.AnimateOpacity(topHud, 1.0, Motion.FastMs, MotionEase.Decelerate);
+            }
+        };
         win.KeyDown += (_, e) => { if (e.Key is Key.Escape or Key.F11) win.Close(); };
 
-        var tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
-        tick.Tick += (_, _) =>
+        bool closed = false;
+        Func<double, bool> frameTick = nowMs =>
         {
+            if (closed) return false;
             var curTr = AppController.Current.Player.CurrentTrack;
             var lyr = AppController.Current.ActiveLyrics;
             if (lyr != null)
-                UpdateLyricsHighlight(linesStack, lyr, CurrentLyricsClockMs(curTr, lyr), 44, 30, ref lastScrollIdx);
-            if ((DateTime.UtcNow - lastMouseMove).TotalSeconds > 2.5) topHud.Opacity = 0.08;
+                UpdateLyricsHighlight(linesStack, lyr, CurrentLyricsClockMs(curTr, lyr), 40, 30, ref lastScrollIdx, scroll);
+            if (!hudDimmed && nowMs - lastMouseMoveMs > 2500.0)
+            {
+                hudDimmed = true;
+                Motion.AnimateOpacity(topHud, 0.08, Motion.SlowMs, MotionEase.Standard);
+            }
+            return true;
         };
-        tick.Start();
+        FrameClock.Subscribe(frameTick);
 
         Action onUpdated = () => win.Dispatcher.InvokeAsync(RebuildLines);
         AppController.Current.OnLyricsUpdated += onUpdated;
         win.Closed += (_, _) =>
         {
-            tick.Stop();
+            closed = true;
+            FrameClock.Unsubscribe(frameTick);
             AppController.Current.OnLyricsUpdated -= onUpdated;
             _fullscreenWin = null;
         };

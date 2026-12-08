@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using OmniTune.App.Controls;
+using OmniTune.App.Services;
 using OmniTune.App.Theme;
 using OmniTune.Audio;
 using OmniTune.Core;
@@ -38,25 +39,8 @@ public static class UiFactory
         FontWeight = FontWeights.Bold
     }.Font("FontDisplay").Fg("FgPrimary");
 
-    public static Image LoadArt(IReadOnlyList<MediaImage>? images, int minW = 250)
-    {
-        var img = new Image { Stretch = Stretch.UniformToFill };
-        var picked = MediaImage.Pick(images, minW);
-        if (picked != null && !string.IsNullOrEmpty(picked.Url))
-        {
-            try
-            {
-                var bi = new BitmapImage();
-                bi.BeginInit();
-                bi.UriSource = new Uri(picked.Url, UriKind.RelativeOrAbsolute);
-                bi.DecodePixelWidth = Math.Min(minW, 500);
-                bi.EndInit();
-                img.Source = bi;
-            }
-            catch { }
-        }
-        return img;
-    }
+    public static Image LoadArt(IReadOnlyList<MediaImage>? images, int minW = 250) =>
+        ImageLoader.CreateImage(images, minW, Stretch.UniformToFill);
 
     private static void AttachCardMotionAndPlay(
         Border card,
@@ -157,6 +141,9 @@ public static class UiFactory
         }.Bg("BgRaised");
         if (isArtist) artBorder.CornerRadius = new CornerRadius(9999);
         else artBorder.Radius("RadiusArt");
+        artBorder.ClipRounded(isArtist);
+        if (item.Kind is CardKind.Album or CardKind.Playlist or CardKind.Artist && !string.IsNullOrEmpty(item.Id))
+            PageMotion.MatchReverseTarget(artBorder, PageMotion.CoverKey(item.Kind, item.Id), isArtist);
         artWrap.Children.Add(artBorder);
 
         var edgeRing = new Border
@@ -246,12 +233,19 @@ public static class UiFactory
                     AppController.Current.Player.StopPreview();
                     return;
                 }
+                if (item.Kind is CardKind.Album or CardKind.Playlist or CardKind.Artist && !string.IsNullOrEmpty(item.Id))
+                    PageMotion.ArmCover(artBorder, PageMotion.CoverKey(item.Kind, item.Id), isArtist);
                 onClick?.Invoke(item);
             };
         }
         else
         {
-            card.MouseLeftButtonUp += (_, _) => onClick?.Invoke(item);
+            card.MouseLeftButtonUp += (_, _) =>
+            {
+                if (item.Kind is CardKind.Album or CardKind.Playlist or CardKind.Artist && !string.IsNullOrEmpty(item.Id))
+                    PageMotion.ArmCover(artBorder, PageMotion.CoverKey(item.Kind, item.Id), isArtist);
+                onClick?.Invoke(item);
+            };
         }
 
         // Right-click ContextMenu
@@ -329,6 +323,7 @@ public static class UiFactory
         }.Bg("BgRaised");
         if (item.Kind == CardKind.Artist) art.CornerRadius = new CornerRadius(20);
         else art.Radius("RadiusArt");
+        art.ClipRounded(item.Kind == CardKind.Artist);
         DockPanel.SetDock(art, Dock.Left);
         dp.Children.Add(art);
 
@@ -356,7 +351,12 @@ public static class UiFactory
 
         row.MouseEnter += (_, _) => Motion.AnimateOpacity(hoverBg, 1.0, Motion.FastMs, MotionEase.Decelerate);
         row.MouseLeave += (_, _) => Motion.AnimateOpacity(hoverBg, 0.0, Motion.FastMs, MotionEase.Standard);
-        row.MouseLeftButtonUp += (_, _) => onClick?.Invoke(item);
+        row.MouseLeftButtonUp += (_, _) =>
+        {
+            if (item.Kind is CardKind.Album or CardKind.Playlist or CardKind.Artist && !string.IsNullOrEmpty(item.Id))
+                PageMotion.ArmCover(art, PageMotion.CoverKey(item.Kind, item.Id), item.Kind == CardKind.Artist);
+            onClick?.Invoke(item);
+        };
         return row;
     }
 
@@ -410,7 +410,7 @@ public static class UiFactory
             Height = compact ? 32 : 40,
             ClipToBounds = true,
             Child = LoadArt(track.Album.Images, 120)
-        }.Bg("BgRaised").Radius("RadiusArt");
+        }.Bg("BgRaised").Radius("RadiusArt").ClipRounded(false);
         Grid.SetColumn(art, 1);
         grid.Children.Add(art);
 
@@ -616,7 +616,20 @@ public static class UiFactory
             AppController.Current.Player.PlayContext(contextList, index, playContext);
         };
 
-        row.ContextMenu = BuildTrackContextMenu(track);
+        // Lazily populate rich context menu only when user right-clicks (zero overhead on load)
+        var lazyMenu = new ContextMenu();
+        row.ContextMenu = lazyMenu;
+        row.ContextMenuOpening += (_, _) =>
+        {
+            if (lazyMenu.Items.Count == 0)
+            {
+                var built = BuildTrackContextMenu(track);
+                var items = new List<object>();
+                foreach (var it in built.Items) items.Add(it);
+                built.Items.Clear();
+                foreach (var it in items) lazyMenu.Items.Add(it);
+            }
+        };
         return row;
     }
 
@@ -725,7 +738,7 @@ public static class UiFactory
         Action onPlayAll, Action? onSmartReorder = null, Action? onExport = null,
         Action? onEnhance = null, bool isEnhanced = false,
         Action? onOfflineSync = null, bool isOfflineSynced = false,
-        Action? onRadio = null)
+        Action? onRadio = null, string? coverFlightKey = null)
     {
         var wrap = new Border
         {
@@ -744,7 +757,39 @@ public static class UiFactory
             Height = 232,
             ClipToBounds = true,
             Child = LoadArt(cover, 500)
-        }.Bg("BgRaised").Radius("RadiusArt");
+        }.Bg("BgRaised").Radius("RadiusArt").ClipRounded(false);
+        if (!string.IsNullOrEmpty(coverFlightKey))
+            PageMotion.RegisterTarget(coverBox, coverFlightKey, isCircle: false);
+
+        var (_, _, coverParallax) = Motion.EnsureTransforms(coverBox);
+        ScrollViewer? hookedSv = null;
+        void OnHeaderScroll(object? s, ScrollChangedEventArgs _)
+        {
+            if (hookedSv == null) return;
+            double off = Math.Max(0.0, hookedSv.VerticalOffset);
+            coverParallax.Y = Math.Min(34.0, off * 0.24);
+            coverBox.Opacity = 1.0 - Math.Clamp(off / 260.0, 0.0, 0.45);
+        }
+        wrap.Loaded += (_, _) =>
+        {
+            DependencyObject? cur = wrap;
+            while (cur != null && cur is not ScrollViewer)
+                cur = VisualTreeHelper.GetParent(cur);
+            if (cur is ScrollViewer sv && hookedSv == null)
+            {
+                hookedSv = sv;
+                hookedSv.ScrollChanged += OnHeaderScroll;
+            }
+        };
+        wrap.Unloaded += (_, _) =>
+        {
+            if (hookedSv != null)
+            {
+                hookedSv.ScrollChanged -= OnHeaderScroll;
+                hookedSv = null;
+            }
+        };
+
         Grid.SetColumn(coverBox, 0);
         grid.Children.Add(coverBox);
 
@@ -1004,11 +1049,24 @@ public static class UiFactory
         bool shelfHovered = false;
         double lastLeftOpacity = -1;
         double lastRightOpacity = -1;
-        double animStart = 0;
-        double animTarget = 0;
-        long animStartTick = 0;
-        const double animDurationMs = 280.0;
-        bool animating = false;
+        int lastMaskState = -1;
+
+        static LinearGradientBrush CreateEdgeMask(bool left, bool right)
+        {
+            var stops = new GradientStopCollection
+            {
+                new GradientStop(Color.FromArgb((byte)(left ? 0 : 255), 0, 0, 0), 0.0),
+                new GradientStop(Colors.Black, left ? 0.045 : 0.0),
+                new GradientStop(Colors.Black, right ? 0.955 : 1.0),
+                new GradientStop(Color.FromArgb((byte)(right ? 0 : 255), 0, 0, 0), 1.0)
+            };
+            var b = new LinearGradientBrush(stops, new Point(0, 0.5), new Point(1, 0.5));
+            b.Freeze();
+            return b;
+        }
+        var maskLeft = CreateEdgeMask(true, false);
+        var maskRight = CreateEdgeMask(false, true);
+        var maskBoth = CreateEdgeMask(true, true);
 
         void AnimateButtonOpacity(Border btn, double toOpacity, bool interactive, ref double lastOpacity)
         {
@@ -1031,56 +1089,19 @@ public static class UiFactory
             AnimateButtonOpacity(leftArrow, leftTarget, canLeft, ref lastLeftOpacity);
             AnimateButtonOpacity(rightArrow, rightTarget, canRight, ref lastRightOpacity);
 
-            if ((!canLeft && !canRight) || vw <= 48)
+            int nextMask = (vw <= 48 || (!canLeft && !canRight)) ? 0
+                : (canLeft && canRight) ? 3
+                : canLeft ? 1 : 2;
+            if (nextMask != lastMaskState)
             {
-                sv.OpacityMask = null;
-                return;
-            }
-
-            double edge = Math.Min(0.08, 28.0 / vw);
-            var stops = new GradientStopCollection
-            {
-                new GradientStop(Color.FromArgb((byte)(canLeft ? 0 : 255), 0, 0, 0), 0.0),
-                new GradientStop(Colors.Black, canLeft ? edge : 0.0),
-                new GradientStop(Colors.Black, canRight ? 1.0 - edge : 1.0),
-                new GradientStop(Color.FromArgb((byte)(canRight ? 0 : 255), 0, 0, 0), 1.0)
-            };
-            sv.OpacityMask = new LinearGradientBrush(stops, new Point(0, 0.5), new Point(1, 0.5));
-        }
-
-        var glideTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
-        glideTimer.Tick += (_, _) =>
-        {
-            double elapsed = (Environment.TickCount64 - animStartTick) / animDurationMs;
-            if (elapsed >= 1.0)
-            {
-                glideTimer.Stop();
-                animating = false;
-                sv.ScrollToHorizontalOffset(animTarget);
-                return;
-            }
-            double eased = 1.0 - Math.Pow(1.0 - elapsed, 3);
-            sv.ScrollToHorizontalOffset(animStart + (animTarget - animStart) * eased);
-        };
-
-        void GlideTo(double target)
-        {
-            double max = sv.ScrollableWidth;
-            if (max <= 0) return;
-            if (Motion.IsReduced)
-            {
-                glideTimer.Stop();
-                animating = false;
-                sv.ScrollToHorizontalOffset(Math.Clamp(target, 0.0, max));
-                return;
-            }
-            animStart = sv.HorizontalOffset;
-            animTarget = Math.Clamp(target, 0.0, max);
-            animStartTick = Environment.TickCount64;
-            if (!animating)
-            {
-                animating = true;
-                glideTimer.Start();
+                lastMaskState = nextMask;
+                sv.OpacityMask = nextMask switch
+                {
+                    1 => maskLeft,
+                    2 => maskRight,
+                    3 => maskBoth,
+                    _ => null
+                };
             }
         }
 
@@ -1089,9 +1110,9 @@ public static class UiFactory
             const double cardStep = 190.0;
             double viewW = sv.ViewportWidth > 0 ? sv.ViewportWidth : 800.0;
             int cols = Math.Max(1, (int)Math.Floor((viewW + 14.0) / cardStep));
-            double basePos = animating ? animTarget : sv.HorizontalOffset;
+            double basePos = Motion.CurrentHorizontalTarget(sv);
             double next = Math.Round(basePos / cardStep + dir * cols) * cardStep;
-            GlideTo(next);
+            Motion.GlideHorizontalTo(sv, next, ScrollFeel.Glide);
         }
 
         void SetupArrowInteraction(Border btn, int dir)
@@ -1122,15 +1143,13 @@ public static class UiFactory
         sv.ScrollChanged += (_, _) => UpdateArrowsAndFade();
         sv.SizeChanged += (_, _) => UpdateArrowsAndFade();
         sv.Loaded += (_, _) => UpdateArrowsAndFade();
-        sv.Unloaded += (_, _) => glideTimer.Stop();
 
         sv.PreviewMouseWheel += (sender, e) =>
         {
             if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
             {
                 e.Handled = true;
-                double basePos = animating ? animTarget : sv.HorizontalOffset;
-                GlideTo(basePos - e.Delta * 1.4);
+                Motion.WheelHorizontal(sv, e.Delta);
                 return;
             }
             e.Handled = true;

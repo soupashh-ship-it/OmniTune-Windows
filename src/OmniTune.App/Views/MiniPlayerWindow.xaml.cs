@@ -2,8 +2,8 @@ using System;
 using System.Linq;
 using System.Windows;
 using System.Windows.Input;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using OmniTune.App.Services;
 using OmniTune.Audio;
 using OmniTune.Core;
 using OmniTune.Core.Models;
@@ -13,6 +13,7 @@ namespace OmniTune.App.Views;
 public partial class MiniPlayerWindow : Window
 {
     private readonly DispatcherTimer _tick;
+    private string? _lastCoverUrl;
     public event Action? OnExpandRequested;
     public Action<string>? OnShortcutAction { get; set; }
 
@@ -94,10 +95,12 @@ public partial class MiniPlayerWindow : Window
             SeekBar.SetPlaying(p.Status == PlaybackStatus.Playing);
 
             var img = MediaImage.Pick(t?.Album.Images, 250);
-            if (img != null && Uri.TryCreate(img.Url, UriKind.RelativeOrAbsolute, out var uri))
-                CoverImg.Source = new BitmapImage(uri);
-            else
-                CoverImg.Source = null;
+            var url = img?.Url;
+            if (!string.Equals(url, _lastCoverUrl, StringComparison.Ordinal))
+            {
+                _lastCoverUrl = url;
+                ImageLoader.SetImage(CoverImg, url, 240, keepPreviousWhileLoading: true);
+            }
         });
     }
 

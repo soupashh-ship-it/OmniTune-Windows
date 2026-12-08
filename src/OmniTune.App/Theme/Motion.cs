@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -20,9 +22,190 @@ public enum MotionEase
     Linear
 }
 
+public enum ScrollFeel
+{
+    Wheel,      // Notched wheel (~180ms glide + spin acceleration)
+    Precision,  // Touchpad / high-resolution wheel (1:1 low-lag smoothing)
+    Glide,      // Keyboard / page arrow clicks (~250ms)
+    Follow      // Lyrics active-line centering (~420ms)
+}
+
 /// <summary>
-/// Centralized ShadeTube-matched motion tokens, splines, micro-interactions, and smooth wheel physics.
-/// All durations collapse to 0 ms when ReduceMotion or Windows animation effects are disabled.
+/// Closed-form critically damped spring physics (matching ShadeTube ui/ScrollPhysics) evaluated
+/// identically across 60 Hz, 120 Hz, 144 Hz, 240 Hz, or uneven displays.
+/// </summary>
+public sealed class ScrollPhysics
+{
+    public double WheelOmega = 27.0;
+    public double PrecisionOmega = 120.0;
+    public double GlideOmega = 22.0;
+    public double FollowOmega = 11.0;
+
+    public double AccelWindowMs = 80.0;
+    public double AccelPerNotch = 0.12;
+    public double MaxAccel = 2.5;
+    public int FreeNotches = 3;
+    public double PrecisionHoldMs = 400.0;
+    public double SettleDistance = 0.2;
+    public double SettleVelocity = 12.0;
+
+    private double _x, _v, _t;
+    private double _omega = 27.0;
+    private double _baseMs;
+    private double _lo = -1e12, _hi = 1e12;
+    private bool _moving;
+    private ScrollFeel _feel = ScrollFeel.Wheel;
+
+    private double _lastNotchAt = -1e12;
+    private double _precisionUntil = -1e12;
+    private int _lastDir;
+    private double _streak;
+
+    public double Position => _x;
+    public double Target => _t;
+    public double Velocity => _v;
+    public bool Moving => _moving;
+    public bool Instant { get; set; }
+
+    private double OmegaFor(ScrollFeel feel) => feel switch
+    {
+        ScrollFeel.Wheel => WheelOmega,
+        ScrollFeel.Precision => PrecisionOmega,
+        ScrollFeel.Follow => FollowOmega,
+        _ => GlideOmega
+    };
+
+    private double CurrentAccel()
+    {
+        double over = Math.Max(0.0, _streak - FreeNotches);
+        return Math.Min(MaxAccel, 1.0 + AccelPerNotch * over);
+    }
+
+    private void SettleCheck()
+    {
+        if (Math.Abs(_x - _t) <= SettleDistance && Math.Abs(_v) <= SettleVelocity)
+        {
+            _x = _t;
+            _v = 0.0;
+            _moving = false;
+        }
+        else
+        {
+            _moving = true;
+        }
+    }
+
+    public void Advance(double nowMs)
+    {
+        if (!_moving)
+        {
+            _baseMs = Math.Max(_baseMs, nowMs);
+            return;
+        }
+        if (nowMs <= _baseMs) return;
+
+        double dt = (nowMs - _baseMs) * 0.001;
+        _baseMs = nowMs;
+
+        // Exact solution: e(t) = (e0 + (v0 + w*e0)*t) * e^(-w*t)
+        double w = _omega;
+        double e0 = _x - _t;
+        double c = _v + w * e0;
+        double k = Math.Exp(-w * dt);
+        _x = _t + (e0 + c * dt) * k;
+        _v = (_v - w * c * dt) * k;
+
+        if (_x < _lo)
+        {
+            _x = _lo;
+            _v = 0.0;
+        }
+        else if (_x > _hi)
+        {
+            _x = _hi;
+            _v = 0.0;
+        }
+        SettleCheck();
+    }
+
+    public void SetBounds(double lo, double hi, double nowMs)
+    {
+        if (hi < lo) hi = lo;
+        if (Math.Abs(lo - _lo) < 1e-6 && Math.Abs(hi - _hi) < 1e-6) return;
+        Advance(nowMs);
+        _lo = lo;
+        _hi = hi;
+        if (_x < _lo || _x > _hi)
+        {
+            _x = Math.Clamp(_x, _lo, _hi);
+            _v = 0.0;
+        }
+        _t = Math.Clamp(_t, _lo, _hi);
+        if (_moving || Math.Abs(_x - _t) > 1e-4)
+            SettleCheck();
+    }
+
+    private void Retarget(double target, double omega, ScrollFeel feel, double nowMs)
+    {
+        Advance(nowMs);
+        _t = Math.Clamp(target, _lo, _hi);
+        _omega = omega;
+        _feel = feel;
+        if (Instant)
+        {
+            _x = _t;
+            _v = 0.0;
+            _moving = false;
+            return;
+        }
+        SettleCheck();
+    }
+
+    public bool Wheel(double notches, double stepDip, double nowMs)
+    {
+        if (notches == 0.0 || stepDip <= 0.0) return false;
+        Advance(nowMs);
+
+        bool fractional = Math.Abs(notches - Math.Round(notches)) > 1e-3;
+        bool precise = fractional || nowMs < _precisionUntil;
+        double delta = -notches * stepDip;
+        double before = _t;
+
+        if (precise)
+        {
+            _precisionUntil = nowMs + PrecisionHoldMs;
+            _lastDir = 0;
+            _streak = 0;
+            Retarget(_t + delta, PrecisionOmega, ScrollFeel.Precision, nowMs);
+            return Math.Abs(_t - before) > 1e-6;
+        }
+
+        int dir = delta > 0 ? 1 : -1;
+        bool reversing = (_t - _x) * dir < -0.5;
+        if (!(dir == _lastDir && !reversing && nowMs - _lastNotchAt <= AccelWindowMs))
+            _streak = 0;
+
+        double factor = CurrentAccel();
+        _streak += Math.Abs(Math.Round(notches));
+        _lastDir = dir;
+        _lastNotchAt = nowMs;
+        Retarget((reversing ? _x : _t) + delta * factor, WheelOmega, ScrollFeel.Wheel, nowMs);
+        return Math.Abs(_t - before) > 1e-6;
+    }
+
+    public void GlideTo(double y, ScrollFeel feel, double nowMs) => Retarget(y, OmegaFor(feel), feel, nowMs);
+
+    public void Snap(double y)
+    {
+        _x = _t = Math.Clamp(y, _lo, _hi);
+        _v = 0.0;
+        _moving = false;
+    }
+}
+
+/// <summary>
+/// Centralized ShadeTube-matched motion tokens, splines, high-refresh animations, VSync spring scrolling,
+/// GPU BitmapCache compositor gates, and frame-budgeted UI hydration.
 /// </summary>
 public static class Motion
 {
@@ -82,6 +265,39 @@ public static class Motion
         return (sc, rt, tr);
     }
 
+    // ---- GPU Cache Gate (Hardware BitmapCache during slide/zoom transitions only) --------------------
+
+    private sealed class GpuCacheTicket
+    {
+        public int Refs;
+        public CacheMode? PriorMode;
+        public readonly BitmapCache Cache = new() { RenderAtScale = 1.0, EnableClearType = true };
+    }
+
+    private static readonly ConditionalWeakTable<UIElement, GpuCacheTicket> GpuCaches = new();
+
+    public static void AcquireGpuCache(UIElement el)
+    {
+        var tk = GpuCaches.GetOrCreateValue(el);
+        if (tk.Refs == 0)
+        {
+            tk.PriorMode = el.CacheMode;
+            if (el.CacheMode == null)
+                el.CacheMode = tk.Cache;
+        }
+        tk.Refs++;
+    }
+
+    public static void ReleaseGpuCache(UIElement el)
+    {
+        if (!GpuCaches.TryGetValue(el, out var tk) || tk.Refs <= 0) return;
+        tk.Refs--;
+        if (tk.Refs == 0)
+            el.CacheMode = tk.PriorMode;
+    }
+
+    // ---- Property & Composite Animators (High-Refresh Unlocked) -------------------------------------
+
     public static void AnimateProperty(
         IAnimatable target,
         DependencyProperty prop,
@@ -104,6 +320,7 @@ public static class Motion
             EasingFunction = GetEasing(ease),
             FillBehavior = FillBehavior.HoldEnd
         };
+        Timeline.SetDesiredFrameRate(anim, FrameClock.RefreshHz);
         if (onComplete != null)
             anim.Completed += (_, _) => onComplete();
         target.BeginAnimation(prop, anim, HandoffBehavior.SnapshotAndReplace);
@@ -132,6 +349,7 @@ public static class Motion
             EasingFunction = GetEasing(ease),
             FillBehavior = FillBehavior.HoldEnd
         };
+        Timeline.SetDesiredFrameRate(anim, FrameClock.RefreshHz);
         if (onComplete != null)
             anim.Completed += (_, _) => onComplete();
         target.BeginAnimation(prop, anim, HandoffBehavior.SnapshotAndReplace);
@@ -154,7 +372,8 @@ public static class Motion
         double fromScale = 1.0,
         double durationMs = MediumMs,
         MotionEase ease = MotionEase.Decelerate,
-        Action? onComplete = null)
+        Action? onComplete = null,
+        double fadeFromOpacity = 0.0)
     {
         var (sc, _, tr) = EnsureTransforms(el);
         double ms = Ms(durationMs);
@@ -175,12 +394,13 @@ public static class Motion
             return;
         }
 
-        el.Opacity = 0;
+        el.Opacity = fadeFromOpacity;
         tr.X = fromOffsetX;
         tr.Y = fromOffsetY;
         sc.ScaleX = sc.ScaleY = fromScale;
 
-        AnimateProperty(el, UIElement.OpacityProperty, 0, 1, durationMs, ease);
+        AcquireGpuCache(el);
+        AnimateProperty(el, UIElement.OpacityProperty, fadeFromOpacity, 1.0, durationMs, ease);
         if (Math.Abs(fromOffsetX) > 0.1)
             AnimateProperty(tr, TranslateTransform.XProperty, fromOffsetX, 0, durationMs, ease);
         else
@@ -199,12 +419,14 @@ public static class Motion
             sc.ScaleX = sc.ScaleY = 1.0;
         }
 
-        if (onComplete != null)
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms + 8) };
+        t.Tick += (_, _) =>
         {
-            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms + 8) };
-            t.Tick += (_, _) => { t.Stop(); onComplete(); };
-            t.Start();
-        }
+            t.Stop();
+            ReleaseGpuCache(el);
+            onComplete?.Invoke();
+        };
+        t.Start();
     }
 
     public static void SlideFadeOut(
@@ -232,6 +454,7 @@ public static class Motion
             return;
         }
 
+        AcquireGpuCache(el);
         AnimateProperty(el, UIElement.OpacityProperty, 0, durationMs, ease, () =>
         {
             if (collapseOnComplete) el.Visibility = Visibility.Collapsed;
@@ -242,6 +465,7 @@ public static class Motion
             sc.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             sc.BeginAnimation(ScaleTransform.ScaleYProperty, null);
             sc.ScaleX = sc.ScaleY = 1;
+            ReleaseGpuCache(el);
             onComplete?.Invoke();
         });
         if (Math.Abs(toOffsetX) > 0.1)
@@ -262,6 +486,7 @@ public static class Motion
         if (liked)
         {
             var anim = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(220) };
+            Timeline.SetDesiredFrameRate(anim, FrameClock.RefreshHz);
             anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromPercent(0)));
             anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.22, KeyTime.FromPercent(0.45), GetEasing(MotionEase.Decelerate)));
             anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromPercent(1.0), GetEasing(MotionEase.Standard)));
@@ -271,6 +496,7 @@ public static class Motion
         else
         {
             var anim = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(160) };
+            Timeline.SetDesiredFrameRate(anim, FrameClock.RefreshHz);
             anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromPercent(0)));
             anim.KeyFrames.Add(new EasingDoubleKeyFrame(0.88, KeyTime.FromPercent(0.5), GetEasing(MotionEase.Standard)));
             anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromPercent(1.0), GetEasing(MotionEase.Decelerate)));
@@ -349,7 +575,7 @@ public static class Motion
         };
     }
 
-    // ---- Attached Property: Smooth ScrollViewer Wheel Physics ----------------------------------------
+    // ---- Attached Property: VSync Critically-Damped Smooth Scroll Physics -----------------------------
 
     public static readonly DependencyProperty SmoothScrollProperty =
         DependencyProperty.RegisterAttached(
@@ -367,13 +593,176 @@ public static class Motion
         return sv;
     }
 
-    private sealed class SmoothScrollState
+    private sealed class ScrollController
     {
-        public double Target;
-        public double Current;
-        public bool Animating;
-        public long LastTick;
-        public DispatcherTimer? Timer;
+        public readonly ScrollViewer Sv;
+        public readonly ScrollPhysics Vert = new();
+        public readonly ScrollPhysics Horiz = new();
+        public bool DrivingV;
+        public bool DrivingH;
+        public Func<double, bool>? FrameCb;
+
+        public ScrollController(ScrollViewer sv)
+        {
+            Sv = sv;
+        }
+
+        public void EnsureSubscribed()
+        {
+            if (FrameCb != null) return;
+            FrameCb = OnFrame;
+            FrameClock.Subscribe(FrameCb);
+        }
+
+        public void Stop()
+        {
+            if (FrameCb != null)
+            {
+                FrameClock.Unsubscribe(FrameCb);
+                FrameCb = null;
+            }
+        }
+
+        private bool OnFrame(double nowMs)
+        {
+            if (IsReduced || !Sv.IsLoaded)
+            {
+                Vert.Instant = IsReduced;
+                Horiz.Instant = IsReduced;
+                Vert.Snap(Vert.Target);
+                Horiz.Snap(Horiz.Target);
+                if (Sv.ScrollableHeight > 0) Sv.ScrollToVerticalOffset(Vert.Position);
+                if (Sv.ScrollableWidth > 0) Sv.ScrollToHorizontalOffset(Horiz.Position);
+                FrameCb = null;
+                return false;
+            }
+
+            bool any = false;
+            if (Vert.Moving && Sv.ScrollableHeight > 0)
+            {
+                Vert.SetBounds(0, Sv.ScrollableHeight, nowMs);
+                Vert.Advance(nowMs);
+                DrivingV = true;
+                try { Sv.ScrollToVerticalOffset(Vert.Position); }
+                finally { DrivingV = false; }
+                any |= Vert.Moving;
+            }
+            if (Horiz.Moving && Sv.ScrollableWidth > 0)
+            {
+                Horiz.SetBounds(0, Sv.ScrollableWidth, nowMs);
+                Horiz.Advance(nowMs);
+                DrivingH = true;
+                try { Sv.ScrollToHorizontalOffset(Horiz.Position); }
+                finally { DrivingH = false; }
+                any |= Horiz.Moving;
+            }
+
+            if (!any)
+            {
+                FrameCb = null;
+                return false;
+            }
+            return true;
+        }
+    }
+
+    private static readonly ConditionalWeakTable<ScrollViewer, ScrollController> ScrollControllers = new();
+
+    private static ScrollController EnsureScrollController(ScrollViewer sv)
+    {
+        if (ScrollControllers.TryGetValue(sv, out var existing)) return existing;
+        var ctrl = new ScrollController(sv);
+        ScrollControllers.Add(sv, ctrl);
+
+        sv.ScrollChanged += (_, sc) =>
+        {
+            double now = FrameClock.RealNowMs;
+            if (!ctrl.DrivingV && Math.Abs(sc.VerticalChange) > 0.05)
+            {
+                ctrl.Vert.SetBounds(0, sv.ScrollableHeight, now);
+                ctrl.Vert.Snap(sv.VerticalOffset);
+            }
+            if (!ctrl.DrivingH && Math.Abs(sc.HorizontalChange) > 0.05)
+            {
+                ctrl.Horiz.SetBounds(0, sv.ScrollableWidth, now);
+                ctrl.Horiz.Snap(sv.HorizontalOffset);
+            }
+        };
+
+        sv.Unloaded += (_, _) => ctrl.Stop();
+        return ctrl;
+    }
+
+    public static void GlideTo(ScrollViewer sv, double targetY, ScrollFeel feel = ScrollFeel.Follow)
+    {
+        double max = sv.ScrollableHeight;
+        if (max <= 0) return;
+        double clamped = Math.Clamp(targetY, 0.0, max);
+
+        if (IsReduced)
+        {
+            sv.ScrollToVerticalOffset(clamped);
+            return;
+        }
+
+        var ctrl = EnsureScrollController(sv);
+        double now = FrameClock.RealNowMs;
+        ctrl.Vert.Instant = false;
+        ctrl.Vert.SetBounds(0, max, now);
+        if (!ctrl.Vert.Moving)
+            ctrl.Vert.Snap(sv.VerticalOffset);
+        ctrl.Vert.GlideTo(clamped, feel, now);
+        ctrl.EnsureSubscribed();
+    }
+
+    public static void GlideHorizontalTo(ScrollViewer sv, double targetX, ScrollFeel feel = ScrollFeel.Glide)
+    {
+        double max = sv.ScrollableWidth;
+        if (max <= 0) return;
+        double clamped = Math.Clamp(targetX, 0.0, max);
+
+        if (IsReduced)
+        {
+            sv.ScrollToHorizontalOffset(clamped);
+            return;
+        }
+
+        var ctrl = EnsureScrollController(sv);
+        double now = FrameClock.RealNowMs;
+        ctrl.Horiz.Instant = false;
+        ctrl.Horiz.SetBounds(0, max, now);
+        if (!ctrl.Horiz.Moving)
+            ctrl.Horiz.Snap(sv.HorizontalOffset);
+        ctrl.Horiz.GlideTo(clamped, feel, now);
+        ctrl.EnsureSubscribed();
+    }
+
+    public static bool WheelHorizontal(ScrollViewer sv, int delta, double notchDip = 135.0)
+    {
+        double max = sv.ScrollableWidth;
+        if (max <= 0) return false;
+        double step = FrameClock.ComputeWheelStep(notchDip, sv.ViewportWidth);
+        if (step <= 0) return false;
+
+        var ctrl = EnsureScrollController(sv);
+        double now = FrameClock.RealNowMs;
+        ctrl.Horiz.Instant = IsReduced;
+        ctrl.Horiz.SetBounds(0, max, now);
+        if (!ctrl.Horiz.Moving)
+            ctrl.Horiz.Snap(sv.HorizontalOffset);
+        bool moved = ctrl.Horiz.Wheel(delta / 120.0, step, now);
+        if (ctrl.Horiz.Instant)
+            sv.ScrollToHorizontalOffset(ctrl.Horiz.Position);
+        else if (moved)
+            ctrl.EnsureSubscribed();
+        return true;
+    }
+
+    public static double CurrentHorizontalTarget(ScrollViewer sv)
+    {
+        if (ScrollControllers.TryGetValue(sv, out var ctrl) && ctrl.Horiz.Moving)
+            return ctrl.Horiz.Target;
+        return sv.HorizontalOffset;
     }
 
     private static T? FindAncestor<T>(DependencyObject? d) where T : DependencyObject
@@ -389,20 +778,7 @@ public static class Motion
     private static void OnSmoothScrollChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is not ScrollViewer sv || e.NewValue is not true) return;
-        var st = new SmoothScrollState();
-
-        sv.ScrollChanged += (_, sc) =>
-        {
-            // Keep target synced when scroll changes programmatically or via scrollbar thumb drag
-            if (!st.Animating && Math.Abs(sc.VerticalChange) > 0.1)
-                st.Target = st.Current = sv.VerticalOffset;
-        };
-
-        sv.Unloaded += (_, _) =>
-        {
-            st.Timer?.Stop();
-            st.Animating = false;
-        };
+        var ctrl = EnsureScrollController(sv);
 
         sv.PreviewMouseWheel += (_, me) =>
         {
@@ -412,7 +788,6 @@ public static class Motion
             var ownerSv = FindAncestor<ScrollViewer>(orig);
             if (ownerSv != null && ownerSv != sv)
             {
-                // Let nested vertical scrollables, Shift+wheel horizontal shelves, or open ComboBox dropdowns handle themselves
                 if (ownerSv.ScrollableHeight > 0
                     || (ownerSv.ScrollableWidth > 0 && Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
                     || FindAncestor<ComboBoxItem>(orig) != null)
@@ -422,60 +797,49 @@ public static class Motion
 
             me.Handled = true;
             double max = sv.ScrollableHeight;
-            if (!st.Animating)
-                st.Target = st.Current = sv.VerticalOffset;
+            double step = FrameClock.ComputeWheelStep(108.0, sv.ViewportHeight);
+            if (step <= 0) return;
 
-            double step = -(me.Delta / 120.0) * 112.0;
-            st.Target = Math.Clamp(st.Target + step, 0.0, max);
+            double now = FrameClock.RealNowMs;
+            ctrl.Vert.Instant = IsReduced;
+            ctrl.Vert.SetBounds(0, max, now);
+            if (!ctrl.Vert.Moving)
+                ctrl.Vert.Snap(sv.VerticalOffset);
 
-            if (!st.Animating)
-            {
-                st.Animating = true;
-                st.LastTick = Environment.TickCount64;
-                st.Timer ??= new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(14) };
-                st.Timer.Tick -= OnTick;
-                st.Timer.Tick += OnTick;
-                st.Timer.Start();
-            }
+            if (ctrl.Vert.Wheel(me.Delta / 120.0, step, now))
+                ctrl.EnsureSubscribed();
         };
 
-        void OnTick(object? _, EventArgs __)
+        sv.PreviewKeyDown += (_, ke) =>
         {
-            if (IsReduced || !sv.IsVisible)
+            if (IsReduced || sv.ScrollableHeight <= 0) return;
+            if (ke.OriginalSource is TextBoxBase) return;
+
+            double vh = sv.ViewportHeight > 0 ? sv.ViewportHeight : 600.0;
+            double cur = ctrl.Vert.Moving ? ctrl.Vert.Target : sv.VerticalOffset;
+            double? next = ke.Key switch
             {
-                st.Timer?.Stop();
-                st.Animating = false;
-                sv.ScrollToVerticalOffset(Math.Clamp(st.Target, 0, sv.ScrollableHeight));
-                return;
-            }
-
-            long now = Environment.TickCount64;
-            double dt = Math.Clamp((now - st.LastTick) / 1000.0, 0.004, 0.05);
-            st.LastTick = now;
-
-            double max = sv.ScrollableHeight;
-            st.Target = Math.Clamp(st.Target, 0, max);
-            double diff = st.Target - st.Current;
-            if (Math.Abs(diff) < 0.45)
+                Key.Down => cur + 52.0,
+                Key.Up => cur - 52.0,
+                Key.PageDown => cur + vh * 0.85,
+                Key.PageUp => cur - vh * 0.85,
+                Key.Home => 0.0,
+                Key.End => sv.ScrollableHeight,
+                _ => null
+            };
+            if (next.HasValue)
             {
-                st.Current = st.Target;
-                sv.ScrollToVerticalOffset(st.Current);
-                st.Timer?.Stop();
-                st.Animating = false;
-                return;
+                ke.Handled = true;
+                GlideTo(sv, next.Value, ScrollFeel.Glide);
             }
-
-            double k = 1.0 - Math.Exp(-14.5 * dt);
-            st.Current += diff * k;
-            sv.ScrollToVerticalOffset(st.Current);
-        }
+        };
     }
 
-    // ---- ColumnDefinition Width & Panel Expand Helpers ------------------------------------------------
+    // ---- VSync ColumnDefinition Width & Frame-Budgeted Population -----------------------------------
 
     private sealed class ColAnimState
     {
-        public DispatcherTimer? Timer;
+        public Func<double, bool>? FrameCb;
         public int Gen;
     }
 
@@ -490,7 +854,11 @@ public static class Motion
     {
         var st = ColAnims.GetOrCreateValue(col);
         int gen = ++st.Gen;
-        st.Timer?.Stop();
+        if (st.FrameCb != null)
+        {
+            FrameClock.Unsubscribe(st.FrameCb);
+            st.FrameCb = null;
+        }
 
         double ms = Ms(durationMs);
         double fromPx = col.Width.IsAbsolute ? col.Width.Value : col.ActualWidth;
@@ -501,22 +869,88 @@ public static class Motion
             return;
         }
 
-        long startTick = Environment.TickCount64;
+        double startMs = FrameClock.RealNowMs;
         var easeFn = GetEasing(ease);
-        st.Timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(14) };
-        st.Timer.Tick += (_, _) =>
+        st.FrameCb = now =>
         {
-            if (gen != st.Gen) { st.Timer.Stop(); return; }
-            double raw = Math.Clamp((Environment.TickCount64 - startTick) / ms, 0.0, 1.0);
+            if (gen != st.Gen)
+            {
+                st.FrameCb = null;
+                return false;
+            }
+            double raw = Math.Clamp((now - startMs) / ms, 0.0, 1.0);
             double eased = easeFn != null ? easeFn.Ease(raw) : raw;
             col.Width = new GridLength(fromPx + (toPx - fromPx) * eased);
             if (raw >= 1.0)
             {
-                st.Timer.Stop();
                 col.Width = new GridLength(toPx);
+                st.FrameCb = null;
                 onComplete?.Invoke();
+                return false;
             }
+            return true;
         };
-        st.Timer.Start();
+        FrameClock.Subscribe(st.FrameCb);
+    }
+
+    private sealed class ChunkState
+    {
+        public int Gen;
+        public bool Unloaded;
+        public bool Hooked;
+    }
+
+    private static readonly ConditionalWeakTable<Panel, ChunkState> ChunkGens = new();
+
+    /// <summary>
+    /// Hydrates synchronous initial batch (full viewport) immediately, then streams remaining UI items
+    /// in ~4 ms background slices so opening large playlists/libraries stays locked at full refresh rate.
+    /// </summary>
+    public static void PopulateChunked<T>(
+        Panel host,
+        IReadOnlyList<T> items,
+        Func<T, int, UIElement> buildItem,
+        int immediateCount = 26)
+    {
+        var state = ChunkGens.GetOrCreateValue(host);
+        int nextGen = ++state.Gen;
+        state.Unloaded = false;
+        if (!state.Hooked)
+        {
+            state.Hooked = true;
+            host.Unloaded += (_, _) => state.Unloaded = true;
+        }
+
+        int count = items.Count;
+        int first = Math.Min(count, immediateCount);
+        for (int i = 0; i < first; i++)
+            host.Children.Add(buildItem(items[i], i));
+
+        if (first >= count) return;
+
+        int cursor = first;
+
+        void PumpNext()
+        {
+            if (state.Unloaded || state.Gen != nextGen)
+                return;
+
+            long t0 = Stopwatch.GetTimestamp();
+            double budgetMs = 4.5;
+            double invMs = 1000.0 / Stopwatch.Frequency;
+
+            while (cursor < count)
+            {
+                host.Children.Add(buildItem(items[cursor], cursor));
+                cursor++;
+                if ((Stopwatch.GetTimestamp() - t0) * invMs >= budgetMs && cursor < count)
+                    break;
+            }
+
+            if (cursor < count)
+                host.Dispatcher.BeginInvoke(DispatcherPriority.Background, PumpNext);
+        }
+
+        host.Dispatcher.BeginInvoke(DispatcherPriority.Background, PumpNext);
     }
 }

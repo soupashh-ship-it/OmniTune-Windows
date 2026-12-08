@@ -212,9 +212,10 @@
 
                 <!-- PageHost + Smooth Transition Stage -->
                 <Border Grid.Column="2" Background="{DynamicResource BgBase}" ClipToBounds="True">
-                    <Grid>
+                    <Grid x:Name="PageStageGrid">
                         <ContentPresenter x:Name="PrevPageHost" Visibility="Collapsed" IsHitTestVisible="False"/>
                         <ContentControl x:Name="PageHost"/>
+                        <Canvas x:Name="CoverFlightCanvas" Visibility="Collapsed" IsHitTestVisible="False"/>
                     </Grid>
                 </Border>
 

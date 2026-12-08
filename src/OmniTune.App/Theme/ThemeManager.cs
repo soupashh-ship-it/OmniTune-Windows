@@ -27,8 +27,8 @@ public sealed class ThemeManager
     private AccentSet _animFrom = new();
     private AccentSet _animTarget = new();
     private RgbaColor? _requestedAccent;
-    private DispatcherTimer? _crossfadeTimer;
-    private DateTime _fadeStart;
+    private double _fadeStartMs;
+    private Func<double, bool>? _fadeFrameCb;
 
     public FontFamily DisplayFont { get; private set; } = new("Segoe UI");
     public FontFamily MonoFont { get; private set; } = new("Consolas");
@@ -158,27 +158,28 @@ public sealed class ThemeManager
 
     private void SetAccentTarget(AccentSet target, bool animate)
     {
-        if (!animate)
+        if (_fadeFrameCb != null)
         {
-            _crossfadeTimer?.Stop();
+            FrameClock.Unsubscribe(_fadeFrameCb);
+            _fadeFrameCb = null;
+        }
+        if (!animate || Motion.IsReduced)
+        {
             CurrentAccent = target;
             PushAccentResources();
             return;
         }
         _animFrom = CurrentAccent;
         _animTarget = target;
-        _fadeStart = DateTime.UtcNow;
-        _crossfadeTimer ??= new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
-        _crossfadeTimer.Tick -= OnFadeTick;
-        _crossfadeTimer.Tick += OnFadeTick;
-        _crossfadeTimer.Start();
+        _fadeStartMs = FrameClock.RealNowMs;
+        _fadeFrameCb = OnFadeFrame;
+        FrameClock.Subscribe(_fadeFrameCb);
     }
 
-    private void OnFadeTick(object? sender, EventArgs e)
+    private bool OnFadeFrame(double nowMs)
     {
-        double elapsed = (DateTime.UtcNow - _fadeStart).TotalMilliseconds;
-        double t = Math.Clamp(elapsed / 600.0, 0, 1);
-        double eased = 1 - Math.Pow(1 - t, 3);
+        double t = Math.Clamp((nowMs - _fadeStartMs) / 600.0, 0.0, 1.0);
+        double eased = 1.0 - Math.Pow(1.0 - t, 3.0);
         CurrentAccent = new AccentSet
         {
             Base = RgbaColor.Lerp(_animFrom.Base, _animTarget.Base, eased),
@@ -196,9 +197,11 @@ public sealed class ThemeManager
         PushAccentResources();
         if (t >= 1.0)
         {
-            _crossfadeTimer?.Stop();
             CurrentAccent = _animTarget;
+            _fadeFrameCb = null;
+            return false;
         }
+        return true;
     }
 
     private void PushPaletteResources()
@@ -257,7 +260,10 @@ public sealed class ThemeManager
     {
         var color = Color.FromArgb(c.A, c.R, c.G, c.B);
         r[key + "Color"] = color;
-        r[key] = new SolidColorBrush(color);
+        if (r[key] is SolidColorBrush existing && !existing.IsFrozen)
+            existing.Color = color;
+        else
+            r[key] = new SolidColorBrush(color);
     }
 
     public static bool IsWindowsLightMode()

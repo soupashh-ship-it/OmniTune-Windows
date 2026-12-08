@@ -148,7 +148,7 @@ public static class PagesPart1
             Child = heroTrack != null
                 ? UiFactory.LoadArt(heroTrack.Album.Images, 250)
                 : new SvgIcon { IconName = "disc", IconSize = 24, Width = 40, Height = 40 }.Tint("AccentBase")
-        }.Bg("BgOverlay").Radius("RadiusArt");
+        }.Bg("BgOverlay").Radius("RadiusArt").ClipRounded(false);
         Grid.SetColumn(heroArt, 0);
         heroGrid.Children.Add(heroArt);
 
@@ -203,7 +203,7 @@ public static class PagesPart1
                 BorderThickness = new Thickness(1),
                 ClipToBounds = true,
                 Cursor = Cursors.Hand
-            }.Bg("BgRaised").Border("HairSubtle").Radius("RadiusArt");
+            }.Bg("BgRaised").Border("HairSubtle").Radius("RadiusArt").ClipRounded(false);
             var (tileScale, _, _) = Motion.EnsureTransforms(tile);
 
             var rootLayer = new Grid();
@@ -881,11 +881,10 @@ public static class PagesPart1
                     Width = 96,
                     Height = 96,
                     CornerRadius = hasArtistTop ? new CornerRadius(48) : new CornerRadius(4),
-                    Background = (Brush)Application.Current.Resources["BgOverlay"],
                     HorizontalAlignment = HorizontalAlignment.Left,
                     ClipToBounds = true,
                     Child = UiFactory.LoadArt(hasArtistTop ? artists[0].Images : songs[0].Album.Images, 250)
-                });
+                }.Bg("BgOverlay").ClipRounded(hasArtistTop));
                 tcStack.Children.Add(new TextBlock
                 {
                     Text = hasArtistTop ? artists[0].Title : songs[0].Name,
@@ -936,8 +935,7 @@ public static class PagesPart1
                 sHdr.Margin = new Thickness(0, 0, 0, 14);
                 resultsHost.Children.Add(sHdr);
                 var ctx = new PlayContext { Kind = "search", Id = q, Name = q };
-                for (int i = 0; i < songs.Count; i++)
-                    resultsHost.Children.Add(UiFactory.CreateTrackRow(songs[i], i, songs, ctx));
+                Motion.PopulateChunked(resultsHost, songs, (tr, i) => UiFactory.CreateTrackRow(tr, i, songs, ctx));
             }
 
             if ((activeFilter == "all" || activeFilter == "artists") && artists.Count > 0)
@@ -1500,7 +1498,8 @@ public static class PagesPart1
                 () => { AppController.Current.ToggleEnhanced("liked"); AppController.Current.Navigate(RouteKind.Liked); },
                 enhOn,
                 () => { AppController.Current.ToggleCollectionSync("liked", "Liked Songs", tracks); AppController.Current.Navigate(RouteKind.Liked); },
-                syncOn));
+                syncOn,
+                coverFlightKey: PageMotion.CoverKey(CardKind.Playlist, "liked")));
 
             void RenderLikedList(List<Track> recs)
             {
@@ -1516,9 +1515,8 @@ public static class PagesPart1
                 while (enhOn && rIdx < recs.Count && merged.Count < tracks.Count + 6)
                     merged.Add(recs[rIdx++]);
 
-                for (int i = 0; i < merged.Count; i++)
+                Motion.PopulateChunked(tracksHost, merged, (tr, i) =>
                 {
-                    var tr = merged[i];
                     var row = UiFactory.CreateTrackRow(tr, i, merged, ctx, showBpmKey: true);
                     if (tr.Recommended)
                     {
@@ -1545,10 +1543,10 @@ public static class PagesPart1
                         actBtns.Children.Add(hideBtn);
                         wrap.Children.Add(actBtns);
                         wrap.Children.Add(row);
-                        tracksHost.Children.Add(wrap);
+                        return wrap;
                     }
-                    else tracksHost.Children.Add(row);
-                }
+                    return row;
+                });
             }
 
             RenderLikedList([]);
@@ -1584,7 +1582,8 @@ public static class PagesPart1
                     () => { AppController.Current.ToggleEnhanced(pl.Id); AppController.Current.Navigate(RouteKind.Playlist, pl.Id, pl.Name); },
                     enhOn,
                     () => { AppController.Current.ToggleCollectionSync(pl.Id, pl.Name, pl.Tracks); AppController.Current.Navigate(RouteKind.Playlist, pl.Id, pl.Name); },
-                    syncOn));
+                    syncOn,
+                    coverFlightKey: PageMotion.CoverKey(CardKind.Playlist, pl.Id)));
 
                 void RenderPlList(List<Track> recs)
                 {
@@ -1597,9 +1596,8 @@ public static class PagesPart1
                         if (enhOn && (i + 1) % 3 == 0 && rIdx < recs.Count)
                             merged.Add(recs[rIdx++]);
                     }
-                    for (int i = 0; i < merged.Count; i++)
+                    Motion.PopulateChunked(tracksHost, merged, (tr, i) =>
                     {
-                        var tr = merged[i];
                         var row = UiFactory.CreateTrackRow(tr, i, merged, ctx, showBpmKey: true);
                         if (tr.Recommended)
                         {
@@ -1626,10 +1624,10 @@ public static class PagesPart1
                             actBtns.Children.Add(hideBtn);
                             wrap.Children.Add(actBtns);
                             wrap.Children.Add(row);
-                            tracksHost.Children.Add(wrap);
+                            return wrap;
                         }
-                        else tracksHost.Children.Add(row);
-                    }
+                        return row;
+                    });
                 }
                 RenderPlList([]);
                 if (enhOn && pl.Tracks.Count > 0)
@@ -1686,7 +1684,8 @@ public static class PagesPart1
                                 var seed = isLikedCollection && tracks.Count > 0 ? tracks[0].Id : route.Id;
                                 var radio = await AppController.Current.SpotifyApi.GetRadioTracksAsync(seed);
                                 if (radio.Count > 0) AppController.Current.Player.PlayContext(radio, 0, new PlayContext { Kind = "radio", Id = route.Id, Name = $"{title} Radio" });
-                            }));
+                            },
+                            coverFlightKey: PageMotion.CoverKey(CardKind.Playlist, route.Id)));
 
                         var merged = new List<Track>();
                         int rIdx = 0;
@@ -1696,9 +1695,8 @@ public static class PagesPart1
                             if (enhOn && (i + 1) % 3 == 0 && rIdx < recs.Count)
                                 merged.Add(recs[rIdx++]);
                         }
-                        for (int i = 0; i < merged.Count; i++)
+                        Motion.PopulateChunked(tracksHost, merged, (tr, i) =>
                         {
-                            var tr = merged[i];
                             var row = UiFactory.CreateTrackRow(tr, i, merged, ctx, showBpmKey: true);
                             if (tr.Recommended)
                             {
@@ -1729,10 +1727,10 @@ public static class PagesPart1
                                 actBtns.Children.Add(hideBtn);
                                 wrap.Children.Add(actBtns);
                                 wrap.Children.Add(row);
-                                tracksHost.Children.Add(wrap);
+                                return wrap;
                             }
-                            else tracksHost.Children.Add(row);
-                        }
+                            return row;
+                        });
                         if (tracks.Count == 0)
                             tracksHost.Children.Add(new TextBlock { Text = "No tracks returned from this Spotify collection.", Foreground = (Brush)Application.Current.Resources["FgSecondary"], Margin = new Thickness(0, 12, 0, 0) });
                     }
@@ -1795,9 +1793,11 @@ public static class PagesPart1
                                 AppController.Current.Toast($"Starting radio for {title}...");
                                 var radio = await AppController.Current.YtMusic.GetCollectionRadioAsync(pl.Id);
                                 if (radio.Count > 0) AppController.Current.Player.PlayContext(radio, 0, new PlayContext { Kind = "radio", Id = pl.Id, Name = $"{title} Radio" });
-                            }));
-                        for (int i = 0; i < pl.Tracks.Count; i++)
-                            tracksHost.Children.Add(UiFactory.CreateTrackRow(pl.Tracks[i], i, pl.Tracks, ctx));
+                            },
+                            coverFlightKey: PageMotion.CoverKey(CardKind.Playlist, route.Id)));
+                        var listHost = new StackPanel();
+                        tracksHost.Children.Add(listHost);
+                        Motion.PopulateChunked(listHost, pl.Tracks, (tr, i) => UiFactory.CreateTrackRow(tr, i, pl.Tracks, ctx));
                         if (!string.IsNullOrEmpty(pl.ContinuationToken))
                         {
                             var moreBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Content = "Load more tracks", Margin = new Thickness(0, 16, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
@@ -1864,7 +1864,8 @@ public static class PagesPart1
                                     ? await AppController.Current.SpotifyApi.GetRadioTracksAsync(alb.Id)
                                     : await AppController.Current.YtMusic.GetCollectionRadioAsync(alb.Id);
                                 if (radio.Count > 0) AppController.Current.Player.PlayContext(radio, 0, new PlayContext { Kind = "radio", Id = alb.Id, Name = $"{alb.Name} Radio" });
-                            }));
+                            },
+                            coverFlightKey: PageMotion.CoverKey(CardKind.Album, route.Id)));
                         if (alb.Id.StartsWith("spotify:album:", StringComparison.OrdinalIgnoreCase) && AppController.Current.IsSpotifyLoggedIn)
                         {
                             bool isSaved = AppController.Current.SpotifySession.IsSavedAlbum(alb.Id);
@@ -1890,8 +1891,7 @@ public static class PagesPart1
                             };
                             tracksHost.Children.Add(saveBtn);
                         }
-                        for (int i = 0; i < alb.Tracks.Count; i++)
-                            tracksHost.Children.Add(UiFactory.CreateTrackRow(alb.Tracks[i], i, alb.Tracks, ctx));
+                        Motion.PopulateChunked(tracksHost, alb.Tracks, (tr, i) => UiFactory.CreateTrackRow(tr, i, alb.Tracks, ctx));
                         if (alb.Tracks.Count == 0)
                             tracksHost.Children.Add(new TextBlock { Text = "No playable tracks listed in this release.", Foreground = (Brush)Application.Current.Resources["FgSecondary"], Margin = new Thickness(0, 12, 0, 0) });
                     }
@@ -1933,10 +1933,33 @@ public static class PagesPart1
                 }
                 var ctx = new PlayContext { Kind = "artist", Id = data.Artist.Id, Name = data.Artist.Name };
 
-                // Full-bleed Artist Banner (exact artist.webp)
+                // Full-bleed Artist Banner with GPU scroll parallax
                 var banner = new Grid { Height = 260, ClipToBounds = true };
                 var bgImg = UiFactory.LoadArt(data.Artist.Images, 1200);
                 bgImg.Opacity = 0.42;
+                var (_, _, bgParallax) = Motion.EnsureTransforms(bgImg);
+                ScrollViewer? artSv = null;
+                void OnArtistScroll(object? s, ScrollChangedEventArgs _)
+                {
+                    if (artSv == null) return;
+                    double off = Math.Max(0.0, artSv.VerticalOffset);
+                    bgParallax.Y = Math.Min(56.0, off * 0.34);
+                    bgImg.Opacity = Math.Max(0.12, 0.42 - off * 0.0012);
+                }
+                banner.Loaded += (_, _) =>
+                {
+                    DependencyObject? cur = banner;
+                    while (cur != null && cur is not ScrollViewer) cur = VisualTreeHelper.GetParent(cur);
+                    if (cur is ScrollViewer sv && artSv == null)
+                    {
+                        artSv = sv;
+                        artSv.ScrollChanged += OnArtistScroll;
+                    }
+                };
+                banner.Unloaded += (_, _) =>
+                {
+                    if (artSv != null) { artSv.ScrollChanged -= OnArtistScroll; artSv = null; }
+                };
                 banner.Children.Add(bgImg);
                 banner.Children.Add(new Border
                 {

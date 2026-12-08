@@ -33,10 +33,12 @@ public partial class MainWindow : Window
     private bool _sidebarCollapsed;
     private bool _moreNavOpen;
     private int _routeAnimGen;
+    private Func<double, bool>? _routeFrameCb;
     private int _toastAnimGen;
     private string _activeRightPanel = "";
     private string _activeNpTab = "lyrics";
     private int _lastScrolledLyricIndex = -1;
+    private string? _lastBarCoverUrl;
     private Action? _pendingToastUndo;
     private DispatcherTimer? _toastTimer;
     private DispatcherTimer? _sleepTimer;
@@ -69,10 +71,25 @@ public partial class MainWindow : Window
         });
 
         VisualizerCtrl.AttachEngine(AppController.Current.Engine);
+        PageMotion.AttachStage(PageStageGrid, CoverFlightCanvas);
 
         SourceInitialized += (_, _) =>
         {
             ThemeManager.ApplyWindowChromeAttributes(this, ThemeManager.Instance.CurrentPalette.IsLight, AppSettings.Current.MicaBackdrop);
+            if (PresentationSource.FromVisual(this) is System.Windows.Interop.HwndSource hwndSrc)
+            {
+                hwndSrc.AddHook((IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) =>
+                {
+                    if (msg == 0x007E /* WM_DISPLAYCHANGE */)
+                        FrameClock.RefreshDisplayInfo();
+                    else if (msg == 0x001A /* WM_SETTINGCHANGE */)
+                    {
+                        FrameClock.RefreshDisplayInfo();
+                        FrameClock.RefreshWheelLines();
+                    }
+                    return IntPtr.Zero;
+                });
+            }
         };
         ThemeManager.Instance.OnThemeChanged += () => Dispatcher.InvokeAsync(() =>
         {
@@ -173,6 +190,11 @@ public partial class MainWindow : Window
         BtnForward.IsEnabled = AppController.Current.CanGoForward;
         HighlightActiveNav(route.Kind);
 
+        var prevRoute = AppController.Current.PreviousRoute;
+        var dir = AppController.Current.LastNavigation;
+        PageMotion.RecordNavigation(prevRoute, route, dir);
+        PageMotion.PrepareReverseSeek(prevRoute, route, dir);
+
         var nextContent = route.Kind switch
         {
             RouteKind.Home => PagesPart1.BuildHomePage(),
@@ -194,33 +216,106 @@ public partial class MainWindow : Window
 
         var oldContent = PageHost.Content;
         int gen = ++_routeAnimGen;
+        if (_routeFrameCb != null)
+        {
+            FrameClock.Unsubscribe(_routeFrameCb);
+            _routeFrameCb = null;
+            Motion.ReleaseGpuCache(PrevPageHost);
+            Motion.ReleaseGpuCache(PageHost);
+        }
+
         PrevPageHost.Content = null;
         PrevPageHost.Visibility = Visibility.Collapsed;
 
         if (oldContent == null || !Motion.ArePageTransitionsEnabled || !IsLoaded)
         {
+            PageMotion.CancelActiveFlight();
             PageHost.Content = nextContent;
-            Motion.SlideFadeIn(PageHost, 0, 0, 1.0, Motion.ArePageTransitionsEnabled && IsLoaded ? Motion.PageReplaceMs : 0);
+            PageHost.Opacity = 1.0;
+            var (_, _, curTr) = Motion.EnsureTransforms(PageHost);
+            curTr.X = curTr.Y = 0;
             return;
         }
 
-        var dir = AppController.Current.LastNavigation;
-        double inX = dir == RouteNavDirection.Back ? -24.0 : dir == RouteNavDirection.Replace ? 0.0 : 24.0;
-        double outX = dir == RouteNavDirection.Back ? 14.0 : dir == RouteNavDirection.Replace ? 0.0 : -14.0;
-        double dur = dir == RouteNavDirection.Replace ? Motion.PageReplaceMs : Motion.PageSlideMs;
+        bool sharedFlight = PageMotion.TryStartSharedFlight(dir, prevRoute, route);
+        double durMs = sharedFlight ? 240.0 : (dir == RouteNavDirection.Replace ? Motion.PageReplaceMs : Motion.PageSlideMs);
+        double inShift = sharedFlight || dir == RouteNavDirection.Replace ? 0.0 : (dir == RouteNavDirection.Back ? -24.0 : 24.0);
+        double outShift = sharedFlight || dir == RouteNavDirection.Replace ? 0.0 : (dir == RouteNavDirection.Back ? 12.0 : -12.0);
+        double fadeDelay = sharedFlight ? 0.15 : (dir == RouteNavDirection.Replace ? 0.08 : 0.28);
+
+        var (_, _, prevTr) = Motion.EnsureTransforms(PrevPageHost);
+        var (_, _, nextTr) = Motion.EnsureTransforms(PageHost);
 
         PageHost.Content = null;
         PrevPageHost.Opacity = 1.0;
+        prevTr.X = prevTr.Y = 0.0;
         PrevPageHost.Content = oldContent;
         PrevPageHost.Visibility = Visibility.Visible;
+
+        PageHost.Opacity = 0.0;
+        nextTr.X = inShift;
+        nextTr.Y = dir == RouteNavDirection.Replace ? 4.0 : 0.0;
         PageHost.Content = nextContent;
 
-        Motion.SlideFadeOut(PrevPageHost, outX, 0, 1.0, Math.Round(dur * 0.55), MotionEase.Accelerate, true, () =>
+        Motion.AcquireGpuCache(PrevPageHost);
+        Motion.AcquireGpuCache(PageHost);
+
+        var easeAccel = Motion.GetEasing(MotionEase.Accelerate);
+        var easeDecel = Motion.GetEasing(MotionEase.Decelerate);
+        var easeStd = Motion.GetEasing(MotionEase.Standard);
+        double startMs = FrameClock.RealNowMs;
+
+        _routeFrameCb = now =>
         {
-            if (gen == _routeAnimGen)
-                PrevPageHost.Content = null;
-        });
-        Motion.SlideFadeIn(PageHost, inX, dir == RouteNavDirection.Replace ? 4.0 : 0.0, 1.0, dur, MotionEase.Decelerate);
+            if (gen != _routeAnimGen || !IsLoaded)
+            {
+                Motion.ReleaseGpuCache(PrevPageHost);
+                Motion.ReleaseGpuCache(PageHost);
+                _routeFrameCb = null;
+                return false;
+            }
+
+            double t = Math.Clamp((now - startMs) / durMs, 0.0, 1.0);
+
+            // Outgoing layer finishes within first 40% (no muddying)
+            if (PrevPageHost.Visibility == Visibility.Visible)
+            {
+                double outU = Math.Clamp(t / 0.40, 0.0, 1.0);
+                PrevPageHost.Opacity = 1.0 - outU;
+                prevTr.X = outShift * (easeAccel?.Ease(outU) ?? outU);
+                if (outU >= 1.0)
+                {
+                    PrevPageHost.Visibility = Visibility.Collapsed;
+                    PrevPageHost.Content = null;
+                    prevTr.X = 0.0;
+                    Motion.ReleaseGpuCache(PrevPageHost);
+                }
+            }
+
+            // Incoming layer glides smoothly over whole window while fading in after fadeDelay
+            double slideE = easeDecel?.Ease(t) ?? t;
+            nextTr.X = inShift * (1.0 - slideE);
+            nextTr.Y = dir == RouteNavDirection.Replace ? 4.0 * (1.0 - slideE) : 0.0;
+            double fadeU = Math.Clamp((t - fadeDelay) / Math.Max(0.05, 1.0 - fadeDelay), 0.0, 1.0);
+            PageHost.Opacity = easeStd?.Ease(fadeU) ?? fadeU;
+
+            if (t >= 1.0)
+            {
+                PageHost.Opacity = 1.0;
+                nextTr.X = nextTr.Y = 0.0;
+                if (PrevPageHost.Visibility == Visibility.Visible)
+                {
+                    PrevPageHost.Visibility = Visibility.Collapsed;
+                    PrevPageHost.Content = null;
+                    Motion.ReleaseGpuCache(PrevPageHost);
+                }
+                Motion.ReleaseGpuCache(PageHost);
+                _routeFrameCb = null;
+                return false;
+            }
+            return true;
+        };
+        FrameClock.Subscribe(_routeFrameCb);
     }
 
     private void HighlightActiveNav(RouteKind kind)
@@ -292,16 +387,12 @@ public partial class MainWindow : Window
         IconNpLike.Tint(liked ? "AccentBase" : "FgSecondary");
 
         var img = MediaImage.Pick(t?.Album.Images, 400);
-        if (img != null && Uri.TryCreate(img.Url, UriKind.RelativeOrAbsolute, out var uri))
+        var url = img?.Url;
+        if (!string.Equals(url, _lastBarCoverUrl, StringComparison.Ordinal))
         {
-            var bi = new BitmapImage(uri);
-            BarCoverImg.Source = bi;
-            NpCoverImg.Source = bi;
-        }
-        else
-        {
-            BarCoverImg.Source = null;
-            NpCoverImg.Source = null;
+            _lastBarCoverUrl = url;
+            ImageLoader.SetImage(BarCoverImg, url, 160, keepPreviousWhileLoading: true);
+            ImageLoader.SetImage(NpCoverImg, url, 640, keepPreviousWhileLoading: true);
         }
 
         if (_activeRightPanel == "queue") RebuildQueuePanel();
@@ -618,7 +709,7 @@ public partial class MainWindow : Window
         var lyr = AppController.Current.ActiveLyrics;
         if (lyr == null || !lyr.Synced || NpLyricsStack.Children.Count == 0) return;
         long clk = LyricsUi.CurrentLyricsClockMs(AppController.Current.Player.CurrentTrack, lyr);
-        LyricsUi.UpdateLyricsHighlight(NpLyricsStack, lyr, clk, 34, 26, ref _lastScrolledLyricIndex);
+        LyricsUi.UpdateLyricsHighlight(NpLyricsStack, lyr, clk, 32, 26, ref _lastScrolledLyricIndex, NpLyricsScroll);
     }
 
     private void OpenRightPanel(string kind, string title)

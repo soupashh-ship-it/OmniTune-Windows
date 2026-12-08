@@ -80,6 +80,7 @@ public sealed class AppController : IDisposable
     private DateTime _trackStartedAt;
 
     public AppRoute CurrentRoute => _history[_historyIdx];
+    public AppRoute PreviousRoute { get; private set; } = new(RouteKind.Home);
     public RouteNavDirection LastNavigation { get; private set; } = RouteNavDirection.Replace;
     public bool CanGoBack => _historyIdx > 0;
     public bool CanGoForward => _historyIdx + 1 < _history.Count;
@@ -192,6 +193,7 @@ public sealed class AppController : IDisposable
             RefreshCurrentRoute();
             return;
         }
+        PreviousRoute = CurrentRoute;
         if (_historyIdx + 1 < _history.Count)
             _history.RemoveRange(_historyIdx + 1, _history.Count - _historyIdx - 1);
         _history.Add(route);
@@ -202,6 +204,7 @@ public sealed class AppController : IDisposable
 
     public void RefreshCurrentRoute()
     {
+        PreviousRoute = CurrentRoute;
         LastNavigation = RouteNavDirection.Replace;
         OnRouteChanged?.Invoke(CurrentRoute);
     }
@@ -209,6 +212,7 @@ public sealed class AppController : IDisposable
     public void GoBack()
     {
         if (!CanGoBack) return;
+        PreviousRoute = CurrentRoute;
         _historyIdx--;
         LastNavigation = RouteNavDirection.Back;
         OnRouteChanged?.Invoke(CurrentRoute);
@@ -217,6 +221,7 @@ public sealed class AppController : IDisposable
     public void GoForward()
     {
         if (!CanGoForward) return;
+        PreviousRoute = CurrentRoute;
         _historyIdx++;
         LastNavigation = RouteNavDirection.Forward;
         OnRouteChanged?.Invoke(CurrentRoute);
