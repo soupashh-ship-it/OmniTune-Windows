@@ -1,0 +1,61 @@
+// i18n parity with v0.2.1 src/OmniTune.Core/I18n.cs: the same 11 UI languages (10 JSON catalogs + a virtual
+// "tr" served from the Turkish-keyed en.json), CLDR plural categories, "ShadeTube" -> "OmniTune" brand rewriting,
+// English->Turkish reverse lookup and {} / {n} placeholder formatting.
+#pragma once
+
+#include <filesystem>
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace ot::core {
+
+namespace fs = std::filesystem;
+
+struct Language {
+    std::string code;
+    std::string name;
+};
+
+struct PluralEntry {
+    std::string one, few, many, other;
+    std::string pick(std::string_view category) const;
+};
+
+class I18n {
+public:
+    static I18n& get();
+
+    static const std::vector<Language>& supported();
+    static std::string resolveSystemLanguage();
+    static std::string cldrCategory(std::string_view language, long long count);
+    static std::string applyBrand(std::string value);
+
+    // languageCode empty = follow the OS (v0.2.1 ResolveSystemLanguage); unknown codes fall back to "en".
+    void load(std::string_view languageCode, const fs::path& assetsDir);
+
+    std::string current() const { return _current; }
+    std::string configured() const { return _configured; }
+    bool catalogLoaded() const { return !_strings.empty(); }
+    std::size_t keyCount() const { return _strings.size(); }
+    std::size_t pluralCount() const { return _plurals.size(); }
+
+    std::string tr(std::string_view key) const;
+    std::string tr(std::string_view key, const std::vector<std::string>& args) const;
+    std::string plural(std::string_view key, long long count, const std::vector<std::string>& extra = {}) const;
+
+    // Exposed for tests: the curated English phrase -> Turkish catalog key map (v0.2.1 ExtraEnToTr).
+    static const std::map<std::string, std::string, std::less<>>& extraEnglishToTurkish();
+
+private:
+    I18n() = default;
+
+    std::map<std::string, std::string, std::less<>> _strings;
+    std::map<std::string, PluralEntry, std::less<>> _plurals;
+    std::map<std::string, std::string, std::less<>> _englishToCatalogKey;
+    std::string _current = "en";
+    std::string _configured;
+};
+
+} // namespace ot::core

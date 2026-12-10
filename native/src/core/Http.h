@@ -1,0 +1,59 @@
+// WinHTTP transport + SSRF filter. PublicHostGuard is a 1:1 port of v0.2.1's (scheme allow-list, loopback and
+// private/reserved IPv4 + IPv6 rejection, DNS resolution of names before the request is made).
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace ot::core {
+
+namespace fs = std::filesystem;
+
+struct UrlCheck {
+    bool allowed = false;
+    std::string reason;
+};
+
+class PublicHostGuard {
+public:
+    static bool isPrivateOrReservedIp(uint32_t ipv4HostOrder);
+    static UrlCheck validateUrl(std::string_view url);   // sync; resolves the host
+    static bool isAllowedScheme(std::string_view scheme);
+};
+
+struct HttpResponse {
+    int status = 0;
+    std::string body;
+    std::string error;      // transport error (empty on success)
+    int64_t bytes = 0;
+    bool ok() const { return status >= 200 && status < 300; }
+};
+
+class HttpClient {
+public:
+    static HttpClient& get();
+
+    HttpResponse get(std::string_view url,
+                     const std::vector<std::pair<std::string, std::string>>& headers = {});
+
+    // Streams the response body to disk; progress(done, total) may return false to abort.
+    bool download(std::string_view url, const fs::path& dest,
+                  const std::function<bool(int64_t done, int64_t total)>& progress = {});
+
+    // Call after proxy settings change (v0.2.1 HttpHelper.RebuildClient).
+    void rebuild();
+
+    // Proxy actually in use, for diagnostics: "system", "off", "http://host:port", "socks5://host:port".
+    std::string proxyDescription() const;
+
+private:
+    HttpClient() = default;
+    std::string _proxyDescription = "system";
+};
+
+} // namespace ot::core

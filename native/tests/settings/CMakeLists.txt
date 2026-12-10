@@ -1,0 +1,5 @@
+add_executable(settings_test settings_test.cpp)
+target_link_libraries(settings_test PRIVATE ot_core)
+target_include_directories(settings_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_definitions(settings_test PRIVATE OT_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../fixtures")
+add_test(NAME settings_test COMMAND settings_test)

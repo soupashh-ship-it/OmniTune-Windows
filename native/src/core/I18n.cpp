@@ -1,0 +1,320 @@
+#include "core/I18n.h"
+
+#include "core/Log.h"
+#include "core/Util.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cctype>
+#include <nlohmann/json.hpp>
+
+namespace ot::core {
+
+using nlohmann::json;
+
+namespace {
+
+const std::vector<Language> kLanguages = {
+    {"en", "English"}, {"tr", "T\u00fcrk\u00e7e"}, {"de", "Deutsch"}, {"es", "Espa\u00f1ol"},
+    {"fr", "Fran\u00e7ais"}, {"pt", "Portugu\u00eas (BR)"}, {"ru", "\u0420\u0443\u0441\u0441\u043a\u0438\u0439"},
+    {"uk", "\u0423\u043a\u0440\u0430\u0457\u043d\u0441\u044c\u043a\u0430"}, {"id", "Bahasa Indonesia"},
+    {"ja", "\u65e5\u672c\u8a9e"}, {"ko", "\ud55c\uad6d\uc5b4"},
+};
+
+bool isSupported(std::string_view code) {
+    return std::any_of(kLanguages.begin(), kLanguages.end(), [&](const Language& l) { return l.code == code; });
+}
+
+// v0.2.1 reads a flat JSON object whose values are either strings or {one,few,many,other} plural objects.
+void loadCatalog(const fs::path& file, std::map<std::string, std::string, std::less<>>& strings,
+                 std::map<std::string, PluralEntry, std::less<>>& plurals) {
+    const auto text = readFileUtf8(file);
+    if (!text) return;
+    const json parsed = json::parse(*text, nullptr, false);
+    if (parsed.is_discarded() || !parsed.is_object()) return;
+
+    for (auto it = parsed.begin(); it != parsed.end(); ++it) {
+        if (it->is_string()) {
+            strings[it.key()] = it->get<std::string>();
+            continue;
+        }
+        if (!it->is_object()) continue;
+        auto form = [&](const char* name) -> std::string {
+            const auto found = it->find(name);
+            return found != it->end() && found->is_string() ? found->get<std::string>() : std::string();
+        };
+        PluralEntry entry;
+        entry.other = form("other");
+        if (entry.other.empty()) continue;
+        entry.one = form("one");
+        entry.few = form("few");
+        entry.many = form("many");
+        plurals[it.key()] = entry;
+    }
+}
+
+// {} is filled left to right (v0.2.1's primary path); {0},{1},... are also honoured for compatibility.
+std::string formatPlaceholders(std::string templateText, const std::vector<std::string>& args) {
+    if (args.empty() || templateText.empty()) return templateText;
+
+    std::string out;
+    out.reserve(templateText.size() + 16);
+    std::size_t argIndex = 0;
+    for (std::size_t pos = 0; pos < templateText.size();) {
+        if (templateText.compare(pos, 2, "{}") == 0) {
+            if (argIndex < args.size()) out += args[argIndex];
+            else out += "{}";
+            ++argIndex;
+            pos += 2;
+            continue;
+        }
+        out.push_back(templateText[pos]);
+        ++pos;
+    }
+
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string token = "{" + std::to_string(i) + "}";
+        for (std::size_t at = out.find(token); at != std::string::npos; at = out.find(token, at + args[i].size()))
+            out.replace(at, token.size(), args[i]);
+    }
+    return out;
+}
+
+} // namespace
+
+// Curated English UI phrase -> Turkish catalog key, ported from v0.2.1 I18n.ExtraEnToTr (matched case-insensitively).
+const std::map<std::string, std::string, std::less<>>& I18n::extraEnglishToTurkish() {
+    static const std::map<std::string, std::string, std::less<>> table = [] {
+        static const std::pair<const char*, const char*> kPairs[] = {
+            {"Local Files", "Yerel dosyalar"},
+            {"New Releases", "Yeni \u00e7\u0131kanlar"},
+            {"Rule Playlists", "Ak\u0131ll\u0131 listeler"},
+            {"PLAYLISTS", "\u00c7alma listeleri"},
+            {"MORE", "Daha fazla"},
+            {"Now Playing", "\u015eimdi \u00e7al\u0131yor"},
+            {"Listen Together", "Birlikte dinle"},
+            {"Sleep Timer", "Uyku zamanlay\u0131c\u0131"},
+            {"Video Mode", "Video"},
+            {"Mini Player", "Mini oynat\u0131c\u0131"},
+            {"Minimize", "K\u00fc\u00e7\u00fclt"},
+            {"Expand Now Playing", "Geni\u015flet"},
+            {"Audio & Output", "Ses"},
+            {"Appearance & Theme", "G\u00f6r\u00fcn\u00fcm"},
+            {"Spotify account", "Spotify hesab\u0131"},
+            {"Connections", "Ba\u011flant\u0131lar"},
+            {"Window and system", "Pencere ve sistem"},
+            {"Keyboard shortcuts", "Klavye k\u0131sayollar\u0131"},
+            {"Downloads and offline", "\u0130ndirilenler"},
+            {"Local music", "Yerel m\u00fczik"},
+            {"Library and storage", "Kitapl\u0131k ve depolama"},
+            {"Content filters", "\u0130\u00e7erik filtreleri"},
+            {"Blocklist", "Engellenenler"},
+            {"Theme preset", "Tema"},
+            {"Accent color", "Vurgu rengi"},
+            {"UI scale", "Aray\u00fcz \u00f6l\u00e7e\u011fi"},
+            {"Compact lists", "S\u0131k\u0131\u015f\u0131k g\u00f6r\u00fcn\u00fcm"},
+            {"Page transitions", "Sayfa ge\u00e7i\u015fleri"},
+            {"Reduce motion", "Hareketleri azalt"},
+            {"Check for updates", "G\u00fcncellemeleri denetle"},
+            {"Release notes", "Notlar"},
+            {"Skip this version", "Bu s\u00fcr\u00fcm\u00fc atla"},
+            {"Download and install", "\u0130ndir ve kur"},
+            {"Cancel", "Vazge\u00e7"},
+            {"Uninstall", "Uygulamay\u0131 kald\u0131r"},
+            {"Phone remote server", "Telefondan kumanda"},
+            {"Pair your phone", "Telefonunla tara"},
+            {"Copy link", "Ba\u011flant\u0131y\u0131 kopyala"},
+            {"Revoke", "Ba\u011flant\u0131y\u0131 kes"},
+            {"Port", "Ba\u011flant\u0131 noktas\u0131"},
+            {"Connect Spotify", "Spotify'a ba\u011flan"},
+            {"Follow", "Takip et"},
+            {"Following", "Takip ediliyor"},
+            {"Start Radio", "Radyo ba\u015flat"},
+            {"Popular", "Pop\u00fcler"},
+            {"Songs", "\u015eark\u0131lar"},
+            {"Albums", "Alb\u00fcmler"},
+            {"Artists", "Sanat\u00e7\u0131lar"},
+            {"Playlists", "\u00c7alma listeleri"},
+            {"Play next", "Sonra \u00e7al"},
+            {"Add to queue", "S\u0131raya ekle"},
+            {"Preview 20s", "20 sn \u00f6nizleme"},
+            {"Block Song", "\u015eark\u0131y\u0131 engelle"},
+            {"Open", "A\u00e7"},
+            {"Pin to Home", "Ana sayfaya sabitle"},
+            {"Unpin from Home", "Sabitlemeyi kald\u0131r"},
+            {"System", "Sistem"},
+            {"Restart required", "De\u011fi\u015fiklik yeniden ba\u015flatmada tam uygulan\u0131r"},
+            {"Off", "Kapal\u0131"},
+            {"Mark", "\u0130\u015faretle"},
+            {"Hide", "Gizle"},
+            {"Clear blocklist", "Listeyi temizle"},
+            {"Save", "Kaydet"},
+            {"Close", "Kapat"},
+            {"Retry", "Tekrar dene"},
+            {"Try again", "Tekrar dene"},
+            {"Update now", "\u015eimdi g\u00fcncelle"},
+            {"Expand all", "T\u00fcm\u00fcn\u00fc a\u00e7"},
+            {"Collapse all", "T\u00fcm\u00fcn\u00fc kapat"},
+            {"Show lyrics", "\u015eark\u0131 s\u00f6zleri"},
+            {"Hide lyrics", "S\u00f6zleri gizle"},
+            {"Turn off sleep timer", "Uyku zamanlay\u0131c\u0131y\u0131 kapat"},
+            {"End of current track", "Bu par\u00e7a bitince durdur"},
+            {"End of chapter", "Bu b\u00f6l\u00fcm bitince durdur"},
+            {"Sleep timer cancelled", "Uyku zamanlay\u0131c\u0131 kapat\u0131ld\u0131"},
+        };
+        std::map<std::string, std::string, std::less<>> built;
+        for (const auto& [english, turkish] : kPairs) {
+            std::string key(english);
+            std::transform(key.begin(), key.end(), key.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            built.emplace(key, turkish);
+        }
+        return built;
+    }();
+    return table;
+}
+
+namespace {
+std::string lowercaseAscii(std::string_view text) {
+    std::string out(text);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+} // namespace
+
+std::string PluralEntry::pick(std::string_view category) const {
+    if (category == "one" && !one.empty()) return one;
+    if (category == "few" && !few.empty()) return few;
+    if (category == "many" && !many.empty()) return many;
+    return other;
+}
+
+const std::vector<Language>& I18n::supported() { return kLanguages; }
+
+std::string I18n::applyBrand(std::string value) {
+    for (std::size_t at = value.find("ShadeTube"); at != std::string::npos; at = value.find("ShadeTube", at + 9))
+        value.replace(at, 9, "OmniTune");
+    return value;
+}
+
+std::string I18n::resolveSystemLanguage() {
+    wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+    if (::GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) > 0) {
+        std::wstring wide(name);
+        const auto dash = wide.find(L'-');
+        std::string iso = toUtf8(dash == std::wstring::npos ? wide : wide.substr(0, dash));
+        std::transform(iso.begin(), iso.end(), iso.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (isSupported(iso)) return iso;
+    }
+    return "en";
+}
+
+std::string I18n::cldrCategory(std::string_view language, long long count) {
+    const long long a = count < 0 ? -count : count;
+    if (language == "ru" || language == "uk") {
+        const long long m10 = a % 10;
+        const long long m100 = a % 100;
+        if (m10 == 1 && m100 != 11) return "one";
+        if (m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14)) return "few";
+        return "many";
+    }
+    if (language == "fr" || language == "pt") return a <= 1 ? "one" : "other";
+    if (language == "ja" || language == "ko" || language == "id" || language == "tr") return "other";
+    return a == 1 ? "one" : "other";
+}
+
+void I18n::load(std::string_view languageCode, const fs::path& assetsDir) {
+    _configured = std::string(languageCode);
+    std::string lang = _configured;
+    if (lang.empty()) lang = resolveSystemLanguage();
+    if (!isSupported(lang)) lang = "en";
+    _current = lang;
+
+    std::map<std::string, std::string, std::less<>> englishStrings;
+    std::map<std::string, PluralEntry, std::less<>> englishPlurals;
+    loadCatalog(assetsDir / "i18n" / "en.json", englishStrings, englishPlurals);
+
+    std::map<std::string, std::string, std::less<>> englishToKey;
+    for (const auto& [catalogKey, value] : englishStrings) {
+        englishToKey.emplace(applyBrand(value), catalogKey);
+        englishToKey.emplace(value, catalogKey);
+    }
+
+    _strings.clear();
+    _plurals.clear();
+    _englishToCatalogKey = std::move(englishToKey);
+
+    if (lang == "en") {
+        _strings = std::move(englishStrings);
+        _plurals = std::move(englishPlurals);
+    } else if (lang != "tr") {
+        loadCatalog(assetsDir / "i18n" / (lang + ".json"), _strings, _plurals);
+        if (_strings.empty()) {   // missing catalog: behave like v0.2.1 (fall back to English)
+            _strings = std::move(englishStrings);
+            _plurals = std::move(englishPlurals);
+        }
+    } else {
+        // "tr" is virtual: the catalog is keyed by Turkish phrases, so lookups are identity hits.
+        _strings = std::move(englishStrings);
+        _plurals = std::move(englishPlurals);
+    }
+}
+
+std::string I18n::tr(std::string_view key) const {
+    if (key.empty()) return std::string(key);
+
+    if (_current == "tr") {
+        if (const auto it = _strings.find(std::string(key)); it != _strings.end()) return applyBrand(it->second);
+        const auto& extra = extraEnglishToTurkish();
+        if (const auto it = extra.find(lowercaseAscii(key)); it != extra.end()) return it->second;
+        if (const auto it = _englishToCatalogKey.find(std::string(key)); it != _englishToCatalogKey.end())
+            return it->second;
+        return applyBrand(std::string(key));
+    }
+
+    if (const auto it = _strings.find(std::string(key)); it != _strings.end() && !it->second.empty())
+        return applyBrand(it->second);
+
+    const auto& extra = extraEnglishToTurkish();
+    const auto extraIt = extra.find(lowercaseAscii(key));
+    const std::string catalogKey =
+        extraIt != extra.end() ? extraIt->second
+                               : (_englishToCatalogKey.count(std::string(key))
+                                      ? _englishToCatalogKey.at(std::string(key))
+                                      : std::string());
+    if (!catalogKey.empty()) {
+        if (const auto it = _strings.find(catalogKey); it != _strings.end() && !it->second.empty())
+            return applyBrand(it->second);
+    }
+    return applyBrand(std::string(key));
+}
+
+std::string I18n::tr(std::string_view key, const std::vector<std::string>& args) const {
+    return formatPlaceholders(tr(key), args);
+}
+
+std::string I18n::plural(std::string_view key, long long count, const std::vector<std::string>& extra) const {
+    if (key.empty()) return std::string(key);
+
+    const std::string category = cldrCategory(_current, count);
+    std::string templateText;
+    if (const auto it = _plurals.find(std::string(key)); it != _plurals.end())
+        templateText = it->second.pick(category);
+    else
+        templateText = tr(key);
+
+    std::vector<std::string> args;
+    args.reserve(extra.size() + 1);
+    args.push_back(std::to_string(count));
+    args.insert(args.end(), extra.begin(), extra.end());
+    return formatPlaceholders(applyBrand(templateText), args);
+}
+
+I18n& I18n::get() {
+    static I18n instance;
+    return instance;
+}
+
+} // namespace ot::core

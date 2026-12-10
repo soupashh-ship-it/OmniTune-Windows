@@ -1,0 +1,90 @@
+{
+  "$comment": "The 12 tests in tests/OmniTune.Tests/UnitTests.cs (v0.2.1, cff3c65) and the native CTest target that must replace each. A Phase-4 gate passes only when every row has a green CTest with the same assertions. 'asserts' is the behavioural claim that must survive the port, not a transliteration.",
+  "oracle": { "file": "tests/OmniTune.Tests/UnitTests.cs", "count": 12, "lastRun": "12 passed / 0 failed" },
+  "rows": [
+    {
+      "dotnetTest": "ThemePalette_HasSkeletonContrastTokens",
+      "asserts": "every theme has distinct bgBase/skeletonBase/skeletonShine; derived accent keeps >= 4.5:1 contrast against onAccent",
+      "nativeCtest": "theme_tokens_test",
+      "nativeModule": "gfx",
+      "phase": 2
+    },
+    {
+      "dotnetTest": "Shortcuts_IncludesFriendActivityAndNormalizesConflicts",
+      "asserts": "friend-activity and listen-together exist; defaults Ctrl+Shift+A, Ctrl+Right, Ctrl+Left; Normalize produces zero empty values",
+      "nativeCtest": "shortcuts_test",
+      "nativeModule": "core",
+      "phase": 1
+    },
+    {
+      "dotnetTest": "Shortcuts_ResolveVirtualKey_PreservesStandardKeys",
+      "asserts": "ResolveVirtualKey('K') == 'K'; ResolveVirtualKey(VK_SPACE) == VK_SPACE (ToUnicodeEx path never rewrites standard keys)",
+      "nativeCtest": "shortcuts_test (case 2)",
+      "nativeModule": "core",
+      "phase": 1
+    },
+    {
+      "dotnetTest": "Dsp_EqHeadroomAndLimiterProtectAgainstClipping",
+      "asserts": "10-band EQ with +6 dB band yields negative headroom; look-ahead limiter clamps a 4.0-amplitude sine into (0.01, 1.01]",
+      "nativeCtest": "audio_dsp_test",
+      "nativeModule": "audio",
+      "phase": 1
+    },
+    {
+      "dotnetTest": "Dsp_WsolaSupportsUpToThreeTimesTempo",
+      "asserts": "WSOLA tempo clamps at 3.0x (SetTempo(4.5) stays 3.0)",
+      "nativeCtest": "audio_dsp_test (case 2)",
+      "nativeModule": "audio",
+      "phase": 1
+    },
+    {
+      "dotnetTest": "Dsp_SmartOrderReordersHarmonicTracklist",
+      "asserts": "SmartOrder returns the same multiset of ids (no loss/duplication) for a 4-track BPM/Camelot set",
+      "nativeCtest": "smartorder_test",
+      "nativeModule": "audio",
+      "phase": 3
+    },
+    {
+      "dotnetTest": "Lyrics_DetectLanguageAndContextualCyrillicRomanizationWork",
+      "asserts": "Turkish and Ukrainian lyric lines detected as tr/uk; 'Київ місто' romanizes to contain Kyiv; Hangul romanizes non-empty",
+      "nativeCtest": "lyrics_lang_test",
+      "nativeModule": "services",
+      "phase": 3
+    },
+    {
+      "dotnetTest": "Network_SsrfHostGuardRejectsLoopbackAndPrivateIps",
+      "asserts": "127.0.0.1 / 10.0.0.1 / 192.168.1.5 are private; 8.8.8.8 is not; localhost, a private IP URL and file:// are all rejected",
+      "nativeCtest": "http_ssrf_test",
+      "nativeModule": "core",
+      "phase": 1
+    },
+    {
+      "dotnetTest": "Analytics_CsvImportAndPerSourceRemovalWork",
+      "asserts": "a 2-row last.fm CSV import adds exactly 2 scrobbles under source 'lastfm-import'; RemoveImported zeroes that source only",
+      "nativeCtest": "analytics_import_test",
+      "nativeModule": "services",
+      "phase": 3
+    },
+    {
+      "dotnetTest": "Setup_ArgsAndVersionComparisonBehaveCorrectly",
+      "asserts": "/S --lang=de /DESKTOP /LAUNCH parses; '--badflag' rejected; CompareVersions(0.2.0,0.1.5) > 0; NormalizeVersion('v0.2.0+abc') == '0.2.0'",
+      "nativeCtest": "setup_args_test",
+      "nativeModule": "setup",
+      "phase": 4
+    },
+    {
+      "dotnetTest": "Setup_ZipSlipTrailingSlashGuardBlocksSiblingDirectoryEscape",
+      "asserts": "'../stage-evil/pwn.txt' resolves outside the staging root, i.e. the trailing-separator prefix check rejects sibling-prefix escapes",
+      "nativeCtest": "setup_zipslip_test",
+      "nativeModule": "setup",
+      "phase": 4
+    },
+    {
+      "dotnetTest": "Assets_AllBrandLogoAndEqualizerSvgsExistAndParseAsXml",
+      "asserts": "6 brand SVGs + 12 equalizer frames are embedded and parse as XML",
+      "nativeCtest": "embedded_assets_test",
+      "nativeModule": "app",
+      "phase": 2
+    }
+  ]
+}

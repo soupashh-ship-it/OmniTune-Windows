@@ -1,0 +1,19 @@
+add_library(ot_core STATIC
+    AppPaths.cpp
+    CrashHandler.cpp
+    HistoryStore.cpp
+    Http.cpp
+    I18n.cpp
+    Log.cpp
+    Secret.cpp
+    Settings.cpp
+    SetupLogic.cpp
+    Shortcuts.cpp
+    Util.cpp
+)
+target_link_libraries(ot_core PUBLIC ot_options
+    PRIVATE crypt32    # DPAPI
+            dbghelp    # MiniDumpWriteDump
+            winhttp    # proxy-aware HTTP
+            ws2_32 iphlpapi   # PublicHostGuard address checks + DNS
+            shell32 ole32)    # SHGetKnownFolderPath

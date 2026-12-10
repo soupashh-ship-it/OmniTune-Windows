@@ -1,0 +1,114 @@
+# OmniTune native rewrite — behavioural contract & parity ledger
+
+Oracle: **OmniTune v0.2.1**, commit `cff3c65` (tag `v0.2.1`). Branch `native-cpp-rewrite`.
+Everything the native build must reproduce is specified here or in the machine-readable files under
+`native/parity/`. If a Phase gate and this document disagree, this document wins until it is updated.
+
+## 1. Where user data lives (must not change)
+
+Resolution order, identical to `AppPaths.cs`:
+
+1. `OMNITUNE_DATA_DIR` (whole path used verbatim — this is what sandboxed test runs set)
+2. `portable.txt` next to `OmniTune.exe` → `<exe dir>\data`
+3. `%LOCALAPPDATA%\OmniTune`
+
+The full path table is implemented in `native/src/core/AppPaths.h` and pinned by `paths_test`.
+Account-scoped state lives in `accounts/<sanitized id>/`, where the id keeps `[A-Za-z0-9_-]` and every other
+character becomes `_` (v0.2.1 `AccountFile`). Secrets are DPAPI blobs (`spotify.dat`, `proxy.dat`,
+`scrobble.dat`, `jam-host.dat`, `jam-guest.dat`, `blends.dat`, `remote.dat`), CurrentUser scope, UTF-8 plaintext.
+
+## 2. settings.json
+
+* 128 keys at v0.2.1 (133 property slots minus the 5 nested `WindowPlacementData` fields).
+* camelCase, case-insensitive on read, **UTF-8 BOM written**, BOM tolerated on read (and the BOM must not break
+  parsing).
+* Enums are **integers**, not strings: `repeat`, `quality`, `accentMode`, `theme` (v0.2.1 has no
+  `JsonStringEnumConverter`). Writing them as strings would silently change user data.
+* Unknown keys are dropped on load (same as deserialising into `AppSettings`); missing keys take defaults.
+* `eqGains` must be exactly 10 numbers, otherwise it resets to ten zeros (`AppSettings.LoadOrCreate`).
+* `region` defaults to the OS region (`RegionInfo.CurrentRegion`), not a constant.
+* Corrupt file → copy to `settings.json.corrupt.<unixSeconds>`, start from defaults, keep going.
+* Saves are atomic (`<file>.tmp.<pid>` → rename) and debounced 500 ms.
+
+`native/parity/settings-*.json` (from `--dump-parity`) is diffed against the oracle by `check_parity.py`.
+Real v0.2.1 data is the fixture: `native/tests/fixtures/settings-v0.2.1.json` (BOM included).
+
+## 3. Keyboard shortcuts
+
+56 actions, same ids / labels / categories / default keys / flags as `ShortcutsService.cs`, including
+`friend-activity` = `Ctrl+Shift+A` and `listen-together` = `Ctrl+Shift+J`. Built-in defaults must have **zero
+collisions** (v0.2.1 asserts exactly this); `normalize()` unbinds a colliding default rather than the override.
+Global shortcuts require Ctrl/Alt/Win or F1–F12; Tab/Esc/Enter/Menu and Alt+F4 are reserved; media keys are
+reported as already global. Overrides live in `settings.json` under `"shortcuts"`, keyed `id` (in-app) and
+`global:id` (global). Standard keys are never rewritten by `ToUnicodeEx` (`resolveVirtualKey`).
+
+## 4. UI languages
+
+11 selectable languages: `en`, `tr`, `de`, `es`, `fr`, `pt`, `ru`, `uk`, `id`, `ja`, `ko`.
+Only **10 catalogs ship** (`assets/i18n/*.json`) — `tr` is a *virtual* locale: `en.json` is keyed by Turkish
+phrases, so Turkish lookups hit their own keys, with the curated English→Turkish map (`ExtraEnToTr`) as fallback.
+`en.json` holds 2770 entries (2633 plain strings + plural objects). CLDR categories: `ru`/`uk` use one/few/many,
+`fr`/`pt` use one/other, `ja`/`ko`/`id`/`tr` are always `other`. Every string is rewritten
+`ShadeTube` → `OmniTune` before display.
+
+## 5. CLI and diagnostics
+
+See `native/parity/cli.json`. The Phase 1 gate uses `--test-stream` (exit 0) and `--dump-parity <dir>`;
+`--dump-paths` exists for migration support. Setup flags and MSI exit codes (`0`, `1`, `87`, `1602`, `1618`)
+are specified there too, and `parseSetupArgs` is already tested against them.
+
+## 6. Test ledger
+
+`native/parity/test-map.json` maps each of the 12 v0.2.1 xunit tests to its native CTest. Phase 1 covers the
+core/audio/containers/SSRF/history/setup rows; the UI, lyrics, analytics-UI and asset rows land with their
+phases.
+
+| CTest | Ports | Phase |
+|---|---|---|
+| `paths_test` | AppPaths resolution, sanitization | 1 |
+| `settings_test` | schema, migration, BOM, damaged files, real fixture | 1 |
+| `shortcuts_test` | action table, zero-collision defaults, VK resolution | 1 |
+| `ssrf_test` | PublicHostGuard (address classes, scheme, localhost) | 1 |
+| `containers_test` | ProgressiveBuffer growth/restart, AudioCache naming + FNV-1a | 1 |
+| `dsp_test` | EQ headroom, 5 ms limiter ceiling, WSOLA 3.0x clamp | 1 |
+| `history_test` | last.fm CSV import, per-source removal, on-disk shape | 1 |
+| `setup_test` | setup args/validation, version compare, Zip-Slip containment | 1 |
+| `theme_tokens_test`, `embedded_assets_test` | theme contrast, embedded SVGs | 2 |
+| `lyrics_lang_test`, `analytics_import_test`, `smartorder_test` | language detect, CSV import, harmonic ordering | 3 |
+
+## 7. Module ownership
+
+Native module ← reference implementation (ShadeTube 0.14.5 is architecture parity, not extra scope):
+
+| Native | Source of truth |
+|---|---|
+| `src/core` | `st_core` (Paths/Settings/Secret/Http/Proxy/I18n/Log/CrashHandler) |
+| `src/audio` | `st_audio` + `st_player` (WASAPI, DSP, cache, progressive buffer) |
+| `src/gfx` (Phase 2) | `st_gfx` (D2D 1.1 swapchain, spring scroll, themes) |
+| `src/ui` (Phase 2–3) | `st_ui` (pages, mini player, command palette, focus rings) |
+| `src/video` (Phase 3) | `st_video` (MF source reader, DXVA, AudioAlign, SyncScheduler) |
+| `src/services` (Phase 3) | `st_spotify`, `st_ytmusic`, `st_lyrics`, `st_cast`, `st_app` companion features |
+
+## 8. Phase 1 status (measured, not estimated)
+
+Verified on this machine (MSVC 19.44.35230, Windows SDK 10.0.26100.0, CMake 4.4.4, Ninja 1.13.2, Release `/MT`):
+
+* `ctest`: **8/8 passed** (`containers`, `dsp`, `history`, `paths`, `settings`, `setup`, `shortcuts`, `ssrf`).
+* `OmniTune.exe --test-stream`: **exit 0** — data dir, settings (128 keys), i18n (11 languages / 2633 strings),
+  56 shortcut actions with 0 default collisions, 7 WASAPI render devices, shared open at 48 kHz/2 ch,
+  4800 frames rendered, file-mapped buffer, cache naming.
+* Binary: **524,288 bytes** (Phase 1 has no UI yet; the 25 MB target is a Phase 4 measurement).
+
+### Known gaps carried into later phases
+
+1. **YouTube extraction is not wired.** `--test-stream` proves core/audio/buffer health and does not yet resolve
+   a real stream. `external/YoutubeExplode` (the C++ port used by ShadeTube) is the intended dependency.
+2. **Exclusive WASAPI** is implemented (format probing + explicit conflict error) but only *shared* mode is
+   exercised by the diagnostic on this machine.
+3. **DSP breadth**: EQ + limiter + WSOLA exist; AutoMix, parametric EQ/AutoEq, SpeechDSP (silence trim,
+   VoiceBoost), ReplayGain and the FFT spectrum tap are still to port.
+4. **No UI, video, remote, casting or setup UI yet** — Phases 2–4.
+5. **No reflection-based oracle dumper yet.** The migration fixture is a copy of real v0.2.1 user data
+   (`native/tests/fixtures/settings-v0.2.1.json`), and `--dump-parity` + `check_parity.py` pin the native side
+   (84 checks currently pass). A reflection dumper that regenerates the schema straight from `AppSettings` is
+   worth adding before the settings surface grows again.
