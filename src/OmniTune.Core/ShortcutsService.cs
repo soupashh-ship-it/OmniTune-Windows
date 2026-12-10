@@ -116,19 +116,71 @@ public static class ShortcutsService
     [DllImport("user32.dll")]
     private static extern uint MapVirtualKeyW(uint uCode, uint uMapType);
 
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKeyExW(uint uCode, uint uMapType, IntPtr dwhkl);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetKeyboardLayout(uint idThread);
+
+    [DllImport("user32.dll")]
+    private static extern int ToUnicodeEx(uint wVirtKey, uint wScanCode, byte[] lpKeyState, [Out] char[] pwszBuff, int cchBuff, uint wFlags, IntPtr dwhkl);
+
+    public static uint ResolveVirtualKey(uint vk, uint scanCode = 0)
+    {
+        if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) return vk;
+        if (vk is >= VkF1 and <= VkF24 or VkSpace or VkReturn or VkTab or VkEscape or VkBack or VkDelete or VkInsert
+            or VkHome or VkEnd or VkPrior or VkNext or VkLeft or VkRight or VkUp or VkDown
+            or VkOem1 or VkOemPlus or VkOemComma or VkOemMinus or VkOemPeriod or VkOem2 or VkOem3
+            or VkOem4 or VkOem5 or VkOem6 or VkOem7 or VkAdd or VkSubtract or VkMultiply or VkDivide or VkDecimal)
+            return vk;
+
+        try
+        {
+            var hkl = GetKeyboardLayout(0);
+            if (scanCode == 0) scanCode = MapVirtualKeyExW(vk, 0 /* MAPVK_VK_TO_VSC */, hkl);
+            var buf = new char[4];
+            var state = new byte[256];
+            int rc = ToUnicodeEx(vk, scanCode, state, buf, buf.Length, 0, hkl);
+            if (rc > 0)
+            {
+                char ch = char.ToUpperInvariant(buf[0]);
+                if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z'))
+                    return ch;
+                uint mapped = ch switch
+                {
+                    '=' => (uint)VkOemPlus,
+                    '-' => (uint)VkOemMinus,
+                    ',' => (uint)VkOemComma,
+                    '.' => (uint)VkOemPeriod,
+                    '/' => (uint)VkOem2,
+                    ';' => (uint)VkOem1,
+                    '\'' => (uint)VkOem7,
+                    '[' => (uint)VkOem4,
+                    ']' => (uint)VkOem6,
+                    '\\' => (uint)VkOem5,
+                    '`' => (uint)VkOem3,
+                    _ => 0u
+                };
+                if (mapped != 0) return mapped;
+            }
+        }
+        catch { }
+        return vk;
+    }
+
     private static readonly ShortcutAction[] AllActions =
     [
         // Playback
         new("play-pause",        "Play / pause",                ShortcutCategory.Playback, "Space",            ShortcutFlags.Global | ShortcutFlags.Mini),
-        new("next",              "Next song",                   ShortcutCategory.Playback, "N",                ShortcutFlags.Global | ShortcutFlags.Mini),
-        new("previous",          "Previous song",               ShortcutCategory.Playback, "P",                ShortcutFlags.Global | ShortcutFlags.Mini),
+        new("next",              "Next song",                   ShortcutCategory.Playback, "Ctrl+Right",       ShortcutFlags.Global | ShortcutFlags.Mini),
+        new("previous",          "Previous song",               ShortcutCategory.Playback, "Ctrl+Left",        ShortcutFlags.Global | ShortcutFlags.Mini),
         new("seek-forward",      "Seek forward 5s",             ShortcutCategory.Playback, "Right",            ShortcutFlags.Mini | ShortcutFlags.Repeat),
         new("seek-back",         "Seek back 5s",                ShortcutCategory.Playback, "Left",             ShortcutFlags.Mini | ShortcutFlags.Repeat),
         new("seek-forward-long", "Seek forward 10s",            ShortcutCategory.Playback, "L",                ShortcutFlags.Repeat),
         new("seek-back-long",    "Seek back 10s",               ShortcutCategory.Playback, "J",                ShortcutFlags.Repeat),
         new("volume-up",         "Volume up",                   ShortcutCategory.Playback, "Up",               ShortcutFlags.Global | ShortcutFlags.Mini | ShortcutFlags.Repeat),
         new("volume-down",       "Volume down",                 ShortcutCategory.Playback, "Down",             ShortcutFlags.Global | ShortcutFlags.Mini | ShortcutFlags.Repeat),
-        new("mute",              "Mute",                        ShortcutCategory.Playback, "M",                ShortcutFlags.Mini),
+        new("mute",              "Mute",                        ShortcutCategory.Playback, "Ctrl+M",           ShortcutFlags.Mini),
         new("like",              "Like current song",           ShortcutCategory.Playback, "Ctrl+L",           ShortcutFlags.Global | ShortcutFlags.Mini),
         new("shuffle",           "Shuffle",                     ShortcutCategory.Playback, "S",                ShortcutFlags.Mini),
         new("smart-shuffle",     "Smart shuffle",               ShortcutCategory.Playback, "Shift+S"),
@@ -144,10 +196,10 @@ public static class ShortcutsService
         new("go-back",           "Back",                        ShortcutCategory.Navigation, "Alt+Left"),
         new("go-forward",        "Forward",                     ShortcutCategory.Navigation, "Alt+Right"),
         new("go-home",           "Home",                        ShortcutCategory.Navigation, "Alt+Home"),
-        new("go-library",        "Library",                     ShortcutCategory.Navigation, "Ctrl+Shift+L"),
+        new("go-library",        "Library",                     ShortcutCategory.Navigation, "Ctrl+Shift+B"),
         new("go-liked",          "Liked Songs",                 ShortcutCategory.Navigation, "Ctrl+Shift+H"),
         new("go-downloads",      "Downloads",                   ShortcutCategory.Navigation, "Ctrl+Shift+D"),
-        new("go-local",          "Local files",                 ShortcutCategory.Navigation, "Ctrl+Shift+M"),
+        new("go-local",          "Local files",                 ShortcutCategory.Navigation, "Ctrl+Shift+O"),
         new("go-radio",          "Radio",                       ShortcutCategory.Navigation, "Ctrl+Shift+R"),
         new("go-stats",          "Stats",                       ShortcutCategory.Navigation, "Ctrl+Shift+Y"),
         new("go-new-releases",   "New releases",                ShortcutCategory.Navigation, "Ctrl+Shift+N"),
@@ -156,14 +208,16 @@ public static class ShortcutsService
         new("recognize-song",    "Recognize song",              ShortcutCategory.Navigation, "Ctrl+Shift+S"),
 
         // View
-        new("now-playing",       "Now playing",                 ShortcutCategory.View, "F",                    ShortcutFlags.Mini),
+        new("now-playing",       "Now playing",                 ShortcutCategory.View, "F11",                  ShortcutFlags.Mini),
         new("toggle-sidebar",    "Show or hide sidebar",        ShortcutCategory.View, "Ctrl+B"),
         new("sidebar-more",      "More sidebar items",          ShortcutCategory.View, ""),
         new("queue",             "Queue",                       ShortcutCategory.View, "Q"),
-        new("lyrics-fullscreen", "Full-screen lyrics",          ShortcutCategory.View, "F11"),
+        new("friend-activity",   "Friend Activity",             ShortcutCategory.View, "Ctrl+Shift+A"),
+        new("listen-together",   "Listen Together",             ShortcutCategory.View, "Ctrl+Shift+J"),
+        new("lyrics-fullscreen", "Full-screen lyrics",          ShortcutCategory.View, "Ctrl+Shift+L"),
         new("lyrics-earlier",    "Lyrics earlier",              ShortcutCategory.View, "[",                    ShortcutFlags.Repeat),
         new("lyrics-later",      "Lyrics later",                ShortcutCategory.View, "]",                    ShortcutFlags.Repeat),
-        new("mini-player",       "Mini player",                 ShortcutCategory.View, "Ctrl+M",               ShortcutFlags.Global | ShortcutFlags.Mini),
+        new("mini-player",       "Mini player",                 ShortcutCategory.View, "Ctrl+Shift+M",         ShortcutFlags.Global | ShortcutFlags.Mini),
         new("show-window",       "Show or hide OmniTune",       ShortcutCategory.View, "",                     ShortcutFlags.GlobalOnly),
         new("toggle-theme",      "Switch light or dark theme",  ShortcutCategory.View, "Ctrl+Shift+T"),
         new("zoom-in",           "Zoom in",                     ShortcutCategory.View, "Ctrl+=",               ShortcutFlags.InText | ShortcutFlags.Repeat),

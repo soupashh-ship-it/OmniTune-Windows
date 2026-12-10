@@ -457,22 +457,66 @@ public sealed class LyricsService
 
     public async Task<List<(string Title, string Artist, string Snippet)>> SearchByLyricLineAsync(string snippet, CancellationToken ct = default)
     {
-        var hits = new List<(string, string, string)>();
+        var hits = new List<(string Title, string Artist, string Snippet)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddHit(string t, string a, string s)
+        {
+            if (string.IsNullOrWhiteSpace(t)) return;
+            var key = $"{t.Trim()}|{a.Trim()}";
+            if (seen.Add(key)) hits.Add((t.Trim(), a.Trim(), s.Trim()));
+        }
+
+        // 1. Genius Lyric Search API (ShadeTube primary)
+        try
+        {
+            using var gReq = new HttpRequestMessage(HttpMethod.Get, $"https://genius.com/api/search/lyric?q={Uri.EscapeDataString(snippet)}&per_page=8");
+            using var gResp = await HttpHelper.Client.SendAsync(gReq, ct);
+            if (gResp.IsSuccessStatusCode)
+            {
+                using var doc = JsonDocument.Parse(await gResp.Content.ReadAsStringAsync(ct));
+                if (doc.RootElement.TryGetProperty("response", out var respEl) &&
+                    respEl.TryGetProperty("sections", out var secs))
+                {
+                    foreach (var sec in secs.EnumerateArray())
+                    {
+                        if (!sec.TryGetProperty("hits", out var arr)) continue;
+                        foreach (var h in arr.EnumerateArray())
+                        {
+                            if (!h.TryGetProperty("result", out var resEl)) continue;
+                            var t = resEl.TryGetProperty("title", out var tp) ? (tp.GetString() ?? "") : "";
+                            var a = resEl.TryGetProperty("primary_artist", out var pa) && pa.TryGetProperty("name", out var pan)
+                                ? (pan.GetString() ?? "")
+                                : "";
+                            var snip = snippet;
+                            if (h.TryGetProperty("highlights", out var hl) && hl.ValueKind == JsonValueKind.Array && hl.GetArrayLength() > 0 &&
+                                hl[0].TryGetProperty("value", out var hv))
+                                snip = hv.GetString() ?? snippet;
+                            AddHit(t, a, snip);
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        // 2. LRCLIB lyric line fallback
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, $"https://lrclib.net/api/search?q={Uri.EscapeDataString(snippet)}");
             req.Headers.TryAddWithoutValidation("User-Agent", LyricsWordSources.LrclibUserAgent);
             using var resp = await HttpHelper.Client.SendAsync(req, ct);
-            if (!resp.IsSuccessStatusCode) return hits;
-            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
-            foreach (var item in doc.RootElement.EnumerateArray().Take(15))
+            if (resp.IsSuccessStatusCode)
             {
-                var track = item.TryGetProperty("trackName", out var tn) ? (tn.GetString() ?? "") : "";
-                var artist = item.TryGetProperty("artistName", out var an) ? (an.GetString() ?? "") : "";
-                var plain = item.TryGetProperty("plainLyrics", out var pl) ? (pl.GetString() ?? "") : "";
-                var line = plain.Split('\n').FirstOrDefault(l => l.Contains(snippet, StringComparison.OrdinalIgnoreCase)) ?? "";
-                if (!string.IsNullOrEmpty(track))
-                    hits.Add((track, artist, line.Trim()));
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+                foreach (var item in doc.RootElement.EnumerateArray().Take(15))
+                {
+                    var track = item.TryGetProperty("trackName", out var tn) ? (tn.GetString() ?? "") : "";
+                    var artist = item.TryGetProperty("artistName", out var an) ? (an.GetString() ?? "") : "";
+                    var plain = item.TryGetProperty("plainLyrics", out var pl) ? (pl.GetString() ?? "") : "";
+                    var line = plain.Split('\n').FirstOrDefault(l => l.Contains(snippet, StringComparison.OrdinalIgnoreCase)) ?? snippet;
+                    AddHit(track, artist, line);
+                }
             }
         }
         catch { }

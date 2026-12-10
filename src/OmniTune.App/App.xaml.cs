@@ -19,11 +19,70 @@ public partial class App : Application
         base.OnStartup(e);
         if (e.Args.Contains("--uninstall", StringComparer.OrdinalIgnoreCase))
         {
-            OmniTune.Services.Shipping.InstallerService.Uninstall(removeUserData: false);
-            Shutdown();
+            bool quiet = e.Args.Contains("--quiet", StringComparer.OrdinalIgnoreCase) ||
+                         e.Args.Contains("/S", StringComparer.OrdinalIgnoreCase) ||
+                         e.Args.Contains("/SILENT", StringComparer.OrdinalIgnoreCase);
+            bool removeData = e.Args.Contains("--removedata", StringComparer.OrdinalIgnoreCase) ||
+                              e.Args.Contains("/REMOVEDATA", StringComparer.OrdinalIgnoreCase);
+
+            if (!quiet)
+            {
+                bool confirmed = false;
+                var dlg = new Window
+                {
+                    Title = "Uninstall OmniTune",
+                    Width = 430,
+                    Height = 225,
+                    WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                    ResizeMode = ResizeMode.NoResize,
+                    Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(17, 17, 20)),
+                    Foreground = System.Windows.Media.Brushes.White
+                };
+                var panel = new System.Windows.Controls.StackPanel { Margin = new Thickness(24) };
+                panel.Children.Add(new System.Windows.Controls.TextBlock
+                {
+                    Text = "Uninstall OmniTune?",
+                    FontSize = 18,
+                    FontWeight = FontWeights.Bold
+                });
+                panel.Children.Add(new System.Windows.Controls.TextBlock
+                {
+                    Text = "Application files, shortcuts, and Windows Apps registration will be removed. Downloaded music tracks remain untouched.",
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 8, 0, 14),
+                    Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(161, 163, 170))
+                });
+                var chk = new System.Windows.Controls.CheckBox
+                {
+                    Content = "Also delete settings, cache, and Spotify session",
+                    IsChecked = removeData,
+                    Foreground = System.Windows.Media.Brushes.White,
+                    Margin = new Thickness(0, 0, 0, 18)
+                };
+                panel.Children.Add(chk);
+                var row = new System.Windows.Controls.StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+                var cancel = new System.Windows.Controls.Button { Content = "Cancel", Width = 90, Height = 32, Margin = new Thickness(0, 0, 10, 0) };
+                cancel.Click += (_, _) => dlg.Close();
+                var ok = new System.Windows.Controls.Button { Content = "Uninstall", Width = 100, Height = 32 };
+                ok.Click += (_, _) => { removeData = chk.IsChecked == true; confirmed = true; dlg.Close(); };
+                row.Children.Add(cancel);
+                row.Children.Add(ok);
+                panel.Children.Add(row);
+                dlg.Content = panel;
+                dlg.ShowDialog();
+                if (!confirmed)
+                {
+                    Shutdown(1602);
+                    return;
+                }
+            }
+
+            OmniTune.Services.Shipping.InstallerService.Uninstall(removeUserData: removeData);
+            Shutdown(0);
             return;
         }
 
+        CrashDumpService.Install();
         Services.WindowsShellService.InitializeProcessIdentity();
         if (OmniTune.Services.Shipping.UpdaterService.CleanupAfterUpdate() &&
             OmniTune.Services.Shipping.InstallerService.IsRunningInstalled() &&
@@ -58,15 +117,7 @@ public partial class App : Application
 
         DispatcherUnhandledException += (_, args) =>
         {
-            AppLogger.Error("UI", "Unhandled exception", args.Exception);
-            try
-            {
-                Directory.CreateDirectory(AppPaths.CrashesDir);
-                File.WriteAllText(
-                    Path.Combine(AppPaths.CrashesDir, $"crash-{DateTime.Now:yyyyMMdd-HHmmss}.txt"),
-                    args.Exception.ToString());
-            }
-            catch { }
+            CrashDumpService.RecordDispatcherException(args.Exception);
             args.Handled = true;
         };
 

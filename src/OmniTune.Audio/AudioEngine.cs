@@ -333,6 +333,17 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         get { lock (_lock) return _current?.Buffer?.Fraction ?? (_current != null ? 1f : 0f); }
     }
 
+    private long _consumedSilenceTrimMs;
+
+    public long ConsumeSilenceTrimmedDeltaMs()
+    {
+        long total = _speech.SilenceTrimmedMs;
+        long delta = total - _consumedSilenceTrimMs;
+        if (delta <= 0) return 0;
+        _consumedSilenceTrimMs = total;
+        return delta;
+    }
+
     public ulong CurrentTag
     {
         get { lock (_lock) return _current?.Source.Tag ?? 0; }
@@ -365,6 +376,19 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         _focusWatcher?.UpdateSettings(
             s.OutputDeviceId,
             AudioFocusRules.ParseCallMode(s.CallAction) != FocusCallMode.Nothing);
+    }
+
+    public void SetSpeechOverrides(bool voiceBoost, bool trimSilence)
+    {
+        lock (_lock)
+        {
+            if (_current != null)
+            {
+                _current.Source.SpeechVoiceBoost = voiceBoost;
+                _current.Source.SpeechTrimSilence = trimSilence;
+            }
+            _speech.Configure(WaveFormat.SampleRate, voiceBoost, trimSilence);
+        }
     }
 
     public void ReopenOutputDevice()

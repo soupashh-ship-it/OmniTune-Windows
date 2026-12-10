@@ -58,8 +58,8 @@ Download either edition from the [latest release](https://github.com/soupashh-sh
 ### Verify Checksums
 Each release includes `.sha256` files and release-note hashes:
 ```powershell
-Get-FileHash .\OmniTune-0.2.0-setup.exe -Algorithm SHA256
-Get-FileHash .\OmniTune-0.2.0-win64.zip -Algorithm SHA256
+Get-FileHash .\OmniTune-0.2.1-setup.exe -Algorithm SHA256
+Get-FileHash .\OmniTune-0.2.1-win64.zip -Algorithm SHA256
 ```
 
 ### Data & Uninstall
@@ -95,7 +95,7 @@ Outputs are written to `dist/`:
 # Update <Version> in OmniTune.App.csproj / OmniTune.Setup.csproj and add a ## [<version>] section to CHANGELOG.md, then:
 powershell -ExecutionPolicy Bypass -File .\tools\release.ps1
 ```
-Or push a version tag (`git tag v0.2.0 && git push origin v0.2.0`) to let GitHub Actions build and attach the patch notes and installers automatically.
+Or push a version tag (`git tag v0.2.1 && git push origin v0.2.1`) to let GitHub Actions build and attach the patch notes and installers automatically.
 
 ---
 

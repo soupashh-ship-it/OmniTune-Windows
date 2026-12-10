@@ -86,6 +86,7 @@ public sealed class RichTrackTable
         _container.Children.Add(_rowsPanel);
 
         _container.Focusable = true;
+        _container.FocusVisualStyle = FocusScopeHelper.CreateAccentFocusVisualStyle(6, 2);
         _container.KeyDown += OnTableKeyDown;
         _container.SizeChanged += (_, _) => RenderRowsOnlyLayoutRefresh();
 
@@ -646,6 +647,7 @@ public sealed class RichTrackTable
             bool liked = app.IsTrackLiked(track);
             heartIcon.IconName = liked ? "heart-filled" : "heart";
             heartIcon.Tint(liked ? "AccentBase" : "FgTertiary");
+            Motion.PulseHeart(heartIcon, liked);
         };
         Grid.SetColumn(heartBtn, col++);
         grid.Children.Add(heartBtn);
@@ -717,10 +719,22 @@ public sealed class RichTrackTable
             {
                 dragged = true;
                 _dragSourceViewIdx = viewIdx;
+                var dragTracks = _selectedSourceIndices.Contains(srcIdx) && _selectedSourceIndices.Count > 1
+                    ? _selectedSourceIndices.OrderBy(i => i).Where(i => i >= 0 && i < _sourceTracks.Count).Select(i => _sourceTracks[i]).ToList()
+                    : new List<Track> { track };
                 var data = new DataObject("OmniTuneTrack", track);
+                if (dragTracks.Count > 1) data.SetData("OmniTuneTracks", dragTracks);
                 if (_opts.Reorderable) data.SetData("OmniTuneReorderIndex", viewIdx);
-                DragDrop.DoDragDrop(row, data, _opts.Reorderable ? DragDropEffects.Move | DragDropEffects.Copy : DragDropEffects.Copy);
-                _dragSourceViewIdx = -1;
+                DragGhostOverlay.ShowTracks(dragTracks);
+                try
+                {
+                    DragDrop.DoDragDrop(row, data, _opts.Reorderable ? DragDropEffects.Move | DragDropEffects.Copy : DragDropEffects.Copy);
+                }
+                finally
+                {
+                    DragGhostOverlay.HideCurrent();
+                    _dragSourceViewIdx = -1;
+                }
             }
         };
         row.MouseLeftButtonUp += (_, e) =>
@@ -829,6 +843,52 @@ public sealed class RichTrackTable
         else if (e.Key == Key.Delete && _opts.OnRemoveIndices != null && _selectedSourceIndices.Count > 0)
         {
             _opts.OnRemoveIndices(_selectedSourceIndices.OrderBy(i => i).ToList());
+            e.Handled = true;
+        }
+        else if (_viewIndices.Count > 0 && e.Key is Key.Down or Key.Up or Key.PageDown or Key.PageUp or Key.Home or Key.End)
+        {
+            int curView = _anchorSourceIndex >= 0 ? _viewIndices.IndexOf(_anchorSourceIndex) : -1;
+            int nextView = e.Key switch
+            {
+                Key.Down => curView < 0 ? 0 : Math.Min(_viewIndices.Count - 1, curView + 1),
+                Key.Up => curView <= 0 ? 0 : curView - 1,
+                Key.PageDown => Math.Min(_viewIndices.Count - 1, Math.Max(0, curView) + 8),
+                Key.PageUp => Math.Max(0, curView - 8),
+                Key.Home => 0,
+                Key.End => _viewIndices.Count - 1,
+                _ => 0
+            };
+            int nextSrc = _viewIndices[nextView];
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+            {
+                SelectRange(nextSrc);
+            }
+            else
+            {
+                _selectedSourceIndices.Clear();
+                _selectedSourceIndices.Add(nextSrc);
+                _anchorSourceIndex = nextSrc;
+                Render();
+            }
+            if (nextView >= 0 && nextView < _rowsPanel.Children.Count && _rowsPanel.Children[nextView] is FrameworkElement fe)
+                fe.BringIntoView();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Enter && _viewIndices.Count > 0)
+        {
+            int curView = _anchorSourceIndex >= 0 ? _viewIndices.IndexOf(_anchorSourceIndex) : 0;
+            if (curView < 0) curView = 0;
+            var viewTracks = _viewIndices.Select(i => _sourceTracks[i]).ToList();
+            if (_opts.OnPlayAt != null) _opts.OnPlayAt(curView, viewTracks[curView]);
+            else AppController.Current.Player.PlayContext(viewTracks, curView, _context);
+            e.Handled = true;
+        }
+        else if ((e.Key == Key.Apps || (e.Key == Key.F10 && Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))) && _viewIndices.Count > 0)
+        {
+            int srcIdx = _anchorSourceIndex >= 0 ? _anchorSourceIndex : _viewIndices[0];
+            int viewIdx = Math.Max(0, _viewIndices.IndexOf(srcIdx));
+            if (viewIdx < _rowsPanel.Children.Count && _rowsPanel.Children[viewIdx] is FrameworkElement fe)
+                OpenRowContextMenu(fe, srcIdx, _sourceTracks[srcIdx]);
             e.Handled = true;
         }
     }

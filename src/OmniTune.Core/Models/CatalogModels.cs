@@ -308,6 +308,8 @@ public sealed class CardItem
     public string Id { get; set; } = "";
     public string Title { get; set; } = "";
     public string Subtitle { get; set; } = "";
+    public int TrackCount { get; set; } = -1;
+    public long RecentAt { get; set; }
     public List<MediaImage> Images { get; set; } = [];
     public Track? Track { get; set; }
     public List<ArtistRef> Artists { get; set; } = [];

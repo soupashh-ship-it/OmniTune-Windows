@@ -679,5 +679,17 @@ public sealed class MusicBrainzClient
         return a;
     }
 
+    public async Task<List<string>> LookupArtistGenresAsync(string artistName, CancellationToken ct = default)
+    {
+        if (!AppSettings.Current.GenreLookup || string.IsNullOrWhiteSpace(artistName)) return [];
+        var cached = GenresStore.GetCached(artistName);
+        if (cached.Count > 0 && !GenresStore.NeedsRefresh(artistName)) return cached.ToList();
+
+        var res = await SearchArtistsAsync(artistName, 1, ct);
+        var tags = res.FirstOrDefault()?.Tags.Take(6).ToList() ?? [];
+        if (tags.Count > 0) GenresStore.Set(artistName, tags);
+        return tags;
+    }
+
     private static string FoldSimple(string s) => (s ?? "").Trim().ToLowerInvariant();
 }

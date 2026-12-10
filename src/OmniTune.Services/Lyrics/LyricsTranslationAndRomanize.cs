@@ -136,8 +136,106 @@ public static class LyricsTranslator
         if (Most(greek)) return "el";
         if (Most(hebrew)) return "he";
         if (Most(latin) && turkish * 50 >= latin) return "tr";
+        if (Most(latin))
+        {
+            var els = DetectLanguageWithEls(sb.ToString());
+            if (!string.IsNullOrEmpty(els)) return els;
+            return DetectLatinStopwords(sb.ToString());
+        }
         return "";
     }
+
+    private static string DetectLanguageWithEls(string sample)
+    {
+        if (string.IsNullOrWhiteSpace(sample)) return "";
+        IntPtr svcPtr = IntPtr.Zero;
+        try
+        {
+            // Microsoft Extended Linguistic Services Language Detection Service GUID
+            var guid = new Guid("CF7E00B1-909B-4D95-A8F4-611F7C37B702");
+            var opts = new MAPPING_ENUM_OPTIONS { Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<MAPPING_ENUM_OPTIONS>(), pGuid = System.Runtime.InteropServices.Marshal.AllocCoTaskMem(16) };
+            try
+            {
+                System.Runtime.InteropServices.Marshal.Copy(guid.ToByteArray(), 0, opts.pGuid, 16);
+                if (MappingGetServices(ref opts, out svcPtr, out uint count) != 0 || count == 0 || svcPtr == IntPtr.Zero)
+                    return "";
+                var bag = new MAPPING_PROPERTY_BAG { Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<MAPPING_PROPERTY_BAG>() };
+                int hr = MappingRecognizeText(svcPtr, sample, (uint)sample.Length, 0, IntPtr.Zero, ref bag);
+                if (hr == 0 && bag.prgResultRanges != IntPtr.Zero && bag.dwRangesCount > 0)
+                {
+                    var range = System.Runtime.InteropServices.Marshal.PtrToStructure<MAPPING_DATA_RANGE>(bag.prgResultRanges);
+                    if (range.pData != IntPtr.Zero && range.dwDataSize > 0)
+                    {
+                        var detected = System.Runtime.InteropServices.Marshal.PtrToStringUni(range.pData);
+                        MappingFreePropertyBag(ref bag);
+                        if (!string.IsNullOrWhiteSpace(detected))
+                        {
+                            var first = detected.Split(['\0', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                            if (!string.IsNullOrWhiteSpace(first)) return NormalizeLanguage(first);
+                        }
+                    }
+                    MappingFreePropertyBag(ref bag);
+                }
+            }
+            finally
+            {
+                System.Runtime.InteropServices.Marshal.FreeCoTaskMem(opts.pGuid);
+            }
+        }
+        catch { }
+        finally
+        {
+            if (svcPtr != IntPtr.Zero) try { MappingFreeServices(svcPtr); } catch { }
+        }
+        return "";
+    }
+
+    private static string DetectLatinStopwords(string sample)
+    {
+        var words = new HashSet<string>(
+            sample.ToLowerInvariant().Split([' ', '\t', '\r', '\n', ',', '.', '!', '?', '\'', '"', '(', ')'], StringSplitOptions.RemoveEmptyEntries),
+            StringComparer.Ordinal);
+        if (words.Count < 4) return "";
+
+        (string Lang, string[] Stops)[] profiles =
+        [
+            ("en", ["the", "and", "you", "that", "for", "with", "this", "have", "from", "just", "know", "love"]),
+            ("es", ["que", "las", "los", "por", "para", "con", "una", "como", "pero", "todo", "amor", "quiero"]),
+            ("fr", ["les", "des", "une", "que", "pour", "dans", "avec", "tout", "mais", "je", "tu", "nous"]),
+            ("de", ["und", "der", "die", "das", "nicht", "ich", "ein", "mit", "auf", "wie", "mein", "für"]),
+            ("pt", ["que", "nao", "não", "com", "para", "uma", "mais", "como", "você", "voce", "tudo", "meu"]),
+            ("it", ["che", "non", "per", "con", "una", "sono", "tutto", "come", "più", "mia", "amore", "ti"]),
+            ("nl", ["het", "een", "van", "dat", "niet", "voor", "met", "zijn", "maar", "mijn", "ik", "je"]),
+            ("tr", ["bir", "ve", "bu", "ben", "sen", "ile", "gibi", "daha", "çok", "cok", "yok", "var"]),
+            ("id", ["yang", "dan", "itu", "aku", "kamu", "tidak", "untuk", "dengan", "akan", "bisa", "kita", "hati"]),
+            ("pl", ["nie", "się", "sie", "jak", "jest", "dla", "czy", "ale", "tylko", "mnie", "już", "moje"])
+        ];
+
+        string bestLang = "";
+        int bestHits = 1;
+        foreach (var (lang, stops) in profiles)
+        {
+            int hits = stops.Count(words.Contains);
+            if (hits > bestHits) { bestHits = hits; bestLang = lang; }
+        }
+        return bestLang;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MAPPING_ENUM_OPTIONS { public uint Size; public IntPtr pszCategory; public IntPtr pszInputLanguage; public IntPtr pszOutputLanguage; public IntPtr pGuid; public uint dwOnlineService; public uint dwServiceFlag; }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MAPPING_PROPERTY_BAG { public uint Size; public IntPtr prgResultRanges; public uint dwRangesCount; public IntPtr pServiceData; public uint dwServiceDataSize; public IntPtr pCallerData; public uint dwCallerDataSize; public IntPtr pContext; }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MAPPING_DATA_RANGE { public uint dwStartIndex; public uint dwEndIndex; public IntPtr pszDescription; public uint dwDescriptionLength; public IntPtr pData; public uint dwDataSize; public IntPtr pszContentType; public IntPtr prgActionIds; public uint dwActionsCount; }
+
+    [System.Runtime.InteropServices.DllImport("elscore.dll")]
+    private static extern int MappingGetServices(ref MAPPING_ENUM_OPTIONS options, out IntPtr services, out uint count);
+    [System.Runtime.InteropServices.DllImport("elscore.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int MappingRecognizeText(IntPtr service, string text, uint length, uint index, IntPtr options, ref MAPPING_PROPERTY_BAG bag);
+    [System.Runtime.InteropServices.DllImport("elscore.dll")]
+    private static extern int MappingFreePropertyBag(ref MAPPING_PROPERTY_BAG bag);
+    [System.Runtime.InteropServices.DllImport("elscore.dll")]
+    private static extern int MappingFreeServices(IntPtr services);
 
     public static async Task<TranslationResult?> TranslateAsync(LyricsData l, string cacheKey, string targetLang, CancellationToken ct = default)
     {
@@ -322,7 +420,10 @@ public static class LyricsRomanizer
     public static RomanizationResult RomanizeLyrics(LyricsData l, string cacheKey)
     {
         var script = DetectScript(l);
-        if (script == RomanizeScript.None) return new RomanizationResult { Script = RomanizeScript.None };
+        if (script == RomanizeScript.None && !l.Lines.Any(x => x.Text.Any(IsHan)))
+            return new RomanizationResult { Script = RomanizeScript.None };
+        if (script == RomanizeScript.None && l.Lines.Any(x => x.Text.Any(IsKana) || x.Text.Any(IsHan)))
+            script = RomanizeScript.Japanese;
 
         var fp = LyricsTranslator.Fingerprint(l);
         var cachePath = string.IsNullOrEmpty(cacheKey) ? "" :
@@ -330,25 +431,77 @@ public static class LyricsRomanizer
         if (!string.IsNullOrEmpty(cachePath) && File.Exists(cachePath))
         {
             var cached = SafeStorage.ReadJson<RomCacheDto>(cachePath);
-            if (cached != null && cached.v == 2 && cached.fp == fp && cached.lines?.Count == l.Lines.Count)
+            if (cached != null && cached.v == 3 && cached.fp == fp && cached.lines?.Count == l.Lines.Count)
                 return new RomanizationResult { Script = (RomanizeScript)cached.script, Language = cached.lang ?? "", Lines = cached.lines };
         }
 
-        var lines = l.Lines.Select(line => Romanize(line.Text) ?? "").ToList();
-        var lang = script == RomanizeScript.Cyrillic && l.Lines.Any(x => x.Text.Any(c => c is 'і' or 'ї' or 'є' or 'ґ' or 'І' or 'Ї' or 'Є' or 'Ґ')) ? "uk" : "";
+        bool isUk = script == RomanizeScript.Cyrillic && l.Lines.Any(x => x.Text.Any(c => c is 'і' or 'ї' or 'є' or 'ґ' or 'І' or 'Ї' or 'Є' or 'Ґ'));
+        var lang = isUk ? "uk" : "";
+        var lines = script == RomanizeScript.Japanese
+            ? RomanizeJapaneseLinesWithWinRt(l.Lines.Select(x => x.Text).ToList())
+            : l.Lines.Select(line => Romanize(line.Text, ukrainianCyrillic: isUk) ?? "").ToList();
         var res = new RomanizationResult { Script = script, Language = lang, Lines = lines };
 
         if (!string.IsNullOrEmpty(cachePath))
         {
             Directory.CreateDirectory(AppPaths.LyricsRomanizationsDir);
-            SafeStorage.WriteJson(cachePath, new RomCacheDto { v = 2, fp = fp, script = (int)script, lang = lang, lines = lines });
+            SafeStorage.WriteJson(cachePath, new RomCacheDto { v = 3, fp = fp, script = (int)script, lang = lang, lines = lines });
         }
         return res;
     }
 
-    public static string? Romanize(string? text)
+    private static bool IsHan(char c) => c is >= '\u4E00' and <= '\u9FFF';
+
+    private static List<string> RomanizeJapaneseLinesWithWinRt(IReadOnlyList<string> inputs)
+    {
+        var results = new List<string>(inputs.Count);
+        bool hasAnyKanji = inputs.Any(t => t.Any(IsHan));
+        if (hasAnyKanji)
+        {
+            try
+            {
+                // Run JapanesePhoneticAnalyzer on STA thread so WinRT activation never fails from MTA worker threads
+                List<string>? winRtOut = null;
+                Exception? fail = null;
+                var sta = new Thread(() =>
+                {
+                    try
+                    {
+                        var list = new List<string>(inputs.Count);
+                        foreach (var text in inputs)
+                        {
+                            if (string.IsNullOrWhiteSpace(text) || !text.Any(c => IsKana(c) || IsHan(c)))
+                            {
+                                list.Add(Romanize(text) ?? "");
+                                continue;
+                            }
+                            var words = Windows.Globalization.JapanesePhoneticAnalyzer.GetWords(text, false);
+                            var yomi = new StringBuilder();
+                            foreach (var w in words)
+                                yomi.Append(!string.IsNullOrEmpty(w.YomiText) ? w.YomiText : w.DisplayText).Append(' ');
+                            list.Add(Romanize(yomi.ToString().Trim()) ?? "");
+                        }
+                        winRtOut = list;
+                    }
+                    catch (Exception ex) { fail = ex; }
+                });
+                sta.SetApartmentState(ApartmentState.STA);
+                sta.IsBackground = true;
+                sta.Start();
+                if (sta.Join(4000) && fail == null && winRtOut != null) return winRtOut;
+            }
+            catch { }
+        }
+        foreach (var text in inputs)
+            results.Add(Romanize(text) ?? "");
+        return results;
+    }
+
+    public static string? Romanize(string? text, bool ukrainianCyrillic = false)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
+        if (!ukrainianCyrillic)
+            ukrainianCyrillic = text.Any(c => c is 'і' or 'ї' or 'є' or 'ґ' or 'І' or 'Ї' or 'Є' or 'Ґ');
         var sb = new StringBuilder(text.Length * 2);
         bool changed = false;
         int i = 0;
@@ -369,8 +522,30 @@ public static class LyricsRomanizer
                 sb.Append(RomanizeKanaRun(text.AsSpan(start, i - start)));
                 changed = true;
             }
-            else if (CyrillicMap.TryGetValue(char.ToLowerInvariant(c), out var lat))
+            else if (CyrillicMap.TryGetValue(char.ToLowerInvariant(c), out var baseLat))
             {
+                char lo = char.ToLowerInvariant(c);
+                bool atWordStart = i == 0 || !char.IsLetter(text[i - 1]);
+                bool prevSoftOrBoundary = atWordStart || "аеёиоуыэюяіїєъьАЕЁИОУЫЭЮЯІЇЄЪЬ".Contains(text[i - 1]);
+                string lat = baseLat;
+                if (ukrainianCyrillic)
+                {
+                    lat = lo switch
+                    {
+                        'г' => "h",
+                        'и' => "y",
+                        'й' => atWordStart ? "y" : "i",
+                        'є' => atWordStart ? "ye" : "ie",
+                        'ї' => atWordStart ? "yi" : "i",
+                        'ю' => atWordStart ? "yu" : "iu",
+                        'я' => atWordStart ? "ya" : "ia",
+                        _ => baseLat
+                    };
+                }
+                else
+                {
+                    if (lo == 'е' && prevSoftOrBoundary) lat = "ye";
+                }
                 sb.Append(char.IsUpper(c) && lat.Length > 0 ? char.ToUpperInvariant(lat[0]) + lat[1..] : lat);
                 changed = true;
                 i++;

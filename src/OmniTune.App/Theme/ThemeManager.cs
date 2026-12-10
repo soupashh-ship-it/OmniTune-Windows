@@ -256,6 +256,8 @@ public sealed class ThemeManager
         SetBrush(r, "StatusSpotify", p.Spotify);
         SetBrush(r, "CaptionHover", p.CaptionHover);
         SetBrush(r, "CloseHover", p.CloseHover);
+        SetBrush(r, "SkeletonBase", p.SkeletonBase);
+        SetBrush(r, "SkeletonShine", p.SkeletonShine);
         PushAccentResources();
     }
 

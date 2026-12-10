@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -483,25 +484,105 @@ public static class Motion
     {
         if (IsReduced) return;
         var (sc, _, _) = EnsureTransforms(target);
-        if (liked)
+        double durMs = liked ? 220.0 : 160.0;
+        double startMs = FrameClock.RealNowMs;
+
+        HeartPopAdorner? adorner = null;
+        AdornerLayer? layer = AdornerLayer.GetAdornerLayer(target);
+        if (layer != null)
         {
-            var anim = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(220) };
-            Timeline.SetDesiredFrameRate(anim, FrameClock.RefreshHz);
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromPercent(0)));
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.22, KeyTime.FromPercent(0.45), GetEasing(MotionEase.Decelerate)));
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromPercent(1.0), GetEasing(MotionEase.Standard)));
-            sc.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
-            sc.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
+            var acc = ThemeManager.Instance.CurrentAccent.Base;
+            var fillCol = Color.FromArgb(acc.A, acc.R, acc.G, acc.B);
+            adorner = new HeartPopAdorner(target, liked, fillCol);
+            layer.Add(adorner);
         }
-        else
+
+        Func<double, bool>? cb = null;
+        cb = now =>
         {
-            var anim = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(160) };
-            Timeline.SetDesiredFrameRate(anim, FrameClock.RefreshHz);
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromPercent(0)));
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame(0.88, KeyTime.FromPercent(0.5), GetEasing(MotionEase.Standard)));
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromPercent(1.0), GetEasing(MotionEase.Decelerate)));
-            sc.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
-            sc.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
+            double u = Math.Clamp((now - startMs) / durMs, 0.0, 1.0);
+            double scale = liked
+                ? 1.0 + 0.16 * Math.Sin(Math.PI * Math.Min(1.0, u / 0.70))
+                : 1.0 - 0.08 * Math.Sin(Math.PI * u);
+            sc.ScaleX = scale;
+            sc.ScaleY = scale;
+
+            adorner?.SetProgress(u);
+
+            if (u >= 1.0)
+            {
+                sc.ScaleX = 1.0;
+                sc.ScaleY = 1.0;
+                if (adorner != null && layer != null)
+                {
+                    try { layer.Remove(adorner); } catch { }
+                }
+                return false;
+            }
+            return true;
+        };
+        FrameClock.Subscribe(cb);
+    }
+
+    private sealed class HeartPopAdorner(UIElement adorned, bool liked, Color fillColor) : Adorner(adorned)
+    {
+        private double _u;
+        private readonly SolidColorBrush _tickBrush = new(fillColor);
+        private readonly Pen _tickPen;
+
+        static HeartPopAdorner() { }
+
+        private Pen EnsurePen() => new(_tickBrush, 1.25) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+
+        public void SetProgress(double u)
+        {
+            _u = u;
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            base.OnRender(dc);
+            if (!liked || _u >= 1.0) return;
+
+            var sz = AdornedElement.RenderSize;
+            double dim = Math.Min(sz.Width, sz.Height);
+            if (dim <= 2) return;
+            double cx = sz.Width * 0.5;
+            double cy = sz.Height * 0.5;
+
+            // Inner fill glow scale (0.35x -> 1.0x over 55% = 121ms)
+            double rawFill = Math.Min(1.0, _u / 0.55);
+            double fillEase = 1.0 - Math.Pow(1.0 - rawFill, 3.0);
+            double fs = 0.35 + 0.65 * fillEase;
+            double ringAlpha = (1.0 - fillEase) * 0.75;
+            if (ringAlpha > 0.01)
+            {
+                var ringPen = new Pen(new SolidColorBrush(Color.FromArgb((byte)(ringAlpha * 255), fillColor.R, fillColor.G, fillColor.B)), 1.5);
+                dc.DrawEllipse(null, ringPen, new Point(cx, cy), dim * 0.48 * fs, dim * 0.48 * fs);
+            }
+
+            // 6 radiating burst ticks at -90 + 60*k degrees
+            double e = 1.0 - Math.Pow(1.0 - _u, 3.0);
+            double r0 = dim * (0.62 + 0.34 * e);
+            double len = dim * 0.20 * (1.0 - e) + 0.5;
+            double fade = 1.0 - _u;
+            byte a = (byte)Math.Clamp(Math.Round(255.0 * 0.90 * fade * fade), 0, 255);
+            if (a <= 1) return;
+
+            var pen = new Pen(new SolidColorBrush(Color.FromArgb(a, fillColor.R, fillColor.G, fillColor.B)), 1.25)
+            {
+                StartLineCap = PenLineCap.Round,
+                EndLineCap = PenLineCap.Round
+            };
+            for (int k = 0; k < 6; k++)
+            {
+                double ang = (-90.0 + 60.0 * k) * Math.PI / 180.0;
+                double cos = Math.Cos(ang), sin = Math.Sin(ang);
+                dc.DrawLine(pen,
+                    new Point(cx + cos * r0, cy + sin * r0),
+                    new Point(cx + cos * (r0 + len), cy + sin * (r0 + len)));
+            }
         }
     }
 

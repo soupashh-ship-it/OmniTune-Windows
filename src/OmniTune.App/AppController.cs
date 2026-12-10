@@ -134,6 +134,8 @@ public sealed class AppController : IDisposable
         Scrobbler = new ScrobblerService();
         Analytics = new AnalyticsService();
         var acctId = SpotifySession.ActiveAccount?.AccountId;
+        AppPaths.ActiveAccountId = acctId ?? "";
+        Player.SwitchAccount(acctId);
         Credits = new CreditsService();
         SongFacts = new SongFactsService();
         LbRadio = new LbRadioService();
@@ -144,12 +146,21 @@ public sealed class AppController : IDisposable
         SmartLists = new SmartListsService(acctId);
         PlaylistTransfer = new PlaylistTransferService(YtMusic);
         VideoMode = new VideoModeController(this);
-        HomeLayout = SafeStorage.ReadJson<HomeLayoutConfig>(AppPaths.HomeLayoutFile);
+        var hlPath = System.IO.File.Exists(AppPaths.ActiveHomeLayoutFile) ? AppPaths.ActiveHomeLayoutFile : AppPaths.HomeLayoutFile;
+        HomeLayout = SafeStorage.ReadJson<HomeLayoutConfig>(hlPath);
         RecentSearches = SafeStorage.ReadJson<List<RecentSearchEntry>>(AppPaths.RecentSearchesFile);
 
         SpotifySession.OnSessionChanged += () =>
         {
             var id = SpotifySession.ActiveAccount?.AccountId;
+            if (!string.Equals(AppPaths.ActiveAccountId ?? "", id ?? "", StringComparison.Ordinal))
+            {
+                AppPaths.ActiveAccountId = id ?? "";
+                Player.SwitchAccount(id);
+                Analytics.SwitchAccount(id);
+                var nextHl = System.IO.File.Exists(AppPaths.ActiveHomeLayoutFile) ? AppPaths.ActiveHomeLayoutFile : AppPaths.HomeLayoutFile;
+                HomeLayout = SafeStorage.ReadJson<HomeLayoutConfig>(nextHl);
+            }
             RuleLists.SwitchAccount(id);
             RuleSources.SwitchAccount(id);
             SmartLists.SwitchAccount(id);
@@ -237,12 +248,77 @@ public sealed class AppController : IDisposable
             await Task.Delay(25_000);
             if (AppSettings.Current.ArtistEvents)
                 await RunArtistEventsScanAsync();
+            if (AppSettings.Current.GenreLookup)
+                await RunGenreLookupWorkerAsync();
+            if (AppSettings.Current.NewReleaseNotifications)
+                await CheckNewReleasesNotificationAsync();
         });
+    }
+
+    private Dictionary<string, long>? _libraryRecent;
+
+    public void RecordLibraryOpen(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return;
+        _libraryRecent ??= SafeStorage.ReadJson<Dictionary<string, long>>(System.IO.Path.Combine(AppPaths.BaseDir, "library-recent.json"));
+        _libraryRecent[id] = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        SafeStorage.WriteJson(System.IO.Path.Combine(AppPaths.BaseDir, "library-recent.json"), _libraryRecent);
+    }
+
+    public long GetLibraryRecentUnix(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return 0;
+        _libraryRecent ??= SafeStorage.ReadJson<Dictionary<string, long>>(System.IO.Path.Combine(AppPaths.BaseDir, "library-recent.json"));
+        return _libraryRecent.TryGetValue(id, out var ts) ? ts : 0;
+    }
+
+    public async Task RunGenreLookupWorkerAsync(CancellationToken ct = default)
+    {
+        if (!AppSettings.Current.GenreLookup) return;
+        var names = LocalLibrary.LikedTracks
+            .Concat(LocalLibrary.LocalTracks)
+            .Select(t => t.Artists.FirstOrDefault()?.Name ?? "")
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(25)
+            .ToList();
+        foreach (var name in names)
+        {
+            if (ct.IsCancellationRequested || !AppSettings.Current.GenreLookup) break;
+            if (!MusicBrainz.GenresStore.NeedsRefresh(name) && MusicBrainz.GenresStore.GetCached(name).Count > 0) continue;
+            await MusicBrainz.LookupArtistGenresAsync(name, ct);
+            await Task.Delay(1200, ct);
+        }
+    }
+
+    public async Task CheckNewReleasesNotificationAsync(CancellationToken ct = default)
+    {
+        if (!AppSettings.Current.NewReleaseNotifications || !IsSpotifyLoggedIn) return;
+        try
+        {
+            var albums = await SpotifyApi.GetWhatsNewReleasesAsync(20, ct);
+            if (albums.Count == 0) return;
+            var seenFile = AppPaths.ActiveNewReleasesFile;
+            var seen = SafeStorage.ReadJson<HashSet<string>>(seenFile) ?? new HashSet<string>(StringComparer.Ordinal);
+            var fresh = albums.Where(a => !string.IsNullOrEmpty(a.Id) && !seen.Contains(a.Id)).ToList();
+            if (fresh.Count == 0) return;
+            foreach (var a in fresh) seen.Add(a.Id);
+            SafeStorage.WriteJson(seenFile, seen);
+
+            var top = fresh[0];
+            string msg = fresh.Count == 1
+                ? $"New release: {top.ArtistLine} — {top.Name}"
+                : $"{fresh.Count} new releases from followed artists (latest: {top.ArtistLine} — {top.Name})";
+            Toast(msg);
+        }
+        catch { }
     }
 
     public void Navigate(RouteKind kind, string id = "", string title = "")
     {
         var route = new AppRoute(kind, id, title);
+        if (kind is RouteKind.Playlist or RouteKind.Album or RouteKind.Artist or RouteKind.Podcasts && !string.IsNullOrEmpty(id))
+            RecordLibraryOpen(id);
         if (CurrentRoute == route)
         {
             RefreshCurrentRoute();
@@ -308,7 +384,7 @@ public sealed class AppController : IDisposable
         catch (Exception ex) { AppLogger.Warn("ToggleLike", ex.Message); }
     }
 
-    public void SaveHomeLayout() => SafeStorage.WriteJson(AppPaths.HomeLayoutFile, HomeLayout);
+    public void SaveHomeLayout() => SafeStorage.WriteJson(AppPaths.ActiveHomeLayoutFile, HomeLayout);
 
     public bool IsPinnedToHome(string id) => HomeLayout.Pinned.Any(c => c.Id == id);
 

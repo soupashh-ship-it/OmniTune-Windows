@@ -16,6 +16,7 @@ public sealed class SetupArgs
     public bool Uninstall { get; set; }
     public bool RemoveData { get; set; }
     public bool Help { get; set; }
+    public string Lang { get; set; } = "";
     public string ScreenshotDir { get; set; } = "";
 
     public static bool TryParse(string[] rawArgs, out SetupArgs result, out string error)
@@ -37,6 +38,13 @@ public sealed class SetupArgs
                 break;
             }
 
+            if (arg.StartsWith("/LANG=", StringComparison.OrdinalIgnoreCase) ||
+                arg.StartsWith("--LANG=", StringComparison.OrdinalIgnoreCase))
+            {
+                result.Lang = arg[(arg.IndexOf('=') + 1)..].Trim().Trim('"');
+                continue;
+            }
+
             if (arg.Equals("--screenshot", StringComparison.OrdinalIgnoreCase))
             {
                 if (i + 1 >= rawArgs.Length || string.IsNullOrWhiteSpace(rawArgs[i + 1]))
@@ -54,6 +62,7 @@ public sealed class SetupArgs
             {
                 case "S":
                 case "SILENT":
+                case "QUIET":
                     result.Silent = true;
                     break;
                 case "DESKTOP":

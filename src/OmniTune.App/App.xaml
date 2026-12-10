@@ -52,6 +52,24 @@
             <SolidColorBrush x:Key="StatusSpotify" Color="#1ED760"/>
             <SolidColorBrush x:Key="CaptionHover" Color="#14F4F5F7"/>
             <SolidColorBrush x:Key="CloseHover" Color="#C42B1C"/>
+            <SolidColorBrush x:Key="SkeletonBase" Color="#1A1A20"/>
+            <SolidColorBrush x:Key="SkeletonShine" Color="#282832"/>
+
+            <!-- Keyboard-Only Accent Focus Ring (ShadeTube FocusScope parity) -->
+            <Style x:Key="KeyboardFocusVisual">
+                <Setter Property="Control.Template">
+                    <Setter.Value>
+                        <ControlTemplate>
+                            <Border Margin="-3"
+                                    CornerRadius="6"
+                                    BorderThickness="2"
+                                    BorderBrush="{DynamicResource AccentBase}"
+                                    Background="Transparent"
+                                    IsHitTestVisible="False"/>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
 
             <!-- True Stadium Capsule Pill Button (Primary) -->
             <Style x:Key="PillPrimaryButton" TargetType="Button">
@@ -63,7 +81,7 @@
                 <Setter Property="Height" Value="40"/>
                 <Setter Property="Padding" Value="24,0"/>
                 <Setter Property="Cursor" Value="Hand"/>
-                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisual}"/>
                 <Setter Property="theme:Motion.ButtonMotion" Value="pill"/>
                 <Setter Property="Template">
                     <Setter.Value>
@@ -97,7 +115,7 @@
                 <Setter Property="Height" Value="40"/>
                 <Setter Property="Padding" Value="20,0"/>
                 <Setter Property="Cursor" Value="Hand"/>
-                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisual}"/>
                 <Setter Property="theme:Motion.ButtonMotion" Value="pill"/>
                 <Setter Property="Template">
                     <Setter.Value>
@@ -130,7 +148,7 @@
                 <Setter Property="Width" Value="44"/>
                 <Setter Property="Height" Value="44"/>
                 <Setter Property="Cursor" Value="Hand"/>
-                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisual}"/>
                 <Setter Property="theme:Motion.ButtonMotion" Value="circle"/>
                 <Setter Property="Template">
                     <Setter.Value>
@@ -159,7 +177,7 @@
                 <Setter Property="Width" Value="48"/>
                 <Setter Property="Height" Value="48"/>
                 <Setter Property="Cursor" Value="Hand"/>
-                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisual}"/>
                 <Setter Property="theme:Motion.ButtonMotion" Value="circle"/>
                 <Setter Property="Template">
                     <Setter.Value>
@@ -187,7 +205,7 @@
                 <Setter Property="HorizontalContentAlignment" Value="Center"/>
                 <Setter Property="VerticalContentAlignment" Value="Center"/>
                 <Setter Property="Cursor" Value="Hand"/>
-                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisual}"/>
                 <Setter Property="theme:Motion.ButtonMotion" Value="ghost"/>
                 <Setter Property="Template">
                     <Setter.Value>
@@ -224,7 +242,7 @@
                 <Setter Property="HorizontalContentAlignment" Value="Left"/>
                 <Setter Property="VerticalContentAlignment" Value="Center"/>
                 <Setter Property="Cursor" Value="Hand"/>
-                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisual}"/>
                 <Setter Property="theme:Motion.ButtonMotion" Value="ghost"/>
                 <Setter Property="Template">
                     <Setter.Value>
@@ -258,7 +276,7 @@
                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                 <Setter Property="VerticalContentAlignment" Value="Center"/>
                 <Setter Property="Cursor" Value="Hand"/>
-                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisual}"/>
                 <Setter Property="theme:Motion.ButtonMotion" Value="ghost"/>
                 <Setter Property="Template">
                     <Setter.Value>
@@ -475,7 +493,7 @@
                 <Setter Property="MaxDropDownHeight" Value="320"/>
                 <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
                 <Setter Property="SnapsToDevicePixels" Value="True"/>
-                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisual}"/>
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="ComboBox">
@@ -562,7 +580,7 @@
                 <Setter Property="Foreground" Value="{DynamicResource AccentBase}"/>
                 <Setter Property="Cursor" Value="Hand"/>
                 <Setter Property="IsMoveToPointEnabled" Value="True"/>
-                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisual}"/>
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Slider">

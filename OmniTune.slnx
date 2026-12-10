@@ -6,4 +6,7 @@
     <Project Path="src/OmniTune.Services/OmniTune.Services.csproj" />
     <Project Path="src/OmniTune.Setup/OmniTune.Setup.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OmniTune.Tests/OmniTune.Tests.csproj" />
+  </Folder>
 </Solution>

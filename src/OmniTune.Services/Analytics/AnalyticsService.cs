@@ -71,12 +71,28 @@ public sealed class AnalyticsService
         }
     }
 
+    public void SwitchAccount(string? accountId)
+    {
+        FlushPendingSaves();
+        AppPaths.ActiveAccountId = accountId ?? "";
+        lock (_eventsLock)
+        {
+            LoadAllEvents();
+        }
+        OnChanged?.Invoke();
+    }
+
     private void LoadAllEvents()
     {
-        var native = SafeStorage.ReadJson<List<ListeningEvent>>(AppPaths.HistoryFile);
-        var spImp = SafeStorage.ReadJson<List<ListeningEvent>>(AppPaths.ImportedSpotifyHistoryFile);
-        var lfmImp = SafeStorage.ReadJson<List<ListeningEvent>>(AppPaths.ImportedLastFmFile);
-        var lbImp = SafeStorage.ReadJson<List<ListeningEvent>>(AppPaths.ImportedListenBrainzFile);
+        var hPath = File.Exists(AppPaths.ActiveHistoryFile) ? AppPaths.ActiveHistoryFile : AppPaths.HistoryFile;
+        var spPath = File.Exists(AppPaths.ActiveImportedSpotifyHistoryFile) ? AppPaths.ActiveImportedSpotifyHistoryFile : AppPaths.ImportedSpotifyHistoryFile;
+        var lfmPath = File.Exists(AppPaths.ActiveImportedLastFmFile) ? AppPaths.ActiveImportedLastFmFile : AppPaths.ImportedLastFmFile;
+        var lbPath = File.Exists(AppPaths.ActiveImportedListenBrainzFile) ? AppPaths.ActiveImportedListenBrainzFile : AppPaths.ImportedListenBrainzFile;
+
+        var native = SafeStorage.ReadJson<List<ListeningEvent>>(hPath);
+        var spImp = SafeStorage.ReadJson<List<ListeningEvent>>(spPath);
+        var lfmImp = SafeStorage.ReadJson<List<ListeningEvent>>(lfmPath);
+        var lbImp = SafeStorage.ReadJson<List<ListeningEvent>>(lbPath);
         Events = native.Concat(spImp).Concat(lfmImp).Concat(lbImp)
             .OrderBy(e => e.StartedAtUnix)
             .ToList();
@@ -87,13 +103,13 @@ public sealed class AnalyticsService
         List<ListeningEvent> snap;
         lock (_eventsLock) snap = [.. Events];
         if (onlySource == null || onlySource == "omnitune")
-            SafeStorage.WriteJson(AppPaths.HistoryFile, snap.Where(e => e.Source is not ("spotify-import" or "lastfm-import" or "listenbrainz-import")).TakeLast(100_000).ToList());
+            SafeStorage.WriteJson(AppPaths.ActiveHistoryFile, snap.Where(e => e.Source is not ("spotify-import" or "lastfm-import" or "listenbrainz-import")).TakeLast(100_000).ToList());
         if (onlySource == null || onlySource == "spotify-import")
-            SafeStorage.WriteJson(AppPaths.ImportedSpotifyHistoryFile, snap.Where(e => e.Source == "spotify-import").ToList());
+            SafeStorage.WriteJson(AppPaths.ActiveImportedSpotifyHistoryFile, snap.Where(e => e.Source == "spotify-import").ToList());
         if (onlySource == null || onlySource == "lastfm-import")
-            SafeStorage.WriteJson(AppPaths.ImportedLastFmFile, snap.Where(e => e.Source == "lastfm-import").ToList());
+            SafeStorage.WriteJson(AppPaths.ActiveImportedLastFmFile, snap.Where(e => e.Source == "lastfm-import").ToList());
         if (onlySource == null || onlySource == "listenbrainz-import")
-            SafeStorage.WriteJson(AppPaths.ImportedListenBrainzFile, snap.Where(e => e.Source == "listenbrainz-import").ToList());
+            SafeStorage.WriteJson(AppPaths.ActiveImportedListenBrainzFile, snap.Where(e => e.Source == "listenbrainz-import").ToList());
     }
 
     private void ScheduleNativeSave()
@@ -496,19 +512,178 @@ public sealed class AnalyticsService
         }
     }
 
-    public async Task<(int Added, int Duplicates, string Error)> ImportLastfmHistoryAsync(string user, string apiKey, int maxPages = 5)
+    public (int Added, int Duplicates) ImportLastfmExportFiles(IEnumerable<string> paths)
+    {
+        var raw = new List<ListeningEvent>();
+        foreach (var path in paths)
+        {
+            try
+            {
+                if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var archive = ZipFile.OpenRead(path);
+                    foreach (var entry in archive.Entries)
+                    {
+                        var ext = Path.GetExtension(entry.FullName).ToLowerInvariant();
+                        if (ext is not (".csv" or ".tsv" or ".txt" or ".json" or ".jsonl")) continue;
+                        using var sr = new StreamReader(entry.Open());
+                        ParseLastfmExportText(sr.ReadToEnd(), ext, raw);
+                    }
+                }
+                else
+                {
+                    ParseLastfmExportText(File.ReadAllText(path), Path.GetExtension(path).ToLowerInvariant(), raw);
+                }
+            }
+            catch { }
+        }
+        return MergeImportedEvents(raw, "lastfm-import");
+    }
+
+    private static void ParseLastfmExportText(string text, string ext, List<ListeningEvent> outEvents)
+    {
+        if (ext is ".json" or ".jsonl")
+        {
+            var lines = ext == ".jsonl" ? text.Split('\n', StringSplitOptions.RemoveEmptyEntries) : [text];
+            foreach (var chunk in lines)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(chunk);
+                    IEnumerable<JsonElement> items = doc.RootElement.ValueKind == JsonValueKind.Array
+                        ? doc.RootElement.EnumerateArray()
+                        : [doc.RootElement];
+                    foreach (var el in items)
+                    {
+                        var tn = el.TryGetProperty("track", out var tp) ? tp.GetString() : (el.TryGetProperty("name", out var np) ? np.GetString() : "");
+                        var an = el.TryGetProperty("artist", out var ap) ? ap.GetString() : "";
+                        var al = el.TryGetProperty("album", out var alp) ? alp.GetString() : "";
+                        long uts = el.TryGetProperty("uts", out var up) && up.TryGetInt64(out var uv) ? uv
+                            : el.TryGetProperty("date_uts", out var dup) && long.TryParse(dup.GetString(), out var duv) ? duv : 0;
+                        if (string.IsNullOrWhiteSpace(tn) || uts <= 0) continue;
+                        outEvents.Add(new ListeningEvent { TrackId = $"import:{an}:{tn}", TrackName = tn!, ArtistName = an ?? "", AlbumName = al ?? "", StartedAtUnix = uts, PlayedMs = 210_000, Source = "lastfm-import" });
+                    }
+                }
+                catch { }
+            }
+            return;
+        }
+
+        // CSV / TSV / TXT lines: artist,album,track,uts OR uts\ttrack\tartist\talbum
+        foreach (var rawLine in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim();
+            if (string.IsNullOrEmpty(line) || line.StartsWith("uts", StringComparison.OrdinalIgnoreCase) || line.StartsWith("artist", StringComparison.OrdinalIgnoreCase)) continue;
+            var cols = line.Contains('\t') ? line.Split('\t') : SplitCsvLine(line);
+            if (cols.Length < 4) continue;
+            if (long.TryParse(cols[0].Trim(), out long utsFirst) && utsFirst > 900_000_000)
+            {
+                outEvents.Add(new ListeningEvent { TrackId = $"import:{cols[2]}:{cols[1]}", TrackName = cols[1].Trim(), ArtistName = cols[2].Trim(), AlbumName = cols[3].Trim(), StartedAtUnix = utsFirst, PlayedMs = 210_000, Source = "lastfm-import" });
+            }
+            else if (long.TryParse(cols[^1].Trim(), out long utsLast) && utsLast > 900_000_000)
+            {
+                outEvents.Add(new ListeningEvent { TrackId = $"import:{cols[0]}:{cols[2]}", TrackName = cols[2].Trim(), ArtistName = cols[0].Trim(), AlbumName = cols[1].Trim(), StartedAtUnix = utsLast, PlayedMs = 210_000, Source = "lastfm-import" });
+            }
+            else if (DateTimeOffset.TryParse(cols[3].Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dto))
+            {
+                outEvents.Add(new ListeningEvent { TrackId = $"import:{cols[0]}:{cols[2]}", TrackName = cols[2].Trim(), ArtistName = cols[0].Trim(), AlbumName = cols[1].Trim(), StartedAtUnix = dto.ToUnixTimeSeconds(), PlayedMs = 210_000, Source = "lastfm-import" });
+            }
+        }
+    }
+
+    public (int Added, int Duplicates) ImportListenBrainzExportFiles(IEnumerable<string> paths)
+    {
+        var raw = new List<ListeningEvent>();
+        foreach (var path in paths)
+        {
+            try
+            {
+                if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var archive = ZipFile.OpenRead(path);
+                    foreach (var entry in archive.Entries)
+                    {
+                        var ext = Path.GetExtension(entry.FullName).ToLowerInvariant();
+                        if (ext is not (".jsonl" or ".listens" or ".json" or ".txt")) continue;
+                        using var sr = new StreamReader(entry.Open());
+                        ParseListenBrainzExportStream(sr, raw);
+                    }
+                }
+                else
+                {
+                    using var sr = new StreamReader(path);
+                    ParseListenBrainzExportStream(sr, raw);
+                }
+            }
+            catch { }
+        }
+        return MergeImportedEvents(raw, "listenbrainz-import");
+    }
+
+    private static void ParseListenBrainzExportStream(StreamReader sr, List<ListeningEvent> outEvents)
+    {
+        string? line;
+        while ((line = sr.ReadLine()) != null)
+        {
+            var trimmed = line.Trim();
+            if (string.IsNullOrEmpty(trimmed) || !trimmed.StartsWith('{')) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(trimmed);
+                var item = doc.RootElement;
+                long ts = item.TryGetProperty("listened_at", out var la) ? la.GetInt64() : 0;
+                if (ts <= 0 || !item.TryGetProperty("track_metadata", out var meta)) continue;
+                var tn = meta.TryGetProperty("track_name", out var tEl) ? (tEl.GetString() ?? "") : "";
+                var an = meta.TryGetProperty("artist_name", out var aEl) ? (aEl.GetString() ?? "") : "";
+                var al = meta.TryGetProperty("release_name", out var rEl) ? (rEl.GetString() ?? "") : "";
+                if (string.IsNullOrWhiteSpace(tn)) continue;
+                outEvents.Add(new ListeningEvent { TrackId = $"import:{an}:{tn}", TrackName = tn, ArtistName = an, AlbumName = al, StartedAtUnix = ts, PlayedMs = 210_000, Source = "listenbrainz-import" });
+            }
+            catch { }
+        }
+    }
+
+    private static string[] SplitCsvLine(string line)
+    {
+        var list = new List<string>();
+        var cur = new System.Text.StringBuilder();
+        bool inQuotes = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (c == '"')
+            {
+                if (inQuotes && i + 1 < line.Length && line[i + 1] == '"') { cur.Append('"'); i++; }
+                else inQuotes = !inQuotes;
+            }
+            else if (c == ',' && !inQuotes) { list.Add(cur.ToString()); cur.Clear(); }
+            else cur.Append(c);
+        }
+        list.Add(cur.ToString());
+        return list.ToArray();
+    }
+
+    public async Task<(int Added, int Duplicates, string Error)> ImportLastfmHistoryAsync(string user, string apiKey, int maxPages = 0)
     {
         if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(apiKey))
             return (0, 0, "Last.fm username and API key are required");
         var list = new List<ListeningEvent>();
         try
         {
-            for (int page = 1; page <= maxPages; page++)
+            int totalPages = maxPages > 0 ? maxPages : int.MaxValue;
+            for (int page = 1; page <= totalPages; page++)
             {
                 var url = $"https://ws.audioscrobbler.com/2.0/?method=user.getRecentTracks&user={Uri.EscapeDataString(user.Trim())}&api_key={Uri.EscapeDataString(apiKey.Trim())}&limit=200&page={page}&format=json";
-                var json = await HttpHelper.Client.GetStringAsync(url);
+                var resp = await HttpHelper.Client.GetAsync(url);
+                if ((int)resp.StatusCode == 429) { await Task.Delay(2500); page--; continue; }
+                if (!resp.IsSuccessStatusCode) break;
+                var json = await resp.Content.ReadAsStringAsync();
                 using var doc = JsonDocument.Parse(json);
                 if (!doc.RootElement.TryGetProperty("recenttracks", out var rt)) break;
+                if (rt.TryGetProperty("@attr", out var rootAttr) && rootAttr.TryGetProperty("totalPages", out var tpEl) &&
+                    int.TryParse(tpEl.GetString(), out int tp) && tp > 0)
+                    totalPages = maxPages > 0 ? Math.Min(maxPages, tp) : tp;
+
                 if (!rt.TryGetProperty("track", out var tracks) || tracks.ValueKind != JsonValueKind.Array) break;
                 int pageCount = 0;
                 foreach (var tr in tracks.EnumerateArray())
@@ -540,19 +715,28 @@ public sealed class AnalyticsService
         catch (Exception ex) { return (0, 0, ex.Message); }
     }
 
-    public async Task<(int Added, int Duplicates, string Error)> ImportListenBrainzHistoryAsync(string user, string? token = null)
+    public async Task<(int Added, int Duplicates, string Error)> ImportListenBrainzHistoryAsync(string user, string? token = null, int maxPages = 0)
     {
         if (string.IsNullOrWhiteSpace(user)) return (0, 0, "ListenBrainz username is required");
         var list = new List<ListeningEvent>();
         try
         {
             long? maxTs = null;
-            for (int page = 0; page < 5; page++)
+            int limit = maxPages > 0 ? maxPages : 500; // unbounded practical ceiling (500k listens)
+            for (int page = 0; page < limit; page++)
             {
                 var url = $"https://api.listenbrainz.org/1/user/{Uri.EscapeDataString(user.Trim())}/listens?count=1000" + (maxTs.HasValue ? $"&max_ts={maxTs.Value}" : "");
                 using var req = new HttpRequestMessage(HttpMethod.Get, url);
                 if (!string.IsNullOrWhiteSpace(token)) req.Headers.Add("Authorization", $"Token {token}");
                 var resp = await HttpHelper.Client.SendAsync(req);
+                if ((int)resp.StatusCode == 429)
+                {
+                    int waitSec = resp.Headers.TryGetValues("X-RateLimit-Reset-In", out var rVals) && int.TryParse(rVals.FirstOrDefault(), out var sec) ? Math.Clamp(sec, 1, 15) : 3;
+                    await Task.Delay(waitSec * 1000);
+                    page--;
+                    continue;
+                }
+                if (!resp.IsSuccessStatusCode) break;
                 var json = await resp.Content.ReadAsStringAsync();
                 using var doc = JsonDocument.Parse(json);
                 if (!doc.RootElement.TryGetProperty("payload", out var pay) || !pay.TryGetProperty("listens", out var listens)) break;
@@ -582,7 +766,11 @@ public sealed class AnalyticsService
                 }
                 if (count < 1000 || oldest == long.MaxValue) break;
                 maxTs = oldest;
-                await Task.Delay(250);
+                int delayMs = 250;
+                if (resp.Headers.TryGetValues("X-RateLimit-Remaining", out var remV) && int.TryParse(remV.FirstOrDefault(), out int rem) && rem <= 1 &&
+                    resp.Headers.TryGetValues("X-RateLimit-Reset-In", out var rstV) && int.TryParse(rstV.FirstOrDefault(), out int rst))
+                    delayMs = Math.Clamp(rst * 1000, 250, 10_000);
+                await Task.Delay(delayMs);
             }
             var (added, dups) = MergeImportedEvents(list, "listenbrainz-import");
             return (added, dups, "");

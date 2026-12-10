@@ -334,14 +334,7 @@
                 <RowDefinition Height="44"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
-            <Border Grid.RowSpan="2" IsHitTestVisible="False" Opacity="0.32">
-                <Border.Background>
-                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="{DynamicResource AccentMutedColor}" Offset="0"/>
-                        <GradientStop Color="{DynamicResource BgBaseColor}" Offset="0.85"/>
-                    </LinearGradientBrush>
-                </Border.Background>
-            </Border>
+            <ctl:CoverBackdropControl x:Name="NpCoverBackdrop" Grid.RowSpan="2"/>
 
             <DockPanel Grid.Row="0" Margin="14,6,14,0" WindowChrome.IsHitTestVisibleInChrome="True">
                 <Button Style="{StaticResource GhostButton}" Height="30" Padding="10,0" Click="OnToggleNowPlaying">
@@ -563,10 +556,10 @@
                         <TextBox x:Name="PaletteInput" Style="{StaticResource SearchPillTextBox}" TextChanged="OnPaletteTextChanged" KeyDown="OnPaletteKeyDown"/>
                         <ctl:SvgIcon IconName="search" IconSize="18" Width="18" Height="18" HorizontalAlignment="Left" Margin="16,0,0,0" IsHitTestVisible="False"/>
                     </Grid>
-                    <TextBlock Text="COMMANDS" FontFamily="{DynamicResource FontMono}" FontSize="10" Foreground="{DynamicResource FgTertiary}" Margin="6,16,0,6"/>
+                    <TextBlock x:Name="PaletteSectionLabel" Text="COMMANDS &amp; QUICK PICKS" FontFamily="{DynamicResource FontMono}" FontSize="10" Foreground="{DynamicResource FgTertiary}" Margin="6,16,0,6"/>
                     <ListBox x:Name="PaletteResults" MaxHeight="340" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource FgPrimary}" MouseDoubleClick="OnPaletteExecute"/>
                     <Border BorderBrush="{DynamicResource HairSubtle}" BorderThickness="0,1,0,0" Padding="4,10,4,0" Margin="0,8,0,0">
-                        <TextBlock Text="↑↓ select  ·  Enter open  ·  Esc close" FontFamily="{DynamicResource FontMono}" FontSize="11" Foreground="{DynamicResource FgTertiary}"/>
+                        <TextBlock Text="↑↓ select  ·  Enter play/open  ·  Shift+Enter enqueue  ·  Esc close" FontFamily="{DynamicResource FontMono}" FontSize="11" Foreground="{DynamicResource FgTertiary}"/>
                     </Border>
                 </StackPanel>
             </Border>
@@ -600,15 +593,7 @@
             </DockPanel>
         </Border>
 
-        <!-- 9. Toast Notification Host (ShadeTube Slide + Bottom Countdown Line) -->
-        <Border x:Name="ToastBorder" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,24,104" Width="360" MinHeight="52" Background="{DynamicResource BgElevated}" BorderBrush="{DynamicResource HairStrong}" BorderThickness="1" CornerRadius="{DynamicResource RadiusMenu}" ClipToBounds="True" Panel.ZIndex="70">
-            <Grid>
-                <DockPanel Margin="16,12,16,14">
-                    <Button x:Name="BtnToastUndo" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Height="28" Content="Undo" Visibility="Collapsed" Click="OnToastUndoClick"/>
-                    <TextBlock x:Name="TxtToast" Text="" FontSize="13" Foreground="{DynamicResource FgPrimary}" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                </DockPanel>
-                <Border x:Name="ToastProgressFill" Height="2" Width="360" HorizontalAlignment="Left" VerticalAlignment="Bottom" Background="{DynamicResource AccentBase}"/>
-            </Grid>
-        </Border>
+        <!-- 9. Multi-Toast Notification Stack (3-toast stack with Acrylic sheen & severity icons) -->
+        <ctl:ToastHostControl x:Name="ToastHost" Panel.ZIndex="70"/>
     </Grid>
 </Window>

@@ -213,9 +213,25 @@ public sealed class DownloadSyncService
         OnChanged?.Invoke();
     }
 
+    public static bool IsMeteredConnection()
+    {
+        try
+        {
+            var profile = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
+            var cost = profile?.GetConnectionCost();
+            if (cost == null) return false;
+            return cost.NetworkCostType is Windows.Networking.Connectivity.NetworkCostType.Fixed
+                or Windows.Networking.Connectivity.NetworkCostType.Variable
+                || cost.OverDataLimit
+                || cost.Roaming;
+        }
+        catch { return false; }
+    }
+
     public async Task RunSyncPassAsync(Func<SyncRule, Task<List<Track>?>> listTracksAsync)
     {
         if (AppSettings.Current.SyncPaused) return;
+        if (!AppSettings.Current.SyncOnMetered && IsMeteredConnection()) return;
         List<SyncRule> rulesCopy;
         lock (_lock) rulesCopy = _state.Rules.ToList();
         if (rulesCopy.Count == 0) return;

@@ -161,6 +161,8 @@ public sealed class PlaybackController : IDisposable
     public AudioEngine.AudioClock GetClock() => _engine.GetClock();
     public long PositionMs => _engine.PositionMs;
     public long DurationMs => _engine.DurationMs > 0 ? _engine.DurationMs : (CurrentTrack?.DurationMs ?? 0);
+    public float BufferFraction => _engine.BufferFraction;
+    public void ApplySpeechOverrides(bool voiceBoost, bool trimSilence) => _engine.SetSpeechOverrides(voiceBoost, trimSilence);
 
     public bool IsSnoozed(Track t, out int daysLeft)
     {
@@ -952,7 +954,7 @@ public sealed class PlaybackController : IDisposable
 
     private void SaveSnoozed()
     {
-        SafeStorage.WriteJson(AppPaths.SnoozeFile, SnoozedUntilUnix);
+        SafeStorage.WriteJson(AppPaths.ActiveSnoozeFile, SnoozedUntilUnix);
         SafeStorage.WriteJson(AppPaths.AccountFile(ActiveAccountId, "snoozed.json"), SnoozedEntries);
     }
 
@@ -1315,7 +1317,7 @@ public sealed class PlaybackController : IDisposable
 
     private void SaveBlacklist()
     {
-        SafeStorage.WriteJson(AppPaths.BlacklistFile, new BlacklistState
+        SafeStorage.WriteJson(AppPaths.ActiveBlacklistFile, new BlacklistState
         {
             Tracks = [.. BlacklistedTrackIds],
             Artists = [.. BlacklistedArtistIds]
@@ -1324,16 +1326,26 @@ public sealed class PlaybackController : IDisposable
 
     private void SaveQueues() => SafeStorage.WriteJson(AppPaths.QueuesFile, Queues);
 
-    private void LoadPersistedState()
+    public void SwitchAccount(string? accountId)
     {
-        var queues = SafeStorage.ReadJson<List<NamedQueue>>(AppPaths.QueuesFile);
-        if (queues.Count > 0) Queues.AddRange(queues);
+        ActiveAccountId = accountId ?? "";
+        BlacklistedTrackIds.Clear();
+        BlacklistedArtistIds.Clear();
+        SnoozedUntilUnix.Clear();
+        SnoozedEntries.Clear();
+        LoadBlacklistAndSnoozeOnly();
+        OnChanged?.Invoke();
+    }
 
-        var bl = SafeStorage.ReadJson<BlacklistState>(AppPaths.BlacklistFile);
+    private void LoadBlacklistAndSnoozeOnly()
+    {
+        var blPath = File.Exists(AppPaths.ActiveBlacklistFile) ? AppPaths.ActiveBlacklistFile : AppPaths.BlacklistFile;
+        var bl = SafeStorage.ReadJson<BlacklistState>(blPath);
         foreach (var t in bl.Tracks) BlacklistedTrackIds.Add(t);
         foreach (var a in bl.Artists) BlacklistedArtistIds.Add(a);
 
-        var sn = SafeStorage.ReadJson<Dictionary<string, long>>(AppPaths.SnoozeFile);
+        var snPath = File.Exists(AppPaths.ActiveSnoozeFile) ? AppPaths.ActiveSnoozeFile : AppPaths.SnoozeFile;
+        var sn = SafeStorage.ReadJson<Dictionary<string, long>>(snPath);
         foreach (var kv in sn) SnoozedUntilUnix[kv.Key] = kv.Value;
 
         var entries = SafeStorage.ReadJson<List<SnoozeEntry>>(AppPaths.AccountFile(ActiveAccountId, "snoozed.json"));
@@ -1344,6 +1356,13 @@ public sealed class PlaybackController : IDisposable
             SnoozedEntries.Add(e);
             SnoozedUntilUnix[e.Id] = e.UntilUnix;
         }
+    }
+
+    private void LoadPersistedState()
+    {
+        var queues = SafeStorage.ReadJson<List<NamedQueue>>(AppPaths.QueuesFile);
+        if (queues.Count > 0) Queues.AddRange(queues);
+        LoadBlacklistAndSnoozeOnly();
     }
 
     public void Dispose()

@@ -3,51 +3,235 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ctl="clr-namespace:OmniTune.App.Controls"
         Title="OmniTune Mini"
-        Width="380" Height="132"
-        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True"
-        Background="Transparent" Topmost="True"
-        PreviewKeyDown="OnMiniPreviewKeyDown">
-    <Border Background="{DynamicResource BgRaised}" BorderBrush="{DynamicResource HairStrong}" BorderThickness="1" CornerRadius="{DynamicResource RadiusSurface}" Padding="14">
-        <Grid>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="*"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
-            <Grid Grid.Row="0" MouseLeftButtonDown="OnDragWindow">
+        Width="520" Height="168"
+        WindowStyle="None" ResizeMode="NoResize"
+        Background="Transparent" AllowsTransparency="True"
+        ShowInTaskbar="False" Topmost="True"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        PreviewKeyDown="OnMiniKeyDown"
+        MouseWheel="OnMiniMouseWheel"
+        MouseDoubleClick="OnMiniDoubleClick"
+        MouseEnter="OnMiniMouseEnter"
+        MouseLeave="OnMiniMouseLeave">
+    <Border x:Name="RootCard"
+            Background="{DynamicResource BgRaised}"
+            BorderBrush="{DynamicResource HairStrong}"
+            BorderThickness="1"
+            CornerRadius="{DynamicResource RadiusCard}"
+            ClipToBounds="True">
+        <Grid x:Name="RootGrid">
+            <!-- ============ WIDE MODE (520 x 168) ============ -->
+            <Grid x:Name="WideLayout" Margin="16,14,16,12" Visibility="Visible">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="136"/>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Border Width="80" Height="80" CornerRadius="{DynamicResource RadiusArt}" Background="{DynamicResource BgOverlay}" ClipToBounds="True">
-                    <Image x:Name="CoverImg" Stretch="UniformToFill"/>
+                <Border Width="136" Height="136" CornerRadius="{DynamicResource RadiusCard}" ClipToBounds="True"
+                        Background="{DynamicResource BgElevated}" VerticalAlignment="Center">
+                    <Image x:Name="WideCoverImg" Stretch="UniformToFill"/>
                 </Border>
-                <StackPanel Grid.Column="1" Margin="14,0,8,0" VerticalAlignment="Center">
-                    <TextBlock x:Name="TitleTxt" Text="Not Playing" Foreground="{DynamicResource FgPrimary}" FontFamily="{DynamicResource FontDisplay}" FontWeight="Bold" FontSize="15" TextTrimming="CharacterEllipsis"/>
-                    <TextBlock x:Name="ArtistTxt" Text="Select a song" Foreground="{DynamicResource FgSecondary}" FontSize="12" Margin="0,2,0,6" TextTrimming="CharacterEllipsis"/>
-                    <TextBlock x:Name="LyricTxt" Text="" Foreground="{DynamicResource AccentBase}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                        <Button Style="{StaticResource GhostButton}" Width="32" Height="32" Padding="0" Click="OnPrev">
-                            <ctl:SvgIcon IconName="prev" IconSize="16" Width="16" Height="16"/>
+                <Grid Grid.Column="1" Margin="16,0,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <!-- Header: Title/Artist + Quick Controls -->
+                    <DockPanel Grid.Row="0">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                            <Button x:Name="BtnWideLike" Width="28" Height="28" ToolTip="Like (Ctrl+L)"
+                                    Style="{StaticResource GhostButton}" Click="OnLikeClick" Margin="0,0,2,0">
+                                <ctl:SvgIcon x:Name="IconWideHeart" IconName="heart" IconSize="14" Width="14" Height="14"
+                                             Tint="{DynamicResource FgSecondary}"/>
+                            </Button>
+                            <Button x:Name="BtnWideMode" Width="28" Height="28" ToolTip="Switch layout (1/2/3)"
+                                    Style="{StaticResource GhostButton}" Click="OnCycleMode" Margin="0,0,2,0">
+                                <ctl:SvgIcon x:Name="IconWideMode" IconName="mini-wide" IconSize="14" Width="14" Height="14"
+                                             Tint="{DynamicResource FgSecondary}"/>
+                            </Button>
+                            <Button x:Name="BtnWideExpand" Width="28" Height="28" ToolTip="Back to OmniTune"
+                                    Style="{StaticResource GhostButton}" Click="OnExpand" Margin="0,0,2,0">
+                                <ctl:SvgIcon IconName="expand" IconSize="14" Width="13" Height="13"
+                                             Tint="{DynamicResource FgSecondary}"/>
+                            </Button>
+                            <Button Width="28" Height="28" ToolTip="Close mini player"
+                                    Style="{StaticResource GhostButton}" Click="OnCloseClick">
+                                <ctl:SvgIcon IconName="close" IconSize="12" Width="12" Height="12"
+                                             Tint="{DynamicResource FgSecondary}"/>
+                            </Button>
+                        </StackPanel>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                            <TextBlock x:Name="WideTitleTxt" Text="Not playing"
+                                       FontFamily="{DynamicResource FontDisplay}" FontWeight="Bold" FontSize="15"
+                                       Foreground="{DynamicResource FgPrimary}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="WideArtistTxt" Text=""
+                                       FontFamily="{DynamicResource FontDisplay}" FontSize="12"
+                                       Foreground="{DynamicResource FgSecondary}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <!-- Two-line Lyrics / Status preview -->
+                    <StackPanel Grid.Row="1" VerticalAlignment="Center" Margin="0,2,0,2">
+                        <TextBlock x:Name="WideLyricLine1" Text=""
+                                   FontFamily="{DynamicResource FontDisplay}" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource AccentBase}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="WideLyricLine2" Text=""
+                                   FontFamily="{DynamicResource FontDisplay}" FontSize="11.5"
+                                   Foreground="{DynamicResource FgTertiary}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0"/>
+                    </StackPanel>
+
+                    <!-- Transport Row -->
+                    <DockPanel Grid.Row="2" Margin="0,0,0,4">
+                        <TextBlock x:Name="WideTimeTxt" DockPanel.Dock="Right" Text="0:00 / 0:00"
+                                   FontFamily="{DynamicResource FontMono}" FontSize="11"
+                                   Foreground="{DynamicResource FgTertiary}" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="BtnWideShuffle" Width="28" Height="28" ToolTip="Shuffle (S)"
+                                    Style="{StaticResource GhostButton}" Click="OnShuffleClick">
+                                <ctl:SvgIcon x:Name="IconWideShuffle" IconName="shuffle" IconSize="14" Width="13" Height="13"
+                                             Tint="{DynamicResource FgTertiary}"/>
+                            </Button>
+                            <Button Width="30" Height="30" ToolTip="Previous" Style="{StaticResource GhostButton}" Click="OnPrev">
+                                <ctl:SvgIcon IconName="prev" IconSize="16" Width="15" Height="15"
+                                             Tint="{DynamicResource FgPrimary}"/>
+                            </Button>
+                            <Button Width="34" Height="34" Margin="4,0,4,0" ToolTip="Play / Pause"
+                                    Style="{StaticResource SolidPlayCircle}" Click="OnPlayPause">
+                                <ctl:SvgIcon x:Name="IconWidePlay" IconName="play" IconSize="14" Width="14" Height="14"
+                                             Tint="{DynamicResource AccentOnAccent}"/>
+                            </Button>
+                            <Button Width="30" Height="30" ToolTip="Next" Style="{StaticResource GhostButton}" Click="OnNext">
+                                <ctl:SvgIcon IconName="next" IconSize="16" Width="15" Height="15"
+                                             Tint="{DynamicResource FgPrimary}"/>
+                            </Button>
+                            <Button x:Name="BtnWideRepeat" Width="28" Height="28" ToolTip="Repeat (R)"
+                                    Style="{StaticResource GhostButton}" Click="OnRepeatClick">
+                                <ctl:SvgIcon x:Name="IconWideRepeat" IconName="repeat" IconSize="14" Width="13" Height="13"
+                                             Tint="{DynamicResource FgTertiary}"/>
+                            </Button>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <!-- Interactive WaveSeekBar -->
+                    <ctl:WaveSeekBar x:Name="WideSeekBar" Grid.Row="3" Height="16"/>
+                </Grid>
+            </Grid>
+
+            <!-- ============ STRIP MODE (380 x 56) ============ -->
+            <Grid x:Name="StripLayout" Visibility="Collapsed">
+                <DockPanel Margin="8,6,8,6">
+                    <Border DockPanel.Dock="Left" Width="40" Height="40" CornerRadius="{DynamicResource RadiusArt}"
+                            ClipToBounds="True" Background="{DynamicResource BgElevated}" VerticalAlignment="Center">
+                        <Image x:Name="StripCoverImg" Stretch="UniformToFill"/>
+                    </Border>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                        <Button Width="28" Height="28" Style="{StaticResource GhostButton}" Click="OnPrev" ToolTip="Previous">
+                            <ctl:SvgIcon IconName="prev" IconSize="14" Width="13" Height="13" Tint="{DynamicResource FgPrimary}"/>
                         </Button>
-                        <Button Style="{StaticResource PillPrimaryButton}" Width="36" Height="36" Padding="0" Margin="6,0" Click="OnPlayPause">
-                            <ctl:SvgIcon x:Name="PlayIcon" IconName="play" IconSize="16" Width="16" Height="16" Tint="{DynamicResource AccentOnAccent}"/>
+                        <Button Width="30" Height="30" Margin="2,0,2,0" Style="{StaticResource SolidPlayCircle}" Click="OnPlayPause" ToolTip="Play / Pause">
+                            <ctl:SvgIcon x:Name="IconStripPlay" IconName="play" IconSize="12" Width="12" Height="12" Tint="{DynamicResource AccentOnAccent}"/>
                         </Button>
-                        <Button Style="{StaticResource GhostButton}" Width="32" Height="32" Padding="0" Click="OnNext">
-                            <ctl:SvgIcon IconName="next" IconSize="16" Width="16" Height="16"/>
+                        <Button Width="28" Height="28" Style="{StaticResource GhostButton}" Click="OnNext" ToolTip="Next">
+                            <ctl:SvgIcon IconName="next" IconSize="14" Width="13" Height="13" Tint="{DynamicResource FgPrimary}"/>
+                        </Button>
+                        <Button Width="28" Height="28" Style="{StaticResource GhostButton}" Click="OnLikeClick" ToolTip="Like">
+                            <ctl:SvgIcon x:Name="IconStripHeart" IconName="heart" IconSize="14" Width="13" Height="13" Tint="{DynamicResource FgSecondary}"/>
+                        </Button>
+                        <Button Width="26" Height="26" Style="{StaticResource GhostButton}" Click="OnCycleMode" ToolTip="Switch layout">
+                            <ctl:SvgIcon IconName="mini-strip" IconSize="12" Width="12" Height="12" Tint="{DynamicResource FgSecondary}"/>
+                        </Button>
+                        <Button Width="26" Height="26" Style="{StaticResource GhostButton}" Click="OnCloseClick" ToolTip="Close">
+                            <ctl:SvgIcon IconName="close" IconSize="12" Width="11" Height="11" Tint="{DynamicResource FgSecondary}"/>
                         </Button>
                     </StackPanel>
-                </StackPanel>
-                <StackPanel Grid.Column="2" VerticalAlignment="Top">
-                    <Button Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" ToolTip="Cycle size (Strip / Square / Wide)" Click="OnCycleMode">
-                        <ctl:SvgIcon IconName="mini-player" IconSize="14" Width="14" Height="14"/>
-                    </Button>
-                    <Button Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" ToolTip="Expand to main window" Click="OnExpand">
-                        <ctl:SvgIcon IconName="maximize" IconSize="12" Width="12" Height="12"/>
-                    </Button>
-                </StackPanel>
+                    <StackPanel VerticalAlignment="Center" Margin="10,0,4,0">
+                        <TextBlock x:Name="StripTitleTxt" Text="Not playing"
+                                   FontFamily="{DynamicResource FontDisplay}" FontWeight="SemiBold" FontSize="12.5"
+                                   Foreground="{DynamicResource FgPrimary}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="StripArtistTxt" Text=""
+                                   FontFamily="{DynamicResource FontDisplay}" FontSize="11"
+                                   Foreground="{DynamicResource FgSecondary}" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                </DockPanel>
+                <Border VerticalAlignment="Bottom" Height="2" Background="{DynamicResource HairSubtle}" IsHitTestVisible="False">
+                    <Border x:Name="StripProgressFill" HorizontalAlignment="Left" Width="0" Height="2"
+                            Background="{DynamicResource AccentBase}"/>
+                </Border>
             </Grid>
-            <ctl:WaveSeekBar x:Name="SeekBar" Grid.Row="1" Height="16" Margin="0,6,0,0"/>
+
+            <!-- ============ SQUARE MODE (168..480 x 168..480, default 240x240) ============ -->
+            <Grid x:Name="SquareLayout" Visibility="Collapsed">
+                <Image x:Name="SquareCoverImg" Stretch="UniformToFill"/>
+                <!-- Hover / focus HUD overlay -->
+                <Grid x:Name="SquareOverlay" Opacity="0">
+                    <Grid.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#CC070709" Offset="0"/>
+                            <GradientStop Color="#44070709" Offset="0.45"/>
+                            <GradientStop Color="#E8070709" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Grid.Background>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10">
+                        <Button Width="28" Height="28" Style="{StaticResource GhostButton}" Click="OnCycleMode" ToolTip="Switch layout">
+                            <ctl:SvgIcon IconName="mini-square" IconSize="14" Width="13" Height="13" Tint="White"/>
+                        </Button>
+                        <Button Width="28" Height="28" Style="{StaticResource GhostButton}" Click="OnExpand" ToolTip="Back to OmniTune">
+                            <ctl:SvgIcon IconName="expand" IconSize="12" Width="12" Height="12" Tint="White"/>
+                        </Button>
+                        <Button Width="28" Height="28" Style="{StaticResource GhostButton}" Click="OnCloseClick" ToolTip="Close">
+                            <ctl:SvgIcon IconName="close" IconSize="12" Width="11" Height="11" Tint="White"/>
+                        </Button>
+                    </StackPanel>
+
+                    <StackPanel VerticalAlignment="Bottom" Margin="14,0,14,12">
+                        <TextBlock x:Name="SquareTitleTxt" Text="Not playing"
+                                   FontFamily="{DynamicResource FontDisplay}" FontWeight="Bold" FontSize="14"
+                                   Foreground="White" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="SquareArtistTxt" Text=""
+                                   FontFamily="{DynamicResource FontDisplay}" FontSize="11.5"
+                                   Foreground="#CCD4D4D8" TextTrimming="CharacterEllipsis" Margin="0,1,0,8"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,8">
+                            <Button Width="30" Height="30" Style="{StaticResource GhostButton}" Click="OnPrev" ToolTip="Previous">
+                                <ctl:SvgIcon IconName="prev" IconSize="14" Width="14" Height="14" Tint="White"/>
+                            </Button>
+                            <Button Width="34" Height="34" Margin="8,0,8,0" Style="{StaticResource SolidPlayCircle}" Click="OnPlayPause" ToolTip="Play / Pause">
+                                <ctl:SvgIcon x:Name="IconSquarePlay" IconName="play" IconSize="14" Width="14" Height="14" Tint="{DynamicResource AccentOnAccent}"/>
+                            </Button>
+                            <Button Width="30" Height="30" Style="{StaticResource GhostButton}" Click="OnNext" ToolTip="Next">
+                                <ctl:SvgIcon IconName="next" IconSize="14" Width="14" Height="14" Tint="White"/>
+                            </Button>
+                            <Button Width="28" Height="28" Margin="6,0,0,0" Style="{StaticResource GhostButton}" Click="OnLikeClick" ToolTip="Like">
+                                <ctl:SvgIcon x:Name="IconSquareHeart" IconName="heart" IconSize="14" Width="13" Height="13" Tint="White"/>
+                            </Button>
+                        </StackPanel>
+                        <Border Height="2" Background="#44FFFFFF" CornerRadius="1" ClipToBounds="True">
+                            <Border x:Name="SquareProgressFill" HorizontalAlignment="Left" Width="0" Height="2"
+                                    Background="{DynamicResource AccentBase}"/>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+
+                <!-- 1:1 Corner Resize Handles -->
+                <Border Width="14" Height="14" HorizontalAlignment="Left" VerticalAlignment="Top" Cursor="SizeNWSE" Background="Transparent" Tag="NW"
+                        MouseLeftButtonDown="OnSquareResizeDown" MouseMove="OnSquareResizeMove" MouseLeftButtonUp="OnSquareResizeUp"/>
+                <Border Width="14" Height="14" HorizontalAlignment="Right" VerticalAlignment="Top" Cursor="SizeNESW" Background="Transparent" Tag="NE"
+                        MouseLeftButtonDown="OnSquareResizeDown" MouseMove="OnSquareResizeMove" MouseLeftButtonUp="OnSquareResizeUp"/>
+                <Border Width="14" Height="14" HorizontalAlignment="Left" VerticalAlignment="Bottom" Cursor="SizeNESW" Background="Transparent" Tag="SW"
+                        MouseLeftButtonDown="OnSquareResizeDown" MouseMove="OnSquareResizeMove" MouseLeftButtonUp="OnSquareResizeUp"/>
+                <Border Width="14" Height="14" HorizontalAlignment="Right" VerticalAlignment="Bottom" Cursor="SizeNWSE" Background="Transparent" Tag="SE"
+                        MouseLeftButtonDown="OnSquareResizeDown" MouseMove="OnSquareResizeMove" MouseLeftButtonUp="OnSquareResizeUp"/>
+            </Grid>
+
+            <!-- ============ VOLUME WHEEL HUD PILL ============ -->
+            <Border x:Name="VolumeHudPill" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Padding="12,6" CornerRadius="999" BorderThickness="1" IsHitTestVisible="False"
+                    Background="{DynamicResource BgElevated}" BorderBrush="{DynamicResource HairStrong}"
+                    Visibility="Collapsed" Opacity="0">
+                <TextBlock x:Name="VolumeHudTxt" Text="Volume 70%"
+                           FontFamily="{DynamicResource FontMono}" FontSize="12" FontWeight="SemiBold"
+                           Foreground="{DynamicResource FgPrimary}"/>
+            </Border>
         </Grid>
     </Border>
 </Window>

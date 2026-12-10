@@ -100,6 +100,22 @@ public sealed class SpotifySessionService
     {
         Accounts.Clear();
         if (!Directory.Exists(AppPaths.AccountsDir)) return;
+
+        // Per-account isolated folders: accounts/<id>/spotify.dat (and migrate legacy accounts/<id>.spdat)
+        foreach (var dir in Directory.GetDirectories(AppPaths.AccountsDir))
+        {
+            var dat = Path.Combine(dir, "spotify.dat");
+            if (!File.Exists(dat)) continue;
+            var json = SafeStorage.ReadProtected(dat);
+            if (string.IsNullOrEmpty(json)) continue;
+            try
+            {
+                var acc = JsonSerializer.Deserialize<SpotifyAccountInfo>(json, SafeStorage.JsonOpts);
+                if (acc != null && !string.IsNullOrEmpty(acc.SpDcCookie) && Accounts.All(x => x.AccountId != acc.AccountId))
+                    Accounts.Add(acc);
+            }
+            catch { }
+        }
         foreach (var file in Directory.GetFiles(AppPaths.AccountsDir, "*.spdat"))
         {
             var json = SafeStorage.ReadProtected(file);
@@ -107,12 +123,18 @@ public sealed class SpotifySessionService
             try
             {
                 var acc = JsonSerializer.Deserialize<SpotifyAccountInfo>(json, SafeStorage.JsonOpts);
-                if (acc != null && !string.IsNullOrEmpty(acc.SpDcCookie)) Accounts.Add(acc);
+                if (acc != null && !string.IsNullOrEmpty(acc.SpDcCookie) && Accounts.All(x => x.AccountId != acc.AccountId))
+                {
+                    Accounts.Add(acc);
+                    SafeStorage.WriteProtected(AppPaths.SpotifyAccountFile(acc.AccountId), json);
+                }
             }
             catch { }
         }
+
         var activeId = AppSettings.Current.ActiveSpotifyAccountId;
         ActiveAccount = Accounts.FirstOrDefault(a => a.AccountId == activeId) ?? Accounts.FirstOrDefault();
+        AppPaths.ActiveAccountId = ActiveAccount?.AccountId ?? "";
         if (ActiveAccount != null)
             _ = RestoreAndLoadAsync();
     }
@@ -125,69 +147,88 @@ public sealed class SpotifySessionService
 
     public async Task<bool> ConnectWithSpDcAsync(string spDcCookie)
     {
-        State = SpotifySessionState.Connecting;
-        Offline = false;
-        OnSessionChanged?.Invoke();
+        // Validate candidate cookie BEFORE disturbing the currently active account or its snapshot
+        var prevAccount = ActiveAccount;
+        var prevToken = _accessToken;
+        var prevExp = _tokenExpiresAtUnix;
+        var prevState = State;
 
         var tempAcc = new SpotifyAccountInfo { SpDcCookie = spDcCookie };
         var (token, refused, _) = await ExchangeSpDcForTokenAsync(spDcCookie);
         if (string.IsNullOrEmpty(token))
         {
-            State = refused ? SpotifySessionState.Expired : SpotifySessionState.Disconnected;
-            OnSessionChanged?.Invoke();
+            if (prevAccount == null)
+            {
+                State = refused ? SpotifySessionState.Expired : SpotifySessionState.Disconnected;
+                OnSessionChanged?.Invoke();
+            }
             return false;
         }
-        _accessToken = token;
 
-        // Fetch profileAttributes via Pathfinder (works with web player tokens; /v1/me fallback included)
+        // Probe profile with candidate bearer token on local request before committing
         try
         {
-            var api = new SpotifyApiClient(this);
-            var prof = await api.GetProfileAsync();
-            if (prof != null)
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.spotify.com/v1/me");
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var resp = await HttpHelper.Client.SendAsync(req);
+            if (resp.IsSuccessStatusCode)
             {
-                tempAcc.AccountId = prof.Id.StartsWith("spotify:user:", StringComparison.Ordinal) ? prof.Id["spotify:user:".Length..] : prof.Id;
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                var r = doc.RootElement;
+                tempAcc.AccountId = r.TryGetProperty("id", out var id) ? (id.GetString() ?? "") : "";
                 tempAcc.Username = tempAcc.AccountId;
-                tempAcc.DisplayName = string.IsNullOrEmpty(prof.Name) ? tempAcc.AccountId : prof.Name;
-                tempAcc.AvatarUrl = prof.Images.LastOrDefault()?.Url ?? "";
+                tempAcc.DisplayName = r.TryGetProperty("display_name", out var dn) ? (dn.GetString() ?? tempAcc.AccountId) : tempAcc.AccountId;
+                tempAcc.Country = r.TryGetProperty("country", out var ct) ? (ct.GetString() ?? "") : "";
+                tempAcc.Product = r.TryGetProperty("product", out var pr) ? (pr.GetString() ?? "free") : "free";
+                if (r.TryGetProperty("images", out var imgs) && imgs.GetArrayLength() > 0)
+                    tempAcc.AvatarUrl = imgs[0].GetProperty("url").GetString() ?? "";
             }
         }
         catch { }
 
         if (string.IsNullOrEmpty(tempAcc.AccountId))
         {
+            // Commit candidate temporarily ONLY after token exchange succeeded so Pathfinder can resolve display profile
+            _accessToken = token;
             try
             {
-                using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.spotify.com/v1/me");
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
-                using var resp = await HttpHelper.Client.SendAsync(req);
-                if (resp.IsSuccessStatusCode)
+                var api = new SpotifyApiClient(this);
+                var prof = await api.GetProfileAsync();
+                if (prof != null)
                 {
-                    using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-                    var r = doc.RootElement;
-                    tempAcc.AccountId = r.TryGetProperty("id", out var id) ? (id.GetString() ?? "user") : "user";
+                    tempAcc.AccountId = prof.Id.StartsWith("spotify:user:", StringComparison.Ordinal) ? prof.Id["spotify:user:".Length..] : prof.Id;
                     tempAcc.Username = tempAcc.AccountId;
-                    tempAcc.DisplayName = r.TryGetProperty("display_name", out var dn) ? (dn.GetString() ?? tempAcc.AccountId) : tempAcc.AccountId;
-                    tempAcc.Country = r.TryGetProperty("country", out var ct) ? (ct.GetString() ?? "") : "";
-                    tempAcc.Product = r.TryGetProperty("product", out var pr) ? (pr.GetString() ?? "free") : "free";
-                    if (r.TryGetProperty("images", out var imgs) && imgs.GetArrayLength() > 0)
-                        tempAcc.AvatarUrl = imgs[0].GetProperty("url").GetString() ?? "";
+                    tempAcc.DisplayName = string.IsNullOrEmpty(prof.Name) ? tempAcc.AccountId : prof.Name;
+                    tempAcc.AvatarUrl = prof.Images.LastOrDefault()?.Url ?? "";
                 }
             }
-            catch { tempAcc.AccountId = "spotify_user"; tempAcc.DisplayName = "Spotify User"; }
+            catch { }
         }
 
-        if (string.IsNullOrEmpty(tempAcc.AccountId)) { tempAcc.AccountId = "spotify_user"; tempAcc.DisplayName = "Spotify User"; }
+        if (string.IsNullOrEmpty(tempAcc.AccountId))
+        {
+            if (prevAccount != null)
+            {
+                _accessToken = prevToken;
+                _tokenExpiresAtUnix = prevExp;
+                State = prevState;
+                return false;
+            }
+            tempAcc.AccountId = "spotify_user";
+            tempAcc.DisplayName = "Spotify User";
+        }
 
+        _accessToken = token;
+        Offline = false;
         Accounts.RemoveAll(a => a.AccountId == tempAcc.AccountId);
         Accounts.Add(tempAcc);
         ActiveAccount = tempAcc;
+        AppPaths.ActiveAccountId = tempAcc.AccountId;
         Library = new SpotifyLibrarySnapshot();
         AppSettings.Current.ActiveSpotifyAccountId = tempAcc.AccountId;
         AppSettings.Current.MarkDirty();
 
-        var path = Path.Combine(AppPaths.AccountsDir, $"{tempAcc.AccountId}.spdat");
-        SafeStorage.WriteProtected(path, JsonSerializer.Serialize(tempAcc, SafeStorage.JsonOpts));
+        SafeStorage.WriteProtected(AppPaths.SpotifyAccountFile(tempAcc.AccountId), JsonSerializer.Serialize(tempAcc, SafeStorage.JsonOpts));
 
         State = SpotifySessionState.Connected;
         OnSessionChanged?.Invoke();
@@ -295,26 +336,46 @@ public sealed class SpotifySessionService
     public bool IsSavedAlbum(string albumUri) => Library.Albums.Any(a => a.Id == albumUri);
     public bool IsFollowingArtist(string artistUri) => Library.Artists.Any(a => a.Id == artistUri);
 
-    public void SwitchAccount(string accountId)
+    public void SwitchAccount(string accountId) => _ = SwitchAccountSafeAsync(accountId);
+
+    public async Task<(bool Ok, string Error)> SwitchAccountSafeAsync(string accountId)
     {
         var acc = Accounts.FirstOrDefault(a => a.AccountId == accountId);
-        if (acc == null) return;
+        if (acc == null) return (false, "Account not found");
+        if (ActiveAccount?.AccountId == acc.AccountId) return (true, "");
+
+        // Validate target account token BEFORE switching away from active account
+        var (tok, refused, networkErr) = await ExchangeSpDcForTokenAsync(acc.SpDcCookie);
+        if (string.IsNullOrEmpty(tok))
+        {
+            return (false, refused
+                ? $"Session expired for {acc.DisplayName} — keeping your current account active."
+                : $"Network error verifying {acc.DisplayName} ({(networkErr ? "offline" : "retry later")}).");
+        }
+
         ActiveAccount = acc;
-        _accessToken = "";
-        _tokenExpiresAtUnix = 0;
+        AppPaths.ActiveAccountId = acc.AccountId;
+        _accessToken = tok;
+        Offline = false;
         Library = new SpotifyLibrarySnapshot();
         AppSettings.Current.ActiveSpotifyAccountId = acc.AccountId;
         AppSettings.Current.MarkDirty();
-        _ = RestoreAndLoadAsync();
+        State = SpotifySessionState.Connected;
+        OnSessionChanged?.Invoke();
+        _ = ReloadLibraryAsync();
+        return (true, "");
     }
 
     public void LogoutActive()
     {
         if (ActiveAccount == null) return;
-        var path = Path.Combine(AppPaths.AccountsDir, $"{ActiveAccount.AccountId}.spdat");
-        if (File.Exists(path)) File.Delete(path);
+        var dat = AppPaths.SpotifyAccountFile(ActiveAccount.AccountId);
+        if (File.Exists(dat)) File.Delete(dat);
+        var legacyPath = Path.Combine(AppPaths.AccountsDir, $"{ActiveAccount.AccountId}.spdat");
+        if (File.Exists(legacyPath)) File.Delete(legacyPath);
         Accounts.Remove(ActiveAccount);
         ActiveAccount = Accounts.FirstOrDefault();
+        AppPaths.ActiveAccountId = ActiveAccount?.AccountId ?? "";
         _accessToken = "";
         Library = new SpotifyLibrarySnapshot();
         AppSettings.Current.ActiveSpotifyAccountId = ActiveAccount?.AccountId ?? "";

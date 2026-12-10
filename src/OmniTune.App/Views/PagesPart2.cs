@@ -598,7 +598,8 @@ public static class PagesPart2
         opmlBtns.Children.Add(impBtn);
         opmlBtns.Children.Add(expBtn);
         topDock.Children.Add(opmlBtns);
-        topDock.Children.Add(new TextBlock
+        var podTitleStack = new StackPanel();
+        podTitleStack.Children.Add(new TextBlock
         {
             Text = "Podcasts",
             FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
@@ -606,6 +607,20 @@ public static class PagesPart2
             FontWeight = FontWeights.ExtraBold,
             Foreground = (Brush)Application.Current.Resources["FgPrimary"]
         });
+        if (pod.TotalSavedTimeMs > 0)
+        {
+            var savedTxt = pod.TotalSavedTimeMs >= 60_000
+                ? $"{TimeSpan.FromMilliseconds(pod.TotalSavedTimeMs).TotalMinutes:0.#} min saved by Trim Silence"
+                : $"{pod.TotalSavedTimeMs / 1000.0:0.#} sec saved by Trim Silence";
+            podTitleStack.Children.Add(new TextBlock
+            {
+                Text = savedTxt,
+                FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["FgSecondary"],
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+        }
+        topDock.Children.Add(podTitleStack);
         root.Children.Add(topDock);
 
         var bar = new Grid { Margin = new Thickness(0, 0, 0, 14) };
@@ -832,37 +847,101 @@ public static class PagesPart2
                     Render();
                 }
             };
-            var lfmImpBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 30, Content = "Import Last.fm", Margin = new Thickness(0, 0, 8, 6) };
-            lfmImpBtn.Click += async (_, _) =>
+            var lfmImpBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 30, Content = "Import Last.fm ▾", Margin = new Thickness(0, 0, 8, 6) };
+            lfmImpBtn.Click += (_, _) =>
             {
-                var user = Microsoft.VisualBasic.Interaction.InputBox("Last.fm username:", "Import Last.fm History", sc.Secrets.LastfmUser);
-                if (string.IsNullOrWhiteSpace(user)) return;
-                var key = !string.IsNullOrEmpty(sc.Secrets.LastfmApiKey)
-                    ? sc.Secrets.LastfmApiKey
-                    : Microsoft.VisualBasic.Interaction.InputBox("Last.fm API key (Settings › Connections):", "Import Last.fm History", "");
-                if (string.IsNullOrWhiteSpace(key)) return;
-                AppController.Current.Toast("Fetching Last.fm history...");
-                var (added, dups, err) = await an.ImportLastfmHistoryAsync(user, key);
-                AppController.Current.Toast(string.IsNullOrEmpty(err) ? $"Imported {added} Last.fm plays ({dups} dupes)" : $"Last.fm import failed: {err}", !string.IsNullOrEmpty(err));
-                Render();
+                var cm = new ContextMenu();
+                var mApi = new MenuItem { Header = "From Last.fm Username (Full API History)" };
+                mApi.Click += async (_, _) =>
+                {
+                    var user = Microsoft.VisualBasic.Interaction.InputBox("Last.fm username:", "Import Last.fm History", sc.Secrets.LastfmUser);
+                    if (string.IsNullOrWhiteSpace(user)) return;
+                    var key = !string.IsNullOrEmpty(sc.Secrets.LastfmApiKey)
+                        ? sc.Secrets.LastfmApiKey
+                        : Microsoft.VisualBasic.Interaction.InputBox("Last.fm API key (Settings › Connections):", "Import Last.fm History", "");
+                    if (string.IsNullOrWhiteSpace(key)) return;
+                    AppController.Current.Toast("Fetching full Last.fm history...");
+                    var (added, dups, err) = await an.ImportLastfmHistoryAsync(user, key);
+                    AppController.Current.Toast(string.IsNullOrEmpty(err) ? $"Imported {added} Last.fm plays ({dups} dupes)" : $"Last.fm import failed: {err}", !string.IsNullOrEmpty(err));
+                    Render();
+                };
+                var mFile = new MenuItem { Header = "From Export File (CSV / TSV / JSON / ZIP)..." };
+                mFile.Click += (_, _) =>
+                {
+                    var dlg = new OpenFileDialog { Filter = "Last.fm Export|*.csv;*.tsv;*.txt;*.json;*.jsonl;*.zip", Multiselect = true };
+                    if (dlg.ShowDialog() == true)
+                    {
+                        var (added, dups) = an.ImportLastfmExportFiles(dlg.FileNames);
+                        AppController.Current.Toast($"Imported {added} Last.fm plays from file ({dups} dupes)");
+                        Render();
+                    }
+                };
+                cm.Items.Add(mApi);
+                cm.Items.Add(mFile);
+                cm.PlacementTarget = lfmImpBtn;
+                cm.IsOpen = true;
             };
-            var lbImpBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 30, Content = "Import ListenBrainz", Margin = new Thickness(0, 0, 8, 6) };
-            lbImpBtn.Click += async (_, _) =>
+            var lbImpBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 30, Content = "Import ListenBrainz ▾", Margin = new Thickness(0, 0, 8, 6) };
+            lbImpBtn.Click += (_, _) =>
             {
-                var user = Microsoft.VisualBasic.Interaction.InputBox("ListenBrainz username:", "Import ListenBrainz History", sc.Secrets.ListenBrainzUser);
-                if (string.IsNullOrWhiteSpace(user)) return;
-                AppController.Current.Toast("Fetching ListenBrainz listens...");
-                var (added, dups, err) = await an.ImportListenBrainzHistoryAsync(user, sc.Secrets.ListenBrainzToken);
-                AppController.Current.Toast(string.IsNullOrEmpty(err) ? $"Imported {added} ListenBrainz listens ({dups} dupes)" : $"ListenBrainz import failed: {err}", !string.IsNullOrEmpty(err));
-                Render();
+                var cm = new ContextMenu();
+                var mApi = new MenuItem { Header = "From ListenBrainz Username (Full API History)" };
+                mApi.Click += async (_, _) =>
+                {
+                    var user = Microsoft.VisualBasic.Interaction.InputBox("ListenBrainz username:", "Import ListenBrainz History", sc.Secrets.ListenBrainzUser);
+                    if (string.IsNullOrWhiteSpace(user)) return;
+                    AppController.Current.Toast("Fetching full ListenBrainz listens...");
+                    var (added, dups, err) = await an.ImportListenBrainzHistoryAsync(user, sc.Secrets.ListenBrainzToken);
+                    AppController.Current.Toast(string.IsNullOrEmpty(err) ? $"Imported {added} ListenBrainz listens ({dups} dupes)" : $"ListenBrainz import failed: {err}", !string.IsNullOrEmpty(err));
+                    Render();
+                };
+                var mFile = new MenuItem { Header = "From Export File (JSONL / JSON / ZIP)..." };
+                mFile.Click += (_, _) =>
+                {
+                    var dlg = new OpenFileDialog { Filter = "ListenBrainz Export|*.jsonl;*.listens;*.json;*.txt;*.zip", Multiselect = true };
+                    if (dlg.ShowDialog() == true)
+                    {
+                        var (added, dups) = an.ImportListenBrainzExportFiles(dlg.FileNames);
+                        AppController.Current.Toast($"Imported {added} ListenBrainz listens from file ({dups} dupes)");
+                        Render();
+                    }
+                };
+                cm.Items.Add(mApi);
+                cm.Items.Add(mFile);
+                cm.PlacementTarget = lbImpBtn;
+                cm.IsOpen = true;
             };
             impRow.Children.Add(spImpBtn);
             impRow.Children.Add(lfmImpBtn);
             impRow.Children.Add(lbImpBtn);
             if (an.ImportedCount() > 0)
             {
-                var clearImp = new Button { Style = (Style)Application.Current.Resources["GhostButton"], Height = 30, Content = $"Remove Imported ({an.ImportedCount():N0})", Margin = new Thickness(0, 0, 0, 6) };
-                clearImp.Click += (_, _) => { an.RemoveImported(); AppController.Current.Toast("Removed imported plays"); Render(); };
+                var clearImp = new Button { Style = (Style)Application.Current.Resources["GhostButton"], Height = 30, Content = $"Remove Imported ({an.ImportedCount():N0}) ▾", Margin = new Thickness(0, 0, 0, 6) };
+                clearImp.Click += (_, _) =>
+                {
+                    var cm = new ContextMenu();
+                    foreach (var (srcKey, srcLabel) in new[]
+                    {
+                        ("spotify-import", "Spotify History Imports"),
+                        ("lastfm-import", "Last.fm Imports"),
+                        ("listenbrainz-import", "ListenBrainz Imports")
+                    })
+                    {
+                        int cnt = an.ImportedCount(srcKey);
+                        if (cnt <= 0) continue;
+                        var k = srcKey;
+                        var l = srcLabel;
+                        var mi = new MenuItem { Header = $"Remove {l} ({cnt:N0})" };
+                        mi.Click += (_, _) => { an.RemoveImported(k); AppController.Current.Toast($"Removed {l}"); Render(); };
+                        cm.Items.Add(mi);
+                    }
+                    cm.Items.Add(new Separator());
+                    var mAll = new MenuItem { Header = $"Remove All Imported ({an.ImportedCount():N0})" };
+                    mAll.Click += (_, _) => { an.RemoveImported(); AppController.Current.Toast("Removed all imported plays"); Render(); };
+                    cm.Items.Add(mAll);
+                    cm.PlacementTarget = clearImp;
+                    cm.IsOpen = true;
+                };
                 impRow.Children.Add(clearImp);
             }
             bodyHost.Children.Add(impRow);

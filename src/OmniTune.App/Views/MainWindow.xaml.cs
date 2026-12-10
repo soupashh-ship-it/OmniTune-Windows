@@ -36,13 +36,19 @@ public partial class MainWindow : Window
     private bool _moreNavOpen;
     private int _routeAnimGen;
     private Func<double, bool>? _routeFrameCb;
-    private int _toastAnimGen;
     private string _activeRightPanel = "";
     private string _activeNpTab = "lyrics";
     private int _lastScrolledLyricIndex = -1;
     private string? _lastBarCoverUrl;
-    private Action? _pendingToastUndo;
-    private DispatcherTimer? _toastTimer;
+    private DispatcherTimer? _paletteDebounceTimer;
+    private System.Threading.CancellationTokenSource? _paletteSearchCts;
+    private readonly List<PaletteEntry> _paletteEntries = [];
+    private List<PaletteRecentItem> _paletteRecents = [];
+    private sealed record PaletteRecentItem(string Key, string Label, string Subtitle, string Badge);
+    private sealed record PaletteEntry(string Key, string Label, string Subtitle, string Badge, Action Run, Action? Enqueue = null)
+    {
+        public override string ToString() => string.IsNullOrEmpty(Subtitle) ? $"[{Badge}] {Label}" : $"[{Badge}] {Label} — {Subtitle}";
+    }
     private DispatcherTimer? _sleepTimer;
     private enum SleepTimerMode { Off, Timed, EndOfTrack, EndOfChapter }
     private SleepTimerMode _sleepMode;
@@ -62,6 +68,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        FocusScopeHelper.Install(this);
 
         _winShell = new WindowsShellService(this);
         _winShell.OnShowMain += ShowMainFromTray;
@@ -183,6 +190,21 @@ public partial class MainWindow : Window
         OmniTune.Services.Shipping.UpdaterService.ScheduleStartupAutoCheck(
             Environment.GetCommandLineArgs().Contains("--screenshot", StringComparer.OrdinalIgnoreCase),
             msg => Dispatcher.InvokeAsync(() => ShowToast(msg, false, null)));
+
+        if (!Environment.GetCommandLineArgs().Contains("--screenshot", StringComparer.OrdinalIgnoreCase))
+        {
+            var unreportedCrash = CrashDumpService.ConsumeUnreportedCrash();
+            if (!string.IsNullOrEmpty(unreportedCrash))
+            {
+                Dispatcher.InvokeAsync(() =>
+                    ToastHost.Show(
+                        $"OmniTune recovered from an unexpected crash ({unreportedCrash}).",
+                        ToastKind.Warning,
+                        () => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppPaths.CrashesDir) { UseShellExecute = true }); } catch { } },
+                        "Open Crashes"),
+                    DispatcherPriority.ApplicationIdle);
+            }
+        }
     }
 
     private int _tickCount;
@@ -193,7 +215,12 @@ public partial class MainWindow : Window
         var p = AppController.Current.Player;
         bool isLive = p.CurrentTrack?.IsRadio == true;
         BarSeek.IsLive = NpSeek.IsLive = isLive;
+        BarSeek.BufferedFraction = NpSeek.BufferedFraction = p.BufferFraction;
         BarSeek.SponsorSegments = NpSeek.SponsorSegments = AppController.Current.CurrentSponsorSegments;
+        var chs = AppController.Current.ActivePodcastChapters;
+        BarSeek.Chapters = NpSeek.Chapters = chs;
+        var chMarks = chs.Count > 0 ? chs.Select(c => c.StartMs).Where(ms => ms > 0).ToList() : [];
+        BarSeek.ChapterMarks = NpSeek.ChapterMarks = chMarks;
         BarSeek.UpdateProgress(p.PositionMs, p.DurationMs);
         NpSeek.UpdateProgress(p.PositionMs, p.DurationMs);
 
@@ -214,7 +241,14 @@ public partial class MainWindow : Window
         }
 
         if (_tickCount % 50 == 0 && p.CurrentTrack?.IsPodcast == true && p.Status == PlaybackStatus.Playing)
+        {
             AppController.Current.Podcasts.UpdateProgress(p.CurrentTrack.Id, p.PositionMs, p.DurationMs);
+            long savedDelta = AppController.Current.Engine.ConsumeSilenceTrimmedDeltaMs();
+            if (savedDelta > 0)
+                AppController.Current.Podcasts.AddSavedTimeMs(p.CurrentTrack.PodcastFeedUrl, savedDelta);
+        }
+        if (_tickCount % 144_000 == 0 && AppSettings.Current.NewReleaseNotifications)
+            _ = AppController.Current.CheckNewReleasesNotificationAsync();
 
         if (_tickCount % 120 == 0 && isLive && p.Status == PlaybackStatus.Playing && !string.IsNullOrEmpty(p.CurrentTrack?.StreamUrl))
             _ = AppController.Current.Radio.ProbeIcyTitleAsync(p.CurrentTrack.StreamUrl);
@@ -439,6 +473,8 @@ public partial class MainWindow : Window
 
         var img = MediaImage.Pick(t?.Album.Images, 400);
         var url = img?.Url;
+        NpCoverBackdrop.SetPlaying(isPlaying);
+        NpCoverBackdrop.SetCoverUrl(url);
         if (!string.Equals(url, _lastBarCoverUrl, StringComparison.Ordinal))
         {
             _lastBarCoverUrl = url;
@@ -859,6 +895,11 @@ public partial class MainWindow : Window
         }
         _activeRightPanel = kind;
         RightPanelTitle.Text = title;
+        if (AppSettings.Current.FriendActivityOpen != (kind == "friends"))
+        {
+            AppSettings.Current.FriendActivityOpen = kind == "friends";
+            AppSettings.Current.MarkDirty();
+        }
 
         if (kind == "queue") RebuildQueuePanel();
         else if (kind == "jam") RebuildJamPanel();
@@ -1327,29 +1368,17 @@ public partial class MainWindow : Window
 
     private void ShowToast(string msg, bool isError, Action? undo)
     {
-        TxtToast.Text = msg;
-        ToastBorder.Border(isError ? "StatusError" : "HairStrong");
-        ToastProgressFill.Bg(isError ? "StatusError" : "AccentBase");
-        _pendingToastUndo = undo;
-        BtnToastUndo.Visibility = undo != null ? Visibility.Visible : Visibility.Collapsed;
-
-        int gen = ++_toastAnimGen;
-        Motion.SlideFadeIn(ToastBorder, 0, 22, 1.0, Motion.MediumMs, MotionEase.Decelerate);
-
-        if (!Motion.IsReduced)
-            Motion.AnimateProperty(ToastProgressFill, FrameworkElement.WidthProperty, 360.0, 0.0, 4000.0, MotionEase.Linear);
-        else
-            ToastProgressFill.Width = 0;
-
-        _toastTimer?.Stop();
-        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
-        _toastTimer.Tick += (_, _) =>
-        {
-            _toastTimer.Stop();
-            if (gen == _toastAnimGen)
-                Motion.SlideFadeOut(ToastBorder, 0, 12, 1.0, Motion.NormalMs, MotionEase.Accelerate);
-        };
-        _toastTimer.Start();
+        var kind = isError ? ToastKind.Error
+            : (msg.Contains("fallback", StringComparison.OrdinalIgnoreCase) ||
+               msg.Contains("warning", StringComparison.OrdinalIgnoreCase) ||
+               msg.Contains("paused", StringComparison.OrdinalIgnoreCase)) ? ToastKind.Warning
+            : (msg.StartsWith("Saved", StringComparison.Ordinal) ||
+               msg.StartsWith("Added", StringComparison.Ordinal) ||
+               msg.StartsWith("Downloaded", StringComparison.Ordinal) ||
+               msg.StartsWith("Synced", StringComparison.Ordinal) ||
+               msg.StartsWith("Imported", StringComparison.Ordinal)) ? ToastKind.Success
+            : ToastKind.Info;
+        ToastHost.Show(msg, kind, undo);
     }
 
     private void ApplyLocalization()
@@ -1514,6 +1543,8 @@ public partial class MainWindow : Window
         ApplySidebarVisualState(animate: false);
         _moreNavOpen = AppSettings.Current.SidebarMore == 1;
         ApplyMoreNavState(animate: false);
+        if (AppSettings.Current.FriendActivityOpen)
+            Dispatcher.InvokeAsync(() => OpenRightPanel("friends", "Friend Activity"), DispatcherPriority.Loaded);
 
         var w = AppSettings.Current.Window;
         if (w.Width >= 900 && w.Height >= 600)
@@ -1608,7 +1639,14 @@ public partial class MainWindow : Window
             {
                 bool active = sess.ActiveAccount?.AccountId == acc.AccountId && sess.State == SpotifySessionState.Connected;
                 var mi = new MenuItem { Header = (active ? "✓ " : "") + $"Spotify · {acc.DisplayName}" };
-                mi.Click += (_, _) => { sess.SwitchAccount(acc.AccountId); SyncAccountBadge(); AppController.Current.Navigate(RouteKind.Home); };
+                var capturedId = acc.AccountId;
+                mi.Click += async (_, _) =>
+                {
+                    var (ok, err) = await sess.SwitchAccountSafeAsync(capturedId);
+                    if (!ok) { AppController.Current.Toast(err, isError: true); return; }
+                    SyncAccountBadge();
+                    AppController.Current.Navigate(RouteKind.Home);
+                };
                 cm.Items.Add(mi);
             }
             cm.Items.Add(new Separator());
@@ -1965,12 +2003,14 @@ public partial class MainWindow : Window
     {
         if (NowPlayingOverlay.Visibility == Visibility.Visible)
         {
+            FocusScopeHelper.PopModal(NowPlayingOverlay);
             Motion.SlideFadeOut(NowPlayingOverlay, 0, 28, 1.0, 170.0, MotionEase.Accelerate);
         }
         else
         {
             RebuildNowPlayingRightTab();
             Motion.SlideFadeIn(NowPlayingOverlay, 0, 36, 1.0, Motion.MediumMs, MotionEase.Decelerate);
+            FocusScopeHelper.PushModal(NowPlayingOverlay);
         }
     }
 
@@ -2052,6 +2092,11 @@ public partial class MainWindow : Window
     private void OnCloseRightPanel(object sender, RoutedEventArgs e)
     {
         _activeRightPanel = "";
+        if (AppSettings.Current.FriendActivityOpen)
+        {
+            AppSettings.Current.FriendActivityOpen = false;
+            AppSettings.Current.MarkDirty();
+        }
         Motion.AnimateColumnWidth(SidePanelCol, 0.0, 200.0, MotionEase.Standard);
     }
 
@@ -2059,12 +2104,14 @@ public partial class MainWindow : Window
     {
         if (VisualizerOverlay.Visibility == Visibility.Visible)
         {
+            FocusScopeHelper.PopModal(VisualizerOverlay);
             Motion.SlideFadeOut(VisualizerOverlay, 0, 0, 1.0, 170.0, MotionEase.Accelerate);
         }
         else
         {
             VisualizerCtrl.Mode = AppSettings.Current.VisualizerMode;
             Motion.SlideFadeIn(VisualizerOverlay, 0, 0, 1.0, Motion.MediumMs, MotionEase.Decelerate);
+            FocusScopeHelper.PushModal(VisualizerOverlay);
         }
     }
 
@@ -2102,55 +2149,302 @@ public partial class MainWindow : Window
 
     private void CloseCommandPalette()
     {
+        _paletteDebounceTimer?.Stop();
+        _paletteSearchCts?.Cancel();
         if (CommandPaletteOverlay.Visibility != Visibility.Visible) return;
+        FocusScopeHelper.PopModal(CommandPaletteOverlay);
         Motion.SlideFadeOut(PaletteCard, 0, 6, 0.98, 130.0, MotionEase.Accelerate, collapseOnComplete: false);
         Motion.SlideFadeOut(CommandPaletteOverlay, 0, 0, 1.0, 140.0, MotionEase.Accelerate);
     }
 
     private void OnOpenCommandPalette(object sender, RoutedEventArgs e)
     {
+        try
+        {
+            var p = Path.Combine(AppPaths.BaseDir, "palette-recent.json");
+            _paletteRecents = File.Exists(p)
+                ? System.Text.Json.JsonSerializer.Deserialize<List<PaletteRecentItem>>(File.ReadAllText(p)) ?? []
+                : [];
+        }
+        catch { _paletteRecents = []; }
         PaletteInput.Text = "";
         UpdatePaletteList("");
         Motion.SlideFadeIn(CommandPaletteOverlay, 0, 0, 1.0, Motion.NormalMs, MotionEase.Decelerate);
         Motion.SlideFadeIn(PaletteCard, 0, -10, 0.975, Motion.MediumMs, MotionEase.Decelerate);
-        PaletteInput.Focus();
+        FocusScopeHelper.PushModal(CommandPaletteOverlay, PaletteInput);
     }
 
     private void OnCloseCommandPaletteBackdrop(object sender, MouseButtonEventArgs e) => CloseCommandPalette();
     private void OnStopPropagation(object sender, MouseButtonEventArgs e) => e.Handled = true;
-    private void OnPaletteTextChanged(object sender, TextChangedEventArgs e) => UpdatePaletteList(PaletteInput.Text);
+
+    private void OnPaletteTextChanged(object sender, TextChangedEventArgs e)
+    {
+        string q = PaletteInput.Text;
+        UpdatePaletteList(q);
+
+        _paletteDebounceTimer?.Stop();
+        _paletteSearchCts?.Cancel();
+        if (string.IsNullOrWhiteSpace(q) || q.Trim().Length < 2) return;
+
+        _paletteDebounceTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+        _paletteDebounceTimer.Tick -= OnPaletteDebounceTick;
+        _paletteDebounceTimer.Tick += OnPaletteDebounceTick;
+        _paletteDebounceTimer.Start();
+    }
+
+    private void OnPaletteDebounceTick(object? sender, EventArgs e)
+    {
+        _paletteDebounceTimer?.Stop();
+        _ = AppendLiveCatalogPaletteResultsAsync(PaletteInput.Text.Trim());
+    }
+
+    private async Task AppendLiveCatalogPaletteResultsAsync(string q)
+    {
+        if (string.IsNullOrWhiteSpace(q)) return;
+        _paletteSearchCts?.Cancel();
+        _paletteSearchCts = new System.Threading.CancellationTokenSource();
+        var ct = _paletteSearchCts.Token;
+        var app = AppController.Current;
+
+        var live = new List<PaletteEntry>();
+        try
+        {
+            if (app.SpotifySession.State == SpotifySessionState.Connected)
+            {
+                var sp = await app.SpotifyApi.SearchAllAsync(q, 5, ct);
+                foreach (var tr in sp.Tracks.Take(4))
+                {
+                    var captured = tr;
+                    live.Add(new PaletteEntry(
+                        "sp:tr:" + tr.Id, tr.Name, $"{tr.ArtistLine} · Spotify", "Song",
+                        () => app.Player.PlayContext([captured], 0, new PlayContext { Kind = "search", Id = "palette", Name = "Quick Find" }),
+                        () => { app.Player.Enqueue([captured]); app.Toast($"Queued: {captured.Name}"); }));
+                }
+                foreach (var al in sp.Albums.Take(2))
+                {
+                    var captured = al;
+                    live.Add(new PaletteEntry("sp:al:" + al.Id, al.Name, al.ArtistLine, "Album",
+                        () => app.Navigate(RouteKind.Album, captured.Id, captured.Name)));
+                }
+                foreach (var ar in sp.Artists.Take(2))
+                {
+                    var captured = ar;
+                    live.Add(new PaletteEntry("sp:ar:" + ar.Id, ar.Name, "Artist", "Artist",
+                        () => app.Navigate(RouteKind.Artist, captured.Id, captured.Name)));
+                }
+            }
+            else
+            {
+                var (songs, albums, artists, _) = await app.YtMusic.SearchAllAsync(q, ct);
+                foreach (var tr in songs.Take(4))
+                {
+                    var captured = tr;
+                    live.Add(new PaletteEntry(
+                        "yt:tr:" + tr.Id, tr.Name, $"{tr.ArtistLine} · YouTube Music", "Song",
+                        () => app.Player.PlayContext([captured], 0, new PlayContext { Kind = "search", Id = "palette", Name = "Quick Find" }),
+                        () => { app.Player.Enqueue([captured]); app.Toast($"Queued: {captured.Name}"); }));
+                }
+                foreach (var al in albums.Take(2))
+                {
+                    var captured = al;
+                    live.Add(new PaletteEntry("yt:al:" + al.Id, al.Title, al.Subtitle, "Album",
+                        () => app.Navigate(RouteKind.Album, captured.Id, captured.Title)));
+                }
+                foreach (var ar in artists.Take(2))
+                {
+                    var captured = ar;
+                    live.Add(new PaletteEntry("yt:ar:" + ar.Id, ar.Title, "Artist", "Artist",
+                        () => app.Navigate(RouteKind.Artist, captured.Id, captured.Title)));
+                }
+            }
+        }
+        catch { return; }
+
+        if (ct.IsCancellationRequested || PaletteInput.Text.Trim() != q || live.Count == 0) return;
+
+        var existingKeys = new HashSet<string>(_paletteEntries.Select(x => x.Key), StringComparer.Ordinal);
+        foreach (var entry in live)
+        {
+            if (existingKeys.Add(entry.Key))
+            {
+                _paletteEntries.Add(entry);
+                PaletteResults.Items.Add(entry);
+            }
+        }
+    }
 
     private void UpdatePaletteList(string query)
     {
         PaletteResults.Items.Clear();
-        foreach (var (lbl, _) in _paletteCommands.Where(c => string.IsNullOrWhiteSpace(query) || c.Label.Contains(query, StringComparison.OrdinalIgnoreCase)))
-            PaletteResults.Items.Add(lbl);
-        if (!string.IsNullOrWhiteSpace(query))
-            PaletteResults.Items.Add($"Search OmniTune for \"{query}\"");
+        _paletteEntries.Clear();
+        var app = AppController.Current;
+
+        var pool = new List<PaletteEntry>();
+        foreach (var (lbl, run) in _paletteCommands)
+            pool.Add(new PaletteEntry("cmd:" + lbl, lbl, "", "Command", run));
+
+        foreach (var pl in app.SpotifySession.Library.Playlists.Take(25))
+        {
+            var captured = pl;
+            pool.Add(new PaletteEntry("pl:" + pl.Id, pl.Name, $"{pl.TotalTracks} tracks", "Playlist",
+                () => app.Navigate(RouteKind.Playlist, captured.Id, captured.Name)));
+        }
+
+        foreach (var sh in app.Podcasts.Subscriptions.Take(15))
+        {
+            var captured = sh;
+            pool.Add(new PaletteEntry("pod:" + sh.Id, sh.Name, sh.Publisher, "Podcast",
+                () => app.Navigate(RouteKind.Podcasts, captured.Id, captured.Name)));
+        }
+
+        foreach (var tr in app.LocalLibrary.LikedTracks.Take(80))
+        {
+            var captured = tr;
+            pool.Add(new PaletteEntry("liked:" + tr.Id, tr.Name, tr.ArtistLine, "Liked",
+                () => app.Player.PlayContext([captured], 0, new PlayContext { Kind = "liked", Id = "liked", Name = "Liked Songs" }),
+                () => { app.Player.Enqueue([captured]); app.Toast($"Queued: {captured.Name}"); }));
+        }
+
+        foreach (var tr in app.LocalLibrary.LocalTracks.Take(60))
+        {
+            var captured = tr;
+            pool.Add(new PaletteEntry("local:" + tr.Id, tr.Name, $"{tr.ArtistLine} · Local", "Local",
+                () => app.Player.PlayContext([captured], 0, new PlayContext { Kind = "local", Id = "local", Name = "Local Files" }),
+                () => { app.Player.Enqueue([captured]); app.Toast($"Queued: {captured.Name}"); }));
+        }
+
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            PaletteSectionLabel.Text = _paletteRecents.Count > 0 ? "RECENT & COMMANDS" : "COMMANDS";
+            var byKey = pool.ToDictionary(x => x.Key, StringComparer.Ordinal);
+            var added = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var rec in _paletteRecents)
+            {
+                if (byKey.TryGetValue(rec.Key, out var found) && added.Add(found.Key))
+                {
+                    var recentView = found with { Badge = "Recent" };
+                    _paletteEntries.Add(recentView);
+                    PaletteResults.Items.Add(recentView);
+                }
+            }
+            foreach (var item in pool.Take(24))
+            {
+                if (added.Add(item.Key))
+                {
+                    _paletteEntries.Add(item);
+                    PaletteResults.Items.Add(item);
+                }
+            }
+        }
+        else
+        {
+            PaletteSectionLabel.Text = "MATCHES";
+            string qFold = FoldPaletteText(query.Trim());
+            var scored = pool
+                .Select(entry => (Entry: entry, Score: Math.Max(ScorePaletteMatch(qFold, entry.Label), ScorePaletteMatch(qFold, entry.Subtitle) - 4)))
+                .Where(x => x.Score > 0)
+                .OrderByDescending(x => x.Score)
+                .Take(20)
+                .Select(x => x.Entry)
+                .ToList();
+
+            foreach (var item in scored)
+            {
+                _paletteEntries.Add(item);
+                PaletteResults.Items.Add(item);
+            }
+
+            var searchEntry = new PaletteEntry("search:" + query, $"Search catalog for \"{query.Trim()}\"", "Spotify & YouTube Music", "Search",
+                () => app.Navigate(RouteKind.Search, query.Trim(), query.Trim()));
+            _paletteEntries.Add(searchEntry);
+            PaletteResults.Items.Add(searchEntry);
+        }
+
         if (PaletteResults.Items.Count > 0) PaletteResults.SelectedIndex = 0;
+    }
+
+    private static string FoldPaletteText(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        return s.ToLowerInvariant()
+            .Replace('ı', 'i').Replace('İ', 'i')
+            .Replace('ş', 's').Replace('ğ', 'g')
+            .Replace('ü', 'u').Replace('ö', 'o')
+            .Replace('ç', 'c');
+    }
+
+    private static int ScorePaletteMatch(string queryFold, string candidate)
+    {
+        if (string.IsNullOrEmpty(queryFold) || string.IsNullOrEmpty(candidate)) return 0;
+        string cFold = FoldPaletteText(candidate);
+        if (cFold == queryFold) return 100;
+        if (cFold.StartsWith(queryFold, StringComparison.Ordinal)) return 85;
+        int idx = cFold.IndexOf(queryFold, StringComparison.Ordinal);
+        if (idx >= 0) return idx > 0 && cFold[idx - 1] is ' ' or '-' or '/' ? 70 : 55;
+
+        int qi = 0, streak = 0, score = 0;
+        for (int ci = 0; ci < cFold.Length && qi < queryFold.Length; ci++)
+        {
+            if (cFold[ci] == queryFold[qi])
+            {
+                qi++;
+                streak++;
+                score += 6 + streak * 3;
+            }
+            else streak = 0;
+        }
+        return qi == queryFold.Length ? Math.Clamp(score, 10, 48) : 0;
     }
 
     private void OnPaletteKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape) CloseCommandPalette();
-        else if (e.Key == Key.Enter) ExecuteSelectedPaletteItem();
+        if (e.Key == Key.Escape)
+        {
+            CloseCommandPalette();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Down && PaletteResults.Items.Count > 0)
+        {
+            PaletteResults.SelectedIndex = Math.Min(PaletteResults.Items.Count - 1, PaletteResults.SelectedIndex + 1);
+            PaletteResults.ScrollIntoView(PaletteResults.SelectedItem);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Up && PaletteResults.Items.Count > 0)
+        {
+            PaletteResults.SelectedIndex = Math.Max(0, PaletteResults.SelectedIndex - 1);
+            PaletteResults.ScrollIntoView(PaletteResults.SelectedItem);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Enter)
+        {
+            bool enqueue = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+            ExecuteSelectedPaletteItem(enqueue);
+            e.Handled = true;
+        }
     }
 
-    private void OnPaletteExecute(object sender, MouseButtonEventArgs e) => ExecuteSelectedPaletteItem();
+    private void OnPaletteExecute(object sender, MouseButtonEventArgs e) => ExecuteSelectedPaletteItem(enqueue: false);
 
-    private void ExecuteSelectedPaletteItem()
+    private void ExecuteSelectedPaletteItem(bool enqueue)
     {
-        if (PaletteResults.SelectedItem is not string sel) return;
+        if (PaletteResults.SelectedItem is not PaletteEntry sel) return;
         CloseCommandPalette();
-        var match = _paletteCommands.FirstOrDefault(c => c.Label == sel);
-        if (match.Run != null) match.Run();
-        else AppController.Current.Navigate(RouteKind.Search, PaletteInput.Text);
-    }
 
-    private void OnToastUndoClick(object sender, RoutedEventArgs e)
-    {
-        _pendingToastUndo?.Invoke();
-        Motion.SlideFadeOut(ToastBorder, 0, 10, 1.0, Motion.FastMs);
+        if (!sel.Key.StartsWith("search:", StringComparison.Ordinal))
+        {
+            _paletteRecents.RemoveAll(r => r.Key == sel.Key);
+            _paletteRecents.Insert(0, new PaletteRecentItem(sel.Key, sel.Label, sel.Subtitle, sel.Badge));
+            if (_paletteRecents.Count > 6) _paletteRecents = _paletteRecents.Take(6).ToList();
+            try
+            {
+                File.WriteAllText(Path.Combine(AppPaths.BaseDir, "palette-recent.json"),
+                    System.Text.Json.JsonSerializer.Serialize(_paletteRecents));
+            }
+            catch { }
+        }
+
+        if (enqueue && sel.Enqueue != null) sel.Enqueue();
+        else sel.Run();
     }
 
     private void OnFilesDropped(object sender, DragEventArgs e)
@@ -2188,7 +2482,7 @@ public partial class MainWindow : Window
         if ((mk & ModifierKeys.Shift) != 0) mods |= ShortcutsService.ModShift;
         if ((mk & ModifierKeys.Windows) != 0) mods |= ShortcutsService.ModWin;
 
-        combo = new ShortcutCombo(mods, (uint)vk);
+        combo = new ShortcutCombo(mods, ShortcutsService.ResolveVirtualKey((uint)vk));
         return combo.IsValid;
     }
 
@@ -2209,12 +2503,14 @@ public partial class MainWindow : Window
             }
             if (VisualizerOverlay.Visibility == Visibility.Visible)
             {
+                FocusScopeHelper.PopModal(VisualizerOverlay);
                 Motion.SlideFadeOut(VisualizerOverlay, 0, 0, 1.0, 170.0, MotionEase.Accelerate);
                 e.Handled = true;
                 return;
             }
             if (NowPlayingOverlay.Visibility == Visibility.Visible)
             {
+                FocusScopeHelper.PopModal(NowPlayingOverlay);
                 Motion.SlideFadeOut(NowPlayingOverlay, 0, 28, 1.0, 170.0, MotionEase.Accelerate);
                 e.Handled = true;
                 return;
@@ -2309,6 +2605,8 @@ public partial class MainWindow : Window
             case "toggle-sidebar": OnToggleSidebar(this, new RoutedEventArgs()); break;
             case "sidebar-more": OnToggleMoreNav(this, new RoutedEventArgs()); break;
             case "queue": OpenRightPanel("queue", "Queue"); break;
+            case "friend-activity": OpenRightPanel("friends", "Friend Activity"); break;
+            case "listen-together": OpenRightPanel("jam", "Listen Together"); break;
             case "lyrics-fullscreen": LyricsUi.ToggleLyricsFullscreen(this); break;
             case "lyrics-earlier": NudgeLyricsOffset(-200); break;
             case "lyrics-later": NudgeLyricsOffset(200); break;

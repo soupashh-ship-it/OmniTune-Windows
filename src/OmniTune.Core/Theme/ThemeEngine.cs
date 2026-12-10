@@ -263,6 +263,8 @@ public sealed class ThemePalette
     public RgbaColor Info { get; set; }
     public RgbaColor Youtube { get; set; }
     public RgbaColor Spotify { get; set; } = RgbaColor.Parse("#1ED760");
+    public RgbaColor SkeletonBase => RgbaColor.Lerp(BgRaised, FgPrimary, 0.06);
+    public RgbaColor SkeletonShine => RgbaColor.Lerp(BgRaised, FgPrimary, IsLight ? 0.14 : 0.16);
     public RgbaColor CaptionHover { get; set; }
     public RgbaColor CloseHover { get; set; } = RgbaColor.Parse("#C42B1C");
     public RgbaColor CloseHoverFg { get; set; } = RgbaColor.Parse("#FFFFFF");

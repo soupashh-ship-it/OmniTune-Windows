@@ -25,6 +25,7 @@ public sealed class PodcastService
         public List<PodcastShow> Subscriptions { get; set; } = [];
         public Dictionary<string, (long PosMs, bool Completed)> Progress { get; set; } = new(StringComparer.Ordinal);
         public Dictionary<string, string> DownloadedFiles { get; set; } = new(StringComparer.Ordinal);
+        public long TotalSavedTimeMs { get; set; }
     }
 
     private readonly string _legacySubsFile = Path.Combine(AppPaths.PodcastsDir, "subscriptions.json");
@@ -66,6 +67,23 @@ public sealed class PodcastService
     {
         lock (_lock)
             return _state.DownloadedFiles.TryGetValue(episodeId, out var p) && File.Exists(p) ? p : null;
+    }
+
+    public long TotalSavedTimeMs { get { lock (_lock) return Math.Max(_state.TotalSavedTimeMs, _state.Subscriptions.Sum(s => s.SavedTimeMs)); } }
+
+    public void AddSavedTimeMs(string feedUrl, long deltaMs)
+    {
+        if (deltaMs <= 0) return;
+        lock (_lock)
+        {
+            _state.TotalSavedTimeMs += deltaMs;
+            if (!string.IsNullOrEmpty(feedUrl))
+            {
+                var sh = _state.Subscriptions.FirstOrDefault(s => s.FeedUrl == feedUrl);
+                if (sh != null) sh.SavedTimeMs += deltaMs;
+            }
+            Save();
+        }
     }
 
     public void UpdateProgress(string episodeId, long posMs, long durMs)

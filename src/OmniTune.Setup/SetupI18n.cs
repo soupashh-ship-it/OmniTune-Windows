@@ -38,12 +38,14 @@ internal static class SetupI18n
     private static string _lang = "en";
     private static bool _initialized;
 
-    public static void Init()
+    public static void Init(string? overrideLang = null)
     {
-        if (_initialized) return;
+        if (_initialized && string.IsNullOrWhiteSpace(overrideLang)) return;
         _initialized = true;
+        Strings.Clear();
+        EnToTr.Clear();
 
-        string? configured = TryReadSavedLanguage();
+        string? configured = !string.IsNullOrWhiteSpace(overrideLang) ? overrideLang : TryReadSavedLanguage();
         string sysIso = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.ToLowerInvariant();
         _lang = !string.IsNullOrWhiteSpace(configured) ? configured!.Trim().ToLowerInvariant() : sysIso;
         string[] supported = ["en", "tr", "de", "es", "fr", "pt", "ru", "uk", "id", "ja", "ko"];

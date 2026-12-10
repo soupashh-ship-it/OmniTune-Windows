@@ -217,13 +217,45 @@ public static class LyricsUi
 
             if (lyr.HasWordTiming && tb.Inlines.Count > 0 && isActive)
             {
+                var accColor = ThemeManager.Instance.CurrentAccent.Base;
+                var priCol = ThemeManager.Instance.CurrentPalette.FgPrimary;
+                var secCol = ThemeManager.Instance.CurrentPalette.FgTertiary;
+                var skAcc = Color.FromArgb(accColor.A, accColor.R, accColor.G, accColor.B);
+                var skPri = Color.FromArgb(priCol.A, priCol.R, priCol.G, priCol.B);
+                var skMut = Color.FromArgb(secCol.A, secCol.R, secCol.G, secCol.B);
+
                 foreach (var inline in tb.Inlines)
                 {
                     if (inline is Run r && r.Tag is LyricWord w)
                     {
-                        bool sung = clockMs >= w.StartMs;
-                        bool current = clockMs >= w.StartMs && (w.EndMs < 0 || clockMs <= w.EndMs + 120);
-                        r.Foreground = current ? accent : sung ? fgPrimary : fgTertiary;
+                        if (clockMs < w.StartMs)
+                        {
+                            r.Foreground = fgTertiary;
+                        }
+                        else if (w.EndMs > w.StartMs && clockMs <= w.EndMs + 40)
+                        {
+                            double p = Math.Clamp((double)(clockMs - w.StartMs) / Math.Max(50.0, w.EndMs - w.StartMs), 0.0, 1.0);
+                            double feather = 0.16;
+                            double edgeStart = Math.Max(0.0, p - feather * 0.5);
+                            double edgeEnd = Math.Min(1.0, p + feather * 0.5);
+                            var grad = new LinearGradientBrush
+                            {
+                                StartPoint = new Point(0, 0.5),
+                                EndPoint = new Point(1, 0.5),
+                                GradientStops =
+                                [
+                                    new GradientStop(skAcc, 0.0),
+                                    new GradientStop(skPri, edgeStart),
+                                    new GradientStop(skMut, Math.Max(edgeStart + 0.01, edgeEnd)),
+                                    new GradientStop(skMut, 1.0)
+                                ]
+                            };
+                            r.Foreground = grad;
+                        }
+                        else
+                        {
+                            r.Foreground = fgPrimary;
+                        }
                     }
                 }
             }
@@ -498,7 +530,15 @@ public static class LyricsUi
             workingLines.Add(new LyricLine { TimeMs = -1, Text = "" });
 
         int cursor = 0;
-        bool onStep2 = existing != null && existing.Lines.Count > 0;
+        int activeStep = existing != null && existing.Lines.Count > 0 ? 1 : 0; // 0=edit, 1=sync, 2=preview
+        const int maxUndo = 200;
+        var undoStack = new List<(List<LyricLine> Lines, int Cursor)>();
+
+        void PushUndo()
+        {
+            undoStack.Add((workingLines.Select(l => new LyricLine { TimeMs = l.TimeMs, EndMs = l.EndMs, Text = l.Text }).ToList(), cursor));
+            if (undoStack.Count > maxUndo) undoStack.RemoveAt(0);
+        }
 
         var root = new Grid { Margin = new Thickness(24) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -507,9 +547,11 @@ public static class LyricsUi
 
         var tabBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14) };
         var step1Btn = new Button { Style = ResStyle("PillSecondaryButton"), Height = 32, Content = "1. Edit Text", Margin = new Thickness(0, 0, 8, 0) };
-        var step2Btn = new Button { Style = ResStyle("PillSecondaryButton"), Height = 32, Content = "2. Sync Timing" };
+        var step2Btn = new Button { Style = ResStyle("PillSecondaryButton"), Height = 32, Content = "2. Sync Timing", Margin = new Thickness(0, 0, 8, 0) };
+        var step3Btn = new Button { Style = ResStyle("PillSecondaryButton"), Height = 32, Content = "3. Preview" };
         tabBar.Children.Add(step1Btn);
         tabBar.Children.Add(step2Btn);
+        tabBar.Children.Add(step3Btn);
         Grid.SetRow(tabBar, 0);
         root.Children.Add(tabBar);
 
@@ -547,7 +589,8 @@ public static class LyricsUi
         var tapBtn = new Button { Style = ResStyle("PillPrimaryButton"), Height = 30, Content = "Tap Line (Space / T)", Margin = new Thickness(0, 0, 6, 4) };
         var nudgeBackBtn = new Button { Style = ResStyle("GhostButton"), Height = 30, Content = "−0.1s", Margin = new Thickness(0, 0, 4, 4) };
         var nudgeFwdBtn = new Button { Style = ResStyle("GhostButton"), Height = 30, Content = "+0.1s", Margin = new Thickness(0, 0, 6, 4) };
-        var clearStampBtn = new Button { Style = ResStyle("GhostButton"), Height = 30, Content = "Clear Stamp", Margin = new Thickness(0, 0, 8, 4) };
+        var clearStampBtn = new Button { Style = ResStyle("GhostButton"), Height = 30, Content = "Clear Stamp", Margin = new Thickness(0, 0, 6, 4) };
+        var undoBtn = new Button { Style = ResStyle("GhostButton"), Height = 30, Content = "Undo (Ctrl+Z)", Margin = new Thickness(0, 0, 6, 4) };
         var speedBtn = new Button { Style = ResStyle("PillSecondaryButton"), Height = 30, Content = "1.0× Speed", Margin = new Thickness(0, 0, 0, 4) };
         ctrlBar.Children.Add(playBtn);
         ctrlBar.Children.Add(backBtn);
@@ -556,6 +599,7 @@ public static class LyricsUi
         ctrlBar.Children.Add(nudgeBackBtn);
         ctrlBar.Children.Add(nudgeFwdBtn);
         ctrlBar.Children.Add(clearStampBtn);
+        ctrlBar.Children.Add(undoBtn);
         ctrlBar.Children.Add(speedBtn);
         Grid.SetRow(ctrlBar, 0);
         step2Grid.Children.Add(ctrlBar);
@@ -567,9 +611,59 @@ public static class LyricsUi
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             BorderBrush = ResBrush("HairDefault"),
             BorderThickness = new Thickness(1)
-        };
+        }.EnableSmoothScroll();
         Grid.SetRow(rowsScroll, 1);
         step2Grid.Children.Add(rowsScroll);
+
+        // Step 3 Preview UI
+        var previewStack = new StackPanel { Margin = new Thickness(24, 18, 24, 60) };
+        var previewScroll = new ScrollViewer
+        {
+            Content = previewStack,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            BorderBrush = ResBrush("HairDefault"),
+            BorderThickness = new Thickness(1)
+        }.EnableSmoothScroll();
+
+        static List<LyricLine> InterpolateUnstamped(List<LyricLine> lines)
+        {
+            var res = lines.Select(l => new LyricLine { TimeMs = l.TimeMs, EndMs = l.EndMs, Text = l.Text }).ToList();
+            int n = res.Count;
+            int prevStamped = -1;
+            for (int i = 0; i <= n; i++)
+            {
+                bool stamped = i < n && res[i].TimeMs >= 0;
+                if (!stamped && i < n) continue;
+
+                int gapStart = prevStamped + 1;
+                int gapEnd = i - 1;
+                if (gapStart <= gapEnd)
+                {
+                    if (prevStamped >= 0 && i < n)
+                    {
+                        long from = res[prevStamped].TimeMs;
+                        long to = res[i].TimeMs;
+                        int count = (i - prevStamped);
+                        for (int k = gapStart; k <= gapEnd; k++)
+                            res[k].TimeMs = from + (to - from) * (k - prevStamped) / count;
+                    }
+                    else if (i < n)
+                    {
+                        long to = res[i].TimeMs;
+                        for (int k = gapEnd; k >= gapStart; k--)
+                            res[k].TimeMs = Math.Max(0, to - (gapEnd - k + 1) * 1800L);
+                    }
+                    else if (prevStamped >= 0)
+                    {
+                        long from = res[prevStamped].TimeMs;
+                        for (int k = gapStart; k <= gapEnd; k++)
+                            res[k].TimeMs = from + (k - prevStamped) * 2000L;
+                    }
+                }
+                prevStamped = i;
+            }
+            return res;
+        }
 
         void SyncLinesFromEditor()
         {
@@ -577,12 +671,33 @@ public static class LyricsUi
                 .Select(s => Regex.Replace(s.Trim(), @"^\[[^\]]+\]", "").Trim())
                 .ToList();
             while (newTexts.Count > 0 && string.IsNullOrEmpty(newTexts[^1])) newTexts.RemoveAt(newTexts.Count - 1);
-            var rebuilt = new List<LyricLine>(newTexts.Count);
-            for (int i = 0; i < newTexts.Count; i++)
+
+            // LCS alignment to preserve timestamps when lines are edited/inserted/deleted
+            int m = workingLines.Count, n = newTexts.Count;
+            var dp = new int[m + 1, n + 1];
+            for (int i = m - 1; i >= 0; i--)
+                for (int j = n - 1; j >= 0; j--)
+                    dp[i, j] = string.Equals(workingLines[i].Text, newTexts[j], StringComparison.Ordinal)
+                        ? dp[i + 1, j + 1] + 1
+                        : Math.Max(dp[i + 1, j], dp[i, j + 1]);
+
+            var preserved = new long[n];
+            Array.Fill(preserved, -1L);
+            int ci = 0, cj = 0;
+            while (ci < m && cj < n)
             {
-                long oldTime = i < workingLines.Count && workingLines[i].Text == newTexts[i] ? workingLines[i].TimeMs : -1;
-                rebuilt.Add(new LyricLine { TimeMs = oldTime, Text = newTexts[i] });
+                if (string.Equals(workingLines[ci].Text, newTexts[cj], StringComparison.Ordinal))
+                {
+                    preserved[cj] = workingLines[ci].TimeMs;
+                    ci++; cj++;
+                }
+                else if (dp[ci + 1, cj] >= dp[ci, cj + 1]) ci++;
+                else cj++;
             }
+
+            var rebuilt = new List<LyricLine>(n);
+            for (int i = 0; i < n; i++)
+                rebuilt.Add(new LyricLine { TimeMs = preserved[i], Text = newTexts[i] });
             workingLines = rebuilt;
             cursor = Math.Clamp(cursor, 0, Math.Max(0, workingLines.Count - 1));
         }
@@ -637,20 +752,62 @@ public static class LyricsUi
             }
         }
 
-        void SwitchStep(bool toStep2)
+        int previewLastScroll = -1;
+        LyricsData BuildWorkingLyrics()
         {
-            if (toStep2) SyncLinesFromEditor();
-            onStep2 = toStep2;
-            bodyHost.Children.Clear();
-            bodyHost.Children.Add(onStep2 ? step2Grid : editorBox);
-            step1Btn.FontWeight = onStep2 ? FontWeights.Normal : FontWeights.Bold;
-            step2Btn.FontWeight = onStep2 ? FontWeights.Bold : FontWeights.Normal;
-            if (onStep2) RenderStep2Rows();
+            if (activeStep == 0) SyncLinesFromEditor();
+            var finalLines = InterpolateUnstamped(workingLines);
+            bool anyStamped = workingLines.Any(l => l.TimeMs >= 0);
+            return new LyricsData
+            {
+                Source = LyricsWordSources.SourceUserFile,
+                Synced = anyStamped,
+                Lines = anyStamped ? finalLines.OrderBy(l => l.TimeMs).ToList() : workingLines,
+                PlainText = string.Join(Environment.NewLine, workingLines.Select(l => l.Text))
+            };
         }
+
+        void RenderPreview()
+        {
+            previewStack.Children.Clear();
+            previewLastScroll = -1;
+            var built = BuildWorkingLyrics();
+            foreach (var l in built.Lines)
+            {
+                var captured = l;
+                previewStack.Children.Add(BuildLyricLineElement(
+                    captured, false, false, null, 22, true,
+                    () => { if (captured.TimeMs >= 0) SeekToLyricsTime(built, captured.TimeMs); }));
+            }
+        }
+
+        void SwitchStep(int nextStep)
+        {
+            if (activeStep == 0 && nextStep != 0) SyncLinesFromEditor();
+            activeStep = nextStep;
+            bodyHost.Children.Clear();
+            bodyHost.Children.Add(activeStep switch { 1 => step2Grid, 2 => previewScroll, _ => editorBox });
+            step1Btn.FontWeight = activeStep == 0 ? FontWeights.Bold : FontWeights.Normal;
+            step2Btn.FontWeight = activeStep == 1 ? FontWeights.Bold : FontWeights.Normal;
+            step3Btn.FontWeight = activeStep == 2 ? FontWeights.Bold : FontWeights.Normal;
+            if (activeStep == 1) RenderStep2Rows();
+            else if (activeStep == 2) RenderPreview();
+        }
+
+        var previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+        previewTimer.Tick += (_, _) =>
+        {
+            if (activeStep != 2) return;
+            var built = BuildWorkingLyrics();
+            long clk = LyricsStore.SongTime(AppController.Current.Player.PositionMs, AppController.Current.CurrentSponsorSegments);
+            UpdateLyricsHighlight(previewStack, built, clk, 24, 18, ref previewLastScroll, previewScroll);
+        };
+        previewTimer.Start();
 
         void TapCurrentLine()
         {
             if (cursor < 0 || cursor >= workingLines.Count) return;
+            PushUndo();
             long songMs = LyricsStore.SongTime(AppController.Current.Player.PositionMs, AppController.Current.CurrentSponsorSegments);
             workingLines[cursor].TimeMs = Math.Max(0, songMs);
             if (cursor + 1 < workingLines.Count) cursor++;
@@ -658,16 +815,29 @@ public static class LyricsUi
             if (cursor < rowsStack.Children.Count && rowsStack.Children[cursor] is FrameworkElement fe) fe.BringIntoView();
         }
 
-        step1Btn.Click += (_, _) => SwitchStep(false);
-        step2Btn.Click += (_, _) => SwitchStep(true);
+        void PopUndo()
+        {
+            if (undoStack.Count == 0) return;
+            var (snap, prevCursor) = undoStack[^1];
+            undoStack.RemoveAt(undoStack.Count - 1);
+            workingLines = snap;
+            cursor = Math.Clamp(prevCursor, 0, Math.Max(0, workingLines.Count - 1));
+            RenderStep2Rows();
+        }
+
+        step1Btn.Click += (_, _) => SwitchStep(0);
+        step2Btn.Click += (_, _) => SwitchStep(1);
+        step3Btn.Click += (_, _) => SwitchStep(2);
         playBtn.Click += (_, _) => AppController.Current.Player.TogglePause();
         backBtn.Click += (_, _) => AppController.Current.Player.Seek(Math.Max(0, AppController.Current.Player.PositionMs - 5000));
         fwdBtn.Click += (_, _) => AppController.Current.Player.Seek(AppController.Current.Player.PositionMs + 5000);
         tapBtn.Click += (_, _) => TapCurrentLine();
+        undoBtn.Click += (_, _) => PopUndo();
         nudgeBackBtn.Click += (_, _) =>
         {
             if (cursor >= 0 && cursor < workingLines.Count && workingLines[cursor].TimeMs >= 0)
             {
+                PushUndo();
                 workingLines[cursor].TimeMs = Math.Max(0, workingLines[cursor].TimeMs - 100);
                 RenderStep2Rows();
             }
@@ -676,6 +846,7 @@ public static class LyricsUi
         {
             if (cursor >= 0 && cursor < workingLines.Count && workingLines[cursor].TimeMs >= 0)
             {
+                PushUndo();
                 workingLines[cursor].TimeMs += 100;
                 RenderStep2Rows();
             }
@@ -684,6 +855,7 @@ public static class LyricsUi
         {
             if (cursor >= 0 && cursor < workingLines.Count)
             {
+                PushUndo();
                 workingLines[cursor].TimeMs = -1;
                 RenderStep2Rows();
             }
@@ -699,25 +871,15 @@ public static class LyricsUi
 
         win.PreviewKeyDown += (_, e) =>
         {
-            if (!onStep2) return;
-            if (e.Key is Key.Space or Key.T or Key.Enter) { TapCurrentLine(); e.Handled = true; }
-            else if (e.Key == Key.Back && cursor > 0) { cursor--; workingLines[cursor].TimeMs = -1; RenderStep2Rows(); e.Handled = true; }
+            if (activeStep != 1) return;
+            if (e.Key == Key.Z && Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) { PopUndo(); e.Handled = true; }
+            else if (e.Key is Key.Space or Key.T or Key.Enter) { TapCurrentLine(); e.Handled = true; }
+            else if (e.Key == Key.Back && cursor > 0) { PushUndo(); cursor--; workingLines[cursor].TimeMs = -1; RenderStep2Rows(); e.Handled = true; }
             else if (e.Key == Key.Up && cursor > 0) { cursor--; RenderStep2Rows(); e.Handled = true; }
             else if (e.Key == Key.Down && cursor + 1 < workingLines.Count) { cursor++; RenderStep2Rows(); e.Handled = true; }
         };
 
-        LyricsData BuildWorkingLyrics()
-        {
-            if (!onStep2) SyncLinesFromEditor();
-            var timed = workingLines.Where(l => l.TimeMs >= 0).ToList();
-            return new LyricsData
-            {
-                Source = LyricsWordSources.SourceUserFile,
-                Synced = timed.Count > 0,
-                Lines = timed.Count > 0 ? timed.OrderBy(l => l.TimeMs).ToList() : workingLines,
-                PlainText = string.Join(Environment.NewLine, workingLines.Select(l => l.Text))
-            };
-        }
+        var expPlaceholder = ""; _ = expPlaceholder;
 
         var saveBtn = new Button { Style = ResStyle("PillPrimaryButton"), Height = 34, Content = "Save for Song", Margin = new Thickness(0, 0, 8, 0) };
         saveBtn.Click += (_, _) =>
@@ -771,9 +933,9 @@ public static class LyricsUi
         leftBtns.Children.Add(pubBtn);
         footerBar.Children.Add(leftBtns);
 
-        win.Closed += (_, _) => AppController.Current.Player.Speed = savedSpeed;
+        win.Closed += (_, _) => { previewTimer.Stop(); AppController.Current.Player.Speed = savedSpeed; };
         win.Content = root;
-        SwitchStep(onStep2);
+        SwitchStep(activeStep);
         win.ShowDialog();
     }
 
@@ -1063,12 +1225,18 @@ public static class LyricsUi
         _fullscreenWin = win;
 
         var root = new Grid();
-        var backdrop = UiFactory.LoadArt(tr.Album.Images, 800);
-        backdrop.Stretch = Stretch.UniformToFill;
-        backdrop.Opacity = 0.28;
-        backdrop.Effect = new BlurEffect { Radius = 72 };
+        var backdrop = new Controls.CoverBackdropControl();
+        backdrop.SetCoverUrl(MediaImage.Pick(tr.Album.Images, 400)?.Url);
+        backdrop.SetPlaying(AppController.Current.Player.Status == Audio.PlaybackStatus.Playing);
         root.Children.Add(backdrop);
-        root.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(140, 10, 10, 14)) });
+        Action onFsPlayerChanged = () => win.Dispatcher.InvokeAsync(() =>
+        {
+            var cur = AppController.Current.Player;
+            backdrop.SetCoverUrl(MediaImage.Pick(cur.CurrentTrack?.Album.Images, 400)?.Url);
+            backdrop.SetPlaying(cur.Status == Audio.PlaybackStatus.Playing);
+        });
+        AppController.Current.Player.OnChanged += onFsPlayerChanged;
+        win.Closed += (_, _) => AppController.Current.Player.OnChanged -= onFsPlayerChanged;
 
         var layout = new Grid { Margin = new Thickness(48, 24, 48, 32) };
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });

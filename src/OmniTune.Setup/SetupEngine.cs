@@ -164,7 +164,26 @@ public static class SetupEngine
 
         try
         {
-            e.Running = Process.GetProcessesByName("OmniTune").ToList();
+            var running = new List<Process>();
+            var normDir = !string.IsNullOrEmpty(e.Dir) ? Path.GetFullPath(e.Dir).TrimEnd(Path.DirectorySeparatorChar) : "";
+            foreach (var proc in Process.GetProcessesByName("OmniTune"))
+            {
+                try
+                {
+                    var pPath = proc.MainModule?.FileName;
+                    if (!string.IsNullOrEmpty(pPath) && !string.IsNullOrEmpty(normDir) &&
+                        !pPath.StartsWith(normDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                        !PathsEqual(pPath, e.ExePath))
+                    {
+                        // Leave unrelated portable instances untouched!
+                        proc.Dispose();
+                        continue;
+                    }
+                    running.Add(proc);
+                }
+                catch { running.Add(proc); }
+            }
+            e.Running = running;
         }
         catch { }
 
@@ -246,7 +265,7 @@ public static class SetupEngine
                     res.DataKept = true;
                 }
 
-                TryDeleteDirectory(now.Dir);
+                TryDeleteOwnFilesSafe(now.Dir);
                 if (removeData) TryDeleteDirectory(UserDataDir);
 
                 res.Ok = true;
@@ -300,10 +319,10 @@ public static class SetupEngine
 
             CopyDirectory(staging, targetDir);
 
-            // Clean up obsolete install dir if the user moved locations
+            // Clean up obsolete install dir safely (owned payload files only) if the user moved locations
             if (before.Installed && !PathsEqual(before.Dir, targetDir))
             {
-                TryDeleteDirectory(before.Dir);
+                TryDeleteOwnFilesSafe(before.Dir);
             }
 
             progress(SetupStep.Register, 0.90);
@@ -311,12 +330,12 @@ public static class SetupEngine
 
             if (plan.StartMenu)
                 CreateShortcutWithAumid(StartMenuShortcut, destExe, "OmniTune Music Player");
-            else if (File.Exists(StartMenuShortcut))
+            else if (File.Exists(StartMenuShortcut) && ShortcutPointsAt(StartMenuShortcut, before.ExePath, destExe))
                 try { File.Delete(StartMenuShortcut); } catch { }
 
             if (plan.Desktop)
                 CreateShortcutWithAumid(DesktopShortcut, destExe, "OmniTune Music Player");
-            else if (File.Exists(DesktopShortcut))
+            else if (File.Exists(DesktopShortcut) && ShortcutPointsAt(DesktopShortcut, before.ExePath, destExe))
                 try { File.Delete(DesktopShortcut); } catch { }
 
             SetAutostart(plan.Autostart, destExe);
@@ -348,6 +367,9 @@ public static class SetupEngine
         });
     }
 
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
     private static bool CloseInstances(List<Process> procs)
     {
         bool allGone = true;
@@ -356,8 +378,10 @@ public static class SetupEngine
             try
             {
                 if (p.HasExited) continue;
+                if (p.MainWindowHandle != IntPtr.Zero)
+                    PostMessage(p.MainWindowHandle, 0x0012 /* WM_QUIT */, IntPtr.Zero, IntPtr.Zero);
                 p.CloseMainWindow();
-                if (!p.WaitForExit(2500))
+                if (!p.WaitForExit(3000))
                 {
                     p.Kill(entireProcessTree: true);
                     if (!p.WaitForExit(2500)) allGone = false;
@@ -367,6 +391,68 @@ public static class SetupEngine
             finally { p.Dispose(); }
         }
         return allGone;
+    }
+
+    private static bool IsOwnFile(string rootDir, string fullPath)
+    {
+        var rel = Path.GetRelativePath(rootDir, fullPath).Replace('/', '\\');
+        if (rel.StartsWith("assets\\", StringComparison.OrdinalIgnoreCase)) return true;
+        var name = Path.GetFileName(rel);
+        if (name.Equals("OmniTune.exe", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("OmniTune.old-", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("OmniTuneSetup.exe", StringComparison.OrdinalIgnoreCase))
+            return true;
+        var ext = Path.GetExtension(name);
+        return ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".pdb", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".json", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void TryDeleteOwnFilesSafe(string dir)
+    {
+        if (!Directory.Exists(dir)) return;
+        try
+        {
+            foreach (var f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+            {
+                if (!IsOwnFile(dir, f)) continue;
+                try { File.Delete(f); }
+                catch { ScheduleDeleteAfterExit(f); }
+            }
+            foreach (var sub in Directory.GetDirectories(dir, "*", SearchOption.AllDirectories)
+                         .OrderByDescending(s => s.Length))
+            {
+                try
+                {
+                    if (!Directory.EnumerateFileSystemEntries(sub).Any())
+                        Directory.Delete(sub, false);
+                }
+                catch { }
+            }
+            if (!Directory.EnumerateFileSystemEntries(dir).Any())
+                Directory.Delete(dir, false);
+        }
+        catch { }
+    }
+
+    private static bool ShortcutPointsAt(string lnkPath, params string[] expectedExePaths)
+    {
+        try
+        {
+            if (!File.Exists(lnkPath)) return false;
+            var link = (IShellLinkW)new CShellLink();
+            ((IPersistFile)link).Load(lnkPath, 0);
+            var sb = new StringBuilder(1024);
+            link.GetPath(sb, sb.Capacity, IntPtr.Zero, 0);
+            var target = sb.ToString();
+            if (string.IsNullOrWhiteSpace(target)) return false;
+            foreach (var exp in expectedExePaths)
+            {
+                if (!string.IsNullOrWhiteSpace(exp) && PathsEqual(target, exp)) return true;
+            }
+            return false;
+        }
+        catch { return false; }
     }
 
     private static bool IsMutexHeld()
@@ -427,9 +513,10 @@ public static class SetupEngine
             };
             psi.Environment["OT_DEL"] = path;
             bool isDir = Directory.Exists(path);
+            // Retry loop (60x) so locked handles release cleanly after process exit
             psi.Arguments = isDir
-                ? "/v:on /c ping -n 2 127.0.0.1 >nul & if defined OT_DEL rmdir /s /q \"!OT_DEL!\""
-                : "/v:on /c ping -n 2 127.0.0.1 >nul & if defined OT_DEL del /f /q \"!OT_DEL!\"";
+                ? "/v:on /c for /l %i in (1,1,60) do (if not exist \"!OT_DEL!\" exit /b 0 & rmdir \"!OT_DEL!\" >nul 2>&1 & if not exist \"!OT_DEL!\" exit /b 0 & ping -n 1 -w 150 127.0.0.1 >nul)"
+                : "/v:on /c for /l %i in (1,1,60) do (if not exist \"!OT_DEL!\" exit /b 0 & del /f /q \"!OT_DEL!\" >nul 2>&1 & if not exist \"!OT_DEL!\" exit /b 0 & ping -n 1 -w 150 127.0.0.1 >nul)";
             Process.Start(psi);
         }
         catch { }
@@ -437,9 +524,10 @@ public static class SetupEngine
 
     private static void RemoveRegistrationAndShortcuts()
     {
+        var cur = Detect();
         try { Registry.CurrentUser.DeleteSubKeyTree(UninstallSubKey, false); } catch { }
-        try { if (File.Exists(StartMenuShortcut)) File.Delete(StartMenuShortcut); } catch { }
-        try { if (File.Exists(DesktopShortcut)) File.Delete(DesktopShortcut); } catch { }
+        try { if (File.Exists(StartMenuShortcut) && (string.IsNullOrEmpty(cur.ExePath) || ShortcutPointsAt(StartMenuShortcut, cur.ExePath))) File.Delete(StartMenuShortcut); } catch { }
+        try { if (File.Exists(DesktopShortcut) && (string.IsNullOrEmpty(cur.ExePath) || ShortcutPointsAt(DesktopShortcut, cur.ExePath))) File.Delete(DesktopShortcut); } catch { }
         try
         {
             using var run = Registry.CurrentUser.OpenSubKey(RunSubKey, writable: true);

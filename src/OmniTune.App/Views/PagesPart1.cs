@@ -473,7 +473,7 @@ public static class PagesPart1
 
         // 5. Horizontal Catalog Shelves from YouTube Music / Spotify / MusicBrainz
         var shelvesHost = new StackPanel { Margin = new Thickness(0, 6, 0, 0), ClipToBounds = false };
-        shelvesHost.Children.Add(new TextBlock { Text = "Loading curated shelves...", Foreground = (Brush)Application.Current.Resources["FgTertiary"], FontSize = 13, Margin = new Thickness(0, 12, 0, 16) });
+        shelvesHost.Children.Add(ShimmerSurface.CreateSkeletonCards(5));
         root.Children.Add(shelvesHost);
 
         var custFooter = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
@@ -487,6 +487,41 @@ public static class PagesPart1
         customizeBtn.Click += (_, _) => ShowCustomizeHomeDialog(discoveredShelfNames);
         custFooter.Children.Add(customizeBtn);
         root.Children.Add(custFooter);
+
+        long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (nowUnix - AppSettings.Current.SupportCardHiddenAt >= 30L * 86400L)
+        {
+            Border? supportCard = null;
+            var supInner = new DockPanel();
+            var supActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(supActions, Dock.Right);
+            var starBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 30, Padding = new Thickness(12, 0, 12, 0), Margin = new Thickness(0, 0, 8, 0), Content = "View on GitHub" };
+            starBtn.Click += (_, _) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/soupashh-ship-it/OmniTune-Windows") { UseShellExecute = true });
+            var snoozeBtn = new Button { Style = (Style)Application.Current.Resources["GhostButton"], Height = 30, Padding = new Thickness(10, 0, 10, 0), Content = "Remind me later" };
+            snoozeBtn.Click += (_, _) =>
+            {
+                AppSettings.Current.SupportCardHiddenAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                AppSettings.Current.MarkDirty();
+                if (supportCard != null) Motion.SlideFadeOut(supportCard, 0, 8, 1.0, 160.0, MotionEase.Accelerate);
+            };
+            supActions.Children.Add(starBtn);
+            supActions.Children.Add(snoozeBtn);
+            supInner.Children.Add(supActions);
+
+            var supText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            supText.Children.Add(new TextBlock { Text = "Enjoying OmniTune?", FontWeight = FontWeights.SemiBold, FontSize = 14 }.Font("FontDisplay").Fg("FgPrimary"));
+            supText.Children.Add(new TextBlock { Text = "Open-source Hi-Fi desktop player. Star the repository or send feedback anytime.", FontSize = 12, Margin = new Thickness(0, 2, 0, 0) }.Fg("FgSecondary"));
+            supInner.Children.Add(supText);
+
+            supportCard = new Border
+            {
+                Margin = new Thickness(0, 18, 0, 0),
+                Padding = new Thickness(18, 14, 18, 14),
+                BorderThickness = new Thickness(1),
+                Child = supInner
+            }.Bg("BgRaised").Border("HairSubtle").Radius("RadiusCard");
+            root.Children.Add(supportCard);
+        }
 
         _ = LoadHomeShelvesAsync(shelvesHost, discoveredShelfNames, heroTrack == null ? (heroTitleTxt, heroSubTxt, heroArt, c => featuredCard = c) : null);
         return new ScrollViewer
@@ -1268,15 +1303,20 @@ public static class PagesPart1
         controlsBar.Children.Add(filterBox);
 
         var tabButtons = new List<(string Key, Button Btn, Border Line)>();
+        static string NaturalSortKey(string s) => System.Text.RegularExpressions.Regex.Replace(s ?? "", @"\d+", m => m.Value.PadLeft(10, '0'));
+
         void RenderCollectionItems(IEnumerable<(CardItem Card, Action<CardItem>? Click, Action<CardItem>? Play)> rawItems)
         {
             var sort = GetSortMode();
             var list = rawItems.ToList();
             list = sort switch
             {
-                "az" => list.OrderBy(x => x.Card.Title, StringComparer.OrdinalIgnoreCase).ToList(),
-                "tracks" => list.OrderByDescending(x => x.Card.Subtitle).ToList(),
-                _ => list
+                "az" => list.OrderBy(x => NaturalSortKey(x.Card.Title), StringComparer.OrdinalIgnoreCase).ToList(),
+                "tracks" => list.OrderByDescending(x => x.Card.TrackCount >= 0 ? x.Card.TrackCount : (int.TryParse(System.Text.RegularExpressions.Regex.Match(x.Card.Subtitle, @"\d+").Value, out int n) ? n : 0))
+                                .ThenBy(x => NaturalSortKey(x.Card.Title), StringComparer.OrdinalIgnoreCase)
+                                .ToList(),
+                _ => list.OrderByDescending(x => Math.Max(x.Card.RecentAt, AppController.Current.GetLibraryRecentUnix(x.Card.Id)))
+                         .ToList()
             };
 
             if (GetViewMode() == "list")
@@ -1298,6 +1338,8 @@ public static class PagesPart1
         void RenderLibTab()
         {
             viewToggleBtn.Content = GetViewMode() == "list" ? "List View" : "Grid View";
+            string curSort = GetSortMode();
+            sortCombo.SelectedIndex = curSort == "az" ? 1 : curSort == "tracks" ? 2 : 0;
             foreach (var (k, b, ln) in tabButtons)
             {
                 bool on = k == activeTab;
@@ -1456,6 +1498,7 @@ public static class PagesPart1
                                 Id = sp.Id,
                                 Title = sp.Name,
                                 Subtitle = $"{sp.TotalTracks} songs · {sp.OwnerName}",
+                                TrackCount = sp.TotalTracks,
                                 Images = sp.Images
                             }, _ => AppController.Current.Navigate(RouteKind.Playlist, sp.Id, sp.Name),
                             c => PlayCard(c)));
@@ -1469,6 +1512,7 @@ public static class PagesPart1
                         Kind = CardKind.Playlist,
                         Id = "liked",
                         Title = "Liked Songs · Local",
+                        TrackCount = AppController.Current.LocalLibrary.LikedTracks.Count,
                         Subtitle = $"{AppController.Current.LocalLibrary.LikedTracks.Count} songs"
                     }, _ => AppController.Current.Navigate(RouteKind.Liked),
                     _ => AppController.Current.Player.PlayContext(AppController.Current.LocalLibrary.LikedTracks, 0, new PlayContext { Kind = "liked", Id = "liked", Name = "Liked Songs" })));
@@ -1480,6 +1524,7 @@ public static class PagesPart1
                         Kind = CardKind.Playlist,
                         Id = pl.Id,
                         Title = pl.Name,
+                        TrackCount = pl.TotalTracks,
                         Subtitle = $"{pl.TotalTracks} songs · Local",
                         Images = pl.Images
                     }, _ => AppController.Current.Navigate(RouteKind.Playlist, pl.Id, pl.Name),
@@ -1498,7 +1543,7 @@ public static class PagesPart1
                         var tracks = g.ToList();
                         var albId = string.IsNullOrEmpty(tracks[0].Album.Id) ? $"local-album:{g.Key}" : tracks[0].Album.Id;
                         return (
-                            new CardItem { Kind = CardKind.Album, Id = albId, Title = g.Key, Subtitle = $"{tracks[0].ArtistLine} · {tracks.Count} tracks", Images = tracks[0].Album.Images },
+                            new CardItem { Kind = CardKind.Album, Id = albId, Title = g.Key, TrackCount = tracks.Count, Subtitle = $"{tracks[0].ArtistLine} · {tracks.Count} tracks", Images = tracks[0].Album.Images },
                             (Action<CardItem>?)(c =>
                             {
                                 if (c.Id.StartsWith("local-album:", StringComparison.Ordinal))
@@ -1535,7 +1580,7 @@ public static class PagesPart1
                         var tracks = g.ToList();
                         var artId = tracks[0].Artists.FirstOrDefault()?.Id ?? "";
                         return (
-                            new CardItem { Kind = CardKind.Artist, Id = string.IsNullOrEmpty(artId) ? g.Key : artId, Title = g.Key, Subtitle = $"{tracks.Count} saved track(s)", Images = tracks[0].Album.Images },
+                            new CardItem { Kind = CardKind.Artist, Id = string.IsNullOrEmpty(artId) ? g.Key : artId, Title = g.Key, TrackCount = tracks.Count, Subtitle = $"{tracks.Count} saved track(s)", Images = tracks[0].Album.Images },
                             (Action<CardItem>?)(c =>
                             {
                                 if (!string.IsNullOrEmpty(artId)) OpenCard(c);
@@ -1769,7 +1814,8 @@ public static class PagesPart1
         {
             bool isLikedCollection = route.Id == SpotifyApiClient.LikedSongsUri;
             root.Children.Add(tracksHost);
-            tracksHost.Children.Add(new TextBlock { Text = isLikedCollection ? "Loading Spotify Liked Songs..." : "Loading Spotify playlist...", Foreground = (Brush)Application.Current.Resources["FgSecondary"] });
+            tracksHost.Children.Add(ShimmerSurface.CreateSkeletonHeader());
+            tracksHost.Children.Add(ShimmerSurface.CreateSkeletonRows(8));
             _ = Task.Run(async () =>
             {
                 var tracks = isLikedCollection
@@ -1931,7 +1977,8 @@ public static class PagesPart1
         else if (route.Kind == RouteKind.Playlist)
         {
             root.Children.Add(tracksHost);
-            tracksHost.Children.Add(new TextBlock { Text = $"Loading {route.Title}...", Foreground = (Brush)Application.Current.Resources["FgSecondary"] });
+            tracksHost.Children.Add(ShimmerSurface.CreateSkeletonHeader());
+            tracksHost.Children.Add(ShimmerSurface.CreateSkeletonRows(8));
             _ = Task.Run(async () =>
             {
                 var pl = await AppController.Current.YtMusic.GetPlaylistAsync(route.Id);
@@ -1999,7 +2046,8 @@ public static class PagesPart1
         else if (route.Kind == RouteKind.Album)
         {
             root.Children.Add(tracksHost);
-            tracksHost.Children.Add(new TextBlock { Text = $"Loading {route.Title}...", Foreground = (Brush)Application.Current.Resources["FgSecondary"] });
+            tracksHost.Children.Add(ShimmerSurface.CreateSkeletonHeader());
+            tracksHost.Children.Add(ShimmerSurface.CreateSkeletonRows(8));
             _ = Task.Run(async () =>
             {
                 Album? alb;
@@ -2088,8 +2136,11 @@ public static class PagesPart1
 
     public static UIElement BuildArtistPage(string artistId, string fallbackTitle)
     {
-        var root = new StackPanel();
-        root.Children.Add(new TextBlock { Text = $"Loading {fallbackTitle}...", Margin = new Thickness(44, 32, 44, 0), Foreground = (Brush)Application.Current.Resources["FgSecondary"] });
+            var root = new StackPanel();
+            var loadingSkel = new StackPanel { Margin = new Thickness(44, 32, 44, 0) };
+            loadingSkel.Children.Add(ShimmerSurface.CreateSkeletonHeader());
+            loadingSkel.Children.Add(ShimmerSurface.CreateSkeletonCards(4));
+            root.Children.Add(loadingSkel);
 
         _ = Task.Run(async () =>
         {

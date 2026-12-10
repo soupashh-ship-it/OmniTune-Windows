@@ -22,7 +22,7 @@
         </Grid.ColumnDefinitions>
 
         <!-- Left Sunken Panel: Animated Platinum Disc + Radial Dial -->
-        <Border Grid.Column="0" Background="#050507" BorderBrush="#1A1A22" BorderThickness="0,0,1,0">
+        <Border x:Name="LeftPanelBorder" Grid.Column="0" Background="#050507" BorderBrush="#1A1A22" BorderThickness="0,0,1,0">
             <Grid>
                 <local:DialVisual x:Name="DialCtrl"/>
 
@@ -35,7 +35,7 @@
         </Border>
 
         <!-- Right Content Panel -->
-        <Grid Grid.Column="1" Background="#0D0D10">
+        <Grid x:Name="RightPanelGrid" Grid.Column="1" Background="#0D0D10">
             <ContentControl x:Name="PageHost" Margin="48,72,40,24"/>
         </Grid>
 

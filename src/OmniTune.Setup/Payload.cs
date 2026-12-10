@@ -123,12 +123,14 @@ public static class PayloadReader
             long totalBytes = 0;
             foreach (var entry in arc.Entries) totalBytes += Math.Max(0, entry.Length);
             long extracted = 0;
-            string fullRoot = Path.GetFullPath(stagingDir);
+            string fullRootRaw = Path.GetFullPath(stagingDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string fullRoot = fullRootRaw + Path.DirectorySeparatorChar;
 
             foreach (var entry in arc.Entries)
             {
-                string destPath = Path.GetFullPath(Path.Combine(stagingDir, entry.FullName));
-                if (!destPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+                string destPath = Path.GetFullPath(Path.Combine(fullRootRaw, entry.FullName));
+                bool isRootDir = string.Equals(destPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), fullRootRaw, StringComparison.OrdinalIgnoreCase);
+                if (!isRootDir && !destPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"Unsafe zip entry path: {entry.FullName}");
 
                 if (string.IsNullOrEmpty(entry.Name))

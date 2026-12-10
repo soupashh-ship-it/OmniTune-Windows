@@ -118,7 +118,9 @@ public static class UiFactory
             Width = 176,
             Margin = new Thickness(0, 0, 14, 14),
             Background = Brushes.Transparent,
-            Cursor = Cursors.Hand
+            Cursor = Cursors.Hand,
+            Focusable = true,
+            FocusVisualStyle = FocusScopeHelper.CreateAccentFocusVisualStyle(8, -2)
         }.Radius("RadiusSurface");
 
         var cardGrid = new Grid();
@@ -128,6 +130,27 @@ public static class UiFactory
             IsHitTestVisible = false
         }.Bg("OverlayHover").Radius("RadiusSurface");
         cardGrid.Children.Add(hoverLayer);
+
+        card.GotKeyboardFocus += (_, _) => Motion.AnimateOpacity(hoverLayer, 1.0, Motion.FastMs);
+        card.LostKeyboardFocus += (_, _) => { if (!card.IsMouseOver) Motion.AnimateOpacity(hoverLayer, 0.0, Motion.FastMs); };
+        card.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter || e.Key == Key.Space)
+            {
+                if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control) && onPlay != null) onPlay(item);
+                else onClick?.Invoke(item);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Apps || (e.Key == Key.F10 && Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)))
+            {
+                if (card.ContextMenu != null)
+                {
+                    card.ContextMenu.PlacementTarget = card;
+                    card.ContextMenu.IsOpen = true;
+                    e.Handled = true;
+                }
+            }
+        };
 
         var stack = new StackPanel { Margin = new Thickness(10) };
         var artWrap = new Grid { Width = 156, Height = 156 };
@@ -621,7 +644,15 @@ public static class UiFactory
                 dragged = true;
                 holdTimer?.Stop();
                 if (previewTriggered) AppController.Current.Player.StopPreview();
-                DragDrop.DoDragDrop(row, new DataObject("OmniTuneTrack", track), DragDropEffects.Copy);
+                DragGhostOverlay.ShowTracks([track]);
+                try
+                {
+                    DragDrop.DoDragDrop(row, new DataObject("OmniTuneTrack", track), DragDropEffects.Copy);
+                }
+                finally
+                {
+                    DragGhostOverlay.HideCurrent();
+                }
             }
         };
         row.MouseLeftButtonUp += (_, _) =>
@@ -948,12 +979,26 @@ public static class UiFactory
             Width = 176,
             Margin = new Thickness(0, 0, 14, 14),
             Background = Brushes.Transparent,
-            Cursor = Cursors.Hand
+            Cursor = Cursors.Hand,
+            Focusable = true,
+            FocusVisualStyle = FocusScopeHelper.CreateAccentFocusVisualStyle(8, -2)
         }.Radius("RadiusSurface");
 
         var cardGrid = new Grid();
         var hoverLayer = new Border { Opacity = 0.0, IsHitTestVisible = false }.Bg("OverlayHover").Radius("RadiusSurface");
         cardGrid.Children.Add(hoverLayer);
+
+        card.GotKeyboardFocus += (_, _) => Motion.AnimateOpacity(hoverLayer, 1.0, Motion.FastMs);
+        card.LostKeyboardFocus += (_, _) => { if (!card.IsMouseOver) Motion.AnimateOpacity(hoverLayer, 0.0, Motion.FastMs); };
+        card.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter || e.Key == Key.Space)
+            {
+                if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control) && onPlay != null) onPlay();
+                else onClick?.Invoke();
+                e.Handled = true;
+            }
+        };
 
         var stack = new StackPanel { Margin = new Thickness(10) };
         var artWrap = new Grid { Width = 156, Height = 156 };

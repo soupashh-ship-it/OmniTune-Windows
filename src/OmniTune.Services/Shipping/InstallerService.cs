@@ -47,6 +47,8 @@ public static class InstallerService
     /// </summary>
     public static void EnsureStartMenuShortcut(string? exePath = null)
     {
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OMNITUNE_DATA_DIR")))
+            return;
         try
         {
             var exe = exePath ?? Environment.ProcessPath;

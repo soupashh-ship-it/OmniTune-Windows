@@ -70,6 +70,8 @@ public static class AppPaths
     public static string RuleSourcesIndexFile => Path.Combine(BaseDir, "rule-sources.json");
     public static string RuleSourcesCacheDir => Path.Combine(BaseDir, "rule-sources");
 
+    public static string? ActiveAccountId { get; set; }
+
     public static string AccountFile(string? accountId, string fileName)
     {
         if (string.IsNullOrWhiteSpace(accountId)) return Path.Combine(BaseDir, fileName);
@@ -78,6 +80,16 @@ public static class AppPaths
         Directory.CreateDirectory(dir);
         return Path.Combine(dir, fileName);
     }
+
+    public static string SpotifyAccountFile(string accountId) => AccountFile(accountId, "spotify.dat");
+    public static string ActiveHistoryFile => AccountFile(ActiveAccountId, "history.json");
+    public static string ActiveBlacklistFile => AccountFile(ActiveAccountId, "blacklist.json");
+    public static string ActiveSnoozeFile => AccountFile(ActiveAccountId, "snooze.json");
+    public static string ActiveHomeLayoutFile => AccountFile(ActiveAccountId, "homelayout.json");
+    public static string ActiveNewReleasesFile => AccountFile(ActiveAccountId, "new-releases.json");
+    public static string ActiveImportedSpotifyHistoryFile => AccountFile(ActiveAccountId, "history-imported.json");
+    public static string ActiveImportedLastFmFile => AccountFile(ActiveAccountId, "history-lastfm.json");
+    public static string ActiveImportedListenBrainzFile => AccountFile(ActiveAccountId, "history-listenbrainz.json");
     public static string ScrobbleSecretsFile => Path.Combine(BaseDir, "scrobble.dat");
     public static string ProxySecretsFile => Path.Combine(BaseDir, "proxy.dat");
     public static string JamFile => Path.Combine(BaseDir, "jam.json");

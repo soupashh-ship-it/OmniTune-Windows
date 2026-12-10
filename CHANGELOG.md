@@ -2,6 +2,16 @@
 
 All notable changes to **OmniTune for Windows** are documented in this file.
 
+## [0.2.1] — 2026-12-10
+
+### What's New
+- **Micro-Interactions, Overlays & Resizable Mini-Player** — Upgraded the Heart burst animation, added hover timestamps, chapters, buffer progress, and keyboard seeking to `WaveSeekBar`, added an animated album-art `CoverBackdrop`, synchronized shimmer loading skeletons, a 3-toast notification stack, drag-and-drop ghost cards, live `Ctrl+K` catalog search + `Shift+Enter` enqueue in the Command Palette, and Strip / resizable Square / 2-line Wide Mini-Player modes with edge snapping.
+- **Full Keyboard Navigation & Accessibility** — Added visible theme-aware focus rings, modal focus trapping, arrow-key grid/table navigation, global `Friend Activity` (`Ctrl+Shift+A`) and `Listen Together` (`Ctrl+Shift+J`) hotkeys, and international keyboard layout shortcut resolution (`ToUnicodeEx`).
+- **Upgraded Lyrics & History Imports** — Added feathered word-by-word karaoke highlighting, Sync Studio live preview & 200-step undo with smart interpolation, WinRT Kanji readings, contextual Ukrainian/Russian Cyrillic romanization, native Windows ELS language detection, Genius lyric-line search, full-history Last.fm / ListenBrainz API & CSV/JSON/ZIP imports with per-source removal, and Library recent/track-count/natural sorting.
+- **Complete Settings & Multi-Account Isolation** — Wired Release notifications, metered-sync control, MusicBrainz genre lookup, disconnected output-device memory, proxy credentials, and global Podcast Voice Boost & Silence Trimming toggles (with total saved-time stats), while isolating Spotify accounts into per-account folders with pre-switch token validation.
+- **Windows Shell Integration & Crash Recovery** — Improved system tray tooltips and dark context menus, theme-adaptive taskbar & jump-list icons, rich WinRT notifications with artwork (skipping full-screen apps), sandboxed `OMNITUNE_DATA_DIR` support, and automatic minidump crash recovery prompts on next launch.
+- **Hardened Installer, Brand Assets & Test Suite** — Added Setup single-instance locking, safer upgrade/uninstall cleanup with interactive confirmation, light/dark themes, `--lang=` localization, MSI-standard exit codes, official brand & equalizer SVG assets, and an automated verification test suite.
+
 ## [0.2.0] — 2026-12-10
 
 ### What's New

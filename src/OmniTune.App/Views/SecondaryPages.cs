@@ -34,11 +34,10 @@ public static class SecondaryPages
     {
         var app = AppController.Current;
         var root = new StackPanel();
-        root.Children.Add(new TextBlock
-        {
-            Text = I18n.Tr("Loading profile..."),
-            Margin = new Thickness(44, 32, 44, 0)
-        }.Fg("FgSecondary"));
+        var skelWrap = new StackPanel { Margin = new Thickness(44, 32, 44, 0) };
+        skelWrap.Children.Add(ShimmerSurface.CreateSkeletonHeader());
+        skelWrap.Children.Add(ShimmerSurface.CreateSkeletonCards(4));
+        root.Children.Add(skelWrap);
 
         _ = Task.Run(async () =>
         {
@@ -279,7 +278,8 @@ public static class SecondaryPages
         var app = AppController.Current;
         var hostGrid = new Grid();
         var root = new StackPanel { Margin = new Thickness(44, 28, 44, 48) };
-        root.Children.Add(new TextBlock { Text = $"Loading {fallbackTitle}..." }.Fg("FgSecondary"));
+        root.Children.Add(ShimmerSurface.CreateSkeletonHeader());
+        root.Children.Add(ShimmerSurface.CreateSkeletonRows(7));
         var sv = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
         hostGrid.Children.Add(sv);
 

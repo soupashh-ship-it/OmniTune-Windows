@@ -1,7 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using OmniTune.App.Theme;
+using OmniTune.Core.Models;
 using OmniTune.Services.YouTube;
 using SkiaSharp;
 using SkiaSharp.Views.Desktop;
@@ -19,13 +25,23 @@ public sealed class WaveSeekBar : SKElement
     public long DurationMs { get; private set; }
     public bool IsLive { get; set; }
     public bool IsPlaying { get; private set; }
+    public float BufferedFraction { get; set; }
+    public long KeyStep { get; set; } = 5000;
+    public bool ShowHoverTooltip { get; set; } = true;
     public List<SponsorSegment> SponsorSegments { get; set; } = [];
+    public List<long> ChapterMarks { get; set; } = [];
+    public List<PodcastChapter> Chapters { get; set; } = [];
 
     public event Action<long>? OnSeekRequested;
 
     private bool _hovering;
     private bool _dragging;
     private double _hoverFrac;
+    private Point _hoverDipPt;
+
+    private readonly Popup _hoverPopup;
+    private readonly Border _hoverPill;
+    private readonly TextBlock _hoverTxt;
 
     private float _flowAmp;
     private float _hoverT;
@@ -36,6 +52,8 @@ public sealed class WaveSeekBar : SKElement
 
     // Reusable Skia paints/paths (0 allocations during VSync rendering)
     private readonly SKPaint _bgPaint = new() { StrokeCap = SKStrokeCap.Round, IsAntialias = true };
+    private readonly SKPaint _bufPaint = new() { StrokeCap = SKStrokeCap.Round, IsAntialias = true };
+    private readonly SKPaint _chapPaint = new() { StrokeCap = SKStrokeCap.Round, IsAntialias = true };
     private readonly SKPaint _sbPaint = new() { IsAntialias = true };
     private readonly SKPaint _accPaint = new()
     {
@@ -51,13 +69,47 @@ public sealed class WaveSeekBar : SKElement
     public WaveSeekBar()
     {
         Cursor = Cursors.Hand;
-        MouseEnter += (_, _) => { _hovering = true; EnsureAnimating(); };
-        MouseLeave += (_, _) => { _hovering = false; EnsureAnimating(); };
+        Focusable = true;
+        FocusVisualStyle = FocusScopeHelper.CreateAccentFocusVisualStyle(4.0);
+
+        _hoverTxt = new TextBlock
+        {
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold
+        }.Font("FontMono").Fg("FgPrimary");
+
+        _hoverPill = new Border
+        {
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(1),
+            IsHitTestVisible = false,
+            Child = _hoverTxt
+        }.Bg("BgElevated").Border("HairStrong");
+
+        _hoverPopup = new Popup
+        {
+            PlacementTarget = this,
+            Placement = PlacementMode.Relative,
+            AllowsTransparency = true,
+            IsHitTestVisible = false,
+            StaysOpen = true,
+            Child = _hoverPill
+        };
+
+        MouseEnter += (_, _) => { _hovering = true; EnsureAnimating(); UpdateHoverPopup(); };
+        MouseLeave += (_, _) => { _hovering = false; _hoverPopup.IsOpen = false; EnsureAnimating(); };
         MouseMove += OnMouseMove;
         MouseLeftButtonDown += OnMouseDown;
         MouseLeftButtonUp += OnMouseUp;
+        KeyDown += OnKeyDown;
 
-        void Redraw() => Dispatcher.InvokeAsync(InvalidateVisual);
+        void Redraw() => Dispatcher.InvokeAsync(() =>
+        {
+            _hoverPill.Bg("BgElevated").Border("HairStrong");
+            _hoverTxt.Fg("FgPrimary");
+            InvalidateVisual();
+        });
         Loaded += (_, _) =>
         {
             ThemeManager.Instance.OnThemeChanged += Redraw;
@@ -68,9 +120,14 @@ public sealed class WaveSeekBar : SKElement
         {
             ThemeManager.Instance.OnThemeChanged -= Redraw;
             ThemeManager.Instance.OnAccentChanged -= Redraw;
+            _hoverPopup.IsOpen = false;
             StopAnimating();
         };
-        IsVisibleChanged += (_, _) => EnsureAnimating();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible) _hoverPopup.IsOpen = false;
+            EnsureAnimating();
+        };
     }
 
     public void UpdateProgress(long posMs, long durMs)
@@ -177,16 +234,21 @@ public sealed class WaveSeekBar : SKElement
     private void OnMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (IsLive || DurationMs <= 0) return;
+        Focus();
         _dragging = true;
+        _hoverPopup.IsOpen = false;
         CaptureMouse();
-        _hoverFrac = Math.Clamp(e.GetPosition(this).X / Math.Max(1, ActualWidth), 0, 1);
+        _hoverDipPt = e.GetPosition(this);
+        _hoverFrac = Math.Clamp(_hoverDipPt.X / Math.Max(1, ActualWidth), 0, 1);
         EnsureAnimating();
         InvalidateVisual();
     }
 
     private void OnMouseMove(object sender, MouseEventArgs e)
     {
-        _hoverFrac = Math.Clamp(e.GetPosition(this).X / Math.Max(1, ActualWidth), 0, 1);
+        _hoverDipPt = e.GetPosition(this);
+        _hoverFrac = Math.Clamp(_hoverDipPt.X / Math.Max(1, ActualWidth), 0, 1);
+        UpdateHoverPopup();
         if (_dragging || _hovering) InvalidateVisual();
     }
 
@@ -197,8 +259,57 @@ public sealed class WaveSeekBar : SKElement
         ReleaseMouseCapture();
         if (DurationMs > 0)
             OnSeekRequested?.Invoke((long)(_hoverFrac * DurationMs));
+        UpdateHoverPopup();
         EnsureAnimating();
         InvalidateVisual();
+    }
+
+    private void OnKeyDown(object sender, KeyEventArgs e)
+    {
+        if (IsLive || DurationMs <= 0) return;
+        long step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? KeyStep * 3 : KeyStep;
+        long? nextMs = e.Key switch
+        {
+            Key.Left => Math.Max(0, PositionMs - step),
+            Key.Right => Math.Min(DurationMs, PositionMs + step),
+            Key.PageUp => Math.Min(DurationMs, PositionMs + KeyStep * 6),
+            Key.PageDown => Math.Max(0, PositionMs - KeyStep * 6),
+            Key.Home => 0,
+            Key.End => DurationMs,
+            _ => null
+        };
+        if (nextMs.HasValue)
+        {
+            OnSeekRequested?.Invoke(nextMs.Value);
+            e.Handled = true;
+        }
+    }
+
+    private void UpdateHoverPopup()
+    {
+        if (!ShowHoverTooltip || !_hovering || _dragging || IsLive || DurationMs <= 0 || ActualWidth <= 20)
+        {
+            _hoverPopup.IsOpen = false;
+            return;
+        }
+        long hoverMs = (long)Math.Round(_hoverFrac * DurationMs);
+        string ts = FormatDuration(hoverMs);
+        var ch = Chapters.LastOrDefault(c => c.StartMs <= hoverMs);
+        _hoverTxt.Text = ch != null && !string.IsNullOrWhiteSpace(ch.Title)
+            ? $"{ts} · {ch.Title}"
+            : ts;
+        _hoverPill.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        double pillW = _hoverPill.DesiredSize.Width;
+        double x = Math.Clamp(_hoverDipPt.X - pillW * 0.5, 0, Math.Max(0, ActualWidth - pillW));
+        _hoverPopup.HorizontalOffset = x;
+        _hoverPopup.VerticalOffset = -(_hoverPill.DesiredSize.Height + 6);
+        _hoverPopup.IsOpen = true;
+    }
+
+    private static string FormatDuration(long ms)
+    {
+        var ts = TimeSpan.FromMilliseconds(Math.Max(0, ms));
+        return ts.TotalHours >= 1 ? ts.ToString(@"h\:mm\:ss") : ts.ToString(@"m\:ss");
     }
 
     protected override void OnPaintSurface(SKPaintSurfaceEventArgs e)
@@ -242,6 +353,30 @@ public sealed class WaveSeekBar : SKElement
             _bgPaint.Color = new SKColor(p.FgPrimary.R, p.FgPrimary.G, p.FgPrimary.B, 42);
             _bgPaint.StrokeWidth = trackH;
             canvas.DrawLine(restFrom, cy, padX + trackW, cy, _bgPaint);
+
+            float bufFrac = Math.Clamp(BufferedFraction, 0f, 1f);
+            if (!IsLive && bufFrac > frac)
+            {
+                float bufEnd = padX + bufFrac * trackW;
+                if (bufEnd - restFrom > 0.5f)
+                {
+                    _bufPaint.Color = new SKColor(p.FgPrimary.R, p.FgPrimary.G, p.FgPrimary.B, 84);
+                    _bufPaint.StrokeWidth = trackH;
+                    canvas.DrawLine(restFrom, cy, bufEnd, cy, _bufPaint);
+                }
+            }
+        }
+
+        if (DurationMs > 0 && ChapterMarks.Count > 0)
+        {
+            _chapPaint.Color = new SKColor(p.BgBase.R, p.BgBase.G, p.BgBase.B, 210);
+            _chapPaint.StrokeWidth = 1.6f;
+            foreach (long ms in ChapterMarks)
+            {
+                if (ms <= 0 || ms >= DurationMs) continue;
+                float cx = padX + (float)(ms / (double)DurationMs) * trackW;
+                canvas.DrawLine(cx, cy - trackH * 0.9f, cx, cy + trackH * 0.9f, _chapPaint);
+            }
         }
 
         if (DurationMs > 0 && SponsorSegments.Count > 0)

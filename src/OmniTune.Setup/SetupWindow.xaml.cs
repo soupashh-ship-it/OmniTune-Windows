@@ -43,6 +43,8 @@ public partial class SetupWindow : Window
     private PageKind _currentPage;
     private bool _busy;
 
+    public int ExitCode => _currentPage == PageKind.Done ? 0 : _currentPage == PageKind.Error ? 1 : 1602;
+
     private ITaskbarList3? _taskbar;
     private DispatcherTimer? _autoCloseTimer;
 
@@ -71,6 +73,28 @@ public partial class SetupWindow : Window
         SourceInitialized += (_, _) =>
         {
             SetupTheme.ApplyWindowAttributes(this);
+            ApplyWindowThemeColors();
+            if (PresentationSource.FromVisual(this) is HwndSource hs)
+            {
+                hs.AddHook((IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) =>
+                {
+                    if (msg == 0x001A /* WM_SETTINGCHANGE */)
+                    {
+                        var area = lParam != IntPtr.Zero ? (Marshal.PtrToStringUni(lParam) ?? "") : "";
+                        if (string.IsNullOrEmpty(area) || area.Equals("ImmersiveColorSet", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Dispatcher.InvokeAsync(() =>
+                            {
+                                SetupTheme.Refresh();
+                                SetupTheme.ApplyWindowAttributes(this);
+                                ApplyWindowThemeColors();
+                                ShowPage(_currentPage, animate: false);
+                            });
+                        }
+                    }
+                    return IntPtr.Zero;
+                });
+            }
             try { _taskbar = (ITaskbarList3)new TaskbarListCoClass(); } catch { }
         };
 
@@ -100,6 +124,20 @@ public partial class SetupWindow : Window
         {
             ShowPage(_existing.Installed ? PageKind.Maintenance : PageKind.Welcome, animate: false);
         }
+    }
+
+    private void ApplyWindowThemeColors()
+    {
+        Background = SetupTheme.BrushBgRight;
+        Foreground = SetupTheme.BrushFgPrimary;
+        LeftPanelBorder.Background = SetupTheme.BrushBgLeft;
+        LeftPanelBorder.BorderBrush = SetupTheme.BrushHairSubtle;
+        RightPanelGrid.Background = SetupTheme.BrushBgRight;
+        TxtBrand.Foreground = SetupTheme.BrushFgPrimary;
+        TxtSetupTag.Foreground = SetupTheme.BrushFgTertiary;
+        TxtVersionMeta.Foreground = SetupTheme.BrushFgTertiary;
+        TxtSizeMeta.Foreground = SetupTheme.BrushFgTertiary;
+        DialCtrl.IsAnimating = !SetupTheme.ReduceMotion && (_currentPage is not PageKind.Done and not PageKind.Error);
     }
 
     private void ApplyTypography()
@@ -181,7 +219,7 @@ public partial class SetupWindow : Window
             DialCtrl.SetIdleMode();
         }
 
-        if (animate)
+        if (animate && !SetupTheme.ReduceMotion)
         {
             var tt = new TranslateTransform(18, 0);
             view.RenderTransform = tt;
@@ -196,6 +234,8 @@ public partial class SetupWindow : Window
         {
             PageHost.Content = view;
         }
+        DialCtrl.IsAnimating = !SetupTheme.ReduceMotion && (kind is not PageKind.Done and not PageKind.Error);
+        if (_wavyBar != null) _wavyBar.IsAnimating = !SetupTheme.ReduceMotion;
     }
 
     private static TextBlock MonoEyebrow(string text, Brush? fg = null) => new()
@@ -604,30 +644,30 @@ public partial class SetupWindow : Window
         string eyebrow, h1, h2, sub;
         if (isError)
         {
-            eyebrow = "FAILED";
-            h1 = removed ? "Uninstall" : "Installation";
-            h2 = "could not finish.";
-            sub = !string.IsNullOrEmpty(_payloadError) ? _payloadError : (!string.IsNullOrEmpty(_result.Error) ? _result.Error : "An unexpected error occurred.");
+            eyebrow = SetupI18n.Tr("FAILED");
+            h1 = removed ? SetupI18n.Tr("Uninstall") : SetupI18n.Tr("Installation");
+            h2 = SetupI18n.Tr("could not finish.");
+            sub = !string.IsNullOrEmpty(_payloadError) ? _payloadError : (!string.IsNullOrEmpty(_result.Error) ? _result.Error : SetupI18n.Tr("An unexpected error occurred."));
         }
         else if (removed)
         {
-            eyebrow = "COMPLETE";
-            h1 = "Uninstalled.";
-            h2 = "See you soon.";
+            eyebrow = SetupI18n.Tr("COMPLETE");
+            h1 = SetupI18n.Tr("Uninstalled.");
+            h2 = SetupI18n.Tr("See you soon.");
             sub = _result.DataKept
-                ? "OmniTune was removed, though settings were kept because another instance was open."
+                ? SetupI18n.Tr("OmniTune was removed, though settings were kept because another instance was open.")
                 : _keepData
-                    ? "Your settings, Spotify session, and library remain on this PC if you decide to reinstall."
-                    : "Application files, settings, and cache were removed. Downloaded tracks remain untouched.";
+                    ? SetupI18n.Tr("Your settings, Spotify session, and library remain on this PC if you decide to reinstall.")
+                    : SetupI18n.Tr("Application files, settings, and cache were removed. Downloaded tracks remain untouched.");
         }
         else
         {
-            eyebrow = "COMPLETE";
-            h1 = _jobAction == SetupAction.Update ? "Updated." : "Ready.";
-            h2 = "Enjoy listening.";
+            eyebrow = SetupI18n.Tr("COMPLETE");
+            h1 = _jobAction == SetupAction.Update ? SetupI18n.Tr("Updated.") : SetupI18n.Tr("Ready.");
+            h2 = SetupI18n.Tr("Enjoy listening.");
             sub = _jobAction == SetupAction.Update
-                ? $"OmniTune has been updated to v{ver}."
-                : $"OmniTune v{ver} is installed on this PC. You can uninstall anytime from Windows Settings > Apps.";
+                ? $"OmniTune v{ver}."
+                : $"OmniTune v{ver} ({SetupI18n.Tr("Windows Settings > Apps")}).";
         }
 
         var root = new Grid();

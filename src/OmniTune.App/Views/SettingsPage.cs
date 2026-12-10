@@ -326,7 +326,7 @@ public static class SettingsPage
 
         toggle(c, "New release notifications",
             "Notify when followed artists drop a new album, single, or EP.",
-            s.NewReleaseNotifications, v => s.NewReleaseNotifications = v);
+            s.NewReleaseNotifications, v => { s.NewReleaseNotifications = v; if (v) _ = AppController.Current.CheckNewReleasesNotificationAsync(); });
 
         toggle(c, "Concerts & upcoming releases",
             "Show nearby live concerts and upcoming album pre-releases from followed artists.",
@@ -416,12 +416,18 @@ public static class SettingsPage
         SettingsControls.AddSubheader(c, "Proxy");
         Border? proxyHostRow = null;
         Border? proxyPortRow = null;
+        Border? proxyUserRow = null;
+        Border? proxyPassRow = null;
+        Border? proxyBypassRow = null;
 
         void UpdateProxyRows(bool animate)
         {
             bool show = s.ProxyMode is "http" or "socks5";
             if (proxyHostRow != null) SettingsControls.SetRowVisible(proxyHostRow, show, animate);
             if (proxyPortRow != null) SettingsControls.SetRowVisible(proxyPortRow, show, animate);
+            if (proxyUserRow != null) SettingsControls.SetRowVisible(proxyUserRow, show, animate);
+            if (proxyPassRow != null) SettingsControls.SetRowVisible(proxyPassRow, show, animate);
+            if (proxyBypassRow != null) SettingsControls.SetRowVisible(proxyBypassRow, show, animate);
         }
 
         int prxIdx = s.ProxyMode switch { "off" => 1, "http" => 2, "socks5" => 3, _ => 0 };
@@ -442,6 +448,30 @@ public static class SettingsPage
 
         proxyPortRow = SettingsControls.AddSettingRow(c, "Proxy port", "Server port number.",
             SettingsControls.CreateTextField(s.ProxyPort > 0 ? s.ProxyPort.ToString() : "", "7890", v => { if (int.TryParse(v, out int p)) { s.ProxyPort = p; s.MarkDirty(); HttpHelper.RebuildClient(); } }, 120));
+        c.Rows[^1].IsConditionallyVisible = () => s.ProxyMode is "http" or "socks5";
+
+        proxyUserRow = SettingsControls.AddSettingRow(c, "Proxy username", "Optional username for authenticated proxies.",
+            SettingsControls.CreateTextField(s.ProxyUser, "Username (optional)", v => { s.ProxyUser = v.Trim(); s.MarkDirty(); HttpHelper.RebuildClient(); }, 200));
+        c.Rows[^1].IsConditionallyVisible = () => s.ProxyMode is "http" or "socks5";
+
+        string savedProxyPass = SafeStorage.ReadProtected(AppPaths.ProxySecretsFile) ?? "";
+        proxyPassRow = SettingsControls.AddSettingRow(c, "Proxy password", "Stored encrypted using Windows DPAPI.",
+            SettingsControls.CreateTextField("", string.IsNullOrEmpty(savedProxyPass) ? "Password (optional)" : "•••••••••••• (saved)", v =>
+            {
+                SafeStorage.WriteProtected(AppPaths.ProxySecretsFile, v);
+                HttpHelper.RebuildClient();
+            }, 200));
+        c.Rows[^1].IsConditionallyVisible = () => s.ProxyMode is "http" or "socks5";
+
+        var bypassSw = SettingsControls.CreateToggleSwitch(s.ProxyBypassLocal, v =>
+        {
+            s.ProxyBypassLocal = v;
+            s.MarkDirty();
+            HttpHelper.RebuildClient();
+        });
+        proxyBypassRow = SettingsControls.AddSettingRow(c, "Bypass proxy for local addresses",
+            "Connect directly to localhost and intranet addresses when using HTTP/SOCKS5 proxy.",
+            bypassSw);
         c.Rows[^1].IsConditionallyVisible = () => s.ProxyMode is "http" or "socks5";
         UpdateProxyRows(false);
 
@@ -567,7 +597,38 @@ public static class SettingsPage
                 ("Do nothing", () => { s.CallAction = "none"; s.MarkDirty(); }),
                 ("Volume down", () => { s.CallAction = "duck"; s.MarkDirty(); }),
                 ("Pause", () => { s.CallAction = "pause"; s.MarkDirty(); })
-            ], callIdx), false);
+            ], callIdx));
+
+        SettingsControls.AddSubheader(c, "Podcasts");
+        toggle(c, "Voice boost (default)",
+            "Enhance speech clarity with a 70 Hz high-pass filter, presence boost, and 2:1 compressor.",
+            s.PodcastVoiceBoost, v =>
+            {
+                s.PodcastVoiceBoost = v;
+                var cur = AppController.Current.Player.CurrentTrack;
+                if (cur?.IsPodcast == true)
+                {
+                    AppController.Current.Player.ApplySpeechOverrides(
+                        v, s.PodcastTrimSilence);
+                }
+            });
+
+        long savedMs = AppController.Current.Podcasts.TotalSavedTimeMs;
+        string savedStat = savedMs >= 60_000
+            ? $"{TimeSpan.FromMilliseconds(savedMs).TotalMinutes:0.#} min saved so far"
+            : $"{savedMs / 1000.0:0.#} sec saved so far";
+        toggle(c, "Trim silence (default)",
+            $"Skip pauses over 150 ms in podcasts without changing voice pitch ({savedStat}).",
+            s.PodcastTrimSilence, v =>
+            {
+                s.PodcastTrimSilence = v;
+                var cur = AppController.Current.Player.CurrentTrack;
+                if (cur?.IsPodcast == true)
+                {
+                    AppController.Current.Player.ApplySpeechOverrides(
+                        s.PodcastVoiceBoost, v);
+                }
+            }, false);
     }
 
     private static void BuildLyricsSection(SettingsCardEntry c, ToggleAdder toggle)
@@ -736,12 +797,24 @@ public static class SettingsPage
         var devCombo = new ComboBox { Width = 300 };
         devCombo.Items.Add(new ComboBoxItem { Content = "Windows Default Output", Tag = "" });
         foreach (var d in devices) devCombo.Items.Add(new ComboBoxItem { Content = d.Name, Tag = d.Id });
-        devCombo.SelectedIndex = Math.Max(0, devices.FindIndex(d => d.Id == s.OutputDeviceId) + 1);
+        int foundDevIdx = string.IsNullOrEmpty(s.OutputDeviceId) ? -1 : devices.FindIndex(d => d.Id == s.OutputDeviceId);
+        if (!string.IsNullOrEmpty(s.OutputDeviceId) && foundDevIdx < 0)
+        {
+            string missingName = string.IsNullOrWhiteSpace(s.OutputDeviceName) ? "Previous output device" : s.OutputDeviceName;
+            devCombo.Items.Add(new ComboBoxItem { Content = $"{missingName} (Disconnected)", Tag = s.OutputDeviceId });
+            devCombo.SelectedIndex = devCombo.Items.Count - 1;
+        }
+        else
+        {
+            devCombo.SelectedIndex = Math.Max(0, foundDevIdx + 1);
+            if (foundDevIdx >= 0) s.OutputDeviceName = devices[foundDevIdx].Name;
+        }
         devCombo.SelectionChanged += (_, _) =>
         {
             if (devCombo.SelectedItem is ComboBoxItem ci)
             {
                 s.OutputDeviceId = ci.Tag?.ToString() ?? "";
+                s.OutputDeviceName = string.IsNullOrEmpty(s.OutputDeviceId) ? "" : (ci.Content?.ToString() ?? "").Replace(" (Disconnected)", "", StringComparison.Ordinal);
                 s.MarkDirty();
                 AppController.Current.Engine.ReopenOutputDevice();
                 RefreshOutputFormatText();
@@ -1618,6 +1691,7 @@ public static class SettingsPage
         SettingsControls.AddSettingRow(c, "Downloads folder", activeDlPath, dlDirBtnRow);
 
         toggle(c, "Pause offline sync", "Temporarily pause automatic syncing for synced playlists and albums.", s.SyncPaused, v => s.SyncPaused = v);
+        toggle(c, "Sync on metered connections", "Allow automatic offline sync downloads on metered Wi-Fi or cellular connections.", s.SyncOnMetered, v => s.SyncOnMetered = v);
         toggle(c, "Remove dropped songs", "Delete downloaded files when songs are removed from a synced collection.", s.SyncRemoveDropped, v => s.SyncRemoveDropped = v);
 
         int[] caps = [0, 2, 5, 10, 25];
@@ -2032,7 +2106,7 @@ public static class SettingsPage
             {
                 p.BlacklistedTrackIds.Clear();
                 p.BlacklistedArtistIds.Clear();
-                SafeStorage.WriteJson(AppPaths.BlacklistFile, new List<string>());
+                SafeStorage.WriteJson(AppPaths.ActiveBlacklistFile, new List<string>());
                 AppController.Current.Toast("Cleared song & artist blocklist");
                 rebuild();
             }));
