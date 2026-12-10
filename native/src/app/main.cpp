@@ -5,6 +5,8 @@
 #include "audio/StreamResolver.h"
 #include "audio/Wasapi.h"
 #include "audio/WasapiMath.h"
+#include "audio/AudioEngine.h"
+#include "audio/MixGains.h"
 #include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
 #include "core/CrashHandler.h"
@@ -219,6 +221,53 @@ int testStream() {
                 report("opus decode", decoded.ok, detail);
                 report("opus decode audible", decoded.ok && decoded.rms > 0.0001,
                        std::to_string(decoded.packets) + " packet(s)");
+
+                // The threaded engine: background decode into the ring, then read like a device callback would.
+                {
+                    ot::audio::AudioEngine engine;
+                    std::string engineError;
+                    if (engine.open(*cached, &engineError)) {
+                        engine.setVolume(0.8f);
+                        engine.play();
+                        const size_t channels = decoded.channels ? decoded.channels : 2;
+                        std::vector<float> block(480 * channels, 0.0f);
+                        size_t total = 0;
+                        double sumSquares = 0.0;
+                        size_t counted = 0;
+                        for (int attempt = 0; attempt < 300 && total < 24000; ++attempt) {
+                            const size_t got = engine.read(block.data(), 480);
+                            if (got == 0) {
+                                ::Sleep(5);
+                                continue;
+                            }
+                            for (size_t i = 0; i < got * channels; ++i) {
+                                sumSquares += static_cast<double>(block[i]) * block[i];
+                                ++counted;
+                            }
+                            total += got;
+                        }
+                        const double engineRms = counted ? std::sqrt(sumSquares / static_cast<double>(counted)) : 0.0;
+                        report("engine decode", total >= 12000,
+                               std::to_string(total) + " frames, " + std::to_string(engine.stats().packetsDecoded) +
+                                   " packet(s)");
+                        report("engine ring audible", engineRms > 0.0001, "RMS " + std::to_string(engineRms).substr(0, 5));
+
+                        engine.seekMs(2000);
+                        ::Sleep(30);
+                        size_t afterSeek = 0;
+                        for (int attempt = 0; attempt < 300 && afterSeek < 4800; ++attempt) {
+                            const size_t got = engine.read(block.data(), 480);
+                            if (got == 0) ::Sleep(5);
+                            afterSeek += got;
+                        }
+                        report("engine seek", engine.stats().seeks > 0 && afterSeek > 0 && engine.positionMs() >= 2000,
+                               std::to_string(engine.positionMs()) + " ms, " +
+                                   std::to_string(engine.stats().seeks) + " seek(s)");
+                        engine.close();
+                    } else {
+                        report("engine open", false, engineError);
+                    }
+                }
 
                 // Output-stage maths used by the exclusive path.
                 short rng = 0x2545;

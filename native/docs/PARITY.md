@@ -175,3 +175,25 @@ untouched), volume slew bounded by dB/s and converging exactly, and `classifyExc
 Still outstanding in 1A: the `AudioEngine` with a background decode thread and 1 s PCM ring feeding output, wiring
 dither/slew/de-click into `WasapiOutput` for the exclusive path, exclusive-mode native-rate probing per device, and the
 COM `AudioFocus` listeners (`IMMNotificationClient` / `IAudioVolumeDuckNotification`).
+
+## Slice 1A (engine) progress
+
+`AudioEngine` runs a background decode thread that fills a one-second `PcmRing` (lock-free SPSC, wrap and reset
+covered by `engine_test`) and exposes `read()` as a device callback would use it: the spectrum tap sees pre-volume
+samples, then cubic volume x ReplayGain (peak-guarded) x mute is applied. `seekMs()` re-opens the container and skips
+packets by timestamp, resetting the decoder and the ring. `--test-stream` proves it against the real cached file:
+
+```
+engine decode        OK  15048 frames, 16 packet(s)
+engine ring audible  OK  RMS 0.137           (0.268 x 0.8^3, i.e. the volume curve is really applied)
+engine seek          OK  2100 ms, 1 seek(s)
+```
+
+`OggDecode` adds Ogg Opus (`libopusfile`) and Ogg Vorbis (`libvorbisfile`) decoding to the same float PCM shape, with
+`looksLikeOgg` container sniffing covered by `engine_test`. `MixGains` holds the equal-power crossfade
+(out^2 + in^2 == 1), preview isolation (ducked main slot, clamped preview gain) and the ReplayGain peak guard.
+
+Still outstanding in 1A: two concurrent sources for a real crossfade (the maths and slots exist, the second decoder does
+not), wiring dither/slew/de-click into `WasapiOutput`'s exclusive path, per-track exclusive native-rate probing, the COM
+`AudioFocus` listeners, MP4/AAC Media Foundation decoding, `Fmp4Index` `sidx` seeking (seek is WebM timestamp based
+today), and SpeechDsp silence trimming inside the engine.
