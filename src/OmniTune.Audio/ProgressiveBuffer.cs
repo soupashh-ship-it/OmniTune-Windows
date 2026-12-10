@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,7 +16,8 @@ namespace OmniTune.Audio;
 /// Random-access progressive HTTP media buffer (1:1 ShadeTube ProgressiveBuffer).
 /// Downloads ~1 MB byte ranges sequentially with a parallel 64 KB tail request (for MP4 mfra / WebM cues)
 /// and immediately aborts/restarts the active HTTP request when a seek jumps ahead past 128 KB.
-/// Streams above 1 MB are backed by a DeleteOnClose temporary file with thread-safe RandomAccess I/O.
+/// Streams above 1 MB (or local files) are backed by Win32 CreateFileMappingW + MapViewOfFile shared memory
+/// with event-driven read-ahead throttling and InterruptWaiters() support.
 /// </summary>
 public sealed class ProgressiveBuffer : IDisposable
 {
@@ -23,16 +25,46 @@ public sealed class ProgressiveBuffer : IDisposable
     public const int TailSize = 64 * 1024;           // 64 KB parallel tail fetch
     public const int PieceSize = 64 * 1024;          // publish granularity
     public const long RestartDistance = 128 * 1024;  // seek ahead threshold to restart active request
-    public const long MapThreshold = 1L << 20;       // temp-file backing above 1 MB
+    public const long MapThreshold = 1L << 20;       // file-mapping backing above 1 MB
     private const int MaxRetries = 3;
     private static readonly int[] BackoffMs = [400, 1200, 3000];
     private static int _tempCounter;
+
+    // Global diagnostic counters for mapped buffers (MemCounter)
+    private static long _totalMappedBytes;
+    private static int _activeMappedCount;
+    public static long TotalMappedBytes => Interlocked.Read(ref _totalMappedBytes);
+    public static int ActiveMappedCount => Volatile.Read(ref _activeMappedCount);
+
+    private const uint PAGE_READONLY = 0x02;
+    private const uint PAGE_READWRITE = 0x04;
+    private const uint FILE_MAP_ALL_ACCESS = 0x000F001F;
+    private const uint FILE_MAP_READ = 0x0004;
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateFileMappingW(
+        IntPtr hFile, IntPtr lpFileMappingAttributes, uint flProtect,
+        uint dwMaximumSizeHigh, uint dwMaximumSizeLow, string? lpName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr MapViewOfFile(
+        IntPtr hFileMappingObject, uint dwDesiredAccess,
+        uint dwFileOffsetHigh, uint dwFileOffsetLow, UIntPtr dwNumberOfBytesToMap);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnmapViewOfFile(IntPtr lpBaseAddress);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     private readonly string _url;
     private readonly string _mimeType;
     private readonly Action<string>? _onCompleteTempFile;
     private readonly object _sync = new();
     private readonly List<(long Begin, long End)> _ranges = new();
+    private readonly SemaphoreSlim _readAheadSignal = new(0, 1);
 
     private CancellationTokenSource? _masterCts;
     private CancellationTokenSource? _mainAttemptCts;
@@ -41,6 +73,9 @@ public sealed class ProgressiveBuffer : IDisposable
     private byte[]? _ram;
     private FileStream? _tempFs;
     private SafeFileHandle? _tempHandle;
+    private IntPtr _mapHandle;
+    private IntPtr _mappedBase;
+    private long _mappedAccountedBytes;
     private long _allocated;
     private long _downloaded;
     private long _priority;
@@ -49,10 +84,13 @@ public sealed class ProgressiveBuffer : IDisposable
     private long _reservedEnd = -1;
     private bool _restart;
     private bool _cancelled;
+    private bool _waitInterrupted;
     private bool _failed;
     private bool _expired;
     private bool _finished;
     private string _error = "";
+    private string _customUserAgent = "";
+    private long _readAheadBytes;
 
     public long Length => Volatile.Read(ref _allocated);
     public long DownloadedBytes => Volatile.Read(ref _downloaded);
@@ -60,7 +98,107 @@ public sealed class ProgressiveBuffer : IDisposable
     public bool Expired => Volatile.Read(ref _expired);
     public bool Finished => Volatile.Read(ref _finished);
     public bool Cancelled => Volatile.Read(ref _cancelled);
+    public bool IsMapped => _mappedBase != IntPtr.Zero;
     public string ErrorMessage { get { lock (_sync) return _error; } }
+
+    public void SetUserAgent(string ua) { lock (_sync) _customUserAgent = ua ?? ""; }
+
+    public void SetReadAhead(long bytes)
+    {
+        Interlocked.Exchange(ref _readAheadBytes, Math.Max(0, bytes));
+        SignalReadAhead();
+    }
+
+    private void SignalReadAhead()
+    {
+        try { if (_readAheadSignal.CurrentCount == 0) _readAheadSignal.Release(); } catch { }
+    }
+
+    public void InterruptWaiters()
+    {
+        lock (_sync)
+        {
+            _waitInterrupted = true;
+            Monitor.PulseAll(_sync);
+        }
+        SignalReadAhead();
+    }
+
+    public void ClearInterrupt()
+    {
+        lock (_sync) { _waitInterrupted = false; }
+    }
+
+    public static ProgressiveBuffer FromLocalFile(string localPath)
+    {
+        var fi = new FileInfo(localPath);
+        long len = fi.Exists ? fi.Length : 0;
+        var pb = new ProgressiveBuffer("", "", 0);
+        if (len > 0)
+        {
+            var fs = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            pb._tempFs = fs;
+            pb._tempHandle = fs.SafeFileHandle;
+            pb.TryMapHandleLocked(fs.SafeFileHandle, len, writable: false);
+            Volatile.Write(ref pb._allocated, len);
+            Volatile.Write(ref pb._downloaded, len);
+            lock (pb._sync)
+            {
+                pb._ranges.Add((0, len));
+                pb._finished = true;
+            }
+        }
+        return pb;
+    }
+
+    private bool TryMapHandleLocked(SafeFileHandle handle, long length, bool writable)
+    {
+        try
+        {
+            uint prot = writable ? PAGE_READWRITE : PAGE_READONLY;
+            uint access = writable ? FILE_MAP_ALL_ACCESS : FILE_MAP_READ;
+            IntPtr hMap = CreateFileMappingW(
+                handle.DangerousGetHandle(), IntPtr.Zero, prot,
+                (uint)(length >> 32), (uint)(length & 0xFFFFFFFFL), null);
+            if (hMap == IntPtr.Zero) return false;
+            IntPtr view = MapViewOfFile(hMap, access, 0, 0, (UIntPtr)0);
+            if (view == IntPtr.Zero)
+            {
+                CloseHandle(hMap);
+                return false;
+            }
+            _mapHandle = hMap;
+            _mappedBase = view;
+            _mappedAccountedBytes = length;
+            Interlocked.Add(ref _totalMappedBytes, length);
+            Interlocked.Increment(ref _activeMappedCount);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public bool CopyTo(Stream destination, CancellationToken ct = default)
+    {
+        if (destination == null) throw new ArgumentNullException(nameof(destination));
+        var buf = new byte[PieceSize];
+        long pos = 0;
+        using var reg = ct.Register(InterruptWaiters);
+        for (;;)
+        {
+            if (ct.IsCancellationRequested || Cancelled) return false;
+            int n = ReadAt(pos, buf);
+            if (n <= 0)
+            {
+                long len = Length;
+                return len > 0 && pos >= len && !Failed && !Cancelled;
+            }
+            destination.Write(buf, 0, n);
+            pos += n;
+        }
+    }
 
     public float Fraction
     {
@@ -114,9 +252,10 @@ public sealed class ProgressiveBuffer : IDisposable
 
         lock (_sync)
         {
+            _waitInterrupted = false;
             for (;;)
             {
-                if (_cancelled) return 0;
+                if (_cancelled || _waitInterrupted) return 0;
                 if (_allocated > 0 && offset >= _allocated) return 0;
 
                 long targetEnd = _allocated > 0
@@ -128,6 +267,8 @@ public sealed class ProgressiveBuffer : IDisposable
                 if (_allocated > 0 && AvailableLocked(offset, targetEnd))
                 {
                     CopyFromStoreLocked(offset, destination[..count]);
+                    _priority = offset + count;
+                    SignalReadAhead();
                     return count;
                 }
 
@@ -139,6 +280,7 @@ public sealed class ProgressiveBuffer : IDisposable
                     if (missing >= 0 && missing < targetEnd)
                     {
                         _priority = missing;
+                        SignalReadAhead();
                         if (_reqPos < 0 || missing < _reqPos || missing - _reqPos > RestartDistance)
                         {
                             if (_reqPos >= 0) _restart = true;
@@ -161,10 +303,12 @@ public sealed class ProgressiveBuffer : IDisposable
         {
             if (_cancelled) return;
             _cancelled = true;
+            _waitInterrupted = true;
             master = _masterCts;
             attempt = _mainAttemptCts;
             Monitor.PulseAll(_sync);
         }
+        SignalReadAhead();
         try { attempt?.Cancel(); } catch { }
         try { master?.Cancel(); } catch { }
     }
@@ -175,12 +319,29 @@ public sealed class ProgressiveBuffer : IDisposable
         try { _runTask?.Wait(1500); } catch { }
         lock (_sync)
         {
+            if (_mappedBase != IntPtr.Zero)
+            {
+                UnmapViewOfFile(_mappedBase);
+                _mappedBase = IntPtr.Zero;
+            }
+            if (_mapHandle != IntPtr.Zero)
+            {
+                CloseHandle(_mapHandle);
+                _mapHandle = IntPtr.Zero;
+            }
+            if (_mappedAccountedBytes > 0)
+            {
+                Interlocked.Add(ref _totalMappedBytes, -_mappedAccountedBytes);
+                Interlocked.Decrement(ref _activeMappedCount);
+                _mappedAccountedBytes = 0;
+            }
             _ram = null;
             _tempHandle = null;
             _tempFs?.Dispose();
             _tempFs = null;
             _mainAttemptCts?.Dispose();
             _masterCts?.Dispose();
+            _readAheadSignal.Dispose();
         }
     }
 
@@ -189,11 +350,21 @@ public sealed class ProgressiveBuffer : IDisposable
         try { _mainAttemptCts?.Cancel(); } catch { }
     }
 
+    private unsafe void CopyFromMappedLocked(long offset, Span<byte> dst)
+    {
+        new ReadOnlySpan<byte>((byte*)_mappedBase + offset, dst.Length).CopyTo(dst);
+    }
+
     private void CopyFromStoreLocked(long offset, Span<byte> dst)
     {
         if (_ram != null)
         {
             _ram.AsSpan((int)offset, dst.Length).CopyTo(dst);
+            return;
+        }
+        if (_mappedBase != IntPtr.Zero)
+        {
+            CopyFromMappedLocked(offset, dst);
             return;
         }
         if (_tempHandle != null)
@@ -208,20 +379,31 @@ public sealed class ProgressiveBuffer : IDisposable
         }
     }
 
+    private unsafe void WriteToMapped(IntPtr mappedBase, long offset, ReadOnlySpan<byte> data)
+    {
+        data.CopyTo(new Span<byte>((byte*)mappedBase + offset, data.Length));
+    }
+
     private void WriteToStore(long offset, ReadOnlySpan<byte> data)
     {
         byte[]? ram;
+        IntPtr mappedBase;
         SafeFileHandle? handle;
         lock (_sync)
         {
             if (_cancelled) return;
             ram = _ram;
+            mappedBase = _mappedBase;
             handle = _tempHandle;
         }
 
         if (ram != null)
         {
             data.CopyTo(ram.AsSpan((int)offset, data.Length));
+        }
+        else if (mappedBase != IntPtr.Zero)
+        {
+            WriteToMapped(mappedBase, offset, data);
         }
         else if (handle != null)
         {
@@ -258,6 +440,7 @@ public sealed class ProgressiveBuffer : IDisposable
                     fs.SetLength(length);
                     _tempFs = fs;
                     _tempHandle = fs.SafeFileHandle;
+                    TryMapHandleLocked(fs.SafeFileHandle, length, writable: true);
                     Volatile.Write(ref _allocated, length);
                     Monitor.PulseAll(_sync);
                     return true;
@@ -379,7 +562,8 @@ public sealed class ProgressiveBuffer : IDisposable
         try
         {
             bool isGoogleVideo = _url.Contains("googlevideo.com", StringComparison.OrdinalIgnoreCase);
-            string ua = ResolveUserAgent(_url);
+            string ua;
+            lock (_sync) ua = !string.IsNullOrEmpty(_customUserAgent) ? _customUserAgent : ResolveUserAgent(_url);
             long known = Length > 0 ? Length : ParseContentLengthFromUrl(_url);
             if (known > 0 && !Allocate(known)) return;
 
@@ -462,6 +646,18 @@ public sealed class ProgressiveBuffer : IDisposable
                     continue;
                 }
 
+                long raCap = Interlocked.Read(ref _readAheadBytes);
+                if (raCap > 0)
+                {
+                    long prio;
+                    lock (_sync) prio = _priority;
+                    if (start > prio + raCap)
+                    {
+                        await _readAheadSignal.WaitAsync(250, masterCt);
+                        continue;
+                    }
+                }
+
                 var (result, got, error) = await FetchRangeAsync(_url, ua, isGoogleVideo, start, end, side: false, attemptCts!.Token);
 
                 lock (_sync)
@@ -537,6 +733,18 @@ public sealed class ProgressiveBuffer : IDisposable
                         if (_ram != null)
                         {
                             dst.Write(_ram, 0, (int)len);
+                        }
+                        else if (_mappedBase != IntPtr.Zero)
+                        {
+                            var buf = new byte[131072];
+                            long off = 0;
+                            while (off < len)
+                            {
+                                int want = (int)Math.Min(buf.Length, len - off);
+                                CopyFromMappedLocked(off, buf.AsSpan(0, want));
+                                dst.Write(buf, 0, want);
+                                off += want;
+                            }
                         }
                         else if (_tempHandle != null)
                         {

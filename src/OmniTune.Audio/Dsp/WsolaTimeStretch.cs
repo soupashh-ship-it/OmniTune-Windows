@@ -6,12 +6,13 @@ namespace OmniTune.Audio.Dsp;
 
 /// <summary>
 /// Pitch-preserving WSOLA stereo time-stretcher ported from ShadeTube's TimeStretch.cpp.
-/// Zero latency/CPU passthrough when tempo == 1.0x; supports 0.5x to 2.0x live tempo switching.
+/// Zero latency/CPU passthrough when tempo == 1.0x; supports 0.5x to 3.0x live tempo switching,
+/// MeanLead() lookahead measurement, and SetAnchors() beat-locked AutoMix synchronization.
 /// </summary>
 public sealed class WsolaTimeStretchSampleProvider : ISampleProvider
 {
     private const double MinTempo = 0.5;
-    private const double MaxTempo = 2.0;
+    private const double MaxTempo = 3.0;
     private const double SeqAtLow = 90.0;
     private const double SeqAtTop = 40.0;
     private const double SeekAtLow = 20.0;
@@ -41,8 +42,31 @@ public sealed class WsolaTimeStretchSampleProvider : ISampleProvider
     private float[] _pullScratch = new float[16384];
     private bool _eos;
 
+    private bool _anchored;
+    private double _anchorTargetInputSec;
+    private long _anchorOutSample;
+    private long _inFramesConsumed;
+    private long _outFramesProduced;
+
     public WaveFormat WaveFormat => _source.WaveFormat;
     public double Tempo => _tempo;
+    public bool Anchored => _anchored;
+    public long InputFramesConsumed => _inFramesConsumed;
+
+    public double MeanLead()
+    {
+        int totalFrames = _inFrames + Math.Max(0, _pendingFrames - _pendingOff);
+        return _rate > 0 ? (double)totalFrames / _rate : 0.0;
+    }
+
+    public void SetAnchors(double targetInputSec, long anchorOutSample = 0)
+    {
+        _anchored = true;
+        _anchorTargetInputSec = Math.Max(0, targetInputSec);
+        _anchorOutSample = anchorOutSample;
+    }
+
+    public void ClearAnchors() => _anchored = false;
 
     public WsolaTimeStretchSampleProvider(ISampleProvider source, double initialTempo = 1.0)
     {
@@ -70,6 +94,7 @@ public sealed class WsolaTimeStretchSampleProvider : ISampleProvider
         _skipDebt = 0;
         _eos = false;
         _haveTail = false;
+        _anchored = false;
         if (_tail.Length > 0) Array.Clear(_tail);
     }
 
@@ -241,6 +266,8 @@ public sealed class WsolaTimeStretchSampleProvider : ISampleProvider
         if (remain > 0)
             Array.Copy(_in, drop * _channels, _in, 0, remain * _channels);
         _inFrames = remain;
+        _inFramesConsumed += drop;
+        _outFramesProduced += outFrames;
         _skipDebt += s - drop;
     }
 

@@ -30,6 +30,8 @@ public partial class MainWindow : Window
     private readonly WindowsShellService _winShell;
     internal WindowsShellService GetShell() => _winShell;
     private MiniPlayerWindow? _miniWindow;
+    private VideoPopupWindow? _videoPopupWindow;
+    private VideoViewControl? _npVideoView;
     private bool _sidebarCollapsed;
     private bool _moreNavOpen;
     private int _routeAnimGen;
@@ -78,6 +80,20 @@ public partial class MainWindow : Window
 
         VisualizerCtrl.AttachEngine(AppController.Current.Engine);
         PageMotion.AttachStage(PageStageGrid, CoverFlightCanvas);
+
+        _npVideoView = new VideoViewControl(VideoViewControl.ViewStyle.Inline);
+        _npVideoView.PopOutClicked += () => AppController.Current.VideoMode.OpenPopup();
+        _npVideoView.MoreClicked += anchor => VideoPopupWindow.ShowVideoContextMenu(this, anchor, isPopupWindow: false);
+        NpCoverHostGrid.Children.Add(_npVideoView);
+
+        AppController.Current.VideoMode.OnStateChanged += () => Dispatcher.InvokeAsync(SyncVideoUiState);
+        AppController.Current.VideoMode.OnOpenPopupRequested += () => Dispatcher.InvokeAsync(OpenOrFocusVideoPopup);
+        AppController.Current.VideoMode.OnClosePopupRequested += () => Dispatcher.InvokeAsync(() => { _videoPopupWindow?.Close(); _videoPopupWindow = null; });
+        AppController.Current.VideoMode.OnEnsureNowPlayingRequested += () => Dispatcher.InvokeAsync(() =>
+        {
+            if (NowPlayingOverlay.Visibility != Visibility.Visible)
+                OnToggleNowPlaying(this, new RoutedEventArgs());
+        });
 
         SourceInitialized += (_, _) =>
         {
@@ -232,7 +248,11 @@ public partial class MainWindow : Window
             RouteKind.Search => PagesPart1.BuildSearchPage(route.Id),
             RouteKind.Library => PagesPart1.BuildLibraryPage(),
             RouteKind.Liked or RouteKind.Playlist or RouteKind.Album => PagesPart1.BuildCollectionPage(route),
-            RouteKind.Artist => PagesPart1.BuildArtistPage(route.Id, route.Title),
+            RouteKind.Artist => route.Id.StartsWith("concerts:", StringComparison.OrdinalIgnoreCase)
+                ? RadioAndConcertsPages.BuildArtistConcertsPage(route.Id["concerts:".Length..], route.Title)
+                : PagesPart1.BuildArtistPage(route.Id, route.Title),
+            RouteKind.Profile => SecondaryPages.BuildProfilePage(route.Id, route.Title),
+            RouteKind.SmartLists => SecondaryPages.BuildSmartListsPage(route.Id, route.Title),
             RouteKind.LocalFiles => PagesPart2.BuildLocalFilesPage(),
             RouteKind.Downloads => PagesPart2.BuildDownloadsPage(),
             RouteKind.Radio => PagesPart2.BuildRadioPage(),
@@ -362,7 +382,7 @@ public partial class MainWindow : Window
 
         StyleNav(NavHome, IconHome, LblHome, kind == RouteKind.Home);
         StyleNav(NavSearch, IconSearch, LblSearch, kind == RouteKind.Search);
-        StyleNav(NavLibrary, IconLibrary, LblLibrary, kind is RouteKind.Library or RouteKind.Liked or RouteKind.Playlist);
+        StyleNav(NavLibrary, IconLibrary, LblLibrary, kind is RouteKind.Library or RouteKind.Liked or RouteKind.Playlist or RouteKind.SmartLists);
         StyleNav(NavSettings, IconSettings, LblSettings, kind == RouteKind.Settings);
 
         StyleNav(NavDownloads, IconDownloads, LblDownloads, kind == RouteKind.Downloads);
@@ -429,6 +449,7 @@ public partial class MainWindow : Window
         if (_activeRightPanel == "queue") RebuildQueuePanel();
         if (NowPlayingOverlay.Visibility == Visibility.Visible && _activeNpTab != "lyrics") RebuildNowPlayingRightTab();
         SyncPreviewFloatingBadge(p);
+        SyncVideoUiState();
     }
 
     private void SyncPreviewFloatingBadge(PlaybackController p)
@@ -699,7 +720,42 @@ public partial class MainWindow : Window
             var m = AppController.Current.Player.CurrentMatch;
             NpLyricsStack.Children.Add(UiFactory.MonoLabel("TRACK CREDITS & SOURCE"));
             NpLyricsStack.Children.Add(new TextBlock { Text = tr?.Name ?? "No track playing", FontSize = 24, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 8, 0, 4) });
-            NpLyricsStack.Children.Add(new TextBlock { Text = $"Artist(s): {tr?.ArtistLine ?? "—"}\nAlbum: {tr?.Album.Name ?? "—"}\nSource: {m?.Title ?? tr?.VideoId ?? (tr?.IsRadio == true ? "Internet Radio" : tr?.IsPodcast == true ? "Podcast RSS" : "Local / Direct")}\nAuthor/Channel: {m?.Author ?? "—"}\nAudio Output: {AppController.Current.Engine.OutputInfo}", FontSize = 14, LineHeight = 24, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 16) }.Fg("FgSecondary"));
+            NpLyricsStack.Children.Add(new TextBlock { Text = $"Artist(s): {tr?.ArtistLine ?? "—"}\nAlbum: {tr?.Album.Name ?? "—"}\nSource: {m?.Title ?? tr?.VideoId ?? (tr?.IsRadio == true ? "Internet Radio" : tr?.IsPodcast == true ? "Podcast RSS" : "Local / Direct")}\nAuthor/Channel: {m?.Author ?? "—"}\nAudio Output: {AppController.Current.Engine.OutputInfo}", FontSize = 14, LineHeight = 24, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 12) }.Fg("FgSecondary"));
+
+            if (tr != null && !tr.IsRadio && !tr.IsPodcast)
+            {
+                var infoActions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 16) };
+                var credBtn = new Button { Style = ResStyle("PillSecondaryButton"), Height = 32, Content = I18n.Tr("All Credits..."), Margin = new Thickness(0, 0, 8, 0) };
+                credBtn.Click += (_, _) => TrackMetadataModals.ShowCreditsModal(this, tr);
+                var factsBtn = new Button { Style = ResStyle("PillSecondaryButton"), Height = 32, Content = I18n.Tr("Song Facts & Samples...") };
+                factsBtn.Click += (_, _) => TrackMetadataModals.ShowSongInfoModal(this, tr);
+                infoActions.Children.Add(credBtn);
+                infoActions.Children.Add(factsBtn);
+                NpLyricsStack.Children.Add(infoActions);
+
+                var creditsSummary = new TextBlock { Text = I18n.Tr("Loading credits..."), FontSize = 13, LineHeight = 22, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) }.Fg("FgSecondary");
+                NpLyricsStack.Children.Add(creditsSummary);
+                string tid = tr.Id;
+                _ = Task.Run(async () =>
+                {
+                    var app = AppController.Current;
+                    bool preferSp = app.IsSpotifyLoggedIn && tr.Id.StartsWith("spotify:track:", StringComparison.OrdinalIgnoreCase);
+                    var cr = await app.Credits.GetCreditsAsync(tr,
+                        (id, ct) => app.SpotifyApi.GetTrackCreditsAsync(id, ct),
+                        (t, a, d, ct) => app.MusicBrainz.GetRecordingCreditsAsync(t, a, d, ct),
+                        preferSp);
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        if (AppController.Current.Player.CurrentTrack?.Id != tid || _activeNpTab != "about") return;
+                        if (cr == null) { creditsSummary.Text = ""; return; }
+                        var lines = new List<string>();
+                        if (cr.Performers.Count > 0) lines.Add($"Performers: {string.Join(", ", cr.Performers.Take(5))}");
+                        if (cr.Writers.Count > 0) lines.Add($"Writers: {string.Join(", ", cr.Writers.Take(5))}");
+                        if (cr.Producers.Count > 0) lines.Add($"Producers: {string.Join(", ", cr.Producers.Take(5))}");
+                        creditsSummary.Text = string.Join("\n", lines);
+                    });
+                });
+            }
 
             if (tr?.IsPodcast == true && AppController.Current.ActivePodcastChapters.Count > 0)
             {
@@ -974,7 +1030,8 @@ public partial class MainWindow : Window
             {
                 Padding = new Thickness(8, 6, 8, 6),
                 Margin = new Thickness(0, 0, 0, 4),
-                Cursor = Cursors.Hand
+                Cursor = Cursors.Hand,
+                AllowDrop = !isNow
             }.Radius("RadiusSurface");
             if (isNow) b.Bg("AccentTint12");
             else b.Background = Brushes.Transparent;
@@ -988,7 +1045,48 @@ public partial class MainWindow : Window
             }.Fg(isNow ? "AccentBase" : "FgPrimary"));
             sp.Children.Add(new TextBlock { Text = tr.ArtistLine, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis }.Fg("FgSecondary"));
             b.Child = sp;
-            b.MouseLeftButtonUp += (_, _) => p.JumpTo(orderIndex);
+
+            Point qDragStart = default;
+            bool qPressed = false, qDragged = false;
+            b.MouseLeftButtonDown += (_, e) => { qPressed = true; qDragged = false; qDragStart = e.GetPosition(b); };
+            b.MouseMove += (_, e) =>
+            {
+                if (!qPressed || isNow || e.LeftButton != MouseButtonState.Pressed || qDragged) return;
+                var pos = e.GetPosition(b);
+                if (Math.Abs(pos.X - qDragStart.X) > 10 || Math.Abs(pos.Y - qDragStart.Y) > 10)
+                {
+                    qDragged = true;
+                    DragDrop.DoDragDrop(b, new DataObject("OmniTuneQueueIdx", orderIndex), DragDropEffects.Move);
+                }
+            };
+            b.MouseLeftButtonUp += (_, _) => { qPressed = false; if (!qDragged) p.JumpTo(orderIndex); };
+            if (!isNow)
+            {
+                b.DragOver += (_, e) =>
+                {
+                    if (e.Data.GetDataPresent("OmniTuneQueueIdx")) { e.Effects = DragDropEffects.Move; b.Bg("OverlayHover"); e.Handled = true; }
+                };
+                b.DragLeave += (_, _) => b.Background = Brushes.Transparent;
+                b.Drop += (_, e) =>
+                {
+                    b.Background = Brushes.Transparent;
+                    if (e.Data.GetData("OmniTuneQueueIdx") is int srcIdx && srcIdx != orderIndex)
+                    {
+                        p.MoveOrder(srcIdx, orderIndex);
+                        RebuildQueuePanel();
+                        e.Handled = true;
+                    }
+                };
+            }
+            var qCm = UiFactory.BuildTrackContextMenu(tr);
+            if (!isNow)
+            {
+                qCm.Items.Insert(0, new Separator());
+                var mRemQ = new MenuItem { Header = I18n.Tr("Remove from Queue") };
+                mRemQ.Click += (_, _) => { p.RemoveAt(orderIndex); RebuildQueuePanel(); };
+                qCm.Items.Insert(0, mRemQ);
+            }
+            b.ContextMenu = qCm;
             RightPanelContent.Children.Add(b);
         }
     }
@@ -1458,9 +1556,11 @@ public partial class MainWindow : Window
         };
         var mRule = new MenuItem { Header = "Rule-Based Playlists" };
         mRule.Click += (_, _) => AppController.Current.Navigate(RouteKind.RuleLists);
-        var mBlend = new MenuItem { Header = "Create Blend Playlist" };
+        var mBlend = new MenuItem { Header = I18n.Tr("Create Blend Playlist") };
         mBlend.Click += (_, _) => AppController.Current.Navigate(RouteKind.Blend);
-        var mImp = new MenuItem { Header = "Import M3U / CSV / XSPF / JSON..." };
+        var mImpService = new MenuItem { Header = I18n.Tr("Import from YouTube / Deezer / Apple Music / TIDAL...") };
+        mImpService.Click += (_, _) => TrackMetadataModals.ShowPlaylistTransferModal(this);
+        var mImp = new MenuItem { Header = I18n.Tr("Import M3U / CSV / XSPF / JSON...") };
         mImp.Click += (_, _) =>
         {
             var dlg = new OpenFileDialog { Filter = "Playlists|*.m3u;*.m3u8;*.csv;*.xspf;*.json" };
@@ -1475,6 +1575,7 @@ public partial class MainWindow : Window
         cm.Items.Add(mRule);
         cm.Items.Add(mBlend);
         cm.Items.Add(new Separator());
+        cm.Items.Add(mImpService);
         cm.Items.Add(mImp);
         cm.IsOpen = true;
     }
@@ -1576,10 +1677,37 @@ public partial class MainWindow : Window
     }
 
     private void OnRecognizeClick(object sender, RoutedEventArgs e) => ExtraFeatures.ShowRecognizeSongDialog(this);
-    private void OnOpenVideoMode(object sender, RoutedEventArgs e)
+    private void OnOpenVideoMode(object sender, RoutedEventArgs e) => AppController.Current.VideoMode.Toggle();
+    private void OnVideoModeContextMenu(object sender, MouseButtonEventArgs e)
     {
-        var cur = AppController.Current.Player.CurrentTrack;
-        ExtraFeatures.OpenVideoWindow(cur?.VideoId ?? "", cur?.Name ?? "Video");
+        if (sender is FrameworkElement fe)
+        {
+            e.Handled = true;
+            VideoPopupWindow.ShowVideoContextMenu(this, fe, isPopupWindow: false);
+        }
+    }
+
+    private void SyncVideoUiState()
+    {
+        var vm = AppController.Current.VideoMode;
+        BtnBarVideo.Visibility = vm.IsOffered ? Visibility.Visible : Visibility.Collapsed;
+        BtnNpVideo.Visibility = vm.IsOffered ? Visibility.Visible : Visibility.Collapsed;
+        IconBarVideo.Tint(vm.IsOn ? "AccentBase" : "FgSecondary");
+        IconNpVideo.Tint(vm.IsOn ? "AccentBase" : "FgSecondary");
+    }
+
+    private void OpenOrFocusVideoPopup()
+    {
+        if (_videoPopupWindow != null)
+        {
+            if (_videoPopupWindow.WindowState == WindowState.Minimized)
+                _videoPopupWindow.WindowState = WindowState.Normal;
+            _videoPopupWindow.Activate();
+            return;
+        }
+        _videoPopupWindow = new VideoPopupWindow();
+        _videoPopupWindow.Closed += (_, _) => _videoPopupWindow = null;
+        _videoPopupWindow.Show();
     }
 
     private void CancelSleepTimer()
@@ -2244,12 +2372,10 @@ public partial class MainWindow : Window
                 else { AppSettings.Current.MiniOnTop = !AppSettings.Current.MiniOnTop; AppSettings.Current.MarkDirty(); }
                 break;
             case "video-mode":
-                AppSettings.Current.VideoMode = !AppSettings.Current.VideoMode;
-                AppSettings.Current.MarkDirty();
-                OnOpenVideoMode(this, new RoutedEventArgs());
+                AppController.Current.VideoMode.Toggle();
                 break;
             case "video-window":
-                OnOpenVideoMode(this, new RoutedEventArgs());
+                AppController.Current.VideoMode.OpenPopup();
                 break;
             case "visualizer":
                 OnToggleVisualizer(this, new RoutedEventArgs());
@@ -2331,6 +2457,7 @@ public partial class MainWindow : Window
             AppSettings.Current.SaveImmediate();
         }
         _uiTick.Stop();
+        _videoPopupWindow?.Close();
         _winShell.Dispose();
         base.OnClosed(e);
     }

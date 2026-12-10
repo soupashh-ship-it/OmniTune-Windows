@@ -13,7 +13,9 @@ using Concentus.Structs;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
+using OmniTune.Audio.Containers;
 using OmniTune.Audio.Dsp;
+using OmniTune.Audio.Radio;
 using OmniTune.Core;
 
 namespace OmniTune.Audio;
@@ -40,55 +42,12 @@ public sealed class StreamSource
     public Action<string>? OnCachedLocalFile { get; set; }
 }
 
-internal sealed class OggOpusSampleProvider : ISampleProvider, IDisposable
-{
-    private readonly Stream _stream;
-    private readonly IOpusDecoder _decoder;
-    private readonly OpusOggReadStream _ogg;
-    private readonly float[] _pcmBuffer = new float[5760 * 2];
-    private int _pcmPos;
-    private int _pcmLen;
-
-    public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(48000, 2);
-
-    public OggOpusSampleProvider(Stream stream)
-    {
-        _stream = stream;
-        _decoder = OpusCodecFactory.CreateDecoder(48000, 2);
-        _ogg = new OpusOggReadStream(_decoder, _stream);
-    }
-
-    public int Read(float[] buffer, int offset, int count)
-    {
-        int written = 0;
-        while (written < count)
-        {
-            if (_pcmPos >= _pcmLen)
-            {
-                if (!_ogg.HasNextPacket) break;
-                var packet = _ogg.DecodeNextPacket();
-                if (packet == null || packet.Length == 0) continue;
-                int samples = Math.Min(packet.Length, _pcmBuffer.Length);
-                for (int i = 0; i < samples; i++)
-                    _pcmBuffer[i] = packet[i] / 32768f;
-                _pcmPos = 0;
-                _pcmLen = samples;
-            }
-            int toCopy = Math.Min(count - written, _pcmLen - _pcmPos);
-            Array.Copy(_pcmBuffer, _pcmPos, buffer, offset + written, toCopy);
-            _pcmPos += toCopy;
-            written += toCopy;
-        }
-        return written;
-    }
-
-    public void Dispose() => _stream.Dispose();
-}
-
 internal sealed class ActiveTrackSlot : IDisposable
 {
     public StreamSource Source { get; init; } = new();
     public WaveStream? WaveStream { get; set; }
+    public XiphSampleProvider? XiphProvider { get; set; }
+    public PcmTrackDecoder? PcmDecoder { get; set; }
     public ISampleProvider? SampleProvider { get; set; }
     public IDisposable? ExtraDisposable { get; set; }
     public ProgressiveBuffer? Buffer { get; set; }
@@ -97,6 +56,7 @@ internal sealed class ActiveTrackSlot : IDisposable
     public long DurationMs { get; set; }
     public long SamplesPlayed { get; set; }
     public int SampleRate { get; set; } = 48000;
+    public int SourceSampleRate { get; set; } = 48000;
     public int Channels { get; set; } = 2;
     public double PositionMs => SampleRate > 0 ? SamplesPlayed * 1000.0 / (SampleRate * Channels) : 0;
 
@@ -105,8 +65,27 @@ internal sealed class ActiveTrackSlot : IDisposable
 
     public void SeekMs(long ms)
     {
-        if (WaveStream == null || !WaveStream.CanSeek) return;
         ms = Math.Clamp(ms, 0, Math.Max(0, DurationMs));
+        if (PcmDecoder != null)
+        {
+            SamplesPlayed = (long)(ms / 1000.0 * SampleRate * Channels);
+            PcmDecoder.SeekMs(ms);
+            return;
+        }
+        SeekUnderlyingMs(ms);
+    }
+
+    internal void SeekUnderlyingMs(long ms)
+    {
+        if (XiphProvider != null)
+        {
+            XiphProvider.SeekMs(ms);
+            SamplesPlayed = (long)(ms / 1000.0 * SampleRate * Channels);
+            TimeStretch?.Clear();
+            OnSeekReset?.Invoke();
+            return;
+        }
+        if (WaveStream == null || !WaveStream.CanSeek) return;
         long maxWaveMs = (long)WaveStream.TotalTime.TotalMilliseconds;
         long physMs = EditOffsetMs > 0 && maxWaveMs > EditOffsetMs ? Math.Clamp(ms + EditOffsetMs, 0, maxWaveMs) : ms;
         WaveStream.CurrentTime = TimeSpan.FromMilliseconds(physMs);
@@ -117,7 +96,9 @@ internal sealed class ActiveTrackSlot : IDisposable
 
     public void Dispose()
     {
+        PcmDecoder?.Dispose();
         WaveStream?.Dispose();
+        XiphProvider?.Dispose();
         ExtraDisposable?.Dispose();
         Buffer?.Dispose();
         if (!string.IsNullOrEmpty(TempFileToDelete))
@@ -154,10 +135,35 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
     private float _volume = 0.7f;
     private float _focusGain = 1.0f;
     private float _focusGainTarget = 1.0f;
+    private float _slewGain = 0.343f;
+    private int _fadeInFramesRem;
+    private int _fadeInFramesTotal = 480;
+    private int _pauseFadeFramesRem;
+    private int _pauseFadeFramesTotal = 480;
+    private bool _pauseAfterFade;
     private readonly AudioFocusRules _focusRules = new();
     private readonly Stopwatch _focusClock = Stopwatch.StartNew();
     private AudioFocusWatcher? _focusWatcher;
     private float _crossfadeProgress;
+    private long _clockTag;
+    private long _clockPosMs;
+    private long _clockQpcMs;
+    private double _clockRate = 1.0;
+
+    public readonly record struct AudioClock(long Tag, long PosMs, long QpcAtMs, double Rate)
+    {
+        public double AtMs(long qpcNowMs) => PosMs + Math.Clamp(qpcNowMs - QpcAtMs, -1000L, 120L) * Rate;
+        public double AtMsNow() => AtMs(Stopwatch.GetTimestamp() * 1000L / Math.Max(1L, Stopwatch.Frequency));
+    }
+
+    public AudioClock GetClock()
+    {
+        lock (_lock)
+        {
+            bool playing = State == AudioEngineState.Playing && _current != null && !_previewActive;
+            return new AudioClock(_clockTag, _clockPosMs, _clockQpcMs, playing ? _clockRate : 0.0);
+        }
+    }
     private float _crossfadeTotalSamples;
     private float _previewFade = 0f;
     private bool _previewActive;
@@ -168,6 +174,8 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
     public WaveFormat WaveFormat { get; private set; } = WaveFormat.CreateIeeeFloatWaveFormat(48000, 2);
     public AudioEngineState State { get; private set; } = AudioEngineState.Idle;
     public string OutputInfo => _activeOutputInfo;
+    public ExclusiveFallbackReason LastExclusiveFallbackReason { get; private set; }
+    public string LastExclusiveFallbackMessage { get; private set; } = "";
     public long SilenceTrimmedMs => _speech.SilenceTrimmedMs;
     public const long PreviewLimitMs = 20_000;
     public long PreviewElapsedMs { get; private set; }
@@ -177,10 +185,18 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
     public event Action<string, ulong>? OnError;
     public event Action<string, ulong>? OnLiveTitleChanged;
     public event Action<AudioEngineState, ulong>? OnPreviewStateChanged;
+    public event Action<ExclusiveFallbackReason, string>? OnExclusiveFallback;
+
+    public static float PerceptualGain(float slider01)
+    {
+        float v = Math.Clamp(slider01, 0f, 1f);
+        return v * v * v;
+    }
 
     public AudioEngine()
     {
         _volume = Math.Clamp(AppSettings.Current.Volume, 0f, 1f);
+        _slewGain = PerceptualGain(_volume);
         int mixRate = DirectWasapiOutput.GetEndpointMixRate(AppSettings.Current.OutputDeviceId);
         WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(mixRate, 2);
         _activeOutputInfo = $"WASAPI Shared Direct · {mixRate / 1000.0:0.#} kHz stereo";
@@ -241,6 +257,12 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
                     break;
                 case AudioFocusWatcher.EventKind.DefaultChanged:
                     act = _focusRules.OnDefaultChanged(ev.Device, playing, paused, nowMs);
+                    _ = Task.Run(() =>
+                    {
+                        ApplySettings();
+                        if (string.IsNullOrEmpty(AppSettings.Current.OutputDeviceId))
+                            ReopenOutputDevice();
+                    });
                     break;
                 case AudioFocusWatcher.EventKind.StateChanged:
                     act = _focusRules.OnDeviceStateChanged(ev.Device, ev.Active, playing, paused, nowMs);
@@ -350,11 +372,15 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         lock (_lock)
         {
             bool wasPlaying = State == AudioEngineState.Playing;
+            int sourceRate = _current?.SourceSampleRate ?? 0;
             DisposeOutput();
             int mixRate = DirectWasapiOutput.GetEndpointMixRate(AppSettings.Current.OutputDeviceId);
-            if (mixRate != WaveFormat.SampleRate)
+            int targetRate = AppSettings.Current.ExclusiveAudio
+                ? RatePolicy.Pick(sourceRate, true, DirectWasapiOutput.GetExclusiveSupportedRates(AppSettings.Current.OutputDeviceId), mixRate)
+                : mixRate;
+            if (targetRate != WaveFormat.SampleRate)
             {
-                WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(mixRate, 2);
+                WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(targetRate, 2);
                 ApplySettings();
             }
             EnsureOutputStarted(wasPlaying);
@@ -372,15 +398,26 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         try
         {
             int devMixRate = DirectWasapiOutput.GetEndpointMixRate(s.OutputDeviceId);
-            if (devMixRate != WaveFormat.SampleRate)
+            int targetRate = s.ExclusiveAudio
+                ? RatePolicy.Pick(_current?.SourceSampleRate ?? 0, true, DirectWasapiOutput.GetExclusiveSupportedRates(s.OutputDeviceId), devMixRate)
+                : devMixRate;
+            if (targetRate != WaveFormat.SampleRate)
             {
-                WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(devMixRate, 2);
+                WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(targetRate, 2);
                 ApplySettings();
             }
 
             _output = new DirectWasapiOutput(s.OutputDeviceId, this, s.ExclusiveAudio);
             _output.OnDeviceError += () => _ = Task.Run(ReopenOutputDevice);
             _activeOutputInfo = _output.InfoText;
+            LastExclusiveFallbackReason = _output.FallbackReason;
+            LastExclusiveFallbackMessage = _output.FallbackMessage;
+            if (_output.FallbackReason != ExclusiveFallbackReason.None)
+            {
+                var r = _output.FallbackReason;
+                var m = _output.FallbackMessage;
+                _ = Task.Run(() => OnExclusiveFallback?.Invoke(r, m));
+            }
             if (play) _output.Play();
         }
         catch (Exception ex)
@@ -431,6 +468,12 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
                 _crossfadingOut?.Dispose();
                 _crossfadingOut = null;
                 _current = slot;
+                _pauseAfterFade = false;
+                _pauseFadeFramesRem = 0;
+                if (AppSettings.Current.ExclusiveAudio && slot.SampleRate > 0 && slot.SampleRate != WaveFormat.SampleRate)
+                    DisposeOutput();
+                _fadeInFramesTotal = Math.Max(1, WaveFormat.SampleRate / 100);
+                _fadeInFramesRem = _fadeInFramesTotal;
                 _speech.Configure(WaveFormat.SampleRate, source.SpeechVoiceBoost, source.SpeechTrimSilence);
                 _speech.ResetTrimmer();
                 EnsureOutputStarted(true);
@@ -570,47 +613,59 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         return await Task.Run(() =>
         {
             WaveStream? waveStream = null;
-            ISampleProvider sampleProvider;
+            XiphSampleProvider? xiph = null;
+            PcmTrackDecoder? pcmDecoder = null;
+            ISampleProvider? sampleProvider = null;
             IDisposable? extra = null;
             long editOffsetMs = 0;
 
             try
             {
                 ct.ThrowIfCancellationRequested();
-                bool isOggOrOpus = (!string.IsNullOrEmpty(pathToOpen) && (
+
+                Stream OpenSourceStream() => progBuffer != null ? progBuffer.OpenView() : File.OpenRead(pathToOpen);
+
+                bool looksOgg = (!string.IsNullOrEmpty(pathToOpen) && (
                                         pathToOpen.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase) ||
                                         pathToOpen.EndsWith(".opus", StringComparison.OrdinalIgnoreCase)))
                                     || source.MimeType.Contains("ogg", StringComparison.OrdinalIgnoreCase);
+                bool looksWebm = (!string.IsNullOrEmpty(pathToOpen) && (
+                                        pathToOpen.EndsWith(".webm", StringComparison.OrdinalIgnoreCase) ||
+                                        pathToOpen.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ||
+                                        pathToOpen.EndsWith(".mka", StringComparison.OrdinalIgnoreCase)))
+                                    || source.MimeType.Contains("webm", StringComparison.OrdinalIgnoreCase)
+                                    || source.MimeType.Contains("matroska", StringComparison.OrdinalIgnoreCase);
 
-                if (isOggOrOpus)
+                Span<byte> sniff = stackalloc byte[4];
+                using (var sniffS = OpenSourceStream())
                 {
-                    Stream oggStream = progBuffer != null ? progBuffer.OpenView() : File.OpenRead(pathToOpen);
-                    try
+                    if (sniffS.Read(sniff) >= 4)
                     {
-                        var ogg = new OggOpusSampleProvider(oggStream);
-                        extra = ogg;
-                        sampleProvider = ogg;
-                    }
-                    catch
-                    {
-                        oggStream.Dispose();
-                        if (!string.IsNullOrEmpty(pathToOpen))
-                        {
-                            var afr = new AudioFileReader(pathToOpen);
-                            waveStream = afr;
-                            sampleProvider = afr;
-                        }
-                        else
-                        {
-                            var view = progBuffer!.OpenView();
-                            var mf = new StreamMediaFoundationReader(view);
-                            extra = view;
-                            waveStream = mf;
-                            sampleProvider = mf.ToSampleProvider();
-                        }
+                        if (sniff[0] == 'O' && sniff[1] == 'g' && sniff[2] == 'g' && sniff[3] == 'S') looksOgg = true;
+                        else if (MatroskaDemuxer.IsEbmlMagic(sniff)) looksWebm = true;
                     }
                 }
-                else if (progBuffer != null)
+
+                if (looksOgg)
+                {
+                    var sOgg = OpenSourceStream();
+                    xiph = XiphSampleProvider.TryOpenOgg(sOgg, source.DurationMsHint);
+                    if (xiph != null)
+                        sampleProvider = xiph;
+                    else
+                        sOgg.Dispose();
+                }
+                else if (looksWebm)
+                {
+                    var sMkv = OpenSourceStream();
+                    xiph = XiphSampleProvider.TryOpenMatroska(sMkv, out _, source.DurationMsHint);
+                    if (xiph != null)
+                        sampleProvider = xiph;
+                    else
+                        sMkv.Dispose();
+                }
+
+                if (sampleProvider == null && progBuffer != null)
                 {
                     var view = progBuffer.OpenView();
                     var editFix = Fmp4EditFixStream.TryCreate(view);
@@ -634,7 +689,7 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
                         sampleProvider = mf.ToSampleProvider();
                     }
                 }
-                else
+                else if (sampleProvider == null)
                 {
                     var editFix = Fmp4EditFixStream.TryCreate(pathToOpen);
                     if (editFix != null)
@@ -656,13 +711,22 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
                     }
                 }
 
+                int sourceNativeRate = sampleProvider.WaveFormat.SampleRate;
                 if (sampleProvider.WaveFormat.Channels == 1)
                     sampleProvider = new MonoToStereoSampleProvider(sampleProvider);
 
-                KaiserResamplerSampleProvider? resampler = null;
-                if (sampleProvider.WaveFormat.SampleRate != WaveFormat.SampleRate)
+                int targetOutRate = WaveFormat.SampleRate;
+                if (AppSettings.Current.ExclusiveAudio)
                 {
-                    resampler = new KaiserResamplerSampleProvider(sampleProvider, WaveFormat.SampleRate);
+                    var devId = AppSettings.Current.OutputDeviceId;
+                    int mixRate = DirectWasapiOutput.GetEndpointMixRate(devId);
+                    targetOutRate = RatePolicy.Pick(sourceNativeRate, true, DirectWasapiOutput.GetExclusiveSupportedRates(devId), mixRate);
+                }
+
+                KaiserResamplerSampleProvider? resampler = null;
+                if (sampleProvider.WaveFormat.SampleRate != targetOutRate)
+                {
+                    resampler = new KaiserResamplerSampleProvider(sampleProvider, targetOutRate);
                     sampleProvider = resampler;
                 }
 
@@ -670,44 +734,73 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
                 sampleProvider = stretch;
 
                 // Validate seekable decoders produce samples so broken/empty streams are caught before playback & cache storage.
-                if (waveStream != null && waveStream.CanSeek)
+                if (xiph != null || (waveStream != null && waveStream.CanSeek))
                 {
                     var probeBuf = new float[2048];
                     int probeRead = sampleProvider.Read(probeBuf, 0, probeBuf.Length);
                     if (probeRead <= 0)
                         throw new InvalidDataException($"Decoder produced zero audio samples for {(progBuffer != null ? source.Url : Path.GetFileName(pathToOpen))}");
-                    long startMs = editOffsetMs > 0 && waveStream.TotalTime.TotalMilliseconds > editOffsetMs + 100 ? editOffsetMs : 0;
-                    waveStream.CurrentTime = TimeSpan.FromMilliseconds(startMs);
+                    if (xiph != null)
+                        xiph.SeekMs(0);
+                    else if (waveStream != null)
+                    {
+                        long startMs = editOffsetMs > 0 && waveStream.TotalTime.TotalMilliseconds > editOffsetMs + 100 ? editOffsetMs : 0;
+                        waveStream.CurrentTime = TimeSpan.FromMilliseconds(startMs);
+                    }
                     resampler?.Reset();
                     stretch.Clear();
                 }
 
-                long rawDurMs = waveStream != null ? (long)waveStream.TotalTime.TotalMilliseconds : source.DurationMsHint;
+                long rawDurMs = xiph != null && xiph.DurationMs > 0
+                    ? xiph.DurationMs
+                    : (waveStream != null ? (long)waveStream.TotalTime.TotalMilliseconds : source.DurationMsHint);
                 long durMs = rawDurMs > editOffsetMs ? rawDurMs - editOffsetMs : rawDurMs;
-                return new ActiveTrackSlot
+                var slot = new ActiveTrackSlot
                 {
                     Source = source,
                     WaveStream = waveStream,
-                    SampleProvider = sampleProvider,
+                    XiphProvider = xiph,
                     ExtraDisposable = extra,
                     Buffer = progBuffer,
                     EditOffsetMs = editOffsetMs,
                     TimeStretch = stretch,
                     OnSeekReset = resampler != null ? resampler.Reset : null,
                     DurationMs = durMs > 0 ? durMs : source.DurationMsHint,
-                    SampleRate = WaveFormat.SampleRate,
+                    SourceSampleRate = sourceNativeRate,
+                    SampleRate = targetOutRate,
                     Channels = 2
                 };
+
+                pcmDecoder = new PcmTrackDecoder(
+                    sampleProvider,
+                    ms => slot.SeekUnderlyingMs(ms),
+                    () => progBuffer?.InterruptWaiters());
+                slot.PcmDecoder = pcmDecoder;
+                slot.SampleProvider = new PcmDecoderSampleAdapter(pcmDecoder, targetOutRate);
+                return slot;
             }
             catch
             {
+                pcmDecoder?.Dispose();
                 waveStream?.Dispose();
+                xiph?.Dispose();
                 extra?.Dispose();
                 progBuffer?.Dispose();
                 throw;
             }
         }, ct);
     }
+
+    private sealed class PcmDecoderSampleAdapter(PcmTrackDecoder dec, int sampleRate) : ISampleProvider
+    {
+        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 2);
+        public int Read(float[] buffer, int offset, int count) => dec.Read(buffer, offset, count);
+    }
+
+    private double _autoMixInitialTempo = 1.0;
+    private double _autoMixBaseTempo = 1.0;
+    private double _autoMixElapsedAfterSec;
+    private bool _autoMixRecovering;
 
     private async Task OpenLiveRadioAsync(StreamSource source, CancellationToken ct)
     {
@@ -738,84 +831,12 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         }
         SetState(AudioEngineState.Playing, source.Tag);
 
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                using var req = new HttpRequestMessage(HttpMethod.Get, source.Url);
-                req.Headers.Add("Icy-MetaData", "1");
-                using var resp = await HttpHelper.Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, rct);
-                resp.EnsureSuccessStatusCode();
-                int metaInt = 0;
-                if (resp.Headers.TryGetValues("icy-metaint", out var vals) && int.TryParse(vals.FirstOrDefault(), out var mi))
-                    metaInt = mi;
-
-                using var netStream = await resp.Content.ReadAsStreamAsync(rct);
-                using var mp3Buffer = new MemoryStream();
-                var readBuf = new byte[16384];
-                int audioBytesUntilMeta = metaInt;
-
-                IMp3FrameDecompressor? decompressor = null;
-                while (!rct.IsCancellationRequested)
-                {
-                    int n = await netStream.ReadAsync(readBuf, rct);
-                    if (n <= 0) break;
-
-                    int pos = 0;
-                    while (pos < n)
-                    {
-                        if (metaInt > 0 && audioBytesUntilMeta == 0)
-                        {
-                            int metaLen = readBuf[pos++] * 16;
-                            if (metaLen > 0)
-                            {
-                                var metaBytes = new byte[Math.Min(metaLen, n - pos)];
-                                Array.Copy(readBuf, pos, metaBytes, 0, metaBytes.Length);
-                                pos += metaBytes.Length;
-                                var metaStr = Encoding.UTF8.GetString(metaBytes).TrimEnd('\0');
-                                var marker = "StreamTitle='";
-                                int idx = metaStr.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
-                                if (idx >= 0)
-                                {
-                                    int end = metaStr.IndexOf("';", idx + marker.Length, StringComparison.Ordinal);
-                                    var title = end > idx ? metaStr[(idx + marker.Length)..end] : metaStr[(idx + marker.Length)..];
-                                    OnLiveTitleChanged?.Invoke(title.Trim(), source.Tag);
-                                }
-                            }
-                            audioBytesUntilMeta = metaInt;
-                            continue;
-                        }
-
-                        int chunk = metaInt > 0 ? Math.Min(n - pos, audioBytesUntilMeta) : (n - pos);
-                        mp3Buffer.Write(readBuf, pos, chunk);
-                        pos += chunk;
-                        if (metaInt > 0) audioBytesUntilMeta -= chunk;
-                    }
-
-                    mp3Buffer.Position = 0;
-                    try
-                    {
-                        while (mp3Buffer.Length - mp3Buffer.Position >= 2048)
-                        {
-                            var frame = Mp3Frame.LoadFromStream(mp3Buffer);
-                            if (frame == null) break;
-                            decompressor ??= new AcmMp3FrameDecompressor(new Mp3WaveFormat(frame.SampleRate, frame.ChannelMode == ChannelMode.Mono ? 1 : 2, frame.FrameLength, frame.BitRate));
-                            var pcm = new byte[16384];
-                            int dec = decompressor.DecompressFrame(frame, pcm, 0);
-                            if (dec > 0) buffered.AddSamples(pcm, 0, dec);
-                        }
-                        var rem = mp3Buffer.ToArray()[(int)mp3Buffer.Position..];
-                        mp3Buffer.SetLength(0);
-                        mp3Buffer.Write(rem, 0, rem.Length);
-                    }
-                    catch { mp3Buffer.SetLength(0); }
-                }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                OnError?.Invoke(ex.Message, source.Tag);
-            }
-        }, rct);
+        _ = Task.Run(() => LiveRadioPipeline.RunAsync(
+            source.Url,
+            buffered,
+            title => OnLiveTitleChanged?.Invoke(title, source.Tag),
+            err => { if (!string.IsNullOrEmpty(err) && !rct.IsCancellationRequested) OnError?.Invoke(err, source.Tag); },
+            rct), rct);
     }
 
     public async Task StartPreviewAsync(StreamSource previewSource)
@@ -828,7 +849,7 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         {
             var slot = await BuildSlotAsync(previewSource, ct);
             if (ct.IsCancellationRequested) { slot.Dispose(); return; }
-            if (previewSource.StartAtMs > 0 && slot.WaveStream?.CanSeek == true)
+            if (previewSource.StartAtMs > 0)
                 slot.SeekMs(previewSource.StartAtMs);
             lock (_lock)
             {
@@ -873,6 +894,10 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         {
             if (userInitiated) _focusRules.NotifyUserChangedPlayback();
             if (_current == null) return;
+            _pauseAfterFade = false;
+            _pauseFadeFramesRem = 0;
+            _fadeInFramesTotal = Math.Max(1, WaveFormat.SampleRate / 100);
+            _fadeInFramesRem = _fadeInFramesTotal;
             EnsureOutputStarted(true);
             SetState(AudioEngineState.Playing, _current.Source.Tag);
         }
@@ -883,9 +908,24 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         lock (_lock)
         {
             if (userInitiated) _focusRules.NotifyUserChangedPlayback();
-            _output?.Pause();
             if (_current != null)
+            {
+                if (_output != null && _output.PlaybackState == PlaybackState.Playing)
+                {
+                    _pauseFadeFramesTotal = Math.Max(1, WaveFormat.SampleRate / 100);
+                    _pauseFadeFramesRem = _pauseFadeFramesTotal;
+                    _pauseAfterFade = true;
+                }
+                else
+                {
+                    _output?.Pause();
+                }
                 SetState(AudioEngineState.Paused, _current.Source.Tag);
+            }
+            else
+            {
+                _output?.Pause();
+            }
         }
     }
 
@@ -896,6 +936,8 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         lock (_lock)
         {
             _focusRules.NotifyUserChangedPlayback();
+            _pauseAfterFade = false;
+            _pauseFadeFramesRem = 0;
             _output?.Stop();
             _current?.Dispose();
             _current = null;
@@ -904,6 +946,7 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
             _crossfadingOut?.Dispose();
             _crossfadingOut = null;
             _speech.ResetTrimmer();
+            _limiter.Reset();
             SetState(AudioEngineState.Idle, 0);
         }
     }
@@ -913,6 +956,8 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
         lock (_lock)
         {
             _speech.ResetTrimmer();
+            _fadeInFramesTotal = Math.Max(1, WaveFormat.SampleRate / 100);
+            _fadeInFramesRem = _fadeInFramesTotal;
             _current?.SeekMs(positionMs);
         }
     }
@@ -1015,16 +1060,22 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
 
                     // Check AutoMix / Crossfade trigger into preloaded next track
                     var s = AppSettings.Current;
-                    if (_nextPreloaded != null && s.Transition != "gapless" && s.CrossfadeSec > 0 && _current.DurationMs > 0 &&
-                        _current.DurationMs - _current.PositionMs <= s.CrossfadeSec * 1000.0 &&
+                    bool autoMixMode = s.Transition is "smart" or "automix";
+                    int effectiveCrossfadeSec = s.CrossfadeSec > 0 ? s.CrossfadeSec : (autoMixMode ? 8 : 0);
+                    if (_nextPreloaded != null && s.Transition != "gapless" && effectiveCrossfadeSec > 0 && _current.DurationMs > 0 &&
+                        _current.DurationMs - _current.PositionMs <= effectiveCrossfadeSec * 1000.0 &&
                         _crossfadingOut == null)
                     {
                         _crossfadingOut = _current;
                         _current = _nextPreloaded;
                         _nextPreloaded = null;
                         _crossfadeProgress = 0;
-                        _crossfadeTotalSamples = s.CrossfadeSec * WaveFormat.SampleRate * 2;
+                        _crossfadeTotalSamples = effectiveCrossfadeSec * WaveFormat.SampleRate * 2;
                         _autoMix.Reset(WaveFormat.SampleRate);
+                        _autoMixBaseTempo = _current.Source.Speed;
+                        _autoMixInitialTempo = _current.TimeStretch?.Tempo ?? _autoMixBaseTempo;
+                        _autoMixElapsedAfterSec = 0;
+                        _autoMixRecovering = Math.Abs(_autoMixInitialTempo - _autoMixBaseTempo) > 0.002;
                         finishedTag = _crossfadingOut.Source.Tag;
                         promotedTag = _current.Source.Tag;
                         raiseEnded = true;
@@ -1040,7 +1091,7 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
                             for (int i = 0; i < outRead; i++)
                                 _outBuf[i] *= outNorm;
                         }
-                        _autoMix.MixStereo(span, _mainBuf, read, _outBuf, outRead, ref _crossfadeProgress, _crossfadeTotalSamples, mainDuck, s.Transition == "smart");
+                        _autoMix.MixStereo(span, _mainBuf, read, _outBuf, outRead, ref _crossfadeProgress, _crossfadeTotalSamples, mainDuck, autoMixMode);
                         if (_crossfadeProgress >= _crossfadeTotalSamples || outRead == 0)
                         {
                             _crossfadingOut.Dispose();
@@ -1049,6 +1100,17 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
                     }
                     else
                     {
+                        if (_autoMixRecovering && _current?.TimeStretch != null)
+                        {
+                            _autoMixElapsedAfterSec += (double)(count / 2) / Math.Max(8000, WaveFormat.SampleRate);
+                            double ratio = AutoMixPlanner.ComputeRecoveryTempo(_autoMixInitialTempo / _autoMixBaseTempo, _autoMixElapsedAfterSec);
+                            _current.TimeStretch.SetTempo(_autoMixBaseTempo * ratio);
+                            if (Math.Abs(ratio - 1.0) <= 0.001)
+                            {
+                                _current.TimeStretch.SetTempo(_autoMixBaseTempo);
+                                _autoMixRecovering = false;
+                            }
+                        }
                         for (int i = 0; i < read; i++)
                             span[i] += _mainBuf[i] * mainDuck;
                     }
@@ -1080,9 +1142,71 @@ public sealed class AudioEngine : ISampleProvider, IDisposable
                 _eq.Process(span);
                 _peq.Process(span);
 
-                _focusGain += (_focusGainTarget - _focusGain) * 0.15f;
-                _limiter.Process(span, _volume * _focusGain);
+                // Spectrum & waveform tap happens BEFORE volume/focus/limiter scaling so muting never flatlines visualizers.
+                _tap.SetSampleRate(WaveFormat.SampleRate);
                 _tap.PushStereo(span);
+
+                int frames = count / 2;
+                if (_fadeInFramesRem > 0)
+                {
+                    int tot = Math.Max(1, _fadeInFramesTotal);
+                    for (int f = 0; f < frames && _fadeInFramesRem > 0; f++)
+                    {
+                        float g = 1.0f - (float)_fadeInFramesRem / tot;
+                        span[f * 2] *= g;
+                        span[f * 2 + 1] *= g;
+                        _fadeInFramesRem--;
+                    }
+                }
+                if (_pauseFadeFramesRem > 0)
+                {
+                    int tot = Math.Max(1, _pauseFadeFramesTotal);
+                    int f = 0;
+                    for (; f < frames && _pauseFadeFramesRem > 0; f++)
+                    {
+                        float g = (float)_pauseFadeFramesRem / tot;
+                        span[f * 2] *= g;
+                        span[f * 2 + 1] *= g;
+                        _pauseFadeFramesRem--;
+                    }
+                    if (_pauseFadeFramesRem == 0 && _pauseAfterFade)
+                    {
+                        if (f < frames) span.Slice(f * 2).Clear();
+                        _pauseAfterFade = false;
+                        _ = Task.Run(() =>
+                        {
+                            lock (_lock)
+                            {
+                                if (State == AudioEngineState.Paused)
+                                    _output?.Pause();
+                            }
+                        });
+                    }
+                }
+
+                // Cubic perceptual volume curve + 30 ms slew ramp
+                _focusGain += (_focusGainTarget - _focusGain) * 0.15f;
+                float targetGain = PerceptualGain(_volume) * _focusGain;
+                float slewStep = 1.0f / Math.Max(1.0f, WaveFormat.SampleRate * 0.030f);
+                for (int f = 0; f < frames; f++)
+                {
+                    if (Math.Abs(targetGain - _slewGain) <= slewStep) _slewGain = targetGain;
+                    else _slewGain += targetGain > _slewGain ? slewStep : -slewStep;
+                    span[f * 2] *= _slewGain;
+                    span[f * 2 + 1] *= _slewGain;
+                }
+
+                _limiter.Process(span, 1.0f, WaveFormat.SampleRate);
+
+                if (_current != null && !_previewActive)
+                {
+                    int latFrames = _output?.LatencyFrames ?? 0;
+                    long latMs = WaveFormat.SampleRate > 0 ? latFrames * 1000L / WaveFormat.SampleRate : 0;
+                    _clockTag = (long)_current.Source.Tag;
+                    _clockPosMs = Math.Max(0, (long)Math.Round(_current.PositionMs) - latMs);
+                    _clockQpcMs = Stopwatch.GetTimestamp() * 1000L / Math.Max(1L, Stopwatch.Frequency);
+                    _clockRate = _current.TimeStretch?.Tempo ?? 1.0;
+                }
             }
         }
 

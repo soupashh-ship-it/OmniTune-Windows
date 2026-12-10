@@ -56,6 +56,28 @@ public static class AppPaths
     public static string RuleListsFile => Path.Combine(BaseDir, "rulelists.json");
     public static string HomeLayoutFile => Path.Combine(BaseDir, "homelayout.json");
     public static string BpmCacheFile => Path.Combine(BaseDir, "bpm_key_cache.json");
+    public static string BpmStoreFile => Path.Combine(BaseDir, "bpm.json");
+    public static string AutoEqStoreFile => Path.Combine(BaseDir, "autoeq.json");
+    public static string AutoEqCacheDir => Path.Combine(CacheDir, "autoeq");
+    public static string OfficialVideosCacheFile => Path.Combine(CacheDir, "officialvideos.json");
+    public static string CreditsCacheDir => Path.Combine(CacheDir, "credits");
+    public static string SongInfoCacheDir => Path.Combine(CacheDir, "songinfo");
+    public static string ArtistEventsCacheFile => Path.Combine(CacheDir, "artist-events.json");
+    public static string ArtistGenresFile => Path.Combine(CacheDir, "artist-genres.json");
+    public static string PlaylistCoversDir => Path.Combine(BaseDir, "playlist-covers");
+    public static string StationsFile => Path.Combine(BaseDir, "stations.json");
+    public static string SmartListsFile => Path.Combine(BaseDir, "smart-lists.json");
+    public static string RuleSourcesIndexFile => Path.Combine(BaseDir, "rule-sources.json");
+    public static string RuleSourcesCacheDir => Path.Combine(BaseDir, "rule-sources");
+
+    public static string AccountFile(string? accountId, string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(accountId)) return Path.Combine(BaseDir, fileName);
+        var safe = new string(accountId.Select(c => char.IsLetterOrDigit(c) || c == '_' || c == '-' ? c : '_').ToArray());
+        var dir = Path.Combine(AccountsDir, safe);
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, fileName);
+    }
     public static string ScrobbleSecretsFile => Path.Combine(BaseDir, "scrobble.dat");
     public static string ProxySecretsFile => Path.Combine(BaseDir, "proxy.dat");
     public static string JamFile => Path.Combine(BaseDir, "jam.json");
@@ -85,5 +107,10 @@ public static class AppPaths
         Directory.CreateDirectory(PodcastsDir);
         Directory.CreateDirectory(PodcastCacheDir);
         Directory.CreateDirectory(AccountsDir);
+        Directory.CreateDirectory(CreditsCacheDir);
+        Directory.CreateDirectory(SongInfoCacheDir);
+        Directory.CreateDirectory(PlaylistCoversDir);
+        Directory.CreateDirectory(RuleSourcesCacheDir);
+        Directory.CreateDirectory(AutoEqCacheDir);
     }
 }

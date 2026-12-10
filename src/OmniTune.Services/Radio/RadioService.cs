@@ -101,7 +101,7 @@ public sealed class RadioService
             try
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, $"https://{host}{pathAndQuery}");
-                req.Headers.TryAddWithoutValidation("User-Agent", "OmniTune/0.1.5 (https://github.com/soupashh-ship-it/OmniTune-Windows)");
+                req.Headers.TryAddWithoutValidation("User-Agent", "OmniTune/0.2.0 (https://github.com/soupashh-ship-it/OmniTune-Windows)");
                 using var resp = await HttpHelper.Client.SendAsync(req, ct);
                 if (resp.IsSuccessStatusCode)
                     return await resp.Content.ReadAsStringAsync(ct);
@@ -241,50 +241,33 @@ public sealed class RadioService
     {
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, streamUrl);
-            req.Headers.TryAddWithoutValidation("Icy-MetaData", "1");
-            req.Headers.TryAddWithoutValidation("User-Agent", "OmniTune/1.0");
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(5));
-            using var resp = await HttpHelper.Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            using var resp = await OmniTune.Audio.Radio.LiveRadioPipeline.SendSafeGetAsync(
+                streamUrl, requestIcyMeta: true, HttpCompletionOption.ResponseHeadersRead, cts.Token);
             if (!resp.Headers.TryGetValues("icy-metaint", out var vals)) return null;
             if (!int.TryParse(vals.FirstOrDefault(), out int metaInt) || metaInt <= 0 || metaInt > 1_000_000) return null;
 
             await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
-            var skipBuf = new byte[Math.Min(8192, metaInt)];
-            int remaining = metaInt;
-            while (remaining > 0)
+            string? detected = null;
+            var demuxer = new OmniTune.Audio.Radio.IcyDemuxer(metaInt, _ => { }, title => detected = title);
+            var buf = new byte[Math.Min(16384, metaInt + 256)];
+            long totalRead = 0;
+            while (detected == null && totalRead < metaInt + 4096)
             {
-                int r = await stream.ReadAsync(skipBuf.AsMemory(0, Math.Min(remaining, skipBuf.Length)), cts.Token);
-                if (r <= 0) return null;
-                remaining -= r;
-            }
-
-            int lenByte = stream.ReadByte();
-            if (lenByte <= 0) return null;
-            int metaLen = lenByte * 16;
-            var metaBuf = new byte[metaLen];
-            int pos = 0;
-            while (pos < metaLen)
-            {
-                int r = await stream.ReadAsync(metaBuf.AsMemory(pos, metaLen - pos), cts.Token);
+                int r = await stream.ReadAsync(buf, cts.Token);
                 if (r <= 0) break;
-                pos += r;
+                totalRead += r;
+                demuxer.Feed(buf.AsSpan(0, r));
             }
-            var metaStr = Encoding.UTF8.GetString(metaBuf, 0, pos);
-            var m = Regex.Match(metaStr, @"StreamTitle='(.*?)';");
-            if (m.Success)
+            if (!string.IsNullOrEmpty(detected) && detected != CurrentLiveTitle)
             {
-                var title = m.Groups[1].Value.Trim();
-                if (!string.IsNullOrEmpty(title) && title != CurrentLiveTitle)
-                {
-                    CurrentLiveTitle = title;
-                    HeardTitles.Insert(0, (DateTimeOffset.UtcNow.ToUnixTimeSeconds(), title));
-                    if (HeardTitles.Count > 12) HeardTitles.RemoveAt(HeardTitles.Count - 1);
-                    OnLiveTitleChanged?.Invoke(title);
-                }
-                return title;
+                CurrentLiveTitle = detected;
+                HeardTitles.Insert(0, (DateTimeOffset.UtcNow.ToUnixTimeSeconds(), detected));
+                if (HeardTitles.Count > 12) HeardTitles.RemoveAt(HeardTitles.Count - 1);
+                OnLiveTitleChanged?.Invoke(detected);
             }
+            return detected;
         }
         catch { }
         return null;

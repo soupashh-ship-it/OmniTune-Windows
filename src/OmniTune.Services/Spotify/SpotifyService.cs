@@ -55,6 +55,7 @@ public sealed class SpotifySearchResults
     public List<Artist> Artists { get; set; } = [];
     public List<Playlist> Playlists { get; set; } = [];
     public List<PodcastShow> Shows { get; set; } = [];
+    public List<Profile> Users { get; set; } = [];
     public string TopResultUri { get; set; } = "";
     public int NextOffset { get; set; } = -1;
 }
@@ -80,6 +81,8 @@ public sealed class SpotifySessionService
 
     private string _accessToken = "";
     private long _tokenExpiresAtUnix;
+    private string _anonToken = "";
+    private long _anonExpiresAtUnix;
     private (int Version, string Base32Secret)? _cachedNuance;
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
 
@@ -198,6 +201,47 @@ public sealed class SpotifySessionService
         if (!forceRefresh && !string.IsNullOrEmpty(_accessToken) && DateTimeOffset.UtcNow.ToUnixTimeSeconds() < _tokenExpiresAtUnix - 30)
             return _accessToken;
         return await RefreshTokenAsync() ? _accessToken : null;
+    }
+
+    public async Task<string?> GetAnonymousAccessTokenAsync(bool forceRefresh = false)
+    {
+        if (!forceRefresh && !string.IsNullOrEmpty(_anonToken) && DateTimeOffset.UtcNow.ToUnixTimeSeconds() < _anonExpiresAtUnix - 30)
+            return _anonToken;
+
+        await _tokenLock.WaitAsync();
+        try
+        {
+            if (!forceRefresh && !string.IsNullOrEmpty(_anonToken) && DateTimeOffset.UtcNow.ToUnixTimeSeconds() < _anonExpiresAtUnix - 30)
+                return _anonToken;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    var nuance = await FetchNuanceAsync(bustCache: attempt > 0);
+                    var serverSec = await FetchServerTimeSecondsAsync();
+                    var totp = GenerateTotp(nuance.Base32Secret, serverSec);
+                    var url = $"https://open.spotify.com/api/token?reason=init&productType=web-player&totp={totp}&totpServer={totp}&totpVer={nuance.Version}";
+                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                    req.Headers.TryAddWithoutValidation("User-Agent", SpotifyHashRegistry.UserAgent);
+                    req.Headers.TryAddWithoutValidation("Referer", "https://open.spotify.com/");
+                    req.Headers.TryAddWithoutValidation("App-Platform", "WebPlayer");
+                    using var resp = await HttpHelper.NeutralClient.SendAsync(req);
+                    if (!resp.IsSuccessStatusCode) continue;
+                    using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                    if (doc.RootElement.TryGetProperty("accessToken", out var tok))
+                    {
+                        _anonToken = tok.GetString() ?? "";
+                        _anonExpiresAtUnix = doc.RootElement.TryGetProperty("accessTokenExpirationTimestampMs", out var exp) && exp.ValueKind == JsonValueKind.Number
+                            ? exp.GetInt64() / 1000
+                            : DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3000;
+                        if (!string.IsNullOrEmpty(_anonToken)) return _anonToken;
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+        finally { _tokenLock.Release(); }
     }
 
     public async Task<bool> RefreshTokenAsync()
@@ -437,11 +481,17 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
     // ---- Low-level Pathfinder GraphQL + spclient transports --------------------------------------------------
 
     public async Task<JsonDocument?> QueryGraphQlAsync(
-        string operationName, object variables, CancellationToken ct = default, string? acceptLanguage = null)
+        string operationName, object variables, CancellationToken ct = default, string? acceptLanguage = null, bool allowAnonymous = false)
     {
         var tok = await session.GetValidAccessTokenAsync();
+        bool isAnon = false;
+        if (string.IsNullOrEmpty(tok) && allowAnonymous)
+        {
+            tok = await session.GetAnonymousAccessTokenAsync();
+            isAnon = true;
+        }
         if (string.IsNullOrEmpty(tok)) return null;
-        var spDc = session.ActiveAccount?.SpDcCookie ?? "";
+        var spDc = isAnon ? "" : (session.ActiveAccount?.SpDcCookie ?? "");
 
         var hash = SpotifyHashRegistry.Instance.GetHash(operationName);
         if (string.IsNullOrEmpty(hash)) return null;
@@ -471,7 +521,9 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
             if (resp.StatusCode == HttpStatusCode.Unauthorized && !renewed)
             {
                 renewed = true;
-                var fresh = await session.GetValidAccessTokenAsync(forceRefresh: true);
+                var fresh = isAnon
+                    ? await session.GetAnonymousAccessTokenAsync(forceRefresh: true)
+                    : await session.GetValidAccessTokenAsync(forceRefresh: true);
                 if (!string.IsNullOrEmpty(fresh) && fresh != tok) { tok = fresh; continue; }
             }
 
@@ -546,11 +598,98 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
         var prof = new Profile
         {
             Id = Str(p, "uri"),
+            Username = Str(p, "username"),
             Name = Str(p, "name"),
             Images = p.TryGetProperty("avatar", out var av) ? ImagesFrom(av, "sources") : []
         };
         if (string.IsNullOrEmpty(prof.Name)) prof.Name = Str(p, "username");
         return prof;
+    }
+
+    public async Task<Profile?> GetUserProfileAsync(string userUriOrId, CancellationToken ct = default)
+    {
+        var username = userUriOrId.StartsWith("spotify:user:", StringComparison.Ordinal)
+            ? userUriOrId["spotify:user:".Length..]
+            : userUriOrId;
+        if (string.IsNullOrWhiteSpace(username)) return null;
+        var url = $"{SpClientHost}/user-profile-view/v3/profile/{Uri.EscapeDataString(username)}?playlist_limit=0&artist_limit=0&episode_limit=0&market=from_token";
+        using var doc = await SpClientAsync(HttpMethod.Get, url, null, ct);
+        if (doc == null) return null;
+        var r = doc.RootElement;
+        var imgUrl = ResolveSpotifyImageUrl(Str(r, "image_url"));
+        return new Profile
+        {
+            Id = !string.IsNullOrEmpty(Str(r, "uri")) ? Str(r, "uri") : $"spotify:user:{username}",
+            Username = username,
+            Name = !string.IsNullOrEmpty(Str(r, "name")) ? Str(r, "name") : username,
+            Images = string.IsNullOrEmpty(imgUrl) ? [] : [new MediaImage { Url = imgUrl, Width = 300, Height = 300 }],
+            Followers = r.TryGetProperty("followers_count", out var fc) && fc.ValueKind == JsonValueKind.Number ? fc.GetInt64() : -1,
+            Following = r.TryGetProperty("following_count", out var fg) && fg.ValueKind == JsonValueKind.Number ? fg.GetInt64() : -1,
+            PublicPlaylists = r.TryGetProperty("total_public_playlists_count", out var pc) && pc.ValueKind == JsonValueKind.Number ? pc.GetInt32() : -1,
+            IsVerified = r.TryGetProperty("is_verified", out var iv) && iv.ValueKind == JsonValueKind.True
+        };
+    }
+
+    public async Task<(List<Playlist> Items, int Total, int NextOffset)> GetUserPublicPlaylistsAsync(
+        string userUriOrId, int offset = 0, int limit = 50, CancellationToken ct = default)
+    {
+        var username = userUriOrId.StartsWith("spotify:user:", StringComparison.Ordinal)
+            ? userUriOrId["spotify:user:".Length..]
+            : userUriOrId;
+        var list = new List<Playlist>();
+        if (string.IsNullOrWhiteSpace(username)) return (list, 0, -1);
+
+        var url = $"{SpClientHost}/user-profile-view/v3/profile/{Uri.EscapeDataString(username)}/playlists?offset={offset}&limit={limit}&market=from_token";
+        using var doc = await SpClientAsync(HttpMethod.Get, url, null, ct);
+        if (doc == null) return (list, 0, -1);
+        var root = doc.RootElement;
+        int total = root.TryGetProperty("total_public_playlists_count", out var tp) && tp.ValueKind == JsonValueKind.Number ? tp.GetInt32() : 0;
+        int raw = 0;
+        if (root.TryGetProperty("public_playlists", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var it in arr.EnumerateArray())
+            {
+                raw++;
+                var uri = Str(it, "uri");
+                if (!uri.StartsWith("spotify:playlist:", StringComparison.Ordinal)) continue;
+                var imgUrl = ResolveSpotifyImageUrl(Str(it, "image_url"));
+                list.Add(new Playlist
+                {
+                    Id = uri,
+                    Name = Str(it, "name"),
+                    Images = string.IsNullOrEmpty(imgUrl) ? [] : [new MediaImage { Url = imgUrl, Width = 300, Height = 300 }],
+                    OwnerName = Str(it, "owner_name"),
+                    OwnerId = Str(it, "owner_uri"),
+                    CountKnown = false
+                });
+            }
+        }
+        int nextOffset = raw > 0 && (total <= 0 || offset + limit < total) ? offset + limit : -1;
+        return (list, total, nextOffset);
+    }
+
+    public async Task<(List<Profile> Items, int Total)> SearchUsersAsync(string query, int offset = 0, int limit = 20, CancellationToken ct = default)
+    {
+        var vars = new
+        {
+            searchTerm = query,
+            offset,
+            limit,
+            numberOfTopResults = limit,
+            includeAudiobooks = false,
+            includePreReleases = false,
+            includeAlbumPreReleases = false,
+            includeAuthors = false,
+            includeEpisodeContentRatingsV2 = false
+        };
+        using var doc = await QueryGraphQlAsync("searchUsers", vars, ct);
+        var list = new List<Profile>();
+        if (doc == null || !doc.RootElement.GetProperty("data").TryGetProperty("searchV2", out var s) ||
+            !s.TryGetProperty("users", out var users))
+            return (list, 0);
+        CollectUsers(users, list);
+        int total = users.TryGetProperty("totalCount", out var tc) && tc.ValueKind == JsonValueKind.Number ? tc.GetInt32() : list.Count;
+        return (list, total);
     }
 
     public async Task<SpotifyLibrarySnapshot> LoadFullSnapshotAsync(CancellationToken ct = default)
@@ -685,6 +824,8 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
                 if (!it.TryGetProperty("track", out var tw) || !tw.TryGetProperty("data", out var d)) continue;
                 var t = ParseTrackObj(d);
                 if (string.IsNullOrEmpty(t.Id)) t.Id = Str(tw, "_uri");
+                if (it.TryGetProperty("addedAt", out var aa) && DateTimeOffset.TryParse(Str(aa, "isoString"), out var dto))
+                    t.AddedAt = dto.ToUnixTimeSeconds();
                 if (!string.IsNullOrEmpty(t.Id)) list.Add(t);
             }
             offset += raw;
@@ -715,6 +856,10 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
                 if (Str(d, "__typename") != "Track") continue;
                 var t = ParseTrackObj(d);
                 t.Uid = Str(it, "uid");
+                if (it.TryGetProperty("addedAt", out var aa) && DateTimeOffset.TryParse(Str(aa, "isoString"), out var dto))
+                    t.AddedAt = dto.ToUnixTimeSeconds();
+                if (it.TryGetProperty("addedByV2", out var ab) && ab.TryGetProperty("data", out var abd))
+                    t.AddedBy = Str(abd, "name");
                 list.Add(t);
             }
             offset += raw;
@@ -786,20 +931,70 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
     public async Task<ArtistPageData?> GetArtistAsync(string artistUri, CancellationToken ct = default)
     {
         var uri = ToUri("artist", artistUri);
-        using var doc = await QueryGraphQlAsync("queryArtistOverview", new { uri, locale = "", preReleaseV2 = true }, ct);
+        using var doc = await QueryGraphQlAsync("queryArtistOverview", new { uri, locale = "", preReleaseV2 = true }, ct, allowAnonymous: true);
         if (doc == null) return null;
         if (!doc.RootElement.GetProperty("data").TryGetProperty("artistUnion", out var a)) return null;
         if (Str(a, "__typename") == "NotFound") return null;
 
         var page = new ArtistPageData();
         var prof = a.TryGetProperty("profile", out var pr) ? pr : default;
-        page.Artist.Id = Str(a, "uri");
-        if (string.IsNullOrEmpty(page.Artist.Id)) page.Artist.Id = uri;
+        page.Artist.Id = !string.IsNullOrEmpty(Str(a, "uri")) ? Str(a, "uri") : uri;
         page.Artist.Name = Str(prof, "name");
         page.Artist.Bio = prof.ValueKind == JsonValueKind.Object && prof.TryGetProperty("biography", out var bio)
             ? StripHtml(Str(bio, "text")) : "";
-        page.Artist.Images = a.TryGetProperty("visuals", out var vis) && vis.TryGetProperty("avatarImage", out var avi)
-            ? ImagesFrom(avi, "sources") : [];
+
+        bool verified = (a.TryGetProperty("onPlatformReputationTrait", out var rep) && rep.TryGetProperty("verification", out var vf) &&
+                         vf.TryGetProperty("isVerified", out var vfp) && vfp.ValueKind == JsonValueKind.True) ||
+                        (prof.ValueKind == JsonValueKind.Object && prof.TryGetProperty("verified", out var pvf) && pvf.ValueKind == JsonValueKind.True);
+        page.Verified = verified;
+        page.Artist.IsVerified = verified;
+
+        if (a.TryGetProperty("visuals", out var vis))
+        {
+            if (vis.TryGetProperty("avatarImage", out var avi)) page.Artist.Images = ImagesFrom(avi, "sources");
+            if (vis.TryGetProperty("headerImage", out var hi)) page.HeaderImage = ImagesFrom(hi, "sources");
+            if (vis.TryGetProperty("gallery", out var gal) && gal.TryGetProperty("items", out var gItems))
+            {
+                foreach (var gi in gItems.EnumerateArray())
+                {
+                    var best = MediaImage.Pick(ImagesFrom(gi, "sources"), 800);
+                    if (best != null) page.Gallery.Add(best);
+                }
+            }
+        }
+        if (page.HeaderImage.Count == 0 && a.TryGetProperty("headerImage", out var hImg) &&
+            hImg.TryGetProperty("data", out var hData))
+            page.HeaderImage = ImagesFrom(hData, "sources");
+
+        if (prof.ValueKind == JsonValueKind.Object)
+        {
+            if (prof.TryGetProperty("externalLinks", out var el) && el.TryGetProperty("items", out var elItems))
+                foreach (var l in elItems.EnumerateArray())
+                {
+                    var lu = Str(l, "url");
+                    var ln = Str(l, "name");
+                    if (!string.IsNullOrEmpty(lu)) page.Links.Add(new ArtistLink { Kind = ln, Url = lu });
+                }
+            if (prof.TryGetProperty("pinnedItem", out var pi) && pi.ValueKind == JsonValueKind.Object)
+            {
+                var pItem = pi.TryGetProperty("itemV2", out var iv2) && iv2.TryGetProperty("data", out var idat) ? idat
+                    : (pi.TryGetProperty("item", out var iold) && iold.TryGetProperty("data", out var ioldD) ? ioldD : default);
+                var comment = Str(pi, "comment");
+                var pTitle = Str(pi, "title");
+                if (pItem.ValueKind == JsonValueKind.Object)
+                {
+                    var tn = Str(pItem, "__typename");
+                    var card = tn switch
+                    {
+                        "Album" => ParseAlbumObj(pItem, false) is var al ? new CardItem { Kind = CardKind.Album, Id = al.Id, Title = al.Name, Subtitle = al.ArtistLine, Images = al.Images } : null,
+                        "Playlist" => ParsePlaylistObj(pItem, "") is var pl ? new CardItem { Kind = CardKind.Playlist, Id = pl.Id, Title = pl.Name, Subtitle = pl.OwnerName, Images = pl.Images } : null,
+                        _ => !string.IsNullOrEmpty(pTitle) ? new CardItem { Kind = CardKind.Track, Id = Str(pItem, "uri"), Title = pTitle, Images = pItem.TryGetProperty("coverArt", out var ca) ? ImagesFrom(ca, "sources") : [] } : null
+                    };
+                    if (card != null) page.Pick = new ArtistPick { Item = card, Comment = comment };
+                }
+            }
+        }
+
         if (a.TryGetProperty("stats", out var st))
         {
             if (st.TryGetProperty("monthlyListeners", out var ml) && ml.ValueKind == JsonValueKind.Number)
@@ -808,6 +1003,18 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
                 page.Artist.MonthlyListeners = m;
                 page.Subscribers = $"{m:N0} monthly listeners";
             }
+            if (st.TryGetProperty("followers", out var fl) && fl.ValueKind == JsonValueKind.Number)
+                page.Followers = fl.GetInt64();
+            if (st.TryGetProperty("worldRank", out var wr) && wr.ValueKind == JsonValueKind.Number)
+                page.WorldRank = wr.GetInt32();
+            if (st.TryGetProperty("topCities", out var tc) && tc.TryGetProperty("items", out var tcItems))
+                foreach (var c in tcItems.EnumerateArray())
+                    page.TopCities.Add(new CityListeners
+                    {
+                        City = Str(c, "city"),
+                        Country = Str(c, "country"),
+                        Listeners = c.TryGetProperty("numberOfListeners", out var nl) && nl.ValueKind == JsonValueKind.Number ? nl.GetInt64() : 0
+                    });
         }
 
         var owner = new ArtistRef { Id = page.Artist.Id, Name = page.Artist.Name };
@@ -825,9 +1032,26 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
                     }
                 }
             }
+            page.TotalAlbums = disc.TryGetProperty("albums", out var ag) ? Int(ag, "totalCount") : 0;
+            page.TotalSingles = disc.TryGetProperty("singles", out var sg) ? Int(sg, "totalCount") : 0;
+            page.TotalCompilations = disc.TryGetProperty("compilations", out var cg) ? Int(cg, "totalCount") : 0;
             ParseDiscographyGroup(disc, "albums", owner, page.Albums);
             ParseDiscographyGroup(disc, "singles", owner, page.Singles);
+            ParseDiscographyGroup(disc, "compilations", owner, page.Compilations);
+            ParseDiscographyGroup(disc, "popularReleasesAlbums", owner, page.Popular);
+            if (disc.TryGetProperty("latest", out var lat) && lat.ValueKind == JsonValueKind.Object)
+                page.LatestRelease = ParseAlbumObj(lat, false);
         }
+
+        if (a.TryGetProperty("goods", out var goods))
+        {
+            if (goods.TryGetProperty("concerts", out var con))
+                ParseOverviewConcerts(con, page.Concerts);
+        }
+        if (a.TryGetProperty("preReleaseV2", out var pr2) && pr2.TryGetProperty("data", out var pr2d))
+            ParsePreRelease(pr2d, "", page.Artist.Name, page.Upcoming);
+        else if (a.TryGetProperty("preRelease", out var pr1))
+            ParseLegacyPreRelease(pr1, page.Artist.Name, page.Upcoming);
 
         if (a.TryGetProperty("relatedContent", out var rel))
         {
@@ -837,6 +1061,7 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
                     var ar = ParseArtistObj(it);
                     if (!string.IsNullOrEmpty(ar.Id)) page.Similar.Add(ar);
                 }
+            page.TotalAppearsOn = rel.TryGetProperty("appearsOn", out var apg) ? Int(apg, "totalCount") : 0;
             ParseDiscographyGroup(rel, "appearsOn", owner, page.AppearsOn);
             if (rel.TryGetProperty("featuringV2", out var feat) && feat.TryGetProperty("items", out var fItems))
                 foreach (var it in fItems.EnumerateArray())
@@ -850,6 +1075,163 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
                 }
         }
         return page;
+    }
+
+    public async Task<(List<Album> Items, int Total)> GetArtistReleasesAsync(
+        string artistUri, string kind, int offset = 0, int limit = 50, CancellationToken ct = default)
+    {
+        var uri = ToUri("artist", artistUri);
+        string op = kind.ToLowerInvariant() switch
+        {
+            "singles" => "queryArtistDiscographySingles",
+            "compilations" => "queryArtistDiscographyCompilations",
+            "appearson" => "queryArtistAppearsOn",
+            _ => "queryArtistDiscographyAlbums"
+        };
+        object vars = op == "queryArtistAppearsOn"
+            ? new { uri, offset, limit }
+            : new { uri, offset, limit, order = "DATE_DESC" };
+        using var doc = await QueryGraphQlAsync(op, vars, ct, allowAnonymous: true);
+        var list = new List<Album>();
+        if (doc == null || !doc.RootElement.GetProperty("data").TryGetProperty("artistUnion", out var a))
+            return (list, 0);
+        string jsonKey = kind.ToLowerInvariant() switch
+        {
+            "singles" => "singles",
+            "compilations" => "compilations",
+            "appearson" => "appearsOn",
+            _ => "albums"
+        };
+        JsonElement parent = op == "queryArtistAppearsOn"
+            ? (a.TryGetProperty("relatedContent", out var rc) ? rc : default)
+            : (a.TryGetProperty("discography", out var dc) ? dc : default);
+        int total = parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(jsonKey, out var grp) ? Int(grp, "totalCount") : 0;
+        if (parent.ValueKind == JsonValueKind.Object)
+            ParseDiscographyGroup(parent, jsonKey, new ArtistRef { Id = uri }, list);
+        return (list, total);
+    }
+
+    public async Task<(List<Concert> Concerts, List<Concert> Nearby, string LocationName)> GetArtistConcertsAsync(
+        string artistUri, bool includeNearby = true, CancellationToken ct = default)
+    {
+        var uri = ToUri("artist", artistUri);
+        using var doc = await QueryGraphQlAsync("ArtistConcerts", new { artistUri = uri, geoHash = (string?)null, includeNearby }, ct, allowAnonymous: true);
+        var artList = new List<Concert>();
+        var nearList = new List<Concert>();
+        string locName = "";
+        if (doc == null || !doc.RootElement.GetProperty("data").TryGetProperty("artistUnion", out var a))
+            return (artList, nearList, locName);
+
+        if (a.TryGetProperty("goods", out var g) && g.TryGetProperty("concerts", out var c))
+            ParseOverviewConcerts(c, artList);
+        if (a.TryGetProperty("concerts", out var ac))
+            ParseOverviewConcerts(ac, artList);
+        if (a.TryGetProperty("nearbyConcerts", out var nc) || (a.TryGetProperty("goods", out var g2) && g2.TryGetProperty("nearby", out nc)))
+        {
+            locName = Str(nc, "locationName");
+            ParseOverviewConcerts(nc, nearList);
+        }
+        return (artList, nearList, locName);
+    }
+
+    public async Task<List<(string ProviderName, string Url, bool SoldOut)>> GetConcertOffersAsync(string concertIdOrUri, CancellationToken ct = default)
+    {
+        var uri = ToUri("concert", concertIdOrUri);
+        using var doc = await QueryGraphQlAsync("concert", new { uri, authenticated = false }, ct, allowAnonymous: true);
+        var list = new List<(string ProviderName, string Url, bool SoldOut)>();
+        if (doc == null || !doc.RootElement.GetProperty("data").TryGetProperty("concert", out var c) ||
+            !c.TryGetProperty("offers", out var ofs) || !ofs.TryGetProperty("items", out var items))
+            return list;
+
+        foreach (var it in items.EnumerateArray())
+        {
+            var provider = Str(it, "providerName");
+            var url = Str(it, "url");
+            bool sold = string.Equals(Str(it, "availability"), "SOLD_OUT", StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(url)) list.Add((provider, url, sold));
+        }
+        return list.OrderBy(x => x.SoldOut ? 1 : 0).ToList();
+    }
+
+    public async Task<TrackCredits?> GetTrackCreditsAsync(string trackUriOrId, CancellationToken ct = default)
+    {
+        var uri = ToUri("track", trackUriOrId);
+        var id = uri.Replace("spotify:track:", "", StringComparison.Ordinal);
+
+        using var doc = await QueryGraphQlAsync("queryTrackCreditsGroupedModal",
+            new { trackUri = uri, contributorsLimit = 100, contributorsOffset = 0 }, ct, allowAnonymous: true);
+        if (doc != null && doc.RootElement.GetProperty("data").TryGetProperty("trackUnion", out var tu) &&
+            tu.TryGetProperty("creditsTrait", out var ctTrait))
+        {
+            var res = new TrackCredits { Provider = "spotify" };
+            if (ctTrait.TryGetProperty("contributors", out var contrib) && contrib.TryGetProperty("items", out var items))
+            {
+                foreach (var it in items.EnumerateArray())
+                {
+                    var name = Str(it, "name");
+                    if (string.IsNullOrEmpty(name)) continue;
+                    var role = Str(it, "role");
+                    var rg = it.TryGetProperty("roleGroup", out var rgObj) ? Str(rgObj, "name") : "";
+                    var aid = Str(it, "uri");
+                    if (string.IsNullOrEmpty(aid) && it.TryGetProperty("reference", out var rf))
+                        aid = !string.IsNullOrEmpty(Str(rf, "uri")) ? Str(rf, "uri") : Str(rf, "url");
+                    if (string.IsNullOrEmpty(aid)) aid = Str(it, "creatorUri");
+                    if (aid.Contains("open.spotify.com/artist/", StringComparison.OrdinalIgnoreCase))
+                        aid = "spotify:artist:" + aid.Split("artist/")[^1].Split('?', '/')[0];
+                    if (!aid.StartsWith("spotify:artist:", StringComparison.Ordinal)) aid = "";
+
+                    var entry = new CreditEntry { Name = name, ArtistId = aid, Roles = string.IsNullOrEmpty(role) ? [] : [role] };
+                    var lowerGroup = rg.ToLowerInvariant();
+                    var lowerRole = role.ToLowerInvariant();
+                    if (lowerGroup.Contains("perform") || lowerRole.Contains("vocal") || lowerRole.Contains("perform"))
+                        res.PerformerEntries.Add(entry);
+                    else if (lowerGroup.Contains("writ") || lowerRole.Contains("writer") || lowerRole.Contains("lyric") || lowerRole.Contains("compos"))
+                        res.WriterEntries.Add(entry);
+                    else if (lowerGroup.Contains("produc") || lowerRole.Contains("produc"))
+                        res.ProducerEntries.Add(entry);
+                    else if (lowerGroup.Contains("engineer") || lowerRole.Contains("mix") || lowerRole.Contains("master") || lowerRole.Contains("engineer"))
+                        res.EngineerEntries.Add(entry);
+                    else
+                        res.OtherEntries.Add(entry);
+                }
+            }
+            if (ctTrait.TryGetProperty("sources", out var srcs) && srcs.TryGetProperty("items", out var sItems))
+                foreach (var s in sItems.EnumerateArray())
+                {
+                    var nm = Str(s, "name");
+                    if (!string.IsNullOrEmpty(nm)) res.Sources.Add(nm);
+                }
+            if (res.PerformerEntries.Count + res.WriterEntries.Count + res.ProducerEntries.Count + res.EngineerEntries.Count + res.OtherEntries.Count > 0)
+                return res;
+        }
+
+        // Legacy spclient fallback
+        using var legacy = await SpClientAsync(HttpMethod.Get, $"{SpClientHost}/track-credits-view/v0/experimental/{Uri.EscapeDataString(id)}/credits", null, ct);
+        if (legacy == null) return null;
+        var outCr = new TrackCredits { Provider = "spotify" };
+        if (legacy.RootElement.TryGetProperty("roleCredits", out var rcArr) && rcArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var rc in rcArr.EnumerateArray())
+            {
+                var rTitle = Str(rc, "roleTitle").ToLowerInvariant();
+                if (!rc.TryGetProperty("artists", out var arts) || arts.ValueKind != JsonValueKind.Array) continue;
+                foreach (var ar in arts.EnumerateArray())
+                {
+                    var name = Str(ar, "name");
+                    if (string.IsNullOrEmpty(name)) continue;
+                    var uriA = Str(ar, "uri");
+                    var entry = new CreditEntry { Name = name, ArtistId = uriA.StartsWith("spotify:artist:", StringComparison.Ordinal) ? uriA : "", Roles = [Str(rc, "roleTitle")] };
+                    if (rTitle.Contains("perform")) outCr.PerformerEntries.Add(entry);
+                    else if (rTitle.Contains("writ")) outCr.WriterEntries.Add(entry);
+                    else if (rTitle.Contains("produc")) outCr.ProducerEntries.Add(entry);
+                    else outCr.OtherEntries.Add(entry);
+                }
+            }
+        }
+        if (legacy.RootElement.TryGetProperty("sourceNames", out var sn) && sn.ValueKind == JsonValueKind.Array)
+            foreach (var s in sn.EnumerateArray())
+                if (!string.IsNullOrEmpty(s.GetString())) outCr.Sources.Add(s.GetString()!);
+        return outCr;
     }
 
     public async Task<List<Shelf>> GetHomeAsync(CancellationToken ct = default)
@@ -916,6 +1298,7 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
         CollectSearchKind(s, "albumsV2", "Album", res);
         CollectSearchKind(s, "artists", "Artist", res);
         CollectSearchKind(s, "playlists", "Playlist", res);
+        if (s.TryGetProperty("users", out var us)) CollectUsers(us, res.Users);
         if (s.TryGetProperty("topResultsV2", out var top) && top.TryGetProperty("itemsV2", out var topItems) && topItems.GetArrayLength() > 0)
         {
             if (topItems[0].TryGetProperty("item", out var it) && it.TryGetProperty("data", out var td))
@@ -932,6 +1315,7 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
             "albums" => ("searchAlbums", "albumsV2", "Album"),
             "artists" => ("searchArtists", "artists", "Artist"),
             "playlists" => ("searchPlaylists", "playlists", "Playlist"),
+            "users" => ("searchUsers", "users", "User"),
             _ => ("searchTracks", "tracksV2", "Track")
         };
         var vars = new
@@ -1160,15 +1544,98 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
         return doc != null;
     }
 
-    public async Task<bool> AddToPlaylistAsync(string playlistUri, IEnumerable<string> trackUris)
+    public async Task<bool> AddToPlaylistAsync(string playlistUri, IEnumerable<string> trackUris) =>
+        await InsertIntoPlaylistAsync(playlistUri, trackUris.ToList(), "BOTTOM_OF_PLAYLIST", null);
+
+    public async Task<bool> InsertIntoPlaylistAsync(
+        string playlistUri, IReadOnlyList<string> trackUris, string moveType = "BOTTOM_OF_PLAYLIST", string? fromUid = null, CancellationToken ct = default)
     {
+        if (trackUris.Count == 0) return true;
         var vars = new
         {
             playlistUri = ToUri("playlist", playlistUri),
             playlistItemUris = trackUris.Select(u => ToUri("track", u)).ToArray(),
-            newPosition = new { moveType = "BOTTOM_OF_PLAYLIST", fromUid = (string?)null }
+            newPosition = new { moveType, fromUid }
         };
-        using var doc = await QueryGraphQlAsync("addToPlaylist", vars);
+        using var doc = await QueryGraphQlAsync("addToPlaylist", vars, ct);
+        return doc != null;
+    }
+
+    public async Task<bool> MoveItemsInPlaylistAsync(
+        string playlistUri, IReadOnlyList<string> uids, string moveType, string? fromUid, CancellationToken ct = default)
+    {
+        var clean = uids.Where(u => !string.IsNullOrEmpty(u)).ToArray();
+        if (clean.Length == 0) return false;
+        var vars = new
+        {
+            playlistUri = ToUri("playlist", playlistUri),
+            uids = clean,
+            newPosition = new { moveType, fromUid }
+        };
+        using var doc = await QueryGraphQlAsync("moveItemsInPlaylist", vars, ct);
+        return doc != null;
+    }
+
+    public async Task<string?> UploadPlaylistCoverAsync(string playlistUriOrId, byte[] jpegBytes, CancellationToken ct = default)
+    {
+        var tok = await session.GetValidAccessTokenAsync();
+        if (string.IsNullOrEmpty(tok) || jpegBytes.Length == 0) return null;
+        var id = playlistUriOrId.Replace("spotify:playlist:", "", StringComparison.Ordinal);
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://image-upload.spotify.com/v4/playlist")
+            {
+                Content = new ByteArrayContent(jpegBytes)
+            };
+            req.Content.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tok);
+            req.Headers.TryAddWithoutValidation("User-Agent", SpotifyHashRegistry.UserAgent);
+            req.Headers.TryAddWithoutValidation("Origin", "https://open.spotify.com");
+            req.Headers.TryAddWithoutValidation("Referer", "https://open.spotify.com/");
+
+            using var resp = await HttpHelper.NeutralClient.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            using var upDoc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            var uploadToken = Str(upDoc.RootElement, "uploadToken");
+            if (string.IsNullOrEmpty(uploadToken)) return null;
+
+            using var regDoc = await SpClientAsync(HttpMethod.Post,
+                $"{SpClientHost}/playlist/v2/playlist/{Uri.EscapeDataString(id)}/register-image",
+                new { uploadToken }, ct);
+            return regDoc != null ? Str(regDoc.RootElement, "picture") : null;
+        }
+        catch { return null; }
+    }
+
+    public async Task<bool> UpdatePlaylistDetailsAsync(
+        string playlistUriOrId, string? name, string? description, string? pictureBase64, bool removePicture, CancellationToken ct = default)
+    {
+        var id = playlistUriOrId.Replace("spotify:playlist:", "", StringComparison.Ordinal);
+        var values = new Dictionary<string, object>();
+        var noValue = new List<string>();
+        if (!string.IsNullOrWhiteSpace(name)) values["name"] = name.Trim();
+        if (!string.IsNullOrWhiteSpace(description)) values["description"] = description.Trim();
+        else if (description != null) noValue.Add("LIST_DESCRIPTION");
+
+        if (!string.IsNullOrEmpty(pictureBase64)) values["picture"] = pictureBase64;
+        else if (removePicture) noValue.Add("LIST_PICTURE");
+
+        var body = new
+        {
+            deltas = new[]
+            {
+                new
+                {
+                    ops = new[]
+                    {
+                        new { kind = "UPDATE_LIST_ATTRIBUTES", updateListAttributes = new { newAttributes = new { values, noValue } } }
+                    },
+                    info = new { source = new { client = "WEBPLAYER" } }
+                }
+            }
+        };
+        using var doc = await SpClientAsync(HttpMethod.Post, $"{SpClientHost}/playlist/v2/playlist/{Uri.EscapeDataString(id)}/changes", body, ct);
         return doc != null;
     }
 
@@ -1427,6 +1894,106 @@ public sealed class SpotifyApiClient(SpotifySessionService session)
             else if (typeName == "Artist") { var ar = ParseArtistObj(d); if (!string.IsNullOrEmpty(ar.Id)) res.Artists.Add(ar); }
             else if (typeName == "Playlist") { var pl = ParsePlaylistObj(d, ""); if (!string.IsNullOrEmpty(pl.Id)) res.Playlists.Add(pl); }
         }
+    }
+
+    private static void CollectUsers(JsonElement usersEl, List<Profile> outList)
+    {
+        if (!usersEl.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) return;
+        foreach (var it in items.EnumerateArray())
+        {
+            var inner = it.TryGetProperty("item", out var i2) && i2.ValueKind == JsonValueKind.Object ? i2 : it;
+            var d = inner.TryGetProperty("data", out var dt) && dt.ValueKind == JsonValueKind.Object ? dt : inner;
+            if (d.ValueKind != JsonValueKind.Object) continue;
+            var tn = Str(d, "__typename");
+            if (!string.IsNullOrEmpty(tn) && tn != "User") continue;
+            var uri = Str(d, "uri");
+            var uname = Str(d, "username");
+            if (string.IsNullOrEmpty(uname)) uname = Str(d, "id");
+            var name = !string.IsNullOrEmpty(Str(d, "displayName")) ? Str(d, "displayName") : Str(d, "name");
+            if (string.IsNullOrEmpty(name)) name = uname;
+            if (string.IsNullOrEmpty(uri) && !string.IsNullOrEmpty(uname)) uri = $"spotify:user:{uname}";
+            if (string.IsNullOrEmpty(uri)) continue;
+            outList.Add(new Profile
+            {
+                Id = uri,
+                Username = uname,
+                Name = name,
+                Images = d.TryGetProperty("avatar", out var av) ? ImagesFrom(av, "sources") : []
+            });
+        }
+    }
+
+    private static string ResolveSpotifyImageUrl(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        if (raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            return Https(raw);
+        if (raw.StartsWith("spotify:image:", StringComparison.Ordinal))
+            return "https://i.scdn.co/image/" + raw["spotify:image:".Length..];
+        if (raw.StartsWith("spotify:mosaic:", StringComparison.Ordinal))
+        {
+            var parts = raw["spotify:mosaic:".Length..].Split(':', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length > 0) return "https://mosaic.scdn.co/640/" + string.Concat(parts);
+        }
+        return raw;
+    }
+
+    private static void ParseOverviewConcerts(JsonElement parent, List<Concert> outList)
+    {
+        if (!parent.TryGetProperty("items", out var items) && !parent.TryGetProperty("concerts", out items)) return;
+        if (items.ValueKind != JsonValueKind.Array) return;
+        foreach (var it in items.EnumerateArray())
+        {
+            var d = it.TryGetProperty("data", out var dt) && dt.ValueKind == JsonValueKind.Object ? dt : it;
+            if (d.ValueKind != JsonValueKind.Object) continue;
+            var uri = Str(d, "uri");
+            if (!uri.StartsWith("spotify:concert:", StringComparison.Ordinal)) continue;
+            var loc = d.TryGetProperty("location", out var l) ? l : default;
+            var arts = new List<string>();
+            if (d.TryGetProperty("artists", out var ar) && ar.TryGetProperty("items", out var aItems))
+                foreach (var ai in aItems.EnumerateArray())
+                {
+                    var nm = ai.TryGetProperty("data", out var ad) && ad.TryGetProperty("profile", out var ap) ? Str(ap, "name") : "";
+                    if (!string.IsNullOrEmpty(nm)) arts.Add(nm);
+                }
+            var c = new Concert
+            {
+                Id = uri,
+                Title = Str(d, "title"),
+                StartsAt = Str(d, "startDateIsoString"),
+                City = loc.ValueKind == JsonValueKind.Object ? Str(loc, "city") : "",
+                Venue = loc.ValueKind == JsonValueKind.Object ? Str(loc, "name") : "",
+                Festival = d.TryGetProperty("festival", out var fv) && fv.ValueKind == JsonValueKind.True,
+                Artists = arts,
+                TicketUrl = $"https://open.spotify.com/concert/{uri["spotify:concert:".Length..]}"
+            };
+            if (outList.All(x => x.Id != c.Id)) outList.Add(c);
+        }
+        outList.Sort((a, b) => string.CompareOrdinal(a.StartsAt, b.StartsAt));
+    }
+
+    private static void ParsePreRelease(JsonElement d, string fallbackArtistId, string fallbackArtistName, List<UpcomingRelease> outList)
+    {
+        if (d.ValueKind != JsonValueKind.Object || Str(d, "__typename") != "Album") return;
+        var uri = Str(d, "uri");
+        var name = Str(d, "name");
+        if (string.IsNullOrEmpty(name)) return;
+        var date = d.TryGetProperty("preReleaseEndDateTime", out var pd) ? Str(pd, "isoString") : "";
+        var imgs = d.TryGetProperty("coverArt", out var ca) ? ImagesFrom(ca, "sources") : [];
+        if (outList.All(x => x.Id != uri && x.Title != name))
+            outList.Add(new UpcomingRelease { Id = uri, Title = name, ArtistName = fallbackArtistName, ReleaseDate = date, Images = imgs });
+    }
+
+    private static void ParseLegacyPreRelease(JsonElement pr, string fallbackArtistName, List<UpcomingRelease> outList)
+    {
+        if (pr.ValueKind != JsonValueKind.Object) return;
+        var uri = Str(pr, "uri");
+        var date = pr.TryGetProperty("releaseDate", out var rd) ? Str(rd, "isoString") : "";
+        if (!pr.TryGetProperty("preReleaseContent", out var c)) return;
+        var name = Str(c, "name");
+        if (string.IsNullOrEmpty(name)) return;
+        var imgs = c.TryGetProperty("coverArt", out var ca) ? ImagesFrom(ca, "sources") : [];
+        outList.Add(new UpcomingRelease { Id = uri, Title = name, ArtistName = fallbackArtistName, ReleaseDate = date, Images = imgs });
     }
 
     public static string Base62ToGidHex(string base62)

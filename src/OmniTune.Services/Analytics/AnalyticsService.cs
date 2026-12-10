@@ -218,6 +218,7 @@ public sealed class AnalyticsService
                 CoverUrl = MediaImage.Pick(track.Album.Images, 250)?.Url ?? "",
                 StartedAtUnix = startedAtUnix,
                 PlayedMs = playedMs,
+                DurationMs = (int)Math.Clamp(_curDurationMs, 0, int.MaxValue),
                 Source = "omnitune"
             });
         }
@@ -416,27 +417,8 @@ public sealed class AnalyticsService
 
     public void SaveRuleLists() => SafeStorage.WriteJson(AppPaths.RuleListsFile, RuleLists);
 
-    public static List<Track> SmartReorderHarmonic(List<Track> tracks)
-    {
-        if (tracks.Count <= 2) return [.. tracks];
-        var remaining = tracks.ToList();
-        var ordered = new List<Track> { remaining[0] };
-        remaining.RemoveAt(0);
-        while (remaining.Count > 0)
-        {
-            var cur = ordered[^1];
-            var curBpm = cur.Bpm ?? 120;
-            var best = remaining.OrderBy(cand =>
-            {
-                double bpmDiff = Math.Abs((cand.Bpm ?? 120) - curBpm);
-                double keyPenalty = (cur.CamelotKey == cand.CamelotKey && !string.IsNullOrEmpty(cur.CamelotKey)) ? -15 : 0;
-                return bpmDiff + keyPenalty;
-            }).First();
-            ordered.Add(best);
-            remaining.Remove(best);
-        }
-        return ordered;
-    }
+    public static List<Track> SmartReorderHarmonic(List<Track> tracks) =>
+        SmartOrderService.Reorder(tracks);
 
     // ---- Imports: Spotify JSON/ZIP + Last.fm / ListenBrainz API & exports ----
     public int ImportSpotifyHistoryJson(string path) => ImportSpotifyHistoryFiles([path]).Added;

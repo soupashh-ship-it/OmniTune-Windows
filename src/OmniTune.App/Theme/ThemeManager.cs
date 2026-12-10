@@ -27,6 +27,7 @@ public sealed class ThemeManager
     private AccentSet _animFrom = new();
     private AccentSet _animTarget = new();
     private RgbaColor? _requestedAccent;
+    private ThemePalette? _previewOverride;
     private double _fadeStartMs;
     private Func<double, bool>? _fadeFrameCb;
 
@@ -67,20 +68,40 @@ public sealed class ThemeManager
         AllThemes = ThemeLoader.LoadAllThemes(AppPaths.AssetsDir, AppPaths.ThemesDir);
     }
 
+    public void StartPreview(ThemePalette preview, bool animateAccent = false)
+    {
+        _previewOverride = preview;
+        ApplyCurrentSettings(animateAccent);
+    }
+
+    public void EndPreview(bool animateAccent = true)
+    {
+        if (_previewOverride == null) return;
+        _previewOverride = null;
+        ApplyCurrentSettings(animateAccent);
+    }
+
     public void ApplyCurrentSettings(bool animateAccent = true)
     {
         var s = AppSettings.Current;
-        bool useLight = s.Theme switch
+        if (_previewOverride != null)
         {
-            OmniTune.Core.ThemeMode.Light => true,
-            OmniTune.Core.ThemeMode.Dark => false,
-            _ => IsWindowsLightMode()
-        };
+            CurrentPalette = _previewOverride;
+        }
+        else
+        {
+            bool useLight = s.Theme switch
+            {
+                OmniTune.Core.ThemeMode.Light => true,
+                OmniTune.Core.ThemeMode.Dark => false,
+                _ => IsWindowsLightMode()
+            };
 
-        var id = useLight ? s.ThemeLight : s.ThemeDark;
-        CurrentPalette = AllThemes.FirstOrDefault(t => t.Id == id)
-            ?? AllThemes.FirstOrDefault(t => t.IsLight == useLight)
-            ?? AllThemes.First();
+            var id = useLight ? s.ThemeLight : s.ThemeDark;
+            CurrentPalette = AllThemes.FirstOrDefault(t => t.Id == id)
+                ?? AllThemes.FirstOrDefault(t => t.IsLight == useLight)
+                ?? AllThemes.First();
+        }
 
         CornerRadiusSurface = s.CornerStyle switch
         {

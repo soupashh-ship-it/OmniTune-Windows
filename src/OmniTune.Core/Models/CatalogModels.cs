@@ -123,6 +123,7 @@ public sealed class Artist
     public long ListenCount { get; set; }
     public string Bio { get; set; } = "";
     public long MonthlyListeners { get; set; }
+    public bool IsVerified { get; set; }
 }
 
 public sealed class Album
@@ -290,10 +291,13 @@ public sealed class RadioStation
 public sealed class Profile
 {
     public string Id { get; set; } = "";
+    public string Username { get; set; } = "";
     public string Name { get; set; } = "";
     public List<MediaImage> Images { get; set; } = [];
     public long Followers { get; set; } = -1;
+    public long Following { get; set; } = -1;
     public int PublicPlaylists { get; set; } = -1;
+    public bool IsVerified { get; set; }
 }
 
 public enum CardKind { Track, Album, Artist, Playlist, Podcast, Radio }
@@ -366,13 +370,25 @@ public sealed class ArtistPageData
     public List<Album> Other { get; set; } = [];
     public List<Artist> Similar { get; set; } = [];
     public List<Album> Popular { get; set; } = [];
+    public List<Album> Compilations { get; set; } = [];
     public List<Album> AppearsOn { get; set; } = [];
+    public Album? LatestRelease { get; set; }
     public ArtistPick? Pick { get; set; }
     public List<ArtistLink> Links { get; set; } = [];
     public List<CityListeners> TopCities { get; set; } = [];
     public List<Concert> Concerts { get; set; } = [];
     public List<UpcomingRelease> Upcoming { get; set; } = [];
     public List<CardItem> FeaturedPlaylists { get; set; } = [];
+    public List<MediaImage> HeaderImage { get; set; } = [];
+    public List<MediaImage> Gallery { get; set; } = [];
+    public List<string> MbGenres { get; set; } = [];
+    public int WorldRank { get; set; }
+    public long Followers { get; set; }
+    public bool Verified { get; set; }
+    public int TotalAlbums { get; set; }
+    public int TotalSingles { get; set; }
+    public int TotalCompilations { get; set; }
+    public int TotalAppearsOn { get; set; }
     public string RadioPlaylistId { get; set; } = "";
     public string RadioVideoId { get; set; } = "";
     public string Subscribers { get; set; } = "";
@@ -383,14 +399,69 @@ public sealed class ArtistPageData
     public string SongsPlaylistId { get; set; } = "";
 }
 
+public sealed class CreditEntry
+{
+    public string Name { get; set; } = "";
+    public string ArtistId { get; set; } = "";
+    public List<string> Roles { get; set; } = [];
+}
+
 public sealed class TrackCredits
 {
     public string Title { get; set; } = "";
+    public string Provider { get; set; } = "";
     public List<string> Performers { get; set; } = [];
     public List<string> Writers { get; set; } = [];
     public List<string> Producers { get; set; } = [];
+    public List<CreditEntry> PerformerEntries { get; set; } = [];
+    public List<CreditEntry> WriterEntries { get; set; } = [];
+    public List<CreditEntry> ProducerEntries { get; set; } = [];
+    public List<CreditEntry> EngineerEntries { get; set; } = [];
+    public List<CreditEntry> OtherEntries { get; set; } = [];
+    public List<string> Sources { get; set; } = [];
     public string Label { get; set; } = "";
     public string Copyright { get; set; } = "";
+}
+
+public enum SongRelationKind
+{
+    Samples,
+    SampledIn,
+    Interpolates,
+    InterpolatedBy,
+    CoverOf,
+    CoveredBy,
+    RemixOf,
+    RemixedBy,
+    LiveVersionOf,
+    PerformedLiveAs
+}
+
+public sealed class RelatedSong
+{
+    public string Title { get; set; } = "";
+    public string Artist { get; set; } = "";
+    public string MainArtist { get; set; } = "";
+    public string ImageUrl { get; set; } = "";
+    public int Year { get; set; }
+    public string Url { get; set; } = "";
+}
+
+public sealed class SongRelationGroup
+{
+    public SongRelationKind Kind { get; set; }
+    public string Label { get; set; } = "";
+    public List<RelatedSong> Songs { get; set; } = [];
+}
+
+public sealed class SongInfoData
+{
+    public string Source { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Artist { get; set; } = "";
+    public string Url { get; set; } = "";
+    public string Description { get; set; } = "";
+    public List<SongRelationGroup> Relations { get; set; } = [];
 }
 
 public enum LyricVoice
@@ -483,10 +554,16 @@ public sealed class NamedQueue
 
 public sealed class SmartRule
 {
-    public string Field { get; set; } = "plays"; // "plays", "bpm", "key", "liked", "genre", "year", "artist", "duration", "explicit", "downloaded"
-    public string Operator { get; set; } = "lt"; // "eq", "neq", "gt", "lt", "between", "contains", "is"
+    public string Field { get; set; } = "plays";
+    public string Operator { get; set; } = "lt";
     public string Value1 { get; set; } = "10";
     public string Value2 { get; set; } = "";
+}
+
+public sealed class SmartRuleGroup
+{
+    public bool MatchAny { get; set; }
+    public List<SmartRule> Rules { get; set; } = [];
 }
 
 public sealed class SmartRuleList
@@ -495,9 +572,87 @@ public sealed class SmartRuleList
     public string Name { get; set; } = "New Rule Playlist";
     public bool MatchAll { get; set; } = true;
     public int Limit { get; set; } = 100;
-    public string SortBy { get; set; } = "recent";
-    public List<string> Sources { get; set; } = ["liked", "library", "local"];
+    public string LimitKind { get; set; } = "songs"; // none | songs | minutes
+    public string SortBy { get; set; } = "addedAt";
+    public bool Descending { get; set; } = true;
+    public List<string> Sources { get; set; } = ["liked", "playlists", "albums", "local", "downloads", "history"];
     public List<SmartRule> Rules { get; set; } = [];
+    public List<SmartRuleGroup> Groups { get; set; } = [];
+    public long CreatedUnix { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    public long UpdatedUnix { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    public int LastCount { get; set; }
+    public long LastMs { get; set; }
+    public List<string> LastCovers { get; set; } = [];
+    public bool LastComplete { get; set; } = true;
+}
+
+public enum SmartMixKind
+{
+    Month,
+    Best,
+    Rediscover,
+    Discoveries,
+    Forgotten,
+    Mix,
+    Year
+}
+
+public sealed class SmartMix
+{
+    public string Id { get; set; } = "";
+    public SmartMixKind Kind { get; set; }
+    public int Number { get; set; }
+    public string Name { get; set; } = "";
+    public string Subtitle { get; set; } = "";
+    public List<Track> Tracks { get; set; } = [];
+    public List<bool> FreshFlags { get; set; } = [];
+    public List<string> Artists { get; set; } = [];
+    public string SeedTrackId { get; set; } = "";
+    public string SeedArtistId { get; set; } = "";
+    public int Streams { get; set; }
+    public int Day { get; set; }
+}
+
+public enum StationSeedKind
+{
+    Artist,
+    Track,
+    Tag,
+    Mood
+}
+
+public sealed class StationSeed
+{
+    public StationSeedKind Kind { get; set; } = StationSeedKind.Artist;
+    public string Id { get; set; } = "";
+    public string Mbid { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string ArtistName { get; set; } = "";
+    public string ImageUrl { get; set; } = "";
+}
+
+public sealed class CustomStation
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    public string Name { get; set; } = "";
+    public List<StationSeed> Seeds { get; set; } = [];
+    public double Discovery { get; set; } = 0.45;
+    public int EraFrom { get; set; }
+    public int EraTo { get; set; }
+    public long CreatedUnix { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    public long UpdatedUnix { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    public List<string> Covers { get; set; } = [];
+}
+
+public sealed class SnoozeEntry
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string ArtistLine { get; set; } = "";
+    public string FirstArtist { get; set; } = "";
+    public int DurationMs { get; set; }
+    public long SnoozedAtUnix { get; set; }
+    public long UntilUnix { get; set; }
 }
 
 public sealed class ListeningEvent
@@ -511,6 +666,7 @@ public sealed class ListeningEvent
     public string CoverUrl { get; set; } = "";
     public long StartedAtUnix { get; set; }
     public long PlayedMs { get; set; }
+    public int DurationMs { get; set; }
     public string Source { get; set; } = "omnitune";
 }
 
@@ -525,6 +681,10 @@ public sealed class YouTubeMatch
     public string SourceProvider { get; set; } = "YouTube"; // YouTube | Piped | Invidious | SoundCloud
     public bool UserPinned { get; set; }
     public float? LoudnessDb { get; set; }
+    public int Itag { get; set; }
+    public string Codec { get; set; } = "";
+    public int BitrateKbps { get; set; }
+    public long ContentLength { get; set; }
 }
 
 public sealed class MoodTile

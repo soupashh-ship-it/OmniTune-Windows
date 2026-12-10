@@ -132,6 +132,81 @@ public sealed class LocalLibraryService
         OnChanged?.Invoke();
     }
 
+    public void UpdateLocalPlaylistDetails(string playlistId, string name, string description, byte[]? coverJpegBytes, bool removeCover)
+    {
+        var pl = LocalPlaylists.FirstOrDefault(p => p.Id == playlistId);
+        if (pl == null) return;
+        if (!string.IsNullOrWhiteSpace(name)) pl.Name = name.Trim();
+        pl.Description = description?.Trim() ?? "";
+
+        if (removeCover || coverJpegBytes is { Length: > 0 })
+        {
+            foreach (var img in pl.Images)
+            {
+                if (!string.IsNullOrEmpty(img.Url) && img.Url.StartsWith(AppPaths.PlaylistCoversDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { if (File.Exists(img.Url)) File.Delete(img.Url); } catch { }
+                }
+            }
+            pl.Images = [];
+        }
+
+        if (coverJpegBytes is { Length: > 0 })
+        {
+            Directory.CreateDirectory(AppPaths.PlaylistCoversDir);
+            var safeId = new string(playlistId.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray());
+            var fileName = $"{safeId}-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.jpg";
+            var coverPath = Path.Combine(AppPaths.PlaylistCoversDir, fileName);
+            File.WriteAllBytes(coverPath, coverJpegBytes);
+            pl.Images = [new MediaImage { Url = coverPath, Width = 640, Height = 640 }];
+        }
+
+        SavePlaylists();
+        OnChanged?.Invoke();
+    }
+
+    public void ReorderLocalPlaylist(string playlistId, IReadOnlyList<Track> newOrder)
+    {
+        var pl = LocalPlaylists.FirstOrDefault(p => p.Id == playlistId);
+        if (pl == null) return;
+        pl.Tracks = newOrder.Select(t => t.Clone()).ToList();
+        pl.TotalTracks = pl.Tracks.Count;
+        SavePlaylists();
+        OnChanged?.Invoke();
+    }
+
+    public List<(int Index, Track Track)> RemoveTracksFromLocalPlaylist(string playlistId, IReadOnlyList<int> indices)
+    {
+        var pl = LocalPlaylists.FirstOrDefault(p => p.Id == playlistId);
+        var removed = new List<(int Index, Track Track)>();
+        if (pl == null || indices.Count == 0) return removed;
+
+        foreach (int idx in indices.Distinct().Where(i => i >= 0 && i < pl.Tracks.Count).OrderByDescending(i => i))
+        {
+            removed.Add((idx, pl.Tracks[idx].Clone()));
+            pl.Tracks.RemoveAt(idx);
+        }
+        removed.Reverse();
+        pl.TotalTracks = pl.Tracks.Count;
+        SavePlaylists();
+        OnChanged?.Invoke();
+        return removed;
+    }
+
+    public void ReinsertTracksLocalPlaylist(string playlistId, IReadOnlyList<(int Index, Track Track)> items)
+    {
+        var pl = LocalPlaylists.FirstOrDefault(p => p.Id == playlistId);
+        if (pl == null || items.Count == 0) return;
+        foreach (var (idx, tr) in items.OrderBy(x => x.Index))
+        {
+            int target = Math.Clamp(idx, 0, pl.Tracks.Count);
+            pl.Tracks.Insert(target, tr.Clone());
+        }
+        pl.TotalTracks = pl.Tracks.Count;
+        SavePlaylists();
+        OnChanged?.Invoke();
+    }
+
     public void SavePlaylists() => SafeStorage.WriteJson(_localPlaylistsFile, LocalPlaylists);
 
     public void AddFolder(string folder)

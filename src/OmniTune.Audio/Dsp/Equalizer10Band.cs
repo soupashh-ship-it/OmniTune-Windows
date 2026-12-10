@@ -79,22 +79,66 @@ public sealed class BiquadFilter
         _a2 = (1.0 - alpha) / a0;
     }
 
-    public void ProcessStereo(Span<float> interleaved)
+    public void SetLowPass(double sampleRate, double freq, double q = 0.7071)
+    {
+        if (freq <= 0 || freq >= sampleRate * 0.49)
+        {
+            _b0 = 1; _b1 = 0; _b2 = 0; _a1 = 0; _a2 = 0;
+            return;
+        }
+        double w0 = 2.0 * Math.PI * freq / sampleRate;
+        double cosW0 = Math.Cos(w0);
+        double alpha = Math.Sin(w0) / (2.0 * q);
+        double a0 = 1.0 + alpha;
+
+        _b0 = ((1.0 - cosW0) * 0.5) / a0;
+        _b1 = (1.0 - cosW0) / a0;
+        _b2 = ((1.0 - cosW0) * 0.5) / a0;
+        _a1 = (-2.0 * cosW0) / a0;
+        _a2 = (1.0 - alpha) / a0;
+    }
+
+    public double EvaluateMagnitudeSquared(double freq, double sampleRate)
+    {
+        if (_b0 == 1 && _b1 == 0 && _b2 == 0 && _a1 == 0 && _a2 == 0) return 1.0;
+        double w = 2.0 * Math.PI * freq / Math.Max(8000.0, sampleRate);
+        double c1 = Math.Cos(w), s1 = Math.Sin(w);
+        double c2 = Math.Cos(2.0 * w), s2 = Math.Sin(2.0 * w);
+        double numR = _b0 + _b1 * c1 + _b2 * c2;
+        double numI = -(_b1 * s1 + _b2 * s2);
+        double denR = 1.0 + _a1 * c1 + _a2 * c2;
+        double denI = -(_a1 * s1 + _a2 * s2);
+        double denMag = denR * denR + denI * denI;
+        return denMag > 1e-30 ? (numR * numR + numI * numI) / denMag : 1.0;
+    }
+
+    public void ProcessStereo(Span<float> interleaved, char channel = 'A')
     {
         if (_b0 == 1 && _b1 == 0 && _b2 == 0 && _a1 == 0 && _a2 == 0) return;
+        bool doL = channel != 'R';
+        bool doR = channel != 'L';
         for (int i = 0; i + 1 < interleaved.Length; i += 2)
         {
-            double xL = interleaved[i];
-            double yL = _b0 * xL + _z1L;
-            _z1L = _b1 * xL - _a1 * yL + _z2L;
-            _z2L = _b2 * xL - _a2 * yL;
-            interleaved[i] = (float)yL;
-
-            double xR = interleaved[i + 1];
-            double yR = _b0 * xR + _z1R;
-            _z1R = _b1 * xR - _a1 * yR + _z2R;
-            _z2R = _b2 * xR - _a2 * yR;
-            interleaved[i + 1] = (float)yR;
+            if (doL)
+            {
+                double xL = interleaved[i];
+                double yL = _b0 * xL + _z1L;
+                _z1L = _b1 * xL - _a1 * yL + _z2L;
+                _z2L = _b2 * xL - _a2 * yL;
+                if (Math.Abs(_z1L) < 1e-20) _z1L = 0;
+                if (Math.Abs(_z2L) < 1e-20) _z2L = 0;
+                interleaved[i] = (float)yL;
+            }
+            if (doR)
+            {
+                double xR = interleaved[i + 1];
+                double yR = _b0 * xR + _z1R;
+                _z1R = _b1 * xR - _a1 * yR + _z2R;
+                _z2R = _b2 * xR - _a2 * yR;
+                if (Math.Abs(_z1R) < 1e-20) _z1R = 0;
+                if (Math.Abs(_z2R) < 1e-20) _z2R = 0;
+                interleaved[i + 1] = (float)yR;
+            }
         }
     }
 
@@ -133,24 +177,61 @@ public sealed class Equalizer10Band
 
     private readonly BiquadFilter[] _filters = new BiquadFilter[10];
     private float _preampGain = 1.0f;
+    private double _autoHeadroomDb;
     private int _sampleRate = 48000;
     private bool _enabled;
+
+    public double AutoHeadroomDb => _autoHeadroomDb;
 
     public Equalizer10Band()
     {
         for (int i = 0; i < 10; i++) _filters[i] = new BiquadFilter();
     }
 
+    public static double ComputeHeadroomDb(IReadOnlyList<float> gainsDb, int sampleRate = 48000)
+    {
+        var temp = new BiquadFilter[10];
+        for (int i = 0; i < 10; i++)
+        {
+            temp[i] = new BiquadFilter();
+            double g = i < gainsDb.Count ? Math.Clamp(gainsDb[i], -12f, 12f) : 0;
+            temp[i].SetPeakingEq(sampleRate, BandsHz[i], 1.41, g);
+        }
+
+        double maxDb = 0.0;
+        // 1/12-octave sweep from 20 Hz to 20 kHz (~120 points) matching ShadeTube eqHeadroomDb()
+        for (double f = 20.0; f <= 20000.0; f *= Math.Pow(2.0, 1.0 / 12.0))
+        {
+            double magSq = 1.0;
+            for (int i = 0; i < 10; i++)
+                magSq *= temp[i].EvaluateMagnitudeSquared(f, sampleRate);
+            double db = 10.0 * Math.Log10(Math.Max(1e-12, magSq));
+            if (db > maxDb) maxDb = db;
+        }
+        return -maxDb;
+    }
+
+    public double EvaluateResponseDb(double freqHz, float userPreampDb, bool autoHeadroom = true)
+    {
+        double magSq = 1.0;
+        for (int i = 0; i < 10; i++)
+            magSq *= _filters[i].EvaluateMagnitudeSquared(freqHz, _sampleRate);
+        double db = 10.0 * Math.Log10(Math.Max(1e-12, magSq));
+        return db + Math.Clamp(userPreampDb, -15f, 15f) + (autoHeadroom ? _autoHeadroomDb : 0.0);
+    }
+
     public void Configure(bool enabled, IReadOnlyList<float> gainsDb, float preampDb, int sampleRate)
     {
         _enabled = enabled;
         _sampleRate = Math.Max(8000, sampleRate);
-        _preampGain = (float)Math.Pow(10.0, Math.Clamp(preampDb, -15f, 15f) / 20.0);
         for (int i = 0; i < 10; i++)
         {
             double g = i < gainsDb.Count ? Math.Clamp(gainsDb[i], -12f, 12f) : 0;
             _filters[i].SetPeakingEq(_sampleRate, BandsHz[i], 1.41, g);
         }
+        _autoHeadroomDb = ComputeHeadroomDb(gainsDb, _sampleRate);
+        double totalPreamp = Math.Clamp(preampDb, -15f, 15f) + _autoHeadroomDb;
+        _preampGain = (float)Math.Pow(10.0, totalPreamp / 20.0);
     }
 
     public void Process(Span<float> interleavedStereo)

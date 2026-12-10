@@ -28,7 +28,7 @@
 
                 <!-- Bottom Metadata -->
                 <StackPanel VerticalAlignment="Bottom" Margin="40,0,24,26" IsHitTestVisible="False">
-                    <TextBlock x:Name="TxtVersionMeta" Text="VERSION 0.1.5" FontSize="10.5" Foreground="#686A72"/>
+                    <TextBlock x:Name="TxtVersionMeta" Text="VERSION 0.2.0" FontSize="10.5" Foreground="#686A72"/>
                     <TextBlock x:Name="TxtSizeMeta" Text="WINDOWS · X64 · 0.0 MB" FontSize="10.5" Foreground="#686A72" Margin="0,4,0,0"/>
                 </StackPanel>
             </Grid>

@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using OmniTune.Audio.Radio;
 using OmniTune.Core;
 using OmniTune.Core.Models;
 using OmniTune.Core.Storage;
@@ -223,14 +225,29 @@ public sealed class AltSourceClient
         return list;
     }
 
+    private static readonly HttpClient NoRedirectClient = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+        ConnectTimeout = TimeSpan.FromSeconds(8)
+    })
+    { Timeout = TimeSpan.FromSeconds(15) };
+
+    public static async Task<bool> AcceptableStreamUrlAsync(string rawUrl, CancellationToken ct = default)
+    {
+        var (ok, _, _) = await PublicHostGuard.ValidateUrlAsync(rawUrl, ct);
+        return ok;
+    }
+
     private async Task<AltStreamResult?> TryPipedStreamAsync(string host, string videoId, AudioQuality quality, CancellationToken ct)
     {
+        if (!await AcceptableStreamUrlAsync(host, ct)) return null;
         var json = await HttpHelper.NeutralClient.GetStringAsync($"{host}/streams/{videoId}", ct);
         using var doc = JsonDocument.Parse(json);
         if (doc.RootElement.TryGetProperty("error", out _)) return null;
         if (!doc.RootElement.TryGetProperty("audioStreams", out var arr)) return null;
 
-        var candidates = new List<(string Url, string Mime, int Bitrate, long Len)>();
+        var candidates = new List<(string Url, string Mime, int Bitrate, long Len, bool IsMuxed)>();
         foreach (var el in arr.EnumerateArray())
         {
             var url = el.TryGetProperty("url", out var u) ? u.GetString() : null;
@@ -238,79 +255,170 @@ public sealed class AltSourceClient
             if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
                 url = host + (url.StartsWith('/') ? url : "/" + url);
             var mime = el.TryGetProperty("mimeType", out var mp) ? (mp.GetString() ?? "audio/mp4") : "audio/mp4";
+            if (!mime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (el.TryGetProperty("audioTrackType", out var att) && (att.GetString() ?? "").Contains("DUB", StringComparison.OrdinalIgnoreCase))
+                continue;
+            int itag = el.TryGetProperty("itag", out var ip) && ip.ValueKind == JsonValueKind.Number ? ip.GetInt32() : 0;
+            bool videoOnly = el.TryGetProperty("videoOnly", out var vo) && vo.ValueKind == JsonValueKind.True;
+            if (videoOnly) continue;
+
             int br = el.TryGetProperty("bitrate", out var bp) && bp.ValueKind == JsonValueKind.Number ? bp.GetInt32() : 0;
             long cl = el.TryGetProperty("contentLength", out var cp) && cp.ValueKind == JsonValueKind.Number ? cp.GetInt64() : 0;
-            candidates.Add((url, mime, br, cl));
+            candidates.Add((url, mime, br, cl, itag == 18));
         }
 
-        var mp4 = candidates.Where(c => c.Mime.Contains("mp4", StringComparison.OrdinalIgnoreCase)).ToList();
-        var pool = mp4.Count > 0 ? mp4 : candidates;
+        var pure = candidates.Where(c => !c.IsMuxed).ToList();
+        var pool = pure.Count > 0 ? pure : candidates;
         if (pool.Count == 0) return null;
 
         var pick = quality == AudioQuality.High
             ? pool.OrderByDescending(c => c.Bitrate).First()
-            : pool.Where(c => c.Bitrate <= 140000).OrderByDescending(c => c.Bitrate).FirstOrDefault();
+            : pool.Where(c => c.Bitrate <= 160000).OrderByDescending(c => c.Bitrate).FirstOrDefault();
         if (string.IsNullOrEmpty(pick.Url)) pick = pool.OrderBy(c => c.Bitrate).First();
 
-        if (!await ProbeContainerRangeAsync(pick.Url, pick.Mime, ct)) return null;
-        return new AltStreamResult(pick.Url, pick.Mime.Contains("webm", StringComparison.OrdinalIgnoreCase) ? "audio/webm" : "audio/mp4",
-            pick.Bitrate, pick.Len, $"piped {new Uri(host).Host}");
+        var probed = await ProbeWithDirectProxyFlipAsync(host, pick.Url, pick.Mime, pick.Len, ct);
+        if (probed == null) return null;
+        return new AltStreamResult(probed.Value.Url, pick.Mime.Contains("webm", StringComparison.OrdinalIgnoreCase) ? "audio/webm" : "audio/mp4",
+            pick.Bitrate, probed.Value.ContentLength, $"piped {new Uri(host).Host}");
     }
 
     private async Task<AltStreamResult?> TryInvidiousStreamAsync(string host, string videoId, AudioQuality quality, CancellationToken ct)
     {
+        if (!await AcceptableStreamUrlAsync(host, ct)) return null;
         var json = await HttpHelper.NeutralClient.GetStringAsync($"{host}/api/v1/videos/{videoId}?local=true", ct);
         using var doc = JsonDocument.Parse(json);
         if (!doc.RootElement.TryGetProperty("adaptiveFormats", out var arr)) return null;
 
-        var candidates = new List<(string Url, string Mime, int Bitrate, long Len)>();
+        var candidates = new List<(string Url, string Mime, int Bitrate, long Len, bool IsMuxed)>();
         foreach (var el in arr.EnumerateArray())
         {
             var url = el.TryGetProperty("url", out var u) ? u.GetString() : null;
             if (string.IsNullOrEmpty(url)) continue;
             if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
                 url = host + (url.StartsWith('/') ? url : "/" + url);
+            if (url.Contains("acont=dubbed", StringComparison.OrdinalIgnoreCase)) continue;
+            if (el.TryGetProperty("audioTrack", out var at) && at.TryGetProperty("isDefault", out var def) && def.ValueKind == JsonValueKind.False)
+                continue;
+
             var mime = el.TryGetProperty("type", out var tp) ? (tp.GetString() ?? "") : "";
             if (!mime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)) continue;
             int br = el.TryGetProperty("bitrate", out var bp) && int.TryParse(bp.ToString(), out var b) ? b : 0;
             long cl = el.TryGetProperty("clen", out var cp) && long.TryParse(cp.ToString(), out var c) ? c : 0;
-            candidates.Add((url, mime, br, cl));
+            int itag = el.TryGetProperty("itag", out var ip) && int.TryParse(ip.ToString(), out int it) ? it : 0;
+            candidates.Add((url, mime, br, cl, itag == 18));
         }
 
-        var mp4 = candidates.Where(c => c.Mime.Contains("mp4", StringComparison.OrdinalIgnoreCase)).ToList();
-        var pool = mp4.Count > 0 ? mp4 : candidates;
+        var pure = candidates.Where(c => !c.IsMuxed).ToList();
+        var pool = pure.Count > 0 ? pure : candidates;
         if (pool.Count == 0) return null;
 
         var pick = quality == AudioQuality.High
             ? pool.OrderByDescending(c => c.Bitrate).First()
-            : pool.Where(c => c.Bitrate <= 140000).OrderByDescending(c => c.Bitrate).FirstOrDefault();
+            : pool.Where(c => c.Bitrate <= 160000).OrderByDescending(c => c.Bitrate).FirstOrDefault();
         if (string.IsNullOrEmpty(pick.Url)) pick = pool.OrderBy(c => c.Bitrate).First();
 
-        if (!await ProbeContainerRangeAsync(pick.Url, pick.Mime, ct)) return null;
-        return new AltStreamResult(pick.Url, pick.Mime.Contains("webm", StringComparison.OrdinalIgnoreCase) ? "audio/webm" : "audio/mp4",
-            pick.Bitrate, pick.Len, $"invidious {new Uri(host).Host}");
+        var probed = await ProbeWithDirectProxyFlipAsync(host, pick.Url, pick.Mime, pick.Len, ct);
+        if (probed == null) return null;
+        return new AltStreamResult(probed.Value.Url, pick.Mime.Contains("webm", StringComparison.OrdinalIgnoreCase) ? "audio/webm" : "audio/mp4",
+            pick.Bitrate, probed.Value.ContentLength, $"invidious {new Uri(host).Host}");
     }
 
-    public static async Task<bool> ProbeContainerRangeAsync(string url, string expectedMime, CancellationToken ct)
+    public static async Task<(string Url, long ContentLength)?> ProbeWithDirectProxyFlipAsync(
+        string instanceHost, string candidateUrl, string expectedMime, long knownLength, CancellationToken ct)
+    {
+        var variants = new List<string> { candidateUrl };
+        if (BuildDirectOrProxiedFlip(instanceHost, candidateUrl) is { } alt)
+            variants.Add(alt);
+
+        foreach (var variant in variants)
+        {
+            var (ok, len) = await ProbeContainerRangeStrictAsync(variant, expectedMime, ct);
+            if (ok) return (variant, len > 0 ? len : knownLength);
+        }
+        return null;
+    }
+
+    public static string? BuildDirectOrProxiedFlip(string instanceHost, string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return null;
+        if (!Uri.TryCreate(instanceHost, UriKind.Absolute, out var inst)) return null;
+
+        bool isProxied = u.Host.Equals(inst.Host, StringComparison.OrdinalIgnoreCase) &&
+                         u.AbsolutePath.Contains("videoplayback", StringComparison.OrdinalIgnoreCase);
+        if (isProxied)
+        {
+            var hm = Regex.Match(u.Query, @"[?&]host=([^&]+)");
+            if (hm.Success)
+            {
+                string directHost = Uri.UnescapeDataString(hm.Groups[1].Value);
+                string cleanQ = Regex.Replace(u.Query, @"([?&])host=[^&]+&?", "$1").TrimEnd('&', '?');
+                return $"https://{directHost}/videoplayback{(cleanQ.Length > 0 && !cleanQ.StartsWith('?') ? "?" + cleanQ : cleanQ)}";
+            }
+        }
+        else if (u.Host.EndsWith("googlevideo.com", StringComparison.OrdinalIgnoreCase))
+        {
+            string sep = string.IsNullOrEmpty(u.Query) ? "?" : u.Query + "&";
+            return $"{inst.GetLeftPart(UriPartial.Authority)}/videoplayback{sep}host={Uri.EscapeDataString(u.Host)}";
+        }
+        return null;
+    }
+
+    public static async Task<bool> ProbeContainerRangeAsync(string url, string expectedMime, CancellationToken ct) =>
+        (await ProbeContainerRangeStrictAsync(url, expectedMime, ct)).Ok;
+
+    public static async Task<(bool Ok, long ContentLength)> ProbeContainerRangeStrictAsync(string url, string expectedMime, CancellationToken ct)
     {
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 15);
-            using var resp = await HttpHelper.NeutralClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-            if (!resp.IsSuccessStatusCode && resp.StatusCode != HttpStatusCode.PartialContent) return false;
-            var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
-            if (bytes.Length < 4) return false;
+            string current = url;
+            for (int hop = 0; hop <= 5; hop++)
+            {
+                if (!await AcceptableStreamUrlAsync(current, ct))
+                    return (false, 0);
 
-            if (expectedMime.Contains("mp4", StringComparison.OrdinalIgnoreCase))
-                return bytes.Length >= 8 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p';
-            if (expectedMime.Contains("webm", StringComparison.OrdinalIgnoreCase))
-                return bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3;
-            if (expectedMime.Contains("mpeg", StringComparison.OrdinalIgnoreCase))
-                return (bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3') || (bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0);
-            return true;
+                using var req = new HttpRequestMessage(HttpMethod.Get, current);
+                req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 63);
+                using var resp = await NoRedirectClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                int code = (int)resp.StatusCode;
+                if (code is 301 or 302 or 303 or 307 or 308 && resp.Headers.Location != null)
+                {
+                    var next = resp.Headers.Location.IsAbsoluteUri ? resp.Headers.Location : new Uri(new Uri(current), resp.Headers.Location);
+                    current = next.ToString();
+                    continue;
+                }
+                if (resp.StatusCode != HttpStatusCode.PartialContent && !resp.IsSuccessStatusCode)
+                    return (false, 0);
+
+                long totalLen = resp.Content.Headers.ContentRange?.Length ?? resp.Content.Headers.ContentLength ?? 0;
+                var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+                if (bytes.Length < 4) return (false, 0);
+
+                bool magicOk = expectedMime.Contains("mp4", StringComparison.OrdinalIgnoreCase)
+                    ? bytes.Length >= 8 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p'
+                    : expectedMime.Contains("webm", StringComparison.OrdinalIgnoreCase)
+                        ? bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3
+                        : expectedMime.Contains("ogg", StringComparison.OrdinalIgnoreCase)
+                            ? bytes[0] == 'O' && bytes[1] == 'g' && bytes[2] == 'g' && bytes[3] == 'S'
+                            : !expectedMime.Contains("mpeg", StringComparison.OrdinalIgnoreCase)
+                              || (bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3')
+                              || (bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0);
+
+                if (magicOk && totalLen <= 0)
+                {
+                    try
+                    {
+                        using var headReq = new HttpRequestMessage(HttpMethod.Head, current);
+                        using var headResp = await NoRedirectClient.SendAsync(headReq, ct);
+                        totalLen = headResp.Content.Headers.ContentLength ?? 0;
+                    }
+                    catch { }
+                }
+                return (magicOk, totalLen);
+            }
+            return (false, 0);
         }
-        catch { return false; }
+        catch { return (false, 0); }
     }
 
     private List<(AltKind Kind, string Host)> BuildOrder(AltKind preferred, string? custom, string op)
@@ -408,7 +516,7 @@ public sealed class SoundCloudFallback
                 var policy = item.TryGetProperty("policy", out var pol) ? pol.GetString() : "";
                 if (policy != "ALLOW") continue;
                 int durMs = item.TryGetProperty("duration", out var d) && d.ValueKind == JsonValueKind.Number ? d.GetInt32() : 0;
-                if (Math.Abs(durMs - track.DurationMs) > 3500) continue;
+                if (Math.Abs(durMs - track.DurationMs) > 3000) continue;
 
                 string? progUrl = null;
                 if (item.TryGetProperty("media", out var media) && media.TryGetProperty("transcodings", out var trans))
@@ -430,6 +538,7 @@ public sealed class SoundCloudFallback
                 var title = item.TryGetProperty("title", out var tp) ? (tp.GetString() ?? "") : "";
                 var user = item.TryGetProperty("user", out var up) && up.TryGetProperty("username", out var un) ? (un.GetString() ?? "") : "";
                 var auth = item.TryGetProperty("track_authorization", out var ta) ? (ta.GetString() ?? "") : "";
+                if (CountExtraWords(track.Name, title) > 2) continue;
                 double score = TrackMatchScorer.ScoreCandidate(track, title, user, durMs);
                 if (score >= 70 && score > best.Score)
                     best = (title, user, durMs, progUrl, auth, score);
@@ -473,9 +582,24 @@ public sealed class SoundCloudFallback
                     return _clientId;
                 }
             }
+            if (scripts.Count > 0) { }
+            return _clientId;
         }
         catch { }
         finally { _idLock.Release(); }
         return _clientId;
+    }
+
+    private static int CountExtraWords(string expectedName, string candidateTitle)
+    {
+        var expSet = new HashSet<string>(
+            Regex.Replace(expectedName.ToLowerInvariant(), @"[^a-z0-9\s]", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries),
+            StringComparer.Ordinal);
+        int extra = 0;
+        foreach (var w in Regex.Replace(candidateTitle.ToLowerInvariant(), @"[^a-z0-9\s]", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (w.Length >= 2 && !expSet.Contains(w)) extra++;
+        }
+        return extra;
     }
 }

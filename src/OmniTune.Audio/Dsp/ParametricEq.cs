@@ -5,34 +5,160 @@ using System.Text.RegularExpressions;
 
 namespace OmniTune.Audio.Dsp;
 
-public sealed record PeqBand(string Kind, double FreqHz, double GainDb, double Q);
+public sealed record PeqBand(string Kind, double FreqHz, double GainDb, double Q, char Channel = 'A');
 
 public sealed class PeqProfile
 {
     public string Name { get; set; } = "";
     public double PreampDb { get; set; }
+    public double EffectivePreampDb { get; set; }
     public List<PeqBand> Bands { get; set; } = [];
+    public string RawApoText { get; set; } = "";
+
+    private static readonly Regex FilterRegex = new(
+        @"Filter\s*\d*\s*:\s*(ON|OFF)\s+(PK|PEQ|MODAL|PEAKING|LSC|LS|LOWSHELF|HSC|HS|HIGHSHELF|LPQ|LP|LOWPASS|HPQ|HP|HIGHPASS)\s+Fc\s+(\d+(?:[.,]\d+)?)\s*Hz(?:\s+Gain\s+([-+]?\d+(?:[.,]\d+)?)\s*dB)?(?:\s+(Q|BW\s*Oct|BW)\s+(\d+(?:[.,]\d+)?))?",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static PeqProfile ParseApo(string name, string text)
     {
-        var profile = new PeqProfile { Name = name };
-        var preampMatch = Regex.Match(text, @"Preamp:\s*([-+]?\d+(?:\.\d+)?)\s*dB", RegexOptions.IgnoreCase);
-        if (preampMatch.Success && double.TryParse(preampMatch.Groups[1].Value, CultureInfo.InvariantCulture, out var pre))
-            profile.PreampDb = pre;
+        var profile = new PeqProfile { Name = name, RawApoText = text };
+        char curChannel = 'A';
+        double explicitPreamp = 0;
+        bool hasExplicitPreamp = false;
 
-        var filterRegex = new Regex(
-            @"Filter\s*\d*:\s*ON\s+(PK|LSC|HSC|LS|HS)\s+Fc\s+(\d+(?:\.\d+)?)\s*Hz\s+Gain\s+([-+]?\d+(?:\.\d+)?)\s*dB(?:\s+Q\s+(\d+(?:\.\d+)?))?",
-            RegexOptions.IgnoreCase);
-
-        foreach (Match m in filterRegex.Matches(text))
+        foreach (var rawLine in text.Split('\n'))
         {
-            var kind = m.Groups[1].Value.ToUpperInvariant();
-            var fc = double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
-            var gain = double.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture);
-            var q = m.Groups[4].Success ? double.Parse(m.Groups[4].Value, CultureInfo.InvariantCulture) : 0.707;
-            profile.Bands.Add(new PeqBand(kind, fc, gain, q));
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+
+            if (line.StartsWith("Channel:", StringComparison.OrdinalIgnoreCase))
+            {
+                var chSpec = line[8..].Trim();
+                curChannel = chSpec.Equals("L", StringComparison.OrdinalIgnoreCase) || chSpec == "1" ? 'L'
+                    : chSpec.Equals("R", StringComparison.OrdinalIgnoreCase) || chSpec == "2" ? 'R'
+                    : 'A';
+                continue;
+            }
+
+            if (line.StartsWith("Preamp:", StringComparison.OrdinalIgnoreCase))
+            {
+                var pm = Regex.Match(line, @"([-+]?\d+(?:[.,]\d+)?)");
+                if (pm.Success && double.TryParse(pm.Groups[1].Value.Replace(',', '.'), CultureInfo.InvariantCulture, out var pre))
+                {
+                    explicitPreamp += pre;
+                    hasExplicitPreamp = true;
+                }
+                continue;
+            }
+
+            if (line.StartsWith("GraphicEQ:", StringComparison.OrdinalIgnoreCase))
+            {
+                var pairs = line[10..].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                foreach (var pair in pairs)
+                {
+                    var parts = pair.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 2
+                        && double.TryParse(parts[0].Replace(',', '.'), CultureInfo.InvariantCulture, out var f)
+                        && double.TryParse(parts[1].Replace(',', '.'), CultureInfo.InvariantCulture, out var g))
+                    {
+                        if (Math.Abs(g) >= 0.05 && f >= 10 && f <= 22000)
+                            profile.Bands.Add(new PeqBand("PK", f, g, 1.41, curChannel));
+                    }
+                }
+                continue;
+            }
+
+            var m = FilterRegex.Match(line);
+            if (!m.Success) continue;
+            if (m.Groups[1].Value.Equals("OFF", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var kindRaw = m.Groups[2].Value.ToUpperInvariant();
+            string kind = kindRaw switch
+            {
+                "PK" or "PEQ" or "MODAL" or "PEAKING" => "PK",
+                "LS" or "LSC" or "LOWSHELF" => "LSC",
+                "HS" or "HSC" or "HIGHSHELF" => "HSC",
+                "LP" or "LPQ" or "LOWPASS" => "LP",
+                "HP" or "HPQ" or "HIGHPASS" => "HP",
+                _ => "PK"
+            };
+            double fc = double.Parse(m.Groups[3].Value.Replace(',', '.'), CultureInfo.InvariantCulture);
+            double gain = m.Groups[4].Success
+                ? double.Parse(m.Groups[4].Value.Replace(',', '.'), CultureInfo.InvariantCulture)
+                : 0.0;
+            double q = 0.7071;
+            if (m.Groups[6].Success)
+            {
+                double val = double.Parse(m.Groups[6].Value.Replace(',', '.'), CultureInfo.InvariantCulture);
+                if (m.Groups[5].Value.StartsWith("BW", StringComparison.OrdinalIgnoreCase) && val > 0)
+                {
+                    // Convert octave bandwidth N -> Q: Q = sqrt(2^N) / (2^N - 1)
+                    double pow2n = Math.Pow(2.0, val);
+                    q = pow2n > 1.0001 ? Math.Sqrt(pow2n) / (pow2n - 1.0) : 0.7071;
+                }
+                else
+                {
+                    q = Math.Max(0.1, val);
+                }
+            }
+            profile.Bands.Add(new PeqBand(kind, fc, gain, q, curChannel));
         }
+
+        double peakHeadroom = ComputePeqPeakHeadroomDb(profile.Bands);
+        profile.PreampDb = hasExplicitPreamp ? explicitPreamp : peakHeadroom;
+        profile.EffectivePreampDb = Math.Min(profile.PreampDb, peakHeadroom);
         return profile;
+    }
+
+    public static double ComputePeqPeakHeadroomDb(IReadOnlyList<PeqBand> bands, int sampleRate = 48000)
+    {
+        if (bands.Count == 0) return 0;
+        var filters = new List<BiquadFilter>(bands.Count);
+        foreach (var b in bands)
+        {
+            var f = new BiquadFilter();
+            ConfigureBiquad(f, b, sampleRate);
+            filters.Add(f);
+        }
+
+        double maxDb = 0.0;
+        // 1/48-octave sweep over 20 Hz..20 kHz matching ShadeTube peqPeakDb()
+        double step = Math.Pow(2.0, 1.0 / 48.0);
+        for (double f = 20.0; f <= 20000.0; f *= step)
+        {
+            double magSq = 1.0;
+            for (int i = 0; i < filters.Count; i++)
+                magSq *= filters[i].EvaluateMagnitudeSquared(f, sampleRate);
+            double db = 10.0 * Math.Log10(Math.Max(1e-12, magSq));
+            if (db > maxDb) maxDb = db;
+        }
+        return -maxDb;
+    }
+
+    internal static void ConfigureBiquad(BiquadFilter f, PeqBand b, int sampleRate)
+    {
+        switch (b.Kind)
+        {
+            case "LSC":
+            case "LS":
+                f.SetLowShelf(sampleRate, b.FreqHz, b.Q, b.GainDb);
+                break;
+            case "HSC":
+            case "HS":
+                f.SetHighShelf(sampleRate, b.FreqHz, b.Q, b.GainDb);
+                break;
+            case "LP":
+            case "LPQ":
+                f.SetLowPass(sampleRate, b.FreqHz, b.Q);
+                break;
+            case "HP":
+            case "HPQ":
+                f.SetHighPass(sampleRate, b.FreqHz, b.Q);
+                break;
+            default:
+                f.SetPeakingEq(sampleRate, b.FreqHz, b.Q, b.GainDb);
+                break;
+        }
     }
 
     public static readonly IReadOnlyList<PeqProfile> BuiltInHeadphones =
@@ -62,8 +188,25 @@ public sealed class PeqProfile
                 foreach (var file in System.IO.Directory.GetFiles(dir, "*.txt"))
                 {
                     var name = System.IO.Path.GetFileNameWithoutExtension(file);
-                    var prof = ParseApo(name, System.IO.File.ReadAllText(file));
-                    if (prof.Bands.Count > 0) list.Insert(0, prof);
+                    if (list.Exists(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) continue;
+                    var p = ParseApo(name, System.IO.File.ReadAllText(file));
+                    if (p.Bands.Count > 0) list.Add(p);
+                }
+            }
+            if (System.IO.Directory.Exists(Core.Storage.AppPaths.AutoEqCacheDir))
+            {
+                foreach (var file in System.IO.Directory.GetFiles(Core.Storage.AppPaths.AutoEqCacheDir, "*.txt"))
+                {
+                    var text = System.IO.File.ReadAllText(file);
+                    string name = "";
+                    var firstLine = text.Split('\n')[0].Trim();
+                    if (firstLine.StartsWith("# Profile:", StringComparison.OrdinalIgnoreCase))
+                        name = firstLine[10..].Trim();
+                    if (string.IsNullOrEmpty(name))
+                        name = System.IO.Path.GetFileNameWithoutExtension(file);
+                    if (list.Exists(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) continue;
+                    var p = ParseApo(name, text);
+                    if (p.Bands.Count > 0) list.Add(p);
                 }
             }
         }
@@ -90,31 +233,44 @@ public sealed class PeqProfile
 
 public sealed class ParametricEqProcessor
 {
-    private readonly List<BiquadFilter> _filters = [];
+    private readonly List<(BiquadFilter Filter, char Channel)> _filters = [];
     private float _preampGain = 1.0f;
+    private double _preampDb;
+    private int _sampleRate = 48000;
     private bool _active;
+
+    public bool IsActive => _active;
+    public double EffectivePreampDb => _preampDb;
 
     public void SetProfile(PeqProfile? profile, int sampleRate)
     {
+        _sampleRate = Math.Max(8000, sampleRate);
         _filters.Clear();
         if (profile == null || profile.Bands.Count == 0)
         {
             _active = false;
+            _preampDb = 0;
+            _preampGain = 1.0f;
             return;
         }
-        _preampGain = (float)Math.Pow(10.0, profile.PreampDb / 20.0);
+        _preampDb = profile.EffectivePreampDb != 0 ? profile.EffectivePreampDb : profile.PreampDb;
+        _preampGain = (float)Math.Pow(10.0, _preampDb / 20.0);
         foreach (var b in profile.Bands)
         {
             var f = new BiquadFilter();
-            if (b.Kind.StartsWith("LS", StringComparison.OrdinalIgnoreCase))
-                f.SetLowShelf(sampleRate, b.FreqHz, b.Q, b.GainDb);
-            else if (b.Kind.StartsWith("HS", StringComparison.OrdinalIgnoreCase))
-                f.SetHighShelf(sampleRate, b.FreqHz, b.Q, b.GainDb);
-            else
-                f.SetPeakingEq(sampleRate, b.FreqHz, b.Q, b.GainDb);
-            _filters.Add(f);
+            PeqProfile.ConfigureBiquad(f, b, _sampleRate);
+            _filters.Add((f, b.Channel));
         }
         _active = true;
+    }
+
+    public double EvaluateResponseDb(double freqHz)
+    {
+        if (!_active) return 0.0;
+        double magSq = 1.0;
+        for (int i = 0; i < _filters.Count; i++)
+            magSq *= _filters[i].Filter.EvaluateMagnitudeSquared(freqHz, _sampleRate);
+        return 10.0 * Math.Log10(Math.Max(1e-12, magSq)) + _preampDb;
     }
 
     public void Process(Span<float> interleavedStereo)
@@ -122,7 +278,7 @@ public sealed class ParametricEqProcessor
         if (!_active) return;
         for (int i = 0; i < interleavedStereo.Length; i++)
             interleavedStereo[i] *= _preampGain;
-        foreach (var f in _filters)
-            f.ProcessStereo(interleavedStereo);
+        for (int i = 0; i < _filters.Count; i++)
+            _filters[i].Filter.ProcessStereo(interleavedStereo, _filters[i].Channel);
     }
 }

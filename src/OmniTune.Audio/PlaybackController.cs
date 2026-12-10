@@ -56,6 +56,8 @@ public sealed class PlaybackController : IDisposable
     public HashSet<string> BlacklistedTrackIds { get; } = [];
     public HashSet<string> BlacklistedArtistIds { get; } = [];
     public Dictionary<string, long> SnoozedUntilUnix { get; } = []; // trackId -> unix sec
+    public List<SnoozeEntry> SnoozedEntries { get; } = [];
+    public string ActiveAccountId { get; set; } = "";
 
     public IStreamResolver? Resolver { get; set; }
     public Func<string, string?>? LocalDownloadLookup { get; set; }
@@ -75,6 +77,17 @@ public sealed class PlaybackController : IDisposable
         _engine.OnStateChanged += HandleEngineState;
         _engine.OnTrackEnded += HandleTrackEnded;
         _engine.OnError += HandleEngineError;
+        _engine.OnExclusiveFallback += (reason, msg) =>
+        {
+            string desc = reason switch
+            {
+                ExclusiveFallbackReason.Busy => "another app is holding the audio device",
+                ExclusiveFallbackReason.NotAllowed => "exclusive mode is disabled in Windows Sound settings",
+                ExclusiveFallbackReason.Format => "device rejected exclusive hardware format",
+                _ => msg
+            };
+            OnErrorToast?.Invoke($"WASAPI Exclusive fallback to Shared ({reason}): {desc}");
+        };
         _engine.OnLiveTitleChanged += (title, tag) =>
         {
             if (tag == _activeTag)
@@ -145,16 +158,50 @@ public sealed class PlaybackController : IDisposable
         }
     }
 
+    public AudioEngine.AudioClock GetClock() => _engine.GetClock();
     public long PositionMs => _engine.PositionMs;
     public long DurationMs => _engine.DurationMs > 0 ? _engine.DurationMs : (CurrentTrack?.DurationMs ?? 0);
+
+    public bool IsSnoozed(Track t, out int daysLeft)
+    {
+        daysLeft = 0;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (SnoozedUntilUnix.TryGetValue(t.Id, out var u) && u > now)
+        {
+            daysLeft = (int)((u - now + 86399) / 86400);
+            return true;
+        }
+        var tName = FoldSnoozeKey(t.Name);
+        var tArtist = FoldSnoozeKey(t.Artists.FirstOrDefault()?.Name ?? "");
+        if (string.IsNullOrEmpty(tName)) return false;
+
+        foreach (var e in SnoozedEntries)
+        {
+            if (e.UntilUnix <= now) continue;
+            if (!string.Equals(FoldSnoozeKey(e.Name), tName, StringComparison.Ordinal)) continue;
+            if (!string.Equals(FoldSnoozeKey(e.FirstArtist), tArtist, StringComparison.Ordinal)) continue;
+            bool sameDur = e.DurationMs > 0 && t.DurationMs > 0 && Math.Abs(e.DurationMs - t.DurationMs) <= 3000;
+            bool diffCat = CatalogOf(e.Id) != CatalogOf(t.Id);
+            if (e.Id == t.Id || sameDur || (diffCat && (e.DurationMs == 0 || t.DurationMs == 0)))
+            {
+                daysLeft = (int)((e.UntilUnix - now + 86399) / 86400);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static string FoldSnoozeKey(string s) => (s ?? "").Trim().ToLowerInvariant();
+    private static string CatalogOf(string id) => id.StartsWith("spotify:", StringComparison.Ordinal) ? "sp"
+        : id.StartsWith("yt:", StringComparison.Ordinal) ? "yt"
+        : id.StartsWith("local:", StringComparison.Ordinal) ? "loc" : "oth";
 
     public bool ShouldSkip(Track t)
     {
         if (!t.Playable) return true;
         if (BlacklistedTrackIds.Contains(t.Id)) return true;
         if (t.Artists.Any(a => BlacklistedArtistIds.Contains(a.Id))) return true;
-        if (SnoozedUntilUnix.TryGetValue(t.Id, out var until) && until > DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-            return true;
+        if (IsSnoozed(t, out _)) return true;
         if (AppSettings.Current.SkipExplicit && t.ExplicitContent) return true;
         if (AppSettings.Current.AiFilter == "hide" && t.IsAiArtist) return true;
         if (ExternalSkipCheck?.Invoke(t) == true) return true;
@@ -862,12 +909,51 @@ public sealed class PlaybackController : IDisposable
         OnChanged?.Invoke();
     }
 
-    public void SnoozeTrack30Days(string trackId)
+    public void SnoozeTrack30Days(string trackId) =>
+        SnoozeTrack30Days(new Track { Id = trackId, Name = trackId });
+
+    public void SnoozeTrack30Days(Track track)
     {
-        SnoozedUntilUnix[trackId] = DateTimeOffset.UtcNow.AddDays(30).ToUnixTimeSeconds();
-        SafeStorage.WriteJson(AppPaths.SnoozeFile, SnoozedUntilUnix);
-        if (CurrentTrack?.Id == trackId) Next();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        long until = DateTimeOffset.UtcNow.AddDays(30).ToUnixTimeSeconds();
+        SnoozedUntilUnix[track.Id] = until;
+        SnoozedEntries.RemoveAll(e => e.Id == track.Id);
+        SnoozedEntries.Insert(0, new SnoozeEntry
+        {
+            Id = track.Id,
+            Name = track.Name,
+            ArtistLine = track.ArtistLine,
+            FirstArtist = track.Artists.FirstOrDefault()?.Name ?? "",
+            DurationMs = track.DurationMs,
+            SnoozedAtUnix = now,
+            UntilUnix = until
+        });
+        if (SnoozedEntries.Count > 2000) SnoozedEntries.RemoveRange(2000, SnoozedEntries.Count - 2000);
+        SaveSnoozed();
+        if (CurrentTrack?.Id == track.Id) Next();
         OnChanged?.Invoke();
+    }
+
+    public void UnsnoozeTrack(string trackId)
+    {
+        SnoozedUntilUnix.Remove(trackId);
+        SnoozedEntries.RemoveAll(e => e.Id == trackId);
+        SaveSnoozed();
+        OnChanged?.Invoke();
+    }
+
+    public void ClearSnoozed()
+    {
+        SnoozedUntilUnix.Clear();
+        SnoozedEntries.Clear();
+        SaveSnoozed();
+        OnChanged?.Invoke();
+    }
+
+    private void SaveSnoozed()
+    {
+        SafeStorage.WriteJson(AppPaths.SnoozeFile, SnoozedUntilUnix);
+        SafeStorage.WriteJson(AppPaths.AccountFile(ActiveAccountId, "snoozed.json"), SnoozedEntries);
     }
 
     public void BlacklistTrack(string trackId)
@@ -883,6 +969,15 @@ public sealed class PlaybackController : IDisposable
         BlacklistedArtistIds.Add(artistId);
         SaveBlacklist();
         OnChanged?.Invoke();
+    }
+
+    public void UnblacklistArtist(string artistId)
+    {
+        if (BlacklistedArtistIds.Remove(artistId))
+        {
+            SaveBlacklist();
+            OnChanged?.Invoke();
+        }
     }
 
     private async Task StartCurrentTrackAsync(long resumeAtMs = 0, bool keepRetries = false)
@@ -993,7 +1088,9 @@ public sealed class PlaybackController : IDisposable
                 src.Url = resolved.Value.Url;
                 src.MimeType = resolved.Value.MimeType;
                 src.GainDb = ComputeGainDb(track.ReplayGainDb, resolved.Value.Match.LoudnessDb, track.ReplayGainPeak);
-                src.OnCachedLocalFile = tmpFile => StoreInAudioCache(track, tmpFile);
+                var match = resolved.Value.Match;
+                string profile = AudioCache.BuildQualityProfile(string.IsNullOrEmpty(match.Codec) ? resolved.Value.MimeType : match.Codec, AppSettings.Current.Quality);
+                src.OnCachedLocalFile = tmpFile => StoreInAudioCache(track, tmpFile, match.Itag, profile, match.LoudnessDb);
 
                 bool opened = await _engine.OpenAsync(src, ct, suppressErrorEvent: true);
                 if (ct.IsCancellationRequested) return;
@@ -1066,16 +1163,18 @@ public sealed class PlaybackController : IDisposable
             var res = await Resolver.ResolveAudioStreamAsync(nextTrack, AppSettings.Current.Quality, ct);
             if (res != null && _activeTag == currentTag && !ct.IsCancellationRequested)
             {
+                var nextMatch = res.Value.Match;
+                string nextProfile = AudioCache.BuildQualityProfile(string.IsNullOrEmpty(nextMatch.Codec) ? res.Value.MimeType : nextMatch.Codec, AppSettings.Current.Quality);
                 await _engine.PreloadNextAsync(new StreamSource
                 {
                     Url = res.Value.Url,
                     MimeType = res.Value.MimeType,
                     DurationMsHint = nextTrack.DurationMs,
                     Speed = nextTrack.IsPodcast ? AppSettings.Current.PodcastSpeed : AppSettings.Current.MusicSpeed,
-                    GainDb = ComputeGainDb(nextTrack.ReplayGainDb, res.Value.Match.LoudnessDb, nextTrack.ReplayGainPeak),
+                    GainDb = ComputeGainDb(nextTrack.ReplayGainDb, nextMatch.LoudnessDb, nextTrack.ReplayGainPeak),
                     CrossfadeMs = AppSettings.Current.Transition == "gapless" ? 0 : AppSettings.Current.CrossfadeSec * 1000,
                     Transition = AppSettings.Current.Transition,
-                    OnCachedLocalFile = tmpFile => StoreInAudioCache(nextTrack, tmpFile),
+                    OnCachedLocalFile = tmpFile => StoreInAudioCache(nextTrack, tmpFile, nextMatch.Itag, nextProfile, nextMatch.LoudnessDb),
                     Tag = ++_tagCounter
                 }, ct);
             }
@@ -1197,41 +1296,15 @@ public sealed class PlaybackController : IDisposable
     private static string? GetCachedAudioPath(Track track)
     {
         if (AppSettings.Current.AudioCacheMb <= 0 || string.IsNullOrEmpty(track.VideoId)) return null;
-        foreach (var ext in new[] { ".m4a", ".webm", ".ogg", ".audio" })
-        {
-            var p = Path.Combine(AppPaths.AudioCacheDir, $"{track.VideoId}{ext}");
-            if (File.Exists(p)) return p;
-        }
-        return null;
+        string preferredProfile = AppSettings.Current.Quality == AudioQuality.High ? "" : "ml";
+        return AudioCache.TryGet(track.VideoId, 0, preferredProfile)
+            ?? AudioCache.TryGet(track.VideoId);
     }
 
-    private static void StoreInAudioCache(Track track, string tempFile)
+    private static void StoreInAudioCache(Track track, string tempFile, int itag = 0, string profile = "", float? loudnessDb = null)
     {
-        if (AppSettings.Current.AudioCacheMb <= 0 || string.IsNullOrEmpty(track.VideoId) || !File.Exists(tempFile)) return;
-        try
-        {
-            var ext = Path.GetExtension(tempFile);
-            if (string.IsNullOrEmpty(ext)) ext = ".m4a";
-            var dest = Path.Combine(AppPaths.AudioCacheDir, $"{track.VideoId}{ext}");
-            File.Copy(tempFile, dest, true);
-            TrimAudioCache();
-        }
-        catch { }
-    }
-
-    private static void TrimAudioCache()
-    {
-        long maxBytes = (long)AppSettings.Current.AudioCacheMb * 1024L * 1024L;
-        if (maxBytes <= 0) return;
-        var files = new DirectoryInfo(AppPaths.AudioCacheDir).GetFiles()
-            .Where(f => !f.Name.StartsWith("diag_", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(f => f.LastAccessTimeUtc).ToList();
-        long total = files.Sum(f => f.Length);
-        foreach (var f in files)
-        {
-            if (total <= maxBytes) break;
-            try { total -= f.Length; f.Delete(); } catch { }
-        }
+        if (string.IsNullOrEmpty(track.VideoId)) return;
+        AudioCache.StoreFromFile(track.VideoId, tempFile, itag, profile, track.DurationMs, loudnessDb, track.ReplayGainPeak);
     }
 
     private sealed class BlacklistState
@@ -1262,6 +1335,15 @@ public sealed class PlaybackController : IDisposable
 
         var sn = SafeStorage.ReadJson<Dictionary<string, long>>(AppPaths.SnoozeFile);
         foreach (var kv in sn) SnoozedUntilUnix[kv.Key] = kv.Value;
+
+        var entries = SafeStorage.ReadJson<List<SnoozeEntry>>(AppPaths.AccountFile(ActiveAccountId, "snoozed.json"));
+        long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        foreach (var e in entries)
+        {
+            if (e.UntilUnix <= nowUnix) continue;
+            SnoozedEntries.Add(e);
+            SnoozedUntilUnix[e.Id] = e.UntilUnix;
+        }
     }
 
     public void Dispose()

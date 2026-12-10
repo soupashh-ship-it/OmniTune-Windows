@@ -25,7 +25,10 @@ public static class PagesPart2
     public static UIElement BuildLocalFilesPage()
     {
         var lib = AppController.Current.LocalLibrary;
+        var pageHost = new Grid();
         var root = new StackPanel { Margin = new Thickness(48, 36, 48, 48) };
+        var sv = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
+        pageHost.Children.Add(sv);
         root.Children.Add(UiFactory.MonoLabel("LOCAL FILES · INCREMENTAL INDEX · FOLDER TREE · TAG EDITOR"));
 
         var hdr = new DockPanel { Margin = new Thickness(0, 6, 0, 14) };
@@ -119,7 +122,9 @@ public static class PagesPart2
             if (activeView == "songs")
             {
                 var ctx = new PlayContext { Kind = "local", Id = "local", Name = "Local Files" };
-                Motion.PopulateChunked(contentHost, tracks, (tr, i) => UiFactory.CreateTrackRow(tr, i, tracks, ctx, showBpmKey: true));
+                var table = RichTrackTable.Create(tracks, ctx, new TrackTableOptions { ShowHeader = true, HasPlays = true });
+                table.AttachStickyHeader(sv, pageHost);
+                contentHost.Children.Add(table.Element);
             }
             else if (activeView == "albums")
             {
@@ -192,9 +197,9 @@ public static class PagesPart2
                 {
                     var dTracks = tree[curIdx].DirectTracks;
                     var ctx = new PlayContext { Kind = "local", Id = tree[curIdx].FullPath, Name = tree[curIdx].Name };
-                    var dirHost = new StackPanel();
-                    contentHost.Children.Add(dirHost);
-                    Motion.PopulateChunked(dirHost, dTracks, (tr, i) => UiFactory.CreateTrackRow(tr, i, dTracks, ctx, showBpmKey: true));
+                    var dirTable = RichTrackTable.Create(dTracks, ctx, new TrackTableOptions { ShowHeader = true, HasPlays = true });
+                    dirTable.AttachStickyHeader(sv, pageHost);
+                    contentHost.Children.Add(dirTable.Element);
                 }
             }
         }
@@ -226,14 +231,17 @@ public static class PagesPart2
         filterBox.TextChanged += (_, _) => RenderView();
         root.Children.Add(contentHost);
         RenderView();
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
+        return pageHost;
     }
 
     public static UIElement BuildDownloadsPage()
     {
         var dm = AppController.Current.Downloads;
         var ds = AppController.Current.DownloadSync;
+        var dlHostGrid = new Grid();
         var root = new StackPanel { Margin = new Thickness(48, 36, 48, 48) };
+        var dlSv = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
+        dlHostGrid.Children.Add(dlSv);
         root.Children.Add(UiFactory.MonoLabel("OFFLINE LIBRARY · COLLECTIONS · OFFLINE SYNC ENGINE"));
 
         string activeFolderId = "";
@@ -400,22 +408,23 @@ public static class PagesPart2
                 tHdr.Margin = new Thickness(0, 16, 0, 8);
                 bodyHost.Children.Add(tHdr);
                 var ctx = new PlayContext { Kind = "downloads", Id = activeFolder?.Id ?? "downloads", Name = activeFolder?.Name ?? "Downloads" };
-                var dlHost = new StackPanel();
-                bodyHost.Children.Add(dlHost);
-                Motion.PopulateChunked(dlHost, tracks, (tr, i) => UiFactory.CreateTrackRow(tr, i, tracks, ctx));
+                var table = RichTrackTable.Create(tracks, ctx, new TrackTableOptions { ShowHeader = true, HasPlays = true });
+                table.AttachStickyHeader(dlSv, dlHostGrid);
+                bodyHost.Children.Add(table.Element);
             }
         }
 
         root.Children.Add(headerHost);
         root.Children.Add(bodyHost);
         Rebuild();
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
+        return dlHostGrid;
     }
 
     public static UIElement BuildRadioPage()
     {
         var rad = AppController.Current.Radio;
         var root = new StackPanel { Margin = new Thickness(48, 36, 48, 48) };
+        root.Children.Add(RadioAndConcertsPages.BuildStationGridSection(() => AppController.Current.RefreshCurrentRoute()));
         root.Children.Add(UiFactory.MonoLabel("INTERNET RADIO · RADIO-BROWSER FAILOVER · LIVE ICY TITLES"));
 
         var topDock = new DockPanel { Margin = new Thickness(0, 6, 0, 14) };
@@ -899,7 +908,7 @@ public static class PagesPart2
                 if (availYears.Count == 0) yrBar.Children.Add(new TextBlock { Text = "Need at least 5 streams for a Year in Review.", Foreground = (Brush)Application.Current.Resources["FgSecondary"] });
                 bodyHost.Children.Add(yrBar);
 
-                var rev = global::OmniTune.Services.Analytics.YearReviewService.Build(an.Events, selectedYear);
+                var rev = global::OmniTune.Services.Analytics.YearReviewService.Build(an.Events, selectedYear, name => AppController.Current.MusicBrainz.GenresStore.GetCached(name));
                 var kpi = new WrapPanel { Margin = new Thickness(0, 0, 0, 16) };
                 AddKpi(kpi, "HOURS LISTENED", $"{rev.TotalMs / 3600000.0:0.0} hrs");
                 AddKpi(kpi, "STREAMS", $"{rev.Streams:N0}");
@@ -911,8 +920,17 @@ public static class PagesPart2
                 bodyHost.Children.Add(kpi);
 
                 var shareRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 20) };
-                var playTopBtn = new Button { Style = (Style)Application.Current.Resources["PillPrimaryButton"], Height = 32, Content = $"Play Top {rev.TopPlaylistTracks.Count} Songs", Margin = new Thickness(0, 0, 8, 6), IsEnabled = rev.TopPlaylistTracks.Count > 0 };
+                var storyBtn = new Button { Style = (Style)Application.Current.Resources["PillPrimaryButton"], Height = 32, Content = I18n.Tr("Launch Wrapped Story (10 Slides)"), Margin = new Thickness(0, 0, 8, 6), IsEnabled = rev.Streams >= 5 };
+                storyBtn.Click += (_, _) => SecondaryPages.ShowYearReviewStoryOverlay(Application.Current.MainWindow, selectedYear);
+                var playTopBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 32, Content = $"Play Top {rev.TopPlaylistTracks.Count} Songs", Margin = new Thickness(0, 0, 8, 6), IsEnabled = rev.TopPlaylistTracks.Count > 0 };
                 playTopBtn.Click += (_, _) => AppController.Current.Player.PlayContext(rev.TopPlaylistTracks, 0, new PlayContext { Kind = "smart", Id = $"review:{rev.Year}", Name = rev.Rolling ? "Last 12 Months" : $"{rev.Year} Top Songs" });
+                var savePlBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 32, Content = I18n.Tr("Save as Playlist"), Margin = new Thickness(0, 0, 8, 6), IsEnabled = rev.TopPlaylistTracks.Count > 0 };
+                savePlBtn.Click += (_, _) =>
+                {
+                    var pl = AppController.Current.LocalLibrary.CreateLocalPlaylist(rev.Rolling ? "Last 12 Months Top Songs" : $"{rev.Year} Top Songs", rev.TopPlaylistTracks);
+                    AppController.Current.Toast($"Saved '{pl.Name}' ({pl.TotalTracks} tracks)");
+                    AppController.Current.Navigate(RouteKind.Playlist, pl.Id, pl.Name);
+                };
                 var copyCardBtn = new Button { Style = (Style)Application.Current.Resources["PillSecondaryButton"], Height = 32, Content = "Copy Review Card (PNG)", Margin = new Thickness(0, 0, 8, 6) };
                 copyCardBtn.Click += async (_, _) =>
                 {
@@ -927,10 +945,32 @@ public static class PagesPart2
                     var path = Services.ShareCardService.SavePngDialog(png, rev.Rolling ? "OmniTune-Review-12m" : $"OmniTune-Review-{rev.Year}");
                     if (!string.IsNullOrEmpty(path)) AppController.Current.Toast($"Saved {Path.GetFileName(path)}");
                 };
+                shareRow.Children.Add(storyBtn);
                 shareRow.Children.Add(playTopBtn);
+                shareRow.Children.Add(savePlBtn);
                 shareRow.Children.Add(copyCardBtn);
                 shareRow.Children.Add(saveCardBtn);
                 bodyHost.Children.Add(shareRow);
+
+                if (rev.TopGenres.Count > 0)
+                {
+                    bodyHost.Children.Add(UiFactory.SectionTitle(I18n.Tr("Top Genres")));
+                    var gWrap = new WrapPanel { Margin = new Thickness(0, 6, 0, 18) };
+                    long totalGMs = Math.Max(1, rev.TopGenres.Sum(x => x.ListenedMs));
+                    foreach (var g in rev.TopGenres.Take(10))
+                    {
+                        int pct = (int)Math.Round(100.0 * g.ListenedMs / totalGMs);
+                        var pill = new Border
+                        {
+                            Padding = new Thickness(12, 6, 12, 6),
+                            Margin = new Thickness(0, 0, 8, 8),
+                            CornerRadius = new CornerRadius(14)
+                        }.Bg("BgRaised");
+                        pill.Child = new TextBlock { Text = $"{g.Genre} · {pct}%", FontSize = 12, FontWeight = FontWeights.SemiBold }.Font("FontMono").Fg("FgPrimary");
+                        gWrap.Children.Add(pill);
+                    }
+                    bodyHost.Children.Add(gWrap);
+                }
 
                 // Monthly bar chart
                 bodyHost.Children.Add(UiFactory.SectionTitle("Listening by Month"));
@@ -1041,57 +1081,7 @@ public static class PagesPart2
         return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
     }
 
-    public static UIElement BuildRuleListsPage()
-    {
-        var root = new StackPanel { Margin = new Thickness(48, 36, 48, 48) };
-        root.Children.Add(UiFactory.MonoLabel("RULE-BASED SMART PLAYLISTS"));
-        root.Children.Add(new TextBlock
-        {
-            Text = "Rule Playlists",
-            FontFamily = (FontFamily)Application.Current.Resources["FontDisplay"],
-            FontSize = 36,
-            FontWeight = FontWeights.ExtraBold,
-            Foreground = (Brush)Application.Current.Resources["FgPrimary"],
-            Margin = new Thickness(0, 6, 0, 20)
-        });
-
-        var pool = AppController.Current.LocalLibrary.LocalTracks
-            .Concat(AppController.Current.LocalLibrary.LikedTracks)
-            .GroupBy(t => t.Id)
-            .Select(g => g.First())
-            .ToList();
-        var likedIds = AppController.Current.LocalLibrary.LikedTracks.Select(t => t.Id).ToHashSet();
-
-        foreach (var rl in AppController.Current.Analytics.RuleLists)
-        {
-            var matched = AppController.Current.Analytics.EvaluateRuleList(rl, pool, likedIds);
-            var card = new Border
-            {
-                Padding = new Thickness(18),
-                Margin = new Thickness(0, 0, 0, 12),
-                Background = (Brush)Application.Current.Resources["BgRaised"],
-                BorderBrush = (Brush)Application.Current.Resources["HairSubtle"],
-                BorderThickness = new Thickness(1),
-                CornerRadius = (CornerRadius)Application.Current.Resources["RadiusSurface"]
-            };
-            var dp = new DockPanel();
-            var info = new StackPanel();
-            info.Children.Add(new TextBlock { Text = rl.Name, FontWeight = FontWeights.Bold, FontSize = 16, Foreground = (Brush)Application.Current.Resources["FgPrimary"] });
-            info.Children.Add(new TextBlock
-            {
-                Text = $"{matched.Count} matching tracks · Rules: " + string.Join(" AND ", rl.Rules.Select(r => $"{r.Field} {r.Operator} {r.Value1}")),
-                FontSize = 12,
-                Foreground = (Brush)Application.Current.Resources["FgSecondary"]
-            });
-            dp.Children.Add(info);
-            var playBtn = new Button { Style = (Style)Application.Current.Resources["PillPrimaryButton"], Content = "Play", HorizontalAlignment = HorizontalAlignment.Right };
-            playBtn.Click += (_, _) => AppController.Current.Player.PlayContext(matched, 0, new PlayContext { Kind = "smart", Id = rl.Id, Name = rl.Name });
-            dp.Children.Add(playBtn);
-            card.Child = dp;
-            root.Children.Add(card);
-        }
-        return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }.EnableSmoothScroll();
-    }
+    public static UIElement BuildRuleListsPage() => SecondaryPages.BuildRuleListsPage();
 
     public static UIElement BuildSettingsPage() => SettingsPage.Build();
 }

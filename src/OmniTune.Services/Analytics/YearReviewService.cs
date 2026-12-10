@@ -19,6 +19,7 @@ public sealed class YearReviewSummary
     public List<(Track Track, int Streams, long ListenedMs)> TopTracks { get; set; } = [];
     public List<(string Name, int Streams, long ListenedMs)> TopArtists { get; set; } = [];
     public List<(string AlbumName, string ArtistLine, string CoverUrl, int Streams, long ListenedMs)> TopAlbums { get; set; } = [];
+    public List<(string Genre, long ListenedMs, int Streams)> TopGenres { get; set; } = [];
     public List<Track> TopPlaylistTracks { get; set; } = [];
     public long[] MonthMs { get; set; } = new long[12];
     public string[] MonthLabels { get; set; } = new string[12];
@@ -29,6 +30,7 @@ public sealed class YearReviewSummary
     public int TopDaypart { get; set; } = -1;
     public long[] WeekdayMs { get; set; } = new long[7]; // Monday=0 .. Sunday=6
     public int TopWeekday { get; set; } = -1;
+    public long WeekMs { get; set; }
     public int LongestStreakDays { get; set; }
     public DateTime? StreakStart { get; set; }
     public DateTime? StreakEnd { get; set; }
@@ -38,31 +40,42 @@ public sealed class YearReviewSummary
     public int NewTracksCount { get; set; }
     public int NewArtistsCount { get; set; }
     public (string Name, int Streams)? TopNewArtist { get; set; }
+    public long TopNewArtistMs { get; set; }
     public ListeningEvent? FirstStream { get; set; }
 }
 
 public static class YearReviewService
 {
-    public static List<int> GetAvailableYears(IReadOnlyList<ListeningEvent> events)
+    public const int RollingYear = 0;
+    public const int MinStreams = 30;
+    public const int MaxGenres = 5;
+    public const int GenresPerArtist = 3;
+    public const double MinGenreCoverage = 0.25;
+    public const int MinGenres = 3;
+
+    public static List<int> GetAvailableYears(IReadOnlyList<ListeningEvent> events, int minStreams = MinStreams)
     {
         var result = new List<int>();
         if (events.Count == 0) return result;
         var now = DateTimeOffset.UtcNow;
         long rollingCutoff = now.AddMonths(-12).ToUnixTimeSeconds();
-        if (events.Count(e => e.StartedAtUnix >= rollingCutoff && AnalyticsService.CountsAsStream(e.PlayedMs)) >= 5)
-            result.Add(0); // Rolling 12 months
+        if (events.Count(e => e.StartedAtUnix >= rollingCutoff && AnalyticsService.CountsAsStream(e.PlayedMs, e.DurationMs)) >= minStreams)
+            result.Add(RollingYear);
 
         var years = events
-            .Where(e => AnalyticsService.CountsAsStream(e.PlayedMs))
+            .Where(e => AnalyticsService.CountsAsStream(e.PlayedMs, e.DurationMs))
             .GroupBy(e => DateTimeOffset.FromUnixTimeSeconds(e.StartedAtUnix).ToLocalTime().Year)
-            .Where(g => g.Count() >= 5)
+            .Where(g => g.Count() >= minStreams)
             .Select(g => g.Key)
             .OrderByDescending(y => y);
         result.AddRange(years);
         return result;
     }
 
-    public static YearReviewSummary Build(IReadOnlyList<ListeningEvent> allEvents, int year)
+    public static YearReviewSummary Build(
+        IReadOnlyList<ListeningEvent> allEvents,
+        int year,
+        Func<string, IReadOnlyList<string>>? artistGenresLookup = null)
     {
         var nowLocal = DateTimeOffset.Now;
         DateTime fromDate, toDate;
@@ -83,7 +96,7 @@ public static class YearReviewService
         // First-seen date per song & artist across ALL history for discoveries
         var firstTrackSeen = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         var firstArtistSeen = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ev in allEvents.Where(e => AnalyticsService.CountsAsStream(e.PlayedMs)))
+        foreach (var ev in allEvents.Where(e => AnalyticsService.CountsAsStream(e.PlayedMs, e.DurationMs)))
         {
             var tk = $"{ev.TrackName.Trim()}|{ev.ArtistName.Split(',')[0].Trim()}";
             var ak = ev.ArtistName.Split(',')[0].Trim();
@@ -94,7 +107,7 @@ public static class YearReviewService
         }
 
         var inPeriod = allEvents.Where(e => e.StartedAtUnix >= fromUnix && e.StartedAtUnix < toUnix).ToList();
-        var streams = inPeriod.Where(e => AnalyticsService.CountsAsStream(e.PlayedMs)).OrderBy(e => e.StartedAtUnix).ToList();
+        var streams = inPeriod.Where(e => AnalyticsService.CountsAsStream(e.PlayedMs, e.DurationMs)).OrderBy(e => e.StartedAtUnix).ToList();
 
         var summary = new YearReviewSummary
         {
@@ -217,8 +230,41 @@ public static class YearReviewService
         summary.NewArtistsCount = newArtists.Count;
         var topNew = artistGroups.FirstOrDefault(a => newArtists.Contains(a.Name));
         if (!string.IsNullOrEmpty(topNew.Name))
+        {
             summary.TopNewArtist = (topNew.Name, topNew.Streams);
+            summary.TopNewArtistMs = topNew.ListenedMs;
+        }
 
+        // Top Genres across artist tags (requires >= 25% stream coverage and >= 3 genres)
+        if (artistGenresLookup != null && streams.Count > 0)
+        {
+            var genreTotals = new Dictionary<string, (long Ms, int Streams)>(StringComparer.OrdinalIgnoreCase);
+            int taggedStreams = 0;
+            foreach (var ag in artistGroups)
+            {
+                var tags = artistGenresLookup(ag.Name).Where(t => !string.IsNullOrWhiteSpace(t)).Take(GenresPerArtist).ToList();
+                if (tags.Count == 0) continue;
+                taggedStreams += ag.Streams;
+                long shareMs = Math.Max(1, ag.ListenedMs / tags.Count);
+                foreach (var gTag in tags)
+                {
+                    var key = System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(gTag.Trim().ToLowerInvariant());
+                    var cur = genreTotals.GetValueOrDefault(key);
+                    genreTotals[key] = (cur.Ms + shareMs, cur.Streams + ag.Streams);
+                }
+            }
+            if ((double)taggedStreams / streams.Count >= MinGenreCoverage && genreTotals.Count >= MinGenres)
+            {
+                summary.TopGenres = genreTotals
+                    .Select(kv => (Genre: kv.Key, kv.Value.Ms, kv.Value.Streams))
+                    .OrderByDescending(x => x.Ms)
+                    .ThenByDescending(x => x.Streams)
+                    .Take(MaxGenres)
+                    .ToList();
+            }
+        }
+
+        summary.WeekMs = summary.TotalMs * 7 / Math.Max(1, summary.DaysInPeriod);
         return summary;
     }
 

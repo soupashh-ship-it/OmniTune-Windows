@@ -372,17 +372,21 @@ public sealed class DownloadService
             string rawExt = cachedPath != null ? Path.GetExtension(cachedPath) : ".m4a";
             float? youtubeLoudnessDb = null;
 
+            int matchedItag = 0;
             if (cachedPath == null || string.IsNullOrEmpty(videoId))
             {
                 var resolved = await _resolver.ResolveAudioStreamAsync(item.Track, AudioQuality.High, cts.Token);
                 if (resolved == null) throw new Exception("Could not resolve audio stream.");
                 videoId = string.IsNullOrEmpty(resolved.Value.Match.VideoId) ? videoId : resolved.Value.Match.VideoId;
+                matchedItag = resolved.Value.Match.Itag;
                 youtubeLoudnessDb = resolved.Value.Match.LoudnessDb;
-                cachedPath = FindCachedAudioFile(videoId);
+                cachedPath = FindCachedAudioFile(videoId, matchedItag);
                 if (cachedPath == null)
                 {
                     rawUrl = resolved.Value.Url;
-                    rawExt = resolved.Value.MimeType.Contains("webm", StringComparison.OrdinalIgnoreCase) ? ".webm" : ".m4a";
+                    rawExt = resolved.Value.MimeType.Contains("webm", StringComparison.OrdinalIgnoreCase) ? ".webm"
+                        : resolved.Value.MimeType.Contains("ogg", StringComparison.OrdinalIgnoreCase) ? ".ogg"
+                        : ".m4a";
                 }
                 else
                 {
@@ -709,15 +713,10 @@ public sealed class DownloadService
             sylt.Text = [.. entries];
     }
 
-    private static string? FindCachedAudioFile(string? videoId)
+    private static string? FindCachedAudioFile(string? videoId, int itag = 0)
     {
         if (string.IsNullOrEmpty(videoId)) return null;
-        foreach (var ext in new[] { ".m4a", ".webm", ".ogg", ".audio" })
-        {
-            var p = Path.Combine(AppPaths.AudioCacheDir, $"{videoId}{ext}");
-            if (File.Exists(p)) return p;
-        }
-        return null;
+        return AudioCache.TryGet(videoId, itag);
     }
 
     private static void DeleteCachedAudioFile(string? videoId)

@@ -16,8 +16,10 @@ using OmniTune.App.Theme;
 using OmniTune.Audio;
 using OmniTune.Audio.Dsp;
 using OmniTune.Core;
+using OmniTune.Core.Models;
 using OmniTune.Core.Storage;
 using OmniTune.Core.Theme;
+using OmniTune.Services.Audio;
 using OmniTune.Services.Downloads;
 using OmniTune.Services.Lyrics;
 using OmniTune.Services.Shipping;
@@ -324,7 +326,20 @@ public static class SettingsPage
 
         toggle(c, "New release notifications",
             "Notify when followed artists drop a new album, single, or EP.",
-            s.NewReleaseNotifications, v => s.NewReleaseNotifications = v, false);
+            s.NewReleaseNotifications, v => s.NewReleaseNotifications = v);
+
+        toggle(c, "Concerts & upcoming releases",
+            "Show nearby live concerts and upcoming album pre-releases from followed artists.",
+            s.ArtistEvents, v => { s.ArtistEvents = v; if (v) _ = AppController.Current.RunArtistEventsScanAsync(); });
+
+        SettingsControls.AddSettingRow(c, "Concert cities",
+            "Comma-separated cities to highlight nearby shows (e.g. London, New York, Tokyo).",
+            SettingsControls.CreateTextField(s.ConcertCities, "Auto-detect or enter cities", v =>
+            {
+                s.ConcertCities = v.Trim();
+                s.MarkDirty();
+                if (s.ArtistEvents) _ = AppController.Current.RunArtistEventsScanAsync(force: true);
+            }), false);
     }
 
     private static void BuildConnectionsSection(SettingsCardEntry c, ToggleAdder toggle, Action rebuild)
@@ -522,14 +537,14 @@ public static class SettingsPage
             "The highest resolution of the music video in Video Mode. The sound stays muted and synced to the engine audio.",
             SettingsControls.CreateSegmentedControl(
             [
-                ("480p", () => { s.VideoQuality = 480; s.MarkDirty(); }),
-                ("720p", () => { s.VideoQuality = 720; s.MarkDirty(); }),
-                ("1080p", () => { s.VideoQuality = 1080; s.MarkDirty(); })
+                ("480p", () => { s.VideoQuality = 480; s.MarkDirty(); AppController.Current.VideoMode.OnSettingsChanged(true); }),
+                ("720p", () => { s.VideoQuality = 720; s.MarkDirty(); AppController.Current.VideoMode.OnSettingsChanged(true); }),
+                ("1080p", () => { s.VideoQuality = 1080; s.MarkDirty(); AppController.Current.VideoMode.OnSettingsChanged(true); })
             ], vqIdx));
 
         toggle(c, "Official music video",
             "Look up and match the artist's official video when an Art Track plays.",
-            s.VideoOfficial, v => s.VideoOfficial = v);
+            s.VideoOfficial, v => { s.VideoOfficial = v; AppController.Current.VideoMode.OnSettingsChanged(true); });
 
         toggle(c, "Remember video mode",
             "Re-open Video Mode automatically on next start if left open when closing.",
@@ -806,6 +821,49 @@ public static class SettingsPage
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 10, 0)
         }.Font("FontMono").Fg("FgSecondary");
+        var autoHrLbl = new TextBlock
+        {
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0)
+        }.Font("FontMono").Fg("FgTertiary");
+        var eqPlotCanvas = new Canvas { Width = 540, Height = 58, ClipToBounds = true };
+        var eqPlotBorder = new Border
+        {
+            Height = 70,
+            Padding = new Thickness(6),
+            Margin = new Thickness(0, 8, 0, 2),
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Child = eqPlotCanvas
+        }.Bg("BgSurface").Border("HairSubtle");
+
+        void RedrawEq10Plot()
+        {
+            double hr = Equalizer10Band.ComputeHeadroomDb(s.EqGains);
+            autoHrLbl.Text = $"Auto headroom: {hr:+0.0;-0.0;0.0} dB";
+            eqPlotCanvas.Children.Clear();
+            double w = 540, h = 58;
+            var zeroLine = new System.Windows.Shapes.Line { X1 = 0, X2 = w, Y1 = h * 0.5, Y2 = h * 0.5, StrokeThickness = 1, Opacity = 0.3 };
+            zeroLine.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "FgTertiary");
+            eqPlotCanvas.Children.Add(zeroLine);
+
+            var eqTmp = new Equalizer10Band();
+            eqTmp.Configure(true, s.EqGains, s.EqPreampDb, 48000);
+            var poly = new System.Windows.Shapes.Polyline { StrokeThickness = 1.8 };
+            poly.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "AccentBrush");
+            const int pts = 80;
+            for (int i = 0; i <= pts; i++)
+            {
+                double f = 20.0 * Math.Pow(1000.0, (double)i / pts);
+                double db = Math.Clamp(eqTmp.EvaluateResponseDb(f, s.EqPreampDb, autoHeadroom: false), -14.0, 14.0);
+                double x = i * w / pts;
+                double y = h * 0.5 - (db / 14.0) * (h * 0.44);
+                poly.Points.Add(new Point(x, y));
+            }
+            eqPlotCanvas.Children.Add(poly);
+        }
+
         var preampSl = new Slider { Width = 150, Minimum = -12, Maximum = 12, Value = s.EqPreampDb, VerticalAlignment = VerticalAlignment.Center };
         preampSl.ValueChanged += (_, e) =>
         {
@@ -818,10 +876,12 @@ public static class SettingsPage
             }
             s.MarkDirty();
             AppController.Current.Engine.ApplySettings();
+            RedrawEq10Plot();
         };
         eqTop.Children.Add(eqCombo);
         eqTop.Children.Add(preampLbl);
         eqTop.Children.Add(preampSl);
+        eqTop.Children.Add(autoHrLbl);
         eqPanel.Children.Add(eqTop);
 
         var eqGrid = new Grid { Height = 124 };
@@ -858,6 +918,7 @@ public static class SettingsPage
                 }
                 s.MarkDirty();
                 AppController.Current.Engine.ApplySettings();
+                RedrawEq10Plot();
             };
             eqSliders[band] = sl;
             col.Children.Add(valTxt);
@@ -897,27 +958,91 @@ public static class SettingsPage
                 finally { updatingEqFromPreset = false; }
                 s.MarkDirty();
                 AppController.Current.Engine.ApplySettings();
+                RedrawEq10Plot();
             }
         };
         eqPanel.Children.Add(eqGrid);
+        RedrawEq10Plot();
+        eqPanel.Children.Add(eqPlotBorder);
         var eqWrap = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = eqPanel }.Border("HairSubtle");
         c.BodyPanel.Children.Add(eqWrap);
         c.Rows.Add(new SettingsRowEntry { Container = eqWrap, SearchIndex = "equalizer eq preamp sliders bands" });
 
         var hpWrap = new StackPanel { Orientation = Orientation.Horizontal };
-        hpCombo = new ComboBox { Width = 230, Margin = new Thickness(0, 0, 8, 0) };
+        hpCombo = new ComboBox { Width = 220, Margin = new Thickness(0, 0, 8, 0) };
         hpCombo.Items.Add("None (Flat)");
         foreach (var hp in allProfiles) hpCombo.Items.Add(hp.Name);
         SyncHeadphoneForActiveDevice();
+
+        var peqCurveCanvas = new Canvas { Width = 540, Height = 58, ClipToBounds = true };
+        var peqCurveBorder = new Border
+        {
+            Height = 70,
+            Padding = new Thickness(6),
+            Margin = new Thickness(0, 6, 0, 8),
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Child = peqCurveCanvas
+        }.Bg("BgSurface").Border("HairSubtle");
+
+        void RedrawPeqPlot()
+        {
+            peqCurveCanvas.Children.Clear();
+            var dk = string.IsNullOrEmpty(s.OutputDeviceId) ? "default" : s.OutputDeviceId;
+            s.DeviceEqProfiles.TryGetValue(dk, out var activeName);
+            var activeProf = string.IsNullOrEmpty(activeName) ? null : PeqProfile.GetAllProfiles().FirstOrDefault(p => p.Name == activeName);
+            if (activeProf == null || activeProf.Bands.Count == 0)
+            {
+                peqCurveBorder.Visibility = Visibility.Collapsed;
+                return;
+            }
+            peqCurveBorder.Visibility = Visibility.Visible;
+            double w = 540, h = 58;
+            var proc = new ParametricEqProcessor();
+            proc.SetProfile(activeProf, 48000);
+
+            var zeroLine = new System.Windows.Shapes.Line { X1 = 0, X2 = w, Y1 = h * 0.5, Y2 = h * 0.5, StrokeThickness = 1, Opacity = 0.3 };
+            zeroLine.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "FgTertiary");
+            peqCurveCanvas.Children.Add(zeroLine);
+
+            var poly = new System.Windows.Shapes.Polyline { StrokeThickness = 1.8 };
+            poly.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "AccentBrush");
+            const int pts = 96;
+            for (int i = 0; i <= pts; i++)
+            {
+                double f = 20.0 * Math.Pow(1000.0, (double)i / pts);
+                double db = Math.Clamp(proc.EvaluateResponseDb(f), -14.0, 14.0);
+                double x = i * w / pts;
+                double y = h * 0.5 - (db / 14.0) * (h * 0.44);
+                poly.Points.Add(new Point(x, y));
+            }
+            peqCurveCanvas.Children.Add(poly);
+        }
+        RedrawPeqPlot();
+
         hpCombo.SelectionChanged += (_, _) =>
         {
             if (syncingDeviceEq) return;
             var dk = string.IsNullOrEmpty(s.OutputDeviceId) ? "default" : s.OutputDeviceId;
-            if (hpCombo.SelectedIndex == 0) s.DeviceEqProfiles.Remove(dk);
-            else s.DeviceEqProfiles[dk] = hpCombo.SelectedItem?.ToString() ?? "";
-            s.MarkDirty();
+            var chosen = hpCombo.SelectedIndex == 0 ? "" : (hpCombo.SelectedItem?.ToString() ?? "");
+            AutoEqCatalogService.Current.BindProfileToDevice(dk, chosen);
             AppController.Current.Engine.ApplySettings();
+            RedrawPeqPlot();
         };
+
+        var browseAutoEqBtn = SettingsControls.CreateCtaButton("Browse ~8,800...", null, false, () =>
+        {
+            TrackMetadataModals.ShowAutoEqBrowserDialog(Application.Current.MainWindow, prof =>
+            {
+                var dk = string.IsNullOrEmpty(s.OutputDeviceId) ? "default" : s.OutputDeviceId;
+                AutoEqCatalogService.Current.BindProfileToDevice(dk, prof.Name);
+                AppController.Current.Engine.ApplySettings();
+                AppController.Current.Toast($"Applied AutoEq '{prof.Name}'");
+                rebuild();
+            });
+        });
+        browseAutoEqBtn.Margin = new Thickness(0, 0, 8, 0);
+
         var impApoBtn = SettingsControls.CreateCtaButton("Import APO...", null, false, () =>
         {
             var dlg = new OpenFileDialog { Filter = "Equalizer APO AutoEq|*.txt" };
@@ -927,8 +1052,7 @@ public static class SettingsPage
                 if (prof != null)
                 {
                     var dk = string.IsNullOrEmpty(s.OutputDeviceId) ? "default" : s.OutputDeviceId;
-                    s.DeviceEqProfiles[dk] = prof.Name;
-                    s.MarkDirty();
+                    AutoEqCatalogService.Current.BindProfileToDevice(dk, prof.Name);
                     AppController.Current.Engine.ApplySettings();
                     AppController.Current.Toast($"Imported AutoEq '{prof.Name}'");
                     rebuild();
@@ -936,9 +1060,12 @@ public static class SettingsPage
             }
         });
         hpWrap.Children.Add(hpCombo);
+        hpWrap.Children.Add(browseAutoEqBtn);
         hpWrap.Children.Add(impApoBtn);
         SettingsControls.AddSettingRow(c, "Headphone correction (AutoEq)",
-            "Per-device parametric EQ calibration profiles (biquad cascade).", hpWrap, false);
+            "Per-device parametric EQ calibration profiles (biquad cascade + auto headroom).", hpWrap, false);
+        c.BodyPanel.Children.Add(peqCurveBorder);
+        c.Rows.Add(new SettingsRowEntry { Container = peqCurveBorder, SearchIndex = "headphone autoeq parametric eq curve plot" });
     }
 
     private static Action BuildAppearanceSection(SettingsCardEntry c, ToggleAdder toggle, Action rebuild)
@@ -1024,6 +1151,10 @@ public static class SettingsPage
         };
         SettingsControls.AddSettingRow(c, "Theme preset", "Built-in and imported color themes.", themeCombo);
 
+        SettingsControls.AddSettingRow(c, "Theme gallery & custom studio",
+            "Preview themes visually, import JSON presets, or create your own 5-color WCAG-verified theme.",
+            ThemeStudioDialogs.BuildThemeGallery(rebuild));
+
         int accIdx = s.AccentMode == AccentMode.Dynamic ? 0 : s.AccentMode == AccentMode.Theme ? 1 : 2;
         accSeg = SettingsControls.CreateSegmentedControl(
         [
@@ -1064,9 +1195,26 @@ public static class SettingsPage
                 accSeg?.SetIndex(2, animate: true);
                 ThemeManager.Instance.ApplyCurrentSettings(true);
             });
+        var swatchRowPanel = new StackPanel { Orientation = Orientation.Horizontal };
+        swatchRowPanel.Children.Add(swatches);
+        var customColorBtn = SettingsControls.CreateCtaButton("Custom...", "palette", false, () =>
+        {
+            var cur = RgbaColor.Parse(string.IsNullOrWhiteSpace(s.FixedAccent) ? "#7C5CFF" : s.FixedAccent);
+            ThemeStudioDialogs.ShowColorPickerDialog(Application.Current.MainWindow, "Custom Accent Color", cur, ThemeManager.Instance.CurrentPalette.BgBase, chosen =>
+            {
+                s.FixedAccent = chosen.ToHex();
+                s.AccentMode = AccentMode.Fixed;
+                s.MarkDirty();
+                accSeg?.SetIndex(2, animate: true);
+                swatches?.SyncSelection(true, s.FixedAccent, true);
+                ThemeManager.Instance.ApplyCurrentSettings(true);
+            });
+        });
+        customColorBtn.Margin = new Thickness(10, 0, 0, 0);
+        swatchRowPanel.Children.Add(customColorBtn);
         SettingsControls.AddSettingRow(c, "Custom accent swatch",
             "Pick a signature accent color (switches Accent Color to Fixed).",
-            swatches);
+            swatchRowPanel);
 
         int cIdx = s.CornerStyle == "sharp" ? 0 : s.CornerStyle == "round" ? 2 : 1;
         SettingsControls.AddSettingRow(c, "Corners", "Geometry across cards, album covers, and surfaces.",
@@ -1092,7 +1240,15 @@ public static class SettingsPage
                 ThemeManager.Instance.ApplyCurrentSettings(false);
             }
         };
-        SettingsControls.AddSettingRow(c, "Font", "Display typeface used throughout OmniTune.", fontCombo);
+        var fontRowPanel = new StackPanel { Orientation = Orientation.Horizontal };
+        fontRowPanel.Children.Add(fontCombo);
+        var browseFontBtn = SettingsControls.CreateCtaButton("Browse...", "search", false, () =>
+        {
+            ThemeStudioDialogs.ShowFontBrowserDialog(Application.Current.MainWindow, rebuild);
+        });
+        browseFontBtn.Margin = new Thickness(8, 0, 0, 0);
+        fontRowPanel.Children.Add(browseFontBtn);
+        SettingsControls.AddSettingRow(c, "Font", "Display typeface used throughout OmniTune.", fontRowPanel);
 
         var langCombo = new ComboBox { Width = 230 };
         var sysName = I18n.SupportedLanguages.FirstOrDefault(l => l.Code == I18n.ResolveSystemLanguage()).Name ?? "English";
@@ -1881,15 +2037,49 @@ public static class SettingsPage
                 rebuild();
             }));
 
+        var snListHost = new StackPanel();
+        long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var activeEntries = p.SnoozedEntries.Where(e => e.UntilUnix > nowUnix).ToList();
+        if (activeEntries.Count == 0 && snoozed > 0)
+        {
+            foreach (var kv in p.SnoozedUntilUnix.Where(k => k.Value > nowUnix))
+                activeEntries.Add(new SnoozeEntry { Id = kv.Key, Name = kv.Key, UntilUnix = kv.Value });
+        }
+        foreach (var entry in activeEntries.Take(20))
+        {
+            var eCopy = entry;
+            int daysLeft = Math.Max(1, (int)Math.Ceiling((eCopy.UntilUnix - nowUnix) / 86400.0));
+            var snRow = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+            var unsBtn = SettingsControls.CreateCtaButton("Unsnooze", "close", false, () =>
+            {
+                p.UnsnoozeTrack(eCopy.Id);
+                AppController.Current.Toast($"Unsnoozed {eCopy.Name}");
+                rebuild();
+            });
+            DockPanel.SetDock(unsBtn, Dock.Right);
+            snRow.Children.Add(unsBtn);
+            string artDisp = !string.IsNullOrEmpty(eCopy.ArtistLine) ? eCopy.ArtistLine : eCopy.FirstArtist;
+            snRow.Children.Add(new TextBlock
+            {
+                Text = $"{eCopy.Name}{(string.IsNullOrEmpty(artDisp) ? "" : " — " + artDisp)} ({daysLeft}d left)",
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            }.Fg("FgSecondary"));
+            snListHost.Children.Add(snRow);
+        }
+
+        var snoozeHeadBtn = SettingsControls.CreateCtaButton("Clear snoozed", "refresh", false, () =>
+        {
+            p.ClearSnoozed();
+            AppController.Current.Toast("Cleared snoozed tracks");
+            rebuild();
+        });
         SettingsControls.AddSettingRow(c, "Snoozed tracks (30 days)",
             $"{snoozed} temporarily snoozed track(s).",
-            SettingsControls.CreateCtaButton("Clear snoozed", "refresh", false, () =>
-            {
-                p.SnoozedUntilUnix.Clear();
-                SafeStorage.WriteJson(AppPaths.SnoozeFile, p.SnoozedUntilUnix);
-                AppController.Current.Toast("Cleared snoozed tracks");
-                rebuild();
-            }), false);
+            snoozeHeadBtn, activeEntries.Count > 0);
+        if (activeEntries.Count > 0)
+            SettingsControls.AddSettingRow(c, "Snoozed items", "Re-enable any snoozed track early.", snListHost, false);
     }
 
     private static void BuildAboutSection(SettingsCardEntry c, ToggleAdder toggle, Action rebuild)

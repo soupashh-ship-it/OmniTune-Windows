@@ -189,11 +189,54 @@ public sealed class AccentSet
     }
 }
 
+public sealed class ThemeKeys
+{
+    public RgbaColor Background { get; set; }
+    public RgbaColor Surface { get; set; }
+    public RgbaColor Text { get; set; }
+    public RgbaColor Outline { get; set; }
+    public RgbaColor Accent { get; set; }
+
+    public ThemeKeys Clone() => new()
+    {
+        Background = Background,
+        Surface = Surface,
+        Text = Text,
+        Outline = Outline,
+        Accent = Accent
+    };
+
+    public RgbaColor Get(string key) => key.ToLowerInvariant() switch
+    {
+        "background" => Background,
+        "surface" => Surface,
+        "text" => Text,
+        "outline" => Outline,
+        "accent" => Accent,
+        _ => Accent
+    };
+
+    public void Set(string key, RgbaColor c)
+    {
+        switch (key.ToLowerInvariant())
+        {
+            case "background": Background = c; break;
+            case "surface": Surface = c; break;
+            case "text": Text = c; break;
+            case "outline": Outline = c; break;
+            case "accent": Accent = c; break;
+        }
+    }
+}
+
 public sealed class ThemePalette
 {
     public string Id { get; set; } = "dark";
     public string Name { get; set; } = "Obsidian Volt";
     public bool IsLight { get; set; }
+    public ThemeKeys? Keys { get; set; }
+    public string SourcePath { get; set; } = "";
+    public bool IsUserCreated => Id.StartsWith("user:", StringComparison.OrdinalIgnoreCase);
     public RgbaColor BgBase { get; set; }
     public RgbaColor BgRaised { get; set; }
     public RgbaColor BgOverlay { get; set; }
@@ -259,6 +302,7 @@ public static class ThemeLoader
         if (!File.Exists(path)) return p;
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
         ApplyColorBlock(doc.RootElement.GetProperty("color"), p);
+        p.Keys = KeysFromPalette(p);
         return p;
     }
 
@@ -268,20 +312,262 @@ public static class ThemeLoader
         var root = doc.RootElement;
         bool isLight = root.TryGetProperty("base", out var b) && b.GetString() == "light";
         var src = isLight ? lightBase : darkBase;
-        var p = new ThemePalette
+        var name = root.TryGetProperty("name", out var n) ? (n.GetString() ?? id) : id;
+
+        ThemePalette p;
+        if (root.TryGetProperty("keys", out var k))
+        {
+            var keys = new ThemeKeys
+            {
+                Background = k.TryGetProperty("background", out var bg) ? RgbaColor.Parse(bg.GetString() ?? "#0D0D10") : src.BgBase,
+                Surface = k.TryGetProperty("surface", out var sf) ? RgbaColor.Parse(sf.GetString() ?? "#141418") : src.BgRaised,
+                Text = k.TryGetProperty("text", out var tx) ? RgbaColor.Parse(tx.GetString() ?? "#F0F0F4") : src.FgPrimary,
+                Outline = k.TryGetProperty("outline", out var ol) ? RgbaColor.Parse(ol.GetString() ?? "#FFFFFF") : src.HairDefault.WithAlpha(255),
+                Accent = k.TryGetProperty("accent", out var ac) ? RgbaColor.Parse(ac.GetString() ?? "#DDFF47") : src.DefaultAccent
+            };
+            p = DerivePalette(keys, isLight, src, id, name);
+        }
+        else
+        {
+            p = ClonePalette(src, id, name, isLight);
+        }
+        p.SourcePath = path;
+        if (root.TryGetProperty("color", out var c)) ApplyColorBlock(c, p);
+        p.Keys ??= KeysFromPalette(p);
+        return p;
+    }
+
+    public static ThemeKeys KeysFromPalette(ThemePalette p) => p.Keys?.Clone() ?? new ThemeKeys
+    {
+        Background = p.BgBase,
+        Surface = p.BgRaised,
+        Text = p.FgPrimary,
+        Outline = new RgbaColor(p.HairDefault.R, p.HairDefault.G, p.HairDefault.B, 255),
+        Accent = p.DefaultAccent
+    };
+
+    public static ThemePalette ClonePalette(ThemePalette src, string id, string name, bool isLight) => new()
+    {
+        Id = id, Name = name, IsLight = isLight,
+        Keys = src.Keys?.Clone(),
+        BgBase = src.BgBase, BgRaised = src.BgRaised, BgOverlay = src.BgOverlay, BgSunken = src.BgSunken, BgElevated = src.BgElevated,
+        FgPrimary = src.FgPrimary, FgSecondary = src.FgSecondary, FgTertiary = src.FgTertiary, FgDisabled = src.FgDisabled, FgInverse = src.FgInverse,
+        HairSubtle = src.HairSubtle, HairDefault = src.HairDefault, HairStrong = src.HairStrong, HairControl = src.HairControl,
+        OverlayHover = src.OverlayHover, OverlayPressed = src.OverlayPressed, OverlaySelected = src.OverlaySelected, Scrim = src.Scrim, ScrimHeavy = src.ScrimHeavy,
+        DefaultAccent = src.DefaultAccent, Error = src.Error, Warning = src.Warning, Success = src.Success, Info = src.Info,
+        Youtube = src.Youtube, Spotify = src.Spotify, CaptionHover = src.CaptionHover, CloseHover = src.CloseHover, CloseHoverFg = src.CloseHoverFg
+    };
+
+    public static RgbaColor MixRgb(RgbaColor a, RgbaColor b, double t)
+    {
+        t = Math.Clamp(t, 0.0, 1.0);
+        return new RgbaColor(
+            (byte)Math.Clamp(Math.Round(a.R + (b.R - a.R) * t), 0, 255),
+            (byte)Math.Clamp(Math.Round(a.G + (b.G - a.G) * t), 0, 255),
+            (byte)Math.Clamp(Math.Round(a.B + (b.B - a.B) * t), 0, 255),
+            255);
+    }
+
+    public static RgbaColor Shade(RgbaColor tx, RgbaColor bg, double t, double minContrast)
+    {
+        var cur = t;
+        for (int i = 0; i < 60; i++)
+        {
+            var c = MixRgb(tx, bg, cur);
+            if (RgbaColor.ContrastRatio(c, bg) >= minContrast || cur <= 0.01)
+                return c;
+            cur = Math.Max(0.0, cur - 0.02);
+        }
+        return tx;
+    }
+
+    public static RgbaColor AdaptAccentTo(RgbaColor raw, RgbaColor bg, bool isLight)
+    {
+        var (h, s, l) = AccentSet.RgbToHsl(raw);
+        var cur = raw;
+        for (int i = 0; i < 100 && RgbaColor.ContrastRatio(cur, bg) < 3.0; i++)
+        {
+            l = isLight ? Math.Max(0.02, l - 0.01) : Math.Min(0.98, l + 0.01);
+            cur = AccentSet.HslToRgb(h, s, l);
+        }
+        return cur;
+    }
+
+    public static ThemePalette DerivePalette(ThemeKeys keys, bool isLight, ThemePalette? fallbackBase = null, string id = "", string name = "")
+    {
+        var bg = keys.Background.WithAlpha(255);
+        var sf = keys.Surface.WithAlpha(255);
+        var tx = keys.Text.WithAlpha(255);
+        var ol = keys.Outline.WithAlpha(255);
+        var ac = keys.Accent.WithAlpha(255);
+        var white = new RgbaColor(255, 255, 255);
+        var black = new RgbaColor(0, 0, 0);
+
+        return new ThemePalette
         {
             Id = id,
-            Name = root.TryGetProperty("name", out var n) ? (n.GetString() ?? id) : id,
+            Name = name,
             IsLight = isLight,
-            BgBase = src.BgBase, BgRaised = src.BgRaised, BgOverlay = src.BgOverlay, BgSunken = src.BgSunken, BgElevated = src.BgElevated,
-            FgPrimary = src.FgPrimary, FgSecondary = src.FgSecondary, FgTertiary = src.FgTertiary, FgDisabled = src.FgDisabled, FgInverse = src.FgInverse,
-            HairSubtle = src.HairSubtle, HairDefault = src.HairDefault, HairStrong = src.HairStrong, HairControl = src.HairControl,
-            OverlayHover = src.OverlayHover, OverlayPressed = src.OverlayPressed, OverlaySelected = src.OverlaySelected, Scrim = src.Scrim, ScrimHeavy = src.ScrimHeavy,
-            DefaultAccent = src.DefaultAccent, Error = src.Error, Warning = src.Warning, Success = src.Success, Info = src.Info,
-            Youtube = src.Youtube, Spotify = src.Spotify, CaptionHover = src.CaptionHover, CloseHover = src.CloseHover, CloseHoverFg = src.CloseHoverFg
+            Keys = new ThemeKeys { Background = bg, Surface = sf, Text = tx, Outline = ol, Accent = ac },
+            BgBase = bg,
+            BgRaised = sf,
+            BgOverlay = isLight ? MixRgb(sf, white, 0.70) : MixRgb(sf, tx, 0.05),
+            BgElevated = isLight ? MixRgb(sf, white, 0.85) : MixRgb(sf, tx, 0.09),
+            BgSunken = isLight ? MixRgb(bg, tx, 0.045) : MixRgb(bg, black, 0.35),
+            FgPrimary = tx,
+            FgSecondary = Shade(tx, bg, 0.38, 4.6),
+            FgTertiary = Shade(tx, bg, 0.58, 3.1),
+            FgDisabled = MixRgb(tx, bg, 0.72),
+            FgInverse = bg,
+            HairSubtle = ol.WithOpacity(0.06),
+            HairDefault = ol.WithOpacity(0.10),
+            HairStrong = ol.WithOpacity(0.16),
+            HairControl = ol.WithOpacity(isLight ? 0.22 : 0.20),
+            OverlayHover = tx.WithOpacity(0.05),
+            OverlayPressed = tx.WithOpacity(0.09),
+            OverlaySelected = tx.WithOpacity(0.06),
+            Scrim = bg.WithOpacity(0.55),
+            ScrimHeavy = bg.WithOpacity(isLight ? 0.85 : 0.80),
+            CaptionHover = tx.WithOpacity(0.08),
+            DefaultAccent = ac,
+            Error = fallbackBase?.Error ?? RgbaColor.Parse("#EF4444"),
+            Warning = fallbackBase?.Warning ?? RgbaColor.Parse("#F59E0B"),
+            Success = fallbackBase?.Success ?? RgbaColor.Parse("#22C55E"),
+            Info = fallbackBase?.Info ?? RgbaColor.Parse("#38BDF8"),
+            Youtube = fallbackBase?.Youtube ?? RgbaColor.Parse("#FF3333"),
+            Spotify = fallbackBase?.Spotify ?? RgbaColor.Parse("#1ED760"),
+            CloseHover = fallbackBase?.CloseHover ?? RgbaColor.Parse("#C42B1C"),
+            CloseHoverFg = fallbackBase?.CloseHoverFg ?? white
         };
-        if (root.TryGetProperty("color", out var c)) ApplyColorBlock(c, p);
-        return p;
+    }
+
+    public static bool IsReadable(ThemePalette p, out string reason)
+    {
+        double cBase = RgbaColor.ContrastRatio(p.FgPrimary, p.BgBase);
+        if (cBase < 4.5)
+        {
+            reason = $"Text on Background contrast {cBase:0.1}:1 is below 4.5:1";
+            return false;
+        }
+        double cSurf = RgbaColor.ContrastRatio(p.FgPrimary, p.BgRaised);
+        if (cSurf < 4.5)
+        {
+            reason = $"Text on Surface contrast {cSurf:0.1}:1 is below 4.5:1";
+            return false;
+        }
+        double cSec = RgbaColor.ContrastRatio(p.FgSecondary, p.BgBase);
+        if (cSec < 3.0)
+        {
+            reason = $"Secondary text contrast {cSec:0.1}:1 is below 3.0:1";
+            return false;
+        }
+        reason = $"AA Contrast {cBase:0.1}:1";
+        return true;
+    }
+
+    public static string Slug(string name)
+    {
+        var sb = new System.Text.StringBuilder();
+        bool prevDash = false;
+        foreach (char raw in (name ?? "").Trim().ToLowerInvariant())
+        {
+            char c = raw switch
+            {
+                'ı' => 'i', 'ş' => 's', 'ğ' => 'g', 'ü' => 'u', 'ö' => 'o', 'ç' => 'c',
+                _ => raw
+            };
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            {
+                sb.Append(c);
+                prevDash = false;
+            }
+            else if (!prevDash && sb.Length > 0)
+            {
+                sb.Append('-');
+                prevDash = true;
+            }
+            if (sb.Length >= 40) break;
+        }
+        var s = sb.ToString().Trim('-');
+        return string.IsNullOrEmpty(s) ? "custom-theme" : s;
+    }
+
+    public static string ToThemeJson(ThemePalette p)
+    {
+        var keys = KeysFromPalette(p);
+        var obj = new
+        {
+            schema = "shadetube-theme/1",
+            name = p.Name,
+            @base = p.IsLight ? "light" : "dark",
+            keys = new
+            {
+                background = keys.Background.ToHex(),
+                surface = keys.Surface.ToHex(),
+                text = keys.Text.ToHex(),
+                outline = keys.Outline.ToHex(),
+                accent = keys.Accent.ToHex()
+            }
+        };
+        return JsonSerializer.Serialize(obj, new JsonSerializerOptions { WriteIndented = true })
+            .Replace("\"schema\":", "\"$schema\":", StringComparison.Ordinal);
+    }
+
+    public static ThemePalette? SaveUserTheme(string userThemesDir, ThemePalette palette, out string error)
+    {
+        error = "";
+        if (!IsReadable(palette, out var reason))
+        {
+            error = reason;
+            return null;
+        }
+        Directory.CreateDirectory(userThemesDir);
+        string stem = palette.IsUserCreated ? palette.Id["user:".Length..] : Slug(palette.Name);
+        if (string.IsNullOrWhiteSpace(stem)) stem = Slug(palette.Name);
+        if (!palette.IsUserCreated)
+        {
+            string candidate = stem;
+            int n = 2;
+            while (File.Exists(Path.Combine(userThemesDir, candidate + ".json")))
+                candidate = $"{stem}-{n++}";
+            stem = candidate;
+        }
+        var path = Path.Combine(userThemesDir, stem + ".json");
+        var saved = ClonePalette(palette, "user:" + stem, string.IsNullOrWhiteSpace(palette.Name) ? "Custom Theme" : palette.Name.Trim(), palette.IsLight);
+        saved.SourcePath = path;
+        Storage.SafeStorage.WriteAtomic(path, ToThemeJson(saved));
+        return saved;
+    }
+
+    public static ThemePalette? DuplicateToUserTheme(string userThemesDir, ThemePalette source, out string error)
+    {
+        var copy = ClonePalette(source, "", $"{source.Name} (2)", source.IsLight);
+        return SaveUserTheme(userThemesDir, copy, out error);
+    }
+
+    public static bool DeleteUserTheme(string userThemesDir, ThemePalette palette)
+    {
+        if (!palette.IsUserCreated) return false;
+        string stem = palette.Id["user:".Length..];
+        string path = !string.IsNullOrEmpty(palette.SourcePath) ? palette.SourcePath : Path.Combine(userThemesDir, stem + ".json");
+        try { if (File.Exists(path)) File.Delete(path); return true; }
+        catch { return false; }
+    }
+
+    public static ThemePalette? ImportThemeFile(string filePath, string assetsDir, string userThemesDir, out string error)
+    {
+        error = "";
+        const long MaxBytes = 256 * 1024;
+        var fi = new FileInfo(filePath);
+        if (!fi.Exists || fi.Length > MaxBytes)
+        {
+            error = "Theme file is missing or exceeds 256 KB limit.";
+            return null;
+        }
+        var darkBase = LoadTokenFile(Path.Combine(assetsDir, "tokens", "tokens.dark.json"), "dark", "Nocturne Dark", false);
+        var lightBase = LoadTokenFile(Path.Combine(assetsDir, "tokens", "tokens.light.json"), "light", "Nocturne Light", true);
+        var parsed = LoadPresetOverlay(filePath, "", darkBase, lightBase);
+        return SaveUserTheme(userThemesDir, parsed, out error);
     }
 
     private static void ApplyColorBlock(JsonElement color, ThemePalette p)

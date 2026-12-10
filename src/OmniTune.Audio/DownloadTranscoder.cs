@@ -7,6 +7,7 @@ using System.Threading;
 using NAudio.MediaFoundation;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
+using OmniTune.Audio.Containers;
 using OmniTune.Audio.Dsp;
 
 namespace OmniTune.Audio;
@@ -21,8 +22,8 @@ public sealed record TranscodeResult(
     IReadOnlyList<CutRange> AppliedCuts);
 
 /// <summary>
-/// Opens downloaded/cached audio streams (Ogg/Opus, fragmented MP4 with edit-list fix,
-/// WebM, AAC, FLAC, WAV, MP3) into a unified float ISampleProvider.
+/// Opens downloaded/cached audio streams (Ogg Opus/Vorbis, WebM/Matroska Opus/Vorbis/AAC,
+/// fragmented MP4 with edit-list fix, AAC, FLAC, WAV, MP3) into a unified float ISampleProvider.
 /// </summary>
 public static class LocalAudioDecoder
 {
@@ -40,17 +41,33 @@ public static class LocalAudioDecoder
             bool isOgg = headRead >= 4 &&
                          magic[0] == (byte)'O' && magic[1] == (byte)'g' &&
                          magic[2] == (byte)'g' && magic[3] == (byte)'S';
+            bool isEbml = headRead >= 4 && MatroskaDemuxer.IsEbmlMagic(magic);
 
-            ISampleProvider sp;
+            ISampleProvider? sp = null;
             long durationMs = fallbackDurationMs;
 
             if (isOgg)
             {
-                var ogg = new OggOpusSampleProvider(File.OpenRead(filePath));
-                disposables.Add(ogg);
-                sp = ogg;
+                var xiph = XiphSampleProvider.TryOpenOgg(File.OpenRead(filePath), fallbackDurationMs);
+                if (xiph != null)
+                {
+                    disposables.Add(xiph);
+                    if (xiph.DurationMs > 0) durationMs = xiph.DurationMs;
+                    sp = xiph;
+                }
             }
-            else if (Fmp4EditFixStream.TryCreate(filePath) is { } editFix)
+            else if (isEbml)
+            {
+                var xiph = XiphSampleProvider.TryOpenMatroska(File.OpenRead(filePath), out _, fallbackDurationMs);
+                if (xiph != null)
+                {
+                    disposables.Add(xiph);
+                    if (xiph.DurationMs > 0) durationMs = xiph.DurationMs;
+                    sp = xiph;
+                }
+            }
+
+            if (sp == null && Fmp4EditFixStream.TryCreate(filePath) is { } editFix)
             {
                 disposables.Add(editFix);
                 var mf = new StreamMediaFoundationReader(editFix);
@@ -65,7 +82,8 @@ public static class LocalAudioDecoder
                     durationMs = (long)Math.Round(mf.TotalTime.TotalMilliseconds - editOffsetMs);
                 sp = mf.ToSampleProvider();
             }
-            else
+
+            if (sp == null)
             {
                 var reader = new MediaFoundationReader(filePath);
                 disposables.Add(reader);

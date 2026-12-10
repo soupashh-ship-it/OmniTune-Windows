@@ -39,7 +39,7 @@ public partial class App : Application
 
         if (!string.IsNullOrEmpty(args.ScreenshotDir))
         {
-            var demoPayload = payload ?? new PayloadInfo("0.1.5", 224_000_000, new byte[32], 0, 0);
+            var demoPayload = payload ?? new PayloadInfo("0.2.0", 224_000_000, new byte[32], 0, 0);
             var w = new SetupWindow(args, demoPayload, "", isScreenshotMode: true);
             w.CaptureAllScreenshots(args.ScreenshotDir);
             Shutdown(0);
@@ -54,7 +54,7 @@ public partial class App : Application
                 return;
             }
             var existing = SetupEngine.Detect();
-            var info = payload ?? new PayloadInfo("0.1.5", 0, new byte[32], 0, 0);
+            var info = payload ?? new PayloadInfo("0.2.0", 0, new byte[32], 0, 0);
             var plan = new SetupPlan
             {
                 Action = args.Uninstall ? SetupAction.Uninstall : SetupEngine.ActionFor(existing, info.Version),

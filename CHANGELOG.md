@@ -2,6 +2,16 @@
 
 All notable changes to **OmniTune for Windows** are documented in this file.
 
+## [0.2.0] — 2026-12-10
+
+### What's New
+- **In-App Music Videos (`Video Mode`)** — Switch seamlessly between audio and native hardware-accelerated music videos inline or in a pop-out window, complete with automatic audio alignment and SponsorBlock skipping.
+- **More Personal Mixes, Concerts & Radio** — Added User Profiles, dynamic Smart Mixes (`Daily Mix 1–3`, `Rediscover`, `Discoveries`, `Forgotten`, `Year` mixes, `This Month's Favorites`, `All-Time Best`), an interactive 10-slide **Year Review** story with playlist saving, Artist Concerts & upcoming release calendars, Custom Radio Stations (`StationMix` & `LbRadio`), and a live Theme Studio.
+- **Playlists, Rules & Rich Track Metadata** — Added nested Smart Rule playlists with live preview and JSON import/export, a playlist importer for YouTube Music, Deezer, Apple Music & TIDAL, cover/details editing with drag-to-reorder and Undo, full Track Credits & Song Facts, and customizable track columns with multi-select and Snooze badges.
+- **8,800+ Headphone Profiles & Live EQ Curves** — Added searchable online **AutoEq** calibration for over 8,800 headphones and IEMs with automatic switching per output device, interactive 20 Hz–20 kHz frequency curve plots for both the 10-band EQ and Parametric EQ, automatic EQ clipping protection, and a transparent 5 ms look-ahead limiter.
+- **Bit-Perfect Hardware Audio & Smart Transitions** — Exclusive audio mode now matches your DAC's native sample rate and bit depth cleanly (with clear status alerts if another app is using the device), adds click-free play/pause/seek fades and smooth cubic volume control, upgrades `AutoMix` beat/phrase matching, and introduces a visual **Smart Order** dialog with energy-arc preview and on-demand `"Analyse now"` BPM/Key scanning.
+- **Expanded Streaming & Live Radio Support** — Added native WebM/Opus & Ogg Vorbis streaming alongside AAC/MP4, dedicated background audio buffering for instant seeks, stronger YouTube & fallback stream resolution, and broad live radio compatibility (`.pls`/`.m3u`/`.asx`, encrypted HLS streams, Shoutcast fallback, and AAC/Ogg stations).
+
 ## [0.1.5] — 2026-12-09
 
 ### Highlights

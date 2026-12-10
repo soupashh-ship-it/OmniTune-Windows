@@ -21,6 +21,18 @@ namespace OmniTune.Services.YouTube;
 
 public sealed record SponsorSegment(double StartSec, double EndSec, string Category, double VideoDurationSec = 0);
 
+public sealed record VideoPictureStream(
+    string Url,
+    string MimeType,
+    int Width,
+    int Height,
+    int Fps,
+    int Bitrate,
+    long ContentLength,
+    int DurationSec,
+    bool IsStatic,
+    string VideoId);
+
 public sealed class YouTubeStreamService : IStreamResolver
 {
     private sealed class CachedStreamEntry
@@ -29,6 +41,10 @@ public sealed class YouTubeStreamService : IStreamResolver
         public required string MimeType { get; init; }
         public required string SourceProvider { get; init; }
         public float? LoudnessDb { get; init; }
+        public int Itag { get; init; }
+        public string Codec { get; init; } = "";
+        public int BitrateKbps { get; init; }
+        public long ContentLength { get; init; }
         public DateTime ExpiresUtc { get; init; }
         public DateTime FetchedUtc { get; init; }
     }
@@ -250,6 +266,30 @@ public sealed class YouTubeStreamService : IStreamResolver
                 _visitorData = m.Groups[1].Value;
                 _sessionStartedUtc = DateTime.UtcNow;
             }
+            if (string.IsNullOrEmpty(_visitorData))
+            {
+                // Fallback: youtubei/v1/visitor_id
+                using var vReq = new HttpRequestMessage(HttpMethod.Post, "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+                {
+                    Content = new StringContent("{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20250101.00.00\"}}}", Encoding.UTF8, "application/json")
+                };
+                vReq.Headers.TryAddWithoutValidation("User-Agent", VisionOsUa);
+                using var vResp = await HttpHelper.NeutralClient.SendAsync(vReq, ct);
+                if (vResp.IsSuccessStatusCode)
+                {
+                    using var vDoc = JsonDocument.Parse(await vResp.Content.ReadAsStringAsync(ct));
+                    if (vDoc.RootElement.TryGetProperty("responseContext", out var rc) &&
+                        rc.TryGetProperty("visitorData", out var vdProp))
+                    {
+                        var vd = vdProp.GetString();
+                        if (!string.IsNullOrEmpty(vd))
+                        {
+                            _visitorData = vd;
+                            _sessionStartedUtc = DateTime.UtcNow;
+                        }
+                    }
+                }
+            }
         }
         catch { }
         finally { _sessionLock.Release(); }
@@ -286,6 +326,10 @@ public sealed class YouTubeStreamService : IStreamResolver
             {
                 pinMatch.LoudnessDb = stream.LoudnessDb;
                 pinMatch.SourceProvider = stream.SourceProvider;
+                pinMatch.Itag = stream.Itag;
+                pinMatch.Codec = stream.Codec;
+                pinMatch.BitrateKbps = stream.BitrateKbps;
+                pinMatch.ContentLength = stream.ContentLength;
                 return (stream.Url, stream.MimeType, pinMatch);
             }
         }
@@ -299,6 +343,10 @@ public sealed class YouTubeStreamService : IStreamResolver
             {
                 cached.LoudnessDb = stream.LoudnessDb;
                 cached.SourceProvider = stream.SourceProvider;
+                cached.Itag = stream.Itag;
+                cached.Codec = stream.Codec;
+                cached.BitrateKbps = stream.BitrateKbps;
+                cached.ContentLength = stream.ContentLength;
                 return (stream.Url, stream.MimeType, cached);
             }
             if (cached.UserPinned) return null;
@@ -321,6 +369,10 @@ public sealed class YouTubeStreamService : IStreamResolver
             {
                 cand.LoudnessDb = stream.LoudnessDb;
                 cand.SourceProvider = stream.SourceProvider;
+                cand.Itag = stream.Itag;
+                cand.Codec = stream.Codec;
+                cand.BitrateKbps = stream.BitrateKbps;
+                cand.ContentLength = stream.ContentLength;
                 bool confident = (i == 0 || cand.Score >= 60) && stream.SourceProvider == "YouTube" && !string.IsNullOrEmpty(track.Id);
                 if (confident)
                 {
@@ -395,6 +447,10 @@ public sealed class YouTubeStreamService : IStreamResolver
                         MimeType = found.Value.MimeType,
                         SourceProvider = "YouTube",
                         LoudnessDb = found.Value.LoudnessDb,
+                        Itag = found.Value.Itag,
+                        Codec = found.Value.Codec,
+                        BitrateKbps = found.Value.BitrateKbps,
+                        ContentLength = found.Value.ContentLength,
                         ExpiresUtc = ParseExpiryUtc(found.Value.Url, TimeSpan.FromHours(5)),
                         FetchedUtc = DateTime.UtcNow
                     };
@@ -404,6 +460,7 @@ public sealed class YouTubeStreamService : IStreamResolver
                 _visitorData = null;
             }
 
+            int sts = await YouTubePlayerCipher.Current.GetStsAsync(ct);
             var fallbacks = new (string Name, string Payload, string Ua)[]
             {
                 ("ANDROID", BuildPlayerPayload(videoId, new
@@ -438,7 +495,25 @@ public sealed class YouTubeStreamService : IStreamResolver
                     androidSdkVersion = 32,
                     hl = "en",
                     gl = "US"
-                }), AndroidVrUa)
+                }), AndroidVrUa),
+                ("TVHTML5_SIMPLY_EMBEDDED_PLAYER", JsonSerializer.Serialize(new
+                {
+                    videoId,
+                    contentCheckOk = true,
+                    racyCheckOk = true,
+                    context = new
+                    {
+                        client = new
+                        {
+                            clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                            clientVersion = "2.0",
+                            hl = "en",
+                            gl = "US"
+                        },
+                        thirdParty = new { embedUrl = $"https://www.youtube.com/embed/{videoId}" }
+                    },
+                    playbackContext = sts > 0 ? new { contentPlaybackContext = new { signatureTimestamp = sts } } : null
+                }), VisionOsUa)
             };
 
             foreach (var (name, body, ua) in fallbacks)
@@ -452,6 +527,10 @@ public sealed class YouTubeStreamService : IStreamResolver
                         MimeType = found.Value.MimeType,
                         SourceProvider = "YouTube",
                         LoudnessDb = found.Value.LoudnessDb,
+                        Itag = found.Value.Itag,
+                        Codec = found.Value.Codec,
+                        BitrateKbps = found.Value.BitrateKbps,
+                        ContentLength = found.Value.ContentLength,
                         ExpiresUtc = ParseExpiryUtc(found.Value.Url, TimeSpan.FromHours(5)),
                         FetchedUtc = DateTime.UtcNow
                     };
@@ -481,6 +560,217 @@ public sealed class YouTubeStreamService : IStreamResolver
         return null;
     }
 
+    private readonly ConcurrentDictionary<string, (DateTime Expires, VideoPictureStream Stream)> _videoPictureCache = new();
+
+    public void RenewVideoSession()
+    {
+        _visitorData = null;
+        _videoPictureCache.Clear();
+    }
+
+    public static bool LooksStaticVideo(long contentLength, int durationSec, int width, int height)
+    {
+        if (contentLength <= 0 || durationSec < 1) return false;
+        double avgKbps = contentLength * 8.0 / durationSec / 1000.0;
+        double minKbps = Math.Max(45.0, 200.0 * (Math.Max(1, width) * Math.Max(1, height)) / (1280.0 * 720.0));
+        return avgKbps < minKbps;
+    }
+
+    public async Task<VideoPictureStream?> GetVideoPictureStreamAsync(
+        string videoId, int maxRows = 720, bool allowVp9 = false, bool allowAv1 = false, bool bypassCache = false, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(videoId)) return null;
+        int capRows = Math.Clamp(maxRows <= 0 ? 720 : maxRows, 144, 1080);
+        string key = $"{videoId}|{capRows}|{(allowVp9 ? 'v' : '-')}{(allowAv1 ? 'a' : '-')}";
+
+        if (!bypassCache && _videoPictureCache.TryGetValue(key, out var hit) && hit.Expires > DateTime.UtcNow)
+            return hit.Stream;
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var visitor = await EnsureVisitorDataAsync(ct, forceRefresh: attempt > 0);
+            var clients = new (string Name, string Payload, string Ua)[]
+            {
+                ("VISIONOS", BuildPlayerPayload(videoId, new { clientName = "VISIONOS", clientVersion = "1.02", deviceMake = "Apple", deviceModel = "RealityDevice17,1", osName = "visionOS", osVersion = "26.5.23O471", visitorData = visitor ?? "", hl = "en", gl = "US" }), VisionOsUa),
+                ("ANDROID", BuildPlayerPayload(videoId, new { clientName = "ANDROID", clientVersion = "21.26.364", osName = "Android", osVersion = "11", androidSdkVersion = 30, hl = "en", gl = "US" }), AndroidUa),
+                ("IOS", BuildPlayerPayload(videoId, new { clientName = "IOS", clientVersion = "20.10.4", deviceMake = "Apple", deviceModel = "iPhone16,2", osName = "iPhone", osVersion = "18.3.2.22D82", hl = "en", gl = "US" }), IosUa),
+                ("ANDROID_VR", BuildPlayerPayload(videoId, new { clientName = "ANDROID_VR", clientVersion = "1.61.48", deviceMake = "Oculus", deviceModel = "Quest 3", osName = "Android", osVersion = "12L", androidSdkVersion = 32, hl = "en", gl = "US" }), AndroidVrUa)
+            };
+
+            foreach (var (cName, body, ua) in clients)
+            {
+                var found = await TryVideoPictureClientAsync(videoId, cName, body, ua, cName == "VISIONOS" ? visitor : null, capRows, allowVp9, allowAv1, ct);
+                if (found != null)
+                {
+                    if (_videoPictureCache.Count > 64) _videoPictureCache.Clear();
+                    _videoPictureCache[key] = (ParseExpiryUtc(found.Url, TimeSpan.FromHours(5)), found);
+                    return found;
+                }
+            }
+            _visitorData = null;
+        }
+        return null;
+    }
+
+    private async Task<VideoPictureStream?> TryVideoPictureClientAsync(
+        string videoId, string clientName, string bodyJson, string userAgent, string? visitorData,
+        int maxRows, bool allowVp9, bool allowAv1, CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            {
+                Content = new StringContent(bodyJson, Encoding.UTF8, "application/json")
+            };
+            req.Headers.TryAddWithoutValidation("User-Agent", userAgent);
+            if (!string.IsNullOrEmpty(visitorData)) req.Headers.TryAddWithoutValidation("X-Goog-Visitor-Id", visitorData);
+            using var resp = await HttpHelper.NeutralClient.SendAsync(req, ct);
+            if ((int)resp.StatusCode == 429) { NoteYoutubeLimited(); return null; }
+            if (!resp.IsSuccessStatusCode) return null;
+
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            var root = doc.RootElement;
+            if (root.TryGetProperty("playabilityStatus", out var ps) && ps.TryGetProperty("status", out var st) && st.GetString() != "OK")
+                return null;
+            if (!root.TryGetProperty("streamingData", out var sd)) return null;
+
+            int videoDurSec = 0;
+            if (root.TryGetProperty("videoDetails", out var vd) && vd.TryGetProperty("lengthSeconds", out var ls))
+            {
+                if (ls.ValueKind == JsonValueKind.String) int.TryParse(ls.GetString(), out videoDurSec);
+                else if (ls.ValueKind == JsonValueKind.Number) videoDurSec = ls.GetInt32();
+            }
+
+            var avc = new List<VideoPictureStream>();
+            var opt = new List<VideoPictureStream>();
+            var muxed = new List<VideoPictureStream>();
+
+            void ParseFormats(string prop, bool isMuxed)
+            {
+                if (!sd.TryGetProperty(prop, out var arr)) return;
+                foreach (var f in arr.EnumerateArray())
+                {
+                    var url = f.TryGetProperty("url", out var u) ? u.GetString() : null;
+                    var mime = f.TryGetProperty("mimeType", out var mp) ? (mp.GetString() ?? "") : "";
+                    if (string.IsNullOrEmpty(url) || !mime.StartsWith("video/", StringComparison.OrdinalIgnoreCase)) continue;
+                    int w = f.TryGetProperty("width", out var wp) && wp.ValueKind == JsonValueKind.Number ? wp.GetInt32() : 0;
+                    int h = f.TryGetProperty("height", out var hp) && hp.ValueKind == JsonValueKind.Number ? hp.GetInt32() : 0;
+                    int fps = f.TryGetProperty("fps", out var fp) && fp.ValueKind == JsonValueKind.Number ? fp.GetInt32() : 30;
+                    int br = f.TryGetProperty("bitrate", out var bp) && bp.ValueKind == JsonValueKind.Number ? bp.GetInt32() : 0;
+                    long clen = 0;
+                    if (f.TryGetProperty("contentLength", out var cp))
+                    {
+                        if (cp.ValueKind == JsonValueKind.String) long.TryParse(cp.GetString(), out clen);
+                        else if (cp.ValueKind == JsonValueKind.Number) clen = cp.GetInt64();
+                    }
+                    int rows = Math.Min(w, h);
+                    if (rows <= 0) rows = h;
+                    if (rows > maxRows) continue;
+
+                    bool isAvc = mime.Contains("avc1", StringComparison.OrdinalIgnoreCase) || mime.Contains("avc3", StringComparison.OrdinalIgnoreCase);
+                    bool isVp9 = mime.Contains("vp9", StringComparison.OrdinalIgnoreCase) || mime.Contains("vp09", StringComparison.OrdinalIgnoreCase);
+                    bool isAv1 = mime.Contains("av01", StringComparison.OrdinalIgnoreCase);
+                    bool isStatic = !isMuxed && LooksStaticVideo(clen, videoDurSec, w, h);
+                    var vps = new VideoPictureStream(url!, mime, w, h, fps, br, clen, videoDurSec, isStatic, videoId);
+
+                    if (isMuxed)
+                    {
+                        if (isAvc) muxed.Add(vps);
+                    }
+                    else if (isAvc && !mime.Contains("webm", StringComparison.OrdinalIgnoreCase))
+                    {
+                        avc.Add(vps);
+                    }
+                    else if ((isVp9 && allowVp9) || (isAv1 && allowAv1))
+                    {
+                        opt.Add(vps);
+                    }
+                }
+            }
+
+            ParseFormats("adaptiveFormats", false);
+            ParseFormats("formats", true);
+
+            static VideoPictureStream? PickBest(List<VideoPictureStream> list) => list
+                .OrderByDescending(v => Math.Min(v.Width, v.Height))
+                .ThenByDescending(v => v.Fps is > 0 and <= 30 ? 1 : 0)
+                .ThenByDescending(v => v.Bitrate)
+                .FirstOrDefault();
+
+            var chosen = PickBest(avc);
+            int avcRows = chosen != null ? Math.Min(chosen.Width, chosen.Height) : 0;
+            if (chosen == null || (avcRows < Math.Min(480, maxRows) && opt.Count > 0))
+            {
+                var optBest = PickBest(opt);
+                if (optBest != null && Math.Min(optBest.Width, optBest.Height) > avcRows)
+                    chosen = optBest;
+            }
+            chosen ??= PickBest(muxed);
+            if (chosen == null) return null;
+
+            long probeStart = chosen.ContentLength > 8192 ? chosen.ContentLength / 2 : 0;
+            long probeEnd = chosen.ContentLength > 0 ? Math.Min(chosen.ContentLength - 1, probeStart + 1023) : probeStart + 1023;
+            var sep = chosen.Url.Contains('?') ? "&" : "?";
+            using var pReq = new HttpRequestMessage(HttpMethod.Get, $"{chosen.Url}{sep}range={probeStart}-{probeEnd}");
+            pReq.Headers.TryAddWithoutValidation("User-Agent", userAgent);
+            using var pResp = await HttpHelper.NeutralClient.SendAsync(pReq, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!pResp.IsSuccessStatusCode) return null;
+
+            return chosen;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { return null; }
+    }
+
+    public async Task<(string Url, string MimeType, long ContentLength)?> GetSoundtrackStreamAsync(string videoId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(videoId)) return null;
+        var visitor = await EnsureVisitorDataAsync(ct);
+        var clients = new (string Payload, string Ua)[]
+        {
+            (BuildPlayerPayload(videoId, new { clientName = "ANDROID", clientVersion = "21.26.364", osName = "Android", osVersion = "11", androidSdkVersion = 30, hl = "en", gl = "US" }), AndroidUa),
+            (BuildPlayerPayload(videoId, new { clientName = "VISIONOS", clientVersion = "1.02", deviceMake = "Apple", deviceModel = "RealityDevice17,1", osName = "visionOS", osVersion = "26.5.23O471", visitorData = visitor ?? "", hl = "en", gl = "US" }), VisionOsUa)
+        };
+        foreach (var (body, ua) in clients)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Post, "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                {
+                    Content = new StringContent(body, Encoding.UTF8, "application/json")
+                };
+                req.Headers.TryAddWithoutValidation("User-Agent", ua);
+                using var resp = await HttpHelper.NeutralClient.SendAsync(req, ct);
+                if (!resp.IsSuccessStatusCode) continue;
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+                if (!doc.RootElement.TryGetProperty("streamingData", out var sd) || !sd.TryGetProperty("adaptiveFormats", out var af)) continue;
+
+                var list = new List<(string Url, string Mime, int Br, long Len, bool IsOpus)>();
+                foreach (var f in af.EnumerateArray())
+                {
+                    var u = f.TryGetProperty("url", out var up) ? up.GetString() : null;
+                    var m = f.TryGetProperty("mimeType", out var mp) ? (mp.GetString() ?? "") : "";
+                    if (string.IsNullOrEmpty(u) || !m.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)) continue;
+                    int br = f.TryGetProperty("bitrate", out var bp) && bp.ValueKind == JsonValueKind.Number ? bp.GetInt32() : int.MaxValue;
+                    long cl = 0;
+                    if (f.TryGetProperty("contentLength", out var cp))
+                    {
+                        if (cp.ValueKind == JsonValueKind.String) long.TryParse(cp.GetString(), out cl);
+                        else if (cp.ValueKind == JsonValueKind.Number) cl = cp.GetInt64();
+                    }
+                    list.Add((u!, m, br, cl, m.Contains("opus", StringComparison.OrdinalIgnoreCase)));
+                }
+                if (list.Count == 0) continue;
+                // Prefer smallest Opus for fastest AudioAlign decode, else smallest AAC
+                var pick = list.OrderByDescending(x => x.IsOpus ? 1 : 0).ThenBy(x => x.Br).First();
+                return (pick.Url, pick.Mime.Contains("webm", StringComparison.OrdinalIgnoreCase) ? "audio/webm" : "audio/mp4", pick.Len);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+        }
+        return null;
+    }
+
     private void StoreStreamCache(string key, CachedStreamEntry entry)
     {
         if (_streamCache.Count > 256) _streamCache.Clear();
@@ -504,7 +794,7 @@ public sealed class YouTubeStreamService : IStreamResolver
             context = new { client = clientObj }
         });
 
-    private async Task<(string Url, string MimeType, float? LoudnessDb)?> TryPlayerClientAsync(
+    private async Task<(string Url, string MimeType, float? LoudnessDb, int Itag, string Codec, int BitrateKbps, long ContentLength)?> TryPlayerClientAsync(
         string videoId, string clientName, string bodyJson, string userAgent, string? visitorData, AudioQuality quality, CancellationToken ct)
     {
         try
@@ -538,22 +828,34 @@ public sealed class YouTubeStreamService : IStreamResolver
 
             if (!root.TryGetProperty("streamingData", out var sd)) return null;
 
-            var candidates = new List<(string Url, string Mime, int Bitrate, long ContentLength, bool IsDefault, bool IsDrc)>();
-            void Collect(string arrayProp)
+            var rawCandidates = new List<(string? RawUrl, string? SigCipher, string Mime, int Itag, string Codec, int Bitrate, long ContentLength, bool IsDefault, bool IsDrc, bool IsMuxed)>();
+            void Collect(string arrayProp, bool allowMuxedMp4)
             {
                 if (!sd.TryGetProperty(arrayProp, out var arr)) return;
                 foreach (var fmt in arr.EnumerateArray())
                 {
-                    if (!fmt.TryGetProperty("url", out var urlProp)) continue;
-                    var url = urlProp.GetString();
+                    var u = fmt.TryGetProperty("url", out var urlProp) ? urlProp.GetString() : null;
+                    var sc = fmt.TryGetProperty("signatureCipher", out var scProp) ? scProp.GetString()
+                        : (fmt.TryGetProperty("cipher", out var cProp) ? cProp.GetString() : null);
+                    if (string.IsNullOrEmpty(u) && string.IsNullOrEmpty(sc)) continue;
+
                     var mime = fmt.TryGetProperty("mimeType", out var mp) ? (mp.GetString() ?? "") : "";
-                    int br = fmt.TryGetProperty("bitrate", out var bp) ? bp.GetInt32() : 0;
+                    bool isAudio = mime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase);
+                    bool isMuxed = !isAudio && allowMuxedMp4 && mime.StartsWith("video/mp4", StringComparison.OrdinalIgnoreCase);
+                    if (!isAudio && !isMuxed) continue;
+
+                    int itag = fmt.TryGetProperty("itag", out var ip) && ip.ValueKind == JsonValueKind.Number ? ip.GetInt32() : 0;
+                    int br = fmt.TryGetProperty("bitrate", out var bp) && bp.ValueKind == JsonValueKind.Number ? bp.GetInt32() : 0;
                     long clen = 0;
                     if (fmt.TryGetProperty("contentLength", out var cp))
                     {
                         if (cp.ValueKind == JsonValueKind.String) long.TryParse(cp.GetString(), out clen);
                         else if (cp.ValueKind == JsonValueKind.Number) clen = cp.GetInt64();
                     }
+
+                    string codec = "";
+                    var cm = Regex.Match(mime, @"codecs=""([^""]+)""");
+                    if (cm.Success) codec = cm.Groups[1].Value;
 
                     bool isDefault = true;
                     if (fmt.TryGetProperty("audioTrack", out var at))
@@ -565,67 +867,54 @@ public sealed class YouTubeStreamService : IStreamResolver
                     }
 
                     bool isDrc = (fmt.TryGetProperty("isDrc", out var drcProp) && drcProp.ValueKind == JsonValueKind.True)
-                        || (url != null && url.Contains("drc=1", StringComparison.OrdinalIgnoreCase));
+                        || ((u ?? sc)!.Contains("drc=1", StringComparison.OrdinalIgnoreCase));
 
-                    if (!string.IsNullOrEmpty(url) && mime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase))
-                        candidates.Add((url!, mime, br, clen, isDefault, isDrc));
+                    rawCandidates.Add((u, sc, isMuxed ? "audio/mp4" : mime, itag, codec, br, clen, isDefault, isDrc, isMuxed));
                 }
             }
-            Collect("adaptiveFormats");
-            if (candidates.Count == 0) Collect("formats");
-            if (candidates.Count == 0 && sd.TryGetProperty("formats", out var muxArr))
-            {
-                // Last resort (matching ShadeTube MatchService::pickYoutubeStream): muxed MP4 (e.g. itag 18) still decodes AAC audio cleanly in MediaFoundation.
-                foreach (var fmt in muxArr.EnumerateArray())
-                {
-                    if (!fmt.TryGetProperty("url", out var urlProp)) continue;
-                    var url = urlProp.GetString();
-                    var mime = fmt.TryGetProperty("mimeType", out var mp) ? (mp.GetString() ?? "") : "";
-                    int br = fmt.TryGetProperty("bitrate", out var bp) ? bp.GetInt32() : 0;
-                    long clen = 0;
-                    if (fmt.TryGetProperty("contentLength", out var cp))
-                    {
-                        if (cp.ValueKind == JsonValueKind.String) long.TryParse(cp.GetString(), out clen);
-                        else if (cp.ValueKind == JsonValueKind.Number) clen = cp.GetInt64();
-                    }
-                    if (!string.IsNullOrEmpty(url) && mime.StartsWith("video/mp4", StringComparison.OrdinalIgnoreCase))
-                        candidates.Add((url!, "audio/mp4", br, clen, true, false));
-                }
-            }
+            Collect("adaptiveFormats", false);
+            if (rawCandidates.Count == 0) Collect("formats", true);
 
-            // Drop non-default dubbed tracks if default/original audio exists
-            var defPool = candidates.Where(c => c.IsDefault).ToList();
-            if (defPool.Count > 0) candidates = defPool;
+            var defPool = rawCandidates.Where(c => c.IsDefault).ToList();
+            if (defPool.Count > 0) rawCandidates = defPool;
 
-            // Drop "Stable Volume" DRC variants when original dynamic-range streams exist
-            var nonDrc = candidates.Where(c => !c.IsDrc).ToList();
-            if (nonDrc.Count > 0) candidates = nonDrc;
+            var nonDrc = rawCandidates.Where(c => !c.IsDrc).ToList();
+            if (nonDrc.Count > 0) rawCandidates = nonDrc;
 
-            // Prefer audio/mp4 (AAC) on Windows so MediaFoundationReader decodes cleanly
-            var mp4s = candidates.Where(c => c.Mime.Contains("audio/mp4", StringComparison.OrdinalIgnoreCase)).ToList();
-            var pool = mp4s.Count > 0 ? mp4s : candidates;
+            var pureAudio = rawCandidates.Where(c => !c.IsMuxed).ToList();
+            var pool = pureAudio.Count > 0 ? pureAudio : rawCandidates;
             if (pool.Count == 0) return null;
 
-            var chosen = quality == AudioQuality.High
-                ? pool.OrderByDescending(c => c.Bitrate).First()
-                : pool.Where(c => c.Bitrate <= 140000).OrderByDescending(c => c.Bitrate).FirstOrDefault();
-            if (string.IsNullOrEmpty(chosen.Url)) chosen = pool.OrderBy(c => c.Bitrate).First();
+            // Allow both WebM (Opus/Vorbis via MatroskaDemuxer) & MP4 (AAC) sorted cleanly by bitrate tier
+            var ordered = quality == AudioQuality.High
+                ? pool.OrderByDescending(c => c.Codec.Contains("opus", StringComparison.OrdinalIgnoreCase) ? 1 : 0).ThenByDescending(c => c.Bitrate).ToList()
+                : pool.Where(c => c.Bitrate <= 160000).OrderByDescending(c => c.Bitrate).Concat(pool.OrderBy(c => c.Bitrate)).ToList();
 
-            // Probe middle of stream (matching ShadeTube probeYoutubeUrl): catches both first-request 403s and past-1MB PoToken throttles.
-            long probeStart = chosen.ContentLength > 8192 ? chosen.ContentLength / 2 : 0;
-            long probeEnd = chosen.ContentLength > 0 ? Math.Min(chosen.ContentLength - 1, probeStart + 1023) : probeStart + 1023;
-            var probeSep = chosen.Url.Contains('?') ? "&" : "?";
-            using var probeReq = new HttpRequestMessage(HttpMethod.Get, $"{chosen.Url}{probeSep}range={probeStart}-{probeEnd}");
-            probeReq.Headers.TryAddWithoutValidation("User-Agent", userAgent);
-            using var probeResp = await HttpHelper.NeutralClient.SendAsync(probeReq, HttpCompletionOption.ResponseHeadersRead, ct);
-            if (!probeResp.IsSuccessStatusCode)
+            foreach (var cand in ordered.Take(3))
             {
-                AppLogger.Warn("YouTube", $"Client {clientName} range probe {(int)probeResp.StatusCode} on {videoId} at byte {probeStart}, trying fallback");
-                return null;
-            }
+                string? finalUrl = await YouTubePlayerCipher.Current.ResolveStreamUrlAsync(cand.RawUrl, cand.SigCipher, ct);
+                if (string.IsNullOrEmpty(finalUrl)) continue;
 
-            AppLogger.Info("YouTube", $"Resolved {videoId} via {clientName}: {chosen.Mime} @ {chosen.Bitrate / 1000} kbps (loudness={loudnessDb?.ToString("0.0") ?? "n/a"} dB)");
-            return (chosen.Url, chosen.Mime.Contains("webm", StringComparison.OrdinalIgnoreCase) ? "audio/webm" : "audio/mp4", loudnessDb);
+                // Probe middle of stream (catches 403 / past-1MB throttles)
+                long probeStart = cand.ContentLength > 8192 ? cand.ContentLength / 2 : 0;
+                long probeEnd = cand.ContentLength > 0 ? Math.Min(cand.ContentLength - 1, probeStart + 1023) : probeStart + 1023;
+                var probeSep = finalUrl.Contains('?') ? "&" : "?";
+                using var probeReq = new HttpRequestMessage(HttpMethod.Get, $"{finalUrl}{probeSep}range={probeStart}-{probeEnd}");
+                probeReq.Headers.TryAddWithoutValidation("User-Agent", userAgent);
+                using var probeResp = await HttpHelper.NeutralClient.SendAsync(probeReq, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (!probeResp.IsSuccessStatusCode)
+                {
+                    AppLogger.Warn("YouTube", $"Client {clientName} itag={cand.Itag} range probe {(int)probeResp.StatusCode} on {videoId}, trying next");
+                    continue;
+                }
+
+                string normMime = cand.Mime.Contains("webm", StringComparison.OrdinalIgnoreCase) ? "audio/webm"
+                    : cand.Mime.Contains("ogg", StringComparison.OrdinalIgnoreCase) ? "audio/ogg"
+                    : "audio/mp4";
+                AppLogger.Info("YouTube", $"Resolved {videoId} via {clientName}: itag={cand.Itag} {normMime} ({cand.Codec}) @ {cand.Bitrate / 1000} kbps");
+                return (finalUrl, normMime, loudnessDb, cand.Itag, cand.Codec, cand.Bitrate / 1000, cand.ContentLength);
+            }
+            return null;
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -748,6 +1037,82 @@ public sealed class YtMusicClient
     private const string ParamsArtists = "EgWKAQIgAWoMEA4QChADEAQQCRAF";
     private const string ParamsFeaturedPlaylists = "EgeKAQQoADgBagwQDhAKEAMQBBAJEAU%3D";
     private const string ParamsCommunityPlaylists = "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU%3D";
+    private const string ParamsVideos = "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D";
+
+    public async Task<List<OfficialVideoCandidate>> SearchOfficialVideosAsync(Track track, CancellationToken ct = default)
+    {
+        var raw = new List<OfficialVideoCandidate>();
+        var artist0 = track.Artists.FirstOrDefault()?.Name ?? "";
+        var coreTitle = OfficialVideoCache.CoreTitle(track.Name);
+        var query = $"{artist0} {coreTitle}".Trim();
+        if (string.IsNullOrWhiteSpace(query)) return raw;
+
+        try
+        {
+            var body = $$"""{"context":{{BuildContextJson()}},"query":{{JsonSerializer.Serialize(query)}},"params":"{{ParamsVideos}}"}""";
+            using var doc = await PostAsync("search", body, ct);
+            if (doc != null)
+            {
+                var rows = new List<JsonElement>();
+                FindObjectsByKey(doc.RootElement, "musicResponsiveListItemRenderer", rows);
+                foreach (var row in rows)
+                {
+                    var vid = ExtractVideoId(row) ?? "";
+                    if (string.IsNullOrEmpty(vid) || raw.Any(x => x.VideoId == vid)) continue;
+
+                    var mvType = ExtractPathString(row, "overlay", "musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer", "playNavigationEndpoint", "watchEndpoint", "watchEndpointMusicSupportedConfigs", "watchEndpointMusicConfig", "musicVideoType")
+                        ?? "";
+                    if (string.IsNullOrEmpty(mvType))
+                    {
+                        var types = new List<JsonElement>();
+                        FindObjectsByKey(row, "musicVideoType", types);
+                        mvType = types.FirstOrDefault().GetString() ?? "";
+                    }
+
+                    var parsed = ParseListTrack(row);
+                    if (parsed == null) continue;
+                    var channel = parsed.Artists.FirstOrDefault()?.Name ?? "";
+                    var thumb = MediaImage.Pick(parsed.Album.Images, 400)?.Url ?? $"https://i.ytimg.com/vi/{vid}/hqdefault.jpg";
+                    raw.Add(new OfficialVideoCandidate(
+                        vid,
+                        parsed.Name,
+                        channel,
+                        thumb,
+                        parsed.DurationMs / 1000,
+                        mvType == "MUSIC_VIDEO_TYPE_OMV",
+                        mvType == "MUSIC_VIDEO_TYPE_UGC",
+                        0));
+                }
+            }
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { }
+
+        var ranked = OfficialVideoCache.RankOfficialVideos(track, raw);
+        if (ranked.Count > 0) return ranked;
+
+        // Fallback plain YouTube search if YTM returned no valid MV candidates
+        try
+        {
+            var yt = new YoutubeClient(HttpHelper.Client);
+            var fb = new List<OfficialVideoCandidate>();
+            await foreach (var v in yt.Search.GetVideosAsync($"{artist0} - {coreTitle} official video", ct))
+            {
+                fb.Add(new OfficialVideoCandidate(
+                    v.Id.Value,
+                    v.Title,
+                    v.Author.ChannelTitle,
+                    v.Thumbnails.OrderByDescending(t => t.Resolution.Width).FirstOrDefault()?.Url ?? "",
+                    (int)(v.Duration?.TotalSeconds ?? 0),
+                    false,
+                    false,
+                    0));
+                if (fb.Count >= 15) break;
+            }
+            return OfficialVideoCache.RankOfficialVideos(track, fb);
+        }
+        catch { return []; }
+    }
 
     private static readonly ConcurrentDictionary<string, (DateTime Expires, Album Value)> _albumMem = new();
     private static readonly ConcurrentDictionary<string, (DateTime Expires, ArtistPageData Value)> _artistMem = new();

@@ -774,8 +774,32 @@ public static class UiFactory
                 });
             }
         }
-        AddItem("Snooze for 30 Days", () => { AppController.Current.Player.SnoozeTrack30Days(track.Id); AppController.Current.Toast($"Snoozed {track.Name} for 30 days"); });
-        AddItem("Block Song", () => { AppController.Current.Player.BlacklistTrack(track.Id); AppController.Current.Toast($"Blocked {track.Name}"); });
+        AddItem(I18n.Tr("Credits..."), () => TrackMetadataModals.ShowCreditsModal(Application.Current.MainWindow, track));
+        AddItem(I18n.Tr("Song Info..."), () => TrackMetadataModals.ShowSongInfoModal(Application.Current.MainWindow, track));
+        AddItem(I18n.Tr("Create Station from Song..."), () =>
+            RadioAndConcertsPages.ShowStationBuilderDialog(Application.Current.MainWindow, null, new StationSeed
+            {
+                Kind = StationSeedKind.Track,
+                Id = track.Id,
+                Name = track.Name,
+                ArtistName = track.ArtistLine
+            }));
+        bool snoozed = AppController.Current.Player.IsSnoozed(track, out _);
+        AddItem(snoozed ? I18n.Tr("Unsnooze") : I18n.Tr("Snooze for 30 Days"), () =>
+        {
+            if (snoozed)
+            {
+                AppController.Current.Player.UnsnoozeTrack(track.Id);
+                AppController.Current.Toast($"Unsnoozed {track.Name}");
+            }
+            else
+            {
+                AppController.Current.Player.SnoozeTrack30Days(track);
+                AppController.Current.Toast($"Snoozed {track.Name} for 30 days");
+            }
+            AppController.Current.RefreshCurrentRoute();
+        });
+        AddItem(I18n.Tr("Block Song"), () => { AppController.Current.Player.BlacklistTrack(track.Id); AppController.Current.Toast($"Blocked {track.Name}"); });
         return cm;
     }
 
@@ -783,7 +807,7 @@ public static class UiFactory
         Action onPlayAll, Action? onSmartReorder = null, Action? onExport = null,
         Action? onEnhance = null, bool isEnhanced = false,
         Action? onOfflineSync = null, bool isOfflineSynced = false,
-        Action? onRadio = null, string? coverFlightKey = null)
+        Action? onRadio = null, string? coverFlightKey = null, Action? onEdit = null)
     {
         var wrap = new Border
         {
@@ -891,10 +915,17 @@ public static class UiFactory
         }
         if (onExport != null)
         {
-            var expBtn = new Button { Content = "Export" };
+            var expBtn = new Button { Content = "Export", Margin = new Thickness(0, 0, onEdit != null ? 12 : 0, 0) };
             expBtn.SetResourceReference(FrameworkElement.StyleProperty, "PillSecondaryButton");
             expBtn.Click += (_, _) => onExport();
             actions.Children.Add(expBtn);
+        }
+        if (onEdit != null)
+        {
+            var editBtn = new Button { Content = I18n.Tr("Edit Details...") };
+            editBtn.SetResourceReference(FrameworkElement.StyleProperty, "PillSecondaryButton");
+            editBtn.Click += (_, _) => onEdit();
+            actions.Children.Add(editBtn);
         }
 
         right.Children.Add(actions);

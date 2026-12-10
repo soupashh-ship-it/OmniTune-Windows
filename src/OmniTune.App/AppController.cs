@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using OmniTune.App.Services;
 using OmniTune.App.Theme;
 using OmniTune.Audio;
 using OmniTune.Core;
@@ -60,7 +61,18 @@ public sealed class AppController : IDisposable
     public DiscordRpcService DiscordRpc { get; }
     public ScrobblerService Scrobbler { get; }
     public AnalyticsService Analytics { get; }
+    public CreditsService Credits { get; }
+    public SongFactsService SongFacts { get; }
+    public LbRadioService LbRadio { get; }
+    public StationMixService StationMix { get; }
+    public ArtistEventsService ArtistEvents { get; }
+    public RuleListsService RuleLists { get; }
+    public RuleSourcesService RuleSources { get; }
+    public SmartListsService SmartLists { get; }
+    public PlaylistTransferService PlaylistTransfer { get; }
+    public VideoModeController VideoMode { get; }
     public HomeLayoutConfig HomeLayout { get; private set; }
+    private int _stationRefilling;
 
     public List<SponsorSegment> CurrentSponsorSegments { get; private set; } = [];
     private readonly HashSet<int> _disarmedSponsorIndices = [];
@@ -121,8 +133,30 @@ public sealed class AppController : IDisposable
         DiscordRpc = new DiscordRpcService();
         Scrobbler = new ScrobblerService();
         Analytics = new AnalyticsService();
+        var acctId = SpotifySession.ActiveAccount?.AccountId;
+        Credits = new CreditsService();
+        SongFacts = new SongFactsService();
+        LbRadio = new LbRadioService();
+        StationMix = new StationMixService(LbRadio, acctId);
+        ArtistEvents = new ArtistEventsService();
+        RuleLists = new RuleListsService(acctId);
+        RuleSources = new RuleSourcesService(acctId);
+        SmartLists = new SmartListsService(acctId);
+        PlaylistTransfer = new PlaylistTransferService(YtMusic);
+        VideoMode = new VideoModeController(this);
         HomeLayout = SafeStorage.ReadJson<HomeLayoutConfig>(AppPaths.HomeLayoutFile);
         RecentSearches = SafeStorage.ReadJson<List<RecentSearchEntry>>(AppPaths.RecentSearchesFile);
+
+        SpotifySession.OnSessionChanged += () =>
+        {
+            var id = SpotifySession.ActiveAccount?.AccountId;
+            RuleLists.SwitchAccount(id);
+            RuleSources.SwitchAccount(id);
+            SmartLists.SwitchAccount(id);
+            StationMix.SwitchAccount(id);
+            if (IsSpotifyLoggedIn)
+                _ = SyncRuleSourcesAsync();
+        };
 
         ContentFilter.EnsureLoaded();
         _ = Task.Run(async () =>
@@ -197,6 +231,13 @@ public sealed class AppController : IDisposable
         _ = ListenTogether.TryResumeSessionAsync();
         if (AppSettings.Current.RemoteEnabled)
             PhoneRemote.Start();
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(25_000);
+            if (AppSettings.Current.ArtistEvents)
+                await RunArtistEventsScanAsync();
+        });
     }
 
     public void Navigate(RouteKind kind, string id = "", string title = "")
@@ -369,6 +410,7 @@ public sealed class AppController : IDisposable
                 case "playlist": Navigate(RouteKind.Playlist, $"spotify:playlist:{spId}", "Spotify Playlist"); return true;
                 case "album": Navigate(RouteKind.Album, $"spotify:album:{spId}", "Spotify Album"); return true;
                 case "artist": Navigate(RouteKind.Artist, $"spotify:artist:{spId}", "Spotify Artist"); return true;
+                case "user": Navigate(RouteKind.Profile, $"spotify:user:{spId}", "User Profile"); return true;
                 case "track":
                     if (IsSpotifyLoggedIn)
                     {
@@ -380,6 +422,15 @@ public sealed class AppController : IDisposable
                     else Navigate(RouteKind.Search, spId, "Search");
                     return true;
             }
+        }
+
+        // External Music Service links (YouTube/YTM, Deezer, Apple Music, TIDAL)
+        var parsedExt = PlaylistTransferService.ParseLink(q);
+        if (parsedExt != null && parsedExt.Service is ExternalMusicService.Deezer or ExternalMusicService.AppleMusic or ExternalMusicService.Tidal)
+        {
+            Application.Current?.Dispatcher.Invoke(() =>
+                OmniTune.App.Views.TrackMetadataModals.ShowPlaylistTransferModal(Application.Current.MainWindow, parsedExt.Service, q));
+            return true;
         }
 
         // MusicBrainz release-group link
@@ -489,6 +540,39 @@ public sealed class AppController : IDisposable
             var q = Player.ActiveQueue;
             var upcoming = q.Order.Skip(Math.Max(0, q.CurrentOrderIndex + 1)).Take(50).Select(i => q.Items[i]).ToList();
             _ = ListenTogether.BroadcastHostStateAsync(track, upcoming, Player.PositionMs, Player.Status == PlaybackStatus.Playing);
+        }
+
+        // Endless refill when playing a Custom Station Mix
+        var curCtx = Player.ActiveQueue.Context;
+        if (curCtx.Kind == "station" && !string.IsNullOrEmpty(curCtx.Id))
+        {
+            int remaining = Player.ActiveQueue.Order.Count - 1 - Player.ActiveQueue.CurrentOrderIndex;
+            if (remaining < 3 && Interlocked.Exchange(ref _stationRefilling, 1) == 0)
+            {
+                var station = StationMix.GetStation(curCtx.Id);
+                if (station != null)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var more = await GenerateStationBatchAsync(station, starting: false, batchSize: 20);
+                            if (more.Count > 0 && Player.ActiveQueue.Context.Kind == "station" && Player.ActiveQueue.Context.Id == station.Id)
+                            {
+                                Application.Current?.Dispatcher.InvokeAsync(() => Player.Enqueue(more));
+                            }
+                        }
+                        finally
+                        {
+                            Interlocked.Exchange(ref _stationRefilling, 0);
+                        }
+                    });
+                }
+                else
+                {
+                    Interlocked.Exchange(ref _stationRefilling, 0);
+                }
+            }
         }
     }
 
@@ -897,11 +981,215 @@ public sealed class AppController : IDisposable
         return found;
     }
 
+    public Task<List<SmartMix>> GetSmartMixesAsync(bool force = false, CancellationToken ct = default)
+    {
+        var liked = IsSpotifyLoggedIn
+            ? (RuleSources.GetCachedLikedTracks() is { Count: > 0 } cached ? cached : LocalLibrary.LikedTracks)
+            : LocalLibrary.LikedTracks;
+
+        var lib = IsSpotifyLoggedIn
+            ? RuleSources.GetAllCachedAlbumTracks().Concat(LocalLibrary.LocalTracks).ToList()
+            : LocalLibrary.LocalTracks;
+
+        var input = new SmartListsInput
+        {
+            Events = Analytics.Events.ToList(),
+            LikedTracks = liked.ToList(),
+            LibraryTracks = lib,
+            IsExcluded = tr => Player.ShouldSkip(tr) || ContentFilter.KeepOutOfAutoPicks(tr),
+            FetchSimilarAsync = async (seed, _, ctok) =>
+            {
+                if (IsSpotifyLoggedIn && seed.Id.StartsWith("spotify:track:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var sp = await SpotifyApi.GetRadioTracksAsync(seed.Id, ctok);
+                    if (sp.Count > 0) return sp;
+                }
+                return await YouTube.GetRadioRecommendationsAsync(seed, ctok);
+            }
+        };
+
+        return SmartLists.GetOrBuildAsync(input, force, ct);
+    }
+
+    public List<PoolEntry> BuildRulePool()
+    {
+        var playlists = new List<(string PlaylistId, IEnumerable<Track> Tracks)>();
+        foreach (var lp in LocalLibrary.LocalPlaylists)
+            playlists.Add((lp.Id, lp.Tracks));
+        if (IsSpotifyLoggedIn)
+        {
+            foreach (var (plId, _, trs) in RuleSources.GetAllCachedPlaylists())
+                playlists.Add((plId, trs));
+        }
+
+        var liked = IsSpotifyLoggedIn
+            ? (RuleSources.GetCachedLikedTracks() is { Count: > 0 } cachedLiked ? cachedLiked : LocalLibrary.LikedTracks)
+            : LocalLibrary.LikedTracks;
+
+        return RuleListsService.BuildPool(new RulePoolInput
+        {
+            LocalFiles = LocalLibrary.LocalTracks,
+            Downloads = Downloads.Items.Where(d => d.Status == "Completed").Select(d => d.Track),
+            Liked = liked,
+            Playlists = playlists,
+            Albums = IsSpotifyLoggedIn ? RuleSources.GetAllCachedAlbumTracks() : [],
+            History = Analytics.Events,
+            ArtistGenres = MusicBrainz.GenresStore.GetSnapshot()
+        });
+    }
+
+    public Task SyncRuleSourcesAsync(bool force = false, CancellationToken ct = default)
+    {
+        if (!IsSpotifyLoggedIn) return Task.CompletedTask;
+        var cb = new RuleSourcesSyncCallbacks
+        {
+            FetchLikedAsync = async c => await SpotifyApi.GetLikedSongsAsync(ct: c),
+            FetchPlaylistsAsync = async c =>
+            {
+                await SpotifySession.ReloadLibraryAsync(c);
+                return SpotifySession.Library.Playlists.ToList();
+            },
+            FetchAlbumsAsync = async c =>
+            {
+                await SpotifySession.ReloadLibraryAsync(c);
+                return SpotifySession.Library.Albums.ToList();
+            },
+            FetchPlaylistTracksAsync = async (id, c) => await SpotifyApi.GetPlaylistTracksAsync(id, ct: c),
+            FetchAlbumTracksAsync = async (id, c) => (await SpotifyApi.GetAlbumAsync(id, c))?.Tracks
+        };
+        return RuleSources.SyncMissingAsync(cb, force: force, ct: ct);
+    }
+
+    public List<Track> BuildStationFamiliarPool()
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var list = new List<Track>();
+        void AddAll(IEnumerable<Track> src)
+        {
+            foreach (var t in src)
+            {
+                if (t == null || string.IsNullOrWhiteSpace(t.Name)) continue;
+                string key = !string.IsNullOrEmpty(t.Id) ? t.Id : $"{t.ArtistLine}|{t.Name}";
+                if (seen.Add(key)) list.Add(t);
+            }
+        }
+        if (IsSpotifyLoggedIn)
+            AddAll(RuleSources.GetCachedLikedTracks());
+        AddAll(LocalLibrary.LikedTracks);
+        AddAll(LocalLibrary.LocalTracks);
+        AddAll(Analytics.Events.Select(ev => new Track
+        {
+            Id = ev.TrackId,
+            Name = ev.TrackName,
+            Artists = string.IsNullOrEmpty(ev.ArtistName) ? [] : [new ArtistRef { Id = ev.ArtistId, Name = ev.ArtistName }],
+            Album = new AlbumRef
+            {
+                Id = ev.AlbumId,
+                Name = ev.AlbumName,
+                Images = string.IsNullOrEmpty(ev.CoverUrl) ? [] : [new MediaImage { Url = ev.CoverUrl }]
+            },
+            DurationMs = ev.DurationMs
+        }).Reverse().Take(300));
+        return list;
+    }
+
+    public async Task<Track?> ResolveCatalogTrackAsync(Track candidate, CancellationToken ct = default)
+    {
+        if (candidate == null || string.IsNullOrWhiteSpace(candidate.Name)) return null;
+        if (candidate.Id.StartsWith("spotify:track:", StringComparison.OrdinalIgnoreCase) && candidate.Playable)
+            return candidate;
+
+        string q = string.IsNullOrWhiteSpace(candidate.ArtistLine) || candidate.ArtistLine == "Unknown Artist"
+            ? candidate.Name
+            : $"{candidate.Name} {candidate.ArtistLine}";
+        try
+        {
+            if (IsSpotifyLoggedIn)
+            {
+                var sp = await SpotifyApi.SearchKindAsync(q, "songs", 0, 5, ct);
+                var hit = sp.Tracks.FirstOrDefault();
+                if (hit != null) return hit;
+            }
+            var ytm = await YtMusic.SearchSongsAsync(q, 5, ct);
+            return ytm.FirstOrDefault() ?? candidate;
+        }
+        catch
+        {
+            return candidate;
+        }
+    }
+
+    public Task<List<Track>> GenerateStationBatchAsync(CustomStation station, bool starting = true, int batchSize = 30, CancellationToken ct = default)
+    {
+        var q = Player.ActiveQueue;
+        var excludeKeys = q.Items.Select(StationMixService.TrackDedupKey).ToHashSet(StringComparer.Ordinal);
+        var sources = new StationMixSources
+        {
+            LikedTracks = LocalLibrary.LikedTracks,
+            LocalTracks = LocalLibrary.LocalTracks,
+            HistoryTracks = BuildStationFamiliarPool(),
+            ListenBrainzUserToken = Scrobbler.Secrets.ListenBrainzToken,
+            ExcludeTrackKeys = excludeKeys,
+            SearchArtistMbidAsync = async (name, ctok) =>
+            {
+                var res = await MusicBrainz.SearchArtistsAsync(name, 1, ctok);
+                return res.FirstOrDefault()?.Id;
+            },
+            ResolveTrackAsync = ResolveCatalogTrackAsync,
+            FallbackDiscoveryAsync = async (seed, ctok) =>
+            {
+                string query = !string.IsNullOrWhiteSpace(seed.ArtistName) ? $"{seed.Name} {seed.ArtistName}" : seed.Name;
+                if (string.IsNullOrWhiteSpace(query)) return [];
+                return await YtMusic.SearchSongsAsync(query, 12, ctok);
+            }
+        };
+        return StationMix.GenerateBatchAsync(station, sources, batchSize, starting, ct);
+    }
+
+    public Task RunArtistEventsScanAsync(bool force = false, CancellationToken ct = default)
+    {
+        var artists = new List<Artist>();
+        if (IsSpotifyLoggedIn)
+            artists.AddRange(SpotifySession.Library.Artists);
+
+        var stats = Analytics.GetDetailedStats(365);
+        foreach (var topA in stats.TopArtists.Take(20))
+        {
+            if (artists.All(a => !string.Equals(a.Name, topA.Name, StringComparison.OrdinalIgnoreCase)))
+                artists.Add(new Artist { Id = topA.ArtistId, Name = topA.Name });
+        }
+        if (artists.Count == 0) return Task.CompletedTask;
+
+        return ArtistEvents.ScanAsync(
+            artists,
+            resolveArtistUriAsync: async (name, ctok) =>
+            {
+                var found = await SpotifyApi.SearchKindAsync(name, "artists", 0, 1, ctok);
+                return found.Artists.FirstOrDefault()?.Id;
+            },
+            fetchSpotifyArtistEventsAsync: async (uri, ctok) =>
+            {
+                var page = await SpotifyApi.GetArtistAsync(uri, ctok);
+                var (concerts, nearby, loc) = await SpotifyApi.GetArtistConcertsAsync(uri, true, ctok);
+                var combined = concerts.Concat(nearby).ToList();
+                var upcoming = page?.Upcoming ?? [];
+                return new ArtistEventsScanResult(combined, upcoming, loc);
+            },
+            fetchMbUpcomingAsync: (pool, ctok) => MusicBrainz.GetUpcomingReleaseGroupsAsync(
+                pool.Select(a => a.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList(),
+                DateTime.UtcNow.Date,
+                ctok),
+            force: force,
+            ct: ct);
+    }
+
     public void Dispose()
     {
         Analytics.FinishCurrentPlay();
         Analytics.FlushPendingSaves();
         AppSettings.Current.SaveImmediate();
+        VideoMode.PersistExitState();
+        VideoMode.Dispose();
         Cast.Dispose();
         PhoneRemote.Dispose();
         ListenTogether.Dispose();

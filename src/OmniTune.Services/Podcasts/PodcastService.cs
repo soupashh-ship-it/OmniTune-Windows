@@ -219,7 +219,7 @@ public sealed class PodcastService
             if (string.IsNullOrEmpty(xml))
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, feedUrl);
-                req.Headers.TryAddWithoutValidation("User-Agent", "OmniTune/0.1.5 (+https://github.com/soupashh-ship-it/OmniTune-Windows)");
+                req.Headers.TryAddWithoutValidation("User-Agent", "OmniTune/0.2.0 (+https://github.com/soupashh-ship-it/OmniTune-Windows)");
                 using var resp = await HttpHelper.Client.SendAsync(req, ct);
                 resp.EnsureSuccessStatusCode();
                 xml = await resp.Content.ReadAsStringAsync(ct);
@@ -344,7 +344,7 @@ public sealed class PodcastService
             Directory.CreateDirectory(destDir);
             var target = Path.Combine(destDir, Sanitize(datePrefix + ep.Title) + ext);
 
-            await Audio.AudioEngine.DownloadStreamAsync(ep.AudioUrl, target, (done, total) =>
+            await global::OmniTune.Audio.AudioEngine.DownloadStreamAsync(ep.AudioUrl, target, (done, total) =>
             {
                 if (total > 0) progress?.Report(Math.Clamp((double)done / total, 0, 1.0));
             }, ct);

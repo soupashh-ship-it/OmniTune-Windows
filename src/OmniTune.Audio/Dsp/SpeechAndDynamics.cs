@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Numerics;
 
 namespace OmniTune.Audio.Dsp;
@@ -276,31 +278,128 @@ public sealed class SpeechProcessor
     }
 }
 
+/// <summary>
+/// True 5ms circular look-ahead brickwall peak limiter with linked stereo peak monotonic deque,
+/// 150ms linear release, 5ms box-filter gain smoothing, and -0.3 dBFS (0.966) ceiling.
+/// </summary>
 public sealed class LookAheadLimiter
 {
-    private float _env;
+    public const float CeilingLinear = 0.966051f; // -0.3 dBFS
+    private int _sampleRate = 48000;
+    private int _lookAheadFrames = 240; // 5 ms @ 48 kHz
+    private float[] _delayBuf = new float[240 * 2];
+    private int _delayWritePos;
 
-    public void Process(Span<float> interleavedStereo, float gainLinear = 1.0f)
+    private float[] _peakHist = new float[240];
+    private readonly LinkedList<(int Index, float Value)> _peakDeque = new();
+    private int _histCursor;
+
+    private float[] _smoothRing = new float[240];
+    private int _smoothPos;
+    private double _smoothSum = 240.0;
+
+    private float _releaseEnv;
+    private float _releasePerFrame;
+
+    public int LatencyFrames => _lookAheadFrames;
+
+    public LookAheadLimiter(int sampleRate = 48000)
     {
-        const float ceiling = 0.944f; // -0.5 dBFS
-        for (int i = 0; i < interleavedStereo.Length; i++)
+        Configure(sampleRate);
+    }
+
+    public void Configure(int sampleRate)
+    {
+        int sr = Math.Clamp(sampleRate, 8000, 384000);
+        if (sr == _sampleRate && _delayBuf.Length == _lookAheadFrames * 2) return;
+        _sampleRate = sr;
+        _lookAheadFrames = Math.Max(16, (int)Math.Round(sr * 0.005));
+        _delayBuf = new float[_lookAheadFrames * 2];
+        _peakHist = new float[_lookAheadFrames];
+        _smoothRing = new float[_lookAheadFrames];
+        _releasePerFrame = 1.0f / Math.Max(1.0f, sr * 0.150f);
+        Reset();
+    }
+
+    public void Reset()
+    {
+        Array.Clear(_delayBuf);
+        Array.Clear(_peakHist);
+        _peakDeque.Clear();
+        _delayWritePos = 0;
+        _histCursor = 0;
+        Array.Fill(_smoothRing, 1.0f);
+        _smoothPos = 0;
+        _smoothSum = _lookAheadFrames;
+        _releaseEnv = 0f;
+    }
+
+    public void Process(Span<float> interleavedStereo, float gainLinear = 1.0f, int sampleRate = 48000)
+    {
+        Configure(sampleRate);
+        int frames = interleavedStereo.Length / 2;
+        if (frames <= 0) return;
+
+        for (int f = 0; f < frames; f++)
         {
-            float s = interleavedStereo[i] * gainLinear;
-            float abs = Math.Abs(s);
-            _env = abs > _env ? _env * 0.85f + abs * 0.15f : _env * 0.999f + abs * 0.001f;
-            float limitGain = _env > ceiling ? ceiling / _env : 1.0f;
-            interleavedStereo[i] = Math.Clamp(s * limitGain, -0.99f, 0.99f);
+            int idx = f * 2;
+            float inL = interleavedStereo[idx] * gainLinear;
+            float inR = interleavedStereo[idx + 1] * gainLinear;
+
+            // Push incoming frame into circular 5ms delay buffer, pop oldest delayed frame
+            int dIdx = _delayWritePos * 2;
+            float outL = _delayBuf[dIdx];
+            float outR = _delayBuf[dIdx + 1];
+            _delayBuf[dIdx] = inL;
+            _delayBuf[dIdx + 1] = inR;
+            _delayWritePos = (_delayWritePos + 1) % _lookAheadFrames;
+
+            // Track sliding window max peak via monotonic deque
+            float linkedPeak = Math.Max(Math.Abs(inL), Math.Abs(inR));
+            int seq = _histCursor++;
+            int dropSeq = seq - _lookAheadFrames;
+            while (_peakDeque.First != null && _peakDeque.First.Value.Index <= dropSeq)
+                _peakDeque.RemoveFirst();
+            while (_peakDeque.Last != null && _peakDeque.Last.Value.Value <= linkedPeak)
+                _peakDeque.RemoveLast();
+            _peakDeque.AddLast((seq, linkedPeak));
+
+            float windowPeak = _peakDeque.First!.Value.Value;
+
+            // Instant attack to future window peak, 150 ms linear release
+            _releaseEnv = windowPeak >= _releaseEnv
+                ? windowPeak
+                : Math.Max(windowPeak, _releaseEnv - _releasePerFrame);
+
+            float rawGain = _releaseEnv > CeilingLinear ? CeilingLinear / _releaseEnv : 1.0f;
+
+            // 5 ms box-filter smoothing of target gain
+            _smoothSum -= _smoothRing[_smoothPos];
+            _smoothRing[_smoothPos] = rawGain;
+            _smoothSum += rawGain;
+            _smoothPos = (_smoothPos + 1) % _lookAheadFrames;
+
+            float smoothGain = Math.Min(rawGain, (float)(_smoothSum / _lookAheadFrames));
+            interleavedStereo[idx] = Math.Clamp(outL * smoothGain, -CeilingLinear, CeilingLinear);
+            interleavedStereo[idx + 1] = Math.Clamp(outR * smoothGain, -CeilingLinear, CeilingLinear);
         }
     }
 }
 
+/// <summary>
+/// 2048-pt Hann FFT spectrum tap over 30 Hz..16 kHz log-spaced bands, -70..-10 dBFS,
+/// with asymmetric 25 ms attack / 180 ms decay exponential smoothing.
+/// </summary>
 public sealed class SpectrumAndWaveTap
 {
-    private const int FftSize = 1024;
+    private const int FftSize = 2048;
     private readonly float[] _ring = new float[FftSize];
     private int _writePos;
+    private int _sampleRate = 48000;
     private readonly Complex[] _fftBuf = new Complex[FftSize];
     private readonly float[] _window = new float[FftSize];
+    private float[] _smoothed = [];
+    private long _lastSpecTicks = Stopwatch.GetTimestamp();
     private readonly object _lock = new();
 
     public SpectrumAndWaveTap()
@@ -308,6 +407,8 @@ public sealed class SpectrumAndWaveTap
         for (int i = 0; i < FftSize; i++)
             _window[i] = (float)(0.5 * (1.0 - Math.Cos(2.0 * Math.PI * i / (FftSize - 1))));
     }
+
+    public void SetSampleRate(int sampleRate) => Volatile.Write(ref _sampleRate, Math.Clamp(sampleRate, 8000, 384000));
 
     public void PushStereo(ReadOnlySpan<float> interleavedStereo)
     {
@@ -334,6 +435,7 @@ public sealed class SpectrumAndWaveTap
 
     public void ReadSpectrumBands(Span<float> bands)
     {
+        int sr = Volatile.Read(ref _sampleRate);
         lock (_lock)
         {
             for (int i = 0; i < FftSize; i++)
@@ -344,21 +446,36 @@ public sealed class SpectrumAndWaveTap
         }
         FftInPlace(_fftBuf);
 
+        long now = Stopwatch.GetTimestamp();
+        double dtSec = Math.Clamp((double)(now - Interlocked.Exchange(ref _lastSpecTicks, now)) / Math.Max(1, Stopwatch.Frequency), 0.001, 0.25);
+        double atkAlpha = 1.0 - Math.Exp(-dtSec / 0.025); // 25 ms attack
+        double decAlpha = 1.0 - Math.Exp(-dtSec / 0.180); // 180 ms decay
+
         int half = FftSize / 2;
         int nBands = bands.Length;
+        if (_smoothed.Length != nBands) _smoothed = new float[nBands];
+
+        const double fMin = 30.0;
+        double fMax = Math.Min(16000.0, sr * 0.48);
+
         for (int b = 0; b < nBands; b++)
         {
-            double t0 = (double)b / nBands;
-            double t1 = (double)(b + 1) / nBands;
-            int bin0 = Math.Clamp((int)Math.Pow(half, t0), 1, half - 1);
-            int bin1 = Math.Clamp((int)Math.Pow(half, t1), bin0 + 1, half);
-            double sum = 0;
+            double f0 = fMin * Math.Pow(fMax / fMin, (double)b / nBands);
+            double f1 = fMin * Math.Pow(fMax / fMin, (double)(b + 1) / nBands);
+            int bin0 = Math.Clamp((int)Math.Floor(f0 * FftSize / sr), 1, half - 1);
+            int bin1 = Math.Clamp((int)Math.Ceiling(f1 * FftSize / sr), bin0 + 1, half);
+
+            double peak = 0;
             for (int k = bin0; k < bin1; k++)
-                sum += _fftBuf[k].Magnitude;
-            double avg = sum / Math.Max(1, bin1 - bin0);
-            double db = 20.0 * Math.Log10(avg / (FftSize * 0.25) + 1e-6);
-            float norm = (float)Math.Clamp((db + 64.0) / 60.0, 0.0, 1.0);
-            bands[b] = norm;
+            {
+                double mag = _fftBuf[k].Magnitude;
+                if (mag > peak) peak = mag;
+            }
+            double db = 20.0 * Math.Log10(peak / (FftSize * 0.25) + 1e-7);
+            float target = (float)Math.Clamp((db + 70.0) / 60.0, 0.0, 1.0); // -70..-10 dBFS
+            double alpha = target > _smoothed[b] ? atkAlpha : decAlpha;
+            _smoothed[b] = (float)(_smoothed[b] + (target - _smoothed[b]) * alpha);
+            bands[b] = _smoothed[b];
         }
     }
 
