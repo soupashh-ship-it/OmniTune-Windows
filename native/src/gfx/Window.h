@@ -1,0 +1,49 @@
+// Frameless, per-monitor-DPI-aware Win32 window hosting the Direct2D renderer. Custom hit testing gives the resize
+// borders a frameless window otherwise loses; WM_NCCALCSIZE is removed so the client area is the whole window.
+#pragma once
+
+#include "gfx/Renderer.h"
+
+#include <functional>
+#include <string>
+#include <windows.h>
+
+namespace ot::gfx {
+
+class Window {
+public:
+    using PaintFn = std::function<void(Renderer&)>;
+
+    ~Window();
+
+    bool create(std::wstring title, int width, int height);
+    void setPaint(PaintFn paint) { _paint = std::move(paint); }
+    void show();
+    void closeNow();
+
+    // Runs until the window closes. Returns the process exit code.
+    int run();
+
+    // Paints one frame immediately (used by --screenshot and --perf).
+    bool paintOnce(bool capture = false, const fs::path& captureFile = {});
+
+    HWND hwnd() const { return _hwnd; }
+    Renderer& renderer() { return _renderer; }
+
+    // Milliseconds from process start to the first ShowWindow (the cold-start metric).
+    double hwndReadyMs() const { return _hwndReadyMs; }
+    static double processStartMs();
+
+private:
+    static LRESULT CALLBACK proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+    LRESULT handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+    void ensureRendererSize();
+
+    HWND _hwnd = nullptr;
+    Renderer _renderer;
+    PaintFn _paint;
+    double _hwndReadyMs = 0.0;
+    bool _rendererReady = false;
+};
+
+} // namespace ot::gfx

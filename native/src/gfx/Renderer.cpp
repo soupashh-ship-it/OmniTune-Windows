@@ -1,0 +1,309 @@
+#include "gfx/Renderer.h"
+
+#include <d2d1_1helper.h>
+#include <d3d11_1.h>
+#include <dxgi1_3.h>
+
+#include <algorithm>
+
+using Microsoft::WRL::ComPtr;
+
+namespace ot::gfx {
+
+namespace {
+
+D2D1_COLOR_F toD2D(const Color& color) { return D2D1::ColorF(color.r, color.g, color.b, color.a); }
+
+uint64_t formatKey(float fontSize, TextAlign align, bool bold, bool wrap) {
+    const auto size = static_cast<uint64_t>(std::lround(fontSize * 10.0f));
+    return size | (static_cast<uint64_t>(align) << 16) | (static_cast<uint64_t>(bold) << 20) |
+           (static_cast<uint64_t>(wrap) << 21);
+}
+
+} // namespace
+
+bool Renderer::initialize(HWND hwnd, int width, int height, float dpiScale) {
+    _hwnd = hwnd;
+    _width = std::max(1, width);
+    _height = std::max(1, height);
+    _dpiScale = dpiScale > 0.1f ? dpiScale : 1.0f;
+
+    if (FAILED(::D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(&_d2dFactory)))) {
+        _error = L"D2D1CreateFactory failed";
+        return false;
+    }
+    if (!createDeviceResources()) return false;
+    if (!createSwapChain(hwnd)) return false;
+
+    if (FAILED(::DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                     reinterpret_cast<IUnknown**>(_dwrite.GetAddressOf())))) {
+        _error = L"DWriteCreateFactory failed";
+        return false;
+    }
+    if (FAILED(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&_wic)))) {
+        _error = L"WIC imaging factory unavailable";
+        return false;
+    }
+    resize(_width, _height);
+    return true;
+}
+
+bool Renderer::createDeviceResources() {
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1};
+    HRESULT hr = ::D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels,
+                                     static_cast<UINT>(std::size(levels)), D3D11_SDK_VERSION, &_device, nullptr,
+                                     &_context);
+    if (FAILED(hr)) {
+        // Software fallback keeps the app usable in VMs / RDP sessions.
+        hr = ::D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels,
+                                 static_cast<UINT>(std::size(levels)), D3D11_SDK_VERSION, &_device, nullptr,
+                                 &_context);
+    }
+    if (FAILED(hr)) {
+        _error = L"D3D11CreateDevice failed (no hardware or WARP device)";
+        return false;
+    }
+
+    ComPtr<IDXGIDevice> dxgiDevice;
+    if (FAILED(_device.As(&dxgiDevice))) {
+        _error = L"IDXGIDevice unavailable";
+        return false;
+    }
+    if (FAILED(_d2dFactory->CreateDevice(dxgiDevice.Get(), &_d2dDevice))) {
+        _error = L"ID2D1Factory1::CreateDevice failed";
+        return false;
+    }
+    if (FAILED(_d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &_d2d))) {
+        _error = L"CreateDeviceContext failed";
+        return false;
+    }
+    _d2d->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    _d2d->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    if (FAILED(_d2d->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &_brush))) {
+        _error = L"CreateSolidColorBrush failed";
+        return false;
+    }
+    return true;
+}
+
+bool Renderer::createSwapChain(HWND hwnd) {
+    ComPtr<IDXGIDevice> dxgiDevice;
+    if (FAILED(_device.As(&dxgiDevice))) return false;
+    ComPtr<IDXGIAdapter> adapter;
+    if (FAILED(dxgiDevice->GetAdapter(&adapter))) return false;
+    ComPtr<IDXGIFactory2> factory;
+    if (FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) {
+        _error = L"IDXGIFactory2 unavailable";
+        return false;
+    }
+
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = static_cast<UINT>(_width);
+    desc.Height = static_cast<UINT>(_height);
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;     // zero-copy presentation, no DWM blit
+    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    desc.Scaling = DXGI_SCALING_NONE;
+
+    if (FAILED(factory->CreateSwapChainForHwnd(_device.Get(), hwnd, &desc, nullptr, nullptr, &_swapChain))) {
+        _error = L"CreateSwapChainForHwnd failed";
+        return false;
+    }
+    factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+    return true;
+}
+
+void Renderer::releaseTarget() {
+    if (_d2d) _d2d->SetTarget(nullptr);
+    _targetBitmap.Reset();
+}
+
+void Renderer::resize(int width, int height) {
+    _width = std::max(1, width);
+    _height = std::max(1, height);
+    if (!_swapChain) return;
+
+    releaseTarget();
+    if (FAILED(_swapChain->ResizeBuffers(0, static_cast<UINT>(_width), static_cast<UINT>(_height),
+                                         DXGI_FORMAT_UNKNOWN, 0))) {
+        return;
+    }
+
+    ComPtr<IDXGISurface> surface;
+    if (FAILED(_swapChain->GetBuffer(0, IID_PPV_ARGS(&surface)))) return;
+
+    const D2D1_BITMAP_PROPERTIES1 properties = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f);
+    _d2d->CreateBitmapFromDxgiSurface(surface.Get(), &properties, &_targetBitmap);
+    _d2d->SetTarget(_targetBitmap.Get());
+}
+
+void Renderer::shutdown() {
+    releaseTarget();
+    _brush.Reset();
+    _formats.clear();
+    if (_d2d) _d2d->SetTarget(nullptr);
+    _d2d.Reset();
+    _d2dDevice.Reset();
+    _d2dFactory.Reset();
+    _swapChain.Reset();
+    _context.Reset();
+    _device.Reset();
+    _dwrite.Reset();
+    _wic.Reset();
+}
+
+bool Renderer::beginFrame() {
+    if (!_d2d || !_targetBitmap) return false;
+    _d2d->BeginDraw();
+    // Work in DIPs: the transform maps them to physical pixels for the current monitor DPI.
+    _d2d->SetTransform(D2D1::Matrix3x2F::Scale(_dpiScale, _dpiScale));
+    _inFrame = true;
+    return true;
+}
+
+void Renderer::endFrame(bool vsync) {
+    if (!_inFrame) return;
+    const HRESULT hr = _d2d->EndDraw();
+    _inFrame = false;
+
+    if (hr == D2DERR_RECREATE_TARGET) {
+        releaseTarget();
+        resize(_width, _height);
+        return;
+    }
+
+    if (_pendingCapture) {
+        _captureOk = writeCapture(*_pendingCapture);
+        _pendingCapture.reset();
+    }
+    _swapChain->Present(vsync ? 1 : 0, 0);
+}
+
+void Renderer::fillRect(const Rect& rect, const Color& color, float radius) {
+    if (!_d2d) return;
+    _brush->SetColor(toD2D(color));
+    const D2D1_RECT_F target = D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom);
+    if (radius > 0.5f) {
+        const float r = std::min(radius, std::min(rect.width(), rect.height()) * 0.5f);
+        _d2d->FillRoundedRectangle(D2D1::RoundedRect(target, r, r), _brush.Get());
+    } else {
+        _d2d->FillRectangle(target, _brush.Get());
+    }
+}
+
+void Renderer::strokeRect(const Rect& rect, const Color& color, float thickness, float radius) {
+    if (!_d2d) return;
+    _brush->SetColor(toD2D(color));
+    const D2D1_RECT_F target = D2D1::RectF(rect.left + thickness * 0.5f, rect.top + thickness * 0.5f,
+                                           rect.right - thickness * 0.5f, rect.bottom - thickness * 0.5f);
+    if (radius > 0.5f) {
+        const float r = std::min(radius, std::min(rect.width(), rect.height()) * 0.5f);
+        _d2d->DrawRoundedRectangle(D2D1::RoundedRect(target, r, r), _brush.Get(), thickness);
+    } else {
+        _d2d->DrawRectangle(target, _brush.Get(), thickness);
+    }
+}
+
+void Renderer::fillCircle(float cx, float cy, float radius, const Color& color) {
+    if (!_d2d) return;
+    _brush->SetColor(toD2D(color));
+    _d2d->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius), _brush.Get());
+}
+
+IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, bool bold, bool wrap) {
+    const uint64_t key = formatKey(fontSize, align, bold, wrap);
+    if (const auto found = _formats.find(key); found != _formats.end()) return found->second.Get();
+
+    ComPtr<IDWriteTextFormat> format;
+    if (FAILED(_dwrite->CreateTextFormat(L"Segoe UI Variable Display", nullptr,
+                                         bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+                                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"en-us",
+                                         &format))) {
+        return nullptr;
+    }
+    switch (align) {
+        case TextAlign::Center: format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); break;
+        case TextAlign::Right: format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); break;
+        default: format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); break;
+    }
+    format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+    return _formats.emplace(key, std::move(format)).first->second.Get();
+}
+
+void Renderer::drawText(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
+                        TextAlign align, bool bold, bool wrap) {
+    if (!_d2d || text.empty()) return;
+    IDWriteTextFormat* format = textFormat(fontSize, align, bold, wrap);
+    if (!format) return;
+    _brush->SetColor(toD2D(color));
+    _d2d->DrawTextW(text.data(), static_cast<UINT32>(text.size()), format,
+                    D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom), _brush.Get(),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+bool Renderer::savePng(const fs::path& file) {
+    _pendingCapture = file;
+    _captureOk = false;   // set true by writeCapture on the next endFrame
+    return true;
+}
+
+bool Renderer::writeCapture(const fs::path& file) {
+    if (!_swapChain || !_device) return false;
+
+    ComPtr<ID3D11Texture2D> backBuffer;
+    if (FAILED(_swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer)))) return false;
+
+    D3D11_TEXTURE2D_DESC desc{};
+    backBuffer->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.BindFlags = 0;
+    desc.MiscFlags = 0;
+    desc.SampleDesc.Count = 1;
+
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(_device->CreateTexture2D(&desc, nullptr, &staging))) return false;
+    _context->CopyResource(staging.Get(), backBuffer.Get());
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(_context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+
+    bool ok = false;
+    if (_wic) {
+        ComPtr<IWICStream> stream;
+        ComPtr<IWICBitmapEncoder> encoder;
+        ComPtr<IWICBitmapFrameEncode> frame;
+        ComPtr<IPropertyBag2> properties;
+
+        if (SUCCEEDED(_wic->CreateStream(&stream)) &&
+            SUCCEEDED(stream->InitializeFromFilename(file.c_str(), GENERIC_WRITE)) &&
+            SUCCEEDED(_wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
+            SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) &&
+            SUCCEEDED(encoder->CreateNewFrame(&frame, &properties)) &&
+            SUCCEEDED(frame->Initialize(properties.Get())) &&
+            SUCCEEDED(frame->SetSize(desc.Width, desc.Height))) {
+            WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+            if (SUCCEEDED(frame->SetPixelFormat(&format)) &&
+                SUCCEEDED(frame->WritePixels(desc.Height, mapped.RowPitch, mapped.RowPitch * desc.Height,
+                                             static_cast<BYTE*>(mapped.pData))) &&
+                SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit())) {
+                ok = true;
+            }
+        }
+    }
+
+    _context->Unmap(staging.Get(), 0);
+    return ok;
+}
+
+} // namespace ot::gfx

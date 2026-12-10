@@ -112,3 +112,22 @@ Verified on this machine (MSVC 19.44.35230, Windows SDK 10.0.26100.0, CMake 4.4.
    (`native/tests/fixtures/settings-v0.2.1.json`), and `--dump-parity` + `check_parity.py` pin the native side
    (84 checks currently pass). A reflection dumper that regenerates the schema straight from `AppSettings` is
    worth adding before the settings surface grows again.
+
+## Phase 2 status (shell)
+
+The window layer is live: frameless per-monitor-DPI-aware `HWND` (custom `WM_NCCALCSIZE` / `WM_NCHITTEST`),
+Direct3D 11 device + DXGI flip-model swapchain with a Direct2D 1.1 context bound to the backbuffer, DirectWrite text,
+WIC PNG capture, and the theme tokens read from the same `assets/tokens/*.json` the WPF build ships.
+
+Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Only Home has real composition;
+the other four are labelled placeholders awaiting their page widgets.
+
+`--home --screenshot <dir>` renders one frame per route to `<dir>/<route>.png`; `--perf` prints cold-start and idle
+footprint. Measured on the development machine (3 consecutive runs, isolated `OMNITUNE_DATA_DIR`):
+
+| Metric | Native (3 runs) | ShadeTube 0.14.5 | OmniTune v0.2.1 |
+| --- | --- | --- | --- |
+| Cold start to first HWND | 67.6 / 67.9 / 69.2 ms | 140-206 ms | 1,140-1,166 ms |
+| Idle working set | 43.7-44.1 MB | 76.8-77.2 MB | 452-457 MB |
+| Idle private bytes | 41.3-41.5 MB | 57.0-57.1 MB | 295-298 MB |
+| EXE size | 0.90 MB | 19.1 MB | 89.0 MB |

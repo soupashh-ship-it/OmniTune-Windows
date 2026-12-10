@@ -1,0 +1,86 @@
+// Direct3D 11 + DXGI flip-model swapchain with a Direct2D 1.1 device context bound to the backbuffer, and
+// DirectWrite for text. One context per window; drawing is immediate-mode so a page just paints in order.
+#pragma once
+
+#include "gfx/Theme.h"
+
+#include <d2d1_1.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <dwrite.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
+#include <filesystem>
+#include <optional>
+#include <string_view>
+#include <unordered_map>
+
+namespace ot::gfx {
+
+namespace fs = std::filesystem;
+
+struct Rect {
+    float left = 0, top = 0, right = 0, bottom = 0;
+    float width() const { return right - left; }
+    float height() const { return bottom - top; }
+    bool contains(float x, float y) const { return x >= left && x < right && y >= top && y < bottom; }
+};
+
+enum class TextAlign { Left, Center, Right };
+
+class Renderer {
+public:
+    bool initialize(HWND hwnd, int width, int height, float dpiScale);
+    void shutdown();
+    void resize(int width, int height);
+    void setDpiScale(float scale) { _dpiScale = scale > 0.1f ? scale : 1.0f; }
+
+    bool beginFrame();
+    void endFrame(bool vsync = true);
+
+    void fillRect(const Rect& rect, const Color& color, float radius = 0.0f);
+    void strokeRect(const Rect& rect, const Color& color, float thickness = 1.0f, float radius = 0.0f);
+    void fillCircle(float cx, float cy, float radius, const Color& color);
+    void drawText(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
+                  TextAlign align = TextAlign::Left, bool bold = false, bool wrap = false);
+
+    // Queues a PNG of the next presented frame (captured before Present: a flip-model backbuffer is rotated by it).
+    bool savePng(const fs::path& file);
+    bool captureSucceeded() const { return _captureOk; }
+
+    int width() const { return _width; }
+    int height() const { return _height; }
+    float dpiScale() const { return _dpiScale; }
+    const wchar_t* lastError() const { return _error.c_str(); }
+
+private:
+    bool createDeviceResources();
+    bool createSwapChain(HWND hwnd);
+    void releaseTarget();
+    IDWriteTextFormat* textFormat(float fontSize, TextAlign align, bool bold, bool wrap);
+
+    Microsoft::WRL::ComPtr<ID3D11Device> _device;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> _context;
+    Microsoft::WRL::ComPtr<IDXGISwapChain1> _swapChain;
+    Microsoft::WRL::ComPtr<ID2D1Factory1> _d2dFactory;
+    Microsoft::WRL::ComPtr<ID2D1Device> _d2dDevice;
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> _d2d;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> _targetBitmap;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> _brush;
+    Microsoft::WRL::ComPtr<IDWriteFactory> _dwrite;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> _wic;
+
+    std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<IDWriteTextFormat>> _formats;
+    HWND _hwnd = nullptr;
+    int _width = 0;
+    int _height = 0;
+    float _dpiScale = 1.0f;
+    bool _inFrame = false;
+    bool _captureOk = true;
+    std::optional<fs::path> _pendingCapture;
+    std::wstring _error;
+    bool writeCapture(const fs::path& file);
+};
+
+} // namespace ot::gfx

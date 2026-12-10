@@ -42,6 +42,8 @@ add_subdirectory(external/libvorbis EXCLUDE_FROM_ALL)
 # ---- Modules ------------------------------------------------------------------------------------
 add_subdirectory(src/core)
 add_subdirectory(src/audio)
+add_subdirectory(src/gfx)
+add_subdirectory(src/ui)
 add_subdirectory(src/app)
 
 option(OT_BUILD_TESTS "Build developer test programs" ON)

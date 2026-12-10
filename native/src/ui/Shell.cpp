@@ -1,0 +1,197 @@
+#include "ui/Shell.h"
+
+#include <algorithm>
+#include <array>
+#include <cwctype>
+
+namespace ot::ui {
+
+namespace {
+
+using ot::gfx::Color;
+using ot::gfx::Rect;
+using ot::gfx::TextAlign;
+
+constexpr float kSidebarWidth = 232.0f;
+constexpr float kTitleBarHeight = 34.0f;
+constexpr float kPlayerHeight = 88.0f;
+
+struct NavItem {
+    Route route;
+    const wchar_t* label;
+};
+
+constexpr std::array<NavItem, 5> kNav{{
+    {Route::Home, L"Home"},
+    {Route::Search, L"Search"},
+    {Route::Library, L"Library"},
+    {Route::Settings, L"Settings"},
+    {Route::NowPlaying, L"Now Playing"},
+}};
+
+std::wstring upper(std::wstring value) {
+    for (auto& c : value) c = static_cast<wchar_t>(std::towupper(c));
+    return value;
+}
+
+void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
+    r.fillRect({0, 0, static_cast<float>(r.width()) / r.dpiScale(), kTitleBarHeight}, s.theme.bgSunken);
+
+    r.fillCircle(22, kTitleBarHeight * 0.5f, 6.0f, s.theme.accent);
+    r.drawText(L"OmniTune", {38, 8, 200, kTitleBarHeight - 6}, 12.5f, s.theme.fgSecondary);
+
+    const float right = static_cast<float>(r.width()) / r.dpiScale();
+    const float closeX = right - 22.0f;
+    r.fillCircle(closeX, kTitleBarHeight * 0.5f, 5.5f, s.theme.fgTertiary.withAlpha(0.5f));
+}
+
+void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
+    const float height = static_cast<float>(r.height()) / r.dpiScale();
+    r.fillRect({0, kTitleBarHeight, kSidebarWidth, height}, s.theme.bgSunken);
+    r.fillRect({kSidebarWidth - 1, kTitleBarHeight, kSidebarWidth, height}, s.theme.hairlineSubtle);
+
+    float y = kTitleBarHeight + 26.0f;
+    for (const auto& item : kNav) {
+        const bool active = item.route == s.route;
+        const Rect row{14, y, kSidebarWidth - 14, y + 40};
+        if (active) {
+            r.fillRect(row, s.theme.accent.withAlpha(0.10f), 10.0f);
+            r.fillRect({row.left, y + 10, row.left + 3, y + 30}, s.theme.accent, 2.0f);
+        }
+        r.fillCircle(row.left + 24, y + 20, 7.0f,
+                     active ? s.theme.accent : s.theme.fgTertiary.withAlpha(0.7f));
+        r.drawText(item.label, {row.left + 42, y + 9, row.right - 12, y + 32}, 14.0f,
+                   active ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Left, active);
+        y += 46.0f;
+    }
+
+    const float playerTop = height - kPlayerHeight;
+    r.fillRect({14, playerTop - 44, kSidebarWidth - 14, playerTop - 8}, s.theme.bgRaised, 10.0f);
+    r.drawText(L"Nothing playing", {28, playerTop - 36, kSidebarWidth - 20, playerTop - 12}, 12.0f,
+               s.theme.fgTertiary);
+}
+
+void paintCard(ot::gfx::Renderer& r, const ShellState& s, const Rect& card, const wchar_t* title,
+               const wchar_t* subtitle) {
+    r.fillRect(card, s.theme.bgRaised, 14.0f);
+    r.strokeRect(card, s.theme.hairlineSubtle, 1.0f, 14.0f);
+    r.fillRect({card.left + 16, card.top + 16, card.right - 16, card.top + 16 + (card.width() - 32) * 0.52f},
+               s.theme.bgElevated, 10.0f);
+    r.drawText(title, {card.left + 16, card.bottom - 48, card.right - 16, card.bottom - 28}, 14.0f, s.theme.fgPrimary,
+               TextAlign::Left, true);
+    r.drawText(subtitle, {card.left + 16, card.bottom - 28, card.right - 16, card.bottom - 10}, 12.0f,
+               s.theme.fgTertiary);
+}
+
+void paintHome(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(upper(s.greeting), {content.left, content.top + 26, content.right, content.top + 52}, 12.0f,
+               s.theme.accent, TextAlign::Left, true);
+    r.drawText(s.subtitle, {content.left, content.top + 56, content.right, content.top + 104}, 32.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+
+    r.drawText(L"JUMP BACK IN", {content.left, content.top + 130, content.right, content.top + 150}, 11.5f,
+               s.theme.fgTertiary, TextAlign::Left, true);
+
+    const float gap = 16.0f;
+    const float available = content.width();
+    const int columns = available > 900 ? 4 : (available > 600 ? 3 : 2);
+    const float cardWidth = (available - gap * (columns - 1)) / columns;
+    const float cardHeight = cardWidth * 0.82f;
+    const std::array<const wchar_t*, 4> titles{{L"Daily Mix 1", L"Liked Songs", L"Discover Weekly", L"Focus Flow"}};
+    const std::array<const wchar_t*, 4> subtitles{{L"Made for you", L"128 tracks", L"Updated Monday", L"Deep work"}};
+    for (int i = 0; i < 4; ++i) {
+        const int column = i % columns;
+        const int row = i / columns;
+        const Rect card{content.left + column * (cardWidth + gap), content.top + 164 + row * (cardHeight + gap),
+                        content.left + column * (cardWidth + gap) + cardWidth,
+                        content.top + 164 + row * (cardHeight + gap) + cardHeight};
+        paintCard(r, s, card, titles[static_cast<std::size_t>(i)], subtitles[static_cast<std::size_t>(i)]);
+    }
+}
+
+void paintPlaceholder(ot::gfx::Renderer& r, const ShellState& s, const Rect& content, const wchar_t* title,
+                      const wchar_t* body) {
+    r.drawText(title, {content.left, content.top + 26, content.right, content.top + 72}, 30.0f, s.theme.fgPrimary,
+               TextAlign::Left, true);
+    r.drawText(body, {content.left, content.top + 84, content.right, content.top + 200}, 14.0f, s.theme.fgSecondary,
+               TextAlign::Left, false, true);
+}
+
+void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
+    const float w = static_cast<float>(r.width()) / r.dpiScale();
+    const float h = static_cast<float>(r.height()) / r.dpiScale();
+    const float top = h - kPlayerHeight;
+    r.fillRect({kSidebarWidth, top, w, h}, s.theme.bgRaised);
+    r.fillRect({kSidebarWidth, top, w, top + 1}, s.theme.hairlineDefault);
+
+    r.fillRect({kSidebarWidth + 20, top + 20, kSidebarWidth + 68, top + 68}, s.theme.bgElevated, 8.0f);
+
+    const float centerX = (kSidebarWidth + w) * 0.5f;
+    r.fillRect({centerX - 44, top + 34, centerX - 30, top + 54}, s.theme.fgSecondary, 2.0f);
+    r.fillCircle(centerX, top + 44, 15.0f, s.theme.accent);
+    r.fillRect({centerX + 20, top + 34, centerX + 34, top + 54}, s.theme.fgSecondary, 2.0f);
+
+    r.fillRect({centerX - 170, top + 66, centerX + 170, top + 70}, s.theme.hairlineDefault, 2.0f);
+    r.fillRect({centerX - 170, top + 66, centerX - 40, top + 70}, s.theme.accent, 2.0f);
+
+    r.fillRect({w - 150, top + 36, w - 30, top + 40}, s.theme.hairlineDefault, 2.0f);
+    r.fillCircle(w - 150, top + 38, 5.0f, s.theme.fgSecondary);
+}
+
+} // namespace
+
+Route routeFromName(std::string_view name, bool* recognized) {
+    if (recognized) *recognized = true;
+    if (name == "home") return Route::Home;
+    if (name == "search") return Route::Search;
+    if (name == "library") return Route::Library;
+    if (name == "settings") return Route::Settings;
+    if (name == "nowplaying" || name == "now-playing") return Route::NowPlaying;
+    if (recognized) *recognized = false;
+    return Route::Home;
+}
+
+std::string_view routeName(Route route) {
+    switch (route) {
+        case Route::Search: return "search";
+        case Route::Library: return "library";
+        case Route::Settings: return "settings";
+        case Route::NowPlaying: return "now-playing";
+        default: return "home";
+    }
+}
+
+void paint(ot::gfx::Renderer& r, const ShellState& state) {
+    const float w = static_cast<float>(r.width()) / r.dpiScale();
+    const float h = static_cast<float>(r.height()) / r.dpiScale();
+
+    r.fillRect({0, 0, w, h}, state.theme.bgBase);
+    paintSidebar(r, state);
+
+    const Rect content{kSidebarWidth + 32, kTitleBarHeight + 8, w - 32, h - kPlayerHeight - 16};
+    switch (state.route) {
+        case Route::Home: paintHome(r, state, content); break;
+        case Route::Search:
+            paintPlaceholder(r, state, content, L"Search",
+                             L"Results from YouTube Music, your library and local files appear here as you type.");
+            break;
+        case Route::Library:
+            paintPlaceholder(r, state, content, L"Library",
+                             L"Playlists, albums, artists, podcasts and downloads, reordered by SmartOrder.");
+            break;
+        case Route::Settings:
+            paintPlaceholder(r, state, content, L"Settings",
+                             L"Playback, audio, appearance, shortcuts, accounts and storage, built from the same 128 "
+                             L"settings keys as v0.2.1.");
+            break;
+        case Route::NowPlaying:
+            paintPlaceholder(r, state, content, L"Now Playing",
+                             L"Album art, synced lyrics, queue, EQ and device output for the current track.");
+            break;
+    }
+
+    paintPlayerBar(r, state);
+    paintTitleBar(r, state);
+}
+
+} // namespace ot::ui

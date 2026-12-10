@@ -11,9 +11,13 @@
 #include "core/Settings.h"
 #include "core/Shortcuts.h"
 #include "core/Util.h"
+#include "gfx/Theme.h"
+#include "gfx/Window.h"
+#include "ui/Shell.h"
 
 #include <windows.h>
 #include <objbase.h>
+#include <psapi.h>
 
 #include <cstdio>
 #include <string>
@@ -30,6 +34,9 @@ int printUsage() {
         "  --dump-paths              print every resolved data path and exit\n"
         "  --dump-parity <dir>       write settings/shortcuts/locales JSON for the parity checker\n"
         "  --test-stream             run the headless core + audio + network diagnostic and exit\n"
+        "  --home | --route <name>   open a route (home, search, library, settings, now-playing)\n"
+        "  --screenshot <dir>        render one frame to <dir>/<route>.png and exit (isolated with OMNITUNE_DATA_DIR)\n"
+        "  --perf                    open the window, settle, print cold-start/RAM numbers and exit\n"
         "  --help                    this text\n");
     return 87;
 }
@@ -212,11 +219,137 @@ int testStream() {
 
 } // namespace
 
+bool systemUsesLightTheme() {
+    HKEY key = nullptr;
+    if (::RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0,
+                        KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD value = 0;
+    DWORD size = sizeof value;
+    const bool light = ::RegQueryValueExW(key, L"AppsUseLightTheme", nullptr, nullptr,
+                                          reinterpret_cast<LPBYTE>(&value), &size) == ERROR_SUCCESS &&
+                       value != 0;
+    ::RegCloseKey(key);
+    return light;
+}
+
+void pumpFor(int milliseconds) {
+    const ULONGLONG end = ::GetTickCount64() + static_cast<ULONGLONG>(milliseconds);
+    MSG message{};
+    while (::GetTickCount64() < end) {
+        while (::PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            ::TranslateMessage(&message);
+            ::DispatchMessageW(&message);
+        }
+        ::Sleep(10);
+    }
+}
+
+struct MemorySample {
+    double workingSetMb = 0.0;
+    double privateMb = 0.0;
+};
+
+MemorySample memorySample() {
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb = sizeof counters;
+    MemorySample sample;
+    if (::GetProcessMemoryInfo(::GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                               sizeof counters)) {
+        sample.workingSetMb = static_cast<double>(counters.WorkingSetSize) / (1024.0 * 1024.0);
+        sample.privateMb = static_cast<double>(counters.PrivateUsage) / (1024.0 * 1024.0);
+    }
+    return sample;
+}
+
+struct LaunchOptions {
+    ot::ui::Route route = ot::ui::Route::Home;
+    fs::path screenshot;
+    bool perf = false;
+};
+
+int runApp(const LaunchOptions& options) {
+    ::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+    auto& settings = ot::core::Settings::get();
+    ot::ui::ShellState state;
+
+    const int themeValue = settings.integer("theme");
+    const bool light = themeValue == 1 || (themeValue == 2 && systemUsesLightTheme());
+    const std::string fixedAccent = settings.integer("accentMode") == 1 ? settings.text("fixedAccent") : std::string();
+    state.theme = ot::gfx::Theme::load(resolveAssetsDir(), light, fixedAccent);
+    state.route = options.route;
+
+    ot::gfx::Window window;
+    if (!window.create(L"OmniTune", 1280, 800)) {
+        std::fprintf(stderr, "window creation failed: %ls\n", window.renderer().lastError());
+        return 1;
+    }
+    window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
+    window.show();
+
+    if (!options.screenshot.empty()) {
+        const fs::path file = options.screenshot / (std::string(ot::ui::routeName(state.route)) + ".png");
+        const bool ok = window.paintOnce(true, file);
+        std::printf("screenshot %s %ls\n", ok ? "OK  " : "FAIL", file.c_str());
+        return ok ? 0 : 1;
+    }
+
+    if (options.perf) {
+        window.paintOnce(false);
+        pumpFor(1200);   // let the compositor settle before sampling the idle footprint
+        window.paintOnce(false);
+        const MemorySample memory = memorySample();
+
+        wchar_t exePath[MAX_PATH]{};
+        ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        std::error_code ec;
+        const auto exeBytes = fs::file_size(exePath, ec);
+
+        std::printf("HwndMs %.1f\n", window.hwndReadyMs());
+        std::printf("WorkingSetMB %.1f\n", memory.workingSetMb);
+        std::printf("PrivateMB %.1f\n", memory.privateMb);
+        if (!ec) std::printf("ExeMB %.2f\n", static_cast<double>(exeBytes) / (1024.0 * 1024.0));
+        return 0;
+    }
+
+    return window.run();
+}
+
 int wmain(int argc, wchar_t** argv) {
     ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
+    LaunchOptions launch;
+    bool launchRequested = false;
+
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
+        if (arg == L"--home") {
+            launch.route = ot::ui::Route::Home;
+            launchRequested = true;
+            continue;
+        }
+        if (arg == L"--route" && i + 1 < argc) {
+            bool recognized = false;
+            launch.route = ot::ui::routeFromName(ot::core::toUtf8(argv[++i]), &recognized);
+            if (!recognized) {
+                std::wprintf(L"unknown route: %ls\n", argv[i]);
+                return 87;
+            }
+            launchRequested = true;
+            continue;
+        }
+        if (arg == L"--screenshot" && i + 1 < argc) {
+            launch.screenshot = fs::path(argv[++i]);
+            launchRequested = true;
+            continue;
+        }
+        if (arg == L"--perf") {
+            launch.perf = true;
+            launchRequested = true;
+            continue;
+        }
         if (arg == L"--version" || arg == L"-v") {
             std::printf("OmniTune 0.2.1 (native)\n");
             return 0;
@@ -234,6 +367,16 @@ int wmain(int argc, wchar_t** argv) {
         return 87;
     }
 
+    if (launchRequested) {
+        ot::core::CrashHandler::install();
+        const int code = runApp(launch);
+        ::CoUninitialize();
+        return code;
+    }
+
+    // No arguments: open the app window.
+    ot::core::CrashHandler::install();
+    const int code = runApp(LaunchOptions{});
     ::CoUninitialize();
-    return printUsage();
+    return code;
 }
