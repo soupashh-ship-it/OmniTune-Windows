@@ -131,3 +131,24 @@ footprint. Measured on the development machine (3 consecutive runs, isolated `OM
 | Idle working set | 43.7-44.1 MB | 76.8-77.2 MB | 452-457 MB |
 | Idle private bytes | 41.3-41.5 MB | 57.0-57.1 MB | 295-298 MB |
 | EXE size | 0.90 MB | 19.1 MB | 89.0 MB |
+
+## Slice 1 (audio & DSP) progress
+
+Ported from ShadeTube 0.14.5 `src/audio` (namespaces adapted to `ot::audio`) and covered by `dsp_audio_test`:
+
+| Module | Source | CTest coverage |
+| --- | --- | --- |
+| `Equalizer10Band` (`eqHeadroomDb`, response, clipping guard) | `Equalizer.cpp` | headroom tracks the top boost; +6 dB band stays under full scale |
+| `ParametricEq` + AutoEq/APO text parser + preamp guard | `ParametricEq.cpp` | parse/skip counts, response at Fc, `peqGainDb` <= 0, format round-trip |
+| `SpeechDsp` (look-ahead `SilenceTrimmer`, soft-knee `VoiceBoost`) | `SpeechDsp.cpp` | 1 s pause drops ~0.7 s, kept output is contiguous, quiet voice lifts, loud voice compresses |
+| `Spectrum` + `Fft` (pre-volume tap) | `Spectrum.cpp`, `Fft.cpp` | 1 kHz peaks near band 9, snapshot count |
+| `TimeStretch` (WSOLA, 0.5-3.0x, anchors) | `TimeStretch.cpp` | 2x halves length, positions stay monotonic, tempo clamps at 3.0 |
+| `ReplayGain` tag parsing | `ReplayGain.cpp` | gain formats, implausible values rejected |
+| `SmartOrder` (greedy + 2-opt + LIS, `bpm.json`) | new port of `SmartOrderService.cs` | Camelot distances, energy arc, permutation preserved, cost never rises, `bpm.json` merge/reload |
+| Track Preview start window | new port of `ComputePreviewStartMs` | 35% start, SponsorBlock push past, tail clamp, short-song rule |
+
+Still outstanding in this slice (not claimed as done): MP3 `MF SinkWriter` transcoding and `TKEY`/`TSSE`/
+`REPLAYGAIN_TRACK_GAIN`/`APIC`/`SYLT`/`USLT` writing, physical SponsorBlock splice into the cached file, `AudioFocus`
+COM notifications, exclusive-mode native-rate probing / TPDF dither / 10 ms de-click / cubic volume slew, `AutoMix`
+beat-grid and phrase planner (needs `Tempo` + media foundation decoding), and decoding WebM/Opus + Ogg through the
+vendored Xiph libraries inside `--test-stream`.

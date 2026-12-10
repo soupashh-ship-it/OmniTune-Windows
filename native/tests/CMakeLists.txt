@@ -2,6 +2,7 @@
 add_subdirectory(cache)
 add_subdirectory(containers)
 add_subdirectory(dsp)
+add_subdirectory(dspaudio)
 add_subdirectory(history)
 add_subdirectory(paths)
 add_subdirectory(settings)
