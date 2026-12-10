@@ -1,0 +1,89 @@
+// YouTube stream resolution + audio cache reuse.
+//
+// Resolution goes through the vendored C++ YoutubeExplode (signature cipher and n-parameter handled there), so the
+// URL we get is directly playable. Downloads land in %LOCALAPPDATA%\OmniTune\cache\audio under v0.2.1's naming
+// ("{videoId}-{itag}.webm") with an index.json fingerprinted by the sampled FNV-1a hash, so a re-fetch is a reuse.
+#pragma once
+
+#include "audio/AudioCache.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace ot::audio {
+
+namespace fs = std::filesystem;
+
+struct ResolvedAudioStream {
+    bool ok = false;
+    std::string error;
+
+    std::string url;
+    std::string mimeType;
+    std::string audioCodec;
+    std::string extension;      // ".webm" (opus/vorbis) or ".m4a" (aac)
+    int itag = 0;
+    int64_t sizeBytes = 0;
+    int sampleRate = 0;
+    int channels = 0;
+    double loudnessDb = 0.0;
+    bool hasLoudness = false;
+    bool drc = false;
+};
+
+// One entry of cache/audio/index.json (v0.2.1 AudioCacheEntry, academic fields kept for migration parity).
+struct CacheRecord {
+    std::string key;            // "videoId:itag"
+    std::string fileName;
+    int itag = 0;
+    int64_t bytes = 0;
+    std::string fnv1a64;        // uppercase hex, 16 digits
+    int64_t createdMs = 0;
+    int64_t usedMs = 0;
+};
+
+class AudioCacheStore {
+public:
+    explicit AudioCacheStore(fs::path directory);
+
+    // Returns the cached file when it exists, has the recorded length and hash; touches usedMs on a hit.
+    std::optional<fs::path> tryGet(std::string_view videoId, int itag);
+    // Registers a file that is already on disk under the v0.2.1 name.
+    bool put(std::string_view videoId, int itag, const fs::path& file, std::string* error = nullptr);
+    const fs::path& directory() const { return _directory; }
+    const std::vector<CacheRecord>& records() const { return _records; }
+    static fs::path indexPathFor(const fs::path& directory);
+
+private:
+    bool load();
+    bool save() const;
+    const CacheRecord* find(std::string_view key) const;
+    void upsert(CacheRecord record);
+
+    fs::path _directory;
+    std::vector<CacheRecord> _records;
+};
+
+class StreamResolver {
+public:
+    StreamResolver();
+    ~StreamResolver();
+    StreamResolver(const StreamResolver&) = delete;
+    StreamResolver& operator=(const StreamResolver&) = delete;
+
+    // highQuality picks the highest-bitrate audio-only stream; otherwise the medium (itag 251/140 class) one.
+    ResolvedAudioStream resolve(std::string_view videoId, bool highQuality);
+
+    // Resolve + download into the cache, reusing a verified cached file. Returns its path.
+    std::optional<fs::path> fetchToCache(std::string_view videoId, bool highQuality, std::string* error = nullptr);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> _impl;
+};
+
+} // namespace ot::audio

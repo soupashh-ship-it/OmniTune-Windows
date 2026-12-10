@@ -42,8 +42,10 @@ public:
                      const std::vector<std::pair<std::string, std::string>>& headers = {});
 
     // Streams the response body to disk; progress(done, total) may return false to abort.
+    // Sends a browser User-Agent and a bytes=0- Range (googlevideo refuses bare requests).
     bool download(std::string_view url, const fs::path& dest,
-                  const std::function<bool(int64_t done, int64_t total)>& progress = {});
+                  const std::function<bool(int64_t done, int64_t total)>& progress = {},
+                  std::string* error = nullptr);
 
     // Call after proxy settings change (v0.2.1 HttpHelper.RebuildClient).
     void rebuild();

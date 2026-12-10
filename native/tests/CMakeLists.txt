@@ -1,4 +1,5 @@
 # One CTest per behaviour we must not regress. add_subdirectory() per test keeps a failure easy to locate.
+add_subdirectory(cache)
 add_subdirectory(containers)
 add_subdirectory(dsp)
 add_subdirectory(history)

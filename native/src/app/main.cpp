@@ -2,6 +2,7 @@
 // into the Win32 window and keeps these flags scriptable.
 #include "audio/AudioCache.h"
 #include "audio/ProgressiveBuffer.h"
+#include "audio/StreamResolver.h"
 #include "audio/Wasapi.h"
 #include "core/AppPaths.h"
 #include "core/CrashHandler.h"
@@ -178,6 +179,28 @@ int testStream() {
 
     report("cache naming", ot::audio::AudioCache::fileNameFor("dQw4w9WgXcQ", 251, "webm") == "dQw4w9WgXcQ-251.webm",
            ot::audio::AudioCache::fileNameFor("dQw4w9WgXcQ", 251, "webm"));
+
+    // ---- End-to-end stream resolution (the real gate: signature cipher + n-param handled by YoutubeExplode) ----
+    {
+        ot::audio::StreamResolver resolver;
+        const auto resolved = resolver.resolve("frIxzllegWg", /*highQuality=*/true);
+        std::string detail = resolved.ok ? (resolved.mimeType + " itag=" + std::to_string(resolved.itag) + " " +
+                                            std::to_string(resolved.sizeBytes / 1024) + " KB")
+                                         : resolved.error;
+        report("stream resolve", resolved.ok, detail);
+
+        if (resolved.ok) {
+            std::string error;
+            const auto cached = resolver.fetchToCache("frIxzllegWg", true, &error);
+            report("cache download", cached.has_value(),
+                   cached ? cached->filename().string() : error);
+
+            if (cached) {
+                const auto again = resolver.fetchToCache("frIxzllegWg", true, &error);
+                report("cache reuse", again.has_value() && *again == *cached, "second fetch served from disk");
+            }
+        }
+    }
 
     // Crash recovery marker from the previous run (consumed once).
     if (const auto unreported = ot::core::CrashHandler::consumeUnreported())

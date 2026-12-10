@@ -305,12 +305,15 @@ HttpResponse HttpClient::get(std::string_view url,
 }
 
 bool HttpClient::download(std::string_view url, const fs::path& dest,
-                          const std::function<bool(int64_t, int64_t)>& progress) {
-    const UrlCheck guard = PublicHostGuard::validateUrl(url);
-    if (!guard.allowed) {
-        Log::warn("Http", "download blocked: " + guard.reason);
+                          const std::function<bool(int64_t, int64_t)>& progress, std::string* error) {
+    const auto fail = [error](const std::string& message) {
+        if (error) *error = message;
+        Log::warn("Http", "download failed: " + message);
         return false;
-    }
+    };
+
+    const UrlCheck guard = PublicHostGuard::validateUrl(url);
+    if (!guard.allowed) return fail("blocked by PublicHostGuard: " + guard.reason);
 
     const ProxyConfig proxy = readProxyConfig();
     WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
@@ -325,10 +328,26 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
     WinHttpHandle request{::WinHttpOpenRequest(connection.handle, L"GET", parsed.path.c_str(), nullptr,
                                                WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                                parsed.scheme == L"https" ? WINHTTP_FLAG_SECURE : 0)};
-    if (!request.handle) return false;
-    if (!::WinHttpSendRequest(request.handle, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+    if (!request.handle) return fail("WinHttpOpenRequest failed");
+
+    // googlevideo rejects requests without a browser identity, and honours Range for progressive reads
+    // (v0.2.1's MediaStream fetches ~10 MB ranges for the same reason).
+    std::wstring headers =
+        L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+        L"OmniTune/0.2.1 Chrome/131.0.0.0 Safari/537.36\r\n"
+        L"Accept: */*\r\n"
+        L"Accept-Language: en-US,en;q=0.9\r\n"
+        L"Range: bytes=0-\r\n";
+    if (!::WinHttpSendRequest(request.handle, headers.c_str(), static_cast<DWORD>(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !::WinHttpReceiveResponse(request.handle, nullptr))
-        return false;
+        return fail("request failed (error " + std::to_string(::GetLastError()) + ")");
+
+    DWORD status = 0;
+    DWORD statusSize = sizeof status;
+    ::WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                          WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
+    if (status != 200 && status != 206)
+        return fail("HTTP " + std::to_string(status) + " from the media host");
 
     wchar_t lengthText[32]{};
     DWORD lengthSize = sizeof lengthText;
@@ -341,7 +360,7 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
     if (dest.has_parent_path()) fs::create_directories(dest.parent_path(), ec);
     HANDLE file = ::CreateFileW(dest.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                 FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
+    if (file == INVALID_HANDLE_VALUE) return fail("could not create the destination file");
 
     int64_t done = 0;
     bool ok = true;
@@ -365,7 +384,10 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
         }
     }
     ::CloseHandle(file);
-    if (!ok) fs::remove(dest, ec);
+    if (!ok) {
+        fs::remove(dest, ec);
+        if (error && error->empty()) *error = "transfer aborted";
+    }
     return ok;
 }
 
