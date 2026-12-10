@@ -15,5 +15,7 @@ add_library(ot_audio STATIC
     TimeStretch.cpp
     TrackPreview.cpp
     Wasapi.cpp
+    WasapiMath.cpp
+    WebmOpus.cpp
 )
-target_link_libraries(ot_audio PUBLIC ot_options PRIVATE ot_core YoutubeExplode::YoutubeExplode ole32)
+target_link_libraries(ot_audio PUBLIC ot_options PRIVATE ot_core YoutubeExplode::YoutubeExplode xiph_opus ole32)

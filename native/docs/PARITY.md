@@ -152,3 +152,26 @@ Still outstanding in this slice (not claimed as done): MP3 `MF SinkWriter` trans
 COM notifications, exclusive-mode native-rate probing / TPDF dither / 10 ms de-click / cubic volume slew, `AutoMix`
 beat-grid and phrase planner (needs `Tempo` + media foundation decoding), and decoding WebM/Opus + Ogg through the
 vendored Xiph libraries inside `--test-stream`.
+
+## Slice 1A (containers and output stage) progress
+
+`WebmOpusReader` (new, `src/audio/WebmOpus.*`) parses EBML to the `A_OPUS` track (CodecID, CodecPrivate OpusHead,
+channels, pre-skip, CodecDelay) and yields cluster packets, understanding Xiph, fixed and EBML lacing. `decodeOpusWebm`
+decodes them with libopus and reports frames, rate, channels, RMS and peak. `--test-stream` now proves the whole chain:
+
+```
+stream resolve     OK  audio/webm; codecs="opus" itag=251 2530 KB
+cache download     OK  frIxzllegWg-251.webm
+cache reuse        OK  second fetch served from disk
+opus decode        OK  15048 frames, 48000 Hz / 2 ch, RMS 0.268
+opus decode audible OK 16 packet(s)
+```
+
+`WasapiMath.*` adds the output-stage maths with `stream_test` coverage: TPDF dither (+-1 LSB, negative and positive
+excursions), cubic volume curve (0.5 -> 0.125, monotonic), 10 ms de-click tail (exact zero at the end, earlier frames
+untouched), volume slew bounded by dB/s and converging exactly, and `classifyExclusiveFailure` mapping
+`AUDCLNT_E_DEVICE_IN_USE` / `UNSUPPORTED_FORMAT` / `DEVICE_INVALIDATED` / `E_ACCESSDENIED` to actionable states.
+
+Still outstanding in 1A: the `AudioEngine` with a background decode thread and 1 s PCM ring feeding output, wiring
+dither/slew/de-click into `WasapiOutput` for the exclusive path, exclusive-mode native-rate probing per device, and the
+COM `AudioFocus` listeners (`IMMNotificationClient` / `IAudioVolumeDuckNotification`).

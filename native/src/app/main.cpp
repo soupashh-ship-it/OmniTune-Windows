@@ -4,6 +4,8 @@
 #include "audio/ProgressiveBuffer.h"
 #include "audio/StreamResolver.h"
 #include "audio/Wasapi.h"
+#include "audio/WasapiMath.h"
+#include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
 #include "core/CrashHandler.h"
 #include "core/I18n.h"
@@ -205,6 +207,26 @@ int testStream() {
             if (cached) {
                 const auto again = resolver.fetchToCache("frIxzllegWg", true, &error);
                 report("cache reuse", again.has_value() && *again == *cached, "second fetch served from disk");
+
+                // The point of the cache: turn the downloaded container into real PCM, not just bytes on disk.
+                const auto decoded = ot::audio::decodeOpusWebm(*cached, 200);
+                std::string detail = decoded.ok
+                                         ? std::to_string(decoded.frames) + " frames, " +
+                                               std::to_string(decoded.sampleRate) + " Hz / " +
+                                               std::to_string(decoded.channels) + " ch, RMS " +
+                                               std::to_string(decoded.rms).substr(0, 5)
+                                         : decoded.error;
+                report("opus decode", decoded.ok, detail);
+                report("opus decode audible", decoded.ok && decoded.rms > 0.0001,
+                       std::to_string(decoded.packets) + " packet(s)");
+
+                // Output-stage maths used by the exclusive path.
+                short rng = 0x2545;
+                float dithered = 0.25f + ot::audio::tpdfDither(rng, 1.0f / 32768.0f);
+                report("tpdf dither", std::fabs(dithered - 0.25f) <= 2.0f / 32768.0f, "within +-1 LSB");
+                report("cubic volume", std::fabs(ot::audio::cubicVolume(1.0f) - 1.0f) < 1e-6f &&
+                                           std::fabs(ot::audio::cubicVolume(0.5f) - 0.125f) < 1e-6f,
+                       "0.5 -> 0.125");
             }
         }
     }
