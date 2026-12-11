@@ -3,6 +3,7 @@
 #include "audio/AudioCache.h"
 #include "audio/ProgressiveBuffer.h"
 #include "audio/StreamResolver.h"
+#include "audio/YouTubeCatalogSearch.h"
 #include "audio/Wasapi.h"
 #include "audio/WasapiMath.h"
 #include "audio/AudioEngine.h"
@@ -405,6 +406,31 @@ bool refreshDownloadRows(ot::ui::ShellState& state, ot::audio::downloads::Downlo
     return true;
 }
 
+std::wstring formatDurationMs(int64_t durationMs) {
+    if (durationMs <= 0) return {};
+    const int64_t totalSeconds = durationMs / 1000;
+    const int64_t minutes = totalSeconds / 60;
+    const int64_t seconds = totalSeconds % 60;
+    return std::to_wstring(minutes) + (seconds < 10 ? L":0" : L":") + std::to_wstring(seconds);
+}
+
+bool refreshSearchResults(ot::ui::ShellState& state, ot::audio::YouTubeCatalogSearch& search) {
+    const auto snapshot = search.snapshot();
+    std::vector<ot::ui::SearchResultRowState> rows;
+    rows.reserve(snapshot.results.size());
+    for (const auto& item : snapshot.results) {
+        rows.push_back({item.videoId, ot::core::toWide(item.title), ot::core::toWide(item.artist),
+                        formatDurationMs(item.durationMs), item.durationMs});
+    }
+    const std::wstring error = ot::core::toWide(snapshot.error);
+    if (rows == state.searchResults && error == state.searchError && snapshot.searching == state.searchInProgress)
+        return false;
+    state.searchResults = std::move(rows);
+    state.searchError = error;
+    state.searchInProgress = snapshot.searching;
+    return true;
+}
+
 bool chooseAudioFile(HWND owner, fs::path& source) {
     static constexpr wchar_t filter[] =
         L"Audio files (*.mp3;*.m4a;*.wav;*.flac;*.ogg;*.wma;*.aac;*.webm)\0"
@@ -459,21 +485,42 @@ int runApp(const LaunchOptions& options) {
     }
     std::unique_ptr<ot::audio::AudioCacheStore> downloadCache;
     std::unique_ptr<ot::audio::downloads::DownloadQueue> downloadQueue;
+    std::unique_ptr<ot::audio::YouTubeCatalogSearch> catalogSearch;
     if (options.screenshot.empty() && !options.perf) {
         downloadCache = std::make_unique<ot::audio::AudioCacheStore>(ot::core::AppPaths::get().audioCache);
         downloadQueue = std::make_unique<ot::audio::downloads::DownloadQueue>(downloadCache.get());
+        catalogSearch = std::make_unique<ot::audio::YouTubeCatalogSearch>();
+    }
+    bool searchRouteActive = catalogSearch && state.route == ot::ui::Route::Search;
+    std::wstring submittedSearchQuery;
+    if (searchRouteActive) {
+        submittedSearchQuery = state.query;
+        catalogSearch->setQuery(ot::core::toUtf8(state.query));
     }
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
-        if (message == WM_TIMER && wparam == kDownloadRefreshTimer && downloadQueue)
-            return refreshDownloadRows(state, *downloadQueue);
+        if (message == WM_TIMER && wparam == kDownloadRefreshTimer && downloadQueue) {
+            bool changed = refreshDownloadRows(state, *downloadQueue);
+            if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch) || changed;
+            return changed;
+        }
 
         if (message == WM_KEYDOWN && wparam == 'V' && (::GetKeyState(VK_CONTROL) & 0x8000) &&
-            state.route == ot::ui::Route::Downloads && state.youtubeUrlFocused) {
+            ((state.route == ot::ui::Route::Downloads && state.youtubeUrlFocused) ||
+             (state.route == ot::ui::Route::Search && state.searchFocused))) {
             const std::wstring pasted = readClipboardText(window.hwnd());
-            if (!pasted.empty()) state.youtubeUrl = pasted;
-            if (state.youtubeUrl.size() > 2048) state.youtubeUrl.resize(2048);
-            state.downloadInputError.clear();
+            if (!pasted.empty()) {
+                if (state.route == ot::ui::Route::Downloads) {
+                    state.youtubeUrl = pasted;
+                    if (state.youtubeUrl.size() > 2048) state.youtubeUrl.resize(2048);
+                    state.downloadInputError.clear();
+                } else {
+                    state.query = pasted.substr(0, 256);
+                    submittedSearchQuery = state.query;
+                    searchRouteActive = true;
+                    if (catalogSearch) catalogSearch->setQuery(ot::core::toUtf8(state.query));
+                }
+            }
             return true;
         }
 
@@ -492,12 +539,43 @@ int runApp(const LaunchOptions& options) {
             else if (wparam == VK_RETURN) input.key = ot::ui::ShellKey::Enter;
             else if (wparam == VK_ESCAPE) input.key = ot::ui::ShellKey::Escape;
             else return false;
+            input.shiftPressed = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
         } else {
             return false;
         }
         state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
         state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
         bool handled = ot::ui::handleInput(state, input);
+        if (catalogSearch) {
+            if (state.route == ot::ui::Route::Search) {
+                if (!searchRouteActive || submittedSearchQuery != state.query) {
+                    searchRouteActive = true;
+                    submittedSearchQuery = state.query;
+                    catalogSearch->setQuery(ot::core::toUtf8(state.query));
+                }
+            } else if (searchRouteActive) {
+                searchRouteActive = false;
+                submittedSearchQuery.clear();
+                catalogSearch->setQuery({});
+            }
+        }
+        if (!state.requestQueueVideoId.empty()) {
+            if (downloadQueue) {
+                ot::audio::downloads::DownloadJobRequest request;
+                request.videoId = std::move(state.requestQueueVideoId);
+                request.title = ot::core::toUtf8(state.requestQueueVideoTitle);
+                request.artistLine = ot::core::toUtf8(state.requestQueueVideoArtist);
+                request.trackDurationMs = state.requestQueueVideoDurationMs;
+                request.metadata.title = request.title;
+                if (!request.artistLine.empty()) request.metadata.artists.push_back(request.artistLine);
+                downloadQueue->enqueue(std::move(request), settings);
+            }
+            state.requestQueueVideoId.clear();
+            state.requestQueueVideoTitle.clear();
+            state.requestQueueVideoArtist.clear();
+            state.requestQueueVideoDurationMs = 0;
+            handled = true;
+        }
         if (state.requestYouTubeDownload) {
             state.requestYouTubeDownload = false;
             const std::string inputText = ot::core::toUtf8(state.youtubeUrl);
@@ -540,6 +618,7 @@ int runApp(const LaunchOptions& options) {
     });
     if (downloadQueue) {
         refreshDownloadRows(state, *downloadQueue);
+        if (catalogSearch) refreshSearchResults(state, *catalogSearch);
         ::SetTimer(window.hwnd(), kDownloadRefreshTimer, 200, nullptr);
     }
     window.show();

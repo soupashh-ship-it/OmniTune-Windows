@@ -124,9 +124,9 @@ The window layer is live: frameless per-monitor-DPI-aware `HWND` (custom `WM_NCC
 Direct3D 11 device + DXGI flip-model swapchain with a Direct2D 1.1 context bound to the backbuffer, DirectWrite text,
 WIC PNG capture, and the theme tokens read from the same `assets/tokens/*.json` the WPF build ships.
 
-Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Home has a composed landing page and
-Search has an interactive query field. Search results and the Library, Settings and Now Playing pages still await their
-native services and widgets.
+Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Home has a composed landing page.
+Search has an interactive query field and a debounced YouTube video catalog search that can enqueue a result;
+Library, Settings and Now Playing still await their native services and widgets.
 
 `--home --screenshot <dir>` renders one frame per route to `<dir>/<route>.png`; `--perf` prints cold-start and idle
 footprint. Measured on the development machine (3 consecutive runs, isolated `OMNITUNE_DATA_DIR`):
@@ -205,6 +205,22 @@ parity **84/84 PASS**; the Downloads screenshot was captured and visually inspec
 HWND **76.9-79.9 ms**, working set **51.2-51.4 MB**, private bytes **43.5-43.9 MB**, EXE **5.41 MB**. The queue test
 uses an injected offline resolver; the separate live stream diagnostic resolved, downloaded, reused and decoded an
 audio-only stream. The interactive URL/clipboard-to-queue path was not exercised end to end.
+
+### Slice 2E (YouTube video search)
+
+The Search route submits queries to `YouTubeCatalogSearch`, which debounces edits by 300 ms, performs YouTube video
+search on a background worker, cancels stale requests and publishes only results for the current query. Rows show
+video title, channel and duration; Queue buttons and `Shift+Enter` enqueue a result into Downloads. Ctrl+V pastes into
+the active Search or Downloads field. `youtube_search_test` injects a deterministic search callback to cover trimming,
+debouncing, stale-query cancellation and result publication. Its opt-in `--live` run returned 20 results for “Daft Punk
+One More Time”; the normal CTest suite remains offline.
+
+Verified Slice 2E gate: Release build succeeded; focused `youtube_search_test` and `ui_shell_test` **2/2 PASS**; full
+CTest **25/25 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; the Search empty-state screenshot was captured and
+visually inspected; three `--perf` runs measured HWND **77.0-80.3 ms**, working set **51.1-51.4 MB**, private bytes
+**43.7-43.8 MB**, EXE **5.47 MB**. The Search screenshot does not contain live results, and the UI test covers queue
+selection state without driving an interactive Win32 session. Search uses YouTube’s video endpoint; a dedicated Music
+browse/search surface and thumbnail art remain future work.
 
 ## Slice 1 (audio & DSP) progress
 
@@ -340,8 +356,9 @@ through Media Foundation, and adds ID3v2.4 metadata plus cut-shifted lyrics. `tr
 verified `{videoId, itag}` cache entry, chooses the codec-matched extension, stages publication, and uses byte-for-byte
 copy when the bitrate is 0 (Original). The CTest also checks SponsorBlock enabled/disabled and preserves the cached
 source. `DownloadQueue` calls jobs serially on a background worker, snapshots progress and results for UI polling,
-captures settings per enqueue, and cancels queued or running jobs. The native Downloads route now connects local audio
-file selection to the queue and exposes progress and cancellation; catalog/YouTube source selection remains pending.
+captures settings per enqueue, and cancels queued or running jobs. The native Downloads route accepts local audio files
+and YouTube links. The Search route also exposes debounced YouTube video results and queue actions; the queue resolves
+current metadata and streams in the background.
 
 `LiveRadioStream` now provides safe playlist URL resolution for PLS/M3U/ASX and HLS master/media playlists, AES-128
 segment decryption and polling, ADTS frame parsing, Ogg page CRC validation, split-boundary ICY audio/title demux, and

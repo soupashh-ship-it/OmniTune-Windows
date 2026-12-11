@@ -34,5 +34,6 @@ add_library(ot_audio STATIC
     Wasapi.cpp
     WasapiMath.cpp
     WebmOpus.cpp
+    YouTubeCatalogSearch.cpp
 )
 target_link_libraries(ot_audio PUBLIC ot_options PRIVATE ot_core YoutubeExplode::YoutubeExplode xiph_opus xiph_opusfile xiph_ogg xiph_vorbis bcrypt ole32 mfplat mfreadwrite mfuuid winhttp)

@@ -1,0 +1,4 @@
+add_executable(youtube_search_test youtube_search_test.cpp)
+target_link_libraries(youtube_search_test PRIVATE ot_audio)
+target_include_directories(youtube_search_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME youtube_search_test COMMAND youtube_search_test)

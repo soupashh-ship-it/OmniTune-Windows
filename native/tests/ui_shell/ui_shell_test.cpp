@@ -44,6 +44,30 @@ void testSearchKeyboardFlow() {
     EXPECT(!ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
 }
 
+void testYouTubeSearchResultCanBeQueued() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Search;
+    state.searchResults.push_back({"dQw4w9WgXcQ", L"Song title", L"Test artist", L"3:45", 225'000});
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1180.0f, 272.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestQueueVideoId, std::string("dQw4w9WgXcQ"));
+    EXPECT_EQ(state.requestQueueVideoTitle, std::wstring(L"Song title"));
+    EXPECT_EQ(state.requestQueueVideoArtist, std::wstring(L"Test artist"));
+    EXPECT_EQ(state.requestQueueVideoDurationMs, static_cast<int64_t>(225'000));
+    EXPECT(!state.searchFocused);
+}
+
+void testShiftEnterQueuesFirstSearchResult() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Search;
+    state.searchFocused = true;
+    state.searchResults.push_back({"dQw4w9WgXcQ", L"Song title", L"Test artist", L"3:45", 225'000});
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter, true}));
+    EXPECT_EQ(state.requestQueueVideoId, std::string("dQw4w9WgXcQ"));
+    EXPECT(!state.searchFocused);
+}
+
 void testDownloadsQueueControls() {
     bool recognized = false;
     EXPECT(ot::ui::routeFromName("downloads", &recognized) == ot::ui::Route::Downloads);
@@ -85,6 +109,8 @@ void testDownloadsQueueControls() {
 int main() {
     testSidebarNavigation();
     testSearchKeyboardFlow();
+    testYouTubeSearchResultCanBeQueued();
+    testShiftEnterQueuesFirstSearchResult();
     testDownloadsQueueControls();
     return ottest::report("ui_shell_test");
 }

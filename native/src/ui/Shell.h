@@ -24,19 +24,36 @@ struct DownloadRowState {
     friend bool operator==(const DownloadRowState&, const DownloadRowState&) = default;
 };
 
+struct SearchResultRowState {
+    std::string videoId;
+    std::wstring title;
+    std::wstring artist;
+    std::wstring duration;
+    int64_t durationMs = 0;
+
+    friend bool operator==(const SearchResultRowState&, const SearchResultRowState&) = default;
+};
+
 struct ShellState {
     ot::gfx::Theme theme;
     Route route = Route::Home;
     std::wstring greeting = L"Good evening";
     std::wstring subtitle = L"Ready when you are.";
     std::wstring query;
+    std::wstring searchError;
     std::wstring youtubeUrl;
     std::wstring downloadInputError;
     std::vector<DownloadRowState> downloads;
+    std::vector<SearchResultRowState> searchResults;
     bool searchFocused = false;
+    bool searchInProgress = false;
     bool youtubeUrlFocused = false;
     bool requestAddDownload = false;
     bool requestYouTubeDownload = false;
+    std::string requestQueueVideoId;
+    std::wstring requestQueueVideoTitle;
+    std::wstring requestQueueVideoArtist;
+    int64_t requestQueueVideoDurationMs = 0;
     uint64_t cancelDownloadId = 0;
     int windowWidth = 1280;
     int windowHeight = 800;
@@ -51,6 +68,7 @@ struct ShellInput {
     float y = 0.0f;
     wchar_t character = 0;
     ShellKey key = ShellKey::Other;
+    bool shiftPressed = false;
 };
 
 Route routeFromName(std::string_view name, bool* recognized = nullptr);

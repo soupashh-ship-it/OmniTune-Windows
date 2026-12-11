@@ -36,6 +36,10 @@ constexpr float kDownloadRowHeight = 72.0f;
 constexpr float kDownloadRowGap = 10.0f;
 constexpr float kDownloadRowsTop = 214.0f;
 constexpr int kMaxVisibleDownloads = 5;
+constexpr float kSearchRowHeight = 56.0f;
+constexpr float kSearchRowGap = 8.0f;
+constexpr float kSearchRowsTop = 202.0f;
+constexpr int kMaxVisibleSearchResults = 6;
 
 std::wstring upper(std::wstring value) {
     for (auto& c : value) c = static_cast<wchar_t>(std::towupper(c));
@@ -129,6 +133,32 @@ Rect searchBoxRect(const Rect& content) {
     return {content.left, content.top + 136.0f, (std::min)(content.right, content.left + 620.0f), content.top + 184.0f};
 }
 
+int visibleSearchResultCount(const Rect& content, const ShellState& state) {
+    const float room = content.bottom - (content.top + kSearchRowsTop);
+    const int byHeight = static_cast<int>((room + kSearchRowGap) / (kSearchRowHeight + kSearchRowGap));
+    return std::clamp((std::min)(byHeight, kMaxVisibleSearchResults), 0,
+                      static_cast<int>(state.searchResults.size()));
+}
+
+Rect searchResultRowRect(const Rect& content, int visibleIndex) {
+    const float top = content.top + kSearchRowsTop + visibleIndex * (kSearchRowHeight + kSearchRowGap);
+    return {content.left, top, content.right, top + kSearchRowHeight};
+}
+
+Rect searchResultQueueRect(const Rect& row) {
+    return {row.right - 108.0f, row.top + 11.0f, row.right - 14.0f, row.bottom - 11.0f};
+}
+
+void queueSearchResult(ShellState& state, std::size_t index) {
+    if (index >= state.searchResults.size()) return;
+    const auto& item = state.searchResults[index];
+    state.requestQueueVideoId = item.videoId;
+    state.requestQueueVideoTitle = item.title;
+    state.requestQueueVideoArtist = item.artist;
+    state.requestQueueVideoDurationMs = item.durationMs;
+    state.searchFocused = false;
+}
+
 Rect addDownloadButtonRect(const Rect& content) {
     const float width = (std::min)(174.0f, (std::max)(110.0f, content.width() * 0.20f));
     return {content.right - 14.0f - width, content.top + 132.0f, content.right - 14.0f, content.top + 176.0f};
@@ -163,17 +193,54 @@ Rect downloadCancelRect(const Rect& row) {
 void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Search", {content.left, content.top + 26, content.right, content.top + 72}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
-    r.drawText(L"Search songs, artists and albums.",
+    r.drawText(L"Find videos by song or artist, then add them to your queue.",
                {content.left, content.top + 84, content.right, content.top + 112}, 14.0f, s.theme.fgSecondary);
 
     const Rect box = searchBoxRect(content);
     r.fillRect(box, s.theme.bgRaised, 8.0f);
     r.strokeRect(box, s.searchFocused ? s.theme.accent.withAlpha(0.75f) : s.theme.hairlineDefault,
                  s.searchFocused ? 1.5f : 1.0f, 8.0f);
-    const std::wstring_view text = s.query.empty() ? std::wstring_view(L"Search songs, artists and albums")
+    const std::wstring_view text = s.query.empty() ? std::wstring_view(L"Search YouTube videos")
                                                    : std::wstring_view(s.query);
     r.drawText(text, {box.left + 16, box.top + 12, box.right - 16, box.bottom - 10}, 14.0f,
                s.query.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+
+    if (s.searchInProgress) {
+        r.drawText(L"Searching YouTube…", {content.left, content.top + 198.0f, content.right, content.top + 224.0f},
+                   12.5f, s.theme.fgTertiary);
+        return;
+    }
+    if (!s.searchError.empty()) {
+        r.drawText(s.searchError, {content.left, content.top + 198.0f, content.right, content.top + 224.0f},
+                   12.5f, kErrorColor);
+        return;
+    }
+    if (s.searchResults.empty()) {
+        const wchar_t* message = s.query.empty() ? L"Type a song or artist to start searching."
+                                 : s.query.size() < 2 ? L"Enter at least two characters to search."
+                                                     : L"No videos found for this search.";
+        r.drawText(message, {content.left, content.top + 198.0f, content.right, content.top + 224.0f}, 12.5f,
+                   s.theme.fgTertiary);
+        return;
+    }
+
+    const int count = visibleSearchResultCount(content, s);
+    for (int i = 0; i < count; ++i) {
+        const auto& item = s.searchResults[static_cast<size_t>(i)];
+        const Rect row = searchResultRowRect(content, i);
+        r.fillRect(row, s.theme.bgRaised, 10.0f);
+        r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 10.0f);
+        const Rect queue = searchResultQueueRect(row);
+        r.drawText(item.title, {row.left + 16.0f, row.top + 8.0f, queue.left - 12.0f, row.top + 29.0f}, 13.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        std::wstring byline = item.artist;
+        if (!item.duration.empty()) byline += L"  ·  " + item.duration;
+        r.drawText(byline, {row.left + 16.0f, row.top + 31.0f, queue.left - 12.0f, row.bottom - 8.0f}, 11.0f,
+                   s.theme.fgTertiary);
+        r.fillRect(queue, s.theme.bgElevated, 7.0f);
+        r.drawText(L"Queue", {queue.left + 2.0f, queue.top + 5.0f, queue.right - 2.0f, queue.bottom - 4.0f}, 11.0f,
+                   s.theme.fgSecondary, TextAlign::Center, true);
+    }
 }
 
 void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -310,6 +377,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 return true;
             case ShellKey::Enter:
                 if (state.searchFocused) {
+                    if (input.shiftPressed && !state.searchResults.empty()) {
+                        queueSearchResult(state, 0);
+                        return true;
+                    }
                     state.searchFocused = false;
                     return true;
                 }
@@ -367,6 +438,14 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     if (state.route == Route::Search && searchBox.contains(input.x, input.y)) {
         state.searchFocused = true;
         return true;
+    }
+    if (state.route == Route::Search) {
+        const int visible = visibleSearchResultCount(content, state);
+        for (int i = 0; i < visible; ++i) {
+            if (!searchResultQueueRect(searchResultRowRect(content, i)).contains(input.x, input.y)) continue;
+            queueSearchResult(state, static_cast<size_t>(i));
+            return true;
+        }
     }
     if (state.route == Route::Downloads) {
         if (youtubeUrlRect(content).contains(input.x, input.y)) {
