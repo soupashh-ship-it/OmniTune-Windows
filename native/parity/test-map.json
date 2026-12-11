@@ -114,7 +114,7 @@
     },
     {
       "ctest": "transcoder_test",
-      "asserts": "MF CBR MP3 decode, physical SponsorBlock cut, ID3v2.4 tags and shifted LRC; DownloadJob reads bitrate/SponsorBlock/downloadsDir settings, prefers verified cache, selects MP3/original extensions, skips existing output and preserves cached source",
+      "asserts": "MF CBR MP3 decode, physical SponsorBlock cut, ID3v2.4 tags and shifted LRC; DownloadJob reads bitrate/SponsorBlock/downloadsDir settings, prefers verified cache, selects MP3/original extensions, skips existing output and preserves cached source; DownloadQueue runs serial background jobs, reports progress, snapshots results, and cancels queued work",
       "phase": "1B",
       "status": "implemented"
     },

@@ -1,6 +1,7 @@
 // Media Foundation MP3 output, physical SponsorBlock cuts, ID3 tags, shifted lyrics and cache reuse.
 #include "audio/AudioCache.h"
 #include "audio/DownloadJob.h"
+#include "audio/DownloadQueue.h"
 #include "audio/DownloadTranscoder.h"
 #include "audio/Mp4Audio.h"
 #include "audio/ReplayGain.h"
@@ -12,6 +13,9 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -19,6 +23,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -324,11 +329,92 @@ void testDownloadJobSettingsAndVerifiedCache() {
     EXPECT(!ec);
 }
 
+void testDownloadQueueCallsJobsInBackground() {
+    const auto root = fs::temp_directory_path() /
+                      ("OmniTune-download-queue-" + std::to_string(::GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    ec.clear();
+    fs::create_directories(root, ec);
+    EXPECT(!ec);
+    const auto source = root / "queue-source.wav";
+    EXPECT(writeWave(source, 2));
+
+    ot::core::Settings settings;
+    settings.set("downloadMp3Kbps", 0);
+    settings.set("downloadsDir", ot::core::toUtf8((root / "downloads").wstring()));
+    std::atomic<double> progress{0.0};
+    std::mutex progressMutex;
+    std::condition_variable progressCv;
+    bool progressEntered = false;
+    bool releaseProgress = false;
+    ot::audio::downloads::DownloadJobRequest request;
+    request.sourcePath = source;
+    request.artistLine = "Queue Artist";
+    request.album = "Queue Album";
+    request.title = "Queued copy";
+    request.onProgress = [&](double value) {
+        progress.store(value, std::memory_order_relaxed);
+        std::unique_lock lock(progressMutex);
+        if (!progressEntered) {
+            progressEntered = true;
+            progressCv.notify_all();
+            progressCv.wait(lock, [&] { return releaseProgress; });
+        }
+    };
+
+    {
+        ot::audio::downloads::DownloadQueue queue;
+        const uint64_t id = queue.enqueue(request, settings);
+        EXPECT(id != 0);
+        bool workerPaused = false;
+        {
+            std::unique_lock lock(progressMutex);
+            workerPaused = progressCv.wait_for(lock, std::chrono::seconds(5), [&] { return progressEntered; });
+        }
+        EXPECT(workerPaused);
+
+        auto cancelledRequest = request;
+        cancelledRequest.title = "Cancelled copy";
+        const uint64_t cancelledId = queue.enqueue(cancelledRequest, settings);
+        EXPECT(cancelledId != 0);
+        EXPECT(queue.cancel(cancelledId));
+        {
+            std::lock_guard lock(progressMutex);
+            releaseProgress = true;
+        }
+        progressCv.notify_all();
+
+        const bool idle = queue.waitUntilIdle(std::chrono::seconds(10));
+        EXPECT(idle);
+        const auto items = queue.snapshot();
+        EXPECT_EQ(items.size(), static_cast<size_t>(2));
+        if (items.size() >= 1) {
+            EXPECT_EQ(items[0].id, id);
+            EXPECT(items[0].status == ot::audio::downloads::DownloadQueueStatus::Completed);
+            EXPECT(items[0].result.ok);
+            EXPECT(items[0].result.outputPath == root / "downloads" / "Queue Artist" / "Queue Album" / "Queued copy.wav");
+        }
+        if (items.size() >= 2) {
+            EXPECT_EQ(items[1].id, cancelledId);
+            EXPECT(items[1].status == ot::audio::downloads::DownloadQueueStatus::Cancelled);
+            EXPECT(items[1].result.error == "cancelled");
+        }
+        EXPECT_EQ(progress.load(std::memory_order_relaxed), 1.0);
+    }
+
+    EXPECT(fs::exists(root / "downloads" / "Queue Artist" / "Queue Album" / "Queued copy.wav"));
+    EXPECT(!fs::exists(root / "downloads" / "Queue Artist" / "Queue Album" / "Cancelled copy.wav"));
+    fs::remove_all(root, ec);
+    EXPECT(!ec);
+}
+
 } // namespace
 
 int main() {
     testCutNormalizationAndTimestampShift();
     testMp3TranscodeTagsAndCacheReuse();
     testDownloadJobSettingsAndVerifiedCache();
+    testDownloadQueueCallsJobsInBackground();
     return ottest::report("transcoder_test");
 }

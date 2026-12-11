@@ -316,7 +316,9 @@ through Media Foundation, and adds ID3v2.4 metadata plus cut-shifted lyrics. `tr
 `downloadMp3Kbps`, `sponsorBlockEnabled` and `downloadsDir` from an independent v0.2.1 settings document, prefers a
 verified `{videoId, itag}` cache entry, chooses the codec-matched extension, stages publication, and uses byte-for-byte
 copy when the bitrate is 0 (Original). The CTest also checks SponsorBlock enabled/disabled and preserves the cached
-source. The UI/download-queue caller is still pending.
+source. `DownloadQueue` calls jobs serially on a background worker, snapshots progress and results for UI polling,
+captures settings per enqueue, and cancels queued or running jobs. The native Download page and queue controls remain
+pending.
 
 `LiveRadioStream` now provides safe playlist URL resolution for PLS/M3U/ASX and HLS master/media playlists, AES-128
 segment decryption and polling, ADTS frame parsing, Ogg page CRC validation, split-boundary ICY audio/title demux, and
@@ -334,18 +336,24 @@ remain unverified.
 Slice 1B continuation gate before DownloadJob: Release build succeeded; full CTest **21/21 PASS**; `--test-stream`
 exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **69.4-71.6 ms**, working set **41.9-42.0 MB**,
 EXE **1.50 MB**. The new DownloadJob CTest and its gate results are recorded in the next checkpoint below. Headless
-checks do not exercise physical DAC hotplug, live station decoding, or the native UI/download-queue caller.
+checks do not exercise physical DAC hotplug, a public station, or native UI download controls.
 
 Slice 1B DownloadJob checkpoint: Release build succeeded; focused `transcoder_test` **1/1 PASS**; full CTest
 **21/21 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **64.6-71.9 ms**,
 working set **41.8-42.1 MB**, private bytes **40.9-41.2 MB**, EXE **1.50 MB**. The generated-download tests verify
 the configured downloads root, 192 kbps MP3 with physical cuts, SponsorBlock disabled, Original byte-copy mode,
 verified-cache preference, ID3 title fallback, extension selection, existing-file skip, and source-hash preservation.
-The remaining Slice 1B gap is the UI/download-queue caller; protocol-specific AAC/MP3/Vorbis/HLS decode into the live
-engine path is also still pending.
+The remaining Slice 1B gap is the native Download page and queue controls; protocol-specific AAC/MP3/Vorbis/HLS decode
+into the live engine path is also still pending.
 
 Slice 1B radio PCM continuation gate: Release build succeeded; focused `engine_test` **1/1 PASS**; full CTest
 **24/24 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **65.2-72.1 ms**,
 working set **45.6-45.7 MB**, private bytes **43.3-43.4 MB**, EXE **5.23 MB**. The live input test streams the
 committed Ogg/Opus fixture through a bounded byte pipe in small chunks and verifies decoded PCM at the engine output.
 It does not connect to a public station or validate radio hardware playback.
+
+Slice 1B DownloadQueue service gate: Release build succeeded; focused `transcoder_test` **1/1 PASS**; full CTest
+**24/24 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **65.9-70.7 ms**,
+working set **45.6-45.7 MB**, private bytes **43.1-43.2 MB**, EXE **5.23 MB**. The queue test proves background
+job execution, settings snapshot at enqueue, progress completion, and cancellation while an earlier job is running.
+The Download page and controls are still pending.

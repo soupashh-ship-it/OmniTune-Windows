@@ -8,6 +8,7 @@ add_library(ot_audio STATIC
     AudioInfo.cpp
     Dsp.cpp
     DownloadJob.cpp
+    DownloadQueue.cpp
     DownloadTranscoder.cpp
     Equalizer.cpp
     Fft.cpp
