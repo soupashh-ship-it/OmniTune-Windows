@@ -187,6 +187,10 @@ Rect settingsEqualizerButtonRect(const Rect& content) {
     return {content.right - 168.0f, content.top + 26.0f, content.right, content.top + 72.0f};
 }
 
+Rect settingsThemeButtonRect(const Rect& content) {
+    return {content.right - 360.0f, content.top + 26.0f, content.right - 190.0f, content.top + 72.0f};
+}
+
 Rect equalizerEnabledButtonRect(const Rect& content) {
     return {content.right - 170.0f, content.top + 102.0f, content.right - 24.0f, content.top + 144.0f};
 }
@@ -220,6 +224,14 @@ std::wstring selectedOutputDeviceName(const ShellState& s) {
     });
     if (found != s.audioOutputDevices.end()) return found->name;
     return (s.outputDeviceName.empty() ? L"Previous output device" : s.outputDeviceName) + L" (Disconnected)";
+}
+
+std::wstring themeModeLabel(int themeMode) {
+    switch (themeMode) {
+        case 1: return L"Theme: Light";
+        case 2: return L"Theme: System";
+        default: return L"Theme: Dark";
+    }
 }
 
 void queueSearchResult(ShellState& state, std::size_t index) {
@@ -458,6 +470,11 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
 void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Settings", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect themeButton = settingsThemeButtonRect(content);
+    r.fillRect(themeButton, s.theme.bgRaised, 8.0f);
+    r.drawText(themeModeLabel(s.themeMode), {themeButton.left + 4.0f, themeButton.top + 12.0f,
+                                                themeButton.right - 4.0f, themeButton.bottom - 8.0f},
+               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
     const Rect equalizerButton = settingsEqualizerButtonRect(content);
     r.fillRect(equalizerButton, s.theme.bgRaised, 8.0f);
     r.drawText(L"Equalizer", {equalizerButton.left + 4.0f, equalizerButton.top + 12.0f,
@@ -867,6 +884,11 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
     if (state.route == Route::Settings) {
+        if (settingsThemeButtonRect(content).contains(input.x, input.y)) {
+            state.themeMode = (std::clamp(state.themeMode, 0, 2) + 1) % 3;
+            state.requestThemeChange = true;
+            return true;
+        }
         if (settingsEqualizerButtonRect(content).contains(input.x, input.y)) {
             state.route = Route::Equalizer;
             return true;

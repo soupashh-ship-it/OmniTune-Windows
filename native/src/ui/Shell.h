@@ -90,11 +90,13 @@ struct ShellState {
     int64_t requestSeekMs = -1;
     int downloadMp3Kbps = 320;
     int volumePercent = 70;
+    int themeMode = 0;
     bool sponsorBlockEnabled = true;
     bool requestDownloadSettingsChange = false;
     bool exclusiveAudio = false;
     bool requestAudioSettingsChange = false;
     bool requestChooseDownloadsDirectory = false;
+    bool requestThemeChange = false;
     bool eqEnabled = false;
     float eqPreampDb = 0.0f;
     std::array<float, 10> eqGainsDb{};

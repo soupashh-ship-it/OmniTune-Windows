@@ -97,6 +97,22 @@ void testDownloadsFolderSettingsControl() {
     EXPECT_EQ(state.downloadsDirectory, std::wstring(L"C:\\Music\\OmniTune"));
 }
 
+void testThemeModeCycleControl() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    EXPECT_EQ(state.themeMode, 0);
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 970.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.themeMode, 1);
+    EXPECT(state.requestThemeChange);
+
+    state.requestThemeChange = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 970.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.themeMode, 2);
+    EXPECT(state.requestThemeChange);
+}
+
 void testPlaybackOutputSettingsControls() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
@@ -251,6 +267,7 @@ int main() {
     testLibraryRecentSortToggle();
     testDownloadSettingsControls();
     testDownloadsFolderSettingsControl();
+    testThemeModeCycleControl();
     testPlaybackOutputSettingsControls();
     testEqualizerRouteAndControls();
     testDownloadsQueueControls();

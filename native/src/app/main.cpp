@@ -540,6 +540,7 @@ int runApp(const LaunchOptions& options) {
     state.downloadMp3Kbps = settings.integer("downloadMp3Kbps");
     state.sponsorBlockEnabled = settings.flag("sponsorBlockEnabled");
     state.volumePercent = static_cast<int>(std::lround(std::clamp(settings.volume(), 0.0f, 1.0f) * 100.0f));
+    state.themeMode = std::clamp(settings.integer("theme"), 0, 2);
     state.exclusiveAudio = settings.exclusiveAudio();
     state.outputDeviceId = ot::core::toWide(settings.text("outputDeviceId"));
     state.outputDeviceName = ot::core::toWide(settings.text("outputDeviceName"));
@@ -588,11 +589,13 @@ int runApp(const LaunchOptions& options) {
     }
     const fs::path assetsOverride = assetsOverrideDir();
 
-    const int themeValue = settings.integer("theme");
-    const bool light = themeValue == 1 || (themeValue == 2 && systemUsesLightTheme());
-    const std::string fixedAccent = settings.integer("accentMode") == 1 ? settings.text("fixedAccent") : std::string();
-    state.theme = assetsOverride.empty() ? ot::gfx::Theme::loadEmbedded(light, fixedAccent)
-                                        : ot::gfx::Theme::load(assetsOverride, light, fixedAccent);
+    const auto applyTheme = [&] {
+        const bool light = state.themeMode == 1 || (state.themeMode == 2 && systemUsesLightTheme());
+        const std::string fixedAccent = settings.integer("accentMode") == 1 ? settings.text("fixedAccent") : std::string();
+        state.theme = assetsOverride.empty() ? ot::gfx::Theme::loadEmbedded(light, fixedAccent)
+                                            : ot::gfx::Theme::load(assetsOverride, light, fixedAccent);
+    };
+    applyTheme();
     state.route = options.route;
 
     loadI18n(ot::core::I18n::get(), assetsOverride);
@@ -715,6 +718,12 @@ int runApp(const LaunchOptions& options) {
                 state.downloadsDirectory = selectedDirectory.wstring();
                 settings.set("downloadsDir", ot::core::toUtf8(state.downloadsDirectory));
             }
+            handled = true;
+        }
+        if (state.requestThemeChange) {
+            state.requestThemeChange = false;
+            settings.set("theme", state.themeMode);
+            applyTheme();
             handled = true;
         }
         if (state.requestAudioSettingsChange) {

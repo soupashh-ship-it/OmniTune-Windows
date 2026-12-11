@@ -127,7 +127,7 @@ WIC PNG capture, and the theme tokens read from the same `assets/tokens/*.json` 
 Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Home has a composed landing page.
 Search has an interactive query field and a debounced YouTube video catalog search that can enqueue a result;
 Library displays recent local history with Recent/A-Z sorting; Settings exposes download controls, the download folder,
-basic audio output, volume and exclusive-mode options, and a separate 10-band EQ editor.
+Dark/Light/System theme selection, basic audio output, volume and exclusive-mode options, and a separate 10-band EQ editor.
 Now Playing can start completed Downloads and provides basic pause/resume, stop, seek, and progress controls through
 `AudioEngine` and WASAPI. The full Settings surface, broader playback queue and remaining UI engine are still pending.
 
@@ -309,6 +309,18 @@ Slice 2K gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; fu
 isolated `--test-stream` first received a transient Googlevideo 403 and passed on a fresh-data retry; parity
 **84/84 PASS**; the Settings screenshot was captured and visually inspected. Three `--perf` runs measured HWND
 **83.7-91.2 ms**, working set **46.7-46.8 MB**, private bytes **43.3-43.7 MB**, and EXE **5.55 MB**.
+
+### Slice 2L (theme mode setting)
+
+Settings cycles the existing integer `theme` preference through Dark (`0`), Light (`1`) and System (`2`). The palette
+reloads from the embedded theme tokens immediately; System reads the current Windows AppsUseLightTheme value when
+selected. `ui_shell_test` covers the Dark-to-Light-to-System state cycle. Dark and Light Settings screenshots were
+captured and inspected; Windows theme-change notifications during an open session are not handled yet.
+
+Slice 2L gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **25/25 PASS**;
+isolated `--test-stream` exit 0; parity **84/84 PASS**; dark and light Settings screenshots were captured and visually
+inspected. Three `--perf` runs measured HWND **81.8-88.6 ms**, working set **46.7-47.0 MB**, private bytes
+**43.5-43.9 MB**, and EXE **5.55 MB**.
 
 ## Slice 1 (audio & DSP) progress
 
