@@ -14,10 +14,10 @@ namespace {
 
 D2D1_COLOR_F toD2D(const Color& color) { return D2D1::ColorF(color.r, color.g, color.b, color.a); }
 
-uint64_t formatKey(float fontSize, TextAlign align, bool bold, bool wrap) {
+uint64_t formatKey(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font) {
     const auto size = static_cast<uint64_t>(std::lround(fontSize * 10.0f));
     return size | (static_cast<uint64_t>(align) << 16) | (static_cast<uint64_t>(bold) << 20) |
-           (static_cast<uint64_t>(wrap) << 21);
+           (static_cast<uint64_t>(wrap) << 21) | (static_cast<uint64_t>(font) << 22);
 }
 
 } // namespace
@@ -40,6 +40,7 @@ bool Renderer::initialize(HWND hwnd, int width, int height, float dpiScale) {
         _error = L"DWriteCreateFactory failed";
         return false;
     }
+    _embeddedFonts.initialize(_dwrite.Get()); // Older Windows builds keep using their installed UI fonts.
     if (FAILED(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&_wic)))) {
         _error = L"WIC imaging factory unavailable";
         return false;
@@ -147,6 +148,7 @@ void Renderer::shutdown() {
     releaseTarget();
     _brush.Reset();
     _formats.clear();
+    _embeddedFonts.reset();
     if (_d2d) _d2d->SetTarget(nullptr);
     _d2d.Reset();
     _d2dDevice.Reset();
@@ -216,12 +218,16 @@ void Renderer::fillCircle(float cx, float cy, float radius, const Color& color) 
     _d2d->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius), _brush.Get());
 }
 
-IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, bool bold, bool wrap) {
-    const uint64_t key = formatKey(fontSize, align, bold, wrap);
+IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font) {
+    const uint64_t key = formatKey(fontSize, align, bold, wrap, font);
     if (const auto found = _formats.find(key); found != _formats.end()) return found->second.Get();
 
     ComPtr<IDWriteTextFormat> format;
-    if (FAILED(_dwrite->CreateTextFormat(L"Segoe UI Variable Display", nullptr,
+    const wchar_t* family = _embeddedFonts.available()
+                                ? (font == TextFont::Monospace ? _embeddedFonts.monospaceFamily()
+                                                              : _embeddedFonts.interfaceFamily())
+                                : (font == TextFont::Monospace ? L"Consolas" : L"Segoe UI Variable Display");
+    if (FAILED(_dwrite->CreateTextFormat(family, _embeddedFonts.collection(),
                                          bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
                                          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"en-us",
                                          &format))) {
@@ -238,9 +244,9 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, bool bo
 }
 
 void Renderer::drawText(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
-                        TextAlign align, bool bold, bool wrap) {
+                        TextAlign align, bool bold, bool wrap, TextFont font) {
     if (!_d2d || text.empty()) return;
-    IDWriteTextFormat* format = textFormat(fontSize, align, bold, wrap);
+    IDWriteTextFormat* format = textFormat(fontSize, align, bold, wrap, font);
     if (!format) return;
     _brush->SetColor(toD2D(color));
     _d2d->DrawTextW(text.data(), static_cast<UINT32>(text.size()), format,

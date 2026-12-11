@@ -1,6 +1,7 @@
 // The executable carries its logos, icon frames, fonts, catalogs, theme tokens and remote UI files as RCDATA.
 #include "core/Resources.h"
 #include "core/I18n.h"
+#include "gfx/EmbeddedFonts.h"
 #include "TestHarness.h"
 
 #include <windows.h>
@@ -11,6 +12,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <wrl/client.h>
 
 namespace {
 
@@ -71,11 +73,35 @@ void testRepresentativeResourcesAndSvgXml() {
     EXPECT_EQ(ot::core::I18n::supported().size(), static_cast<size_t>(11));
 }
 
+void testEmbeddedFontCollection() {
+    Microsoft::WRL::ComPtr<IDWriteFactory> factory;
+    HRESULT hr = ::DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                       reinterpret_cast<IUnknown**>(factory.GetAddressOf()));
+    EXPECT(SUCCEEDED(hr));
+    if (FAILED(hr)) return;
+
+    ot::gfx::EmbeddedFonts fonts;
+    EXPECT(fonts.initialize(factory.Get()));
+    if (!fonts.available()) return;
+    IDWriteFontCollection* collection = fonts.collection();
+    EXPECT(collection != nullptr);
+    if (!collection) return;
+    EXPECT_EQ(collection->GetFontFamilyCount(), 2u);
+    UINT32 familyIndex = 0;
+    BOOL exists = FALSE;
+    EXPECT(SUCCEEDED(collection->FindFamilyName(fonts.interfaceFamily(), &familyIndex, &exists)) && exists);
+    exists = FALSE;
+    EXPECT(SUCCEEDED(collection->FindFamilyName(fonts.monospaceFamily(), &familyIndex, &exists)) && exists);
+    EXPECT(std::wstring_view(fonts.interfaceFamily()).find(L"Bricolage") != std::wstring_view::npos);
+    EXPECT(std::wstring_view(fonts.monospaceFamily()).find(L"JetBrains") != std::wstring_view::npos);
+}
+
 } // namespace
 
 int main() {
     const HRESULT com = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     testRepresentativeResourcesAndSvgXml();
+    testEmbeddedFontCollection();
     if (SUCCEEDED(com)) ::CoUninitialize();
     return ottest::report("embedded_assets_test");
 }

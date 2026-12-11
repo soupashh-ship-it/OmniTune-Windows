@@ -147,8 +147,11 @@ theme and i18n resources by default; `OMNITUNE_ASSETS_DIR` remains an explicit a
 uses the embedded icon.
 
 `embedded_assets_test` verifies 6 brand SVGs and 12 equalizer frames with XmlLite, along with fonts, icons, tokens,
-i18n, noise texture and remote web files. `theme_tokens_test` checks both token palettes and all seven built-in
-themes for distinct background/skeleton colors and at least 4.5:1 accent text contrast.
+i18n, noise texture and remote web files. It also creates a DirectWrite in-memory font collection from the embedded
+Bricolage Grotesque and JetBrains Mono files. `Renderer` uses those families for interface and monospace text when
+the required DirectWrite interfaces are available, with installed system fonts as a fallback. `theme_tokens_test`
+checks both token palettes and all seven built-in themes for distinct background/skeleton colors and at least 4.5:1
+accent text contrast.
 
 Verified Slice 2A gate: Release build succeeded; full CTest **23/23 PASS**; `--test-stream` exit 0; parity
 **84/84 PASS**; screenshots for all five existing routes captured and visually inspected; three `--perf` runs
@@ -166,6 +169,19 @@ Verified Slice 2B gate: Release build succeeded; focused `ui_shell_test` **1/1 P
 `--test-stream` exit 0; parity **84/84 PASS**; five route screenshots refreshed and the Search layout visually
 inspected; three `--perf` runs measured HWND **69.6-77.6 ms**, working set **43.9-44.1 MB**, private bytes
 **42.3-42.5 MB**, EXE **5.22 MB**.
+
+### Slice 2C (embedded DirectWrite fonts)
+
+The embedded font files are registered from executable resources in a DirectWrite in-memory loader. DirectWrite
+groups them by their typographic family names on supported Windows versions; the runtime resolves the collection's
+family names and keeps a legacy-family fallback for older DirectWrite versions. Interface text uses Bricolage
+Grotesque and the Home monospace kicker uses JetBrains Mono; other system fonts remain the fallback when embedded
+fonts cannot be initialized.
+
+Verified Slice 2C gate: Release build succeeded; focused `embedded_assets_test` **1/1 PASS**; full CTest **24/24 PASS**;
+`--test-stream` exit 0; parity **84/84 PASS**; screenshots for all five routes refreshed and visually inspected;
+three `--perf` runs measured HWND **66.8-71.4 ms**, working set **45.5-45.7 MB**, private bytes **43.2-43.6 MB**,
+EXE **5.22 MB**.
 
 ## Slice 1 (audio & DSP) progress
 

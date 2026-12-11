@@ -2,6 +2,7 @@
 // DirectWrite for text. One context per window; drawing is immediate-mode so a page just paints in order.
 #pragma once
 
+#include "gfx/EmbeddedFonts.h"
 #include "gfx/Theme.h"
 
 #include <d2d1_1.h>
@@ -28,6 +29,7 @@ struct Rect {
 };
 
 enum class TextAlign { Left, Center, Right };
+enum class TextFont { Interface, Monospace };
 
 class Renderer {
 public:
@@ -43,7 +45,8 @@ public:
     void strokeRect(const Rect& rect, const Color& color, float thickness = 1.0f, float radius = 0.0f);
     void fillCircle(float cx, float cy, float radius, const Color& color);
     void drawText(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
-                  TextAlign align = TextAlign::Left, bool bold = false, bool wrap = false);
+                  TextAlign align = TextAlign::Left, bool bold = false, bool wrap = false,
+                  TextFont font = TextFont::Interface);
 
     // Queues a PNG of the next presented frame (captured before Present: a flip-model backbuffer is rotated by it).
     bool savePng(const fs::path& file);
@@ -58,7 +61,7 @@ private:
     bool createDeviceResources();
     bool createSwapChain(HWND hwnd);
     void releaseTarget();
-    IDWriteTextFormat* textFormat(float fontSize, TextAlign align, bool bold, bool wrap);
+    IDWriteTextFormat* textFormat(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font);
 
     Microsoft::WRL::ComPtr<ID3D11Device> _device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> _context;
@@ -69,6 +72,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> _targetBitmap;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> _brush;
     Microsoft::WRL::ComPtr<IDWriteFactory> _dwrite;
+    EmbeddedFonts _embeddedFonts;
     Microsoft::WRL::ComPtr<IWICImagingFactory> _wic;
 
     std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<IDWriteTextFormat>> _formats;

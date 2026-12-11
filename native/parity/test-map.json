@@ -81,9 +81,9 @@
     },
     {
       "dotnetTest": "Assets_AllBrandLogoAndEqualizerSvgsExistAndParseAsXml",
-      "asserts": "6 brand SVGs + 12 equalizer frames are embedded and parse as XML",
+      "asserts": "6 brand SVGs + 12 equalizer frames are embedded and parse as XML; Bricolage Grotesque and JetBrains Mono load into a DirectWrite collection",
       "nativeCtest": "embedded_assets_test",
-      "nativeModule": "app",
+      "nativeModule": "app + gfx",
       "phase": 2
     }
   ],

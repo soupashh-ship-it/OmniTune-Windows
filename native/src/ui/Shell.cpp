@@ -91,7 +91,7 @@ void paintHome(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
                s.theme.fgPrimary, TextAlign::Left, true);
 
     r.drawText(L"JUMP BACK IN", {content.left, content.top + 130, content.right, content.top + 150}, 11.5f,
-               s.theme.fgTertiary, TextAlign::Left, true);
+               s.theme.fgTertiary, TextAlign::Left, true, false, ot::gfx::TextFont::Monospace);
 
     const float gap = 16.0f;
     const float available = content.width();
