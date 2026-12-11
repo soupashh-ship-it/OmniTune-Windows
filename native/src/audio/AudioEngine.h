@@ -57,6 +57,8 @@ public:
     bool open(const std::filesystem::path& webmOpus, std::string* error = nullptr);
     // Opens a non-seekable Ogg/Opus byte source (after ICY metadata has been stripped) into the regular decode ring.
     bool openLiveOggOpus(std::shared_ptr<radio::RadioByteStream> stream, std::string* error = nullptr);
+    // Opens a non-seekable Ogg/Vorbis byte source into the regular decode ring.
+    bool openLiveOggVorbis(std::shared_ptr<radio::RadioByteStream> stream, std::string* error = nullptr);
     // Opens a non-seekable MP3 byte source through Media Foundation into the regular decode ring.
     bool openLiveMediaFoundation(std::shared_ptr<radio::RadioByteStream> stream, std::string* error = nullptr);
     // Opens ADTS AAC frames through the Windows AAC decoder MFT into the regular decode ring.

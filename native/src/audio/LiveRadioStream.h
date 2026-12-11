@@ -16,7 +16,7 @@
 namespace ot::audio::radio {
 
 enum class PlaylistKind { DirectStream, Pls, M3u, HlsMaster, HlsMedia, Asx };
-enum class LiveAudioFormat { Unknown, OggOpus, Mp3, AacAdts };
+enum class LiveAudioFormat { Unknown, OggOpus, OggVorbis, Mp3, AacAdts };
 
 struct HlsSegment {
     std::string url;

@@ -141,7 +141,7 @@ void testAesAdtsAndOgg() {
     const std::array<uint8_t, 3> id3Prefix{'I', 'D', '3'};
     const std::array<uint8_t, 2> mp3Sync{0xff, 0xfb};
     const std::array<uint8_t, 2> unknown{0x12, 0x34};
-    EXPECT(ot::audio::radio::detectAudioFormat(oggPrefix) == ot::audio::radio::LiveAudioFormat::OggOpus);
+    EXPECT(ot::audio::radio::detectAudioFormat(oggPrefix) == ot::audio::radio::LiveAudioFormat::Unknown);
     EXPECT(ot::audio::radio::detectAudioFormat(id3Prefix) == ot::audio::radio::LiveAudioFormat::Mp3);
     EXPECT(ot::audio::radio::detectAudioFormat(mp3Sync) == ot::audio::radio::LiveAudioFormat::Mp3);
     EXPECT(ot::audio::radio::detectAudioFormat(unknown) == ot::audio::radio::LiveAudioFormat::Unknown);
@@ -155,9 +155,20 @@ void testAesAdtsAndOgg() {
     std::copy(signature, signature + 8, ogg.begin() + 28);
     const uint32_t crc = oggCrc(ogg);
     for (int i = 0; i < 4; ++i) ogg[22 + i] = static_cast<uint8_t>(crc >> (8 * i));
+    EXPECT(ot::audio::radio::detectAudioFormat(ogg) == ot::audio::radio::LiveAudioFormat::OggOpus);
     EXPECT(ot::audio::radio::verifyOggPage(ogg));
     ogg.back() ^= 1;
     EXPECT(!ot::audio::radio::verifyOggPage(ogg));
+
+    std::vector<uint8_t> vorbis(27 + 1 + 7, 0);
+    vorbis[0] = 'O'; vorbis[1] = 'g'; vorbis[2] = 'g'; vorbis[3] = 'S';
+    vorbis[26] = 1;
+    vorbis[27] = 7;
+    vorbis[28] = 1;
+    std::copy_n("vorbis", 6, vorbis.begin() + 29);
+    EXPECT(ot::audio::radio::detectAudioFormat(vorbis) == ot::audio::radio::LiveAudioFormat::OggVorbis);
+    EXPECT(ot::audio::radio::detectAudioFormat(std::span<const uint8_t>(vorbis).first(30)) ==
+           ot::audio::radio::LiveAudioFormat::Unknown);
 }
 
 void testHlsSession() {

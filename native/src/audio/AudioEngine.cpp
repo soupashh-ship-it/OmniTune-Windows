@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -27,6 +28,15 @@ constexpr size_t kRingFrames = 48000;   // one second at 48 kHz
 
 int readRadioBytes(void* stream, unsigned char* destination, int bytes) {
     return static_cast<radio::RadioByteStream*>(stream)->read(destination, bytes);
+}
+
+size_t readRadioVorbis(void* destination, size_t size, size_t count, void* stream) {
+    if (!destination || !stream || size == 0 || count == 0 || count > std::numeric_limits<size_t>::max() / size)
+        return 0;
+    const size_t requested = std::min(size * count, static_cast<size_t>(std::numeric_limits<int>::max()));
+    const int got = static_cast<radio::RadioByteStream*>(stream)->read(
+        static_cast<unsigned char*>(destination), static_cast<int>(requested));
+    return got > 0 ? static_cast<size_t>(got) / size : 0;
 }
 }
 
@@ -255,6 +265,60 @@ bool AudioEngine::openLiveOggOpus(std::shared_ptr<radio::RadioByteStream> stream
     }
     slot->channels = static_cast<uint32_t>(head->channel_count);
     slot->rate = 48000;
+    slot->durationMs = -1;
+    slot->ring.configure(kRingFrames, slot->channels);
+    slot->pcm.assign(5760 * slot->channels, 0.0f);
+
+    _sampleRate = slot->rate;
+    _channels = slot->channels;
+    _spectrum.setSampleRate(_sampleRate);
+    {
+        std::lock_guard lock(_slotMutex);
+        _main = slot;
+        _fade.reset();
+    }
+    _durationMs.store(-1);
+    _crossfading.store(false);
+    _previewActive.store(false);
+    if (!_thread.joinable()) {
+        _stop.store(false);
+        _thread = std::thread([this] { worker(); });
+    }
+    {
+        std::lock_guard lock(_dspMutex);
+        _eqDirty = true;
+        _peqDirty = true;
+    }
+    slot->playing.store(_playing.load());
+    _cv.notify_all();
+    return true;
+}
+
+bool AudioEngine::openLiveOggVorbis(std::shared_ptr<radio::RadioByteStream> stream, std::string* error) {
+    if (!stream) {
+        if (error) *error = "live radio byte stream is missing";
+        return false;
+    }
+
+    auto slot = std::make_shared<Slot>();
+    slot->container = Slot::Container::OggVorbis;
+    slot->radioBytes = std::move(stream);
+    slot->vorbis = new OggVorbis_File{};
+    ov_callbacks callbacks{};
+    callbacks.read_func = &readRadioVorbis;
+    const int opened = ov_open_callbacks(slot->radioBytes.get(), slot->vorbis, nullptr, 0, callbacks);
+    if (opened != 0) {
+        if (error) *error = "radio stream is not a readable Ogg Vorbis stream (libvorbis " +
+                             std::to_string(opened) + ")";
+        return false;
+    }
+    const vorbis_info* info = ov_info(slot->vorbis, -1);
+    if (!info || info->channels < 1 || info->channels > 2 || info->rate <= 0) {
+        if (error) *error = "live Ogg Vorbis stream must contain one or two audio channels";
+        return false;
+    }
+    slot->channels = static_cast<uint32_t>(info->channels);
+    slot->rate = static_cast<uint32_t>(info->rate);
     slot->durationMs = -1;
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.assign(5760 * slot->channels, 0.0f);

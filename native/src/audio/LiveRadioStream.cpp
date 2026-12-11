@@ -660,8 +660,29 @@ std::vector<AdtsFrame> parseAdtsFrames(std::span<const uint8_t> bytes) {
 }
 
 LiveAudioFormat detectAudioFormat(std::span<const uint8_t> prefix) {
-    if (prefix.size() >= 4 && prefix[0] == 'O' && prefix[1] == 'g' && prefix[2] == 'g' && prefix[3] == 'S')
-        return LiveAudioFormat::OggOpus;
+    if (prefix.size() >= 4 && prefix[0] == 'O' && prefix[1] == 'g' && prefix[2] == 'g' && prefix[3] == 'S') {
+        if (prefix.size() < 27) return LiveAudioFormat::Unknown;
+        const size_t segmentCount = prefix[26];
+        const size_t bodyOffset = 27 + segmentCount;
+        if (prefix.size() < bodyOffset) return LiveAudioFormat::Unknown;
+        size_t packetBytes = 0;
+        bool packetComplete = false;
+        for (size_t i = 0; i < segmentCount; ++i) {
+            const uint8_t lace = prefix[27 + i];
+            packetBytes += lace;
+            if (lace < 255) {
+                packetComplete = true;
+                break;
+            }
+        }
+        if (!packetComplete || packetBytes > prefix.size() - bodyOffset) return LiveAudioFormat::Unknown;
+        const auto packet = prefix.subspan(bodyOffset, packetBytes);
+        if (packet.size() >= 8 && std::memcmp(packet.data(), "OpusHead", 8) == 0)
+            return LiveAudioFormat::OggOpus;
+        if (packet.size() >= 7 && packet[0] == 1 && std::memcmp(packet.data() + 1, "vorbis", 6) == 0)
+            return LiveAudioFormat::OggVorbis;
+        return LiveAudioFormat::Unknown;
+    }
     if (prefix.size() >= 2 && prefix[0] == 0xff && (prefix[1] & 0xf6) == 0xf0)
         return LiveAudioFormat::AacAdts;
     if ((prefix.size() >= 3 && prefix[0] == 'I' && prefix[1] == 'D' && prefix[2] == '3') ||

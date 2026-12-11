@@ -323,14 +323,16 @@ pending.
 `LiveRadioStream` now provides safe playlist URL resolution for PLS/M3U/ASX and HLS master/media playlists, AES-128
 segment decryption and polling, ADTS frame parsing, Ogg page CRC validation, split-boundary ICY audio/title demux, and
 raw HTTP Shoutcast sockets. `RadioByteStream` provides a bounded, non-seekable handoff into the engine. Ogg/Opus uses
-libopusfile; detected MP3 streams use a Media Foundation reader over a bounded replay-window `IStream` adapter, and
-ADTS AAC is demuxed frame by frame into the Windows AAC decoder MFT. `RadioPlayback` owns the raw HTTP ICY thread,
+libopusfile and Ogg Vorbis uses libvorbisfile callbacks; detected MP3 streams use a Media Foundation reader over a
+bounded replay-window `IStream` adapter, and ADTS AAC is demuxed frame by frame into the Windows AAC decoder MFT.
+`RadioPlayback` owns the raw HTTP ICY thread,
 sends title updates, routes those formats, and starts/stops the engine; it validates the station URL before connecting.
 `HttpClient` disables implicit redirects and validates each redirect URL before connecting. `radio_test` exercises
 fixture playlists, encrypted HLS output, AAC headers, format sniffing, non-consuming prefix reads, Ogg checksums, ICY
-demux, private redirect/socket targets, and `RadioPlayback` private-host rejection. `engine_test` decodes Ogg/Opus and
-generated live MP3 and AAC-LC fixture streams to PCM, then closes each engine while its decoder waits for more bytes.
-No public station was contacted. HE-AAC, Ogg Vorbis, HTTPS, and HLS-to-engine decoding remain unverified.
+demux, private redirect/socket targets, and `RadioPlayback` private-host rejection. `engine_test` decodes non-seekable
+Ogg/Opus and Ogg/Vorbis, plus generated live MP3 and AAC-LC fixture streams, to PCM; it also closes the live decoder
+engines while their readers wait for more bytes. No public station was contacted. HE-AAC, HTTPS, and HLS-to-engine
+decoding remain unverified.
 
 `yte-tests` is now part of CTest; its offline age-gate case verifies fallback to
 `TVHTML5_SIMPLY_EMBEDDED_PLAYER` and signature-cipher resolution.
@@ -346,7 +348,8 @@ working set **41.8-42.1 MB**, private bytes **40.9-41.2 MB**, EXE **1.50 MB**. T
 the configured downloads root, 192 kbps MP3 with physical cuts, SponsorBlock disabled, Original byte-copy mode,
 verified-cache preference, ID3 title fallback, extension selection, existing-file skip, and source-hash preservation.
 The Download page and queue controls are still pending for Slice 2. Live MP3 and AAC-LC decode have since been
-exercised below; HE-AAC, Ogg Vorbis, HTTPS, and HLS-to-engine decode remain pending or unverified.
+exercised below; Ogg Vorbis decode is covered by the later radio checkpoint. HE-AAC, HTTPS, and HLS-to-engine decode
+remain pending or unverified.
 
 Slice 1B radio PCM continuation gate: Release build succeeded; focused `engine_test` **1/1 PASS**; full CTest
 **24/24 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **65.2-72.1 ms**,
@@ -380,3 +383,10 @@ working set **47.8-48.0 MB**, private bytes **43.6-44.0 MB**, and EXE **5.24 MB*
 48 kHz stereo AAC-LC ADTS fixture through a live producer, verifies decoded PCM and confirms engine close wakes the
 waiting AAC decoder. `radio_test` verifies the ADTS frequency index, channel configuration, and sample count
 extraction. HE-AAC, public stations, Ogg Vorbis, HTTPS, and HLS playback remain unverified.
+
+Slice 1B live Ogg Vorbis radio gate: Release build succeeded; focused `engine_test` and `radio_test` both passed; full
+CTest **24/24 PASS**; `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **69.9-75.6 ms**,
+working set **47.8-47.9 MB**, private bytes **43.5-43.9 MB**, and EXE **5.24 MB**. `radio_test` distinguishes Ogg Opus
+and Vorbis from the first completed audio packet. `engine_test` feeds an Ogg Vorbis fixture through the non-seekable
+radio pipe, checks decoded PCM, and confirms engine close wakes the live Vorbis reader. No public station was contacted;
+HE-AAC, HTTPS, and HLS-to-engine playback remain unverified.

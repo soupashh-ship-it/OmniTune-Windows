@@ -264,6 +264,50 @@ void testLiveOggOpusEngineInput() {
     engine.close();
 }
 
+void testLiveOggVorbisEngineInput() {
+    const auto file = fixtures() / "tone440-vorbis.ogg";
+    std::ifstream input(file, std::ios::binary);
+    EXPECT(input.good());
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    input.close();
+    EXPECT(bytes.size() > 4096);
+    EXPECT(ot::audio::radio::detectAudioFormat(bytes) == ot::audio::radio::LiveAudioFormat::OggVorbis);
+    if (bytes.size() <= 4096) return;
+
+    auto stream = std::make_shared<ot::audio::radio::RadioByteStream>();
+    std::thread producer([&] {
+        while (!stream->finished()) {
+            for (size_t offset = 0; offset < bytes.size(); offset += 512) {
+                const size_t count = std::min<size_t>(512, bytes.size() - offset);
+                if (!stream->push(std::span<const uint8_t>(bytes).subspan(offset, count))) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+    });
+
+    ot::audio::AudioEngine engine;
+    std::string error;
+    const bool opened = engine.openLiveOggVorbis(stream, &error);
+    EXPECT(opened);
+    if (!opened) {
+        std::fprintf(stderr, "live Ogg Vorbis engine open failed: %s\n", error.c_str());
+        stream->finish();
+        producer.join();
+        engine.close();
+        return;
+    }
+    engine.setVolume(1.0f);
+    engine.play();
+    const auto pcm = pull(engine, 24'000, 2);
+    EXPECT(pcm.size() >= 20'000);
+    EXPECT(rmsOf(pcm) > 0.25 && rmsOf(pcm) < 0.45);
+    EXPECT(engine.stats().framesDecoded >= 24'000);
+    EXPECT(!stream->finished());
+    engine.close();
+    producer.join();
+    EXPECT(stream->finished());
+}
+
 void testLiveMp3EngineInput() {
     const auto root = fs::temp_directory_path() /
                       ("OmniTune-live-radio-mp3-" + std::to_string(::GetCurrentProcessId()));
@@ -629,6 +673,7 @@ int main() {
     testMixGains();
     testOggDecode();
     testLiveOggOpusEngineInput();
+    testLiveOggVorbisEngineInput();
     testLiveMp3EngineInput();
     testLiveAacEngineInput();
     testDeviceEqHotSwap();

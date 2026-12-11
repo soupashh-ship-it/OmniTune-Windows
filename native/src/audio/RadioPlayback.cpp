@@ -60,20 +60,22 @@ bool RadioPlayback::start(AudioEngine& engine, std::string stationUrl, IcyDemuxe
         _active.store(false, std::memory_order_relaxed);
     });
 
-    const std::vector<uint8_t> prefix = stream->peek(10, std::chrono::seconds(10));
+    const std::vector<uint8_t> prefix = stream->peek(512, std::chrono::seconds(10));
     const LiveAudioFormat format = detectAudioFormat(prefix);
     std::string decodeError;
     const bool opened = format == LiveAudioFormat::OggOpus
                             ? engine.openLiveOggOpus(stream, &decodeError)
-                            : format == LiveAudioFormat::Mp3
-                                  ? engine.openLiveMediaFoundation(stream, &decodeError)
-                                  : format == LiveAudioFormat::AacAdts
-                                        ? engine.openLiveAdtsAac(stream, &decodeError)
-                                        : false;
+                            : format == LiveAudioFormat::OggVorbis
+                                  ? engine.openLiveOggVorbis(stream, &decodeError)
+                                  : format == LiveAudioFormat::Mp3
+                                        ? engine.openLiveMediaFoundation(stream, &decodeError)
+                                        : format == LiveAudioFormat::AacAdts
+                                              ? engine.openLiveAdtsAac(stream, &decodeError)
+                                              : false;
     if (!opened) {
         if (decodeError.empty()) {
             decodeError = prefix.empty() ? "radio stream did not provide audio data"
-                                         : "radio stream format is not Ogg/Opus, MP3, or ADTS AAC";
+                                         : "radio stream format is not Ogg Opus/Vorbis, MP3, or ADTS AAC";
         }
         _stop.store(true, std::memory_order_relaxed);
         stream->finish();
