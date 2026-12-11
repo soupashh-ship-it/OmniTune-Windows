@@ -15,6 +15,7 @@ using ot::gfx::TextAlign;
 constexpr float kSidebarWidth = 232.0f;
 constexpr float kTitleBarHeight = 34.0f;
 constexpr float kPlayerHeight = 88.0f;
+constexpr float kContentLeft = kSidebarWidth + 32.0f;
 
 struct NavItem {
     Route route;
@@ -117,6 +118,26 @@ void paintPlaceholder(ot::gfx::Renderer& r, const ShellState& s, const Rect& con
                TextAlign::Left, false, true);
 }
 
+Rect searchBoxRect(const Rect& content) {
+    return {content.left, content.top + 136.0f, (std::min)(content.right, content.left + 620.0f), content.top + 184.0f};
+}
+
+void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"Search", {content.left, content.top + 26, content.right, content.top + 72}, 30.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Search songs, artists and albums.",
+               {content.left, content.top + 84, content.right, content.top + 112}, 14.0f, s.theme.fgSecondary);
+
+    const Rect box = searchBoxRect(content);
+    r.fillRect(box, s.theme.bgRaised, 8.0f);
+    r.strokeRect(box, s.searchFocused ? s.theme.accent.withAlpha(0.75f) : s.theme.hairlineDefault,
+                 s.searchFocused ? 1.5f : 1.0f, 8.0f);
+    const std::wstring_view text = s.query.empty() ? std::wstring_view(L"Search songs, artists and albums")
+                                                   : std::wstring_view(s.query);
+    r.drawText(text, {box.left + 16, box.top + 12, box.right - 16, box.bottom - 10}, 14.0f,
+               s.query.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+}
+
 void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
     const float w = static_cast<float>(r.width()) / r.dpiScale();
     const float h = static_cast<float>(r.height()) / r.dpiScale();
@@ -161,6 +182,59 @@ std::string_view routeName(Route route) {
     }
 }
 
+bool handleInput(ShellState& state, const ShellInput& input) {
+    if (input.kind == ShellInputKind::Key) {
+        switch (input.key) {
+            case ShellKey::Search:
+                state.route = Route::Search;
+                state.searchFocused = true;
+                return true;
+            case ShellKey::Enter:
+            case ShellKey::Escape:
+                if (!state.searchFocused) return false;
+                state.searchFocused = false;
+                return true;
+            default: return false;
+        }
+    }
+
+    if (input.kind == ShellInputKind::Character) {
+        if (!state.searchFocused) return false;
+        if (input.character == L'\b') {
+            if (!state.query.empty()) state.query.pop_back();
+            return true;
+        }
+        if (input.character >= L' ' && input.character != 0x7f && state.query.size() < 256) {
+            state.query.push_back(input.character);
+            return true;
+        }
+        return false;
+    }
+
+    const float navTop = kTitleBarHeight + 26.0f;
+    for (std::size_t i = 0; i < kNav.size(); ++i) {
+        const float top = navTop + static_cast<float>(i) * 46.0f;
+        const Rect row{14.0f, top, kSidebarWidth - 14.0f, top + 40.0f};
+        if (!row.contains(input.x, input.y)) continue;
+        state.route = kNav[i].route;
+        state.searchFocused = state.route == Route::Search;
+        return true;
+    }
+
+    const Rect content{kContentLeft, kTitleBarHeight + 8.0f, static_cast<float>(state.windowWidth) - 32.0f,
+                       static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
+    const Rect searchBox = searchBoxRect(content);
+    if (state.route == Route::Search && searchBox.contains(input.x, input.y)) {
+        state.searchFocused = true;
+        return true;
+    }
+    if (state.searchFocused) {
+        state.searchFocused = false;
+        return true;
+    }
+    return false;
+}
+
 void paint(ot::gfx::Renderer& r, const ShellState& state) {
     const float w = static_cast<float>(r.width()) / r.dpiScale();
     const float h = static_cast<float>(r.height()) / r.dpiScale();
@@ -171,10 +245,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
     const Rect content{kSidebarWidth + 32, kTitleBarHeight + 8, w - 32, h - kPlayerHeight - 16};
     switch (state.route) {
         case Route::Home: paintHome(r, state, content); break;
-        case Route::Search:
-            paintPlaceholder(r, state, content, L"Search",
-                             L"Results from YouTube Music, your library and local files appear here as you type.");
-            break;
+        case Route::Search: paintSearch(r, state, content); break;
         case Route::Library:
             paintPlaceholder(r, state, content, L"Library",
                              L"Playlists, albums, artists, podcasts and downloads, reordered by SmartOrder.");

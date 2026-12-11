@@ -124,8 +124,9 @@ The window layer is live: frameless per-monitor-DPI-aware `HWND` (custom `WM_NCC
 Direct3D 11 device + DXGI flip-model swapchain with a Direct2D 1.1 context bound to the backbuffer, DirectWrite text,
 WIC PNG capture, and the theme tokens read from the same `assets/tokens/*.json` the WPF build ships.
 
-Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Only Home has real composition;
-the other four are labelled placeholders awaiting their page widgets.
+Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Home has a composed landing page and
+Search has an interactive query field. Search results and the Library, Settings and Now Playing pages still await their
+native services and widgets.
 
 `--home --screenshot <dir>` renders one frame per route to `<dir>/<route>.png`; `--perf` prints cold-start and idle
 footprint. Measured on the development machine (3 consecutive runs, isolated `OMNITUNE_DATA_DIR`):
@@ -154,6 +155,17 @@ Verified Slice 2A gate: Release build succeeded; full CTest **23/23 PASS**; `--t
 measured HWND **72.5-77.9 ms**, working set **43.9-44.2 MB**, private bytes **42.1-42.5 MB**, EXE **5.22 MB**.
 The screenshots still show the existing route placeholders outside Home; interactive page widgets, WebView2 auth,
 and the full UI engine remain later Phase 2 work.
+
+### Slice 2B (shell input)
+
+Sidebar rows now switch routes on click. `Ctrl+K` opens and focuses the Search field; text entry, backspace and Escape
+work through the Win32 message loop. `ui_shell_test` covers route hit areas and this focus/query state. Search results
+and the library, settings and now-playing pages still need their native services and widgets.
+
+Verified Slice 2B gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **24/24 PASS**;
+`--test-stream` exit 0; parity **84/84 PASS**; five route screenshots refreshed and the Search layout visually
+inspected; three `--perf` runs measured HWND **69.6-77.6 ms**, working set **43.9-44.1 MB**, private bytes
+**42.3-42.5 MB**, EXE **5.22 MB**.
 
 ## Slice 1 (audio & DSP) progress
 

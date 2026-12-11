@@ -18,12 +18,25 @@ struct ShellState {
     std::wstring greeting = L"Good evening";
     std::wstring subtitle = L"Ready when you are.";
     std::wstring query;
+    bool searchFocused = false;
     int windowWidth = 1280;
     int windowHeight = 800;
 };
 
+enum class ShellInputKind { PointerUp, Character, Key };
+enum class ShellKey { Other, Search, Enter, Escape };
+
+struct ShellInput {
+    ShellInputKind kind = ShellInputKind::Key;
+    float x = 0.0f;
+    float y = 0.0f;
+    wchar_t character = 0;
+    ShellKey key = ShellKey::Other;
+};
+
 Route routeFromName(std::string_view name, bool* recognized = nullptr);
 std::string_view routeName(Route route);
+bool handleInput(ShellState& state, const ShellInput& input);
 
 void paint(ot::gfx::Renderer& renderer, const ShellState& state);
 

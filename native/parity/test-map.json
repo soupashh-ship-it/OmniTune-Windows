@@ -129,6 +129,12 @@
       "asserts": "offline YouTube age-gate fallback selects TVHTML5_SIMPLY_EMBEDDED_PLAYER and resolves the returned signatureCipher",
       "phase": "1B",
       "status": "implemented"
+    },
+    {
+      "ctest": "ui_shell_test",
+      "asserts": "sidebar routes activate by pointer; Ctrl+K opens the Search field; text, backspace and Escape update query/focus state",
+      "phase": 2,
+      "status": "implemented"
     }
   ]
 }

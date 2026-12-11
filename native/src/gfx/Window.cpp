@@ -125,6 +125,11 @@ LRESULT CALLBACK Window::proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpa
 }
 
 LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (_input && _input(message, wparam, lparam)) {
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
     switch (message) {
         case WM_NCCALCSIZE:
             // The client area covers the whole window: that is what makes the frame invisible.

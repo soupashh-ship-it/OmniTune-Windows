@@ -20,6 +20,7 @@
 #include "ui/Shell.h"
 
 #include <windows.h>
+#include <windowsx.h>
 #include <objbase.h>
 #include <psapi.h>
 
@@ -382,6 +383,29 @@ int runApp(const LaunchOptions& options) {
         return 1;
     }
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
+    window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
+        ot::ui::ShellInput input;
+        if (message == WM_LBUTTONUP) {
+            const float scale = window.renderer().dpiScale();
+            input.kind = ot::ui::ShellInputKind::PointerUp;
+            input.x = GET_X_LPARAM(lparam) / scale;
+            input.y = GET_Y_LPARAM(lparam) / scale;
+        } else if (message == WM_CHAR) {
+            input.kind = ot::ui::ShellInputKind::Character;
+            input.character = static_cast<wchar_t>(wparam);
+        } else if (message == WM_KEYDOWN) {
+            input.kind = ot::ui::ShellInputKind::Key;
+            if (wparam == 'K' && (::GetKeyState(VK_CONTROL) & 0x8000)) input.key = ot::ui::ShellKey::Search;
+            else if (wparam == VK_RETURN) input.key = ot::ui::ShellKey::Enter;
+            else if (wparam == VK_ESCAPE) input.key = ot::ui::ShellKey::Escape;
+            else return false;
+        } else {
+            return false;
+        }
+        state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
+        state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
+        return ot::ui::handleInput(state, input);
+    });
     window.show();
 
     if (!options.screenshot.empty()) {

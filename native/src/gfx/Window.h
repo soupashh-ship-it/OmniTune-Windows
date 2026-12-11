@@ -13,11 +13,13 @@ namespace ot::gfx {
 class Window {
 public:
     using PaintFn = std::function<void(Renderer&)>;
+    using InputFn = std::function<bool(UINT, WPARAM, LPARAM)>;
 
     ~Window();
 
     bool create(std::wstring title, int width, int height);
     void setPaint(PaintFn paint) { _paint = std::move(paint); }
+    void setInput(InputFn input) { _input = std::move(input); }
     void show();
     void closeNow();
 
@@ -42,6 +44,7 @@ private:
     HWND _hwnd = nullptr;
     Renderer _renderer;
     PaintFn _paint;
+    InputFn _input;
     double _hwndReadyMs = 0.0;
     bool _rendererReady = false;
 };
