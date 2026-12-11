@@ -5,6 +5,7 @@ add_library(ot_core STATIC
     Http.cpp
     I18n.cpp
     Log.cpp
+    Resources.cpp
     Secret.cpp
     Settings.cpp
     SetupLogic.cpp

@@ -1,6 +1,7 @@
 #include "core/I18n.h"
 
 #include "core/Log.h"
+#include "core/Resources.h"
 #include "core/Util.h"
 
 #include <windows.h>
@@ -27,11 +28,9 @@ bool isSupported(std::string_view code) {
 }
 
 // v0.2.1 reads a flat JSON object whose values are either strings or {one,few,many,other} plural objects.
-void loadCatalog(const fs::path& file, std::map<std::string, std::string, std::less<>>& strings,
-                 std::map<std::string, PluralEntry, std::less<>>& plurals) {
-    const auto text = readFileUtf8(file);
-    if (!text) return;
-    const json parsed = json::parse(*text, nullptr, false);
+void parseCatalog(std::string_view text, std::map<std::string, std::string, std::less<>>& strings,
+                  std::map<std::string, PluralEntry, std::less<>>& plurals) {
+    const json parsed = json::parse(text.begin(), text.end(), nullptr, false);
     if (parsed.is_discarded() || !parsed.is_object()) return;
 
     for (auto it = parsed.begin(); it != parsed.end(); ++it) {
@@ -52,6 +51,12 @@ void loadCatalog(const fs::path& file, std::map<std::string, std::string, std::l
         entry.many = form("many");
         plurals[it.key()] = entry;
     }
+}
+
+void loadCatalog(const fs::path& file, std::map<std::string, std::string, std::less<>>& strings,
+                 std::map<std::string, PluralEntry, std::less<>>& plurals) {
+    const auto text = readFileUtf8(file);
+    if (text) parseCatalog(*text, strings, plurals);
 }
 
 // {} is filled left to right (v0.2.1's primary path); {0},{1},... are also honoured for compatibility.
@@ -226,6 +231,12 @@ std::string I18n::cldrCategory(std::string_view language, long long count) {
 }
 
 void I18n::load(std::string_view languageCode, const fs::path& assetsDir) {
+    loadImpl(languageCode, &assetsDir);
+}
+
+void I18n::loadEmbedded(std::string_view languageCode) { loadImpl(languageCode, nullptr); }
+
+void I18n::loadImpl(std::string_view languageCode, const fs::path* assetsDir) {
     _configured = std::string(languageCode);
     std::string lang = _configured;
     if (lang.empty()) lang = resolveSystemLanguage();
@@ -234,7 +245,18 @@ void I18n::load(std::string_view languageCode, const fs::path& assetsDir) {
 
     std::map<std::string, std::string, std::less<>> englishStrings;
     std::map<std::string, PluralEntry, std::less<>> englishPlurals;
-    loadCatalog(assetsDir / "i18n" / "en.json", englishStrings, englishPlurals);
+    auto catalog = [&](std::string_view file, std::map<std::string, std::string, std::less<>>& strings,
+                       std::map<std::string, PluralEntry, std::less<>>& plurals) {
+        if (assetsDir) {
+            loadCatalog(*assetsDir / "i18n" / file, strings, plurals);
+        } else {
+            std::string resourceName = "i18n/";
+            resourceName += file;
+            const std::string_view embedded = resources::load(toWide(resourceName));
+            if (!embedded.empty()) parseCatalog(embedded, strings, plurals);
+        }
+    };
+    catalog("en.json", englishStrings, englishPlurals);
 
     std::map<std::string, std::string, std::less<>> englishToKey;
     for (const auto& [catalogKey, value] : englishStrings) {
@@ -250,7 +272,7 @@ void I18n::load(std::string_view languageCode, const fs::path& assetsDir) {
         _strings = std::move(englishStrings);
         _plurals = std::move(englishPlurals);
     } else if (lang != "tr") {
-        loadCatalog(assetsDir / "i18n" / (lang + ".json"), _strings, _plurals);
+        catalog(lang + ".json", _strings, _plurals);
         if (_strings.empty()) {   // missing catalog: behave like v0.2.1 (fall back to English)
             _strings = std::move(englishStrings);
             _plurals = std::move(englishPlurals);

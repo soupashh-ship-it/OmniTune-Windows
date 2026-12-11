@@ -137,6 +137,24 @@ footprint. Measured on the development machine (3 consecutive runs, isolated `OM
 | Idle private bytes | 41.3-41.5 MB | 57.0-57.1 MB | 295-298 MB |
 | EXE size | 0.90 MB | 19.1 MB | 89.0 MB |
 
+### Slice 2A (embedded assets and theme tokens)
+
+Windows CMake generates an `.rc` file for every executable that needs resources. It embeds all files under `assets/`
+as named RCDATA entries relative to that directory, excludes development-only `_name` files, and installs `app.ico` as
+resource 1. `core::resources::load` returns process-lifetime views into the image. The main app uses the embedded
+theme and i18n resources by default; `OMNITUNE_ASSETS_DIR` remains an explicit authoring override. The window class
+uses the embedded icon.
+
+`embedded_assets_test` verifies 6 brand SVGs and 12 equalizer frames with XmlLite, along with fonts, icons, tokens,
+i18n, noise texture and remote web files. `theme_tokens_test` checks both token palettes and all seven built-in
+themes for distinct background/skeleton colors and at least 4.5:1 accent text contrast.
+
+Verified Slice 2A gate: Release build succeeded; full CTest **23/23 PASS**; `--test-stream` exit 0; parity
+**84/84 PASS**; screenshots for all five existing routes captured and visually inspected; three `--perf` runs
+measured HWND **72.5-77.9 ms**, working set **43.9-44.2 MB**, private bytes **42.1-42.5 MB**, EXE **5.22 MB**.
+The screenshots still show the existing route placeholders outside Home; interactive page widgets, WebView2 auth,
+and the full UI engine remain later Phase 2 work.
+
 ## Slice 1 (audio & DSP) progress
 
 Ported from ShadeTube 0.14.5 `src/audio` (namespaces adapted to `ot::audio`) and covered by `dsp_audio_test`:

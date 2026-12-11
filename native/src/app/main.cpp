@@ -46,24 +46,20 @@ int printUsage() {
     return 87;
 }
 
-// assets/ sits next to the exe when packaged; in a dev tree it is at <repo>/assets above the build folder.
-fs::path resolveAssetsDir() {
-    const std::wstring env = [] {
-        wchar_t buf[1024]{};
-        const DWORD n = ::GetEnvironmentVariableW(L"OMNITUNE_ASSETS_DIR", buf, 1024);
-        return n > 0 ? std::wstring(buf, n) : std::wstring();
-    }();
-    if (!env.empty()) return fs::path(env);
+// Packaged builds load assets from the executable. An explicit directory remains available for theme/catalog editing.
+fs::path assetsOverrideDir() {
+    const DWORD required = ::GetEnvironmentVariableW(L"OMNITUNE_ASSETS_DIR", nullptr, 0);
+    if (required <= 1) return {};
+    std::wstring env(required, L'\0');
+    const DWORD written = ::GetEnvironmentVariableW(L"OMNITUNE_ASSETS_DIR", env.data(), required);
+    if (written == 0 || written >= required) return {};
+    env.resize(written);
+    return env.empty() ? fs::path{} : fs::path(env);
+}
 
-    fs::path dir = ot::core::AppPaths::exeDir();
-    for (int i = 0; i < 8; ++i) {
-        const fs::path candidate = dir / L"assets";
-        std::error_code ec;
-        if (fs::exists(candidate / L"i18n" / L"en.json", ec)) return candidate;
-        if (!dir.has_parent_path()) break;
-        dir = dir.parent_path();
-    }
-    return ot::core::AppPaths::exeDir() / L"assets";
+void loadI18n(ot::core::I18n& i18n, const fs::path& overrideDir) {
+    if (overrideDir.empty()) i18n.loadEmbedded("");
+    else i18n.load("", overrideDir);
 }
 
 int dumpPaths() {
@@ -137,7 +133,7 @@ int testStream() {
 
     // i18n: 11 languages, catalog present.
     auto& i18n = ot::core::I18n::get();
-    i18n.load("", resolveAssetsDir());
+    loadI18n(i18n, assetsOverrideDir());
     report("i18n catalog", i18n.catalogLoaded(),
            i18n.current() + ", " + std::to_string(i18n.keyCount()) + " strings, " +
                std::to_string(ot::core::I18n::supported().size()) + " languages");
@@ -236,13 +232,13 @@ int testStream() {
 
                 // The point of the cache: turn the downloaded container into real PCM, not just bytes on disk.
                 const auto decoded = ot::audio::decodeOpusWebm(*cached, 200);
-                std::string detail = decoded.ok
-                                         ? std::to_string(decoded.frames) + " frames, " +
-                                               std::to_string(decoded.sampleRate) + " Hz / " +
-                                               std::to_string(decoded.channels) + " ch, RMS " +
-                                               std::to_string(decoded.rms).substr(0, 5)
-                                         : decoded.error;
-                report("opus decode", decoded.ok, detail);
+                std::string decodeDetail = decoded.ok
+                                               ? std::to_string(decoded.frames) + " frames, " +
+                                                     std::to_string(decoded.sampleRate) + " Hz / " +
+                                                     std::to_string(decoded.channels) + " ch, RMS " +
+                                                     std::to_string(decoded.rms).substr(0, 5)
+                                               : decoded.error;
+                report("opus decode", decoded.ok, decodeDetail);
                 report("opus decode audible", decoded.ok && decoded.rms > 0.0001,
                        std::to_string(decoded.packets) + " packet(s)");
 
@@ -369,12 +365,16 @@ int runApp(const LaunchOptions& options) {
 
     auto& settings = ot::core::Settings::get();
     ot::ui::ShellState state;
+    const fs::path assetsOverride = assetsOverrideDir();
 
     const int themeValue = settings.integer("theme");
     const bool light = themeValue == 1 || (themeValue == 2 && systemUsesLightTheme());
     const std::string fixedAccent = settings.integer("accentMode") == 1 ? settings.text("fixedAccent") : std::string();
-    state.theme = ot::gfx::Theme::load(resolveAssetsDir(), light, fixedAccent);
+    state.theme = assetsOverride.empty() ? ot::gfx::Theme::loadEmbedded(light, fixedAccent)
+                                        : ot::gfx::Theme::load(assetsOverride, light, fixedAccent);
     state.route = options.route;
+
+    loadI18n(ot::core::I18n::get(), assetsOverride);
 
     ot::gfx::Window window;
     if (!window.create(L"OmniTune", 1280, 800)) {

@@ -1,0 +1,11 @@
+add_executable(embedded_assets_test embedded_assets_test.cpp)
+ot_add_embedded_assets(embedded_assets_test)
+target_link_libraries(embedded_assets_test PRIVATE ot_core ole32 shlwapi xmllite)
+target_include_directories(embedded_assets_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME embedded_assets_test COMMAND embedded_assets_test)
+
+add_executable(theme_tokens_test theme_tokens_test.cpp)
+ot_add_embedded_assets(theme_tokens_test)
+target_link_libraries(theme_tokens_test PRIVATE ot_gfx ot_core)
+target_include_directories(theme_tokens_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME theme_tokens_test COMMAND theme_tokens_test)

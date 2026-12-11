@@ -34,6 +34,8 @@ public:
 
     // languageCode empty = follow the OS (v0.2.1 ResolveSystemLanguage); unknown codes fall back to "en".
     void load(std::string_view languageCode, const fs::path& assetsDir);
+    // Uses the named i18n RCDATA resources compiled into the executable.
+    void loadEmbedded(std::string_view languageCode);
 
     std::string current() const { return _current; }
     std::string configured() const { return _configured; }
@@ -50,6 +52,7 @@ public:
 
 private:
     I18n() = default;
+    void loadImpl(std::string_view languageCode, const fs::path* assetsDir);
 
     std::map<std::string, std::string, std::less<>> _strings;
     std::map<std::string, PluralEntry, std::less<>> _plurals;

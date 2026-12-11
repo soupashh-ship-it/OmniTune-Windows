@@ -11,6 +11,9 @@ if(NOT WIN32)
     message(FATAL_ERROR "OmniTune is a Windows application (Win32 + Direct2D 1.1 + Direct3D 11).")
 endif()
 
+enable_language(RC)
+include(cmake/Assets.cmake)
+
 # ---- Common compile settings (mirrors ShadeTube 0.14.5) ---------------------------------------
 add_library(ot_options INTERFACE)
 target_include_directories(ot_options INTERFACE

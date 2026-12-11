@@ -1,5 +1,6 @@
 #include "gfx/Theme.h"
 
+#include "core/Resources.h"
 #include "core/Util.h"
 
 #include <nlohmann/json.hpp>
@@ -7,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cmath>
 
 namespace ot::gfx {
 
@@ -34,6 +36,74 @@ bool readColor(const json& document, const char* section, const char* key, Color
     if (parsed.a <= 0.0f && parsed.r <= 0.0f && parsed.g <= 0.0f && parsed.b <= 0.0f) return false;
     target = parsed;
     return true;
+}
+
+double linearChannel(float value) {
+    const double c = std::clamp(static_cast<double>(value), 0.0, 1.0);
+    return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+}
+
+double luminance(Color color) {
+    return 0.2126 * linearChannel(color.r) + 0.7152 * linearChannel(color.g) + 0.0722 * linearChannel(color.b);
+}
+
+Color bestContrastText(Color background) {
+    const Color black{0.0f, 0.0f, 0.0f, 1.0f};
+    const Color white{1.0f, 1.0f, 1.0f, 1.0f};
+    return Theme::contrastRatio(background, black) >= Theme::contrastRatio(background, white) ? black : white;
+}
+
+Theme themeFromText(std::string_view text, bool lightTheme, std::string_view fixedAccent, std::string_view name) {
+    Theme theme;
+    theme.light = lightTheme;
+    theme.name = name.empty() ? (lightTheme ? "light" : "dark") : std::string(name);
+
+    bool hasAccent = false;
+    bool hasAccentHover = false;
+    bool hasOnAccent = false;
+    if (!text.empty()) {
+        const json document = json::parse(text.begin(), text.end(), nullptr, false);
+        if (!document.is_discarded() && document.is_object()) {
+            if (name.empty()) {
+                const auto documentName = document.find("name");
+                const auto themeName = document.find("theme");
+                if (documentName != document.end() && documentName->is_string()) theme.name = documentName->get<std::string>();
+                else if (themeName != document.end() && themeName->is_string()) theme.name = themeName->get<std::string>();
+            }
+            readColor(document, "bg", "base", theme.bgBase);
+            readColor(document, "bg", "raised", theme.bgRaised);
+            readColor(document, "bg", "overlay", theme.bgOverlay);
+            readColor(document, "bg", "sunken", theme.bgSunken);
+            readColor(document, "bg", "elevated", theme.bgElevated);
+            readColor(document, "fg", "primary", theme.fgPrimary);
+            readColor(document, "fg", "secondary", theme.fgSecondary);
+            readColor(document, "fg", "tertiary", theme.fgTertiary);
+            readColor(document, "skeleton", "base", theme.skeletonBase);
+            readColor(document, "skeleton", "shine", theme.skeletonShine);
+            readColor(document, "hairline", "subtle", theme.hairlineSubtle);
+            readColor(document, "hairline", "default", theme.hairlineDefault);
+            hasAccent = readColor(document, "accent", "base", theme.accent);
+            hasAccentHover = readColor(document, "accent", "hover", theme.accentHover);
+            hasOnAccent = readColor(document, "accent", "onAccent", theme.onAccent);
+        }
+    }
+
+    bool derived = !hasAccent;
+    if (!fixedAccent.empty()) {
+        const Color chosen = Color::parse(fixedAccent);
+        if (chosen.r > 0.0f || chosen.g > 0.0f || chosen.b > 0.0f) {
+            theme.accent = chosen;
+            derived = true;
+        }
+    }
+
+    if (derived || !hasAccentHover) {
+        theme.accentHover = {std::min(1.0f, theme.accent.r * 1.08f + 0.02f), std::min(1.0f, theme.accent.g * 1.08f + 0.02f),
+                             std::min(1.0f, theme.accent.b * 1.08f + 0.02f), 1.0f};
+    }
+    if (derived || !hasOnAccent || Theme::contrastRatio(theme.accent, theme.onAccent) < 4.5)
+        theme.onAccent = bestContrastText(theme.accent);
+    return theme;
 }
 
 } // namespace
@@ -87,54 +157,24 @@ Color Color::parse(std::string_view text) {
 }
 
 Theme Theme::load(const fs::path& assetsDir, bool lightTheme, std::string_view fixedAccent) {
-    Theme theme;
-    theme.light = lightTheme;
-    theme.name = lightTheme ? "light" : "dark";
-
-    bool hasAccent = false;
-    bool hasAccentHover = false;
-    bool hasOnAccent = false;
-
     const fs::path file = assetsDir / "tokens" / (lightTheme ? "tokens.light.json" : "tokens.dark.json");
-    if (const auto text = ot::core::readFileUtf8(file)) {
-        const json document = json::parse(*text, nullptr, false);
-        if (!document.is_discarded() && document.is_object()) {
-            readColor(document, "bg", "base", theme.bgBase);
-            readColor(document, "bg", "raised", theme.bgRaised);
-            readColor(document, "bg", "overlay", theme.bgOverlay);
-            readColor(document, "bg", "sunken", theme.bgSunken);
-            readColor(document, "bg", "elevated", theme.bgElevated);
-            readColor(document, "fg", "primary", theme.fgPrimary);
-            readColor(document, "fg", "secondary", theme.fgSecondary);
-            readColor(document, "fg", "tertiary", theme.fgTertiary);
-            readColor(document, "hairline", "subtle", theme.hairlineSubtle);
-            readColor(document, "hairline", "default", theme.hairlineDefault);
-            hasAccent = readColor(document, "accent", "base", theme.accent);
-            hasAccentHover = readColor(document, "accent", "hover", theme.accentHover);
-            hasOnAccent = readColor(document, "accent", "onAccent", theme.onAccent);
-        }
-    }
+    if (const auto text = ot::core::readFileUtf8(file)) return themeFromText(*text, lightTheme, fixedAccent, {});
+    return themeFromText({}, lightTheme, fixedAccent, {});
+}
 
-    // A fixed user accent (settings.accentMode == Fixed) wins over the theme's.
-    bool derived = !hasAccent;
-    if (!fixedAccent.empty()) {
-        const Color chosen = Color::parse(fixedAccent);
-        if (chosen.r > 0.0f || chosen.g > 0.0f || chosen.b > 0.0f) {
-            theme.accent = chosen;
-            derived = true;
-        }
-    }
+Theme Theme::loadEmbedded(bool lightTheme, std::string_view fixedAccent) {
+    const std::string_view text = ot::core::resources::load(lightTheme ? L"tokens/tokens.light.json" : L"tokens/tokens.dark.json");
+    return themeFromText(text, lightTheme, fixedAccent, {});
+}
 
-    // Only synthesise hover/onAccent when the accent did not come from a token file: a token accent ships its own.
-    if (derived || !hasAccentHover) {
-        theme.accentHover = {std::min(1.0f, theme.accent.r * 1.08f + 0.02f), std::min(1.0f, theme.accent.g * 1.08f + 0.02f),
-                             std::min(1.0f, theme.accent.b * 1.08f + 0.02f), 1.0f};
-    }
-    if (derived || !hasOnAccent) {
-        const float luminance = 0.2126f * theme.accent.r + 0.7152f * theme.accent.g + 0.0722f * theme.accent.b;
-        theme.onAccent = luminance > 0.35f ? Color{0.059f, 0.051f, 0.043f, 1.0f} : Color{0.953f, 0.929f, 0.894f, 1.0f};
-    }
-    return theme;
+Theme Theme::loadDocument(std::string_view document, bool lightTheme, std::string_view fixedAccent, std::string_view name) {
+    return themeFromText(document, lightTheme, fixedAccent, name);
+}
+
+double Theme::contrastRatio(Color first, Color second) {
+    const double a = luminance(first);
+    const double b = luminance(second);
+    return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
 }
 
 } // namespace ot::gfx

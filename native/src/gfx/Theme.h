@@ -31,6 +31,9 @@ struct Theme {
     Color fgSecondary{0.631f, 0.639f, 0.667f, 1.0f};
     Color fgTertiary{0.408f, 0.416f, 0.447f, 1.0f};
 
+    Color skeletonBase{0.957f, 0.929f, 0.894f, 0.06f};
+    Color skeletonShine{0.957f, 0.929f, 0.894f, 0.12f};
+
     Color hairlineSubtle{1.0f, 1.0f, 1.0f, 0.06f};
     Color hairlineDefault{1.0f, 1.0f, 1.0f, 0.10f};
 
@@ -40,6 +43,10 @@ struct Theme {
 
     // Missing or unreadable token files fall back to the built-in dark palette above, never to an exception.
     static Theme load(const fs::path& assetsDir, bool lightTheme, std::string_view fixedAccent = {});
+    static Theme loadEmbedded(bool lightTheme, std::string_view fixedAccent = {});
+    static Theme loadDocument(std::string_view document, bool lightTheme, std::string_view fixedAccent = {},
+                             std::string_view name = {});
+    static double contrastRatio(Color first, Color second);
 };
 
 } // namespace ot::gfx
