@@ -14,6 +14,7 @@ add_library(ot_audio STATIC
     Fft.cpp
     Fmp4Index.cpp
     LiveRadioStream.cpp
+    LiveAacDecoder.cpp
     Limiter.cpp
     MixGains.cpp
     Mp4Audio.cpp

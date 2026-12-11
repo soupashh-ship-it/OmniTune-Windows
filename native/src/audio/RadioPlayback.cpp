@@ -65,9 +65,11 @@ bool RadioPlayback::start(AudioEngine& engine, std::string stationUrl, IcyDemuxe
     std::string decodeError;
     const bool opened = format == LiveAudioFormat::OggOpus
                             ? engine.openLiveOggOpus(stream, &decodeError)
-                            : (format == LiveAudioFormat::Mp3 || format == LiveAudioFormat::AacAdts)
+                            : format == LiveAudioFormat::Mp3
                                   ? engine.openLiveMediaFoundation(stream, &decodeError)
-                                  : false;
+                                  : format == LiveAudioFormat::AacAdts
+                                        ? engine.openLiveAdtsAac(stream, &decodeError)
+                                        : false;
     if (!opened) {
         if (decodeError.empty()) {
             decodeError = prefix.empty() ? "radio stream did not provide audio data"

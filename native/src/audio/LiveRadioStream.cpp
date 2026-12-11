@@ -644,12 +644,16 @@ std::vector<AdtsFrame> parseAdtsFrames(std::span<const uint8_t> bytes) {
             ++pos;
             continue;
         }
-        const uint8_t channels = static_cast<uint8_t>(((bytes[pos + 2] & 1) << 2) | ((bytes[pos + 3] >> 6) & 3));
+        const uint8_t channelConfiguration = static_cast<uint8_t>(((bytes[pos + 2] & 1) << 2) | ((bytes[pos + 3] >> 6) & 3));
+        static constexpr std::array<uint8_t, 8> channelCounts{2, 1, 2, 3, 4, 5, 6, 8};
+        const uint8_t channels = channelCounts[channelConfiguration];
         const size_t headerBytes = (bytes[pos + 1] & 1) ? 7 : 9;
         const size_t frameBytes = ((bytes[pos + 3] & 3) << 11) | (bytes[pos + 4] << 3) | (bytes[pos + 5] >> 5);
         if (frameBytes < headerBytes || pos + frameBytes > bytes.size()) break;
         frames.push_back({pos, frameBytes, headerBytes, sampleRates[rateIndex], channels,
-                          static_cast<uint8_t>(((bytes[pos + 2] >> 6) & 3) + 1), (bytes[pos + 1] & 0x08) == 0});
+                          static_cast<uint8_t>(((bytes[pos + 2] >> 6) & 3) + 1), (bytes[pos + 1] & 0x08) == 0,
+                          rateIndex, channelConfiguration,
+                          static_cast<uint16_t>(1024 * (1 + (bytes[pos + 6] & 3)))});
         pos += frameBytes;
     }
     return frames;

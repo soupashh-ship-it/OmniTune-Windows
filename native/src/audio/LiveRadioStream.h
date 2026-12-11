@@ -44,6 +44,9 @@ struct AdtsFrame {
     uint8_t channels = 0;
     uint8_t audioObjectType = 0;
     bool mpeg2 = false;
+    uint8_t frequencyIndex = 0;
+    uint8_t channelConfiguration = 0;
+    uint16_t sampleFrames = 1024;
 };
 
 // Parses PLS, M3U/M3U8, HLS master/media, ASX and direct station URLs.

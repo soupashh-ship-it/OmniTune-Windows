@@ -1,6 +1,7 @@
 #include "audio/AudioEngine.h"
 
 #include "audio/AutoMix.h"
+#include "audio/LiveAacDecoder.h"
 #include "audio/LiveRadioStream.h"
 #include "audio/Mp4Audio.h"      // MP4 / M4A / AAC through Media Foundation
 #include "audio/OggDecode.h"      // looksLikeOgg: local .ogg files take the opusfile / vorbisfile path
@@ -30,10 +31,11 @@ int readRadioBytes(void* stream, unsigned char* destination, int bytes) {
 }
 
 struct AudioEngine::Slot {
-    enum class Container { Webm, OggOpus, OggVorbis, Mp4 } container = Container::Webm;
+    enum class Container { Webm, OggOpus, OggVorbis, Mp4, LiveAac } container = Container::Webm;
     std::filesystem::path file;
     WebmOpusReader reader;
     std::unique_ptr<Mp4AudioSource> mp4;
+    std::unique_ptr<radio::LiveAacStream> liveAac;
     OggOpusFile* oggOpus = nullptr;
     std::shared_ptr<radio::RadioByteStream> radioBytes;
     OggVorbis_File* vorbis = nullptr;
@@ -295,6 +297,48 @@ bool AudioEngine::openLiveMediaFoundation(std::shared_ptr<radio::RadioByteStream
     if (!slot->mp4->openRadioStream(stream, error)) return false;
     slot->channels = slot->mp4->channels();
     slot->rate = slot->mp4->sampleRate();
+    slot->durationMs = -1;
+    slot->ring.configure(kRingFrames, slot->channels);
+    slot->pcm.assign(5760 * slot->channels, 0.0f);
+
+    _sampleRate = slot->rate;
+    _channels = slot->channels;
+    _spectrum.setSampleRate(_sampleRate);
+    {
+        std::lock_guard lock(_slotMutex);
+        _main = slot;
+        _fade.reset();
+    }
+    _durationMs.store(-1);
+    _crossfading.store(false);
+    _previewActive.store(false);
+    if (!_thread.joinable()) {
+        _stop.store(false);
+        _thread = std::thread([this] { worker(); });
+    }
+    {
+        std::lock_guard lock(_dspMutex);
+        _eqDirty = true;
+        _peqDirty = true;
+    }
+    slot->playing.store(_playing.load());
+    _cv.notify_all();
+    return true;
+}
+
+bool AudioEngine::openLiveAdtsAac(std::shared_ptr<radio::RadioByteStream> stream, std::string* error) {
+    if (!stream) {
+        if (error) *error = "live radio byte stream is missing";
+        return false;
+    }
+
+    auto slot = std::make_shared<Slot>();
+    slot->container = Slot::Container::LiveAac;
+    slot->radioBytes = stream;
+    slot->liveAac = std::make_unique<radio::LiveAacStream>();
+    if (!slot->liveAac->open(stream, error)) return false;
+    slot->channels = slot->liveAac->channels();
+    slot->rate = slot->liveAac->sampleRate();
     slot->durationMs = -1;
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.assign(5760 * slot->channels, 0.0f);
@@ -588,6 +632,8 @@ bool AudioEngine::restartAt(Slot& slot, int64_t ms) {
     } else if (slot.container == Slot::Container::Mp4) {
         if (!slot.mp4->seekMs(ms)) return false;
         landed = targetFrames;
+    } else if (slot.container == Slot::Container::LiveAac) {
+        return false;
     } else {
         if (!slot.reader.open(slot.file, nullptr)) return false;
         std::vector<uint8_t> packet;
@@ -651,6 +697,13 @@ bool AudioEngine::decodeOnePacket(Slot& slot) {
         produced = static_cast<size_t>(frames);
     } else if (slot.container == Slot::Container::Mp4) {
         const size_t frames = slot.mp4->read(slot.pcm.data(), 5760);
+        if (frames == 0) {
+            slot.eof.store(true);
+            return false;
+        }
+        produced = frames;
+    } else if (slot.container == Slot::Container::LiveAac) {
+        const size_t frames = slot.liveAac->read(slot.pcm.data(), 5760);
         if (frames == 0) {
             slot.eof.store(true);
             return false;
