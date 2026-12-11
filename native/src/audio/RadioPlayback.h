@@ -14,8 +14,9 @@ class AudioEngine;
 
 namespace ot::audio::radio {
 
-// Owns a raw HTTP Shoutcast/ICY reader and feeds its stripped Ogg/Opus bytes into AudioEngine.
-// HTTPS, HLS, AAC, MP3, and Vorbis playback are separate decoder paths.
+// Owns a raw HTTP Shoutcast/ICY reader and routes stripped Ogg/Opus, MP3, or ADTS AAC bytes into AudioEngine.
+// Ogg/Opus uses opusfile; MP3 and ADTS AAC use Media Foundation's non-seekable byte-stream reader.
+// HTTPS, HLS segment playback, and Ogg Vorbis station playback are separate paths.
 class RadioPlayback {
 public:
     RadioPlayback() = default;

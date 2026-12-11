@@ -322,14 +322,15 @@ pending.
 
 `LiveRadioStream` now provides safe playlist URL resolution for PLS/M3U/ASX and HLS master/media playlists, AES-128
 segment decryption and polling, ADTS frame parsing, Ogg page CRC validation, split-boundary ICY audio/title demux, and
-raw HTTP Shoutcast sockets. `RadioByteStream` provides a bounded, non-seekable handoff into
-`AudioEngine::openLiveOggOpus`; libopusfile decodes the incoming Ogg/Opus packets through the standard PCM ring and
-DSP path. `RadioPlayback` owns the raw HTTP ICY thread, sends title updates, and starts/stops the engine; it validates
-the station URL before connecting. `HttpClient` disables implicit redirects and validates each redirect URL before
-connecting. `radio_test` exercises fixture playlists, encrypted HLS output, AAC headers, Ogg checksums, ICY demux,
-private redirect/socket targets, and `RadioPlayback` private-host rejection; `engine_test` feeds Ogg/Opus bytes
-incrementally into the live engine input and verifies audible PCM. The playback owner covers raw HTTP Ogg/Opus after
-ICY removal; a public station run and AAC/MP3/Vorbis/HLS-to-engine decode remain unverified.
+raw HTTP Shoutcast sockets. `RadioByteStream` provides a bounded, non-seekable handoff into the engine. Ogg/Opus uses
+libopusfile; detected MP3 and ADTS AAC streams use a Media Foundation reader over a bounded replay-window `IStream`
+adapter. `RadioPlayback` owns the raw HTTP ICY thread, sends title updates, routes those formats, and starts/stops the
+engine; it validates the station URL before connecting. `HttpClient` disables implicit redirects and validates each
+redirect URL before connecting. `radio_test` exercises fixture playlists, encrypted HLS output, AAC headers, format
+sniffing, non-consuming prefix reads, Ogg checksums, ICY demux, private redirect/socket targets, and
+`RadioPlayback` private-host rejection. `engine_test` feeds Ogg/Opus fixture bytes and a generated live MP3 stream into
+the engine and verifies decoded PCM; it also closes the engine while its MP3 reader is waiting for more bytes. No
+public station was contacted. ADTS AAC/HE-AAC, Ogg Vorbis, HTTPS, and HLS-to-engine decoding remain unverified.
 
 `yte-tests` is now part of CTest; its offline age-gate case verifies fallback to
 `TVHTML5_SIMPLY_EMBEDDED_PLAYER` and signature-cipher resolution.
@@ -344,8 +345,8 @@ Slice 1B DownloadJob checkpoint: Release build succeeded; focused `transcoder_te
 working set **41.8-42.1 MB**, private bytes **40.9-41.2 MB**, EXE **1.50 MB**. The generated-download tests verify
 the configured downloads root, 192 kbps MP3 with physical cuts, SponsorBlock disabled, Original byte-copy mode,
 verified-cache preference, ID3 title fallback, extension selection, existing-file skip, and source-hash preservation.
-The remaining Slice 1B gap is the native Download page and queue controls; protocol-specific AAC/MP3/Vorbis/HLS decode
-into the live engine path is also still pending.
+The Download page and queue controls are still pending for Slice 2. Live MP3 decode has since been exercised below;
+ADTS AAC/HE-AAC, Ogg Vorbis, HTTPS, and HLS-to-engine decode remain pending or unverified.
 
 Slice 1B radio PCM continuation gate: Release build succeeded; focused `engine_test` **1/1 PASS**; full CTest
 **24/24 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **65.2-72.1 ms**,
@@ -364,3 +365,11 @@ Slice 1B DownloadQueue service gate: Release build succeeded; focused `transcode
 working set **45.6-45.7 MB**, private bytes **43.1-43.2 MB**, EXE **5.23 MB**. The queue test proves background
 job execution, settings snapshot at enqueue, progress completion, and cancellation while an earlier job is running.
 The Download page and controls are still pending.
+
+Slice 1B live MP3 radio gate: Release build succeeded; focused `engine_test` and `radio_test` both passed; full CTest
+**24/24 PASS**; `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **70.4-76.8 ms**,
+working set **47.7-47.8 MB**, private bytes **43.4-43.5 MB**, and EXE **5.23 MB**. The engine test encodes the
+committed M4A tone fixture to MP3, streams it repeatedly through the bounded radio byte pipe, verifies nonzero decoded
+PCM, and confirms engine close releases the waiting Media Foundation reader. The radio test checks Ogg/Opus, MP3,
+ADTS AAC and unknown prefix classification. A public station, ADTS AAC/HE-AAC decode, Ogg Vorbis, HTTPS, and HLS
+playback were not exercised.

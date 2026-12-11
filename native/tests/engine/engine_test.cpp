@@ -5,6 +5,7 @@
 // with libopus through ffmpeg (48 kHz stereo, 96 kbps) so OggDecode is still exercised on real Opus packets.
 #include "audio/AudioEngine.h"
 #include "audio/AutoMix.h"
+#include "audio/DownloadTranscoder.h"
 #include "audio/LiveRadioStream.h"
 #include "audio/MixGains.h"
 #include "audio/OggDecode.h"
@@ -263,6 +264,76 @@ void testLiveOggOpusEngineInput() {
     engine.close();
 }
 
+void testLiveMp3EngineInput() {
+    const auto root = fs::temp_directory_path() /
+                      ("OmniTune-live-radio-mp3-" + std::to_string(::GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    ec.clear();
+    fs::create_directories(root, ec);
+    EXPECT(!ec);
+    if (ec) return;
+
+    ot::audio::downloads::TranscodeOptions options;
+    options.bitrateKbps = 192;
+    options.trackDurationMs = 4'000;
+    options.writeLrcSidecar = false;
+    options.metadata.title = "Live radio fixture";
+    const auto mp3Path = root / "tone440.mp3";
+    const auto encoded = ot::audio::downloads::transcodeToMp3(fixtures() / "tone440.m4a", mp3Path, options);
+    EXPECT(encoded.ok);
+    if (!encoded.ok) {
+        std::fprintf(stderr, "live MP3 fixture encode failed: %s\n", encoded.error.c_str());
+        fs::remove_all(root, ec);
+        return;
+    }
+
+    std::ifstream input(mp3Path, std::ios::binary);
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    input.close();
+    EXPECT(bytes.size() > 4096);
+    if (bytes.size() <= 4096) {
+        fs::remove_all(root, ec);
+        return;
+    }
+
+    auto stream = std::make_shared<ot::audio::radio::RadioByteStream>();
+    std::thread producer([&] {
+        while (!stream->finished()) {
+            for (size_t offset = 0; offset < bytes.size(); offset += 1024) {
+                const size_t count = std::min<size_t>(1024, bytes.size() - offset);
+                if (!stream->push(std::span<const uint8_t>(bytes).subspan(offset, count))) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+    });
+
+    ot::audio::AudioEngine engine;
+    std::string error;
+    const bool opened = engine.openLiveMediaFoundation(stream, &error);
+    EXPECT(opened);
+    if (!opened) {
+        std::fprintf(stderr, "live MP3 engine open failed: %s\n", error.c_str());
+        stream->finish();
+        producer.join();
+        engine.close();
+        fs::remove_all(root, ec);
+        return;
+    }
+    engine.setVolume(1.0f);
+    engine.play();
+    const auto pcm = pull(engine, 24'000, 2);
+    EXPECT(pcm.size() >= 20'000);
+    EXPECT(rmsOf(pcm) > 0.2 && rmsOf(pcm) < 0.45);
+    EXPECT(engine.stats().framesDecoded >= 24'000);
+    EXPECT(!stream->finished());
+    engine.close();
+    producer.join();
+    EXPECT(stream->finished()); // stopping playback releases a SourceReader blocked on the live byte pipe
+    fs::remove_all(root, ec);
+    EXPECT(!ec);
+}
+
 void testDeviceEqHotSwap() {
     const auto file = fixtures() / "tone440.ogg";
     ot::audio::AudioEngine engine;
@@ -514,6 +585,7 @@ int main() {
     testMixGains();
     testOggDecode();
     testLiveOggOpusEngineInput();
+    testLiveMp3EngineInput();
     testDeviceEqHotSwap();
     testEngineMp4();
     testEngineCrossfade();

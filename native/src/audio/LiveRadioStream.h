@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -15,6 +16,7 @@
 namespace ot::audio::radio {
 
 enum class PlaylistKind { DirectStream, Pls, M3u, HlsMaster, HlsMedia, Asx };
+enum class LiveAudioFormat { Unknown, OggOpus, Mp3, AacAdts };
 
 struct HlsSegment {
     std::string url;
@@ -56,6 +58,7 @@ std::optional<std::vector<uint8_t>> decryptAes128Cbc(
 
 // Returns complete, validated ADTS frames and skips bytes preceding the first sync word.
 std::vector<AdtsFrame> parseAdtsFrames(std::span<const uint8_t> bytes);
+LiveAudioFormat detectAudioFormat(std::span<const uint8_t> prefix);
 
 // Checks a complete Ogg page, including its non-reflected Ogg CRC-32 checksum.
 bool verifyOggPage(std::span<const uint8_t> page);
@@ -66,6 +69,8 @@ class RadioByteStream {
 public:
     bool push(std::span<const uint8_t> bytes);
     int read(unsigned char* destination, int maxBytes);
+    // Copies available bytes without consuming them; waits up to `timeout` for the requested prefix.
+    std::vector<uint8_t> peek(size_t maxBytes, std::chrono::milliseconds timeout);
     void finish();
     bool finished() const;
     size_t bufferedBytes() const;

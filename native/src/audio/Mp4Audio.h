@@ -12,6 +12,10 @@
 
 namespace ot::audio {
 
+namespace radio {
+class RadioByteStream;
+}
+
 struct Mp4DecodeResult {
     bool ok = false;
     size_t frames = 0;
@@ -32,6 +36,9 @@ public:
 
     bool open(const std::filesystem::path& file, std::string* error = nullptr,
               uint32_t outputSampleRate = 48000, uint32_t outputChannels = 2);
+    // Opens a non-seekable MP3/ADTS stream through Media Foundation. The byte source may block between reads.
+    bool openRadioStream(std::shared_ptr<radio::RadioByteStream> stream, std::string* error = nullptr,
+                         uint32_t outputSampleRate = 48000, uint32_t outputChannels = 2);
     // Interleaved float frames in the requested format; returns what it could produce (0 at the end).
     size_t read(float* out, size_t frames);
     bool seekMs(int64_t ms);

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <chrono>
 #include <vector>
 
 namespace {
@@ -132,6 +133,15 @@ void testAesAdtsAndOgg() {
     EXPECT_EQ(frames[0].sampleRate, static_cast<uint32_t>(48'000));
     EXPECT_EQ(frames[0].channels, static_cast<uint8_t>(2));
     EXPECT_EQ(frames[0].audioObjectType, static_cast<uint8_t>(2)); // AAC-LC; MF handles HE-AAC extensions.
+    EXPECT(ot::audio::radio::detectAudioFormat(frame) == ot::audio::radio::LiveAudioFormat::AacAdts);
+    const std::array<uint8_t, 4> oggPrefix{'O', 'g', 'g', 'S'};
+    const std::array<uint8_t, 3> id3Prefix{'I', 'D', '3'};
+    const std::array<uint8_t, 2> mp3Sync{0xff, 0xfb};
+    const std::array<uint8_t, 2> unknown{0x12, 0x34};
+    EXPECT(ot::audio::radio::detectAudioFormat(oggPrefix) == ot::audio::radio::LiveAudioFormat::OggOpus);
+    EXPECT(ot::audio::radio::detectAudioFormat(id3Prefix) == ot::audio::radio::LiveAudioFormat::Mp3);
+    EXPECT(ot::audio::radio::detectAudioFormat(mp3Sync) == ot::audio::radio::LiveAudioFormat::Mp3);
+    EXPECT(ot::audio::radio::detectAudioFormat(unknown) == ot::audio::radio::LiveAudioFormat::Unknown);
 
     std::vector<uint8_t> ogg(27 + 1 + 8, 0);
     ogg[0] = 'O'; ogg[1] = 'g'; ogg[2] = 'g'; ogg[3] = 'S';
@@ -194,6 +204,16 @@ void testHlsSession() {
 }
 
 void testIcyAndRedirectSafety() {
+    ot::audio::radio::RadioByteStream byteStream;
+    const std::array<uint8_t, 8> prefixBytes{'O', 'g', 'g', 'S', 1, 2, 3, 4};
+    EXPECT(byteStream.push(prefixBytes));
+    const auto peeked = byteStream.peek(4, std::chrono::milliseconds(0));
+    EXPECT_EQ(peeked.size(), static_cast<size_t>(4));
+    EXPECT(std::equal(peeked.begin(), peeked.end(), prefixBytes.begin()));
+    std::array<unsigned char, 8> streamRead{};
+    EXPECT_EQ(byteStream.read(streamRead.data(), static_cast<int>(streamRead.size())), static_cast<int>(streamRead.size()));
+    EXPECT(std::equal(prefixBytes.begin(), prefixBytes.end(), streamRead.begin()));
+
     std::vector<uint8_t> audio;
     std::string title;
     ot::audio::radio::IcyDemuxer demux(4,

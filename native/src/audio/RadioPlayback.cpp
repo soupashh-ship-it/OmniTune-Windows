@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <utility>
 
 namespace ot::audio::radio {
@@ -59,8 +60,19 @@ bool RadioPlayback::start(AudioEngine& engine, std::string stationUrl, IcyDemuxe
         _active.store(false, std::memory_order_relaxed);
     });
 
+    const std::vector<uint8_t> prefix = stream->peek(10, std::chrono::seconds(10));
+    const LiveAudioFormat format = detectAudioFormat(prefix);
     std::string decodeError;
-    if (!engine.openLiveOggOpus(stream, &decodeError)) {
+    const bool opened = format == LiveAudioFormat::OggOpus
+                            ? engine.openLiveOggOpus(stream, &decodeError)
+                            : (format == LiveAudioFormat::Mp3 || format == LiveAudioFormat::AacAdts)
+                                  ? engine.openLiveMediaFoundation(stream, &decodeError)
+                                  : false;
+    if (!opened) {
+        if (decodeError.empty()) {
+            decodeError = prefix.empty() ? "radio stream did not provide audio data"
+                                         : "radio stream format is not Ogg/Opus, MP3, or ADTS AAC";
+        }
         _stop.store(true, std::memory_order_relaxed);
         stream->finish();
         if (_networkThread.joinable()) _networkThread.join();

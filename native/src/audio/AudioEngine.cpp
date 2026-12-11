@@ -282,6 +282,48 @@ bool AudioEngine::openLiveOggOpus(std::shared_ptr<radio::RadioByteStream> stream
     return true;
 }
 
+bool AudioEngine::openLiveMediaFoundation(std::shared_ptr<radio::RadioByteStream> stream, std::string* error) {
+    if (!stream) {
+        if (error) *error = "live radio byte stream is missing";
+        return false;
+    }
+
+    auto slot = std::make_shared<Slot>();
+    slot->container = Slot::Container::Mp4;
+    slot->radioBytes = stream;
+    slot->mp4 = std::make_unique<Mp4AudioSource>();
+    if (!slot->mp4->openRadioStream(stream, error)) return false;
+    slot->channels = slot->mp4->channels();
+    slot->rate = slot->mp4->sampleRate();
+    slot->durationMs = -1;
+    slot->ring.configure(kRingFrames, slot->channels);
+    slot->pcm.assign(5760 * slot->channels, 0.0f);
+
+    _sampleRate = slot->rate;
+    _channels = slot->channels;
+    _spectrum.setSampleRate(_sampleRate);
+    {
+        std::lock_guard lock(_slotMutex);
+        _main = slot;
+        _fade.reset();
+    }
+    _durationMs.store(-1);
+    _crossfading.store(false);
+    _previewActive.store(false);
+    if (!_thread.joinable()) {
+        _stop.store(false);
+        _thread = std::thread([this] { worker(); });
+    }
+    {
+        std::lock_guard lock(_dspMutex);
+        _eqDirty = true;
+        _peqDirty = true;
+    }
+    slot->playing.store(_playing.load());
+    _cv.notify_all();
+    return true;
+}
+
 bool AudioEngine::beginCrossfade(const std::filesystem::path& webmOpus, int64_t durationMs, std::string* error) {
     SlotSet current = slots();
     if (!current.main) return open(webmOpus, error);

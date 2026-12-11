@@ -655,6 +655,17 @@ std::vector<AdtsFrame> parseAdtsFrames(std::span<const uint8_t> bytes) {
     return frames;
 }
 
+LiveAudioFormat detectAudioFormat(std::span<const uint8_t> prefix) {
+    if (prefix.size() >= 4 && prefix[0] == 'O' && prefix[1] == 'g' && prefix[2] == 'g' && prefix[3] == 'S')
+        return LiveAudioFormat::OggOpus;
+    if (prefix.size() >= 2 && prefix[0] == 0xff && (prefix[1] & 0xf6) == 0xf0)
+        return LiveAudioFormat::AacAdts;
+    if ((prefix.size() >= 3 && prefix[0] == 'I' && prefix[1] == 'D' && prefix[2] == '3') ||
+        (prefix.size() >= 2 && prefix[0] == 0xff && (prefix[1] & 0xe0) == 0xe0))
+        return LiveAudioFormat::Mp3;
+    return LiveAudioFormat::Unknown;
+}
+
 bool verifyOggPage(std::span<const uint8_t> page) {
     if (page.size() < 27 || page[0] != 'O' || page[1] != 'g' || page[2] != 'g' || page[3] != 'S' || page[4] != 0)
         return false;
@@ -712,6 +723,17 @@ int RadioByteStream::read(unsigned char* destination, int maxBytes) {
     lock.unlock();
     spaceReady_.notify_all();
     return static_cast<int>(count);
+}
+
+std::vector<uint8_t> RadioByteStream::peek(size_t maxBytes, std::chrono::milliseconds timeout) {
+    if (maxBytes == 0) return {};
+    std::unique_lock lock(mutex_);
+    dataReady_.wait_for(lock, timeout, [this, maxBytes] {
+        return finished_ || bytes_.size() - readOffset_ >= maxBytes;
+    });
+    const size_t count = std::min(maxBytes, bytes_.size() - readOffset_);
+    return std::vector<uint8_t>(bytes_.begin() + static_cast<std::ptrdiff_t>(readOffset_),
+                                bytes_.begin() + static_cast<std::ptrdiff_t>(readOffset_ + count));
 }
 
 void RadioByteStream::finish() {

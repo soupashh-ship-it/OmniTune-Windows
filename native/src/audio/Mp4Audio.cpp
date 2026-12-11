@@ -1,5 +1,7 @@
 #include "audio/Mp4Audio.h"
 
+#include "audio/LiveRadioStream.h"
+
 #include <windows.h>
 
 #include <mfapi.h>
@@ -9,15 +11,174 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <mutex>
+#include <new>
+#include <objidl.h>
 
 namespace ot::audio {
 
 using Microsoft::WRL::ComPtr;
 
+namespace {
+
+class RadioStreamIStream final : public IStream {
+public:
+    explicit RadioStreamIStream(std::shared_ptr<radio::RadioByteStream> source) : _source(std::move(source)) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override {
+        if (!object) return E_POINTER;
+        *object = nullptr;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(ISequentialStream) || iid == __uuidof(IStream)) {
+            *object = static_cast<IStream*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return _references.fetch_add(1, std::memory_order_relaxed) + 1; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG remaining = _references.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (remaining == 0) delete this;
+        return remaining;
+    }
+
+    HRESULT STDMETHODCALLTYPE Read(void* destination, ULONG requested, ULONG* readBytes) override {
+        if (readBytes) *readBytes = 0;
+        if (!destination && requested != 0) return STG_E_INVALIDPOINTER;
+        if (!_source) return STG_E_REVERTED;
+        std::lock_guard lock(_mutex);
+        auto* output = static_cast<unsigned char*>(destination);
+        ULONG total = 0;
+        while (total < requested) {
+            const ULONGLONG end = _cacheStart + _cache.size();
+            if (_position < _cacheStart) {
+                if (readBytes) *readBytes = total;
+                return STG_E_INVALIDFUNCTION;
+            }
+            if (_position < end) {
+                const size_t offset = static_cast<size_t>(_position - _cacheStart);
+                const size_t available = _cache.size() - offset;
+                const size_t count = std::min<size_t>(available, requested - total);
+                std::memcpy(output + total, _cache.data() + offset, count);
+                _position += count;
+                total += static_cast<ULONG>(count);
+                continue;
+            }
+
+            std::array<unsigned char, 16 * 1024> input{};
+            const int got = _source->read(input.data(), static_cast<int>(input.size()));
+            if (got <= 0) break;
+            _cache.insert(_cache.end(), input.begin(), input.begin() + got);
+            if (_cache.size() > kReplayBytes) {
+                const size_t discard = _cache.size() - kReplayBytes;
+                _cache.erase(_cache.begin(), _cache.begin() + static_cast<std::ptrdiff_t>(discard));
+                _cacheStart += discard;
+            }
+        }
+        if (readBytes) *readBytes = total;
+        return total == requested ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Write(const void*, ULONG, ULONG* written) override {
+        if (written) *written = 0;
+        return STG_E_ACCESSDENIED;
+    }
+    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER* position) override {
+        std::lock_guard lock(_mutex);
+        const ULONGLONG end = _cacheStart + _cache.size();
+        ULONGLONG base = 0;
+        if (origin == STREAM_SEEK_SET) base = 0;
+        else if (origin == STREAM_SEEK_CUR) base = _position;
+        else if (origin == STREAM_SEEK_END) base = end;
+        else return STG_E_INVALIDFUNCTION;
+        ULONGLONG target = 0;
+        if (move.QuadPart < 0) {
+            const auto distance = static_cast<ULONGLONG>(-(move.QuadPart + 1)) + 1;
+            if (distance > base) return STG_E_INVALIDFUNCTION;
+            target = base - distance;
+        } else {
+            const auto distance = static_cast<ULONGLONG>(move.QuadPart);
+            if (base > std::numeric_limits<ULONGLONG>::max() - distance) return STG_E_INVALIDFUNCTION;
+            target = base + distance;
+        }
+        if (target < _cacheStart || target > end) return STG_E_INVALIDFUNCTION;
+        _position = target;
+        if (position) position->QuadPart = _position;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return STG_E_ACCESSDENIED; }
+    HRESULT STDMETHODCALLTYPE CopyTo(IStream* target, ULARGE_INTEGER requested, ULARGE_INTEGER* readBytes,
+                                     ULARGE_INTEGER* writtenBytes) override {
+        if (readBytes) readBytes->QuadPart = 0;
+        if (writtenBytes) writtenBytes->QuadPart = 0;
+        if (!target) return STG_E_INVALIDPOINTER;
+        std::array<unsigned char, 16 * 1024> buffer{};
+        ULONGLONG remaining = requested.QuadPart;
+        ULONGLONG totalRead = 0;
+        ULONGLONG totalWritten = 0;
+        while (remaining > 0) {
+            const ULONG count = static_cast<ULONG>(std::min<ULONGLONG>(remaining, buffer.size()));
+            ULONG got = 0;
+            const HRESULT readResult = Read(buffer.data(), count, &got);
+            if (got == 0) break;
+            ULONG written = 0;
+            const HRESULT writeResult = target->Write(buffer.data(), got, &written);
+            totalRead += got;
+            totalWritten += written;
+            remaining -= got;
+            if (FAILED(writeResult)) {
+                if (readBytes) readBytes->QuadPart = totalRead;
+                if (writtenBytes) writtenBytes->QuadPart = totalWritten;
+                return writeResult;
+            }
+            if (written != got || readResult == S_FALSE) break;
+        }
+        if (readBytes) readBytes->QuadPart = totalRead;
+        if (writtenBytes) writtenBytes->QuadPart = totalWritten;
+        return totalRead == requested.QuadPart ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Revert() override { return STG_E_REVERTED; }
+    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG* stat, DWORD flags) override {
+        if (!stat) return STG_E_INVALIDPOINTER;
+        std::lock_guard lock(_mutex);
+        std::memset(stat, 0, sizeof(*stat));
+        stat->type = STGTY_STREAM;
+        stat->cbSize.QuadPart = _cacheStart + _cache.size();
+        stat->grfMode = STGM_READ;
+        if ((flags & STATFLAG_NONAME) == 0) {
+            stat->pwcsName = static_cast<LPOLESTR>(::CoTaskMemAlloc(sizeof(wchar_t)));
+            if (!stat->pwcsName) return E_OUTOFMEMORY;
+            stat->pwcsName[0] = L'\0';
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Clone(IStream** clone) override {
+        if (clone) *clone = nullptr;
+        return clone ? E_NOTIMPL : STG_E_INVALIDPOINTER;
+    }
+
+private:
+    static constexpr size_t kReplayBytes = 2 * 1024 * 1024;
+    std::atomic<ULONG> _references{1};
+    std::shared_ptr<radio::RadioByteStream> _source;
+    std::mutex _mutex;
+    std::vector<uint8_t> _cache;
+    ULONGLONG _cacheStart = 0;
+    ULONGLONG _position = 0;
+};
+
+} // namespace
+
 struct Mp4AudioSource::Impl {
     ComPtr<IMFSourceReader> reader;
+    ComPtr<IMFByteStream> byteStream;
     bool mfStarted = false;
     bool coInitialized = false;
     bool eof = false;
@@ -28,8 +189,7 @@ struct Mp4AudioSource::Impl {
     size_t pendingOffset = 0;
     std::string error;
 
-    bool ensureReader(const std::filesystem::path& file, uint32_t outputSampleRate, uint32_t outputChannels) {
-        if (reader) return true;
+    bool startFoundation(uint32_t outputSampleRate, uint32_t outputChannels) {
         rate = outputSampleRate;
         channels = outputChannels;
         // MF works inside an apartment; tolerate one already being set up with another model.
@@ -47,11 +207,10 @@ struct Mp4AudioSource::Impl {
         mfStarted = true;
         (void)co;
 
-        HRESULT hr = ::MFCreateSourceReaderFromURL(file.c_str(), nullptr, &reader);
-        if (FAILED(hr) || !reader) {
-            error = "MFCreateSourceReaderFromURL failed";
-            return false;
-        }
+        return true;
+    }
+
+    bool configureReader(uint32_t outputSampleRate, uint32_t outputChannels) {
         reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
         reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE);
 
@@ -67,8 +226,8 @@ struct Mp4AudioSource::Impl {
         output->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, outputSampleRate);
         output->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, blockAlignment);
         output->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, outputSampleRate * blockAlignment);
-        hr = reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), nullptr,
-                                        output.Get());
+        const HRESULT hr = reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), nullptr,
+                                                       output.Get());
         if (FAILED(hr)) {
             error = "the audio decoder could not produce 48 kHz float PCM";
             return false;
@@ -83,6 +242,46 @@ struct Mp4AudioSource::Impl {
         }
         PropVariantClear(&duration);
         return true;
+    }
+
+    bool ensureReader(const std::filesystem::path& file, uint32_t outputSampleRate, uint32_t outputChannels) {
+        if (reader) return true;
+        if (!startFoundation(outputSampleRate, outputChannels)) return false;
+        const HRESULT hr = ::MFCreateSourceReaderFromURL(file.c_str(), nullptr, &reader);
+        if (FAILED(hr) || !reader) {
+            error = "MFCreateSourceReaderFromURL failed";
+            return false;
+        }
+        return configureReader(outputSampleRate, outputChannels);
+    }
+
+    bool ensureRadioReader(std::shared_ptr<radio::RadioByteStream> stream,
+                           uint32_t outputSampleRate, uint32_t outputChannels) {
+        if (reader) return false;
+        if (!stream) {
+            error = "live radio byte stream is missing";
+            return false;
+        }
+        if (!startFoundation(outputSampleRate, outputChannels)) return false;
+
+        ComPtr<IStream> source;
+        source.Attach(new (std::nothrow) RadioStreamIStream(std::move(stream)));
+        if (!source) {
+            error = "could not create the Media Foundation radio stream adapter";
+            return false;
+        }
+        HRESULT hr = ::MFCreateMFByteStreamOnStreamEx(source.Get(), &byteStream);
+        if (FAILED(hr) || !byteStream) {
+            error = "Media Foundation could not wrap the live radio byte stream";
+            return false;
+        }
+        hr = ::MFCreateSourceReaderFromByteStream(byteStream.Get(), nullptr, &reader);
+        if (FAILED(hr) || !reader) {
+            error = "Media Foundation could not open the live radio audio stream (HRESULT " +
+                    std::to_string(static_cast<long>(hr)) + ")";
+            return false;
+        }
+        return configureReader(outputSampleRate, outputChannels);
     }
 
     bool fillPending() {
@@ -123,6 +322,7 @@ Mp4AudioSource::Mp4AudioSource() : _impl(std::make_unique<Impl>()) {}
 Mp4AudioSource::~Mp4AudioSource() {
     if (_impl) {
         _impl->reader.Reset();
+        _impl->byteStream.Reset();
         if (_impl->mfStarted) ::MFShutdown();
         if (_impl->coInitialized) ::CoUninitialize();
     }
@@ -139,6 +339,23 @@ bool Mp4AudioSource::open(const std::filesystem::path& file, std::string* error,
         return false;
     }
     if (!_impl->ensureReader(file, outputSampleRate, outputChannels)) {
+        if (error) *error = _impl->error;
+        return false;
+    }
+    return true;
+}
+
+bool Mp4AudioSource::openRadioStream(std::shared_ptr<radio::RadioByteStream> stream, std::string* error,
+                                     uint32_t outputSampleRate, uint32_t outputChannels) {
+    _impl->eof = false;
+    _impl->pending.clear();
+    _impl->pendingOffset = 0;
+    if (outputSampleRate < 8000 || outputSampleRate > 192000 || (outputChannels != 1 && outputChannels != 2)) {
+        _impl->error = "unsupported PCM output format";
+        if (error) *error = _impl->error;
+        return false;
+    }
+    if (!_impl->ensureRadioReader(std::move(stream), outputSampleRate, outputChannels)) {
         if (error) *error = _impl->error;
         return false;
     }
