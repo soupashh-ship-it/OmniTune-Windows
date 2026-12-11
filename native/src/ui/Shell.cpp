@@ -149,6 +149,10 @@ Rect searchResultQueueRect(const Rect& row) {
     return {row.right - 108.0f, row.top + 11.0f, row.right - 14.0f, row.bottom - 11.0f};
 }
 
+Rect librarySortButtonRect(const Rect& content) {
+    return {content.right - 166.0f, content.top + 128.0f, content.right - 14.0f, content.top + 170.0f};
+}
+
 void queueSearchResult(ShellState& state, std::size_t index) {
     if (index >= state.searchResults.size()) return;
     const auto& item = state.searchResults[index];
@@ -206,7 +210,7 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
                s.query.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
 
     if (s.searchInProgress) {
-        r.drawText(L"Searching YouTube…", {content.left, content.top + 198.0f, content.right, content.top + 224.0f},
+        r.drawText(L"Searching YouTube...", {content.left, content.top + 198.0f, content.right, content.top + 224.0f},
                    12.5f, s.theme.fgTertiary);
         return;
     }
@@ -234,12 +238,67 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
         r.drawText(item.title, {row.left + 16.0f, row.top + 8.0f, queue.left - 12.0f, row.top + 29.0f}, 13.0f,
                    s.theme.fgPrimary, TextAlign::Left, true);
         std::wstring byline = item.artist;
-        if (!item.duration.empty()) byline += L"  ·  " + item.duration;
+        if (!item.duration.empty()) byline += L"  |  " + item.duration;
         r.drawText(byline, {row.left + 16.0f, row.top + 31.0f, queue.left - 12.0f, row.bottom - 8.0f}, 11.0f,
                    s.theme.fgTertiary);
         r.fillRect(queue, s.theme.bgElevated, 7.0f);
         r.drawText(L"Queue", {queue.left + 2.0f, queue.top + 5.0f, queue.right - 2.0f, queue.bottom - 4.0f}, 11.0f,
                    s.theme.fgSecondary, TextAlign::Center, true);
+    }
+}
+
+void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"Library", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Recently played tracks from your local listening history.",
+               {content.left, content.top + 84.0f, content.right, content.top + 112.0f}, 14.0f,
+               s.theme.fgSecondary);
+
+    const Rect sort = librarySortButtonRect(content);
+    r.fillRect(sort, s.theme.bgRaised, 8.0f);
+    r.strokeRect(sort, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(s.librarySortByName ? L"Sort: A-Z" : L"Sort: Recent",
+               {sort.left + 4.0f, sort.top + 10.0f, sort.right - 4.0f, sort.bottom - 7.0f}, 12.0f,
+               s.theme.fgSecondary, TextAlign::Center, true);
+
+    if (s.libraryHistory.empty()) {
+        const Rect empty{content.left, content.top + 190.0f, content.right, content.top + 316.0f};
+        r.fillRect(empty, s.theme.bgRaised, 12.0f);
+        r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        r.drawText(L"No listening history yet", {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f,
+                                                      empty.top + 52.0f}, 16.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"Play music or import a history file to see recent tracks here.",
+                   {empty.left + 20.0f, empty.top + 58.0f, empty.right - 20.0f, empty.top + 88.0f}, 13.0f,
+                   s.theme.fgSecondary);
+        return;
+    }
+
+    std::vector<std::size_t> order(s.libraryHistory.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    if (s.librarySortByName) {
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t first, std::size_t second) {
+            const auto& a = s.libraryHistory[first].track;
+            const auto& b = s.libraryHistory[second].track;
+            return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](wchar_t left, wchar_t right) {
+                return std::towlower(left) < std::towlower(right);
+            });
+        });
+    } else {
+        std::reverse(order.begin(), order.end());
+    }
+    const std::size_t count = (std::min)(order.size(), static_cast<std::size_t>(7));
+    for (std::size_t i = 0; i < count; ++i) {
+        const float top = content.top + 190.0f + static_cast<float>(i) * 62.0f;
+        const Rect row{content.left, top, content.right, top + 54.0f};
+        const auto& item = s.libraryHistory[order[i]];
+        r.fillRect(row, s.theme.bgRaised, 9.0f);
+        r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 9.0f);
+        r.drawText(item.track, {row.left + 16.0f, row.top + 8.0f, row.right - 16.0f, row.top + 29.0f}, 13.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        std::wstring byline = item.artist;
+        if (!item.album.empty()) byline += L"  |  " + item.album;
+        r.drawText(byline, {row.left + 16.0f, row.top + 31.0f, row.right - 16.0f, row.bottom - 7.0f}, 11.0f,
+                   s.theme.fgTertiary);
     }
 }
 
@@ -447,6 +506,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             return true;
         }
     }
+    if (state.route == Route::Library && librarySortButtonRect(content).contains(input.x, input.y)) {
+        state.librarySortByName = !state.librarySortByName;
+        return true;
+    }
     if (state.route == Route::Downloads) {
         if (youtubeUrlRect(content).contains(input.x, input.y)) {
             state.searchFocused = false;
@@ -495,10 +558,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
     switch (state.route) {
         case Route::Home: paintHome(r, state, content); break;
         case Route::Search: paintSearch(r, state, content); break;
-        case Route::Library:
-            paintPlaceholder(r, state, content, L"Library",
-                             L"Playlists, albums, artists, podcasts and downloads, reordered by SmartOrder.");
-            break;
+        case Route::Library: paintLibrary(r, state, content); break;
         case Route::Downloads: paintDownloads(r, state, content); break;
         case Route::Settings:
             paintPlaceholder(r, state, content, L"Settings",

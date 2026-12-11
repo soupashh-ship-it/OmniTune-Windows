@@ -13,6 +13,7 @@
 #include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
 #include "core/CrashHandler.h"
+#include "core/HistoryStore.h"
 #include "core/I18n.h"
 #include "core/Log.h"
 #include "core/Settings.h"
@@ -467,6 +468,21 @@ int runApp(const LaunchOptions& options) {
 
     auto& settings = ot::core::Settings::get();
     ot::ui::ShellState state;
+    ot::core::HistoryStore history;
+    history.load(ot::core::AppPaths::get().history);
+    std::vector<ot::core::HistoryEntry> recentHistory = history.entries();
+    std::stable_sort(recentHistory.begin(), recentHistory.end(), [](const auto& a, const auto& b) {
+        return a.startedAtUnix < b.startedAtUnix;
+    });
+    if (recentHistory.size() > 50)
+        recentHistory.erase(recentHistory.begin(), recentHistory.end() - 50);
+    state.libraryHistory.reserve(recentHistory.size());
+    for (const auto& item : recentHistory) {
+        const std::string title = !item.trackName.empty() ? item.trackName
+                                  : (!item.trackId.empty() ? item.trackId : "Unknown track");
+        state.libraryHistory.push_back(
+            {ot::core::toWide(title), ot::core::toWide(item.artistName), ot::core::toWide(item.albumName)});
+    }
     const fs::path assetsOverride = assetsOverrideDir();
 
     const int themeValue = settings.integer("theme");

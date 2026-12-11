@@ -126,7 +126,8 @@ WIC PNG capture, and the theme tokens read from the same `assets/tokens/*.json` 
 
 Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Home has a composed landing page.
 Search has an interactive query field and a debounced YouTube video catalog search that can enqueue a result;
-Library, Settings and Now Playing still await their native services and widgets.
+Library displays recent local history with Recent/A-Z sorting; Settings and Now Playing still await their native
+services and widgets.
 
 `--home --screenshot <dir>` renders one frame per route to `<dir>/<route>.png`; `--perf` prints cold-start and idle
 footprint. Measured on the development machine (3 consecutive runs, isolated `OMNITUNE_DATA_DIR`):
@@ -221,6 +222,19 @@ visually inspected; three `--perf` runs measured HWND **77.0-80.3 ms**, working 
 **43.7-43.8 MB**, EXE **5.47 MB**. The Search screenshot does not contain live results, and the UI test covers queue
 selection state without driving an interactive Win32 session. Search uses YouTube’s video endpoint; a dedicated Music
 browse/search surface and thumbnail art remain future work.
+
+### Slice 2F (Library history)
+
+The Library route reads the existing v0.2.1 `history.json` through `HistoryStore`, shows recent track/artist/album
+records and toggles between newest-first and A-Z order. The app only reads this file for the view. An isolated fixture
+with two plays produced the inspected Library screenshot. `ui_shell_test` covers the sort-toggle hit target; existing
+`history_test` covers the persisted record shape. The route does not yet provide playlist management, full library
+sorting, or playback actions.
+
+Verified Slice 2F gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **25/25 PASS**;
+`--test-stream` exit 0; parity **84/84 PASS**; the Library screenshot with isolated history data was captured and
+visually inspected; three `--perf` runs measured HWND **77.1-80.3 ms**, working set **51.1-51.4 MB**, private bytes
+**43.2-43.5 MB**, EXE **5.51 MB**.
 
 ## Slice 1 (audio & DSP) progress
 

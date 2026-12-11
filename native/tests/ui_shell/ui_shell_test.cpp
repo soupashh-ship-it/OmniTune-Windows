@@ -57,6 +57,19 @@ void testYouTubeSearchResultCanBeQueued() {
     EXPECT(!state.searchFocused);
 }
 
+void testLibraryRecentSortToggle() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Library;
+    state.libraryHistory.push_back({L"Track B", L"Artist", L"Album"});
+    EXPECT(!state.librarySortByName);
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.librarySortByName);
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!state.librarySortByName);
+}
+
 void testShiftEnterQueuesFirstSearchResult() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Search;
@@ -111,6 +124,7 @@ int main() {
     testSearchKeyboardFlow();
     testYouTubeSearchResultCanBeQueued();
     testShiftEnterQueuesFirstSearchResult();
+    testLibraryRecentSortToggle();
     testDownloadsQueueControls();
     return ottest::report("ui_shell_test");
 }

@@ -34,6 +34,14 @@ struct SearchResultRowState {
     friend bool operator==(const SearchResultRowState&, const SearchResultRowState&) = default;
 };
 
+struct LibraryHistoryRowState {
+    std::wstring track;
+    std::wstring artist;
+    std::wstring album;
+
+    friend bool operator==(const LibraryHistoryRowState&, const LibraryHistoryRowState&) = default;
+};
+
 struct ShellState {
     ot::gfx::Theme theme;
     Route route = Route::Home;
@@ -45,6 +53,8 @@ struct ShellState {
     std::wstring downloadInputError;
     std::vector<DownloadRowState> downloads;
     std::vector<SearchResultRowState> searchResults;
+    std::vector<LibraryHistoryRowState> libraryHistory;
+    bool librarySortByName = false;
     bool searchFocused = false;
     bool searchInProgress = false;
     bool youtubeUrlFocused = false;

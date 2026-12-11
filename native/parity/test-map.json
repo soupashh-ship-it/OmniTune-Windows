@@ -138,7 +138,7 @@
     },
     {
       "ctest": "ui_shell_test",
-      "asserts": "sidebar routes activate by pointer; Ctrl+K opens Search; text, backspace and Escape update query/focus; Search results expose Queue hit target and Shift+Enter queues the first result; Downloads route exposes YouTube-link focus/Enter/Queue, local add-file and per-row cancel actions; stream_test verifies raw ID and common URL normalization; transcoder_test verifies background remote-source handoff and output workflow",
+      "asserts": "sidebar routes activate by pointer; Ctrl+K opens Search; text, backspace and Escape update query/focus; Search results expose Queue hit target and Shift+Enter queues the first result; Library has a Recent/A-Z sort toggle; Downloads route exposes YouTube-link focus/Enter/Queue, local add-file and per-row cancel actions; stream_test verifies raw ID and common URL normalization; transcoder_test verifies background remote-source handoff and output workflow",
       "phase": 2,
       "status": "implemented"
     }
