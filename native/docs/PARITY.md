@@ -322,7 +322,10 @@ pending.
 
 `LiveRadioStream` now provides safe playlist URL resolution for PLS/M3U/ASX and HLS master/media playlists, AES-128
 segment decryption and polling, ADTS frame parsing, Ogg page CRC validation, split-boundary ICY audio/title demux, and
-raw HTTP Shoutcast sockets. `RadioByteStream` provides a bounded, non-seekable handoff into the engine. Ogg/Opus uses
+raw HTTP Shoutcast sockets. `RadioByteStream` provides a bounded, non-seekable handoff into the engine. `RadioPlayback`
+routes `.m3u8` URLs through guarded WinHTTP fetches, polls live playlists, and passes init/decrypted media bytes into
+the engine; raw ADTS AAC HLS media is covered by a two-segment fixture test, while fMP4 is routed to Media Foundation.
+Ogg/Opus uses
 libopusfile and Ogg Vorbis uses libvorbisfile callbacks; detected MP3 streams use a Media Foundation reader over a
 bounded replay-window `IStream` adapter, and ADTS AAC-LC/HE-AAC v1 is demuxed frame by frame into the Windows AAC
 decoder MFT. The HE-AAC fixture verifies the MFT's implicit SBR output at 44.1 kHz from 22.05 kHz ADTS headers.
@@ -399,3 +402,12 @@ set **47.8-48.0 MB**, private bytes **43.6-44.0 MB**, and EXE **5.24 MB**. The c
 audible PCM from a live byte pipe. The fixture is provided for testing by [99helpers](https://99helpers.com/file-types/aac)
 and has SHA-256 `4CE250C3F51E8BF748885ABA6A8AB9BA4783048D3791795A9D57B6604B890FBE`. HE-AAC v2, public stations, HTTPS,
 and HLS-to-engine playback remain unverified.
+
+Slice 1B HLS AAC playback checkpoint: Release build succeeded; focused `radio_test` and `engine_test` passed; full CTest
+**24/24 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **71.0-77.8 ms**,
+working set **47.9-48.1 MB**, private bytes **43.7-44.1 MB**, and EXE **5.24 MB**. `RadioPlayback` recognizes `.m3u8`
+URLs, polls HLS through guarded `HttpClient`, and feeds initialization/media segments to the same engine byte pipe.
+`engine_test` uses an offline fetcher with two frame-aligned ADTS AAC VOD segments and verifies decoded PCM; `radio_test`
+checks AES-128 decryption, end-list state, and refresh interval separately. The HLS integration test does not perform
+network I/O. Public HTTP/HTTPS station playback and actual Media Foundation fMP4 decoding remain unverified; HLS MPEG-TS
+demux is not implemented.

@@ -140,10 +140,12 @@ void testAesAdtsAndOgg() {
     const std::array<uint8_t, 4> oggPrefix{'O', 'g', 'g', 'S'};
     const std::array<uint8_t, 3> id3Prefix{'I', 'D', '3'};
     const std::array<uint8_t, 2> mp3Sync{0xff, 0xfb};
+    const std::array<uint8_t, 8> fmp4Prefix{0, 0, 0, 16, 'f', 't', 'y', 'p'};
     const std::array<uint8_t, 2> unknown{0x12, 0x34};
     EXPECT(ot::audio::radio::detectAudioFormat(oggPrefix) == ot::audio::radio::LiveAudioFormat::Unknown);
     EXPECT(ot::audio::radio::detectAudioFormat(id3Prefix) == ot::audio::radio::LiveAudioFormat::Mp3);
     EXPECT(ot::audio::radio::detectAudioFormat(mp3Sync) == ot::audio::radio::LiveAudioFormat::Mp3);
+    EXPECT(ot::audio::radio::detectAudioFormat(fmp4Prefix) == ot::audio::radio::LiveAudioFormat::FragmentedMp4);
     EXPECT(ot::audio::radio::detectAudioFormat(unknown) == ot::audio::radio::LiveAudioFormat::Unknown);
 
     std::vector<uint8_t> ogg(27 + 1 + 8, 0);
@@ -182,7 +184,7 @@ void testHlsSession() {
     const std::string media =
         "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:9\n"
         "#EXT-X-KEY:METHOD=AES-128,URI=\"/key.bin\",IV=0x101112131415161718191A1B1C1D1E1F\n"
-        "#EXT-X-MAP:URI=\"/init.mp4\"\n#EXTINF:6,\n/segment.ts\n";
+        "#EXT-X-MAP:URI=\"/init.mp4\"\n#EXTINF:6,\n/segment.ts\n#EXT-X-ENDLIST\n";
     std::map<std::string, std::vector<uint8_t>> resources;
     auto bytes = [](std::string_view value) {
         return std::vector<uint8_t>(value.begin(), value.end());
@@ -208,13 +210,17 @@ void testHlsSession() {
         received.emplace_back(initialization, std::vector<uint8_t>(data.begin(), data.end()));
         return true;
     };
+    EXPECT(ot::audio::radio::parsePlaylist("https://1.1.1.1/media.m3u8", "application/vnd.apple.mpegurl", media).endList);
     EXPECT(session.poll("https://1.1.1.1/master.m3u8", fetch, onChunk, &error));
+    EXPECT(session.endList());
     EXPECT_EQ(received.size(), static_cast<size_t>(2));
     EXPECT(received.size() > 0 && received[0].first);
     EXPECT(received.size() > 1 && !received[1].first);
     EXPECT(received.size() > 1 && std::string(received[1].second.begin(), received[1].second.end()) == plain);
     EXPECT(session.poll("https://1.1.1.1/master.m3u8", fetch, onChunk, &error));
     EXPECT_EQ(received.size(), static_cast<size_t>(2)); // sequence+URL dedup on playlist refresh
+    EXPECT(session.endList());
+    EXPECT_EQ(session.refreshIntervalMs(), 3000);
 }
 
 void testIcyAndRedirectSafety() {

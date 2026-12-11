@@ -16,7 +16,7 @@
 namespace ot::audio::radio {
 
 enum class PlaylistKind { DirectStream, Pls, M3u, HlsMaster, HlsMedia, Asx };
-enum class LiveAudioFormat { Unknown, OggOpus, OggVorbis, Mp3, AacAdts };
+enum class LiveAudioFormat { Unknown, OggOpus, OggVorbis, Mp3, AacAdts, FragmentedMp4 };
 
 struct HlsSegment {
     std::string url;
@@ -116,12 +116,16 @@ public:
     // guarded HttpClient so every HTTP redirect is revalidated before connecting.
     bool poll(std::string_view playlistUrl, const FetchBytes& fetch, const ChunkCallback& onChunk,
               std::string* error = nullptr);
+    bool endList() const { return _endList; }
+    int refreshIntervalMs() const { return _refreshIntervalMs; }
 
 private:
     std::vector<std::string> seenSegments_;
     std::string keyUrl_;
     std::vector<uint8_t> key_;
     std::string mapUrl_;
+    int _refreshIntervalMs = 3000;
+    bool _endList = false;
 };
 
 // Raw HTTP Shoutcast/ICY fallback. Audio and title callbacks run on the calling thread until the stream

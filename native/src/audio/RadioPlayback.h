@@ -3,6 +3,7 @@
 #include "audio/LiveRadioStream.h"
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -14,9 +15,8 @@ class AudioEngine;
 
 namespace ot::audio::radio {
 
-// Owns a raw HTTP Shoutcast/ICY reader and routes stripped Ogg/Opus, Ogg Vorbis, MP3, or ADTS AAC bytes into AudioEngine.
-// Ogg uses opusfile/vorbisfile; MP3 uses Media Foundation's byte-stream reader; ADTS AAC uses the AAC decoder MFT.
-// HTTPS and HLS segment playback are separate paths.
+// Owns raw HTTP Shoutcast/ICY and HLS readers and routes Ogg, MP3, ADTS AAC, or fragmented MP4 into AudioEngine.
+// Ogg uses opusfile/vorbisfile; MP3/AAC/fMP4 use Media Foundation decoders; HLS fetches use guarded HttpClient.
 class RadioPlayback {
 public:
     RadioPlayback() = default;
@@ -26,11 +26,19 @@ public:
 
     bool start(AudioEngine& engine, std::string stationUrl, IcyDemuxer::TitleCallback onTitle = {},
                std::string* error = nullptr);
+    // Starts an HLS playlist using an injected fetcher (production uses guarded HttpClient; tests can stay offline).
+    bool startHls(AudioEngine& engine, std::string playlistUrl, HlsSession::FetchBytes fetch,
+                  IcyDemuxer::TitleCallback onTitle = {}, std::string* error = nullptr);
     void stop();
     bool active() const { return _active.load(std::memory_order_relaxed); }
     std::string lastError() const;
 
 private:
+    using FeedSource = std::function<bool(const std::shared_ptr<RadioByteStream>&, std::atomic<bool>&,
+                                          const IcyDemuxer::TitleCallback&, std::string&)>;
+    bool startWithFeed(AudioEngine& engine, std::string stationUrl, IcyDemuxer::TitleCallback onTitle,
+                       FeedSource feed, std::string* error);
+
     std::shared_ptr<RadioByteStream> _stream;
     AudioEngine* _engine = nullptr; // non-owning; the engine must outlive this playback owner
     std::thread _networkThread;

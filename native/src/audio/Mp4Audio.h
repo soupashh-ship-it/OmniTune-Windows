@@ -36,7 +36,7 @@ public:
 
     bool open(const std::filesystem::path& file, std::string* error = nullptr,
               uint32_t outputSampleRate = 48000, uint32_t outputChannels = 2);
-    // Opens a non-seekable MP3/ADTS stream through Media Foundation. The byte source may block between reads.
+    // Opens a non-seekable MP3, AAC, or fragmented MP4 byte source through Media Foundation. Reads may block.
     bool openRadioStream(std::shared_ptr<radio::RadioByteStream> stream, std::string* error = nullptr,
                          uint32_t outputSampleRate = 48000, uint32_t outputChannels = 2);
     // Interleaved float frames in the requested format; returns what it could produce (0 at the end).

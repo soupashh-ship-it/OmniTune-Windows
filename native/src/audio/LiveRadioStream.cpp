@@ -660,6 +660,8 @@ std::vector<AdtsFrame> parseAdtsFrames(std::span<const uint8_t> bytes) {
 }
 
 LiveAudioFormat detectAudioFormat(std::span<const uint8_t> prefix) {
+    if (prefix.size() >= 8 && std::memcmp(prefix.data() + 4, "ftyp", 4) == 0)
+        return LiveAudioFormat::FragmentedMp4;
     if (prefix.size() >= 4 && prefix[0] == 'O' && prefix[1] == 'g' && prefix[2] == 'g' && prefix[3] == 'S') {
         if (prefix.size() < 27) return LiveAudioFormat::Unknown;
         const size_t segmentCount = prefix[26];
@@ -873,6 +875,8 @@ bool HlsSession::poll(std::string_view playlistUrl, const FetchBytes& fetch, con
             std::string_view(reinterpret_cast<const char*>(playlistBytes->data()), playlistBytes->size()));
     }
     if (playlist.kind != PlaylistKind::HlsMedia) return fail("URL did not return an HLS media playlist");
+    _endList = playlist.endList;
+    _refreshIntervalMs = std::clamp(playlist.targetDurationSeconds, 1, 60) * 500;
 
     for (const HlsSegment& segment : playlist.segments) {
         const std::string identity = std::to_string(segment.sequence) + "|" + segment.url;

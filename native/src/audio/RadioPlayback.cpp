@@ -1,29 +1,114 @@
 #include "audio/RadioPlayback.h"
 
 #include "audio/AudioEngine.h"
+#include "core/Http.h"
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace ot::audio::radio {
+
+namespace {
+
+bool isHlsPlaylistUrl(std::string_view url) {
+    const size_t suffixEnd = url.find_first_of("?#");
+    const std::string_view path = url.substr(0, suffixEnd);
+    constexpr std::string_view suffix = ".m3u8";
+    if (path.size() < suffix.size()) return false;
+    for (size_t i = 0; i < suffix.size(); ++i) {
+        const auto ch = static_cast<unsigned char>(path[path.size() - suffix.size() + i]);
+        if (static_cast<char>(std::tolower(ch)) != suffix[i]) return false;
+    }
+    return true;
+}
+
+std::optional<std::vector<uint8_t>> fetchHttpBytes(std::string_view url, std::string& error) {
+    const core::HttpResponse response = core::HttpClient::get().get(url);
+    if (!response.ok()) {
+        error = response.error.empty() ? "HLS HTTP request returned status " + std::to_string(response.status)
+                                       : response.error;
+        return std::nullopt;
+    }
+    return std::vector<uint8_t>(response.body.begin(), response.body.end());
+}
+
+} // namespace
 
 RadioPlayback::~RadioPlayback() { stop(); }
 
 bool RadioPlayback::start(AudioEngine& engine, std::string stationUrl, IcyDemuxer::TitleCallback onTitle,
                           std::string* error) {
-    std::string reason;
-    if (!validateStationUrl(stationUrl, &reason)) {
-        if (error) *error = "station URL blocked: " + reason;
-        return false;
-    }
+    if (isHlsPlaylistUrl(stationUrl))
+        return startHls(engine, std::move(stationUrl), &fetchHttpBytes, std::move(onTitle), error);
     std::string scheme = stationUrl.substr(0, stationUrl.find(':'));
     std::transform(scheme.begin(), scheme.end(), scheme.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
     if (scheme != "http") {
         if (error) *error = "raw Shoutcast playback currently requires HTTP";
+        return false;
+    }
+
+    const std::string sourceUrl = stationUrl;
+    FeedSource feed = [url = std::move(stationUrl)](const std::shared_ptr<RadioByteStream>& stream,
+                                                    std::atomic<bool>& stop,
+                                                    const IcyDemuxer::TitleCallback& title,
+                                                    std::string& networkError) {
+        return readRawShoutcastTcp(
+            url, stop,
+            [&](std::span<const uint8_t> bytes) {
+                if (!stream->push(bytes)) stop.store(true, std::memory_order_relaxed);
+            },
+            [&](std::string_view value) {
+                if (!title) return;
+                try {
+                    title(value);
+                } catch (...) {
+                    // A UI observer cannot unwind through the socket reader thread.
+                }
+            },
+            &networkError);
+    };
+    return startWithFeed(engine, sourceUrl, std::move(onTitle), std::move(feed), error);
+}
+
+bool RadioPlayback::startHls(AudioEngine& engine, std::string playlistUrl, HlsSession::FetchBytes fetch,
+                             IcyDemuxer::TitleCallback onTitle, std::string* error) {
+    if (!fetch) {
+        if (error) *error = "HLS playback requires a fetch callback";
+        return false;
+    }
+    const std::string sourceUrl = playlistUrl;
+    FeedSource feed = [playlistUrl = std::move(playlistUrl), fetch = std::move(fetch)](
+                          const std::shared_ptr<RadioByteStream>& stream, std::atomic<bool>& stop,
+                          const IcyDemuxer::TitleCallback&, std::string& networkError) {
+        HlsSession session;
+        while (!stop.load(std::memory_order_relaxed)) {
+            const bool polled = session.poll(playlistUrl, fetch,
+                [&](std::string_view, bool, std::span<const uint8_t> bytes) {
+                    return !stop.load(std::memory_order_relaxed) && stream->push(bytes);
+                }, &networkError);
+            if (!polled) return stop.load(std::memory_order_relaxed);
+            if (session.endList()) return true;
+            for (int elapsed = 0; elapsed < session.refreshIntervalMs() && !stop.load(std::memory_order_relaxed);
+                 elapsed += 100) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        }
+        return true;
+    };
+    return startWithFeed(engine, sourceUrl, std::move(onTitle), std::move(feed), error);
+}
+
+bool RadioPlayback::startWithFeed(AudioEngine& engine, std::string stationUrl, IcyDemuxer::TitleCallback onTitle,
+                                  FeedSource feed, std::string* error) {
+    std::string reason;
+    if (!validateStationUrl(stationUrl, &reason)) {
+        if (error) *error = "station URL blocked: " + reason;
         return false;
     }
 
@@ -36,22 +121,9 @@ bool RadioPlayback::start(AudioEngine& engine, std::string stationUrl, IcyDemuxe
         _error.clear();
     }
     _stop.store(false, std::memory_order_relaxed);
-    _networkThread = std::thread([this, stream, stationUrl = std::move(stationUrl), onTitle = std::move(onTitle)] {
+    _networkThread = std::thread([this, stream, onTitle = std::move(onTitle), feed = std::move(feed)] {
         std::string networkError;
-        const bool connected = readRawShoutcastTcp(
-            stationUrl, _stop,
-            [this, stream](std::span<const uint8_t> bytes) {
-                if (!stream->push(bytes)) _stop.store(true, std::memory_order_relaxed);
-            },
-            [onTitle](std::string_view title) {
-                if (!onTitle) return;
-                try {
-                    onTitle(title);
-                } catch (...) {
-                    // A UI observer cannot unwind through the socket reader thread.
-                }
-            },
-            &networkError);
+        const bool connected = feed(stream, _stop, onTitle, networkError);
         stream->finish();
         if (!connected && !_stop.load(std::memory_order_relaxed)) {
             std::lock_guard lock(_mutex);
@@ -63,19 +135,19 @@ bool RadioPlayback::start(AudioEngine& engine, std::string stationUrl, IcyDemuxe
     const std::vector<uint8_t> prefix = stream->peek(512, std::chrono::seconds(10));
     const LiveAudioFormat format = detectAudioFormat(prefix);
     std::string decodeError;
-    const bool opened = format == LiveAudioFormat::OggOpus
-                            ? engine.openLiveOggOpus(stream, &decodeError)
-                            : format == LiveAudioFormat::OggVorbis
-                                  ? engine.openLiveOggVorbis(stream, &decodeError)
-                                  : format == LiveAudioFormat::Mp3
-                                        ? engine.openLiveMediaFoundation(stream, &decodeError)
-                                        : format == LiveAudioFormat::AacAdts
-                                              ? engine.openLiveAdtsAac(stream, &decodeError)
-                                              : false;
+    bool opened = false;
+    switch (format) {
+    case LiveAudioFormat::OggOpus: opened = engine.openLiveOggOpus(stream, &decodeError); break;
+    case LiveAudioFormat::OggVorbis: opened = engine.openLiveOggVorbis(stream, &decodeError); break;
+    case LiveAudioFormat::FragmentedMp4:
+    case LiveAudioFormat::Mp3: opened = engine.openLiveMediaFoundation(stream, &decodeError); break;
+    case LiveAudioFormat::AacAdts: opened = engine.openLiveAdtsAac(stream, &decodeError); break;
+    case LiveAudioFormat::Unknown: break;
+    }
     if (!opened) {
         if (decodeError.empty()) {
             decodeError = prefix.empty() ? "radio stream did not provide audio data"
-                                         : "radio stream format is not Ogg Opus/Vorbis, MP3, or ADTS AAC";
+                                         : "radio stream format is not Ogg Opus/Vorbis, fragmented MP4, MP3, or ADTS AAC";
         }
         _stop.store(true, std::memory_order_relaxed);
         stream->finish();

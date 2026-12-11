@@ -11,6 +11,7 @@
 #include "audio/MixGains.h"
 #include "audio/OggDecode.h"
 #include "audio/PcmRing.h"
+#include "audio/RadioPlayback.h"
 #include "audio/SpeechDsp.h"
 #include "audio/Tempo.h"
 #include "TestHarness.h"
@@ -23,6 +24,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <numbers>
 #include <thread>
 #include <vector>
@@ -491,6 +493,56 @@ void testLiveHeAacEngineInput() {
     EXPECT(stream->finished());
 }
 
+void testHlsRadioPlaybackEngineInput() {
+    const auto file = fixtures() / "tone440.aac";
+    std::ifstream input(file, std::ios::binary);
+    EXPECT(input.good());
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    input.close();
+    const auto frames = ot::audio::radio::parseAdtsFrames(bytes);
+    EXPECT(frames.size() > 8);
+    if (frames.size() <= 8) return;
+    const size_t splitOffset = frames[frames.size() / 2].offset;
+    EXPECT(splitOffset > 0 && splitOffset < bytes.size());
+    if (splitOffset == 0 || splitOffset >= bytes.size()) return;
+
+    const std::string playlistUrl = "https://1.1.1.1/live.m3u8";
+    const std::string playlist =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n"
+        "#EXTINF:2,\npart-0.aac\n#EXTINF:2,\npart-1.aac\n#EXT-X-ENDLIST\n";
+    std::map<std::string, std::vector<uint8_t>> resources;
+    resources[playlistUrl] = std::vector<uint8_t>(playlist.begin(), playlist.end());
+    resources["https://1.1.1.1/part-0.aac"] =
+        std::vector<uint8_t>(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(splitOffset));
+    resources["https://1.1.1.1/part-1.aac"] =
+        std::vector<uint8_t>(bytes.begin() + static_cast<std::ptrdiff_t>(splitOffset), bytes.end());
+    const auto fetch = [&](std::string_view url, std::string& fetchError) -> std::optional<std::vector<uint8_t>> {
+        const auto found = resources.find(std::string(url));
+        if (found == resources.end()) {
+            fetchError = "HLS test resource not found";
+            return std::nullopt;
+        }
+        return found->second;
+    };
+
+    ot::audio::AudioEngine engine;
+    ot::audio::radio::RadioPlayback playback;
+    std::string error;
+    const bool opened = playback.startHls(engine, playlistUrl, fetch, {}, &error);
+    EXPECT(opened);
+    if (!opened) {
+        std::fprintf(stderr, "HLS radio engine open failed: %s\n", error.c_str());
+        playback.stop();
+        return;
+    }
+    engine.setVolume(1.0f);
+    const auto pcm = pull(engine, 24'000, 2);
+    EXPECT(pcm.size() >= 20'000);
+    EXPECT(rmsOf(pcm) > 0.2 && rmsOf(pcm) < 0.45);
+    EXPECT(engine.stats().framesDecoded >= 24'000);
+    playback.stop();
+}
+
 void testDeviceEqHotSwap() {
     const auto file = fixtures() / "tone440.ogg";
     ot::audio::AudioEngine engine;
@@ -746,6 +798,7 @@ int main() {
     testLiveMp3EngineInput();
     testLiveAacEngineInput();
     testLiveHeAacEngineInput();
+    testHlsRadioPlaybackEngineInput();
     testDeviceEqHotSwap();
     testEngineMp4();
     testEngineCrossfade();
