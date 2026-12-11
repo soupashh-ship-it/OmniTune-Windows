@@ -1,5 +1,6 @@
 // OmniTune entry point. Phase 1 is a headless diagnostic host (console subsystem); Phase 2 turns the default path
 // into the Win32 window and keeps these flags scriptable.
+#include "app/SpotifyLoginWindow.h"
 #include "audio/AudioCache.h"
 #include "audio/ProgressiveBuffer.h"
 #include "audio/StreamResolver.h"
@@ -22,6 +23,7 @@
 #include "core/Util.h"
 #include "gfx/Theme.h"
 #include "gfx/Window.h"
+#include "spotify/SpotifyAuth.h"
 #include "ui/Shell.h"
 
 #include <windows.h>
@@ -37,6 +39,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,6 +47,20 @@
 namespace {
 
 namespace fs = std::filesystem;
+
+struct SpotifyAuthCompletion {
+    std::optional<ot::spotify::AccountInfo> account;
+    std::wstring error;
+};
+
+void postSpotifyAuthCompletion(HWND target, ot::spotify::AuthResult result) {
+    auto completion = std::make_unique<SpotifyAuthCompletion>();
+    if (result.ok) completion->account = std::move(result.account);
+    else completion->error = ot::core::toWide(result.error);
+    if (::PostMessageW(target, ot::app::kSpotifyAuthFinishedMessage, 0,
+                       reinterpret_cast<LPARAM>(completion.get())))
+        completion.release();
+}
 
 int printUsage() {
     std::printf(
@@ -548,6 +565,17 @@ int runApp(const LaunchOptions& options) {
     state.downloadsDirectory = downloadsDirectory.empty()
                                    ? ot::core::AppPaths::defaultDownloadsDir().wstring()
                                    : ot::core::toWide(downloadsDirectory);
+    const std::string activeSpotifyAccountId = settings.text("activeSpotifyAccountId");
+    auto activeSpotifyAccount = ot::spotify::SpotifyAuth::loadAccount(activeSpotifyAccountId);
+    if (!activeSpotifyAccount) {
+        const auto savedAccounts = ot::spotify::SpotifyAuth::loadAccounts();
+        if (!savedAccounts.empty()) activeSpotifyAccount = savedAccounts.front();
+    }
+    if (activeSpotifyAccount) {
+        state.spotifyAccountName = ot::core::toWide(activeSpotifyAccount->displayName);
+        if (activeSpotifyAccountId != activeSpotifyAccount->accountId)
+            settings.set("activeSpotifyAccountId", activeSpotifyAccount->accountId);
+    }
     state.eqEnabled = settings.flag("eqEnabled");
     state.eqPreampDb = std::clamp(settings.real("eqPreampDb"), -12.0f, 12.0f);
     state.eqPreset = settings.text("eqPreset");
@@ -624,6 +652,20 @@ int runApp(const LaunchOptions& options) {
     }
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
+        if (message == ot::app::kSpotifyAuthFinishedMessage) {
+            std::unique_ptr<SpotifyAuthCompletion> completion(reinterpret_cast<SpotifyAuthCompletion*>(lparam));
+            state.spotifyLoginBusy = false;
+            if (completion && completion->account) {
+                state.spotifyAccountName = ot::core::toWide(completion->account->displayName);
+                state.spotifyLoginError.clear();
+                settings.set("activeSpotifyAccountId", completion->account->accountId);
+            } else {
+                state.spotifyLoginError = completion && !completion->error.empty()
+                                              ? completion->error
+                                              : L"Spotify sign-in was closed before an account was saved.";
+            }
+            return true;
+        }
         if ((message == WM_SETTINGCHANGE || message == WM_THEMECHANGED) && state.themeMode == 2) {
             applyTheme();
             return true;
@@ -677,6 +719,28 @@ int runApp(const LaunchOptions& options) {
         state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
         state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
         bool handled = ot::ui::handleInput(state, input);
+        if (state.requestSpotifyLogin) {
+            state.requestSpotifyLogin = false;
+            state.spotifyLoginBusy = true;
+            state.spotifyLoginError.clear();
+            const fs::path profileDirectory = ot::core::AppPaths::get().accounts /
+                (L"wv_" + std::to_wstring(::GetCurrentProcessId()) + L"_" + std::to_wstring(::GetTickCount64()));
+            const HWND parent = window.hwnd();
+            ot::app::SpotifyLoginWindow::open(parent, profileDirectory.wstring(), [parent](std::string cookie) {
+                if (cookie.empty()) {
+                    postSpotifyAuthCompletion(parent, {false, {}, "Spotify sign-in was canceled or WebView2 could not start."});
+                    return;
+                }
+                try {
+                    std::thread([parent, cookie = std::move(cookie)]() mutable {
+                        postSpotifyAuthCompletion(parent, ot::spotify::SpotifyAuth::authenticate(cookie));
+                    }).detach();
+                } catch (...) {
+                    postSpotifyAuthCompletion(parent, {false, {}, "Could not start Spotify account validation."});
+                }
+            });
+            handled = true;
+        }
         if (!state.requestPlaybackPath.empty()) {
             if (playback) {
                 std::string playbackError;

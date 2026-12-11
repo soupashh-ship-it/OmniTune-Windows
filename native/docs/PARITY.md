@@ -159,8 +159,9 @@ accent text contrast.
 Verified Slice 2A gate: Release build succeeded; full CTest **23/23 PASS**; `--test-stream` exit 0; parity
 **84/84 PASS**; screenshots for all five existing routes captured and visually inspected; three `--perf` runs
 measured HWND **72.5-77.9 ms**, working set **43.9-44.2 MB**, private bytes **42.1-42.5 MB**, EXE **5.22 MB**.
-The screenshots still show the existing route placeholders outside Home; interactive page widgets, WebView2 auth,
-and the full UI engine remain later Phase 2 work.
+The screenshots still show the existing route placeholders outside Home; interactive page widgets and the full UI
+engine remain later Phase 2 work. The Spotify WebView2 sign-in foundation is documented under Slice 2M; live account
+authentication is not covered by the headless tests.
 
 ### Slice 2B (shell input)
 
@@ -322,6 +323,26 @@ Slice 2L gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; fu
 isolated `--test-stream` exit 0; parity **84/84 PASS**; dark and light Settings screenshots were captured and visually
 inspected. After the System-theme broadcast refresh change, three `--perf` runs measured HWND **81.4-88.7 ms**,
 working set **46.8-46.9 MB**, private bytes **43.4-43.9 MB**, and EXE **5.55 MB**.
+
+### Slice 2M (Spotify WebView2 sign-in)
+
+Settings now starts a Spotify sign-in window backed by the pinned WebView2 SDK's static loader. The window runs on a
+dedicated COM STA with a per-attempt temporary browser profile, reads only the `sp_dc` cookie for
+`https://open.spotify.com`, then closes and removes that profile. Native auth generates the v0.2.1 Web Player TOTP,
+validates the resulting bearer token with `/v1/me`, and only then writes the camelCase account document into the
+existing DPAPI-protected `accounts/<id>/spotify.dat` path. Startup restores the configured account or falls back to
+the first saved account, and legacy `accounts/*.spdat` records are migrated to per-account files. The loader is linked
+statically (`OmniTune.exe` has no `WebView2Loader.dll` import); the Evergreen WebView2 Runtime is still required.
+
+`spotify_auth_test` checks Base32 decoding, an RFC TOTP vector, and the v0.2.1 account JSON shape. `ui_shell_test`
+covers the Settings request and busy-state hit target. Neither test opens WebView2 or exercises Spotify network
+requests, cookie capture, DPAPI migration, or a live account sign-in; no Spotify credentials were entered during this
+checkpoint.
+
+Slice 2M gate: Release build succeeded; full CTest **26/26 PASS**; isolated `--test-stream` exited 0; parity
+**84/84 PASS**; the Settings screenshot was captured and visually inspected; the PE import table contains no
+`WebView2Loader.dll` dependency. Three `--perf` runs measured HWND **79.2-83.7 ms**, working set **46.9-47.1 MB**,
+private bytes **43.5-43.8 MB**, and EXE **5.68 MB**.
 
 ## Slice 1 (audio & DSP) progress
 

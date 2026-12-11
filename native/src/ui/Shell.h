@@ -75,6 +75,8 @@ struct ShellState {
     std::wstring outputDeviceId;
     std::wstring outputDeviceName;
     std::wstring downloadsDirectory;
+    std::wstring spotifyAccountName;
+    std::wstring spotifyLoginError;
     bool librarySortByName = false;
     bool searchFocused = false;
     bool searchInProgress = false;
@@ -97,6 +99,8 @@ struct ShellState {
     bool requestAudioSettingsChange = false;
     bool requestChooseDownloadsDirectory = false;
     bool requestThemeChange = false;
+    bool spotifyLoginBusy = false;
+    bool requestSpotifyLogin = false;
     bool eqEnabled = false;
     float eqPreampDb = 0.0f;
     std::array<float, 10> eqGainsDb{};

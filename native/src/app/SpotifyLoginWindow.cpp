@@ -1,0 +1,298 @@
+#include "app/SpotifyLoginWindow.h"
+
+#include <windows.h>
+#include <wrl.h>
+// <wrl.h> must precede <WebView2.h>.
+#include <WebView2.h>
+#include <WebView2EnvironmentOptions.h>
+
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <thread>
+#include <utility>
+
+namespace ot::app {
+namespace {
+
+using Microsoft::WRL::Callback;
+using Microsoft::WRL::ComPtr;
+
+constexpr wchar_t kClassName[] = L"OmniTune.SpotifyLoginWindow";
+constexpr wchar_t kStartUrl[] = L"https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
+constexpr wchar_t kCookieUrl[] = L"https://open.spotify.com";
+constexpr UINT kCloseAfterCapture = WM_APP + 0x61;
+
+std::string takeUtf8(LPWSTR text) {
+    if (!text) return {};
+    const int length = ::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, nullptr, 0, nullptr, nullptr);
+    std::string result;
+    if (length > 0) {
+        result.resize(static_cast<size_t>(length));
+        ::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, result.data(), length, nullptr, nullptr);
+        if (!result.empty() && result.back() == '\0') result.pop_back();
+    }
+    ::CoTaskMemFree(text);
+    return result;
+}
+
+class Impl : public std::enable_shared_from_this<Impl> {
+public:
+    Impl(HWND parent, std::wstring userDataDirectory, std::function<void(std::string)> onComplete)
+        : parent_(parent), userDataDirectory_(std::move(userDataDirectory)), onComplete_(std::move(onComplete)) {}
+
+    static void open(HWND parent, std::wstring userDataDirectory, std::function<void(std::string)> onComplete) {
+        std::shared_ptr<Impl> self;
+        const auto fallback = onComplete;
+        try {
+            self = std::make_shared<Impl>(parent, std::move(userDataDirectory), std::move(onComplete));
+            std::thread([self] { self->run(); }).detach();
+        } catch (...) {
+            if (fallback) fallback({});
+        }
+    }
+
+private:
+    void run() {
+        const HRESULT apartment = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        if (FAILED(apartment)) {
+            closeAndComplete({});
+            return;
+        }
+        const HRESULT initResult = ::CoInitializeSecurity(nullptr, -1, nullptr, nullptr, RPC_C_AUTHN_LEVEL_DEFAULT,
+                                                           RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE, nullptr);
+        (void)initResult; // S_FALSE/RPC_E_TOO_LATE are normal when another COM client initialized security first.
+        if (createWindow()) {
+            MSG message{};
+            while (::GetMessageW(&message, nullptr, 0, 0) > 0) {
+                ::TranslateMessage(&message);
+                ::DispatchMessageW(&message);
+            }
+        } else {
+            closeAndComplete({});
+        }
+        ::CoUninitialize();
+    }
+
+    bool createWindow() {
+        static const ATOM atom = [] {
+            WNDCLASSEXW wc{sizeof(wc)};
+            wc.lpfnWndProc = &Impl::windowProc;
+            wc.hInstance = ::GetModuleHandleW(nullptr);
+            wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+            wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+            wc.lpszClassName = kClassName;
+            wc.hIcon = ::LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
+            return ::RegisterClassExW(&wc);
+        }();
+        if (!atom && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+
+        RECT anchor{};
+        if (!parent_ || !::GetWindowRect(parent_, &anchor)) ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &anchor, 0);
+        RECT bounds{0, 0, 560, 780};
+        constexpr DWORD style = WS_OVERLAPPEDWINDOW;
+        ::AdjustWindowRectEx(&bounds, style, FALSE, 0);
+        const int width = bounds.right - bounds.left;
+        const int height = bounds.bottom - bounds.top;
+        const int x = anchor.left + ((anchor.right - anchor.left) - width) / 2;
+        const int y = anchor.top + ((anchor.bottom - anchor.top) - height) / 2;
+        hwnd_ = ::CreateWindowExW(WS_EX_DLGMODALFRAME, kClassName, L"Connect to Spotify", style, x, y, width, height,
+                                  parent_, nullptr, ::GetModuleHandleW(nullptr), this);
+        if (!hwnd_) return false;
+
+        std::error_code ec;
+        std::filesystem::create_directories(userDataDirectory_, ec);
+        if (parent_) ::EnableWindow(parent_, FALSE);
+        ::ShowWindow(hwnd_, SW_SHOWNORMAL);
+        ::UpdateWindow(hwnd_);
+        createWebView();
+        return true;
+    }
+
+    void createWebView() {
+        ComPtr<CoreWebView2EnvironmentOptions> options;
+        const auto self = shared_from_this();
+        const HRESULT hr = ::CreateCoreWebView2EnvironmentWithOptions(
+            nullptr, userDataDirectory_.c_str(), options.Get(),
+            Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+                [self](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {
+                    if (FAILED(result) || !environment) {
+                        self->finish({});
+                        return S_OK;
+                    }
+                    self->environment_ = environment;
+                    const HRESULT createResult = environment->CreateCoreWebView2Controller(
+                        self->hwnd_, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                                         [self](HRESULT controllerResult,
+                                                ICoreWebView2Controller* controller) -> HRESULT {
+                                             return self->onController(controllerResult, controller);
+                                         })
+                                         .Get());
+                    if (FAILED(createResult)) self->finish({});
+                    return S_OK;
+                })
+                .Get());
+        if (FAILED(hr)) finish({});
+    }
+
+    HRESULT onController(HRESULT result, ICoreWebView2Controller* controller) {
+        if (FAILED(result) || !controller) {
+            finish({});
+            return S_OK;
+        }
+        controller_ = controller;
+        resizeWebView();
+        if (FAILED(controller_->get_CoreWebView2(&webview_)) || !webview_) {
+            finish({});
+            return S_OK;
+        }
+
+        const auto self = shared_from_this();
+        HRESULT addResult = webview_->add_NavigationCompleted(
+            Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                [self](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
+                    self->pollCookie();
+                    return S_OK;
+                })
+                .Get(),
+            &navigationToken_);
+        if (FAILED(addResult)) {
+            finish({});
+            return S_OK;
+        }
+        addResult = webview_->add_NewWindowRequested(
+            Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                [self](ICoreWebView2* sender, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                    LPWSTR uri = nullptr;
+                    args->get_Uri(&uri);
+                    args->put_Handled(TRUE);
+                    if (uri && *uri) sender->Navigate(uri);
+                    if (uri) ::CoTaskMemFree(uri);
+                    return S_OK;
+                })
+                .Get(),
+            &newWindowToken_);
+        if (FAILED(addResult)) {
+            finish({});
+            return S_OK;
+        }
+        webview_->Navigate(kStartUrl);
+        return S_OK;
+    }
+
+    void pollCookie() {
+        ComPtr<ICoreWebView2_2> webview2;
+        if (FAILED(webview_.As(&webview2)) || !webview2) return;
+        ComPtr<ICoreWebView2CookieManager> manager;
+        if (FAILED(webview2->get_CookieManager(&manager)) || !manager) return;
+        const auto self = shared_from_this();
+        manager->GetCookies(kCookieUrl,
+                            Callback<ICoreWebView2GetCookiesCompletedHandler>(
+                                [self](HRESULT result, ICoreWebView2CookieList* cookies) -> HRESULT {
+                                    if (FAILED(result) || !cookies || self->finished_) return S_OK;
+                                    UINT count = 0;
+                                    cookies->get_Count(&count);
+                                    for (UINT i = 0; i < count; ++i) {
+                                        ComPtr<ICoreWebView2Cookie> cookie;
+                                        if (FAILED(cookies->GetValueAtIndex(i, &cookie)) || !cookie) continue;
+                                        LPWSTR name = nullptr;
+                                        cookie->get_Name(&name);
+                                        const std::string cookieName = takeUtf8(name);
+                                        if (cookieName != "sp_dc") continue;
+                                        LPWSTR value = nullptr;
+                                        cookie->get_Value(&value);
+                                        std::string cookieValue = takeUtf8(value);
+                                        if (!cookieValue.empty()) self->finish(std::move(cookieValue));
+                                        break;
+                                    }
+                                    return S_OK;
+                                })
+                                .Get());
+    }
+
+    void resizeWebView() {
+        if (!controller_ || !hwnd_) return;
+        RECT bounds{};
+        ::GetClientRect(hwnd_, &bounds);
+        controller_->put_Bounds(bounds);
+    }
+
+    void finish(std::string cookie) {
+        if (finished_) return;
+        finished_ = true;
+        cookie_ = std::move(cookie);
+        if (hwnd_) {
+            ::PostMessageW(hwnd_, kCloseAfterCapture, 0, 0);
+        } else {
+            closeAndComplete({});
+        }
+    }
+
+    void closeAndComplete(std::string cookie) {
+        if (navigationToken_.value && webview_) webview_->remove_NavigationCompleted(navigationToken_);
+        if (newWindowToken_.value && webview_) webview_->remove_NewWindowRequested(newWindowToken_);
+        if (controller_) controller_->Close();
+        controller_.Reset();
+        webview_.Reset();
+        environment_.Reset();
+        if (hwnd_) {
+            HWND closing = hwnd_;
+            hwnd_ = nullptr;
+            ::SetWindowLongPtrW(closing, GWLP_USERDATA, 0);
+            ::DestroyWindow(closing);
+        }
+        if (parent_) {
+            ::EnableWindow(parent_, TRUE);
+            ::SetForegroundWindow(parent_);
+        }
+        std::error_code ec;
+        std::filesystem::remove_all(userDataDirectory_, ec);
+        auto callback = std::move(onComplete_);
+        if (callback) callback(std::move(cookie));
+        ::PostQuitMessage(0);
+    }
+
+    static LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+        if (message == WM_NCCREATE) {
+            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+            ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        }
+        auto* self = reinterpret_cast<Impl*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (self) {
+            if (message == WM_SIZE) {
+                self->resizeWebView();
+                return 0;
+            }
+            if (message == WM_CLOSE) {
+                self->finish({});
+                return 0;
+            }
+            if (message == kCloseAfterCapture) {
+                self->closeAndComplete(std::move(self->cookie_));
+                return 0;
+            }
+        }
+        return ::DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+
+    HWND parent_ = nullptr;
+    HWND hwnd_ = nullptr;
+    std::wstring userDataDirectory_;
+    std::function<void(std::string)> onComplete_;
+    ComPtr<ICoreWebView2Environment> environment_;
+    ComPtr<ICoreWebView2Controller> controller_;
+    ComPtr<ICoreWebView2> webview_;
+    EventRegistrationToken navigationToken_{};
+    EventRegistrationToken newWindowToken_{};
+    std::string cookie_;
+    bool finished_ = false;
+};
+
+} // namespace
+
+void SpotifyLoginWindow::open(HWND parent, std::wstring userDataDirectory,
+                              std::function<void(std::string)> onComplete) {
+    Impl::open(parent, std::move(userDataDirectory), std::move(onComplete));
+}
+
+} // namespace ot::app

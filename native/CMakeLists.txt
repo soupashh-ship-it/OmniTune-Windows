@@ -13,6 +13,7 @@ endif()
 
 enable_language(RC)
 include(cmake/Assets.cmake)
+include(cmake/WebView2.cmake)
 
 # ---- Common compile settings (mirrors ShadeTube 0.14.5) ---------------------------------------
 add_library(ot_options INTERFACE)
@@ -45,6 +46,7 @@ add_subdirectory(external/libvorbis EXCLUDE_FROM_ALL)
 # ---- Modules ------------------------------------------------------------------------------------
 add_subdirectory(src/core)
 add_subdirectory(src/audio)
+add_subdirectory(src/spotify)
 add_subdirectory(src/gfx)
 add_subdirectory(src/ui)
 add_subdirectory(src/app)

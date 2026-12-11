@@ -191,6 +191,10 @@ Rect settingsThemeButtonRect(const Rect& content) {
     return {content.right - 360.0f, content.top + 26.0f, content.right - 190.0f, content.top + 72.0f};
 }
 
+Rect settingsSpotifyButtonRect(const Rect& content) {
+    return {content.right - 550.0f, content.top + 26.0f, content.right - 380.0f, content.top + 72.0f};
+}
+
 Rect equalizerEnabledButtonRect(const Rect& content) {
     return {content.right - 170.0f, content.top + 102.0f, content.right - 24.0f, content.top + 144.0f};
 }
@@ -470,6 +474,14 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
 void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Settings", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect spotifyButton = settingsSpotifyButtonRect(content);
+    r.fillRect(spotifyButton, s.spotifyLoginBusy ? s.theme.accent : s.theme.bgRaised, 8.0f);
+    const std::wstring spotifyLabel = s.spotifyLoginBusy ? L"Signing in..."
+                                       : s.spotifyAccountName.empty() ? L"Connect Spotify"
+                                                                      : L"Add account";
+    r.drawText(spotifyLabel, {spotifyButton.left + 4.0f, spotifyButton.top + 12.0f,
+                                  spotifyButton.right - 4.0f, spotifyButton.bottom - 8.0f},
+               11.5f, s.spotifyLoginBusy ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
     const Rect themeButton = settingsThemeButtonRect(content);
     r.fillRect(themeButton, s.theme.bgRaised, 8.0f);
     r.drawText(themeModeLabel(s.themeMode), {themeButton.left + 4.0f, themeButton.top + 12.0f,
@@ -481,8 +493,16 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                                   equalizerButton.right - 4.0f, equalizerButton.bottom - 8.0f}, 12.0f,
                s.theme.fgSecondary, TextAlign::Center, true);
     r.drawText(L"Manage playback, output and download options.",
-               {content.left, content.top + 84.0f, content.right, content.top + 112.0f}, 14.0f,
+               {content.left, content.top + 84.0f, content.right, content.top + 108.0f}, 14.0f,
                s.theme.fgSecondary);
+    const std::wstring spotifyStatus = !s.spotifyLoginError.empty()
+                                           ? s.spotifyLoginError
+                                           : (!s.spotifyAccountName.empty()
+                                                  ? L"Saved Spotify account: " + s.spotifyAccountName
+                                                  : (s.spotifyLoginBusy ? L"Complete sign-in in the Spotify window." : L""));
+    if (!spotifyStatus.empty())
+        r.drawText(spotifyStatus, {content.left, content.top + 108.0f, content.right, content.top + 130.0f}, 11.0f,
+                   s.spotifyLoginError.empty() ? s.theme.accent : ot::gfx::Color{0.85f, 0.28f, 0.28f, 1.0f});
 
     const Rect bitrateRow{content.left, content.top + 132.0f, content.right, content.top + 218.0f};
     r.fillRect(bitrateRow, s.theme.bgRaised, 10.0f);
@@ -884,6 +904,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
     if (state.route == Route::Settings) {
+        if (settingsSpotifyButtonRect(content).contains(input.x, input.y)) {
+            if (!state.spotifyLoginBusy) state.requestSpotifyLogin = true;
+            return true;
+        }
         if (settingsThemeButtonRect(content).contains(input.x, input.y)) {
             state.themeMode = (std::clamp(state.themeMode, 0, 2) + 1) % 3;
             state.requestThemeChange = true;

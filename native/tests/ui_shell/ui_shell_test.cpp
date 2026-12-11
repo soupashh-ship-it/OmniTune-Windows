@@ -113,6 +113,20 @@ void testThemeModeCycleControl() {
     EXPECT(state.requestThemeChange);
 }
 
+void testSpotifyLoginSettingsControl() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 780.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestSpotifyLogin);
+
+    state.requestSpotifyLogin = false;
+    state.spotifyLoginBusy = true;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 780.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!state.requestSpotifyLogin);
+}
+
 void testPlaybackOutputSettingsControls() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
@@ -268,6 +282,7 @@ int main() {
     testDownloadSettingsControls();
     testDownloadsFolderSettingsControl();
     testThemeModeCycleControl();
+    testSpotifyLoginSettingsControl();
     testPlaybackOutputSettingsControls();
     testEqualizerRouteAndControls();
     testDownloadsQueueControls();
