@@ -132,7 +132,7 @@ void testAesAdtsAndOgg() {
     EXPECT_EQ(frames[0].headerBytes, static_cast<size_t>(7));
     EXPECT_EQ(frames[0].sampleRate, static_cast<uint32_t>(48'000));
     EXPECT_EQ(frames[0].channels, static_cast<uint8_t>(2));
-    EXPECT_EQ(frames[0].audioObjectType, static_cast<uint8_t>(2)); // AAC-LC; HE-AAC has a separate profile path.
+    EXPECT_EQ(frames[0].audioObjectType, static_cast<uint8_t>(2)); // ADTS profile; SBR may be signalled in-band.
     EXPECT_EQ(frames[0].frequencyIndex, static_cast<uint8_t>(3));
     EXPECT_EQ(frames[0].channelConfiguration, static_cast<uint8_t>(2));
     EXPECT_EQ(frames[0].sampleFrames, static_cast<uint16_t>(1024));

@@ -324,7 +324,8 @@ pending.
 segment decryption and polling, ADTS frame parsing, Ogg page CRC validation, split-boundary ICY audio/title demux, and
 raw HTTP Shoutcast sockets. `RadioByteStream` provides a bounded, non-seekable handoff into the engine. Ogg/Opus uses
 libopusfile and Ogg Vorbis uses libvorbisfile callbacks; detected MP3 streams use a Media Foundation reader over a
-bounded replay-window `IStream` adapter, and ADTS AAC is demuxed frame by frame into the Windows AAC decoder MFT.
+bounded replay-window `IStream` adapter, and ADTS AAC-LC/HE-AAC v1 is demuxed frame by frame into the Windows AAC
+decoder MFT. The HE-AAC fixture verifies the MFT's implicit SBR output at 44.1 kHz from 22.05 kHz ADTS headers.
 `RadioPlayback` owns the raw HTTP ICY thread,
 sends title updates, routes those formats, and starts/stops the engine; it validates the station URL before connecting.
 `HttpClient` disables implicit redirects and validates each redirect URL before connecting. `radio_test` exercises
@@ -390,3 +391,11 @@ working set **47.8-47.9 MB**, private bytes **43.5-43.9 MB**, and EXE **5.24 MB*
 and Vorbis from the first completed audio packet. `engine_test` feeds an Ogg Vorbis fixture through the non-seekable
 radio pipe, checks decoded PCM, and confirms engine close wakes the live Vorbis reader. No public station was contacted;
 HE-AAC, HTTPS, and HLS-to-engine playback remain unverified.
+
+Slice 1B live HE-AAC v1 verification gate: Release build succeeded; focused `engine_test` **1/1 PASS**; full CTest
+**24/24 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **68.5-73.4 ms**, working
+set **47.8-48.0 MB**, private bytes **43.6-44.0 MB**, and EXE **5.24 MB**. The committed ADTS fixture has AAC-LC core headers at
+22.05 kHz; Windows Media Foundation reports stereo 44.1 kHz output, and both `LiveAacStream` and `AudioEngine` decode
+audible PCM from a live byte pipe. The fixture is provided for testing by [99helpers](https://99helpers.com/file-types/aac)
+and has SHA-256 `4CE250C3F51E8BF748885ABA6A8AB9BA4783048D3791795A9D57B6604B890FBE`. HE-AAC v2, public stations, HTTPS,
+and HLS-to-engine playback remain unverified.

@@ -6,6 +6,7 @@
 #include "audio/AudioEngine.h"
 #include "audio/AutoMix.h"
 #include "audio/DownloadTranscoder.h"
+#include "audio/LiveAacDecoder.h"
 #include "audio/LiveRadioStream.h"
 #include "audio/MixGains.h"
 #include "audio/OggDecode.h"
@@ -422,6 +423,74 @@ void testLiveAacEngineInput() {
     EXPECT(stream->finished());
 }
 
+void testLiveHeAacEngineInput() {
+    const auto file = fixtures() / "radio-he-aac-v1.aac";
+    std::ifstream input(file, std::ios::binary);
+    EXPECT(input.good());
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    input.close();
+    EXPECT(bytes.size() > 4096);
+    EXPECT(ot::audio::radio::detectAudioFormat(bytes) == ot::audio::radio::LiveAudioFormat::AacAdts);
+    const auto frames = ot::audio::radio::parseAdtsFrames(bytes);
+    EXPECT(!frames.empty());
+    if (frames.empty() || bytes.size() <= 4096) return;
+    EXPECT_EQ(frames.front().audioObjectType, static_cast<uint8_t>(2)); // AAC-LC core; SBR is signalled in-band.
+    EXPECT_EQ(frames.front().sampleRate, static_cast<uint32_t>(22'050));
+    EXPECT_EQ(frames.front().channels, static_cast<uint8_t>(2));
+
+    auto probeStream = std::make_shared<ot::audio::radio::RadioByteStream>();
+    EXPECT(probeStream->push(bytes));
+    probeStream->finish();
+    ot::audio::radio::LiveAacStream decoder;
+    std::string error;
+    const bool decodedFormat = decoder.open(probeStream, &error);
+    EXPECT(decodedFormat);
+    if (!decodedFormat) {
+        std::fprintf(stderr, "HE-AAC decoder open failed: %s\n", error.c_str());
+        return;
+    }
+    EXPECT_EQ(decoder.sampleRate(), static_cast<uint32_t>(44'100));
+    EXPECT_EQ(decoder.channels(), static_cast<uint32_t>(2));
+    std::vector<float> probePcm(24'000 * decoder.channels());
+    const size_t probeFrames = decoder.read(probePcm.data(), 24'000);
+    EXPECT(probeFrames >= 24'000);
+    probePcm.resize(probeFrames * decoder.channels());
+    EXPECT(rmsOf(probePcm) > 0.01 && rmsOf(probePcm) < 0.75);
+
+    auto stream = std::make_shared<ot::audio::radio::RadioByteStream>();
+    std::thread producer([&] {
+        while (!stream->finished()) {
+            for (size_t offset = 0; offset < bytes.size(); offset += 512) {
+                const size_t count = std::min<size_t>(512, bytes.size() - offset);
+                if (!stream->push(std::span<const uint8_t>(bytes).subspan(offset, count))) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+    });
+
+    ot::audio::AudioEngine engine;
+    error.clear();
+    const bool opened = engine.openLiveAdtsAac(stream, &error);
+    EXPECT(opened);
+    if (!opened) {
+        std::fprintf(stderr, "live HE-AAC engine open failed: %s\n", error.c_str());
+        stream->finish();
+        producer.join();
+        engine.close();
+        return;
+    }
+    engine.setVolume(1.0f);
+    engine.play();
+    const auto pcm = pull(engine, 24'000, 2);
+    EXPECT(pcm.size() >= 20'000);
+    EXPECT(rmsOf(pcm) > 0.01 && rmsOf(pcm) < 0.75);
+    EXPECT(engine.stats().framesDecoded >= 24'000);
+    EXPECT(!stream->finished());
+    engine.close();
+    producer.join();
+    EXPECT(stream->finished());
+}
+
 void testDeviceEqHotSwap() {
     const auto file = fixtures() / "tone440.ogg";
     ot::audio::AudioEngine engine;
@@ -676,6 +745,7 @@ int main() {
     testLiveOggVorbisEngineInput();
     testLiveMp3EngineInput();
     testLiveAacEngineInput();
+    testLiveHeAacEngineInput();
     testDeviceEqHotSwap();
     testEngineMp4();
     testEngineCrossfade();
