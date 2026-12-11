@@ -102,6 +102,7 @@ AppPaths::AppPaths() {
     playlistCovers = under(L"playlist-covers");
     ruleSourcesCache = under(L"rule-sources");
     autoeqCache = cache / L"autoeq";
+    autoeqProfiles = under(L"autoeq");
     shell = under(L"shell");
     lyricsFiles = under(L"lyrics");
     lyricsCache = cache / L"lyrics";
@@ -180,7 +181,7 @@ void AppPaths::ensureCreated() const {
     std::error_code ec;
     for (const fs::path* dir : {&base, &cache, &audioCache, &imageCache, &ytmusicCache, &logs, &crashes, &themes,
                                 &playlists, &podcasts, &podcastCache, &accounts, &creditsCache, &songInfoCache,
-                                &playlistCovers, &ruleSourcesCache, &autoeqCache}) {
+                                &playlistCovers, &ruleSourcesCache, &autoeqCache, &autoeqProfiles}) {
         fs::create_directories(*dir, ec);
     }
 }

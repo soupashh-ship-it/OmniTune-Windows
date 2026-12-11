@@ -170,6 +170,35 @@ void testOggDecode() {
     engine.close();
 }
 
+void testDeviceEqHotSwap() {
+    const auto file = fixtures() / "tone440.ogg";
+    ot::audio::AudioEngine engine;
+    std::string error;
+    EXPECT(engine.open(file, &error));
+    engine.setVolume(1.0f);
+    engine.play();
+    const double baseline = rmsOf(pull(engine, 4800, 2));
+    EXPECT(baseline > 0.3 && baseline < 0.4);
+
+    ot::audio::PeqProfile headphones;
+    headphones.enabled = true;
+    headphones.filters = {{ot::audio::PeqType::Peaking, 440.0f, -24.0f, 3.0f}};
+    ot::audio::PeqProfile speakers;
+    speakers.enabled = true;
+    speakers.filters = {{ot::audio::PeqType::HighPass, 80.0f, 0.0f, 0.7071f}};
+    engine.setDeviceEqProfiles({{L"headphones", headphones}, {L"speakers", speakers}});
+
+    engine.setOutputDeviceId(L"headphones");
+    const double headphoneRms = rmsOf(pull(engine, 9600, 2));
+    EXPECT(headphoneRms < baseline * 0.25);
+
+    // Changing the selected output key while the engine runs applies the second device's curve on the next block.
+    engine.setOutputDeviceId(L"speakers");
+    const double speakerRms = rmsOf(pull(engine, 9600, 2));
+    EXPECT(speakerRms > baseline * 0.75);
+    engine.close();
+}
+
 void testEngineMp4() {
     const auto file = fixtures() / "tone440.m4a";
     EXPECT(fs::exists(file));
@@ -313,6 +342,7 @@ int main() {
     testRing();
     testMixGains();
     testOggDecode();
+    testDeviceEqHotSwap();
     testEngineMp4();
     testEngineCrossfade();
     testPreviewDucking();

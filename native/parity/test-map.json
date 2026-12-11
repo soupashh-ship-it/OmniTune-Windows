@@ -101,6 +101,12 @@
       "status": "implemented"
     },
     {
+      "ctest": "autoeq_test",
+      "asserts": "AutoEq index parsing/search, bounded disk cache, exact measurement profile selection, v0.2.1 autoeq.json and settings map, log response curve",
+      "phase": "1B",
+      "status": "implemented"
+    },
+    {
       "ctest": "transcoder_test",
       "asserts": "MF MP3 output, tag preservation, SponsorBlock splice, cache reuse",
       "phase": "1B",

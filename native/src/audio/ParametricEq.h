@@ -50,6 +50,13 @@ Biquad peqCoefficients(const PeqFilter& f, double sampleRate);
 // Magnitude response in dB at `freqHz`: one filter, and all of a profile's filters (the preamp not included).
 double peqFilterResponseDb(const PeqFilter& f, double freqHz, double sampleRate = 48000);
 double peqResponseDb(const PeqProfile& p, double freqHz, double sampleRate = 48000);
+struct PeqResponsePoint {
+    double frequencyHz = 0;
+    double gainDb = 0;
+};
+// Log-spaced samples (including the effective, clipping-safe preamp) from 20 Hz to min(20 kHz, Nyquist).
+std::vector<PeqResponsePoint> peqResponseCurve(const PeqProfile& p, double sampleRate = 48000,
+                                               unsigned pointsPerOctave = 48);
 // The largest value of peqResponseDb over 20 Hz .. 20 kHz (or Nyquist), at least 0.
 double peqPeakDb(const PeqProfile& p, double sampleRate = 48000);
 // The gain applied in front of the filters: the preamp, or lower when preamp + the peak of the response would still be

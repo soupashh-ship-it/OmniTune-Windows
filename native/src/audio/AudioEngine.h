@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -82,6 +83,10 @@ public:
     // 10-band and parametric EQ run on the mixed main output (after speech processing).
     void setEqualizer(const EqSettings& settings);
     void setParametricEq(const PeqProfile& profile);
+    // Called by the output owner after its selected WASAPI device changes. Empty selects the Windows-default profile.
+    void setOutputDeviceId(std::wstring_view deviceId);
+    // Replaces the per-endpoint AutoEq profiles; the currently selected device is applied on the next read.
+    void setDeviceEqProfiles(std::map<std::wstring, PeqProfile> profiles);
 
     size_t read(float* out, size_t frames);   // drains the slots and applies the gain stage
     const Spectrum& spectrum() const { return _spectrum; }
@@ -123,6 +128,9 @@ private:
     ParametricEq _parametric;
     EqSettings _eqSettings;
     PeqProfile _peqProfile;
+    PeqProfile _manualPeqProfile;
+    std::map<std::wstring, PeqProfile> _deviceEqProfiles;
+    std::wstring _outputDeviceId;
     bool _eqDirty = true;
     bool _peqDirty = true;
     SpeechDsp _speech;

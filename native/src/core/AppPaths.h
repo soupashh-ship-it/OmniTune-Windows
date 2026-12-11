@@ -37,6 +37,7 @@ public:
     fs::path playlistCovers;
     fs::path ruleSourcesCache;
     fs::path autoeqCache;
+    fs::path autoeqProfiles;
     fs::path shell;
     fs::path lyricsFiles;
     fs::path lyricsCache;

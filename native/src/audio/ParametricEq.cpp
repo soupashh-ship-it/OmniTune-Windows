@@ -128,6 +128,23 @@ double peqResponseDb(const PeqProfile& p, double freqHz, double sampleRate) {
     return db;
 }
 
+std::vector<PeqResponsePoint> peqResponseCurve(const PeqProfile& p, double sampleRate, unsigned pointsPerOctave) {
+    std::vector<PeqResponsePoint> points;
+    if (!std::isfinite(sampleRate) || sampleRate <= 0 || pointsPerOctave == 0) return points;
+    constexpr double kMinHz = 20.0;
+    const double maxHz = std::min(20000.0, sampleRate * 0.5);
+    if (maxHz < kMinHz) return points;
+    const double step = std::exp2(1.0 / static_cast<double>(pointsPerOctave));
+    const double preampDb = peqGainDb(p, sampleRate);
+    const size_t capacity = static_cast<size_t>(std::ceil(std::log2(maxHz / kMinHz) * pointsPerOctave)) + 1;
+    points.reserve(capacity + 1);
+    for (double hz = kMinHz; hz < maxHz; hz *= step)
+        points.push_back({hz, preampDb + peqResponseDb(p, hz, sampleRate)});
+    if (points.empty() || std::abs(points.back().frequencyHz - maxHz) > 1e-9)
+        points.push_back({maxHz, preampDb + peqResponseDb(p, maxHz, sampleRate)});
+    return points;
+}
+
 double peqPeakDb(const PeqProfile& p, double sampleRate) {
     if (p.filters.empty()) return 0;
     std::vector<Biquad> q;

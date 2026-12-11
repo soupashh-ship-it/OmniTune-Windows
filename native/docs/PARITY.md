@@ -222,7 +222,7 @@ engine seek          OK  2100 ms, 1 seek(s)
 Gate: `ctest` **15/15** (adds `audiofocus_test`, `fmp4index_test`, `mp4_test`), `--test-stream` **exit 0**, parity
 **84/84 PASS**, 3-run `--perf`: HWND 81.2-84.3 ms, working set 41.6-44.2 MB, private 40.7-41.6 MB, EXE 1.48 MB.
 
-### Slice 1B (tempo and BPM cache)
+### Slice 1B (tempo, BPM cache, AutoMix and AutoEq)
 
 `Tempo` ports the ShadeTube onset-envelope/autocorrelation estimator. `analyzeFile` asks Media Foundation for 11,025 Hz
 mono float PCM and analyzes up to 70 seconds from the middle of longer files. `analyzeNow` and `analyzeStreamNow`
@@ -238,7 +238,21 @@ checks tempo compatibility, generates beat-frame anchors for `TimeStretch`, and 
 covers synthetic 120/112 BPM tracks, phrase planning, fade detection, anchors, recovery, and filter/mix output. These
 primitives are ready for the playback scheduler; the current `AudioEngine` still uses its existing plain crossfade API.
 
-Still outstanding in Slice 1B: wiring the AutoMix planner/crossover into `AudioEngine`, the ~8,800-entry AutoEq catalog
-with device hot swap, `DownloadTranscoder` MP3/SponsorBlock/tags, `LiveRadioStream`, and the YouTube
-`TVHTML5_SIMPLY_EMBEDDED_PLAYER` age-gate fallback. C++ `YoutubeExplode` already resolves `signatureCipher` and the
-n-parameter for normal playback.
+AutoEqCatalog parses AutoEq's INDEX.md, ranks word searches with accent folding, refreshes an 8 MiB-bounded weekly
+index cache with stale-cache fallback, and fetches individual profiles into the hashed .txt cache (64 KiB maximum).
+The opt-in live run returned 8,850 entries, found HD 600, downloaded its profile, and hit the cache on the second read.
+It reads and writes the v0.2.1 autoeq.json device-to-profile string map and mirrors that map to settings.json's
+deviceEqProfiles; a selected online measurement stores its exact catalog path so duplicate measurements do not collide.
+Imported Equalizer APO files live under autoeq/. AudioEngine::setDeviceEqProfiles and setOutputDeviceId switch the active
+curve when the output owner changes its selected device. autoeq_test covers index parsing/search, cached catalog use,
+profile selection, log response samples and schema compatibility; engine_test changes profiles during playback and
+measures the output difference. Live retrieval is available through autoeq_test live and is outside normal CTest;
+physical DAC hotplug is not part of the headless tests.
+
+Verified audio checkpoint gate: Release build succeeded; full CTest **18/18 PASS**; `--test-stream` exit 0;
+parity **84/84 PASS**; three `--perf` runs measured HWND **71.2-74.4 ms**, working set **41.6-41.9 MB**, EXE
+**1.48 MB**.
+
+Still outstanding in Slice 1B: wiring the AutoMix planner/crossover into `AudioEngine`, `DownloadTranscoder`
+MP3/SponsorBlock/tags, `LiveRadioStream`, and the YouTube `TVHTML5_SIMPLY_EMBEDDED_PLAYER` age-gate fallback. C++
+`YoutubeExplode` already resolves `signatureCipher` and the n-parameter for normal playback.

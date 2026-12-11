@@ -299,7 +299,25 @@ void AudioEngine::setEqualizer(const EqSettings& settings) {
 
 void AudioEngine::setParametricEq(const PeqProfile& profile) {
     std::lock_guard lock(_dspMutex);
-    _peqProfile = profile;
+    _manualPeqProfile = profile;
+    const auto device = _deviceEqProfiles.find(_outputDeviceId);
+    _peqProfile = device == _deviceEqProfiles.end() ? _manualPeqProfile : device->second;
+    _peqDirty = true;
+}
+
+void AudioEngine::setOutputDeviceId(std::wstring_view deviceId) {
+    std::lock_guard lock(_dspMutex);
+    _outputDeviceId.assign(deviceId);
+    const auto device = _deviceEqProfiles.find(_outputDeviceId);
+    _peqProfile = device == _deviceEqProfiles.end() ? _manualPeqProfile : device->second;
+    _peqDirty = true;
+}
+
+void AudioEngine::setDeviceEqProfiles(std::map<std::wstring, PeqProfile> profiles) {
+    std::lock_guard lock(_dspMutex);
+    _deviceEqProfiles = std::move(profiles);
+    const auto device = _deviceEqProfiles.find(_outputDeviceId);
+    _peqProfile = device == _deviceEqProfiles.end() ? _manualPeqProfile : device->second;
     _peqDirty = true;
 }
 
