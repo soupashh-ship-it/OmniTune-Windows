@@ -1,9 +1,12 @@
 // Media Foundation MP3 output, physical SponsorBlock cuts, ID3 tags, shifted lyrics and cache reuse.
 #include "audio/AudioCache.h"
+#include "audio/DownloadJob.h"
 #include "audio/DownloadTranscoder.h"
 #include "audio/Mp4Audio.h"
 #include "audio/ReplayGain.h"
 #include "audio/StreamResolver.h"
+#include "core/Settings.h"
+#include "core/Util.h"
 #include "TestHarness.h"
 
 #include <windows.h>
@@ -221,10 +224,111 @@ void testMp3TranscodeTagsAndCacheReuse() {
     EXPECT(!ec);
 }
 
+void testDownloadJobSettingsAndVerifiedCache() {
+    const auto root = fs::temp_directory_path() /
+                      ("OmniTune-download-job-" + std::to_string(::GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    ec.clear();
+    const auto cacheDir = root / "audio-cache";
+    const auto cachedSource = cacheDir / "download-job-140.wav";
+    const auto fallbackSource = root / "fallback.wav";
+    fs::create_directories(cacheDir, ec);
+    EXPECT(!ec);
+    EXPECT(writeWave(cachedSource, 20));
+    EXPECT(writeWave(fallbackSource, 4));
+
+    ot::audio::AudioCacheStore cache(cacheDir);
+    std::string cacheError;
+    EXPECT(cache.put("download-job-test", 140, cachedSource, &cacheError));
+    const uint64_t cachedHash = ot::audio::AudioCache::sampledFnv1a64(cachedSource);
+
+    ot::audio::downloads::DownloadJobRequest request;
+    request.sourcePath = fallbackSource;
+    request.videoId = "download-job-test";
+    request.itag = 140;
+    request.destinationPath = root / "settings-selected.wav"; // bitrate setting chooses the real extension
+    request.title = "Settings selected title";
+    request.trackDurationMs = 20'000;
+    request.sponsorCuts = {{5'000, 7'000}};
+    request.writeLrcSidecar = false;
+    request.metadata.artists = {"OmniTune Test"};
+
+    ot::core::Settings mp3Settings;
+    mp3Settings.set("downloadMp3Kbps", 192);
+    mp3Settings.set("sponsorBlockEnabled", true);
+    const auto mp3 = ot::audio::downloads::runDownloadJob(request, mp3Settings, &cache);
+    EXPECT(mp3.ok);
+    if (!mp3.ok) std::fprintf(stderr, "download job MP3 error: %s\n", mp3.error.c_str());
+    EXPECT(mp3.usedVerifiedCache);
+    EXPECT(mp3.transcodedToMp3);
+    EXPECT_EQ(mp3.bitrateKbps, 192);
+    EXPECT(mp3.outputPath.extension() == L".mp3");
+    EXPECT(mp3.transcode.ok);
+    EXPECT_EQ(mp3.transcode.cutCount, static_cast<size_t>(1));
+    EXPECT_EQ(mp3.transcode.cutMs, static_cast<int64_t>(2'000));
+    EXPECT(mp3.transcode.outputDurationMs >= 17'900 && mp3.transcode.outputDurationMs <= 18'100);
+    const auto jobFrames = readId3Frames(mp3.outputPath);
+    EXPECT(containsFrameText(jobFrames, "TIT2", "Settings selected title"));
+    EXPECT_EQ(ot::audio::AudioCache::sampledFnv1a64(cachedSource), cachedHash);
+
+    const auto existing = ot::audio::downloads::runDownloadJob(request, mp3Settings, &cache);
+    EXPECT(existing.ok && existing.skippedExisting);
+
+    request.destinationPath = root / "no-sponsor.wav";
+    ot::core::Settings mp3NoSponsorSettings;
+    mp3NoSponsorSettings.set("downloadMp3Kbps", 128);
+    mp3NoSponsorSettings.set("sponsorBlockEnabled", false);
+    const auto noSponsor = ot::audio::downloads::runDownloadJob(request, mp3NoSponsorSettings, &cache);
+    EXPECT(noSponsor.ok);
+    if (!noSponsor.ok) std::fprintf(stderr, "download job no-SponsorBlock error: %s\n", noSponsor.error.c_str());
+    EXPECT(noSponsor.usedVerifiedCache);
+    EXPECT_EQ(noSponsor.bitrateKbps, 128);
+    EXPECT(noSponsor.transcodedToMp3);
+    EXPECT(noSponsor.transcode.ok);
+    EXPECT_EQ(noSponsor.transcode.cutCount, static_cast<size_t>(0));
+    EXPECT(noSponsor.transcode.outputDurationMs >= 19'900 && noSponsor.transcode.outputDurationMs <= 20'100);
+
+    request.destinationPath = root / "original.mp3";
+    std::vector<double> copyProgress;
+    request.onProgress = [&](double value) { copyProgress.push_back(value); };
+    ot::core::Settings originalSettings;
+    originalSettings.set("downloadMp3Kbps", 0);
+    originalSettings.set("sponsorBlockEnabled", true);
+    const auto original = ot::audio::downloads::runDownloadJob(request, originalSettings, &cache);
+    EXPECT(original.ok);
+    if (!original.ok) std::fprintf(stderr, "download job original-copy error: %s\n", original.error.c_str());
+    EXPECT(original.usedVerifiedCache);
+    EXPECT(!original.transcodedToMp3);
+    EXPECT_EQ(original.bitrateKbps, 0);
+    EXPECT(original.outputPath.extension() == L".wav");
+    EXPECT_EQ(ot::audio::AudioCache::sampledFnv1a64(original.outputPath), cachedHash);
+    EXPECT(!copyProgress.empty() && copyProgress.back() == 1.0);
+
+    request.destinationPath.clear();
+    request.artistLine = "Test Artist";
+    request.album = "Unit Album";
+    request.title = "Configured destination";
+    ot::core::Settings pathSettings;
+    pathSettings.set("downloadMp3Kbps", 0);
+    pathSettings.set("sponsorBlockEnabled", true);
+    pathSettings.set("downloadsDir", ot::core::toUtf8((root / "configured-downloads").wstring()));
+    const auto configured = ot::audio::downloads::runDownloadJob(request, pathSettings, &cache);
+    const auto configuredPath = root / "configured-downloads" / "Test Artist" / "Unit Album" / "Configured destination.wav";
+    EXPECT(configured.ok);
+    if (!configured.ok) std::fprintf(stderr, "download job configured-directory error: %s\n", configured.error.c_str());
+    EXPECT_EQ(configured.outputPath, configuredPath);
+    EXPECT_EQ(ot::audio::AudioCache::sampledFnv1a64(configured.outputPath), cachedHash);
+
+    fs::remove_all(root, ec);
+    EXPECT(!ec);
+}
+
 } // namespace
 
 int main() {
     testCutNormalizationAndTimestampShift();
     testMp3TranscodeTagsAndCacheReuse();
+    testDownloadJobSettingsAndVerifiedCache();
     return ottest::report("transcoder_test");
 }

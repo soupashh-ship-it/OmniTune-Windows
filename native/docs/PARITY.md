@@ -74,7 +74,7 @@ phases.
 | `history_test` | last.fm CSV import, per-source removal, on-disk shape | 1 |
 | `setup_test` | setup args/validation, version compare, Zip-Slip containment | 1 |
 | `tempo_test` | onset-grid BPM estimate, Media Foundation mono PCM analysis, `bpm.json` upsert/cancel | 1B |
-| `automix_test`, `radio_test`, `transcoder_test` | beat-grid transitions, live stream formats, MP3/SponsorBlock output | 1B |
+| `automix_test`, `radio_test`, `transcoder_test` | beat-grid transitions, live stream formats, MP3/SponsorBlock output and settings-driven download jobs | 1B |
 | `theme_tokens_test`, `embedded_assets_test` | theme contrast, embedded SVGs | 2 |
 | `lyrics_lang_test`, `analytics_import_test`, `smartorder_test` | language detect, CSV import, harmonic ordering | 3 |
 
@@ -266,7 +266,11 @@ headless and does not exercise a physical output-device change during a fade.
 
 `DownloadTranscoder` now decodes the cached source, physically removes normalized SponsorBlock ranges, writes CBR MP3
 through Media Foundation, and adds ID3v2.4 metadata plus cut-shifted lyrics. `transcoder_test` decodes its generated
-18-second output and checks the frames, LRC, cache hit and source hash.
+18-second output and checks the frames, LRC, cache hit and source hash. `DownloadJob` reads
+`downloadMp3Kbps`, `sponsorBlockEnabled` and `downloadsDir` from an independent v0.2.1 settings document, prefers a
+verified `{videoId, itag}` cache entry, chooses the codec-matched extension, stages publication, and uses byte-for-byte
+copy when the bitrate is 0 (Original). The CTest also checks SponsorBlock enabled/disabled and preserves the cached
+source. The UI/download-queue caller is still pending.
 
 `LiveRadioStream` now provides safe playlist URL resolution for PLS/M3U/ASX and HLS master/media playlists, AES-128
 segment decryption and polling, ADTS frame parsing, Ogg page CRC validation, split-boundary ICY audio/title demux, and
@@ -277,6 +281,14 @@ redirect/socket targets. It does not run a public station or connect decoded liv
 `yte-tests` is now part of CTest; its offline age-gate case verifies fallback to
 `TVHTML5_SIMPLY_EMBEDDED_PLAYER` and signature-cipher resolution.
 
-Slice 1B continuation gate: Release build succeeded; full CTest **21/21 PASS**; `--test-stream` exit 0; parity
-**84/84 PASS**; three `--perf` runs measured HWND **69.4-71.6 ms**, working set **41.9-42.0 MB**, EXE **1.50 MB**.
-The headless checks do not exercise physical DAC hotplug, live station decoding, or a native download job/UI caller.
+Slice 1B continuation gate before DownloadJob: Release build succeeded; full CTest **21/21 PASS**; `--test-stream`
+exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **69.4-71.6 ms**, working set **41.9-42.0 MB**,
+EXE **1.50 MB**. The new DownloadJob CTest and its gate results are recorded in the next checkpoint below. Headless
+checks do not exercise physical DAC hotplug, live station decoding, or the native UI/download-queue caller.
+
+Slice 1B DownloadJob checkpoint: Release build succeeded; focused `transcoder_test` **1/1 PASS**; full CTest
+**21/21 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **64.6-71.9 ms**,
+working set **41.8-42.1 MB**, private bytes **40.9-41.2 MB**, EXE **1.50 MB**. The generated-download tests verify
+the configured downloads root, 192 kbps MP3 with physical cuts, SponsorBlock disabled, Original byte-copy mode,
+verified-cache preference, ID3 title fallback, extension selection, existing-file skip, and source-hash preservation.
+The remaining Slice 1B gaps are live radio PCM playback through `AudioEngine` and the UI/download-queue caller.
