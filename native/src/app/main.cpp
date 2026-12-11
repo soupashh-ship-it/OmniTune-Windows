@@ -468,6 +468,8 @@ int runApp(const LaunchOptions& options) {
 
     auto& settings = ot::core::Settings::get();
     ot::ui::ShellState state;
+    state.downloadMp3Kbps = settings.integer("downloadMp3Kbps");
+    state.sponsorBlockEnabled = settings.flag("sponsorBlockEnabled");
     ot::core::HistoryStore history;
     history.load(ot::core::AppPaths::get().history);
     std::vector<ot::core::HistoryEntry> recentHistory = history.entries();
@@ -516,6 +518,7 @@ int runApp(const LaunchOptions& options) {
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
         if (message == WM_TIMER && wparam == kDownloadRefreshTimer && downloadQueue) {
+            settings.flushIfDirty(ot::core::nowUnixMs());
             bool changed = refreshDownloadRows(state, *downloadQueue);
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch) || changed;
             return changed;
@@ -562,6 +565,12 @@ int runApp(const LaunchOptions& options) {
         state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
         state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
         bool handled = ot::ui::handleInput(state, input);
+        if (state.requestDownloadSettingsChange) {
+            settings.set("downloadMp3Kbps", state.downloadMp3Kbps);
+            settings.set("sponsorBlockEnabled", state.sponsorBlockEnabled);
+            state.requestDownloadSettingsChange = false;
+            handled = true;
+        }
         if (catalogSearch) {
             if (state.route == ot::ui::Route::Search) {
                 if (!searchRouteActive || submittedSearchQuery != state.query) {
@@ -666,6 +675,7 @@ int runApp(const LaunchOptions& options) {
 
     const int exitCode = window.run();
     if (downloadQueue) ::KillTimer(window.hwnd(), kDownloadRefreshTimer);
+    settings.flushIfDirty(ot::core::nowUnixMs() + 500);
     return exitCode;
 }
 

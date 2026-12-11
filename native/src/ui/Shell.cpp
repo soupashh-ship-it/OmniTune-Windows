@@ -153,6 +153,14 @@ Rect librarySortButtonRect(const Rect& content) {
     return {content.right - 166.0f, content.top + 128.0f, content.right - 14.0f, content.top + 170.0f};
 }
 
+Rect settingsBitrateButtonRect(const Rect& content) {
+    return {content.right - 238.0f, content.top + 152.0f, content.right - 24.0f, content.top + 198.0f};
+}
+
+Rect settingsSponsorButtonRect(const Rect& content) {
+    return {content.right - 238.0f, content.top + 244.0f, content.right - 24.0f, content.top + 290.0f};
+}
+
 void queueSearchResult(ShellState& state, std::size_t index) {
     if (index >= state.searchResults.size()) return;
     const auto& item = state.searchResults[index];
@@ -300,6 +308,48 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
         r.drawText(byline, {row.left + 16.0f, row.top + 31.0f, row.right - 16.0f, row.bottom - 7.0f}, 11.0f,
                    s.theme.fgTertiary);
     }
+}
+
+void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"Settings", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Control how queued audio files are saved.",
+               {content.left, content.top + 84.0f, content.right, content.top + 112.0f}, 14.0f,
+               s.theme.fgSecondary);
+
+    const Rect bitrateRow{content.left, content.top + 132.0f, content.right, content.top + 218.0f};
+    r.fillRect(bitrateRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(bitrateRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"MP3 output quality", {bitrateRow.left + 18.0f, bitrateRow.top + 15.0f,
+                                          bitrateRow.right - 254.0f, bitrateRow.top + 39.0f}, 14.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Applies to the next download", {bitrateRow.left + 18.0f, bitrateRow.top + 44.0f,
+                                                     bitrateRow.right - 254.0f, bitrateRow.bottom - 12.0f},
+               11.5f, s.theme.fgTertiary);
+    const Rect bitrate = settingsBitrateButtonRect(content);
+    r.fillRect(bitrate, s.theme.bgElevated, 8.0f);
+    const std::wstring bitrateLabel = s.downloadMp3Kbps > 0
+                                          ? std::to_wstring(s.downloadMp3Kbps) + L" kbps"
+                                          : L"Original audio";
+    r.drawText(bitrateLabel, {bitrate.left + 6.0f, bitrate.top + 13.0f, bitrate.right - 6.0f,
+                                  bitrate.bottom - 8.0f}, 12.0f, s.theme.fgSecondary, TextAlign::Center, true);
+
+    const Rect sponsorRow{content.left, content.top + 224.0f, content.right, content.top + 310.0f};
+    r.fillRect(sponsorRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(sponsorRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"Skip SponsorBlock segments", {sponsorRow.left + 18.0f, sponsorRow.top + 15.0f,
+                                                  sponsorRow.right - 254.0f, sponsorRow.top + 39.0f}, 14.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Remove marked segments from MP3 output", {sponsorRow.left + 18.0f, sponsorRow.top + 44.0f,
+                                                             sponsorRow.right - 254.0f, sponsorRow.bottom - 12.0f},
+               11.5f, s.theme.fgTertiary);
+    const Rect sponsor = settingsSponsorButtonRect(content);
+    r.fillRect(sponsor, s.sponsorBlockEnabled ? s.theme.accent : s.theme.bgElevated, 8.0f);
+    r.drawText(s.sponsorBlockEnabled ? L"On" : L"Off", {sponsor.left + 6.0f, sponsor.top + 13.0f,
+                                                            sponsor.right - 6.0f, sponsor.bottom - 8.0f}, 12.0f,
+               s.sponsorBlockEnabled ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    r.drawText(L"Settings are saved automatically.", {content.left, content.top + 334.0f, content.right,
+                                                           content.top + 358.0f}, 11.0f, s.theme.fgTertiary);
 }
 
 void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -510,6 +560,24 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.librarySortByName = !state.librarySortByName;
         return true;
     }
+    if (state.route == Route::Settings) {
+        if (settingsBitrateButtonRect(content).contains(input.x, input.y)) {
+            static constexpr int kBitrates[] = {320, 256, 192, 128, 0};
+            const auto current = std::find(std::begin(kBitrates), std::end(kBitrates), state.downloadMp3Kbps);
+            const std::size_t next = current == std::end(kBitrates)
+                                         ? 0
+                                         : (static_cast<std::size_t>(current - std::begin(kBitrates)) + 1) %
+                                               std::size(kBitrates);
+            state.downloadMp3Kbps = kBitrates[next];
+            state.requestDownloadSettingsChange = true;
+            return true;
+        }
+        if (settingsSponsorButtonRect(content).contains(input.x, input.y)) {
+            state.sponsorBlockEnabled = !state.sponsorBlockEnabled;
+            state.requestDownloadSettingsChange = true;
+            return true;
+        }
+    }
     if (state.route == Route::Downloads) {
         if (youtubeUrlRect(content).contains(input.x, input.y)) {
             state.searchFocused = false;
@@ -561,9 +629,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
         case Route::Library: paintLibrary(r, state, content); break;
         case Route::Downloads: paintDownloads(r, state, content); break;
         case Route::Settings:
-            paintPlaceholder(r, state, content, L"Settings",
-                             L"Playback, audio, appearance, shortcuts, accounts and storage, built from the same 128 "
-                             L"settings keys as v0.2.1.");
+            paintSettings(r, state, content);
             break;
         case Route::NowPlaying:
             paintPlaceholder(r, state, content, L"Now Playing",

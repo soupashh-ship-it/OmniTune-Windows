@@ -70,6 +70,23 @@ void testLibraryRecentSortToggle() {
     EXPECT(!state.librarySortByName);
 }
 
+void testDownloadSettingsControls() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    EXPECT_EQ(state.downloadMp3Kbps, 320);
+    EXPECT(state.sponsorBlockEnabled);
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1100.0f, 217.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.downloadMp3Kbps, 256);
+    EXPECT(state.requestDownloadSettingsChange);
+
+    state.requestDownloadSettingsChange = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1100.0f, 309.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!state.sponsorBlockEnabled);
+    EXPECT(state.requestDownloadSettingsChange);
+}
+
 void testShiftEnterQueuesFirstSearchResult() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Search;
@@ -125,6 +142,7 @@ int main() {
     testYouTubeSearchResultCanBeQueued();
     testShiftEnterQueuesFirstSearchResult();
     testLibraryRecentSortToggle();
+    testDownloadSettingsControls();
     testDownloadsQueueControls();
     return ottest::report("ui_shell_test");
 }

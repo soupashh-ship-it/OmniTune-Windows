@@ -126,8 +126,8 @@ WIC PNG capture, and the theme tokens read from the same `assets/tokens/*.json` 
 
 Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Home has a composed landing page.
 Search has an interactive query field and a debounced YouTube video catalog search that can enqueue a result;
-Library displays recent local history with Recent/A-Z sorting; Settings and Now Playing still await their native
-services and widgets.
+Library displays recent local history with Recent/A-Z sorting; Settings exposes MP3 bitrate and SponsorBlock controls.
+The full Settings surface and Now Playing still await their native services and widgets.
 
 `--home --screenshot <dir>` renders one frame per route to `<dir>/<route>.png`; `--perf` prints cold-start and idle
 footprint. Measured on the development machine (3 consecutive runs, isolated `OMNITUNE_DATA_DIR`):
@@ -235,6 +235,19 @@ Verified Slice 2F gate: Release build succeeded; focused `ui_shell_test` **1/1 P
 `--test-stream` exit 0; parity **84/84 PASS**; the Library screenshot with isolated history data was captured and
 visually inspected; three `--perf` runs measured HWND **77.1-80.3 ms**, working set **51.1-51.4 MB**, private bytes
 **43.2-43.5 MB**, EXE **5.51 MB**.
+
+### Slice 2G (download settings)
+
+Settings now exposes MP3 output bitrate (320/256/192/128 kbps or Original) and SponsorBlock segment removal. A change
+updates the live `Settings` document, so the next queued download uses it; the existing 500 ms dirty-save path flushes
+on the app timer and on exit. `ui_shell_test` checks both controls update the view state, and the Settings screenshot
+was captured with isolated defaults. Interactive click-to-disk persistence is not covered by CTest; the other v0.2.1
+settings groups remain to be built.
+
+Verified Slice 2G gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **25/25 PASS**;
+`--test-stream` exit 0; parity **84/84 PASS**; the Settings screenshot was captured and visually inspected; three
+`--perf` runs measured HWND **78.3-79.4 ms**, working set **51.2-51.4 MB**, private bytes **43.4-44.0 MB**, EXE
+**5.51 MB**.
 
 ## Slice 1 (audio & DSP) progress
 

@@ -64,6 +64,9 @@ struct ShellState {
     std::wstring requestQueueVideoTitle;
     std::wstring requestQueueVideoArtist;
     int64_t requestQueueVideoDurationMs = 0;
+    int downloadMp3Kbps = 320;
+    bool sponsorBlockEnabled = true;
+    bool requestDownloadSettingsChange = false;
     uint64_t cancelDownloadId = 0;
     int windowWidth = 1280;
     int windowHeight = 800;
