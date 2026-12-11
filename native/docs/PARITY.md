@@ -147,11 +147,10 @@ Ported from ShadeTube 0.14.5 `src/audio` (namespaces adapted to `ot::audio`) and
 | `SmartOrder` (greedy + 2-opt + LIS, `bpm.json`) | new port of `SmartOrderService.cs` | Camelot distances, energy arc, permutation preserved, cost never rises, `bpm.json` merge/reload |
 | Track Preview start window | new port of `ComputePreviewStartMs` | 35% start, SponsorBlock push past, tail clamp, short-song rule |
 
-Still outstanding in this slice (not claimed as done): MP3 `MF SinkWriter` transcoding and `TKEY`/`TSSE`/
-`REPLAYGAIN_TRACK_GAIN`/`APIC`/`SYLT`/`USLT` writing, physical SponsorBlock splice into the cached file, `AudioFocus`
-COM notifications, exclusive-mode native-rate probing / TPDF dither / 10 ms de-click / cubic volume slew, `AutoMix`
-beat-grid and phrase planner (needs `Tempo` + media foundation decoding), and decoding WebM/Opus + Ogg through the
-vendored Xiph libraries inside `--test-stream`.
+AudioFocus, exclusive-mode native-rate probing / bit-depth selection, TPDF dither, 10 ms de-click and the cubic
+volume slew landed in Slice 1A (below). Still outstanding in this slice: MP3 `MF SinkWriter` transcoding and
+`TKEY`/`TSSE`/`REPLAYGAIN_TRACK_GAIN`/`APIC`/`SYLT`/`USLT` writing, physical SponsorBlock splice into the cached
+file, and the `AutoMix` beat-grid / phrase planner (Slice 1B, needs `Tempo`).
 
 ## Slice 1A (containers and output stage) progress
 
@@ -172,9 +171,7 @@ excursions), cubic volume curve (0.5 -> 0.125, monotonic), 10 ms de-click tail (
 untouched), volume slew bounded by dB/s and converging exactly, and `classifyExclusiveFailure` mapping
 `AUDCLNT_E_DEVICE_IN_USE` / `UNSUPPORTED_FORMAT` / `DEVICE_INVALIDATED` / `E_ACCESSDENIED` to actionable states.
 
-Still outstanding in 1A: the `AudioEngine` with a background decode thread and 1 s PCM ring feeding output, wiring
-dither/slew/de-click into `WasapiOutput` for the exclusive path, exclusive-mode native-rate probing per device, and the
-COM `AudioFocus` listeners (`IMMNotificationClient` / `IAudioVolumeDuckNotification`).
+`AudioEngine` (below) replaced the older pull loop with a background decode thread and the full slot model.
 
 ## Slice 1A (engine) progress
 
@@ -193,7 +190,36 @@ engine seek          OK  2100 ms, 1 seek(s)
 `looksLikeOgg` container sniffing covered by `engine_test`. `MixGains` holds the equal-power crossfade
 (out^2 + in^2 == 1), preview isolation (ducked main slot, clamped preview gain) and the ReplayGain peak guard.
 
-Still outstanding in 1A: two concurrent sources for a real crossfade (the maths and slots exist, the second decoder does
-not), wiring dither/slew/de-click into `WasapiOutput`'s exclusive path, per-track exclusive native-rate probing, the COM
-`AudioFocus` listeners, MP4/AAC Media Foundation decoding, `Fmp4Index` `sidx` seeking (seek is WebM timestamp based
-today), and SpeechDsp silence trimming inside the engine.
+### Slice 1A closeout (verified)
+
+* **Multi-slot engine**: `AudioEngine` runs `main`, `fade` (equal-power crossfade via `MixGains::crossfadeGains`) and
+  `preview` (own gain, main ducked to 35% via `MixGains::previewGains`) slots, each with its own ring, on one decode
+  thread. `engine_test` proves a 440/660 Hz equal-power crossfade keeps RMS within 20% of the single-track baseline,
+  the preview ducking measures 0.25-0.45x baseline, and SpeechDsp drops 20k-52k frames from a 1.2 s pause.
+* **SpeechDsp and EQ in the engine**: look-ahead silence trimming, VoiceBoost, 10-band EQ and parametric EQ run on the
+  mixed main stream (`setSpeech` / `setEqualizer` / `setParametricEq`).
+* **Containers**: WebM/Opus, Ogg Opus (`opusfile`), Ogg Vorbis (`vorbisfile`) and MP4/M4A/AAC (Media Foundation
+  `SourceReader`, resampled to 48 kHz float stereo) all decode through the same slot; `Mp4AudioSource` seeks with
+  `SetCurrentPosition`. `engine_test` and `mp4_test` decode committed fixtures (`tone440.ogg`, `tone660.ogg`,
+  `silence.ogg`, `voice.ogg`, `tone440.m4a`); the fixtures exist because this build vendors libopus' **decoder only**
+  (no encoder sources), so they were produced with libopus through ffmpeg. `tone440.m4a` decodes to 97,280 frames
+  (2.027 s: AAC priming/padding) at 0.507 peak / 0.354 RMS.
+* **`Fmp4Index`**: `parseFmp4Index` (`sidx`, offset/size/time table, `segmentAt`) and `freeFragmentedEditList` ported
+  from ShadeTube, covered by `fmp4index_test` with hand-built ISO BMFF boxes; malformed input is rejected.
+* **`WasapiOutput`**: TPDF dither and PCM conversion for 16/24/32-bit endpoints, cubic-volume slew (off by default
+  because the engine already applies the slider), a de-click tail that fades the **last block written** rather than
+  silence, explicit `ExclusiveFailure` classification, per-track exclusive probing (`probeExclusiveFormat`) and an
+  event-driven render thread (`startRender` / `stopRender`) that pulls a provider. `--test-stream` on this machine:
+  shared open 48 kHz/2 ch, 4,800 frames rendered, exclusive probe **48 kHz / 24-bit**, render callback advanced
+  **49,440 frames** in 120 ms.
+* **`AudioFocus`**: `focus::Rules` (pure state machine) and the COM `Watcher` (`IMMNotificationClient` +
+  `IAudioVolumeDuckNotification`, FormFactor/Bluetooth detection, 3 s default-switch attribution, 30 min resume
+  window, call duck/pause) ported from ShadeTube; `audiofocus_test` covers loss, return, preferred-device fallback,
+  attribution and call modes. The COM watcher itself is not started headless (no device churn in CI).
+
+Gate: `ctest` **15/15** (adds `audiofocus_test`, `fmp4index_test`, `mp4_test`), `--test-stream` **exit 0**, parity
+**84/84 PASS**, 3-run `--perf`: HWND 81.2-84.3 ms, working set 41.6-44.2 MB, private 40.7-41.6 MB, EXE 1.48 MB.
+
+Still outstanding before Slice 2: **Slice 1B** (`Tempo` + MF analysis, `AutoMixCrossover`, the ~8,800-entry AutoEq
+catalog with hot swap, `DownloadTranscoder` MP3/SponsorBlock/tags, `LiveRadioStream`, and the YouTube
+`signatureCipher` / `TVHTML5_SIMPLY_EMBEDDED_PLAYER` fallbacks).

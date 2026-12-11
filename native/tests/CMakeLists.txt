@@ -1,9 +1,12 @@
 # One CTest per behaviour we must not regress. add_subdirectory() per test keeps a failure easy to locate.
+add_subdirectory(audiofocus)
 add_subdirectory(cache)
 add_subdirectory(containers)
 add_subdirectory(dsp)
 add_subdirectory(dspaudio)
 add_subdirectory(engine)
+add_subdirectory(fmp4index)
+add_subdirectory(mp4)
 add_subdirectory(history)
 add_subdirectory(paths)
 add_subdirectory(settings)

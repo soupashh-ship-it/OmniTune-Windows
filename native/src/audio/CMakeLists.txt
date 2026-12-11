@@ -1,12 +1,16 @@
 add_library(ot_audio STATIC
     AudioCache.cpp
     AudioEngine.cpp
+    AudioFocus.cpp
+    AudioFocusWin.cpp
     AudioInfo.cpp
     Dsp.cpp
     Equalizer.cpp
     Fft.cpp
+    Fmp4Index.cpp
     Limiter.cpp
     MixGains.cpp
+    Mp4Audio.cpp
     OggDecode.cpp
     ParametricEq.cpp
     PcmRing.cpp
@@ -22,4 +26,4 @@ add_library(ot_audio STATIC
     WasapiMath.cpp
     WebmOpus.cpp
 )
-target_link_libraries(ot_audio PUBLIC ot_options PRIVATE ot_core YoutubeExplode::YoutubeExplode xiph_opus xiph_opusfile xiph_ogg xiph_vorbis ole32)
+target_link_libraries(ot_audio PUBLIC ot_options PRIVATE ot_core YoutubeExplode::YoutubeExplode xiph_opus xiph_opusfile xiph_ogg xiph_vorbis ole32 mfplat mfreadwrite mfuuid)

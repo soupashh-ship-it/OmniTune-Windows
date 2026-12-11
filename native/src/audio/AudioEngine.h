@@ -1,13 +1,21 @@
-// Playback engine: a background decode thread fills a ~1 s PCM ring that the device side drains. Decoding, seeking and
-// the gain stage are separated so each can be tested: the ring is PcmRing, the gains are MixGains, and this class only
-// owns the thread, the decoder and the position bookkeeping.
+// Playback engine: a background decode thread fills ~1 s PCM rings that the device side drains. Decoding, seeking and
+// the gain stage are separated so each can be tested: the rings are PcmRing, the gains are MixGains, and this class
+// only owns the thread, the decoders and the position bookkeeping.
+//
+// Slots: the main track, the incoming track of a crossfade (both through MixGains::crossfadeGains), and a 20 s preview
+// with its own gain (MixGains::previewGains ducks the main slot while it is audible). Every slot has its own ring, so a
+// crossfade never steals the main track's buffer.
 //
 // The spectrum tap sits before the volume stage (visualisers do not shrink with the knob), ReplayGain is applied with
-// its peak guard, and a seek re-opens the container and skips packets by timestamp before the ring is refilled.
+// its peak guard, speech processing (silence trimming + voice boost) and the 10-band / parametric equalisers run on the
+// mixed main stream, and a seek re-opens the container and skips packets by timestamp before the ring is refilled.
 #pragma once
 
+#include "audio/Equalizer.h"
 #include "audio/MixGains.h"
+#include "audio/ParametricEq.h"
 #include "audio/PcmRing.h"
+#include "audio/SpeechDsp.h"
 #include "audio/Spectrum.h"
 
 #include <atomic>
@@ -18,6 +26,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace ot::audio {
 
@@ -26,7 +35,10 @@ struct EngineStats {
     uint64_t framesRead = 0;
     int packetsDecoded = 0;
     int seeks = 0;
+    uint64_t speechFramesDropped = 0;
     bool eof = false;
+    bool crossfading = false;
+    bool previewActive = false;
 };
 
 class AudioEngine {
@@ -40,6 +52,18 @@ public:
     bool open(const std::filesystem::path& webmOpus, std::string* error = nullptr);
     void close();
 
+    // A second decoder that fades in over `durationMs` while the current track fades out (equal power). The incoming
+    // track becomes the main one when the ramp completes; a second call replaces an unfinished fade.
+    bool beginCrossfade(const std::filesystem::path& webmOpus, int64_t durationMs, std::string* error = nullptr);
+    bool crossfading() const { return _crossfading.load(); }
+
+    // Opens a preview in the preview slot from `startMs`. It has its own gain; the main slot is ducked while it is
+    // audible. Returns false without touching the main slot on failure.
+    bool startPreview(const std::filesystem::path& webmOpus, int64_t startMs, float gain = 1.0f,
+                      std::string* error = nullptr);
+    void stopPreview();
+    bool previewActive() const { return _previewActive.load(); }
+
     void play();
     void pause();
     bool playing() const { return _playing.load(); }
@@ -52,38 +76,68 @@ public:
     void setReplayGain(float trackGainDb, float trackPeak);
     void setMuted(bool muted) { _muted.store(muted); }
 
-    size_t read(float* out, size_t frames);   // drains the ring and applies the gain stage
+    // Podcast processing: silence trimming and voice boost run on the main slot's stream.
+    void setSpeech(SpeechDsp settings);
+    SpeechDsp speech() const { return _speech; }
+    // 10-band and parametric EQ run on the mixed main output (after speech processing).
+    void setEqualizer(const EqSettings& settings);
+    void setParametricEq(const PeqProfile& profile);
+
+    size_t read(float* out, size_t frames);   // drains the slots and applies the gain stage
     const Spectrum& spectrum() const { return _spectrum; }
     Spectrum& spectrum() { return _spectrum; }
     EngineStats stats() const;
     const std::string& lastError() const { return _error; }
 
 private:
+    struct Slot;
+    struct SlotSet {
+        std::shared_ptr<Slot> main;
+        std::shared_ptr<Slot> fade;
+        std::shared_ptr<Slot> preview;
+    };
+
+    SlotSet slots() const;
+    std::shared_ptr<Slot> openSlot(const std::filesystem::path& file, std::string* error);
     void worker();
-    bool decodeOnePacket();
-    bool restartAt(int64_t ms);
+    static bool decodeOnePacket(Slot& slot);
+    static bool restartAt(Slot& slot, int64_t ms);
+    size_t readSlot(Slot& slot, float* out, size_t frames, bool allowSpeech, SpeechDsp speech);
+    void configureDsp(uint32_t sampleRate, uint32_t channels);
 
-    struct Impl;
-    std::unique_ptr<Impl> _impl;
+    mutable std::mutex _slotMutex;
+    std::shared_ptr<Slot> _main;
+    std::shared_ptr<Slot> _fade;
+    std::shared_ptr<Slot> _preview;
+    int64_t _fadeStartFrames = 0;
+    int64_t _fadeDurationFrames = 1;
 
-    PcmRing _ring;
-    Spectrum _spectrum;
     std::thread _thread;
     mutable std::mutex _mutex;
     std::condition_variable _cv;
+    std::atomic<bool> _stop{false};
+
+    Spectrum _spectrum;
+    mutable std::mutex _dspMutex;
+    Equalizer _equalizer;
+    ParametricEq _parametric;
+    EqSettings _eqSettings;
+    PeqProfile _peqProfile;
+    bool _eqDirty = true;
+    bool _peqDirty = true;
+    SpeechDsp _speech;
+
+    std::vector<float> _mainBuf;
+    std::vector<float> _fadeBuf;
+    std::vector<float> _previewBuf;
 
     std::atomic<bool> _playing{false};
-    std::atomic<bool> _stop{false};
     std::atomic<bool> _muted{false};
     std::atomic<float> _volume{0.5f};
     std::atomic<float> _gain{1.0f};
-    std::atomic<int64_t> _seekRequest{-1};
-    std::atomic<int64_t> _baseFrames{0};
-    std::atomic<uint64_t> _framesDecoded{0};
-    std::atomic<uint64_t> _framesRead{0};
-    std::atomic<int> _packets{0};
-    std::atomic<int> _seeks{0};
-    std::atomic<bool> _eof{false};
+    std::atomic<bool> _crossfading{false};
+    std::atomic<bool> _previewActive{false};
+    std::atomic<float> _previewGain{1.0f};
 
     uint32_t _sampleRate = 48000;
     uint32_t _channels = 2;

@@ -23,6 +23,7 @@
 #include <objbase.h>
 #include <psapi.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -174,6 +175,29 @@ int testStream() {
                 if (written < frames) ::Sleep(5);
             }
             report("wasapi render", written > 0, std::to_string(written) + " frames");
+
+            // Per-track exclusive probing: the preferred rate when the endpoint accepts it, else a nearby one.
+            const auto exclusive = ot::audio::probeExclusiveFormat(devices.front().id, 48000);
+            report("exclusive probe", true,
+                   exclusive ? std::to_string(exclusive->sampleRate) + " Hz / " +
+                                   std::to_string(exclusive->bitsPerSample) + " bit"
+                             : std::string("device reports no exclusive float/PCM format"));
+
+            // The render thread pulls the provider from the endpoint's event callback.
+            const int64_t before = output.framesWritten();
+            const bool started = output.startRender([](float* out, std::size_t frames) {
+                std::fill(out, out + frames * 2, 0.0f);
+                return frames;
+            });
+            if (started) {
+                ::Sleep(120);
+                const int64_t advanced = output.framesWritten() - before;
+                output.stopRender();
+                report("wasapi render callback", advanced > 0, std::to_string(advanced) + " frames");
+            } else {
+                report("wasapi render callback", false, "startRender refused");
+            }
+
             output.drainWithFade(10);
             output.close();
         }

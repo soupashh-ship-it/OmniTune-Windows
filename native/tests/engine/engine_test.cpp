@@ -1,18 +1,31 @@
-// Engine building blocks: the PCM ring (wrap, ordering, reset) and the mix-gain maths (equal-power crossfade, preview
-// isolation, guarded ReplayGain). The threaded engine itself is exercised in --test-stream against a real decode.
+// Engine building blocks and the real thing: the PCM ring, the mix-gain maths, real Ogg/Opus fixtures decoded to PCM,
+// and the multi-slot engine (dual-track crossfade, preview ducking, speech trimming).
+//
+// The fixtures are committed because this build vendors libopus' decoder only (no encoder sources); they were produced
+// with libopus through ffmpeg (48 kHz stereo, 96 kbps) so OggDecode is still exercised on real Opus packets.
+#include "audio/AudioEngine.h"
 #include "audio/MixGains.h"
 #include "audio/OggDecode.h"
 #include "audio/PcmRing.h"
+#include "audio/SpeechDsp.h"
 #include "TestHarness.h"
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <vector>
 
+#ifndef OT_FIXTURES_DIR
+#define OT_FIXTURES_DIR "tests/fixtures"
+#endif
+
 namespace {
+
+namespace fs = std::filesystem;
 
 void testRing() {
     ot::audio::PcmRing ring;
@@ -101,11 +114,176 @@ void testMixGains() {
     EXPECT(std::fabs(quiet - 1.0f) < 1e-6f);                           // nothing to do
 }
 
+double rmsOf(const std::vector<float>& samples) {
+    if (samples.empty()) return 0.0;
+    double sum = 0.0;
+    for (const float value : samples) sum += static_cast<double>(value) * value;
+    return std::sqrt(sum / static_cast<double>(samples.size()));
+}
+
+// Pulls `frames` frames out of the engine, sleeping while the decode ring refills.
+std::vector<float> pull(ot::audio::AudioEngine& engine, size_t frames, size_t channels, int maxAttempts = 4000) {
+    std::vector<float> block(480 * channels, 0.0f);
+    std::vector<float> out;
+    out.reserve(frames * channels);
+    size_t total = 0;
+    for (int attempt = 0; attempt < maxAttempts && total < frames; ++attempt) {
+        // Read in 10 ms blocks, like a device callback: a single huge read would jump a crossfade.
+        const size_t want = std::min<size_t>(480, frames - total);
+        const size_t got = engine.read(block.data(), want);
+        if (got == 0) {
+            ::Sleep(1);
+            continue;
+        }
+        out.insert(out.end(), block.begin(), block.begin() + static_cast<std::ptrdiff_t>(got * channels));
+        total += got;
+        ::Sleep(1);   // let the decode worker refill both rings between blocks
+    }
+    return out;
+}
+
+const fs::path fixtures() { return fs::path(OT_FIXTURES_DIR); }
+
+void testOggDecode() {
+    const auto file = fixtures() / "tone440.ogg";
+    EXPECT(fs::exists(file));
+    EXPECT(ot::audio::looksLikeOgg(file));
+
+    const auto decoded = ot::audio::decodeOggFile(file);
+    EXPECT(decoded.ok);
+    EXPECT(decoded.isOpus);
+    EXPECT_EQ(decoded.sampleRate, static_cast<uint32_t>(48000));
+    EXPECT_EQ(decoded.channels, static_cast<uint32_t>(2));
+    EXPECT(decoded.frames > 180000 && decoded.frames <= 192000);   // 4 s at 48 kHz
+    EXPECT(decoded.peak > 0.4f && decoded.peak < 0.6f);
+    EXPECT(decoded.rms > 0.3 && decoded.rms < 0.4);   // a 0.5 sine is 0.354 RMS
+
+    // The same bytes through the engine: real decode into the ring, then the gain stage.
+    ot::audio::AudioEngine engine;
+    std::string error;
+    EXPECT(engine.open(file, &error));
+    engine.setVolume(1.0f);
+    engine.play();
+    const auto pcm = pull(engine, 24000, 2);
+    EXPECT(pcm.size() >= 20000);
+    EXPECT(rmsOf(pcm) > 0.3 && rmsOf(pcm) < 0.4);
+    engine.close();
+}
+
+void testEngineMp4() {
+    const auto file = fixtures() / "tone440.m4a";
+    EXPECT(fs::exists(file));
+
+    ot::audio::AudioEngine engine;
+    std::string error;
+    if (!engine.open(file, &error)) {
+        std::fprintf(stderr, "mp4 engine open failed: %s\n", error.c_str());
+        EXPECT(false);
+        return;
+    }
+    engine.setVolume(1.0f);
+    engine.play();
+    const auto pcm = pull(engine, 9600, 2);
+    EXPECT(pcm.size() >= 8000);
+    EXPECT(rmsOf(pcm) > 0.3 && rmsOf(pcm) < 0.4);
+
+    // The MF source seeks; the engine keeps decoding the same 48 kHz stereo format.
+    engine.seekMs(1000);
+    const auto after = pull(engine, 4800, 2);
+    EXPECT(after.size() >= 4000);
+    EXPECT(engine.positionMs() >= 1000);
+    engine.close();
+}
+
+void testEngineCrossfade() {
+    const auto first = fixtures() / "tone440.ogg";
+    const auto second = fixtures() / "tone660.ogg";
+
+    ot::audio::AudioEngine engine;
+    std::string error;
+    EXPECT(engine.open(first, &error));
+    engine.setVolume(1.0f);
+    engine.play();
+
+    const auto before = pull(engine, 9600, 2);   // 200 ms of the outgoing track only
+    const double baseline = rmsOf(before);
+    EXPECT(baseline > 0.3 && baseline < 0.4);
+
+    EXPECT(engine.beginCrossfade(second, 500, &error));
+    EXPECT(engine.crossfading());
+    const auto during = pull(engine, 28800, 2);   // 600 ms: all of the ramp plus its end
+    const double duringRms = rmsOf(during);
+    // Two different tones through an equal-power ramp keep the power constant: no dip in the middle.
+    EXPECT(duringRms > baseline * 0.8 && duringRms < baseline * 1.2);
+    EXPECT(!engine.crossfading());               // the incoming track is the main one now
+
+    // After the hand-over the 660 Hz track keeps playing.
+    const auto after = pull(engine, 9600, 2);
+    EXPECT(rmsOf(after) > 0.3);
+    engine.close();
+}
+
+void testPreviewDucking() {
+    const auto main = fixtures() / "tone440.ogg";
+    const auto silent = fixtures() / "silence.ogg";
+
+    ot::audio::AudioEngine engine;
+    std::string error;
+    EXPECT(engine.open(main, &error));
+    engine.setVolume(1.0f);
+    engine.play();
+
+    const double baseline = rmsOf(pull(engine, 9600, 2));
+    EXPECT(baseline > 0.3 && baseline < 0.4);
+
+    // A silent preview isolates the ducking: the main slot runs at 35% while it is audible.
+    EXPECT(engine.startPreview(silent, 0, 1.0f, &error));
+    EXPECT(engine.previewActive());
+    const double ducked = rmsOf(pull(engine, 14400, 2));
+    EXPECT(ducked > baseline * 0.25 && ducked < baseline * 0.45);
+
+    engine.stopPreview();
+    EXPECT(!engine.previewActive());
+    const double restored = rmsOf(pull(engine, 9600, 2));
+    EXPECT(restored > baseline * 0.9 && restored < baseline * 1.1);
+    engine.close();
+}
+
+void testEngineSpeechTrimming() {
+    const auto file = fixtures() / "voice.ogg";   // 0.4 s speech, 1.2 s pause, 0.4 s speech
+
+    ot::audio::AudioEngine engine;
+    std::string error;
+    EXPECT(engine.open(file, &error));
+    engine.setVolume(1.0f);
+    ot::audio::SpeechDsp speech;
+    speech.trimSilence = true;
+    engine.setSpeech(speech);
+    engine.play();
+
+    // Reading real time would not walk past the trimmed pause, so keep reading until the source ends.
+    std::vector<float> block(960 * 2, 0.0f);
+    int idle = 0;
+    for (int attempt = 0; attempt < 6000 && idle < 40; ++attempt) {
+        const size_t got = engine.read(block.data(), 960);
+        if (got == 0) {
+            ++idle;
+            ::Sleep(1);
+        } else {
+            idle = 0;
+        }
+    }
+    const auto stats = engine.stats();
+    // The middle 1.2 s pause keeps 150 ms at each end: about 0.9 s = 43,200 frames go.
+    EXPECT(stats.speechFramesDropped > 20000);
+    EXPECT(stats.speechFramesDropped < 52000);
+    engine.close();
+}
+
 void testOggSniff() {
-    const auto dir = std::filesystem::temp_directory_path() /
-                     ("omnitune-ogg-" + std::to_string(::GetCurrentProcessId()));
+    const auto dir = fs::temp_directory_path() / ("omnitune-ogg-" + std::to_string(::GetCurrentProcessId()));
     std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
+    fs::create_directories(dir, ec);
 
     const auto ogg = dir / "fake.ogg";
     {
@@ -134,6 +312,11 @@ void testOggSniff() {
 int main() {
     testRing();
     testMixGains();
+    testOggDecode();
+    testEngineMp4();
+    testEngineCrossfade();
+    testPreviewDucking();
+    testEngineSpeechTrimming();
     testOggSniff();
     return ottest::report("engine_test");
 }
