@@ -21,6 +21,7 @@ add_library(ot_audio STATIC
     ParametricEq.cpp
     PcmRing.cpp
     ProgressiveBuffer.cpp
+    RadioPlayback.cpp
     ReplayGain.cpp
     SmartOrder.cpp
     Spectrum.cpp

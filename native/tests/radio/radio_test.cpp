@@ -1,4 +1,6 @@
 #include "audio/LiveRadioStream.h"
+#include "audio/AudioEngine.h"
+#include "audio/RadioPlayback.h"
 #include "TestHarness.h"
 
 #include <windows.h>
@@ -226,6 +228,16 @@ void testIcyAndRedirectSafety() {
     EXPECT(rawError.find("private") != std::string::npos);
 }
 
+void testRadioPlaybackRejectsPrivateStationBeforeConnecting() {
+    ot::audio::AudioEngine engine;
+    ot::audio::radio::RadioPlayback playback;
+    std::string error;
+    EXPECT(!playback.start(engine, "http://127.0.0.1:48999/live", {}, &error));
+    EXPECT(!error.empty());
+    EXPECT(!playback.active());
+    EXPECT(!engine.playing());
+}
+
 } // namespace
 
 int main() {
@@ -233,5 +245,6 @@ int main() {
     testAesAdtsAndOgg();
     testHlsSession();
     testIcyAndRedirectSafety();
+    testRadioPlaybackRejectsPrivateStationBeforeConnecting();
     return ottest::report("radio_test");
 }

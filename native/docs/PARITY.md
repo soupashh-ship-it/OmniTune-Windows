@@ -324,11 +324,12 @@ pending.
 segment decryption and polling, ADTS frame parsing, Ogg page CRC validation, split-boundary ICY audio/title demux, and
 raw HTTP Shoutcast sockets. `RadioByteStream` provides a bounded, non-seekable handoff into
 `AudioEngine::openLiveOggOpus`; libopusfile decodes the incoming Ogg/Opus packets through the standard PCM ring and
-DSP path. `HttpClient` disables implicit redirects and validates each redirect URL before connecting. `radio_test`
-exercises fixture playlists, encrypted HLS output, AAC headers, Ogg checksums, ICY demux, and private redirect/socket
-targets; `engine_test` feeds Ogg/Opus bytes incrementally into the live engine input and verifies audible PCM. The
-current playback input covers Ogg/Opus after ICY removal; a public station run and AAC/MP3/Vorbis/HLS-to-engine decode
-remain unverified.
+DSP path. `RadioPlayback` owns the raw HTTP ICY thread, sends title updates, and starts/stops the engine; it validates
+the station URL before connecting. `HttpClient` disables implicit redirects and validates each redirect URL before
+connecting. `radio_test` exercises fixture playlists, encrypted HLS output, AAC headers, Ogg checksums, ICY demux,
+private redirect/socket targets, and `RadioPlayback` private-host rejection; `engine_test` feeds Ogg/Opus bytes
+incrementally into the live engine input and verifies audible PCM. The playback owner covers raw HTTP Ogg/Opus after
+ICY removal; a public station run and AAC/MP3/Vorbis/HLS-to-engine decode remain unverified.
 
 `yte-tests` is now part of CTest; its offline age-gate case verifies fallback to
 `TVHTML5_SIMPLY_EMBEDDED_PLAYER` and signature-cipher resolution.
@@ -351,6 +352,12 @@ Slice 1B radio PCM continuation gate: Release build succeeded; focused `engine_t
 working set **45.6-45.7 MB**, private bytes **43.3-43.4 MB**, EXE **5.23 MB**. The live input test streams the
 committed Ogg/Opus fixture through a bounded byte pipe in small chunks and verifies decoded PCM at the engine output.
 It does not connect to a public station or validate radio hardware playback.
+
+Slice 1B RadioPlayback owner gate: Release build succeeded; focused `radio_test` **1/1 PASS**; full CTest **24/24 PASS**;
+`--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **70.5-83.7 ms**, working set
+**47.6-48.0 MB**, private bytes **43.1-43.7 MB**, EXE **5.23 MB**. `RadioPlayback` connects the guarded raw HTTP ICY
+reader to `AudioEngine` for Ogg/Opus; tests verify private-host rejection and fixture-fed decoded PCM. No public station
+was contacted, and AAC/MP3/Vorbis/HLS playback remains unverified.
 
 Slice 1B DownloadQueue service gate: Release build succeeded; focused `transcoder_test` **1/1 PASS**; full CTest
 **24/24 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **65.9-70.7 ms**,
