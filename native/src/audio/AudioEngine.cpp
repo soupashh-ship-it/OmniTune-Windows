@@ -1,6 +1,7 @@
 #include "audio/AudioEngine.h"
 
 #include "audio/AutoMix.h"
+#include "audio/LiveRadioStream.h"
 #include "audio/Mp4Audio.h"      // MP4 / M4A / AAC through Media Foundation
 #include "audio/OggDecode.h"      // looksLikeOgg: local .ogg files take the opusfile / vorbisfile path
 #include "audio/Tempo.h"
@@ -22,6 +23,10 @@ namespace ot::audio {
 
 namespace {
 constexpr size_t kRingFrames = 48000;   // one second at 48 kHz
+
+int readRadioBytes(void* stream, unsigned char* destination, int bytes) {
+    return static_cast<radio::RadioByteStream*>(stream)->read(destination, bytes);
+}
 }
 
 struct AudioEngine::Slot {
@@ -30,6 +35,7 @@ struct AudioEngine::Slot {
     WebmOpusReader reader;
     std::unique_ptr<Mp4AudioSource> mp4;
     OggOpusFile* oggOpus = nullptr;
+    std::shared_ptr<radio::RadioByteStream> radioBytes;
     OggVorbis_File* vorbis = nullptr;
     int vorbisLink = 0;
     OpusDecoder* decoder = nullptr;
@@ -174,6 +180,9 @@ std::shared_ptr<AudioEngine::Slot> AudioEngine::openSlot(const std::filesystem::
 }
 
 void AudioEngine::close() {
+    const SlotSet current = slots();
+    for (const auto& slot : {current.main, current.fade, current.preview})
+        if (slot && slot->radioBytes) slot->radioBytes->finish();
     _stop.store(true);
     _playing.store(false);
     _cv.notify_all();
@@ -202,6 +211,61 @@ bool AudioEngine::open(const std::filesystem::path& webmOpus, std::string* error
         _fade.reset();
     }
     _durationMs.store(slot->durationMs);
+    _crossfading.store(false);
+    _previewActive.store(false);
+    if (!_thread.joinable()) {
+        _stop.store(false);
+        _thread = std::thread([this] { worker(); });
+    }
+    {
+        std::lock_guard lock(_dspMutex);
+        _eqDirty = true;
+        _peqDirty = true;
+    }
+    slot->playing.store(_playing.load());
+    _cv.notify_all();
+    return true;
+}
+
+bool AudioEngine::openLiveOggOpus(std::shared_ptr<radio::RadioByteStream> stream, std::string* error) {
+    if (!stream) {
+        if (error) *error = "live radio byte stream is missing";
+        return false;
+    }
+
+    auto slot = std::make_shared<Slot>();
+    slot->container = Slot::Container::OggOpus;
+    slot->radioBytes = std::move(stream);
+    OpusFileCallbacks callbacks{};
+    callbacks.read = &readRadioBytes;
+    int openError = 0;
+    slot->oggOpus = op_open_callbacks(slot->radioBytes.get(), &callbacks, nullptr, 0, &openError);
+    if (!slot->oggOpus) {
+        if (error) *error = "radio stream is not a readable Ogg Opus stream (libopusfile " +
+                             std::to_string(openError) + ")";
+        return false;
+    }
+
+    const OpusHead* head = op_head(slot->oggOpus, 0);
+    if (!head || head->channel_count < 1 || head->channel_count > 2) {
+        if (error) *error = "live Ogg Opus stream must contain one or two audio channels";
+        return false;
+    }
+    slot->channels = static_cast<uint32_t>(head->channel_count);
+    slot->rate = 48000;
+    slot->durationMs = -1;
+    slot->ring.configure(kRingFrames, slot->channels);
+    slot->pcm.assign(5760 * slot->channels, 0.0f);
+
+    _sampleRate = slot->rate;
+    _channels = slot->channels;
+    _spectrum.setSampleRate(_sampleRate);
+    {
+        std::lock_guard lock(_slotMutex);
+        _main = slot;
+        _fade.reset();
+    }
+    _durationMs.store(-1);
     _crossfading.store(false);
     _previewActive.store(false);
     if (!_thread.joinable()) {
@@ -816,7 +880,7 @@ size_t AudioEngine::read(float* out, size_t frames) {
     }
 
     // Spectrum tap before the volume stage.
-    if (mixed > 0) _spectrum.push(out, mixed, channels);
+    if (mixed > 0) _spectrum.push(out, mixed, static_cast<uint32_t>(channels));
 
     const float duckedMain = previewGains(_previewActive.load(), 1.0f).duckedMain;
     const float volume = _muted.load() ? 0.0f : cubicVolume(_volume.load()) * _gain.load();

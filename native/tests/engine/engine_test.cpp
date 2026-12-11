@@ -5,6 +5,7 @@
 // with libopus through ffmpeg (48 kHz stereo, 96 kbps) so OggDecode is still exercised on real Opus packets.
 #include "audio/AudioEngine.h"
 #include "audio/AutoMix.h"
+#include "audio/LiveRadioStream.h"
 #include "audio/MixGains.h"
 #include "audio/OggDecode.h"
 #include "audio/PcmRing.h"
@@ -15,11 +16,13 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <numbers>
+#include <thread>
 #include <vector>
 
 #ifndef OT_FIXTURES_DIR
@@ -223,6 +226,40 @@ void testOggDecode() {
     const auto pcm = pull(engine, 24000, 2);
     EXPECT(pcm.size() >= 20000);
     EXPECT(rmsOf(pcm) > 0.3 && rmsOf(pcm) < 0.4);
+    engine.close();
+}
+
+void testLiveOggOpusEngineInput() {
+    const auto file = fixtures() / "tone440.ogg";
+    std::ifstream input(file, std::ios::binary);
+    EXPECT(input.good());
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    EXPECT(bytes.size() > 4096);
+
+    auto stream = std::make_shared<ot::audio::radio::RadioByteStream>();
+    std::thread producer([&] {
+        for (size_t offset = 0; offset < bytes.size(); offset += 512) {
+            const size_t count = std::min<size_t>(512, bytes.size() - offset);
+            if (!stream->push(std::span<const uint8_t>(bytes).subspan(offset, count))) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        stream->finish();
+    });
+
+    ot::audio::AudioEngine engine;
+    std::string error;
+    const bool opened = engine.openLiveOggOpus(stream, &error);
+    producer.join();
+    EXPECT(opened);
+    EXPECT(error.empty());
+    if (!opened) return;
+    engine.setVolume(1.0f);
+    engine.play();
+    const auto pcm = pull(engine, 24000, 2);
+    EXPECT(pcm.size() >= 20000);
+    EXPECT(rmsOf(pcm) > 0.3 && rmsOf(pcm) < 0.4);
+    const auto stats = engine.stats();
+    EXPECT(stats.framesDecoded >= 24000);
     engine.close();
 }
 
@@ -476,6 +513,7 @@ int main() {
     testRing();
     testMixGains();
     testOggDecode();
+    testLiveOggOpusEngineInput();
     testDeviceEqHotSwap();
     testEngineMp4();
     testEngineCrossfade();

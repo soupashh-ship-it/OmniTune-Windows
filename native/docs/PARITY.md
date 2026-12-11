@@ -320,9 +320,13 @@ source. The UI/download-queue caller is still pending.
 
 `LiveRadioStream` now provides safe playlist URL resolution for PLS/M3U/ASX and HLS master/media playlists, AES-128
 segment decryption and polling, ADTS frame parsing, Ogg page CRC validation, split-boundary ICY audio/title demux, and
-raw HTTP Shoutcast sockets. `HttpClient` disables implicit redirects and validates each redirect URL before connecting.
-`radio_test` exercises fixture playlists, encrypted HLS output, AAC headers, Ogg checksums, ICY demux, and private
-redirect/socket targets. It does not run a public station or connect decoded live PCM to `AudioEngine` yet.
+raw HTTP Shoutcast sockets. `RadioByteStream` provides a bounded, non-seekable handoff into
+`AudioEngine::openLiveOggOpus`; libopusfile decodes the incoming Ogg/Opus packets through the standard PCM ring and
+DSP path. `HttpClient` disables implicit redirects and validates each redirect URL before connecting. `radio_test`
+exercises fixture playlists, encrypted HLS output, AAC headers, Ogg checksums, ICY demux, and private redirect/socket
+targets; `engine_test` feeds Ogg/Opus bytes incrementally into the live engine input and verifies audible PCM. The
+current playback input covers Ogg/Opus after ICY removal; a public station run and AAC/MP3/Vorbis/HLS-to-engine decode
+remain unverified.
 
 `yte-tests` is now part of CTest; its offline age-gate case verifies fallback to
 `TVHTML5_SIMPLY_EMBEDDED_PLAYER` and signature-cipher resolution.
@@ -337,4 +341,11 @@ Slice 1B DownloadJob checkpoint: Release build succeeded; focused `transcoder_te
 working set **41.8-42.1 MB**, private bytes **40.9-41.2 MB**, EXE **1.50 MB**. The generated-download tests verify
 the configured downloads root, 192 kbps MP3 with physical cuts, SponsorBlock disabled, Original byte-copy mode,
 verified-cache preference, ID3 title fallback, extension selection, existing-file skip, and source-hash preservation.
-The remaining Slice 1B gaps are live radio PCM playback through `AudioEngine` and the UI/download-queue caller.
+The remaining Slice 1B gap is the UI/download-queue caller; protocol-specific AAC/MP3/Vorbis/HLS decode into the live
+engine path is also still pending.
+
+Slice 1B radio PCM continuation gate: Release build succeeded; focused `engine_test` **1/1 PASS**; full CTest
+**24/24 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **65.2-72.1 ms**,
+working set **45.6-45.7 MB**, private bytes **43.3-43.4 MB**, EXE **5.23 MB**. The live input test streams the
+committed Ogg/Opus fixture through a bounded byte pipe in small chunks and verifies decoded PCM at the engine output.
+It does not connect to a public station or validate radio hardware playback.

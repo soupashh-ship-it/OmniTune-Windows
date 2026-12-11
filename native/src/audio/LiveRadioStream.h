@@ -2,8 +2,10 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -57,6 +59,26 @@ std::vector<AdtsFrame> parseAdtsFrames(std::span<const uint8_t> bytes);
 
 // Checks a complete Ogg page, including its non-reflected Ogg CRC-32 checksum.
 bool verifyOggPage(std::span<const uint8_t> page);
+
+// Bounded, non-seekable byte pipe for a live audio stream. Its read callback blocks on the decoder worker until
+// bytes arrive or finish() signals end-of-stream; producers receive backpressure instead of growing memory forever.
+class RadioByteStream {
+public:
+    bool push(std::span<const uint8_t> bytes);
+    int read(unsigned char* destination, int maxBytes);
+    void finish();
+    bool finished() const;
+    size_t bufferedBytes() const;
+
+private:
+    static constexpr size_t kMaxBufferedBytes = 2 * 1024 * 1024;
+    mutable std::mutex mutex_;
+    std::condition_variable dataReady_;
+    std::condition_variable spaceReady_;
+    std::vector<uint8_t> bytes_;
+    size_t readOffset_ = 0;
+    bool finished_ = false;
+};
 
 class IcyDemuxer {
 public:

@@ -674,6 +674,65 @@ bool verifyOggPage(std::span<const uint8_t> page) {
     return crc == expected;
 }
 
+bool RadioByteStream::push(std::span<const uint8_t> input) {
+    size_t offset = 0;
+    std::unique_lock lock(mutex_);
+    while (offset < input.size()) {
+        if (readOffset_ > 0 && (readOffset_ >= 64 * 1024 || readOffset_ == bytes_.size())) {
+            bytes_.erase(bytes_.begin(), bytes_.begin() + static_cast<std::ptrdiff_t>(readOffset_));
+            readOffset_ = 0;
+        }
+        spaceReady_.wait(lock, [this] {
+            return finished_ || bytes_.size() - readOffset_ < kMaxBufferedBytes;
+        });
+        if (finished_) return false;
+        const size_t room = kMaxBufferedBytes - (bytes_.size() - readOffset_);
+        const size_t count = std::min(room, input.size() - offset);
+        bytes_.insert(bytes_.end(), input.begin() + static_cast<std::ptrdiff_t>(offset),
+                      input.begin() + static_cast<std::ptrdiff_t>(offset + count));
+        offset += count;
+        dataReady_.notify_one();
+    }
+    return true;
+}
+
+int RadioByteStream::read(unsigned char* destination, int maxBytes) {
+    if (!destination || maxBytes <= 0) return 0;
+    std::unique_lock lock(mutex_);
+    dataReady_.wait(lock, [this] { return finished_ || readOffset_ < bytes_.size(); });
+    const size_t available = bytes_.size() - readOffset_;
+    if (available == 0) return 0;
+    const size_t count = std::min(available, static_cast<size_t>(maxBytes));
+    std::memcpy(destination, bytes_.data() + readOffset_, count);
+    readOffset_ += count;
+    if (readOffset_ == bytes_.size()) {
+        bytes_.clear();
+        readOffset_ = 0;
+    }
+    lock.unlock();
+    spaceReady_.notify_all();
+    return static_cast<int>(count);
+}
+
+void RadioByteStream::finish() {
+    {
+        std::lock_guard lock(mutex_);
+        finished_ = true;
+    }
+    dataReady_.notify_all();
+    spaceReady_.notify_all();
+}
+
+bool RadioByteStream::finished() const {
+    std::lock_guard lock(mutex_);
+    return finished_;
+}
+
+size_t RadioByteStream::bufferedBytes() const {
+    std::lock_guard lock(mutex_);
+    return bytes_.size() - readOffset_;
+}
+
 IcyDemuxer::IcyDemuxer(int metadataInterval, AudioCallback audio, TitleCallback title)
     : metadataInterval_(std::max(0, metadataInterval)), audioRemaining_(std::max(0, metadataInterval)),
       audio_(std::move(audio)), title_(std::move(title)) {}
