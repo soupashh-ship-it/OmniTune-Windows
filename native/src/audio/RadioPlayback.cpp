@@ -1,11 +1,13 @@
 #include "audio/RadioPlayback.h"
 
 #include "audio/AudioEngine.h"
+#include "audio/Fmp4Aac.h"
 #include "core/Http.h"
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -28,6 +30,10 @@ bool isStationPlaylistUrl(std::string_view url) {
     const std::string_view path = url.substr(0, suffixEnd);
     return endsWithI(path, ".pls") || endsWithI(path, ".m3u") || endsWithI(path, ".m3u8") ||
            endsWithI(path, ".asx");
+}
+
+bool looksLikeFmp4Initialization(std::span<const uint8_t> bytes) {
+    return bytes.size() >= 8 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p';
 }
 
 std::optional<std::vector<uint8_t>> fetchHttpBytes(std::string_view url, std::string& error) {
@@ -111,15 +117,29 @@ bool RadioPlayback::startHls(AudioEngine& engine, std::string playlistUrl, HlsSe
                           const IcyDemuxer::TitleCallback&, std::string& networkError) {
         HlsSession session;
         MpegTsAacDemuxer transportDemuxer;
+        Fmp4AacDemuxer fmp4Demuxer;
         bool mediaModeSelected = false;
         bool transportStream = false;
+        bool fragmentedMp4 = false;
         while (!stop.load(std::memory_order_relaxed)) {
             const bool polled = session.poll(playlistUrl, fetch,
                 [&](std::string_view, bool initialization, std::span<const uint8_t> bytes) {
-                    if (initialization) return !stop.load(std::memory_order_relaxed) && stream->push(bytes);
+                    if (initialization) {
+                        if (fragmentedMp4 || looksLikeFmp4Initialization(bytes)) {
+                            fragmentedMp4 = true;
+                            mediaModeSelected = true;
+                            return fmp4Demuxer.setInitializationSegment(bytes, &networkError);
+                        }
+                        return !stop.load(std::memory_order_relaxed) && stream->push(bytes);
+                    }
                     if (!mediaModeSelected) {
                         mediaModeSelected = true;
                         transportStream = looksLikeMpegTransportStream(bytes);
+                    }
+                    if (fragmentedMp4) {
+                        std::vector<uint8_t> adts;
+                        if (!fmp4Demuxer.feed(bytes, adts, &networkError)) return false;
+                        return adts.empty() || (!stop.load(std::memory_order_relaxed) && stream->push(adts));
                     }
                     if (!transportStream) return !stop.load(std::memory_order_relaxed) && stream->push(bytes);
                     std::vector<uint8_t> adts;

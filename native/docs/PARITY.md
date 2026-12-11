@@ -509,7 +509,9 @@ discovery and PES extraction to produce ADTS for the same live decoder. fMP4 is 
 Ogg/Opus uses
 libopusfile and Ogg Vorbis uses libvorbisfile callbacks; detected MP3 streams use a Media Foundation reader over a
 bounded replay-window `IStream` adapter, and ADTS AAC-LC/HE-AAC v1 is demuxed frame by frame into the Windows AAC
-decoder MFT. The HE-AAC fixture verifies the MFT's implicit SBR output at 44.1 kHz from 22.05 kHz ADTS headers.
+decoder MFT. The HE-AAC fixture verifies the MFT's implicit SBR output at 44.1 kHz from 22.05 kHz ADTS headers. HLS
+fragmented-MP4 AAC is parsed from its initialization and media boxes into ADTS frames before entering this live AAC
+decoder path.
 `RadioPlayback` owns the raw HTTP ICY thread,
 sends title updates, routes those formats, and starts/stops the engine; it validates the station URL before connecting.
 `HttpClient` disables implicit redirects and validates each redirect URL before connecting. `radio_test` exercises
@@ -518,7 +520,8 @@ demux, private redirect/socket targets, and `RadioPlayback` private-host rejecti
 Ogg/Opus and Ogg/Vorbis, plus generated live MP3 and AAC-LC fixture streams, to PCM; it also closes the live decoder
 engines while their readers wait for more bytes. Offline HLS-to-engine AAC playback is verified for raw ADTS segments
 and a committed MPEG-TS AAC fixture, including arbitrary TS input chunk boundaries. No public station was contacted;
-live HTTP/HTTPS fetching and actual Media Foundation fMP4 decoding remain unverified.
+live HTTP/HTTPS fetching and direct Media Foundation SourceReader decoding of a concatenated fMP4 byte stream remain
+unverified.
 
 `yte-tests` is now part of CTest; its offline age-gate case verifies fallback to
 `TVHTML5_SIMPLY_EMBEDDED_PLAYER` and signature-cipher resolution.
@@ -608,3 +611,12 @@ extracts AAC PES payloads as ADTS, and tolerates arbitrary input chunk boundarie
 48 kHz stereo TS fixture in 73-byte chunks, then verifies offline HLS TS playback through `RadioPlayback` into audible
 engine PCM. The HLS integration uses an injected fetcher; it does not contact a station. Live network playback, HTTPS,
 actual Media Foundation fMP4 decoding, and HE-AAC v2 remain unverified.
+
+Slice 1B HLS fragmented-MP4 AAC checkpoint: `Fmp4AacDemuxer` reads the audio track's `mp4a/esds` AudioSpecificConfig,
+fragment `tfhd` defaults, `trun` sample sizes/data offsets, and `mdat` payloads, then wraps each AAC sample in ADTS for
+the existing live Media Foundation AAC decoder. The committed offline playlist test in `engine_test` verifies audible
+PCM and at least 24,000 decoded frames through `RadioPlayback`; this covers mono/stereo AAC object types 1–4. Direct
+SourceReader decoding of concatenated fMP4 bytes and live public stations remain unverified. Release build succeeded;
+focused `engine_test` **1/1 PASS**; full CTest **26/26 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**;
+three `--perf` runs measured HWND **81.0–89.7 ms**, working set **48.8–49.4 MB**, private bytes **43.4–44.1 MB**, and
+EXE **5.70 MB**.

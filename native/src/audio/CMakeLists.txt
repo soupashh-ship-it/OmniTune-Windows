@@ -12,6 +12,7 @@ add_library(ot_audio STATIC
     DownloadTranscoder.cpp
     Equalizer.cpp
     Fft.cpp
+    Fmp4Aac.cpp
     Fmp4Index.cpp
     LiveRadioStream.cpp
     LiveAacDecoder.cpp

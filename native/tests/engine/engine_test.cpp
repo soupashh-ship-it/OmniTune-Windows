@@ -543,6 +543,64 @@ void testHlsRadioPlaybackEngineInput() {
     playback.stop();
 }
 
+void testHlsFragmentedMp4RadioPlaybackEngineInput() {
+    const fs::path fixtureDir = fixtures() / "radio-fmp4";
+    const auto readBytes = [](const fs::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        EXPECT(input.good());
+        return std::vector<uint8_t>((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    };
+    std::vector<uint8_t> init = readBytes(fixtureDir / "init.mp4");
+    std::vector<uint8_t> segment0 = readBytes(fixtureDir / "segment-0.m4s");
+    std::vector<uint8_t> segment1 = readBytes(fixtureDir / "segment-1.m4s");
+    std::vector<uint8_t> segment2 = readBytes(fixtureDir / "segment-2.m4s");
+    EXPECT(init.size() > 256);
+    EXPECT(segment0.size() > 4096);
+    EXPECT(segment1.size() > 4096);
+    EXPECT(!segment2.empty());
+    EXPECT(ot::audio::radio::detectAudioFormat(init) == ot::audio::radio::LiveAudioFormat::FragmentedMp4);
+    if (init.empty() || segment0.empty() || segment1.empty()) return;
+
+    const std::string playlistUrl = "https://1.1.1.1/live-fmp4.m3u8";
+    const std::string playlist =
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n"
+        "#EXT-X-MAP:URI=\"init.mp4\"\n"
+        "#EXTINF:1.002667,\nsegment-0.m4s\n"
+        "#EXTINF:1.002667,\nsegment-1.m4s\n"
+        "#EXTINF:0.021333,\nsegment-2.m4s\n#EXT-X-ENDLIST\n";
+    std::map<std::string, std::vector<uint8_t>> resources;
+    resources[playlistUrl] = std::vector<uint8_t>(playlist.begin(), playlist.end());
+    resources["https://1.1.1.1/init.mp4"] = std::move(init);
+    resources["https://1.1.1.1/segment-0.m4s"] = std::move(segment0);
+    resources["https://1.1.1.1/segment-1.m4s"] = std::move(segment1);
+    resources["https://1.1.1.1/segment-2.m4s"] = std::move(segment2);
+    const auto fetch = [&](std::string_view url, std::string& fetchError) -> std::optional<std::vector<uint8_t>> {
+        const auto found = resources.find(std::string(url));
+        if (found == resources.end()) {
+            fetchError = "HLS fMP4 test resource not found";
+            return std::nullopt;
+        }
+        return found->second;
+    };
+
+    ot::audio::AudioEngine engine;
+    ot::audio::radio::RadioPlayback playback;
+    std::string error;
+    const bool opened = playback.startHls(engine, playlistUrl, fetch, {}, &error);
+    EXPECT(opened);
+    if (!opened) {
+        std::fprintf(stderr, "HLS fMP4 radio engine open failed: %s\n", error.c_str());
+        playback.stop();
+        return;
+    }
+    engine.setVolume(1.0f);
+    const auto pcm = pull(engine, 24'000, 2);
+    EXPECT(pcm.size() >= 20'000);
+    EXPECT(rmsOf(pcm) > 0.2 && rmsOf(pcm) < 0.45);
+    EXPECT(engine.stats().framesDecoded >= 24'000);
+    playback.stop();
+}
+
 void testHlsMpegTsRadioPlaybackEngineInput() {
     const auto file = fixtures() / "radio-tone-aac.ts";
     std::ifstream input(file, std::ios::binary);
@@ -857,6 +915,7 @@ int main() {
     testLiveAacEngineInput();
     testLiveHeAacEngineInput();
     testHlsRadioPlaybackEngineInput();
+    testHlsFragmentedMp4RadioPlaybackEngineInput();
     testHlsMpegTsRadioPlaybackEngineInput();
     testDeviceEqHotSwap();
     testEngineMp4();
