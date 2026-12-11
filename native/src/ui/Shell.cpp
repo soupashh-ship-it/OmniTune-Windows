@@ -184,15 +184,19 @@ Rect settingsExclusiveButtonRect(const Rect& content) {
 }
 
 Rect settingsEqualizerButtonRect(const Rect& content) {
-    return {content.right - 168.0f, content.top + 26.0f, content.right, content.top + 72.0f};
+    return {content.right - 174.0f, content.top + 26.0f, content.right - 24.0f, content.top + 72.0f};
 }
 
 Rect settingsThemeButtonRect(const Rect& content) {
-    return {content.right - 360.0f, content.top + 26.0f, content.right - 190.0f, content.top + 72.0f};
+    return {content.right - 334.0f, content.top + 26.0f, content.right - 184.0f, content.top + 72.0f};
 }
 
 Rect settingsSpotifyButtonRect(const Rect& content) {
-    return {content.right - 550.0f, content.top + 26.0f, content.right - 380.0f, content.top + 72.0f};
+    return {content.right - 654.0f, content.top + 26.0f, content.right - 504.0f, content.top + 72.0f};
+}
+
+Rect settingsSpotifySwitchButtonRect(const Rect& content) {
+    return {content.right - 494.0f, content.top + 26.0f, content.right - 344.0f, content.top + 72.0f};
 }
 
 Rect equalizerEnabledButtonRect(const Rect& content) {
@@ -475,13 +479,24 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     r.drawText(L"Settings", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
     const Rect spotifyButton = settingsSpotifyButtonRect(content);
-    r.fillRect(spotifyButton, s.spotifyLoginBusy ? s.theme.accent : s.theme.bgRaised, 8.0f);
+    const bool spotifyBusy = s.spotifyLoginBusy || s.spotifySwitchBusy;
+    r.fillRect(spotifyButton, spotifyBusy ? s.theme.accent : s.theme.bgRaised, 8.0f);
     const std::wstring spotifyLabel = s.spotifyLoginBusy ? L"Signing in..."
-                                       : s.spotifyAccountName.empty() ? L"Connect Spotify"
-                                                                      : L"Add account";
+                                         : s.spotifySwitchBusy ? L"Verifying..."
+                                         : s.spotifyAccountName.empty() ? L"Connect Spotify"
+                                                                        : L"Add account";
     r.drawText(spotifyLabel, {spotifyButton.left + 4.0f, spotifyButton.top + 12.0f,
                                   spotifyButton.right - 4.0f, spotifyButton.bottom - 8.0f},
-               11.5f, s.spotifyLoginBusy ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+               11.5f, spotifyBusy ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    const Rect spotifySwitchButton = settingsSpotifySwitchButtonRect(content);
+    const bool canSwitchSpotifyAccount = s.spotifyAccounts.size() > 1;
+    r.fillRect(spotifySwitchButton,
+               spotifyBusy ? s.theme.accent : (canSwitchSpotifyAccount ? s.theme.bgRaised : s.theme.bgBase), 8.0f);
+    r.drawText(s.spotifySwitchBusy ? L"Verifying..." : s.spotifyLoginBusy ? L"Signing in..." : L"Switch account",
+               {spotifySwitchButton.left + 4.0f, spotifySwitchButton.top + 12.0f,
+                spotifySwitchButton.right - 4.0f, spotifySwitchButton.bottom - 8.0f},
+               11.5f, spotifyBusy ? s.theme.bgBase : (canSwitchSpotifyAccount ? s.theme.fgSecondary : s.theme.fgTertiary),
+               TextAlign::Center, true);
     const Rect themeButton = settingsThemeButtonRect(content);
     r.fillRect(themeButton, s.theme.bgRaised, 8.0f);
     r.drawText(themeModeLabel(s.themeMode), {themeButton.left + 4.0f, themeButton.top + 12.0f,
@@ -497,9 +512,10 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                s.theme.fgSecondary);
     const std::wstring spotifyStatus = !s.spotifyLoginError.empty()
                                            ? s.spotifyLoginError
-                                           : (!s.spotifyAccountName.empty()
+                                           : (s.spotifySwitchBusy ? L"Verifying the saved Spotify account..."
+                                              : (!s.spotifyAccountName.empty()
                                                   ? L"Saved Spotify account: " + s.spotifyAccountName
-                                                  : (s.spotifyLoginBusy ? L"Complete sign-in in the Spotify window." : L""));
+                                                  : (s.spotifyLoginBusy ? L"Complete sign-in in the Spotify window." : L"")));
     if (!spotifyStatus.empty())
         r.drawText(spotifyStatus, {content.left, content.top + 108.0f, content.right, content.top + 130.0f}, 11.0f,
                    s.spotifyLoginError.empty() ? s.theme.accent : ot::gfx::Color{0.85f, 0.28f, 0.28f, 1.0f});
@@ -905,7 +921,21 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
     if (state.route == Route::Settings) {
         if (settingsSpotifyButtonRect(content).contains(input.x, input.y)) {
-            if (!state.spotifyLoginBusy) state.requestSpotifyLogin = true;
+            if (!state.spotifyLoginBusy && !state.spotifySwitchBusy) state.requestSpotifyLogin = true;
+            return true;
+        }
+        if (settingsSpotifySwitchButtonRect(content).contains(input.x, input.y)) {
+            if (!state.spotifyLoginBusy && !state.spotifySwitchBusy && state.spotifyAccounts.size() > 1) {
+                const auto active = std::find_if(state.spotifyAccounts.begin(), state.spotifyAccounts.end(),
+                                                 [&](const auto& account) {
+                                                     return account.id == state.activeSpotifyAccountId;
+                                                 });
+                const std::size_t currentIndex = active == state.spotifyAccounts.end()
+                                                     ? state.spotifyAccounts.size() - 1
+                                                     : static_cast<std::size_t>(active - state.spotifyAccounts.begin());
+                const std::size_t nextIndex = (currentIndex + 1) % state.spotifyAccounts.size();
+                state.requestSpotifySwitchAccountId = state.spotifyAccounts[nextIndex].id;
+            }
             return true;
         }
         if (settingsThemeButtonRect(content).contains(input.x, input.y)) {

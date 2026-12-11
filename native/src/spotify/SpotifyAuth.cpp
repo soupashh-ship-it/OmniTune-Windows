@@ -173,6 +173,16 @@ std::optional<AccountInfo> readProtectedAccount(const core::fs::path& path) {
     }
 }
 
+AuthResult validateCookie(std::string_view spDcCookie) {
+    const TokenResult token = exchangeCookie(spDcCookie);
+    if (token.token.empty()) return {false, {}, token.error};
+
+    std::string profileError;
+    const auto account = parseProfile(token.token, spDcCookie, profileError);
+    if (!account) return {false, {}, std::move(profileError)};
+    return {true, *account, {}};
+}
+
 } // namespace
 
 std::vector<uint8_t> SpotifyAuth::decodeBase32(std::string_view encoded) {
@@ -260,17 +270,25 @@ std::optional<AccountInfo> SpotifyAuth::fromJson(const nlohmann::json& document)
 }
 
 AuthResult SpotifyAuth::authenticate(std::string_view spDcCookie) {
-    const TokenResult token = exchangeCookie(spDcCookie);
-    if (token.token.empty()) return {false, {}, token.error};
+    AuthResult validated = validateCookie(spDcCookie);
+    if (!validated.ok) return validated;
 
-    std::string profileError;
-    const auto account = parseProfile(token.token, spDcCookie, profileError);
-    if (!account) return {false, {}, std::move(profileError)};
-
-    const std::string serialized = toJson(*account).dump(2);
-    if (!core::Secret::write(core::AppPaths::get().spotifyAccountFile(core::toWide(account->accountId)), serialized))
+    const std::string serialized = toJson(validated.account).dump(2);
+    if (!core::Secret::write(
+            core::AppPaths::get().spotifyAccountFile(core::toWide(validated.account.accountId)), serialized))
         return {false, {}, "Could not save the Spotify account securely."};
-    return {true, *account, {}};
+    return validated;
+}
+
+AuthResult SpotifyAuth::validateExistingAccount(const AccountInfo& account) {
+    if (account.accountId.empty() || account.spDcCookie.empty())
+        return {false, {}, "The saved Spotify account is incomplete."};
+
+    AuthResult validated = validateCookie(account.spDcCookie);
+    if (!validated.ok) return validated;
+    if (validated.account.accountId != account.accountId)
+        return {false, {}, "The saved Spotify session belongs to a different Spotify account."};
+    return validated;
 }
 
 std::optional<AccountInfo> SpotifyAuth::loadAccount(std::string_view accountId) {

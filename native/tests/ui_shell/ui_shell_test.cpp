@@ -117,14 +117,31 @@ void testSpotifyLoginSettingsControl() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
     EXPECT(ot::ui::handleInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 780.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+        state, {ot::ui::ShellInputKind::PointerUp, 670.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.requestSpotifyLogin);
 
     state.requestSpotifyLogin = false;
     state.spotifyLoginBusy = true;
     EXPECT(ot::ui::handleInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 780.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+        state, {ot::ui::ShellInputKind::PointerUp, 670.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(!state.requestSpotifyLogin);
+}
+
+void testSpotifyAccountSwitchRequestsNextSavedAccount() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    state.activeSpotifyAccountId = "account-a";
+    state.spotifyAccounts = {{"account-a", L"Account A"}, {"account-b", L"Account B"}};
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 820.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestSpotifySwitchAccountId, std::string("account-b"));
+    EXPECT_EQ(state.activeSpotifyAccountId, std::string("account-a"));
+
+    state.requestSpotifySwitchAccountId.clear();
+    state.spotifySwitchBusy = true;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 820.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestSpotifySwitchAccountId.empty());
 }
 
 void testPlaybackOutputSettingsControls() {
@@ -283,6 +300,7 @@ int main() {
     testDownloadsFolderSettingsControl();
     testThemeModeCycleControl();
     testSpotifyLoginSettingsControl();
+    testSpotifyAccountSwitchRequestsNextSavedAccount();
     testPlaybackOutputSettingsControls();
     testEqualizerRouteAndControls();
     testDownloadsQueueControls();

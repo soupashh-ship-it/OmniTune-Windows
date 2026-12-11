@@ -37,6 +37,8 @@ public:
 
     // Validates the candidate cookie with Spotify before storing it in the v0.2.1 DPAPI account file.
     static AuthResult authenticate(std::string_view spDcCookie);
+    // Revalidates a saved account without changing persisted or active-account state.
+    static AuthResult validateExistingAccount(const AccountInfo& account);
     static std::vector<AccountInfo> loadAccounts();
     static std::optional<AccountInfo> loadAccount(std::string_view accountId);
 };

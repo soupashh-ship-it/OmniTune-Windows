@@ -344,6 +344,23 @@ Slice 2M gate: Release build succeeded; full CTest **26/26 PASS**; isolated `--t
 `WebView2Loader.dll` dependency. Three `--perf` runs measured HWND **79.2-83.7 ms**, working set **46.9-47.1 MB**,
 private bytes **43.5-43.8 MB**, and EXE **5.68 MB**.
 
+### Slice 2N (safe Spotify account switching)
+
+Settings exposes a Switch account action when at least two saved accounts are available. It cycles through the sorted
+account list, loads the target's DPAPI record, and validates its `sp_dc` session and `/v1/me` identity on a worker
+thread. The active account ID and label change only after the returned profile ID matches the saved target; network,
+expired-session, and identity failures leave the previous account selected. The button is disabled while sign-in or
+switch validation is already running.
+
+`ui_shell_test` verifies the next-account request, that the current ID remains selected while validation is pending,
+and that a second request is ignored while busy. `spotify_auth_test` rejects an incomplete saved account before any
+network call. The headless suite does not exercise a successful or failed Spotify network switch, nor does it create
+multiple DPAPI account records.
+
+Slice 2N gate: Release build succeeded; full CTest **26/26 PASS**; isolated `--test-stream` exited 0; parity
+**84/84 PASS**; Settings screenshot captured and visually inspected; three `--perf` runs measured HWND **76.8-89.2 ms**,
+working set **46.8-47.1 MB**, private bytes **43.6-43.9 MB**, and EXE **5.70 MB**.
+
 ## Slice 1 (audio & DSP) progress
 
 Ported from ShadeTube 0.14.5 `src/audio` (namespaces adapted to `ot::audio`) and covered by `dsp_audio_test`:

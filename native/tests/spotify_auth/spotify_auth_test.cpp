@@ -30,10 +30,17 @@ void testV021AccountDocumentShape() {
     EXPECT(!ot::spotify::SpotifyAuth::fromJson({{"accountId", "no-cookie"}}).has_value());
 }
 
+void testSavedAccountMustBeCompleteBeforeValidation() {
+    const auto result = ot::spotify::SpotifyAuth::validateExistingAccount({});
+    EXPECT(!result.ok);
+    EXPECT_EQ(result.error, std::string("The saved Spotify account is incomplete."));
+}
+
 } // namespace
 
 int main() {
     testBase32AndTotpContract();
     testV021AccountDocumentShape();
+    testSavedAccountMustBeCompleteBeforeValidation();
     return ottest::report("spotify_auth_test");
 }

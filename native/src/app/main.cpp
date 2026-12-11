@@ -565,15 +565,20 @@ int runApp(const LaunchOptions& options) {
     state.downloadsDirectory = downloadsDirectory.empty()
                                    ? ot::core::AppPaths::defaultDownloadsDir().wstring()
                                    : ot::core::toWide(downloadsDirectory);
-    const std::string activeSpotifyAccountId = settings.text("activeSpotifyAccountId");
-    auto activeSpotifyAccount = ot::spotify::SpotifyAuth::loadAccount(activeSpotifyAccountId);
-    if (!activeSpotifyAccount) {
-        const auto savedAccounts = ot::spotify::SpotifyAuth::loadAccounts();
-        if (!savedAccounts.empty()) activeSpotifyAccount = savedAccounts.front();
-    }
-    if (activeSpotifyAccount) {
+    const std::string savedActiveSpotifyAccountId = settings.text("activeSpotifyAccountId");
+    const auto savedSpotifyAccounts = ot::spotify::SpotifyAuth::loadAccounts();
+    for (const auto& account : savedSpotifyAccounts)
+        state.spotifyAccounts.push_back({account.accountId, ot::core::toWide(account.displayName)});
+    auto activeSpotifyAccount = std::find_if(savedSpotifyAccounts.begin(), savedSpotifyAccounts.end(),
+                                             [&](const auto& account) {
+                                                 return account.accountId == savedActiveSpotifyAccountId;
+                                             });
+    if (activeSpotifyAccount == savedSpotifyAccounts.end() && !savedSpotifyAccounts.empty())
+        activeSpotifyAccount = savedSpotifyAccounts.begin();
+    if (activeSpotifyAccount != savedSpotifyAccounts.end()) {
+        state.activeSpotifyAccountId = activeSpotifyAccount->accountId;
         state.spotifyAccountName = ot::core::toWide(activeSpotifyAccount->displayName);
-        if (activeSpotifyAccountId != activeSpotifyAccount->accountId)
+        if (savedActiveSpotifyAccountId != activeSpotifyAccount->accountId)
             settings.set("activeSpotifyAccountId", activeSpotifyAccount->accountId);
     }
     state.eqEnabled = settings.flag("eqEnabled");
@@ -655,14 +660,25 @@ int runApp(const LaunchOptions& options) {
         if (message == ot::app::kSpotifyAuthFinishedMessage) {
             std::unique_ptr<SpotifyAuthCompletion> completion(reinterpret_cast<SpotifyAuthCompletion*>(lparam));
             state.spotifyLoginBusy = false;
+            state.spotifySwitchBusy = false;
             if (completion && completion->account) {
+                const auto& account = *completion->account;
+                const auto existing = std::find_if(state.spotifyAccounts.begin(), state.spotifyAccounts.end(),
+                                                   [&](const auto& saved) { return saved.id == account.accountId; });
+                if (existing == state.spotifyAccounts.end())
+                    state.spotifyAccounts.push_back({account.accountId, ot::core::toWide(account.displayName)});
+                else
+                    existing->displayName = ot::core::toWide(account.displayName);
+                std::sort(state.spotifyAccounts.begin(), state.spotifyAccounts.end(),
+                          [](const auto& left, const auto& right) { return left.id < right.id; });
+                state.activeSpotifyAccountId = account.accountId;
                 state.spotifyAccountName = ot::core::toWide(completion->account->displayName);
                 state.spotifyLoginError.clear();
                 settings.set("activeSpotifyAccountId", completion->account->accountId);
             } else {
                 state.spotifyLoginError = completion && !completion->error.empty()
                                               ? completion->error
-                                              : L"Spotify sign-in was closed before an account was saved.";
+                                              : L"Spotify account validation was interrupted.";
             }
             return true;
         }
@@ -739,6 +755,29 @@ int runApp(const LaunchOptions& options) {
                     postSpotifyAuthCompletion(parent, {false, {}, "Could not start Spotify account validation."});
                 }
             });
+            handled = true;
+        }
+        if (!state.requestSpotifySwitchAccountId.empty()) {
+            const std::string accountId = std::move(state.requestSpotifySwitchAccountId);
+            state.requestSpotifySwitchAccountId.clear();
+            state.spotifySwitchBusy = true;
+            state.spotifyLoginError.clear();
+            auto account = ot::spotify::SpotifyAuth::loadAccount(accountId);
+            if (!account) {
+                state.spotifySwitchBusy = false;
+                state.spotifyLoginError = L"That saved Spotify account is no longer available.";
+            } else {
+                const HWND parent = window.hwnd();
+                try {
+                    std::thread([parent, account = std::move(*account)]() mutable {
+                        postSpotifyAuthCompletion(parent,
+                                                  ot::spotify::SpotifyAuth::validateExistingAccount(account));
+                    }).detach();
+                } catch (...) {
+                    state.spotifySwitchBusy = false;
+                    state.spotifyLoginError = L"Could not start Spotify account validation.";
+                }
+            }
             handled = true;
         }
         if (!state.requestPlaybackPath.empty()) {

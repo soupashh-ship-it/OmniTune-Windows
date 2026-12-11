@@ -52,6 +52,11 @@ struct AudioOutputDeviceState {
     std::wstring name;
 };
 
+struct SpotifyAccountState {
+    std::string id;
+    std::wstring displayName;
+};
+
 struct ShellState {
     ot::gfx::Theme theme;
     Route route = Route::Home;
@@ -72,11 +77,14 @@ struct ShellState {
     std::vector<SearchResultRowState> searchResults;
     std::vector<LibraryHistoryRowState> libraryHistory;
     std::vector<AudioOutputDeviceState> audioOutputDevices;
+    std::vector<SpotifyAccountState> spotifyAccounts;
     std::wstring outputDeviceId;
     std::wstring outputDeviceName;
     std::wstring downloadsDirectory;
     std::wstring spotifyAccountName;
     std::wstring spotifyLoginError;
+    std::string activeSpotifyAccountId;
+    std::string requestSpotifySwitchAccountId;
     bool librarySortByName = false;
     bool searchFocused = false;
     bool searchInProgress = false;
@@ -101,6 +109,7 @@ struct ShellState {
     bool requestThemeChange = false;
     bool spotifyLoginBusy = false;
     bool requestSpotifyLogin = false;
+    bool spotifySwitchBusy = false;
     bool eqEnabled = false;
     float eqPreampDb = 0.0f;
     std::array<float, 10> eqGainsDb{};
