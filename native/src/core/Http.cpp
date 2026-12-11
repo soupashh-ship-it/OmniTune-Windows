@@ -11,7 +11,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <cwctype>
+#include <optional>
+#include <unordered_set>
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "ws2_32.lib")
@@ -25,6 +28,7 @@ struct ParsedUrl {
     std::wstring host;
     std::wstring path;
     INTERNET_PORT port = 0;
+    bool hasCredentials = false;
     bool valid = false;
 };
 
@@ -37,6 +41,8 @@ ParsedUrl parseUrl(std::string_view url) {
     components.dwHostNameLength = static_cast<DWORD>(-1);
     components.dwUrlPathLength = static_cast<DWORD>(-1);
     components.dwExtraInfoLength = static_cast<DWORD>(-1);
+    components.dwUserNameLength = static_cast<DWORD>(-1);
+    components.dwPasswordLength = static_cast<DWORD>(-1);
     if (!::WinHttpCrackUrl(wide.c_str(), static_cast<DWORD>(wide.size()), 0, &components)) return out;
 
     out.scheme.assign(components.lpszScheme, components.dwSchemeLength);
@@ -44,6 +50,7 @@ ParsedUrl parseUrl(std::string_view url) {
     out.path.assign(components.lpszUrlPath, components.dwUrlPathLength);
     if (components.dwExtraInfoLength > 0) out.path.append(components.lpszExtraInfo, components.dwExtraInfoLength);
     out.port = components.nPort;
+    out.hasCredentials = components.dwUserNameLength > 0 || components.dwPasswordLength > 0;
     out.valid = !out.host.empty();
     return out;
 }
@@ -53,12 +60,243 @@ std::wstring lower(std::wstring s) {
     return s;
 }
 
+bool isPrivateOrReservedV6(const IN6_ADDR& address) {
+    if (IN6_IS_ADDR_V4MAPPED(&address)) {
+        uint32_t mapped = 0;
+        std::memcpy(&mapped, &address.u.Byte[12], sizeof(mapped));
+        return PublicHostGuard::isPrivateOrReservedIp(ntohl(mapped));
+    }
+    if (IN6_IS_ADDR_UNSPECIFIED(&address) || IN6_IS_ADDR_LOOPBACK(&address) ||
+        IN6_IS_ADDR_LINKLOCAL(&address) || IN6_IS_ADDR_SITELOCAL(&address) || IN6_IS_ADDR_MULTICAST(&address) ||
+        (address.u.Byte[0] & 0xFE) == 0xFC)
+        return true;
+    // Documentation range 2001:db8::/32 is not globally routable.
+    return address.u.Byte[0] == 0x20 && address.u.Byte[1] == 0x01 &&
+           address.u.Byte[2] == 0x0D && address.u.Byte[3] == 0xB8;
+}
+
+std::optional<std::wstring> combineRedirectUrl(std::wstring_view baseUrl, std::wstring_view location) {
+    if (location.empty()) return std::nullopt;
+    URL_COMPONENTS absolute{};
+    absolute.dwStructSize = sizeof(absolute);
+    absolute.dwSchemeLength = static_cast<DWORD>(-1);
+    absolute.dwHostNameLength = static_cast<DWORD>(-1);
+    if (::WinHttpCrackUrl(std::wstring(location).c_str(), static_cast<DWORD>(location.size()), 0, &absolute) &&
+        absolute.dwSchemeLength > 0)
+        return std::wstring(location);
+
+    URL_COMPONENTS base{};
+    base.dwStructSize = sizeof(base);
+    base.dwSchemeLength = static_cast<DWORD>(-1);
+    base.dwHostNameLength = static_cast<DWORD>(-1);
+    base.dwUrlPathLength = static_cast<DWORD>(-1);
+    base.dwExtraInfoLength = static_cast<DWORD>(-1);
+    if (!::WinHttpCrackUrl(std::wstring(baseUrl).c_str(), static_cast<DWORD>(baseUrl.size()), 0, &base))
+        return std::nullopt;
+    const std::wstring scheme(base.lpszScheme, base.dwSchemeLength);
+    if (location.starts_with(L"//")) return scheme + L":" + std::wstring(location);
+
+    std::wstring host(base.lpszHostName, base.dwHostNameLength);
+    if (host.find(L':') != std::wstring::npos && (host.empty() || host.front() != L'[')) host = L"[" + host + L"]";
+    std::wstring origin = scheme + L"://" + host;
+    const INTERNET_PORT defaultPort = lower(scheme) == L"https" ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
+    if (base.nPort != defaultPort) origin += L":" + std::to_wstring(base.nPort);
+
+    std::wstring path(base.lpszUrlPath, base.dwUrlPathLength);
+    if (path.empty()) path = L"/";
+    const std::wstring extra = base.dwExtraInfoLength > 0
+                                   ? std::wstring(base.lpszExtraInfo, base.dwExtraInfoLength)
+                                   : std::wstring{};
+    if (location.front() == L'#') return origin + path + extra + std::wstring(location);
+    if (location.front() == L'?') return origin + path + std::wstring(location);
+
+    std::wstring relativePath(location);
+    const size_t fragment = relativePath.find(L'#');
+    if (fragment != std::wstring::npos) relativePath.resize(fragment);
+    std::wstring queryString;
+    const size_t queryStart = relativePath.find(L'?');
+    if (queryStart != std::wstring::npos) {
+        queryString = relativePath.substr(queryStart);
+        relativePath.resize(queryStart);
+    }
+    std::wstring combinedPath;
+    if (relativePath.starts_with(L"/")) {
+        combinedPath = relativePath;
+    } else {
+        if (relativePath.starts_with(L"?")) return origin + path + relativePath;
+        const size_t slash = path.find_last_of(L'/');
+        const std::wstring directory = slash == std::wstring::npos ? L"/" : path.substr(0, slash + 1);
+        combinedPath = directory + relativePath;
+    }
+
+    std::vector<std::wstring> segments;
+    size_t offset = 0;
+    while (offset <= combinedPath.size()) {
+        size_t end = combinedPath.find(L'/', offset);
+        if (end == std::wstring::npos) end = combinedPath.size();
+        const std::wstring segment = combinedPath.substr(offset, end - offset);
+        if (segment == L"..") {
+            if (!segments.empty()) segments.pop_back();
+        } else if (!segment.empty() && segment != L".") {
+            segments.push_back(segment);
+        }
+        offset = end + 1;
+    }
+    std::wstring normalized = L"/";
+    for (size_t i = 0; i < segments.size(); ++i) {
+        if (i) normalized += L"/";
+        normalized += segments[i];
+    }
+    if (combinedPath.ends_with(L"/") && !normalized.ends_with(L"/")) normalized += L"/";
+    normalized += queryString;
+    return origin + normalized;
+}
+
+std::wstring urlOrigin(std::wstring_view url) {
+    URL_COMPONENTS parts{};
+    parts.dwStructSize = sizeof(parts);
+    parts.dwSchemeLength = static_cast<DWORD>(-1);
+    parts.dwHostNameLength = static_cast<DWORD>(-1);
+    if (!::WinHttpCrackUrl(std::wstring(url).c_str(), static_cast<DWORD>(url.size()), 0, &parts)) return {};
+    const std::wstring scheme(parts.lpszScheme, parts.dwSchemeLength);
+    const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
+    return lower(scheme + L"://" + host + L":" + std::to_wstring(parts.nPort));
+}
+
+std::wstring stripCredentialHeaders(std::wstring_view headers) {
+    std::wstring result;
+    size_t start = 0;
+    while (start < headers.size()) {
+        size_t end = headers.find(L"\r\n", start);
+        if (end == std::wstring_view::npos) end = headers.size();
+        const std::wstring_view line = headers.substr(start, end - start);
+        const size_t colon = line.find(L':');
+        const std::wstring name = colon == std::wstring_view::npos ? L"" : lower(std::wstring(line.substr(0, colon)));
+        const bool credential = name == L"authorization" || name == L"cookie" || name == L"proxy-authorization";
+        if (!credential && !line.empty()) result.append(line).append(L"\r\n");
+        start = end + 2;
+    }
+    return result;
+}
+
+bool isRedirectStatus(DWORD status) {
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
+std::optional<std::wstring> queryLocation(HINTERNET request) {
+    DWORD bytes = 0;
+    ::WinHttpQueryHeaders(request, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &bytes,
+                          WINHTTP_NO_HEADER_INDEX);
+    if (::GetLastError() != ERROR_INSUFFICIENT_BUFFER || bytes < sizeof(wchar_t)) return std::nullopt;
+    std::wstring value(bytes / sizeof(wchar_t), L'\0');
+    if (!::WinHttpQueryHeaders(request, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, value.data(), &bytes,
+                               WINHTTP_NO_HEADER_INDEX))
+        return std::nullopt;
+    while (!value.empty() && value.back() == L'\0') value.pop_back();
+    return value.empty() ? std::nullopt : std::optional<std::wstring>(std::move(value));
+}
+
 struct WinHttpHandle {
     HINTERNET handle = nullptr;
+    WinHttpHandle() = default;
+    explicit WinHttpHandle(HINTERNET value) : handle(value) {}
+    WinHttpHandle(const WinHttpHandle&) = delete;
+    WinHttpHandle& operator=(const WinHttpHandle&) = delete;
+    WinHttpHandle(WinHttpHandle&& other) noexcept : handle(std::exchange(other.handle, nullptr)) {}
+    WinHttpHandle& operator=(WinHttpHandle&& other) noexcept {
+        if (this != &other) {
+            if (handle) ::WinHttpCloseHandle(handle);
+            handle = std::exchange(other.handle, nullptr);
+        }
+        return *this;
+    }
     ~WinHttpHandle() {
         if (handle) ::WinHttpCloseHandle(handle);
     }
 };
+
+struct OpenedRequest {
+    WinHttpHandle connection;
+    WinHttpHandle request;
+    DWORD status = 0;
+};
+
+bool openSafeGet(HINTERNET session, std::wstring currentUrl, const std::wstring& headers,
+                 OpenedRequest& opened, std::string& error) {
+    std::unordered_set<std::wstring> visited;
+    visited.insert(lower(currentUrl));
+    std::wstring currentOrigin = urlOrigin(currentUrl);
+    std::wstring requestHeaders = headers;
+    for (int hop = 0; hop <= 5; ++hop) {
+        const auto guard = PublicHostGuard::validateUrl(toUtf8(currentUrl));
+        if (!guard.allowed) {
+            error = "blocked by PublicHostGuard: " + guard.reason;
+            return false;
+        }
+        const ParsedUrl parsed = parseUrl(toUtf8(currentUrl));
+        if (!parsed.valid || parsed.hasCredentials) {
+            error = "invalid URL or credentials in URL are blocked";
+            return false;
+        }
+        WinHttpHandle connection(::WinHttpConnect(session, parsed.host.c_str(), parsed.port, 0));
+        if (!connection.handle) {
+            error = "WinHttpConnect failed";
+            return false;
+        }
+        const wchar_t* acceptTypes[] = {L"*/*", nullptr};
+        WinHttpHandle request(::WinHttpOpenRequest(connection.handle, L"GET", parsed.path.c_str(), nullptr,
+            WINHTTP_NO_REFERER, acceptTypes, parsed.scheme == L"https" ? WINHTTP_FLAG_SECURE : 0));
+        if (!request.handle) {
+            error = "WinHttpOpenRequest failed";
+            return false;
+        }
+        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        if (!::WinHttpSetOption(request.handle, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy))) {
+            error = "could not disable automatic HTTP redirects";
+            return false;
+        }
+        if (!::WinHttpSendRequest(request.handle, requestHeaders.c_str(), static_cast<DWORD>(-1), WINHTTP_NO_REQUEST_DATA, 0,
+                                  0, 0) || !::WinHttpReceiveResponse(request.handle, nullptr)) {
+            error = "request failed (error " + std::to_string(::GetLastError()) + ")";
+            return false;
+        }
+        DWORD status = 0;
+        DWORD size = sizeof(status);
+        ::WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                              WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
+        if (isRedirectStatus(status)) {
+            const auto location = queryLocation(request.handle);
+            if (location) {
+                if (hop == 5) {
+                    error = "too many HTTP redirects";
+                    return false;
+                }
+                const auto next = combineRedirectUrl(currentUrl, *location);
+                if (!next) {
+                    error = "HTTP redirect contained an invalid Location URL";
+                    return false;
+                }
+                const std::wstring key = lower(*next);
+                if (!visited.insert(key).second) {
+                    error = "HTTP redirect loop detected";
+                    return false;
+                }
+                const std::wstring nextOrigin = urlOrigin(*next);
+                if (!nextOrigin.empty() && !currentOrigin.empty() && nextOrigin != currentOrigin)
+                    requestHeaders = stripCredentialHeaders(requestHeaders);
+                currentOrigin = nextOrigin;
+                currentUrl = *next;
+                continue;
+            }
+        }
+        opened.connection = std::move(connection);
+        opened.request = std::move(request);
+        opened.status = status;
+        return true;
+    }
+    error = "too many HTTP redirects";
+    return false;
+}
 
 struct ProxyConfig {
     bool useSystem = true;
@@ -123,6 +361,8 @@ bool PublicHostGuard::isPrivateOrReservedIp(uint32_t ip) {
     if (inRange(0xA9FE0000u, 0xFFFF0000u)) return true;   // link-local
     if (inRange(0xAC100000u, 0xFFF00000u)) return true;   // 172.16/12
     if (inRange(0xC0A80000u, 0xFFFF0000u)) return true;   // 192.168/16
+    if (inRange(0xC0000000u, 0xFFFFFF00u)) return true;   // 192.0.0/24
+    if (inRange(0xC6120000u, 0xFFFE0000u)) return true;   // 198.18/15 benchmarking
     if (inRange(0x64400000u, 0xFFC00000u)) return true;   // 100.64/10 carrier NAT
     if (inRange(0xE0000000u, 0xF0000000u)) return true;   // multicast
     if (inRange(0xF0000000u, 0xF0000000u)) return true;   // reserved
@@ -133,15 +373,18 @@ bool PublicHostGuard::isPrivateOrReservedIp(uint32_t ip) {
 UrlCheck PublicHostGuard::validateUrl(std::string_view url) {
     const ParsedUrl parsed = parseUrl(url);
     if (!parsed.valid) return {false, "invalid url"};
+    if (parsed.hasCredentials) return {false, "credentials in URL are not allowed"};
 
     const std::string scheme = toUtf8(parsed.scheme);
     if (!isAllowedScheme(scheme)) return {false, "scheme not allowed"};
 
     std::wstring host = lower(parsed.host);
+    while (!host.empty() && host.back() == L'.') host.pop_back();
     if (host.size() >= 2 && host.front() == L'[' && host.back() == L']') host = host.substr(1, host.size() - 2);
 
-    if (host == L"localhost" || (host.size() > 9 && host.compare(host.size() - 9, 9, L".localhost") == 0))
-        return {false, "localhost is not allowed"};
+    if (host == L"localhost" || host.ends_with(L".localhost") || host.ends_with(L".local") ||
+        host.ends_with(L".internal"))
+        return {false, "private host name is not allowed"};
 
     // Literal IPv4?
     IN_ADDR v4{};
@@ -154,11 +397,7 @@ UrlCheck PublicHostGuard::validateUrl(std::string_view url) {
     // Literal IPv6?
     IN6_ADDR v6{};
     if (::InetPtonW(AF_INET6, host.c_str(), &v6) == 1) {
-        const bool loopback = IN6_IS_ADDR_LOOPBACK(&v6);
-        const bool linkLocal = IN6_IS_ADDR_LINKLOCAL(&v6);
-        const bool siteLocal = IN6_IS_ADDR_SITELOCAL(&v6);
-        const bool uniqueLocal = (v6.u.Byte[0] & 0xFE) == 0xFC;
-        if (loopback || linkLocal || siteLocal || uniqueLocal) return {false, "private or reserved address"};
+        if (isPrivateOrReservedV6(v6)) return {false, "private or reserved address"};
         return {true, {}};
     }
 
@@ -181,8 +420,7 @@ UrlCheck PublicHostGuard::validateUrl(std::string_view url) {
             }
         } else if (entry->ai_family == AF_INET6) {
             const auto* sa = reinterpret_cast<const sockaddr_in6*>(entry->ai_addr);
-            if (IN6_IS_ADDR_LOOPBACK(&sa->sin6_addr) || IN6_IS_ADDR_LINKLOCAL(&sa->sin6_addr) ||
-                IN6_IS_ADDR_SITELOCAL(&sa->sin6_addr) || (sa->sin6_addr.u.Byte[0] & 0xFE) == 0xFC) {
+            if (isPrivateOrReservedV6(sa->sin6_addr)) {
                 check = {false, "host resolves to a private address"};
                 break;
             }
@@ -234,12 +472,6 @@ std::string readAll(HINTERNET request, int64_t maxBytes, bool* overflow) {
 HttpResponse HttpClient::get(std::string_view url,
                              const std::vector<std::pair<std::string, std::string>>& headers) {
     HttpResponse response;
-    const UrlCheck guard = PublicHostGuard::validateUrl(url);
-    if (!guard.allowed) {
-        response.error = "blocked by PublicHostGuard: " + guard.reason;
-        return response;
-    }
-
     const ProxyConfig proxy = readProxyConfig();
     WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
                                                                           : WINHTTP_ACCESS_TYPE_NO_PROXY,
@@ -265,41 +497,17 @@ HttpResponse HttpClient::get(std::string_view url,
                                static_cast<DWORD>(proxy.password.size() * sizeof(wchar_t)));
     }
 
-    const ParsedUrl parsed = parseUrl(url);
-    WinHttpHandle connection{::WinHttpConnect(session.handle, parsed.host.c_str(), parsed.port, 0)};
-    if (!connection.handle) {
-        response.error = "WinHttpConnect failed";
-        return response;
-    }
-
-    const wchar_t* acceptTypes[] = {L"*/*", nullptr};
-    WinHttpHandle request{::WinHttpOpenRequest(connection.handle, L"GET", parsed.path.c_str(), nullptr,
-                                               WINHTTP_NO_REFERER, acceptTypes,
-                                               parsed.scheme == L"https" ? WINHTTP_FLAG_SECURE : 0)};
-    if (!request.handle) {
-        response.error = "WinHttpOpenRequest failed";
-        return response;
-    }
-
     std::wstring headerBlock;
     headerBlock += L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                    L"OmniTune/0.2.1 Chrome/131.0.0.0 Safari/537.36\r\n";
     headerBlock += L"Accept-Language: en-US,en;q=0.9\r\n";
     for (const auto& [name, value] : headers) headerBlock += toWide(name + ": " + value) + L"\r\n";
 
-    if (!::WinHttpSendRequest(request.handle, headerBlock.c_str(), static_cast<DWORD>(-1), WINHTTP_NO_REQUEST_DATA, 0,
-                              0, 0) ||
-        !::WinHttpReceiveResponse(request.handle, nullptr)) {
-        response.error = "request failed (error " + std::to_string(::GetLastError()) + ")";
+    OpenedRequest opened;
+    if (!openSafeGet(session.handle, toWide(url), headerBlock, opened, response.error))
         return response;
-    }
-
-    DWORD status = 0;
-    DWORD size = sizeof status;
-    ::WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                          WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
-    response.status = static_cast<int>(status);
-    response.body = readAll(request.handle, 32ll << 20, nullptr);
+    response.status = static_cast<int>(opened.status);
+    response.body = readAll(opened.request.handle, 32ll << 20, nullptr);
     response.bytes = static_cast<int64_t>(response.body.size());
     return response;
 }
@@ -312,23 +520,12 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
         return false;
     };
 
-    const UrlCheck guard = PublicHostGuard::validateUrl(url);
-    if (!guard.allowed) return fail("blocked by PublicHostGuard: " + guard.reason);
-
     const ProxyConfig proxy = readProxyConfig();
     WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
                                                                           : WINHTTP_ACCESS_TYPE_NO_PROXY,
                                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
-    if (!session.handle) return false;
-
-    const ParsedUrl parsed = parseUrl(url);
-    WinHttpHandle connection{::WinHttpConnect(session.handle, parsed.host.c_str(), parsed.port, 0)};
-    if (!connection.handle) return false;
-
-    WinHttpHandle request{::WinHttpOpenRequest(connection.handle, L"GET", parsed.path.c_str(), nullptr,
-                                               WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                               parsed.scheme == L"https" ? WINHTTP_FLAG_SECURE : 0)};
-    if (!request.handle) return fail("WinHttpOpenRequest failed");
+    if (!session.handle) return fail("WinHttpOpen failed");
+    ::WinHttpSetTimeouts(session.handle, 15000, 15000, 30000, 30000);
 
     // googlevideo rejects requests without a browser identity, and honours Range for progressive reads
     // (v0.2.1's MediaStream fetches ~10 MB ranges for the same reason).
@@ -338,21 +535,17 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
         L"Accept: */*\r\n"
         L"Accept-Language: en-US,en;q=0.9\r\n"
         L"Range: bytes=0-\r\n";
-    if (!::WinHttpSendRequest(request.handle, headers.c_str(), static_cast<DWORD>(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !::WinHttpReceiveResponse(request.handle, nullptr))
-        return fail("request failed (error " + std::to_string(::GetLastError()) + ")");
-
-    DWORD status = 0;
-    DWORD statusSize = sizeof status;
-    ::WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                          WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
+    OpenedRequest opened;
+    std::string openError;
+    if (!openSafeGet(session.handle, toWide(url), headers, opened, openError)) return fail(openError);
+    const DWORD status = opened.status;
     if (status != 200 && status != 206)
         return fail("HTTP " + std::to_string(status) + " from the media host");
 
     wchar_t lengthText[32]{};
     DWORD lengthSize = sizeof lengthText;
     int64_t total = -1;
-    if (::WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, lengthText,
+    if (::WinHttpQueryHeaders(opened.request.handle, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, lengthText,
                               &lengthSize, WINHTTP_NO_HEADER_INDEX))
         total = _wtoi64(lengthText);
 
@@ -367,7 +560,7 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
     char buffer[65536];
     for (;;) {
         DWORD read = 0;
-        if (!::WinHttpReadData(request.handle, buffer, sizeof buffer, &read)) {
+        if (!::WinHttpReadData(opened.request.handle, buffer, sizeof buffer, &read)) {
             ok = false;
             break;
         }

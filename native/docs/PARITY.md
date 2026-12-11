@@ -153,9 +153,7 @@ Ported from ShadeTube 0.14.5 `src/audio` (namespaces adapted to `ot::audio`) and
 | Track Preview start window | new port of `ComputePreviewStartMs` | 35% start, SponsorBlock push past, tail clamp, short-song rule |
 
 AudioFocus, exclusive-mode native-rate probing / bit-depth selection, TPDF dither, 10 ms de-click and the cubic
-volume slew landed in Slice 1A (below). Still outstanding in this slice: MP3 `MF SinkWriter` transcoding and
-`TKEY`/`TSSE`/`REPLAYGAIN_TRACK_GAIN`/`APIC`/`SYLT`/`USLT` writing, physical SponsorBlock splice into the cached
-file, and the `AutoMix` beat-grid / phrase planner (Slice 1B, needs `Tempo`).
+volume slew landed in Slice 1A (below). Slice 1B progress and remaining integration work are tracked in its section.
 
 ## Slice 1A (containers and output stage) progress
 
@@ -266,6 +264,19 @@ beat-grid engine transition and short-track Ogg fallback); `--test-stream` exit 
 `--perf` runs measured HWND **76.8-88.9 ms**, working set **42.0-42.1 MB**, EXE **1.50 MB**. The integration run is
 headless and does not exercise a physical output-device change during a fade.
 
-Still outstanding in Slice 1B: `DownloadTranscoder` MP3/SponsorBlock/tags, `LiveRadioStream`, and the YouTube
-`TVHTML5_SIMPLY_EMBEDDED_PLAYER` age-gate fallback. C++
-`YoutubeExplode` already resolves `signatureCipher` and the n-parameter for normal playback.
+`DownloadTranscoder` now decodes the cached source, physically removes normalized SponsorBlock ranges, writes CBR MP3
+through Media Foundation, and adds ID3v2.4 metadata plus cut-shifted lyrics. `transcoder_test` decodes its generated
+18-second output and checks the frames, LRC, cache hit and source hash.
+
+`LiveRadioStream` now provides safe playlist URL resolution for PLS/M3U/ASX and HLS master/media playlists, AES-128
+segment decryption and polling, ADTS frame parsing, Ogg page CRC validation, split-boundary ICY audio/title demux, and
+raw HTTP Shoutcast sockets. `HttpClient` disables implicit redirects and validates each redirect URL before connecting.
+`radio_test` exercises fixture playlists, encrypted HLS output, AAC headers, Ogg checksums, ICY demux, and private
+redirect/socket targets. It does not run a public station or connect decoded live PCM to `AudioEngine` yet.
+
+`yte-tests` is now part of CTest; its offline age-gate case verifies fallback to
+`TVHTML5_SIMPLY_EMBEDDED_PLAYER` and signature-cipher resolution.
+
+Slice 1B continuation gate: Release build succeeded; full CTest **21/21 PASS**; `--test-stream` exit 0; parity
+**84/84 PASS**; three `--perf` runs measured HWND **69.4-71.6 ms**, working set **41.9-42.0 MB**, EXE **1.50 MB**.
+The headless checks do not exercise physical DAC hotplug, live station decoding, or a native download job/UI caller.

@@ -114,15 +114,21 @@
     },
     {
       "ctest": "transcoder_test",
-      "asserts": "MF MP3 output, tag preservation, SponsorBlock splice, cache reuse",
+      "asserts": "MF CBR MP3 decode, physical SponsorBlock cut, TKEY/TSSE/ReplayGain/APIC/SYLT/USLT tags, shifted LRC, decoded duration and unchanged cached source",
       "phase": "1B",
-      "status": "planned"
+      "status": "implemented"
     },
     {
       "ctest": "radio_test",
-      "asserts": "HLS/AES, AAC, Ogg, playlist formats, ICY metadata, SSRF redirect checks",
+      "asserts": "HLS master/media playlists and AES-128 segment output, ADTS AAC frame parsing, Ogg page CRC, PLS/M3U/ASX resolution, split ICY audio/title demux, private redirect and raw-socket target rejection",
       "phase": "1B",
-      "status": "planned"
+      "status": "implemented"
+    },
+    {
+      "ctest": "yte-tests",
+      "asserts": "offline YouTube age-gate fallback selects TVHTML5_SIMPLY_EMBEDDED_PLAYER and resolves the returned signatureCipher",
+      "phase": "1B",
+      "status": "implemented"
     }
   ]
 }

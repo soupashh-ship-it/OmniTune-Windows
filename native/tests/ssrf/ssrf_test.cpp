@@ -25,6 +25,8 @@ int main() {
     EXPECT(PublicHostGuard::isPrivateOrReservedIp(hostOrder("172.16.0.1")));
     EXPECT(PublicHostGuard::isPrivateOrReservedIp(hostOrder("169.254.1.1")));
     EXPECT(PublicHostGuard::isPrivateOrReservedIp(hostOrder("100.64.0.1")));
+    EXPECT(PublicHostGuard::isPrivateOrReservedIp(hostOrder("192.0.0.4")));
+    EXPECT(PublicHostGuard::isPrivateOrReservedIp(hostOrder("198.18.0.1")));
     EXPECT(!PublicHostGuard::isPrivateOrReservedIp(hostOrder("8.8.8.8")));
     EXPECT(!PublicHostGuard::isPrivateOrReservedIp(hostOrder("1.1.1.1")));
 
@@ -33,6 +35,11 @@ int main() {
     EXPECT(!PublicHostGuard::validateUrl("http://192.168.1.5/stream.mp3").allowed);
     EXPECT(!PublicHostGuard::validateUrl("file:///C:/Windows/win.ini").allowed);
     EXPECT(!PublicHostGuard::validateUrl("http://127.0.0.1:48484/api/state").allowed);
+    EXPECT(!PublicHostGuard::validateUrl("http://host.local/stream").allowed);
+    EXPECT(!PublicHostGuard::validateUrl("http://media.internal/stream").allowed);
+    EXPECT(!PublicHostGuard::validateUrl("http://user:password@8.8.8.8/stream").allowed);
+    EXPECT(!PublicHostGuard::validateUrl("http://[::ffff:127.0.0.1]/stream").allowed);
+    EXPECT(!PublicHostGuard::validateUrl("http://[2001:db8::1]/stream").allowed);
     EXPECT(!PublicHostGuard::validateUrl("not a url").allowed);
 
     // A public literal address needs no DNS and must pass.

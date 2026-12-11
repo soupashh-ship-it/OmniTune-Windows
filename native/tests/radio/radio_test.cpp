@@ -1,0 +1,237 @@
+#include "audio/LiveRadioStream.h"
+#include "TestHarness.h"
+
+#include <windows.h>
+#include <bcrypt.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace {
+
+using ot::audio::radio::ParsedPlaylist;
+using ot::audio::radio::PlaylistKind;
+
+std::vector<uint8_t> encryptFixture(const std::string& text, const std::array<uint8_t, 16>& key,
+                                   const std::array<uint8_t, 16>& iv) {
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_KEY_HANDLE keyHandle = nullptr;
+    ULONG objectLength = 0, returned = 0, required = 0, written = 0;
+    EXPECT(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_AES_ALGORITHM, nullptr, 0) >= 0);
+    EXPECT(BCryptSetProperty(algorithm, BCRYPT_CHAINING_MODE,
+        reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(BCRYPT_CHAIN_MODE_CBC)),
+        static_cast<ULONG>((wcslen(BCRYPT_CHAIN_MODE_CBC) + 1) * sizeof(wchar_t)), 0) >= 0);
+    EXPECT(BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objectLength),
+                             sizeof(objectLength), &returned, 0) >= 0);
+    std::vector<uint8_t> object(objectLength);
+    EXPECT(BCryptGenerateSymmetricKey(algorithm, &keyHandle, object.data(), objectLength,
+        const_cast<PUCHAR>(key.data()), static_cast<ULONG>(key.size()), 0) >= 0);
+    std::array<uint8_t, 16> ivCopy = iv;
+    EXPECT(BCryptEncrypt(keyHandle, reinterpret_cast<PUCHAR>(const_cast<char*>(text.data())),
+        static_cast<ULONG>(text.size()), nullptr, ivCopy.data(), static_cast<ULONG>(ivCopy.size()),
+        nullptr, 0, &required, BCRYPT_BLOCK_PADDING) >= 0);
+    std::vector<uint8_t> cipher(required);
+    ivCopy = iv;
+    EXPECT(BCryptEncrypt(keyHandle, reinterpret_cast<PUCHAR>(const_cast<char*>(text.data())),
+        static_cast<ULONG>(text.size()), nullptr, ivCopy.data(), static_cast<ULONG>(ivCopy.size()),
+        cipher.data(), required, &written, BCRYPT_BLOCK_PADDING) >= 0);
+    cipher.resize(written);
+    if (keyHandle) BCryptDestroyKey(keyHandle);
+    if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
+    return cipher;
+}
+
+std::vector<uint8_t> makeAdtsFrame() {
+    constexpr size_t frameLength = 10;
+    return {0xFF, 0xF1, 0x4C, 0x80,
+            static_cast<uint8_t>(frameLength >> 3),
+            static_cast<uint8_t>((frameLength & 7) << 5),
+            0x00, 0x11, 0x22, 0x33};
+}
+
+uint32_t oggCrc(const std::vector<uint8_t>& page) {
+    uint32_t crc = 0;
+    for (size_t i = 0; i < page.size(); ++i) {
+        crc ^= static_cast<uint32_t>(i >= 22 && i < 26 ? 0 : page[i]) << 24;
+        for (int bit = 0; bit < 8; ++bit) crc = (crc & 0x80000000u) ? (crc << 1) ^ 0x04C11DB7u : crc << 1;
+    }
+    return crc;
+}
+
+void testPlaylistParsing() {
+    const std::string master =
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\naudio/low.m3u8\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=256000\naudio/high.m3u8\n";
+    const auto masterParsed = ot::audio::radio::parsePlaylist("https://radio.example/live/master.m3u8", "application/vnd.apple.mpegurl", master);
+    EXPECT(masterParsed.kind == PlaylistKind::HlsMaster);
+    EXPECT_EQ(masterParsed.entries.size(), static_cast<size_t>(1));
+    EXPECT(masterParsed.entries[0] == "https://radio.example/live/audio/high.m3u8");
+
+    const std::string media =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:41\n"
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"../key.bin\",IV=0x0000000000000000000000000000002A\n"
+        "#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:5.5,\nseg/one.ts\n"
+        "#EXT-X-KEY:METHOD=NONE\n#EXTINF:6.0,\nseg/two.ts\n#EXT-X-ENDLIST\n";
+    const auto parsed = ot::audio::radio::parsePlaylist("https://radio.example/live/list.m3u8", "", media);
+    EXPECT(parsed.kind == PlaylistKind::HlsMedia);
+    EXPECT_EQ(parsed.targetDurationSeconds, 6);
+    EXPECT_EQ(parsed.mediaSequence, static_cast<int64_t>(41));
+    EXPECT(parsed.endList);
+    EXPECT_EQ(parsed.segments.size(), static_cast<size_t>(2));
+    EXPECT_EQ(parsed.segments[0].sequence, static_cast<int64_t>(41));
+    EXPECT(parsed.segments[0].url == "https://radio.example/live/seg/one.ts");
+    EXPECT(parsed.segments[0].keyUrl == "https://radio.example/key.bin");
+    EXPECT(parsed.segments[0].iv.has_value() && parsed.segments[0].iv->back() == 0x2A);
+    EXPECT(parsed.segments[0].mapUrl == "https://radio.example/live/init.mp4");
+    EXPECT(!parsed.segments[1].keyUrl.has_value());
+
+    const auto pls = ot::audio::radio::parsePlaylist("https://radio.example/station.pls", "audio/x-scpls",
+        "[playlist]\nFile1=http://a.example/live\nTitle1=One\nFile2=/backup\n");
+    EXPECT(pls.kind == PlaylistKind::Pls);
+    EXPECT_EQ(pls.entries.size(), static_cast<size_t>(2));
+    EXPECT(pls.entries[1] == "https://radio.example/backup");
+
+    const auto m3u = ot::audio::radio::parsePlaylist("https://radio.example/list.m3u", "audio/x-mpegurl",
+        "#EXTM3U\n# station\nstreams/live.ogg\n");
+    EXPECT(m3u.kind == PlaylistKind::M3u);
+    EXPECT(m3u.entries[0] == "https://radio.example/streams/live.ogg");
+
+    const auto asx = ot::audio::radio::parsePlaylist("https://radio.example/list.asx", "video/x-ms-asf",
+        "<ASX><ENTRY><REF HREF=\"/live.mp3\" /></ENTRY></ASX>");
+    EXPECT(asx.kind == PlaylistKind::Asx);
+    EXPECT(asx.entries[0] == "https://radio.example/live.mp3");
+}
+
+void testAesAdtsAndOgg() {
+    std::array<uint8_t, 16> key{};
+    std::array<uint8_t, 16> iv{};
+    for (size_t i = 0; i < key.size(); ++i) key[i] = static_cast<uint8_t>(i * 7 + 3);
+    for (size_t i = 0; i < iv.size(); ++i) iv[i] = static_cast<uint8_t>(0xA0 + i);
+    const std::string plain = "HLS segment AES-128 test payload";
+    const auto cipher = encryptFixture(plain, key, iv);
+    const auto decrypted = ot::audio::radio::decryptAes128Cbc(cipher, key, iv);
+    EXPECT(decrypted.has_value());
+    EXPECT(decrypted && std::string(decrypted->begin(), decrypted->end()) == plain);
+
+    auto frame = makeAdtsFrame();
+    std::vector<uint8_t> adts{0x00, 0x23, 0x45};
+    adts.insert(adts.end(), frame.begin(), frame.end());
+    adts.insert(adts.end(), frame.begin(), frame.end());
+    const auto frames = ot::audio::radio::parseAdtsFrames(adts);
+    EXPECT_EQ(frames.size(), static_cast<size_t>(2));
+    EXPECT_EQ(frames[0].offset, static_cast<size_t>(3));
+    EXPECT_EQ(frames[0].frameBytes, static_cast<size_t>(10));
+    EXPECT_EQ(frames[0].headerBytes, static_cast<size_t>(7));
+    EXPECT_EQ(frames[0].sampleRate, static_cast<uint32_t>(48'000));
+    EXPECT_EQ(frames[0].channels, static_cast<uint8_t>(2));
+    EXPECT_EQ(frames[0].audioObjectType, static_cast<uint8_t>(2)); // AAC-LC; MF handles HE-AAC extensions.
+
+    std::vector<uint8_t> ogg(27 + 1 + 8, 0);
+    ogg[0] = 'O'; ogg[1] = 'g'; ogg[2] = 'g'; ogg[3] = 'S';
+    ogg[4] = 0;
+    ogg[26] = 1;
+    ogg[27] = 8;
+    const char signature[] = "OpusHead";
+    std::copy(signature, signature + 8, ogg.begin() + 28);
+    const uint32_t crc = oggCrc(ogg);
+    for (int i = 0; i < 4; ++i) ogg[22 + i] = static_cast<uint8_t>(crc >> (8 * i));
+    EXPECT(ot::audio::radio::verifyOggPage(ogg));
+    ogg.back() ^= 1;
+    EXPECT(!ot::audio::radio::verifyOggPage(ogg));
+}
+
+void testHlsSession() {
+    std::array<uint8_t, 16> key{};
+    std::array<uint8_t, 16> iv{};
+    for (size_t i = 0; i < key.size(); ++i) key[i] = static_cast<uint8_t>(i + 1);
+    for (size_t i = 0; i < iv.size(); ++i) iv[i] = static_cast<uint8_t>(0x10 + i);
+    const std::string plain = "decrypted HLS audio segment";
+    const auto encrypted = encryptFixture(plain, key, iv);
+    const std::string master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\n/media.m3u8\n";
+    const std::string media =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:9\n"
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"/key.bin\",IV=0x101112131415161718191A1B1C1D1E1F\n"
+        "#EXT-X-MAP:URI=\"/init.mp4\"\n#EXTINF:6,\n/segment.ts\n";
+    std::map<std::string, std::vector<uint8_t>> resources;
+    auto bytes = [](std::string_view value) {
+        return std::vector<uint8_t>(value.begin(), value.end());
+    };
+    resources["https://1.1.1.1/master.m3u8"] = bytes(master);
+    resources["https://1.1.1.1/media.m3u8"] = bytes(media);
+    resources["https://1.1.1.1/key.bin"] = std::vector<uint8_t>(key.begin(), key.end());
+    resources["https://1.1.1.1/init.mp4"] = {0, 1, 2};
+    resources["https://1.1.1.1/segment.ts"] = encrypted;
+
+    ot::audio::radio::HlsSession session;
+    std::vector<std::pair<bool, std::vector<uint8_t>>> received;
+    std::string error;
+    const auto fetch = [&](std::string_view url, std::string& fetchError) -> std::optional<std::vector<uint8_t>> {
+        const auto found = resources.find(std::string(url));
+        if (found == resources.end()) {
+            fetchError = "fixture URL not found";
+            return std::nullopt;
+        }
+        return found->second;
+    };
+    const auto onChunk = [&](std::string_view, bool initialization, std::span<const uint8_t> data) {
+        received.emplace_back(initialization, std::vector<uint8_t>(data.begin(), data.end()));
+        return true;
+    };
+    EXPECT(session.poll("https://1.1.1.1/master.m3u8", fetch, onChunk, &error));
+    EXPECT_EQ(received.size(), static_cast<size_t>(2));
+    EXPECT(received.size() > 0 && received[0].first);
+    EXPECT(received.size() > 1 && !received[1].first);
+    EXPECT(received.size() > 1 && std::string(received[1].second.begin(), received[1].second.end()) == plain);
+    EXPECT(session.poll("https://1.1.1.1/master.m3u8", fetch, onChunk, &error));
+    EXPECT_EQ(received.size(), static_cast<size_t>(2)); // sequence+URL dedup on playlist refresh
+}
+
+void testIcyAndRedirectSafety() {
+    std::vector<uint8_t> audio;
+    std::string title;
+    ot::audio::radio::IcyDemuxer demux(4,
+        [&](std::span<const uint8_t> data) { audio.insert(audio.end(), data.begin(), data.end()); },
+        [&](std::string_view value) { title.assign(value); });
+    const std::string metadata = "StreamTitle='Now Playing';";
+    const size_t padded = ((metadata.size() + 15) / 16) * 16;
+    std::vector<uint8_t> wire{'A', 'B', 'C', 'D', static_cast<uint8_t>(padded / 16)};
+    wire.insert(wire.end(), metadata.begin(), metadata.end());
+    wire.resize(5 + padded, 0);
+    wire.insert(wire.end(), {'E', 'F', 'G', 'H'});
+    for (size_t i = 0; i < wire.size();) {
+        const size_t n = std::min<size_t>(3, wire.size() - i);
+        demux.feed(std::span<const uint8_t>(wire).subspan(i, n));
+        i += n;
+    }
+    EXPECT(std::string(audio.begin(), audio.end()) == "ABCDEFGH");
+    EXPECT(title == "Now Playing");
+
+    const auto redirect = ot::audio::radio::resolveUrl("https://radio.example/live", "http://127.0.0.1/internal");
+    EXPECT(redirect.has_value());
+    std::string reason;
+    EXPECT(!ot::audio::radio::validateStationUrl(*redirect, &reason));
+    EXPECT(!reason.empty());
+    EXPECT(!ot::audio::radio::validateStationUrl("file:///C:/Windows/win.ini"));
+    EXPECT(!ot::audio::radio::validateStationUrl("https://user:password@radio.example/live"));
+
+    std::atomic<bool> stop{false};
+    std::string rawError;
+    EXPECT(!ot::audio::radio::readRawShoutcastTcp("http://127.0.0.1:48999/live", stop,
+        [](std::span<const uint8_t>) {}, [](std::string_view) {}, &rawError));
+    EXPECT(rawError.find("private") != std::string::npos);
+}
+
+} // namespace
+
+int main() {
+    testPlaylistParsing();
+    testAesAdtsAndOgg();
+    testHlsSession();
+    testIcyAndRedirectSafety();
+    return ottest::report("radio_test");
+}

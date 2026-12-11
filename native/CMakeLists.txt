@@ -27,11 +27,11 @@ target_link_options(ot_options INTERFACE $<$<CONFIG:Release,RelWithDebInfo>:/LTC
 
 # ---- Vendored third-party (mirrors ShadeTube 0.14.5/external) ------------------------------------
 # YoutubeExplode is the user's own C++ port: metadata, signature deciphering and n-parameter resolution over
-# WinHTTP. Examples/tests stay off; we build the static library only.
+# WinHTTP. Examples stay off; offline pipeline tests are part of the native CTest gate.
 set(YTE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(YTE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(YTE_BUILD_TESTS ON CACHE BOOL "" FORCE)
 set(YTE_HTTP_BACKEND "WINHTTP" CACHE STRING "" FORCE)
-add_subdirectory(external/YoutubeExplode EXCLUDE_FROM_ALL)
+add_subdirectory(external/YoutubeExplode)
 add_subdirectory(external/qrcodegen EXCLUDE_FROM_ALL)   # phone-remote pairing QR codes
 # Xiph decoders (BSD-3-Clause), decoder parts only: YouTube's Opus-in-WebM, local Ogg files and Ogg radio.
 add_subdirectory(external/libogg EXCLUDE_FROM_ALL)
