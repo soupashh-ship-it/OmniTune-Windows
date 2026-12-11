@@ -120,7 +120,7 @@
     },
     {
       "ctest": "radio_test + engine_test",
-      "asserts": "HLS master/media playlists, AES-128 segment output and media-playlist AAC segments decoded through RadioPlayback into AudioEngine; ADTS AAC frame parsing/format sniffing and MFT decode for AAC-LC and HE-AAC v1 SBR (22.05 to 44.1 kHz); fragmented MP4 detection; Ogg Opus/Vorbis first-packet detection and page CRC; PLS/M3U/ASX resolution, split ICY audio/title demux, bounded non-consuming byte-prefix reads, private redirect and raw-socket target rejection; RadioPlayback rejects private hosts; engine_test decodes incrementally fed non-seekable Ogg/Opus and Ogg/Vorbis, generated live MP3, AAC-LC and HE-AAC through AudioEngine, then verifies close unblocks the live MP3, AAC, and Vorbis readers",
+      "asserts": "HLS master/media playlists, AES-128 segment output and media-playlist AAC segments decoded through RadioPlayback into AudioEngine; nested PLS/M3U/ASX resolution uses effective redirect URLs and blocks private targets; ADTS AAC frame parsing/format sniffing and MFT decode for AAC-LC and HE-AAC v1 SBR (22.05 to 44.1 kHz); fragmented MP4 detection; Ogg Opus/Vorbis first-packet detection and page CRC; split ICY audio/title demux, bounded non-consuming byte-prefix reads, private redirect and raw-socket target rejection; engine_test decodes incrementally fed non-seekable Ogg/Opus and Ogg/Vorbis, generated live MP3, AAC-LC and HE-AAC through AudioEngine, then verifies close unblocks the live MP3, AAC, and Vorbis readers",
       "phase": "1B",
       "status": "implemented"
     },

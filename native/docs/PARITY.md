@@ -323,8 +323,9 @@ pending.
 `LiveRadioStream` now provides safe playlist URL resolution for PLS/M3U/ASX and HLS master/media playlists, AES-128
 segment decryption and polling, ADTS frame parsing, Ogg page CRC validation, split-boundary ICY audio/title demux, and
 raw HTTP Shoutcast sockets. `RadioByteStream` provides a bounded, non-seekable handoff into the engine. `RadioPlayback`
-routes `.m3u8` URLs through guarded WinHTTP fetches, polls live playlists, and passes init/decrypted media bytes into
-the engine; raw ADTS AAC HLS media is covered by a two-segment fixture test, while fMP4 is routed to Media Foundation.
+resolves nested PLS/M3U/ASX playlists using guarded HTTP fetches and effective redirect URLs, then revalidates each
+selected target. It routes `.m3u8` URLs through guarded WinHTTP fetches, polls live playlists, and passes init/decrypted
+media bytes into the engine; raw ADTS AAC HLS media is covered by a two-segment fixture test, while fMP4 is routed to Media Foundation.
 Ogg/Opus uses
 libopusfile and Ogg Vorbis uses libvorbisfile callbacks; detected MP3 streams use a Media Foundation reader over a
 bounded replay-window `IStream` adapter, and ADTS AAC-LC/HE-AAC v1 is demuxed frame by frame into the Windows AAC
@@ -411,3 +412,10 @@ URLs, polls HLS through guarded `HttpClient`, and feeds initialization/media seg
 checks AES-128 decryption, end-list state, and refresh interval separately. The HLS integration test does not perform
 network I/O. Public HTTP/HTTPS station playback and actual Media Foundation fMP4 decoding remain unverified; HLS MPEG-TS
 demux is not implemented.
+
+Slice 1B station playlist resolution gate: Release build succeeded; full CTest **24/24 PASS**; `--test-stream` exit 0;
+parity **84/84 PASS**; three `--perf` runs measured HWND **67.6-73.4 ms**, working set **47.8-48.0 MB**, private bytes
+**43.2-43.8 MB**, and EXE **5.24 MB**. `RadioPlayback.start` resolves nested PLS/M3U/ASX links through guarded HTTP,
+uses the effective redirect URL for relative entries, follows nested lists, and rejects private targets before fetching
+them. The resolver test uses an injected fetcher; real playlist network redirects were not exercised. Public station
+playback, direct HTTPS streams, HE-AAC v2, and fMP4 decoding remain unverified. HLS MPEG-TS demux is not implemented.

@@ -196,6 +196,18 @@ std::optional<std::wstring> queryLocation(HINTERNET request) {
     return value.empty() ? std::nullopt : std::optional<std::wstring>(std::move(value));
 }
 
+std::wstring queryHeaderText(HINTERNET request, DWORD query) {
+    DWORD bytes = 0;
+    ::WinHttpQueryHeaders(request, query, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &bytes, WINHTTP_NO_HEADER_INDEX);
+    if (::GetLastError() != ERROR_INSUFFICIENT_BUFFER || bytes < sizeof(wchar_t)) return {};
+    std::wstring value(bytes / sizeof(wchar_t), L'\0');
+    if (!::WinHttpQueryHeaders(request, query, WINHTTP_HEADER_NAME_BY_INDEX, value.data(), &bytes,
+                               WINHTTP_NO_HEADER_INDEX))
+        return {};
+    while (!value.empty() && value.back() == L'\0') value.pop_back();
+    return value;
+}
+
 struct WinHttpHandle {
     HINTERNET handle = nullptr;
     WinHttpHandle() = default;
@@ -219,6 +231,8 @@ struct OpenedRequest {
     WinHttpHandle connection;
     WinHttpHandle request;
     DWORD status = 0;
+    std::wstring finalUrl;
+    std::wstring contentType;
 };
 
 bool openSafeGet(HINTERNET session, std::wstring currentUrl, const std::wstring& headers,
@@ -292,6 +306,8 @@ bool openSafeGet(HINTERNET session, std::wstring currentUrl, const std::wstring&
         opened.connection = std::move(connection);
         opened.request = std::move(request);
         opened.status = status;
+        opened.finalUrl = currentUrl;
+        opened.contentType = queryHeaderText(opened.request.handle, WINHTTP_QUERY_CONTENT_TYPE);
         return true;
     }
     error = "too many HTTP redirects";
@@ -507,6 +523,8 @@ HttpResponse HttpClient::get(std::string_view url,
     if (!openSafeGet(session.handle, toWide(url), headerBlock, opened, response.error))
         return response;
     response.status = static_cast<int>(opened.status);
+    response.finalUrl = toUtf8(opened.finalUrl);
+    response.contentType = toUtf8(opened.contentType);
     response.body = readAll(opened.request.handle, 32ll << 20, nullptr);
     response.bytes = static_cast<int64_t>(response.body.size());
     return response;

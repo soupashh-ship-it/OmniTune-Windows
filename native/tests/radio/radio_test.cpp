@@ -110,6 +110,62 @@ void testPlaylistParsing() {
     EXPECT(asx.entries[0] == "https://radio.example/live.mp3");
 }
 
+void testPlaylistResolutionAndSsrf() {
+    std::map<std::string, ot::audio::radio::PlaylistDocument> documents;
+    documents["https://1.1.1.1/start.pls"] = {
+        "https://1.1.1.1/redirect/list.pls", "audio/x-scpls", "[playlist]\nFile1=../lists/next.m3u\n"};
+    documents["https://1.1.1.1/lists/next.m3u"] = {
+        "https://1.1.1.1/lists/next.m3u", "audio/x-mpegurl", "#EXTM3U\n../audio/live.aac\n"};
+    std::vector<std::string> requested;
+    const auto fetch = [&](std::string_view url, std::string& fetchError)
+        -> std::optional<ot::audio::radio::PlaylistDocument> {
+        requested.emplace_back(url);
+        const auto found = documents.find(std::string(url));
+        if (found == documents.end()) {
+            fetchError = "fixture playlist not found";
+            return std::nullopt;
+        }
+        return found->second;
+    };
+    std::string error;
+    const auto resolved = ot::audio::radio::resolveStationPlaylist("https://1.1.1.1/start.pls", fetch, &error);
+    EXPECT(resolved.has_value());
+    EXPECT(resolved && !resolved->hls);
+    EXPECT(resolved && resolved->url == "https://1.1.1.1/audio/live.aac");
+    EXPECT_EQ(requested.size(), static_cast<size_t>(2));
+    EXPECT(error.empty());
+
+    documents["https://1.1.1.1/radio.m3u8"] = {
+        "https://1.1.1.1/cdn/radio.m3u8", "application/vnd.apple.mpegurl",
+        "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.aac\n#EXT-X-ENDLIST\n"};
+    const auto hlsFetch = [&](std::string_view url, std::string& fetchError)
+        -> std::optional<ot::audio::radio::PlaylistDocument> {
+        const auto found = documents.find(std::string(url));
+        if (found == documents.end()) {
+            fetchError = "fixture playlist not found";
+            return std::nullopt;
+        }
+        return found->second;
+    };
+    const auto hls = ot::audio::radio::resolveStationPlaylist("https://1.1.1.1/radio.m3u8", hlsFetch, &error);
+    EXPECT(hls.has_value());
+    EXPECT(hls && hls->hls);
+    EXPECT(hls && hls->url == "https://1.1.1.1/cdn/radio.m3u8");
+
+    documents["https://1.1.1.1/private.pls"] = {
+        "https://1.1.1.1/private.pls", "audio/x-scpls", "[playlist]\nFile1=http://127.0.0.1/internal\n"};
+    size_t privateFetchCount = 0;
+    const auto privateFetch = [&](std::string_view url, std::string& fetchError)
+        -> std::optional<ot::audio::radio::PlaylistDocument> {
+        ++privateFetchCount;
+        return hlsFetch(url, fetchError);
+    };
+    const auto blocked = ot::audio::radio::resolveStationPlaylist("https://1.1.1.1/private.pls", privateFetch, &error);
+    EXPECT(!blocked.has_value());
+    EXPECT(error.find("SSRF guard") != std::string::npos);
+    EXPECT_EQ(privateFetchCount, static_cast<size_t>(1));
+}
+
 void testAesAdtsAndOgg() {
     std::array<uint8_t, 16> key{};
     std::array<uint8_t, 16> iv{};
@@ -282,6 +338,7 @@ void testRadioPlaybackRejectsPrivateStationBeforeConnecting() {
 
 int main() {
     testPlaylistParsing();
+    testPlaylistResolutionAndSsrf();
     testAesAdtsAndOgg();
     testHlsSession();
     testIcyAndRedirectSafety();

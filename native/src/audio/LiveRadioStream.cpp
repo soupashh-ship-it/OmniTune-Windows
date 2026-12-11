@@ -589,6 +589,48 @@ ParsedPlaylist parsePlaylist(std::string_view url, std::string_view contentType,
     return result;
 }
 
+std::optional<ResolvedRadioTarget> resolveStationPlaylist(std::string_view url, const PlaylistFetch& fetch,
+                                                           std::string* error) {
+    const auto fail = [error](std::string message) -> std::optional<ResolvedRadioTarget> {
+        if (error) *error = std::move(message);
+        return std::nullopt;
+    };
+    if (!fetch) return fail("radio playlist resolution requires a fetch callback");
+
+    std::string current(url);
+    std::vector<std::string> visited;
+    for (int depth = 0; depth < 6; ++depth) {
+        std::string reason;
+        if (!validateStationUrl(current, &reason)) return fail("SSRF guard blocked radio playlist URL: " + reason);
+        std::string path = current.substr(0, current.find_first_of("?#"));
+        const bool playlistUrl = endsWithI(path, ".pls") || endsWithI(path, ".m3u") ||
+                                 endsWithI(path, ".m3u8") || endsWithI(path, ".asx");
+        if (!playlistUrl) return ResolvedRadioTarget{current, false};
+        const std::string identity = lower(current);
+        if (std::find(visited.begin(), visited.end(), identity) != visited.end())
+            return fail("radio playlist loop detected");
+        visited.push_back(identity);
+
+        std::string fetchError;
+        auto document = fetch(current, fetchError);
+        if (!document)
+            return fail(fetchError.empty() ? "radio playlist request failed" : std::move(fetchError));
+        const std::string effectiveUrl = document->effectiveUrl.empty() ? current : document->effectiveUrl;
+        if (!validateStationUrl(effectiveUrl, &reason))
+            return fail("SSRF guard blocked radio playlist redirect: " + reason);
+        const ParsedPlaylist parsed = parsePlaylist(effectiveUrl, document->contentType, document->body);
+        if (parsed.kind == PlaylistKind::HlsMaster || parsed.kind == PlaylistKind::HlsMedia)
+            return ResolvedRadioTarget{effectiveUrl, true};
+        if (parsed.kind == PlaylistKind::Pls || parsed.kind == PlaylistKind::M3u || parsed.kind == PlaylistKind::Asx) {
+            if (parsed.entries.empty()) return fail("radio playlist did not contain a playable URL");
+            current = parsed.entries.front();
+            continue;
+        }
+        return fail("radio URL did not contain a supported playlist");
+    }
+    return fail("radio playlist nesting exceeded six levels");
+}
+
 std::optional<std::vector<uint8_t>> decryptAes128Cbc(
     std::span<const uint8_t> cipher, const std::array<uint8_t, 16>& key,
     const std::array<uint8_t, 16>& iv, std::string* error) {

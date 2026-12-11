@@ -14,16 +14,20 @@ namespace ot::audio::radio {
 
 namespace {
 
-bool isHlsPlaylistUrl(std::string_view url) {
-    const size_t suffixEnd = url.find_first_of("?#");
-    const std::string_view path = url.substr(0, suffixEnd);
-    constexpr std::string_view suffix = ".m3u8";
-    if (path.size() < suffix.size()) return false;
+bool endsWithI(std::string_view value, std::string_view suffix) {
+    if (value.size() < suffix.size()) return false;
     for (size_t i = 0; i < suffix.size(); ++i) {
-        const auto ch = static_cast<unsigned char>(path[path.size() - suffix.size() + i]);
+        const auto ch = static_cast<unsigned char>(value[value.size() - suffix.size() + i]);
         if (static_cast<char>(std::tolower(ch)) != suffix[i]) return false;
     }
     return true;
+}
+
+bool isStationPlaylistUrl(std::string_view url) {
+    const size_t suffixEnd = url.find_first_of("?#");
+    const std::string_view path = url.substr(0, suffixEnd);
+    return endsWithI(path, ".pls") || endsWithI(path, ".m3u") || endsWithI(path, ".m3u8") ||
+           endsWithI(path, ".asx");
 }
 
 std::optional<std::vector<uint8_t>> fetchHttpBytes(std::string_view url, std::string& error) {
@@ -36,14 +40,33 @@ std::optional<std::vector<uint8_t>> fetchHttpBytes(std::string_view url, std::st
     return std::vector<uint8_t>(response.body.begin(), response.body.end());
 }
 
+std::optional<PlaylistDocument> fetchHttpPlaylist(std::string_view url, std::string& error) {
+    const core::HttpResponse response = core::HttpClient::get().get(url);
+    if (!response.ok()) {
+        error = response.error.empty() ? "radio playlist request returned status " + std::to_string(response.status)
+                                       : response.error;
+        return std::nullopt;
+    }
+    return PlaylistDocument{response.finalUrl, response.contentType, response.body};
+}
+
 } // namespace
 
 RadioPlayback::~RadioPlayback() { stop(); }
 
 bool RadioPlayback::start(AudioEngine& engine, std::string stationUrl, IcyDemuxer::TitleCallback onTitle,
                           std::string* error) {
-    if (isHlsPlaylistUrl(stationUrl))
-        return startHls(engine, std::move(stationUrl), &fetchHttpBytes, std::move(onTitle), error);
+    if (isStationPlaylistUrl(stationUrl)) {
+        std::string resolveError;
+        const auto target = resolveStationPlaylist(stationUrl, &fetchHttpPlaylist, &resolveError);
+        if (!target) {
+            if (error) *error = std::move(resolveError);
+            return false;
+        }
+        stationUrl = target->url;
+        if (target->hls)
+            return startHls(engine, std::move(stationUrl), &fetchHttpBytes, std::move(onTitle), error);
+    }
     std::string scheme = stationUrl.substr(0, stationUrl.find(':'));
     std::transform(scheme.begin(), scheme.end(), scheme.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));

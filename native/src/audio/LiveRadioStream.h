@@ -36,6 +36,19 @@ struct ParsedPlaylist {
     bool endList = false;
 };
 
+struct PlaylistDocument {
+    std::string effectiveUrl;
+    std::string contentType;
+    std::string body;
+};
+
+struct ResolvedRadioTarget {
+    std::string url;
+    bool hls = false;
+};
+
+using PlaylistFetch = std::function<std::optional<PlaylistDocument>(std::string_view url, std::string& error)>;
+
 struct AdtsFrame {
     size_t offset = 0;
     size_t frameBytes = 0;
@@ -51,6 +64,9 @@ struct AdtsFrame {
 
 // Parses PLS, M3U/M3U8, HLS master/media, ASX and direct station URLs.
 ParsedPlaylist parsePlaylist(std::string_view url, std::string_view contentType, std::string_view body);
+// Resolves nested PLS/M3U/ASX links with a guarded fetcher; returns HLS targets for the HLS player path.
+std::optional<ResolvedRadioTarget> resolveStationPlaylist(std::string_view url, const PlaylistFetch& fetch,
+                                                           std::string* error = nullptr);
 std::optional<std::string> resolveUrl(std::string_view baseUrl, std::string_view relativeOrAbsoluteUrl);
 bool validateStationUrl(std::string_view url, std::string* reason = nullptr);
 
