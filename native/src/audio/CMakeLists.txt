@@ -1,4 +1,5 @@
 add_library(ot_audio STATIC
+    AutoMix.cpp
     AudioCache.cpp
     AudioEngine.cpp
     AudioFocus.cpp
@@ -20,6 +21,7 @@ add_library(ot_audio STATIC
     Spectrum.cpp
     SpeechDsp.cpp
     StreamResolver.cpp
+    Tempo.cpp
     TimeStretch.cpp
     TrackPreview.cpp
     Wasapi.cpp

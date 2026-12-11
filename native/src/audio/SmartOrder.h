@@ -40,15 +40,15 @@ SmartOrderResult optimize(const std::vector<SmartTrack>& tracks);
 int countMinimumMoves(const std::vector<int>& permutation);
 
 // ---- bpm.json -------------------------------------------------------------------------------------
-// { "version": 1, "tracks": { "<trackId>": { "bpm": 128.0, "camelot": "8A" } } }
+// v0.2.1-compatible JSON array: trackId, bpm, musicalKey, camelotKey, energy, source, updatedAtUnix. Legacy files from
+// the early native prototype ({ "version": 1, "tracks": ... }) remain readable and migrate on the next write.
 struct BpmEntry {
     double bpm = 0.0;
     std::string camelot;
 };
 
 std::optional<BpmEntry> readBpmEntry(const std::filesystem::path& file, std::string_view trackId);
-// Merges one entry into the file (creating it), keeping every other track. Atomic replace, so a crash mid-write cannot
-// truncate the analysis cache.
+// Merges one analysis into the v0.2.1 list, keeps every other field/track, and respects Tag > Analysis. Atomic replace.
 bool recordBpm(const std::filesystem::path& file, std::string_view trackId, double bpm, std::string_view camelot);
 std::size_t bpmEntryCount(const std::filesystem::path& file);
 

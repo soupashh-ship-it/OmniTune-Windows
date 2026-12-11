@@ -73,6 +73,8 @@ phases.
 | `dsp_test` | EQ headroom, 5 ms limiter ceiling, WSOLA 3.0x clamp | 1 |
 | `history_test` | last.fm CSV import, per-source removal, on-disk shape | 1 |
 | `setup_test` | setup args/validation, version compare, Zip-Slip containment | 1 |
+| `tempo_test` | onset-grid BPM estimate, Media Foundation mono PCM analysis, `bpm.json` upsert/cancel | 1B |
+| `automix_test`, `radio_test`, `transcoder_test` | beat-grid transitions, live stream formats, MP3/SponsorBlock output | 1B |
 | `theme_tokens_test`, `embedded_assets_test` | theme contrast, embedded SVGs | 2 |
 | `lyrics_lang_test`, `analytics_import_test`, `smartorder_test` | language detect, CSV import, harmonic ordering | 3 |
 
@@ -220,6 +222,23 @@ engine seek          OK  2100 ms, 1 seek(s)
 Gate: `ctest` **15/15** (adds `audiofocus_test`, `fmp4index_test`, `mp4_test`), `--test-stream` **exit 0**, parity
 **84/84 PASS**, 3-run `--perf`: HWND 81.2-84.3 ms, working set 41.6-44.2 MB, private 40.7-41.6 MB, EXE 1.48 MB.
 
-Still outstanding before Slice 2: **Slice 1B** (`Tempo` + MF analysis, `AutoMixCrossover`, the ~8,800-entry AutoEq
-catalog with hot swap, `DownloadTranscoder` MP3/SponsorBlock/tags, `LiveRadioStream`, and the YouTube
-`signatureCipher` / `TVHTML5_SIMPLY_EMBEDDED_PLAYER` fallbacks).
+### Slice 1B (tempo and BPM cache)
+
+`Tempo` ports the ShadeTube onset-envelope/autocorrelation estimator. `analyzeFile` asks Media Foundation for 11,025 Hz
+mono float PCM and analyzes up to 70 seconds from the middle of longer files. `analyzeNow` and `analyzeStreamNow`
+persist positive results while preserving the v0.2.1 `bpm.json` JSON-array schema and tag priority; early native
+prototype map files are still readable and migrate on write. `tempo_test` covers a synthetic 120 BPM signal, a 20 s
+WAV through the Media Foundation resampler, cancellation, and cache persistence. The on-demand stream path downloads
+through `StreamResolver` into the regular audio cache before decoding.
+
+`AutoMixAnalyzer` analyzes the 40 s outgoing tail and 50 s incoming head at an approximately 100 Hz onset rate,
+builds a fitted beat grid and 8-bar phrases, and marks a sustained ending fade. `AutoMixPlanner` chooses an overlap,
+checks tempo compatibility, generates beat-frame anchors for `TimeStretch`, and ramps the incoming ratio back at
+0.5%/s. `AutoMixCrossover` implements the equal-power fallback and cascaded Linkwitz-Riley bass swap. `automix_test`
+covers synthetic 120/112 BPM tracks, phrase planning, fade detection, anchors, recovery, and filter/mix output. These
+primitives are ready for the playback scheduler; the current `AudioEngine` still uses its existing plain crossfade API.
+
+Still outstanding in Slice 1B: wiring the AutoMix planner/crossover into `AudioEngine`, the ~8,800-entry AutoEq catalog
+with device hot swap, `DownloadTranscoder` MP3/SponsorBlock/tags, `LiveRadioStream`, and the YouTube
+`TVHTML5_SIMPLY_EMBEDDED_PLAYER` age-gate fallback. C++ `YoutubeExplode` already resolves `signatureCipher` and the
+n-parameter for normal playback.

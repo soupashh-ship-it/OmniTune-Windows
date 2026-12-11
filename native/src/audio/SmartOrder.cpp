@@ -1,5 +1,7 @@
 #include "audio/SmartOrder.h"
 
+#include "core/Util.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -202,8 +204,33 @@ json loadDoc(const std::filesystem::path& file) {
     if (!in) return json::object();
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     const json doc = json::parse(text, nullptr, false);
-    if (doc.is_discarded() || !doc.is_object()) return json::object();
+    if (doc.is_discarded() || (!doc.is_object() && !doc.is_array())) return json::object();
     return doc;
+}
+
+json toCompatEntries(const json& doc) {
+    if (doc.is_array()) return doc;
+    json entries = json::array();
+    const auto tracks = doc.find("tracks");
+    if (tracks == doc.end() || !tracks->is_object()) return entries;
+    for (auto it = tracks->begin(); it != tracks->end(); ++it) {
+        if (!it.value().is_object()) continue;
+        entries.push_back({{"trackId", it.key()},
+                           {"bpm", it.value().value("bpm", 0.0)},
+                           {"musicalKey", ""},
+                           {"camelotKey", it.value().value("camelot", std::string())},
+                           {"energy", 0.5},
+                           {"source", "analysis"},
+                           {"updatedAtUnix", 0}});
+    }
+    return entries;
+}
+
+const json* findCompatEntry(const json& entries, std::string_view trackId) {
+    if (!entries.is_array()) return nullptr;
+    for (const auto& entry : entries)
+        if (entry.is_object() && entry.value("trackId", std::string()) == trackId) return &entry;
+    return nullptr;
 }
 
 } // namespace
@@ -212,11 +239,19 @@ std::optional<BpmEntry> readBpmEntry(const std::filesystem::path& file, std::str
     std::error_code ec;
     if (!std::filesystem::exists(file, ec)) return std::nullopt;
     const json doc = loadDoc(file);
+    if (doc.is_array()) {
+        const json* entry = findCompatEntry(doc, trackId);
+        if (!entry) return std::nullopt;
+        BpmEntry result;
+        result.bpm = entry->value("bpm", 0.0);
+        result.camelot = entry->value("camelotKey", std::string());
+        if (result.bpm <= 0.0) return std::nullopt;
+        return result;
+    }
     const auto tracks = doc.find("tracks");
     if (tracks == doc.end() || !tracks->is_object()) return std::nullopt;
     const auto entry = tracks->find(std::string(trackId));
     if (entry == tracks->end() || !entry->is_object()) return std::nullopt;
-
     BpmEntry result;
     result.bpm = entry->value("bpm", 0.0);
     result.camelot = entry->value("camelot", std::string());
@@ -225,28 +260,43 @@ std::optional<BpmEntry> readBpmEntry(const std::filesystem::path& file, std::str
 }
 
 bool recordBpm(const std::filesystem::path& file, std::string_view trackId, double bpm, std::string_view camelot) {
-    if (trackId.empty() || bpm <= 0.0) return false;
+    if (trackId.empty() || !std::isfinite(bpm) || bpm <= 0.0) return false;
 
-    json doc = loadDoc(file);
-    doc["version"] = 1;
-    if (!doc.contains("tracks") || !doc["tracks"].is_object()) doc["tracks"] = json::object();
-    doc["tracks"][std::string(trackId)] = json{{"bpm", bpm}, {"camelot", std::string(camelot)}};
+    json entries = toCompatEntries(loadDoc(file));
+    json* existing = nullptr;
+    for (auto& entry : entries)
+        if (entry.is_object() && entry.value("trackId", std::string()) == trackId) {
+            existing = &entry;
+            break;
+        }
+    if (existing && existing->value("source", std::string()) == "tag") return false;   // v0.2.1 Tag > Analysis
 
-    std::error_code ec;
-    std::filesystem::create_directories(file.parent_path(), ec);
-    const std::filesystem::path temp = file.string() + ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (!out) return false;
-        out << doc.dump(2);
-        if (!out) return false;
+    const int64_t updatedAt = ot::core::nowUnixSeconds();
+    if (!existing) {
+        entries.push_back({{"trackId", std::string(trackId)},
+                           {"bpm", bpm},
+                           {"musicalKey", ""},
+                           {"camelotKey", std::string(camelot)},
+                           {"energy", 0.5},
+                           {"source", "analysis"},
+                           {"updatedAtUnix", updatedAt}});
+    } else {
+        (*existing)["bpm"] = bpm;
+        if (!camelot.empty() || existing->value("camelotKey", std::string()).empty())
+            (*existing)["camelotKey"] = std::string(camelot);
+        (*existing)["source"] = "analysis";
+        (*existing)["updatedAtUnix"] = updatedAt;
     }
-    std::filesystem::remove(file, ec);
-    return std::filesystem::rename(temp, file, ec), !ec;
+    return ot::core::writeFileUtf8(file, entries.dump(2), /*withBom=*/true);
 }
 
 std::size_t bpmEntryCount(const std::filesystem::path& file) {
     const json doc = loadDoc(file);
+    if (doc.is_array()) {
+        return static_cast<std::size_t>(std::count_if(doc.begin(), doc.end(), [](const json& entry) {
+            return entry.is_object() && !entry.value("trackId", std::string()).empty();
+        }));
+    }
     const auto tracks = doc.find("tracks");
     if (tracks == doc.end() || !tracks->is_object()) return 0;
     return tracks->size();

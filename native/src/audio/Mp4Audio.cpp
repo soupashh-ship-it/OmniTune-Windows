@@ -19,6 +19,7 @@ using Microsoft::WRL::ComPtr;
 struct Mp4AudioSource::Impl {
     ComPtr<IMFSourceReader> reader;
     bool mfStarted = false;
+    bool coInitialized = false;
     bool eof = false;
     uint32_t rate = 48000;
     uint32_t channels = 2;
@@ -27,10 +28,17 @@ struct Mp4AudioSource::Impl {
     size_t pendingOffset = 0;
     std::string error;
 
-    bool ensureReader(const std::filesystem::path& file) {
+    bool ensureReader(const std::filesystem::path& file, uint32_t outputSampleRate, uint32_t outputChannels) {
         if (reader) return true;
+        rate = outputSampleRate;
+        channels = outputChannels;
         // MF works inside an apartment; tolerate one already being set up with another model.
         const HRESULT co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        coInitialized = SUCCEEDED(co);   // S_FALSE also requires a matching CoUninitialize.
+        if (FAILED(co) && co != RPC_E_CHANGED_MODE) {
+            error = "CoInitializeEx failed";
+            return false;
+        }
         const HRESULT mf = ::MFStartup(MF_VERSION, MFSTARTUP_FULL);
         if (FAILED(mf)) {
             error = "MFStartup failed";
@@ -54,10 +62,11 @@ struct Mp4AudioSource::Impl {
         }
         output->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
         output->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float);
-        output->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2);
-        output->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
-        output->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 8);
-        output->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 384000);
+        const uint32_t blockAlignment = outputChannels * static_cast<uint32_t>(sizeof(float));
+        output->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, outputChannels);
+        output->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, outputSampleRate);
+        output->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, blockAlignment);
+        output->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, outputSampleRate * blockAlignment);
         hr = reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), nullptr,
                                         output.Get());
         if (FAILED(hr)) {
@@ -115,19 +124,24 @@ Mp4AudioSource::~Mp4AudioSource() {
     if (_impl) {
         _impl->reader.Reset();
         if (_impl->mfStarted) ::MFShutdown();
+        if (_impl->coInitialized) ::CoUninitialize();
     }
 }
 
-bool Mp4AudioSource::open(const std::filesystem::path& file, std::string* error) {
+bool Mp4AudioSource::open(const std::filesystem::path& file, std::string* error,
+                          uint32_t outputSampleRate, uint32_t outputChannels) {
     _impl->eof = false;
     _impl->pending.clear();
     _impl->pendingOffset = 0;
-    if (!_impl->ensureReader(file)) {
+    if (outputSampleRate < 8000 || outputSampleRate > 192000 || (outputChannels != 1 && outputChannels != 2)) {
+        _impl->error = "unsupported PCM output format";
         if (error) *error = _impl->error;
         return false;
     }
-    _impl->rate = 48000;
-    _impl->channels = 2;
+    if (!_impl->ensureReader(file, outputSampleRate, outputChannels)) {
+        if (error) *error = _impl->error;
+        return false;
+    }
     return true;
 }
 

@@ -1,5 +1,5 @@
 {
-  "$comment": "The 12 tests in tests/OmniTune.Tests/UnitTests.cs (v0.2.1, cff3c65) and the native CTest target that must replace each. A Phase-4 gate passes only when every row has a green CTest with the same assertions. 'asserts' is the behavioural claim that must survive the port, not a transliteration.",
+  "$comment": "The rows map the 12 tests in tests/OmniTune.Tests/UnitTests.cs (v0.2.1, cff3c65) to native CTest replacements. nativeSliceTests tracks additional rewrite gates. A Phase-4 gate passes only when every parity row and native slice test has a green CTest. 'asserts' is the behavioural claim that must survive the port, not a transliteration.",
   "oracle": { "file": "tests/OmniTune.Tests/UnitTests.cs", "count": 12, "lastRun": "12 passed / 0 failed" },
   "rows": [
     {
@@ -85,6 +85,32 @@
       "nativeCtest": "embedded_assets_test",
       "nativeModule": "app",
       "phase": 2
+    }
+  ],
+  "nativeSliceTests": [
+    {
+      "ctest": "tempo_test",
+      "asserts": "synthetic 120 BPM estimate; Media Foundation 11,025 Hz mono resample; cancellation; v0.2.1 bpm.json upsert/tag priority",
+      "phase": "1B",
+      "status": "implemented"
+    },
+    {
+      "ctest": "automix_test",
+      "asserts": "40 s tail/50 s head beat grid, phrase overlap plan, anchored stretch, bass swap, 0.5%/s recovery",
+      "phase": "1B",
+      "status": "implemented"
+    },
+    {
+      "ctest": "transcoder_test",
+      "asserts": "MF MP3 output, tag preservation, SponsorBlock splice, cache reuse",
+      "phase": "1B",
+      "status": "planned"
+    },
+    {
+      "ctest": "radio_test",
+      "asserts": "HLS/AES, AAC, Ogg, playlist formats, ICY metadata, SSRF redirect checks",
+      "phase": "1B",
+      "status": "planned"
     }
   ]
 }

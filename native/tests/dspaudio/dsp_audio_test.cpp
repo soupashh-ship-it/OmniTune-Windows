@@ -7,7 +7,10 @@
 #include "audio/SpeechDsp.h"
 #include "audio/TimeStretch.h"
 #include "audio/TrackPreview.h"
+#include "core/Util.h"
 #include "TestHarness.h"
+
+#include <nlohmann/json.hpp>
 
 #include <windows.h>
 
@@ -323,6 +326,41 @@ void testSmartOrder() {
     EXPECT(updated && std::fabs(updated->bpm - 130.0) < 1e-9);
     EXPECT_EQ(bpmEntryCount(file), static_cast<size_t>(2));
     EXPECT(!recordBpm(file, "track-3", 0.0, "8A"));    // no BPM, no entry
+
+    // The on-disk shape matches v0.2.1 BpmService (a JSON array of camelCase records).
+    const auto savedText = ot::core::readFileUtf8(file);
+    EXPECT(savedText.has_value());
+    if (savedText) {
+        const auto saved = nlohmann::json::parse(*savedText, nullptr, false);
+        EXPECT(saved.is_array());
+        if (saved.is_array() && !saved.empty()) {
+            EXPECT(saved[0].contains("trackId"));
+            EXPECT(saved[0].contains("camelotKey"));
+            EXPECT(saved[0].contains("updatedAtUnix"));
+        }
+    }
+
+    // Existing v0.2.1 tag entries remain authoritative when the native analyzer writes another result.
+    const auto compatible = dir / "compatible.json";
+    EXPECT(ot::core::writeFileUtf8(compatible,
+        R"([{"trackId":"tagged","bpm":91.0,"musicalKey":"F maj","camelotKey":"7B","energy":0.7,"source":"tag","updatedAtUnix":1}])"));
+    EXPECT(!recordBpm(compatible, "tagged", 130.0, "9A"));
+    const auto tagEntry = readBpmEntry(compatible, "tagged");
+    EXPECT(tagEntry && std::fabs(tagEntry->bpm - 91.0) < 1e-9);
+    EXPECT(tagEntry && tagEntry->camelot == "7B");
+    EXPECT(recordBpm(compatible, "analysis", 120.0, "8B"));
+    EXPECT_EQ(bpmEntryCount(compatible), static_cast<size_t>(2));
+
+    // Files written by the early native prototype are migrated on the next write, preserving all known BPMs.
+    const auto legacy = dir / "legacy.json";
+    EXPECT(ot::core::writeFileUtf8(legacy,
+        R"({"version":1,"tracks":{"old-track":{"bpm":99.0,"camelot":"2A"}}})"));
+    EXPECT(recordBpm(legacy, "new-track", 128.0, "8A"));
+    const auto oldEntry = readBpmEntry(legacy, "old-track");
+    EXPECT(oldEntry && std::fabs(oldEntry->bpm - 99.0) < 1e-9);
+    EXPECT(oldEntry && oldEntry->camelot == "2A");
+    const auto migratedText = ot::core::readFileUtf8(legacy);
+    EXPECT(migratedText && nlohmann::json::parse(*migratedText, nullptr, false).is_array());
     std::filesystem::remove_all(dir, ec);
 }
 

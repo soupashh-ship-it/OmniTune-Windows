@@ -1,0 +1,5 @@
+add_executable(tempo_test tempo_test.cpp)
+target_link_libraries(tempo_test PRIVATE ot_audio)
+target_include_directories(tempo_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_definitions(tempo_test PRIVATE OT_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../fixtures")
+add_test(NAME tempo_test COMMAND tempo_test)
