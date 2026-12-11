@@ -80,7 +80,11 @@ std::vector<DownloadQueueItem> DownloadQueue::snapshot() const {
     std::lock_guard lock(_mutex);
     std::vector<DownloadQueueItem> result;
     result.reserve(_entries.size());
-    for (const auto& entry : _entries) result.push_back({entry->id, entry->status, entry->progress, entry->result});
+    for (const auto& entry : _entries) {
+        std::string title = !entry->request.title.empty() ? entry->request.title : entry->request.metadata.title;
+        if (title.empty()) title = "Audio file";
+        result.push_back({entry->id, entry->status, entry->progress, std::move(title), entry->result});
+    }
     return result;
 }
 

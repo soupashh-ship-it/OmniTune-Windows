@@ -44,10 +44,32 @@ void testSearchKeyboardFlow() {
     EXPECT(!ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
 }
 
+void testDownloadsQueueControls() {
+    bool recognized = false;
+    EXPECT(ot::ui::routeFromName("downloads", &recognized) == ot::ui::Route::Downloads);
+    EXPECT(recognized);
+    EXPECT(ot::ui::routeName(ot::ui::Route::Downloads) == "downloads");
+
+    ot::ui::ShellState state;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 48.0f, 210.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.route == ot::ui::Route::Downloads);
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 300.0f, 195.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestAddDownload);
+
+    state.requestAddDownload = false;
+    state.downloads.push_back({42, L"Local track", L"Running", L"", 0.5f, true});
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1180.0f, 290.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.cancelDownloadId, static_cast<uint64_t>(42));
+}
+
 } // namespace
 
 int main() {
     testSidebarNavigation();
     testSearchKeyboardFlow();
+    testDownloadsQueueControls();
     return ottest::report("ui_shell_test");
 }

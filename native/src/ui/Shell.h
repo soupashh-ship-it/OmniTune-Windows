@@ -5,12 +5,24 @@
 #include "gfx/Renderer.h"
 #include "gfx/Theme.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace ot::ui {
 
-enum class Route { Home, Search, Library, Settings, NowPlaying };
+enum class Route { Home, Search, Library, Downloads, Settings, NowPlaying };
+
+struct DownloadRowState {
+    uint64_t id = 0;
+    std::wstring title;
+    std::wstring status;
+    std::wstring detail;
+    float progress = 0.0f;
+    bool canCancel = false;
+
+    friend bool operator==(const DownloadRowState&, const DownloadRowState&) = default;
+};
 
 struct ShellState {
     ot::gfx::Theme theme;
@@ -18,7 +30,10 @@ struct ShellState {
     std::wstring greeting = L"Good evening";
     std::wstring subtitle = L"Ready when you are.";
     std::wstring query;
+    std::vector<DownloadRowState> downloads;
     bool searchFocused = false;
+    bool requestAddDownload = false;
+    uint64_t cancelDownloadId = 0;
     int windowWidth = 1280;
     int windowHeight = 800;
 };

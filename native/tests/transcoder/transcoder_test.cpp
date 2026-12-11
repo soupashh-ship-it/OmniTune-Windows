@@ -392,6 +392,7 @@ void testDownloadQueueCallsJobsInBackground() {
         if (items.size() >= 1) {
             EXPECT_EQ(items[0].id, id);
             EXPECT(items[0].status == ot::audio::downloads::DownloadQueueStatus::Completed);
+            EXPECT(items[0].title == "Queued copy");
             EXPECT(items[0].result.ok);
             EXPECT(items[0].result.outputPath == root / "downloads" / "Queue Artist" / "Queue Album" / "Queued copy.wav");
         }

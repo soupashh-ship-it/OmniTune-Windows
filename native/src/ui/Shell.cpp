@@ -22,13 +22,19 @@ struct NavItem {
     const wchar_t* label;
 };
 
-constexpr std::array<NavItem, 5> kNav{{
+constexpr std::array<NavItem, 6> kNav{{
     {Route::Home, L"Home"},
     {Route::Search, L"Search"},
     {Route::Library, L"Library"},
+    {Route::Downloads, L"Downloads"},
     {Route::Settings, L"Settings"},
     {Route::NowPlaying, L"Now Playing"},
 }};
+
+constexpr float kDownloadRowHeight = 72.0f;
+constexpr float kDownloadRowGap = 10.0f;
+constexpr float kDownloadRowsTop = 214.0f;
+constexpr int kMaxVisibleDownloads = 5;
 
 std::wstring upper(std::wstring value) {
     for (auto& c : value) c = static_cast<wchar_t>(std::towupper(c));
@@ -122,6 +128,25 @@ Rect searchBoxRect(const Rect& content) {
     return {content.left, content.top + 136.0f, (std::min)(content.right, content.left + 620.0f), content.top + 184.0f};
 }
 
+Rect addDownloadButtonRect(const Rect& content) {
+    return {content.left, content.top + 132.0f, content.left + 188.0f, content.top + 176.0f};
+}
+
+int visibleDownloadCount(const Rect& content, const ShellState& state) {
+    const float room = content.bottom - (content.top + kDownloadRowsTop);
+    const int byHeight = static_cast<int>((room + kDownloadRowGap) / (kDownloadRowHeight + kDownloadRowGap));
+    return std::clamp((std::min)(byHeight, kMaxVisibleDownloads), 0, static_cast<int>(state.downloads.size()));
+}
+
+Rect downloadRowRect(const Rect& content, int visibleIndex) {
+    const float top = content.top + kDownloadRowsTop + visibleIndex * (kDownloadRowHeight + kDownloadRowGap);
+    return {content.left, top, content.right, top + kDownloadRowHeight};
+}
+
+Rect downloadCancelRect(const Rect& row) {
+    return {row.right - 108.0f, row.top + 18.0f, row.right - 14.0f, row.top + 54.0f};
+}
+
 void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Search", {content.left, content.top + 26, content.right, content.top + 72}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
@@ -136,6 +161,68 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
                                                    : std::wstring_view(s.query);
     r.drawText(text, {box.left + 16, box.top + 12, box.right - 16, box.bottom - 10}, 14.0f,
                s.query.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+}
+
+void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"Downloads", {content.left, content.top + 26, content.right, content.top + 72}, 30.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Create offline audio files from tracks on this device.",
+               {content.left, content.top + 84, content.right, content.top + 112}, 14.0f, s.theme.fgSecondary);
+
+    const Rect add = addDownloadButtonRect(content);
+    r.fillRect(add, s.theme.accent, 9.0f);
+    r.fillCircle(add.left + 23.0f, add.top + 22.0f, 8.0f, s.theme.bgBase.withAlpha(0.9f));
+    r.fillRect({add.left + 22.0f, add.top + 17.0f, add.left + 24.0f, add.top + 27.0f}, s.theme.accent, 1.0f);
+    r.fillRect({add.left + 18.0f, add.top + 21.0f, add.left + 28.0f, add.top + 23.0f}, s.theme.accent, 1.0f);
+    r.drawText(L"Add audio file", {add.left + 40.0f, add.top + 11.0f, add.right - 12.0f, add.bottom - 8.0f},
+               13.0f, s.theme.bgBase, TextAlign::Left, true);
+
+    if (s.downloads.empty()) {
+        const Rect empty{content.left, content.top + 208.0f, content.right, content.top + 326.0f};
+        r.fillRect(empty, s.theme.bgRaised, 12.0f);
+        r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        r.drawText(L"Your queue is clear", {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f,
+                                               empty.top + 52.0f}, 16.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"Add an audio file to transcode it with your download settings.",
+                   {empty.left + 20.0f, empty.top + 58.0f, empty.right - 20.0f, empty.top + 86.0f},
+                   13.0f, s.theme.fgSecondary);
+        return;
+    }
+
+    const int count = visibleDownloadCount(content, s);
+    const size_t first = s.downloads.size() - static_cast<size_t>(count);
+    for (int i = 0; i < count; ++i) {
+        const DownloadRowState& item = s.downloads[first + static_cast<size_t>(i)];
+        const Rect row = downloadRowRect(content, i);
+        r.fillRect(row, s.theme.bgRaised, 10.0f);
+        r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 10.0f);
+        const float textRight = item.canCancel ? row.right - 124.0f : row.right - 18.0f;
+        r.drawText(item.title, {row.left + 16.0f, row.top + 10.0f, textRight, row.top + 31.0f}, 13.5f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        std::wstring status = item.status;
+        if (item.status == L"Running" || item.status == L"Queued") {
+            const int percent = static_cast<int>(std::clamp(item.progress, 0.0f, 1.0f) * 100.0f);
+            status += L"  " + std::to_wstring(percent) + L"%";
+        }
+        r.drawText(status, {row.left + 16.0f, row.top + 34.0f, textRight, row.top + 52.0f}, 11.5f,
+                   s.theme.accent);
+        if (!item.detail.empty())
+            r.drawText(item.detail, {row.left + 16.0f, row.top + 52.0f, textRight, row.top + 64.0f}, 10.5f,
+                       s.theme.fgTertiary);
+
+        const Rect progress{row.left + 16.0f, row.bottom - 5.0f, textRight, row.bottom - 3.0f};
+        r.fillRect(progress, s.theme.hairlineDefault, 1.5f);
+        const float progressRight = progress.left + progress.width() * std::clamp(item.progress, 0.0f, 1.0f);
+        if (progressRight > progress.left)
+            r.fillRect({progress.left, progress.top, progressRight, progress.bottom}, s.theme.accent, 1.5f);
+
+        if (item.canCancel) {
+            const Rect cancel = downloadCancelRect(row);
+            r.fillRect(cancel, s.theme.bgElevated, 7.0f);
+            r.drawText(L"Cancel", {cancel.left, cancel.top + 7.0f, cancel.right, cancel.bottom - 6.0f},
+                       11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+        }
+    }
 }
 
 void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
@@ -166,6 +253,7 @@ Route routeFromName(std::string_view name, bool* recognized) {
     if (name == "home") return Route::Home;
     if (name == "search") return Route::Search;
     if (name == "library") return Route::Library;
+    if (name == "downloads" || name == "download") return Route::Downloads;
     if (name == "settings") return Route::Settings;
     if (name == "nowplaying" || name == "now-playing") return Route::NowPlaying;
     if (recognized) *recognized = false;
@@ -176,6 +264,7 @@ std::string_view routeName(Route route) {
     switch (route) {
         case Route::Search: return "search";
         case Route::Library: return "library";
+        case Route::Downloads: return "downloads";
         case Route::Settings: return "settings";
         case Route::NowPlaying: return "now-playing";
         default: return "home";
@@ -228,6 +317,21 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.searchFocused = true;
         return true;
     }
+    if (state.route == Route::Downloads) {
+        if (addDownloadButtonRect(content).contains(input.x, input.y)) {
+            state.requestAddDownload = true;
+            return true;
+        }
+        const int visible = visibleDownloadCount(content, state);
+        const size_t first = state.downloads.size() - static_cast<size_t>(visible);
+        for (int i = 0; i < visible; ++i) {
+            const DownloadRowState& item = state.downloads[first + static_cast<size_t>(i)];
+            if (item.canCancel && downloadCancelRect(downloadRowRect(content, i)).contains(input.x, input.y)) {
+                state.cancelDownloadId = item.id;
+                return true;
+            }
+        }
+    }
     if (state.searchFocused) {
         state.searchFocused = false;
         return true;
@@ -250,6 +354,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
             paintPlaceholder(r, state, content, L"Library",
                              L"Playlists, albums, artists, podcasts and downloads, reordered by SmartOrder.");
             break;
+        case Route::Downloads: paintDownloads(r, state, content); break;
         case Route::Settings:
             paintPlaceholder(r, state, content, L"Settings",
                              L"Playback, audio, appearance, shortcuts, accounts and storage, built from the same 128 "

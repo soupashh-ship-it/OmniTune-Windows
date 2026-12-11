@@ -27,6 +27,7 @@ struct DownloadQueueItem {
     uint64_t id = 0;
     DownloadQueueStatus status = DownloadQueueStatus::Queued;
     double progress = 0.0;
+    std::string title;
     DownloadJobResult result;
 };
 

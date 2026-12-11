@@ -6,6 +6,8 @@
 #include "audio/Wasapi.h"
 #include "audio/WasapiMath.h"
 #include "audio/AudioEngine.h"
+#include "audio/DownloadJob.h"
+#include "audio/DownloadQueue.h"
 #include "audio/MixGains.h"
 #include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
@@ -22,10 +24,14 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <objbase.h>
+#include <commdlg.h>
 #include <psapi.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -40,7 +46,7 @@ int printUsage() {
         "  --dump-paths              print every resolved data path and exit\n"
         "  --dump-parity <dir>       write settings/shortcuts/locales JSON for the parity checker\n"
         "  --test-stream             run the headless core + audio + network diagnostic and exit\n"
-        "  --home | --route <name>   open a route (home, search, library, settings, now-playing)\n"
+        "  --home | --route <name>   open a route (home, search, library, downloads, settings, now-playing)\n"
         "  --screenshot <dir>        render one frame to <dir>/<route>.png and exit (isolated with OMNITUNE_DATA_DIR)\n"
         "  --perf                    open the window, settle, print cold-start/RAM numbers and exit\n"
         "  --help                    this text\n");
@@ -361,6 +367,62 @@ struct LaunchOptions {
     bool perf = false;
 };
 
+constexpr UINT_PTR kDownloadRefreshTimer = 0xD04;
+
+std::wstring queueStatusName(ot::audio::downloads::DownloadQueueStatus status) {
+    using ot::audio::downloads::DownloadQueueStatus;
+    switch (status) {
+        case DownloadQueueStatus::Running: return L"Running";
+        case DownloadQueueStatus::Completed: return L"Completed";
+        case DownloadQueueStatus::Failed: return L"Failed";
+        case DownloadQueueStatus::Cancelled: return L"Cancelled";
+        default: return L"Queued";
+    }
+}
+
+bool refreshDownloadRows(ot::ui::ShellState& state, ot::audio::downloads::DownloadQueue& queue) {
+    using ot::audio::downloads::DownloadQueueStatus;
+    std::vector<ot::ui::DownloadRowState> rows;
+    for (const auto& item : queue.snapshot()) {
+        ot::ui::DownloadRowState row;
+        row.id = item.id;
+        row.title = ot::core::toWide(item.title);
+        row.status = queueStatusName(item.status);
+        row.progress = static_cast<float>(std::round(std::clamp(item.progress, 0.0, 1.0) * 100.0) / 100.0);
+        row.canCancel = item.status == DownloadQueueStatus::Queued || item.status == DownloadQueueStatus::Running;
+        if (item.status == DownloadQueueStatus::Completed) {
+            row.detail = item.result.skippedExisting ? L"Already in your downloads folder"
+                                                     : L"Saved: " + item.result.outputPath.filename().wstring();
+        } else if (item.status == DownloadQueueStatus::Failed) {
+            row.detail = ot::core::toWide(item.result.error);
+        } else if (item.status == DownloadQueueStatus::Cancelled) {
+            row.detail = L"Cancelled";
+        }
+        rows.push_back(std::move(row));
+    }
+    if (rows == state.downloads) return false;
+    state.downloads = std::move(rows);
+    return true;
+}
+
+bool chooseAudioFile(HWND owner, fs::path& source) {
+    static constexpr wchar_t filter[] =
+        L"Audio files (*.mp3;*.m4a;*.wav;*.flac;*.ogg;*.wma;*.aac;*.webm)\0"
+        L"*.mp3;*.m4a;*.wav;*.flac;*.ogg;*.wma;*.aac;*.webm\0All files (*.*)\0*.*\0";
+    std::array<wchar_t, 32768> path{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrFile = path.data();
+    dialog.nMaxFile = static_cast<DWORD>(path.size());
+    dialog.lpstrTitle = L"Add an audio file to Downloads";
+    dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!::GetOpenFileNameW(&dialog)) return false;
+    source = path.data();
+    return true;
+}
+
 int runApp(const LaunchOptions& options) {
     ::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
@@ -382,8 +444,14 @@ int runApp(const LaunchOptions& options) {
         std::fprintf(stderr, "window creation failed: %ls\n", window.renderer().lastError());
         return 1;
     }
+    std::unique_ptr<ot::audio::downloads::DownloadQueue> downloadQueue;
+    if (options.screenshot.empty() && !options.perf)
+        downloadQueue = std::make_unique<ot::audio::downloads::DownloadQueue>();
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
+        if (message == WM_TIMER && wparam == kDownloadRefreshTimer && downloadQueue)
+            return refreshDownloadRows(state, *downloadQueue);
+
         ot::ui::ShellInput input;
         if (message == WM_LBUTTONUP) {
             const float scale = window.renderer().dpiScale();
@@ -404,8 +472,33 @@ int runApp(const LaunchOptions& options) {
         }
         state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
         state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
-        return ot::ui::handleInput(state, input);
+        bool handled = ot::ui::handleInput(state, input);
+        if (state.requestAddDownload) {
+            state.requestAddDownload = false;
+            if (downloadQueue) {
+                fs::path source;
+                if (chooseAudioFile(window.hwnd(), source)) {
+                    ot::audio::downloads::DownloadJobRequest request;
+                    request.sourcePath = source;
+                    request.title = ot::core::toUtf8(source.stem().wstring());
+                    request.metadata.title = request.title;
+                    if (downloadQueue->enqueue(std::move(request), settings) != 0) handled = true;
+                }
+            }
+            handled = true;
+        }
+        if (state.cancelDownloadId != 0) {
+            if (downloadQueue) downloadQueue->cancel(state.cancelDownloadId);
+            state.cancelDownloadId = 0;
+            handled = true;
+        }
+        if (downloadQueue) handled = refreshDownloadRows(state, *downloadQueue) || handled;
+        return handled;
     });
+    if (downloadQueue) {
+        refreshDownloadRows(state, *downloadQueue);
+        ::SetTimer(window.hwnd(), kDownloadRefreshTimer, 200, nullptr);
+    }
     window.show();
 
     if (!options.screenshot.empty()) {
@@ -433,7 +526,9 @@ int runApp(const LaunchOptions& options) {
         return 0;
     }
 
-    return window.run();
+    const int exitCode = window.run();
+    if (downloadQueue) ::KillTimer(window.hwnd(), kDownloadRefreshTimer);
+    return exitCode;
 }
 
 int wmain(int argc, wchar_t** argv) {

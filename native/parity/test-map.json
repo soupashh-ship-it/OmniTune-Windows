@@ -132,7 +132,7 @@
     },
     {
       "ctest": "ui_shell_test",
-      "asserts": "sidebar routes activate by pointer; Ctrl+K opens the Search field; text, backspace and Escape update query/focus state",
+      "asserts": "sidebar routes activate by pointer; Ctrl+K opens Search; text, backspace and Escape update query/focus; Downloads route exposes add-file and per-row cancel actions; transcoder_test verifies the background queue and output workflow",
       "phase": 2,
       "status": "implemented"
     }
