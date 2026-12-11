@@ -314,13 +314,14 @@ isolated `--test-stream` first received a transient Googlevideo 403 and passed o
 
 Settings cycles the existing integer `theme` preference through Dark (`0`), Light (`1`) and System (`2`). The palette
 reloads from the embedded theme tokens immediately; System reads the current Windows AppsUseLightTheme value when
-selected. `ui_shell_test` covers the Dark-to-Light-to-System state cycle. Dark and Light Settings screenshots were
-captured and inspected; Windows theme-change notifications during an open session are not handled yet.
+selected. `ui_shell_test` covers the Dark-to-Light-to-System state cycle. In System mode, `WM_SETTINGCHANGE` and
+`WM_THEMECHANGED` reload the palette. Dark and Light Settings screenshots were captured and inspected; a live Windows
+theme change was not driven end to end.
 
 Slice 2L gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **25/25 PASS**;
 isolated `--test-stream` exit 0; parity **84/84 PASS**; dark and light Settings screenshots were captured and visually
-inspected. Three `--perf` runs measured HWND **81.8-88.6 ms**, working set **46.7-47.0 MB**, private bytes
-**43.5-43.9 MB**, and EXE **5.55 MB**.
+inspected. After the System-theme broadcast refresh change, three `--perf` runs measured HWND **81.4-88.7 ms**,
+working set **46.8-46.9 MB**, private bytes **43.4-43.9 MB**, and EXE **5.55 MB**.
 
 ## Slice 1 (audio & DSP) progress
 

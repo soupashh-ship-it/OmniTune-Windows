@@ -624,6 +624,10 @@ int runApp(const LaunchOptions& options) {
     }
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
+        if ((message == WM_SETTINGCHANGE || message == WM_THEMECHANGED) && state.themeMode == 2) {
+            applyTheme();
+            return true;
+        }
         if (message == WM_TIMER && wparam == kDownloadRefreshTimer && downloadQueue) {
             settings.flushIfDirty(ot::core::nowUnixMs());
             bool changed = refreshDownloadRows(state, *downloadQueue);
