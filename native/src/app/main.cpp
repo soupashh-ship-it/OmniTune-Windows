@@ -7,6 +7,7 @@
 #include "audio/Wasapi.h"
 #include "audio/WasapiMath.h"
 #include "audio/AudioEngine.h"
+#include "audio/PlaybackController.h"
 #include "audio/DownloadJob.h"
 #include "audio/DownloadQueue.h"
 #include "audio/MixGains.h"
@@ -392,7 +393,12 @@ bool refreshDownloadRows(ot::ui::ShellState& state, ot::audio::downloads::Downlo
         row.status = queueStatusName(item.status);
         row.progress = static_cast<float>(std::round(std::clamp(item.progress, 0.0, 1.0) * 100.0) / 100.0);
         row.canCancel = item.status == DownloadQueueStatus::Queued || item.status == DownloadQueueStatus::Running;
+        row.artist = ot::core::toWide(item.artist);
+        row.durationMs = item.result.transcode.outputDurationMs > 0 ? item.result.transcode.outputDurationMs
+                                                                    : item.durationMs;
         if (item.status == DownloadQueueStatus::Completed) {
+            row.canPlay = !item.result.outputPath.empty();
+            row.filePath = item.result.outputPath.wstring();
             row.detail = item.result.skippedExisting ? L"Already in your downloads folder"
                                                      : L"Saved: " + item.result.outputPath.filename().wstring();
         } else if (item.status == DownloadQueueStatus::Failed) {
@@ -429,6 +435,26 @@ bool refreshSearchResults(ot::ui::ShellState& state, ot::audio::YouTubeCatalogSe
     state.searchResults = std::move(rows);
     state.searchError = error;
     state.searchInProgress = snapshot.searching;
+    return true;
+}
+
+bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackController& playback) {
+    const auto snapshot = playback.snapshot();
+    const std::wstring title = ot::core::toWide(snapshot.title);
+    const std::wstring artist = ot::core::toWide(snapshot.artist);
+    const std::wstring error = ot::core::toWide(snapshot.error);
+    const bool changed = state.nowPlayingTitle != title || state.nowPlayingArtist != artist ||
+                         state.playbackError != error || state.playbackPositionMs != snapshot.positionMs ||
+                         state.playbackDurationMs != snapshot.durationMs || state.playbackActive != snapshot.active ||
+                         state.playbackPlaying != snapshot.playing;
+    if (!changed) return false;
+    state.nowPlayingTitle = title;
+    state.nowPlayingArtist = artist;
+    state.playbackError = error;
+    state.playbackPositionMs = snapshot.positionMs;
+    state.playbackDurationMs = snapshot.durationMs;
+    state.playbackActive = snapshot.active;
+    state.playbackPlaying = snapshot.playing;
     return true;
 }
 
@@ -504,10 +530,12 @@ int runApp(const LaunchOptions& options) {
     std::unique_ptr<ot::audio::AudioCacheStore> downloadCache;
     std::unique_ptr<ot::audio::downloads::DownloadQueue> downloadQueue;
     std::unique_ptr<ot::audio::YouTubeCatalogSearch> catalogSearch;
+    std::unique_ptr<ot::audio::PlaybackController> playback;
     if (options.screenshot.empty() && !options.perf) {
         downloadCache = std::make_unique<ot::audio::AudioCacheStore>(ot::core::AppPaths::get().audioCache);
         downloadQueue = std::make_unique<ot::audio::downloads::DownloadQueue>(downloadCache.get());
         catalogSearch = std::make_unique<ot::audio::YouTubeCatalogSearch>();
+        playback = std::make_unique<ot::audio::PlaybackController>();
     }
     bool searchRouteActive = catalogSearch && state.route == ot::ui::Route::Search;
     std::wstring submittedSearchQuery;
@@ -521,6 +549,7 @@ int runApp(const LaunchOptions& options) {
             settings.flushIfDirty(ot::core::nowUnixMs());
             bool changed = refreshDownloadRows(state, *downloadQueue);
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch) || changed;
+            if (playback) changed = refreshPlaybackState(state, *playback) || changed;
             return changed;
         }
 
@@ -565,6 +594,37 @@ int runApp(const LaunchOptions& options) {
         state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
         state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
         bool handled = ot::ui::handleInput(state, input);
+        if (!state.requestPlaybackPath.empty()) {
+            if (playback) {
+                std::string playbackError;
+                playback->playFile(fs::path(state.requestPlaybackPath), ot::core::toUtf8(state.requestPlaybackTitle),
+                                   ot::core::toUtf8(state.requestPlaybackArtist), state.requestPlaybackDurationMs,
+                                   ot::core::toWide(settings.text("outputDeviceId")), settings.exclusiveAudio(),
+                                   settings.volume(), &playbackError);
+                state.playbackError = ot::core::toWide(playbackError);
+                handled = refreshPlaybackState(state, *playback) || handled;
+            }
+            state.requestPlaybackPath.clear();
+            state.requestPlaybackTitle.clear();
+            state.requestPlaybackArtist.clear();
+            state.requestPlaybackDurationMs = 0;
+            handled = true;
+        }
+        if (playback && state.requestTogglePlayback) {
+            state.requestTogglePlayback = false;
+            playback->toggle();
+            handled = refreshPlaybackState(state, *playback) || handled;
+        }
+        if (playback && state.requestStopPlayback) {
+            state.requestStopPlayback = false;
+            playback->stop();
+            handled = refreshPlaybackState(state, *playback) || handled;
+        }
+        if (playback && state.requestSeekMs >= 0) {
+            playback->seekMs(state.requestSeekMs);
+            state.requestSeekMs = -1;
+            handled = refreshPlaybackState(state, *playback) || handled;
+        }
         if (state.requestDownloadSettingsChange) {
             settings.set("downloadMp3Kbps", state.downloadMp3Kbps);
             settings.set("sponsorBlockEnabled", state.sponsorBlockEnabled);

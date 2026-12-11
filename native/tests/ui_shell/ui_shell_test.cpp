@@ -134,6 +134,49 @@ void testDownloadsQueueControls() {
     EXPECT_EQ(state.cancelDownloadId, static_cast<uint64_t>(42));
 }
 
+void testCompletedDownloadStartsPlayback() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Downloads;
+    state.downloads.push_back({42, L"Local track", L"Completed", L"Saved: Local track.mp3", 1.0f, false, true,
+                               L"C:\\Music\\Local track.mp3", L"Test artist", 180'000});
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1180.0f, 290.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Music\\Local track.mp3"));
+    EXPECT_EQ(state.requestPlaybackTitle, std::wstring(L"Local track"));
+    EXPECT_EQ(state.requestPlaybackArtist, std::wstring(L"Test artist"));
+    EXPECT_EQ(state.requestPlaybackDurationMs, static_cast<int64_t>(180'000));
+}
+
+void testNowPlayingAndPlayerBarControls() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::NowPlaying;
+    state.playbackActive = true;
+    state.playbackDurationMs = 180'000;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 320.0f, 242.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestTogglePlayback);
+
+    state.requestTogglePlayback = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 460.0f, 242.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestStopPlayback);
+
+    state.requestStopPlayback = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 315.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(90'000));
+
+    state.requestSeekMs = -1;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestTogglePlayback);
+
+    state.requestTogglePlayback = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 786.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(90'000));
+}
+
 } // namespace
 
 int main() {
@@ -144,5 +187,7 @@ int main() {
     testLibraryRecentSortToggle();
     testDownloadSettingsControls();
     testDownloadsQueueControls();
+    testCompletedDownloadStartsPlayback();
+    testNowPlayingAndPlayerBarControls();
     return ottest::report("ui_shell_test");
 }

@@ -19,6 +19,7 @@ add_library(ot_audio STATIC
     MixGains.cpp
     Mp4Audio.cpp
     OggDecode.cpp
+    PlaybackController.cpp
     ParametricEq.cpp
     PcmRing.cpp
     ProgressiveBuffer.cpp

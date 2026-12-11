@@ -94,7 +94,7 @@ struct AudioEngine::Slot {
     std::unique_ptr<SilenceTrimmer> trimmer;
     VoiceBoost voice;
     SpeechDsp speechApplied{};
-    uint64_t dropped = 0;
+    std::atomic<uint64_t> dropped{0};
 
     ~Slot() {
         if (decoder) opus_decoder_destroy(decoder);
@@ -1095,7 +1095,7 @@ EngineStats AudioEngine::stats() const {
         stats.framesRead += slot->framesRead.load();
         stats.packetsDecoded += slot->packets.load();
         stats.seeks += slot->seeks.load();
-        stats.speechFramesDropped += slot->dropped;
+        stats.speechFramesDropped += slot->dropped.load(std::memory_order_relaxed);
     }
     stats.eof = set.main ? set.main->eof.load() : true;
     stats.crossfading = _crossfading.load();

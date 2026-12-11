@@ -86,7 +86,10 @@ std::vector<DownloadQueueItem> DownloadQueue::snapshot() const {
     for (const auto& entry : _entries) {
         std::string title = !entry->request.title.empty() ? entry->request.title : entry->request.metadata.title;
         if (title.empty()) title = "Audio file";
-        result.push_back({entry->id, entry->status, entry->progress, std::move(title), entry->result});
+        std::string artist = entry->request.artistLine;
+        if (artist.empty() && !entry->request.metadata.artists.empty()) artist = entry->request.metadata.artists.front();
+        result.push_back({entry->id, entry->status, entry->progress, std::move(title), std::move(artist),
+                          entry->request.trackDurationMs, entry->result});
     }
     return result;
 }

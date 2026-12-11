@@ -467,6 +467,8 @@ void testDownloadQueueResolvesRemoteSourceInBackground() {
         if (!items.empty()) {
             EXPECT(items[0].status == ot::audio::downloads::DownloadQueueStatus::Completed);
             EXPECT_EQ(items[0].title, std::string("Resolved title"));
+            EXPECT_EQ(items[0].artist, std::string("Resolved artist"));
+            EXPECT_EQ(items[0].durationMs, static_cast<int64_t>(2'000));
             EXPECT(items[0].result.ok);
             EXPECT(items[0].result.usedVerifiedCache);
             EXPECT_EQ(items[0].result.outputPath,

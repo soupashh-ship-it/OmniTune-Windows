@@ -20,6 +20,10 @@ struct DownloadRowState {
     std::wstring detail;
     float progress = 0.0f;
     bool canCancel = false;
+    bool canPlay = false;
+    std::wstring filePath;
+    std::wstring artist;
+    int64_t durationMs = 0;
 
     friend bool operator==(const DownloadRowState&, const DownloadRowState&) = default;
 };
@@ -49,6 +53,13 @@ struct ShellState {
     std::wstring subtitle = L"Ready when you are.";
     std::wstring query;
     std::wstring searchError;
+    std::wstring nowPlayingTitle;
+    std::wstring nowPlayingArtist;
+    std::wstring playbackError;
+    std::wstring requestPlaybackPath;
+    std::wstring requestPlaybackTitle;
+    std::wstring requestPlaybackArtist;
+    int64_t requestPlaybackDurationMs = 0;
     std::wstring youtubeUrl;
     std::wstring downloadInputError;
     std::vector<DownloadRowState> downloads;
@@ -64,9 +75,16 @@ struct ShellState {
     std::wstring requestQueueVideoTitle;
     std::wstring requestQueueVideoArtist;
     int64_t requestQueueVideoDurationMs = 0;
+    int64_t playbackPositionMs = 0;
+    int64_t playbackDurationMs = -1;
+    int64_t requestSeekMs = -1;
     int downloadMp3Kbps = 320;
     bool sponsorBlockEnabled = true;
     bool requestDownloadSettingsChange = false;
+    bool playbackActive = false;
+    bool playbackPlaying = false;
+    bool requestTogglePlayback = false;
+    bool requestStopPlayback = false;
     uint64_t cancelDownloadId = 0;
     int windowWidth = 1280;
     int windowHeight = 800;

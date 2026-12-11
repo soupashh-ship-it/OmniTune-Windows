@@ -127,7 +127,8 @@ WIC PNG capture, and the theme tokens read from the same `assets/tokens/*.json` 
 Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Home has a composed landing page.
 Search has an interactive query field and a debounced YouTube video catalog search that can enqueue a result;
 Library displays recent local history with Recent/A-Z sorting; Settings exposes MP3 bitrate and SponsorBlock controls.
-The full Settings surface and Now Playing still await their native services and widgets.
+Now Playing can start completed Downloads and provides basic pause/resume, stop, seek, and progress controls through
+`AudioEngine` and WASAPI. The full Settings surface, broader playback queue and remaining UI engine are still pending.
 
 `--home --screenshot <dir>` renders one frame per route to `<dir>/<route>.png`; `--perf` prints cold-start and idle
 footprint. Measured on the development machine (3 consecutive runs, isolated `OMNITUNE_DATA_DIR`):
@@ -248,6 +249,23 @@ Verified Slice 2G gate: Release build succeeded; focused `ui_shell_test` **1/1 P
 `--test-stream` exit 0; parity **84/84 PASS**; the Settings screenshot was captured and visually inspected; three
 `--perf` runs measured HWND **78.3-79.4 ms**, working set **51.2-51.4 MB**, private bytes **43.4-44.0 MB**, EXE
 **5.51 MB**.
+
+### Slice 2H (local playback and Now Playing)
+
+Completed Downloads expose a Play action that passes the resolved track title, artist, duration and output path to
+`PlaybackController`. The controller opens the file through `AudioEngine`, converts its PCM to the stereo WASAPI render
+provider and honors the saved output device, exclusive-mode preference and volume. Now Playing and the persistent
+player bar provide pause/resume, stop, seek and progress; mono is duplicated and common multichannel layouts are mixed
+to stereo, and duration metadata is used when the container has no duration.
+`ui_shell_test` covers the Play and transport hit targets, and `transcoder_test` checks remote queue metadata survives
+into the row snapshot. The isolated Now Playing screenshot shows the empty state. CTest does not open a real track via
+the controller or exercise physical output, exclusive-mode ownership, or device hotplug.
+
+Verified Slice 2H gate: Release build succeeded; focused `ui_shell_test` and `transcoder_test` **2/2 PASS**; full CTest
+**25/25 PASS**; isolated `--test-stream` exit 0 (the first fetch returned a transient Googlevideo 403; a fresh-data retry
+passed); parity **84/84 PASS**; the Now Playing empty-state screenshot was captured and visually inspected; three
+`--perf` runs measured HWND **85.9-100.0 ms**, working set **46.5-46.7 MB**, private bytes **43.4-43.7 MB**, EXE
+**5.53 MB**.
 
 ## Slice 1 (audio & DSP) progress
 

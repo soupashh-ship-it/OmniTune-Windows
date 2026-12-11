@@ -34,6 +34,8 @@ struct DownloadQueueItem {
     DownloadQueueStatus status = DownloadQueueStatus::Queued;
     double progress = 0.0;
     std::string title;
+    std::string artist;
+    int64_t durationMs = 0;
     DownloadJobResult result;
 };
 

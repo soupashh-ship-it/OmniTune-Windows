@@ -86,6 +86,9 @@ public:
     void pause();
     bool playing() const { return _playing.load(); }
 
+    uint32_t sampleRate() const { return _sampleRate; }
+    uint32_t channels() const { return _channels; }
+
     void seekMs(int64_t ms);
     int64_t positionMs() const;
     int64_t durationMs() const { return _durationMs.load(); }

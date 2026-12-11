@@ -79,8 +79,9 @@ void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
 
     const float playerTop = height - kPlayerHeight;
     r.fillRect({14, playerTop - 44, kSidebarWidth - 14, playerTop - 8}, s.theme.bgRaised, 10.0f);
-    r.drawText(L"Nothing playing", {28, playerTop - 36, kSidebarWidth - 20, playerTop - 12}, 12.0f,
-               s.theme.fgTertiary);
+    r.drawText(s.playbackActive && !s.nowPlayingTitle.empty() ? s.nowPlayingTitle : L"Nothing playing",
+               {28, playerTop - 36, kSidebarWidth - 20, playerTop - 12}, 12.0f,
+               s.playbackActive ? s.theme.fgPrimary : s.theme.fgTertiary, TextAlign::Left, s.playbackActive);
 }
 
 void paintCard(ot::gfx::Renderer& r, const ShellState& s, const Rect& card, const wchar_t* title,
@@ -200,6 +201,81 @@ Rect downloadRowRect(const Rect& content, int visibleIndex) {
 
 Rect downloadCancelRect(const Rect& row) {
     return {row.right - 108.0f, row.top + 18.0f, row.right - 14.0f, row.top + 54.0f};
+}
+
+Rect downloadActionRect(const Rect& row) { return downloadCancelRect(row); }
+
+Rect nowPlayingToggleRect(const Rect& content) {
+    return {content.left, content.top + 176.0f, content.left + 126.0f, content.top + 224.0f};
+}
+
+Rect nowPlayingStopRect(const Rect& content) {
+    return {content.left + 140.0f, content.top + 176.0f, content.left + 254.0f, content.top + 224.0f};
+}
+
+Rect nowPlayingSeekRect(const Rect& content) {
+    return {content.left, content.top + 264.0f, content.right, content.top + 282.0f};
+}
+
+std::wstring formatPlaybackTime(int64_t milliseconds) {
+    const int64_t seconds = (std::max<int64_t>)(0, milliseconds) / 1000;
+    return std::to_wstring(seconds / 60) + (seconds % 60 < 10 ? L":0" : L":") +
+           std::to_wstring(seconds % 60);
+}
+
+void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"Now Playing", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+
+    if (!s.playbackError.empty())
+        r.drawText(s.playbackError, {content.left, content.top + 82.0f, content.right, content.top + 116.0f},
+                   12.0f, kErrorColor, TextAlign::Left, false, true);
+
+    if (!s.playbackActive) {
+        const Rect empty{content.left, content.top + 142.0f, content.right, content.top + 280.0f};
+        r.fillRect(empty, s.theme.bgRaised, 12.0f);
+        r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        r.drawText(L"Nothing playing", {empty.left + 20.0f, empty.top + 28.0f, empty.right - 20.0f,
+                                           empty.top + 58.0f},
+                   17.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"Play a completed item from Downloads to start listening.",
+                   {empty.left + 20.0f, empty.top + 66.0f, empty.right - 20.0f, empty.top + 94.0f}, 13.0f,
+                   s.theme.fgSecondary);
+        return;
+    }
+
+    r.drawText(s.nowPlayingTitle.empty() ? L"Unknown track" : s.nowPlayingTitle,
+               {content.left, content.top + 96.0f, content.right, content.top + 132.0f}, 20.0f, s.theme.fgPrimary,
+               TextAlign::Left, true);
+    if (!s.nowPlayingArtist.empty())
+        r.drawText(s.nowPlayingArtist, {content.left, content.top + 136.0f, content.right, content.top + 158.0f},
+                   13.0f, s.theme.fgSecondary);
+
+    const Rect toggle = nowPlayingToggleRect(content);
+    r.fillRect(toggle, s.theme.accent, 8.0f);
+    r.drawText(s.playbackPlaying ? L"Pause" : L"Play",
+               {toggle.left + 6.0f, toggle.top + 14.0f, toggle.right - 6.0f, toggle.bottom - 8.0f}, 13.0f,
+               s.theme.bgBase, TextAlign::Center, true);
+    const Rect stop = nowPlayingStopRect(content);
+    r.fillRect(stop, s.theme.bgRaised, 8.0f);
+    r.strokeRect(stop, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"Stop", {stop.left + 6.0f, stop.top + 14.0f, stop.right - 6.0f, stop.bottom - 8.0f}, 13.0f,
+               s.theme.fgSecondary, TextAlign::Center, true);
+
+    const Rect seek = nowPlayingSeekRect(content);
+    r.fillRect(seek, s.theme.hairlineDefault, 3.0f);
+    const float progress = s.playbackDurationMs > 0
+                               ? std::clamp(static_cast<float>(s.playbackPositionMs) /
+                                                static_cast<float>(s.playbackDurationMs),
+                                            0.0f, 1.0f)
+                               : 0.0f;
+    r.fillRect({seek.left, seek.top, seek.left + seek.width() * progress, seek.bottom}, s.theme.accent, 3.0f);
+    const std::wstring elapsed = formatPlaybackTime(s.playbackPositionMs);
+    const std::wstring duration = s.playbackDurationMs > 0 ? formatPlaybackTime(s.playbackDurationMs) : L"--:--";
+    r.drawText(elapsed, {seek.left, seek.bottom + 8.0f, seek.left + 100.0f, seek.bottom + 30.0f}, 11.0f,
+               s.theme.fgTertiary);
+    r.drawText(duration, {seek.right - 100.0f, seek.bottom + 8.0f, seek.right, seek.bottom + 30.0f}, 11.0f,
+               s.theme.fgTertiary, TextAlign::Right);
 }
 
 void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -402,7 +478,8 @@ void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
         const Rect row = downloadRowRect(content, i);
         r.fillRect(row, s.theme.bgRaised, 10.0f);
         r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 10.0f);
-        const float textRight = item.canCancel ? row.right - 124.0f : row.right - 18.0f;
+        const bool hasAction = item.canCancel || item.canPlay;
+        const float textRight = hasAction ? row.right - 124.0f : row.right - 18.0f;
         r.drawText(item.title, {row.left + 16.0f, row.top + 10.0f, textRight, row.top + 31.0f}, 13.5f,
                    s.theme.fgPrimary, TextAlign::Left, true);
         std::wstring status = item.status;
@@ -422,11 +499,12 @@ void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
         if (progressRight > progress.left)
             r.fillRect({progress.left, progress.top, progressRight, progress.bottom}, s.theme.accent, 1.5f);
 
-        if (item.canCancel) {
-            const Rect cancel = downloadCancelRect(row);
-            r.fillRect(cancel, s.theme.bgElevated, 7.0f);
-            r.drawText(L"Cancel", {cancel.left, cancel.top + 7.0f, cancel.right, cancel.bottom - 6.0f},
-                       11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+        if (hasAction) {
+            const Rect action = downloadActionRect(row);
+            r.fillRect(action, s.theme.bgElevated, 7.0f);
+            r.drawText(item.canCancel ? L"Cancel" : L"Play",
+                       {action.left, action.top + 7.0f, action.right, action.bottom - 6.0f}, 11.5f,
+                       s.theme.fgSecondary, TextAlign::Center, true);
         }
     }
 }
@@ -435,18 +513,28 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
     const float w = static_cast<float>(r.width()) / r.dpiScale();
     const float h = static_cast<float>(r.height()) / r.dpiScale();
     const float top = h - kPlayerHeight;
+    const float centerX = (kSidebarWidth + w) * 0.5f;
     r.fillRect({kSidebarWidth, top, w, h}, s.theme.bgRaised);
     r.fillRect({kSidebarWidth, top, w, top + 1}, s.theme.hairlineDefault);
 
     r.fillRect({kSidebarWidth + 20, top + 20, kSidebarWidth + 68, top + 68}, s.theme.bgElevated, 8.0f);
+    r.drawText(s.playbackActive && !s.nowPlayingTitle.empty() ? s.nowPlayingTitle : L"Nothing playing",
+               {kSidebarWidth + 80, top + 21, centerX - 190, top + 43}, 11.0f,
+               s.playbackActive ? s.theme.fgPrimary : s.theme.fgTertiary, TextAlign::Left, true);
+    r.drawText(s.playbackActive ? s.nowPlayingArtist : L"",
+               {kSidebarWidth + 80, top + 45, centerX - 190, top + 63}, 10.0f, s.theme.fgTertiary);
 
-    const float centerX = (kSidebarWidth + w) * 0.5f;
-    r.fillRect({centerX - 44, top + 34, centerX - 30, top + 54}, s.theme.fgSecondary, 2.0f);
     r.fillCircle(centerX, top + 44, 15.0f, s.theme.accent);
-    r.fillRect({centerX + 20, top + 34, centerX + 34, top + 54}, s.theme.fgSecondary, 2.0f);
+    r.drawText(s.playbackPlaying ? L"||" : L">", {centerX - 12, top + 30, centerX + 12, top + 58}, 15.0f,
+               s.theme.bgBase, TextAlign::Center, true);
 
+    const float progress = s.playbackDurationMs > 0
+                               ? std::clamp(static_cast<float>(s.playbackPositionMs) /
+                                                static_cast<float>(s.playbackDurationMs),
+                                            0.0f, 1.0f)
+                               : 0.0f;
     r.fillRect({centerX - 170, top + 66, centerX + 170, top + 70}, s.theme.hairlineDefault, 2.0f);
-    r.fillRect({centerX - 170, top + 66, centerX - 40, top + 70}, s.theme.accent, 2.0f);
+    r.fillRect({centerX - 170, top + 66, centerX - 170 + 340.0f * progress, top + 70}, s.theme.accent, 2.0f);
 
     r.fillRect({w - 150, top + 36, w - 30, top + 40}, s.theme.hairlineDefault, 2.0f);
     r.fillCircle(w - 150, top + 38, 5.0f, s.theme.fgSecondary);
@@ -598,8 +686,16 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         const size_t first = state.downloads.size() - static_cast<size_t>(visible);
         for (int i = 0; i < visible; ++i) {
             const DownloadRowState& item = state.downloads[first + static_cast<size_t>(i)];
-            if (item.canCancel && downloadCancelRect(downloadRowRect(content, i)).contains(input.x, input.y)) {
+            if (!downloadActionRect(downloadRowRect(content, i)).contains(input.x, input.y)) continue;
+            if (item.canCancel) {
                 state.cancelDownloadId = item.id;
+                return true;
+            }
+            if (item.canPlay && !item.filePath.empty()) {
+                state.requestPlaybackPath = item.filePath;
+                state.requestPlaybackTitle = item.title;
+                state.requestPlaybackArtist = item.artist;
+                state.requestPlaybackDurationMs = item.durationMs;
                 return true;
             }
         }
@@ -607,6 +703,35 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.youtubeUrlFocused = false;
             return true;
         }
+    }
+    if (state.route == Route::NowPlaying) {
+        if (nowPlayingToggleRect(content).contains(input.x, input.y) && state.playbackActive) {
+            state.requestTogglePlayback = true;
+            return true;
+        }
+        if (nowPlayingStopRect(content).contains(input.x, input.y) && state.playbackActive) {
+            state.requestStopPlayback = true;
+            return true;
+        }
+        const Rect seek = nowPlayingSeekRect(content);
+        if (seek.contains(input.x, input.y) && state.playbackDurationMs > 0) {
+            const float ratio = std::clamp((input.x - seek.left) / seek.width(), 0.0f, 1.0f);
+            state.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
+            return true;
+        }
+    }
+    const float playerTop = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float centerX = (kSidebarWidth + static_cast<float>(state.windowWidth)) * 0.5f;
+    if (Rect{centerX - 22.0f, playerTop + 26.0f, centerX + 22.0f, playerTop + 60.0f}.contains(input.x, input.y) &&
+        state.playbackActive) {
+        state.requestTogglePlayback = true;
+        return true;
+    }
+    const Rect playerSeek{centerX - 170.0f, playerTop + 62.0f, centerX + 170.0f, playerTop + 79.0f};
+    if (playerSeek.contains(input.x, input.y) && state.playbackDurationMs > 0) {
+        const float ratio = std::clamp((input.x - playerSeek.left) / playerSeek.width(), 0.0f, 1.0f);
+        state.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
+        return true;
     }
     if (state.searchFocused) {
         state.searchFocused = false;
@@ -631,10 +756,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
         case Route::Settings:
             paintSettings(r, state, content);
             break;
-        case Route::NowPlaying:
-            paintPlaceholder(r, state, content, L"Now Playing",
-                             L"Album art, synced lyrics, queue, EQ and device output for the current track.");
-            break;
+        case Route::NowPlaying: paintNowPlaying(r, state, content); break;
     }
 
     paintPlayerBar(r, state);
