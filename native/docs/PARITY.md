@@ -126,7 +126,8 @@ WIC PNG capture, and the theme tokens read from the same `assets/tokens/*.json` 
 
 Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Home has a composed landing page.
 Search has an interactive query field and a debounced YouTube video catalog search that can enqueue a result;
-Library displays recent local history with Recent/A-Z sorting; Settings exposes MP3 bitrate and SponsorBlock controls.
+Library displays recent local history with Recent/A-Z sorting; Settings exposes download controls and basic audio output,
+volume and exclusive-mode options.
 Now Playing can start completed Downloads and provides basic pause/resume, stop, seek, and progress controls through
 `AudioEngine` and WASAPI. The full Settings surface, broader playback queue and remaining UI engine are still pending.
 
@@ -266,6 +267,20 @@ Verified Slice 2H gate: Release build succeeded; focused `ui_shell_test` and `tr
 passed); parity **84/84 PASS**; the Now Playing empty-state screenshot was captured and visually inspected; three
 `--perf` runs measured HWND **85.9-100.0 ms**, working set **46.5-46.7 MB**, private bytes **43.4-43.7 MB**, EXE
 **5.53 MB**.
+
+### Slice 2I (audio output settings)
+
+Settings enumerates the active WASAPI render endpoints and cycles between Windows Default and each available device.
+It also saves the selected device ID/name, exclusive-mode preference and volume in the existing v0.2.1 settings keys.
+Volume changes apply to the current playback; output-device and exclusive-mode changes apply the next time playback
+starts. `ui_shell_test` covers device selection, volume slider mapping and exclusive-mode toggle state. The Settings
+screenshot was captured with Windows Default selected. Device removal/reconnect and persisted UI edits are not driven
+by CTest.
+
+Verified Slice 2I gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **25/25 PASS**;
+isolated `--test-stream` exit 0; parity **84/84 PASS**; the updated Settings screenshot was captured and visually
+inspected; three `--perf` runs measured HWND **81.8-87.2 ms**, working set **46.7-46.9 MB**, private bytes
+**43.4-43.6 MB**, EXE **5.53 MB**.
 
 ## Slice 1 (audio & DSP) progress
 

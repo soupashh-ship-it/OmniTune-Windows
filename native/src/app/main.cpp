@@ -496,6 +496,19 @@ int runApp(const LaunchOptions& options) {
     ot::ui::ShellState state;
     state.downloadMp3Kbps = settings.integer("downloadMp3Kbps");
     state.sponsorBlockEnabled = settings.flag("sponsorBlockEnabled");
+    state.volumePercent = static_cast<int>(std::lround(std::clamp(settings.volume(), 0.0f, 1.0f) * 100.0f));
+    state.exclusiveAudio = settings.exclusiveAudio();
+    state.outputDeviceId = ot::core::toWide(settings.text("outputDeviceId"));
+    state.outputDeviceName = ot::core::toWide(settings.text("outputDeviceName"));
+    if (!options.perf) {
+        for (const auto& device : ot::audio::listOutputDevices())
+            state.audioOutputDevices.push_back({device.id, device.name});
+        if (!state.outputDeviceId.empty()) {
+            const auto selected = std::find_if(state.audioOutputDevices.begin(), state.audioOutputDevices.end(),
+                                               [&](const auto& device) { return device.id == state.outputDeviceId; });
+            if (selected != state.audioOutputDevices.end()) state.outputDeviceName = selected->name;
+        }
+    }
     ot::core::HistoryStore history;
     history.load(ot::core::AppPaths::get().history);
     std::vector<ot::core::HistoryEntry> recentHistory = history.entries();
@@ -629,6 +642,16 @@ int runApp(const LaunchOptions& options) {
             settings.set("downloadMp3Kbps", state.downloadMp3Kbps);
             settings.set("sponsorBlockEnabled", state.sponsorBlockEnabled);
             state.requestDownloadSettingsChange = false;
+            handled = true;
+        }
+        if (state.requestAudioSettingsChange) {
+            state.requestAudioSettingsChange = false;
+            const float volume = static_cast<float>(state.volumePercent) / 100.0f;
+            settings.set("volume", volume);
+            settings.set("exclusiveAudio", state.exclusiveAudio);
+            settings.set("outputDeviceId", ot::core::toUtf8(state.outputDeviceId));
+            settings.set("outputDeviceName", ot::core::toUtf8(state.outputDeviceName));
+            if (playback) playback->setVolume(volume);
             handled = true;
         }
         if (catalogSearch) {

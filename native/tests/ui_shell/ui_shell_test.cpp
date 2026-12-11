@@ -87,6 +87,31 @@ void testDownloadSettingsControls() {
     EXPECT(state.requestDownloadSettingsChange);
 }
 
+void testPlaybackOutputSettingsControls() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    state.audioOutputDevices.push_back({L"device-id", L"USB Headphones"});
+    EXPECT_EQ(state.volumePercent, 70);
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1100.0f, 442.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.outputDeviceId, std::wstring(L"device-id"));
+    EXPECT_EQ(state.outputDeviceName, std::wstring(L"USB Headphones"));
+    EXPECT(state.requestAudioSettingsChange);
+
+    state.requestAudioSettingsChange = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 839.0f, 532.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.volumePercent, 50);
+    EXPECT(state.requestAudioSettingsChange);
+
+    state.requestAudioSettingsChange = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1100.0f, 618.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.exclusiveAudio);
+    EXPECT(state.requestAudioSettingsChange);
+}
+
 void testShiftEnterQueuesFirstSearchResult() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Search;
@@ -186,6 +211,7 @@ int main() {
     testShiftEnterQueuesFirstSearchResult();
     testLibraryRecentSortToggle();
     testDownloadSettingsControls();
+    testPlaybackOutputSettingsControls();
     testDownloadsQueueControls();
     testCompletedDownloadStartsPlayback();
     testNowPlayingAndPlayerBarControls();

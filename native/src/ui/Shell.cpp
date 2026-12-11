@@ -162,6 +162,27 @@ Rect settingsSponsorButtonRect(const Rect& content) {
     return {content.right - 238.0f, content.top + 244.0f, content.right - 24.0f, content.top + 290.0f};
 }
 
+Rect settingsOutputDeviceButtonRect(const Rect& content) {
+    return {content.right - 340.0f, content.top + 378.0f, content.right - 24.0f, content.top + 422.0f};
+}
+
+Rect settingsVolumeSliderRect(const Rect& content) {
+    return {content.left + 190.0f, content.top + 484.0f, content.right - 24.0f, content.top + 496.0f};
+}
+
+Rect settingsExclusiveButtonRect(const Rect& content) {
+    return {content.right - 200.0f, content.top + 554.0f, content.right - 24.0f, content.top + 598.0f};
+}
+
+std::wstring selectedOutputDeviceName(const ShellState& s) {
+    if (s.outputDeviceId.empty()) return L"Windows Default Output";
+    const auto found = std::find_if(s.audioOutputDevices.begin(), s.audioOutputDevices.end(), [&](const auto& device) {
+        return device.id == s.outputDeviceId;
+    });
+    if (found != s.audioOutputDevices.end()) return found->name;
+    return (s.outputDeviceName.empty() ? L"Previous output device" : s.outputDeviceName) + L" (Disconnected)";
+}
+
 void queueSearchResult(ShellState& state, std::size_t index) {
     if (index >= state.searchResults.size()) return;
     const auto& item = state.searchResults[index];
@@ -389,7 +410,7 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
 void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Settings", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
-    r.drawText(L"Control how queued audio files are saved.",
+    r.drawText(L"Manage playback, output and download options.",
                {content.left, content.top + 84.0f, content.right, content.top + 112.0f}, 14.0f,
                s.theme.fgSecondary);
 
@@ -424,8 +445,52 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     r.drawText(s.sponsorBlockEnabled ? L"On" : L"Off", {sponsor.left + 6.0f, sponsor.top + 13.0f,
                                                             sponsor.right - 6.0f, sponsor.bottom - 8.0f}, 12.0f,
                s.sponsorBlockEnabled ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
-    r.drawText(L"Settings are saved automatically.", {content.left, content.top + 334.0f, content.right,
-                                                           content.top + 358.0f}, 11.0f, s.theme.fgTertiary);
+    const Rect outputRow{content.left, content.top + 360.0f, content.right, content.top + 446.0f};
+    r.fillRect(outputRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(outputRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"Output device", {outputRow.left + 18.0f, outputRow.top + 16.0f,
+                                      outputRow.right - 360.0f, outputRow.top + 40.0f}, 14.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Used the next time playback starts", {outputRow.left + 18.0f, outputRow.top + 45.0f,
+                                                            outputRow.right - 360.0f, outputRow.bottom - 12.0f},
+               11.5f, s.theme.fgTertiary);
+    const Rect outputButton = settingsOutputDeviceButtonRect(content);
+    r.fillRect(outputButton, s.theme.bgElevated, 8.0f);
+    r.drawText(selectedOutputDeviceName(s), {outputButton.left + 8.0f, outputButton.top + 12.0f,
+                                                outputButton.right - 8.0f, outputButton.bottom - 8.0f}, 12.0f,
+               s.theme.fgSecondary, TextAlign::Center, true);
+
+    const Rect volumeRow{content.left, content.top + 450.0f, content.right, content.top + 536.0f};
+    r.fillRect(volumeRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(volumeRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"Playback volume", {volumeRow.left + 18.0f, volumeRow.top + 16.0f,
+                                        volumeRow.left + 172.0f, volumeRow.top + 40.0f}, 14.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(std::to_wstring(s.volumePercent) + L"%", {volumeRow.left + 18.0f, volumeRow.top + 45.0f,
+                                                             volumeRow.left + 172.0f, volumeRow.bottom - 12.0f},
+               11.5f, s.theme.fgTertiary);
+    const Rect volume = settingsVolumeSliderRect(content);
+    r.fillRect(volume, s.theme.hairlineDefault, 3.0f);
+    const float volumeFraction = std::clamp(static_cast<float>(s.volumePercent) / 100.0f, 0.0f, 1.0f);
+    r.fillRect({volume.left, volume.top, volume.left + volume.width() * volumeFraction, volume.bottom}, s.theme.accent,
+               3.0f);
+
+    const Rect exclusiveRow{content.left, content.top + 540.0f, content.right, content.top + 626.0f};
+    r.fillRect(exclusiveRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(exclusiveRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"WASAPI exclusive mode", {exclusiveRow.left + 18.0f, exclusiveRow.top + 16.0f,
+                                              exclusiveRow.right - 220.0f, exclusiveRow.top + 40.0f}, 14.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Used the next time playback starts", {exclusiveRow.left + 18.0f, exclusiveRow.top + 45.0f,
+                                                            exclusiveRow.right - 220.0f, exclusiveRow.bottom - 12.0f},
+               11.5f, s.theme.fgTertiary);
+    const Rect exclusive = settingsExclusiveButtonRect(content);
+    r.fillRect(exclusive, s.exclusiveAudio ? s.theme.accent : s.theme.bgElevated, 8.0f);
+    r.drawText(s.exclusiveAudio ? L"On" : L"Off", {exclusive.left + 6.0f, exclusive.top + 13.0f,
+                                                       exclusive.right - 6.0f, exclusive.bottom - 8.0f}, 12.0f,
+               s.exclusiveAudio ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    r.drawText(L"Settings are saved automatically.", {content.left, content.top + 630.0f, content.right,
+                                                           content.top + 652.0f}, 11.0f, s.theme.fgTertiary);
 }
 
 void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -649,6 +714,40 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
     if (state.route == Route::Settings) {
+        if (settingsOutputDeviceButtonRect(content).contains(input.x, input.y)) {
+            const std::size_t optionCount = state.audioOutputDevices.size() + 1;
+            const auto current = std::find_if(state.audioOutputDevices.begin(), state.audioOutputDevices.end(),
+                                               [&](const auto& device) { return device.id == state.outputDeviceId; });
+            const std::size_t currentIndex = state.outputDeviceId.empty()
+                                                 ? 0
+                                                 : current == state.audioOutputDevices.end()
+                                                       ? optionCount
+                                                       : static_cast<std::size_t>(current - state.audioOutputDevices.begin()) + 1;
+            const std::size_t nextIndex = currentIndex >= optionCount ? 0 : (currentIndex + 1) % optionCount;
+            if (nextIndex == 0) {
+                state.outputDeviceId.clear();
+                state.outputDeviceName.clear();
+            } else {
+                const auto& device = state.audioOutputDevices[nextIndex - 1];
+                state.outputDeviceId = device.id;
+                state.outputDeviceName = device.name;
+            }
+            state.requestAudioSettingsChange = true;
+            return true;
+        }
+        const Rect volume = settingsVolumeSliderRect(content);
+        if (volume.contains(input.x, input.y)) {
+            state.volumePercent = std::clamp(static_cast<int>(std::lround(
+                                                   ((input.x - volume.left) / volume.width()) * 100.0f)),
+                                               0, 100);
+            state.requestAudioSettingsChange = true;
+            return true;
+        }
+        if (settingsExclusiveButtonRect(content).contains(input.x, input.y)) {
+            state.exclusiveAudio = !state.exclusiveAudio;
+            state.requestAudioSettingsChange = true;
+            return true;
+        }
         if (settingsBitrateButtonRect(content).contains(input.x, input.y)) {
             static constexpr int kBitrates[] = {320, 256, 192, 128, 0};
             const auto current = std::find(std::begin(kBitrates), std::end(kBitrates), state.downloadMp3Kbps);

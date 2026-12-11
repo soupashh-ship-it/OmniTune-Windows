@@ -46,6 +46,11 @@ struct LibraryHistoryRowState {
     friend bool operator==(const LibraryHistoryRowState&, const LibraryHistoryRowState&) = default;
 };
 
+struct AudioOutputDeviceState {
+    std::wstring id;
+    std::wstring name;
+};
+
 struct ShellState {
     ot::gfx::Theme theme;
     Route route = Route::Home;
@@ -65,6 +70,9 @@ struct ShellState {
     std::vector<DownloadRowState> downloads;
     std::vector<SearchResultRowState> searchResults;
     std::vector<LibraryHistoryRowState> libraryHistory;
+    std::vector<AudioOutputDeviceState> audioOutputDevices;
+    std::wstring outputDeviceId;
+    std::wstring outputDeviceName;
     bool librarySortByName = false;
     bool searchFocused = false;
     bool searchInProgress = false;
@@ -79,8 +87,11 @@ struct ShellState {
     int64_t playbackDurationMs = -1;
     int64_t requestSeekMs = -1;
     int downloadMp3Kbps = 320;
+    int volumePercent = 70;
     bool sponsorBlockEnabled = true;
     bool requestDownloadSettingsChange = false;
+    bool exclusiveAudio = false;
+    bool requestAudioSettingsChange = false;
     bool playbackActive = false;
     bool playbackPlaying = false;
     bool requestTogglePlayback = false;
