@@ -183,20 +183,28 @@ Verified Slice 2C gate: Release build succeeded; focused `embedded_assets_test` 
 three `--perf` runs measured HWND **66.8-71.4 ms**, working set **45.5-45.7 MB**, private bytes **43.2-43.6 MB**,
 EXE **5.22 MB**.
 
-### Slice 2D (offline Downloads queue)
+### Slice 2D (Downloads queue)
 
-The Downloads route opens a Win32 audio-file picker and enqueues the selected local file through `DownloadQueue`.
-The existing download settings choose MP3 transcode or original copy and the configured output directory. Queue rows
-show progress/completion/failure and allow cancellation while queued or running. This surface accepts local files;
-catalog/YouTube track selection is still pending. `ui_shell_test` covers route, add-file and cancel hit targets;
-`transcoder_test` covers queue execution, settings snapshot, cancellation and output. The screenshot gate checks the
-empty-queue view; interactive file-picker selection is not exercised by CTest.
+The Downloads route opens a Win32 audio-file picker or accepts a YouTube URL/video ID and enqueues it through
+`DownloadQueue`. The remote worker resolves title/channel and an audio-only stream, fetches into the verified audio
+cache, then runs the same settings-driven MP3 transcode or original copy path. Queue rows show progress, completion
+and failure, and allow cancellation while queued or running. `ui_shell_test` covers route, URL focus/Enter/Queue,
+local add-file and cancel hit targets; `stream_test` covers URL normalization; `transcoder_test` covers injected remote
+source handoff, metadata, quality/cancellation forwarding, verified-cache reuse and output. The screenshot gate checks
+the empty-queue view. CTest does not drive the Win32 clipboard or prove a live YouTube URL through the queue UI.
 
 Verified Slice 2D gate: Release build succeeded; focused `ui_shell_test` and `transcoder_test` **2/2 PASS**; full CTest
 **24/24 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; the Downloads route screenshot was captured and visually
 inspected; three `--perf` runs measured HWND **75.9-79.3 ms**, working set **51.1-51.2 MB**, private bytes
 **43.3-43.6 MB**, EXE **5.36 MB**. The headless gate tests route actions and the queue service; it does not drive the
 Win32 file picker or verify a hardware audio endpoint.
+
+Verified Slice 2D YouTube-link continuation: Release build succeeded; focused `ui_shell_test`, `stream_test`, and
+`transcoder_test` passed; full CTest **24/24 PASS**; `--test-stream` exited 0 on retry after one live Googlevideo 403;
+parity **84/84 PASS**; the Downloads screenshot was captured and visually inspected; three `--perf` runs measured
+HWND **76.9-79.9 ms**, working set **51.2-51.4 MB**, private bytes **43.5-43.9 MB**, EXE **5.41 MB**. The queue test
+uses an injected offline resolver; the separate live stream diagnostic resolved, downloaded, reused and decoded an
+audio-only stream. The interactive URL/clipboard-to-queue path was not exercised end to end.
 
 ## Slice 1 (audio & DSP) progress
 

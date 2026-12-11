@@ -16,6 +16,7 @@ constexpr float kSidebarWidth = 232.0f;
 constexpr float kTitleBarHeight = 34.0f;
 constexpr float kPlayerHeight = 88.0f;
 constexpr float kContentLeft = kSidebarWidth + 32.0f;
+constexpr Color kErrorColor{0.94f, 0.35f, 0.35f, 1.0f};
 
 struct NavItem {
     Route route;
@@ -129,7 +130,19 @@ Rect searchBoxRect(const Rect& content) {
 }
 
 Rect addDownloadButtonRect(const Rect& content) {
-    return {content.left, content.top + 132.0f, content.left + 188.0f, content.top + 176.0f};
+    const float width = (std::min)(174.0f, (std::max)(110.0f, content.width() * 0.20f));
+    return {content.right - 14.0f - width, content.top + 132.0f, content.right - 14.0f, content.top + 176.0f};
+}
+
+Rect queueVideoButtonRect(const Rect& content) {
+    const Rect local = addDownloadButtonRect(content);
+    const float width = (std::min)(150.0f, (std::max)(100.0f, content.width() * 0.18f));
+    return {local.left - 10.0f - width, content.top + 132.0f, local.left - 10.0f, content.top + 176.0f};
+}
+
+Rect youtubeUrlRect(const Rect& content) {
+    const Rect queue = queueVideoButtonRect(content);
+    return {content.left, content.top + 132.0f, queue.left - 10.0f, content.top + 176.0f};
 }
 
 int visibleDownloadCount(const Rect& content, const ShellState& state) {
@@ -166,16 +179,33 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
 void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Downloads", {content.left, content.top + 26, content.right, content.top + 72}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
-    r.drawText(L"Create offline audio files from tracks on this device.",
+    r.drawText(L"Queue a YouTube link or transcode an audio file from this device.",
                {content.left, content.top + 84, content.right, content.top + 112}, 14.0f, s.theme.fgSecondary);
 
+    const Rect urlBox = youtubeUrlRect(content);
+    r.fillRect(urlBox, s.theme.bgRaised, 8.0f);
+    r.strokeRect(urlBox, s.youtubeUrlFocused ? s.theme.accent.withAlpha(0.75f) : s.theme.hairlineDefault,
+                 s.youtubeUrlFocused ? 1.5f : 1.0f, 8.0f);
+    const std::wstring_view urlText = s.youtubeUrl.empty() ? std::wstring_view(L"YouTube URL or video ID")
+                                                           : std::wstring_view(s.youtubeUrl);
+    r.drawText(urlText, {urlBox.left + 14.0f, urlBox.top + 11.0f, urlBox.right - 12.0f, urlBox.bottom - 8.0f},
+               12.5f, s.youtubeUrl.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+
+    const Rect queueVideo = queueVideoButtonRect(content);
+    r.fillRect(queueVideo, s.theme.accent, 8.0f);
+    r.drawText(L"Queue link", {queueVideo.left + 4.0f, queueVideo.top + 11.0f, queueVideo.right - 4.0f,
+                                  queueVideo.bottom - 8.0f},
+               12.0f, s.theme.bgBase, TextAlign::Center, true);
+
     const Rect add = addDownloadButtonRect(content);
-    r.fillRect(add, s.theme.accent, 9.0f);
-    r.fillCircle(add.left + 23.0f, add.top + 22.0f, 8.0f, s.theme.bgBase.withAlpha(0.9f));
-    r.fillRect({add.left + 22.0f, add.top + 17.0f, add.left + 24.0f, add.top + 27.0f}, s.theme.accent, 1.0f);
-    r.fillRect({add.left + 18.0f, add.top + 21.0f, add.left + 28.0f, add.top + 23.0f}, s.theme.accent, 1.0f);
-    r.drawText(L"Add audio file", {add.left + 40.0f, add.top + 11.0f, add.right - 12.0f, add.bottom - 8.0f},
-               13.0f, s.theme.bgBase, TextAlign::Left, true);
+    r.fillRect(add, s.theme.bgRaised, 8.0f);
+    r.strokeRect(add, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"Add local file", {add.left + 5.0f, add.top + 11.0f, add.right - 5.0f, add.bottom - 8.0f},
+               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+
+    if (!s.downloadInputError.empty())
+        r.drawText(s.downloadInputError, {content.left, content.top + 181.0f, content.right, content.top + 201.0f},
+                   11.0f, kErrorColor);
 
     if (s.downloads.empty()) {
         const Rect empty{content.left, content.top + 208.0f, content.right, content.top + 326.0f};
@@ -183,7 +213,7 @@ void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
         r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
         r.drawText(L"Your queue is clear", {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f,
                                                empty.top + 52.0f}, 16.0f, s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(L"Add an audio file to transcode it with your download settings.",
+        r.drawText(L"Queue a YouTube link or add a local audio file to transcode it.",
                    {empty.left + 20.0f, empty.top + 58.0f, empty.right - 20.0f, empty.top + 86.0f},
                    13.0f, s.theme.fgSecondary);
         return;
@@ -279,22 +309,42 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.searchFocused = true;
                 return true;
             case ShellKey::Enter:
+                if (state.searchFocused) {
+                    state.searchFocused = false;
+                    return true;
+                }
+                if (state.youtubeUrlFocused) {
+                    state.youtubeUrlFocused = false;
+                    state.requestYouTubeDownload = true;
+                    return true;
+                }
+                return false;
             case ShellKey::Escape:
-                if (!state.searchFocused) return false;
-                state.searchFocused = false;
-                return true;
+                if (state.searchFocused) {
+                    state.searchFocused = false;
+                    return true;
+                }
+                if (state.youtubeUrlFocused) {
+                    state.youtubeUrlFocused = false;
+                    return true;
+                }
+                return false;
             default: return false;
         }
     }
 
     if (input.kind == ShellInputKind::Character) {
-        if (!state.searchFocused) return false;
+        if (!state.searchFocused && !state.youtubeUrlFocused) return false;
         if (input.character == L'\b') {
-            if (!state.query.empty()) state.query.pop_back();
+            if (state.searchFocused && !state.query.empty()) state.query.pop_back();
+            if (state.youtubeUrlFocused && !state.youtubeUrl.empty()) state.youtubeUrl.pop_back();
+            state.downloadInputError.clear();
             return true;
         }
-        if (input.character >= L' ' && input.character != 0x7f && state.query.size() < 256) {
-            state.query.push_back(input.character);
+        if (input.character >= L' ' && input.character != 0x7f) {
+            if (state.searchFocused && state.query.size() < 256) state.query.push_back(input.character);
+            if (state.youtubeUrlFocused && state.youtubeUrl.size() < 2048) state.youtubeUrl.push_back(input.character);
+            state.downloadInputError.clear();
             return true;
         }
         return false;
@@ -307,6 +357,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         if (!row.contains(input.x, input.y)) continue;
         state.route = kNav[i].route;
         state.searchFocused = state.route == Route::Search;
+        state.youtubeUrlFocused = false;
         return true;
     }
 
@@ -318,7 +369,18 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
     if (state.route == Route::Downloads) {
+        if (youtubeUrlRect(content).contains(input.x, input.y)) {
+            state.searchFocused = false;
+            state.youtubeUrlFocused = true;
+            return true;
+        }
+        if (queueVideoButtonRect(content).contains(input.x, input.y)) {
+            state.youtubeUrlFocused = false;
+            state.requestYouTubeDownload = true;
+            return true;
+        }
         if (addDownloadButtonRect(content).contains(input.x, input.y)) {
+            state.youtubeUrlFocused = false;
             state.requestAddDownload = true;
             return true;
         }
@@ -330,6 +392,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.cancelDownloadId = item.id;
                 return true;
             }
+        }
+        if (state.youtubeUrlFocused) {
+            state.youtubeUrlFocused = false;
+            return true;
         }
     }
     if (state.searchFocused) {

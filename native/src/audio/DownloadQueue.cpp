@@ -1,10 +1,12 @@
 #include "audio/DownloadQueue.h"
 
 #include "audio/AudioCache.h"
+#include "audio/StreamResolver.h"
 #include "core/Settings.h"
 
 #include <algorithm>
 #include <atomic>
+#include <exception>
 #include <utility>
 
 namespace ot::audio::downloads {
@@ -22,7 +24,8 @@ struct DownloadQueue::Entry {
         : id(itemId), request(std::move(job)), settings(settingsSnapshot) {}
 };
 
-DownloadQueue::DownloadQueue(AudioCacheStore* cache) : _cache(cache), _thread([this] { worker(); }) {}
+DownloadQueue::DownloadQueue(AudioCacheStore* cache, RemoteSourceResolver remoteResolver)
+    : _cache(cache), _remoteResolver(std::move(remoteResolver)), _thread([this] { worker(); }) {}
 
 DownloadQueue::~DownloadQueue() {
     {
@@ -113,14 +116,72 @@ void DownloadQueue::worker() {
         DownloadJobRequest request = entry->request;
         const auto userProgress = request.onProgress;
         request.cancel = &entry->cancel;
-        request.onProgress = [this, entry, userProgress](double value) {
+        const auto publishProgress = [this, entry, userProgress](double value) {
+            value = std::clamp(value, 0.0, 1.0);
             {
                 std::lock_guard lock(_mutex);
-                entry->progress = std::clamp(value, 0.0, 1.0);
+                entry->progress = value;
             }
-            if (userProgress) userProgress(value);
+            if (userProgress) {
+                try {
+                    userProgress(value);
+                } catch (...) {
+                    // Observers cannot unwind the queue's worker thread.
+                }
+            }
         };
-        DownloadJobResult result = runDownloadJob(request, entry->settings, _cache);
+        DownloadJobResult result;
+        if (request.sourcePath.empty() && !request.videoId.empty()) {
+            std::string resolveError;
+            const auto remoteProgress = [&](double value) { publishProgress(value * 0.5); };
+            std::optional<ResolvedDownloadSource> source;
+            try {
+                if (_remoteResolver) {
+                    source = _remoteResolver(request.videoId, request.highQuality, &entry->cancel, remoteProgress,
+                                             resolveError);
+                } else {
+                    StreamResolver resolver;
+                    const auto video = resolver.videoInfo(request.videoId, &resolveError, &entry->cancel);
+                    if (video) {
+                        int itag = 0;
+                        const auto cached = resolver.fetchToCache(video->videoId, request.highQuality, &resolveError,
+                                                                  &itag, _cache, &entry->cancel, remoteProgress);
+                        if (cached) source = ResolvedDownloadSource{*cached, itag, video->title, video->artist,
+                                                                   video->durationMs};
+                    }
+                }
+            } catch (const std::exception& ex) {
+                resolveError = ex.what();
+            } catch (...) {
+                resolveError = "unknown error while resolving the YouTube source";
+            }
+            if (!source) {
+                result.error = resolveError.empty() ? "could not resolve the YouTube audio source" : resolveError;
+            } else {
+                request.sourcePath = source->sourcePath;
+                request.itag = source->itag;
+                request.title = source->title.empty() ? request.title : source->title;
+                if (!source->artist.empty()) request.artistLine = source->artist;
+                if (source->durationMs > 0) request.trackDurationMs = source->durationMs;
+                if (request.metadata.title.empty() || request.metadata.title == entry->request.title)
+                    request.metadata.title = request.title;
+                if (request.metadata.artists.empty() && !request.artistLine.empty())
+                    request.metadata.artists.push_back(request.artistLine);
+                {
+                    std::lock_guard lock(_mutex);
+                    entry->request.sourcePath = request.sourcePath;
+                    entry->request.itag = request.itag;
+                    entry->request.title = request.title;
+                    entry->request.artistLine = request.artistLine;
+                    entry->request.trackDurationMs = request.trackDurationMs;
+                    entry->request.metadata = request.metadata;
+                }
+                request.onProgress = [publishProgress](double value) { publishProgress(0.5 + value * 0.5); };
+            }
+        } else {
+            request.onProgress = publishProgress;
+        }
+        if (result.error.empty()) result = runDownloadJob(request, entry->settings, _cache);
 
         {
             std::lock_guard lock(_mutex);

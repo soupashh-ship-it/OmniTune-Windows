@@ -114,7 +114,7 @@
     },
     {
       "ctest": "transcoder_test",
-      "asserts": "MF CBR MP3 decode, physical SponsorBlock cut, ID3v2.4 tags and shifted LRC; DownloadJob reads bitrate/SponsorBlock/downloadsDir settings, prefers verified cache, selects MP3/original extensions, skips existing output and preserves cached source; DownloadQueue runs serial background jobs, reports progress, snapshots results, and cancels queued work",
+      "asserts": "MF CBR MP3 decode, physical SponsorBlock cut, ID3v2.4 tags and shifted LRC; DownloadJob reads bitrate/SponsorBlock/downloadsDir settings, prefers verified cache, selects MP3/original extensions, skips existing output and preserves cached source; DownloadQueue runs serial background jobs, reports progress, snapshots results, and cancels queued work; an injected remote source resolver receives video ID, quality and cancellation, maps progress, supplies metadata/cache source, and returns cancellation while resolving",
       "phase": "1B",
       "status": "implemented"
     },
@@ -132,7 +132,7 @@
     },
     {
       "ctest": "ui_shell_test",
-      "asserts": "sidebar routes activate by pointer; Ctrl+K opens Search; text, backspace and Escape update query/focus; Downloads route exposes add-file and per-row cancel actions; transcoder_test verifies the background queue and output workflow",
+      "asserts": "sidebar routes activate by pointer; Ctrl+K opens Search; text, backspace and Escape update query/focus; Downloads route exposes YouTube-link focus/Enter/Queue, local add-file and per-row cancel actions; stream_test verifies raw ID and common URL normalization; transcoder_test verifies background remote-source handoff and output workflow",
       "phase": 2,
       "status": "implemented"
     }

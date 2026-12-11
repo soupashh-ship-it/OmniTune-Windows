@@ -23,6 +23,7 @@ struct DownloadJobRequest {
     std::filesystem::path sourcePath;       // used when no verified cache entry is available
     std::string videoId;
     int itag = 0;
+    bool highQuality = true;
     std::filesystem::path destinationPath; // optional explicit full path
     std::filesystem::path outputDirectory; // optional root when destinationPath is empty
     std::string artistLine;

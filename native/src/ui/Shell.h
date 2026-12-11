@@ -30,9 +30,13 @@ struct ShellState {
     std::wstring greeting = L"Good evening";
     std::wstring subtitle = L"Ready when you are.";
     std::wstring query;
+    std::wstring youtubeUrl;
+    std::wstring downloadInputError;
     std::vector<DownloadRowState> downloads;
     bool searchFocused = false;
+    bool youtubeUrlFocused = false;
     bool requestAddDownload = false;
+    bool requestYouTubeDownload = false;
     uint64_t cancelDownloadId = 0;
     int windowWidth = 1280;
     int windowHeight = 800;

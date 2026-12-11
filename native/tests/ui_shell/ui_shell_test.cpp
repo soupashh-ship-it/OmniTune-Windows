@@ -56,6 +56,21 @@ void testDownloadsQueueControls() {
     EXPECT(state.route == ot::ui::Route::Downloads);
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 300.0f, 195.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.youtubeUrlFocused);
+    for (wchar_t ch : std::wstring_view(L"https://youtu.be/dQw4w9WgXcQ"))
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(state.requestYouTubeDownload);
+    EXPECT(state.youtubeUrl == L"https://youtu.be/dQw4w9WgXcQ");
+
+    state.requestYouTubeDownload = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 950.0f, 195.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestYouTubeDownload);
+
+    state.requestYouTubeDownload = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 195.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.requestAddDownload);
 
     state.requestAddDownload = false;

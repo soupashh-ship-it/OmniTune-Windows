@@ -2,12 +2,18 @@
 
 #include "audio/DownloadJob.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -31,10 +37,22 @@ struct DownloadQueueItem {
     DownloadJobResult result;
 };
 
+struct ResolvedDownloadSource {
+    std::filesystem::path sourcePath;
+    int itag = 0;
+    std::string title;
+    std::string artist;
+    int64_t durationMs = 0;
+};
+
 // Serial background caller for DownloadJob. Settings are copied at enqueue time so the worker never races UI edits.
 class DownloadQueue {
 public:
-    explicit DownloadQueue(AudioCacheStore* cache = nullptr);
+    using RemoteSourceResolver = std::function<std::optional<ResolvedDownloadSource>(
+        std::string_view videoId, bool highQuality, const std::atomic<bool>* cancellation,
+        const std::function<void(double)>& onProgress, std::string& error)>;
+
+    explicit DownloadQueue(AudioCacheStore* cache = nullptr, RemoteSourceResolver remoteResolver = {});
     ~DownloadQueue();
     DownloadQueue(const DownloadQueue&) = delete;
     DownloadQueue& operator=(const DownloadQueue&) = delete;
@@ -49,6 +67,7 @@ private:
     void worker();
 
     AudioCacheStore* _cache = nullptr; // non-owning; must outlive the queue
+    RemoteSourceResolver _remoteResolver;
     mutable std::mutex _mutex;
     std::condition_variable _wake;
     std::condition_variable _idle;

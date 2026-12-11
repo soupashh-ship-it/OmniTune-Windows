@@ -7,12 +7,15 @@
 
 #include "audio/AudioCache.h"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ot::audio {
 
@@ -33,6 +36,13 @@ struct ResolvedAudioStream {
     double loudnessDb = 0.0;
     bool hasLoudness = false;
     bool drc = false;
+};
+
+struct ResolvedVideoInfo {
+    std::string videoId;
+    std::string title;
+    std::string artist;
+    int64_t durationMs = 0;
 };
 
 // One entry of cache/audio/index.json (v0.2.1 AudioCacheEntry, academic fields kept for migration parity).
@@ -76,10 +86,17 @@ public:
     StreamResolver& operator=(const StreamResolver&) = delete;
 
     // highQuality picks the highest-bitrate audio-only stream; otherwise the medium (itag 251/140 class) one.
-    ResolvedAudioStream resolve(std::string_view videoId, bool highQuality);
+    static std::optional<std::string> normalizeVideoId(std::string_view videoIdOrUrl);
+    std::optional<ResolvedVideoInfo> videoInfo(std::string_view videoIdOrUrl, std::string* error = nullptr,
+                                               const std::atomic<bool>* cancellation = nullptr);
+    ResolvedAudioStream resolve(std::string_view videoId, bool highQuality,
+                                const std::atomic<bool>* cancellation = nullptr);
 
     // Resolve + download into the cache, reusing a verified cached file. Returns its path.
-    std::optional<fs::path> fetchToCache(std::string_view videoId, bool highQuality, std::string* error = nullptr);
+    std::optional<fs::path> fetchToCache(std::string_view videoId, bool highQuality, std::string* error = nullptr,
+                                         int* resolvedItag = nullptr, AudioCacheStore* cache = nullptr,
+                                         const std::atomic<bool>* cancellation = nullptr,
+                                         const std::function<void(double)>& onProgress = {});
 
 private:
     struct Impl;

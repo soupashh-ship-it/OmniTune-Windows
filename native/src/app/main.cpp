@@ -423,6 +423,19 @@ bool chooseAudioFile(HWND owner, fs::path& source) {
     return true;
 }
 
+std::wstring readClipboardText(HWND owner) {
+    if (!::OpenClipboard(owner)) return {};
+    std::wstring result;
+    if (HANDLE data = ::GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* text = static_cast<const wchar_t*>(::GlobalLock(data))) {
+            result = text;
+            ::GlobalUnlock(data);
+        }
+    }
+    ::CloseClipboard();
+    return result;
+}
+
 int runApp(const LaunchOptions& options) {
     ::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
@@ -444,13 +457,25 @@ int runApp(const LaunchOptions& options) {
         std::fprintf(stderr, "window creation failed: %ls\n", window.renderer().lastError());
         return 1;
     }
+    std::unique_ptr<ot::audio::AudioCacheStore> downloadCache;
     std::unique_ptr<ot::audio::downloads::DownloadQueue> downloadQueue;
-    if (options.screenshot.empty() && !options.perf)
-        downloadQueue = std::make_unique<ot::audio::downloads::DownloadQueue>();
+    if (options.screenshot.empty() && !options.perf) {
+        downloadCache = std::make_unique<ot::audio::AudioCacheStore>(ot::core::AppPaths::get().audioCache);
+        downloadQueue = std::make_unique<ot::audio::downloads::DownloadQueue>(downloadCache.get());
+    }
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
         if (message == WM_TIMER && wparam == kDownloadRefreshTimer && downloadQueue)
             return refreshDownloadRows(state, *downloadQueue);
+
+        if (message == WM_KEYDOWN && wparam == 'V' && (::GetKeyState(VK_CONTROL) & 0x8000) &&
+            state.route == ot::ui::Route::Downloads && state.youtubeUrlFocused) {
+            const std::wstring pasted = readClipboardText(window.hwnd());
+            if (!pasted.empty()) state.youtubeUrl = pasted;
+            if (state.youtubeUrl.size() > 2048) state.youtubeUrl.resize(2048);
+            state.downloadInputError.clear();
+            return true;
+        }
 
         ot::ui::ShellInput input;
         if (message == WM_LBUTTONUP) {
@@ -473,6 +498,24 @@ int runApp(const LaunchOptions& options) {
         state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
         state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
         bool handled = ot::ui::handleInput(state, input);
+        if (state.requestYouTubeDownload) {
+            state.requestYouTubeDownload = false;
+            const std::string inputText = ot::core::toUtf8(state.youtubeUrl);
+            const auto videoId = ot::audio::StreamResolver::normalizeVideoId(inputText);
+            if (!videoId) {
+                state.downloadInputError = L"Enter a valid YouTube link or video ID.";
+            } else if (downloadQueue) {
+                ot::audio::downloads::DownloadJobRequest request;
+                request.videoId = *videoId;
+                request.title = *videoId;
+                request.metadata.title = *videoId;
+                if (downloadQueue->enqueue(std::move(request), settings) != 0) {
+                    state.youtubeUrl.clear();
+                    state.downloadInputError.clear();
+                }
+            }
+            handled = true;
+        }
         if (state.requestAddDownload) {
             state.requestAddDownload = false;
             if (downloadQueue) {

@@ -5,13 +5,17 @@
 #include "core/Log.h"
 #include "core/Util.h"
 
+#include <YoutubeExplode/Common/Cancellation.hpp>
 #include <YoutubeExplode/YoutubeClient.hpp>
+#include <YoutubeExplode/Videos/VideoId.hpp>
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <thread>
 
 namespace ot::audio {
 
@@ -28,6 +32,36 @@ std::string hexHash(uint64_t value) {
 std::string extensionFor(const std::string& mimeType) {
     return mimeType.find("webm") != std::string::npos ? ".webm" : ".m4a";
 }
+
+class CancellationBridge {
+public:
+    explicit CancellationBridge(const std::atomic<bool>* cancellation) : cancellation_(cancellation) {
+        if (cancellation_) {
+            watcher_ = std::thread([this] {
+                while (!stop_.load(std::memory_order_relaxed)) {
+                    if (cancellation_->load(std::memory_order_relaxed)) {
+                        source_.cancel();
+                        return;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+            });
+        }
+    }
+
+    ~CancellationBridge() {
+        stop_.store(true, std::memory_order_relaxed);
+        if (watcher_.joinable()) watcher_.join();
+    }
+
+    YoutubeExplode::CancellationToken token() const { return source_.token(); }
+
+private:
+    const std::atomic<bool>* cancellation_ = nullptr;
+    std::atomic<bool> stop_{false};
+    YoutubeExplode::CancellationTokenSource source_;
+    std::thread watcher_;
+};
 
 } // namespace
 
@@ -157,11 +191,52 @@ struct StreamResolver::Impl {
 StreamResolver::StreamResolver() : _impl(std::make_unique<Impl>()) {}
 StreamResolver::~StreamResolver() = default;
 
-ResolvedAudioStream StreamResolver::resolve(std::string_view videoId, bool highQuality) {
+std::optional<std::string> StreamResolver::normalizeVideoId(std::string_view videoIdOrUrl) {
+    const auto id = YoutubeExplode::Videos::VideoId::tryParse(std::string(videoIdOrUrl));
+    if (!id) return std::nullopt;
+    return id->value();
+}
+
+std::optional<ResolvedVideoInfo> StreamResolver::videoInfo(std::string_view videoIdOrUrl, std::string* error,
+                                                           const std::atomic<bool>* cancellation) {
+    const auto fail = [error](std::string message) -> std::optional<ResolvedVideoInfo> {
+        if (error) *error = std::move(message);
+        return std::nullopt;
+    };
+    const auto id = normalizeVideoId(videoIdOrUrl);
+    if (!id) return fail("invalid YouTube video ID or URL");
+    if (cancellation && cancellation->load(std::memory_order_relaxed)) return fail("cancelled");
+
+    CancellationBridge bridge(cancellation);
+    try {
+        const auto video = _impl->client.videos().get(YoutubeExplode::Videos::VideoId(*id), bridge.token());
+        ResolvedVideoInfo info;
+        info.videoId = *id;
+        info.title = video.title();
+        info.artist = video.author().channelTitle();
+        if (video.duration()) info.durationMs = video.duration()->count();
+        return info;
+    } catch (const std::exception& ex) {
+        return fail(cancellation && cancellation->load(std::memory_order_relaxed) ? "cancelled" : ex.what());
+    }
+}
+
+ResolvedAudioStream StreamResolver::resolve(std::string_view videoId, bool highQuality,
+                                            const std::atomic<bool>* cancellation) {
     ResolvedAudioStream result;
 
     try {
-        const auto manifest = _impl->client.getStreamManifest(YoutubeExplode::Videos::VideoId(std::string(videoId)));
+        const auto id = normalizeVideoId(videoId);
+        if (!id) {
+            result.error = "invalid YouTube video ID or URL";
+            return result;
+        }
+        if (cancellation && cancellation->load(std::memory_order_relaxed)) {
+            result.error = "cancelled";
+            return result;
+        }
+        CancellationBridge bridge(cancellation);
+        const auto manifest = _impl->client.getStreamManifest(YoutubeExplode::Videos::VideoId(*id), bridge.token());
         const auto audioStreams = manifest.getAudioOnlyStreams();
         if (audioStreams.empty()) {
             result.error = "no audio-only stream in the manifest";
@@ -207,38 +282,64 @@ ResolvedAudioStream StreamResolver::resolve(std::string_view videoId, bool highQ
         result.drc = chosen->isDrc();
         return result;
     } catch (const std::exception& ex) {
-        result.error = ex.what();
+        result.error = cancellation && cancellation->load(std::memory_order_relaxed) ? "cancelled" : ex.what();
         return result;
     }
 }
 
-std::optional<fs::path> StreamResolver::fetchToCache(std::string_view videoId, bool highQuality, std::string* error) {
+std::optional<fs::path> StreamResolver::fetchToCache(std::string_view videoId, bool highQuality, std::string* error,
+                                                     int* resolvedItag, AudioCacheStore* cache,
+                                                     const std::atomic<bool>* cancellation,
+                                                     const std::function<void(double)>& onProgress) {
     const auto& paths = ot::core::AppPaths::get();
-    AudioCacheStore store(paths.audioCache);
+    std::unique_ptr<AudioCacheStore> ownedStore;
+    if (!cache) {
+        ownedStore = std::make_unique<AudioCacheStore>(paths.audioCache);
+        cache = ownedStore.get();
+    }
+    const auto id = normalizeVideoId(videoId);
+    if (!id) {
+        if (error) *error = "invalid YouTube video ID or URL";
+        return std::nullopt;
+    }
 
-    const ResolvedAudioStream resolved = resolve(videoId, highQuality);
+    const ResolvedAudioStream resolved = resolve(*id, highQuality, cancellation);
     if (!resolved.ok) {
         if (error) *error = resolved.error;
         return std::nullopt;
     }
+    if (resolvedItag) *resolvedItag = resolved.itag;
+    if (cancellation && cancellation->load(std::memory_order_relaxed)) {
+        if (error) *error = "cancelled";
+        return std::nullopt;
+    }
 
     // Reuse: same video + itag, file present and hash-verified.
-    if (const auto cached = store.tryGet(videoId, resolved.itag)) {
-        ot::core::Log::info("AudioCache", "reused cached stream for " + std::string(videoId));
+    if (const auto cached = cache->tryGet(*id, resolved.itag)) {
+        if (onProgress) onProgress(1.0);
+        ot::core::Log::info("AudioCache", "reused cached stream for " + *id);
         return cached;
     }
 
-    const fs::path target = paths.audioCache / AudioCache::fileNameFor(videoId, resolved.itag, resolved.extension);
+    const fs::path target = cache->directory() / AudioCache::fileNameFor(*id, resolved.itag, resolved.extension);
     const fs::path partial = target.wstring() + L".part";
 
     // YoutubeExplode fetches ~10 MB ranges over the session's HTTP client: the URL is bound to that session, and a
     // plain GET from a separate client is refused with HTTP 403.
     try {
-        _impl->client.videos().streams().download(*_impl->last, partial.string());
+        CancellationBridge bridge(cancellation);
+        _impl->client.videos().streams().download(*_impl->last, partial.string(), onProgress, bridge.token());
     } catch (const std::exception& ex) {
         std::error_code ec;
         fs::remove(partial, ec);
-        if (error) *error = ex.what();
+        if (error) *error = cancellation && cancellation->load(std::memory_order_relaxed) ? "cancelled" : ex.what();
+        return std::nullopt;
+    }
+
+    if (cancellation && cancellation->load(std::memory_order_relaxed)) {
+        std::error_code ec;
+        fs::remove(partial, ec);
+        if (error) *error = "cancelled";
         return std::nullopt;
     }
 
@@ -250,7 +351,7 @@ std::optional<fs::path> StreamResolver::fetchToCache(std::string_view videoId, b
         return std::nullopt;
     }
 
-    if (!store.put(videoId, resolved.itag, target, error)) return std::nullopt;
+    if (!cache->put(*id, resolved.itag, target, error)) return std::nullopt;
     ot::core::Log::info("AudioCache", "cached " + target.filename().string());
     return target;
 }

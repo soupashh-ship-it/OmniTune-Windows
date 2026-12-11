@@ -2,6 +2,7 @@
 // and block readers without a network or a codec, and the maths is checked directly.
 #include "audio/WasapiMath.h"
 #include "audio/WebmOpus.h"
+#include "audio/StreamResolver.h"
 #include "TestHarness.h"
 
 #include <cmath>
@@ -13,6 +14,14 @@
 namespace {
 
 using Bytes = std::vector<unsigned char>;
+
+void testYouTubeVideoIdNormalization() {
+    EXPECT(ot::audio::StreamResolver::normalizeVideoId("dQw4w9WgXcQ") == "dQw4w9WgXcQ");
+    EXPECT(ot::audio::StreamResolver::normalizeVideoId("https://youtu.be/dQw4w9WgXcQ?t=3") == "dQw4w9WgXcQ");
+    EXPECT(ot::audio::StreamResolver::normalizeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RD") ==
+           "dQw4w9WgXcQ");
+    EXPECT(!ot::audio::StreamResolver::normalizeVideoId("https://example.com/video"));
+}
 
 void putId(Bytes& out, unsigned int id, int bytes) {
     for (int i = bytes - 1; i >= 0; --i) {
@@ -206,6 +215,7 @@ void testWasapiMath() {
 } // namespace
 
 int main() {
+    testYouTubeVideoIdNormalization();
     testWebmDemux();
     testWasapiMath();
     return ottest::report("stream_test");

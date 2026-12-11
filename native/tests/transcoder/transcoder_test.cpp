@@ -410,6 +410,115 @@ void testDownloadQueueCallsJobsInBackground() {
     EXPECT(!ec);
 }
 
+void testDownloadQueueResolvesRemoteSourceInBackground() {
+    const auto root = fs::temp_directory_path() /
+                      ("OmniTune-download-remote-queue-" + std::to_string(::GetCurrentProcessId()));
+    const auto cacheDir = root / "audio-cache";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    ec.clear();
+    fs::create_directories(cacheDir, ec);
+    EXPECT(!ec);
+    const auto cachedSource = cacheDir / "remote-140.wav";
+    EXPECT(writeWave(cachedSource, 2));
+
+    constexpr std::string_view videoId = "dQw4w9WgXcQ";
+    ot::audio::AudioCacheStore cache(cacheDir);
+    std::string cacheError;
+    EXPECT(cache.put(videoId, 140, cachedSource, &cacheError));
+
+    std::atomic<bool> resolverCalled{false};
+    std::atomic<bool> qualityForwarded{true};
+    std::atomic<bool> cancellationForwarded{false};
+    std::atomic<bool> remoteProgressMapped{false};
+    std::atomic<double> progress{0.0};
+    ot::audio::downloads::DownloadQueue::RemoteSourceResolver resolver =
+        [&](std::string_view id, bool highQuality, const std::atomic<bool>* cancellation,
+            const std::function<void(double)>& onProgress, std::string&) {
+            resolverCalled.store(id == videoId, std::memory_order_relaxed);
+            qualityForwarded.store(highQuality, std::memory_order_relaxed);
+            cancellationForwarded.store(cancellation != nullptr, std::memory_order_relaxed);
+            onProgress(0.4);
+            return std::optional<ot::audio::downloads::ResolvedDownloadSource>{
+                ot::audio::downloads::ResolvedDownloadSource{cachedSource, 140, "Resolved title", "Resolved artist",
+                                                            2'000}};
+        };
+    ot::audio::downloads::DownloadJobRequest request;
+    request.videoId = std::string(videoId);
+    request.highQuality = false;
+    request.title = request.videoId;
+    request.metadata.title = request.videoId;
+    request.onProgress = [&](double value) {
+        if (std::fabs(value - 0.2) < 1e-9) remoteProgressMapped.store(true, std::memory_order_relaxed);
+        progress.store(value, std::memory_order_relaxed);
+    };
+
+    ot::core::Settings settings;
+    settings.set("downloadMp3Kbps", 0);
+    settings.set("sponsorBlockEnabled", false);
+    settings.set("downloadsDir", ot::core::toUtf8((root / "downloads").wstring()));
+    {
+        ot::audio::downloads::DownloadQueue queue(&cache, std::move(resolver));
+        const uint64_t id = queue.enqueue(std::move(request), settings);
+        EXPECT(id != 0);
+        EXPECT(queue.waitUntilIdle(std::chrono::seconds(10)));
+        const auto items = queue.snapshot();
+        EXPECT_EQ(items.size(), static_cast<size_t>(1));
+        if (!items.empty()) {
+            EXPECT(items[0].status == ot::audio::downloads::DownloadQueueStatus::Completed);
+            EXPECT_EQ(items[0].title, std::string("Resolved title"));
+            EXPECT(items[0].result.ok);
+            EXPECT(items[0].result.usedVerifiedCache);
+            EXPECT_EQ(items[0].result.outputPath,
+                      root / "downloads" / "Resolved artist" / "Singles" / "Resolved title.wav");
+        }
+    }
+    EXPECT(resolverCalled.load(std::memory_order_relaxed));
+    EXPECT(!qualityForwarded.load(std::memory_order_relaxed));
+    EXPECT(cancellationForwarded.load(std::memory_order_relaxed));
+    EXPECT(remoteProgressMapped.load(std::memory_order_relaxed));
+    EXPECT_EQ(progress.load(std::memory_order_relaxed), 1.0);
+    EXPECT(fs::exists(root / "downloads" / "Resolved artist" / "Singles" / "Resolved title.wav"));
+
+    std::mutex cancelMutex;
+    std::condition_variable cancelCv;
+    bool resolverWaiting = false;
+    ot::audio::downloads::DownloadQueue::RemoteSourceResolver cancellableResolver =
+        [&](std::string_view, bool, const std::atomic<bool>* cancellation,
+            const std::function<void(double)>&, std::string& error)
+            -> std::optional<ot::audio::downloads::ResolvedDownloadSource> {
+            std::unique_lock lock(cancelMutex);
+            resolverWaiting = true;
+            cancelCv.notify_all();
+            while (!cancellation->load(std::memory_order_relaxed)) cancelCv.wait_for(lock, std::chrono::milliseconds(10));
+            error = "cancelled";
+            return std::nullopt;
+        };
+    {
+        ot::audio::downloads::DownloadQueue queue(nullptr, std::move(cancellableResolver));
+        ot::audio::downloads::DownloadJobRequest cancellableRequest;
+        cancellableRequest.videoId = std::string(videoId);
+        cancellableRequest.title = "Cancel while resolving";
+        const uint64_t id = queue.enqueue(std::move(cancellableRequest), settings);
+        EXPECT(id != 0);
+        {
+            std::unique_lock lock(cancelMutex);
+            EXPECT(cancelCv.wait_for(lock, std::chrono::seconds(5), [&] { return resolverWaiting; }));
+        }
+        EXPECT(queue.cancel(id));
+        EXPECT(queue.waitUntilIdle(std::chrono::seconds(5)));
+        const auto items = queue.snapshot();
+        EXPECT_EQ(items.size(), static_cast<size_t>(1));
+        if (!items.empty()) {
+            EXPECT(items[0].status == ot::audio::downloads::DownloadQueueStatus::Cancelled);
+            EXPECT(items[0].result.error == "cancelled");
+        }
+    }
+
+    fs::remove_all(root, ec);
+    EXPECT(!ec);
+}
+
 } // namespace
 
 int main() {
@@ -417,5 +526,6 @@ int main() {
     testMp3TranscodeTagsAndCacheReuse();
     testDownloadJobSettingsAndVerifiedCache();
     testDownloadQueueCallsJobsInBackground();
+    testDownloadQueueResolvesRemoteSourceInBackground();
     return ottest::report("transcoder_test");
 }
