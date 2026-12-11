@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cwctype>
 
 namespace ot::ui {
@@ -23,14 +24,18 @@ struct NavItem {
     const wchar_t* label;
 };
 
-constexpr std::array<NavItem, 6> kNav{{
+constexpr std::array<NavItem, 7> kNav{{
     {Route::Home, L"Home"},
     {Route::Search, L"Search"},
     {Route::Library, L"Library"},
     {Route::Downloads, L"Downloads"},
     {Route::Settings, L"Settings"},
     {Route::NowPlaying, L"Now Playing"},
+    {Route::Equalizer, L"Equalizer"},
 }};
+
+constexpr std::array<const wchar_t*, 10> kEqBandLabels{{L"31 Hz", L"62 Hz", L"125 Hz", L"250 Hz", L"500 Hz",
+                                                        L"1 kHz", L"2 kHz", L"4 kHz", L"8 kHz", L"16 kHz"}};
 
 constexpr float kDownloadRowHeight = 72.0f;
 constexpr float kDownloadRowGap = 10.0f;
@@ -174,6 +179,36 @@ Rect settingsExclusiveButtonRect(const Rect& content) {
     return {content.right - 200.0f, content.top + 554.0f, content.right - 24.0f, content.top + 598.0f};
 }
 
+Rect settingsEqualizerButtonRect(const Rect& content) {
+    return {content.right - 168.0f, content.top + 26.0f, content.right, content.top + 72.0f};
+}
+
+Rect equalizerEnabledButtonRect(const Rect& content) {
+    return {content.right - 170.0f, content.top + 102.0f, content.right - 24.0f, content.top + 144.0f};
+}
+
+Rect equalizerPreampSliderRect(const Rect& content) {
+    return {content.left + 190.0f, content.top + 184.0f, content.right - 24.0f, content.top + 196.0f};
+}
+
+Rect equalizerPlotRect(const Rect& content) {
+    return {content.left, content.top + 238.0f, content.right, content.top + 348.0f};
+}
+
+Rect equalizerBandCardRect(const Rect& content, std::size_t index) {
+    const float gap = 10.0f;
+    const float cardWidth = (content.width() - gap * 4.0f) / 5.0f;
+    const float rowTop = content.top + 370.0f + (index / 5) * 116.0f;
+    const float left = content.left + (index % 5) * (cardWidth + gap);
+    return {left, rowTop, left + cardWidth, rowTop + 106.0f};
+}
+
+Rect equalizerBandSliderRect(const Rect& content, std::size_t index) {
+    const Rect card = equalizerBandCardRect(content, index);
+    return {card.left + card.width() * 0.5f - 16.0f, card.top + 28.0f,
+            card.left + card.width() * 0.5f + 16.0f, card.top + 78.0f};
+}
+
 std::wstring selectedOutputDeviceName(const ShellState& s) {
     if (s.outputDeviceId.empty()) return L"Windows Default Output";
     const auto found = std::find_if(s.audioOutputDevices.begin(), s.audioOutputDevices.end(), [&](const auto& device) {
@@ -242,6 +277,15 @@ std::wstring formatPlaybackTime(int64_t milliseconds) {
     const int64_t seconds = (std::max<int64_t>)(0, milliseconds) / 1000;
     return std::to_wstring(seconds / 60) + (seconds % 60 < 10 ? L":0" : L":") +
            std::to_wstring(seconds % 60);
+}
+
+std::wstring formatDb(float value) {
+    const int halfSteps = static_cast<int>(std::lround(value * 2.0f));
+    const int absolute = std::abs(halfSteps);
+    std::wstring result = halfSteps > 0 ? L"+" : halfSteps < 0 ? L"-" : L"";
+    result += std::to_wstring(absolute / 2);
+    if (absolute % 2 != 0) result += L".5";
+    return result + L" dB";
 }
 
 void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -410,6 +454,11 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
 void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Settings", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect equalizerButton = settingsEqualizerButtonRect(content);
+    r.fillRect(equalizerButton, s.theme.bgRaised, 8.0f);
+    r.drawText(L"Equalizer", {equalizerButton.left + 4.0f, equalizerButton.top + 12.0f,
+                                  equalizerButton.right - 4.0f, equalizerButton.bottom - 8.0f}, 12.0f,
+               s.theme.fgSecondary, TextAlign::Center, true);
     r.drawText(L"Manage playback, output and download options.",
                {content.left, content.top + 84.0f, content.right, content.top + 112.0f}, 14.0f,
                s.theme.fgSecondary);
@@ -491,6 +540,88 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                s.exclusiveAudio ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
     r.drawText(L"Settings are saved automatically.", {content.left, content.top + 630.0f, content.right,
                                                            content.top + 652.0f}, 11.0f, s.theme.fgTertiary);
+}
+
+void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"Equalizer", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect back = settingsEqualizerButtonRect(content);
+    r.fillRect(back, s.theme.bgRaised, 8.0f);
+    r.drawText(L"Back to Settings", {back.left + 4.0f, back.top + 12.0f, back.right - 4.0f,
+                                        back.bottom - 8.0f}, 11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+
+    const Rect enabledRow{content.left, content.top + 88.0f, content.right, content.top + 152.0f};
+    r.fillRect(enabledRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(enabledRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"10-band equalizer", {enabledRow.left + 18.0f, enabledRow.top + 13.0f,
+                                          enabledRow.right - 190.0f, enabledRow.top + 36.0f}, 14.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Adjust the graphic curve and apply it to local playback.",
+               {enabledRow.left + 18.0f, enabledRow.top + 38.0f, enabledRow.right - 190.0f,
+                enabledRow.bottom - 8.0f}, 11.5f, s.theme.fgTertiary);
+    const Rect enabled = equalizerEnabledButtonRect(content);
+    r.fillRect(enabled, s.eqEnabled ? s.theme.accent : s.theme.bgElevated, 8.0f);
+    r.drawText(s.eqEnabled ? L"On" : L"Off", {enabled.left + 6.0f, enabled.top + 12.0f,
+                                                  enabled.right - 6.0f, enabled.bottom - 8.0f}, 12.0f,
+               s.eqEnabled ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+
+    const Rect preampRow{content.left, content.top + 160.0f, content.right, content.top + 222.0f};
+    r.fillRect(preampRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(preampRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    const std::wstring preampLabel = L"Preamp  " + formatDb(s.eqPreampDb);
+    r.drawText(preampLabel, {preampRow.left + 18.0f, preampRow.top + 18.0f, preampRow.left + 172.0f,
+                                 preampRow.bottom - 12.0f}, 13.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect preamp = equalizerPreampSliderRect(content);
+    r.fillRect(preamp, s.theme.hairlineDefault, 3.0f);
+    const float preampFraction = std::clamp((s.eqPreampDb + 12.0f) / 24.0f, 0.0f, 1.0f);
+    const float preampCenter = preamp.left + preamp.width() * 0.5f;
+    const float preampX = preamp.left + preamp.width() * preampFraction;
+    r.fillRect({(std::min)(preampCenter, preampX), preamp.top,
+                (std::max)(preampCenter, preampX), preamp.bottom}, s.theme.accent, 3.0f);
+
+    const Rect plot = equalizerPlotRect(content);
+    r.fillRect(plot, s.theme.bgRaised, 10.0f);
+    r.strokeRect(plot, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    const float zeroY = plot.top + plot.height() * 0.5f;
+    r.fillRect({plot.left + 12.0f, zeroY, plot.right - 12.0f, zeroY + 1.0f}, s.theme.hairlineDefault);
+    for (int step = 0; step < 9; ++step) {
+        const float x1 = plot.left + 20.0f + (plot.width() - 40.0f) * step / 9.0f;
+        const float x2 = plot.left + 20.0f + (plot.width() - 40.0f) * (step + 1) / 9.0f;
+        const float y1 = zeroY - std::clamp(s.eqGainsDb[static_cast<std::size_t>(step)] / 12.0f, -1.0f, 1.0f) *
+                                      (plot.height() * 0.42f);
+        const float y2 = zeroY - std::clamp(s.eqGainsDb[static_cast<std::size_t>(step + 1)] / 12.0f, -1.0f, 1.0f) *
+                                      (plot.height() * 0.42f);
+        const int segments = (std::max)(1, static_cast<int>((x2 - x1) / 3.0f));
+        for (int segment = 0; segment <= segments; ++segment) {
+            const float t = static_cast<float>(segment) / segments;
+            const float x = x1 + (x2 - x1) * t;
+            const float y = y1 + (y2 - y1) * t;
+            r.fillRect({x, y, x + 4.0f, y + 3.0f}, s.theme.accent);
+        }
+    }
+    r.drawText(L"+12 dB", {plot.left + 12.0f, plot.top + 3.0f, plot.left + 70.0f, plot.top + 19.0f},
+               9.5f, s.theme.fgTertiary);
+    r.drawText(L"-12 dB", {plot.left + 12.0f, plot.bottom - 18.0f, plot.left + 70.0f, plot.bottom - 3.0f},
+               9.5f, s.theme.fgTertiary);
+
+    for (std::size_t index = 0; index < kEqBandLabels.size(); ++index) {
+        const Rect card = equalizerBandCardRect(content, index);
+        r.fillRect(card, s.theme.bgRaised, 9.0f);
+        r.strokeRect(card, s.theme.hairlineSubtle, 1.0f, 9.0f);
+        r.drawText(kEqBandLabels[index], {card.left + 5.0f, card.top + 7.0f, card.right - 5.0f, card.top + 24.0f},
+                   10.0f, s.theme.fgSecondary, TextAlign::Center, true);
+        const Rect slider = equalizerBandSliderRect(content, index);
+        const float middle = slider.top + slider.height() * 0.5f;
+        r.fillRect({slider.left + 13.0f, slider.top, slider.right - 13.0f, slider.bottom},
+                   s.theme.hairlineDefault, 2.0f);
+        r.fillRect({slider.left, middle - 1.0f, slider.right, middle + 1.0f}, s.theme.fgTertiary);
+        const float value = std::clamp(s.eqGainsDb[index], -12.0f, 12.0f);
+        const float markerY = middle - value / 12.0f * (slider.height() * 0.5f);
+        r.fillCircle((slider.left + slider.right) * 0.5f, markerY, 6.0f, s.theme.accent);
+        const std::wstring valueLabel = formatDb(value);
+        r.drawText(valueLabel, {card.left + 5.0f, card.bottom - 24.0f, card.right - 5.0f, card.bottom - 5.0f},
+                   10.0f, s.theme.fgTertiary, TextAlign::Center);
+    }
 }
 
 void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -615,6 +746,7 @@ Route routeFromName(std::string_view name, bool* recognized) {
     if (name == "downloads" || name == "download") return Route::Downloads;
     if (name == "settings") return Route::Settings;
     if (name == "nowplaying" || name == "now-playing") return Route::NowPlaying;
+    if (name == "equalizer" || name == "eq") return Route::Equalizer;
     if (recognized) *recognized = false;
     return Route::Home;
 }
@@ -626,6 +758,7 @@ std::string_view routeName(Route route) {
         case Route::Downloads: return "downloads";
         case Route::Settings: return "settings";
         case Route::NowPlaying: return "now-playing";
+        case Route::Equalizer: return "equalizer";
         default: return "home";
     }
 }
@@ -714,6 +847,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
     if (state.route == Route::Settings) {
+        if (settingsEqualizerButtonRect(content).contains(input.x, input.y)) {
+            state.route = Route::Equalizer;
+            return true;
+        }
         if (settingsOutputDeviceButtonRect(content).contains(input.x, input.y)) {
             const std::size_t optionCount = state.audioOutputDevices.size() + 1;
             const auto current = std::find_if(state.audioOutputDevices.begin(), state.audioOutputDevices.end(),
@@ -762,6 +899,34 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         if (settingsSponsorButtonRect(content).contains(input.x, input.y)) {
             state.sponsorBlockEnabled = !state.sponsorBlockEnabled;
             state.requestDownloadSettingsChange = true;
+            return true;
+        }
+    }
+    if (state.route == Route::Equalizer) {
+        if (settingsEqualizerButtonRect(content).contains(input.x, input.y)) {
+            state.route = Route::Settings;
+            return true;
+        }
+        if (equalizerEnabledButtonRect(content).contains(input.x, input.y)) {
+            state.eqEnabled = !state.eqEnabled;
+            state.requestEqSettingsChange = true;
+            return true;
+        }
+        const Rect preamp = equalizerPreampSliderRect(content);
+        if (preamp.contains(input.x, input.y)) {
+            const float ratio = std::clamp((input.x - preamp.left) / preamp.width(), 0.0f, 1.0f);
+            state.eqPreampDb = std::round((-12.0f + ratio * 24.0f) * 2.0f) / 2.0f;
+            state.eqPreset = "custom";
+            state.requestEqSettingsChange = true;
+            return true;
+        }
+        for (std::size_t index = 0; index < state.eqGainsDb.size(); ++index) {
+            const Rect slider = equalizerBandSliderRect(content, index);
+            if (!slider.contains(input.x, input.y)) continue;
+            const float ratio = std::clamp((input.y - slider.top) / slider.height(), 0.0f, 1.0f);
+            state.eqGainsDb[index] = std::round((12.0f - ratio * 24.0f) * 2.0f) / 2.0f;
+            state.eqPreset = "custom";
+            state.requestEqSettingsChange = true;
             return true;
         }
     }
@@ -856,6 +1021,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
             paintSettings(r, state, content);
             break;
         case Route::NowPlaying: paintNowPlaying(r, state, content); break;
+        case Route::Equalizer: paintEqualizer(r, state, content); break;
     }
 
     paintPlayerBar(r, state);

@@ -112,6 +112,35 @@ void testPlaybackOutputSettingsControls() {
     EXPECT(state.requestAudioSettingsChange);
 }
 
+void testEqualizerRouteAndControls() {
+    bool recognized = false;
+    EXPECT(ot::ui::routeFromName("equalizer", &recognized) == ot::ui::Route::Equalizer);
+    EXPECT(recognized);
+    EXPECT(ot::ui::routeName(ot::ui::Route::Equalizer) == "equalizer");
+
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.route == ot::ui::Route::Equalizer);
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 164.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.eqEnabled);
+    EXPECT(state.requestEqSettingsChange);
+
+    state.requestEqSettingsChange = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 358.0f, 452.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.eqGainsDb[0], 6.0f);
+    EXPECT_EQ(state.eqPreset, std::string("custom"));
+    EXPECT(state.requestEqSettingsChange);
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.route == ot::ui::Route::Settings);
+}
+
 void testShiftEnterQueuesFirstSearchResult() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Search;
@@ -212,6 +241,7 @@ int main() {
     testLibraryRecentSortToggle();
     testDownloadSettingsControls();
     testPlaybackOutputSettingsControls();
+    testEqualizerRouteAndControls();
     testDownloadsQueueControls();
     testCompletedDownloadStartsPlayback();
     testNowPlayingAndPlayerBarControls();

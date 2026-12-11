@@ -5,13 +5,14 @@
 #include "gfx/Renderer.h"
 #include "gfx/Theme.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace ot::ui {
 
-enum class Route { Home, Search, Library, Downloads, Settings, NowPlaying };
+enum class Route { Home, Search, Library, Downloads, Settings, NowPlaying, Equalizer };
 
 struct DownloadRowState {
     uint64_t id = 0;
@@ -92,6 +93,11 @@ struct ShellState {
     bool requestDownloadSettingsChange = false;
     bool exclusiveAudio = false;
     bool requestAudioSettingsChange = false;
+    bool eqEnabled = false;
+    float eqPreampDb = 0.0f;
+    std::array<float, 10> eqGainsDb{};
+    std::string eqPreset = "flat";
+    bool requestEqSettingsChange = false;
     bool playbackActive = false;
     bool playbackPlaying = false;
     bool requestTogglePlayback = false;

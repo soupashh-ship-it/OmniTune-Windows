@@ -49,7 +49,7 @@ int printUsage() {
         "  --dump-paths              print every resolved data path and exit\n"
         "  --dump-parity <dir>       write settings/shortcuts/locales JSON for the parity checker\n"
         "  --test-stream             run the headless core + audio + network diagnostic and exit\n"
-        "  --home | --route <name>   open a route (home, search, library, downloads, settings, now-playing)\n"
+        "  --home | --route <name>   open a route (home, search, library, downloads, settings, now-playing, equalizer)\n"
         "  --screenshot <dir>        render one frame to <dir>/<route>.png and exit (isolated with OMNITUNE_DATA_DIR)\n"
         "  --perf                    open the window, settle, print cold-start/RAM numbers and exit\n"
         "  --help                    this text\n");
@@ -500,6 +500,21 @@ int runApp(const LaunchOptions& options) {
     state.exclusiveAudio = settings.exclusiveAudio();
     state.outputDeviceId = ot::core::toWide(settings.text("outputDeviceId"));
     state.outputDeviceName = ot::core::toWide(settings.text("outputDeviceName"));
+    state.eqEnabled = settings.flag("eqEnabled");
+    state.eqPreampDb = std::clamp(settings.real("eqPreampDb"), -12.0f, 12.0f);
+    state.eqPreset = settings.text("eqPreset");
+    if (const auto gains = settings.raw().find("eqGains"); gains != settings.raw().end() && gains->is_array()) {
+        for (std::size_t i = 0; i < state.eqGainsDb.size() && i < gains->size(); ++i) {
+            if ((*gains)[i].is_number()) state.eqGainsDb[i] = std::clamp((*gains)[i].get<float>(), -12.0f, 12.0f);
+        }
+    }
+    const auto makeEqSettings = [&state] {
+        ot::audio::EqSettings eq;
+        eq.enabled = state.eqEnabled;
+        eq.preampDb = state.eqPreampDb;
+        eq.gainsDb = state.eqGainsDb;
+        return eq;
+    };
     if (!options.perf) {
         for (const auto& device : ot::audio::listOutputDevices())
             state.audioOutputDevices.push_back({device.id, device.name});
@@ -549,6 +564,7 @@ int runApp(const LaunchOptions& options) {
         downloadQueue = std::make_unique<ot::audio::downloads::DownloadQueue>(downloadCache.get());
         catalogSearch = std::make_unique<ot::audio::YouTubeCatalogSearch>();
         playback = std::make_unique<ot::audio::PlaybackController>();
+        playback->setEqualizer(makeEqSettings());
     }
     bool searchRouteActive = catalogSearch && state.route == ot::ui::Route::Search;
     std::wstring submittedSearchQuery;
@@ -610,6 +626,7 @@ int runApp(const LaunchOptions& options) {
         if (!state.requestPlaybackPath.empty()) {
             if (playback) {
                 std::string playbackError;
+                playback->setEqualizer(makeEqSettings());
                 playback->playFile(fs::path(state.requestPlaybackPath), ot::core::toUtf8(state.requestPlaybackTitle),
                                    ot::core::toUtf8(state.requestPlaybackArtist), state.requestPlaybackDurationMs,
                                    ot::core::toWide(settings.text("outputDeviceId")), settings.exclusiveAudio(),
@@ -652,6 +669,15 @@ int runApp(const LaunchOptions& options) {
             settings.set("outputDeviceId", ot::core::toUtf8(state.outputDeviceId));
             settings.set("outputDeviceName", ot::core::toUtf8(state.outputDeviceName));
             if (playback) playback->setVolume(volume);
+            handled = true;
+        }
+        if (state.requestEqSettingsChange) {
+            state.requestEqSettingsChange = false;
+            settings.set("eqEnabled", state.eqEnabled);
+            settings.set("eqPreampDb", state.eqPreampDb);
+            settings.set("eqGains", std::vector<float>(state.eqGainsDb.begin(), state.eqGainsDb.end()));
+            settings.set("eqPreset", state.eqPreset);
+            if (playback) playback->setEqualizer(makeEqSettings());
             handled = true;
         }
         if (catalogSearch) {

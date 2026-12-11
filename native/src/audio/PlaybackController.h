@@ -39,6 +39,7 @@ public:
     void seekMs(int64_t positionMs);
     void stop();
     void setVolume(float volume);
+    void setEqualizer(const EqSettings& settings);
     PlaybackSnapshot snapshot();
 
 private:

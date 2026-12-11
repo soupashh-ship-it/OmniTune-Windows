@@ -126,8 +126,8 @@ WIC PNG capture, and the theme tokens read from the same `assets/tokens/*.json` 
 
 Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Home has a composed landing page.
 Search has an interactive query field and a debounced YouTube video catalog search that can enqueue a result;
-Library displays recent local history with Recent/A-Z sorting; Settings exposes download controls and basic audio output,
-volume and exclusive-mode options.
+Library displays recent local history with Recent/A-Z sorting; Settings exposes download controls, basic audio output,
+volume and exclusive-mode options, and a separate 10-band EQ editor.
 Now Playing can start completed Downloads and provides basic pause/resume, stop, seek, and progress controls through
 `AudioEngine` and WASAPI. The full Settings surface, broader playback queue and remaining UI engine are still pending.
 
@@ -281,6 +281,21 @@ Verified Slice 2I gate: Release build succeeded; focused `ui_shell_test` **1/1 P
 isolated `--test-stream` exit 0; parity **84/84 PASS**; the updated Settings screenshot was captured and visually
 inspected; three `--perf` runs measured HWND **81.8-87.2 ms**, working set **46.7-46.9 MB**, private bytes
 **43.4-43.6 MB**, EXE **5.53 MB**.
+
+### Slice 2J (10-band EQ editor)
+
+Settings links to an Equalizer route with enable control, preamp slider and ten band controls covering 31 Hz to 16 kHz.
+Band and preamp values use half-decibel steps, persist to the existing `eqEnabled`, `eqPreampDb`, `eqGains` and
+`eqPreset` keys, and update `AudioEngine::setEqualizer` for current playback. The response plot interpolates the stored
+band gains. `ui_shell_test` covers route navigation, enable state and band click mapping; the EQ screenshot was
+captured and inspected. The AutoEq catalog search/preset picker, exact filter-response plotting, and physical playback
+with EQ enabled remain unverified.
+
+Slice 2J gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **25/25 PASS**;
+isolated `--test-stream` exited 0; parity **84/84 PASS**; the Equalizer screenshot was captured and visually inspected.
+Three `--perf` runs measured HWND **83.1-86.3 ms**, working set **46.5-46.8 MB**, private bytes **43.3-43.7 MB**,
+and EXE **5.54 MB**. The test covers settings persistence values and UI interaction; it does not exercise a physical
+audio endpoint with EQ enabled.
 
 ## Slice 1 (audio & DSP) progress
 

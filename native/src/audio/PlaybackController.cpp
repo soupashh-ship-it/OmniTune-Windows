@@ -85,6 +85,8 @@ void PlaybackController::stop() {
 
 void PlaybackController::setVolume(float volume) { _engine.setVolume(volume); }
 
+void PlaybackController::setEqualizer(const EqSettings& settings) { _engine.setEqualizer(settings); }
+
 PlaybackSnapshot PlaybackController::snapshot() {
     const EngineStats stats = _engine.stats();
     const int64_t duration = _engine.durationMs() > 0 ? _engine.durationMs() : _durationHintMs;
