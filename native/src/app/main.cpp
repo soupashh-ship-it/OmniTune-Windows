@@ -27,8 +27,10 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <objbase.h>
+#include <shobjidl.h>
 #include <commdlg.h>
 #include <psapi.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
@@ -36,6 +38,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -476,6 +479,46 @@ bool chooseAudioFile(HWND owner, fs::path& source) {
     return true;
 }
 
+bool chooseDownloadsDirectory(HWND owner, fs::path& directory) {
+    ::SetForegroundWindow(owner);
+    HRESULT dialogResult = E_FAIL;
+    std::wstring selectedPath;
+    std::thread dialogThread([&] {
+        const HRESULT apartmentResult = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        if (FAILED(apartmentResult)) {
+            dialogResult = apartmentResult;
+            return;
+        }
+
+        Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+        dialogResult = ::CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
+                                         IID_PPV_ARGS(dialog.GetAddressOf()));
+        if (SUCCEEDED(dialogResult)) {
+            DWORD options = 0;
+            dialogResult = dialog->GetOptions(&options);
+            if (SUCCEEDED(dialogResult))
+                dialogResult = dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+            if (SUCCEEDED(dialogResult)) dialogResult = dialog->SetTitle(L"Choose OmniTune download folder");
+            if (SUCCEEDED(dialogResult)) dialogResult = dialog->Show(nullptr);
+            if (SUCCEEDED(dialogResult)) {
+                Microsoft::WRL::ComPtr<IShellItem> item;
+                dialogResult = dialog->GetResult(item.GetAddressOf());
+                if (SUCCEEDED(dialogResult)) {
+                    PWSTR path = nullptr;
+                    dialogResult = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
+                    if (SUCCEEDED(dialogResult) && path) selectedPath = path;
+                    ::CoTaskMemFree(path);
+                }
+            }
+        }
+        ::CoUninitialize();
+    });
+    dialogThread.join();
+    if (FAILED(dialogResult) || selectedPath.empty()) return false;
+    directory = selectedPath;
+    return true;
+}
+
 std::wstring readClipboardText(HWND owner) {
     if (!::OpenClipboard(owner)) return {};
     std::wstring result;
@@ -500,6 +543,10 @@ int runApp(const LaunchOptions& options) {
     state.exclusiveAudio = settings.exclusiveAudio();
     state.outputDeviceId = ot::core::toWide(settings.text("outputDeviceId"));
     state.outputDeviceName = ot::core::toWide(settings.text("outputDeviceName"));
+    const std::string downloadsDirectory = settings.text("downloadsDir");
+    state.downloadsDirectory = downloadsDirectory.empty()
+                                   ? ot::core::AppPaths::defaultDownloadsDir().wstring()
+                                   : ot::core::toWide(downloadsDirectory);
     state.eqEnabled = settings.flag("eqEnabled");
     state.eqPreampDb = std::clamp(settings.real("eqPreampDb"), -12.0f, 12.0f);
     state.eqPreset = settings.text("eqPreset");
@@ -659,6 +706,15 @@ int runApp(const LaunchOptions& options) {
             settings.set("downloadMp3Kbps", state.downloadMp3Kbps);
             settings.set("sponsorBlockEnabled", state.sponsorBlockEnabled);
             state.requestDownloadSettingsChange = false;
+            handled = true;
+        }
+        if (state.requestChooseDownloadsDirectory) {
+            state.requestChooseDownloadsDirectory = false;
+            fs::path selectedDirectory;
+            if (chooseDownloadsDirectory(window.hwnd(), selectedDirectory)) {
+                state.downloadsDirectory = selectedDirectory.wstring();
+                settings.set("downloadsDir", ot::core::toUtf8(state.downloadsDirectory));
+            }
             handled = true;
         }
         if (state.requestAudioSettingsChange) {

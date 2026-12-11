@@ -87,6 +87,16 @@ void testDownloadSettingsControls() {
     EXPECT(state.requestDownloadSettingsChange);
 }
 
+void testDownloadsFolderSettingsControl() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    state.downloadsDirectory = L"C:\\Music\\OmniTune";
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1100.0f, 376.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestChooseDownloadsDirectory);
+    EXPECT_EQ(state.downloadsDirectory, std::wstring(L"C:\\Music\\OmniTune"));
+}
+
 void testPlaybackOutputSettingsControls() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
@@ -240,6 +250,7 @@ int main() {
     testShiftEnterQueuesFirstSearchResult();
     testLibraryRecentSortToggle();
     testDownloadSettingsControls();
+    testDownloadsFolderSettingsControl();
     testPlaybackOutputSettingsControls();
     testEqualizerRouteAndControls();
     testDownloadsQueueControls();

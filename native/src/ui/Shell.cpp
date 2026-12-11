@@ -167,6 +167,10 @@ Rect settingsSponsorButtonRect(const Rect& content) {
     return {content.right - 238.0f, content.top + 244.0f, content.right - 24.0f, content.top + 290.0f};
 }
 
+Rect settingsDownloadsDirectoryButtonRect(const Rect& content) {
+    return {content.right - 430.0f, content.top + 314.0f, content.right - 14.0f, content.top + 356.0f};
+}
+
 Rect settingsOutputDeviceButtonRect(const Rect& content) {
     return {content.right - 340.0f, content.top + 378.0f, content.right - 24.0f, content.top + 422.0f};
 }
@@ -494,6 +498,22 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     r.drawText(s.sponsorBlockEnabled ? L"On" : L"Off", {sponsor.left + 6.0f, sponsor.top + 13.0f,
                                                             sponsor.right - 6.0f, sponsor.bottom - 8.0f}, 12.0f,
                s.sponsorBlockEnabled ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    const Rect downloadsFolderRow{content.left, content.top + 314.0f, content.right, content.top + 356.0f};
+    r.fillRect(downloadsFolderRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(downloadsFolderRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"Download folder", {downloadsFolderRow.left + 18.0f, downloadsFolderRow.top + 10.0f,
+                                         downloadsFolderRow.right - 446.0f, downloadsFolderRow.bottom - 8.0f},
+               13.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect downloadsFolder = settingsDownloadsDirectoryButtonRect(content);
+    r.fillRect(downloadsFolder, s.theme.bgElevated, 8.0f);
+    std::wstring folderLabel = s.downloadsDirectory;
+    constexpr std::size_t kMaxFolderLabel = 46;
+    if (folderLabel.size() > kMaxFolderLabel)
+        folderLabel = L"…" + folderLabel.substr(folderLabel.size() - (kMaxFolderLabel - 1));
+    r.drawText(folderLabel.empty() ? L"Choose folder" : folderLabel,
+               {downloadsFolder.left + 10.0f, downloadsFolder.top + 11.0f,
+                downloadsFolder.right - 10.0f, downloadsFolder.bottom - 7.0f},
+               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
     const Rect outputRow{content.left, content.top + 360.0f, content.right, content.top + 446.0f};
     r.fillRect(outputRow, s.theme.bgRaised, 10.0f);
     r.strokeRect(outputRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
@@ -849,6 +869,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     if (state.route == Route::Settings) {
         if (settingsEqualizerButtonRect(content).contains(input.x, input.y)) {
             state.route = Route::Equalizer;
+            return true;
+        }
+        if (settingsDownloadsDirectoryButtonRect(content).contains(input.x, input.y)) {
+            state.requestChooseDownloadsDirectory = true;
             return true;
         }
         if (settingsOutputDeviceButtonRect(content).contains(input.x, input.y)) {

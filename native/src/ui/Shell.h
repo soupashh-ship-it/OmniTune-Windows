@@ -74,6 +74,7 @@ struct ShellState {
     std::vector<AudioOutputDeviceState> audioOutputDevices;
     std::wstring outputDeviceId;
     std::wstring outputDeviceName;
+    std::wstring downloadsDirectory;
     bool librarySortByName = false;
     bool searchFocused = false;
     bool searchInProgress = false;
@@ -93,6 +94,7 @@ struct ShellState {
     bool requestDownloadSettingsChange = false;
     bool exclusiveAudio = false;
     bool requestAudioSettingsChange = false;
+    bool requestChooseDownloadsDirectory = false;
     bool eqEnabled = false;
     float eqPreampDb = 0.0f;
     std::array<float, 10> eqGainsDb{};

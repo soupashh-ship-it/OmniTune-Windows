@@ -126,8 +126,8 @@ WIC PNG capture, and the theme tokens read from the same `assets/tokens/*.json` 
 
 Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Home has a composed landing page.
 Search has an interactive query field and a debounced YouTube video catalog search that can enqueue a result;
-Library displays recent local history with Recent/A-Z sorting; Settings exposes download controls, basic audio output,
-volume and exclusive-mode options, and a separate 10-band EQ editor.
+Library displays recent local history with Recent/A-Z sorting; Settings exposes download controls, the download folder,
+basic audio output, volume and exclusive-mode options, and a separate 10-band EQ editor.
 Now Playing can start completed Downloads and provides basic pause/resume, stop, seek, and progress controls through
 `AudioEngine` and WASAPI. The full Settings surface, broader playback queue and remaining UI engine are still pending.
 
@@ -296,6 +296,19 @@ isolated `--test-stream` exited 0; parity **84/84 PASS**; the Equalizer screensh
 Three `--perf` runs measured HWND **83.1-86.3 ms**, working set **46.5-46.8 MB**, private bytes **43.3-43.7 MB**,
 and EXE **5.54 MB**. The test covers settings persistence values and UI interaction; it does not exercise a physical
 audio endpoint with EQ enabled.
+
+### Slice 2K (download folder setting)
+
+Settings now shows the effective download folder and opens the Windows folder picker. A selected folder is saved to the
+existing `downloadsDir` key; subsequent queue jobs already read that setting from their enqueue-time settings snapshot.
+`ui_shell_test` verifies the Settings hit target raises the folder-selection request, and `transcoder_test` covers
+settings-driven output paths. The headless UI test does not open the Windows picker or drive accept/cancel and selected
+path persistence end to end.
+
+Slice 2K gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **25/25 PASS**;
+isolated `--test-stream` first received a transient Googlevideo 403 and passed on a fresh-data retry; parity
+**84/84 PASS**; the Settings screenshot was captured and visually inspected. Three `--perf` runs measured HWND
+**83.7-91.2 ms**, working set **46.7-46.8 MB**, private bytes **43.3-43.7 MB**, and EXE **5.55 MB**.
 
 ## Slice 1 (audio & DSP) progress
 
