@@ -187,8 +187,8 @@ AutoMixPlan AutoMixPlanner::plan(const TrackMixGrid* outgoing, double outgoingDu
     const double fallbackOverlap = std::clamp(fallbackCrossfadeSec > 0 ? static_cast<double>(fallbackCrossfadeSec) : 8.0,
                                               2.0, 24.5);
     if (!outgoing || !outgoing->isValid() || !incoming || !incoming->isValid() || outgoingDurationSec < 12.0) {
-        return {std::max(0.0, outgoingDurationSec - fallbackOverlap),
-                std::min(fallbackOverlap, std::max(0.0, outgoingDurationSec) * 0.45),
+        const double overlap = std::min(fallbackOverlap, std::max(0.0, outgoingDurationSec) * 0.45);
+        return {std::max(0.0, outgoingDurationSec - overlap), overlap,
                 0.0, std::max(0.0, outgoingDurationSec), 1.0, 0, 0.005};
     }
 

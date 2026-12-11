@@ -142,6 +142,16 @@ void testMediaFoundationDecode() {
 
 void testOggStreamingDecode() {
     const std::filesystem::path file = std::filesystem::path(OT_FIXTURES_DIR) / "tone440.ogg";
+    const auto head = ot::audio::tempo::decodeExcerpt(file.wstring(), "audio/ogg", 2.0,
+                                                       ot::audio::tempo::ExcerptRegion::Beginning);
+    const auto tail = ot::audio::tempo::decodeExcerpt(file.wstring(), "audio/ogg", 2.0,
+                                                       ot::audio::tempo::ExcerptRegion::Ending);
+    EXPECT(head.ok && tail.ok);
+    EXPECT_EQ(head.sampleRate, static_cast<uint32_t>(48000));
+    EXPECT(head.durationSeconds >= 3.8 && head.durationSeconds <= 4.1);
+    EXPECT(head.mono.size() >= 95000 && head.mono.size() <= 97000);
+    EXPECT_EQ(tail.mono.size(), head.mono.size());
+
     size_t callbackFrames = 0;
     uint32_t callbackRate = 0;
     const auto result = ot::audio::tempo::analyzeFile(

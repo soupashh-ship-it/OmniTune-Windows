@@ -41,6 +41,21 @@ struct Estimate {
     double confidence = 0;   // 0..1: how strongly the onset envelope repeats at that period
 };
 
+enum class ExcerptRegion { Middle, Beginning, Ending };
+struct AudioExcerpt {
+    bool ok = false;
+    uint32_t sampleRate = 0;
+    std::vector<float> mono;
+    double durationSeconds = 0;
+    double decodeMs = 0;
+    std::string error;
+};
+
+// Decode a bounded mono excerpt without estimating BPM. AutoMix uses the beginning/end windows; BPM uses Middle.
+AudioExcerpt decodeExcerpt(const std::wstring& path, const std::string& mimeType, double maxSeconds,
+                           ExcerptRegion region = ExcerptRegion::Middle,
+                           const std::atomic<bool>* cancel = nullptr);
+
 // The onset strength envelope of mono samples (any rate; frames of ~46 ms every ~11.6 ms) and its frame rate.
 std::vector<float> onsetEnvelope(const float* mono, size_t frames, uint32_t rate, double& frameRate);
 // Steps 2-5 on an envelope (at least 6 s of it, else no estimate).

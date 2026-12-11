@@ -4,10 +4,12 @@
 // The fixtures are committed because this build vendors libopus' decoder only (no encoder sources); they were produced
 // with libopus through ffmpeg (48 kHz stereo, 96 kbps) so OggDecode is still exercised on real Opus packets.
 #include "audio/AudioEngine.h"
+#include "audio/AutoMix.h"
 #include "audio/MixGains.h"
 #include "audio/OggDecode.h"
 #include "audio/PcmRing.h"
 #include "audio/SpeechDsp.h"
+#include "audio/Tempo.h"
 #include "TestHarness.h"
 
 #include <windows.h>
@@ -17,6 +19,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <numbers>
 #include <vector>
 
 #ifndef OT_FIXTURES_DIR
@@ -144,6 +147,59 @@ std::vector<float> pull(ot::audio::AudioEngine& engine, size_t frames, size_t ch
 
 const fs::path fixtures() { return fs::path(OT_FIXTURES_DIR); }
 
+void writeLe16(std::ofstream& out, uint16_t value) {
+    const char bytes[] = {static_cast<char>(value & 0xff), static_cast<char>((value >> 8) & 0xff)};
+    out.write(bytes, sizeof(bytes));
+}
+
+void writeLe32(std::ofstream& out, uint32_t value) {
+    const char bytes[] = {static_cast<char>(value & 0xff), static_cast<char>((value >> 8) & 0xff),
+                          static_cast<char>((value >> 16) & 0xff), static_cast<char>((value >> 24) & 0xff)};
+    out.write(bytes, sizeof(bytes));
+}
+
+bool writeClickWav(const fs::path& path, double bpm, uint32_t seconds, bool fadeTail) {
+    constexpr uint32_t rate = 48000;
+    constexpr uint16_t channels = 2;
+    constexpr uint16_t bits = 16;
+    const uint32_t frames = rate * seconds;
+    const uint32_t dataBytes = frames * channels * (bits / 8);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write("RIFF", 4);
+    writeLe32(out, 36 + dataBytes);
+    out.write("WAVEfmt ", 8);
+    writeLe32(out, 16);
+    writeLe16(out, 1);
+    writeLe16(out, channels);
+    writeLe32(out, rate);
+    writeLe32(out, rate * channels * (bits / 8));
+    writeLe16(out, channels * (bits / 8));
+    writeLe16(out, bits);
+    out.write("data", 4);
+    writeLe32(out, dataBytes);
+
+    const uint64_t beatFrames = static_cast<uint64_t>(std::llround(rate * 60.0 / bpm));
+    for (uint64_t frame = 0; frame < frames; ++frame) {
+        const double t = static_cast<double>(frame % beatFrames) / rate;
+        const double envelope = std::exp(-t * 34.0);
+        const double click = 0.48 * std::sin(2.0 * std::numbers::pi * 1200.0 * t) * envelope;
+        const double kick = 0.42 * std::sin(2.0 * std::numbers::pi * 72.0 * t) * std::exp(-t * 18.0) * envelope;
+        double sample = click + kick + 0.08 * std::sin(2.0 * std::numbers::pi * 220.0 * frame / rate);
+        if (fadeTail) {
+            const uint64_t fadeStart = static_cast<uint64_t>(seconds - 7) * rate;
+            const uint64_t silenceStart = static_cast<uint64_t>(seconds - 3) * rate;
+            if (frame >= silenceStart) sample = 0;
+            else if (frame >= fadeStart)
+                sample *= 1.0 - static_cast<double>(frame - fadeStart) / (silenceStart - fadeStart);
+        }
+        const int16_t pcm = static_cast<int16_t>(std::lround(std::clamp(sample, -1.0, 1.0) * 32767.0));
+        writeLe16(out, static_cast<uint16_t>(pcm));
+        writeLe16(out, static_cast<uint16_t>(pcm));
+    }
+    return out.good();
+}
+
 void testOggDecode() {
     const auto file = fixtures() / "tone440.ogg";
     EXPECT(fs::exists(file));
@@ -252,6 +308,84 @@ void testEngineCrossfade() {
     engine.close();
 }
 
+void testEngineAutoMixFallback() {
+    const auto first = fixtures() / "tone440.ogg";
+    const auto second = fixtures() / "tone660.ogg";
+    ot::audio::AudioEngine engine;
+    std::string error;
+    EXPECT(engine.open(first, &error));
+    engine.setVolume(1.0f);
+    engine.play();
+    EXPECT(rmsOf(pull(engine, 4800, 2)) > 0.3);  // start at 100 ms
+
+    // These four-second test tones have no reliable beat grid, so AutoMix must schedule its bounded equal-power
+    // fallback and still use the engine's bass-swap crossover on the incoming transition.
+    EXPECT(engine.beginAutoMixCrossfade(second, 4, &error));
+    EXPECT(engine.crossfading());
+    const auto mixed = pull(engine, 216000, 2, 8000);  // 4.5 s: planned 2.2 s trigger + 1.8 s overlap + tail
+    EXPECT(mixed.size() >= 200000);
+    EXPECT(rmsOf(mixed) > 0.2 && rmsOf(mixed) < 0.5);
+    EXPECT(!engine.crossfading());
+    EXPECT(engine.positionMs() > 1000);
+    engine.close();
+}
+
+void testEngineAutoMixBeatGrid() {
+    const auto dir = fs::temp_directory_path() / ("OmniTune-engine-automix-" + std::to_string(::GetCurrentProcessId()));
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const auto outgoing = dir / "outgoing.wav";
+    const auto incoming = dir / "incoming.wav";
+    EXPECT(writeClickWav(outgoing, 120.0, 80, true));
+    EXPECT(writeClickWav(incoming, 112.0, 55, false));
+
+    const auto outgoingExcerpt = ot::audio::tempo::decodeExcerpt(
+        outgoing.wstring(), ".wav", ot::audio::AutoMixAnalyzer::kOutgoingTailSec,
+        ot::audio::tempo::ExcerptRegion::Ending);
+    const auto incomingExcerpt = ot::audio::tempo::decodeExcerpt(
+        incoming.wstring(), ".wav", ot::audio::AutoMixAnalyzer::kIncomingHeadSec,
+        ot::audio::tempo::ExcerptRegion::Beginning);
+    EXPECT(outgoingExcerpt.ok && incomingExcerpt.ok);
+    const auto outgoingGrid = ot::audio::AutoMixAnalyzer::analyzeTail(
+        outgoingExcerpt.mono, outgoingExcerpt.sampleRate, outgoingExcerpt.durationSeconds);
+    const auto incomingGrid = ot::audio::AutoMixAnalyzer::analyzeHead(
+        incomingExcerpt.mono, incomingExcerpt.sampleRate);
+    EXPECT(outgoingGrid.isValid() && incomingGrid.isValid());
+    const auto plan = ot::audio::AutoMixPlanner::plan(&outgoingGrid, outgoingExcerpt.durationSeconds,
+                                                       &incomingGrid, incomingExcerpt.durationSeconds);
+    EXPECT(std::fabs(plan.initialTempoRatio - (120.0 / 112.0)) < 0.05);
+
+    ot::audio::AudioEngine engine;
+    std::string error;
+    EXPECT(engine.open(outgoing, &error));
+    engine.setVolume(1.0f);
+    engine.play();
+    EXPECT(engine.beginAutoMixCrossfade(incoming, 8, &error));
+    EXPECT(engine.crossfading());
+
+    std::vector<float> block(4800 * 2, 0.0f);
+    double maxAbs = 0;
+    for (int attempt = 0; attempt < 1800 && engine.crossfading(); ++attempt) {
+        const bool transitionRegion = engine.positionMs() > static_cast<int64_t>(plan.triggerAtSec * 1000.0) + 500;
+        const size_t got = engine.read(block.data(), 4800);
+        if (got == 0) {
+            ::Sleep(1);
+            continue;
+        }
+        if (transitionRegion)
+            for (size_t i = 0; i < got * 2; ++i)
+                maxAbs = std::max(maxAbs, std::fabs(static_cast<double>(block[i])));
+    }
+    EXPECT(!engine.crossfading());
+    EXPECT(maxAbs > 0.05);  // transition reached the incoming WSOLA/crossover path and produced PCM
+    EXPECT(engine.durationMs() >= 54000 && engine.durationMs() <= 56000);
+    EXPECT(engine.positionMs() > 5000 && engine.positionMs() < 30000);  // incoming entry and overlap position
+    engine.close();
+
+    fs::remove_all(dir, ec);
+    EXPECT(!ec);
+}
+
 void testPreviewDucking() {
     const auto main = fixtures() / "tone440.ogg";
     const auto silent = fixtures() / "silence.ogg";
@@ -345,6 +479,8 @@ int main() {
     testDeviceEqHotSwap();
     testEngineMp4();
     testEngineCrossfade();
+    testEngineAutoMixFallback();
+    testEngineAutoMixBeatGrid();
     testPreviewDucking();
     testEngineSpeechTrimming();
     testOggSniff();

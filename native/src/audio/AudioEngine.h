@@ -56,6 +56,11 @@ public:
     // A second decoder that fades in over `durationMs` while the current track fades out (equal power). The incoming
     // track becomes the main one when the ramp completes; a second call replaces an unfinished fade.
     bool beginCrossfade(const std::filesystem::path& webmOpus, int64_t durationMs, std::string* error = nullptr);
+    // Analyze bounded outgoing/incoming excerpts, schedule a phrase-aware transition, and use beat-anchored tempo
+    // stretch plus bass-swap crossover when both beat grids are usable. If analysis fails, a safe equal-power fade is
+    // scheduled instead. Call from a worker thread, never from the device render callback.
+    bool beginAutoMixCrossfade(const std::filesystem::path& incomingFile, int fallbackCrossfadeSec = 8,
+                               std::string* error = nullptr);
     bool crossfading() const { return _crossfading.load(); }
 
     // Opens a preview in the preview slot from `startMs`. It has its own gain; the main slot is ducked while it is
@@ -71,7 +76,7 @@ public:
 
     void seekMs(int64_t ms);
     int64_t positionMs() const;
-    int64_t durationMs() const { return _durationMs; }
+    int64_t durationMs() const { return _durationMs.load(); }
 
     void setVolume(float slider01);           // cubic curve, as the slider uses
     void setReplayGain(float trackGainDb, float trackPeak);
@@ -114,8 +119,6 @@ private:
     std::shared_ptr<Slot> _main;
     std::shared_ptr<Slot> _fade;
     std::shared_ptr<Slot> _preview;
-    int64_t _fadeStartFrames = 0;
-    int64_t _fadeDurationFrames = 1;
 
     std::thread _thread;
     mutable std::mutex _mutex;
@@ -149,7 +152,7 @@ private:
 
     uint32_t _sampleRate = 48000;
     uint32_t _channels = 2;
-    int64_t _durationMs = -1;
+    std::atomic<int64_t> _durationMs{-1};
     std::string _error;
 };
 

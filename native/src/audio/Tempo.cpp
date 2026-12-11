@@ -96,10 +96,19 @@ struct DecodedMono {
     bool ok = false;
     uint32_t rate = 0;
     std::vector<float> samples;
+    double durationSeconds = 0;
     std::string error;
 };
 
-DecodedMono decodeWebm(const std::filesystem::path& path, double maxSeconds, const std::atomic<bool>* cancel) {
+double excerptStart(double durationSec, double maxSeconds, ExcerptRegion region) {
+    if (durationSec <= maxSeconds) return 0.0;
+    if (region == ExcerptRegion::Beginning) return 0.0;
+    if (region == ExcerptRegion::Ending) return std::max(0.0, durationSec - maxSeconds);
+    return durationSec > maxSeconds + 10.0 ? std::min(durationSec * 0.2, durationSec - maxSeconds) : 0.0;
+}
+
+DecodedMono decodeWebm(const std::filesystem::path& path, double maxSeconds, ExcerptRegion region,
+                       const std::atomic<bool>* cancel) {
     DecodedMono result;
     WebmOpusReader scan;
     if (!scan.open(path, &result.error)) return result;
@@ -111,10 +120,9 @@ DecodedMono decodeWebm(const std::filesystem::path& path, double maxSeconds, con
         lastTimestamp = std::max(lastTimestamp, timestamp);
     }
     const double durationSec = std::max(0.0, static_cast<double>(lastTimestamp) / 1000.0 + 0.02);
-    const double startSec = durationSec > maxSeconds + 10.0
-                                ? std::min(durationSec * 0.2, durationSec - maxSeconds)
-                                : 0.0;
-    const double endSec = startSec + maxSeconds;
+    result.durationSeconds = durationSec;
+    const double startSec = excerptStart(durationSec, maxSeconds, region);
+    const double endSec = durationSec > 0 ? std::min(durationSec, startSec + maxSeconds) : startSec + maxSeconds;
 
     WebmOpusReader reader;
     if (!reader.open(path, &result.error)) return result;
@@ -171,7 +179,8 @@ DecodedMono decodeWebm(const std::filesystem::path& path, double maxSeconds, con
     return result;
 }
 
-DecodedMono decodeOgg(const std::filesystem::path& path, double maxSeconds, const std::atomic<bool>* cancel) {
+DecodedMono decodeOgg(const std::filesystem::path& path, double maxSeconds, ExcerptRegion region,
+                      const std::atomic<bool>* cancel) {
     DecodedMono result;
     const std::string narrow = path.string();
     OggOpusFile* opus = op_open_file(narrow.c_str(), nullptr);
@@ -183,9 +192,8 @@ DecodedMono decodeOgg(const std::filesystem::path& path, double maxSeconds, cons
         if (channels == 0 || channels > 2) result.error = "invalid Ogg Opus channel count";
         else {
             const double durationSec = total > 0 ? static_cast<double>(total) / result.rate : 0.0;
-            const double startSec = durationSec > maxSeconds + 10.0
-                                        ? std::min(durationSec * 0.2, durationSec - maxSeconds)
-                                        : 0.0;
+            result.durationSeconds = durationSec;
+            const double startSec = excerptStart(durationSec, maxSeconds, region);
             if (startSec > 0) op_pcm_seek(opus, static_cast<opus_int64>(startSec * result.rate));
             const size_t targetFrames = static_cast<size_t>(std::ceil(maxSeconds * result.rate));
             result.samples.reserve(targetFrames);
@@ -223,9 +231,8 @@ DecodedMono decodeOgg(const std::filesystem::path& path, double maxSeconds, cons
     result.rate = static_cast<uint32_t>(info->rate);
     const ogg_int64_t total = ov_pcm_total(&vorbis, -1);
     const double durationSec = total > 0 ? static_cast<double>(total) / result.rate : 0.0;
-    const double startSec = durationSec > maxSeconds + 10.0
-                                ? std::min(durationSec * 0.2, durationSec - maxSeconds)
-                                : 0.0;
+    result.durationSeconds = durationSec;
+    const double startSec = excerptStart(durationSec, maxSeconds, region);
     if (startSec > 0) ov_time_seek(&vorbis, startSec);
     const uint32_t channels = static_cast<uint32_t>(info->channels);
     const size_t targetFrames = static_cast<size_t>(std::ceil(maxSeconds * result.rate));
@@ -255,6 +262,81 @@ DecodedMono decodeOgg(const std::filesystem::path& path, double maxSeconds, cons
 }
 
 } // namespace
+
+AudioExcerpt decodeExcerpt(const std::wstring& path, const std::string& mimeType, double maxSeconds,
+                           ExcerptRegion region, const std::atomic<bool>* cancel) {
+    using clock = std::chrono::steady_clock;
+    AudioExcerpt result;
+    const auto t0 = clock::now();
+    if (!std::isfinite(maxSeconds) || maxSeconds <= 0) {
+        result.error = "excerpt window must be positive";
+        return result;
+    }
+    maxSeconds = std::min(maxSeconds, 300.0);
+    if (cancel && cancel->load(std::memory_order_relaxed)) {
+        result.error = "cancelled";
+        return result;
+    }
+
+    const std::filesystem::path audioPath(path);
+    std::string extension = audioPath.extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::string mime = mimeType;
+    std::transform(mime.begin(), mime.end(), mime.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const bool webm = extension == ".webm" || mime.find("webm") != std::string::npos;
+    const bool ogg = extension == ".ogg" || extension == ".oga" || mime.find("ogg") != std::string::npos;
+
+    if (webm || ogg) {
+        DecodedMono decoded = webm ? decodeWebm(audioPath, maxSeconds, region, cancel)
+                                   : decodeOgg(audioPath, maxSeconds, region, cancel);
+        if (!decoded.ok) {
+            result.error = std::move(decoded.error);
+            return result;
+        }
+        result.sampleRate = decoded.rate;
+        result.durationSeconds = decoded.durationSeconds;
+        result.mono = std::move(decoded.samples);
+    } else {
+        Mp4AudioSource source;
+        std::string decodeError;
+        if (!source.open(audioPath, &decodeError, kRate, 1)) {
+            result.error = decodeError.empty() ? "cannot decode the file with Media Foundation" : decodeError;
+            return result;
+        }
+        result.sampleRate = source.sampleRate();
+        const int64_t durationMs = source.durationMs();
+        result.durationSeconds = durationMs > 0 ? static_cast<double>(durationMs) / 1000.0 : 0.0;
+        const double startSec = excerptStart(result.durationSeconds, maxSeconds, region);
+        if (startSec > 0 && !source.seekMs(static_cast<int64_t>(std::llround(startSec * 1000.0)))) {
+            result.error = "Media Foundation could not seek to the requested excerpt";
+            return result;
+        }
+        const size_t wantFrames = static_cast<size_t>(std::ceil(maxSeconds * result.sampleRate));
+        result.mono.reserve(wantFrames);
+        std::vector<float> block(4096);
+        while (result.mono.size() < wantFrames) {
+            if (cancel && cancel->load(std::memory_order_relaxed)) {
+                result.error = "cancelled";
+                return result;
+            }
+            const size_t count = source.read(block.data(), std::min(block.size(), wantFrames - result.mono.size()));
+            if (count == 0) break;
+            result.mono.insert(result.mono.end(), block.begin(), block.begin() + static_cast<std::ptrdiff_t>(count));
+        }
+        decodeError = source.lastError();
+        if (result.mono.empty() && !decodeError.empty()) result.error = std::move(decodeError);
+    }
+    if (result.sampleRate == 0) {
+        result.error = "decoder returned an invalid sample rate";
+        return result;
+    }
+    result.decodeMs = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
+    result.ok = !result.mono.empty();
+    if (!result.ok && result.error.empty()) result.error = "no audio decoded";
+    return result;
+}
 
 std::vector<float> onsetEnvelope(const float* x, size_t frames, uint32_t rate, double& frameRate) {
     frameRate = 0;
@@ -445,69 +527,22 @@ FileResult analyzeFile(const std::wstring& path, const std::string& mimeType, do
                        const std::function<void(const float* mono, size_t frames, uint32_t rate)>& onAudio) {
     using clock = std::chrono::steady_clock;
     FileResult r;
-    const auto t0 = clock::now();
     if (!std::isfinite(maxSeconds) || maxSeconds < 8.0) {
         r.error = "analysis window must be at least 8 seconds";
         return r;
     }
     maxSeconds = std::min(maxSeconds, 300.0);
-
-    const std::filesystem::path audioPath(path);
-    std::string extension = audioPath.extension().string();
-    std::transform(extension.begin(), extension.end(), extension.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    std::vector<float> mono;
-    uint32_t sampleRate = kRate;
-    std::string decodeError;
-    const bool webm = extension == ".webm" || mimeType.find("webm") != std::string::npos;
-    const bool ogg = extension == ".ogg" || extension == ".oga" || mimeType.find("ogg") != std::string::npos;
-    if (webm) {
-        DecodedMono decoded = decodeWebm(audioPath, maxSeconds, cancel);
-        if (!decoded.ok) { r.error = std::move(decoded.error); return r; }
-        sampleRate = decoded.rate;
-        mono = std::move(decoded.samples);
-    } else if (ogg) {
-        DecodedMono decoded = decodeOgg(audioPath, maxSeconds, cancel);
-        if (!decoded.ok) { r.error = std::move(decoded.error); return r; }
-        sampleRate = decoded.rate;
-        mono = std::move(decoded.samples);
-    } else {
-        Mp4AudioSource source;
-        if (!source.open(audioPath, &decodeError, kRate, 1)) {
-            r.error = decodeError.empty() ? "cannot decode the file with Media Foundation" : decodeError;
-            return r;
-        }
-        int64_t startMs = 0;
-        const int64_t durationMs = source.durationMs();
-        const double durationSec = durationMs > 0 ? static_cast<double>(durationMs) / 1000.0 : 0.0;
-        if (durationSec > maxSeconds + 10.0) {
-            startMs = static_cast<int64_t>(std::min(durationSec * 0.2, durationSec - maxSeconds) * 1000.0);
-            if (!source.seekMs(startMs)) startMs = 0;
-        }
-        const size_t wantFrames = static_cast<size_t>(std::ceil(maxSeconds * sampleRate));
-        mono.reserve(wantFrames);
-        std::vector<float> block(4096);
-        while (mono.size() < wantFrames) {
-            if (cancel && cancel->load(std::memory_order_relaxed)) {
-                r.error = "cancelled";
-                return r;
-            }
-            const size_t count = source.read(block.data(), std::min(block.size(), wantFrames - mono.size()));
-            if (count == 0) break;
-            mono.insert(mono.end(), block.begin(), block.begin() + static_cast<std::ptrdiff_t>(count));
-        }
-        decodeError = source.lastError();
-    }
-    if (sampleRate == 0) { r.error = "decoder returned an invalid sample rate"; return r; }
-    r.seconds = static_cast<double>(mono.size()) / sampleRate;
+    AudioExcerpt excerpt = decodeExcerpt(path, mimeType, maxSeconds, ExcerptRegion::Middle, cancel);
+    if (!excerpt.ok) { r.error = std::move(excerpt.error); return r; }
+    r.seconds = static_cast<double>(excerpt.mono.size()) / excerpt.sampleRate;
+    r.decodeMs = excerpt.decodeMs;
     const auto t1 = clock::now();
-    r.decodeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    if (mono.size() < static_cast<size_t>(sampleRate) * 8) {
-        r.error = decodeError.empty() ? "too short" : std::move(decodeError);
+    if (excerpt.mono.size() < static_cast<size_t>(excerpt.sampleRate) * 8) {
+        r.error = "too short";
         return r;
     }
-    if (onAudio) onAudio(mono.data(), mono.size(), sampleRate);
-    r.tempo = estimate(mono.data(), mono.size(), sampleRate);
+    if (onAudio) onAudio(excerpt.mono.data(), excerpt.mono.size(), excerpt.sampleRate);
+    r.tempo = estimate(excerpt.mono.data(), excerpt.mono.size(), excerpt.sampleRate);
     r.analyzeMs = std::chrono::duration<double, std::milli>(clock::now() - t1).count();
     r.ok = true;
     return r;

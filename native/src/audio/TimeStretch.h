@@ -25,6 +25,8 @@ public:
     using Pull = std::function<size_t(float* dst, size_t frames, int64_t& firstFrame)>;
 
     void configure(uint32_t sampleRate, uint32_t channels);   // clears on a format change
+    // Reserve the bounded input/output scratch and anchor arrays before using process() on a render thread.
+    void reserveForRealtime(size_t anchorCount = 0);
     void setTempo(double tempo);                              // clamped to [kMinTempo, kMaxTempo]
     double tempo() const { return tempo_; }
     void clear();                                             // drops buffered input and output (seek, new track)

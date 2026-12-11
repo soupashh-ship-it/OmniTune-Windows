@@ -82,6 +82,10 @@ void testGridsAndPlan() {
     EXPECT(std::fabs(fallback.triggerAtSec - 92.0) < 1e-9);
     EXPECT(std::fabs(fallback.overlapSec - 8.0) < 1e-9);
     EXPECT_EQ(fallback.initialTempoRatio, 1.0);
+
+    const auto shortTrack = ot::audio::AutoMixPlanner::plan(nullptr, 4.0, nullptr, 4.0, 4);
+    EXPECT(std::fabs(shortTrack.overlapSec - 1.8) < 1e-9);
+    EXPECT(std::fabs(shortTrack.triggerAtSec - 2.2) < 1e-9);
 }
 
 void testCrossover() {

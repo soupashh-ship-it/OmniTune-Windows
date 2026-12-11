@@ -90,13 +90,19 @@
   "nativeSliceTests": [
     {
       "ctest": "tempo_test",
-      "asserts": "synthetic 120 BPM estimate; Media Foundation 11,025 Hz mono resample; cancellation; v0.2.1 bpm.json upsert/tag priority",
+      "asserts": "synthetic 120 BPM estimate; Media Foundation 11,025 Hz mono resample; beginning/ending excerpt decode; cancellation; v0.2.1 bpm.json upsert/tag priority",
       "phase": "1B",
       "status": "implemented"
     },
     {
       "ctest": "automix_test",
-      "asserts": "40 s tail/50 s head beat grid, phrase overlap plan, anchored stretch, bass swap, 0.5%/s recovery",
+      "asserts": "40 s tail/50 s head beat grid, phrase overlap plan, short-track fallback trigger, anchored stretch, bass swap, 0.5%/s recovery",
+      "phase": "1B",
+      "status": "implemented"
+    },
+    {
+      "ctest": "engine_test (AutoMix cases)",
+      "asserts": "AudioEngine scheduled fallback with short Ogg sources; real 40 s/50 s Media Foundation excerpt analysis, beat-anchored WSOLA transition and incoming-track handoff",
       "phase": "1B",
       "status": "implemented"
     },

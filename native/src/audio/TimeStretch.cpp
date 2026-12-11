@@ -28,6 +28,19 @@ void TimeStretch::configure(uint32_t sampleRate, uint32_t channels) {
     updateLengths();
 }
 
+void TimeStretch::reserveForRealtime(size_t anchorCount) {
+    if (!channels_ || !rate_) return;
+    // The engine's AutoMix ratio is at most 8% from 1x, but reserve for the class' full supported slow-down so later
+    // setTempo() calls and a long device callback cannot force vector growth in process().
+    const size_t maxSeq = std::max<size_t>(8, static_cast<size_t>(0.090 * rate_));
+    const size_t maxSeek = std::max<size_t>(1, static_cast<size_t>(0.020 * rate_));
+    const size_t ch = channels_;
+    scratch_.reserve((maxSeek + 2 * maxSeq) * ch);
+    in_.reserve((2 * maxSeek + 3 * maxSeq) * ch);
+    pending_.reserve(2 * maxSeq * ch);
+    anchors_.reserve(std::max(anchorCount, anchors_.size()));
+}
+
 void TimeStretch::setTempo(double tempo) {
     tempo = std::clamp(tempo, kMinTempo, kMaxTempo);
     if (tempo == tempo_) return;

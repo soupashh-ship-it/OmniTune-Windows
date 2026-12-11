@@ -1,7 +1,9 @@
 #include "audio/AudioEngine.h"
 
+#include "audio/AutoMix.h"
 #include "audio/Mp4Audio.h"      // MP4 / M4A / AAC through Media Foundation
 #include "audio/OggDecode.h"      // looksLikeOgg: local .ogg files take the opusfile / vorbisfile path
+#include "audio/Tempo.h"
 #include "audio/WasapiMath.h"   // cubicVolume: the slider curve is shared with the device path
 #include "audio/WebmOpus.h"
 
@@ -38,6 +40,7 @@ struct AudioEngine::Slot {
     size_t carryOffset = 0;
     int64_t timestampMs = 0;
     std::atomic<int64_t> baseFrames{0};
+    std::atomic<int64_t> positionFrames{0};
     std::atomic<uint64_t> framesRead{0};
     std::atomic<uint64_t> framesDecoded{0};
     std::atomic<int> packets{0};
@@ -50,6 +53,25 @@ struct AudioEngine::Slot {
     uint32_t channels = 2;
     uint32_t rate = 48000;
     int64_t durationMs = -1;
+
+    // Transition configuration is immutable after this slot is published. The render thread owns TimeStretch,
+    // AutoMixCrossover and their progress; the decoder worker only signals a reset after a seek.
+    int64_t fadeStartFrames = 0;
+    int64_t fadeDurationFrames = 1;
+    double fadeProgressFrames = 0;
+    bool autoMix = false;
+    AutoMixCrossover crossover;
+    double crossoverProgressFrames = 0;
+    bool stretching = false;
+    double stretchTempo = 1.0;
+    double initialStretchTempo = 1.0;
+    double recoveryRatePerSec = 0.005;
+    bool recoveryActive = false;
+    double recoveryElapsedSec = 0;
+    std::vector<int64_t> stretchAnchors;
+    TimeStretch stretch;
+    std::atomic<bool> stretchReset{false};
+    int64_t stretchInputFrames = 0;
 
     std::unique_ptr<SilenceTrimmer> trimmer;
     VoiceBoost voice;
@@ -83,7 +105,8 @@ std::shared_ptr<AudioEngine::Slot> AudioEngine::openSlot(const std::filesystem::
     std::string extension = file.extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (extension == ".m4a" || extension == ".mp4" || extension == ".m4b" || extension == ".aac") {
+    if (extension == ".m4a" || extension == ".mp4" || extension == ".m4b" || extension == ".aac" ||
+        extension == ".wav" || extension == ".mp3" || extension == ".wma" || extension == ".flac") {
         slot->mp4 = std::make_unique<Mp4AudioSource>();
         std::string mfError;
         if (!slot->mp4->open(file, &mfError)) {
@@ -161,6 +184,7 @@ void AudioEngine::close() {
     _preview.reset();
     _crossfading.store(false);
     _previewActive.store(false);
+    _durationMs.store(-1);
     _stop.store(false);
 }
 
@@ -177,7 +201,7 @@ bool AudioEngine::open(const std::filesystem::path& webmOpus, std::string* error
         _main = slot;
         _fade.reset();
     }
-    _durationMs = slot->durationMs;
+    _durationMs.store(slot->durationMs);
     _crossfading.store(false);
     _previewActive.store(false);
     if (!_thread.joinable()) {
@@ -195,21 +219,133 @@ bool AudioEngine::open(const std::filesystem::path& webmOpus, std::string* error
 }
 
 bool AudioEngine::beginCrossfade(const std::filesystem::path& webmOpus, int64_t durationMs, std::string* error) {
-    if (!_main) return open(webmOpus, error);
+    SlotSet current = slots();
+    if (!current.main) return open(webmOpus, error);
 
     auto slot = openSlot(webmOpus, error);
     if (!slot) return false;
+    if (slot->channels != _channels || slot->rate != _sampleRate) {
+        if (error) *error = "crossfade source must match the current mix sample rate and channel count";
+        return false;
+    }
     slot->playing.store(_playing.load());
-    slot->rate = _sampleRate;   // the mix runs at the main track's rate
     slot->ring.configure(kRingFrames, _channels);
+    slot->fadeStartFrames = current.main->positionFrames.load(std::memory_order_relaxed);
+    slot->fadeDurationFrames = std::max<int64_t>(
+        1, durationMs * static_cast<int64_t>(_sampleRate) / 1000);
 
-    std::lock_guard lock(_slotMutex);
-    const uint64_t mainPos = _main->baseFrames.load() + _main->framesRead.load(std::memory_order_relaxed);
-    _fadeStartFrames = static_cast<int64_t>(mainPos);
-    _fadeDurationFrames = std::max<int64_t>(
-        1, static_cast<int64_t>(durationMs) * static_cast<int64_t>(_sampleRate) / 1000);
-    _fade = slot;
-    _crossfading.store(true);
+    {
+        std::lock_guard lock(_slotMutex);
+        if (_main != current.main) {
+            if (error) *error = "the current track changed while the crossfade was being prepared";
+            return false;
+        }
+        _fade = slot;
+        _crossfading.store(true);
+    }
+    _cv.notify_all();
+    return true;
+}
+
+bool AudioEngine::beginAutoMixCrossfade(const std::filesystem::path& incomingFile, int fallbackCrossfadeSec,
+                                        std::string* error) {
+    SlotSet current = slots();
+    if (!current.main) return open(incomingFile, error);
+    if (current.main->rate != _sampleRate || current.main->channels != _channels) {
+        if (error) *error = "the current track format does not match the engine mix format";
+        return false;
+    }
+
+    SpeechDsp speech;
+    {
+        std::lock_guard lock(_dspMutex);
+        speech = _speech;
+    }
+    if (speech.any()) {
+        if (error) *error = "AutoMix cannot schedule track-time transitions while podcast speech processing is enabled";
+        return false;
+    }
+
+    auto incoming = openSlot(incomingFile, error);
+    if (!incoming) return false;
+    if (incoming->channels != current.main->channels || incoming->rate != current.main->rate) {
+        if (error) *error = "AutoMix requires the incoming track to match the current mix sample rate and channel count";
+        return false;
+    }
+    incoming->ring.configure(kRingFrames, _channels);
+    incoming->playing.store(_playing.load());
+
+    const auto mime = [](const std::filesystem::path& file) {
+        std::string value = file.extension().string();
+        std::transform(value.begin(), value.end(), value.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return value;
+    };
+    auto outgoingExcerpt = tempo::decodeExcerpt(current.main->file.wstring(), mime(current.main->file),
+                                                 AutoMixAnalyzer::kOutgoingTailSec, tempo::ExcerptRegion::Ending);
+    auto incomingExcerpt = tempo::decodeExcerpt(incomingFile.wstring(), mime(incomingFile),
+                                                 AutoMixAnalyzer::kIncomingHeadSec, tempo::ExcerptRegion::Beginning);
+
+    const double outgoingDuration = outgoingExcerpt.durationSeconds > 0
+                                        ? outgoingExcerpt.durationSeconds
+                                        : (current.main->durationMs > 0 ? current.main->durationMs / 1000.0 : 0.0);
+    const double incomingDuration = incomingExcerpt.durationSeconds > 0
+                                        ? incomingExcerpt.durationSeconds
+                                        : (incoming->durationMs > 0 ? incoming->durationMs / 1000.0 : 0.0);
+    TrackMixGrid outgoingGrid;
+    TrackMixGrid incomingGrid;
+    if (outgoingExcerpt.ok)
+        outgoingGrid = AutoMixAnalyzer::analyzeTail(outgoingExcerpt.mono, outgoingExcerpt.sampleRate, outgoingDuration);
+    if (incomingExcerpt.ok)
+        incomingGrid = AutoMixAnalyzer::analyzeHead(incomingExcerpt.mono, incomingExcerpt.sampleRate);
+
+    AutoMixPlan plan = AutoMixPlanner::plan(outgoingGrid.isValid() ? &outgoingGrid : nullptr, outgoingDuration,
+                                             incomingGrid.isValid() ? &incomingGrid : nullptr, incomingDuration,
+                                             fallbackCrossfadeSec);
+    const int64_t currentFrame = current.main->positionFrames.load(std::memory_order_relaxed);
+    const double currentSec = static_cast<double>(currentFrame) / current.main->rate;
+    if (outgoingDuration <= 0) {
+        plan.triggerAtSec = currentSec;
+        plan.overlapSec = std::clamp(fallbackCrossfadeSec > 0 ? static_cast<double>(fallbackCrossfadeSec) : 8.0,
+                                     2.0, 24.5);
+        plan.inEntrySec = 0;
+        plan.initialTempoRatio = 1;
+    }
+    const double triggerSec = outgoingDuration > 0 ? std::max(currentSec, plan.triggerAtSec) : currentSec;
+    incoming->fadeStartFrames = static_cast<int64_t>(std::llround(triggerSec * current.main->rate));
+    incoming->fadeDurationFrames = std::max<int64_t>(1, static_cast<int64_t>(std::llround(
+        std::max(0.25, plan.overlapSec) * current.main->rate)));
+    incoming->autoMix = true;
+    incoming->crossover.reset(_sampleRate, 160.0);
+    incoming->stretching = outgoingGrid.isValid() && incomingGrid.isValid();
+    incoming->stretchTempo = incoming->stretching
+                                 ? std::clamp(plan.initialTempoRatio, TimeStretch::kMinTempo, TimeStretch::kMaxTempo)
+                                 : 1.0;
+    incoming->initialStretchTempo = incoming->stretchTempo;
+    incoming->recoveryRatePerSec = plan.recoveryRatePerSec;
+    if (incoming->stretching) {
+        incoming->stretchAnchors = AutoMixPlanner::beatAnchorsFrames(incomingGrid, plan.inEntrySec, _sampleRate);
+        incoming->stretch.configure(_sampleRate, _channels);
+        incoming->stretch.setTempo(incoming->stretchTempo);
+        incoming->stretch.setAnchors(incoming->stretchAnchors);
+        incoming->stretch.reserveForRealtime(incoming->stretchAnchors.size());
+        incoming->stretchReset.store(true, std::memory_order_relaxed);
+        const double earlyStart = std::max(0.0, plan.inEntrySec - incoming->stretch.meanLead() / _sampleRate);
+        incoming->seekRequest.store(static_cast<int64_t>(std::llround(earlyStart * 1000.0)));
+    } else if (plan.inEntrySec > 0) {
+        incoming->seekRequest.store(static_cast<int64_t>(std::llround(plan.inEntrySec * 1000.0)));
+    }
+    if (incomingDuration > 0) incoming->durationMs = static_cast<int64_t>(std::llround(incomingDuration * 1000.0));
+
+    {
+        std::lock_guard lock(_slotMutex);
+        if (_main != current.main) {
+            if (error) *error = "the current track changed while AutoMix was analyzing the transition";
+            return false;
+        }
+        _fade = incoming;
+        _crossfading.store(true);
+    }
     _cv.notify_all();
     return true;
 }
@@ -276,7 +412,7 @@ int64_t AudioEngine::positionMs() const {
         main = _main;
     }
     if (!main || _sampleRate == 0) return 0;
-    const int64_t frames = main->baseFrames.load() + static_cast<int64_t>(main->framesRead.load(std::memory_order_relaxed));
+    const int64_t frames = main->positionFrames.load(std::memory_order_relaxed);
     return frames * 1000 / static_cast<int64_t>(_sampleRate);
 }
 
@@ -361,6 +497,7 @@ bool AudioEngine::restartAt(Slot& slot, int64_t ms) {
 
     slot.ring.clear();
     slot.baseFrames.store(landed);
+    slot.positionFrames.store(landed, std::memory_order_relaxed);
     slot.framesRead.store(0);
     slot.pulledFrames = 0;
     slot.eof.store(false);
@@ -368,6 +505,7 @@ bool AudioEngine::restartAt(Slot& slot, int64_t ms) {
     slot.carry.clear();
     slot.carryOffset = 0;
     if (slot.trimmer) slot.trimmer->clear();
+    if (slot.stretching) slot.stretchReset.store(true, std::memory_order_release);
     return true;
 }
 
@@ -486,6 +624,47 @@ AudioEngine::SlotSet AudioEngine::slots() const {
 size_t AudioEngine::readSlot(Slot& slot, float* out, size_t frames, bool allowSpeech, SpeechDsp speech) {
     if (frames == 0) return 0;
 
+    if (slot.stretching) {
+        if (slot.stretchReset.exchange(false, std::memory_order_acq_rel)) {
+            slot.stretch.configure(slot.rate, slot.channels);
+            slot.stretch.clear();
+            slot.stretch.setTempo(slot.stretchTempo);
+            slot.stretch.setAnchors(slot.stretchAnchors);
+            slot.stretchInputFrames = slot.baseFrames.load(std::memory_order_relaxed);
+        }
+        if (slot.recoveryActive) {
+            slot.recoveryElapsedSec += static_cast<double>(frames) / slot.rate;
+            slot.stretchTempo = AutoMixPlanner::computeRecoveryTempo(slot.initialStretchTempo,
+                                                                      slot.recoveryElapsedSec,
+                                                                      slot.recoveryRatePerSec);
+            slot.stretch.setTempo(slot.stretchTempo);
+            if (std::fabs(slot.stretchTempo - 1.0) < 1e-5) {
+                slot.stretchTempo = 1.0;
+                slot.stretch.setTempo(1.0);
+                slot.recoveryActive = false;
+            }
+        }
+        auto pullInput = [&slot](float* dst, size_t want, int64_t& firstFrame) -> size_t {
+            const size_t got = slot.ring.read(dst, want);
+            if (got == 0) return 0;
+            firstFrame = slot.stretchInputFrames;
+            slot.stretchInputFrames += static_cast<int64_t>(got);
+            return got;
+        };
+        auto inputEnded = [&slot] { return slot.eof.load() && slot.ring.availableFrames() == 0; };
+        int64_t firstPosition = -1;
+        const size_t got = slot.stretch.process(out, frames, firstPosition, pullInput, inputEnded);
+        if (got > 0) {
+            slot.framesRead.fetch_add(got, std::memory_order_relaxed);
+            if (firstPosition >= 0) {
+                const double consumed = static_cast<double>(got) * slot.stretch.tempo();
+                slot.positionFrames.store(firstPosition + static_cast<int64_t>(std::llround(consumed)),
+                                          std::memory_order_relaxed);
+            }
+        }
+        return got;
+    }
+
     if (!allowSpeech || !speech.any()) {
         const size_t got = slot.ring.read(out, frames);
         if (got > 0 && speech.voiceBoost) {
@@ -493,6 +672,9 @@ size_t AudioEngine::readSlot(Slot& slot, float* out, size_t frames, bool allowSp
             slot.voice.process(out, got);
         }
         slot.framesRead.fetch_add(got, std::memory_order_relaxed);
+        slot.positionFrames.store(slot.baseFrames.load(std::memory_order_relaxed) +
+                                      static_cast<int64_t>(slot.framesRead.load(std::memory_order_relaxed)),
+                                  std::memory_order_relaxed);
         if (speech.trimSilence) slot.trimmer.reset();
         slot.speechApplied = speech;
         return got;
@@ -529,6 +711,8 @@ size_t AudioEngine::readSlot(Slot& slot, float* out, size_t frames, bool allowSp
         slot.dropped += trimmer.takeDropped();
         if (speech.voiceBoost && produced > 0) slot.voice.process(out, produced);
         slot.framesRead.fetch_add(produced, std::memory_order_relaxed);
+        slot.positionFrames.store(slot.baseFrames.load(std::memory_order_relaxed) + slot.pulledFrames,
+                                  std::memory_order_relaxed);
         return produced;
     }
 
@@ -536,6 +720,9 @@ size_t AudioEngine::readSlot(Slot& slot, float* out, size_t frames, bool allowSp
     const size_t got = slot.ring.read(out, frames);
     if (got > 0) slot.voice.process(out, got);
     slot.framesRead.fetch_add(got, std::memory_order_relaxed);
+    slot.positionFrames.store(slot.baseFrames.load(std::memory_order_relaxed) +
+                                  static_cast<int64_t>(slot.framesRead.load(std::memory_order_relaxed)),
+                              std::memory_order_relaxed);
     return got;
 }
 
@@ -558,31 +745,65 @@ size_t AudioEngine::read(float* out, size_t frames) {
     _fadeBuf.resize(samples);
     std::fill(_mainBuf.begin(), _mainBuf.end(), 0.0f);
 
+    const int64_t mainPositionBefore = set.main ? set.main->positionFrames.load(std::memory_order_relaxed) : 0;
     size_t gotMain = 0;
     if (set.main) gotMain = readSlot(*set.main, _mainBuf.data(), frames, true, speech);
-
-    // Crossfade gains: outgoing from the main slot, incoming from the fade slot.
-    CrossfadeGains gains{1.0f, 0.0f};
-    bool complete = false;
-    if (set.fade && _crossfading.load()) {
-        const int64_t position =
-            static_cast<int64_t>(set.main ? set.main->baseFrames.load() + static_cast<int64_t>(set.main->framesRead.load())
-                                          : _fadeStartFrames);
-        const float t = static_cast<float>(position - _fadeStartFrames) / static_cast<float>(_fadeDurationFrames);
-        gains = crossfadeGains(t);
-        complete = t >= 1.0f;
-    }
+    const int64_t mainPositionAfter = set.main ? set.main->positionFrames.load(std::memory_order_relaxed) : 0;
 
     size_t gotFade = 0;
-    if (set.fade) {
-        _fadeBuf.resize(samples);
-        std::fill(_fadeBuf.begin(), _fadeBuf.end(), 0.0f);
-        gotFade = readSlot(*set.fade, _fadeBuf.data(), frames, false, {});
+    size_t fadeOffset = frames;
+    size_t activeFadeFrames = 0;
+    bool complete = false;
+    _fadeBuf.resize(samples);
+    std::fill(_fadeBuf.begin(), _fadeBuf.end(), 0.0f);
+    if (set.fade && _crossfading.load()) {
+        const int64_t trigger = set.fade->fadeStartFrames;
+        if (!set.main || mainPositionBefore >= trigger) {
+            fadeOffset = 0;
+        } else if (mainPositionAfter > trigger && mainPositionAfter > mainPositionBefore && gotMain > 0) {
+            const double fraction = static_cast<double>(trigger - mainPositionBefore) /
+                                    static_cast<double>(mainPositionAfter - mainPositionBefore);
+            fadeOffset = std::min(frames, static_cast<size_t>(std::ceil(fraction * gotMain)));
+        }
+
+        if (fadeOffset < frames) {
+            gotFade = readSlot(*set.fade, _fadeBuf.data() + fadeOffset * channels,
+                               frames - fadeOffset, false, {});
+            const size_t outgoingAvailable = gotMain > fadeOffset ? gotMain - fadeOffset : 0;
+            activeFadeFrames = std::min(frames - fadeOffset, std::max(gotFade, outgoingAvailable));
+        }
     }
 
-    const size_t mixed = std::max(gotMain, gotFade);
-    for (size_t i = 0; i < mixed * channels; ++i) {
-        out[i] = _mainBuf[i] * gains.outgoing + (set.fade ? _fadeBuf[i] * gains.incoming : 0.0f);
+    const size_t fadeEnd = fadeOffset < frames ? fadeOffset + gotFade : 0;
+    const size_t mixed = std::max(gotMain, fadeEnd);
+    for (size_t frame = 0; frame < std::min(mixed, fadeOffset); ++frame)
+        for (size_t channel = 0; channel < channels; ++channel)
+            out[frame * channels + channel] = _mainBuf[frame * channels + channel];
+
+    if (set.fade && fadeOffset < frames && activeFadeFrames > 0) {
+        const int64_t duration = std::max<int64_t>(1, set.fade->fadeDurationFrames);
+        float* dst = out + fadeOffset * channels;
+        const float* outgoing = _mainBuf.data() + fadeOffset * channels;
+        const float* incoming = _fadeBuf.data() + fadeOffset * channels;
+        if (set.fade->autoMix && channels == 2) {
+            set.fade->crossover.mixStereo(std::span<float>(dst, activeFadeFrames * 2),
+                                          std::span<const float>(incoming, activeFadeFrames * 2),
+                                          std::span<const float>(outgoing, activeFadeFrames * 2),
+                                          set.fade->crossoverProgressFrames,
+                                          static_cast<double>(duration), 1.0f, true);
+            set.fade->fadeProgressFrames = set.fade->crossoverProgressFrames;
+        } else {
+            for (size_t frame = 0; frame < activeFadeFrames; ++frame) {
+                const float t = static_cast<float>(set.fade->fadeProgressFrames / static_cast<double>(duration));
+                const CrossfadeGains gains = crossfadeGains(t);
+                for (size_t channel = 0; channel < channels; ++channel) {
+                    const size_t index = frame * channels + channel;
+                    dst[index] = outgoing[index] * gains.outgoing + incoming[index] * gains.incoming;
+                }
+                set.fade->fadeProgressFrames += 1.0;
+            }
+        }
+        complete = set.fade->fadeProgressFrames >= static_cast<double>(duration);
     }
 
     // Equalizers on the program material, before the volume and the preview.
@@ -619,7 +840,15 @@ size_t AudioEngine::read(float* out, size_t frames) {
             _main = _fade;
             _fade.reset();
             _crossfading.store(false);
-            if (_main) _main->trimmer.reset();
+            if (_main) {
+                _main->trimmer.reset();
+                _durationMs.store(_main->durationMs);
+                if (_main->autoMix && _main->stretching &&
+                    std::fabs(_main->stretchTempo - 1.0) >= 1e-5) {
+                    _main->recoveryActive = true;
+                    _main->recoveryElapsedSec = 0;
+                }
+            }
         }
     }
     // A preview that ran out stops ducking the main slot.
@@ -631,7 +860,7 @@ size_t AudioEngine::read(float* out, size_t frames) {
         }
     }
 
-    return std::max({gotMain, gotFade, gotPreview});
+    return std::max({gotMain, fadeEnd, gotPreview});
 }
 
 EngineStats AudioEngine::stats() const {

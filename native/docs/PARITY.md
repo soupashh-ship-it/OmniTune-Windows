@@ -101,14 +101,17 @@ Verified on this machine (MSVC 19.44.35230, Windows SDK 10.0.26100.0, CMake 4.4.
   4800 frames rendered, file-mapped buffer, cache naming.
 * Binary: **524,288 bytes** (Phase 1 has no UI yet; the 25 MB target is a Phase 4 measurement).
 
-### Known gaps carried into later phases
+### Baseline gaps recorded at fdb4170
+
+These notes describe the initial Phase 1 checkpoint. Later slice status below supersedes them where it records a
+completed implementation or a newer verification result.
 
 1. **YouTube extraction is not wired.** `--test-stream` proves core/audio/buffer health and does not yet resolve
    a real stream. `external/YoutubeExplode` (the C++ port used by ShadeTube) is the intended dependency.
 2. **Exclusive WASAPI** is implemented (format probing + explicit conflict error) but only *shared* mode is
    exercised by the diagnostic on this machine.
-3. **DSP breadth**: EQ + limiter + WSOLA exist; AutoMix, parametric EQ/AutoEq, SpeechDSP (silence trim,
-   VoiceBoost), ReplayGain and the FFT spectrum tap are still to port.
+3. **DSP breadth at this baseline**: only EQ, limiter and basic WSOLA had landed. Tempo, AutoMix, parametric EQ/AutoEq,
+   SpeechDSP, ReplayGain and the FFT spectrum tap are covered by the later audio-slice entries below.
 4. **No UI, video, remote, casting or setup UI yet** — Phases 2–4.
 5. **No reflection-based oracle dumper yet.** The migration fixture is a copy of real v0.2.1 user data
    (`native/tests/fixtures/settings-v0.2.1.json`), and `--dump-parity` + `check_parity.py` pin the native side
@@ -235,8 +238,13 @@ through `StreamResolver` into the regular audio cache before decoding.
 builds a fitted beat grid and 8-bar phrases, and marks a sustained ending fade. `AutoMixPlanner` chooses an overlap,
 checks tempo compatibility, generates beat-frame anchors for `TimeStretch`, and ramps the incoming ratio back at
 0.5%/s. `AutoMixCrossover` implements the equal-power fallback and cascaded Linkwitz-Riley bass swap. `automix_test`
-covers synthetic 120/112 BPM tracks, phrase planning, fade detection, anchors, recovery, and filter/mix output. These
-primitives are ready for the playback scheduler; the current `AudioEngine` still uses its existing plain crossfade API.
+covers synthetic 120/112 BPM tracks, phrase planning, fade detection, anchors, recovery, and filter/mix output.
+`AudioEngine::beginAutoMixCrossfade` decodes the bounded excerpts on the caller's worker path, schedules at the planned
+outgoing phrase, seeks the incoming track to its planned entry, aligns its WSOLA sequences to beat anchors, and uses
+the bass-swap crossover during the overlap. After promotion, incoming tempo returns to 1.0 at 0.5%/s. A missing grid
+uses the bounded equal-power fallback; `engine_test` covers both the real 40 s/50 s Media Foundation excerpt path and
+the short-track fallback. AutoMix currently requires matching mix formats and is rejected while podcast speech
+processing is enabled, because silence trimming changes track-time scheduling.
 
 AutoEqCatalog parses AutoEq's INDEX.md, ranks word searches with accent folding, refreshes an 8 MiB-bounded weekly
 index cache with stale-cache fallback, and fetches individual profiles into the hashed .txt cache (64 KiB maximum).
@@ -249,10 +257,15 @@ profile selection, log response samples and schema compatibility; engine_test ch
 measures the output difference. Live retrieval is available through autoeq_test live and is outside normal CTest;
 physical DAC hotplug is not part of the headless tests.
 
-Verified audio checkpoint gate: Release build succeeded; full CTest **18/18 PASS**; `--test-stream` exit 0;
+Verified AutoEq checkpoint gate (`a1e64f9`): Release build succeeded; full CTest **18/18 PASS**; `--test-stream` exit 0;
 parity **84/84 PASS**; three `--perf` runs measured HWND **71.2-74.4 ms**, working set **41.6-41.9 MB**, EXE
 **1.48 MB**.
 
-Still outstanding in Slice 1B: wiring the AutoMix planner/crossover into `AudioEngine`, `DownloadTranscoder`
-MP3/SponsorBlock/tags, `LiveRadioStream`, and the YouTube `TVHTML5_SIMPLY_EMBEDDED_PLAYER` age-gate fallback. C++
+AutoMix integration gate: Release build succeeded; full CTest **18/18 PASS** (including the 80 s/55 s generated-WAV
+beat-grid engine transition and short-track Ogg fallback); `--test-stream` exit 0; parity **84/84 PASS**; three
+`--perf` runs measured HWND **76.8-88.9 ms**, working set **42.0-42.1 MB**, EXE **1.50 MB**. The integration run is
+headless and does not exercise a physical output-device change during a fade.
+
+Still outstanding in Slice 1B: `DownloadTranscoder` MP3/SponsorBlock/tags, `LiveRadioStream`, and the YouTube
+`TVHTML5_SIMPLY_EMBEDDED_PLAYER` age-gate fallback. C++
 `YoutubeExplode` already resolves `signatureCipher` and the n-parameter for normal playback.
