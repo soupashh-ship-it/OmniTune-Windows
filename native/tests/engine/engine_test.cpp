@@ -543,6 +543,64 @@ void testHlsRadioPlaybackEngineInput() {
     playback.stop();
 }
 
+void testHlsMpegTsRadioPlaybackEngineInput() {
+    const auto file = fixtures() / "radio-tone-aac.ts";
+    std::ifstream input(file, std::ios::binary);
+    EXPECT(input.good());
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    input.close();
+    EXPECT(ot::audio::radio::looksLikeMpegTransportStream(bytes));
+    if (bytes.empty()) return;
+
+    ot::audio::radio::MpegTsAacDemuxer demuxer;
+    std::vector<uint8_t> extractedAdts;
+    std::string demuxError;
+    for (size_t offset = 0; offset < bytes.size();) {
+        const size_t count = std::min<size_t>(73, bytes.size() - offset);
+        EXPECT(demuxer.feed(std::span<const uint8_t>(bytes).subspan(offset, count), extractedAdts, &demuxError));
+        offset += count;
+    }
+    EXPECT(demuxer.finish(extractedAdts, &demuxError));
+    EXPECT(ot::audio::radio::parseAdtsFrames(extractedAdts).size() > 8);
+    if (extractedAdts.empty()) {
+        std::fprintf(stderr, "MPEG-TS AAC demux failed: %s\n", demuxError.c_str());
+        return;
+    }
+
+    const std::string playlistUrl = "https://1.1.1.1/live-ts.m3u8";
+    const std::string playlist =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n"
+        "#EXTINF:2,\naudio.ts\n#EXT-X-ENDLIST\n";
+    std::map<std::string, std::vector<uint8_t>> resources;
+    resources[playlistUrl] = std::vector<uint8_t>(playlist.begin(), playlist.end());
+    resources["https://1.1.1.1/audio.ts"] = std::move(bytes);
+    const auto fetch = [&](std::string_view url, std::string& fetchError) -> std::optional<std::vector<uint8_t>> {
+        const auto found = resources.find(std::string(url));
+        if (found == resources.end()) {
+            fetchError = "HLS MPEG-TS test resource not found";
+            return std::nullopt;
+        }
+        return found->second;
+    };
+
+    ot::audio::AudioEngine engine;
+    ot::audio::radio::RadioPlayback playback;
+    std::string error;
+    const bool opened = playback.startHls(engine, playlistUrl, fetch, {}, &error);
+    EXPECT(opened);
+    if (!opened) {
+        std::fprintf(stderr, "HLS MPEG-TS radio engine open failed: %s\n", error.c_str());
+        playback.stop();
+        return;
+    }
+    engine.setVolume(1.0f);
+    const auto pcm = pull(engine, 24'000, 2);
+    EXPECT(pcm.size() >= 20'000);
+    EXPECT(rmsOf(pcm) > 0.2 && rmsOf(pcm) < 0.45);
+    EXPECT(engine.stats().framesDecoded >= 24'000);
+    playback.stop();
+}
+
 void testDeviceEqHotSwap() {
     const auto file = fixtures() / "tone440.ogg";
     ot::audio::AudioEngine engine;
@@ -799,6 +857,7 @@ int main() {
     testLiveAacEngineInput();
     testLiveHeAacEngineInput();
     testHlsRadioPlaybackEngineInput();
+    testHlsMpegTsRadioPlaybackEngineInput();
     testDeviceEqHotSwap();
     testEngineMp4();
     testEngineCrossfade();

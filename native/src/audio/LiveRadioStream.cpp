@@ -735,6 +735,190 @@ LiveAudioFormat detectAudioFormat(std::span<const uint8_t> prefix) {
     return LiveAudioFormat::Unknown;
 }
 
+bool looksLikeMpegTransportStream(std::span<const uint8_t> prefix) {
+    constexpr size_t packetBytes = 188;
+    return prefix.size() >= packetBytes * 3 && prefix[0] == 0x47 &&
+           prefix[packetBytes] == 0x47 && prefix[packetBytes * 2] == 0x47;
+}
+
+void MpegTsAacDemuxer::feedPsi(std::vector<uint8_t>& section, std::span<const uint8_t> payload,
+                               bool startsSection, bool isPat) {
+    const auto dispatch = [this, isPat](std::span<const uint8_t> completed) {
+        if (completed.size() < 8) return;
+        const size_t end = completed.size() - 4; // exclude PSI CRC
+        if (isPat && completed[0] == 0x00) {
+            for (size_t pos = 8; pos + 4 <= end; pos += 4) {
+                const uint16_t program = static_cast<uint16_t>((completed[pos] << 8) | completed[pos + 1]);
+                if (program == 0) continue;
+                const int pid = ((completed[pos + 2] & 0x1F) << 8) | completed[pos + 3];
+                if (pmtPid_ != pid) {
+                    pmtPid_ = pid;
+                    aacPid_ = -1;
+                    pmtSection_.clear();
+                }
+                break;
+            }
+        } else if (!isPat && completed[0] == 0x02 && completed.size() >= 12) {
+            const size_t programInfoLength = ((completed[10] & 0x0F) << 8) | completed[11];
+            size_t pos = 12 + programInfoLength;
+            aacPid_ = -1;
+            while (pos + 5 <= end) {
+                const uint8_t streamType = completed[pos];
+                const int elementaryPid = ((completed[pos + 1] & 0x1F) << 8) | completed[pos + 2];
+                const size_t infoLength = ((completed[pos + 3] & 0x0F) << 8) | completed[pos + 4];
+                if (pos + 5 + infoLength > end) break;
+                if (streamType == 0x0F) {
+                    aacPid_ = elementaryPid; // ISO/IEC 13818-7 AAC with ADTS framing
+                    break;
+                }
+                pos += 5 + infoLength;
+            }
+        }
+    };
+
+    bool mayStartSection = startsSection;
+    while (!payload.empty()) {
+        if (section.empty()) {
+            if (!mayStartSection) return;
+            while (!payload.empty() && payload.front() == 0xFF) payload = payload.subspan(1);
+            if (payload.empty()) return;
+        }
+        size_t needed = 3 - std::min<size_t>(section.size(), 3);
+        if (section.size() >= 3) {
+            const size_t total = 3 + (((section[1] & 0x0F) << 8) | section[2]);
+            if (total < 8 || total > 1024) {
+                section.clear();
+                return;
+            }
+            if (section.size() == total) {
+                dispatch(section);
+                section.clear();
+                if (!mayStartSection) return;
+                continue;
+            }
+            needed = total - section.size();
+        }
+        const size_t count = std::min(needed, payload.size());
+        section.insert(section.end(), payload.begin(), payload.begin() + static_cast<std::ptrdiff_t>(count));
+        payload = payload.subspan(count);
+        if (section.size() >= 3) {
+            const size_t total = 3 + (((section[1] & 0x0F) << 8) | section[2]);
+            if (total < 8 || total > 1024) {
+                section.clear();
+                return;
+            }
+            if (section.size() == total) {
+                dispatch(section);
+                section.clear();
+                if (!mayStartSection) return;
+            }
+        }
+        mayStartSection = startsSection;
+    }
+}
+
+bool MpegTsAacDemuxer::finishPes(std::vector<uint8_t>& adts, std::string* error) {
+    if (pes_.empty()) return true;
+    const auto fail = [error](std::string message) {
+        if (error) *error = std::move(message);
+        return false;
+    };
+    if (pes_.size() < 9 || pes_[0] != 0 || pes_[1] != 0 || pes_[2] != 1)
+        return fail("invalid AAC PES header in MPEG-TS stream");
+    const size_t payloadOffset = 9 + pes_[8];
+    if (payloadOffset > pes_.size()) return fail("truncated AAC PES optional header");
+    const size_t declaredLength = (static_cast<size_t>(pes_[4]) << 8) | pes_[5];
+    const size_t packetEnd = declaredLength == 0 ? pes_.size() : std::min(pes_.size(), 6 + declaredLength);
+    if (packetEnd < payloadOffset) return fail("invalid AAC PES packet length");
+    adts.insert(adts.end(), pes_.begin() + static_cast<std::ptrdiff_t>(payloadOffset),
+                pes_.begin() + static_cast<std::ptrdiff_t>(packetEnd));
+    pes_.clear();
+    return true;
+}
+
+bool MpegTsAacDemuxer::feed(std::span<const uint8_t> bytes, std::vector<uint8_t>& adts, std::string* error) {
+    const auto fail = [error](std::string message) {
+        if (error) *error = std::move(message);
+        return false;
+    };
+    if (finished_) return fail("MPEG-TS AAC demuxer is already finished");
+    constexpr size_t packetBytes = 188;
+
+    const auto processPacket = [&](std::span<const uint8_t> packet) -> bool {
+        if (packet.size() != packetBytes || packet[0] != 0x47) return fail("invalid MPEG-TS packet sync");
+        if (packet[1] & 0x80) return fail("transport error in MPEG-TS packet");
+        const int pid = ((packet[1] & 0x1F) << 8) | packet[2];
+        const bool payloadUnitStart = (packet[1] & 0x40) != 0;
+        const uint8_t adaptationControl = (packet[3] >> 4) & 0x03;
+        if (adaptationControl == 0) return fail("invalid MPEG-TS adaptation control");
+        size_t payloadOffset = 4;
+        if (adaptationControl & 0x02) {
+            if (payloadOffset >= packet.size()) return fail("truncated MPEG-TS adaptation field");
+            payloadOffset += 1 + packet[payloadOffset];
+            if (payloadOffset > packet.size()) return fail("invalid MPEG-TS adaptation length");
+        }
+        if ((adaptationControl & 0x01) == 0 || payloadOffset == packet.size()) return true;
+        std::span<const uint8_t> payload = packet.subspan(payloadOffset);
+
+        if (pid == 0 || pid == pmtPid_) {
+            std::vector<uint8_t>& section = pid == 0 ? patSection_ : pmtSection_;
+            const bool isPat = pid == 0;
+            if (payloadUnitStart) {
+                if (payload.empty()) return fail("missing MPEG-TS PSI pointer field");
+                const size_t pointer = payload[0];
+                if (pointer > payload.size() - 1) return fail("invalid MPEG-TS PSI pointer field");
+                if (pointer != 0 && !section.empty()) feedPsi(section, payload.subspan(1, pointer), false, isPat);
+                if (!section.empty()) section.clear();
+                feedPsi(section, payload.subspan(1 + pointer), true, isPat);
+            } else {
+                feedPsi(section, payload, false, isPat);
+            }
+            return true;
+        }
+
+        if (pid != aacPid_) return true;
+        if (payloadUnitStart && !finishPes(adts, error)) return false;
+        if (pes_.size() + payload.size() > 1024 * 1024) return fail("AAC PES exceeds the 1 MiB demux limit");
+        pes_.insert(pes_.end(), payload.begin(), payload.end());
+        if (pes_.size() >= 9) {
+            if (pes_[0] != 0 || pes_[1] != 0 || pes_[2] != 1) return fail("invalid AAC PES start code");
+            const size_t declaredLength = (static_cast<size_t>(pes_[4]) << 8) | pes_[5];
+            if (declaredLength != 0 && pes_.size() >= 6 + declaredLength && !finishPes(adts, error)) return false;
+        }
+        return true;
+    };
+
+    size_t offset = 0;
+    if (!transportBytes_.empty()) {
+        const size_t needed = packetBytes - transportBytes_.size();
+        const size_t count = std::min(needed, bytes.size());
+        transportBytes_.insert(transportBytes_.end(), bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(count));
+        offset += count;
+        if (transportBytes_.size() == packetBytes) {
+            if (!processPacket(transportBytes_)) return false;
+            transportBytes_.clear();
+        }
+    }
+    while (offset + packetBytes <= bytes.size()) {
+        if (!processPacket(bytes.subspan(offset, packetBytes))) return false;
+        offset += packetBytes;
+    }
+    transportBytes_.insert(transportBytes_.end(), bytes.begin() + static_cast<std::ptrdiff_t>(offset), bytes.end());
+    if (transportBytes_.size() >= packetBytes) return fail("MPEG-TS packet assembly overflow");
+    return true;
+}
+
+bool MpegTsAacDemuxer::finish(std::vector<uint8_t>& adts, std::string* error) {
+    if (finished_) return true;
+    if (!transportBytes_.empty()) {
+        if (error) *error = "truncated MPEG-TS packet at end of stream";
+        return false;
+    }
+    if (!finishPes(adts, error)) return false;
+    finished_ = true;
+    return true;
+}
+
 bool verifyOggPage(std::span<const uint8_t> page) {
     if (page.size() < 27 || page[0] != 'O' || page[1] != 'g' || page[2] != 'g' || page[3] != 'S' || page[4] != 0)
         return false;

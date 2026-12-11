@@ -325,7 +325,8 @@ segment decryption and polling, ADTS frame parsing, Ogg page CRC validation, spl
 raw HTTP Shoutcast sockets. `RadioByteStream` provides a bounded, non-seekable handoff into the engine. `RadioPlayback`
 resolves nested PLS/M3U/ASX playlists using guarded HTTP fetches and effective redirect URLs, then revalidates each
 selected target. It routes `.m3u8` URLs through guarded WinHTTP fetches, polls live playlists, and passes init/decrypted
-media bytes into the engine; raw ADTS AAC HLS media is covered by a two-segment fixture test, while fMP4 is routed to Media Foundation.
+media bytes into the engine. Raw ADTS AAC HLS media is covered by a two-segment fixture test; MPEG-TS AAC uses PAT/PMT
+discovery and PES extraction to produce ADTS for the same live decoder. fMP4 is routed to Media Foundation.
 Ogg/Opus uses
 libopusfile and Ogg Vorbis uses libvorbisfile callbacks; detected MP3 streams use a Media Foundation reader over a
 bounded replay-window `IStream` adapter, and ADTS AAC-LC/HE-AAC v1 is demuxed frame by frame into the Windows AAC
@@ -336,8 +337,9 @@ sends title updates, routes those formats, and starts/stops the engine; it valid
 fixture playlists, encrypted HLS output, AAC headers, format sniffing, non-consuming prefix reads, Ogg checksums, ICY
 demux, private redirect/socket targets, and `RadioPlayback` private-host rejection. `engine_test` decodes non-seekable
 Ogg/Opus and Ogg/Vorbis, plus generated live MP3 and AAC-LC fixture streams, to PCM; it also closes the live decoder
-engines while their readers wait for more bytes. No public station was contacted. HE-AAC, HTTPS, and HLS-to-engine
-decoding remain unverified.
+engines while their readers wait for more bytes. Offline HLS-to-engine AAC playback is verified for raw ADTS segments
+and a committed MPEG-TS AAC fixture, including arbitrary TS input chunk boundaries. No public station was contacted;
+live HTTP/HTTPS fetching and actual Media Foundation fMP4 decoding remain unverified.
 
 `yte-tests` is now part of CTest; its offline age-gate case verifies fallback to
 `TVHTML5_SIMPLY_EMBEDDED_PLAYER` and signature-cipher resolution.
@@ -419,3 +421,11 @@ parity **84/84 PASS**; three `--perf` runs measured HWND **67.6-73.4 ms**, worki
 uses the effective redirect URL for relative entries, follows nested lists, and rejects private targets before fetching
 them. The resolver test uses an injected fetcher; real playlist network redirects were not exercised. Public station
 playback, direct HTTPS streams, HE-AAC v2, and fMP4 decoding remain unverified. HLS MPEG-TS demux is not implemented.
+
+Slice 1B HLS MPEG-TS AAC checkpoint: Release build succeeded; focused `engine_test` **1/1 PASS**; full CTest
+**24/24 PASS**; `--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **68.5-73.8 ms**,
+working set **47.8-47.9 MB**, private bytes **43.5-43.6 MB**, and EXE **5.24 MB**. `MpegTsAacDemuxer` follows PAT/PMT,
+extracts AAC PES payloads as ADTS, and tolerates arbitrary input chunk boundaries. `engine_test` demuxes the committed
+48 kHz stereo TS fixture in 73-byte chunks, then verifies offline HLS TS playback through `RadioPlayback` into audible
+engine PCM. The HLS integration uses an injected fetcher; it does not contact a station. Live network playback, HTTPS,
+actual Media Foundation fMP4 decoding, and HE-AAC v2 remain unverified.

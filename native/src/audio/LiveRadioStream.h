@@ -78,6 +78,28 @@ std::optional<std::vector<uint8_t>> decryptAes128Cbc(
 // Returns complete, validated ADTS frames and skips bytes preceding the first sync word.
 std::vector<AdtsFrame> parseAdtsFrames(std::span<const uint8_t> bytes);
 LiveAudioFormat detectAudioFormat(std::span<const uint8_t> prefix);
+bool looksLikeMpegTransportStream(std::span<const uint8_t> prefix);
+
+// Extracts ADTS AAC from 188-byte MPEG-TS packets by following PAT/PMT and AAC PES packets.
+// Feed complete HLS media segments; finish() flushes the final PES at end of stream.
+class MpegTsAacDemuxer {
+public:
+    bool feed(std::span<const uint8_t> bytes, std::vector<uint8_t>& adts, std::string* error = nullptr);
+    bool finish(std::vector<uint8_t>& adts, std::string* error = nullptr);
+
+private:
+    void feedPsi(std::vector<uint8_t>& section, std::span<const uint8_t> payload, bool startsSection,
+                 bool isPat);
+    bool finishPes(std::vector<uint8_t>& adts, std::string* error);
+
+    int pmtPid_ = -1;
+    int aacPid_ = -1;
+    std::vector<uint8_t> transportBytes_;
+    std::vector<uint8_t> patSection_;
+    std::vector<uint8_t> pmtSection_;
+    std::vector<uint8_t> pes_;
+    bool finished_ = false;
+};
 
 // Checks a complete Ogg page, including its non-reflected Ogg CRC-32 checksum.
 bool verifyOggPage(std::span<const uint8_t> page);

@@ -110,13 +110,31 @@ bool RadioPlayback::startHls(AudioEngine& engine, std::string playlistUrl, HlsSe
                           const std::shared_ptr<RadioByteStream>& stream, std::atomic<bool>& stop,
                           const IcyDemuxer::TitleCallback&, std::string& networkError) {
         HlsSession session;
+        MpegTsAacDemuxer transportDemuxer;
+        bool mediaModeSelected = false;
+        bool transportStream = false;
         while (!stop.load(std::memory_order_relaxed)) {
             const bool polled = session.poll(playlistUrl, fetch,
-                [&](std::string_view, bool, std::span<const uint8_t> bytes) {
-                    return !stop.load(std::memory_order_relaxed) && stream->push(bytes);
+                [&](std::string_view, bool initialization, std::span<const uint8_t> bytes) {
+                    if (initialization) return !stop.load(std::memory_order_relaxed) && stream->push(bytes);
+                    if (!mediaModeSelected) {
+                        mediaModeSelected = true;
+                        transportStream = looksLikeMpegTransportStream(bytes);
+                    }
+                    if (!transportStream) return !stop.load(std::memory_order_relaxed) && stream->push(bytes);
+                    std::vector<uint8_t> adts;
+                    if (!transportDemuxer.feed(bytes, adts, &networkError)) return false;
+                    return adts.empty() || (!stop.load(std::memory_order_relaxed) && stream->push(adts));
                 }, &networkError);
             if (!polled) return stop.load(std::memory_order_relaxed);
-            if (session.endList()) return true;
+            if (session.endList()) {
+                if (transportStream) {
+                    std::vector<uint8_t> adts;
+                    if (!transportDemuxer.finish(adts, &networkError)) return false;
+                    if (!adts.empty() && !stream->push(adts)) return stop.load(std::memory_order_relaxed);
+                }
+                return true;
+            }
             for (int elapsed = 0; elapsed < session.refreshIntervalMs() && !stop.load(std::memory_order_relaxed);
                  elapsed += 100) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
