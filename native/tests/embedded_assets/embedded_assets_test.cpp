@@ -126,6 +126,8 @@ void testEmbeddedNoiseTextureCanBeDrawn() {
         EXPECT(renderer.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0, 0, 96, 96}, 0.04f));
         EXPECT(renderer.drawEmbeddedImage(L"textures/noise-tile.png", {0, 0, 96, 96}, 0.04f));
         ot::ui::paint(renderer, state);
+        state.miniPlayerVolumeHudVisible = true;
+        ot::ui::paintMiniPlayer(renderer, state);
         renderer.endFrame(false);
         renderer.setInterfaceFont(L"Bricolage Grotesque");
     }

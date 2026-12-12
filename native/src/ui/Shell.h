@@ -184,6 +184,7 @@ struct ShellState {
     bool exclusiveAudio = false;
     bool requestAudioSettingsChange = false;
     bool requestChooseDownloadsDirectory = false;
+    bool requestMiniPlayer = false;
     bool requestThemeChange = false;
     bool grainEnabled = true;
     bool themeStudioHueDragging = false;
@@ -219,10 +220,12 @@ struct ShellState {
     uint64_t nextToastId = 1;
     uint64_t animationTimeMs = 0;
     uint64_t coverBackdropTimeMs = 0;
+    bool miniPlayerVolumeHudVisible = false;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };
 enum class ShellKey { Other, Search, Like, Enter, Escape, Tab, Up, Down, Left, Right, PageUp, PageDown, Home, End };
+enum class MiniPlayerAction { None, TogglePlayback, ToggleLike, Close };
 
 struct ShellInput {
     ShellInputKind kind = ShellInputKind::Key;
@@ -247,5 +250,8 @@ bool advanceScrollAnimations(ShellState& state, float deltaSeconds);
 std::array<CoverBackdropPoint, 48> coverBackdropPoints(const ot::gfx::Rect& bounds, uint64_t timeMs);
 
 void paint(ot::gfx::Renderer& renderer, const ShellState& state);
+void paintMiniPlayer(ot::gfx::Renderer& renderer, const ShellState& state);
+MiniPlayerAction miniPlayerActionAt(float x, float y);
+bool adjustMiniPlayerVolume(ShellState& state, int wheelDelta);
 
 } // namespace ot::ui

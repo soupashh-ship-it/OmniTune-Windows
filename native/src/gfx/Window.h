@@ -10,6 +10,16 @@
 
 namespace ot::gfx {
 
+struct WindowOptions {
+    int dragRegionHeight = 34;
+    int dragRegionWidth = -1;
+    bool resizable = true;
+    bool postQuitOnDestroy = true;
+    bool closeOnEscape = true;
+    bool alwaysOnTop = false;
+    bool scaleInitialSizeForDpi = false;
+};
+
 class Window {
 public:
     using PaintFn = std::function<void(Renderer&)>;
@@ -17,7 +27,7 @@ public:
 
     ~Window();
 
-    bool create(std::wstring title, int width, int height);
+    bool create(std::wstring title, int width, int height, WindowOptions options = {});
     void setPaint(PaintFn paint) { _paint = std::move(paint); }
     void setInput(InputFn input) { _input = std::move(input); }
     void show();
@@ -47,6 +57,7 @@ private:
     InputFn _input;
     double _hwndReadyMs = 0.0;
     bool _rendererReady = false;
+    WindowOptions _options;
 };
 
 } // namespace ot::gfx

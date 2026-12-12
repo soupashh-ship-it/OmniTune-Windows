@@ -171,6 +171,12 @@
       "asserts": "the Home Liked Songs tile and Library collection button open the saved local tracks route; the route shows the loaded Track array, supports clipped spring scrolling and focused row navigation, and starts a playable local row on click or Enter; command-palette fuzzy search opens a matching liked song in the collection",
       "phase": "2",
       "status": "implemented"
+    },
+    {
+      "ctest": "ui_shell_test + embedded_assets_test (MiniPlayer strip)",
+      "asserts": "Settings pointer and keyboard activation request the mini player; Strip hit targets distinguish Play/Pause, Like, and Close; wheel volume changes in 5% steps, clamps to 0-100%, and enables the temporary HUD; the strip painter runs through the D2D renderer; Win32 second-window open/close was exercised interactively and closing it left the main window alive",
+      "phase": "2",
+      "status": "implemented"
     }
   ]
 }

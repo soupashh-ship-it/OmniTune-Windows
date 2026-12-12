@@ -535,6 +535,42 @@ void testPlaybackOutputSettingsControls() {
     EXPECT(state.requestAudioSettingsChange);
 }
 
+void testMiniPlayerSettingsControlAndStripActions() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 520.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestMiniPlayer);
+
+    state.requestMiniPlayer = false;
+    state.keyboardFocusActive = false;
+    for (int i = 0; i < 9; ++i)
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    EXPECT(state.keyboardFocusActive);
+    EXPECT_EQ(state.keyboardFocusIndex, 8);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(state.requestMiniPlayer);
+
+    EXPECT(ot::ui::miniPlayerActionAt(283.0f, 28.0f) == ot::ui::MiniPlayerAction::TogglePlayback);
+    EXPECT(ot::ui::miniPlayerActionAt(324.0f, 28.0f) == ot::ui::MiniPlayerAction::ToggleLike);
+    EXPECT(ot::ui::miniPlayerActionAt(360.0f, 28.0f) == ot::ui::MiniPlayerAction::Close);
+    EXPECT(ot::ui::miniPlayerActionAt(200.0f, 28.0f) == ot::ui::MiniPlayerAction::None);
+
+    state.volumePercent = 70;
+    state.requestAudioSettingsChange = false;
+    EXPECT(ot::ui::adjustMiniPlayerVolume(state, 120));
+    EXPECT_EQ(state.volumePercent, 75);
+    EXPECT(state.requestAudioSettingsChange);
+    EXPECT(state.miniPlayerVolumeHudVisible);
+    EXPECT(ot::ui::adjustMiniPlayerVolume(state, -240));
+    EXPECT_EQ(state.volumePercent, 65);
+    EXPECT(ot::ui::adjustMiniPlayerVolume(state, 2400));
+    EXPECT_EQ(state.volumePercent, 100);
+    EXPECT(ot::ui::adjustMiniPlayerVolume(state, -2400));
+    EXPECT_EQ(state.volumePercent, 0);
+    EXPECT(!ot::ui::adjustMiniPlayerVolume(state, 0));
+}
+
 void testEqualizerRouteAndControls() {
     bool recognized = false;
     EXPECT(ot::ui::routeFromName("equalizer", &recognized) == ot::ui::Route::Equalizer);
@@ -871,6 +907,7 @@ int main() {
     testSpotifyLoginSettingsControl();
     testSpotifyAccountSwitchRequestsNextSavedAccount();
     testPlaybackOutputSettingsControls();
+    testMiniPlayerSettingsControlAndStripActions();
     testEqualizerRouteAndControls();
     testThemeStudioPresetsAndAccentPicker();
     testDownloadsQueueControls();

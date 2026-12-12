@@ -822,3 +822,20 @@ has local-file playback. The populated Liked Songs and Home screenshots were cap
 Liked collection gate: Release build succeeded; full CTest **27/27 PASS**; isolated `--test-stream` exited 0; parity
 **84/84 PASS**; three `--perf` runs measured HWND **88.4–149.3 ms**, working set **47.2–47.4 MB**, private bytes
 **43.8–44.4 MB**, and EXE **5.82 MB**.
+
+### Slice 2 MiniPlayer Strip checkpoint
+
+Settings opens a 380×56 DIP topmost strip window; a `Ctrl+M` toggle is wired but was not verified live. The strip shows the current track and
+progress, routes Play/Pause and Like through the main window's existing playback/store path, and closes independently.
+Mouse-wheel volume changes by 5 percentage points per notch, clamps to 0–100%, saves through the existing audio
+settings path, and briefly shows a volume HUD. The main shell remains alive when the strip closes. `Window` now has
+per-instance drag, resize, Escape, topmost, DPI-size, and quit-on-destroy options so a secondary window does not post
+the process-wide quit message. `ui_shell_test` covers Settings pointer/focus activation, strip hit targets and volume
+clamping; `embedded_assets_test` runs the strip painter through the Direct2D renderer. A live Settings screenshot and
+the 380×56 strip were inspected, and closing the strip left the main window open. Audio playback controls were not
+exercised with a live source. The keyboard toggle and wheel HUD timeout were not verified live. Square/Wide modes,
+resize behavior, snap placement, and MiniPlaces remain unimplemented.
+
+MiniPlayer Strip gate: Release build succeeded; full CTest **27/27 PASS**; isolated `--test-stream` exited 0; parity
+**84/84 PASS**; three `--perf` runs measured HWND **82.5–94.0 ms**, working set **49.0–49.4 MB**, private bytes
+**45.6–46.0 MB**, and EXE **5.82 MB**.

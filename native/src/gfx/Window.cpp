@@ -9,7 +9,6 @@ namespace {
 
 constexpr wchar_t kWindowClass[] = L"OmniTune.MainWindow";
 constexpr int kResizeBorder = 6;
-constexpr int kTitleBarHeight = 34;
 
 double g_processStartMs = 0.0;
 
@@ -33,8 +32,13 @@ Window::~Window() {
     if (_hwnd) ::DestroyWindow(_hwnd);
 }
 
-bool Window::create(std::wstring title, int width, int height) {
+bool Window::create(std::wstring title, int width, int height, WindowOptions options) {
     processStartMs();   // anchor the cold-start clock before any window work
+    _options = options;
+    if (_rendererReady) {
+        _renderer.shutdown();
+        _rendererReady = false;
+    }
 
     const HINSTANCE instance = ::GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{};
@@ -51,10 +55,18 @@ bool Window::create(std::wstring title, int width, int height) {
 
     RECT rect{0, 0, width, height};
     // Frameless: no WS_CAPTION / WS_BORDER, but keep the resize frame so user resizing and snapping still work.
-    const DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
-    ::AdjustWindowRectExForDpi(&rect, style, FALSE, 0, ::GetDpiForSystem());
+    const DWORD style = WS_POPUP | WS_SYSMENU |
+                        (options.resizable ? WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX : 0);
+    const UINT dpi = ::GetDpiForSystem();
+    if (options.scaleInitialSizeForDpi) {
+        width = ::MulDiv(width, static_cast<int>(dpi), 96);
+        height = ::MulDiv(height, static_cast<int>(dpi), 96);
+        rect = {0, 0, width, height};
+    }
+    ::AdjustWindowRectExForDpi(&rect, style, FALSE, 0, dpi);
 
-    _hwnd = ::CreateWindowExW(0, kWindowClass, title.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT,
+    const DWORD exStyle = options.alwaysOnTop ? WS_EX_TOPMOST : 0;
+    _hwnd = ::CreateWindowExW(exStyle, kWindowClass, title.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT,
                               rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr, instance, this);
     if (!_hwnd) return false;
 
@@ -141,19 +153,28 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
             ::GetWindowRect(hwnd, &window);
             const long x = GET_X_LPARAM(lparam);
             const long y = GET_Y_LPARAM(lparam);
-            const bool left = x < window.left + kResizeBorder;
-            const bool right = x >= window.right - kResizeBorder;
-            const bool top = y < window.top + kResizeBorder;
-            const bool bottom = y >= window.bottom - kResizeBorder;
-            if (top && left) return HTTOPLEFT;
-            if (top && right) return HTTOPRIGHT;
-            if (bottom && left) return HTBOTTOMLEFT;
-            if (bottom && right) return HTBOTTOMRIGHT;
-            if (left) return HTLEFT;
-            if (right) return HTRIGHT;
-            if (top) return HTTOP;
-            if (bottom) return HTBOTTOM;
-            if (y < window.top + kTitleBarHeight) return HTCAPTION;   // drag anywhere on the custom title bar
+            const int dpi = static_cast<int>(::GetDpiForWindow(hwnd));
+            const int resizeBorder = ::MulDiv(kResizeBorder, dpi, 96);
+            const int dragHeight = ::MulDiv(_options.dragRegionHeight, dpi, 96);
+            const int dragWidth = _options.dragRegionWidth > 0
+                                      ? ::MulDiv(_options.dragRegionWidth, dpi, 96)
+                                      : _options.dragRegionWidth;
+            const bool left = x < window.left + resizeBorder;
+            const bool right = x >= window.right - resizeBorder;
+            const bool top = y < window.top + resizeBorder;
+            const bool bottom = y >= window.bottom - resizeBorder;
+            if (_options.resizable) {
+                if (top && left) return HTTOPLEFT;
+                if (top && right) return HTTOPRIGHT;
+                if (bottom && left) return HTBOTTOMLEFT;
+                if (bottom && right) return HTBOTTOMRIGHT;
+                if (left) return HTLEFT;
+                if (right) return HTRIGHT;
+                if (top) return HTTOP;
+                if (bottom) return HTBOTTOM;
+            }
+            if (y < window.top + dragHeight &&
+                (dragWidth <= 0 || x < window.left + dragWidth)) return HTCAPTION;
             return HTCLIENT;
         }
 
@@ -200,14 +221,23 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
 
         case WM_KEYDOWN:
             if (wparam == VK_ESCAPE) {
-                ::PostQuitMessage(0);
+                if (_options.postQuitOnDestroy) {
+                    ::PostQuitMessage(0);
+                } else if (_options.closeOnEscape) {
+                    ::DestroyWindow(hwnd);
+                }
                 return 0;
             }
             break;
 
         case WM_DESTROY:
-            ::PostQuitMessage(0);
+            if (_options.postQuitOnDestroy) ::PostQuitMessage(0);
             return 0;
+
+        case WM_NCDESTROY:
+            ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            if (_hwnd == hwnd) _hwnd = nullptr;
+            return ::DefWindowProcW(hwnd, message, wparam, lparam);
 
         default:
             break;

@@ -396,6 +396,9 @@ constexpr UINT_PTR kSearchShimmerTimer = 0xD05;
 constexpr UINT_PTR kScrollAnimationTimer = 0xD06;
 constexpr UINT_PTR kCoverBackdropTimer = 0xD07;
 constexpr UINT_PTR kHeartPopTimer = 0xD08;
+constexpr UINT_PTR kMiniPlayerVolumeHudTimer = 0xD09;
+constexpr UINT kMiniPlayerCommandMessage = WM_APP + 0x241;
+constexpr UINT kMiniPlayerVolumeMessage = WM_APP + 0x242;
 
 std::wstring queueStatusName(ot::audio::downloads::DownloadQueueStatus status) {
     using ot::audio::downloads::DownloadQueueStatus;
@@ -715,6 +718,74 @@ int runApp(const LaunchOptions& options) {
         catalogSearch->setQuery(ot::core::toUtf8(state.query));
     }
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
+    auto miniPlayerWindow = std::make_unique<ot::gfx::Window>();
+    const auto openMiniPlayer = [&] {
+        if (!miniPlayerWindow->hwnd()) {
+            ot::gfx::WindowOptions miniOptions;
+            miniOptions.dragRegionHeight = 56;
+            miniOptions.dragRegionWidth = 254;
+            miniOptions.resizable = false;
+            miniOptions.postQuitOnDestroy = false;
+            miniOptions.alwaysOnTop = true;
+            miniOptions.scaleInitialSizeForDpi = true;
+            if (!miniPlayerWindow->create(L"OmniTune Mini Player", 380, 56, miniOptions)) {
+                miniPlayerWindow->closeNow();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Mini player could not be opened.",
+                                  ot::core::nowUnixMs());
+                return;
+            }
+            miniPlayerWindow->setPaint([&](ot::gfx::Renderer& renderer) {
+                ot::ui::paintMiniPlayer(renderer, state);
+            });
+            miniPlayerWindow->setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
+                if (message == WM_LBUTTONUP) {
+                    const float scale = miniPlayerWindow->renderer().dpiScale();
+                    const float x = static_cast<float>(GET_X_LPARAM(lparam)) / scale;
+                    const float y = static_cast<float>(GET_Y_LPARAM(lparam)) / scale;
+                    const auto action = ot::ui::miniPlayerActionAt(x, y);
+                    if (action == ot::ui::MiniPlayerAction::Close) {
+                        ::PostMessageW(miniPlayerWindow->hwnd(), WM_CLOSE, 0, 0);
+                        return true;
+                    }
+                    if (action == ot::ui::MiniPlayerAction::TogglePlayback ||
+                        action == ot::ui::MiniPlayerAction::ToggleLike) {
+                        ::PostMessageW(window.hwnd(), kMiniPlayerCommandMessage,
+                                       static_cast<WPARAM>(action), 0);
+                        return true;
+                    }
+                }
+                if (message == WM_MOUSEWHEEL) {
+                    ::PostMessageW(window.hwnd(), kMiniPlayerVolumeMessage,
+                                   static_cast<WPARAM>(static_cast<SHORT>(GET_WHEEL_DELTA_WPARAM(wparam))), 0);
+                    return true;
+                }
+                if (message == WM_KEYDOWN && wparam == VK_SPACE) {
+                    ::PostMessageW(window.hwnd(), kMiniPlayerCommandMessage,
+                                   static_cast<WPARAM>(ot::ui::MiniPlayerAction::TogglePlayback), 0);
+                    return true;
+                }
+                return false;
+            });
+        }
+        miniPlayerWindow->show();
+        RECT mainRect{};
+        RECT miniRect{};
+        if (::GetWindowRect(window.hwnd(), &mainRect) && ::GetWindowRect(miniPlayerWindow->hwnd(), &miniRect)) {
+            MONITORINFO monitorInfo{sizeof monitorInfo};
+            const HMONITOR monitor = ::MonitorFromWindow(window.hwnd(), MONITOR_DEFAULTTONEAREST);
+            if (::GetMonitorInfoW(monitor, &monitorInfo)) {
+                const int margin = ::MulDiv(16, static_cast<int>(::GetDpiForWindow(window.hwnd())), 96);
+                const int x = (std::min)(mainRect.right, monitorInfo.rcWork.right - (miniRect.right - miniRect.left) - margin);
+                const int y = (std::min)(mainRect.bottom, monitorInfo.rcWork.bottom - (miniRect.bottom - miniRect.top) - margin);
+                ::SetWindowPos(miniPlayerWindow->hwnd(), HWND_TOPMOST, x, y, 0, 0,
+                               SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    };
+    const auto toggleMiniPlayer = [&] {
+        if (miniPlayerWindow->hwnd()) miniPlayerWindow->closeNow();
+        else openMiniPlayer();
+    };
     bool mouseLeaveTracking = false;
     bool searchShimmerTimerActive = false;
     bool scrollAnimationTimerActive = false;
@@ -796,6 +867,33 @@ int runApp(const LaunchOptions& options) {
         }
         if ((message == WM_SETTINGCHANGE || message == WM_THEMECHANGED) && state.themeMode == 2) {
             applyTheme();
+            if (miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
+            return true;
+        }
+        if (message == WM_KEYDOWN && wparam == 'M' && (::GetKeyState(VK_CONTROL) & 0x8000)) {
+            toggleMiniPlayer();
+            return true;
+        }
+        const bool miniPlayerCommand = message == kMiniPlayerCommandMessage;
+        const bool miniPlayerVolume = message == kMiniPlayerVolumeMessage;
+        if (miniPlayerCommand) {
+            const auto action = static_cast<ot::ui::MiniPlayerAction>(wparam);
+            if (action == ot::ui::MiniPlayerAction::TogglePlayback) state.requestTogglePlayback = true;
+            else if (action == ot::ui::MiniPlayerAction::ToggleLike) {
+                state.requestToggleLike = true;
+                state.requestLikeFromPlayerBar = false;
+            } else {
+                return false;
+            }
+        } else if (miniPlayerVolume) {
+            const int delta = static_cast<int>(static_cast<SHORT>(LOWORD(wparam)));
+            ot::ui::adjustMiniPlayerVolume(state, delta);
+            ::SetTimer(window.hwnd(), kMiniPlayerVolumeHudTimer, 1'100, nullptr);
+        }
+        if (message == WM_TIMER && wparam == kMiniPlayerVolumeHudTimer) {
+            ::KillTimer(window.hwnd(), kMiniPlayerVolumeHudTimer);
+            state.miniPlayerVolumeHudVisible = false;
+            if (miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
             return true;
         }
         if (message == WM_TIMER && wparam == kSearchShimmerTimer) {
@@ -826,6 +924,7 @@ int runApp(const LaunchOptions& options) {
             changed = refreshDownloadRows(state, *downloadQueue) || changed;
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch) || changed;
             if (playback) changed = refreshPlaybackState(state, *playback, likedTracks) || changed;
+            if (miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
             syncSearchShimmerTimer();
             syncScrollAnimationTimer();
             syncCoverBackdropTimer();
@@ -867,7 +966,9 @@ int runApp(const LaunchOptions& options) {
         }
 
         ot::ui::ShellInput input;
-        if (message == WM_MOUSEMOVE) {
+        if (miniPlayerCommand || miniPlayerVolume) {
+            input.kind = ot::ui::ShellInputKind::Key;
+        } else if (message == WM_MOUSEMOVE) {
             if (!mouseLeaveTracking) {
                 TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, window.hwnd(), 0};
                 mouseLeaveTracking = ::TrackMouseEvent(&tracking) != FALSE;
@@ -923,7 +1024,7 @@ int runApp(const LaunchOptions& options) {
         }
         state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
         state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
-        bool handled = ot::ui::handleInput(state, input);
+        bool handled = miniPlayerCommand || miniPlayerVolume || ot::ui::handleInput(state, input);
         const bool captureUiMouse = state.scrollThumbDragging || state.themeStudioHueDragging || state.themeStudioSvDragging;
         if (captureUiMouse && !uiMouseCaptured) {
             ::SetCapture(window.hwnd());
@@ -933,6 +1034,11 @@ int runApp(const LaunchOptions& options) {
             ::ReleaseCapture();
         }
         syncScrollAnimationTimer();
+        if (state.requestMiniPlayer) {
+            state.requestMiniPlayer = false;
+            openMiniPlayer();
+            handled = true;
+        }
         if (state.requestSpotifyLogin) {
             state.requestSpotifyLogin = false;
             state.spotifyLoginBusy = true;
@@ -1166,6 +1272,7 @@ int runApp(const LaunchOptions& options) {
         syncScrollAnimationTimer();
         syncCoverBackdropTimer();
         syncHeartPopTimer();
+        if (handled && miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
         return handled;
     });
     if (downloadQueue) {
@@ -1207,6 +1314,7 @@ int runApp(const LaunchOptions& options) {
     ::KillTimer(window.hwnd(), kScrollAnimationTimer);
     ::KillTimer(window.hwnd(), kCoverBackdropTimer);
     ::KillTimer(window.hwnd(), kHeartPopTimer);
+    ::KillTimer(window.hwnd(), kMiniPlayerVolumeHudTimer);
     if (downloadQueue) ::KillTimer(window.hwnd(), kDownloadRefreshTimer);
     settings.flushIfDirty(ot::core::nowUnixMs() + 500);
     return exitCode;
