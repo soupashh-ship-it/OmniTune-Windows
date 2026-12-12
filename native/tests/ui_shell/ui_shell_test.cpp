@@ -100,6 +100,17 @@ void testLocalPlaylistsCollectionAndEditor() {
     EXPECT(state.requestMovePlaylistTrackDown);
     state.requestMovePlaylistTrackDown = false;
     EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerDown, 360.0f, 339.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerMove, 360.0f, 401.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.playlistTrackDragging);
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 360.0f, 401.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestReorderPlaylistTrack);
+    EXPECT_EQ(state.playlistReorderSource, static_cast<std::size_t>(0));
+    EXPECT_EQ(state.playlistReorderTarget, static_cast<std::size_t>(1));
+    state.requestReorderPlaylistTrack = false;
+    EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 1205.0f, 339.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.requestRemovePlaylistTrack);
     state.requestRemovePlaylistTrack = false;

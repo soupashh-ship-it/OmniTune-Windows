@@ -1116,3 +1116,16 @@ not exercised in this gate.
 Playlist cover gate: Release build succeeded; focused `playlist_test`, `ui_shell_test`, and `embedded_assets_test`
 passed; full CTest **34/34 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs
 measured HWND **90.2–92.8 ms**, working set **51.2–51.4 MB**, private bytes **45.9–46.3 MB**, and EXE **6.15 MB**.
+
+### Slice 2 Playlist track reorder checkpoint
+
+Playlist rows can now be dragged after a 6-DIP pointer threshold; a floating card follows the pointer and dropping
+inside the track list persists the new order. The existing up/down controls use the same move operation. The store
+returns the inverse permutation so the Undo button or Ctrl+Z restores the previous order; the same single-edit Undo
+surface continues to restore the most recently removed track. `playlist_test` covers persisted moves and applying
+the inverse order, while `ui_shell_test` covers the drag gesture and source/destination request. Automated shell tests
+do not exercise a live Win32 mouse drag or inspect the drag card interactively.
+
+Playlist reorder gate: Release build succeeded; focused `playlist_test` and `ui_shell_test` passed; full CTest
+**34/34 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
+**88.8–103.7 ms**, working set **51.0–51.5 MB**, private bytes **46.0–46.7 MB**, and EXE **6.16 MB**.

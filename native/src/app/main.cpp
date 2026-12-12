@@ -829,6 +829,18 @@ int runApp(const LaunchOptions& options) {
     refreshLocalPlaylistRows(state, localPlaylists);
     std::string removedPlaylistId;
     std::vector<ot::core::RemovedPlaylistTrack> removedPlaylistTracks;
+    std::string playlistOrderUndoId;
+    std::vector<std::size_t> playlistOrderUndo;
+    std::size_t playlistOrderUndoSelection = 0;
+    const auto rememberPlaylistOrderUndo = [&](std::string_view id, std::vector<std::size_t> inverseOrder,
+                                               std::size_t selectedTrack) {
+        removedPlaylistId.clear();
+        removedPlaylistTracks.clear();
+        playlistOrderUndoId = id;
+        playlistOrderUndo = std::move(inverseOrder);
+        playlistOrderUndoSelection = selectedTrack;
+        state.playlistUndoAvailable = true;
+    };
     if (!state.playlistStoreReady)
         state.playlistStatus = L"The playlist file could not be read. It is open in read-only mode.";
     ot::core::HistoryStore history;
@@ -1653,6 +1665,8 @@ int runApp(const LaunchOptions& options) {
                 state.playlistUndoAvailable = false;
                 removedPlaylistTracks.clear();
                 removedPlaylistId.clear();
+                playlistOrderUndo.clear();
+                playlistOrderUndoId.clear();
                 refreshLocalPlaylistRows(state, localPlaylists);
             } else {
                 state.playlistStatus = L"Playlist could not be deleted.";
@@ -1707,10 +1721,12 @@ int runApp(const LaunchOptions& options) {
             }
             if (remove) {
                 const std::size_t oldCount = trackCount;
-                removedPlaylistTracks = localPlaylists.removeTracks(
-                    state.selectedPlaylistId, {state.selectedPlaylistTrack});
-                if (!removedPlaylistTracks.empty()) {
+                auto removed = localPlaylists.removeTracks(state.selectedPlaylistId, {state.selectedPlaylistTrack});
+                if (!removed.empty()) {
+                    removedPlaylistTracks = std::move(removed);
                     removedPlaylistId = state.selectedPlaylistId;
+                    playlistOrderUndoId.clear();
+                    playlistOrderUndo.clear();
                     state.playlistUndoAvailable = true;
                     const std::size_t newCount = oldCount > 0 ? oldCount - 1 : 0;
                     state.selectedPlaylistTrack = newCount == 0 ? 0
@@ -1721,17 +1737,18 @@ int runApp(const LaunchOptions& options) {
                     state.playlistStatus = L"Track could not be removed.";
                 }
             } else if (state.selectedPlaylistTrack < trackCount) {
-                std::vector<std::size_t> order(trackCount);
-                for (std::size_t index = 0; index < order.size(); ++index) order[index] = index;
                 const std::size_t other = moveUp
                                               ? (state.selectedPlaylistTrack > 0 ? state.selectedPlaylistTrack - 1
                                                                                  : state.selectedPlaylistTrack)
                                               : state.selectedPlaylistTrack + 1;
-                if ((moveUp && state.selectedPlaylistTrack > 0) || (!moveUp && other < order.size())) {
-                    std::swap(order[state.selectedPlaylistTrack], order[other]);
-                    if (localPlaylists.reorderTracks(state.selectedPlaylistId, order)) {
+                if ((moveUp && state.selectedPlaylistTrack > 0) || (!moveUp && other < trackCount)) {
+                    auto undoOrder = localPlaylists.moveTrack(
+                        state.selectedPlaylistId, state.selectedPlaylistTrack, other);
+                    if (undoOrder) {
+                        rememberPlaylistOrderUndo(state.selectedPlaylistId, std::move(*undoOrder),
+                                                  state.selectedPlaylistTrack);
                         state.selectedPlaylistTrack = other;
-                        state.playlistStatus = L"Playlist order saved.";
+                        state.playlistStatus = L"Playlist order saved. Use Undo or Ctrl+Z to restore it.";
                         refreshLocalPlaylistRows(state, localPlaylists);
                     } else {
                         state.playlistStatus = L"Playlist order could not be saved.";
@@ -1740,17 +1757,48 @@ int runApp(const LaunchOptions& options) {
             }
             handled = true;
         }
+        if (state.requestReorderPlaylistTrack) {
+            state.requestReorderPlaylistTrack = false;
+            const std::size_t source = state.playlistReorderSource;
+            const std::size_t target = state.playlistReorderTarget;
+            if (state.playlistStoreReady && source != target) {
+                auto undoOrder = localPlaylists.moveTrack(state.selectedPlaylistId, source, target);
+                if (undoOrder) {
+                    rememberPlaylistOrderUndo(state.selectedPlaylistId, std::move(*undoOrder), source);
+                    state.selectedPlaylistTrack = target;
+                    state.playlistStatus = L"Track moved. Use Undo or Ctrl+Z to restore the order.";
+                    refreshLocalPlaylistRows(state, localPlaylists);
+                } else {
+                    state.playlistStatus = L"Track could not be moved.";
+                }
+            }
+            handled = true;
+        }
         if (state.requestUndoPlaylistEdit) {
             state.requestUndoPlaylistEdit = false;
-            if (state.playlistUndoAvailable && removedPlaylistId == state.selectedPlaylistId &&
+            bool restored = false;
+            if (state.playlistUndoAvailable && !removedPlaylistTracks.empty() &&
+                removedPlaylistId == state.selectedPlaylistId &&
                 localPlaylists.reinsertTracks(state.selectedPlaylistId, removedPlaylistTracks)) {
                 state.playlistUndoAvailable = false;
                 removedPlaylistTracks.clear();
                 removedPlaylistId.clear();
                 state.playlistStatus = L"Removed track restored.";
                 refreshLocalPlaylistRows(state, localPlaylists);
-            } else {
-                state.playlistStatus = L"There is no removed track to restore here.";
+                restored = true;
+            } else if (state.playlistUndoAvailable && !playlistOrderUndo.empty() &&
+                       playlistOrderUndoId == state.selectedPlaylistId &&
+                       localPlaylists.reorderTracks(state.selectedPlaylistId, playlistOrderUndo)) {
+                state.playlistUndoAvailable = false;
+                state.selectedPlaylistTrack = playlistOrderUndoSelection;
+                playlistOrderUndo.clear();
+                playlistOrderUndoId.clear();
+                state.playlistStatus = L"Playlist order restored.";
+                refreshLocalPlaylistRows(state, localPlaylists);
+                restored = true;
+            }
+            if (!restored) {
+                state.playlistStatus = L"There is no playlist edit to undo here.";
             }
             handled = true;
         }

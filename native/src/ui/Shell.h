@@ -294,6 +294,15 @@ struct ShellState {
     bool playlistNameFocused = false;
     bool playlistDescriptionFocused = false;
     bool playlistUndoAvailable = false;
+    bool playlistTrackPressActive = false;
+    bool playlistTrackDragging = false;
+    float playlistDragStartX = 0.0f;
+    float playlistDragStartY = 0.0f;
+    float playlistDragX = 0.0f;
+    float playlistDragY = 0.0f;
+    std::size_t playlistDragSource = 0;
+    std::size_t playlistReorderSource = 0;
+    std::size_t playlistReorderTarget = 0;
     bool requestCreatePlaylist = false;
     bool requestSavePlaylistDetails = false;
     bool requestDeletePlaylist = false;
@@ -301,6 +310,7 @@ struct ShellState {
     bool requestRemovePlaylistTrack = false;
     bool requestMovePlaylistTrackUp = false;
     bool requestMovePlaylistTrackDown = false;
+    bool requestReorderPlaylistTrack = false;
     bool requestUndoPlaylistEdit = false;
     bool requestChoosePlaylistCover = false;
     bool requestRemovePlaylistCover = false;

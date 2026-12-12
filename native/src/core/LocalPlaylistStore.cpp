@@ -250,6 +250,25 @@ bool LocalPlaylistStore::reorderTracks(std::string_view id, const std::vector<st
     return false;
 }
 
+std::optional<std::vector<std::size_t>> LocalPlaylistStore::moveTrack(
+    std::string_view id, std::size_t source, std::size_t destination) {
+    const Json* playlist = findRecord(_playlists, id);
+    if (!_ready || !playlist || !playlist->contains("tracks") || !(*playlist)["tracks"].is_array())
+        return std::nullopt;
+    const std::size_t count = (*playlist)["tracks"].size();
+    if (source >= count || destination >= count) return std::nullopt;
+
+    std::vector<std::size_t> order(count);
+    for (std::size_t index = 0; index < count; ++index) order[index] = index;
+    const std::size_t moved = order[source];
+    order.erase(order.begin() + static_cast<std::ptrdiff_t>(source));
+    order.insert(order.begin() + static_cast<std::ptrdiff_t>(destination), moved);
+    std::vector<std::size_t> inverse(count);
+    for (std::size_t position = 0; position < count; ++position) inverse[order[position]] = position;
+    if (source != destination && !reorderTracks(id, order)) return std::nullopt;
+    return inverse;
+}
+
 bool LocalPlaylistStore::deletePlaylist(std::string_view id) {
     if (!_ready) return false;
     const auto before = _playlists.size();

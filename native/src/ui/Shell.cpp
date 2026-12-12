@@ -2003,7 +2003,7 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                TextAlign::Center, true);
     const Rect undo = playlistUndoRect(content);
     r.fillRect(undo, s.playlistUndoAvailable ? s.theme.bgRaised : s.theme.bgBase, 8.0f);
-    r.drawText(L"Undo Remove", {undo.left + 4.0f, undo.top + 10.0f, undo.right - 4.0f, undo.bottom - 6.0f},
+    r.drawText(L"Undo", {undo.left + 4.0f, undo.top + 10.0f, undo.right - 4.0f, undo.bottom - 6.0f},
                11.0f, s.playlistUndoAvailable ? s.theme.fgSecondary : s.theme.fgTertiary,
                TextAlign::Center, true);
     const Rect chooseCover = playlistChooseCoverRect(content);
@@ -2051,6 +2051,22 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
             }
         }
         r.popClip();
+        if (s.playlistTrackDragging && s.playlistDragSource < selected->tracks.size()) {
+            const auto& track = selected->tracks[s.playlistDragSource];
+            const float ghostWidth = (std::min)(360.0f, content.width() - 24.0f);
+            const float left = std::clamp(s.playlistDragX + 14.0f, content.left + 8.0f,
+                                          content.right - ghostWidth - 8.0f);
+            const float minTop = metrics.viewport.top + 4.0f;
+            const float maxTop = (std::max)(minTop, metrics.viewport.bottom - 54.0f);
+            const float top = std::clamp(s.playlistDragY + 14.0f, minTop, maxTop);
+            const Rect ghost{left, top, left + ghostWidth, top + 46.0f};
+            r.fillRect(ghost, s.theme.bgElevated.withAlpha(0.96f), 9.0f);
+            r.strokeRect(ghost, s.theme.accent, 1.8f, 9.0f);
+            r.drawText(track.title, {ghost.left + 14.0f, ghost.top + 7.0f, ghost.right - 14.0f,
+                                     ghost.top + 25.0f}, 11.5f, s.theme.fgPrimary, TextAlign::Left, true);
+            r.drawText(track.artist, {ghost.left + 14.0f, ghost.top + 25.0f, ghost.right - 14.0f,
+                                     ghost.bottom - 4.0f}, 9.5f, s.theme.fgTertiary);
+        }
         paintScrollBar(r, s, ScrollSurface::PlaylistTracks);
     }
     if (!s.playlistStatus.empty())
@@ -3305,6 +3321,16 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
 
     if (input.kind == ShellInputKind::PointerMove) {
+        if (state.route == Route::Playlists && state.playlistTrackPressActive) {
+            const float dx = input.x - state.playlistDragStartX;
+            const float dy = input.y - state.playlistDragStartY;
+            if (dx * dx + dy * dy >= 36.0f) state.playlistTrackDragging = true;
+            if (state.playlistTrackDragging) {
+                state.playlistDragX = input.x;
+                state.playlistDragY = input.y;
+                return true;
+            }
+        }
         if (state.route == Route::ThemeStudio && (state.themeStudioHueDragging || state.themeStudioSvDragging)) {
             const Rect content = shellContentRect(state);
             HsvColor hsv = toHsv(state.theme.accent);
@@ -3513,6 +3539,34 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 return true;
             }
         }
+        if (state.route == Route::Playlists && !state.selectedPlaylistId.empty() && state.playlistStoreReady) {
+            const Rect content = shellContentRect(state);
+            const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                               [&](const auto& item) { return item.id == state.selectedPlaylistId; });
+            if (playlist != state.localPlaylists.end()) {
+                const VisibleRows range = visibleRows(state, ScrollSurface::PlaylistTracks);
+                const float offset = state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)].offset;
+                for (int rowIndex = range.first; rowIndex < range.first + range.count; ++rowIndex) {
+                    const Rect row = playlistTrackRowRect(content, rowIndex, offset);
+                    if (!row.contains(input.x, input.y) || input.x >= row.right - 18.0f ||
+                        playlistTrackUpRect(row).contains(input.x, input.y) ||
+                        playlistTrackDownRect(row).contains(input.x, input.y) ||
+                        playlistTrackRemoveRect(row).contains(input.x, input.y))
+                        continue;
+                    state.playlistNameFocused = false;
+                    state.playlistDescriptionFocused = false;
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    state.playlistTrackPressActive = true;
+                    state.playlistTrackDragging = false;
+                    state.playlistDragSource = static_cast<std::size_t>(rowIndex);
+                    state.selectedPlaylistTrack = state.playlistDragSource;
+                    state.playlistDragStartX = state.playlistDragX = input.x;
+                    state.playlistDragStartY = state.playlistDragY = input.y;
+                    return true;
+                }
+            }
+        }
         const ScrollSurface surface = scrollSurfaceForRoute(state, state.route);
         if (surface == ScrollSurface::Count) return false;
         const ScrollMetrics metrics = scrollMetrics(state, surface);
@@ -3537,6 +3591,33 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     if (input.kind == ShellInputKind::PointerUp && state.scrollThumbDragging) {
         state.scrollThumbDragging = false;
         return true;
+    }
+
+    if (input.kind == ShellInputKind::PointerUp && state.playlistTrackPressActive) {
+        const bool dragged = state.playlistTrackDragging;
+        const std::size_t source = state.playlistDragSource;
+        state.playlistTrackPressActive = false;
+        state.playlistTrackDragging = false;
+        if (dragged) {
+            const Rect content = shellContentRect(state);
+            const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::PlaylistTracks);
+            const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                               [&](const auto& item) { return item.id == state.selectedPlaylistId; });
+            if (state.playlistStoreReady && playlist != state.localPlaylists.end() && !playlist->tracks.empty() &&
+                source < playlist->tracks.size() && metrics.viewport.contains(input.x, input.y)) {
+                const float offset = state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)].offset;
+                const float firstRowTop = content.top + 270.0f - offset;
+                const int target = static_cast<int>(std::lround((input.y - firstRowTop - 27.0f) / 62.0f));
+                const std::size_t destination = static_cast<std::size_t>(std::clamp(
+                    target, 0, static_cast<int>(playlist->tracks.size()) - 1));
+                if (destination != source) {
+                    state.playlistReorderSource = source;
+                    state.playlistReorderTarget = destination;
+                    state.requestReorderPlaylistTrack = true;
+                }
+            }
+            return true;
+        }
     }
 
     state.keyboardFocusActive = false;

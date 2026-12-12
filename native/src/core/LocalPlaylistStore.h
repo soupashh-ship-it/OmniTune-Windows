@@ -36,6 +36,8 @@ public:
     std::vector<RemovedPlaylistTrack> removeTracks(std::string_view id, const std::vector<std::size_t>& indices);
     bool reinsertTracks(std::string_view id, const std::vector<RemovedPlaylistTrack>& tracks);
     bool reorderTracks(std::string_view id, const std::vector<std::size_t>& order);
+    std::optional<std::vector<std::size_t>> moveTrack(std::string_view id, std::size_t source,
+                                                      std::size_t destination);
     bool deletePlaylist(std::string_view id);
 
 private:

@@ -90,6 +90,13 @@ void testSchemaAndEditing() {
     EXPECT(store.reorderTracks("local:legacy123456", {2, 0, 1}));
     EXPECT_EQ(store.find("local:legacy123456")->at("tracks").at(0).at("id").get<std::string>(),
               std::string("track-3"));
+    const auto undoMove = store.moveTrack("local:legacy123456", 0, 2);
+    EXPECT(undoMove.has_value());
+    EXPECT_EQ(store.find("local:legacy123456")->at("tracks").at(0).at("id").get<std::string>(),
+              std::string("track-1"));
+    if (undoMove) EXPECT(store.reorderTracks("local:legacy123456", *undoMove));
+    EXPECT_EQ(store.find("local:legacy123456")->at("tracks").at(0).at("id").get<std::string>(),
+              std::string("track-3"));
     EXPECT(store.updateCover("local:legacy123456", "C:\\OmniTune\\playlist-covers\\mix.jpg", 640, 640));
 
     const auto created = store.create("New local list", {track("track-a", "A"), track("track-b", "B")});

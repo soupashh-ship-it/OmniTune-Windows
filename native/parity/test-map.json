@@ -186,7 +186,7 @@
     },
     {
       "ctest": "ui_shell_test (Local Playlists editor)",
-      "asserts": "the Library Playlists button opens the shared local playlist collection; route aliases and routeName work; the list scrolls with the shell spring surface; creation, name/description text entry, Tab-to-save and Enter activation, add-current-track, local row playback, per-row reorder and remove, Undo Remove/Ctrl+Z, read-only create behavior, and eligible Choose JPEG/Remove Cover actions dispatch the expected requests",
+      "asserts": "the Library Playlists button opens the shared local playlist collection; route aliases and routeName work; the list scrolls with the shell spring surface; creation, name/description text entry, Tab-to-save and Enter activation, add-current-track, local row playback, per-row up/down reorder, pointer drag reorder with a visible drag card, remove, Undo/Ctrl+Z for the last remove or reorder, read-only create behavior, and eligible Choose JPEG/Remove Cover actions dispatch the expected requests",
       "phase": "2",
       "status": "implemented"
     },
