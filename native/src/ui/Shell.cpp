@@ -97,7 +97,8 @@ void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
     float y = kTitleBarHeight + 26.0f;
     for (const auto& item : kNav) {
         const bool active = item.route == s.route ||
-                            (item.route == Route::Library && s.route == Route::LikedSongs);
+                            (item.route == Route::Library &&
+                             (s.route == Route::LikedSongs || s.route == Route::Playlists));
         const Rect row{14, y, kSidebarWidth - 14, y + 40};
         if (active) {
             r.fillRect(row, s.theme.accent.withAlpha(0.10f), 10.0f);
@@ -200,6 +201,10 @@ Rect libraryLikedButtonRect(const Rect& content) {
     return {content.right - 330.0f, content.top + 128.0f, content.right - 178.0f, content.top + 170.0f};
 }
 
+Rect libraryPlaylistsButtonRect(const Rect& content) {
+    return {content.right - 494.0f, content.top + 128.0f, content.right - 342.0f, content.top + 170.0f};
+}
+
 Rect likedSongsBackRect(const Rect& content) {
     return {content.right - 166.0f, content.top + 80.0f, content.right - 14.0f, content.top + 118.0f};
 }
@@ -207,6 +212,60 @@ Rect likedSongsBackRect(const Rect& content) {
 Rect likedTrackRowRect(const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
     const float top = content.top + 136.0f + static_cast<float>(rowIndex) * 66.0f - scrollOffset;
     return {content.left, top, content.right, top + 58.0f};
+}
+
+Rect playlistsBackRect(const Rect& content) {
+    return {content.right - 166.0f, content.top + 26.0f, content.right - 14.0f, content.top + 64.0f};
+}
+
+Rect playlistCreateRect(const Rect& content) {
+    return {content.right - 166.0f, content.top + 80.0f, content.right - 14.0f, content.top + 120.0f};
+}
+
+Rect playlistListRowRect(const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
+    const float top = content.top + 136.0f + static_cast<float>(rowIndex) * 74.0f - scrollOffset;
+    return {content.left, top, content.right, top + 66.0f};
+}
+
+Rect playlistNameRect(const Rect& content) {
+    return {content.left, content.top + 80.0f, content.right - 178.0f, content.top + 122.0f};
+}
+
+Rect playlistSaveRect(const Rect& content) {
+    return {content.right - 166.0f, content.top + 80.0f, content.right - 14.0f, content.top + 122.0f};
+}
+
+Rect playlistDescriptionRect(const Rect& content) {
+    return {content.left, content.top + 132.0f, content.right, content.top + 178.0f};
+}
+
+Rect playlistDeleteRect(const Rect& content) {
+    return {content.left, content.top + 190.0f, content.left + 132.0f, content.top + 230.0f};
+}
+
+Rect playlistAddCurrentRect(const Rect& content) {
+    return {content.left + 144.0f, content.top + 190.0f, content.left + 310.0f, content.top + 230.0f};
+}
+
+Rect playlistUndoRect(const Rect& content) {
+    return {content.left + 322.0f, content.top + 190.0f, content.left + 458.0f, content.top + 230.0f};
+}
+
+Rect playlistTrackRowRect(const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
+    const float top = content.top + 270.0f + static_cast<float>(rowIndex) * 62.0f - scrollOffset;
+    return {content.left, top, content.right, top + 54.0f};
+}
+
+Rect playlistTrackUpRect(const Rect& row) {
+    return {row.right - 175.0f, row.top + 8.0f, row.right - 131.0f, row.bottom - 8.0f};
+}
+
+Rect playlistTrackDownRect(const Rect& row) {
+    return {row.right - 124.0f, row.top + 8.0f, row.right - 80.0f, row.bottom - 8.0f};
+}
+
+Rect playlistTrackRemoveRect(const Rect& row) {
+    return {row.right - 72.0f, row.top + 8.0f, row.right - 10.0f, row.bottom - 8.0f};
 }
 
 void requestLikedPlayback(ShellState& state, std::size_t index) {
@@ -562,6 +621,18 @@ std::vector<CommandPaletteEntry> commandPaletteOptions(const ShellState& state) 
             if (score >= 0) addMatch(score, std::move(entry));
         }
     }
+    {
+        CommandPaletteEntry entry;
+        entry.kind = CommandPaletteEntryKind::Route;
+        entry.route = Route::Playlists;
+        entry.title = L"Open Playlists";
+        entry.detail = L"Edit local playlists";
+        if (query.empty()) addMatch(0, std::move(entry));
+        else {
+            const int score = fuzzyMatchScore(query, entry.title + L" " + entry.detail);
+            if (score >= 0) addMatch(score, std::move(entry));
+        }
+    }
     for (const auto& item : state.libraryHistory) {
         CommandPaletteEntry entry;
         entry.kind = CommandPaletteEntryKind::LibraryTrack;
@@ -878,6 +949,10 @@ enum class FocusTargetKind {
     SearchResult,
     LibraryTrack,
     LikedTrack,
+    PlaylistNameInput,
+    PlaylistDescriptionInput,
+    PlaylistRow,
+    PlaylistTrackRow,
     DownloadAction,
     ThemePreset,
     ThemeFont,
@@ -943,6 +1018,21 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             metrics.rowGap = 8.0f;
             metrics.itemCount = static_cast<int>(state.likedTracks.size());
             break;
+        case ScrollSurface::Playlists:
+            metrics.viewport = {content.left, content.top + 136.0f, content.right, content.bottom};
+            metrics.rowHeight = 66.0f;
+            metrics.rowGap = 8.0f;
+            metrics.itemCount = state.selectedPlaylistId.empty() ? static_cast<int>(state.localPlaylists.size()) : 0;
+            break;
+        case ScrollSurface::PlaylistTracks: {
+            metrics.viewport = {content.left, content.top + 270.0f, content.right, content.bottom};
+            metrics.rowHeight = 54.0f;
+            metrics.rowGap = 8.0f;
+            const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                               [&](const auto& item) { return item.id == state.selectedPlaylistId; });
+            metrics.itemCount = playlist == state.localPlaylists.end() ? 0 : static_cast<int>(playlist->tracks.size());
+            break;
+        }
         case ScrollSurface::Downloads:
             metrics.viewport = {content.left, content.top + kDownloadRowsTop, content.right, content.bottom};
             metrics.rowHeight = kDownloadRowHeight;
@@ -1008,11 +1098,13 @@ int firstVisibleDownload(const ShellState& state) {
     return visibleRows(state, ScrollSurface::Downloads).first;
 }
 
-ScrollSurface scrollSurfaceForRoute(Route route) {
+ScrollSurface scrollSurfaceForRoute(const ShellState& state, Route route) {
     switch (route) {
         case Route::Search: return ScrollSurface::Search;
         case Route::Library: return ScrollSurface::Library;
         case Route::LikedSongs: return ScrollSurface::LikedSongs;
+        case Route::Playlists:
+            return state.selectedPlaylistId.empty() ? ScrollSurface::Playlists : ScrollSurface::PlaylistTracks;
         case Route::Downloads: return ScrollSurface::Downloads;
         default: return ScrollSurface::Count;
     }
@@ -1085,6 +1177,7 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
                 targets.push_back({{content.left, top, content.right, top + 54.0f}, FocusTargetKind::LibraryTrack,
                                    static_cast<std::size_t>(rowIndex)});
             }
+            targets.push_back({libraryPlaylistsButtonRect(content), FocusTargetKind::Button});
             break;
         case Route::LikedSongs:
             targets.push_back({likedSongsBackRect(content), FocusTargetKind::Button});
@@ -1093,6 +1186,33 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
                                        content, static_cast<int>(rowIndex),
                                        state.scrolls[scrollIndex(ScrollSurface::LikedSongs)].offset),
                                    FocusTargetKind::LikedTrack, rowIndex});
+            }
+            break;
+        case Route::Playlists:
+            targets.push_back({playlistsBackRect(content), FocusTargetKind::Button});
+            if (state.selectedPlaylistId.empty()) {
+                targets.push_back({playlistCreateRect(content), FocusTargetKind::Button});
+                for (std::size_t rowIndex = 0; rowIndex < state.localPlaylists.size(); ++rowIndex)
+                    targets.push_back({playlistListRowRect(
+                                           content, static_cast<int>(rowIndex),
+                                           state.scrolls[scrollIndex(ScrollSurface::Playlists)].offset),
+                                       FocusTargetKind::PlaylistRow, rowIndex});
+            } else {
+                targets.push_back({playlistNameRect(content), FocusTargetKind::PlaylistNameInput});
+                targets.push_back({playlistSaveRect(content), FocusTargetKind::Button});
+                targets.push_back({playlistDescriptionRect(content), FocusTargetKind::PlaylistDescriptionInput});
+                targets.push_back({playlistDeleteRect(content), FocusTargetKind::Button});
+                targets.push_back({playlistAddCurrentRect(content), FocusTargetKind::Button});
+                targets.push_back({playlistUndoRect(content), FocusTargetKind::Button});
+                const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                                   [&](const auto& item) { return item.id == state.selectedPlaylistId; });
+                if (playlist != state.localPlaylists.end()) {
+                    for (std::size_t rowIndex = 0; rowIndex < playlist->tracks.size(); ++rowIndex)
+                        targets.push_back({playlistTrackRowRect(
+                                               content, static_cast<int>(rowIndex),
+                                               state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)].offset),
+                                           FocusTargetKind::PlaylistTrackRow, rowIndex});
+                }
             }
             break;
         case Route::Downloads: {
@@ -1191,6 +1311,8 @@ void revealFocusedScrollRow(ShellState& state, const FocusTarget& target) {
         case FocusTargetKind::SearchResult: surface = ScrollSurface::Search; break;
         case FocusTargetKind::LibraryTrack: surface = ScrollSurface::Library; break;
         case FocusTargetKind::LikedTrack: surface = ScrollSurface::LikedSongs; break;
+        case FocusTargetKind::PlaylistRow: surface = ScrollSurface::Playlists; break;
+        case FocusTargetKind::PlaylistTrackRow: surface = ScrollSurface::PlaylistTracks; break;
         case FocusTargetKind::DownloadAction: surface = ScrollSurface::Downloads; break;
         default: return;
     }
@@ -1214,6 +1336,8 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
         state.searchFocused = false;
         state.youtubeUrlFocused = false;
         state.autoEqSearchFocused = false;
+        state.playlistNameFocused = false;
+        state.playlistDescriptionFocused = false;
         return;
     }
     state.keyboardFocusActive = true;
@@ -1224,6 +1348,8 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
     state.searchFocused = kind == FocusTargetKind::SearchInput;
     state.youtubeUrlFocused = kind == FocusTargetKind::DownloadInput;
     state.autoEqSearchFocused = kind == FocusTargetKind::AutoEqSearchInput || kind == FocusTargetKind::AutoEqResult;
+    state.playlistNameFocused = kind == FocusTargetKind::PlaylistNameInput;
+    state.playlistDescriptionFocused = kind == FocusTargetKind::PlaylistDescriptionInput;
     if (kind != FocusTargetKind::NowPlayingSeek && kind != FocusTargetKind::PlayerSeek) {
         state.seekFocused = false;
         state.seekFocusedInPlayerBar = false;
@@ -1586,6 +1712,12 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
                {content.left, content.top + 84.0f, content.right, content.top + 112.0f}, 14.0f,
                s.theme.fgSecondary);
 
+    const Rect playlists = libraryPlaylistsButtonRect(content);
+    r.fillRect(playlists, s.theme.bgRaised, 8.0f);
+    r.strokeRect(playlists, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"Playlists · " + std::to_wstring(s.localPlaylists.size()),
+               {playlists.left + 4.0f, playlists.top + 10.0f, playlists.right - 4.0f, playlists.bottom - 7.0f},
+               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
     const Rect sort = librarySortButtonRect(content);
     r.fillRect(sort, s.theme.bgRaised, 8.0f);
     r.strokeRect(sort, s.theme.hairlineDefault, 1.0f, 8.0f);
@@ -1699,6 +1831,152 @@ void paintLikedSongs(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     }
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::LikedSongs);
+}
+
+void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    const auto selected = std::find_if(s.localPlaylists.begin(), s.localPlaylists.end(),
+                                       [&](const auto& item) { return item.id == s.selectedPlaylistId; });
+    const bool inDetails = !s.selectedPlaylistId.empty() && selected != s.localPlaylists.end();
+    if (!inDetails) {
+        r.drawText(L"Playlists", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(s.playlistStoreReady ? L"Your local playlists are shared with OmniTune v0.2.1."
+                                        : L"The playlist file could not be read. It is open in read-only mode.",
+                   {content.left, content.top + 84.0f, content.right, content.top + 112.0f}, 14.0f,
+                   s.playlistStoreReady ? s.theme.fgSecondary : kErrorColor);
+        const Rect back = playlistsBackRect(content);
+        r.fillRect(back, s.theme.bgRaised, 8.0f);
+        r.strokeRect(back, s.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(L"Back to Library", {back.left + 4.0f, back.top + 10.0f, back.right - 4.0f, back.bottom - 6.0f},
+                   11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+        const Rect create = playlistCreateRect(content);
+        r.fillRect(create, s.playlistStoreReady ? s.theme.accent : s.theme.bgBase, 8.0f);
+        r.drawText(L"Create Playlist", {create.left + 4.0f, create.top + 10.0f, create.right - 4.0f,
+                                            create.bottom - 6.0f},
+                   11.5f, s.playlistStoreReady ? s.theme.bgBase : s.theme.fgTertiary, TextAlign::Center, true);
+        if (s.localPlaylists.empty()) {
+            const Rect empty{content.left, content.top + 142.0f, content.right, content.top + 268.0f};
+            r.fillRect(empty, s.theme.bgRaised, 12.0f);
+            r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
+            r.drawText(L"No local playlists yet", {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f,
+                                                        empty.top + 52.0f}, 16.0f, s.theme.fgPrimary,
+                       TextAlign::Left, true);
+            r.drawText(L"Create one to collect local tracks and edit its order.",
+                       {empty.left + 20.0f, empty.top + 58.0f, empty.right - 20.0f, empty.top + 88.0f}, 13.0f,
+                       s.theme.fgSecondary);
+        } else {
+            const VisibleRows range = visibleRows(s, ScrollSurface::Playlists);
+            const float offset = s.scrolls[scrollIndex(ScrollSurface::Playlists)].offset;
+            const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Playlists);
+            r.pushClip(metrics.viewport);
+            for (int i = range.first; i < range.first + range.count; ++i) {
+                const Rect row = playlistListRowRect(content, i, offset);
+                const auto& playlist = s.localPlaylists[static_cast<std::size_t>(i)];
+                r.fillRect(row, s.theme.bgRaised, 9.0f);
+                r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 9.0f);
+                r.drawText(playlist.name, {row.left + 16.0f, row.top + 9.0f, row.right - 20.0f, row.top + 32.0f},
+                           14.0f, s.theme.fgPrimary, TextAlign::Left, true);
+                const std::wstring detail = playlist.description.empty()
+                                                ? std::to_wstring(playlist.tracks.size()) + L" tracks"
+                                                : playlist.description + L"  ·  " +
+                                                      std::to_wstring(playlist.tracks.size()) + L" tracks";
+                r.drawText(detail, {row.left + 16.0f, row.top + 35.0f, row.right - 20.0f, row.bottom - 7.0f},
+                           11.5f, s.theme.fgTertiary);
+            }
+            r.popClip();
+            paintScrollBar(r, s, ScrollSurface::Playlists);
+        }
+        if (!s.playlistStatus.empty())
+            r.drawText(s.playlistStatus, {content.left, content.bottom - 28.0f, content.right - 18.0f,
+                                              content.bottom - 8.0f},
+                       11.0f, s.playlistStoreReady ? s.theme.fgTertiary : kErrorColor);
+        return;
+    }
+
+    r.drawText(L"Playlist", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect back = playlistsBackRect(content);
+    r.fillRect(back, s.theme.bgRaised, 8.0f);
+    r.strokeRect(back, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"All Playlists", {back.left + 4.0f, back.top + 10.0f, back.right - 4.0f, back.bottom - 6.0f},
+               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+
+    const Rect name = playlistNameRect(content);
+    r.fillRect(name, s.theme.bgRaised, 8.0f);
+    r.strokeRect(name, s.playlistNameFocused ? s.theme.accent : s.theme.hairlineDefault,
+                 s.playlistNameFocused ? 1.5f : 1.0f, 8.0f);
+    r.drawText(s.playlistNameInput.empty() ? L"Playlist name" : s.playlistNameInput,
+               {name.left + 12.0f, name.top + 10.0f, name.right - 12.0f, name.bottom - 8.0f}, 13.0f,
+               s.playlistNameInput.empty() ? s.theme.fgTertiary : s.theme.fgPrimary,
+               TextAlign::Left, !s.playlistNameInput.empty());
+    const Rect save = playlistSaveRect(content);
+    r.fillRect(save, s.playlistStoreReady ? s.theme.accent : s.theme.bgBase, 8.0f);
+    r.drawText(L"Save Details", {save.left + 4.0f, save.top + 10.0f, save.right - 4.0f, save.bottom - 6.0f},
+               11.5f, s.playlistStoreReady ? s.theme.bgBase : s.theme.fgTertiary, TextAlign::Center, true);
+
+    const Rect description = playlistDescriptionRect(content);
+    r.fillRect(description, s.theme.bgRaised, 8.0f);
+    r.strokeRect(description, s.playlistDescriptionFocused ? s.theme.accent : s.theme.hairlineDefault,
+                 s.playlistDescriptionFocused ? 1.5f : 1.0f, 8.0f);
+    r.drawText(s.playlistDescriptionInput.empty() ? L"Description (optional)" : s.playlistDescriptionInput,
+               {description.left + 12.0f, description.top + 12.0f, description.right - 12.0f,
+                description.bottom - 8.0f}, 12.0f,
+               s.playlistDescriptionInput.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+
+    const Rect remove = playlistDeleteRect(content);
+    r.fillRect(remove, s.theme.bgRaised, 8.0f);
+    r.drawText(L"Delete Playlist", {remove.left + 4.0f, remove.top + 10.0f, remove.right - 4.0f,
+                                    remove.bottom - 6.0f}, 11.0f, kErrorColor, TextAlign::Center, true);
+    const Rect add = playlistAddCurrentRect(content);
+    r.fillRect(add, s.playbackActive && s.playlistStoreReady ? s.theme.accent : s.theme.bgRaised, 8.0f);
+    r.drawText(L"Add Current Track", {add.left + 4.0f, add.top + 10.0f, add.right - 4.0f, add.bottom - 6.0f},
+               11.0f, s.playbackActive && s.playlistStoreReady ? s.theme.bgBase : s.theme.fgTertiary,
+               TextAlign::Center, true);
+    const Rect undo = playlistUndoRect(content);
+    r.fillRect(undo, s.playlistUndoAvailable ? s.theme.bgRaised : s.theme.bgBase, 8.0f);
+    r.drawText(L"Undo Remove", {undo.left + 4.0f, undo.top + 10.0f, undo.right - 4.0f, undo.bottom - 6.0f},
+               11.0f, s.playlistUndoAvailable ? s.theme.fgSecondary : s.theme.fgTertiary,
+               TextAlign::Center, true);
+
+    r.drawText(std::to_wstring(selected->tracks.size()) + L" tracks",
+               {content.left, content.top + 238.0f, content.right, content.top + 262.0f}, 12.0f,
+               s.theme.fgSecondary);
+    if (selected->tracks.empty()) {
+        r.drawText(L"Add the playing local track to start this playlist.",
+                   {content.left, content.top + 284.0f, content.right, content.top + 316.0f}, 13.0f,
+                   s.theme.fgTertiary);
+    } else {
+        const VisibleRows range = visibleRows(s, ScrollSurface::PlaylistTracks);
+        const float offset = s.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)].offset;
+        const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::PlaylistTracks);
+        r.pushClip(metrics.viewport);
+        for (int i = range.first; i < range.first + range.count; ++i) {
+            const Rect row = playlistTrackRowRect(content, i, offset);
+            const auto& track = selected->tracks[static_cast<std::size_t>(i)];
+            r.fillRect(row, s.theme.bgRaised, 9.0f);
+            const bool active = s.selectedPlaylistTrack == static_cast<std::size_t>(i);
+            r.strokeRect(row, active ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
+                         active ? 1.5f : 1.0f, 9.0f);
+            r.drawText(track.title, {row.left + 14.0f, row.top + 6.0f, row.right - 188.0f, row.top + 27.0f},
+                       12.5f, s.theme.fgPrimary, TextAlign::Left, true);
+            r.drawText(track.artist + (track.album.empty() ? L"" : L"  ·  " + track.album),
+                       {row.left + 14.0f, row.top + 29.0f, row.right - 188.0f, row.bottom - 5.0f},
+                       10.5f, s.theme.fgTertiary);
+            for (const auto& [rect, label] : std::array<std::pair<Rect, const wchar_t*>, 3>{{
+                     {playlistTrackUpRect(row), L"↑"}, {playlistTrackDownRect(row), L"↓"},
+                     {playlistTrackRemoveRect(row), L"Remove"}}}) {
+                r.fillRect(rect, s.theme.bgElevated, 6.0f);
+                r.drawText(label, {rect.left + 2.0f, rect.top + 4.0f, rect.right - 2.0f, rect.bottom - 3.0f},
+                           10.5f, label[0] == L'R' ? kErrorColor : s.theme.fgSecondary, TextAlign::Center, true);
+            }
+        }
+        r.popClip();
+        paintScrollBar(r, s, ScrollSurface::PlaylistTracks);
+    }
+    if (!s.playlistStatus.empty())
+        r.drawText(s.playlistStatus, {content.left, content.bottom - 22.0f, content.right - 18.0f,
+                                          content.bottom - 6.0f},
+                   10.5f, s.playlistStoreReady ? s.theme.fgTertiary : kErrorColor);
 }
 
 void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -2349,6 +2627,7 @@ Route routeFromName(std::string_view name, bool* recognized) {
     if (name == "search") return Route::Search;
     if (name == "library") return Route::Library;
     if (name == "liked" || name == "liked-songs") return Route::LikedSongs;
+    if (name == "playlists" || name == "playlist") return Route::Playlists;
     if (name == "downloads" || name == "download") return Route::Downloads;
     if (name == "settings") return Route::Settings;
     if (name == "nowplaying" || name == "now-playing") return Route::NowPlaying;
@@ -2364,6 +2643,7 @@ std::string_view routeName(Route route) {
         case Route::Search: return "search";
         case Route::Library: return "library";
         case Route::LikedSongs: return "liked-songs";
+        case Route::Playlists: return "playlists";
         case Route::Downloads: return "downloads";
         case Route::Settings: return "settings";
         case Route::NowPlaying: return "now-playing";
@@ -2463,6 +2743,55 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 return true;
             }
             return false;
+        }
+        if (state.route == Route::Playlists) {
+            if (input.key == ShellKey::Tab && (state.playlistNameFocused || state.playlistDescriptionFocused)) {
+                const auto targets = keyboardFocusTargets(state);
+                const FocusTargetKind current = state.playlistNameFocused ? FocusTargetKind::PlaylistNameInput
+                                                                          : FocusTargetKind::PlaylistDescriptionInput;
+                const auto found = std::find_if(targets.begin(), targets.end(), [current](const FocusTarget& target) {
+                    return target.kind == current;
+                });
+                if (found == targets.end()) return false;
+                const int currentIndex = static_cast<int>(found - targets.begin());
+                const int nextIndex = (currentIndex + (input.shiftPressed ? static_cast<int>(targets.size()) - 1 : 1)) %
+                                      static_cast<int>(targets.size());
+                applyKeyboardFocus(state, targets, nextIndex);
+                return true;
+            }
+            if (input.key == ShellKey::Enter && state.playlistNameFocused) {
+                state.playlistNameFocused = false;
+                state.playlistDescriptionFocused = true;
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
+                return true;
+            }
+            if (input.key == ShellKey::Enter && state.playlistDescriptionFocused) {
+                state.playlistDescriptionFocused = false;
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
+                state.requestSavePlaylistDetails = true;
+                return true;
+            }
+            if (input.key == ShellKey::Escape && (state.playlistNameFocused || state.playlistDescriptionFocused)) {
+                state.playlistNameFocused = false;
+                state.playlistDescriptionFocused = false;
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
+                return true;
+            }
+            if (input.key == ShellKey::Escape && !state.selectedPlaylistId.empty()) {
+                state.selectedPlaylistId.clear();
+                state.playlistNameFocused = false;
+                state.playlistDescriptionFocused = false;
+                state.scrolls[scrollIndex(ScrollSurface::Playlists)] = {};
+                return true;
+            }
+            if (input.key == ShellKey::Undo && input.controlPressed && state.playlistUndoAvailable &&
+                !state.selectedPlaylistId.empty()) {
+                state.requestUndoPlaylistEdit = true;
+                return true;
+            }
         }
         if (input.key == ShellKey::Like && input.controlPressed && state.playbackActive) {
             state.requestToggleLike = true;
@@ -2756,6 +3085,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 } else if (input.key == ShellKey::Enter &&
                            (target.kind == FocusTargetKind::Button || target.kind == FocusTargetKind::SearchResult ||
                             target.kind == FocusTargetKind::DownloadAction || target.kind == FocusTargetKind::LikedTrack ||
+                            target.kind == FocusTargetKind::PlaylistRow ||
+                            target.kind == FocusTargetKind::PlaylistTrackRow ||
                             target.kind == FocusTargetKind::LyricsLine || target.kind == FocusTargetKind::ThemePreset ||
                             target.kind == FocusTargetKind::ThemeFont || target.kind == FocusTargetKind::ThemeGrain)) {
                     state.keyboardFocusActive = false;
@@ -2941,6 +3272,19 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             return false;
         }
+        if (state.route == Route::Playlists && (state.playlistNameFocused || state.playlistDescriptionFocused)) {
+            std::wstring& entry = state.playlistNameFocused ? state.playlistNameInput : state.playlistDescriptionInput;
+            const std::size_t limit = state.playlistNameFocused ? 120 : 500;
+            if (input.character == L'\b') {
+                if (!entry.empty()) entry.pop_back();
+                return true;
+            }
+            if (input.character >= L' ' && input.character != 0x7f && entry.size() < limit) {
+                entry.push_back(input.character);
+                return true;
+            }
+            return false;
+        }
         if (state.route == Route::Equalizer && state.autoEqSearchFocused) {
             if (input.character == L'\b') {
                 if (!state.autoEqSearchQuery.empty()) state.autoEqSearchQuery.pop_back();
@@ -3001,7 +3345,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
 
     if (input.kind == ShellInputKind::Wheel) {
-        const ScrollSurface surface = scrollSurfaceForRoute(state.route);
+        const ScrollSurface surface = scrollSurfaceForRoute(state, state.route);
         if (surface == ScrollSurface::Count) return false;
         const ScrollMetrics metrics = scrollMetrics(state, surface);
         if (!metrics.scrollable() || !metrics.viewport.contains(input.x, input.y) || input.wheelDelta == 0)
@@ -3056,7 +3400,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 return true;
             }
         }
-        const ScrollSurface surface = scrollSurfaceForRoute(state.route);
+        const ScrollSurface surface = scrollSurfaceForRoute(state, state.route);
         if (surface == ScrollSurface::Count) return false;
         const ScrollMetrics metrics = scrollMetrics(state, surface);
         if (!metrics.scrollable() || !metrics.hitBounds.contains(input.x, input.y)) return false;
@@ -3084,6 +3428,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
 
     state.keyboardFocusActive = false;
     state.keyboardFocusIndex = -1;
+    state.playlistNameFocused = false;
+    state.playlistDescriptionFocused = false;
     const Rect content{kContentLeft, kTitleBarHeight + 8.0f, static_cast<float>(state.windowWidth) - 32.0f,
                        static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
     const bool nowPlayingSeekHit = state.route == Route::NowPlaying && state.playbackActive &&
@@ -3222,6 +3568,13 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
     if (state.route == Route::Library) {
+        if (libraryPlaylistsButtonRect(content).contains(input.x, input.y)) {
+            state.route = Route::Playlists;
+            state.selectedPlaylistId.clear();
+            state.playlistStatus.clear();
+            state.scrolls[scrollIndex(ScrollSurface::Playlists)] = {};
+            return true;
+        }
         if (libraryLikedButtonRect(content).contains(input.x, input.y)) {
             state.route = Route::LikedSongs;
             state.libraryHighlightTrack.clear();
@@ -3245,6 +3598,107 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             if (!likedTrackRowRect(content, index, scrollOffset).contains(input.x, input.y)) continue;
             requestLikedPlayback(state, static_cast<std::size_t>(index));
             return true;
+        }
+    }
+    if (state.route == Route::Playlists) {
+        if (playlistsBackRect(content).contains(input.x, input.y)) {
+            state.playlistNameFocused = false;
+            state.playlistDescriptionFocused = false;
+            if (!state.selectedPlaylistId.empty()) {
+                state.selectedPlaylistId.clear();
+                state.scrolls[scrollIndex(ScrollSurface::Playlists)] = {};
+            } else {
+                state.route = Route::Library;
+            }
+            return true;
+        }
+        if (state.selectedPlaylistId.empty()) {
+            if (playlistCreateRect(content).contains(input.x, input.y)) {
+                if (!state.playlistStoreReady) {
+                    state.playlistStatus = L"Playlist storage is read-only.";
+                } else {
+                    state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
+                    state.playlistDescriptionInput.clear();
+                    state.requestCreatePlaylist = true;
+                }
+                return true;
+            }
+            const VisibleRows range = visibleRows(state, ScrollSurface::Playlists);
+            const float offset = state.scrolls[scrollIndex(ScrollSurface::Playlists)].offset;
+            for (int i = range.first; i < range.first + range.count; ++i) {
+                if (!playlistListRowRect(content, i, offset).contains(input.x, input.y)) continue;
+                const auto& playlist = state.localPlaylists[static_cast<std::size_t>(i)];
+                state.selectedPlaylistId = playlist.id;
+                state.playlistNameInput = playlist.name;
+                state.playlistDescriptionInput = playlist.description;
+                state.selectedPlaylistTrack = 0;
+                state.playlistStatus.clear();
+                state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)] = {};
+                return true;
+            }
+        } else {
+            if (playlistNameRect(content).contains(input.x, input.y)) {
+                state.playlistNameFocused = true;
+                state.playlistDescriptionFocused = false;
+                return true;
+            }
+            if (playlistDescriptionRect(content).contains(input.x, input.y)) {
+                state.playlistNameFocused = false;
+                state.playlistDescriptionFocused = true;
+                return true;
+            }
+            if (playlistSaveRect(content).contains(input.x, input.y)) {
+                state.playlistNameFocused = false;
+                state.playlistDescriptionFocused = false;
+                if (state.playlistStoreReady) state.requestSavePlaylistDetails = true;
+                else state.playlistStatus = L"Playlist storage is read-only.";
+                return true;
+            }
+            if (playlistDeleteRect(content).contains(input.x, input.y)) {
+                if (state.playlistStoreReady) state.requestDeletePlaylist = true;
+                else state.playlistStatus = L"Playlist storage is read-only.";
+                return true;
+            }
+            if (playlistAddCurrentRect(content).contains(input.x, input.y)) {
+                if (!state.playbackActive) state.playlistStatus = L"Start a local track before adding it.";
+                else if (state.playlistStoreReady) state.requestAddCurrentTrackToPlaylist = true;
+                else state.playlistStatus = L"Playlist storage is read-only.";
+                return true;
+            }
+            if (playlistUndoRect(content).contains(input.x, input.y)) {
+                if (state.playlistUndoAvailable && state.playlistStoreReady) state.requestUndoPlaylistEdit = true;
+                return true;
+            }
+            const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                               [&](const auto& item) { return item.id == state.selectedPlaylistId; });
+            if (playlist != state.localPlaylists.end()) {
+                const VisibleRows range = visibleRows(state, ScrollSurface::PlaylistTracks);
+                const float offset = state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)].offset;
+                for (int i = range.first; i < range.first + range.count; ++i) {
+                    const Rect row = playlistTrackRowRect(content, i, offset);
+                    if (!row.contains(input.x, input.y)) continue;
+                    const std::size_t index = static_cast<std::size_t>(i);
+                    state.selectedPlaylistTrack = index;
+                    if (playlistTrackUpRect(row).contains(input.x, input.y)) {
+                        if (state.playlistStoreReady && index > 0) state.requestMovePlaylistTrackUp = true;
+                    } else if (playlistTrackDownRect(row).contains(input.x, input.y)) {
+                        if (state.playlistStoreReady && index + 1 < playlist->tracks.size())
+                            state.requestMovePlaylistTrackDown = true;
+                    } else if (playlistTrackRemoveRect(row).contains(input.x, input.y)) {
+                        if (state.playlistStoreReady) state.requestRemovePlaylistTrack = true;
+                    } else {
+                        const auto& track = playlist->tracks[index];
+                        if (track.localPath.empty()) state.playlistStatus = L"This playlist entry has no local audio file.";
+                        else {
+                            state.requestPlaybackPath = track.localPath;
+                            state.requestPlaybackTitle = track.title;
+                            state.requestPlaybackArtist = track.artist;
+                            state.requestPlaybackDurationMs = track.durationMs;
+                        }
+                    }
+                    return true;
+                }
+            }
         }
     }
     if (state.route == Route::ThemeStudio) {
@@ -3501,6 +3955,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
         case Route::Search: paintSearch(r, state, content); break;
         case Route::Library: paintLibrary(r, state, content); break;
         case Route::LikedSongs: paintLikedSongs(r, state, content); break;
+        case Route::Playlists: paintPlaylists(r, state, content); break;
         case Route::Downloads: paintDownloads(r, state, content); break;
         case Route::Settings:
             paintSettings(r, state, content);

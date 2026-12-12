@@ -18,6 +18,7 @@
 #include "core/AppPaths.h"
 #include "core/CrashHandler.h"
 #include "core/HistoryStore.h"
+#include "core/LocalPlaylistStore.h"
 #include "core/LikedTracksStore.h"
 #include "core/I18n.h"
 #include "core/Log.h"
@@ -75,7 +76,7 @@ int printUsage() {
         "  --dump-paths              print every resolved data path and exit\n"
         "  --dump-parity <dir>       write settings/shortcuts/locales JSON for the parity checker\n"
         "  --test-stream             run the headless core + audio + network diagnostic and exit\n"
-        "  --home | --route <name>   open a route (home, search, library, liked-songs, downloads, settings, now-playing, equalizer, theme-studio, sync-studio)\n"
+        "  --home | --route <name>   open a route (home, search, library, liked-songs, playlists, downloads, settings, now-playing, equalizer, theme-studio, sync-studio)\n"
         "  --screenshot <dir>        render one frame to <dir>/<route>.png and exit (isolated with OMNITUNE_DATA_DIR)\n"
         "  --perf                    open the window, settle, print cold-start/RAM numbers and exit\n"
         "  --help                    this text\n");
@@ -500,6 +501,54 @@ bool refreshLikedTrackRows(ot::ui::ShellState& state, const ot::core::LikedTrack
     return true;
 }
 
+bool refreshLocalPlaylistRows(ot::ui::ShellState& state, const ot::core::LocalPlaylistStore& store) {
+    using Json = nlohmann::json;
+    std::vector<ot::ui::LocalPlaylistRowState> rows;
+    rows.reserve(store.playlists().size());
+    const auto stringField = [](const Json& value, const char* key) {
+        const auto field = value.find(key);
+        return field != value.end() && field->is_string() ? field->get<std::string>() : std::string{};
+    };
+    for (const Json& playlist : store.playlists()) {
+        ot::ui::LocalPlaylistRowState row;
+        row.id = stringField(playlist, "id");
+        row.name = ot::core::toWide(stringField(playlist, "name"));
+        row.description = ot::core::toWide(stringField(playlist, "description"));
+        const auto tracks = playlist.find("tracks");
+        if (tracks != playlist.end() && tracks->is_array()) {
+            row.tracks.reserve(tracks->size());
+            for (const Json& track : *tracks) {
+                if (!track.is_object()) continue;
+                ot::ui::PlaylistTrackRowState item;
+                item.id = stringField(track, "id");
+                item.title = ot::core::toWide(stringField(track, "name"));
+                item.localPath = ot::core::toWide(stringField(track, "localPath"));
+                const auto duration = track.find("durationMs");
+                if (duration != track.end() && duration->is_number_integer())
+                    item.durationMs = duration->get<int64_t>();
+                const auto artists = track.find("artists");
+                if (artists != track.end() && artists->is_array()) {
+                    for (const Json& artist : *artists) {
+                        if (!artist.is_object()) continue;
+                        const std::string name = stringField(artist, "name");
+                        if (name.empty()) continue;
+                        if (!item.artist.empty()) item.artist += L", ";
+                        item.artist += ot::core::toWide(name);
+                    }
+                }
+                const auto album = track.find("album");
+                if (album != track.end() && album->is_object())
+                    item.album = ot::core::toWide(stringField(*album, "name"));
+                row.tracks.push_back(std::move(item));
+            }
+        }
+        rows.push_back(std::move(row));
+    }
+    if (rows == state.localPlaylists) return false;
+    state.localPlaylists = std::move(rows);
+    return true;
+}
+
 void loadLyricsForTrack(ot::ui::ShellState& state, const std::string& trackPath) {
     if (state.lyricsDirty && !state.lyricsPath.empty()) {
         if (ot::lyrics::writeLrcFile(fs::path(state.lyricsPath), state.lyricsDocument,
@@ -733,6 +782,13 @@ int runApp(const LaunchOptions& options) {
     ot::core::LikedTracksStore likedTracks;
     likedTracks.load(appPaths.likedTracks);
     refreshLikedTrackRows(state, likedTracks);
+    ot::core::LocalPlaylistStore localPlaylists;
+    state.playlistStoreReady = localPlaylists.load(appPaths.playlists / L"local_playlists.json");
+    refreshLocalPlaylistRows(state, localPlaylists);
+    std::string removedPlaylistId;
+    std::vector<ot::core::RemovedPlaylistTrack> removedPlaylistTracks;
+    if (!state.playlistStoreReady)
+        state.playlistStatus = L"The playlist file could not be read. It is open in read-only mode.";
     ot::core::HistoryStore history;
     history.load(appPaths.history);
     std::vector<ot::core::HistoryEntry> recentHistory = history.entries();
@@ -1461,6 +1517,151 @@ int runApp(const LaunchOptions& options) {
             playback->seekMs(state.requestSeekMs);
             state.requestSeekMs = -1;
             handled = refreshPlaybackState(state, *playback, likedTracks) || handled;
+        }
+        if (state.requestCreatePlaylist) {
+            state.requestCreatePlaylist = false;
+            const std::string name = ot::core::toUtf8(state.playlistNameInput);
+            if (const auto id = localPlaylists.create(name)) {
+                state.selectedPlaylistId = *id;
+                state.route = ot::ui::Route::Playlists;
+                state.playlistStatus = L"Playlist created.";
+                state.playlistNameFocused = false;
+                refreshLocalPlaylistRows(state, localPlaylists);
+            } else {
+                state.playlistStatus = L"The playlist could not be saved.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.playlistStatus, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestSavePlaylistDetails) {
+            state.requestSavePlaylistDetails = false;
+            if (localPlaylists.updateDetails(state.selectedPlaylistId, ot::core::toUtf8(state.playlistNameInput),
+                                             ot::core::toUtf8(state.playlistDescriptionInput))) {
+                state.playlistStatus = L"Playlist details saved.";
+                refreshLocalPlaylistRows(state, localPlaylists);
+                const auto saved = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                                [&](const auto& item) { return item.id == state.selectedPlaylistId; });
+                if (saved != state.localPlaylists.end()) {
+                    state.playlistNameInput = saved->name;
+                    state.playlistDescriptionInput = saved->description;
+                }
+            } else {
+                state.playlistStatus = L"Playlist details could not be saved.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.playlistStatus, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestDeletePlaylist) {
+            state.requestDeletePlaylist = false;
+            const std::string deletedId = state.selectedPlaylistId;
+            if (localPlaylists.deletePlaylist(deletedId)) {
+                state.selectedPlaylistId.clear();
+                state.playlistNameInput.clear();
+                state.playlistDescriptionInput.clear();
+                state.playlistStatus = L"Playlist deleted.";
+                state.playlistUndoAvailable = false;
+                removedPlaylistTracks.clear();
+                removedPlaylistId.clear();
+                refreshLocalPlaylistRows(state, localPlaylists);
+            } else {
+                state.playlistStatus = L"Playlist could not be deleted.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.playlistStatus, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestAddCurrentTrackToPlaylist) {
+            state.requestAddCurrentTrackToPlaylist = false;
+            if (playback && state.playbackActive) {
+                const auto snapshot = playback->snapshot();
+                const std::string artist = snapshot.artist.empty() ? "Unknown Artist" : snapshot.artist;
+                const std::string trackId = state.currentTrackId.empty()
+                                                ? ot::core::localTrackId(snapshot.file)
+                                                : state.currentTrackId;
+                const std::string localPath = ot::core::toUtf8(snapshot.file.wstring());
+                nlohmann::json track = {
+                    {"id", trackId}, {"videoId", ""}, {"name", snapshot.title},
+                    {"artists", nlohmann::json::array({{{"id", ""}, {"name", artist}}})},
+                    {"album", {{"id", ""}, {"name", "Local Files"}, {"images", nlohmann::json::array()}}},
+                    {"durationMs", snapshot.durationMs}, {"explicitContent", false}, {"playable", true},
+                    {"addedAt", ot::core::nowUnixSeconds()}, {"trackNumber", 0}, {"discNumber", 0},
+                    {"year", 0}, {"albumArtist", ""}, {"listenCount", 0}, {"uid", ""},
+                    {"recommended", false}, {"queued", false}, {"localPath", localPath},
+                    {"bpm", nullptr}, {"musicalKey", nullptr}, {"camelotKey", nullptr}, {"energy", nullptr},
+                    {"replayGainDb", nullptr}, {"replayGainPeak", nullptr}, {"genres", nlohmann::json::array()},
+                    {"isAiArtist", false}, {"isPodcast", false}, {"isRadio", false},
+                    {"podcastFeedUrl", nullptr}, {"streamUrl", nullptr}, {"addedBy", ""}
+                };
+                if (localPlaylists.addTracks(state.selectedPlaylistId, {track})) {
+                    state.playlistStatus = L"Added the current track.";
+                    refreshLocalPlaylistRows(state, localPlaylists);
+                } else {
+                    state.playlistStatus = L"The current track could not be added.";
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.playlistStatus, ot::core::nowUnixMs());
+                }
+            }
+            handled = true;
+        }
+        if (state.requestRemovePlaylistTrack || state.requestMovePlaylistTrackUp ||
+            state.requestMovePlaylistTrackDown) {
+            const bool remove = state.requestRemovePlaylistTrack;
+            const bool moveUp = state.requestMovePlaylistTrackUp;
+            state.requestRemovePlaylistTrack = false;
+            state.requestMovePlaylistTrackUp = false;
+            state.requestMovePlaylistTrackDown = false;
+            const nlohmann::json* playlist = localPlaylists.find(state.selectedPlaylistId);
+            std::size_t trackCount = 0;
+            if (playlist && playlist->is_object()) {
+                const auto tracks = playlist->find("tracks");
+                if (tracks != playlist->end() && tracks->is_array()) trackCount = tracks->size();
+            }
+            if (remove) {
+                const std::size_t oldCount = trackCount;
+                removedPlaylistTracks = localPlaylists.removeTracks(
+                    state.selectedPlaylistId, {state.selectedPlaylistTrack});
+                if (!removedPlaylistTracks.empty()) {
+                    removedPlaylistId = state.selectedPlaylistId;
+                    state.playlistUndoAvailable = true;
+                    const std::size_t newCount = oldCount > 0 ? oldCount - 1 : 0;
+                    state.selectedPlaylistTrack = newCount == 0 ? 0
+                        : std::min(state.selectedPlaylistTrack, newCount - 1);
+                    state.playlistStatus = L"Track removed. Use Undo Remove or Ctrl+Z to restore it.";
+                    refreshLocalPlaylistRows(state, localPlaylists);
+                } else {
+                    state.playlistStatus = L"Track could not be removed.";
+                }
+            } else if (state.selectedPlaylistTrack < trackCount) {
+                std::vector<std::size_t> order(trackCount);
+                for (std::size_t index = 0; index < order.size(); ++index) order[index] = index;
+                const std::size_t other = moveUp
+                                              ? (state.selectedPlaylistTrack > 0 ? state.selectedPlaylistTrack - 1
+                                                                                 : state.selectedPlaylistTrack)
+                                              : state.selectedPlaylistTrack + 1;
+                if ((moveUp && state.selectedPlaylistTrack > 0) || (!moveUp && other < order.size())) {
+                    std::swap(order[state.selectedPlaylistTrack], order[other]);
+                    if (localPlaylists.reorderTracks(state.selectedPlaylistId, order)) {
+                        state.selectedPlaylistTrack = other;
+                        state.playlistStatus = L"Playlist order saved.";
+                        refreshLocalPlaylistRows(state, localPlaylists);
+                    } else {
+                        state.playlistStatus = L"Playlist order could not be saved.";
+                    }
+                }
+            }
+            handled = true;
+        }
+        if (state.requestUndoPlaylistEdit) {
+            state.requestUndoPlaylistEdit = false;
+            if (state.playlistUndoAvailable && removedPlaylistId == state.selectedPlaylistId &&
+                localPlaylists.reinsertTracks(state.selectedPlaylistId, removedPlaylistTracks)) {
+                state.playlistUndoAvailable = false;
+                removedPlaylistTracks.clear();
+                removedPlaylistId.clear();
+                state.playlistStatus = L"Removed track restored.";
+                refreshLocalPlaylistRows(state, localPlaylists);
+            } else {
+                state.playlistStatus = L"There is no removed track to restore here.";
+            }
+            handled = true;
         }
         if (state.requestLyricsSave) {
             state.requestLyricsSave = false;

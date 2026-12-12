@@ -130,7 +130,10 @@ std::optional<std::string> LocalPlaylistStore::create(std::string name, const st
         {"folderId", nullptr}, {"continuationToken", ""}, {"continuationInUrl", true}, {"tracks", tracks}
     };
     _playlists.insert(_playlists.begin(), std::move(playlist));
-    if (!save()) return std::nullopt;
+    if (!save()) {
+        _playlists.erase(_playlists.begin());
+        return std::nullopt;
+    }
     return id;
 }
 
@@ -138,16 +141,20 @@ bool LocalPlaylistStore::updateDetails(std::string_view id, std::string name, st
     if (!_ready) return false;
     Json* playlist = findMutable(_playlists, id);
     if (!playlist) return false;
+    Json previous = *playlist;
     name = trim(std::move(name));
     if (!name.empty()) (*playlist)["name"] = std::move(name);
     (*playlist)["description"] = trim(std::move(description));
-    return save();
+    if (save()) return true;
+    *playlist = std::move(previous);
+    return false;
 }
 
 bool LocalPlaylistStore::addTracks(std::string_view id, const std::vector<Json>& tracks) {
     if (!_ready || tracks.empty()) return false;
     Json* playlist = findMutable(_playlists, id);
     if (!playlist) return false;
+    Json previous = *playlist;
     if (!playlist->contains("tracks") || !(*playlist)["tracks"].is_array()) (*playlist)["tracks"] = Json::array();
     for (const auto& source : tracks) {
         if (!source.is_object()) continue;
@@ -157,7 +164,9 @@ bool LocalPlaylistStore::addTracks(std::string_view id, const std::vector<Json>&
     }
     updateCount(*playlist);
     updateImagesFromTracks(*playlist);
-    return save();
+    if (save()) return true;
+    *playlist = std::move(previous);
+    return false;
 }
 
 std::vector<RemovedPlaylistTrack> LocalPlaylistStore::removeTracks(
@@ -166,6 +175,7 @@ std::vector<RemovedPlaylistTrack> LocalPlaylistStore::removeTracks(
     if (!_ready) return removed;
     Json* playlist = findMutable(_playlists, id);
     if (!playlist || !playlist->contains("tracks") || !(*playlist)["tracks"].is_array()) return removed;
+    Json previous = *playlist;
     const std::size_t count = (*playlist)["tracks"].size();
     std::vector<std::size_t> unique;
     unique.reserve(indices.size());
@@ -176,7 +186,10 @@ std::vector<RemovedPlaylistTrack> LocalPlaylistStore::removeTracks(
     for (const std::size_t index : unique) removed.push_back({index, (*playlist)["tracks"][index]});
     for (auto it = unique.rbegin(); it != unique.rend(); ++it) (*playlist)["tracks"].erase(*it);
     updateCount(*playlist);
-    if (!save()) return {};
+    if (!save()) {
+        *playlist = std::move(previous);
+        return {};
+    }
     return removed;
 }
 
@@ -184,6 +197,7 @@ bool LocalPlaylistStore::reinsertTracks(std::string_view id, const std::vector<R
     if (!_ready || tracks.empty()) return false;
     Json* playlist = findMutable(_playlists, id);
     if (!playlist) return false;
+    Json previous = *playlist;
     if (!playlist->contains("tracks") || !(*playlist)["tracks"].is_array()) (*playlist)["tracks"] = Json::array();
     for (const auto& item : tracks) {
         const std::size_t target = std::min(item.index, (*playlist)["tracks"].size());
@@ -192,13 +206,16 @@ bool LocalPlaylistStore::reinsertTracks(std::string_view id, const std::vector<R
     }
     updateCount(*playlist);
     updateImagesFromTracks(*playlist);
-    return save();
+    if (save()) return true;
+    *playlist = std::move(previous);
+    return false;
 }
 
 bool LocalPlaylistStore::reorderTracks(std::string_view id, const std::vector<std::size_t>& order) {
     if (!_ready) return false;
     Json* playlist = findMutable(_playlists, id);
     if (!playlist || !playlist->contains("tracks") || !(*playlist)["tracks"].is_array()) return false;
+    Json previous = *playlist;
     const Json& current = (*playlist)["tracks"];
     if (order.size() != current.size()) return false;
     std::vector<bool> used(current.size(), false);
@@ -211,17 +228,23 @@ bool LocalPlaylistStore::reorderTracks(std::string_view id, const std::vector<st
     }
     (*playlist)["tracks"] = std::move(reordered);
     updateCount(*playlist);
-    return save();
+    if (save()) return true;
+    *playlist = std::move(previous);
+    return false;
 }
 
 bool LocalPlaylistStore::deletePlaylist(std::string_view id) {
     if (!_ready) return false;
     const auto before = _playlists.size();
+    const auto previous = _playlists;
     std::erase_if(_playlists, [id](const Json& playlist) {
         const auto field = playlist.find("id");
         return field != playlist.end() && field->is_string() && field->get_ref<const std::string&>() == id;
     });
-    return _playlists.size() != before && save();
+    if (_playlists.size() == before) return false;
+    if (save()) return true;
+    _playlists = previous;
+    return false;
 }
 
 } // namespace ot::core

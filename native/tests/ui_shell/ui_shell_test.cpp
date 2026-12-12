@@ -41,6 +41,98 @@ void testLibraryLikedSongsNavigation() {
     EXPECT(state.route == ot::ui::Route::Library);
 }
 
+void testLocalPlaylistsCollectionAndEditor() {
+    bool recognized = false;
+    EXPECT(ot::ui::routeFromName("playlists", &recognized) == ot::ui::Route::Playlists);
+    EXPECT(recognized);
+    EXPECT_EQ(ot::ui::routeName(ot::ui::Route::Playlists), std::string_view("playlists"));
+
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Library;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 820.0f, 191.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.route == ot::ui::Route::Playlists);
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1170.0f, 142.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestCreatePlaylist);
+    EXPECT_EQ(state.playlistNameInput, std::wstring(L"Playlist 1"));
+    state.requestCreatePlaylist = false;
+
+    state.localPlaylists.push_back({"local:mix", L"Road Mix", L"", {
+        {"local:one", L"C:\\Music\\one.mp3", L"First Song", L"Singer", L"Album", 180'000},
+        {"local:two", L"C:\\Music\\two.mp3", L"Second Song", L"Singer", L"Album", 200'000}}});
+    state.selectedPlaylistId = "local:mix";
+    state.playlistNameInput = L"Road Mix";
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 400.0f, 142.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.playlistNameFocused);
+    for (wchar_t ch : std::wstring_view(L" Session"))
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    EXPECT(state.keyboardFocusActive);
+    EXPECT(!state.playlistNameFocused);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(state.requestSavePlaylistDetails);
+    state.requestSavePlaylistDetails = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 400.0f, 195.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.playlistDescriptionFocused);
+    for (wchar_t ch : std::wstring_view(L"Driving songs"))
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(state.requestSavePlaylistDetails);
+    EXPECT_EQ(state.playlistNameInput, std::wstring(L"Road Mix Session"));
+    EXPECT_EQ(state.playlistDescriptionInput, std::wstring(L"Driving songs"));
+    state.requestSavePlaylistDetails = false;
+
+    state.playbackActive = true;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 500.0f, 252.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestAddCurrentTrackToPlaylist);
+    state.requestAddCurrentTrackToPlaylist = false;
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 500.0f, 339.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Music\\one.mp3"));
+    state.requestPlaybackPath.clear();
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1146.0f, 339.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestMovePlaylistTrackDown);
+    state.requestMovePlaylistTrackDown = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1205.0f, 339.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestRemovePlaylistTrack);
+    state.requestRemovePlaylistTrack = false;
+    state.playlistUndoAvailable = true;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 654.0f, 252.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestUndoPlaylistEdit);
+    state.requestUndoPlaylistEdit = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Undo, false, 0, true}));
+    EXPECT(state.requestUndoPlaylistEdit);
+
+    state.playlistStoreReady = false;
+    state.requestCreatePlaylist = false;
+    state.selectedPlaylistId.clear();
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1170.0f, 142.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!state.requestCreatePlaylist);
+    EXPECT(!state.playlistStatus.empty());
+}
+
+void testPlaylistListScrollSurface() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Playlists;
+    for (int index = 0; index < 24; ++index)
+        state.localPlaylists.push_back({"local:" + std::to_string(index), L"Playlist", L"", {}});
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::Wheel, 500.0f, 220.0f, 0, ot::ui::ShellKey::Other, false, -120}));
+    EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Playlists)].targetOffset > 0.0f);
+    for (int frame = 0; frame < 120; ++frame) ot::ui::advanceScrollAnimations(state, 1.0f / 60.0f);
+    EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Playlists)].offset > 0.0f);
+}
+
 void testHomeLikedSongsTileOpensCollection() {
     ot::ui::ShellState state;
     EXPECT(ot::ui::handleInput(
@@ -1033,6 +1125,8 @@ void testSearchShimmerPhaseLoops() {
 int main() {
     testSidebarNavigation();
     testLibraryLikedSongsNavigation();
+    testLocalPlaylistsCollectionAndEditor();
+    testPlaylistListScrollSurface();
     testHomeLikedSongsTileOpensCollection();
     testSearchKeyboardFlow();
     testCommandPaletteRouteRecentsAndFuzzyLibrary();

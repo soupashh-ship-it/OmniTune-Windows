@@ -14,7 +14,7 @@
 
 namespace ot::ui {
 
-enum class Route { Home, Search, Library, LikedSongs, Downloads, Settings, NowPlaying, Equalizer, ThemeStudio, SyncStudio };
+enum class Route { Home, Search, Library, LikedSongs, Playlists, Downloads, Settings, NowPlaying, Equalizer, ThemeStudio, SyncStudio };
 
 struct DownloadRowState {
     uint64_t id = 0;
@@ -60,6 +60,26 @@ struct LikedTrackRowState {
     friend bool operator==(const LikedTrackRowState&, const LikedTrackRowState&) = default;
 };
 
+struct PlaylistTrackRowState {
+    std::string id;
+    std::wstring localPath;
+    std::wstring title;
+    std::wstring artist;
+    std::wstring album;
+    int64_t durationMs = 0;
+
+    friend bool operator==(const PlaylistTrackRowState&, const PlaylistTrackRowState&) = default;
+};
+
+struct LocalPlaylistRowState {
+    std::string id;
+    std::wstring name;
+    std::wstring description;
+    std::vector<PlaylistTrackRowState> tracks;
+
+    friend bool operator==(const LocalPlaylistRowState&, const LocalPlaylistRowState&) = default;
+};
+
 enum class CommandPaletteEntryKind { Route, LibraryTrack, Video };
 enum class CommandPaletteFocus { Query, Results };
 
@@ -95,7 +115,7 @@ struct ToastState {
     int64_t expiresAtMs = 0;
 };
 
-enum class ScrollSurface : std::size_t { Search, Library, LikedSongs, Downloads, Count };
+enum class ScrollSurface : std::size_t { Search, Library, LikedSongs, Playlists, PlaylistTracks, Downloads, Count };
 
 struct ScrollState {
     float offset = 0.0f;
@@ -148,6 +168,7 @@ struct ShellState {
     std::vector<SearchResultRowState> searchResults;
     std::vector<LibraryHistoryRowState> libraryHistory;
     std::vector<LikedTrackRowState> likedTracks;
+    std::vector<LocalPlaylistRowState> localPlaylists;
     std::vector<CommandPaletteEntry> commandPaletteRecents;
     std::vector<PlaybackChapterState> playbackChapters;
     std::vector<ToastState> toasts;
@@ -247,6 +268,9 @@ struct ShellState {
     ot::lyrics::SyncEditor lyricsEditor;
     std::wstring lyricsPath;
     std::wstring lyricsStatus = L"Play a local track to load its .lrc sidecar.";
+    std::wstring playlistNameInput;
+    std::wstring playlistDescriptionInput;
+    std::wstring playlistStatus;
     std::wstring lyricsTextEntry;
     std::size_t lyricsSelectedLine = 0;
     std::size_t lyricsFirstAnchor = 0;
@@ -257,6 +281,20 @@ struct ShellState {
     bool lyricsDirty = false;
     bool lyricsTextFocused = false;
     bool requestLyricsSave = false;
+    std::string selectedPlaylistId;
+    std::size_t selectedPlaylistTrack = 0;
+    bool playlistStoreReady = true;
+    bool playlistNameFocused = false;
+    bool playlistDescriptionFocused = false;
+    bool playlistUndoAvailable = false;
+    bool requestCreatePlaylist = false;
+    bool requestSavePlaylistDetails = false;
+    bool requestDeletePlaylist = false;
+    bool requestAddCurrentTrackToPlaylist = false;
+    bool requestRemovePlaylistTrack = false;
+    bool requestMovePlaylistTrackUp = false;
+    bool requestMovePlaylistTrackDown = false;
+    bool requestUndoPlaylistEdit = false;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };

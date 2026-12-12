@@ -131,6 +131,14 @@ void testMissingAndCorruptStores() {
     EXPECT(created.has_value());
     EXPECT(fs::exists(missing));
 
+    const fs::path blocked = directory / L"blocked.json";
+    LocalPlaylistStore blockedStore;
+    EXPECT(blockedStore.load(blocked));
+    EXPECT(fs::create_directory(blocked));
+    EXPECT(!blockedStore.create("Must roll back"));
+    EXPECT(blockedStore.playlists().empty());
+    EXPECT(blockedStore.ready());
+
     const fs::path corrupt = directory / L"corrupt.json";
     const std::string original = "[{ broken";
     {

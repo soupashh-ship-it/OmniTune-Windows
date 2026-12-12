@@ -67,9 +67,11 @@ bool writeFileUtf8(const fs::path& path, std::string_view content, bool withBom)
     // MoveFileEx replaces in one step (same volume); fall back to copy+delete across volumes.
     if (::MoveFileExW(tmp.c_str(), path.wstring().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         return true;
-    fs::copy_file(fs::path(tmp), path, fs::copy_options::overwrite_existing, ec);
-    fs::remove(fs::path(tmp), ec);
-    return !ec;
+    std::error_code copyError;
+    fs::copy_file(fs::path(tmp), path, fs::copy_options::overwrite_existing, copyError);
+    std::error_code cleanupError;
+    fs::remove(fs::path(tmp), cleanupError);
+    return !copyError;
 }
 
 std::optional<fs::path> backupCorrupt(const fs::path& path) {

@@ -1024,7 +1024,7 @@ isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs me
 working set **51.0–51.1 MB**, private bytes **45.8–46.0 MB**, and EXE **6.06 MB**. A separate fresh-cache retry also
 passed after one transient Googlevideo 403.
 
-### Slice 2 local playlist storage foundation
+### Slice 2 local playlist collection and editor
 
 `LocalPlaylistStore` reads and writes `playlists/local_playlists.json` in the v0.2.1 camelCase schema. It creates
 editable local playlists, updates details, adds tracks, removes and reinserts rows for undo, reorders tracks by a
@@ -1032,9 +1032,18 @@ validated full permutation, and deletes playlists. Track and playlist JSON is re
 to this native checkpoint survives edits. New writes use the existing atomic BOM writer. Missing files open as an
 empty store; malformed or non-array files leave the store read-only so they cannot be overwritten accidentally.
 `playlist_test` loads a legacy-shaped playlist, checks unknown-field preservation and computed track counts, exercises
-each edit operation, and verifies BOM persistence, missing-file creation, and corrupt-file protection. The library UI
-does not use this store yet; this checkpoint supplies its persistence layer.
+each edit operation, verifies rollback after a failed write, and checks BOM persistence, missing-file creation, and
+corrupt-file protection. The Library toolbar opens a local playlist collection backed by the shared store. The native
+editor creates playlists, edits name and description, adds the currently playing local track, plays stored local rows,
+removes and restores a row, reorders rows, and deletes a playlist. Both the collection and track list use clipped spring
+scrolling. A malformed store stays read-only. Both apps use the same on-disk file; edits from another running process
+are not live-reloaded. Cover image editing and multi-select batch operations remain unimplemented.
 
-Playlist storage gate: Release build succeeded; focused `playlist_test` **1/1 PASS**; full CTest **34/34 PASS**;
+Playlist storage foundation gate: Release build succeeded; focused `playlist_test` **1/1 PASS**; full CTest **34/34 PASS**;
 isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **146.4–151.0 ms**,
 working set **51.0–51.4 MB**, private bytes **46.0–46.2 MB**, and EXE **6.06 MB**.
+
+Playlist editor gate: Release build succeeded; focused `playlist_test` and `ui_shell_test` **2/2 PASS**; full CTest
+**34/34 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
+**86.5–90.1 ms**, working set **51.2–51.4 MB**, private bytes **46.0–46.4 MB**, and EXE **6.14 MB**. The
+`playlists` and `library` route screenshots rendered successfully and were visually inspected.

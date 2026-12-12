@@ -114,7 +114,7 @@
     },
     {
       "ctest": "playlist_test",
-      "asserts": "local_playlists.json preserves v0.2.1 playlist and Track fields plus unknown data; create, edit, add, remove/reinsert, reorder, delete and totalTracks updates; missing stores start empty and corrupt stores remain read-only",
+      "asserts": "local_playlists.json preserves v0.2.1 playlist and Track fields plus unknown data; create, edit, add, remove/reinsert, reorder, delete and totalTracks updates; failed writes roll back in-memory create state; missing stores start empty and corrupt stores remain read-only",
       "phase": "2",
       "status": "implemented"
     },
@@ -175,6 +175,12 @@
     {
       "ctest": "ui_shell_test (Liked Songs collection)",
       "asserts": "the Home Liked Songs tile and Library collection button open the saved local tracks route; the route shows the loaded Track array, supports clipped spring scrolling and focused row navigation, and starts a playable local row on click or Enter; command-palette fuzzy search opens a matching liked song in the collection",
+      "phase": "2",
+      "status": "implemented"
+    },
+    {
+      "ctest": "ui_shell_test (Local Playlists editor)",
+      "asserts": "the Library Playlists button opens the shared local playlist collection; route aliases and routeName work; the list scrolls with the shell spring surface; creation, name/description text entry, Tab-to-save and Enter activation, add-current-track, local row playback, per-row reorder and remove, Undo Remove/Ctrl+Z, and read-only create behavior dispatch the expected requests",
       "phase": "2",
       "status": "implemented"
     },
