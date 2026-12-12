@@ -787,6 +787,7 @@ int runApp(const LaunchOptions& options) {
             if (wparam == 'K' && (::GetKeyState(VK_CONTROL) & 0x8000)) input.key = ot::ui::ShellKey::Search;
             else if (wparam == VK_RETURN) input.key = ot::ui::ShellKey::Enter;
             else if (wparam == VK_ESCAPE) input.key = ot::ui::ShellKey::Escape;
+            else if (wparam == VK_TAB) input.key = ot::ui::ShellKey::Tab;
             else if (wparam == VK_UP) input.key = ot::ui::ShellKey::Up;
             else if (wparam == VK_DOWN) input.key = ot::ui::ShellKey::Down;
             else if (wparam == VK_LEFT) input.key = ot::ui::ShellKey::Left;

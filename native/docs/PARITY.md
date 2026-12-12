@@ -420,6 +420,19 @@ Slice 2R gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; fu
 (Search idle); three `--perf` runs measured HWND **85.9–88.4 ms**, working set **46.1–46.2 MB**, private bytes
 **43.1–43.5 MB**, and EXE **5.72 MB**.
 
+### Slice 2S (Command palette focus scope)
+
+The command palette now traps Tab and Shift+Tab across its query and result rows. Forward and reverse traversal wrap
+within the modal; Up/Down moves the selected result and transfers focus to the result list. Escape and selection
+restore query focus. Direct2D gives the focused query or result row a stronger accent outline. `ui_shell_test` covers
+focus entry, forward/reverse movement, wrapping, arrow focus, and Escape reset. The seven route screenshots were
+rendered and inspected; they do not show the open palette's focus ring.
+
+Slice 2S gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **26/26 PASS**; isolated
+`--test-stream` exited 0; parity **84/84 PASS**; all seven route screenshots rendered and visually inspected; three
+`--perf` runs measured HWND **91.5–94.6 ms**, working set **48.4–49.0 MB**, private bytes **43.7–44.1 MB**, and EXE
+**5.72 MB**.
+
 ## Slice 1 (audio & DSP) progress
 
 Ported from ShadeTube 0.14.5 `src/audio` (namespaces adapted to `ot::audio`) and covered by `dsp_audio_test`:

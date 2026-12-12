@@ -48,6 +48,7 @@ struct LibraryHistoryRowState {
 };
 
 enum class CommandPaletteEntryKind { Route, LibraryTrack, Video };
+enum class CommandPaletteFocus { Query, Results };
 
 struct CommandPaletteEntry {
     CommandPaletteEntryKind kind = CommandPaletteEntryKind::Route;
@@ -120,6 +121,7 @@ struct ShellState {
     bool librarySortByName = false;
     bool searchFocused = false;
     bool commandPaletteOpen = false;
+    CommandPaletteFocus commandPaletteFocus = CommandPaletteFocus::Query;
     bool searchInProgress = false;
     bool youtubeUrlFocused = false;
     bool requestAddDownload = false;
@@ -169,7 +171,7 @@ struct ShellState {
 };
 
 enum class ShellInputKind { PointerUp, PointerMove, PointerLeave, Character, Key };
-enum class ShellKey { Other, Search, Enter, Escape, Up, Down, Left, Right, PageUp, PageDown, Home, End };
+enum class ShellKey { Other, Search, Enter, Escape, Tab, Up, Down, Left, Right, PageUp, PageDown, Home, End };
 
 struct ShellInput {
     ShellInputKind kind = ShellInputKind::Key;

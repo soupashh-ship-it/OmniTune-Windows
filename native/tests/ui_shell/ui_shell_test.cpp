@@ -69,11 +69,37 @@ void testCommandPaletteArrowNavigation() {
     state.route = ot::ui::Route::Settings;
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
+    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Results);
     EXPECT_EQ(state.commandPaletteSelection, 1);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(!state.commandPaletteOpen);
     EXPECT(state.route == ot::ui::Route::Search);
     EXPECT(state.searchFocused);
+}
+
+void testCommandPaletteFocusScopeTabTrap() {
+    ot::ui::ShellState state;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
+    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Query);
+
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Results);
+    EXPECT_EQ(state.commandPaletteSelection, 0);
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Query);
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Results);
+    EXPECT(state.commandPaletteSelection > 0);
+    for (int i = 0; i < 8 && state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Results; ++i)
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Query);
+
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
+    EXPECT(!state.commandPaletteOpen);
+    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Query);
 }
 
 void testCommandPaletteShiftEnterQueuesLiveVideoResult() {
@@ -431,6 +457,7 @@ int main() {
     testSearchKeyboardFlow();
     testCommandPaletteRouteRecentsAndFuzzyLibrary();
     testCommandPaletteArrowNavigation();
+    testCommandPaletteFocusScopeTabTrap();
     testCommandPaletteShiftEnterQueuesLiveVideoResult();
     testYouTubeSearchResultCanBeQueued();
     testShiftEnterQueuesFirstSearchResult();

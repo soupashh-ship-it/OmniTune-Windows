@@ -392,6 +392,7 @@ void choosePaletteEntry(ShellState& state, const CommandPaletteEntry& entry) {
     state.commandPaletteOpen = false;
     state.commandPaletteQuery.clear();
     state.commandPaletteSelection = 0;
+    state.commandPaletteFocus = CommandPaletteFocus::Query;
 }
 
 Rect commandPalettePanelRect(int windowWidth, int windowHeight) {
@@ -661,7 +662,9 @@ void paintCommandPalette(ot::gfx::Renderer& r, const ShellState& s) {
 
     const Rect query = commandPaletteQueryRect(panel);
     r.fillRect(query, s.theme.bgElevated, 9.0f);
-    r.strokeRect(query, s.theme.accent.withAlpha(0.7f), 1.25f, 9.0f);
+    r.strokeRect(query, s.commandPaletteFocus == CommandPaletteFocus::Query ? s.theme.accent
+                                                                            : s.theme.hairlineDefault,
+                 s.commandPaletteFocus == CommandPaletteFocus::Query ? 1.75f : 1.0f, 9.0f);
     const std::wstring_view queryText = s.commandPaletteQuery.empty()
                                             ? std::wstring_view(L"Search pages, your library, or YouTube")
                                             : std::wstring_view(s.commandPaletteQuery);
@@ -678,7 +681,12 @@ void paintCommandPalette(ot::gfx::Renderer& r, const ShellState& s) {
         const Rect row = commandPaletteRowRect(panel, static_cast<int>(i));
         const bool selected = static_cast<int>(i) == s.commandPaletteSelection;
         r.fillRect(row, selected ? s.theme.accent.withAlpha(0.13f) : s.theme.bgRaised, 8.0f);
-        if (selected) r.strokeRect(row, s.theme.accent.withAlpha(0.62f), 1.0f, 8.0f);
+        if (selected) {
+            const Color ring = s.commandPaletteFocus == CommandPaletteFocus::Results
+                                   ? s.theme.accent
+                                   : s.theme.accent.withAlpha(0.28f);
+            r.strokeRect(row, ring, s.commandPaletteFocus == CommandPaletteFocus::Results ? 1.75f : 1.0f, 8.0f);
+        }
         const wchar_t* kind = options[i].kind == CommandPaletteEntryKind::Video ? L"VIDEO"
                               : options[i].kind == CommandPaletteEntryKind::LibraryTrack ? L"TRACK"
                                                                                        : L"PAGE";
@@ -1159,16 +1167,41 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.commandPaletteOpen = false;
                 state.commandPaletteQuery.clear();
                 state.commandPaletteSelection = 0;
+                state.commandPaletteFocus = CommandPaletteFocus::Query;
+                return true;
+            }
+            if (input.key == ShellKey::Tab) {
+                const auto options = commandPaletteOptions(state);
+                if (options.empty()) {
+                    state.commandPaletteFocus = CommandPaletteFocus::Query;
+                    state.commandPaletteSelection = 0;
+                    return true;
+                }
+                const int last = static_cast<int>(options.size()) - 1;
+                if (state.commandPaletteFocus == CommandPaletteFocus::Query) {
+                    state.commandPaletteFocus = CommandPaletteFocus::Results;
+                    state.commandPaletteSelection = input.shiftPressed ? last : 0;
+                } else if (input.shiftPressed) {
+                    if (state.commandPaletteSelection > 0) --state.commandPaletteSelection;
+                    else state.commandPaletteFocus = CommandPaletteFocus::Query;
+                } else if (state.commandPaletteSelection < last) {
+                    ++state.commandPaletteSelection;
+                } else {
+                    state.commandPaletteFocus = CommandPaletteFocus::Query;
+                }
                 return true;
             }
             if (input.key == ShellKey::Up || input.key == ShellKey::Down) {
                 const auto options = commandPaletteOptions(state);
                 if (!options.empty()) {
                     const int count = static_cast<int>(options.size());
+                    state.commandPaletteFocus = CommandPaletteFocus::Results;
                     if (input.key == ShellKey::Up)
                         state.commandPaletteSelection = (state.commandPaletteSelection + count - 1) % count;
                     else
                         state.commandPaletteSelection = (state.commandPaletteSelection + 1) % count;
+                } else {
+                    state.commandPaletteFocus = CommandPaletteFocus::Query;
                 }
                 return true;
             }
@@ -1222,6 +1255,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.commandPaletteOpen = true;
                 state.commandPaletteQuery.clear();
                 state.commandPaletteSelection = 0;
+                state.commandPaletteFocus = CommandPaletteFocus::Query;
                 state.searchFocused = false;
                 state.youtubeUrlFocused = false;
                 state.seekFocused = false;
@@ -1305,6 +1339,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
 
     if (input.kind == ShellInputKind::Character) {
         if (state.commandPaletteOpen) {
+            if (state.commandPaletteFocus != CommandPaletteFocus::Query) return false;
             if (input.character == L'\b') {
                 if (!state.commandPaletteQuery.empty()) state.commandPaletteQuery.pop_back();
                 state.commandPaletteSelection = 0;
@@ -1335,7 +1370,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
 
     if (state.commandPaletteOpen) {
         const Rect panel = commandPalettePanelRect(state.windowWidth, state.windowHeight);
-        if (commandPaletteQueryRect(panel).contains(input.x, input.y)) return true;
+        if (commandPaletteQueryRect(panel).contains(input.x, input.y)) {
+            state.commandPaletteFocus = CommandPaletteFocus::Query;
+            return true;
+        }
         const auto options = commandPaletteOptions(state);
         for (size_t i = 0; i < options.size(); ++i) {
             if (!commandPaletteRowRect(panel, static_cast<int>(i)).contains(input.x, input.y)) continue;
@@ -1346,6 +1384,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.commandPaletteOpen = false;
         state.commandPaletteQuery.clear();
         state.commandPaletteSelection = 0;
+        state.commandPaletteFocus = CommandPaletteFocus::Query;
         return true;
     }
 
