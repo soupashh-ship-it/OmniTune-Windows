@@ -703,11 +703,17 @@ actual Media Foundation fMP4 decoding, and HE-AAC v2 remain unverified.
 Slice 1B HLS fragmented-MP4 AAC checkpoint: `Fmp4AacDemuxer` reads the audio track's `mp4a/esds` AudioSpecificConfig,
 fragment `tfhd` defaults, `trun` sample sizes/data offsets, and `mdat` payloads, then wraps each AAC sample in ADTS for
 the existing live Media Foundation AAC decoder. The committed offline playlist test in `engine_test` verifies audible
-PCM and at least 24,000 decoded frames through `RadioPlayback`; this covers mono/stereo AAC object types 1–4. Direct
-SourceReader decoding of concatenated fMP4 bytes and live public stations remain unverified. Release build succeeded;
-focused `engine_test` **1/1 PASS**; full CTest **26/26 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**;
-three `--perf` runs measured HWND **81.0–89.7 ms**, working set **48.8–49.4 MB**, private bytes **43.4–44.1 MB**, and
-EXE **5.70 MB**.
+PCM and at least 24,000 decoded frames through `RadioPlayback`; this covers mono/stereo AAC object types 1–4. Its
+original gate passed focused `engine_test` **1/1**, full CTest **26/26**, `--test-stream`, and parity **84/84**; three
+`--perf` runs measured HWND **81.0–89.7 ms**, working set **48.8–49.4 MB**, private bytes **43.4–44.1 MB**, and EXE
+**5.70 MB**.
+
+A later experiment passed concatenated fMP4 bytes through the bounded non-seekable `IStream`; Media Foundation rejected
+`MFCreateSourceReaderFromByteStream` with `E_UNEXPECTED` (`-2147418113`). The HLS route keeps the verified fMP4-to-ADTS
+demux and live AAC decoder. Direct SourceReader fMP4 is unsupported by the current adapter, and live public stations
+remain unverified. A follow-up Release build on the restored demux route succeeded; full CTest **33/33 PASS**;
+isolated `--test-stream` exit 0; parity **84/84 PASS**; three `--perf` runs measured HWND **132.4–144.1 ms**, working
+set **51.2 MB**, private bytes **45.9–46.1 MB**, and EXE **6.06 MB**.
 
 ### Slice 2 spring-scrolling checkpoint
 
