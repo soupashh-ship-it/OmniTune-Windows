@@ -1,0 +1,72 @@
+#include "core/HistoryStore.h"
+#include "TestHarness.h"
+
+#include <windows.h>
+
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace {
+namespace fs = std::filesystem;
+
+fs::path tempDir() {
+    wchar_t buffer[MAX_PATH]{};
+    ::GetTempPathW(MAX_PATH, buffer);
+    const fs::path dir = fs::path(buffer) / (L"omnitune-analytics-" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    return dir;
+}
+
+void writeText(const fs::path& file, std::string_view text) {
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+}
+} // namespace
+
+int main() {
+    const fs::path dir = tempDir();
+    const fs::path csv = dir / "lastfm.csv";
+    const fs::path tsv = dir / "listen-history.tsv";
+    const fs::path jsonFile = dir / "export.json";
+    const fs::path jsonl = dir / "export.jsonl";
+    const fs::path ignored = dir / "ignored.xml";
+
+    writeText(csv, "artist,album,track,uts\nDaft Punk,Discovery,One More Time,1700000100\n"
+                   "Air,Moon Safari,La Femme D'Argent,1700000500\n");
+    writeText(tsv, "uts\ttrack\tartist\talbum\n1700000100\tOne More Time\tDaft Punk\tDiscovery\n"
+                   "1700000800\tComputer Love\tKraftwerk\tComputer World\n");
+    writeText(jsonFile, "[{\"track\":\"One More Time\",\"artist\":\"Daft Punk\",\"album\":\"Discovery\",\"uts\":1700000100},"
+                        "{\"name\":\"Digital Love\",\"artist\":\"Daft Punk\",\"album\":\"Discovery\",\"date_uts\":\"1700000900\"}]");
+    writeText(jsonl, "{\"track\":\"Sexy Boy\",\"artist\":{\"#text\":\"Air\"},\"album\":\"Moon Safari\",\"uts\":1700001200}\n"
+                     "{\"track\":\"Missing timestamp\",\"artist\":\"Air\"}\n");
+    writeText(ignored, "<not-an-export />");
+
+    ot::core::HistoryStore store;
+    store.append(ot::core::HistoryEntry{.trackId = "local", .trackName = "Local Play", .artistName = "Someone",
+                                        .source = "omnitune"});
+    const std::vector<fs::path> files{csv, tsv, jsonFile, jsonl, ignored};
+    EXPECT_EQ(store.importLastfmExportFiles(files), static_cast<std::size_t>(5));
+    EXPECT_EQ(store.importedCount("lastfm-import"), static_cast<std::size_t>(5));
+    EXPECT_EQ(store.size(), static_cast<std::size_t>(6));
+    EXPECT_EQ(store.entries()[0].trackName, std::string("Local Play"));
+    EXPECT_EQ(store.entries()[1].trackName, std::string("One More Time"));
+    EXPECT_EQ(store.entries()[1].trackId, std::string("import:Daft Punk:One More Time"));
+    EXPECT_EQ(store.entries()[1].playedMs, static_cast<int64_t>(210'000));
+    EXPECT_EQ(store.entries()[1].source, std::string("lastfm-import"));
+
+    EXPECT_EQ(store.importLastfmExportFiles(files), static_cast<std::size_t>(0));
+    store.append(ot::core::HistoryEntry{.trackId = "lb", .trackName = "Imported elsewhere", .source = "listenbrainz-import"});
+    store.removeImported("lastfm-import");
+    EXPECT_EQ(store.importedCount("lastfm-import"), static_cast<std::size_t>(0));
+    EXPECT_EQ(store.size(), static_cast<std::size_t>(2));
+    EXPECT_EQ(store.entries()[0].source, std::string("omnitune"));
+    EXPECT_EQ(store.entries()[1].source, std::string("listenbrainz-import"));
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    EXPECT(!ec);
+    return ottest::report("analytics_import_test");
+}

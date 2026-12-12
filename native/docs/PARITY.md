@@ -76,7 +76,7 @@ phases.
 | `tempo_test` | onset-grid BPM estimate, Media Foundation mono PCM analysis, `bpm.json` upsert/cancel | 1B |
 | `automix_test`, `radio_test`, `transcoder_test` | beat-grid transitions, live stream formats, MP3/SponsorBlock output and settings-driven download jobs | 1B |
 | `theme_tokens_test`, `embedded_assets_test` | theme contrast, embedded SVGs | 2 |
-| `lyrics_lang_test`, `analytics_import_test`, `smartorder_test` | language detect, CSV import, harmonic ordering | 3 |
+| `lyrics_lang_test`, `analytics_import_test`, `smartorder_test`, `video_align_test` | language detect, Last.fm text import, harmonic ordering, sync math | 3 |
 
 ## 7. Module ownership
 
@@ -855,6 +855,23 @@ providers, karaoke sweep, and Sync Studio remain unimplemented. No live lyrics w
 Lyrics language gate: Release build succeeded; full CTest **28/28 PASS**; isolated `--test-stream` exited 0; parity
 **84/84 PASS**; three `--perf` runs measured HWND **95.0–104.5 ms**, working set **49.2–49.4 MB**, private bytes
 **45.9–46.1 MB**, and EXE **5.82 MB**.
+
+### Slice 3 Last.fm text export checkpoint
+
+`HistoryStore::importLastfmExportFiles` accepts plain-text CSV, TSV/TXT, JSON arrays or objects, and JSONL records.
+Delimited input supports quoted fields and either the `artist,album,track,uts` header shape or timestamp-first/last rows.
+JSON accepts `track` or `name`, string or object artist/album fields, and `uts` or `date_uts`. Valid imports use the
+v0.2.1 `import:<artist>:<track>` ID, 210-second played duration, source tagging, chronological ordering, and the same
+90-second start / 60-second end duplicate window. `analytics_import_test` covers these formats, repeat-import
+deduplication, and removal scoped to `lastfm-import`; `smartorder_test` isolates the v0.2.1 four-track permutation
+contract.
+
+ZIP archive extraction, ListenBrainz imports, and the import UI remain unimplemented. This checkpoint did not exercise
+network imports or an interactive analytics page.
+
+Analytics text-import gate: Release build succeeded; full CTest **31/31 PASS**; isolated `--test-stream` exited 0;
+parity **84/84 PASS**; three `--perf` runs measured HWND **90.9–101.1 ms**, working set **49.2–49.4 MB**, private
+bytes **46.0–46.1 MB**, and EXE **5.82 MB**.
 
 ### Slice 3 video sync math checkpoint
 

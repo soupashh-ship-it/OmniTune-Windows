@@ -37,6 +37,9 @@ public:
 
     // Last.fm export CSV: header artist,album,track,uts (extra columns ignored, quoted fields honoured).
     std::size_t importLastfmCsv(const fs::path& file, std::string_view source = "lastfm-import");
+    // Plain-text Last.fm exports: CSV, TSV/TXT, JSON arrays/objects, or JSONL records.
+    std::size_t importLastfmExportFiles(const std::vector<fs::path>& files,
+                                        std::string_view source = "lastfm-import");
     std::size_t importedCount(std::string_view source) const;
     void removeImported(std::string_view source);   // only that source's rows
 

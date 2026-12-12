@@ -185,6 +185,18 @@
       "status": "implemented"
     },
     {
+      "ctest": "analytics_import_test",
+      "asserts": "Last.fm CSV/TSV/TXT, JSON and JSONL text exports import valid track/artist/album/timestamp records; duplicates within the v0.2.1 start/end tolerance are skipped; imported IDs and 210-second duration match the native history schema; per-source removal preserves local and other-source history",
+      "phase": "3",
+      "status": "implemented"
+    },
+    {
+      "ctest": "smartorder_test",
+      "asserts": "the four-track v0.2.1 harmonic-order fixture returns a four-item permutation with no loss or duplicate and does not increase total transition cost",
+      "phase": "3",
+      "status": "implemented"
+    },
+    {
       "ctest": "video_align_test",
       "asserts": "monotone anchor maps interpolate and invert; normalized audio cross-correlation finds positive and negative candidate delay; sponsor-cut audio positions map back to source video time; playback-rate scaling clamps to 0.25x–4x",
       "phase": "3",

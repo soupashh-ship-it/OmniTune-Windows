@@ -6,7 +6,11 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <charconv>
+#include <cctype>
+#include <cmath>
 #include <fstream>
+#include <unordered_map>
 
 namespace ot::core {
 
@@ -14,8 +18,8 @@ using nlohmann::json;
 
 namespace {
 
-// Minimal RFC 4180 field splitter: handles quoted fields with embedded commas and doubled quotes.
-std::vector<std::string> splitCsvLine(std::string_view line) {
+// RFC 4180-style delimited field splitter: handles quoted delimiters and doubled quotes.
+std::vector<std::string> splitDelimitedLine(std::string_view line, char delimiter) {
     std::vector<std::string> fields;
     std::string current;
     bool quoted = false;
@@ -36,7 +40,7 @@ std::vector<std::string> splitCsvLine(std::string_view line) {
         }
         if (c == '"') {
             quoted = true;
-        } else if (c == ',') {
+        } else if (c == delimiter) {
             fields.push_back(current);
             current.clear();
         } else if (c != '\r') {
@@ -55,6 +59,181 @@ int fieldIndex(const std::vector<std::string>& header, std::string_view name) {
         if (lowered == name) return static_cast<int>(i);
     }
     return -1;
+}
+
+std::string trim(std::string value) {
+    const auto first = std::find_if_not(value.begin(), value.end(), [](unsigned char c) { return std::isspace(c) != 0; });
+    const auto last = std::find_if_not(value.rbegin(), value.rend(), [](unsigned char c) { return std::isspace(c) != 0; }).base();
+    if (first >= last) return {};
+    return std::string(first, last);
+}
+
+std::string normalized(std::string value) {
+    value = trim(std::move(value));
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value;
+}
+
+bool parseTimestamp(std::string_view value, int64_t& timestamp) {
+    const std::string clean = trim(std::string(value));
+    const auto result = std::from_chars(clean.data(), clean.data() + clean.size(), timestamp);
+    return !clean.empty() && result.ec == std::errc{} && result.ptr == clean.data() + clean.size();
+}
+
+bool jsonTimestamp(const json& item, int64_t& timestamp) {
+    for (const char* key : {"uts", "date_uts"}) {
+        const auto it = item.find(key);
+        if (it == item.end()) continue;
+        if (it->is_number_integer()) {
+            try { timestamp = it->get<int64_t>(); return true; } catch (...) { }
+        }
+        if (it->is_string() && parseTimestamp(it->get_ref<const std::string&>(), timestamp)) return true;
+    }
+    return false;
+}
+
+std::string jsonText(const json& item, const char* key) {
+    const auto it = item.find(key);
+    if (it == item.end()) return {};
+    if (it->is_string()) return it->get<std::string>();
+    if (it->is_object()) {
+        for (const char* nested : {"#text", "name"}) {
+            const auto value = it->find(nested);
+            if (value != it->end() && value->is_string()) return value->get<std::string>();
+        }
+    }
+    return {};
+}
+
+void appendJsonEntries(const json& value, std::string_view source, std::vector<HistoryEntry>& out) {
+    if (value.is_array()) {
+        for (const auto& item : value) appendJsonEntries(item, source, out);
+        return;
+    }
+    if (!value.is_object()) return;
+    HistoryEntry entry;
+    entry.trackName = jsonText(value, "track");
+    if (entry.trackName.empty()) entry.trackName = jsonText(value, "name");
+    entry.artistName = jsonText(value, "artist");
+    entry.albumName = jsonText(value, "album");
+    entry.source = std::string(source);
+    if (entry.trackName.empty() || !jsonTimestamp(value, entry.startedAtUnix) || entry.startedAtUnix <= 0) return;
+    entry.trackId = "import:" + entry.artistName + ":" + entry.trackName;
+    entry.playedMs = 210'000;
+    out.push_back(std::move(entry));
+}
+
+std::vector<HistoryEntry> parseTextExport(std::string text, std::string_view extension, std::string_view source) {
+    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
+        static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF) {
+        text.erase(0, 3);
+    }
+
+    std::vector<HistoryEntry> result;
+    if (extension == ".json" || extension == ".jsonl") {
+        if (extension == ".json") {
+            const json parsed = json::parse(text, nullptr, false);
+            if (!parsed.is_discarded()) appendJsonEntries(parsed, source, result);
+            return result;
+        }
+        std::size_t start = 0;
+        while (start < text.size()) {
+            const std::size_t end = text.find('\n', start);
+            const std::string_view line(text.data() + start,
+                                        (end == std::string::npos ? text.size() : end) - start);
+            const json parsed = json::parse(line, nullptr, false);
+            if (!parsed.is_discarded()) appendJsonEntries(parsed, source, result);
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+        return result;
+    }
+
+    std::vector<std::string> lines;
+    for (std::size_t start = 0; start < text.size();) {
+        const std::size_t end = text.find('\n', start);
+        const std::size_t length = (end == std::string::npos ? text.size() : end) - start;
+        lines.push_back(text.substr(start, length));
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    if (lines.empty()) return result;
+
+    char delimiter = extension == ".tsv" ? '\t' : ',';
+    if (extension == ".txt" && lines.front().find('\t') != std::string::npos) delimiter = '\t';
+    std::vector<std::string> header;
+    int artist = -1, album = -1, track = -1, timestamp = -1;
+    const auto firstFields = splitDelimitedLine(lines.front(), delimiter);
+    if (fieldIndex(firstFields, "artist") >= 0 &&
+        (fieldIndex(firstFields, "track") >= 0 || fieldIndex(firstFields, "name") >= 0)) {
+        header = firstFields;
+        artist = fieldIndex(header, "artist");
+        album = fieldIndex(header, "album");
+        track = fieldIndex(header, "track");
+        if (track < 0) track = fieldIndex(header, "name");
+        timestamp = fieldIndex(header, "uts");
+        if (timestamp < 0) timestamp = fieldIndex(header, "date_uts");
+    }
+
+    const std::size_t firstDataLine = header.empty() ? 0 : 1;
+    for (std::size_t i = firstDataLine; i < lines.size(); ++i) {
+        const std::string cleanLine = trim(lines[i]);
+        if (cleanLine.empty()) continue;
+        const auto fields = splitDelimitedLine(cleanLine, delimiter);
+        auto at = [&](int index) -> std::string {
+            return index >= 0 && static_cast<std::size_t>(index) < fields.size()
+                       ? trim(fields[static_cast<std::size_t>(index)]) : std::string();
+        };
+
+        HistoryEntry entry;
+        entry.source = std::string(source);
+        bool validTimestamp = false;
+        if (!header.empty()) {
+            entry.artistName = at(artist);
+            entry.albumName = at(album);
+            entry.trackName = at(track);
+            validTimestamp = parseTimestamp(at(timestamp), entry.startedAtUnix);
+        } else if (fields.size() >= 4) {
+            int64_t firstTimestamp = 0;
+            int64_t lastTimestamp = 0;
+            if (parseTimestamp(at(0), firstTimestamp) && firstTimestamp > 900'000'000) {
+                entry.trackName = at(1);
+                entry.artistName = at(2);
+                entry.albumName = at(3);
+                entry.startedAtUnix = firstTimestamp;
+                validTimestamp = true;
+            } else if (parseTimestamp(at(3), lastTimestamp) && lastTimestamp > 900'000'000) {
+                entry.artistName = at(0);
+                entry.albumName = at(1);
+                entry.trackName = at(2);
+                entry.startedAtUnix = lastTimestamp;
+                validTimestamp = true;
+            }
+        }
+        if (!validTimestamp || entry.startedAtUnix <= 0 || entry.trackName.empty()) continue;
+        entry.trackId = "import:" + entry.artistName + ":" + entry.trackName;
+        entry.playedMs = 210'000;
+        result.push_back(std::move(entry));
+    }
+    return result;
+}
+
+std::string importSongKey(const HistoryEntry& entry) {
+    std::string artist = entry.artistName.substr(0, entry.artistName.find(','));
+    return normalized(entry.trackName) + "|" + normalized(std::move(artist));
+}
+
+using PlayRange = std::pair<int64_t, long double>;
+
+bool duplicateImport(const HistoryEntry& candidate, const std::vector<PlayRange>& existing) {
+    const long double candidateEnd = static_cast<long double>(candidate.startedAtUnix) +
+                                     static_cast<long double>(candidate.playedMs) / 1000.0L;
+    for (const auto& [priorStart, priorEnd] : existing) {
+        if (std::abs(static_cast<long double>(priorStart) - candidate.startedAtUnix) <= 90.0L ||
+            std::abs(priorEnd - candidateEnd) <= 60.0L) return true;
+    }
+    return false;
 }
 
 json toJson(const HistoryEntry& entry) {
@@ -118,52 +297,45 @@ bool HistoryStore::save(const fs::path& file) const {
 void HistoryStore::append(HistoryEntry entry) { _entries.push_back(std::move(entry)); }
 
 std::size_t HistoryStore::importLastfmCsv(const fs::path& file, std::string_view source) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return 0;
+    return importLastfmExportFiles({file}, source);
+}
 
-    const auto bom = [](std::string line) {
-        if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
-            static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF)
-            line.erase(0, 3);
-        return line;
-    };
-
-    std::string headerLine;
-    if (!std::getline(in, headerLine)) return 0;
-    const std::vector<std::string> header = splitCsvLine(bom(headerLine));
-
-    int artistColumn = fieldIndex(header, "artist");
-    int albumColumn = fieldIndex(header, "album");
-    int trackColumn = fieldIndex(header, "track");
-    int timeColumn = fieldIndex(header, "uts");
-    if (artistColumn < 0 || trackColumn < 0) return 0;   // not a last.fm export
-
+std::size_t HistoryStore::importLastfmExportFiles(const std::vector<fs::path>& files, std::string_view source) {
     std::size_t added = 0;
-    std::string line;
-    while (std::getline(in, line)) {
-        if (line.empty() || line == "\r") continue;
-        const std::vector<std::string> fields = splitCsvLine(line);
-        auto at = [&](int index) -> std::string {
-            return index >= 0 && index < static_cast<int>(fields.size()) ? fields[static_cast<std::size_t>(index)]
-                                                                        : std::string();
-        };
+    std::unordered_map<std::string, std::vector<PlayRange>> existingBySong;
+    existingBySong.reserve(_entries.size());
+    auto remember = [&](const HistoryEntry& entry) {
+        const long double end = static_cast<long double>(entry.startedAtUnix) +
+                                static_cast<long double>(entry.playedMs) / 1000.0L;
+        existingBySong[importSongKey(entry)].emplace_back(entry.startedAtUnix, end);
+    };
+    for (const auto& entry : _entries) remember(entry);
 
-        HistoryEntry entry;
-        entry.artistName = at(artistColumn);
-        entry.albumName = at(albumColumn);
-        entry.trackName = at(trackColumn);
-        entry.source = std::string(source);
-        if (const std::string timestamp = at(timeColumn); !timestamp.empty()) {
-            try {
-                entry.startedAtUnix = std::stoll(timestamp);
-            } catch (...) {
-                entry.startedAtUnix = 0;
-            }
+    for (const auto& file : files) {
+        std::string extension = file.extension().string();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (extension != ".csv" && extension != ".tsv" && extension != ".txt" &&
+            extension != ".json" && extension != ".jsonl") continue;
+
+        std::ifstream in(file, std::ios::binary);
+        if (!in) continue;
+        const std::string contents{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+        auto imported = parseTextExport(contents, extension, source);
+        for (auto& entry : imported) {
+            auto& known = existingBySong[importSongKey(entry)];
+            if (duplicateImport(entry, known)) continue;
+            const long double end = static_cast<long double>(entry.startedAtUnix) +
+                                    static_cast<long double>(entry.playedMs) / 1000.0L;
+            known.emplace_back(entry.startedAtUnix, end);
+            _entries.push_back(std::move(entry));
+            ++added;
         }
-        // v0.2.1 keys imported rows by source so a re-import can be removed as a unit.
-        entry.trackId = "import:" + entry.source + ":" + std::to_string(entry.startedAtUnix);
-        _entries.push_back(std::move(entry));
-        ++added;
+    }
+    if (added > 0) {
+        std::stable_sort(_entries.begin(), _entries.end(), [](const auto& a, const auto& b) {
+            return a.startedAtUnix < b.startedAtUnix;
+        });
     }
     return added;
 }
