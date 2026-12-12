@@ -243,6 +243,12 @@
       "asserts": "monotone anchor maps interpolate and invert; normalized audio cross-correlation finds positive and negative candidate delay; sponsor-cut audio positions map back to source video time; playback-rate scaling clamps to 0.25x–4x",
       "phase": "3",
       "status": "implemented"
+    },
+    {
+      "ctest": "setup_payload_test",
+      "asserts": "reads the OTSETUP1 64-byte footer and JSON metadata, validates payload bounds and supported unpacked size, copies the ZIP payload with streamed Windows BCrypt SHA-256 verification, rejects tampered bytes and malformed marker/metadata, and atomically replaces the staged payload file",
+      "phase": "4",
+      "status": "implemented"
     }
   ]
 }

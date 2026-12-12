@@ -73,6 +73,7 @@ phases.
 | `dsp_test` | EQ headroom, 5 ms limiter ceiling, WSOLA 3.0x clamp | 1 |
 | `history_test` | last.fm CSV import, per-source removal, on-disk shape | 1 |
 | `setup_test` | setup args/validation, version compare, Zip-Slip containment | 1 |
+| `setup_payload_test` | OTSETUP1 footer/metadata, streamed SHA-256 verification, tamper rejection | 4 |
 | `tempo_test` | onset-grid BPM estimate, Media Foundation mono PCM analysis, `bpm.json` upsert/cancel | 1B |
 | `automix_test`, `radio_test`, `transcoder_test` | beat-grid transitions, live stream formats, MP3/SponsorBlock output and settings-driven download jobs | 1B |
 | `playlist_test` | local playlist file compatibility, metadata preservation, track edits and undo reinsertion | 2 |
@@ -1173,3 +1174,17 @@ open; the parser is currently an offline core helper.
 Podcast chapter metadata gate: Release build succeeded; focused `podcasts_test` **1/1 PASS**; full CTest
 **35/35 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
 **99.3–115.2 ms**, working set **49.1–49.4 MB**, private bytes **45.6–46.2 MB**, and EXE **6.16 MB**.
+
+### Slice 4 setup package verification checkpoint
+
+`ot_setup` reads the exact 64-byte little-endian `OTSETUP1` footer used by `tools/package.ps1`, parses the version
+and unpacked-size JSON metadata, checks offsets and lengths against the executable size, and bounds metadata and
+declared unpacked size. It copies the embedded ZIP to a temporary file in 128 KiB blocks, verifies the payload with
+Windows BCrypt SHA-256, then replaces the staged destination only after a match. `setup_payload_test` covers a valid
+package, exact payload copy, tampering, absent files, marker mismatch, malformed JSON and a negative unpacked size.
+Zip extraction, the native setup executable/UI, installer mutex, registration/shortcuts, uninstall flow and MSI exit
+codes remain open.
+
+Setup package verification gate: Release build succeeded; focused `setup_payload_test` **1/1 PASS**; full CTest
+**36/36 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
+**76.7–83.7 ms**, working set **48.9–49.0 MB**, private bytes **45.4–45.7 MB**, and EXE **6.16 MB**.
