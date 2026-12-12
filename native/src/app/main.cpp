@@ -69,7 +69,7 @@ int printUsage() {
         "  --dump-paths              print every resolved data path and exit\n"
         "  --dump-parity <dir>       write settings/shortcuts/locales JSON for the parity checker\n"
         "  --test-stream             run the headless core + audio + network diagnostic and exit\n"
-        "  --home | --route <name>   open a route (home, search, library, downloads, settings, now-playing, equalizer)\n"
+        "  --home | --route <name>   open a route (home, search, library, downloads, settings, now-playing, equalizer, theme-studio)\n"
         "  --screenshot <dir>        render one frame to <dir>/<route>.png and exit (isolated with OMNITUNE_DATA_DIR)\n"
         "  --perf                    open the window, settle, print cold-start/RAM numbers and exit\n"
         "  --help                    this text\n");
@@ -574,6 +574,10 @@ int runApp(const LaunchOptions& options) {
     state.sponsorBlockEnabled = settings.flag("sponsorBlockEnabled");
     state.volumePercent = static_cast<int>(std::lround(std::clamp(settings.volume(), 0.0f, 1.0f) * 100.0f));
     state.themeMode = std::clamp(settings.integer("theme"), 0, 2);
+    state.themeDark = settings.text("themeDark");
+    state.themeLight = settings.text("themeLight");
+    state.accentMode = settings.integer("accentMode");
+    state.fixedAccent = settings.text("fixedAccent");
     state.exclusiveAudio = settings.exclusiveAudio();
     state.outputDeviceId = ot::core::toWide(settings.text("outputDeviceId"));
     state.outputDeviceName = ot::core::toWide(settings.text("outputDeviceName"));
@@ -640,9 +644,10 @@ int runApp(const LaunchOptions& options) {
 
     const auto applyTheme = [&] {
         const bool light = state.themeMode == 1 || (state.themeMode == 2 && systemUsesLightTheme());
-        const std::string fixedAccent = settings.integer("accentMode") == 1 ? settings.text("fixedAccent") : std::string();
-        state.theme = assetsOverride.empty() ? ot::gfx::Theme::loadEmbedded(light, fixedAccent)
-                                            : ot::gfx::Theme::load(assetsOverride, light, fixedAccent);
+        const std::string_view preset = light ? std::string_view(state.themeLight) : std::string_view(state.themeDark);
+        const std::string_view fixedAccent = state.accentMode == 1 ? std::string_view(state.fixedAccent) : std::string_view();
+        state.theme = assetsOverride.empty() ? ot::gfx::Theme::loadEmbeddedPreset(preset, light, fixedAccent)
+                                            : ot::gfx::Theme::loadPreset(assetsOverride, preset, light, fixedAccent);
     };
     applyTheme();
     state.route = options.route;
@@ -676,7 +681,7 @@ int runApp(const LaunchOptions& options) {
     bool searchShimmerTimerActive = false;
     bool scrollAnimationTimerActive = false;
     bool coverBackdropTimerActive = false;
-    bool scrollMouseCaptured = false;
+    bool uiMouseCaptured = false;
     uint64_t lastScrollAnimationTickMs = 0;
     const auto syncSearchShimmerTimer = [&] {
         const bool shouldRun = downloadQueue && state.route == ot::ui::Route::Search && state.searchInProgress;
@@ -862,11 +867,12 @@ int runApp(const LaunchOptions& options) {
         state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
         state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
         bool handled = ot::ui::handleInput(state, input);
-        if (state.scrollThumbDragging && !scrollMouseCaptured) {
+        const bool captureUiMouse = state.scrollThumbDragging || state.themeStudioHueDragging || state.themeStudioSvDragging;
+        if (captureUiMouse && !uiMouseCaptured) {
             ::SetCapture(window.hwnd());
-            scrollMouseCaptured = true;
-        } else if (!state.scrollThumbDragging && scrollMouseCaptured) {
-            scrollMouseCaptured = false;
+            uiMouseCaptured = true;
+        } else if (!captureUiMouse && uiMouseCaptured) {
+            uiMouseCaptured = false;
             ::ReleaseCapture();
         }
         syncScrollAnimationTimer();
@@ -965,6 +971,10 @@ int runApp(const LaunchOptions& options) {
         if (state.requestThemeChange) {
             state.requestThemeChange = false;
             settings.set("theme", state.themeMode);
+            settings.set("themeDark", state.themeDark);
+            settings.set("themeLight", state.themeLight);
+            settings.set("accentMode", state.accentMode);
+            settings.set("fixedAccent", state.fixedAccent);
             applyTheme();
             handled = true;
         }

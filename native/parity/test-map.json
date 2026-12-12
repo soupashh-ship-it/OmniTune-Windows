@@ -153,6 +153,12 @@
       "asserts": "48-point Lissajous samples remain inside the target bounds, use bounded radii and 1.2-2.4% alpha, and move at later timestamps",
       "phase": "2",
       "status": "implemented"
+    },
+    {
+      "ctest": "ui_shell_test (ThemeStudio)",
+      "asserts": "Theme Studio is routable by name and keyboard; dark preset choice persists to themeDark; hue dragging and arrow-key hue adjustment store fixedAccent and enable accentMode; chosen accent text maintains at least 4.5:1 contrast",
+      "phase": "2",
+      "status": "implemented"
     }
   ]
 }

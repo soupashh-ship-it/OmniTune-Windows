@@ -12,7 +12,7 @@
 
 namespace ot::ui {
 
-enum class Route { Home, Search, Library, Downloads, Settings, NowPlaying, Equalizer };
+enum class Route { Home, Search, Library, Downloads, Settings, NowPlaying, Equalizer, ThemeStudio };
 
 struct DownloadRowState {
     uint64_t id = 0;
@@ -133,6 +133,9 @@ struct ShellState {
     std::wstring downloadsDirectory;
     std::wstring spotifyAccountName;
     std::wstring spotifyLoginError;
+    std::string themeDark = "dark";
+    std::string themeLight = "light";
+    std::string fixedAccent = "#E8E8EB";
     std::string activeSpotifyAccountId;
     std::string requestSpotifySwitchAccountId;
     bool librarySortByName = false;
@@ -155,12 +158,15 @@ struct ShellState {
     int downloadMp3Kbps = 320;
     int volumePercent = 70;
     int themeMode = 0;
+    int accentMode = 0;
     bool sponsorBlockEnabled = true;
     bool requestDownloadSettingsChange = false;
     bool exclusiveAudio = false;
     bool requestAudioSettingsChange = false;
     bool requestChooseDownloadsDirectory = false;
     bool requestThemeChange = false;
+    bool themeStudioHueDragging = false;
+    bool themeStudioSvDragging = false;
     bool spotifyLoginBusy = false;
     bool requestSpotifyLogin = false;
     bool spotifySwitchBusy = false;

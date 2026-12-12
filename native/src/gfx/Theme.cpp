@@ -9,6 +9,8 @@
 #include <cctype>
 #include <cstdio>
 #include <cmath>
+#include <array>
+#include <span>
 
 namespace ot::gfx {
 
@@ -51,6 +53,21 @@ Color bestContrastText(Color background) {
     const Color black{0.0f, 0.0f, 0.0f, 1.0f};
     const Color white{1.0f, 1.0f, 1.0f, 1.0f};
     return Theme::contrastRatio(background, black) >= Theme::contrastRatio(background, white) ? black : white;
+}
+
+bool validPreset(std::string_view preset, bool lightTheme) {
+    static constexpr std::array<std::string_view, 6> dark{"dark", "amoled", "graphite", "nocturne-volt", "nord", "sepia"};
+    static constexpr std::array<std::string_view, 3> light{"light", "pastel", "snow"};
+    const auto options = lightTheme ? std::span<const std::string_view>(light) : std::span<const std::string_view>(dark);
+    return std::find(options.begin(), options.end(), preset) != options.end();
+}
+
+std::string_view presetDocument(std::string_view preset, bool lightTheme) {
+    if (!validPreset(preset, lightTheme) || preset == (lightTheme ? "light" : "dark")) return {};
+    std::wstring resource = L"themes/";
+    for (char ch : preset) resource.push_back(static_cast<wchar_t>(ch));
+    resource += L".json";
+    return ot::core::resources::load(resource);
 }
 
 Theme themeFromText(std::string_view text, bool lightTheme, std::string_view fixedAccent, std::string_view name) {
@@ -167,6 +184,23 @@ Theme Theme::loadEmbedded(bool lightTheme, std::string_view fixedAccent) {
     return themeFromText(text, lightTheme, fixedAccent, {});
 }
 
+Theme Theme::loadPreset(const fs::path& assetsDir, std::string_view preset, bool lightTheme,
+                        std::string_view fixedAccent) {
+    if (!validPreset(preset, lightTheme) || preset == (lightTheme ? "light" : "dark"))
+        return load(assetsDir, lightTheme, fixedAccent);
+    const fs::path file = assetsDir / "themes" / (std::string(preset) + ".json");
+    if (const auto text = ot::core::readFileUtf8(file)) return themeFromText(*text, lightTheme, fixedAccent, {});
+    return load(assetsDir, lightTheme, fixedAccent);
+}
+
+Theme Theme::loadEmbeddedPreset(std::string_view preset, bool lightTheme, std::string_view fixedAccent) {
+    if (!validPreset(preset, lightTheme) || preset == (lightTheme ? "light" : "dark"))
+        return loadEmbedded(lightTheme, fixedAccent);
+    const auto text = presetDocument(preset, lightTheme);
+    if (!text.empty()) return themeFromText(text, lightTheme, fixedAccent, {});
+    return loadEmbedded(lightTheme, fixedAccent);
+}
+
 Theme Theme::loadDocument(std::string_view document, bool lightTheme, std::string_view fixedAccent, std::string_view name) {
     return themeFromText(document, lightTheme, fixedAccent, name);
 }
@@ -176,5 +210,7 @@ double Theme::contrastRatio(Color first, Color second) {
     const double b = luminance(second);
     return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
 }
+
+Color Theme::readable(Color background) { return bestContrastText(background); }
 
 } // namespace ot::gfx

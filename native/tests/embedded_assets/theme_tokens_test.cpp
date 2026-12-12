@@ -42,6 +42,25 @@ void testAllEmbeddedThemeTokens() {
     checkTheme(L"themes/pastel.json", true, "pastel");
     checkTheme(L"themes/sepia.json", true, "sepia");
     checkTheme(L"themes/snow.json", true, "snow");
+
+    const auto nord = ot::gfx::Theme::loadEmbeddedPreset("nord", false);
+    const auto pastel = ot::gfx::Theme::loadEmbeddedPreset("pastel", true);
+    EXPECT(nord.name == "Kuzey");
+    EXPECT(pastel.name == "Pastel");
+    EXPECT(!same(nord.bgBase, embeddedDark.bgBase));
+    EXPECT(!same(pastel.bgBase, embeddedLight.bgBase));
+    for (const std::string_view preset : {"amoled", "graphite", "nocturne-volt", "nord", "sepia"})
+        EXPECT(!same(ot::gfx::Theme::loadEmbeddedPreset(preset, false).bgBase, embeddedDark.bgBase));
+    for (const std::string_view preset : {"pastel", "snow"})
+        EXPECT(!same(ot::gfx::Theme::loadEmbeddedPreset(preset, true).bgBase, embeddedLight.bgBase));
+    EXPECT(ot::gfx::Theme::loadEmbeddedPreset("snow", false).name == "dark");
+    EXPECT(ot::gfx::Theme::loadEmbeddedPreset("../tokens/tokens.dark.json", false).name == "dark");
+
+    for (const auto background : {ot::gfx::Color{0, 0, 0, 1}, ot::gfx::Color{0.5f, 0.3f, 0.1f, 1},
+                                  ot::gfx::Color{1, 1, 1, 1}}) {
+        const auto readable = ot::gfx::Theme::readable(background);
+        EXPECT(ot::gfx::Theme::contrastRatio(background, readable) >= 4.5);
+    }
 }
 
 } // namespace

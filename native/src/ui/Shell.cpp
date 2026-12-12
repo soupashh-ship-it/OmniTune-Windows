@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cwctype>
 #include <limits>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -27,7 +29,7 @@ struct NavItem {
     const wchar_t* label;
 };
 
-constexpr std::array<NavItem, 7> kNav{{
+constexpr std::array<NavItem, 8> kNav{{
     {Route::Home, L"Home"},
     {Route::Search, L"Search"},
     {Route::Library, L"Library"},
@@ -35,6 +37,28 @@ constexpr std::array<NavItem, 7> kNav{{
     {Route::Settings, L"Settings"},
     {Route::NowPlaying, L"Now Playing"},
     {Route::Equalizer, L"Equalizer"},
+    {Route::ThemeStudio, L"Theme Studio"},
+}};
+
+struct ThemePresetOption {
+    std::string_view key;
+    const wchar_t* label;
+    Color accent;
+};
+
+constexpr std::array<ThemePresetOption, 6> kDarkThemePresets{{
+    {"dark", L"Default", {0.910f, 0.910f, 0.922f, 1.0f}},
+    {"amoled", L"AMOLED", {0.867f, 1.0f, 0.278f, 1.0f}},
+    {"graphite", L"Graphite", {1.0f, 0.820f, 0.404f, 1.0f}},
+    {"nocturne-volt", L"Nocturne Volt", {0.867f, 1.0f, 0.278f, 1.0f}},
+    {"nord", L"Nord", {0.533f, 0.753f, 0.816f, 1.0f}},
+    {"sepia", L"Sepia", {0.890f, 0.659f, 0.341f, 1.0f}},
+}};
+
+constexpr std::array<ThemePresetOption, 3> kLightThemePresets{{
+    {"light", L"Default", {0.118f, 0.125f, 0.141f, 1.0f}},
+    {"pastel", L"Pastel", {0.416f, 0.294f, 0.769f, 1.0f}},
+    {"snow", L"Snow", {0.275f, 0.412f, 0.604f, 1.0f}},
 }};
 
 constexpr std::array<const wchar_t*, 10> kEqBandLabels{{L"31 Hz", L"62 Hz", L"125 Hz", L"250 Hz", L"500 Hz",
@@ -191,6 +215,89 @@ Rect settingsSpotifyButtonRect(const Rect& content) {
 
 Rect settingsSpotifySwitchButtonRect(const Rect& content) {
     return {content.right - 494.0f, content.top + 26.0f, content.right - 344.0f, content.top + 72.0f};
+}
+
+Rect themeStudioPresetPanelRect(const Rect& content) {
+    return {content.left, content.top + 116.0f, content.left + 420.0f, content.bottom - 8.0f};
+}
+
+Rect themeStudioPresetRect(const Rect& content, std::size_t index) {
+    const Rect panel = themeStudioPresetPanelRect(content);
+    const float left = panel.left + 16.0f + static_cast<float>(index % 2) * 196.0f;
+    const float top = panel.top + 76.0f + static_cast<float>(index / 2) * 82.0f;
+    return {left, top, left + 188.0f, top + 70.0f};
+}
+
+Rect themeStudioPickerPanelRect(const Rect& content) {
+    return {content.left + 436.0f, content.top + 116.0f, content.right, content.bottom - 8.0f};
+}
+
+Rect themeStudioSvRect(const Rect& content) {
+    const Rect panel = themeStudioPickerPanelRect(content);
+    return {panel.left + 18.0f, panel.top + 76.0f, panel.left + 348.0f, panel.top + 320.0f};
+}
+
+Rect themeStudioHueRect(const Rect& content) {
+    const Rect panel = themeStudioPickerPanelRect(content);
+    return {panel.left + 364.0f, panel.top + 76.0f, panel.left + 390.0f, panel.top + 320.0f};
+}
+
+std::span<const ThemePresetOption> themePresets(bool light) {
+    return light ? std::span<const ThemePresetOption>(kLightThemePresets)
+                 : std::span<const ThemePresetOption>(kDarkThemePresets);
+}
+
+struct HsvColor { float h = 0.0f, s = 0.0f, v = 0.0f; };
+
+HsvColor toHsv(Color color) {
+    const float high = (std::max)({color.r, color.g, color.b});
+    const float low = (std::min)({color.r, color.g, color.b});
+    const float delta = high - low;
+    HsvColor hsv;
+    hsv.v = high;
+    hsv.s = high <= 0.0f ? 0.0f : delta / high;
+    if (delta > 0.00001f) {
+        if (high == color.r) hsv.h = 60.0f * std::fmod((color.g - color.b) / delta, 6.0f);
+        else if (high == color.g) hsv.h = 60.0f * ((color.b - color.r) / delta + 2.0f);
+        else hsv.h = 60.0f * ((color.r - color.g) / delta + 4.0f);
+        if (hsv.h < 0.0f) hsv.h += 360.0f;
+    }
+    return hsv;
+}
+
+Color fromHsv(HsvColor hsv) {
+    hsv.h = std::fmod((std::max)(0.0f, hsv.h), 360.0f);
+    hsv.s = std::clamp(hsv.s, 0.0f, 1.0f);
+    hsv.v = std::clamp(hsv.v, 0.0f, 1.0f);
+    const float chroma = hsv.v * hsv.s;
+    const float x = chroma * (1.0f - std::abs(std::fmod(hsv.h / 60.0f, 2.0f) - 1.0f));
+    const float m = hsv.v - chroma;
+    float r = 0, g = 0, b = 0;
+    if (hsv.h < 60.0f) { r = chroma; g = x; }
+    else if (hsv.h < 120.0f) { r = x; g = chroma; }
+    else if (hsv.h < 180.0f) { g = chroma; b = x; }
+    else if (hsv.h < 240.0f) { g = x; b = chroma; }
+    else if (hsv.h < 300.0f) { r = x; b = chroma; }
+    else { r = chroma; b = x; }
+    return {r + m, g + m, b + m, 1.0f};
+}
+
+std::string colorHex(Color color) {
+    const auto channel = [](float value) { return std::clamp(static_cast<int>(std::lround(value * 255.0f)), 0, 255); };
+    char buffer[8]{};
+    std::snprintf(buffer, sizeof(buffer), "#%02X%02X%02X", channel(color.r), channel(color.g), channel(color.b));
+    return buffer;
+}
+
+void applyAccentColor(ShellState& state, HsvColor hsv) {
+    state.theme.accent = fromHsv(hsv);
+    state.theme.accentHover = {(std::min)(1.0f, state.theme.accent.r * 1.08f + 0.02f),
+                               (std::min)(1.0f, state.theme.accent.g * 1.08f + 0.02f),
+                               (std::min)(1.0f, state.theme.accent.b * 1.08f + 0.02f), 1.0f};
+    state.theme.onAccent = ot::gfx::Theme::readable(state.theme.accent);
+    state.fixedAccent = colorHex(state.theme.accent);
+    state.accentMode = 1;
+    state.requestThemeChange = true;
 }
 
 Rect equalizerEnabledButtonRect(const Rect& content) {
@@ -470,7 +577,10 @@ enum class FocusTargetKind {
     PlayerSeek,
     SearchResult,
     LibraryTrack,
-    DownloadAction
+    DownloadAction,
+    ThemePreset,
+    ThemeSaturationValue,
+    ThemeHue
 };
 
 struct FocusTarget {
@@ -705,6 +815,14 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             for (std::size_t i = 0; i < state.eqGainsDb.size(); ++i)
                 targets.push_back({equalizerBandSliderRect(content, i), FocusTargetKind::EqBand, i});
             break;
+        case Route::ThemeStudio: {
+            const auto options = themePresets(state.theme.light);
+            for (std::size_t i = 0; i < options.size(); ++i)
+                targets.push_back({themeStudioPresetRect(content, i), FocusTargetKind::ThemePreset, i});
+            targets.push_back({themeStudioSvRect(content), FocusTargetKind::ThemeSaturationValue});
+            targets.push_back({themeStudioHueRect(content), FocusTargetKind::ThemeHue});
+            break;
+        }
         case Route::Home:
             break;
     }
@@ -1213,6 +1331,103 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                                                            content.top + 652.0f}, 11.0f, s.theme.fgTertiary);
 }
 
+void paintThemeStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"Theme Studio", {content.left, content.top + 22.0f, content.right, content.top + 62.0f}, 30.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Choose a palette and tune an accent color. Changes save automatically.",
+               {content.left, content.top + 66.0f, content.right, content.top + 92.0f}, 13.0f, s.theme.fgSecondary);
+
+    const Rect presetPanel = themeStudioPresetPanelRect(content);
+    r.fillRect(presetPanel, s.theme.bgRaised, 12.0f);
+    r.strokeRect(presetPanel, s.theme.hairlineSubtle, 1.0f, 12.0f);
+    r.drawText(s.theme.light ? L"Light palettes" : L"Dark palettes",
+               {presetPanel.left + 16.0f, presetPanel.top + 18.0f, presetPanel.right - 16.0f,
+                presetPanel.top + 42.0f}, 15.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Saved separately for light and dark mode",
+               {presetPanel.left + 16.0f, presetPanel.top + 44.0f, presetPanel.right - 16.0f,
+                presetPanel.top + 64.0f}, 11.0f, s.theme.fgTertiary);
+
+    const auto options = themePresets(s.theme.light);
+    const std::string& selectedPreset = s.theme.light ? s.themeLight : s.themeDark;
+    for (std::size_t index = 0; index < options.size(); ++index) {
+        const auto& option = options[index];
+        const Rect card = themeStudioPresetRect(content, index);
+        const bool selected = option.key == selectedPreset;
+        r.fillRect(card, selected ? s.theme.bgElevated : s.theme.bgOverlay, 9.0f);
+        r.strokeRect(card, selected ? s.theme.accent : s.theme.hairlineSubtle, selected ? 1.6f : 1.0f, 9.0f);
+        r.fillCircle(card.left + 22.0f, card.top + 24.0f, 8.0f, option.accent);
+        r.drawText(option.label, {card.left + 40.0f, card.top + 12.0f, card.right - 8.0f, card.top + 36.0f},
+                   12.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(selected ? L"Selected" : L"Select palette",
+                   {card.left + 40.0f, card.top + 38.0f, card.right - 8.0f, card.top + 59.0f},
+                   10.0f, selected ? s.theme.accent : s.theme.fgTertiary);
+    }
+
+    const Rect pickerPanel = themeStudioPickerPanelRect(content);
+    r.fillRect(pickerPanel, s.theme.bgRaised, 12.0f);
+    r.strokeRect(pickerPanel, s.theme.hairlineSubtle, 1.0f, 12.0f);
+    r.drawText(L"Custom accent", {pickerPanel.left + 18.0f, pickerPanel.top + 18.0f,
+                                       pickerPanel.right - 18.0f, pickerPanel.top + 42.0f},
+               15.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Saturation and value", {pickerPanel.left + 18.0f, pickerPanel.top + 50.0f,
+                                              pickerPanel.left + 240.0f, pickerPanel.top + 68.0f},
+               10.5f, s.theme.fgTertiary);
+    r.drawText(L"Hue", {pickerPanel.left + 364.0f, pickerPanel.top + 50.0f,
+                             pickerPanel.left + 410.0f, pickerPanel.top + 68.0f},
+               10.5f, s.theme.fgTertiary, TextAlign::Center);
+
+    const HsvColor hsv = toHsv(s.theme.accent);
+    const Rect sv = themeStudioSvRect(content);
+    constexpr int kSvColumns = 14;
+    constexpr int kSvRows = 12;
+    for (int row = 0; row < kSvRows; ++row) {
+        for (int column = 0; column < kSvColumns; ++column) {
+            const float sat = static_cast<float>(column) / static_cast<float>(kSvColumns - 1);
+            const float value = 1.0f - static_cast<float>(row) / static_cast<float>(kSvRows - 1);
+            const float left = sv.left + sv.width() * column / kSvColumns;
+            const float top = sv.top + sv.height() * row / kSvRows;
+            r.fillRect({left, top, sv.left + sv.width() * (column + 1) / kSvColumns + 0.25f,
+                        sv.top + sv.height() * (row + 1) / kSvRows + 0.25f},
+                       fromHsv({hsv.h, sat, value}));
+        }
+    }
+    r.strokeRect(sv, s.theme.fgPrimary.withAlpha(0.72f), 1.0f, 2.0f);
+    const float markerX = sv.left + hsv.s * sv.width();
+    const float markerY = sv.top + (1.0f - hsv.v) * sv.height();
+    r.fillCircle(markerX, markerY, 7.0f, {0.0f, 0.0f, 0.0f, 0.82f});
+    r.fillCircle(markerX, markerY, 4.5f, {1.0f, 1.0f, 1.0f, 1.0f});
+
+    const Rect hue = themeStudioHueRect(content);
+    constexpr int kHueSegments = 36;
+    for (int segment = 0; segment < kHueSegments; ++segment) {
+        const float top = hue.top + hue.height() * segment / kHueSegments;
+        const float bottom = hue.top + hue.height() * (segment + 1) / kHueSegments + 0.3f;
+        r.fillRect({hue.left, top, hue.right, bottom}, fromHsv({360.0f * segment / kHueSegments, 1.0f, 1.0f}), 1.0f);
+    }
+    r.strokeRect(hue, s.theme.fgPrimary.withAlpha(0.72f), 1.0f, 2.0f);
+    const float hueY = hue.top + std::clamp(hsv.h / 360.0f, 0.0f, 1.0f) * hue.height();
+    r.strokeRect({hue.left - 3.0f, hueY - 3.0f, hue.right + 3.0f, hueY + 3.0f},
+                 s.theme.fgPrimary, 2.0f, 3.0f);
+
+    const Rect preview{pickerPanel.left + 18.0f, pickerPanel.top + 342.0f,
+                       pickerPanel.right - 18.0f, pickerPanel.top + 400.0f};
+    r.fillRect(preview, s.theme.accent, 9.0f);
+    r.drawText(L"Readable accent text", {preview.left + 14.0f, preview.top + 18.0f,
+                                               preview.right - 14.0f, preview.bottom - 12.0f},
+               14.0f, s.theme.onAccent, TextAlign::Left, true);
+    const std::string hex = colorHex(s.theme.accent);
+    const std::wstring hexLabel(hex.begin(), hex.end());
+    const double contrast = ot::gfx::Theme::contrastRatio(s.theme.accent, s.theme.onAccent);
+    r.drawText(hexLabel + L"   |   contrast " + std::to_wstring(contrast).substr(0, 4) + L":1",
+               {pickerPanel.left + 18.0f, pickerPanel.top + 414.0f,
+                pickerPanel.right - 18.0f, pickerPanel.top + 440.0f},
+               11.5f, contrast >= 4.5 ? s.theme.fgSecondary : kErrorColor);
+    r.drawText(L"Use Tab to reach the palette and picker; arrow keys adjust the focused control.",
+               {pickerPanel.left + 18.0f, pickerPanel.top + 456.0f,
+                pickerPanel.right - 18.0f, pickerPanel.bottom - 14.0f},
+               10.5f, s.theme.fgTertiary, TextAlign::Left, true, true);
+}
+
 void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Equalizer", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
@@ -1529,6 +1744,7 @@ Route routeFromName(std::string_view name, bool* recognized) {
     if (name == "settings") return Route::Settings;
     if (name == "nowplaying" || name == "now-playing") return Route::NowPlaying;
     if (name == "equalizer" || name == "eq") return Route::Equalizer;
+    if (name == "theme-studio" || name == "theme") return Route::ThemeStudio;
     if (recognized) *recognized = false;
     return Route::Home;
 }
@@ -1541,6 +1757,7 @@ std::string_view routeName(Route route) {
         case Route::Settings: return "settings";
         case Route::NowPlaying: return "now-playing";
         case Route::Equalizer: return "equalizer";
+        case Route::ThemeStudio: return "theme-studio";
         default: return "home";
     }
 }
@@ -1788,6 +2005,23 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     state.requestEqSettingsChange = true;
                     return true;
                 }
+                if (target.kind == FocusTargetKind::ThemeHue) {
+                    if (input.key != ShellKey::Left && input.key != ShellKey::Right) return false;
+                    HsvColor hsv = toHsv(state.theme.accent);
+                    hsv.h = std::fmod(hsv.h + (input.key == ShellKey::Right ? 6.0f : 354.0f), 360.0f);
+                    applyAccentColor(state, hsv);
+                    return true;
+                }
+                if (target.kind == FocusTargetKind::ThemeSaturationValue) {
+                    HsvColor hsv = toHsv(state.theme.accent);
+                    if (input.key == ShellKey::Left) hsv.s -= 0.04f;
+                    else if (input.key == ShellKey::Right) hsv.s += 0.04f;
+                    else if (input.key == ShellKey::Up) hsv.v += 0.04f;
+                    else if (input.key == ShellKey::Down) hsv.v -= 0.04f;
+                    else return false;
+                    applyAccentColor(state, hsv);
+                    return true;
+                }
                 if (target.kind == FocusTargetKind::NowPlayingSeek || target.kind == FocusTargetKind::PlayerSeek) {
                     if (input.key == ShellKey::Enter) {
                         state.keyboardFocusActive = false;
@@ -1818,7 +2052,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     }
                 } else if (input.key == ShellKey::Enter &&
                            (target.kind == FocusTargetKind::Button || target.kind == FocusTargetKind::SearchResult ||
-                            target.kind == FocusTargetKind::DownloadAction)) {
+                            target.kind == FocusTargetKind::DownloadAction || target.kind == FocusTargetKind::ThemePreset)) {
                     state.keyboardFocusActive = false;
                     state.keyboardFocusIndex = -1;
                     return handleInput(state, {ShellInputKind::PointerUp,
@@ -1882,6 +2116,20 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
 
     if (input.kind == ShellInputKind::PointerMove) {
+        if (state.route == Route::ThemeStudio && (state.themeStudioHueDragging || state.themeStudioSvDragging)) {
+            const Rect content = shellContentRect(state);
+            HsvColor hsv = toHsv(state.theme.accent);
+            if (state.themeStudioHueDragging) {
+                const Rect hue = themeStudioHueRect(content);
+                hsv.h = std::clamp((input.y - hue.top) / hue.height(), 0.0f, 1.0f) * 360.0f;
+            } else {
+                const Rect sv = themeStudioSvRect(content);
+                hsv.s = std::clamp((input.x - sv.left) / sv.width(), 0.0f, 1.0f);
+                hsv.v = 1.0f - std::clamp((input.y - sv.top) / sv.height(), 0.0f, 1.0f);
+            }
+            applyAccentColor(state, hsv);
+            return true;
+        }
         if (state.scrollThumbDragging) {
             moveScrollThumb(state, input.y);
             state.seekHoverActive = false;
@@ -1993,7 +2241,49 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
 
+    if (input.kind == ShellInputKind::PointerUp &&
+        (state.themeStudioHueDragging || state.themeStudioSvDragging)) {
+        const Rect content = shellContentRect(state);
+        HsvColor hsv = toHsv(state.theme.accent);
+        if (state.themeStudioHueDragging) {
+            const Rect hue = themeStudioHueRect(content);
+            hsv.h = std::clamp((input.y - hue.top) / hue.height(), 0.0f, 1.0f) * 360.0f;
+        } else {
+            const Rect sv = themeStudioSvRect(content);
+            hsv.s = std::clamp((input.x - sv.left) / sv.width(), 0.0f, 1.0f);
+            hsv.v = 1.0f - std::clamp((input.y - sv.top) / sv.height(), 0.0f, 1.0f);
+        }
+        applyAccentColor(state, hsv);
+        state.themeStudioHueDragging = false;
+        state.themeStudioSvDragging = false;
+        return true;
+    }
+
     if (input.kind == ShellInputKind::PointerDown) {
+        if (state.route == Route::ThemeStudio) {
+            const Rect content = shellContentRect(state);
+            const Rect hue = themeStudioHueRect(content);
+            const Rect sv = themeStudioSvRect(content);
+            if (hue.contains(input.x, input.y)) {
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
+                state.themeStudioHueDragging = true;
+                HsvColor color = toHsv(state.theme.accent);
+                color.h = std::clamp((input.y - hue.top) / hue.height(), 0.0f, 1.0f) * 360.0f;
+                applyAccentColor(state, color);
+                return true;
+            }
+            if (sv.contains(input.x, input.y)) {
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
+                state.themeStudioSvDragging = true;
+                HsvColor color = toHsv(state.theme.accent);
+                color.s = std::clamp((input.x - sv.left) / sv.width(), 0.0f, 1.0f);
+                color.v = 1.0f - std::clamp((input.y - sv.top) / sv.height(), 0.0f, 1.0f);
+                applyAccentColor(state, color);
+                return true;
+            }
+        }
         const ScrollSurface surface = scrollSurfaceForRoute(state.route);
         if (surface == ScrollSurface::Count) return false;
         const ScrollMetrics metrics = scrollMetrics(state, surface);
@@ -2065,6 +2355,16 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     if (state.route == Route::Library && librarySortButtonRect(content).contains(input.x, input.y)) {
         state.librarySortByName = !state.librarySortByName;
         return true;
+    }
+    if (state.route == Route::ThemeStudio) {
+        const auto options = themePresets(state.theme.light);
+        for (std::size_t i = 0; i < options.size(); ++i) {
+            if (!themeStudioPresetRect(content, i).contains(input.x, input.y)) continue;
+            if (state.theme.light) state.themeLight = std::string(options[i].key);
+            else state.themeDark = std::string(options[i].key);
+            state.requestThemeChange = true;
+            return true;
+        }
     }
     if (state.route == Route::Settings) {
         if (settingsSpotifyButtonRect(content).contains(input.x, input.y)) {
@@ -2273,6 +2573,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
             break;
         case Route::NowPlaying: paintNowPlaying(r, state, content); break;
         case Route::Equalizer: paintEqualizer(r, state, content); break;
+        case Route::ThemeStudio: paintThemeStudio(r, state, content); break;
     }
 
     paintPlayerBar(r, state);

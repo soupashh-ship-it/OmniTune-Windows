@@ -44,9 +44,14 @@ struct Theme {
     // Missing or unreadable token files fall back to the built-in dark palette above, never to an exception.
     static Theme load(const fs::path& assetsDir, bool lightTheme, std::string_view fixedAccent = {});
     static Theme loadEmbedded(bool lightTheme, std::string_view fixedAccent = {});
+    // Loads one of the built-in theme presets. Unknown or wrong-variant names fall back to dark/light tokens.
+    static Theme loadPreset(const fs::path& assetsDir, std::string_view preset, bool lightTheme,
+                            std::string_view fixedAccent = {});
+    static Theme loadEmbeddedPreset(std::string_view preset, bool lightTheme, std::string_view fixedAccent = {});
     static Theme loadDocument(std::string_view document, bool lightTheme, std::string_view fixedAccent = {},
                              std::string_view name = {});
     static double contrastRatio(Color first, Color second);
+    static Color readable(Color background);
 };
 
 } // namespace ot::gfx

@@ -749,3 +749,18 @@ because the history model does not carry a local file path.
 Keyboard-scroll gate: Release build succeeded; focused `ui_shell_test` passed; full CTest **26/26 PASS**; isolated
 `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **88.8–94.1 ms**, working set
 **48.3–48.5 MB**, private bytes **43.5–44.1 MB**, and EXE **5.75 MB**.
+
+### Slice 2 Theme Studio preset and accent checkpoint
+
+Theme Studio is available from the sidebar and command palette. It shows the embedded dark and light theme presets,
+stores each choice in the existing `themeDark` / `themeLight` settings, and provides an HSV saturation/value plane and
+hue strip for a custom accent. The accent is saved through the v0.2.1 `accentMode` and `fixedAccent` fields; readable
+black or white accent text is selected to maintain at least 4.5:1 contrast. Pointer dragging and keyboard focus with
+arrow-key adjustment are covered by `ui_shell_test`. `theme_tokens_test` checks embedded preset loading, rejects a
+wrong-variant or path-like name to the default palette, and verifies readable text contrast. The route screenshot was
+captured and visually inspected at 1280x800. Font selection and automatic live-artwork accent extraction remain
+unimplemented.
+
+Theme Studio gate: Release build succeeded; focused UI/theme/resource tests passed; full CTest **26/26 PASS**;
+isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **91.4–106.3 ms**,
+working set **46.3–46.4 MB**, private bytes **43.3–43.7 MB**, and EXE **5.76 MB**.
