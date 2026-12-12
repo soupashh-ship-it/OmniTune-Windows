@@ -272,6 +272,25 @@ bool Renderer::drawEmbeddedImage(std::wstring_view resourceName, const Rect& rec
     return true;
 }
 
+bool Renderer::drawEmbeddedTiledImage(std::wstring_view resourceName, const Rect& rect, float opacity) {
+    if (!_d2d || rect.width() <= 0.0f || rect.height() <= 0.0f) return false;
+    ID2D1Bitmap1* bitmap = embeddedBitmap(resourceName);
+    if (!bitmap) return false;
+    const D2D1_SIZE_F tileSize = bitmap->GetSize();
+    if (tileSize.width <= 0.0f || tileSize.height <= 0.0f) return false;
+
+    const float alpha = std::clamp(opacity, 0.0f, 1.0f);
+    pushClip(rect);
+    for (float top = rect.top; top < rect.bottom; top += tileSize.height) {
+        for (float left = rect.left; left < rect.right; left += tileSize.width) {
+            _d2d->DrawBitmap(bitmap, D2D1::RectF(left, top, left + tileSize.width, top + tileSize.height),
+                             alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+        }
+    }
+    popClip();
+    return true;
+}
+
 void Renderer::fillCircle(float cx, float cy, float radius, const Color& color) {
     if (!_d2d) return;
     _brush->SetColor(toD2D(color));

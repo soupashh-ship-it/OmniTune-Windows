@@ -552,9 +552,16 @@ void testThemeStudioPresetsAndAccentPicker() {
     EXPECT_EQ(state.uiFont, std::wstring(L"JetBrains Mono"));
     EXPECT(state.requestThemeChange);
 
-    for (int i = 0; i < 18; ++i)
+    state.requestThemeChange = false;
+    EXPECT(state.grainEnabled);
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 300.0f, 650.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!state.grainEnabled);
+    EXPECT(state.requestThemeChange);
+
+    for (int i = 0; i < 19; ++i)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT_EQ(state.keyboardFocusIndex, 17);
+    EXPECT_EQ(state.keyboardFocusIndex, 18);
     const std::string beforeArrow = state.fixedAccent;
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
     EXPECT(state.fixedAccent != beforeArrow);

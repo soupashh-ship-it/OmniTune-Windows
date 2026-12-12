@@ -245,8 +245,13 @@ Rect themeStudioHueRect(const Rect& content) {
 
 Rect themeStudioFontRect(const Rect& content, std::size_t index) {
     const Rect panel = themeStudioPresetPanelRect(content);
-    const float top = panel.top + 372.0f + static_cast<float>(index) * 60.0f;
+    const float top = panel.top + 356.0f + static_cast<float>(index) * 56.0f;
     return {panel.left + 16.0f, top, panel.right - 16.0f, top + 50.0f};
+}
+
+Rect themeStudioGrainRect(const Rect& content) {
+    const Rect panel = themeStudioPresetPanelRect(content);
+    return {panel.left + 16.0f, panel.top + 464.0f, panel.right - 16.0f, panel.top + 506.0f};
 }
 
 constexpr std::array<std::wstring_view, 2> kThemeStudioFonts{{L"Bricolage Grotesque", L"JetBrains Mono"}};
@@ -589,6 +594,7 @@ enum class FocusTargetKind {
     DownloadAction,
     ThemePreset,
     ThemeFont,
+    ThemeGrain,
     ThemeSaturationValue,
     ThemeHue
 };
@@ -831,6 +837,7 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
                 targets.push_back({themeStudioPresetRect(content, i), FocusTargetKind::ThemePreset, i});
             for (std::size_t i = 0; i < kThemeStudioFonts.size(); ++i)
                 targets.push_back({themeStudioFontRect(content, i), FocusTargetKind::ThemeFont, i});
+            targets.push_back({themeStudioGrainRect(content), FocusTargetKind::ThemeGrain});
             targets.push_back({themeStudioSvRect(content), FocusTargetKind::ThemeSaturationValue});
             targets.push_back({themeStudioHueRect(content), FocusTargetKind::ThemeHue});
             break;
@@ -1376,8 +1383,8 @@ void paintThemeStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& con
     }
 
     r.drawText(L"Interface fonts",
-               {presetPanel.left + 16.0f, presetPanel.top + 340.0f, presetPanel.right - 16.0f,
-                presetPanel.top + 364.0f}, 13.0f, s.theme.fgPrimary, TextAlign::Left, true);
+               {presetPanel.left + 16.0f, presetPanel.top + 328.0f, presetPanel.right - 16.0f,
+                presetPanel.top + 352.0f}, 13.0f, s.theme.fgPrimary, TextAlign::Left, true);
     for (std::size_t index = 0; index < kThemeStudioFonts.size(); ++index) {
         const Rect card = themeStudioFontRect(content, index);
         const bool selected = s.uiFont == kThemeStudioFonts[index] || (index == 0 && s.uiFont.empty());
@@ -1391,6 +1398,15 @@ void paintThemeStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& con
                    {card.right - 92.0f, card.top + 14.0f, card.right - 12.0f, card.bottom - 8.0f},
                    10.5f, selected ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right);
     }
+    const Rect grain = themeStudioGrainRect(content);
+    r.fillRect(grain, s.theme.bgOverlay, 8.0f);
+    r.strokeRect(grain, s.theme.hairlineSubtle, 1.0f, 8.0f);
+    r.drawText(L"Film grain  |  4% texture", {grain.left + 12.0f, grain.top + 12.0f,
+                                                   grain.right - 96.0f, grain.bottom - 8.0f},
+               11.0f, s.theme.fgSecondary, TextAlign::Left, true);
+    r.drawText(s.grainEnabled ? L"On" : L"Off", {grain.right - 84.0f, grain.top + 12.0f,
+                                                        grain.right - 12.0f, grain.bottom - 8.0f},
+               11.0f, s.grainEnabled ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right, true);
 
     const Rect pickerPanel = themeStudioPickerPanelRect(content);
     r.fillRect(pickerPanel, s.theme.bgRaised, 12.0f);
@@ -2082,7 +2098,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 } else if (input.key == ShellKey::Enter &&
                            (target.kind == FocusTargetKind::Button || target.kind == FocusTargetKind::SearchResult ||
                             target.kind == FocusTargetKind::DownloadAction || target.kind == FocusTargetKind::ThemePreset ||
-                            target.kind == FocusTargetKind::ThemeFont)) {
+                            target.kind == FocusTargetKind::ThemeFont || target.kind == FocusTargetKind::ThemeGrain)) {
                     state.keyboardFocusActive = false;
                     state.keyboardFocusIndex = -1;
                     return handleInput(state, {ShellInputKind::PointerUp,
@@ -2401,6 +2417,11 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.requestThemeChange = true;
             return true;
         }
+        if (themeStudioGrainRect(content).contains(input.x, input.y)) {
+            state.grainEnabled = !state.grainEnabled;
+            state.requestThemeChange = true;
+            return true;
+        }
     }
     if (state.route == Route::Settings) {
         if (settingsSpotifyButtonRect(content).contains(input.x, input.y)) {
@@ -2618,6 +2639,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
     paintKeyboardFocusRing(r, state);
     if (state.commandPaletteOpen) paintCommandPalette(r, state);
     paintToastHost(r, state);
+    if (state.grainEnabled) r.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0.0f, 0.0f, w, h}, 0.04f);
 }
 
 } // namespace ot::ui

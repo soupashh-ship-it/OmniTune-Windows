@@ -49,6 +49,7 @@ public:
     void pushClip(const Rect& rect);
     void popClip();
     bool drawEmbeddedImage(std::wstring_view resourceName, const Rect& rect, float opacity = 1.0f);
+    bool drawEmbeddedTiledImage(std::wstring_view resourceName, const Rect& rect, float opacity = 1.0f);
     void fillCircle(float cx, float cy, float radius, const Color& color);
     void drawText(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
                   TextAlign align = TextAlign::Left, bool bold = false, bool wrap = false,

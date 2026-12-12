@@ -123,6 +123,7 @@ void testEmbeddedNoiseTextureCanBeDrawn() {
         state.coverAccent = {0.24f, 0.56f, 0.92f, 1.0f};
         state.coverAccentAvailable = true;
         state.coverBackdropTimeMs = 3'500;
+        EXPECT(renderer.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0, 0, 96, 96}, 0.04f));
         EXPECT(renderer.drawEmbeddedImage(L"textures/noise-tile.png", {0, 0, 96, 96}, 0.04f));
         ot::ui::paint(renderer, state);
         renderer.endFrame(false);

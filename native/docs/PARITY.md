@@ -778,3 +778,16 @@ enumeration and automatic artwork accent extraction remain unimplemented.
 Font browser gate: Release build succeeded; focused UI and embedded-asset tests passed; full CTest **26/26 PASS**;
 isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **88.6–92.2 ms**,
 working set **48.4–48.5 MB**, private bytes **43.9–44.1 MB**, and EXE **5.77 MB**.
+
+### Slice 2 global film-grain checkpoint
+
+The embedded noise texture now tiles at its native bitmap size over the rendered interface with 4% opacity when the
+existing v0.2.1 `grain` setting is enabled. Theme Studio exposes an On/Off control and persists that same boolean
+setting. `embedded_assets_test` draws the tiled path and `ui_shell_test` toggles the setting; the bitmap remains cached
+by `Renderer`. The current cover backdrop retains its own clipped 4% noise pass. This is a procedural texture overlay,
+not a time-varying film simulation.
+
+Global grain gate: Release build succeeded; focused UI and embedded-asset tests passed; full CTest **26/26 PASS**;
+isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **83.9–130.8 ms**,
+working set **46.7–47.1 MB**, private bytes **43.5–44.1 MB**, and EXE **5.77 MB**. The Theme Studio screenshot with
+grain enabled was captured and inspected at 1280x800.

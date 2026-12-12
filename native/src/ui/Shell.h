@@ -166,6 +166,7 @@ struct ShellState {
     bool requestAudioSettingsChange = false;
     bool requestChooseDownloadsDirectory = false;
     bool requestThemeChange = false;
+    bool grainEnabled = true;
     bool themeStudioHueDragging = false;
     bool themeStudioSvDragging = false;
     bool spotifyLoginBusy = false;
