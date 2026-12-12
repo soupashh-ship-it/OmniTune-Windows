@@ -1143,3 +1143,19 @@ Reduce Motion gate: Release build succeeded; focused `settings_test` and `ui_she
 **34/34 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; the Theme Studio screenshot was captured
 and inspected; three `--perf` runs measured HWND **84.9–95.7 ms**, working set **51.0–51.4 MB**, private bytes
 **46.1–46.3 MB**, and EXE **6.16 MB**.
+
+### Slice 3 podcast persistence checkpoint
+
+`PodcastStore` reads and writes the v0.2.1 `podcasts/podcasts.json` DTO, including subscriptions, episode progress,
+download path records, total saved time, and per-show `SavedTimeMs`. Reads are case-insensitive like `SafeStorage`,
+unknown root/show/episode fields survive updates, existing progress and valid downloaded files hydrate episode rows,
+feed refreshes merge into the saved show without dropping its overrides, and the legacy
+`podcasts/subscriptions.json` list is used when the new state file is absent. Played state uses the v0.2.1 95% or
+30-second threshold. Corrupt state is backed up and starts from an empty writable store. Clearing a download reference
+does not delete the file; a future download UI owns that action. `podcasts_test` covers migration, state round-trip,
+unknown-field preservation, progress, download references, saved-time accounting, BOM output, and corrupt-file backup.
+Feed fetching, audio downloads, chapter presentation, and the podcast UI are not implemented or exercised here.
+
+Podcast persistence gate: Release build succeeded; focused `podcasts_test` passed; full CTest **35/35 PASS**;
+isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **102.8–109.2 ms**,
+working set **51.3 MB**, private bytes **46.0–46.2 MB**, and EXE **6.16 MB**.

@@ -119,6 +119,12 @@
       "status": "implemented"
     },
     {
+      "ctest": "podcasts_test",
+      "asserts": "podcasts/podcasts.json loads case-insensitive v0.2.1 state keys, preserves unknown root/show/episode fields, hydrates progress and existing downloads, persists episode progress/completion and total/per-show SavedTimeMs, merges feed refreshes without dropping show overrides, writes a UTF-8 BOM, migrates legacy subscriptions.json lists, and backs up corrupt state before starting empty",
+      "phase": "3",
+      "status": "implemented"
+    },
+    {
       "ctest": "transcoder_test",
       "asserts": "MF CBR MP3 decode, physical SponsorBlock cut, ID3v2.4 tags and shifted LRC; DownloadJob reads bitrate/SponsorBlock/downloadsDir settings, prefers verified cache, selects MP3/original extensions, skips existing output and preserves cached source; DownloadQueue runs serial background jobs, reports progress, snapshots results, and cancels queued work; an injected remote source resolver receives video ID, quality and cancellation, maps progress, supplies metadata/cache source, and returns cancellation while resolving",
       "phase": "1B",

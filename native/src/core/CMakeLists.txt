@@ -4,6 +4,7 @@ add_library(ot_core STATIC
     HistoryStore.cpp
     LikedTracksStore.cpp
     LocalPlaylistStore.cpp
+    PodcastStore.cpp
     Http.cpp
     I18n.cpp
     Log.cpp
