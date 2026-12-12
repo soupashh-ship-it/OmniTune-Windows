@@ -2,6 +2,7 @@
 #include "ui/Shell.h"
 #include "TestHarness.h"
 
+#include <cmath>
 #include <string_view>
 
 namespace {
@@ -207,6 +208,72 @@ void testDownloadsKeyboardInputField() {
     EXPECT(state.youtubeUrlFocused);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'x', ot::ui::ShellKey::Other}));
     EXPECT(state.youtubeUrl == L"x");
+}
+
+void testScrollWheelSpringAndSearchHitTesting() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Search;
+    for (int i = 0; i < 20; ++i) {
+        const std::string id = "result-" + std::to_string(i);
+        state.searchResults.push_back({id, L"Track", L"Artist", L"3:00", 180'000});
+    }
+
+    ot::ui::ShellInput wheel;
+    wheel.kind = ot::ui::ShellInputKind::Wheel;
+    wheel.x = 600.0f;
+    wheel.y = 300.0f;
+    wheel.wheelDelta = -120;
+    EXPECT(ot::ui::handleInput(state, wheel));
+    EXPECT_EQ(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)].targetOffset, 192.0f);
+    EXPECT(ot::ui::scrollAnimationActive(state));
+    for (int i = 0; i < 60; ++i) ot::ui::advanceScrollAnimations(state, 1.0f / 60.0f);
+    const auto& scroll = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)];
+    EXPECT(std::abs(scroll.offset - scroll.targetOffset) < 1.0f);
+    EXPECT(!ot::ui::scrollAnimationActive(state));
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1187.0f, 272.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestQueueVideoId, std::string("result-3"));
+
+    ot::ui::ShellState dragged;
+    dragged.route = ot::ui::Route::Search;
+    dragged.searchResults = state.searchResults;
+    ot::ui::ShellInput down;
+    down.kind = ot::ui::ShellInputKind::PointerDown;
+    down.x = 1244.0f;
+    down.y = 320.0f;
+    EXPECT(ot::ui::handleInput(dragged, down));
+    EXPECT(dragged.scrollThumbDragging);
+    ot::ui::ShellInput move;
+    move.kind = ot::ui::ShellInputKind::PointerMove;
+    move.x = down.x;
+    move.y = 500.0f;
+    EXPECT(ot::ui::handleInput(dragged, move));
+    EXPECT(dragged.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)].offset > 0.0f);
+    EXPECT(ot::ui::handleInput(
+        dragged, {ot::ui::ShellInputKind::PointerUp, down.x, move.y, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!dragged.scrollThumbDragging);
+}
+
+void testLibraryAndDownloadsScrollTargets() {
+    ot::ui::ShellInput wheel;
+    wheel.kind = ot::ui::ShellInputKind::Wheel;
+    wheel.x = 600.0f;
+    wheel.y = 300.0f;
+    wheel.wheelDelta = -120;
+
+    ot::ui::ShellState library;
+    library.route = ot::ui::Route::Library;
+    for (int i = 0; i < 20; ++i) library.libraryHistory.push_back({L"Track", L"Artist", L"Album"});
+    EXPECT(ot::ui::handleInput(library, wheel));
+    EXPECT(library.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Library)].targetOffset > 0.0f);
+
+    ot::ui::ShellState downloads;
+    downloads.route = ot::ui::Route::Downloads;
+    for (uint64_t i = 0; i < 20; ++i)
+        downloads.downloads.push_back({i + 1, L"Track", L"Queued", L"", 0.0f, true});
+    EXPECT(ot::ui::handleInput(downloads, wheel));
+    EXPECT(downloads.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Downloads)].targetOffset > 0.0f);
 }
 
 void testCommandPaletteShiftEnterQueuesLiveVideoResult() {
@@ -570,6 +637,8 @@ int main() {
     testEqualizerKeyboardFocusGridAndGain();
     testDownloadKeyboardFocusRows();
     testDownloadsKeyboardInputField();
+    testScrollWheelSpringAndSearchHitTesting();
+    testLibraryAndDownloadsScrollTargets();
     testCommandPaletteShiftEnterQueuesLiveVideoResult();
     testYouTubeSearchResultCanBeQueued();
     testShiftEnterQueuesFirstSearchResult();

@@ -392,6 +392,7 @@ struct LaunchOptions {
 
 constexpr UINT_PTR kDownloadRefreshTimer = 0xD04;
 constexpr UINT_PTR kSearchShimmerTimer = 0xD05;
+constexpr UINT_PTR kScrollAnimationTimer = 0xD06;
 
 std::wstring queueStatusName(ot::audio::downloads::DownloadQueueStatus status) {
     using ot::audio::downloads::DownloadQueueStatus;
@@ -672,6 +673,9 @@ int runApp(const LaunchOptions& options) {
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
     bool mouseLeaveTracking = false;
     bool searchShimmerTimerActive = false;
+    bool scrollAnimationTimerActive = false;
+    bool scrollMouseCaptured = false;
+    uint64_t lastScrollAnimationTickMs = 0;
     const auto syncSearchShimmerTimer = [&] {
         const bool shouldRun = downloadQueue && state.route == ot::ui::Route::Search && state.searchInProgress;
         if (shouldRun == searchShimmerTimerActive) return;
@@ -681,6 +685,17 @@ int runApp(const LaunchOptions& options) {
         } else {
             ::KillTimer(window.hwnd(), kSearchShimmerTimer);
             searchShimmerTimerActive = false;
+        }
+    };
+    const auto syncScrollAnimationTimer = [&] {
+        const bool shouldRun = ot::ui::scrollAnimationActive(state);
+        if (shouldRun == scrollAnimationTimerActive) return;
+        if (shouldRun) {
+            lastScrollAnimationTickMs = ::GetTickCount64();
+            scrollAnimationTimerActive = ::SetTimer(window.hwnd(), kScrollAnimationTimer, 16, nullptr) != 0;
+        } else {
+            ::KillTimer(window.hwnd(), kScrollAnimationTimer);
+            scrollAnimationTimerActive = false;
         }
     };
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
@@ -720,6 +735,14 @@ int runApp(const LaunchOptions& options) {
             state.animationTimeMs = ::GetTickCount64();
             return true;
         }
+        if (message == WM_TIMER && wparam == kScrollAnimationTimer) {
+            const uint64_t now = ::GetTickCount64();
+            const float deltaSeconds = static_cast<float>(now - lastScrollAnimationTickMs) / 1'000.0f;
+            lastScrollAnimationTickMs = now;
+            const bool changed = ot::ui::advanceScrollAnimations(state, deltaSeconds);
+            syncScrollAnimationTimer();
+            return changed;
+        }
         if (message == WM_TIMER && wparam == kDownloadRefreshTimer && downloadQueue) {
             const int64_t nowMs = ot::core::nowUnixMs();
             settings.flushIfDirty(nowMs);
@@ -728,6 +751,7 @@ int runApp(const LaunchOptions& options) {
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch) || changed;
             if (playback) changed = refreshPlaybackState(state, *playback) || changed;
             syncSearchShimmerTimer();
+            syncScrollAnimationTimer();
             return changed;
         }
 
@@ -752,12 +776,14 @@ int runApp(const LaunchOptions& options) {
                     state.downloadInputError.clear();
                 } else {
                     state.query = pasted.substr(0, 256);
+                    state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)] = {};
                     submittedSearchQuery = state.query;
                     searchRouteActive = true;
                     if (catalogSearch) catalogSearch->setQuery(ot::core::toUtf8(state.query));
                 }
             }
             syncSearchShimmerTimer();
+            syncScrollAnimationTimer();
             return true;
         }
 
@@ -771,6 +797,11 @@ int runApp(const LaunchOptions& options) {
             input.kind = ot::ui::ShellInputKind::PointerMove;
             input.x = GET_X_LPARAM(lparam) / scale;
             input.y = GET_Y_LPARAM(lparam) / scale;
+        } else if (message == WM_LBUTTONDOWN) {
+            const float scale = window.renderer().dpiScale();
+            input.kind = ot::ui::ShellInputKind::PointerDown;
+            input.x = GET_X_LPARAM(lparam) / scale;
+            input.y = GET_Y_LPARAM(lparam) / scale;
         } else if (message == WM_MOUSELEAVE) {
             mouseLeaveTracking = false;
             input.kind = ot::ui::ShellInputKind::PointerLeave;
@@ -779,6 +810,14 @@ int runApp(const LaunchOptions& options) {
             input.kind = ot::ui::ShellInputKind::PointerUp;
             input.x = GET_X_LPARAM(lparam) / scale;
             input.y = GET_Y_LPARAM(lparam) / scale;
+        } else if (message == WM_MOUSEWHEEL) {
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            ::ScreenToClient(window.hwnd(), &point);
+            const float scale = window.renderer().dpiScale();
+            input.kind = ot::ui::ShellInputKind::Wheel;
+            input.x = static_cast<float>(point.x) / scale;
+            input.y = static_cast<float>(point.y) / scale;
+            input.wheelDelta = GET_WHEEL_DELTA_WPARAM(wparam);
         } else if (message == WM_CHAR) {
             input.kind = ot::ui::ShellInputKind::Character;
             input.character = static_cast<wchar_t>(wparam);
@@ -804,6 +843,14 @@ int runApp(const LaunchOptions& options) {
         state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
         state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
         bool handled = ot::ui::handleInput(state, input);
+        if (state.scrollThumbDragging && !scrollMouseCaptured) {
+            ::SetCapture(window.hwnd());
+            scrollMouseCaptured = true;
+        } else if (!state.scrollThumbDragging && scrollMouseCaptured) {
+            scrollMouseCaptured = false;
+            ::ReleaseCapture();
+        }
+        syncScrollAnimationTimer();
         if (state.requestSpotifyLogin) {
             state.requestSpotifyLogin = false;
             state.spotifyLoginBusy = true;
@@ -993,6 +1040,7 @@ int runApp(const LaunchOptions& options) {
         }
         if (downloadQueue) handled = refreshDownloadRows(state, *downloadQueue) || handled;
         syncSearchShimmerTimer();
+        syncScrollAnimationTimer();
         return handled;
     });
     if (downloadQueue) {
@@ -1030,6 +1078,7 @@ int runApp(const LaunchOptions& options) {
 
     const int exitCode = window.run();
     ::KillTimer(window.hwnd(), kSearchShimmerTimer);
+    ::KillTimer(window.hwnd(), kScrollAnimationTimer);
     if (downloadQueue) ::KillTimer(window.hwnd(), kDownloadRefreshTimer);
     settings.flushIfDirty(ot::core::nowUnixMs() + 500);
     return exitCode;

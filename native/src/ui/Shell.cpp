@@ -43,11 +43,9 @@ constexpr std::array<const wchar_t*, 10> kEqBandLabels{{L"31 Hz", L"62 Hz", L"12
 constexpr float kDownloadRowHeight = 72.0f;
 constexpr float kDownloadRowGap = 10.0f;
 constexpr float kDownloadRowsTop = 214.0f;
-constexpr int kMaxVisibleDownloads = 5;
 constexpr float kSearchRowHeight = 56.0f;
 constexpr float kSearchRowGap = 8.0f;
 constexpr float kSearchRowsTop = 202.0f;
-constexpr int kMaxVisibleSearchResults = 6;
 
 std::wstring upper(std::wstring value) {
     for (auto& c : value) c = static_cast<wchar_t>(std::towupper(c));
@@ -142,15 +140,8 @@ Rect searchBoxRect(const Rect& content) {
     return {content.left, content.top + 136.0f, (std::min)(content.right, content.left + 620.0f), content.top + 184.0f};
 }
 
-int visibleSearchResultCount(const Rect& content, const ShellState& state) {
-    const float room = content.bottom - (content.top + kSearchRowsTop);
-    const int byHeight = static_cast<int>((room + kSearchRowGap) / (kSearchRowHeight + kSearchRowGap));
-    return std::clamp((std::min)(byHeight, kMaxVisibleSearchResults), 0,
-                      static_cast<int>(state.searchResults.size()));
-}
-
-Rect searchResultRowRect(const Rect& content, int visibleIndex) {
-    const float top = content.top + kSearchRowsTop + visibleIndex * (kSearchRowHeight + kSearchRowGap);
+Rect searchResultRowRect(const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
+    const float top = content.top + kSearchRowsTop + rowIndex * (kSearchRowHeight + kSearchRowGap) - scrollOffset;
     return {content.left, top, content.right, top + kSearchRowHeight};
 }
 
@@ -386,7 +377,10 @@ void choosePaletteEntry(ShellState& state, const CommandPaletteEntry& entry) {
     } else {
         state.route = entry.route;
         state.searchFocused = entry.route == Route::Search;
-        if (entry.route == Route::Search) state.query = state.commandPaletteQuery;
+        if (entry.route == Route::Search) {
+            state.query = state.commandPaletteQuery;
+            state.scrolls[static_cast<std::size_t>(ScrollSurface::Search)] = {};
+        }
     }
     state.youtubeUrlFocused = false;
     state.commandPaletteOpen = false;
@@ -430,14 +424,8 @@ Rect youtubeUrlRect(const Rect& content) {
     return {content.left, content.top + 132.0f, queue.left - 10.0f, content.top + 176.0f};
 }
 
-int visibleDownloadCount(const Rect& content, const ShellState& state) {
-    const float room = content.bottom - (content.top + kDownloadRowsTop);
-    const int byHeight = static_cast<int>((room + kDownloadRowGap) / (kDownloadRowHeight + kDownloadRowGap));
-    return std::clamp((std::min)(byHeight, kMaxVisibleDownloads), 0, static_cast<int>(state.downloads.size()));
-}
-
-Rect downloadRowRect(const Rect& content, int visibleIndex) {
-    const float top = content.top + kDownloadRowsTop + visibleIndex * (kDownloadRowHeight + kDownloadRowGap);
+Rect downloadRowRect(const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
+    const float top = content.top + kDownloadRowsTop + rowIndex * (kDownloadRowHeight + kDownloadRowGap) - scrollOffset;
     return {content.left, top, content.right, top + kDownloadRowHeight};
 }
 
@@ -495,6 +483,156 @@ Rect shellContentRect(const ShellState& state) {
             static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
 }
 
+struct ScrollMetrics {
+    Rect viewport;
+    Rect track;
+    Rect thumb;
+    Rect hitBounds;
+    float rowHeight = 0.0f;
+    float rowGap = 0.0f;
+    float contentHeight = 0.0f;
+    float maxOffset = 0.0f;
+    int itemCount = 0;
+    bool scrollable() const { return viewport.height() > 1.0f && maxOffset > 0.5f; }
+};
+
+struct VisibleRows {
+    int first = 0;
+    int count = 0;
+};
+
+constexpr std::size_t scrollIndex(ScrollSurface surface) {
+    return static_cast<std::size_t>(surface);
+}
+
+ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
+    const Rect content = shellContentRect(state);
+    ScrollMetrics metrics;
+    switch (surface) {
+        case ScrollSurface::Search:
+            metrics.viewport = {content.left, content.top + kSearchRowsTop, content.right, content.bottom};
+            metrics.rowHeight = kSearchRowHeight;
+            metrics.rowGap = kSearchRowGap;
+            metrics.itemCount = state.searchInProgress ? 0 : static_cast<int>(state.searchResults.size());
+            break;
+        case ScrollSurface::Library:
+            metrics.viewport = {content.left, content.top + 190.0f, content.right, content.bottom};
+            metrics.rowHeight = 54.0f;
+            metrics.rowGap = 8.0f;
+            metrics.itemCount = static_cast<int>(state.libraryHistory.size());
+            break;
+        case ScrollSurface::Downloads:
+            metrics.viewport = {content.left, content.top + kDownloadRowsTop, content.right, content.bottom};
+            metrics.rowHeight = kDownloadRowHeight;
+            metrics.rowGap = kDownloadRowGap;
+            metrics.itemCount = static_cast<int>(state.downloads.size());
+            break;
+        case ScrollSurface::Count:
+            return metrics;
+    }
+    const float availableHeight = (std::max)(0.0f, metrics.viewport.height());
+    if (metrics.rowHeight > 0.0f && availableHeight > 0.0f) {
+        const float stride = metrics.rowHeight + metrics.rowGap;
+        const int fullRows = (std::max)(1, static_cast<int>(std::floor(
+            (availableHeight + metrics.rowGap) / stride)));
+        const float fittedHeight = (std::min)(availableHeight,
+            fullRows * metrics.rowHeight + (fullRows - 1) * metrics.rowGap);
+        metrics.viewport.bottom = metrics.viewport.top + fittedHeight;
+    }
+    if (metrics.itemCount > 0) {
+        metrics.contentHeight = metrics.itemCount * (metrics.rowHeight + metrics.rowGap) - metrics.rowGap;
+    }
+    metrics.maxOffset = (std::max)(0.0f, metrics.contentHeight - (std::max)(0.0f, metrics.viewport.height()));
+    if (metrics.scrollable()) {
+        metrics.track = {metrics.viewport.right - 6.0f, metrics.viewport.top,
+                         metrics.viewport.right - 2.0f, metrics.viewport.bottom};
+        const float thumbHeight = (std::min)(metrics.track.height(),
+            (std::max)(26.0f, metrics.track.height() * metrics.track.height() / metrics.contentHeight));
+        const float offset = std::clamp(state.scrolls[scrollIndex(surface)].offset, 0.0f, metrics.maxOffset);
+        const float travel = (std::max)(0.0f, metrics.track.height() - thumbHeight);
+        const float ratio = metrics.maxOffset > 0.0f ? offset / metrics.maxOffset : 0.0f;
+        const float thumbTop = metrics.track.top + travel * ratio;
+        metrics.thumb = {metrics.track.left - 2.0f, thumbTop, metrics.track.right + 2.0f, thumbTop + thumbHeight};
+        metrics.hitBounds = {metrics.track.left - 10.0f, metrics.track.top,
+                             metrics.track.right + 10.0f, metrics.track.bottom};
+    }
+    return metrics;
+}
+
+VisibleRows visibleRows(const ShellState& state, ScrollSurface surface) {
+    const ScrollMetrics metrics = scrollMetrics(state, surface);
+    if (metrics.itemCount <= 0 || metrics.rowHeight <= 0.0f || metrics.viewport.height() <= 0.0f) return {};
+    const float offset = std::clamp(state.scrolls[scrollIndex(surface)].offset, 0.0f, metrics.maxOffset);
+    const float stride = metrics.rowHeight + metrics.rowGap;
+    const int first = std::clamp(static_cast<int>(std::floor(offset / stride)), 0, metrics.itemCount - 1);
+    const int end = std::clamp(static_cast<int>(std::ceil((offset + metrics.viewport.height()) / stride)),
+                               first + 1, metrics.itemCount);
+    return {first, end - first};
+}
+
+int visibleSearchResultCount(const Rect&, const ShellState& state) {
+    return visibleRows(state, ScrollSurface::Search).count;
+}
+
+int firstVisibleSearchResult(const ShellState& state) {
+    return visibleRows(state, ScrollSurface::Search).first;
+}
+
+int visibleDownloadCount(const Rect&, const ShellState& state) {
+    return visibleRows(state, ScrollSurface::Downloads).count;
+}
+
+int firstVisibleDownload(const ShellState& state) {
+    return visibleRows(state, ScrollSurface::Downloads).first;
+}
+
+ScrollSurface scrollSurfaceForRoute(Route route) {
+    switch (route) {
+        case Route::Search: return ScrollSurface::Search;
+        case Route::Library: return ScrollSurface::Library;
+        case Route::Downloads: return ScrollSurface::Downloads;
+        default: return ScrollSurface::Count;
+    }
+}
+
+void setScrollTarget(ShellState& state, ScrollSurface surface, float target) {
+    if (surface == ScrollSurface::Count) return;
+    const ScrollMetrics metrics = scrollMetrics(state, surface);
+    auto& scroll = state.scrolls[scrollIndex(surface)];
+    scroll.targetOffset = std::clamp(target, 0.0f, metrics.maxOffset);
+}
+
+void setScrollOffset(ShellState& state, ScrollSurface surface, float offset) {
+    if (surface == ScrollSurface::Count) return;
+    const ScrollMetrics metrics = scrollMetrics(state, surface);
+    auto& scroll = state.scrolls[scrollIndex(surface)];
+    scroll.offset = std::clamp(offset, 0.0f, metrics.maxOffset);
+    scroll.targetOffset = scroll.offset;
+    scroll.velocity = 0.0f;
+}
+
+void moveScrollThumb(ShellState& state, float y) {
+    if (!state.scrollThumbDragging || state.scrollDragSurface == ScrollSurface::Count) return;
+    const ScrollMetrics metrics = scrollMetrics(state, state.scrollDragSurface);
+    const float travel = metrics.track.height() - metrics.thumb.height();
+    if (travel <= 0.0f) {
+        setScrollOffset(state, state.scrollDragSurface, 0.0f);
+        return;
+    }
+    const float thumbTop = std::clamp(y - state.scrollDragGrabOffset,
+                                      metrics.track.top, metrics.track.bottom - metrics.thumb.height());
+    const float ratio = (thumbTop - metrics.track.top) / travel;
+    setScrollOffset(state, state.scrollDragSurface, ratio * metrics.maxOffset);
+}
+
+void paintScrollBar(ot::gfx::Renderer& r, const ShellState& state, ScrollSurface surface) {
+    const ScrollMetrics metrics = scrollMetrics(state, surface);
+    if (!metrics.scrollable()) return;
+    r.fillRect(metrics.track, state.theme.hairlineSubtle, 2.0f);
+    const bool dragging = state.scrollThumbDragging && state.scrollDragSurface == surface;
+    r.fillRect(metrics.thumb, dragging ? state.theme.accent : state.theme.fgTertiary.withAlpha(0.75f), 3.0f);
+}
+
 std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
     std::vector<FocusTarget> targets;
     targets.reserve(32 + state.searchResults.size() + state.downloads.size());
@@ -508,9 +646,13 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
     switch (state.route) {
         case Route::Search:
             targets.push_back({searchBoxRect(content), FocusTargetKind::SearchInput});
-            for (int i = 0; i < visibleSearchResultCount(content, state); ++i)
-                targets.push_back({searchResultQueueRect(searchResultRowRect(content, i)), FocusTargetKind::SearchResult,
-                                   static_cast<std::size_t>(i)});
+            for (int i = 0, first = firstVisibleSearchResult(state), count = visibleSearchResultCount(content, state);
+                 i < count; ++i) {
+                const int rowIndex = first + i;
+                targets.push_back({searchResultQueueRect(searchResultRowRect(
+                                       content, rowIndex, state.scrolls[scrollIndex(ScrollSurface::Search)].offset)),
+                                   FocusTargetKind::SearchResult, static_cast<std::size_t>(rowIndex)});
+            }
             break;
         case Route::Library:
             targets.push_back({librarySortButtonRect(content), FocusTargetKind::Button});
@@ -520,11 +662,14 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             targets.push_back({queueVideoButtonRect(content), FocusTargetKind::Button});
             targets.push_back({addDownloadButtonRect(content), FocusTargetKind::Button});
             const int visible = visibleDownloadCount(content, state);
-            const std::size_t first = state.downloads.size() - static_cast<std::size_t>(visible);
+            const std::size_t first = static_cast<std::size_t>(firstVisibleDownload(state));
             for (int i = 0; i < visible; ++i) {
                 const auto& row = state.downloads[first + static_cast<std::size_t>(i)];
                 if (row.canCancel || row.canPlay)
-                    targets.push_back({downloadActionRect(downloadRowRect(content, i)), FocusTargetKind::DownloadAction,
+                    targets.push_back({downloadActionRect(downloadRowRect(
+                                           content, static_cast<int>(first) + i,
+                                           state.scrolls[scrollIndex(ScrollSurface::Downloads)].offset)),
+                                       FocusTargetKind::DownloadAction,
                                        first + static_cast<std::size_t>(i)});
             }
             break;
@@ -752,10 +897,13 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
         return;
     }
 
-    const int count = visibleSearchResultCount(content, s);
-    for (int i = 0; i < count; ++i) {
+    const VisibleRows range = visibleRows(s, ScrollSurface::Search);
+    const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::Search)].offset;
+    const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Search);
+    r.pushClip(metrics.viewport);
+    for (int i = range.first; i < range.first + range.count; ++i) {
         const auto& item = s.searchResults[static_cast<size_t>(i)];
-        const Rect row = searchResultRowRect(content, i);
+        const Rect row = searchResultRowRect(content, i, scrollOffset);
         r.fillRect(row, s.theme.bgRaised, 10.0f);
         r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 10.0f);
         const Rect queue = searchResultQueueRect(row);
@@ -769,6 +917,8 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
         r.drawText(L"Queue", {queue.left + 2.0f, queue.top + 5.0f, queue.right - 2.0f, queue.bottom - 4.0f}, 11.0f,
                    s.theme.fgSecondary, TextAlign::Center, true);
     }
+    r.popClip();
+    paintScrollBar(r, s, ScrollSurface::Search);
 }
 
 void paintCommandPalette(ot::gfx::Renderer& r, const ShellState& s) {
@@ -864,11 +1014,14 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
     } else {
         std::reverse(order.begin(), order.end());
     }
-    const std::size_t count = (std::min)(order.size(), static_cast<std::size_t>(7));
-    for (std::size_t i = 0; i < count; ++i) {
-        const float top = content.top + 190.0f + static_cast<float>(i) * 62.0f;
+    const VisibleRows range = visibleRows(s, ScrollSurface::Library);
+    const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::Library)].offset;
+    const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Library);
+    r.pushClip(metrics.viewport);
+    for (int i = range.first; i < range.first + range.count; ++i) {
+        const float top = content.top + 190.0f + static_cast<float>(i) * 62.0f - scrollOffset;
         const Rect row{content.left, top, content.right, top + 54.0f};
-        const auto& item = s.libraryHistory[order[i]];
+        const auto& item = s.libraryHistory[order[static_cast<std::size_t>(i)]];
         r.fillRect(row, s.theme.bgRaised, 9.0f);
         const bool highlighted = item.track == s.libraryHighlightTrack;
         r.strokeRect(row, highlighted ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
@@ -880,6 +1033,8 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
         r.drawText(byline, {row.left + 16.0f, row.top + 31.0f, row.right - 16.0f, row.bottom - 7.0f}, 11.0f,
                    s.theme.fgTertiary);
     }
+    r.popClip();
+    paintScrollBar(r, s, ScrollSurface::Library);
 }
 
 void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -1147,11 +1302,13 @@ void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
         return;
     }
 
-    const int count = visibleDownloadCount(content, s);
-    const size_t first = s.downloads.size() - static_cast<size_t>(count);
-    for (int i = 0; i < count; ++i) {
-        const DownloadRowState& item = s.downloads[first + static_cast<size_t>(i)];
-        const Rect row = downloadRowRect(content, i);
+    const VisibleRows range = visibleRows(s, ScrollSurface::Downloads);
+    const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::Downloads)].offset;
+    const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Downloads);
+    r.pushClip(metrics.viewport);
+    for (int i = range.first; i < range.first + range.count; ++i) {
+        const DownloadRowState& item = s.downloads[static_cast<size_t>(i)];
+        const Rect row = downloadRowRect(content, i, scrollOffset);
         r.fillRect(row, s.theme.bgRaised, 10.0f);
         r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 10.0f);
         const bool hasAction = item.canCancel || item.canPlay;
@@ -1183,6 +1340,8 @@ void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                        s.theme.fgSecondary, TextAlign::Center, true);
         }
     }
+    r.popClip();
+    paintScrollBar(r, s, ScrollSurface::Downloads);
 }
 
 void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
@@ -1246,6 +1405,57 @@ void paintKeyboardFocusRing(ot::gfx::Renderer& r, const ShellState& s) {
 }
 
 } // namespace
+
+bool scrollAnimationActive(const ShellState& state) {
+    if (state.scrollThumbDragging) return false;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(ScrollSurface::Count); ++i) {
+        const auto& scroll = state.scrolls[i];
+        if (std::abs(scroll.targetOffset - scroll.offset) > 0.25f || std::abs(scroll.velocity) > 0.5f) return true;
+    }
+    return false;
+}
+
+bool advanceScrollAnimations(ShellState& state, float deltaSeconds) {
+    const float dt = std::clamp(deltaSeconds, 0.0f, 0.05f);
+    if (dt <= 0.0f) return false;
+    constexpr float kSpring = 260.0f;
+    constexpr float kDamping = 28.0f;
+    bool changed = false;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(ScrollSurface::Count); ++i) {
+        const auto surface = static_cast<ScrollSurface>(i);
+        const ScrollMetrics metrics = scrollMetrics(state, surface);
+        auto& scroll = state.scrolls[i];
+        scroll.targetOffset = std::clamp(scroll.targetOffset, 0.0f, metrics.maxOffset);
+        const float previous = scroll.offset;
+        scroll.offset = std::clamp(scroll.offset, 0.0f, metrics.maxOffset);
+        if (state.scrollThumbDragging && state.scrollDragSurface == surface) {
+            scroll.targetOffset = scroll.offset;
+            scroll.velocity = 0.0f;
+            changed = changed || std::abs(previous - scroll.offset) > 0.01f;
+            continue;
+        }
+        const float error = scroll.targetOffset - scroll.offset;
+        if (std::abs(error) < 0.25f && std::abs(scroll.velocity) < 0.5f) {
+            scroll.offset = scroll.targetOffset;
+            scroll.velocity = 0.0f;
+        } else {
+            const float acceleration = kSpring * error - kDamping * scroll.velocity;
+            scroll.velocity += acceleration * dt;
+            scroll.offset += scroll.velocity * dt;
+            if (scroll.offset < 0.0f || scroll.offset > metrics.maxOffset) {
+                scroll.offset = std::clamp(scroll.offset, 0.0f, metrics.maxOffset);
+                if ((scroll.offset == 0.0f && scroll.velocity < 0.0f) ||
+                    (scroll.offset == metrics.maxOffset && scroll.velocity > 0.0f)) scroll.velocity = 0.0f;
+            }
+            if (std::abs(scroll.targetOffset - scroll.offset) < 0.25f && std::abs(scroll.velocity) < 0.5f) {
+                scroll.offset = scroll.targetOffset;
+                scroll.velocity = 0.0f;
+            }
+        }
+        changed = changed || std::abs(previous - scroll.offset) > 0.01f;
+    }
+    return changed;
+}
 
 Route routeFromName(std::string_view name, bool* recognized) {
     if (recognized) *recognized = true;
@@ -1589,6 +1799,12 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
 
     if (input.kind == ShellInputKind::PointerMove) {
+        if (state.scrollThumbDragging) {
+            moveScrollThumb(state, input.y);
+            state.seekHoverActive = false;
+            state.seekHoverChapter.clear();
+            return true;
+        }
         const bool wasActive = state.seekHoverActive;
         const bool wasPlayerBar = state.seekHoverInPlayerBar;
         const float oldX = state.seekHoverX;
@@ -1640,13 +1856,19 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
         if (!state.searchFocused && !state.youtubeUrlFocused) return false;
         if (input.character == L'\b') {
-            if (state.searchFocused && !state.query.empty()) state.query.pop_back();
+            if (state.searchFocused && !state.query.empty()) {
+                state.query.pop_back();
+                state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+            }
             if (state.youtubeUrlFocused && !state.youtubeUrl.empty()) state.youtubeUrl.pop_back();
             state.downloadInputError.clear();
             return true;
         }
         if (input.character >= L' ' && input.character != 0x7f) {
-            if (state.searchFocused && state.query.size() < 256) state.query.push_back(input.character);
+            if (state.searchFocused && state.query.size() < 256) {
+                state.query.push_back(input.character);
+                state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+            }
             if (state.youtubeUrlFocused && state.youtubeUrl.size() < 2048) state.youtubeUrl.push_back(input.character);
             state.downloadInputError.clear();
             return true;
@@ -1655,6 +1877,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
 
     if (state.commandPaletteOpen) {
+        if (input.kind != ShellInputKind::PointerUp) return true;
         const Rect panel = commandPalettePanelRect(state.windowWidth, state.windowHeight);
         if (commandPaletteQueryRect(panel).contains(input.x, input.y)) {
             state.commandPaletteFocus = CommandPaletteFocus::Query;
@@ -1671,6 +1894,46 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.commandPaletteQuery.clear();
         state.commandPaletteSelection = 0;
         state.commandPaletteFocus = CommandPaletteFocus::Query;
+        return true;
+    }
+
+    if (input.kind == ShellInputKind::Wheel) {
+        const ScrollSurface surface = scrollSurfaceForRoute(state.route);
+        if (surface == ScrollSurface::Count) return false;
+        const ScrollMetrics metrics = scrollMetrics(state, surface);
+        if (!metrics.scrollable() || !metrics.viewport.contains(input.x, input.y) || input.wheelDelta == 0)
+            return false;
+        const float notches = static_cast<float>(input.wheelDelta) / 120.0f;
+        const float stride = metrics.rowHeight + metrics.rowGap;
+        auto& scroll = state.scrolls[scrollIndex(surface)];
+        setScrollTarget(state, surface, scroll.targetOffset - notches * stride * 3.0f);
+        return true;
+    }
+
+    if (input.kind == ShellInputKind::PointerDown) {
+        const ScrollSurface surface = scrollSurfaceForRoute(state.route);
+        if (surface == ScrollSurface::Count) return false;
+        const ScrollMetrics metrics = scrollMetrics(state, surface);
+        if (!metrics.scrollable() || !metrics.hitBounds.contains(input.x, input.y)) return false;
+        state.keyboardFocusActive = false;
+        state.keyboardFocusIndex = -1;
+        if (input.y >= metrics.thumb.top && input.y < metrics.thumb.bottom) {
+            state.scrollThumbDragging = true;
+            state.scrollDragSurface = surface;
+            state.scrollDragGrabOffset = input.y - metrics.thumb.top;
+            auto& scroll = state.scrolls[scrollIndex(surface)];
+            scroll.targetOffset = scroll.offset;
+            scroll.velocity = 0.0f;
+        } else {
+            auto& scroll = state.scrolls[scrollIndex(surface)];
+            const float direction = input.y < metrics.thumb.top ? -1.0f : 1.0f;
+            setScrollTarget(state, surface, scroll.targetOffset + direction * metrics.viewport.height());
+        }
+        return true;
+    }
+
+    if (input.kind == ShellInputKind::PointerUp && state.scrollThumbDragging) {
+        state.scrollThumbDragging = false;
         return true;
     }
 
@@ -1706,9 +1969,13 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
     if (state.route == Route::Search) {
         const int visible = visibleSearchResultCount(content, state);
+        const int first = firstVisibleSearchResult(state);
+        const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::Search)].offset;
         for (int i = 0; i < visible; ++i) {
-            if (!searchResultQueueRect(searchResultRowRect(content, i)).contains(input.x, input.y)) continue;
-            queueSearchResult(state, static_cast<size_t>(i));
+            const int rowIndex = first + i;
+            if (!searchResultQueueRect(searchResultRowRect(content, rowIndex, scrollOffset)).contains(input.x, input.y))
+                continue;
+            queueSearchResult(state, static_cast<size_t>(rowIndex));
             return true;
         }
     }
@@ -1844,10 +2111,12 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             return true;
         }
         const int visible = visibleDownloadCount(content, state);
-        const size_t first = state.downloads.size() - static_cast<size_t>(visible);
+        const size_t first = static_cast<size_t>(firstVisibleDownload(state));
+        const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::Downloads)].offset;
         for (int i = 0; i < visible; ++i) {
             const DownloadRowState& item = state.downloads[first + static_cast<size_t>(i)];
-            if (!downloadActionRect(downloadRowRect(content, i)).contains(input.x, input.y)) continue;
+            if (!downloadActionRect(downloadRowRect(content, static_cast<int>(first) + i, scrollOffset))
+                     .contains(input.x, input.y)) continue;
             if (item.canCancel) {
                 state.cancelDownloadId = item.id;
                 return true;

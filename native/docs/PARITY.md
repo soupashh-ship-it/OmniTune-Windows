@@ -707,3 +707,17 @@ SourceReader decoding of concatenated fMP4 bytes and live public stations remain
 focused `engine_test` **1/1 PASS**; full CTest **26/26 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**;
 three `--perf` runs measured HWND **81.0–89.7 ms**, working set **48.8–49.4 MB**, private bytes **43.4–44.1 MB**, and
 EXE **5.70 MB**.
+
+### Slice 2 spring-scrolling checkpoint
+
+Search, Library, and Downloads now render rows inside clipped viewports and keep absolute row indices while scrolled.
+Mouse wheel input updates a spring target advanced by a 16 ms Win32 timer; the right-edge scrollbar supports track
+paging, thumb dragging, and captured pointer movement. `ui_shell_test` checks the 192-DIP Search wheel target, spring
+settling, queue hit-testing after scrolling, thumb drag, and wheel targets on Library and Downloads. This checkpoint
+does not yet synchronize the spring updates to the D3D/DWM present interval. The five route screenshots were captured
+and inspected; Search and Library were empty in the fixture data, so their screenshots did not visually exercise row
+clipping or the scrollbar.
+
+Release build succeeded; full CTest **26/26 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three
+`--perf` runs measured HWND **87.5–92.4 ms**, working set **48.3–48.5 MB**, private bytes **43.3–43.9 MB**, and EXE
+**5.74 MB**.

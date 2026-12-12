@@ -212,6 +212,16 @@ void Renderer::strokeRect(const Rect& rect, const Color& color, float thickness,
     }
 }
 
+void Renderer::pushClip(const Rect& rect) {
+    if (!_d2d) return;
+    _d2d->PushAxisAlignedClip(D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom),
+                              D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+}
+
+void Renderer::popClip() {
+    if (_d2d) _d2d->PopAxisAlignedClip();
+}
+
 void Renderer::fillCircle(float cx, float cy, float radius, const Color& color) {
     if (!_d2d) return;
     _brush->SetColor(toD2D(color));

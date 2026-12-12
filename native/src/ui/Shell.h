@@ -75,6 +75,14 @@ struct ToastState {
     int64_t expiresAtMs = 0;
 };
 
+enum class ScrollSurface : std::size_t { Search, Library, Downloads, Count };
+
+struct ScrollState {
+    float offset = 0.0f;
+    float targetOffset = 0.0f;
+    float velocity = 0.0f;
+};
+
 struct AudioOutputDeviceState {
     std::wstring id;
     std::wstring name;
@@ -109,6 +117,7 @@ struct ShellState {
     std::vector<CommandPaletteEntry> commandPaletteRecents;
     std::vector<PlaybackChapterState> playbackChapters;
     std::vector<ToastState> toasts;
+    std::array<ScrollState, static_cast<std::size_t>(ScrollSurface::Count)> scrolls{};
     std::vector<AudioOutputDeviceState> audioOutputDevices;
     std::vector<SpotifyAccountState> spotifyAccounts;
     std::wstring outputDeviceId;
@@ -168,11 +177,14 @@ struct ShellState {
     int commandPaletteSelection = 0;
     int keyboardFocusIndex = -1;
     bool keyboardFocusActive = false;
+    bool scrollThumbDragging = false;
+    ScrollSurface scrollDragSurface = ScrollSurface::Search;
+    float scrollDragGrabOffset = 0.0f;
     uint64_t nextToastId = 1;
     uint64_t animationTimeMs = 0;
 };
 
-enum class ShellInputKind { PointerUp, PointerMove, PointerLeave, Character, Key };
+enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };
 enum class ShellKey { Other, Search, Enter, Escape, Tab, Up, Down, Left, Right, PageUp, PageDown, Home, End };
 
 struct ShellInput {
@@ -182,6 +194,7 @@ struct ShellInput {
     wchar_t character = 0;
     ShellKey key = ShellKey::Other;
     bool shiftPressed = false;
+    int wheelDelta = 0;
 };
 
 Route routeFromName(std::string_view name, bool* recognized = nullptr);
@@ -190,6 +203,8 @@ bool handleInput(ShellState& state, const ShellInput& input);
 void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs = 3'500);
 bool expireToasts(ShellState& state, int64_t nowMs);
 float searchShimmerPhase(uint64_t timeMs);
+bool scrollAnimationActive(const ShellState& state);
+bool advanceScrollAnimations(ShellState& state, float deltaSeconds);
 
 void paint(ot::gfx::Renderer& renderer, const ShellState& state);
 

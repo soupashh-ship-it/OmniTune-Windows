@@ -43,6 +43,8 @@ public:
 
     void fillRect(const Rect& rect, const Color& color, float radius = 0.0f);
     void strokeRect(const Rect& rect, const Color& color, float thickness = 1.0f, float radius = 0.0f);
+    void pushClip(const Rect& rect);
+    void popClip();
     void fillCircle(float cx, float cy, float radius, const Color& color);
     void drawText(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
                   TextAlign align = TextAlign::Left, bool bold = false, bool wrap = false,
