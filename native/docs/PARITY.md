@@ -1075,3 +1075,15 @@ does not yet invoke romanization automatically, and repeated-line caching remain
 Japanese Kanji adapter gate: Release build succeeded; focused `lyrics_lang_test` **1/1 PASS**; full CTest **34/34 PASS**;
 isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **85.1–90.5 ms**,
 working set **50.9–51.4 MB**, private bytes **46.1–46.4 MB**, and EXE **6.14 MB**.
+
+### Slice 2 Library sort modes checkpoint
+
+The Library sort control cycles Recent, Track A–Z, and Artist A–Z. Recent presents the history store's chronological
+rows newest first; the alphabetical modes use stable case-insensitive ordering, with track title as the Artist A–Z
+tie-breaker. The control label follows the active mode. `ui_shell_test` checks the three orderings against a small
+history fixture and verifies the full cycle. The populated Recent route screenshot was captured and visually inspected;
+the control fits beside Playlists and Liked Songs. Grid/list view and saving the selected sort across launches remain open.
+
+Library sort gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **34/34 PASS**; isolated
+`--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **84.2–90.5 ms**, working set
+**51.1–51.3 MB**, private bytes **45.9–46.1 MB**, and EXE **6.14 MB**.

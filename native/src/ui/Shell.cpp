@@ -1721,7 +1721,10 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
     const Rect sort = librarySortButtonRect(content);
     r.fillRect(sort, s.theme.bgRaised, 8.0f);
     r.strokeRect(sort, s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(s.librarySortByName ? L"Sort: A-Z" : L"Sort: Recent",
+    const wchar_t* sortLabel = L"Sort: Recent";
+    if (s.librarySortMode == LibrarySortMode::Track) sortLabel = L"Sort: Track A-Z";
+    else if (s.librarySortMode == LibrarySortMode::Artist) sortLabel = L"Sort: Artist A-Z";
+    r.drawText(sortLabel,
                {sort.left + 4.0f, sort.top + 10.0f, sort.right - 4.0f, sort.bottom - 7.0f}, 12.0f,
                s.theme.fgSecondary, TextAlign::Center, true);
     const Rect liked = libraryLikedButtonRect(content);
@@ -1743,19 +1746,7 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
         return;
     }
 
-    std::vector<std::size_t> order(s.libraryHistory.size());
-    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
-    if (s.librarySortByName) {
-        std::stable_sort(order.begin(), order.end(), [&](std::size_t first, std::size_t second) {
-            const auto& a = s.libraryHistory[first].track;
-            const auto& b = s.libraryHistory[second].track;
-            return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](wchar_t left, wchar_t right) {
-                return std::towlower(left) < std::towlower(right);
-            });
-        });
-    } else {
-        std::reverse(order.begin(), order.end());
-    }
+    const std::vector<std::size_t> order = libraryHistoryOrder(s);
     const VisibleRows range = visibleRows(s, ScrollSurface::Library);
     const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::Library)].offset;
     const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Library);
@@ -2619,6 +2610,28 @@ std::array<CoverBackdropPoint, 48> coverBackdropPoints(const ot::gfx::Rect& boun
                      15.0f + 15.0f * radiusPhase, 0.012f + 0.012f * opacityPhase};
     }
     return points;
+}
+
+std::vector<std::size_t> libraryHistoryOrder(const ShellState& state) {
+    std::vector<std::size_t> order(state.libraryHistory.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    if (state.librarySortMode == LibrarySortMode::Recent) {
+        std::reverse(order.begin(), order.end());
+        return order;
+    }
+    const auto lessInsensitive = [](std::wstring_view left, std::wstring_view right) {
+        return std::lexicographical_compare(left.begin(), left.end(), right.begin(), right.end(),
+            [](wchar_t a, wchar_t b) { return std::towlower(a) < std::towlower(b); });
+    };
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t first, std::size_t second) {
+        const auto& a = state.libraryHistory[first];
+        const auto& b = state.libraryHistory[second];
+        if (state.librarySortMode == LibrarySortMode::Track) return lessInsensitive(a.track, b.track);
+        if (lessInsensitive(a.artist, b.artist)) return true;
+        if (lessInsensitive(b.artist, a.artist)) return false;
+        return lessInsensitive(a.track, b.track);
+    });
+    return order;
 }
 
 Route routeFromName(std::string_view name, bool* recognized) {
@@ -3581,7 +3594,11 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             return true;
         }
         if (librarySortButtonRect(content).contains(input.x, input.y)) {
-            state.librarySortByName = !state.librarySortByName;
+            switch (state.librarySortMode) {
+                case LibrarySortMode::Recent: state.librarySortMode = LibrarySortMode::Track; break;
+                case LibrarySortMode::Track: state.librarySortMode = LibrarySortMode::Artist; break;
+                case LibrarySortMode::Artist: state.librarySortMode = LibrarySortMode::Recent; break;
+            }
             return true;
         }
     }

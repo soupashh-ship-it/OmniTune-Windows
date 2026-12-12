@@ -49,6 +49,8 @@ struct LibraryHistoryRowState {
     friend bool operator==(const LibraryHistoryRowState&, const LibraryHistoryRowState&) = default;
 };
 
+enum class LibrarySortMode { Recent, Track, Artist };
+
 struct LikedTrackRowState {
     std::string id;
     std::wstring title;
@@ -191,7 +193,7 @@ struct ShellState {
     std::string fixedAccent = "#E8E8EB";
     std::string activeSpotifyAccountId;
     std::string requestSpotifySwitchAccountId;
-    bool librarySortByName = false;
+    LibrarySortMode librarySortMode = LibrarySortMode::Recent;
     bool searchFocused = false;
     bool commandPaletteOpen = false;
     CommandPaletteFocus commandPaletteFocus = CommandPaletteFocus::Query;
@@ -319,6 +321,7 @@ struct ShellInput {
 
 Route routeFromName(std::string_view name, bool* recognized = nullptr);
 std::string_view routeName(Route route);
+std::vector<std::size_t> libraryHistoryOrder(const ShellState& state);
 bool handleInput(ShellState& state, const ShellInput& input);
 void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs = 3'500);
 bool expireToasts(ShellState& state, int64_t nowMs);

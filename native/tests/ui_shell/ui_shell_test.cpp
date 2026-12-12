@@ -519,14 +519,22 @@ void testYouTubeSearchResultCanBeQueued() {
 void testLibraryRecentSortToggle() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Library;
-    state.libraryHistory.push_back({L"Track B", L"Artist", L"Album"});
-    EXPECT(!state.librarySortByName);
+    state.libraryHistory.push_back({L"Lemon", L"B Artist", L"Album"});
+    state.libraryHistory.push_back({L"Apple", L"Z Artist", L"Album"});
+    state.libraryHistory.push_back({L"Cherry", L"A Artist", L"Album"});
+    EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Recent);
+    EXPECT(ot::ui::libraryHistoryOrder(state) == std::vector<std::size_t>({2, 1, 0}));
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.librarySortByName);
+    EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Track);
+    EXPECT(ot::ui::libraryHistoryOrder(state) == std::vector<std::size_t>({1, 2, 0}));
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(!state.librarySortByName);
+    EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Artist);
+    EXPECT(ot::ui::libraryHistoryOrder(state) == std::vector<std::size_t>({2, 0, 1}));
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Recent);
 }
 
 void testDownloadSettingsControls() {
