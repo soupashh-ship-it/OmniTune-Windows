@@ -323,6 +323,8 @@ void testNowPlayingAndPlayerBarControls() {
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 315.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(90'000));
+    EXPECT(state.seekFocused);
+    EXPECT(!state.seekFocusedInPlayerBar);
 
     state.requestSeekMs = -1;
     EXPECT(ot::ui::handleInput(
@@ -333,6 +335,64 @@ void testNowPlayingAndPlayerBarControls() {
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 786.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(90'000));
+    EXPECT(state.seekFocused);
+    EXPECT(state.seekFocusedInPlayerBar);
+}
+
+void testWaveSeekBarHoverAndKeyboard() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::NowPlaying;
+    state.playbackActive = true;
+    state.playbackDurationMs = 180'000;
+    state.playbackChapters = {{0, L"Intro"}, {60'000, L"Verse"}, {120'000, L"Outro"}};
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerMove, 756.0f, 315.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.seekHoverActive);
+    EXPECT(!state.seekHoverInPlayerBar);
+    EXPECT_EQ(state.seekPreviewMs, static_cast<int64_t>(90'000));
+    EXPECT_EQ(state.seekHoverChapter, std::wstring(L"Verse"));
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerMove, 756.0f, 782.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.seekHoverActive);
+    EXPECT(state.seekHoverInPlayerBar);
+    EXPECT_EQ(state.seekPreviewMs, static_cast<int64_t>(90'000));
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerLeave, 0, 0, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!state.seekHoverActive);
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 315.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.seekFocused);
+    EXPECT(!state.seekFocusedInPlayerBar);
+    state.playbackPositionMs = 30'000;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Left}));
+    EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(25'000));
+    state.playbackPositionMs = 25'000;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
+    EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(30'000));
+    state.playbackPositionMs = 60'000;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::PageUp}));
+    EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(30'000));
+    state.playbackPositionMs = 120'000;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::PageDown}));
+    EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(150'000));
+    state.playbackPositionMs = 5'000;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Home}));
+    EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(0));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::End}));
+    EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(180'000));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
+    EXPECT(!state.seekFocused);
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 786.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.seekFocused);
+    EXPECT(state.seekFocusedInPlayerBar);
+    state.playbackPositionMs = 178'000;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
+    EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(180'000));
 }
 
 } // namespace
@@ -356,5 +416,6 @@ int main() {
     testDownloadsQueueControls();
     testCompletedDownloadStartsPlayback();
     testNowPlayingAndPlayerBarControls();
+    testWaveSeekBarHoverAndKeyboard();
     return ottest::report("ui_shell_test");
 }

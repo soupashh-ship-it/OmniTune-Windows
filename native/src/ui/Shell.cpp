@@ -456,10 +456,71 @@ Rect nowPlayingSeekRect(const Rect& content) {
     return {content.left, content.top + 264.0f, content.right, content.top + 282.0f};
 }
 
+Rect playerBarSeekRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float centerX = (kSidebarWidth + static_cast<float>(state.windowWidth)) * 0.5f;
+    return {centerX - 170.0f, top + 62.0f, centerX + 170.0f, top + 79.0f};
+}
+
 std::wstring formatPlaybackTime(int64_t milliseconds) {
     const int64_t seconds = (std::max<int64_t>)(0, milliseconds) / 1000;
     return std::to_wstring(seconds / 60) + (seconds % 60 < 10 ? L":0" : L":") +
            std::to_wstring(seconds % 60);
+}
+
+std::wstring chapterTitleAt(const ShellState& state, int64_t positionMs) {
+    const PlaybackChapterState* current = nullptr;
+    for (const auto& chapter : state.playbackChapters) {
+        if (chapter.startMs <= positionMs && (!current || chapter.startMs > current->startMs)) current = &chapter;
+    }
+    return current ? current->title : std::wstring{};
+}
+
+void paintWaveSeekBar(ot::gfx::Renderer& r, const ShellState& state, const Rect& track, bool playerBar) {
+    const float centerY = (track.top + track.bottom) * 0.5f;
+    const Rect rail{track.left, centerY - 2.0f, track.right, centerY + 2.0f};
+    r.fillRect(rail, state.theme.hairlineDefault, 2.0f);
+    const float buffered = state.playbackDurationMs > 0
+                               ? std::clamp(static_cast<float>(state.playbackBufferedMs) /
+                                                static_cast<float>(state.playbackDurationMs),
+                                            0.0f, 1.0f)
+                               : 0.0f;
+    const float progress = state.playbackDurationMs > 0
+                               ? std::clamp(static_cast<float>(state.playbackPositionMs) /
+                                                static_cast<float>(state.playbackDurationMs),
+                                            0.0f, 1.0f)
+                               : 0.0f;
+    if (buffered > 0.0f)
+        r.fillRect({track.left, rail.top, track.left + track.width() * buffered, rail.bottom},
+                   state.theme.fgTertiary.withAlpha(0.30f), 2.0f);
+    r.fillRect({track.left, rail.top, track.left + track.width() * progress, rail.bottom}, state.theme.accent, 2.0f);
+
+    for (const auto& chapter : state.playbackChapters) {
+        if (chapter.startMs <= 0 || chapter.startMs >= state.playbackDurationMs) continue;
+        const float ratio = static_cast<float>(chapter.startMs) / static_cast<float>(state.playbackDurationMs);
+        const float x = track.left + track.width() * ratio;
+        r.fillRect({x - 0.75f, centerY - 6.0f, x + 0.75f, centerY + 6.0f}, state.theme.bgBase);
+    }
+
+    if (state.playbackActive && state.playbackDurationMs > 0) {
+        const float knobX = track.left + track.width() * progress;
+        const bool focused = state.seekFocused && state.seekFocusedInPlayerBar == playerBar;
+        if (focused) r.fillCircle(knobX, centerY, 7.0f, state.theme.accent.withAlpha(0.35f));
+        r.fillCircle(knobX, centerY, focused ? 4.5f : 3.0f,
+                     focused ? state.theme.accent : state.theme.fgSecondary);
+    }
+
+    if (!state.seekHoverActive || state.seekHoverInPlayerBar != playerBar) return;
+    std::wstring tooltip = formatPlaybackTime(state.seekPreviewMs);
+    if (!state.seekHoverChapter.empty()) tooltip += L"  ·  " + state.seekHoverChapter;
+    const float tooltipWidth = (std::min)(240.0f, track.width());
+    const float tooltipLeft = std::clamp(state.seekHoverX - tooltipWidth * 0.5f, track.left,
+                                         track.right - tooltipWidth);
+    const Rect pill{tooltipLeft, track.top - 39.0f, tooltipLeft + tooltipWidth, track.top - 8.0f};
+    r.fillRect(pill, state.theme.bgElevated, 7.0f);
+    r.strokeRect(pill, state.theme.hairlineDefault, 1.0f, 7.0f);
+    r.drawText(tooltip, {pill.left + 8.0f, pill.top + 6.0f, pill.right - 8.0f, pill.bottom - 4.0f}, 10.5f,
+               state.theme.fgPrimary, TextAlign::Center);
 }
 
 std::wstring formatDb(float value) {
@@ -511,13 +572,7 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                s.theme.fgSecondary, TextAlign::Center, true);
 
     const Rect seek = nowPlayingSeekRect(content);
-    r.fillRect(seek, s.theme.hairlineDefault, 3.0f);
-    const float progress = s.playbackDurationMs > 0
-                               ? std::clamp(static_cast<float>(s.playbackPositionMs) /
-                                                static_cast<float>(s.playbackDurationMs),
-                                            0.0f, 1.0f)
-                               : 0.0f;
-    r.fillRect({seek.left, seek.top, seek.left + seek.width() * progress, seek.bottom}, s.theme.accent, 3.0f);
+    paintWaveSeekBar(r, s, seek, false);
     const std::wstring elapsed = formatPlaybackTime(s.playbackPositionMs);
     const std::wstring duration = s.playbackDurationMs > 0 ? formatPlaybackTime(s.playbackDurationMs) : L"--:--";
     r.drawText(elapsed, {seek.left, seek.bottom + 8.0f, seek.left + 100.0f, seek.bottom + 30.0f}, 11.0f,
@@ -1005,13 +1060,7 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
     r.drawText(s.playbackPlaying ? L"||" : L">", {centerX - 12, top + 30, centerX + 12, top + 58}, 15.0f,
                s.theme.bgBase, TextAlign::Center, true);
 
-    const float progress = s.playbackDurationMs > 0
-                               ? std::clamp(static_cast<float>(s.playbackPositionMs) /
-                                                static_cast<float>(s.playbackDurationMs),
-                                            0.0f, 1.0f)
-                               : 0.0f;
-    r.fillRect({centerX - 170, top + 66, centerX + 170, top + 70}, s.theme.hairlineDefault, 2.0f);
-    r.fillRect({centerX - 170, top + 66, centerX - 170 + 340.0f * progress, top + 70}, s.theme.accent, 2.0f);
+    paintWaveSeekBar(r, s, {centerX - 170, top + 62, centerX + 170, top + 79}, true);
 
     r.fillRect({w - 150, top + 36, w - 30, top + 40}, s.theme.hairlineDefault, 2.0f);
     r.fillCircle(w - 150, top + 38, 5.0f, s.theme.fgSecondary);
@@ -1084,6 +1133,31 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             return false;
         }
+        if (state.seekFocused) {
+            if (input.key == ShellKey::Escape) {
+                state.seekFocused = false;
+                state.seekFocusedInPlayerBar = false;
+                return true;
+            }
+            if (state.playbackActive && state.playbackDurationMs > 0) {
+                int64_t target = state.playbackPositionMs;
+                switch (input.key) {
+                    case ShellKey::Left: target -= 5'000; break;
+                    case ShellKey::Right: target += 5'000; break;
+                    case ShellKey::PageUp: target -= 30'000; break;
+                    case ShellKey::PageDown: target += 30'000; break;
+                    case ShellKey::Home: target = 0; break;
+                    case ShellKey::End: target = state.playbackDurationMs; break;
+                    default: break;
+                }
+                if (input.key == ShellKey::Left || input.key == ShellKey::Right ||
+                    input.key == ShellKey::PageUp || input.key == ShellKey::PageDown ||
+                    input.key == ShellKey::Home || input.key == ShellKey::End) {
+                    state.requestSeekMs = std::clamp<int64_t>(target, 0, state.playbackDurationMs);
+                    return true;
+                }
+            }
+        }
         switch (input.key) {
             case ShellKey::Search:
                 state.commandPaletteOpen = true;
@@ -1091,6 +1165,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.commandPaletteSelection = 0;
                 state.searchFocused = false;
                 state.youtubeUrlFocused = false;
+                state.seekFocused = false;
+                state.seekFocusedInPlayerBar = false;
                 state.searchResults.clear();
                 state.searchError.clear();
                 state.searchInProgress = false;
@@ -1124,6 +1200,48 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             case ShellKey::Down:
             default: return false;
         }
+    }
+
+    if (input.kind == ShellInputKind::PointerLeave) {
+        const bool changed = state.seekHoverActive;
+        state.seekHoverActive = false;
+        state.seekHoverChapter.clear();
+        return changed;
+    }
+
+    if (input.kind == ShellInputKind::PointerMove) {
+        const bool wasActive = state.seekHoverActive;
+        const bool wasPlayerBar = state.seekHoverInPlayerBar;
+        const float oldX = state.seekHoverX;
+        const int64_t oldPreview = state.seekPreviewMs;
+        const std::wstring oldChapter = state.seekHoverChapter;
+        state.seekHoverActive = false;
+        state.seekHoverChapter.clear();
+        if (!state.commandPaletteOpen && state.playbackActive && state.playbackDurationMs > 0) {
+            const Rect content{kContentLeft, kTitleBarHeight + 8.0f, static_cast<float>(state.windowWidth) - 32.0f,
+                               static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
+            const Rect nowPlayingSeek = nowPlayingSeekRect(content);
+            const Rect playerSeek = playerBarSeekRect(state);
+            const Rect* track = nullptr;
+            bool inPlayerBar = false;
+            if (state.route == Route::NowPlaying && nowPlayingSeek.contains(input.x, input.y)) {
+                track = &nowPlayingSeek;
+            } else if (playerSeek.contains(input.x, input.y)) {
+                track = &playerSeek;
+                inPlayerBar = true;
+            }
+            if (track) {
+                const float ratio = std::clamp((input.x - track->left) / track->width(), 0.0f, 1.0f);
+                state.seekHoverActive = true;
+                state.seekHoverInPlayerBar = inPlayerBar;
+                state.seekHoverX = input.x;
+                state.seekPreviewMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
+                state.seekHoverChapter = chapterTitleAt(state, state.seekPreviewMs);
+            }
+        }
+        return wasActive != state.seekHoverActive || wasPlayerBar != state.seekHoverInPlayerBar ||
+               (state.seekHoverActive && (oldX != state.seekHoverX || oldPreview != state.seekPreviewMs ||
+                                           oldChapter != state.seekHoverChapter));
     }
 
     if (input.kind == ShellInputKind::Character) {
@@ -1172,6 +1290,18 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
 
+    const Rect content{kContentLeft, kTitleBarHeight + 8.0f, static_cast<float>(state.windowWidth) - 32.0f,
+                       static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
+    const bool nowPlayingSeekHit = state.route == Route::NowPlaying && state.playbackActive &&
+                                   state.playbackDurationMs > 0 &&
+                                   nowPlayingSeekRect(content).contains(input.x, input.y);
+    const bool playerSeekHit = state.playbackActive && state.playbackDurationMs > 0 &&
+                               playerBarSeekRect(state).contains(input.x, input.y);
+    if (!nowPlayingSeekHit && !playerSeekHit) {
+        state.seekFocused = false;
+        state.seekFocusedInPlayerBar = false;
+    }
+
     const float navTop = kTitleBarHeight + 26.0f;
     for (std::size_t i = 0; i < kNav.size(); ++i) {
         const float top = navTop + static_cast<float>(i) * 46.0f;
@@ -1183,8 +1313,6 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
 
-    const Rect content{kContentLeft, kTitleBarHeight + 8.0f, static_cast<float>(state.windowWidth) - 32.0f,
-                       static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
     const Rect searchBox = searchBoxRect(content);
     if (state.route == Route::Search && searchBox.contains(input.x, input.y)) {
         state.searchFocused = true;
@@ -1364,6 +1492,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         if (seek.contains(input.x, input.y) && state.playbackDurationMs > 0) {
             const float ratio = std::clamp((input.x - seek.left) / seek.width(), 0.0f, 1.0f);
             state.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
+            state.seekFocused = true;
+            state.seekFocusedInPlayerBar = false;
             return true;
         }
     }
@@ -1374,10 +1504,12 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.requestTogglePlayback = true;
         return true;
     }
-    const Rect playerSeek{centerX - 170.0f, playerTop + 62.0f, centerX + 170.0f, playerTop + 79.0f};
+    const Rect playerSeek = playerBarSeekRect(state);
     if (playerSeek.contains(input.x, input.y) && state.playbackDurationMs > 0) {
         const float ratio = std::clamp((input.x - playerSeek.left) / playerSeek.width(), 0.0f, 1.0f);
         state.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
+        state.seekFocused = true;
+        state.seekFocusedInPlayerBar = true;
         return true;
     }
     if (state.searchFocused) {

@@ -463,16 +463,18 @@ bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackControll
     const std::wstring title = ot::core::toWide(snapshot.title);
     const std::wstring artist = ot::core::toWide(snapshot.artist);
     const std::wstring error = ot::core::toWide(snapshot.error);
+    const int64_t bufferedMs = snapshot.active && snapshot.durationMs > 0 ? snapshot.durationMs : 0;
     const bool changed = state.nowPlayingTitle != title || state.nowPlayingArtist != artist ||
                          state.playbackError != error || state.playbackPositionMs != snapshot.positionMs ||
                          state.playbackDurationMs != snapshot.durationMs || state.playbackActive != snapshot.active ||
-                         state.playbackPlaying != snapshot.playing;
+                         state.playbackPlaying != snapshot.playing || state.playbackBufferedMs != bufferedMs;
     if (!changed) return false;
     state.nowPlayingTitle = title;
     state.nowPlayingArtist = artist;
     state.playbackError = error;
     state.playbackPositionMs = snapshot.positionMs;
     state.playbackDurationMs = snapshot.durationMs;
+    state.playbackBufferedMs = bufferedMs;
     state.playbackActive = snapshot.active;
     state.playbackPlaying = snapshot.playing;
     return true;
@@ -656,6 +658,7 @@ int runApp(const LaunchOptions& options) {
         catalogSearch->setQuery(ot::core::toUtf8(state.query));
     }
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
+    bool mouseLeaveTracking = false;
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
         if (message == ot::app::kSpotifyAuthFinishedMessage) {
             std::unique_ptr<SpotifyAuthCompletion> completion(reinterpret_cast<SpotifyAuthCompletion*>(lparam));
@@ -724,7 +727,19 @@ int runApp(const LaunchOptions& options) {
         }
 
         ot::ui::ShellInput input;
-        if (message == WM_LBUTTONUP) {
+        if (message == WM_MOUSEMOVE) {
+            if (!mouseLeaveTracking) {
+                TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, window.hwnd(), 0};
+                mouseLeaveTracking = ::TrackMouseEvent(&tracking) != FALSE;
+            }
+            const float scale = window.renderer().dpiScale();
+            input.kind = ot::ui::ShellInputKind::PointerMove;
+            input.x = GET_X_LPARAM(lparam) / scale;
+            input.y = GET_Y_LPARAM(lparam) / scale;
+        } else if (message == WM_MOUSELEAVE) {
+            mouseLeaveTracking = false;
+            input.kind = ot::ui::ShellInputKind::PointerLeave;
+        } else if (message == WM_LBUTTONUP) {
             const float scale = window.renderer().dpiScale();
             input.kind = ot::ui::ShellInputKind::PointerUp;
             input.x = GET_X_LPARAM(lparam) / scale;
@@ -739,6 +754,12 @@ int runApp(const LaunchOptions& options) {
             else if (wparam == VK_ESCAPE) input.key = ot::ui::ShellKey::Escape;
             else if (wparam == VK_UP) input.key = ot::ui::ShellKey::Up;
             else if (wparam == VK_DOWN) input.key = ot::ui::ShellKey::Down;
+            else if (wparam == VK_LEFT) input.key = ot::ui::ShellKey::Left;
+            else if (wparam == VK_RIGHT) input.key = ot::ui::ShellKey::Right;
+            else if (wparam == VK_PRIOR) input.key = ot::ui::ShellKey::PageUp;
+            else if (wparam == VK_NEXT) input.key = ot::ui::ShellKey::PageDown;
+            else if (wparam == VK_HOME) input.key = ot::ui::ShellKey::Home;
+            else if (wparam == VK_END) input.key = ot::ui::ShellKey::End;
             else return false;
             input.shiftPressed = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
         } else {

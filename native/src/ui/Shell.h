@@ -59,6 +59,11 @@ struct CommandPaletteEntry {
     int64_t durationMs = 0;
 };
 
+struct PlaybackChapterState {
+    int64_t startMs = 0;
+    std::wstring title;
+};
+
 struct AudioOutputDeviceState {
     std::wstring id;
     std::wstring name;
@@ -91,6 +96,7 @@ struct ShellState {
     std::vector<SearchResultRowState> searchResults;
     std::vector<LibraryHistoryRowState> libraryHistory;
     std::vector<CommandPaletteEntry> commandPaletteRecents;
+    std::vector<PlaybackChapterState> playbackChapters;
     std::vector<AudioOutputDeviceState> audioOutputDevices;
     std::vector<SpotifyAccountState> spotifyAccounts;
     std::wstring outputDeviceId;
@@ -113,7 +119,9 @@ struct ShellState {
     int64_t requestQueueVideoDurationMs = 0;
     int64_t playbackPositionMs = 0;
     int64_t playbackDurationMs = -1;
+    int64_t playbackBufferedMs = 0;
     int64_t requestSeekMs = -1;
+    int64_t seekPreviewMs = 0;
     int downloadMp3Kbps = 320;
     int volumePercent = 70;
     int themeMode = 0;
@@ -133,6 +141,12 @@ struct ShellState {
     bool requestEqSettingsChange = false;
     bool playbackActive = false;
     bool playbackPlaying = false;
+    bool seekFocused = false;
+    bool seekFocusedInPlayerBar = false;
+    bool seekHoverActive = false;
+    bool seekHoverInPlayerBar = false;
+    float seekHoverX = 0.0f;
+    std::wstring seekHoverChapter;
     bool requestTogglePlayback = false;
     bool requestStopPlayback = false;
     uint64_t cancelDownloadId = 0;
@@ -141,8 +155,8 @@ struct ShellState {
     int commandPaletteSelection = 0;
 };
 
-enum class ShellInputKind { PointerUp, Character, Key };
-enum class ShellKey { Other, Search, Enter, Escape, Up, Down };
+enum class ShellInputKind { PointerUp, PointerMove, PointerLeave, Character, Key };
+enum class ShellKey { Other, Search, Enter, Escape, Up, Down, Left, Right, PageUp, PageDown, Home, End };
 
 struct ShellInput {
     ShellInputKind kind = ShellInputKind::Key;

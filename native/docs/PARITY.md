@@ -378,6 +378,21 @@ Slice 2O gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; fu
 visually inspected; three `--perf` runs measured HWND **76.0–110.5 ms**, working set **48.9–49.1 MB**, private bytes
 **43.7–44.3 MB**, and EXE **5.72 MB**. Recent palette picks are in-memory for the current app session.
 
+### Slice 2P (WaveSeekBar)
+
+The Now Playing page and global player bar share a seek renderer with buffered and played progress, a position knob,
+chapter tick marks, and a hover pill showing the preview timestamp and the nearest preceding chapter title. Pointer
+hover previews update on both surfaces; clicking either surface focuses it. While focused, Left/Right seek by 5 seconds,
+PageUp/PageDown by 30 seconds, Home/End go to the bounds, and Escape clears focus. The current `PlaybackController`
+opens local files, so `playbackBufferedMs` marks the known local duration as available; it is not a network-stream
+buffer measurement. Chapter rendering and lookup are covered with supplied shell state, but podcast chapter metadata
+is not yet connected to playback.
+
+Slice 2P gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **26/26 PASS**; isolated
+`--test-stream` exited 0; parity **84/84 PASS**; screenshots for all seven routes rendered and visually inspected;
+three `--perf` runs measured HWND **84.5–115.7 ms**, working set **48.1–48.6 MB**, private bytes **43.3–43.9 MB**, and
+EXE **5.72 MB**.
+
 ## Slice 1 (audio & DSP) progress
 
 Ported from ShadeTube 0.14.5 `src/audio` (namespaces adapted to `ot::audio`) and covered by `dsp_audio_test`:
