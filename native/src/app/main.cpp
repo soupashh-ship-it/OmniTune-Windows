@@ -393,6 +393,7 @@ struct LaunchOptions {
 constexpr UINT_PTR kDownloadRefreshTimer = 0xD04;
 constexpr UINT_PTR kSearchShimmerTimer = 0xD05;
 constexpr UINT_PTR kScrollAnimationTimer = 0xD06;
+constexpr UINT_PTR kCoverBackdropTimer = 0xD07;
 
 std::wstring queueStatusName(ot::audio::downloads::DownloadQueueStatus status) {
     using ot::audio::downloads::DownloadQueueStatus;
@@ -674,6 +675,7 @@ int runApp(const LaunchOptions& options) {
     bool mouseLeaveTracking = false;
     bool searchShimmerTimerActive = false;
     bool scrollAnimationTimerActive = false;
+    bool coverBackdropTimerActive = false;
     bool scrollMouseCaptured = false;
     uint64_t lastScrollAnimationTickMs = 0;
     const auto syncSearchShimmerTimer = [&] {
@@ -696,6 +698,17 @@ int runApp(const LaunchOptions& options) {
         } else {
             ::KillTimer(window.hwnd(), kScrollAnimationTimer);
             scrollAnimationTimerActive = false;
+        }
+    };
+    const auto syncCoverBackdropTimer = [&] {
+        const bool shouldRun = playback && state.route == ot::ui::Route::NowPlaying && state.playbackActive;
+        if (shouldRun == coverBackdropTimerActive) return;
+        if (shouldRun) {
+            state.coverBackdropTimeMs = ::GetTickCount64();
+            coverBackdropTimerActive = ::SetTimer(window.hwnd(), kCoverBackdropTimer, 83, nullptr) != 0;
+        } else {
+            ::KillTimer(window.hwnd(), kCoverBackdropTimer);
+            coverBackdropTimerActive = false;
         }
     };
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
@@ -743,6 +756,10 @@ int runApp(const LaunchOptions& options) {
             syncScrollAnimationTimer();
             return changed;
         }
+        if (message == WM_TIMER && wparam == kCoverBackdropTimer) {
+            state.coverBackdropTimeMs = ::GetTickCount64();
+            return true;
+        }
         if (message == WM_TIMER && wparam == kDownloadRefreshTimer && downloadQueue) {
             const int64_t nowMs = ot::core::nowUnixMs();
             settings.flushIfDirty(nowMs);
@@ -752,6 +769,7 @@ int runApp(const LaunchOptions& options) {
             if (playback) changed = refreshPlaybackState(state, *playback) || changed;
             syncSearchShimmerTimer();
             syncScrollAnimationTimer();
+            syncCoverBackdropTimer();
             return changed;
         }
 
@@ -784,6 +802,7 @@ int runApp(const LaunchOptions& options) {
             }
             syncSearchShimmerTimer();
             syncScrollAnimationTimer();
+            syncCoverBackdropTimer();
             return true;
         }
 
@@ -1041,6 +1060,7 @@ int runApp(const LaunchOptions& options) {
         if (downloadQueue) handled = refreshDownloadRows(state, *downloadQueue) || handled;
         syncSearchShimmerTimer();
         syncScrollAnimationTimer();
+        syncCoverBackdropTimer();
         return handled;
     });
     if (downloadQueue) {
@@ -1048,6 +1068,7 @@ int runApp(const LaunchOptions& options) {
         if (catalogSearch) refreshSearchResults(state, *catalogSearch);
         ::SetTimer(window.hwnd(), kDownloadRefreshTimer, 200, nullptr);
         syncSearchShimmerTimer();
+        syncCoverBackdropTimer();
     }
     window.show();
 
@@ -1079,6 +1100,7 @@ int runApp(const LaunchOptions& options) {
     const int exitCode = window.run();
     ::KillTimer(window.hwnd(), kSearchShimmerTimer);
     ::KillTimer(window.hwnd(), kScrollAnimationTimer);
+    ::KillTimer(window.hwnd(), kCoverBackdropTimer);
     if (downloadQueue) ::KillTimer(window.hwnd(), kDownloadRefreshTimer);
     settings.flushIfDirty(ot::core::nowUnixMs() + 500);
     return exitCode;

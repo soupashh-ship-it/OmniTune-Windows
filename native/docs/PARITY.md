@@ -721,3 +721,18 @@ clipping or the scrollbar.
 Release build succeeded; full CTest **26/26 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three
 `--perf` runs measured HWND **87.5–92.4 ms**, working set **48.3–48.5 MB**, private bytes **43.3–43.9 MB**, and EXE
 **5.74 MB**.
+
+### Slice 2 backdrop checkpoint
+
+Now Playing paints a clipped 48-point Lissajous ribbon behind the active track controls. Its points use low alpha and
+bounded radii, advance from an 83 ms timer only while Now Playing has an active playback item, and render over the
+embedded `textures/noise-tile.png` at 4% opacity. `Renderer` lazily decodes RCDATA through WIC, caches the resulting
+D2D bitmap, and reports whether the draw call succeeded. `ShellState` accepts a cover accent and falls back to the
+theme accent. The current playback model has no cover-art pixels or path, so live artwork sampling and automatic
+accent extraction remain pending. `ui_shell_test` checks point bounds, radius, opacity, and movement; `embedded_assets_test`
+decodes/draws the texture and paints a synthetic active Now Playing state. The hidden-surface test is not a live-window
+visual check, and the 83 ms timer cadence has not been measured under real playback.
+
+Backdrop gate: Release build succeeded; focused `ui_shell_test` and `embedded_assets_test` passed; full CTest
+**26/26 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
+**87.9–92.0 ms**, working set **48.3–48.4 MB**, private bytes **43.5–43.8 MB**, and EXE **5.74 MB**.

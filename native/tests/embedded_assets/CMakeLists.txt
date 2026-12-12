@@ -1,6 +1,6 @@
 add_executable(embedded_assets_test embedded_assets_test.cpp)
 ot_add_embedded_assets(embedded_assets_test)
-target_link_libraries(embedded_assets_test PRIVATE ot_gfx ot_core ole32 shlwapi xmllite)
+target_link_libraries(embedded_assets_test PRIVATE ot_ui ot_gfx ot_core ole32 shlwapi xmllite)
 target_include_directories(embedded_assets_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 add_test(NAME embedded_assets_test COMMAND embedded_assets_test)
 

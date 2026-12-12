@@ -821,6 +821,16 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
         return;
     }
 
+    const Rect backdrop{content.left, content.top + 78.0f, content.right, content.top + 250.0f};
+    r.fillRect(backdrop, s.theme.bgSunken.withAlpha(0.74f), 14.0f);
+    const Color accent = s.coverAccentAvailable ? s.coverAccent : s.theme.accent;
+    r.pushClip(backdrop);
+    for (const CoverBackdropPoint& point : coverBackdropPoints(backdrop, s.coverBackdropTimeMs))
+        r.fillCircle(point.x, point.y, point.radius, accent.withAlpha(point.opacity));
+    r.drawEmbeddedImage(L"textures/noise-tile.png", backdrop, 0.04f);
+    r.popClip();
+    r.strokeRect(backdrop, s.theme.hairlineSubtle, 1.0f, 14.0f);
+
     r.drawText(s.nowPlayingTitle.empty() ? L"Unknown track" : s.nowPlayingTitle,
                {content.left, content.top + 96.0f, content.right, content.top + 132.0f}, 20.0f, s.theme.fgPrimary,
                TextAlign::Left, true);
@@ -1455,6 +1465,23 @@ bool advanceScrollAnimations(ShellState& state, float deltaSeconds) {
         changed = changed || std::abs(previous - scroll.offset) > 0.01f;
     }
     return changed;
+}
+
+std::array<CoverBackdropPoint, 48> coverBackdropPoints(const ot::gfx::Rect& bounds, uint64_t timeMs) {
+    std::array<CoverBackdropPoint, 48> points{};
+    constexpr float kTau = 6.28318530718f;
+    constexpr float kPeriodMs = 12'000.0f;
+    const float phase = static_cast<float>(timeMs % 12'000u) / kPeriodMs * kTau;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const float angle = kTau * static_cast<float>(i) / static_cast<float>(points.size()) + phase;
+        const float x = 0.5f + 0.46f * std::sin(angle);
+        const float y = 0.5f + 0.42f * std::sin(angle * 2.0f + 0.38f);
+        const float radiusPhase = 0.5f + 0.5f * std::sin(angle * 3.0f + phase);
+        const float opacityPhase = 0.5f + 0.5f * std::cos(angle + phase);
+        points[i] = {bounds.left + x * bounds.width(), bounds.top + y * bounds.height(),
+                     15.0f + 15.0f * radiusPhase, 0.012f + 0.012f * opacityPhase};
+    }
+    return points;
 }
 
 Route routeFromName(std::string_view name, bool* recognized) {

@@ -1,10 +1,13 @@
 #include "gfx/Renderer.h"
 
+#include "core/Resources.h"
+
 #include <d2d1_1helper.h>
 #include <d3d11_1.h>
 #include <dxgi1_3.h>
 
 #include <algorithm>
+#include <limits>
 
 using Microsoft::WRL::ComPtr;
 
@@ -146,6 +149,7 @@ void Renderer::resize(int width, int height) {
 
 void Renderer::shutdown() {
     releaseTarget();
+    _embeddedBitmaps.clear();
     _brush.Reset();
     _formats.clear();
     _embeddedFonts.reset();
@@ -220,6 +224,42 @@ void Renderer::pushClip(const Rect& rect) {
 
 void Renderer::popClip() {
     if (_d2d) _d2d->PopAxisAlignedClip();
+}
+
+ID2D1Bitmap1* Renderer::embeddedBitmap(std::wstring_view resourceName) {
+    if (!_d2d || !_wic || resourceName.empty()) return nullptr;
+    const std::wstring key(resourceName);
+    if (const auto found = _embeddedBitmaps.find(key); found != _embeddedBitmaps.end()) return found->second.Get();
+
+    const std::string_view bytes = ot::core::resources::load(resourceName);
+    if (bytes.empty() || bytes.size() > std::numeric_limits<DWORD>::max()) return nullptr;
+
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(_wic->CreateStream(&stream)) ||
+        FAILED(stream->InitializeFromMemory(reinterpret_cast<BYTE*>(const_cast<char*>(bytes.data())),
+                                            static_cast<DWORD>(bytes.size()))) ||
+        FAILED(_wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame)) || FAILED(_wic->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr,
+                                     0.0, WICBitmapPaletteTypeCustom))) {
+        return nullptr;
+    }
+
+    ComPtr<ID2D1Bitmap1> bitmap;
+    if (FAILED(_d2d->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &bitmap))) return nullptr;
+    return _embeddedBitmaps.emplace(key, std::move(bitmap)).first->second.Get();
+}
+
+bool Renderer::drawEmbeddedImage(std::wstring_view resourceName, const Rect& rect, float opacity) {
+    if (!_d2d || rect.width() <= 0.0f || rect.height() <= 0.0f) return false;
+    ID2D1Bitmap1* bitmap = embeddedBitmap(resourceName);
+    if (!bitmap) return false;
+    _d2d->DrawBitmap(bitmap, D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom),
+                     std::clamp(opacity, 0.0f, 1.0f), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+    return true;
 }
 
 void Renderer::fillCircle(float cx, float cy, float radius, const Color& color) {

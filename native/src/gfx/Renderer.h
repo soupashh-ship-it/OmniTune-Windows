@@ -14,6 +14,7 @@
 
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -45,6 +46,7 @@ public:
     void strokeRect(const Rect& rect, const Color& color, float thickness = 1.0f, float radius = 0.0f);
     void pushClip(const Rect& rect);
     void popClip();
+    bool drawEmbeddedImage(std::wstring_view resourceName, const Rect& rect, float opacity = 1.0f);
     void fillCircle(float cx, float cy, float radius, const Color& color);
     void drawText(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
                   TextAlign align = TextAlign::Left, bool bold = false, bool wrap = false,
@@ -64,6 +66,7 @@ private:
     bool createSwapChain(HWND hwnd);
     void releaseTarget();
     IDWriteTextFormat* textFormat(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font);
+    ID2D1Bitmap1* embeddedBitmap(std::wstring_view resourceName);
 
     Microsoft::WRL::ComPtr<ID3D11Device> _device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> _context;
@@ -78,6 +81,7 @@ private:
     Microsoft::WRL::ComPtr<IWICImagingFactory> _wic;
 
     std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<IDWriteTextFormat>> _formats;
+    std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> _embeddedBitmaps;
     HWND _hwnd = nullptr;
     int _width = 0;
     int _height = 0;

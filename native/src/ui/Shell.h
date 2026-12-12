@@ -65,6 +65,13 @@ struct PlaybackChapterState {
     std::wstring title;
 };
 
+struct CoverBackdropPoint {
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 0.0f;
+    float opacity = 0.0f;
+};
+
 enum class ToastKind { Info, Success, Error };
 
 struct ToastState {
@@ -118,6 +125,7 @@ struct ShellState {
     std::vector<PlaybackChapterState> playbackChapters;
     std::vector<ToastState> toasts;
     std::array<ScrollState, static_cast<std::size_t>(ScrollSurface::Count)> scrolls{};
+    ot::gfx::Color coverAccent{};
     std::vector<AudioOutputDeviceState> audioOutputDevices;
     std::vector<SpotifyAccountState> spotifyAccounts;
     std::wstring outputDeviceId;
@@ -163,6 +171,7 @@ struct ShellState {
     bool requestEqSettingsChange = false;
     bool playbackActive = false;
     bool playbackPlaying = false;
+    bool coverAccentAvailable = false;
     bool seekFocused = false;
     bool seekFocusedInPlayerBar = false;
     bool seekHoverActive = false;
@@ -182,6 +191,7 @@ struct ShellState {
     float scrollDragGrabOffset = 0.0f;
     uint64_t nextToastId = 1;
     uint64_t animationTimeMs = 0;
+    uint64_t coverBackdropTimeMs = 0;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };
@@ -205,6 +215,7 @@ bool expireToasts(ShellState& state, int64_t nowMs);
 float searchShimmerPhase(uint64_t timeMs);
 bool scrollAnimationActive(const ShellState& state);
 bool advanceScrollAnimations(ShellState& state, float deltaSeconds);
+std::array<CoverBackdropPoint, 48> coverBackdropPoints(const ot::gfx::Rect& bounds, uint64_t timeMs);
 
 void paint(ot::gfx::Renderer& renderer, const ShellState& state);
 

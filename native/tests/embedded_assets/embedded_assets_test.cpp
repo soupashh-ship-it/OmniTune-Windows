@@ -2,6 +2,8 @@
 #include "core/Resources.h"
 #include "core/I18n.h"
 #include "gfx/EmbeddedFonts.h"
+#include "gfx/Renderer.h"
+#include "ui/Shell.h"
 #include "TestHarness.h"
 
 #include <windows.h>
@@ -96,12 +98,44 @@ void testEmbeddedFontCollection() {
     EXPECT(std::wstring_view(fonts.monospaceFamily()).find(L"JetBrains") != std::wstring_view::npos);
 }
 
+void testEmbeddedNoiseTextureCanBeDrawn() {
+    HWND target = ::CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 96, 96, nullptr, nullptr,
+                                    ::GetModuleHandleW(nullptr), nullptr);
+    EXPECT(target != nullptr);
+    if (!target) return;
+
+    ot::gfx::Renderer renderer;
+    const bool initialized = renderer.initialize(target, 1280, 800, 1.0f);
+    EXPECT(initialized);
+    if (initialized) {
+        EXPECT(renderer.beginFrame());
+        ot::ui::ShellState state;
+        state.route = ot::ui::Route::NowPlaying;
+        state.playbackActive = true;
+        state.playbackPlaying = true;
+        state.nowPlayingTitle = L"Backdrop Preview";
+        state.nowPlayingArtist = L"Embedded texture test";
+        state.playbackDurationMs = 180'000;
+        state.playbackBufferedMs = 180'000;
+        state.playbackPositionMs = 52'000;
+        state.coverAccent = {0.24f, 0.56f, 0.92f, 1.0f};
+        state.coverAccentAvailable = true;
+        state.coverBackdropTimeMs = 3'500;
+        EXPECT(renderer.drawEmbeddedImage(L"textures/noise-tile.png", {0, 0, 96, 96}, 0.04f));
+        ot::ui::paint(renderer, state);
+        renderer.endFrame(false);
+    }
+    renderer.shutdown();
+    ::DestroyWindow(target);
+}
+
 } // namespace
 
 int main() {
     const HRESULT com = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     testRepresentativeResourcesAndSvgXml();
     testEmbeddedFontCollection();
+    testEmbeddedNoiseTextureCanBeDrawn();
     if (SUCCEEDED(com)) ::CoUninitialize();
     return ottest::report("embedded_assets_test");
 }

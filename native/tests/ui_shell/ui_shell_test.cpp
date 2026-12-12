@@ -276,6 +276,22 @@ void testLibraryAndDownloadsScrollTargets() {
     EXPECT(downloads.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Downloads)].targetOffset > 0.0f);
 }
 
+void testCoverBackdropCurveIsBoundedAndAnimated() {
+    const ot::gfx::Rect bounds{100.0f, 120.0f, 900.0f, 360.0f};
+    const auto first = ot::ui::coverBackdropPoints(bounds, 0);
+    const auto later = ot::ui::coverBackdropPoints(bounds, 1'000);
+    EXPECT_EQ(first.size(), 48u);
+    bool moved = false;
+    for (std::size_t i = 0; i < first.size(); ++i) {
+        EXPECT(bounds.contains(first[i].x, first[i].y));
+        EXPECT(first[i].radius >= 15.0f && first[i].radius <= 30.0f);
+        EXPECT(first[i].opacity >= 0.012f && first[i].opacity <= 0.024f);
+        moved = moved || std::abs(first[i].x - later[i].x) > 0.1f ||
+                         std::abs(first[i].y - later[i].y) > 0.1f;
+    }
+    EXPECT(moved);
+}
+
 void testCommandPaletteShiftEnterQueuesLiveVideoResult() {
     ot::ui::ShellState state;
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
@@ -639,6 +655,7 @@ int main() {
     testDownloadsKeyboardInputField();
     testScrollWheelSpringAndSearchHitTesting();
     testLibraryAndDownloadsScrollTargets();
+    testCoverBackdropCurveIsBoundedAndAnimated();
     testCommandPaletteShiftEnterQueuesLiveVideoResult();
     testYouTubeSearchResultCanBeQueued();
     testShiftEnterQueuesFirstSearchResult();
