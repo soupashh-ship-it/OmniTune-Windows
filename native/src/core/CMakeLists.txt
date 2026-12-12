@@ -3,6 +3,7 @@ add_library(ot_core STATIC
     CrashHandler.cpp
     HistoryStore.cpp
     LikedTracksStore.cpp
+    LocalPlaylistStore.cpp
     Http.cpp
     I18n.cpp
     Log.cpp

@@ -75,6 +75,7 @@ phases.
 | `setup_test` | setup args/validation, version compare, Zip-Slip containment | 1 |
 | `tempo_test` | onset-grid BPM estimate, Media Foundation mono PCM analysis, `bpm.json` upsert/cancel | 1B |
 | `automix_test`, `radio_test`, `transcoder_test` | beat-grid transitions, live stream formats, MP3/SponsorBlock output and settings-driven download jobs | 1B |
+| `playlist_test` | local playlist file compatibility, metadata preservation, track edits and undo reinsertion | 2 |
 | `theme_tokens_test`, `embedded_assets_test` | theme contrast, embedded SVGs | 2 |
 | `lyrics_lang_test`, `lyrics_sync_test`, `analytics_import_test`, `smartorder_test`, `video_align_test` | language detect, lyric timing editor, Last.fm text import, harmonic ordering, sync math | 3 |
 
@@ -1022,3 +1023,18 @@ AutoEq picker gate: Release build succeeded; focused `autoeq_test` and `ui_shell
 isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **131.3–143.7 ms**,
 working set **51.0–51.1 MB**, private bytes **45.8–46.0 MB**, and EXE **6.06 MB**. A separate fresh-cache retry also
 passed after one transient Googlevideo 403.
+
+### Slice 2 local playlist storage foundation
+
+`LocalPlaylistStore` reads and writes `playlists/local_playlists.json` in the v0.2.1 camelCase schema. It creates
+editable local playlists, updates details, adds tracks, removes and reinserts rows for undo, reorders tracks by a
+validated full permutation, and deletes playlists. Track and playlist JSON is retained as records so metadata unknown
+to this native checkpoint survives edits. New writes use the existing atomic BOM writer. Missing files open as an
+empty store; malformed or non-array files leave the store read-only so they cannot be overwritten accidentally.
+`playlist_test` loads a legacy-shaped playlist, checks unknown-field preservation and computed track counts, exercises
+each edit operation, and verifies BOM persistence, missing-file creation, and corrupt-file protection. The library UI
+does not use this store yet; this checkpoint supplies its persistence layer.
+
+Playlist storage gate: Release build succeeded; focused `playlist_test` **1/1 PASS**; full CTest **34/34 PASS**;
+isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **146.4–151.0 ms**,
+working set **51.0–51.4 MB**, private bytes **46.0–46.2 MB**, and EXE **6.06 MB**.
