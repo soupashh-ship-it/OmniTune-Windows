@@ -383,17 +383,31 @@ Rect equalizerEnabledButtonRect(const Rect& content) {
 }
 
 Rect equalizerPreampSliderRect(const Rect& content) {
-    return {content.left + 190.0f, content.top + 184.0f, content.right - 24.0f, content.top + 196.0f};
+    return {content.left + 190.0f, content.top + 230.0f, content.right - 24.0f, content.top + 242.0f};
+}
+
+Rect autoEqSearchRect(const Rect& content) {
+    return {content.left, content.top + 157.0f, content.left + content.width() * 0.60f, content.top + 195.0f};
+}
+
+Rect autoEqResultsPanelRect(const Rect& content) {
+    return {content.left, content.top + 196.0f, content.right, content.top + 300.0f};
+}
+
+Rect autoEqResultRect(const Rect& content, std::size_t index) {
+    const Rect panel = autoEqResultsPanelRect(content);
+    const float top = panel.top + 4.0f + static_cast<float>(index) * 32.0f;
+    return {panel.left + 5.0f, top, panel.right - 5.0f, top + 29.0f};
 }
 
 Rect equalizerPlotRect(const Rect& content) {
-    return {content.left, content.top + 238.0f, content.right, content.top + 348.0f};
+    return {content.left, content.top + 278.0f, content.right, content.top + 386.0f};
 }
 
 Rect equalizerBandCardRect(const Rect& content, std::size_t index) {
     const float gap = 10.0f;
     const float cardWidth = (content.width() - gap * 4.0f) / 5.0f;
-    const float rowTop = content.top + 370.0f + (index / 5) * 116.0f;
+    const float rowTop = content.top + 400.0f + (index / 5) * 116.0f;
     const float left = content.left + (index % 5) * (cardWidth + gap);
     return {left, rowTop, left + cardWidth, rowTop + 106.0f};
 }
@@ -429,6 +443,15 @@ void queueSearchResult(ShellState& state, std::size_t index) {
     state.requestQueueVideoArtist = item.artist;
     state.requestQueueVideoDurationMs = item.durationMs;
     state.searchFocused = false;
+}
+
+void requestAutoEqProfile(ShellState& state, std::size_t index) {
+    if (index >= state.autoEqResults.size()) return;
+    state.requestAutoEqProfilePath = state.autoEqResults[index].path;
+    state.autoEqProfileLoading = true;
+    state.autoEqSearchFocused = false;
+    state.autoEqSelection = static_cast<int>(index);
+    state.autoEqStatus = L"Loading profile for this output…";
 }
 
 int fuzzyMatchScore(std::wstring_view query, std::wstring_view text) {
@@ -594,6 +617,7 @@ void choosePaletteEntry(ShellState& state, const CommandPaletteEntry& entry) {
         }
     }
     state.youtubeUrlFocused = false;
+    state.autoEqSearchFocused = false;
     state.commandPaletteOpen = false;
     state.commandPaletteQuery.clear();
     state.commandPaletteSelection = 0;
@@ -847,6 +871,8 @@ enum class FocusTargetKind {
     VolumeSlider,
     EqPreamp,
     EqBand,
+    AutoEqSearchInput,
+    AutoEqResult,
     NowPlayingSeek,
     PlayerSeek,
     SearchResult,
@@ -1109,6 +1135,11 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
         case Route::Equalizer:
             targets.push_back({settingsEqualizerButtonRect(content), FocusTargetKind::Button});
             targets.push_back({equalizerEnabledButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({autoEqSearchRect(content), FocusTargetKind::AutoEqSearchInput});
+            if (state.autoEqSearchFocused) {
+                for (std::size_t i = 0; i < (std::min<std::size_t>)(3, state.autoEqResults.size()); ++i)
+                    targets.push_back({autoEqResultRect(content, i), FocusTargetKind::AutoEqResult, i});
+            }
             targets.push_back({equalizerPreampSliderRect(content), FocusTargetKind::EqPreamp});
             for (std::size_t i = 0; i < state.eqGainsDb.size(); ++i)
                 targets.push_back({equalizerBandSliderRect(content, i), FocusTargetKind::EqBand, i});
@@ -1182,6 +1213,7 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
         state.keyboardFocusIndex = -1;
         state.searchFocused = false;
         state.youtubeUrlFocused = false;
+        state.autoEqSearchFocused = false;
         return;
     }
     state.keyboardFocusActive = true;
@@ -1191,6 +1223,7 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
     const FocusTargetKind kind = target.kind;
     state.searchFocused = kind == FocusTargetKind::SearchInput;
     state.youtubeUrlFocused = kind == FocusTargetKind::DownloadInput;
+    state.autoEqSearchFocused = kind == FocusTargetKind::AutoEqSearchInput || kind == FocusTargetKind::AutoEqResult;
     if (kind != FocusTargetKind::NowPlayingSeek && kind != FocusTargetKind::PlayerSeek) {
         state.seekFocused = false;
         state.seekFocusedInPlayerBar = false;
@@ -1950,7 +1983,7 @@ void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
     r.drawText(L"10-band equalizer", {enabledRow.left + 18.0f, enabledRow.top + 13.0f,
                                           enabledRow.right - 190.0f, enabledRow.top + 36.0f}, 14.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
-    r.drawText(L"Adjust the graphic curve and apply it to local playback.",
+    r.drawText(L"Graphic EQ and headphone correction for " + selectedOutputDeviceName(s),
                {enabledRow.left + 18.0f, enabledRow.top + 38.0f, enabledRow.right - 190.0f,
                 enabledRow.bottom - 8.0f}, 11.5f, s.theme.fgTertiary);
     const Rect enabled = equalizerEnabledButtonRect(content);
@@ -1959,7 +1992,23 @@ void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                                                   enabled.right - 6.0f, enabled.bottom - 8.0f}, 12.0f,
                s.eqEnabled ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
 
-    const Rect preampRow{content.left, content.top + 160.0f, content.right, content.top + 222.0f};
+    const Rect search = autoEqSearchRect(content);
+    r.fillRect(search, s.theme.bgRaised, 8.0f);
+    r.strokeRect(search, s.autoEqSearchFocused ? s.theme.accent.withAlpha(0.8f) : s.theme.hairlineDefault,
+                 s.autoEqSearchFocused ? 1.5f : 1.0f, 8.0f);
+    const std::wstring_view query = s.autoEqSearchQuery.empty()
+                                        ? std::wstring_view(L"Search 8,800+ AutoEq headphone and IEM measurements")
+                                        : std::wstring_view(s.autoEqSearchQuery);
+    r.drawText(query, {search.left + 14.0f, search.top + 9.0f, search.right - 12.0f, search.bottom - 7.0f},
+               12.0f, s.autoEqSearchQuery.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+    const Rect applied{search.right + 12.0f, search.top, content.right, search.bottom};
+    const std::wstring appliedLabel = s.autoEqActiveProfile.empty()
+                                          ? L"No correction profile selected"
+                                          : L"Applied: " + s.autoEqActiveProfile;
+    r.drawText(appliedLabel, {applied.left + 6.0f, applied.top + 9.0f, applied.right - 6.0f, applied.bottom - 7.0f},
+               11.0f, s.autoEqActiveProfile.empty() ? s.theme.fgTertiary : s.theme.accent);
+
+    const Rect preampRow{content.left, content.top + 204.0f, content.right, content.top + 266.0f};
     r.fillRect(preampRow, s.theme.bgRaised, 10.0f);
     r.strokeRect(preampRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
     const std::wstring preampLabel = L"Preamp  " + formatDb(s.eqPreampDb);
@@ -1978,19 +2027,40 @@ void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
     r.strokeRect(plot, s.theme.hairlineSubtle, 1.0f, 10.0f);
     const float zeroY = plot.top + plot.height() * 0.5f;
     r.fillRect({plot.left + 12.0f, zeroY, plot.right - 12.0f, zeroY + 1.0f}, s.theme.hairlineDefault);
-    for (int step = 0; step < 9; ++step) {
-        const float x1 = plot.left + 20.0f + (plot.width() - 40.0f) * step / 9.0f;
-        const float x2 = plot.left + 20.0f + (plot.width() - 40.0f) * (step + 1) / 9.0f;
-        const float y1 = zeroY - std::clamp(s.eqGainsDb[static_cast<std::size_t>(step)] / 12.0f, -1.0f, 1.0f) *
+    if (s.autoEqResponseDb.size() >= 2) {
+        const std::size_t segments = s.autoEqResponseDb.size() - 1;
+        for (std::size_t i = 0; i < segments; ++i) {
+            const float x1 = plot.left + 20.0f + (plot.width() - 40.0f) * static_cast<float>(i) /
+                                                   static_cast<float>(segments);
+            const float x2 = plot.left + 20.0f + (plot.width() - 40.0f) * static_cast<float>(i + 1) /
+                                                   static_cast<float>(segments);
+            const float y1 = zeroY - std::clamp(s.autoEqResponseDb[i] / 12.0f, -1.0f, 1.0f) *
                                       (plot.height() * 0.42f);
-        const float y2 = zeroY - std::clamp(s.eqGainsDb[static_cast<std::size_t>(step + 1)] / 12.0f, -1.0f, 1.0f) *
+            const float y2 = zeroY - std::clamp(s.autoEqResponseDb[i + 1] / 12.0f, -1.0f, 1.0f) *
                                       (plot.height() * 0.42f);
-        const int segments = (std::max)(1, static_cast<int>((x2 - x1) / 3.0f));
-        for (int segment = 0; segment <= segments; ++segment) {
-            const float t = static_cast<float>(segment) / segments;
-            const float x = x1 + (x2 - x1) * t;
-            const float y = y1 + (y2 - y1) * t;
-            r.fillRect({x, y, x + 4.0f, y + 3.0f}, s.theme.accent);
+            const int steps = (std::max)(1, static_cast<int>((x2 - x1) / 2.5f));
+            for (int step = 0; step <= steps; ++step) {
+                const float t = static_cast<float>(step) / steps;
+                const float x = x1 + (x2 - x1) * t;
+                const float y = y1 + (y2 - y1) * t;
+                r.fillRect({x, y, x + 3.0f, y + 3.0f}, s.theme.accent);
+            }
+        }
+    } else {
+        for (int step = 0; step < 9; ++step) {
+            const float x1 = plot.left + 20.0f + (plot.width() - 40.0f) * step / 9.0f;
+            const float x2 = plot.left + 20.0f + (plot.width() - 40.0f) * (step + 1) / 9.0f;
+            const float y1 = zeroY - std::clamp(s.eqGainsDb[static_cast<std::size_t>(step)] / 12.0f, -1.0f, 1.0f) *
+                                          (plot.height() * 0.42f);
+            const float y2 = zeroY - std::clamp(s.eqGainsDb[static_cast<std::size_t>(step + 1)] / 12.0f, -1.0f, 1.0f) *
+                                          (plot.height() * 0.42f);
+            const int segments = (std::max)(1, static_cast<int>((x2 - x1) / 3.0f));
+            for (int segment = 0; segment <= segments; ++segment) {
+                const float t = static_cast<float>(segment) / segments;
+                const float x = x1 + (x2 - x1) * t;
+                const float y = y1 + (y2 - y1) * t;
+                r.fillRect({x, y, x + 4.0f, y + 3.0f}, s.theme.accent);
+            }
         }
     }
     r.drawText(L"+12 dB", {plot.left + 12.0f, plot.top + 3.0f, plot.left + 70.0f, plot.top + 19.0f},
@@ -2015,6 +2085,34 @@ void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
         const std::wstring valueLabel = formatDb(value);
         r.drawText(valueLabel, {card.left + 5.0f, card.bottom - 24.0f, card.right - 5.0f, card.bottom - 5.0f},
                    10.0f, s.theme.fgTertiary, TextAlign::Center);
+    }
+
+    if (s.autoEqSearchFocused) {
+        const Rect panel = autoEqResultsPanelRect(content);
+        r.fillRect(panel, s.theme.bgElevated, 10.0f);
+        r.strokeRect(panel, s.theme.hairlineDefault, 1.0f, 10.0f);
+        if (s.autoEqSearching || s.autoEqProfileLoading) {
+            r.drawText(s.autoEqProfileLoading ? L"Loading and applying profile…" : L"Searching AutoEq…",
+                       {panel.left + 16.0f, panel.top + 38.0f, panel.right - 16.0f, panel.top + 66.0f},
+                       12.0f, s.theme.fgSecondary);
+        } else if (!s.autoEqStatus.empty() && s.autoEqResults.empty()) {
+            r.drawText(s.autoEqStatus, {panel.left + 16.0f, panel.top + 38.0f, panel.right - 16.0f,
+                                        panel.top + 66.0f}, 12.0f,
+                       s.autoEqStatus.starts_with(L"Could not") ? kErrorColor : s.theme.fgSecondary);
+        } else {
+            const std::size_t count = (std::min<std::size_t>)(3, s.autoEqResults.size());
+            for (std::size_t index = 0; index < count; ++index) {
+                const Rect row = autoEqResultRect(content, index);
+                if (static_cast<int>(index) == s.autoEqSelection)
+                    r.fillRect(row, s.theme.accent.withAlpha(0.12f), 6.0f);
+                r.drawText(s.autoEqResults[index].name,
+                           {row.left + 10.0f, row.top + 2.0f, row.right - 240.0f, row.bottom - 2.0f},
+                           11.5f, s.theme.fgPrimary, TextAlign::Left, true);
+                r.drawText(s.autoEqResults[index].source,
+                           {row.right - 232.0f, row.top + 2.0f, row.right - 10.0f, row.bottom - 2.0f},
+                           10.5f, s.theme.fgTertiary, TextAlign::Right);
+            }
+        }
     }
 }
 
@@ -2443,6 +2541,40 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                         return true;
                     }
                 }
+                if (target.kind == FocusTargetKind::AutoEqSearchInput) {
+                    if (input.key == ShellKey::Enter) {
+                        state.autoEqSearchFocused = true;
+                        state.requestAutoEqSearch = true;
+                        return true;
+                    }
+                    if (input.key == ShellKey::Down) {
+                        const auto firstResult = std::find_if(targets.begin(), targets.end(), [](const FocusTarget& item) {
+                            return item.kind == FocusTargetKind::AutoEqResult;
+                        });
+                        if (firstResult != targets.end()) {
+                            applyKeyboardFocus(state, targets, static_cast<int>(firstResult - targets.begin()));
+                            return true;
+                        }
+                    }
+                }
+                if (target.kind == FocusTargetKind::AutoEqResult &&
+                    (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
+                    const int desired = static_cast<int>(target.index) + (input.key == ShellKey::Up ? -1 : 1);
+                    if (input.key == ShellKey::Up && target.index == 0) {
+                        const auto query = std::find_if(targets.begin(), targets.end(), [](const FocusTarget& item) {
+                            return item.kind == FocusTargetKind::AutoEqSearchInput;
+                        });
+                        if (query != targets.end())
+                            applyKeyboardFocus(state, targets, static_cast<int>(query - targets.begin()));
+                        return true;
+                    }
+                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
+                        return item.kind == FocusTargetKind::AutoEqResult && static_cast<int>(item.index) == desired;
+                    });
+                    if (adjacent != targets.end())
+                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
+                    return true;
+                }
                 if (target.kind == FocusTargetKind::SearchResult &&
                     (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
                     const int desired = static_cast<int>(target.index) + (input.key == ShellKey::Up ? -1 : 1);
@@ -2606,6 +2738,15 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                         state.requestSeekMs = std::clamp<int64_t>(targetMs, 0, state.playbackDurationMs);
                         return true;
                     }
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::AutoEqResult) {
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    requestAutoEqProfile(state, target.index);
+                    return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::AutoEqSearchInput) {
+                    state.autoEqSearchFocused = true;
+                    state.requestAutoEqSearch = true;
+                    return true;
                 } else if (input.key == ShellKey::Enter &&
                            target.kind == FocusTargetKind::LyricsText) {
                     state.keyboardFocusActive = false;
@@ -2653,6 +2794,16 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.searchInProgress = false;
                 return true;
             case ShellKey::Enter:
+                if (state.route == Route::Equalizer && state.autoEqSearchFocused) {
+                    if (!state.autoEqResults.empty()) {
+                        const int selected = std::clamp(state.autoEqSelection, 0,
+                                                        static_cast<int>((std::min<std::size_t>)(3, state.autoEqResults.size())) - 1);
+                        requestAutoEqProfile(state, static_cast<std::size_t>(selected));
+                    } else {
+                        state.requestAutoEqSearch = true;
+                    }
+                    return true;
+                }
                 if (state.searchFocused) {
                     if (input.shiftPressed && !state.searchResults.empty()) {
                         queueSearchResult(state, 0);
@@ -2668,6 +2819,12 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 }
                 return false;
             case ShellKey::Escape:
+                if (state.route == Route::Equalizer && state.autoEqSearchFocused) {
+                    state.autoEqSearchFocused = false;
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    return true;
+                }
                 if (state.route == Route::SyncStudio && state.lyricsTextFocused) {
                     state.lyricsTextFocused = false;
                     return true;
@@ -2683,6 +2840,15 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 return false;
             case ShellKey::Up:
             case ShellKey::Down:
+                if (state.route == Route::Equalizer && state.autoEqSearchFocused && !state.autoEqResults.empty()) {
+                    const int count = static_cast<int>((std::min<std::size_t>)(3, state.autoEqResults.size()));
+                    if (input.key == ShellKey::Up)
+                        state.autoEqSelection = (state.autoEqSelection + count - 1) % count;
+                    else
+                        state.autoEqSelection = (state.autoEqSelection + 1) % count;
+                    return true;
+                }
+                return false;
             default: return false;
         }
     }
@@ -2774,6 +2940,22 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 return true;
             }
             return false;
+        }
+        if (state.route == Route::Equalizer && state.autoEqSearchFocused) {
+            if (input.character == L'\b') {
+                if (!state.autoEqSearchQuery.empty()) state.autoEqSearchQuery.pop_back();
+            } else if (input.character >= L' ' && input.character != 0x7f &&
+                       state.autoEqSearchQuery.size() < 128) {
+                state.autoEqSearchQuery.push_back(input.character);
+            } else {
+                return false;
+            }
+            state.autoEqResults.clear();
+            state.autoEqSelection = 0;
+            state.autoEqSearching = state.autoEqSearchQuery.size() >= 2;
+            state.autoEqStatus = state.autoEqSearching ? L"Searching AutoEq…" : L"Type at least two characters to search.";
+            state.requestAutoEqSearch = true;
+            return true;
         }
         if (!state.searchFocused && !state.youtubeUrlFocused) return false;
         if (input.character == L'\b') {
@@ -2923,6 +3105,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.searchFocused = state.route == Route::Search;
         state.youtubeUrlFocused = false;
         state.lyricsTextFocused = false;
+        state.autoEqSearchFocused = false;
         return true;
     }
 
@@ -3174,9 +3357,25 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
     if (state.route == Route::Equalizer) {
         if (settingsEqualizerButtonRect(content).contains(input.x, input.y)) {
+            state.autoEqSearchFocused = false;
             state.route = Route::Settings;
             return true;
         }
+        if (autoEqSearchRect(content).contains(input.x, input.y)) {
+            state.autoEqSearchFocused = true;
+            state.autoEqSelection = 0;
+            state.requestAutoEqSearch = true;
+            return true;
+        }
+        if (state.autoEqSearchFocused) {
+            const std::size_t visible = (std::min<std::size_t>)(3, state.autoEqResults.size());
+            for (std::size_t index = 0; index < visible; ++index) {
+                if (!autoEqResultRect(content, index).contains(input.x, input.y)) continue;
+                requestAutoEqProfile(state, index);
+                return true;
+            }
+        }
+        state.autoEqSearchFocused = false;
         if (equalizerEnabledButtonRect(content).contains(input.x, input.y)) {
             state.eqEnabled = !state.eqEnabled;
             state.requestEqSettingsChange = true;

@@ -232,13 +232,13 @@ void testSearchResultArrowFocusAndVolumeKeyboardControl() {
 void testEqualizerKeyboardFocusGridAndGain() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Equalizer;
-    for (int i = 0; i < 13; ++i)
+    for (int i = 0; i < 14; ++i)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT_EQ(state.keyboardFocusIndex, 12);
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
     EXPECT_EQ(state.keyboardFocusIndex, 13);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
+    EXPECT_EQ(state.keyboardFocusIndex, 14);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
-    EXPECT_EQ(state.keyboardFocusIndex, 18);
+    EXPECT_EQ(state.keyboardFocusIndex, 19);
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right, true}));
     EXPECT_EQ(state.eqGainsDb[6], 0.5f);
@@ -626,9 +626,31 @@ void testEqualizerRouteAndControls() {
     EXPECT(state.eqEnabled);
     EXPECT(state.requestEqSettingsChange);
 
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 420.0f, 215.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.autoEqSearchFocused);
+    EXPECT(state.requestAutoEqSearch);
+    state.requestAutoEqSearch = false;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'H', ot::ui::ShellKey::Other}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'D', ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.autoEqSearchQuery, std::wstring(L"HD"));
+    EXPECT(state.requestAutoEqSearch);
+    state.requestAutoEqSearch = false;
+    state.autoEqResults = {{"oratory/HD600", L"Sennheiser HD 600", L"oratory1990"},
+                           {"crinacle/HD600", L"Sennheiser HD 600", L"crinacle"}};
+    state.autoEqSearching = false;
+    state.autoEqStatus.clear();
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
+    EXPECT_EQ(state.autoEqSelection, 1);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT_EQ(state.requestAutoEqProfilePath, std::string("crinacle/HD600"));
+    EXPECT(state.autoEqProfileLoading);
+    state.autoEqProfileLoading = false;
+    state.requestAutoEqProfilePath.clear();
+
     state.requestEqSettingsChange = false;
     EXPECT(ot::ui::handleInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 358.0f, 452.0f, 0, ot::ui::ShellKey::Other}));
+        state, {ot::ui::ShellInputKind::PointerUp, 358.0f, 482.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.eqGainsDb[0], 6.0f);
     EXPECT_EQ(state.eqPreset, std::string("custom"));
     EXPECT(state.requestEqSettingsChange);

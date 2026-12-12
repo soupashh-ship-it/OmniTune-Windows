@@ -20,6 +20,7 @@ bool PlaybackController::playFile(const std::filesystem::path& file, std::string
         if (error) *error = _error;
         return false;
     }
+    _engine.setOutputDeviceId(outputDeviceId);
 
     if (!_output.open(outputDeviceId, static_cast<int>(_engine.sampleRate()), 2, exclusive)) {
         _error = ot::core::toUtf8(_output.lastError());
@@ -86,6 +87,10 @@ void PlaybackController::stop() {
 void PlaybackController::setVolume(float volume) { _engine.setVolume(volume); }
 
 void PlaybackController::setEqualizer(const EqSettings& settings) { _engine.setEqualizer(settings); }
+
+void PlaybackController::setDeviceEqProfiles(std::map<std::wstring, PeqProfile> profiles) {
+    _engine.setDeviceEqProfiles(std::move(profiles));
+}
 
 PlaybackSnapshot PlaybackController::snapshot() {
     const EngineStats stats = _engine.stats();

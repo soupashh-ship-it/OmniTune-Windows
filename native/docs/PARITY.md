@@ -289,8 +289,9 @@ Settings links to an Equalizer route with enable control, preamp slider and ten 
 Band and preamp values use half-decibel steps, persist to the existing `eqEnabled`, `eqPreampDb`, `eqGains` and
 `eqPreset` keys, and update `AudioEngine::setEqualizer` for current playback. The response plot interpolates the stored
 band gains. `ui_shell_test` covers route navigation, enable state and band click mapping; the EQ screenshot was
-captured and inspected. The AutoEq catalog search/preset picker, exact filter-response plotting, and physical playback
-with EQ enabled remain unverified.
+captured and inspected. The AutoEq catalog picker, exact filter-response plotting, and per-device playback routing
+were added in the later AutoEq checkpoint below; physical playback with a selected correction profile remains
+unverified.
 
 Slice 2J gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **25/25 PASS**;
 isolated `--test-stream` exited 0; parity **84/84 PASS**; the Equalizer screenshot was captured and visually inspected.
@@ -995,3 +996,23 @@ karaoke rendering remain open.
 Sync Studio sidecar gate: Release build succeeded; focused lyrics/UI tests passed; full CTest **33/33 PASS**; isolated
 `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **131.7–148.2 ms**, working set
 **51.0–51.2 MB**, private bytes **46.1–46.2 MB**, and EXE **5.91 MB**.
+
+### Slice 2 AutoEq picker and output curve checkpoint
+
+The Equalizer route now includes a searchable AutoEq headphone/IEM picker. `AutoEqWorker` refreshes or searches the
+catalog and downloads a selected measurement away from the UI thread; query generations discard stale results.
+Selection stores the exact catalog path in the existing v0.2.1 device-to-profile maps. `PlaybackController` supplies
+the saved per-output profiles to `AudioEngine`, and opening playback selects the correction for the chosen WASAPI
+device. The Equalizer chart displays the selected profile's clipping-safe response sampled on a logarithmic frequency
+axis; without a profile, it continues to show the 10-band graphic-EQ curve.
+
+`autoeq_test` covers rapid query replacement, a bounded cached catalog search, cached profile loading and device
+binding. `ui_shell_test` covers typing a model query, moving among returned measurements, and requesting a profile.
+The empty Equalizer route screenshot was captured at 1280×800 and visually inspected. The test gate uses a local
+catalog/profile fixture; interactive search against the live catalog and physical playback through a selected profile
+were not exercised here. Physical DAC hotplug remains outside headless coverage.
+
+AutoEq picker gate: Release build succeeded; focused `autoeq_test` and `ui_shell_test` passed; full CTest **33/33 PASS**;
+isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **131.3–143.7 ms**,
+working set **51.0–51.1 MB**, private bytes **45.8–46.0 MB**, and EXE **6.06 MB**. A separate fresh-cache retry also
+passed after one transient Googlevideo 403.

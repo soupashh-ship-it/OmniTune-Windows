@@ -2,6 +2,8 @@
 // into the Win32 window and keeps these flags scriptable.
 #include "app/SpotifyLoginWindow.h"
 #include "audio/AudioCache.h"
+#include "audio/AutoEq.h"
+#include "audio/AutoEqWorker.h"
 #include "audio/ProgressiveBuffer.h"
 #include "audio/StreamResolver.h"
 #include "audio/YouTubeCatalogSearch.h"
@@ -769,13 +771,43 @@ int runApp(const LaunchOptions& options) {
     std::unique_ptr<ot::audio::downloads::DownloadQueue> downloadQueue;
     std::unique_ptr<ot::audio::YouTubeCatalogSearch> catalogSearch;
     std::unique_ptr<ot::audio::PlaybackController> playback;
+    ot::audio::AutoEqCatalog* autoEqCatalog = nullptr;
+    std::unique_ptr<ot::audio::AutoEqWorker> autoEqWorker;
     if (options.screenshot.empty() && !options.perf) {
         downloadCache = std::make_unique<ot::audio::AudioCacheStore>(ot::core::AppPaths::get().audioCache);
         downloadQueue = std::make_unique<ot::audio::downloads::DownloadQueue>(downloadCache.get());
         catalogSearch = std::make_unique<ot::audio::YouTubeCatalogSearch>();
         playback = std::make_unique<ot::audio::PlaybackController>();
         playback->setEqualizer(makeEqSettings());
+        autoEqCatalog = &ot::audio::AutoEqCatalog::current();
+        autoEqWorker = std::make_unique<ot::audio::AutoEqWorker>(*autoEqCatalog);
     }
+    const auto refreshAutoEqProfileView = [&] {
+        if (!autoEqCatalog) return;
+        const std::string deviceId = ot::core::toUtf8(state.outputDeviceId);
+        const std::string binding = autoEqCatalog->boundProfileForDevice(deviceId);
+        if (binding.empty()) {
+            state.autoEqActiveProfile.clear();
+            state.autoEqResponseDb.clear();
+            return;
+        }
+        std::string label = binding;
+        if (const std::size_t slash = label.find_last_of('/'); slash != std::string::npos) label.erase(0, slash + 1);
+        for (std::size_t pos = 0; (pos = label.find("%20", pos)) != std::string::npos; pos += 1)
+            label.replace(pos, 3, " ");
+        constexpr std::string_view suffix = " ParametricEQ.txt";
+        if (label.ends_with(suffix)) label.resize(label.size() - suffix.size());
+        state.autoEqActiveProfile = ot::core::toWide(label);
+
+        const auto profile = autoEqCatalog->profileForDevice(deviceId);
+        state.autoEqResponseDb.clear();
+        if (!profile) return;
+        const auto curve = ot::audio::peqResponseCurve(*profile, 48'000.0, 24);
+        state.autoEqResponseDb.reserve(curve.size());
+        for (const auto& point : curve) state.autoEqResponseDb.push_back(static_cast<float>(point.gainDb));
+    };
+    refreshAutoEqProfileView();
+    if (playback && autoEqCatalog) playback->setDeviceEqProfiles(autoEqCatalog->engineProfiles());
     bool searchRouteActive = catalogSearch && state.route == ot::ui::Route::Search;
     std::wstring submittedSearchQuery;
     if (searchRouteActive) {
@@ -1311,10 +1343,62 @@ int runApp(const LaunchOptions& options) {
             }
             handled = true;
         }
+        if (autoEqWorker && state.requestAutoEqSearch) {
+            state.requestAutoEqSearch = false;
+            autoEqWorker->setQuery(ot::core::toUtf8(state.autoEqSearchQuery));
+            handled = true;
+        }
+        if (autoEqWorker && !state.requestAutoEqProfilePath.empty()) {
+            std::string path = std::move(state.requestAutoEqProfilePath);
+            state.requestAutoEqProfilePath.clear();
+            autoEqWorker->requestProfile(std::move(path), ot::core::toUtf8(state.outputDeviceId));
+            state.autoEqProfileLoading = true;
+            handled = true;
+        }
+        if (autoEqWorker && autoEqCatalog) {
+            const auto snapshot = autoEqWorker->snapshot();
+            if (snapshot.query == ot::core::toUtf8(state.autoEqSearchQuery)) {
+                state.autoEqSearching = snapshot.searching;
+                state.autoEqProfileLoading = snapshot.loadingProfile;
+                state.autoEqResults.clear();
+                state.autoEqResults.reserve(snapshot.entries.size());
+                for (const auto& entry : snapshot.entries)
+                    state.autoEqResults.push_back({entry.path, ot::core::toWide(entry.displayName()),
+                                                   ot::core::toWide(entry.sourceDescription())});
+                if (!snapshot.error.empty()) {
+                    state.autoEqStatus = L"Could not load AutoEq: " + ot::core::toWide(snapshot.error);
+                } else if (snapshot.query.size() < 2) {
+                    state.autoEqStatus = L"Type at least two characters to search.";
+                } else if (!snapshot.searching && snapshot.entries.empty()) {
+                    state.autoEqStatus = L"No matching measurements found.";
+                } else {
+                    state.autoEqStatus.clear();
+                }
+            }
+            if (auto autoEqResult = autoEqWorker->takeProfileResult()) {
+                state.autoEqProfileLoading = false;
+                if (!autoEqResult->profile) {
+                    state.autoEqStatus = L"Could not load profile: " + ot::core::toWide(autoEqResult->error);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.autoEqStatus, ot::core::nowUnixMs());
+                } else if (!autoEqCatalog->bindProfileToDevice(autoEqResult->deviceId, autoEqResult->path)) {
+                    state.autoEqStatus = L"Could not save this output's AutoEq profile.";
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.autoEqStatus, ot::core::nowUnixMs());
+                } else {
+                    refreshAutoEqProfileView();
+                    if (playback) playback->setDeviceEqProfiles(autoEqCatalog->engineProfiles());
+                    state.autoEqStatus = L"AutoEq profile applied to " +
+                                         (state.outputDeviceName.empty() ? std::wstring(L"this output")
+                                                                        : state.outputDeviceName) + L".";
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.autoEqStatus, ot::core::nowUnixMs());
+                }
+                handled = true;
+            }
+        }
         if (!state.requestPlaybackPath.empty()) {
             if (playback) {
                 std::string playbackError;
                 playback->setEqualizer(makeEqSettings());
+                if (autoEqCatalog) playback->setDeviceEqProfiles(autoEqCatalog->engineProfiles());
                 playback->playFile(fs::path(state.requestPlaybackPath), ot::core::toUtf8(state.requestPlaybackTitle),
                                    ot::core::toUtf8(state.requestPlaybackArtist), state.requestPlaybackDurationMs,
                                    ot::core::toWide(settings.text("outputDeviceId")), settings.exclusiveAudio(),
@@ -1431,6 +1515,7 @@ int runApp(const LaunchOptions& options) {
             settings.set("outputDeviceId", ot::core::toUtf8(state.outputDeviceId));
             settings.set("outputDeviceName", ot::core::toUtf8(state.outputDeviceName));
             if (playback) playback->setVolume(volume);
+            refreshAutoEqProfileView();
             handled = true;
         }
         if (state.requestEqSettingsChange) {

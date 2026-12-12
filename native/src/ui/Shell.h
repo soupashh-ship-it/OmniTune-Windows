@@ -108,6 +108,12 @@ struct AudioOutputDeviceState {
     std::wstring name;
 };
 
+struct AutoEqSearchResultState {
+    std::string path;
+    std::wstring name;
+    std::wstring source;
+};
+
 struct SpotifyAccountState {
     std::string id;
     std::wstring displayName;
@@ -145,12 +151,16 @@ struct ShellState {
     std::vector<CommandPaletteEntry> commandPaletteRecents;
     std::vector<PlaybackChapterState> playbackChapters;
     std::vector<ToastState> toasts;
+    std::vector<AutoEqSearchResultState> autoEqResults;
     std::array<ScrollState, static_cast<std::size_t>(ScrollSurface::Count)> scrolls{};
     ot::gfx::Color coverAccent{};
     std::vector<AudioOutputDeviceState> audioOutputDevices;
     std::vector<SpotifyAccountState> spotifyAccounts;
     std::wstring outputDeviceId;
     std::wstring outputDeviceName;
+    std::wstring autoEqSearchQuery;
+    std::wstring autoEqStatus = L"Search the AutoEq headphone and IEM catalog.";
+    std::wstring autoEqActiveProfile;
     std::wstring downloadsDirectory;
     std::wstring spotifyAccountName;
     std::wstring spotifyLoginError;
@@ -198,7 +208,13 @@ struct ShellState {
     float eqPreampDb = 0.0f;
     std::array<float, 10> eqGainsDb{};
     std::string eqPreset = "flat";
+    std::string requestAutoEqProfilePath;
+    std::vector<float> autoEqResponseDb;
     bool requestEqSettingsChange = false;
+    bool autoEqSearchFocused = false;
+    bool autoEqSearching = false;
+    bool autoEqProfileLoading = false;
+    bool requestAutoEqSearch = false;
     bool playbackActive = false;
     bool playbackPlaying = false;
     bool coverAccentAvailable = false;
@@ -214,6 +230,7 @@ struct ShellState {
     int windowWidth = 1280;
     int windowHeight = 800;
     int commandPaletteSelection = 0;
+    int autoEqSelection = 0;
     int keyboardFocusIndex = -1;
     bool keyboardFocusActive = false;
     bool scrollThumbDragging = false;

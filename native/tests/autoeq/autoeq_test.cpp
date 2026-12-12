@@ -1,5 +1,6 @@
 // AutoEq catalog parsing/search, v0.2.1 settings/store compatibility and per-device engine profiles.
 #include "audio/AutoEq.h"
+#include "audio/AutoEqWorker.h"
 #include "audio/ParametricEq.h"
 #include "core/Settings.h"
 #include "core/Util.h"
@@ -178,6 +179,69 @@ void testCacheAndDeviceBindings() {
     EXPECT(!fs::exists(root));
 }
 
+void testBackgroundCatalogSearchAndProfileDownload() {
+    const fs::path root =
+        fs::temp_directory_path() / ("OmniTune-autoeq-worker-test-" + std::to_string(::GetCurrentProcessId()));
+    std::error_code ec;
+    if (fs::exists(root, ec)) {
+        EXPECT(false); // Do not remove a test directory left by an earlier process.
+        return;
+    }
+    const fs::path cache = root / L"cache" / L"autoeq";
+    const fs::path profiles = root / L"autoeq";
+    const fs::path store = root / L"autoeq.json";
+    const fs::path index = cache / L"INDEX.md";
+    std::string indexText = "# Cached catalog\n";
+    for (int i = 0; i < 101; ++i)
+        indexText += "- [Model " + std::to_string(i) + "](./source/in-ear/Model%20" + std::to_string(i) + ") by source\n";
+    writeText(index, indexText);
+
+    ot::core::Settings settings;
+    EXPECT(!settings.loadFrom(root / L"settings-missing.json"));
+    AutoEqCatalog catalog(cache, profiles, store, &settings);
+    AutoEqWorker worker(catalog);
+    worker.setQuery("Model 4");
+    worker.setQuery("Model 42");
+    AutoEqWorkerSnapshot snapshot;
+    for (int attempt = 0; attempt < 500; ++attempt) {
+        snapshot = worker.snapshot();
+        if (!snapshot.searching) break;
+        ::Sleep(10);
+    }
+    EXPECT(!snapshot.searching);
+    EXPECT_EQ(snapshot.query, std::string("Model 42"));
+    EXPECT(snapshot.error.empty());
+    EXPECT_EQ(snapshot.entries.size(), static_cast<size_t>(1));
+    if (snapshot.entries.size() != 1) {
+        fs::remove_all(root, ec);
+        EXPECT(!fs::exists(root));
+        return;
+    }
+    const AutoEqEntry entry = snapshot.entries.front();
+    const fs::path profilePath = cache / std::format(L"{:016x}.txt", hashPath(entry.path));
+    writeText(profilePath, "# Profile: " + entry.displayName() +
+                           "\nPreamp: -3 dB\nFilter 1: ON PK Fc 1000 Hz Gain 4 dB Q 1.2\n");
+
+    worker.requestProfile(entry.path, "{test-headphones}");
+    std::optional<AutoEqProfileResult> result;
+    for (int attempt = 0; attempt < 500 && !result; ++attempt) {
+        result = worker.takeProfileResult();
+        if (!result) ::Sleep(10);
+    }
+    EXPECT(result.has_value());
+    EXPECT(result && result->error.empty());
+    EXPECT(result && result->deviceId == "{test-headphones}");
+    EXPECT(result && result->path == entry.path);
+    EXPECT(result && result->profile && result->profile->enabled && result->profile->filters.size() == 1);
+    if (result && result->profile) {
+        EXPECT(catalog.bindProfileToDevice(result->deviceId, result->path));
+        EXPECT(catalog.engineProfiles().contains(L"{test-headphones}"));
+    }
+
+    fs::remove_all(root, ec);
+    EXPECT(!fs::exists(root));
+}
+
 void testLiveCatalog() {
     const fs::path root =
         fs::temp_directory_path() / ("OmniTune-autoeq-live-" + std::to_string(::GetCurrentProcessId()));
@@ -219,6 +283,7 @@ void testLiveCatalog() {
 int main(int argc, char** argv) {
     testIndexAndSearch();
     testCacheAndDeviceBindings();
+    testBackgroundCatalogSearchAndProfileDownload();
     if (argc > 1 && std::string_view(argv[1]) == "live") testLiveCatalog();
     return ottest::report("autoeq");
 }

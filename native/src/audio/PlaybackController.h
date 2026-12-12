@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,6 +41,7 @@ public:
     void stop();
     void setVolume(float volume);
     void setEqualizer(const EqSettings& settings);
+    void setDeviceEqProfiles(std::map<std::wstring, PeqProfile> profiles);
     PlaybackSnapshot snapshot();
 
 private:

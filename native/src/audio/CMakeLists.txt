@@ -1,5 +1,6 @@
 add_library(ot_audio STATIC
     AutoEq.cpp
+    AutoEqWorker.cpp
     AutoMix.cpp
     AudioCache.cpp
     AudioEngine.cpp
