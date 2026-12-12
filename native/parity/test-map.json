@@ -174,7 +174,7 @@
     },
     {
       "ctest": "ui_shell_test + embedded_assets_test (MiniPlayer strip)",
-      "asserts": "Settings pointer and keyboard activation request the mini player; Strip hit targets distinguish Play/Pause, Like, and Close; wheel volume changes in 5% steps, clamps to 0-100%, and enables the temporary HUD; the strip painter runs through the D2D renderer; Win32 second-window open/close was exercised interactively and closing it left the main window alive",
+      "asserts": "Settings pointer and keyboard activation request the mini player; Strip hit targets distinguish Play/Pause, Like, and Close; wheel volume changes in 5% steps, clamps to 0-100%, and enables the temporary HUD; the strip painter runs through the D2D renderer; Win32 second-window open/close was exercised interactively and closing it left the main window alive; placement helpers snap to work-area edges within 12/20 DIP, reject mostly off-screen restore positions, and round-trip per-mode MiniPlaces coordinates while preserving other modes",
       "phase": "2",
       "status": "implemented"
     },

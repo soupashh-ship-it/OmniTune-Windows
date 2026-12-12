@@ -1,5 +1,6 @@
 // Shell input dispatch: route clicks, Ctrl+K command palette, fuzzy matches and keyboard selection.
 #include "ui/Shell.h"
+#include "ui/MiniPlacement.h"
 #include "TestHarness.h"
 
 #include <cmath>
@@ -571,6 +572,32 @@ void testMiniPlayerSettingsControlAndStripActions() {
     EXPECT(!ot::ui::adjustMiniPlayerVolume(state, 0));
 }
 
+void testMiniPlayerPlacementSnapsAndVisibility() {
+    const ot::ui::MiniRect workArea{0, 0, 1920, 1080};
+    const auto topLeft = ot::ui::snapMiniRect({11, 19, 391, 75}, workArea, 96);
+    EXPECT_EQ(topLeft.left, 0);
+    EXPECT_EQ(topLeft.top, 0);
+    EXPECT_EQ(topLeft.right, 380);
+    EXPECT_EQ(topLeft.bottom, 56);
+
+    const auto bottomRight = ot::ui::snapMiniRect({1532, 1001, 1912, 1057}, workArea, 144);
+    EXPECT_EQ(bottomRight.right, 1920);
+    EXPECT_EQ(bottomRight.bottom, 1080);
+
+    EXPECT(ot::ui::miniRectVisibleOnWorkArea({-300, 100, 80, 160}, workArea));
+    EXPECT(!ot::ui::miniRectVisibleOnWorkArea({-370, 100, 10, 160}, workArea));
+
+    nlohmann::json places = {{"square", nlohmann::json::array({120, 240})}};
+    places = ot::ui::writeMiniPlayerPlace(places, "strip", -40, 80);
+    const auto strip = ot::ui::readMiniPlayerPlace(places, "strip");
+    const auto square = ot::ui::readMiniPlayerPlace(places, "square");
+    EXPECT(strip.has_value());
+    EXPECT(strip && strip->x == -40 && strip->y == 80);
+    EXPECT(square && square->x == 120 && square->y == 240);
+    EXPECT(!ot::ui::readMiniPlayerPlace(places, "wide").has_value());
+    EXPECT(!ot::ui::readMiniPlayerPlace(nlohmann::json::array(), "strip").has_value());
+}
+
 void testEqualizerRouteAndControls() {
     bool recognized = false;
     EXPECT(ot::ui::routeFromName("equalizer", &recognized) == ot::ui::Route::Equalizer);
@@ -908,6 +935,7 @@ int main() {
     testSpotifyAccountSwitchRequestsNextSavedAccount();
     testPlaybackOutputSettingsControls();
     testMiniPlayerSettingsControlAndStripActions();
+    testMiniPlayerPlacementSnapsAndVisibility();
     testEqualizerRouteAndControls();
     testThemeStudioPresetsAndAccentPicker();
     testDownloadsQueueControls();

@@ -888,6 +888,21 @@ Lyrics Sync model gate: Release build succeeded; full CTest **32/32 PASS**; isol
 parity **84/84 PASS**; three `--perf` runs measured HWND **105.2–111.8 ms**, working set **51.4–51.7 MB**, private
 bytes **46.6–46.8 MB**, and EXE **5.82 MB**.
 
+### Slice 2 MiniPlayer placement checkpoint
+
+The Strip now follows the existing `miniOnTop` setting and stores its screen position in the v0.2.1
+`miniPlaces["strip"]` array. It restores the saved position only when at least 48 DIP of the window remains visible;
+otherwise it opens beside the main window. `WM_MOVING` snaps against the nearest monitor's work area within 12 DIP
+horizontally and 20 DIP vertically. Position saves on drag completion and close. `ui_shell_test` covers snap
+thresholds, visibility checks, and per-mode JSON read/write while preserving other saved modes.
+
+The native strip's drag/save/restore path was not exercised live in this checkpoint. Square/Wide rendering, resize
+limits, hover controls, lyric lines, and a mode switcher remain unimplemented.
+
+MiniPlayer placement gate: Release build succeeded; full CTest **32/32 PASS**; isolated `--test-stream` exited 0;
+parity **84/84 PASS**; three `--perf` runs measured HWND **110.3–214.9 ms**, working set **49.3–49.4 MB**, private
+bytes **45.9–46.3 MB**, and EXE **5.84 MB**.
+
 ### Slice 3 video sync math checkpoint
 
 `ot_video_sync` now provides monotone piecewise `TimeMap` interpolation/inversion, normalized cross-correlation for

@@ -25,6 +25,7 @@
 #include "gfx/Theme.h"
 #include "gfx/Window.h"
 #include "spotify/SpotifyAuth.h"
+#include "ui/MiniPlacement.h"
 #include "ui/Shell.h"
 
 #include <windows.h>
@@ -40,6 +41,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <limits>
 #include <optional>
 #include <string>
 #include <thread>
@@ -719,6 +721,15 @@ int runApp(const LaunchOptions& options) {
     }
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
     auto miniPlayerWindow = std::make_unique<ot::gfx::Window>();
+    const auto saveMiniPlayerPlacement = [&] {
+        if (!miniPlayerWindow->hwnd()) return;
+        RECT rectangle{};
+        if (!::GetWindowRect(miniPlayerWindow->hwnd(), &rectangle)) return;
+        nlohmann::json places = ot::ui::writeMiniPlayerPlace(
+            settings.raw().value("miniPlaces", nlohmann::json::object()), "strip", rectangle.left, rectangle.top);
+        settings.set("miniPlaces", std::move(places));
+        settings.save();
+    };
     const auto openMiniPlayer = [&] {
         if (!miniPlayerWindow->hwnd()) {
             ot::gfx::WindowOptions miniOptions;
@@ -726,7 +737,7 @@ int runApp(const LaunchOptions& options) {
             miniOptions.dragRegionWidth = 254;
             miniOptions.resizable = false;
             miniOptions.postQuitOnDestroy = false;
-            miniOptions.alwaysOnTop = true;
+            miniOptions.alwaysOnTop = settings.flag("miniOnTop");
             miniOptions.scaleInitialSizeForDpi = true;
             if (!miniPlayerWindow->create(L"OmniTune Mini Player", 380, 56, miniOptions)) {
                 miniPlayerWindow->closeNow();
@@ -738,6 +749,31 @@ int runApp(const LaunchOptions& options) {
                 ot::ui::paintMiniPlayer(renderer, state);
             });
             miniPlayerWindow->setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
+                if (message == WM_MOVING && lparam) {
+                    auto* moving = reinterpret_cast<RECT*>(lparam);
+                    const HMONITOR monitor = ::MonitorFromRect(moving, MONITOR_DEFAULTTONEAREST);
+                    MONITORINFO monitorInfo{sizeof monitorInfo};
+                    if (::GetMonitorInfoW(monitor, &monitorInfo)) {
+                        const auto snapped = ot::ui::snapMiniRect(
+                            {moving->left, moving->top, moving->right, moving->bottom},
+                            {monitorInfo.rcWork.left, monitorInfo.rcWork.top,
+                             monitorInfo.rcWork.right, monitorInfo.rcWork.bottom},
+                            static_cast<int>(::GetDpiForWindow(miniPlayerWindow->hwnd())));
+                        moving->left = snapped.left;
+                        moving->top = snapped.top;
+                        moving->right = snapped.right;
+                        moving->bottom = snapped.bottom;
+                    }
+                    return true;
+                }
+                if (message == WM_EXITSIZEMOVE) {
+                    saveMiniPlayerPlacement();
+                    return false;
+                }
+                if (message == WM_CLOSE) {
+                    saveMiniPlayerPlacement();
+                    return false;
+                }
                 if (message == WM_LBUTTONUP) {
                     const float scale = miniPlayerWindow->renderer().dpiScale();
                     const float x = static_cast<float>(GET_X_LPARAM(lparam)) / scale;
@@ -768,22 +804,60 @@ int runApp(const LaunchOptions& options) {
             });
         }
         miniPlayerWindow->show();
-        RECT mainRect{};
         RECT miniRect{};
-        if (::GetWindowRect(window.hwnd(), &mainRect) && ::GetWindowRect(miniPlayerWindow->hwnd(), &miniRect)) {
-            MONITORINFO monitorInfo{sizeof monitorInfo};
-            const HMONITOR monitor = ::MonitorFromWindow(window.hwnd(), MONITOR_DEFAULTTONEAREST);
-            if (::GetMonitorInfoW(monitor, &monitorInfo)) {
-                const int margin = ::MulDiv(16, static_cast<int>(::GetDpiForWindow(window.hwnd())), 96);
-                const int x = (std::min)(mainRect.right, monitorInfo.rcWork.right - (miniRect.right - miniRect.left) - margin);
-                const int y = (std::min)(mainRect.bottom, monitorInfo.rcWork.bottom - (miniRect.bottom - miniRect.top) - margin);
-                ::SetWindowPos(miniPlayerWindow->hwnd(), HWND_TOPMOST, x, y, 0, 0,
-                               SWP_NOSIZE | SWP_NOACTIVATE);
+        if (::GetWindowRect(miniPlayerWindow->hwnd(), &miniRect)) {
+            int x = miniRect.left;
+            int y = miniRect.top;
+            bool restored = false;
+            const auto savedPlace = ot::ui::readMiniPlayerPlace(
+                settings.raw().value("miniPlaces", nlohmann::json::object()), "strip");
+            const int savedWidth = miniRect.right - miniRect.left;
+            const int savedHeight = miniRect.bottom - miniRect.top;
+            if (savedPlace && savedPlace->x <= (std::numeric_limits<int>::max)() - savedWidth &&
+                savedPlace->y <= (std::numeric_limits<int>::max)() - savedHeight &&
+                savedPlace->x >= (std::numeric_limits<int>::min)() &&
+                savedPlace->y >= (std::numeric_limits<int>::min)()) {
+                x = savedPlace->x;
+                y = savedPlace->y;
+                RECT saved{x, y, x + savedWidth, y + savedHeight};
+                const HMONITOR monitor = ::MonitorFromRect(&saved, MONITOR_DEFAULTTONEAREST);
+                MONITORINFO monitorInfo{sizeof monitorInfo};
+                if (::GetMonitorInfoW(monitor, &monitorInfo) &&
+                    ot::ui::miniRectVisibleOnWorkArea(
+                        {saved.left, saved.top, saved.right, saved.bottom},
+                        {monitorInfo.rcWork.left, monitorInfo.rcWork.top,
+                         monitorInfo.rcWork.right, monitorInfo.rcWork.bottom},
+                        48, static_cast<int>(::GetDpiForWindow(miniPlayerWindow->hwnd())))) {
+                    restored = true;
+                }
             }
+            if (!restored) {
+                RECT mainRect{};
+                if (::GetWindowRect(window.hwnd(), &mainRect)) {
+                    MONITORINFO monitorInfo{sizeof monitorInfo};
+                    const HMONITOR monitor = ::MonitorFromWindow(window.hwnd(), MONITOR_DEFAULTTONEAREST);
+                    if (::GetMonitorInfoW(monitor, &monitorInfo)) {
+                        const int margin = ::MulDiv(16, static_cast<int>(::GetDpiForWindow(window.hwnd())), 96);
+                        const int width = miniRect.right - miniRect.left;
+                        const int height = miniRect.bottom - miniRect.top;
+                        const LONG maxX = (std::max)(monitorInfo.rcWork.left,
+                                                     monitorInfo.rcWork.right - width - margin);
+                        const LONG maxY = (std::max)(monitorInfo.rcWork.top,
+                                                     monitorInfo.rcWork.bottom - height - margin);
+                        x = static_cast<int>(std::clamp(mainRect.right, monitorInfo.rcWork.left, maxX));
+                        y = static_cast<int>(std::clamp(mainRect.bottom, monitorInfo.rcWork.top, maxY));
+                    }
+                }
+            }
+            const HWND zOrder = settings.flag("miniOnTop") ? HWND_TOPMOST : HWND_NOTOPMOST;
+            ::SetWindowPos(miniPlayerWindow->hwnd(), zOrder, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
         }
     };
     const auto toggleMiniPlayer = [&] {
-        if (miniPlayerWindow->hwnd()) miniPlayerWindow->closeNow();
+        if (miniPlayerWindow->hwnd()) {
+            saveMiniPlayerPlacement();
+            miniPlayerWindow->closeNow();
+        }
         else openMiniPlayer();
     };
     bool mouseLeaveTracking = false;
