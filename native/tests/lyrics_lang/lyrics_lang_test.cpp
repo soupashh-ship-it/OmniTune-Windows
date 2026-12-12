@@ -36,6 +36,16 @@ void testContextualCyrillicAndHangulRomanization() {
     EXPECT(korean.has_value() && !korean->empty());
     const auto japanese = ot::lyrics::romanize(L"\u3055\u304F\u3089 \u30B3\u30FC\u30D2\u30FC");
     EXPECT(japanese && *japanese == L"sakura koohii");
+    const auto kanji = ot::lyrics::romanize(L"\u4ECA\u65E5\u306F\u3044\u3044\u5929\u6C17\u3067\u3059", false, true);
+    EXPECT(kanji.has_value());
+    if (kanji && kanji->find_first_of(L"\u4ECA\u5929") == std::wstring::npos) {
+        EXPECT(kanji->find(L"kyou") != std::wstring::npos);
+        EXPECT(kanji->find(L"tenki") != std::wstring::npos);
+    } else {
+        // Japanese YomiText depends on the installed Japanese Windows language resources.
+        EXPECT(kanji && kanji->find(L"\u4ECA") != std::wstring::npos);
+        EXPECT(kanji && kanji->find(L"ha") != std::wstring::npos);
+    }
     EXPECT(!ot::lyrics::romanize(L"plain English").has_value());
 }
 

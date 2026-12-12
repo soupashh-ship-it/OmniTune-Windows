@@ -198,7 +198,7 @@
     },
     {
       "ctest": "lyrics_lang_test",
-      "asserts": "script proportions detect Korean, Turkish, Russian and Ukrainian; explicit lyric language wins; Latin-script ELS-or-stopword detection recognizes Spanish; contextual Ukrainian romanization yields Kyiv; kana Hepburn produces sakura koohii; Hangul syllables romanize to non-empty Revised Romanization; empty and unsupported text are safe",
+      "asserts": "script proportions detect Korean, Turkish, Russian and Ukrainian; explicit lyric language wins; Latin-script ELS-or-stopword detection recognizes Spanish; contextual Ukrainian romanization yields Kyiv; kana Hepburn produces sakura koohii; Hangul syllables romanize to non-empty Revised Romanization; explicit Japanese Kanji invokes the STA phonetic analyzer and uses YomiText when Windows supplies it, while absent readings preserve Kanji and still romanize Kana; empty and unsupported text are safe",
       "phase": "3",
       "status": "implemented"
     },

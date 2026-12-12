@@ -1061,3 +1061,17 @@ unverified.
 HTTPS radio gate: Release build succeeded; focused `radio_test` and `ssrf_test` **2/2 PASS**; full CTest **34/34 PASS**;
 isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **89.7–91.8 ms**,
 working set **51.0–51.4 MB**, private bytes **45.7–46.3 MB**, and EXE **6.14 MB**.
+
+### Slice 3 Japanese Kanji romanization adapter checkpoint
+
+When the caller identifies a line as Japanese, `romanize(..., japanese=true)` now runs Windows.Globalization's
+`JapanesePhoneticAnalyzer` on a dedicated STA and converts returned YomiText through the existing kana romanizer.
+Input is split at 100 UTF-16 code units without splitting surrogate pairs. If WinRT fails or returns unresolved Han,
+the code falls back to the existing kana-only behavior and leaves Kanji intact. `lyrics_lang_test` calls this path and
+checks either converted readings or safe fallback. The analyzer returned no YomiText on this workstation, whose user
+language list has no Japanese entry; Kanji-to-reading conversion is therefore not verified here. The lyrics route
+does not yet invoke romanization automatically, and repeated-line caching remains open.
+
+Japanese Kanji adapter gate: Release build succeeded; focused `lyrics_lang_test` **1/1 PASS**; full CTest **34/34 PASS**;
+isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **85.1–90.5 ms**,
+working set **50.9–51.4 MB**, private bytes **46.1–46.4 MB**, and EXE **6.14 MB**.

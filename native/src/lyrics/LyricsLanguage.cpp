@@ -4,9 +4,13 @@
 #include <array>
 #include <cwctype>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <windows.h>
 #include <elscore.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Globalization.h>
+#include <winrt/base.h>
 
 namespace ot::lyrics {
 
@@ -187,6 +191,64 @@ std::wstring romanizeKana(std::wstring_view run) {
         lastVowel = syllable.back();
         geminate = false;
     }
+    return output;
+}
+
+std::wstring romanizeJapaneseReading(std::wstring_view reading) {
+    std::wstring output;
+    output.reserve(reading.size() * 2);
+    for (std::size_t i = 0; i < reading.size();) {
+        if (!isKana(reading[i])) {
+            output.push_back(reading[i++]);
+            continue;
+        }
+        const std::size_t begin = i++;
+        while (i < reading.size() && isKana(reading[i])) ++i;
+        output += romanizeKana(reading.substr(begin, i - begin));
+    }
+    return output;
+}
+
+std::optional<std::wstring> japaneseKanjiReading(std::wstring_view text) {
+    std::wstring output;
+    bool failed = false;
+    try {
+        std::thread worker([&] {
+            bool apartmentInitialized = false;
+            try {
+                winrt::init_apartment(winrt::apartment_type::single_threaded);
+                apartmentInitialized = true;
+                for (std::size_t begin = 0; begin < text.size();) {
+                    std::size_t count = std::min<std::size_t>(100, text.size() - begin);
+                    const std::size_t end = begin + count;
+                    if (end < text.size() && count > 1 && text[end - 1] >= 0xD800 && text[end - 1] <= 0xDBFF &&
+                        text[end] >= 0xDC00 && text[end] <= 0xDFFF)
+                        --count;
+                    const std::wstring chunk(text.substr(begin, count));
+                    const auto words = winrt::Windows::Globalization::JapanesePhoneticAnalyzer::GetWords(
+                        winrt::hstring(chunk));
+                    for (uint32_t index = 0; index < words.Size(); ++index) {
+                        const auto word = words.GetAt(index);
+                        const auto yomi = word.YomiText();
+                        if (yomi.empty()) {
+                            const auto display = word.DisplayText();
+                            output.append(display.c_str(), display.size());
+                        } else {
+                            output += romanizeJapaneseReading(std::wstring_view(yomi.c_str(), yomi.size()));
+                        }
+                    }
+                    begin += count;
+                }
+            } catch (...) {
+                failed = true;
+            }
+            if (apartmentInitialized) winrt::uninit_apartment();
+        });
+        worker.join();
+    } catch (...) {
+        return std::nullopt;
+    }
+    if (failed || output.empty() || std::any_of(output.begin(), output.end(), isHan)) return std::nullopt;
     return output;
 }
 
@@ -382,8 +444,11 @@ RomanizeScript detectScript(std::span<const std::wstring_view> lines) {
     return RomanizeScript::None;
 }
 
-std::optional<std::wstring> romanize(std::wstring_view text, bool ukrainianCyrillic) {
+std::optional<std::wstring> romanize(std::wstring_view text, bool ukrainianCyrillic, bool japanese) {
     if (text.empty()) return std::nullopt;
+    if (japanese && std::any_of(text.begin(), text.end(), isHan)) {
+        if (auto reading = japaneseKanjiReading(text); reading && *reading != text) return reading;
+    }
     if (!ukrainianCyrillic)
         ukrainianCyrillic = std::any_of(text.begin(), text.end(), isUkrainianLetter);
 
