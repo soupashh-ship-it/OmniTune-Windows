@@ -32,6 +32,7 @@ int main() {
     const fs::path tsv = dir / "listen-history.tsv";
     const fs::path jsonFile = dir / "export.json";
     const fs::path jsonl = dir / "export.jsonl";
+    const fs::path listens = dir / "listenbrainz.listens";
     const fs::path ignored = dir / "ignored.xml";
 
     writeText(csv, "artist,album,track,uts\nDaft Punk,Discovery,One More Time,1700000100\n"
@@ -42,6 +43,9 @@ int main() {
                         "{\"name\":\"Digital Love\",\"artist\":\"Daft Punk\",\"album\":\"Discovery\",\"date_uts\":\"1700000900\"}]");
     writeText(jsonl, "{\"track\":\"Sexy Boy\",\"artist\":{\"#text\":\"Air\"},\"album\":\"Moon Safari\",\"uts\":1700001200}\n"
                      "{\"track\":\"Missing timestamp\",\"artist\":\"Air\"}\n");
+    writeText(listens, "{\"listened_at\":1700000100,\"track_metadata\":{\"track_name\":\"One More Time\",\"artist_name\":\"Daft Punk\",\"release_name\":\"Discovery\"}}\n"
+                       "{\"listened_at\":1700001600,\"track_metadata\":{\"track_name\":\"Pyramid Song\",\"artist_name\":\"Radiohead\",\"release_name\":\"Amnesiac\"}}\n"
+                       "{\"listened_at\":0,\"track_metadata\":{\"track_name\":\"Invalid\",\"artist_name\":\"Radiohead\"}}\n");
     writeText(ignored, "<not-an-export />");
 
     ot::core::HistoryStore store;
@@ -58,7 +62,9 @@ int main() {
     EXPECT_EQ(store.entries()[1].source, std::string("lastfm-import"));
 
     EXPECT_EQ(store.importLastfmExportFiles(files), static_cast<std::size_t>(0));
-    store.append(ot::core::HistoryEntry{.trackId = "lb", .trackName = "Imported elsewhere", .source = "listenbrainz-import"});
+    EXPECT_EQ(store.importListenBrainzExportFiles({listens}), static_cast<std::size_t>(1));
+    EXPECT_EQ(store.importedCount("listenbrainz-import"), static_cast<std::size_t>(1));
+    EXPECT_EQ(store.entries().back().trackName, std::string("Pyramid Song"));
     store.removeImported("lastfm-import");
     EXPECT_EQ(store.importedCount("lastfm-import"), static_cast<std::size_t>(0));
     EXPECT_EQ(store.size(), static_cast<std::size_t>(2));

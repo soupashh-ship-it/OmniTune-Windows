@@ -40,6 +40,9 @@ public:
     // Plain-text Last.fm exports: CSV, TSV/TXT, JSON arrays/objects, or JSONL records.
     std::size_t importLastfmExportFiles(const std::vector<fs::path>& files,
                                         std::string_view source = "lastfm-import");
+    // ListenBrainz export files: JSON arrays, JSONL, and line-oriented .listens/.txt records.
+    std::size_t importListenBrainzExportFiles(const std::vector<fs::path>& files,
+                                              std::string_view source = "listenbrainz-import");
     std::size_t importedCount(std::string_view source) const;
     void removeImported(std::string_view source);   // only that source's rows
 

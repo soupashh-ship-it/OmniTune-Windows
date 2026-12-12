@@ -60,7 +60,7 @@
     },
     {
       "dotnetTest": "Analytics_CsvImportAndPerSourceRemovalWork",
-      "asserts": "a 2-row last.fm CSV import adds exactly 2 scrobbles under source 'lastfm-import'; RemoveImported zeroes that source only",
+      "asserts": "the v0.2.1 2-row Last.fm CSV behavior remains intact, and analytics_import_test also covers Last.fm CSV/TSV/TXT/JSON/JSONL and ListenBrainz JSON/JSONL/.listens/.txt; duplicate windows and source-scoped removal match history schema",
       "nativeCtest": "analytics_import_test",
       "nativeModule": "services",
       "phase": 3
@@ -186,7 +186,7 @@
     },
     {
       "ctest": "analytics_import_test",
-      "asserts": "Last.fm CSV/TSV/TXT, JSON and JSONL text exports import valid track/artist/album/timestamp records; duplicates within the v0.2.1 start/end tolerance are skipped; imported IDs and 210-second duration match the native history schema; per-source removal preserves local and other-source history",
+      "asserts": "Last.fm CSV/TSV/TXT, JSON and JSONL plus ListenBrainz JSON/JSONL/.listens/.txt exports import valid track/artist/album/timestamp records; duplicates within the v0.2.1 start/end tolerance are skipped across sources; imported IDs and 210-second duration match the native history schema; per-source removal preserves local and other-source history",
       "phase": "3",
       "status": "implemented"
     },

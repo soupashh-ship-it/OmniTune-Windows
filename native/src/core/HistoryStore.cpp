@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cmath>
 #include <fstream>
+#include <iterator>
 #include <unordered_map>
 
 namespace ot::core {
@@ -124,6 +125,59 @@ void appendJsonEntries(const json& value, std::string_view source, std::vector<H
     out.push_back(std::move(entry));
 }
 
+bool listenBrainzTimestamp(const json& item, int64_t& timestamp) {
+    const auto value = item.find("listened_at");
+    if (value == item.end()) return false;
+    if (value->is_number_integer()) {
+        try { timestamp = value->get<int64_t>(); return true; } catch (...) { return false; }
+    }
+    return value->is_string() && parseTimestamp(value->get_ref<const std::string&>(), timestamp);
+}
+
+void appendListenBrainzEntries(const json& value, std::string_view source, std::vector<HistoryEntry>& out) {
+    if (value.is_array()) {
+        for (const auto& item : value) appendListenBrainzEntries(item, source, out);
+        return;
+    }
+    if (!value.is_object()) return;
+    const auto metadata = value.find("track_metadata");
+    if (metadata == value.end() || !metadata->is_object()) return;
+    HistoryEntry entry;
+    entry.trackName = jsonText(*metadata, "track_name");
+    entry.artistName = jsonText(*metadata, "artist_name");
+    entry.albumName = jsonText(*metadata, "release_name");
+    entry.source = std::string(source);
+    if (entry.trackName.empty() || !listenBrainzTimestamp(value, entry.startedAtUnix) || entry.startedAtUnix <= 0)
+        return;
+    entry.trackId = "import:" + entry.artistName + ":" + entry.trackName;
+    entry.playedMs = 210'000;
+    out.push_back(std::move(entry));
+}
+
+std::vector<HistoryEntry> parseListenBrainzText(std::string text, std::string_view extension,
+                                                std::string_view source) {
+    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
+        static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF) {
+        text.erase(0, 3);
+    }
+    std::vector<HistoryEntry> result;
+    if (extension == ".json") {
+        const json parsed = json::parse(text, nullptr, false);
+        if (!parsed.is_discarded()) appendListenBrainzEntries(parsed, source, result);
+        return result;
+    }
+    for (std::size_t start = 0; start < text.size();) {
+        const std::size_t end = text.find('\n', start);
+        const std::string_view line(text.data() + start,
+                                    (end == std::string::npos ? text.size() : end) - start);
+        const json parsed = json::parse(line, nullptr, false);
+        if (!parsed.is_discarded()) appendListenBrainzEntries(parsed, source, result);
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return result;
+}
+
 std::vector<HistoryEntry> parseTextExport(std::string text, std::string_view extension, std::string_view source) {
     if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
         static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF) {
@@ -236,6 +290,35 @@ bool duplicateImport(const HistoryEntry& candidate, const std::vector<PlayRange>
     return false;
 }
 
+std::size_t mergeImportedEntries(std::vector<HistoryEntry>& existing,
+                                 std::vector<HistoryEntry> imported) {
+    std::unordered_map<std::string, std::vector<PlayRange>> existingBySong;
+    existingBySong.reserve(existing.size());
+    auto remember = [&](const HistoryEntry& entry) {
+        const long double end = static_cast<long double>(entry.startedAtUnix) +
+                                static_cast<long double>(entry.playedMs) / 1000.0L;
+        existingBySong[importSongKey(entry)].emplace_back(entry.startedAtUnix, end);
+    };
+    for (const auto& entry : existing) remember(entry);
+
+    std::size_t added = 0;
+    for (auto& entry : imported) {
+        auto& known = existingBySong[importSongKey(entry)];
+        if (duplicateImport(entry, known)) continue;
+        const long double end = static_cast<long double>(entry.startedAtUnix) +
+                                static_cast<long double>(entry.playedMs) / 1000.0L;
+        known.emplace_back(entry.startedAtUnix, end);
+        existing.push_back(std::move(entry));
+        ++added;
+    }
+    if (added > 0) {
+        std::stable_sort(existing.begin(), existing.end(), [](const auto& a, const auto& b) {
+            return a.startedAtUnix < b.startedAtUnix;
+        });
+    }
+    return added;
+}
+
 json toJson(const HistoryEntry& entry) {
     return {{"trackId", entry.trackId},       {"trackName", entry.trackName},
             {"artistName", entry.artistName}, {"artistId", entry.artistId},
@@ -301,16 +384,7 @@ std::size_t HistoryStore::importLastfmCsv(const fs::path& file, std::string_view
 }
 
 std::size_t HistoryStore::importLastfmExportFiles(const std::vector<fs::path>& files, std::string_view source) {
-    std::size_t added = 0;
-    std::unordered_map<std::string, std::vector<PlayRange>> existingBySong;
-    existingBySong.reserve(_entries.size());
-    auto remember = [&](const HistoryEntry& entry) {
-        const long double end = static_cast<long double>(entry.startedAtUnix) +
-                                static_cast<long double>(entry.playedMs) / 1000.0L;
-        existingBySong[importSongKey(entry)].emplace_back(entry.startedAtUnix, end);
-    };
-    for (const auto& entry : _entries) remember(entry);
-
+    std::vector<HistoryEntry> imported;
     for (const auto& file : files) {
         std::string extension = file.extension().string();
         std::transform(extension.begin(), extension.end(), extension.begin(),
@@ -321,23 +395,30 @@ std::size_t HistoryStore::importLastfmExportFiles(const std::vector<fs::path>& f
         std::ifstream in(file, std::ios::binary);
         if (!in) continue;
         const std::string contents{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
-        auto imported = parseTextExport(contents, extension, source);
-        for (auto& entry : imported) {
-            auto& known = existingBySong[importSongKey(entry)];
-            if (duplicateImport(entry, known)) continue;
-            const long double end = static_cast<long double>(entry.startedAtUnix) +
-                                    static_cast<long double>(entry.playedMs) / 1000.0L;
-            known.emplace_back(entry.startedAtUnix, end);
-            _entries.push_back(std::move(entry));
-            ++added;
-        }
+        auto parsed = parseTextExport(contents, extension, source);
+        imported.insert(imported.end(), std::make_move_iterator(parsed.begin()),
+                        std::make_move_iterator(parsed.end()));
     }
-    if (added > 0) {
-        std::stable_sort(_entries.begin(), _entries.end(), [](const auto& a, const auto& b) {
-            return a.startedAtUnix < b.startedAtUnix;
-        });
+    return mergeImportedEntries(_entries, std::move(imported));
+}
+
+std::size_t HistoryStore::importListenBrainzExportFiles(const std::vector<fs::path>& files,
+                                                        std::string_view source) {
+    std::vector<HistoryEntry> imported;
+    for (const auto& file : files) {
+        std::string extension = file.extension().string();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (extension != ".json" && extension != ".jsonl" && extension != ".listens" && extension != ".txt")
+            continue;
+        std::ifstream in(file, std::ios::binary);
+        if (!in) continue;
+        const std::string contents{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+        auto parsed = parseListenBrainzText(contents, extension, source);
+        imported.insert(imported.end(), std::make_move_iterator(parsed.begin()),
+                        std::make_move_iterator(parsed.end()));
     }
-    return added;
+    return mergeImportedEntries(_entries, std::move(imported));
 }
 
 std::size_t HistoryStore::importedCount(std::string_view source) const {

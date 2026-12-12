@@ -856,22 +856,28 @@ Lyrics language gate: Release build succeeded; full CTest **28/28 PASS**; isolat
 **84/84 PASS**; three `--perf` runs measured HWND **95.0–104.5 ms**, working set **49.2–49.4 MB**, private bytes
 **45.9–46.1 MB**, and EXE **5.82 MB**.
 
-### Slice 3 Last.fm text export checkpoint
+### Slice 3 analytics text export checkpoint
 
 `HistoryStore::importLastfmExportFiles` accepts plain-text CSV, TSV/TXT, JSON arrays or objects, and JSONL records.
 Delimited input supports quoted fields and either the `artist,album,track,uts` header shape or timestamp-first/last rows.
 JSON accepts `track` or `name`, string or object artist/album fields, and `uts` or `date_uts`. Valid imports use the
 v0.2.1 `import:<artist>:<track>` ID, 210-second played duration, source tagging, chronological ordering, and the same
-90-second start / 60-second end duplicate window. `analytics_import_test` covers these formats, repeat-import
-deduplication, and removal scoped to `lastfm-import`; `smartorder_test` isolates the v0.2.1 four-track permutation
-contract.
+90-second start / 60-second end duplicate window. `HistoryStore::importListenBrainzExportFiles` accepts JSON arrays,
+JSONL, `.listens`, and line-oriented TXT records; it reads `listened_at` and `track_metadata` fields and uses the same
+cross-source duplicate window with source `listenbrainz-import`. `analytics_import_test` covers both import paths,
+repeat-import deduplication, cross-source duplicate rejection, and removal scoped to `lastfm-import`;
+`smartorder_test` isolates the v0.2.1 four-track permutation contract.
 
-ZIP archive extraction, ListenBrainz imports, and the import UI remain unimplemented. This checkpoint did not exercise
+ZIP archive extraction, network imports, and the import UI remain unimplemented. This checkpoint did not exercise
 network imports or an interactive analytics page.
 
 Analytics text-import gate: Release build succeeded; full CTest **31/31 PASS**; isolated `--test-stream` exited 0;
 parity **84/84 PASS**; three `--perf` runs measured HWND **90.9–101.1 ms**, working set **49.2–49.4 MB**, private
 bytes **46.0–46.1 MB**, and EXE **5.82 MB**.
+
+ListenBrainz text-import extension gate: Release build succeeded; full CTest **32/32 PASS**; isolated `--test-stream`
+exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **96.5–109.4 ms**, working set **49.3–49.4 MB**,
+private bytes **46.0–46.4 MB**, and EXE **5.85 MB**.
 
 ### Slice 3 lyrics Sync Studio model checkpoint
 
