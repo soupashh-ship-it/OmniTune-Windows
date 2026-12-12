@@ -1,9 +1,12 @@
 #include "lyrics/LyricsLrc.h"
 
+#include "core/Util.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cctype>
 #include <cmath>
+#include <fstream>
 #include <limits>
 #include <windows.h>
 
@@ -212,6 +215,27 @@ std::string serializeLrc(const LrcDocument& document, std::span<const SyncLine> 
         output.push_back('\n');
     }
     return output;
+}
+
+std::optional<LrcDocument> readLrcFile(const std::filesystem::path& path) {
+    std::error_code ec;
+    const uintmax_t size = std::filesystem::file_size(path, ec);
+    if (ec || size > kMaxLrcBytes) return std::nullopt;
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return std::nullopt;
+    std::string text(kMaxLrcBytes + 1, '\0');
+    input.read(text.data(), static_cast<std::streamsize>(text.size()));
+    const std::streamsize count = input.gcount();
+    if (input.bad() || count < 0 || static_cast<uintmax_t>(count) > kMaxLrcBytes) return std::nullopt;
+    text.resize(static_cast<std::size_t>(count));
+    return parseLrc(text);
+}
+
+bool writeLrcFile(const std::filesystem::path& path, const LrcDocument& document,
+                  std::span<const SyncLine> lines) {
+    const std::string text = serializeLrc(document, lines);
+    if (text.size() > kMaxLrcBytes) return false;
+    return ot::core::writeFileUtf8(path, text, /*withBom=*/false);
 }
 
 } // namespace ot::lyrics

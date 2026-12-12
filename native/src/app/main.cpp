@@ -24,6 +24,7 @@
 #include "core/Util.h"
 #include "gfx/Theme.h"
 #include "gfx/Window.h"
+#include "lyrics/LyricsLrc.h"
 #include "spotify/SpotifyAuth.h"
 #include "ui/MiniPlacement.h"
 #include "ui/Shell.h"
@@ -72,7 +73,7 @@ int printUsage() {
         "  --dump-paths              print every resolved data path and exit\n"
         "  --dump-parity <dir>       write settings/shortcuts/locales JSON for the parity checker\n"
         "  --test-stream             run the headless core + audio + network diagnostic and exit\n"
-        "  --home | --route <name>   open a route (home, search, library, liked-songs, downloads, settings, now-playing, equalizer, theme-studio)\n"
+        "  --home | --route <name>   open a route (home, search, library, liked-songs, downloads, settings, now-playing, equalizer, theme-studio, sync-studio)\n"
         "  --screenshot <dir>        render one frame to <dir>/<route>.png and exit (isolated with OMNITUNE_DATA_DIR)\n"
         "  --perf                    open the window, settle, print cold-start/RAM numbers and exit\n"
         "  --help                    this text\n");
@@ -497,6 +498,50 @@ bool refreshLikedTrackRows(ot::ui::ShellState& state, const ot::core::LikedTrack
     return true;
 }
 
+void loadLyricsForTrack(ot::ui::ShellState& state, const std::string& trackPath) {
+    if (state.lyricsDirty && !state.lyricsPath.empty()) {
+        if (ot::lyrics::writeLrcFile(fs::path(state.lyricsPath), state.lyricsDocument,
+                                     state.lyricsEditor.lines())) {
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Lyrics saved to the previous track's sidecar.",
+                              ot::core::nowUnixMs());
+        } else {
+            ot::ui::pushToast(state, ot::ui::ToastKind::Error,
+                              L"Could not save the previous track's edited lyrics.", ot::core::nowUnixMs());
+        }
+    }
+    state.lyricsDocument = {};
+    state.lyricsEditor.load({});
+    state.lyricsPath.clear();
+    state.lyricsTextEntry.clear();
+    state.lyricsSelectedLine = 0;
+    state.lyricsHasFirstAnchor = false;
+    state.lyricsHasSecondAnchor = false;
+    state.lyricsCurrentLine = std::numeric_limits<std::size_t>::max();
+    state.lyricsDirty = false;
+    state.lyricsTextFocused = false;
+    if (trackPath.empty()) {
+        state.lyricsStatus = L"Play a local track to load its .lrc sidecar.";
+        return;
+    }
+
+    fs::path sidecar(ot::core::toWide(trackPath));
+    sidecar.replace_extension(L".lrc");
+    state.lyricsPath = sidecar.wstring();
+    std::error_code ec;
+    if (!fs::exists(sidecar, ec) && !ec) {
+        state.lyricsStatus = L"No local .lrc sidecar. Add lines below to create one.";
+        return;
+    }
+    const auto document = ot::lyrics::readLrcFile(sidecar);
+    if (!document || !state.lyricsEditor.load(document->lines)) {
+        state.lyricsStatus = L"The local .lrc sidecar could not be parsed.";
+        return;
+    }
+    state.lyricsDocument = *document;
+    if (!state.lyricsEditor.lines().empty()) state.lyricsTextEntry = state.lyricsEditor.lines().front().text;
+    state.lyricsStatus = L"Loaded the local .lrc sidecar.";
+}
+
 bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackController& playback,
                           const ot::core::LikedTracksStore& likedTracks) {
     const auto snapshot = playback.snapshot();
@@ -508,6 +553,13 @@ bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackControll
                                     ? (trackPath == state.currentTrackPath ? state.currentTrackId
                                                                          : ot::core::localTrackId(snapshot.file))
                                     : std::string();
+    const bool trackChanged = state.currentTrackPath != trackPath;
+    if (trackChanged) loadLyricsForTrack(state, trackPath);
+    const auto lyricPreview = snapshot.active
+                                  ? ot::lyrics::previewAt(state.lyricsEditor.lines(), snapshot.positionMs)
+                                  : ot::lyrics::SyncPreview{};
+    const std::size_t currentLyricsLine = lyricPreview.currentLine;
+    const auto& miniLyrics = lyricPreview.lines;
     ot::core::LikedTrack currentTrack;
     currentTrack.id = trackId;
     currentTrack.title = snapshot.title;
@@ -520,7 +572,8 @@ bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackControll
                          state.playbackDurationMs != snapshot.durationMs || state.playbackActive != snapshot.active ||
                          state.playbackPlaying != snapshot.playing || state.playbackBufferedMs != bufferedMs ||
                          state.currentTrackLiked != currentTrackLiked || state.currentTrackId != trackId ||
-                         state.currentTrackPath != trackPath;
+                         state.currentTrackPath != trackPath || state.miniPlayerLyrics != miniLyrics ||
+                         state.lyricsCurrentLine != currentLyricsLine;
     if (!changed) return false;
     state.nowPlayingTitle = title;
     state.nowPlayingArtist = artist;
@@ -533,6 +586,8 @@ bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackControll
     state.currentTrackId = trackId;
     state.currentTrackPath = trackPath;
     state.currentTrackLiked = currentTrackLiked;
+    state.miniPlayerLyrics = miniLyrics;
+    state.lyricsCurrentLine = currentLyricsLine;
     return true;
 }
 
@@ -1176,6 +1231,7 @@ int runApp(const LaunchOptions& options) {
             input.kind = ot::ui::ShellInputKind::Key;
             if (wparam == 'K' && (::GetKeyState(VK_CONTROL) & 0x8000)) input.key = ot::ui::ShellKey::Search;
             else if (wparam == 'L' && (::GetKeyState(VK_CONTROL) & 0x8000)) input.key = ot::ui::ShellKey::Like;
+            else if (wparam == 'Z' && (::GetKeyState(VK_CONTROL) & 0x8000)) input.key = ot::ui::ShellKey::Undo;
             else if (wparam == VK_RETURN) input.key = ot::ui::ShellKey::Enter;
             else if (wparam == VK_ESCAPE) input.key = ot::ui::ShellKey::Escape;
             else if (wparam == VK_TAB) input.key = ot::ui::ShellKey::Tab;
@@ -1188,11 +1244,11 @@ int runApp(const LaunchOptions& options) {
             else if (wparam == VK_HOME) input.key = ot::ui::ShellKey::Home;
             else if (wparam == VK_END) input.key = ot::ui::ShellKey::End;
             else return false;
-            input.shiftPressed = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            input.controlPressed = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
         } else {
             return false;
         }
+        input.shiftPressed = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        input.controlPressed = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
         state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
         state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
         bool handled = miniPlayerCommand || miniPlayerVolume || ot::ui::handleInput(state, input);
@@ -1321,6 +1377,24 @@ int runApp(const LaunchOptions& options) {
             playback->seekMs(state.requestSeekMs);
             state.requestSeekMs = -1;
             handled = refreshPlaybackState(state, *playback, likedTracks) || handled;
+        }
+        if (state.requestLyricsSave) {
+            state.requestLyricsSave = false;
+            if (state.currentTrackPath.empty() || state.lyricsPath.empty()) {
+                state.lyricsStatus = L"Play a local track before saving a lyric sidecar.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.lyricsStatus, ot::core::nowUnixMs());
+            } else {
+                if (ot::lyrics::writeLrcFile(fs::path(state.lyricsPath), state.lyricsDocument,
+                                             state.lyricsEditor.lines())) {
+                    state.lyricsDirty = false;
+                    state.lyricsStatus = L"Saved the local .lrc sidecar.";
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.lyricsStatus, ot::core::nowUnixMs());
+                } else {
+                    state.lyricsStatus = L"Could not save the local .lrc sidecar.";
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.lyricsStatus, ot::core::nowUnixMs());
+                }
+            }
+            handled = true;
         }
         if (state.requestDownloadSettingsChange) {
             settings.set("downloadMp3Kbps", state.downloadMp3Kbps);

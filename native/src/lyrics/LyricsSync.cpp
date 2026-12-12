@@ -43,6 +43,52 @@ int64_t interpolate(int64_t first, int64_t last, std::size_t position, std::size
 
 } // namespace
 
+SyncPreview previewAt(std::span<const SyncLine> lines, int64_t positionMs) {
+    SyncPreview preview;
+    std::optional<std::size_t> firstTimed;
+    std::optional<std::size_t> active;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (!lines[index].timestampMs) continue;
+        if (!firstTimed) firstTimed = index;
+        if (*lines[index].timestampMs <= positionMs) {
+            active = index;
+            continue;
+        }
+        if (active) {
+            preview.currentLine = *active;
+            preview.lines[0] = lines[*active].text;
+            preview.lines[1] = lines[index].text;
+        } else {
+            preview.currentLine = index;
+            preview.lines[0] = lines[index].text;
+            for (std::size_t next = index + 1; next < lines.size(); ++next) {
+                if (!lines[next].timestampMs) continue;
+                preview.lines[1] = lines[next].text;
+                break;
+            }
+        }
+        return preview;
+    }
+    if (active) {
+        preview.currentLine = *active;
+        preview.lines[0] = lines[*active].text;
+        for (std::size_t next = *active + 1; next < lines.size(); ++next) {
+            if (!lines[next].timestampMs) continue;
+            preview.lines[1] = lines[next].text;
+            break;
+        }
+    } else if (firstTimed) {
+        preview.currentLine = *firstTimed;
+        preview.lines[0] = lines[*firstTimed].text;
+        for (std::size_t next = *firstTimed + 1; next < lines.size(); ++next) {
+            if (!lines[next].timestampMs) continue;
+            preview.lines[1] = lines[next].text;
+            break;
+        }
+    }
+    return preview;
+}
+
 bool SyncEditor::load(std::vector<SyncLine> lines) {
     if (lines.size() > kMaxAlignmentLines) return false;
     std::optional<int64_t> previous;

@@ -4,6 +4,7 @@
 
 #include "gfx/Renderer.h"
 #include "gfx/Theme.h"
+#include "lyrics/LyricsLrc.h"
 
 #include <array>
 #include <cstdint>
@@ -13,7 +14,7 @@
 
 namespace ot::ui {
 
-enum class Route { Home, Search, Library, LikedSongs, Downloads, Settings, NowPlaying, Equalizer, ThemeStudio };
+enum class Route { Home, Search, Library, LikedSongs, Downloads, Settings, NowPlaying, Equalizer, ThemeStudio, SyncStudio };
 
 struct DownloadRowState {
     uint64_t id = 0;
@@ -225,10 +226,24 @@ struct ShellState {
     std::string miniPlayerMode = "strip";
     std::array<std::wstring, 2> miniPlayerLyrics{};
     bool miniPlayerHovered = false;
+    ot::lyrics::LrcDocument lyricsDocument;
+    ot::lyrics::SyncEditor lyricsEditor;
+    std::wstring lyricsPath;
+    std::wstring lyricsStatus = L"Play a local track to load its .lrc sidecar.";
+    std::wstring lyricsTextEntry;
+    std::size_t lyricsSelectedLine = 0;
+    std::size_t lyricsFirstAnchor = 0;
+    std::size_t lyricsSecondAnchor = 0;
+    std::size_t lyricsCurrentLine = static_cast<std::size_t>(-1);
+    bool lyricsHasFirstAnchor = false;
+    bool lyricsHasSecondAnchor = false;
+    bool lyricsDirty = false;
+    bool lyricsTextFocused = false;
+    bool requestLyricsSave = false;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };
-enum class ShellKey { Other, Search, Like, Enter, Escape, Tab, Up, Down, Left, Right, PageUp, PageDown, Home, End };
+enum class ShellKey { Other, Search, Like, Undo, Enter, Escape, Tab, Up, Down, Left, Right, PageUp, PageDown, Home, End };
 enum class MiniPlayerAction { None, TogglePlayback, ToggleLike, Close, Seek };
 
 struct MiniPlayerSize {

@@ -53,11 +53,33 @@ void testUndoHistoryIsBounded() {
     EXPECT(!editor.undo());
 }
 
+void testPreviewFollowsTimedLinesAroundPlayhead() {
+    const std::vector<ot::lyrics::SyncLine> lines{{1'000, L"One"}, {std::nullopt, L"Un-timed note"},
+                                                 {3'000, L"Two"}, {5'000, L"Three"}};
+    auto preview = ot::lyrics::previewAt(lines, 0);
+    EXPECT_EQ(preview.currentLine, static_cast<std::size_t>(0));
+    EXPECT_EQ(preview.lines[0], std::wstring(L"One"));
+    EXPECT_EQ(preview.lines[1], std::wstring(L"Two"));
+    preview = ot::lyrics::previewAt(lines, 2'000);
+    EXPECT_EQ(preview.currentLine, static_cast<std::size_t>(0));
+    EXPECT_EQ(preview.lines[0], std::wstring(L"One"));
+    EXPECT_EQ(preview.lines[1], std::wstring(L"Two"));
+    preview = ot::lyrics::previewAt(lines, 4'000);
+    EXPECT_EQ(preview.currentLine, static_cast<std::size_t>(2));
+    EXPECT_EQ(preview.lines[0], std::wstring(L"Two"));
+    EXPECT_EQ(preview.lines[1], std::wstring(L"Three"));
+    preview = ot::lyrics::previewAt(lines, 6'000);
+    EXPECT_EQ(preview.currentLine, static_cast<std::size_t>(3));
+    EXPECT_EQ(preview.lines[0], std::wstring(L"Three"));
+    EXPECT(preview.lines[1].empty());
+}
+
 } // namespace
 
 int main() {
     testTimestampingInterpolationAndUndo();
     testLcsAlignmentAndThreeStepFlow();
     testUndoHistoryIsBounded();
+    testPreviewFollowsTimedLinesAroundPlayhead();
     return ottest::report("lyrics_sync_test");
 }

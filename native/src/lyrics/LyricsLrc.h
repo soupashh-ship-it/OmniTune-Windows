@@ -3,6 +3,7 @@
 #include "lyrics/LyricsSync.h"
 
 #include <optional>
+#include <filesystem>
 #include <span>
 #include <string>
 #include <string_view>
@@ -22,5 +23,10 @@ std::optional<LrcDocument> parseLrc(std::string_view utf8);
 
 // Writes canonical UTF-8 LRC while preserving non-offset metadata from the source document.
 std::string serializeLrc(const LrcDocument& document, std::span<const SyncLine> lines);
+
+// File helpers enforce the parser's 16 MiB bound and use the core atomic replace for saves.
+std::optional<LrcDocument> readLrcFile(const std::filesystem::path& path);
+bool writeLrcFile(const std::filesystem::path& path, const LrcDocument& document,
+                  std::span<const SyncLine> lines);
 
 } // namespace ot::lyrics

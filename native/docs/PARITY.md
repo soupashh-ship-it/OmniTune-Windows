@@ -975,3 +975,23 @@ providers, and live preview remain unimplemented.
 LRC codec gate: Release build succeeded; focused `lyrics_lrc_test` passed; full CTest **33/33 PASS**; isolated
 `--test-stream` exited 0 using the verified isolated audio cache; parity **84/84 PASS**; three `--perf` runs measured
 HWND **72.7–75.5 ms**, working set **49.0–49.3 MB**, private bytes **45.7–46.3 MB**, and EXE **5.85 MB**.
+
+### Slice 3 Sync Studio and playback sidecar checkpoint
+
+The Sync Studio route is available from the sidebar and `--route sync-studio`. It can append, edit, or remove lyric
+lines through the existing LCS alignment model, stamp the selected row from the current playback position, interpolate
+between two Shift-clicked timed rows, preview the current and next timed lyric, undo edits, and request a sidecar save.
+Changing the active local track loads its sibling `.lrc`; edits to the previous track are atomically saved before that
+document is replaced. The Wide MiniPlayer now displays the line at the playhead and the next timed line. File reads
+are capped at 16 MiB, and writes use the core temporary-file replacement path without adding a BOM.
+
+`lyrics_lrc_test` covers bounded disk read/write, metadata and millisecond round-trip, and missing/oversized files.
+`lyrics_sync_test` covers preview selection around timed rows. `ui_shell_test` covers route navigation, text edits,
+playhead stamping, two-anchor interpolation, Ctrl+Z, and the save request. The route screenshot was rendered and
+visually inspected in its empty state. Sidecar loading against a real playing local track and audio-driven preview
+were not exercised interactively. Japanese Kanji analysis, Cyrillic romanization, lyric providers, and word-level
+karaoke rendering remain open.
+
+Sync Studio sidecar gate: Release build succeeded; focused lyrics/UI tests passed; full CTest **33/33 PASS**; isolated
+`--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **131.7–148.2 ms**, working set
+**51.0–51.2 MB**, private bytes **46.1–46.2 MB**, and EXE **5.91 MB**.

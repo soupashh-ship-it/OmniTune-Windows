@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <array>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -13,6 +15,14 @@ struct SyncLine {
     std::optional<int64_t> timestampMs;
     std::wstring text;
 };
+
+struct SyncPreview {
+    std::array<std::wstring, 2> lines{};
+    std::size_t currentLine = std::numeric_limits<std::size_t>::max();
+};
+
+// Chooses the lyric at or immediately before the playhead plus the next timed line.
+SyncPreview previewAt(std::span<const SyncLine> lines, int64_t positionMs);
 
 enum class SyncStep { Timestamp, Interpolate, Preview };
 

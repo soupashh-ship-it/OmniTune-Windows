@@ -1,6 +1,9 @@
 #include "lyrics/LyricsLrc.h"
 #include "TestHarness.h"
 
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 namespace {
@@ -54,10 +57,55 @@ void testLongMinutesAndMalformedUtf8() {
     EXPECT(!ot::lyrics::parseLrc(invalidUtf8).has_value());
 }
 
+void testLrcFileReadWriteIsBoundedAndAtomic() {
+    namespace fs = std::filesystem;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path directory = fs::temp_directory_path() / ("omnitune-lyrics-lrc-" + std::to_string(stamp));
+    std::error_code ec;
+    fs::create_directories(directory, ec);
+    EXPECT(!ec);
+    if (ec) return;
+
+    const fs::path sidecar = directory / "song.lrc";
+    ot::lyrics::LrcDocument document;
+    document.metadataLines = {"[ti:夜明け]", "[ar:Artist]"};
+    document.offsetMs = 25;
+    document.lines = {{1'025, L"夜明け"}, {2'501, L"光"}};
+    EXPECT(ot::lyrics::writeLrcFile(sidecar, document, document.lines));
+    auto loaded = ot::lyrics::readLrcFile(sidecar);
+    EXPECT(loaded.has_value());
+    if (loaded) {
+        EXPECT_EQ(loaded->metadataLines.size(), static_cast<std::size_t>(2));
+        EXPECT_EQ(loaded->offsetMs, static_cast<int64_t>(25));
+        EXPECT_EQ(loaded->lines.size(), static_cast<std::size_t>(2));
+        EXPECT_EQ(loaded->lines[0].timestampMs.value_or(-1), static_cast<int64_t>(1'025));
+        EXPECT_EQ(loaded->lines[1].timestampMs.value_or(-1), static_cast<int64_t>(2'501));
+    }
+
+    auto edited = document.lines;
+    edited[0].timestampMs = 1'500;
+    EXPECT(ot::lyrics::writeLrcFile(sidecar, document, edited));
+    loaded = ot::lyrics::readLrcFile(sidecar);
+    EXPECT(loaded && loaded->lines[0].timestampMs.value_or(-1) == 1'500);
+
+    const fs::path oversized = directory / "oversized.lrc";
+    {
+        std::ofstream out(oversized, std::ios::binary | std::ios::trunc);
+        const std::string bytes(16u * 1024u * 1024u + 1u, ' ');
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        EXPECT(out.good());
+    }
+    EXPECT(!ot::lyrics::readLrcFile(oversized).has_value());
+    EXPECT(!ot::lyrics::readLrcFile(directory / "missing.lrc").has_value());
+    fs::remove_all(directory, ec);
+    EXPECT(!ec);
+}
+
 } // namespace
 
 int main() {
     testLrcParsingAndRoundTrip();
     testLongMinutesAndMalformedUtf8();
+    testLrcFileReadWriteIsBoundedAndAtomic();
     return ottest::report("lyrics_lrc_test");
 }
