@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ot::ui {
@@ -221,11 +222,19 @@ struct ShellState {
     uint64_t animationTimeMs = 0;
     uint64_t coverBackdropTimeMs = 0;
     bool miniPlayerVolumeHudVisible = false;
+    std::string miniPlayerMode = "strip";
+    std::array<std::wstring, 2> miniPlayerLyrics{};
+    bool miniPlayerHovered = false;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };
 enum class ShellKey { Other, Search, Like, Enter, Escape, Tab, Up, Down, Left, Right, PageUp, PageDown, Home, End };
-enum class MiniPlayerAction { None, TogglePlayback, ToggleLike, Close };
+enum class MiniPlayerAction { None, TogglePlayback, ToggleLike, Close, Seek };
+
+struct MiniPlayerSize {
+    int widthDip = 380;
+    int heightDip = 56;
+};
 
 struct ShellInput {
     ShellInputKind kind = ShellInputKind::Key;
@@ -251,7 +260,8 @@ std::array<CoverBackdropPoint, 48> coverBackdropPoints(const ot::gfx::Rect& boun
 
 void paint(ot::gfx::Renderer& renderer, const ShellState& state);
 void paintMiniPlayer(ot::gfx::Renderer& renderer, const ShellState& state);
-MiniPlayerAction miniPlayerActionAt(float x, float y);
+MiniPlayerSize miniPlayerSize(std::string_view mode);
+MiniPlayerAction miniPlayerActionAt(float x, float y, std::string_view mode = "strip");
 bool adjustMiniPlayerVolume(ShellState& state, int wheelDelta);
 
 } // namespace ot::ui

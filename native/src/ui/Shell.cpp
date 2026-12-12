@@ -265,6 +265,21 @@ Rect settingsMiniPlayerButtonRect(const Rect& content) {
 Rect miniPlayerPlayRect() { return {264.0f, 7.0f, 302.0f, 49.0f}; }
 Rect miniPlayerLikeRect() { return {307.0f, 7.0f, 341.0f, 49.0f}; }
 Rect miniPlayerCloseRect() { return {346.0f, 7.0f, 374.0f, 49.0f}; }
+Rect miniPlayerPlayRect(std::string_view mode) {
+    if (mode == "square") return {110.0f, 238.0f, 178.0f, 282.0f};
+    if (mode == "wide") return {406.0f, 34.0f, 452.0f, 78.0f};
+    return miniPlayerPlayRect();
+}
+Rect miniPlayerLikeRect(std::string_view mode) {
+    if (mode == "square") return {44.0f, 244.0f, 92.0f, 282.0f};
+    if (mode == "wide") return {460.0f, 34.0f, 506.0f, 78.0f};
+    return miniPlayerLikeRect();
+}
+Rect miniPlayerCloseRect(std::string_view mode) {
+    if (mode == "square") return {248.0f, 8.0f, 280.0f, 40.0f};
+    if (mode == "wide") return {488.0f, 4.0f, 516.0f, 32.0f};
+    return miniPlayerCloseRect();
+}
 
 Rect themeStudioPresetPanelRect(const Rect& content) {
     return {content.left, content.top + 116.0f, content.left + 420.0f, content.bottom - 8.0f};
@@ -2903,10 +2918,18 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
     if (state.grainEnabled) r.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0.0f, 0.0f, w, h}, 0.04f);
 }
 
-MiniPlayerAction miniPlayerActionAt(float x, float y) {
-    if (miniPlayerPlayRect().contains(x, y)) return MiniPlayerAction::TogglePlayback;
-    if (miniPlayerLikeRect().contains(x, y)) return MiniPlayerAction::ToggleLike;
-    if (miniPlayerCloseRect().contains(x, y)) return MiniPlayerAction::Close;
+MiniPlayerSize miniPlayerSize(std::string_view mode) {
+    if (mode == "square") return {288, 288};
+    if (mode == "wide") return {520, 168};
+    return {380, 56};
+}
+
+MiniPlayerAction miniPlayerActionAt(float x, float y, std::string_view mode) {
+    if (mode == "wide" && y >= 150.0f && y <= 166.0f && x >= 16.0f && x <= 504.0f)
+        return MiniPlayerAction::Seek;
+    if (miniPlayerPlayRect(mode).contains(x, y)) return MiniPlayerAction::TogglePlayback;
+    if (miniPlayerLikeRect(mode).contains(x, y)) return MiniPlayerAction::ToggleLike;
+    if (miniPlayerCloseRect(mode).contains(x, y)) return MiniPlayerAction::Close;
     return MiniPlayerAction::None;
 }
 
@@ -2931,15 +2954,107 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
     r.fillRect({0.0f, 0.0f, width, height}, state.theme.bgSunken, 10.0f);
     r.fillRect({0.0f, 0.0f, width, 2.0f}, state.theme.hairlineSubtle);
 
+    const std::wstring title = state.playbackActive && !state.nowPlayingTitle.empty()
+                                   ? state.nowPlayingTitle : L"Nothing playing";
+    const std::wstring artist = state.playbackActive && !state.nowPlayingArtist.empty()
+                                    ? state.nowPlayingArtist : L"OmniTune";
+    if (state.miniPlayerMode == "square") {
+        const float center = width * 0.5f;
+        const Rect cover{center - 72.0f, 22.0f, center + 72.0f, 166.0f};
+        r.fillRect(cover, state.theme.accent.withAlpha(0.18f), 12.0f);
+        r.fillCircle(center, 94.0f, 38.0f, state.theme.accent.withAlpha(0.8f));
+        r.fillCircle(center, 94.0f, 11.0f, state.theme.bgSunken);
+        r.drawText(title, {20.0f, 174.0f, width - 20.0f, 202.0f}, 14.0f,
+                   state.playbackActive ? state.theme.fgPrimary : state.theme.fgTertiary,
+                   TextAlign::Center, true);
+        r.drawText(artist, {20.0f, 201.0f, width - 20.0f, 224.0f}, 11.0f,
+                   state.theme.fgTertiary, TextAlign::Center, true);
+        r.fillRect({22.0f, 230.0f, width - 22.0f, 232.0f}, state.theme.hairlineDefault, 1.0f);
+        if (state.playbackDurationMs > 0) {
+            const float progress = std::clamp(static_cast<float>(state.playbackPositionMs) /
+                                                  static_cast<float>(state.playbackDurationMs), 0.0f, 1.0f);
+            r.fillRect({22.0f, 230.0f, 22.0f + (width - 44.0f) * progress, 232.0f}, state.theme.accent, 1.0f);
+        }
+        if (state.miniPlayerHovered) {
+            const Rect play = miniPlayerPlayRect("square");
+            r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, 10.0f);
+            r.drawText(state.playbackPlaying ? L"Pause" : L"Play", play, 11.0f,
+                       state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary, TextAlign::Center, true);
+            const Rect like = miniPlayerLikeRect("square");
+            r.fillRect(like, state.theme.bgRaised, 9.0f);
+            r.drawText(state.currentTrackLiked ? L"\u2665" : L"\u2661", like, 19.0f,
+                       state.currentTrackLiked ? state.theme.accent : state.theme.fgSecondary,
+                       TextAlign::Center, true);
+            const Rect close = miniPlayerCloseRect("square");
+            r.fillRect(close, state.theme.bgRaised, 8.0f);
+            r.drawText(L"\u00d7", close, 16.0f, state.theme.fgTertiary, TextAlign::Center, true);
+        }
+        if (state.miniPlayerVolumeHudVisible) {
+            const Rect hud{80.0f, 100.0f, 208.0f, 146.0f};
+            r.fillRect(hud, state.theme.bgElevated, 8.0f);
+            r.drawText(L"Volume  " + std::to_wstring(state.volumePercent) + L"%", hud, 12.0f,
+                       state.theme.fgPrimary, TextAlign::Center, true);
+        }
+        return;
+    }
+
+    if (state.miniPlayerMode == "wide") {
+        const Rect cover{16.0f, 16.0f, 62.0f, 62.0f};
+        r.fillRect(cover, state.theme.accent.withAlpha(0.18f), 8.0f);
+        r.fillCircle(cover.left + 23.0f, cover.top + 23.0f, 12.0f, state.theme.accent);
+        r.fillCircle(cover.left + 23.0f, cover.top + 23.0f, 4.0f, state.theme.bgSunken);
+        r.drawText(title, {76.0f, 18.0f, 398.0f, 42.0f}, 13.0f,
+                   state.playbackActive ? state.theme.fgPrimary : state.theme.fgTertiary, TextAlign::Left, true);
+        r.drawText(artist, {76.0f, 42.0f, 398.0f, 62.0f}, 11.0f, state.theme.fgTertiary);
+        const Rect play = miniPlayerPlayRect("wide");
+        r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, 9.0f);
+        r.drawText(state.playbackPlaying ? L"Pause" : L"Play", play, 10.0f,
+                   state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary,
+                   TextAlign::Center, true);
+        const Rect like = miniPlayerLikeRect("wide");
+        r.fillRect(like, state.theme.bgRaised, 9.0f);
+        r.drawText(state.currentTrackLiked ? L"\u2665" : L"\u2661", like, 18.0f,
+                   state.currentTrackLiked ? state.theme.accent : state.theme.fgSecondary,
+                   TextAlign::Center, true);
+        const Rect close = miniPlayerCloseRect("wide");
+        r.fillRect(close, state.theme.bgRaised, 8.0f);
+        r.drawText(L"\u00d7", close, 16.0f, state.theme.fgTertiary, TextAlign::Center, true);
+        const std::wstring firstLyric = state.miniPlayerLyrics[0].empty() ? L"Lyrics not loaded"
+                                                                          : state.miniPlayerLyrics[0];
+        r.drawText(firstLyric, {18.0f, 82.0f, width - 18.0f, 108.0f}, 13.0f,
+                   state.theme.fgSecondary, TextAlign::Left, true);
+        if (!state.miniPlayerLyrics[1].empty())
+            r.drawText(state.miniPlayerLyrics[1], {18.0f, 108.0f, width - 18.0f, 132.0f}, 12.0f,
+                       state.theme.fgTertiary, TextAlign::Left, true);
+        r.fillRect({16.0f, 155.0f, width - 16.0f, 159.0f}, state.theme.hairlineDefault, 2.0f);
+        if (state.playbackBufferedMs > 0 && state.playbackDurationMs > 0) {
+            const float buffered = std::clamp(static_cast<float>(state.playbackBufferedMs) /
+                                                  static_cast<float>(state.playbackDurationMs), 0.0f, 1.0f);
+            r.fillRect({16.0f, 155.0f, 16.0f + (width - 32.0f) * buffered, 159.0f},
+                       state.theme.fgTertiary.withAlpha(0.45f), 2.0f);
+        }
+        if (state.playbackDurationMs > 0) {
+            const float progress = std::clamp(static_cast<float>(state.playbackPositionMs) /
+                                                  static_cast<float>(state.playbackDurationMs), 0.0f, 1.0f);
+            r.fillRect({16.0f, 155.0f, 16.0f + (width - 32.0f) * progress, 159.0f}, state.theme.accent, 2.0f);
+        }
+        if (state.miniPlayerVolumeHudVisible) {
+            const Rect hud{192.0f, 62.0f, 328.0f, 102.0f};
+            r.fillRect(hud, state.theme.bgElevated, 8.0f);
+            r.drawText(L"Volume  " + std::to_wstring(state.volumePercent) + L"%", hud, 12.0f,
+                       state.theme.fgPrimary, TextAlign::Center, true);
+        }
+        return;
+    }
+
     const Rect cover{10.0f, 10.0f, 46.0f, 46.0f};
     r.fillRect(cover, state.theme.accent.withAlpha(0.18f), 7.0f);
     r.fillCircle(cover.left + 18.0f, cover.top + 18.0f, 4.0f, state.theme.accent);
     r.fillCircle(cover.left + 18.0f, cover.top + 18.0f, 1.6f, state.theme.bgSunken);
-    r.drawText(state.playbackActive && !state.nowPlayingTitle.empty() ? state.nowPlayingTitle : L"Nothing playing",
+    r.drawText(title,
                {56.0f, 8.0f, 254.0f, 29.0f}, 12.0f,
                state.playbackActive ? state.theme.fgPrimary : state.theme.fgTertiary, TextAlign::Left, true);
-    r.drawText(state.playbackActive && !state.nowPlayingArtist.empty() ? state.nowPlayingArtist : L"OmniTune",
-               {56.0f, 29.0f, 254.0f, 47.0f}, 10.5f, state.theme.fgTertiary);
+    r.drawText(artist, {56.0f, 29.0f, 254.0f, 47.0f}, 10.5f, state.theme.fgTertiary);
 
     const Rect play = miniPlayerPlayRect();
     r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, 8.0f);

@@ -897,11 +897,26 @@ horizontally and 20 DIP vertically. Position saves on drag completion and close.
 thresholds, visibility checks, and per-mode JSON read/write while preserving other saved modes.
 
 The native strip's drag/save/restore path was not exercised live in this checkpoint. Square/Wide rendering, resize
-limits, hover controls, lyric lines, and a mode switcher remain unimplemented.
+limits, hover controls, lyric lines, and a mode switcher were still outstanding at that checkpoint.
 
 MiniPlayer placement gate: Release build succeeded; full CTest **32/32 PASS**; isolated `--test-stream` exited 0;
 parity **84/84 PASS**; three `--perf` runs measured HWND **110.3–214.9 ms**, working set **49.3–49.4 MB**, private
 bytes **45.9–46.3 MB**, and EXE **5.84 MB**.
+
+### Slice 2 MiniPlayer modes checkpoint
+
+The mini-player now reads and saves `miniMode`, with Strip (380×56 DIP), Square (288×288 DIP), and Wide (520×168 DIP)
+layouts selected through its right-click menu. Square reveals Play/Like/Close controls on hover and constrains resizing
+to a square client area between 168 and 480 DIP. Wide displays the current track, two lyric slots, buffered progress,
+and a clickable seek bar. The menu also toggles `miniOnTop`; placement remains keyed by mode in `miniPlaces`.
+
+`ui_shell_test` verifies mode dimensions, action hit targets, and seek target geometry. The lyrics slots currently show
+a placeholder because no lyrics provider is connected. Live mode switching, Square resizing, hover behavior, and Wide
+seek against an active track were not exercised interactively.
+
+MiniPlayer modes gate: Release build succeeded; full CTest **32/32 PASS**; isolated `--test-stream` exited 0; parity
+**84/84 PASS**; three `--perf` runs measured HWND **100.2–103.7 ms**, working set **49.0–49.4 MB**, private bytes
+**45.6–46.1 MB**, and EXE **5.85 MB**.
 
 ### Slice 3 video sync math checkpoint
 

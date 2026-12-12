@@ -401,6 +401,11 @@ constexpr UINT_PTR kHeartPopTimer = 0xD08;
 constexpr UINT_PTR kMiniPlayerVolumeHudTimer = 0xD09;
 constexpr UINT kMiniPlayerCommandMessage = WM_APP + 0x241;
 constexpr UINT kMiniPlayerVolumeMessage = WM_APP + 0x242;
+constexpr UINT kMiniPlayerMenuMessage = WM_APP + 0x243;
+constexpr WPARAM kMiniModeStrip = 1;
+constexpr WPARAM kMiniModeSquare = 2;
+constexpr WPARAM kMiniModeWide = 3;
+constexpr WPARAM kMiniToggleOnTop = 4;
 
 std::wstring queueStatusName(ot::audio::downloads::DownloadQueueStatus status) {
     using ot::audio::downloads::DownloadQueueStatus;
@@ -620,6 +625,9 @@ int runApp(const LaunchOptions& options) {
     state.exclusiveAudio = settings.exclusiveAudio();
     state.outputDeviceId = ot::core::toWide(settings.text("outputDeviceId"));
     state.outputDeviceName = ot::core::toWide(settings.text("outputDeviceName"));
+    state.miniPlayerMode = settings.text("miniMode");
+    if (state.miniPlayerMode != "strip" && state.miniPlayerMode != "square" && state.miniPlayerMode != "wide")
+        state.miniPlayerMode = "wide";
     const std::string downloadsDirectory = settings.text("downloadsDir");
     state.downloadsDirectory = downloadsDirectory.empty()
                                    ? ot::core::AppPaths::defaultDownloadsDir().wstring()
@@ -721,25 +729,37 @@ int runApp(const LaunchOptions& options) {
     }
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
     auto miniPlayerWindow = std::make_unique<ot::gfx::Window>();
+    bool miniMouseLeaveTracking = false;
     const auto saveMiniPlayerPlacement = [&] {
         if (!miniPlayerWindow->hwnd()) return;
         RECT rectangle{};
         if (!::GetWindowRect(miniPlayerWindow->hwnd(), &rectangle)) return;
         nlohmann::json places = ot::ui::writeMiniPlayerPlace(
-            settings.raw().value("miniPlaces", nlohmann::json::object()), "strip", rectangle.left, rectangle.top);
+            settings.raw().value("miniPlaces", nlohmann::json::object()), state.miniPlayerMode,
+            rectangle.left, rectangle.top);
         settings.set("miniPlaces", std::move(places));
         settings.save();
     };
     const auto openMiniPlayer = [&] {
+        const ot::ui::MiniPlayerSize miniSize = ot::ui::miniPlayerSize(state.miniPlayerMode);
         if (!miniPlayerWindow->hwnd()) {
             ot::gfx::WindowOptions miniOptions;
-            miniOptions.dragRegionHeight = 56;
-            miniOptions.dragRegionWidth = 254;
-            miniOptions.resizable = false;
+            miniOptions.dragRegionHeight = state.miniPlayerMode == "strip" ? 56
+                                                : state.miniPlayerMode == "square" ? 40 : 28;
+            miniOptions.dragRegionWidth = state.miniPlayerMode == "strip" ? 254
+                                              : state.miniPlayerMode == "square" ? 240 : 390;
+            miniOptions.resizable = state.miniPlayerMode == "square";
             miniOptions.postQuitOnDestroy = false;
             miniOptions.alwaysOnTop = settings.flag("miniOnTop");
             miniOptions.scaleInitialSizeForDpi = true;
-            if (!miniPlayerWindow->create(L"OmniTune Mini Player", 380, 56, miniOptions)) {
+            if (state.miniPlayerMode == "square") {
+                miniOptions.minimumClientWidthDip = 168;
+                miniOptions.minimumClientHeightDip = 168;
+                miniOptions.maximumClientWidthDip = 480;
+                miniOptions.maximumClientHeightDip = 480;
+                miniOptions.squareSizing = true;
+            }
+            if (!miniPlayerWindow->create(L"OmniTune Mini Player", miniSize.widthDip, miniSize.heightDip, miniOptions)) {
                 miniPlayerWindow->closeNow();
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Mini player could not be opened.",
                                   ot::core::nowUnixMs());
@@ -749,6 +769,41 @@ int runApp(const LaunchOptions& options) {
                 ot::ui::paintMiniPlayer(renderer, state);
             });
             miniPlayerWindow->setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
+                if (message == WM_CONTEXTMENU) {
+                    HMENU menu = ::CreatePopupMenu();
+                    if (!menu) return false;
+                    ::AppendMenuW(menu, MF_STRING | (state.miniPlayerMode == "strip" ? MF_CHECKED : 0),
+                                  kMiniModeStrip, L"Strip (380 x 56)");
+                    ::AppendMenuW(menu, MF_STRING | (state.miniPlayerMode == "square" ? MF_CHECKED : 0),
+                                  kMiniModeSquare, L"Square (168–480)");
+                    ::AppendMenuW(menu, MF_STRING | (state.miniPlayerMode == "wide" ? MF_CHECKED : 0),
+                                  kMiniModeWide, L"Wide (520 x 168)");
+                    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                    ::AppendMenuW(menu, MF_STRING | (settings.flag("miniOnTop") ? MF_CHECKED : 0),
+                                  kMiniToggleOnTop, L"Always on top");
+                    POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                    if (point.x == -1 && point.y == -1) ::GetCursorPos(&point);
+                    const UINT selected = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                                           point.x, point.y, 0, miniPlayerWindow->hwnd(), nullptr);
+                    ::DestroyMenu(menu);
+                    if (selected != 0)
+                        ::PostMessageW(window.hwnd(), kMiniPlayerMenuMessage, selected, 0);
+                    return true;
+                }
+                if (message == WM_MOUSEMOVE) {
+                    if (!miniMouseLeaveTracking) {
+                        TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE,
+                                                 miniPlayerWindow->hwnd(), 0};
+                        miniMouseLeaveTracking = ::TrackMouseEvent(&tracking) != FALSE;
+                    }
+                    state.miniPlayerHovered = true;
+                    return true;
+                }
+                if (message == WM_MOUSELEAVE) {
+                    miniMouseLeaveTracking = false;
+                    state.miniPlayerHovered = false;
+                    return true;
+                }
                 if (message == WM_MOVING && lparam) {
                     auto* moving = reinterpret_cast<RECT*>(lparam);
                     const HMONITOR monitor = ::MonitorFromRect(moving, MONITOR_DEFAULTTONEAREST);
@@ -778,7 +833,7 @@ int runApp(const LaunchOptions& options) {
                     const float scale = miniPlayerWindow->renderer().dpiScale();
                     const float x = static_cast<float>(GET_X_LPARAM(lparam)) / scale;
                     const float y = static_cast<float>(GET_Y_LPARAM(lparam)) / scale;
-                    const auto action = ot::ui::miniPlayerActionAt(x, y);
+                    const auto action = ot::ui::miniPlayerActionAt(x, y, state.miniPlayerMode);
                     if (action == ot::ui::MiniPlayerAction::Close) {
                         ::PostMessageW(miniPlayerWindow->hwnd(), WM_CLOSE, 0, 0);
                         return true;
@@ -787,6 +842,17 @@ int runApp(const LaunchOptions& options) {
                         action == ot::ui::MiniPlayerAction::ToggleLike) {
                         ::PostMessageW(window.hwnd(), kMiniPlayerCommandMessage,
                                        static_cast<WPARAM>(action), 0);
+                        return true;
+                    }
+                    if (action == ot::ui::MiniPlayerAction::Seek && state.playbackDurationMs > 0) {
+                        const auto size = ot::ui::miniPlayerSize(state.miniPlayerMode);
+                        const double progress = std::clamp((static_cast<double>(x) - 16.0) /
+                                                               static_cast<double>(size.widthDip - 32),
+                                                           0.0, 1.0);
+                        state.requestSeekMs = static_cast<int64_t>(std::llround(
+                            static_cast<double>(state.playbackDurationMs) * progress));
+                        ::PostMessageW(window.hwnd(), kMiniPlayerCommandMessage,
+                                       static_cast<WPARAM>(ot::ui::MiniPlayerAction::Seek), 0);
                         return true;
                     }
                 }
@@ -810,7 +876,7 @@ int runApp(const LaunchOptions& options) {
             int y = miniRect.top;
             bool restored = false;
             const auto savedPlace = ot::ui::readMiniPlayerPlace(
-                settings.raw().value("miniPlaces", nlohmann::json::object()), "strip");
+                settings.raw().value("miniPlaces", nlohmann::json::object()), state.miniPlayerMode);
             const int savedWidth = miniRect.right - miniRect.left;
             const int savedHeight = miniRect.bottom - miniRect.top;
             if (savedPlace && savedPlace->x <= (std::numeric_limits<int>::max)() - savedWidth &&
@@ -948,6 +1014,37 @@ int runApp(const LaunchOptions& options) {
             toggleMiniPlayer();
             return true;
         }
+        if (message == kMiniPlayerMenuMessage) {
+            if (wparam == kMiniToggleOnTop) {
+                const bool onTop = !settings.flag("miniOnTop");
+                settings.set("miniOnTop", onTop);
+                settings.save();
+                if (miniPlayerWindow->hwnd()) {
+                    const HWND zOrder = onTop ? HWND_TOPMOST : HWND_NOTOPMOST;
+                    ::SetWindowPos(miniPlayerWindow->hwnd(), zOrder, 0, 0, 0, 0,
+                                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                return true;
+            }
+
+            const char* mode = wparam == kMiniModeStrip ? "strip"
+                               : wparam == kMiniModeSquare ? "square"
+                               : wparam == kMiniModeWide ? "wide" : nullptr;
+            if (!mode) return false;
+            if (state.miniPlayerMode != mode) {
+                saveMiniPlayerPlacement();
+                settings.set("miniMode", mode);
+                settings.save();
+                state.miniPlayerMode = mode;
+                state.miniPlayerHovered = false;
+                miniMouseLeaveTracking = false;
+                if (miniPlayerWindow->hwnd()) {
+                    miniPlayerWindow->closeNow();
+                    openMiniPlayer();
+                }
+            }
+            return true;
+        }
         const bool miniPlayerCommand = message == kMiniPlayerCommandMessage;
         const bool miniPlayerVolume = message == kMiniPlayerVolumeMessage;
         if (miniPlayerCommand) {
@@ -956,7 +1053,7 @@ int runApp(const LaunchOptions& options) {
             else if (action == ot::ui::MiniPlayerAction::ToggleLike) {
                 state.requestToggleLike = true;
                 state.requestLikeFromPlayerBar = false;
-            } else {
+            } else if (action != ot::ui::MiniPlayerAction::Seek) {
                 return false;
             }
         } else if (miniPlayerVolume) {

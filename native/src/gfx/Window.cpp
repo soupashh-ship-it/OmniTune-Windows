@@ -178,6 +178,94 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
             return HTCLIENT;
         }
 
+        case WM_GETMINMAXINFO: {
+            auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
+            const UINT dpi = ::GetDpiForWindow(hwnd);
+            const auto outerSize = [&](int widthDip, int heightDip) {
+                RECT rect{0, 0, ::MulDiv(widthDip, static_cast<int>(dpi), 96),
+                          ::MulDiv(heightDip, static_cast<int>(dpi), 96)};
+                const DWORD style = static_cast<DWORD>(::GetWindowLongPtrW(hwnd, GWL_STYLE));
+                const DWORD exStyle = static_cast<DWORD>(::GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+                ::AdjustWindowRectExForDpi(&rect, style, FALSE, exStyle, dpi);
+                return POINT{rect.right - rect.left, rect.bottom - rect.top};
+            };
+            if (_options.minimumClientWidthDip > 0 && _options.minimumClientHeightDip > 0) {
+                const POINT minimum = outerSize(_options.minimumClientWidthDip,
+                                                _options.minimumClientHeightDip);
+                limits->ptMinTrackSize.x = minimum.x;
+                limits->ptMinTrackSize.y = minimum.y;
+            }
+            if (_options.maximumClientWidthDip > 0 && _options.maximumClientHeightDip > 0) {
+                const POINT maximum = outerSize(_options.maximumClientWidthDip,
+                                                _options.maximumClientHeightDip);
+                limits->ptMaxTrackSize.x = maximum.x;
+                limits->ptMaxTrackSize.y = maximum.y;
+            }
+            return 0;
+        }
+
+        case WM_SIZING: {
+            if (!_options.squareSizing) break;
+            auto* rectangle = reinterpret_cast<RECT*>(lparam);
+            const UINT dpi = ::GetDpiForWindow(hwnd);
+            RECT frame{0, 0, 1, 1};
+            const DWORD style = static_cast<DWORD>(::GetWindowLongPtrW(hwnd, GWL_STYLE));
+            const DWORD exStyle = static_cast<DWORD>(::GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+            ::AdjustWindowRectExForDpi(&frame, style, FALSE, exStyle, dpi);
+            const int frameWidth = (frame.right - frame.left) - 1;
+            const int frameHeight = (frame.bottom - frame.top) - 1;
+            const int minimumClient = ::MulDiv(_options.minimumClientWidthDip, static_cast<int>(dpi), 96);
+            const int maximumClient = ::MulDiv(_options.maximumClientWidthDip, static_cast<int>(dpi), 96);
+            const int proposedWidth = rectangle->right - rectangle->left;
+            const int proposedHeight = rectangle->bottom - rectangle->top;
+            int sideClient = (std::max)(proposedWidth - frameWidth, proposedHeight - frameHeight);
+            switch (wparam) {
+                case WMSZ_LEFT: case WMSZ_RIGHT: sideClient = proposedWidth - frameWidth; break;
+                case WMSZ_TOP: case WMSZ_BOTTOM: sideClient = proposedHeight - frameHeight; break;
+                default: break;
+            }
+            sideClient = std::clamp(sideClient, minimumClient, maximumClient);
+            const int sideWidth = sideClient + frameWidth;
+            const int sideHeight = sideClient + frameHeight;
+
+            switch (wparam) {
+                case WMSZ_LEFT:
+                    rectangle->left = rectangle->right - sideWidth;
+                    rectangle->bottom = rectangle->top + sideHeight;
+                    break;
+                case WMSZ_RIGHT:
+                    rectangle->right = rectangle->left + sideWidth;
+                    rectangle->bottom = rectangle->top + sideHeight;
+                    break;
+                case WMSZ_TOP:
+                    rectangle->top = rectangle->bottom - sideHeight;
+                    rectangle->right = rectangle->left + sideWidth;
+                    break;
+                case WMSZ_BOTTOM:
+                    rectangle->bottom = rectangle->top + sideHeight;
+                    rectangle->right = rectangle->left + sideWidth;
+                    break;
+                case WMSZ_TOPLEFT:
+                    rectangle->left = rectangle->right - sideWidth;
+                    rectangle->top = rectangle->bottom - sideHeight;
+                    break;
+                case WMSZ_TOPRIGHT:
+                    rectangle->right = rectangle->left + sideWidth;
+                    rectangle->top = rectangle->bottom - sideHeight;
+                    break;
+                case WMSZ_BOTTOMLEFT:
+                    rectangle->left = rectangle->right - sideWidth;
+                    rectangle->bottom = rectangle->top + sideHeight;
+                    break;
+                case WMSZ_BOTTOMRIGHT:
+                    rectangle->right = rectangle->left + sideWidth;
+                    rectangle->bottom = rectangle->top + sideHeight;
+                    break;
+                default: break;
+            }
+            return TRUE;
+        }
+
         case WM_SIZE: {
             const int width = LOWORD(lparam);
             const int height = HIWORD(lparam);

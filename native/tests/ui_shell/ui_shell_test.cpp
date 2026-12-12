@@ -556,6 +556,17 @@ void testMiniPlayerSettingsControlAndStripActions() {
     EXPECT(ot::ui::miniPlayerActionAt(324.0f, 28.0f) == ot::ui::MiniPlayerAction::ToggleLike);
     EXPECT(ot::ui::miniPlayerActionAt(360.0f, 28.0f) == ot::ui::MiniPlayerAction::Close);
     EXPECT(ot::ui::miniPlayerActionAt(200.0f, 28.0f) == ot::ui::MiniPlayerAction::None);
+    EXPECT(ot::ui::miniPlayerSize("strip").widthDip == 380);
+    EXPECT(ot::ui::miniPlayerSize("square").widthDip == 288);
+    EXPECT(ot::ui::miniPlayerSize("square").heightDip == 288);
+    EXPECT(ot::ui::miniPlayerSize("wide").widthDip == 520);
+    EXPECT(ot::ui::miniPlayerSize("wide").heightDip == 168);
+    EXPECT(ot::ui::miniPlayerActionAt(144.0f, 250.0f, "square") == ot::ui::MiniPlayerAction::TogglePlayback);
+    EXPECT(ot::ui::miniPlayerActionAt(264.0f, 24.0f, "square") == ot::ui::MiniPlayerAction::Close);
+    EXPECT(ot::ui::miniPlayerActionAt(430.0f, 50.0f, "wide") == ot::ui::MiniPlayerAction::TogglePlayback);
+    EXPECT(ot::ui::miniPlayerActionAt(480.0f, 50.0f, "wide") == ot::ui::MiniPlayerAction::ToggleLike);
+    EXPECT(ot::ui::miniPlayerActionAt(500.0f, 14.0f, "wide") == ot::ui::MiniPlayerAction::Close);
+    EXPECT(ot::ui::miniPlayerActionAt(250.0f, 155.0f, "wide") == ot::ui::MiniPlayerAction::Seek);
 
     state.volumePercent = 70;
     state.requestAudioSettingsChange = false;

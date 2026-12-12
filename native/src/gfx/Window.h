@@ -18,6 +18,11 @@ struct WindowOptions {
     bool closeOnEscape = true;
     bool alwaysOnTop = false;
     bool scaleInitialSizeForDpi = false;
+    int minimumClientWidthDip = 0;
+    int minimumClientHeightDip = 0;
+    int maximumClientWidthDip = 0;
+    int maximumClientHeightDip = 0;
+    bool squareSizing = false;
 };
 
 class Window {
