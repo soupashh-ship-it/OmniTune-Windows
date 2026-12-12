@@ -1,6 +1,7 @@
 #include "audio/LiveRadioStream.h"
 #include "audio/AudioEngine.h"
 #include "audio/RadioPlayback.h"
+#include "core/Http.h"
 #include "TestHarness.h"
 
 #include <windows.h>
@@ -13,6 +14,7 @@
 #include <map>
 #include <string>
 #include <chrono>
+#include <filesystem>
 #include <vector>
 
 namespace {
@@ -332,6 +334,49 @@ void testRadioPlaybackRejectsPrivateStationBeforeConnecting() {
     EXPECT(!error.empty());
     EXPECT(!playback.active());
     EXPECT(!engine.playing());
+
+    error.clear();
+    EXPECT(!playback.start(engine, "https://127.0.0.1:48999/live", {}, &error));
+    EXPECT(error.find("station URL blocked") != std::string::npos);
+    EXPECT(!playback.active());
+    EXPECT(!engine.playing());
+}
+
+void testHttpStreamHonorsCancellationBeforeConnecting() {
+    wchar_t previousBuffer[32'768]{};
+    const DWORD previousLength = ::GetEnvironmentVariableW(L"OMNITUNE_DATA_DIR", previousBuffer,
+                                                            static_cast<DWORD>(std::size(previousBuffer)));
+    const bool hadPrevious = previousLength > 0 && previousLength < std::size(previousBuffer);
+    const std::wstring previousPath = hadPrevious ? std::wstring(previousBuffer, previousLength) : std::wstring{};
+    const std::filesystem::path isolated = std::filesystem::temp_directory_path() /
+        (L"omnitune-radio-http-stream-" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code filesystemError;
+    std::filesystem::remove_all(isolated, filesystemError);
+    filesystemError.clear();
+    std::filesystem::create_directories(isolated, filesystemError);
+    EXPECT(!filesystemError);
+    EXPECT(::SetEnvironmentVariableW(L"OMNITUNE_DATA_DIR", isolated.c_str()));
+
+    std::atomic<bool> stop{false};
+    std::string privateHostError;
+    EXPECT(!ot::audio::radio::readShoutcastHttp("https://127.0.0.1:48999/live", stop,
+        [](std::span<const uint8_t>) {}, {}, &privateHostError));
+    EXPECT(privateHostError.find("blocked by PublicHostGuard") != std::string::npos);
+
+    bool receivedHeaders = false;
+    std::string error;
+    const bool completed = ot::core::HttpClient::get().stream(
+        "https://radio.example/live", {},
+        [&](const ot::core::HttpStreamInfo&) { receivedHeaders = true; return true; },
+        [](std::span<const uint8_t>) { return true; }, [] { return true; }, &error);
+    EXPECT(completed);
+    EXPECT(!receivedHeaders);
+    EXPECT(error.empty());
+
+    ::SetEnvironmentVariableW(L"OMNITUNE_DATA_DIR", hadPrevious ? previousPath.c_str() : nullptr);
+    filesystemError.clear();
+    std::filesystem::remove_all(isolated, filesystemError);
+    EXPECT(!filesystemError);
 }
 
 } // namespace
@@ -343,5 +388,6 @@ int main() {
     testHlsSession();
     testIcyAndRedirectSafety();
     testRadioPlaybackRejectsPrivateStationBeforeConnecting();
+    testHttpStreamHonorsCancellationBeforeConnecting();
     return ottest::report("radio_test");
 }

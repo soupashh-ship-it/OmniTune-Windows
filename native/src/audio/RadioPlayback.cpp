@@ -77,12 +77,36 @@ bool RadioPlayback::start(AudioEngine& engine, std::string stationUrl, IcyDemuxe
     std::transform(scheme.begin(), scheme.end(), scheme.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
+    const std::string sourceUrl = stationUrl;
+    if (scheme == "https") {
+        FeedSource feed = [url = std::move(stationUrl)](const std::shared_ptr<RadioByteStream>& stream,
+                                                        std::atomic<bool>& stop,
+                                                        const IcyDemuxer::TitleCallback& title,
+                                                        std::string& networkError) {
+            const bool completed = readShoutcastHttp(
+                url, stop,
+                [&](std::span<const uint8_t> bytes) {
+                    if (stop.load(std::memory_order_relaxed)) return;
+                    if (!stream->push(bytes)) stop.store(true, std::memory_order_relaxed);
+                },
+                [&](std::string_view value) {
+                    if (!title) return;
+                    try {
+                        title(value);
+                    } catch (...) {
+                        // A UI observer cannot unwind through the network reader thread.
+                    }
+                },
+                &networkError);
+            return completed || stop.load(std::memory_order_relaxed);
+        };
+        return startWithFeed(engine, sourceUrl, std::move(onTitle), std::move(feed), error);
+    }
     if (scheme != "http") {
         if (error) *error = "raw Shoutcast playback currently requires HTTP";
         return false;
     }
 
-    const std::string sourceUrl = stationUrl;
     FeedSource feed = [url = std::move(stationUrl)](const std::shared_ptr<RadioByteStream>& stream,
                                                     std::atomic<bool>& stop,
                                                     const IcyDemuxer::TitleCallback& title,

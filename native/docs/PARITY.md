@@ -1047,3 +1047,17 @@ Playlist editor gate: Release build succeeded; focused `playlist_test` and `ui_s
 **34/34 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
 **86.5–90.1 ms**, working set **51.2–51.4 MB**, private bytes **46.0–46.4 MB**, and EXE **6.14 MB**. The
 `playlists` and `library` route screenshots rendered successfully and were visually inspected.
+
+### Slice 1B guarded HTTPS radio streaming checkpoint
+
+`HttpClient::stream` reads WinHTTP response bodies incrementally and passes each redirect through the existing public
+host guard before connecting. HTTPS radio stations use it with ICY title demux; the raw HTTP Shoutcast path switches
+to the guarded WinHTTP reader when a station redirects to HTTPS. Radio stream cancellation is polled between reads,
+with a one-second WinHTTP read timeout. `radio_test` verifies the HTTPS helper rejects a private target before
+connecting and that an already-cancelled stream exits before opening a request. No public station or live HTTPS
+redirect was contacted, so real station interoperability and ICY behavior over a remote HTTPS response remain
+unverified.
+
+HTTPS radio gate: Release build succeeded; focused `radio_test` and `ssrf_test` **2/2 PASS**; full CTest **34/34 PASS**;
+isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **89.7–91.8 ms**,
+working set **51.0–51.4 MB**, private bytes **45.7–46.3 MB**, and EXE **6.14 MB**.

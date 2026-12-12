@@ -172,5 +172,10 @@ bool readRawShoutcastTcp(std::string_view url, const std::atomic<bool>& stop,
                          const IcyDemuxer::AudioCallback& audio,
                          const IcyDemuxer::TitleCallback& title,
                          std::string* error = nullptr);
+// Guarded WinHTTP stream path for HTTPS stations and HTTPS redirect targets.
+bool readShoutcastHttp(std::string_view url, const std::atomic<bool>& stop,
+                       const IcyDemuxer::AudioCallback& audio,
+                       const IcyDemuxer::TitleCallback& title,
+                       std::string* error = nullptr);
 
 } // namespace ot::audio::radio

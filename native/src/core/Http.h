@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -36,12 +37,25 @@ struct HttpResponse {
     bool ok() const { return status >= 200 && status < 300; }
 };
 
+struct HttpStreamInfo {
+    int status = 0;
+    std::string finalUrl;
+    std::string contentType;
+    int icyMetaInterval = 0;
+};
+
 class HttpClient {
 public:
     static HttpClient& get();
 
     HttpResponse get(std::string_view url,
                      const std::vector<std::pair<std::string, std::string>>& headers = {});
+
+    // Reads a public HTTP(S) response incrementally. Each redirect is checked before its connection is opened.
+    bool stream(std::string_view url, const std::vector<std::pair<std::string, std::string>>& headers,
+                const std::function<bool(const HttpStreamInfo&)>& onHeaders,
+                const std::function<bool(std::span<const uint8_t>)>& onChunk,
+                const std::function<bool()>& shouldStop, std::string* error = nullptr);
 
     // Streams the response body to disk; progress(done, total) may return false to abort.
     // Sends a browser User-Agent and a bytes=0- Range (googlevideo refuses bare requests).

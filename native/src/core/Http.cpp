@@ -10,6 +10,8 @@
 #include <ws2tcpip.h>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cctype>
 #include <cstring>
 #include <cwctype>
@@ -202,6 +204,18 @@ std::wstring queryHeaderText(HINTERNET request, DWORD query) {
     if (::GetLastError() != ERROR_INSUFFICIENT_BUFFER || bytes < sizeof(wchar_t)) return {};
     std::wstring value(bytes / sizeof(wchar_t), L'\0');
     if (!::WinHttpQueryHeaders(request, query, WINHTTP_HEADER_NAME_BY_INDEX, value.data(), &bytes,
+                               WINHTTP_NO_HEADER_INDEX))
+        return {};
+    while (!value.empty() && value.back() == L'\0') value.pop_back();
+    return value;
+}
+
+std::wstring queryCustomHeaderText(HINTERNET request, const wchar_t* name) {
+    DWORD bytes = 0;
+    ::WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM, name, nullptr, &bytes, WINHTTP_NO_HEADER_INDEX);
+    if (::GetLastError() != ERROR_INSUFFICIENT_BUFFER || bytes < sizeof(wchar_t)) return {};
+    std::wstring value(bytes / sizeof(wchar_t), L'\0');
+    if (!::WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM, name, value.data(), &bytes,
                                WINHTTP_NO_HEADER_INDEX))
         return {};
     while (!value.empty() && value.back() == L'\0') value.pop_back();
@@ -528,6 +542,93 @@ HttpResponse HttpClient::get(std::string_view url,
     response.body = readAll(opened.request.handle, 32ll << 20, nullptr);
     response.bytes = static_cast<int64_t>(response.body.size());
     return response;
+}
+
+bool HttpClient::stream(std::string_view url,
+                        const std::vector<std::pair<std::string, std::string>>& headers,
+                        const std::function<bool(const HttpStreamInfo&)>& onHeaders,
+                        const std::function<bool(std::span<const uint8_t>)>& onChunk,
+                        const std::function<bool()>& shouldStop, std::string* error) {
+    const auto fail = [error](std::string message) {
+        if (error) *error = std::move(message);
+        return false;
+    };
+    if (shouldStop && shouldStop()) return true;
+    if (!onHeaders || !onChunk) return fail("stream response callbacks are required");
+
+    const ProxyConfig proxy = readProxyConfig();
+    WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+                                                                          : WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
+    if (!session.handle) return fail("WinHttpOpen failed");
+    ::WinHttpSetTimeouts(session.handle, 15000, 15000, 30000, 1000);
+
+    if (proxy.enabled) {
+        WINHTTP_PROXY_INFO info{};
+        info.dwAccessType = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
+        info.lpszProxy = const_cast<wchar_t*>(proxy.server.c_str());
+        ::WinHttpSetOption(session.handle, WINHTTP_OPTION_PROXY, &info, sizeof info);
+        if (!proxy.user.empty())
+            ::WinHttpSetOption(session.handle, WINHTTP_OPTION_PROXY_USERNAME,
+                               const_cast<wchar_t*>(proxy.user.c_str()),
+                               static_cast<DWORD>(proxy.user.size() * sizeof(wchar_t)));
+        if (!proxy.password.empty())
+            ::WinHttpSetOption(session.handle, WINHTTP_OPTION_PROXY_PASSWORD,
+                               const_cast<wchar_t*>(proxy.password.c_str()),
+                               static_cast<DWORD>(proxy.password.size() * sizeof(wchar_t)));
+    }
+
+    std::wstring headerBlock =
+        L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+        L"OmniTune/0.2.1 Chrome/131.0.0.0 Safari/537.36\r\n"
+        L"Accept: */*\r\n"
+        L"Accept-Language: en-US,en;q=0.9\r\n";
+    for (const auto& [name, value] : headers) headerBlock += toWide(name + ": " + value) + L"\r\n";
+
+    OpenedRequest opened;
+    std::string openError;
+    if (!openSafeGet(session.handle, toWide(url), headerBlock, opened, openError)) return fail(std::move(openError));
+    if (opened.status < 200 || opened.status >= 300)
+        return fail("HTTP " + std::to_string(opened.status) + " from the stream host");
+
+    HttpStreamInfo streamInfo;
+    streamInfo.status = static_cast<int>(opened.status);
+    streamInfo.finalUrl = toUtf8(opened.finalUrl);
+    streamInfo.contentType = toUtf8(opened.contentType);
+    const std::wstring metaText = queryCustomHeaderText(opened.request.handle, L"icy-metaint");
+    if (!metaText.empty()) {
+        const std::string metaBytes = toUtf8(metaText);
+        int parsed = 0;
+        const auto [end, parseError] = std::from_chars(metaBytes.data(), metaBytes.data() + metaBytes.size(), parsed);
+        if (parseError == std::errc{} && end == metaBytes.data() + metaBytes.size() && parsed > 0)
+            streamInfo.icyMetaInterval = parsed;
+    }
+    try {
+        if (!onHeaders(streamInfo)) return fail("stream response was rejected");
+    } catch (...) {
+        return fail("stream response callback failed");
+    }
+
+    std::array<uint8_t, 16 * 1024> buffer{};
+    for (;;) {
+        if (shouldStop && shouldStop()) return true;
+        DWORD read = 0;
+        if (!::WinHttpReadData(opened.request.handle, buffer.data(), static_cast<DWORD>(buffer.size()), &read)) {
+            if (shouldStop && shouldStop()) return true;
+            const DWORD code = ::GetLastError();
+            if (code == ERROR_WINHTTP_TIMEOUT) continue;
+            return fail("stream read failed (error " + std::to_string(code) + ")");
+        }
+        if (read == 0) return true;
+        try {
+            if (!onChunk(std::span<const uint8_t>(buffer.data(), read))) {
+                if (shouldStop && shouldStop()) return true;
+                return fail("stream consumer stopped");
+            }
+        } catch (...) {
+            return fail("stream data callback failed");
+        }
+    }
 }
 
 bool HttpClient::download(std::string_view url, const fs::path& dest,

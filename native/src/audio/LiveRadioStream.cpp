@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -1165,6 +1166,11 @@ bool readRawShoutcastTcp(std::string_view url, const std::atomic<bool>& stop,
                 ::WSACleanup();
                 return false;
             }
+            const size_t colon = target->find(':');
+            if (colon != std::string::npos && lower(std::string_view(*target).substr(0, colon)) == "https") {
+                ::WSACleanup();
+                return readShoutcastHttp(*target, stop, audio, title, error);
+            }
             current = *target;
             continue;
         }
@@ -1175,6 +1181,25 @@ bool readRawShoutcastTcp(std::string_view url, const std::atomic<bool>& stop,
     ::WSACleanup();
     if (!stop.load(std::memory_order_relaxed) && error) *error = "too many Shoutcast redirects";
     return stop.load(std::memory_order_relaxed);
+}
+
+bool readShoutcastHttp(std::string_view url, const std::atomic<bool>& stop,
+                       const IcyDemuxer::AudioCallback& audio,
+                       const IcyDemuxer::TitleCallback& title,
+                       std::string* error) {
+    std::unique_ptr<IcyDemuxer> demux;
+    const auto onHeaders = [&](const core::HttpStreamInfo& info) {
+        demux = std::make_unique<IcyDemuxer>(info.icyMetaInterval, audio, title);
+        return true;
+    };
+    const auto onChunk = [&](std::span<const uint8_t> bytes) {
+        if (!demux || stop.load(std::memory_order_relaxed)) return false;
+        demux->feed(bytes);
+        return !stop.load(std::memory_order_relaxed);
+    };
+    return core::HttpClient::get().stream(
+        url, {{"Icy-MetaData", "1"}}, onHeaders, onChunk,
+        [&] { return stop.load(std::memory_order_relaxed); }, error);
 }
 
 } // namespace ot::audio::radio
