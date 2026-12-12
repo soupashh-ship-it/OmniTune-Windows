@@ -50,6 +50,7 @@ struct LibraryHistoryRowState {
 };
 
 enum class LibrarySortMode { Recent, Track, Artist };
+enum class LibraryViewMode { List, Grid };
 
 struct LikedTrackRowState {
     std::string id;
@@ -197,6 +198,7 @@ struct ShellState {
     std::string activeSpotifyAccountId;
     std::string requestSpotifySwitchAccountId;
     LibrarySortMode librarySortMode = LibrarySortMode::Recent;
+    LibraryViewMode libraryViewMode = LibraryViewMode::List;
     bool searchFocused = false;
     bool commandPaletteOpen = false;
     CommandPaletteFocus commandPaletteFocus = CommandPaletteFocus::Query;

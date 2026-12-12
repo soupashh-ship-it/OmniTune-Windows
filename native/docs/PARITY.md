@@ -1082,11 +1082,24 @@ The Library sort control cycles Recent, Track A–Z, and Artist A–Z. Recent pr
 rows newest first; the alphabetical modes use stable case-insensitive ordering, with track title as the Artist A–Z
 tie-breaker. The control label follows the active mode. `ui_shell_test` checks the three orderings against a small
 history fixture and verifies the full cycle. The populated Recent route screenshot was captured and visually inspected;
-the control fits beside Playlists and Liked Songs. Grid/list view and saving the selected sort across launches remain open.
+the control fits beside Playlists and Liked Songs. Saving the selected sort across launches remains open.
 
 Library sort gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **34/34 PASS**; isolated
 `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **84.2–90.5 ms**, working set
 **51.1–51.3 MB**, private bytes **45.9–46.1 MB**, and EXE **6.14 MB**.
+
+### Slice 2 Library grid/list checkpoint
+
+The Library toolbar now switches between the existing single-column list and a three-column grid. Both modes use the
+active Recent, Track A–Z, or Artist A–Z ordering. The grid groups three history entries per spring-scroll row and
+supports Left/Right movement within a row plus Up/Down by one grid row; the existing list navigation remains one row
+per Up/Down. The grid uses accent monograms because the current history records do not retain artwork. Switching view
+resets scroll position. The selection is session-only and history rows still do not carry a playable local path.
+`ui_shell_test` covers the view toggle, grid-row keyboard movement, wheel scrolling, and reset when returning to List.
+
+Library grid/list gate: Release build succeeded; focused `ui_shell_test` and full CTest **34/34 PASS**; isolated
+`--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **86.6–98.6 ms**, working set
+**51.2–51.5 MB**, private bytes **46.0–46.2 MB**, and EXE **6.15 MB**.
 
 ### Slice 2 playlist cover editing checkpoint
 

@@ -389,7 +389,7 @@ void testKeyboardFocusScrollsSearchLibraryAndDownloads() {
     ot::ui::ShellState library;
     library.route = ot::ui::Route::Library;
     for (int i = 0; i < 24; ++i) library.libraryHistory.push_back({L"Track", L"Artist", L"Album"});
-    for (int i = 0; i < 12; ++i) EXPECT(key(library, ot::ui::ShellKey::Tab));
+    for (int i = 0; i < 13; ++i) EXPECT(key(library, ot::ui::ShellKey::Tab));
     for (int i = 0; i < 12; ++i) EXPECT(key(library, ot::ui::ShellKey::Down));
     EXPECT(library.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Library)].targetOffset > 0.0f);
     for (int i = 0; i < 60; ++i) ot::ui::advanceScrollAnimations(library, 1.0f / 60.0f);
@@ -548,6 +548,40 @@ void testLibraryRecentSortToggle() {
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Recent);
+}
+
+void testLibraryGridListAndDirectionalFocus() {
+    ot::ui::ShellState grid;
+    grid.route = ot::ui::Route::Library;
+    grid.libraryViewMode = ot::ui::LibraryViewMode::Grid;
+    for (int i = 0; i < 24; ++i)
+        grid.libraryHistory.push_back({L"Track " + std::to_wstring(i), L"Artist", L"Album"});
+
+    for (int i = 0; i < 13; ++i)
+        EXPECT(ot::ui::handleInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    EXPECT(ot::ui::handleInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
+    EXPECT_EQ(grid.keyboardFocusIndex, 13);
+    EXPECT(ot::ui::handleInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
+    EXPECT_EQ(grid.keyboardFocusIndex, 16);
+    EXPECT(ot::ui::handleInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Left}));
+    EXPECT_EQ(grid.keyboardFocusIndex, 15);
+    EXPECT(ot::ui::handleInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
+    EXPECT_EQ(grid.keyboardFocusIndex, 12);
+
+    ot::ui::ShellState toggle;
+    toggle.route = ot::ui::Route::Library;
+    toggle.libraryHistory = grid.libraryHistory;
+    EXPECT(toggle.libraryViewMode == ot::ui::LibraryViewMode::List);
+    EXPECT(ot::ui::handleInput(toggle,
+        {ot::ui::ShellInputKind::PointerUp, 682.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(toggle.libraryViewMode == ot::ui::LibraryViewMode::Grid);
+    EXPECT(ot::ui::handleInput(toggle,
+        {ot::ui::ShellInputKind::Wheel, 700.0f, 300.0f, 0, ot::ui::ShellKey::Other, false, -120}));
+    EXPECT(toggle.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Library)].targetOffset > 0.0f);
+    EXPECT(ot::ui::handleInput(toggle,
+        {ot::ui::ShellInputKind::PointerUp, 682.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(toggle.libraryViewMode == ot::ui::LibraryViewMode::List);
+    EXPECT_EQ(toggle.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Library)].targetOffset, 0.0f);
 }
 
 void testDownloadSettingsControls() {
@@ -1168,6 +1202,7 @@ int main() {
     testYouTubeSearchResultCanBeQueued();
     testShiftEnterQueuesFirstSearchResult();
     testLibraryRecentSortToggle();
+    testLibraryGridListAndDirectionalFocus();
     testDownloadSettingsControls();
     testDownloadsFolderSettingsControl();
     testThemeModeCycleControl();

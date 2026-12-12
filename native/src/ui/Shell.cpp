@@ -197,12 +197,32 @@ Rect librarySortButtonRect(const Rect& content) {
     return {content.right - 166.0f, content.top + 128.0f, content.right - 14.0f, content.top + 170.0f};
 }
 
+Rect libraryViewButtonRect(const Rect& content) {
+    return {content.right - 626.0f, content.top + 128.0f, content.right - 506.0f, content.top + 170.0f};
+}
+
 Rect libraryLikedButtonRect(const Rect& content) {
     return {content.right - 330.0f, content.top + 128.0f, content.right - 178.0f, content.top + 170.0f};
 }
 
 Rect libraryPlaylistsButtonRect(const Rect& content) {
     return {content.right - 494.0f, content.top + 128.0f, content.right - 342.0f, content.top + 170.0f};
+}
+
+Rect libraryTrackRect(const Rect& content, int itemIndex, float scrollOffset, LibraryViewMode viewMode) {
+    if (viewMode == LibraryViewMode::Grid) {
+        constexpr int columns = 3;
+        constexpr float gap = 12.0f;
+        constexpr float rowHeight = 132.0f;
+        const float tileWidth = (content.width() - gap * (columns - 1)) / columns;
+        const int row = itemIndex / columns;
+        const int column = itemIndex % columns;
+        const float left = content.left + column * (tileWidth + gap);
+        const float top = content.top + 190.0f + row * (rowHeight + gap) - scrollOffset;
+        return {left, top, left + tileWidth, top + rowHeight};
+    }
+    const float top = content.top + 190.0f + static_cast<float>(itemIndex) * 62.0f - scrollOffset;
+    return {content.left, top, content.right, top + 54.0f};
 }
 
 Rect likedSongsBackRect(const Rect& content) {
@@ -1016,9 +1036,15 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             break;
         case ScrollSurface::Library:
             metrics.viewport = {content.left, content.top + 190.0f, content.right, content.bottom};
-            metrics.rowHeight = 54.0f;
-            metrics.rowGap = 8.0f;
-            metrics.itemCount = static_cast<int>(state.libraryHistory.size());
+            if (state.libraryViewMode == LibraryViewMode::Grid) {
+                metrics.rowHeight = 132.0f;
+                metrics.rowGap = 12.0f;
+                metrics.itemCount = static_cast<int>((state.libraryHistory.size() + 2) / 3);
+            } else {
+                metrics.rowHeight = 54.0f;
+                metrics.rowGap = 8.0f;
+                metrics.itemCount = static_cast<int>(state.libraryHistory.size());
+            }
             break;
         case ScrollSurface::LikedSongs:
             metrics.viewport = {content.left, content.top + 136.0f, content.right, content.bottom};
@@ -1177,13 +1203,14 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             }
             break;
         case Route::Library:
+            targets.push_back({libraryViewButtonRect(content), FocusTargetKind::Button});
             targets.push_back({librarySortButtonRect(content), FocusTargetKind::Button});
             targets.push_back({libraryLikedButtonRect(content), FocusTargetKind::Button});
             for (int rowIndex = 0; rowIndex < static_cast<int>(state.libraryHistory.size()); ++rowIndex) {
-                const float top = content.top + 190.0f + static_cast<float>(rowIndex) * 62.0f -
-                                  state.scrolls[scrollIndex(ScrollSurface::Library)].offset;
-                targets.push_back({{content.left, top, content.right, top + 54.0f}, FocusTargetKind::LibraryTrack,
-                                   static_cast<std::size_t>(rowIndex)});
+                targets.push_back({libraryTrackRect(
+                                       content, rowIndex, state.scrolls[scrollIndex(ScrollSurface::Library)].offset,
+                                       state.libraryViewMode),
+                                   FocusTargetKind::LibraryTrack, static_cast<std::size_t>(rowIndex)});
             }
             targets.push_back({libraryPlaylistsButtonRect(content), FocusTargetKind::Button});
             break;
@@ -1328,7 +1355,10 @@ void revealFocusedScrollRow(ShellState& state, const FocusTarget& target) {
     }
     const ScrollMetrics metrics = scrollMetrics(state, surface);
     const float stride = metrics.rowHeight + metrics.rowGap;
-    const float rowTopInContent = static_cast<float>(target.index) * stride;
+    const std::size_t rowIndex = surface == ScrollSurface::Library && state.libraryViewMode == LibraryViewMode::Grid
+                                     ? target.index / 3
+                                     : target.index;
+    const float rowTopInContent = static_cast<float>(rowIndex) * stride;
     const auto& scroll = state.scrolls[scrollIndex(surface)];
     const float rowTop = metrics.viewport.top + rowTopInContent - scroll.targetOffset;
     const float rowBottom = rowTop + metrics.rowHeight;
@@ -1722,6 +1752,13 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
                {content.left, content.top + 84.0f, content.right, content.top + 112.0f}, 14.0f,
                s.theme.fgSecondary);
 
+    const Rect view = libraryViewButtonRect(content);
+    r.fillRect(view, s.theme.bgRaised, 8.0f);
+    r.strokeRect(view, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(s.libraryViewMode == LibraryViewMode::Grid ? L"View: Grid" : L"View: List",
+               {view.left + 4.0f, view.top + 10.0f, view.right - 4.0f, view.bottom - 7.0f}, 11.5f,
+               s.theme.fgSecondary, TextAlign::Center, true);
+
     const Rect playlists = libraryPlaylistsButtonRect(content);
     r.fillRect(playlists, s.theme.bgRaised, 8.0f);
     r.strokeRect(playlists, s.theme.hairlineDefault, 1.0f, 8.0f);
@@ -1761,20 +1798,45 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
     const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::Library)].offset;
     const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Library);
     r.pushClip(metrics.viewport);
-    for (int i = range.first; i < range.first + range.count; ++i) {
-        const float top = content.top + 190.0f + static_cast<float>(i) * 62.0f - scrollOffset;
-        const Rect row{content.left, top, content.right, top + 54.0f};
-        const auto& item = s.libraryHistory[order[static_cast<std::size_t>(i)]];
-        r.fillRect(row, s.theme.bgRaised, 9.0f);
-        const bool highlighted = item.track == s.libraryHighlightTrack;
-        r.strokeRect(row, highlighted ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
-                     highlighted ? 1.5f : 1.0f, 9.0f);
-        r.drawText(item.track, {row.left + 16.0f, row.top + 8.0f, row.right - 16.0f, row.top + 29.0f}, 13.0f,
-                   s.theme.fgPrimary, TextAlign::Left, true);
-        std::wstring byline = item.artist;
-        if (!item.album.empty()) byline += L"  |  " + item.album;
-        r.drawText(byline, {row.left + 16.0f, row.top + 31.0f, row.right - 16.0f, row.bottom - 7.0f}, 11.0f,
-                   s.theme.fgTertiary);
+    if (s.libraryViewMode == LibraryViewMode::Grid) {
+        constexpr int columns = 3;
+        for (int gridRow = range.first; gridRow < range.first + range.count; ++gridRow) {
+            for (int column = 0; column < columns; ++column) {
+                const int itemIndex = gridRow * columns + column;
+                if (itemIndex >= static_cast<int>(order.size())) break;
+                const auto& item = s.libraryHistory[order[static_cast<std::size_t>(itemIndex)]];
+                const Rect tile = libraryTrackRect(content, itemIndex, scrollOffset, s.libraryViewMode);
+                r.fillRect(tile, s.theme.bgRaised, 10.0f);
+                const bool highlighted = item.track == s.libraryHighlightTrack;
+                r.strokeRect(tile, highlighted ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
+                             highlighted ? 1.5f : 1.0f, 10.0f);
+                const Rect art{tile.left + 14.0f, tile.top + 14.0f, tile.left + 66.0f, tile.top + 66.0f};
+                r.fillRect(art, s.theme.accent.withAlpha(0.18f), 8.0f);
+                r.drawText(L"♪", {art.left + 4.0f, art.top + 8.0f, art.right - 4.0f, art.bottom - 8.0f},
+                           20.0f, s.theme.accent, TextAlign::Center, true);
+                r.drawText(item.track, {tile.left + 78.0f, tile.top + 15.0f, tile.right - 14.0f, tile.top + 42.0f},
+                           12.5f, s.theme.fgPrimary, TextAlign::Left, true);
+                r.drawText(item.artist, {tile.left + 78.0f, tile.top + 43.0f, tile.right - 14.0f, tile.top + 64.0f},
+                           10.5f, s.theme.fgTertiary);
+                r.drawText(item.album, {tile.left + 14.0f, tile.top + 84.0f, tile.right - 14.0f, tile.bottom - 12.0f},
+                           10.5f, s.theme.fgSecondary);
+            }
+        }
+    } else {
+        for (int i = range.first; i < range.first + range.count; ++i) {
+            const auto& item = s.libraryHistory[order[static_cast<std::size_t>(i)]];
+            const Rect row = libraryTrackRect(content, i, scrollOffset, s.libraryViewMode);
+            r.fillRect(row, s.theme.bgRaised, 9.0f);
+            const bool highlighted = item.track == s.libraryHighlightTrack;
+            r.strokeRect(row, highlighted ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
+                         highlighted ? 1.5f : 1.0f, 9.0f);
+            r.drawText(item.track, {row.left + 16.0f, row.top + 8.0f, row.right - 16.0f, row.top + 29.0f}, 13.0f,
+                       s.theme.fgPrimary, TextAlign::Left, true);
+            std::wstring byline = item.artist;
+            if (!item.album.empty()) byline += L"  |  " + item.album;
+            r.drawText(byline, {row.left + 16.0f, row.top + 31.0f, row.right - 16.0f, row.bottom - 7.0f}, 11.0f,
+                       s.theme.fgTertiary);
+        }
     }
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::Library);
@@ -2973,7 +3035,9 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     return true;
                 }
                 if (target.kind == FocusTargetKind::LibraryTrack &&
-                    (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
+                    (input.key == ShellKey::Up || input.key == ShellKey::Down ||
+                     (state.libraryViewMode == LibraryViewMode::Grid &&
+                      (input.key == ShellKey::Left || input.key == ShellKey::Right)))) {
                     if (input.key == ShellKey::Up && target.index == 0) {
                         const Rect sortBounds = librarySortButtonRect(shellContentRect(state));
                         const auto sortButton = std::find_if(targets.begin(), targets.end(), [&](const FocusTarget& item) {
@@ -2984,7 +3048,15 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                             applyKeyboardFocus(state, targets, static_cast<int>(sortButton - targets.begin()));
                         return true;
                     }
-                    const int desired = static_cast<int>(target.index) + (input.key == ShellKey::Up ? -1 : 1);
+                    int delta = input.key == ShellKey::Up ? -1 : 1;
+                    if (state.libraryViewMode == LibraryViewMode::Grid) {
+                        if (input.key == ShellKey::Up) delta = -3;
+                        else if (input.key == ShellKey::Down) delta = 3;
+                        else if (input.key == ShellKey::Left) delta = target.index % 3 > 0 ? -1 : 0;
+                        else if (input.key == ShellKey::Right)
+                            delta = target.index % 3 < 2 && target.index + 1 < state.libraryHistory.size() ? 1 : 0;
+                    }
+                    const int desired = static_cast<int>(target.index) + delta;
                     const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
                         return item.kind == FocusTargetKind::LibraryTrack && static_cast<int>(item.index) == desired;
                     });
@@ -3125,6 +3197,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 } else if (input.key == ShellKey::Enter &&
                            (target.kind == FocusTargetKind::Button || target.kind == FocusTargetKind::SearchResult ||
                             target.kind == FocusTargetKind::DownloadAction || target.kind == FocusTargetKind::LikedTrack ||
+                            target.kind == FocusTargetKind::LibraryTrack ||
                             target.kind == FocusTargetKind::PlaylistRow ||
                             target.kind == FocusTargetKind::PlaylistTrackRow ||
                             target.kind == FocusTargetKind::LyricsLine || target.kind == FocusTargetKind::ThemePreset ||
@@ -3608,6 +3681,12 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
     if (state.route == Route::Library) {
+        if (libraryViewButtonRect(content).contains(input.x, input.y)) {
+            state.libraryViewMode = state.libraryViewMode == LibraryViewMode::List ? LibraryViewMode::Grid
+                                                                                     : LibraryViewMode::List;
+            state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
+            return true;
+        }
         if (libraryPlaylistsButtonRect(content).contains(input.x, input.y)) {
             state.route = Route::Playlists;
             state.selectedPlaylistId.clear();
@@ -3627,6 +3706,29 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 case LibrarySortMode::Artist: state.librarySortMode = LibrarySortMode::Recent; break;
             }
             return true;
+        }
+        const VisibleRows range = visibleRows(state, ScrollSurface::Library);
+        const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::Library)].offset;
+        const std::vector<std::size_t> order = libraryHistoryOrder(state);
+        if (state.libraryViewMode == LibraryViewMode::Grid) {
+            for (int gridRow = range.first; gridRow < range.first + range.count; ++gridRow) {
+                for (int column = 0; column < 3; ++column) {
+                    const int itemIndex = gridRow * 3 + column;
+                    if (itemIndex >= static_cast<int>(order.size())) break;
+                    if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode)
+                             .contains(input.x, input.y)) continue;
+                    state.libraryHighlightTrack =
+                        state.libraryHistory[order[static_cast<std::size_t>(itemIndex)]].track;
+                    return true;
+                }
+            }
+        } else {
+            for (int row = range.first; row < range.first + range.count; ++row) {
+                if (!libraryTrackRect(content, row, scrollOffset, state.libraryViewMode).contains(input.x, input.y))
+                    continue;
+                state.libraryHighlightTrack = state.libraryHistory[order[static_cast<std::size_t>(row)]].track;
+                return true;
+            }
         }
     }
     if (state.route == Route::LikedSongs) {

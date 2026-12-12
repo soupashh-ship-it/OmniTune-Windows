@@ -155,6 +155,12 @@
       "status": "implemented"
     },
     {
+      "ctest": "ui_shell_test (Library Grid mode)",
+      "asserts": "Library switches between List and three-column Grid modes; grid scrolling treats each three-track row as one spring surface row; Left/Right and Up/Down move keyboard focus by column and grid row; switching back to List resets the scroll offset",
+      "phase": "2",
+      "status": "implemented"
+    },
+    {
       "ctest": "ui_shell_test (CoverBackdrop)",
       "asserts": "48-point Lissajous samples remain inside the target bounds, use bounded radii and 1.2-2.4% alpha, and move at later timestamps",
       "phase": "2",
