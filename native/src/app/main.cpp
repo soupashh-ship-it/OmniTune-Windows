@@ -391,6 +391,7 @@ struct LaunchOptions {
 };
 
 constexpr UINT_PTR kDownloadRefreshTimer = 0xD04;
+constexpr UINT_PTR kSearchShimmerTimer = 0xD05;
 
 std::wstring queueStatusName(ot::audio::downloads::DownloadQueueStatus status) {
     using ot::audio::downloads::DownloadQueueStatus;
@@ -670,6 +671,18 @@ int runApp(const LaunchOptions& options) {
     }
     window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
     bool mouseLeaveTracking = false;
+    bool searchShimmerTimerActive = false;
+    const auto syncSearchShimmerTimer = [&] {
+        const bool shouldRun = downloadQueue && state.route == ot::ui::Route::Search && state.searchInProgress;
+        if (shouldRun == searchShimmerTimerActive) return;
+        if (shouldRun) {
+            state.animationTimeMs = ::GetTickCount64();
+            searchShimmerTimerActive = ::SetTimer(window.hwnd(), kSearchShimmerTimer, 83, nullptr) != 0;
+        } else {
+            ::KillTimer(window.hwnd(), kSearchShimmerTimer);
+            searchShimmerTimerActive = false;
+        }
+    };
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
         if (message == ot::app::kSpotifyAuthFinishedMessage) {
             std::unique_ptr<SpotifyAuthCompletion> completion(reinterpret_cast<SpotifyAuthCompletion*>(lparam));
@@ -703,6 +716,10 @@ int runApp(const LaunchOptions& options) {
             applyTheme();
             return true;
         }
+        if (message == WM_TIMER && wparam == kSearchShimmerTimer) {
+            state.animationTimeMs = ::GetTickCount64();
+            return true;
+        }
         if (message == WM_TIMER && wparam == kDownloadRefreshTimer && downloadQueue) {
             const int64_t nowMs = ot::core::nowUnixMs();
             settings.flushIfDirty(nowMs);
@@ -710,6 +727,7 @@ int runApp(const LaunchOptions& options) {
             changed = refreshDownloadRows(state, *downloadQueue) || changed;
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch) || changed;
             if (playback) changed = refreshPlaybackState(state, *playback) || changed;
+            syncSearchShimmerTimer();
             return changed;
         }
 
@@ -739,6 +757,7 @@ int runApp(const LaunchOptions& options) {
                     if (catalogSearch) catalogSearch->setQuery(ot::core::toUtf8(state.query));
                 }
             }
+            syncSearchShimmerTimer();
             return true;
         }
 
@@ -972,12 +991,14 @@ int runApp(const LaunchOptions& options) {
             handled = true;
         }
         if (downloadQueue) handled = refreshDownloadRows(state, *downloadQueue) || handled;
+        syncSearchShimmerTimer();
         return handled;
     });
     if (downloadQueue) {
         refreshDownloadRows(state, *downloadQueue);
         if (catalogSearch) refreshSearchResults(state, *catalogSearch);
         ::SetTimer(window.hwnd(), kDownloadRefreshTimer, 200, nullptr);
+        syncSearchShimmerTimer();
     }
     window.show();
 
@@ -1007,6 +1028,7 @@ int runApp(const LaunchOptions& options) {
     }
 
     const int exitCode = window.run();
+    ::KillTimer(window.hwnd(), kSearchShimmerTimer);
     if (downloadQueue) ::KillTimer(window.hwnd(), kDownloadRefreshTimer);
     settings.flushIfDirty(ot::core::nowUnixMs() + 500);
     return exitCode;

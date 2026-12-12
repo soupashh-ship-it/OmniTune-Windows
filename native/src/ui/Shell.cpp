@@ -597,8 +597,22 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
                s.query.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
 
     if (s.searchInProgress) {
-        r.drawText(L"Searching YouTube...", {content.left, content.top + 198.0f, content.right, content.top + 224.0f},
-                   12.5f, s.theme.fgTertiary);
+        const float phase = searchShimmerPhase(s.animationTimeMs);
+        for (int i = 0; i < 3; ++i) {
+            const Rect row = searchResultRowRect(content, i);
+            r.fillRect(row, s.theme.bgRaised, 10.0f);
+            r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 10.0f);
+            const Rect title{row.left + 16.0f, row.top + 11.0f, row.right - 156.0f - i * 22.0f, row.top + 22.0f};
+            const Rect byline{row.left + 16.0f, row.top + 34.0f, row.left + 220.0f + i * 28.0f, row.top + 42.0f};
+            r.fillRect(title, s.theme.skeletonBase, 4.0f);
+            r.fillRect(byline, s.theme.skeletonBase, 4.0f);
+            r.fillRect(searchResultQueueRect(row), s.theme.skeletonBase, 7.0f);
+
+            const float sweepX = row.left - 56.0f + phase * (row.width() + 112.0f);
+            const Rect shimmer{(std::max)(row.left + 1.0f, sweepX - 26.0f), row.top + 1.0f,
+                               (std::min)(row.right - 1.0f, sweepX + 26.0f), row.bottom - 1.0f};
+            if (shimmer.left < shimmer.right) r.fillRect(shimmer, s.theme.skeletonShine, 9.0f);
+        }
         return;
     }
     if (!s.searchError.empty()) {
@@ -1131,6 +1145,11 @@ bool expireToasts(ShellState& state, int64_t nowMs) {
     const auto previousSize = state.toasts.size();
     std::erase_if(state.toasts, [nowMs](const ToastState& toast) { return toast.expiresAtMs <= nowMs; });
     return state.toasts.size() != previousSize;
+}
+
+float searchShimmerPhase(uint64_t timeMs) {
+    constexpr uint64_t kSweepPeriodMs = 1'500;
+    return static_cast<float>(timeMs % kSweepPeriodMs) / static_cast<float>(kSweepPeriodMs);
 }
 
 bool handleInput(ShellState& state, const ShellInput& input) {

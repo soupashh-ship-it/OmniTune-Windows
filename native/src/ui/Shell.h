@@ -165,6 +165,7 @@ struct ShellState {
     int windowHeight = 800;
     int commandPaletteSelection = 0;
     uint64_t nextToastId = 1;
+    uint64_t animationTimeMs = 0;
 };
 
 enum class ShellInputKind { PointerUp, PointerMove, PointerLeave, Character, Key };
@@ -184,6 +185,7 @@ std::string_view routeName(Route route);
 bool handleInput(ShellState& state, const ShellInput& input);
 void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs = 3'500);
 bool expireToasts(ShellState& state, int64_t nowMs);
+float searchShimmerPhase(uint64_t timeMs);
 
 void paint(ot::gfx::Renderer& renderer, const ShellState& state);
 

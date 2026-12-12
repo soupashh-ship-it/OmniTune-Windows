@@ -407,6 +407,19 @@ Slice 2Q gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; fu
 inspected; three `--perf` runs measured HWND **83.3–97.2 ms**, working set **48.2–48.3 MB**, private bytes
 **43.3–43.6 MB**, and EXE **5.72 MB**.
 
+### Slice 2R (Search shimmer skeletons)
+
+While catalog Search is loading, the route paints three result-row skeletons with the theme's skeleton base and shine
+tokens. A 1.5-second sweep advances on an 83 ms Win32 timer while Search remains active and loading; the timer stops
+when results arrive, an error replaces the loading state, the route changes, or the app exits. `ui_shell_test` checks
+the normalized shimmer phase at 0, 750, 1,500, and 2,250 ms. The seven-route screenshot pass showed Search idle; an
+active network-loading shimmer was not captured in the live window.
+
+Slice 2R gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **26/26 PASS**; isolated
+`--test-stream` exited 0; parity **84/84 PASS**; screenshots for all seven routes rendered and visually inspected
+(Search idle); three `--perf` runs measured HWND **85.9–88.4 ms**, working set **46.1–46.2 MB**, private bytes
+**43.1–43.5 MB**, and EXE **5.72 MB**.
+
 ## Slice 1 (audio & DSP) progress
 
 Ported from ShadeTube 0.14.5 `src/audio` (namespaces adapted to `ot::audio`) and covered by `dsp_audio_test`:

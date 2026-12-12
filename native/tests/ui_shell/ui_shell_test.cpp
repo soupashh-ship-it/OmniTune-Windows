@@ -417,6 +417,13 @@ void testToastHostBoundsAndExpiration() {
     EXPECT_EQ(state.toasts[0].message, std::wstring(L"Fourth"));
 }
 
+void testSearchShimmerPhaseLoops() {
+    EXPECT_EQ(ot::ui::searchShimmerPhase(0), 0.0f);
+    EXPECT_EQ(ot::ui::searchShimmerPhase(750), 0.5f);
+    EXPECT_EQ(ot::ui::searchShimmerPhase(1'500), 0.0f);
+    EXPECT_EQ(ot::ui::searchShimmerPhase(2'250), 0.5f);
+}
+
 } // namespace
 
 int main() {
@@ -440,5 +447,6 @@ int main() {
     testNowPlayingAndPlayerBarControls();
     testWaveSeekBarHoverAndKeyboard();
     testToastHostBoundsAndExpiration();
+    testSearchShimmerPhaseLoops();
     return ottest::report("ui_shell_test");
 }
