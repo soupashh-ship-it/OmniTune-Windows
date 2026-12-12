@@ -191,6 +191,12 @@
       "status": "implemented"
     },
     {
+      "ctest": "lyrics_sync_test",
+      "asserts": "manual timestamps respect adjacent anchors; missing line times interpolate between anchors; LCS alignment carries timestamps through edited text and fills bounded gaps; three-step Timestamp/Interpolate/Preview navigation and 200-entry undo work",
+      "phase": "3",
+      "status": "implemented"
+    },
+    {
       "ctest": "smartorder_test",
       "asserts": "the four-track v0.2.1 harmonic-order fixture returns a four-item permutation with no loss or duplicate and does not increase total transition cost",
       "phase": "3",

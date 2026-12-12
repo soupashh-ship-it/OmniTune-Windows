@@ -76,7 +76,7 @@ phases.
 | `tempo_test` | onset-grid BPM estimate, Media Foundation mono PCM analysis, `bpm.json` upsert/cancel | 1B |
 | `automix_test`, `radio_test`, `transcoder_test` | beat-grid transitions, live stream formats, MP3/SponsorBlock output and settings-driven download jobs | 1B |
 | `theme_tokens_test`, `embedded_assets_test` | theme contrast, embedded SVGs | 2 |
-| `lyrics_lang_test`, `analytics_import_test`, `smartorder_test`, `video_align_test` | language detect, Last.fm text import, harmonic ordering, sync math | 3 |
+| `lyrics_lang_test`, `lyrics_sync_test`, `analytics_import_test`, `smartorder_test`, `video_align_test` | language detect, lyric timing editor, Last.fm text import, harmonic ordering, sync math | 3 |
 
 ## 7. Module ownership
 
@@ -850,7 +850,7 @@ Ukrainian, Russian, Korean, Spanish language recognition, explicit-language prio
 output, and non-empty Hangul output.
 
 This checkpoint is a library and CTest port; the lyrics window, romanization cache, Japanese kanji analysis, lyric
-providers, karaoke sweep, and Sync Studio remain unimplemented. No live lyrics window or network provider was exercised.
+providers, karaoke sweep, and Sync Studio UI remain unimplemented. No live lyrics window or network provider was exercised.
 
 Lyrics language gate: Release build succeeded; full CTest **28/28 PASS**; isolated `--test-stream` exited 0; parity
 **84/84 PASS**; three `--perf` runs measured HWND **95.0–104.5 ms**, working set **49.2–49.4 MB**, private bytes
@@ -872,6 +872,21 @@ network imports or an interactive analytics page.
 Analytics text-import gate: Release build succeeded; full CTest **31/31 PASS**; isolated `--test-stream` exited 0;
 parity **84/84 PASS**; three `--perf` runs measured HWND **90.9–101.1 ms**, working set **49.2–49.4 MB**, private
 bytes **46.0–46.1 MB**, and EXE **5.82 MB**.
+
+### Slice 3 lyrics Sync Studio model checkpoint
+
+`SyncEditor` provides the editing core for the planned three-stage Sync Studio: manual timestamp entry with adjacent
+anchor checks, linear timestamp interpolation, and Timestamp/Interpolate/Preview step navigation. Text replacement
+uses a bounded 2,048-line LCS alignment to retain timestamps on matching lines and interpolate gaps between retained
+anchors. The undo stack keeps the most recent 200 edits. `lyrics_sync_test` covers timestamp bounds, interpolation,
+edit alignment, step navigation, and undo eviction.
+
+This checkpoint is a model only. The native Sync Studio window, preview playback, Japanese Kanji analyzer, lyrics
+providers, and karaoke renderer remain unimplemented.
+
+Lyrics Sync model gate: Release build succeeded; full CTest **32/32 PASS**; isolated `--test-stream` exited 0;
+parity **84/84 PASS**; three `--perf` runs measured HWND **105.2–111.8 ms**, working set **51.4–51.7 MB**, private
+bytes **46.6–46.8 MB**, and EXE **5.82 MB**.
 
 ### Slice 3 video sync math checkpoint
 
