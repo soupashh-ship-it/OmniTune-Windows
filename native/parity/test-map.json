@@ -120,7 +120,7 @@
     },
     {
       "ctest": "podcasts_test",
-      "asserts": "podcasts/podcasts.json loads case-insensitive v0.2.1 state keys, preserves unknown root/show/episode fields, hydrates progress and existing downloads, persists episode progress/completion and total/per-show SavedTimeMs, merges feed refreshes without dropping show overrides, writes a UTF-8 BOM, migrates legacy subscriptions.json lists, and backs up corrupt state before starting empty",
+      "asserts": "podcasts/podcasts.json loads case-insensitive v0.2.1 state keys, preserves unknown root/show/episode fields, hydrates progress and existing downloads, persists episode progress/completion and total/per-show SavedTimeMs, merges feed refreshes without dropping show overrides, writes a UTF-8 BOM, migrates legacy subscriptions.json lists, and backs up corrupt state before starting empty; bounded Podcasting 2.0 chapter JSON parsing filters invalid/Toc-excluded rows and unsafe URLs, rounds times, sorts and deduplicates chapters, fills end times, drops a full-episode marker, and parses RSS/chapter durations",
       "phase": "3",
       "status": "implemented"
     },

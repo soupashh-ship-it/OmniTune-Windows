@@ -1,4 +1,5 @@
 #include "core/PodcastStore.h"
+#include "core/PodcastChapters.h"
 #include "core/Util.h"
 #include "TestHarness.h"
 
@@ -12,6 +13,10 @@
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
 using ot::core::PodcastStore;
+using ot::core::finishPodcastChapters;
+using ot::core::parsePodcastChapterTimeMs;
+using ot::core::parsePodcastChaptersJson;
+using ot::core::parsePodcastDurationMs;
 
 namespace {
 
@@ -184,10 +189,59 @@ void testLegacyListAndCorruptRecovery() {
     EXPECT(!ec);
 }
 
+void testPodcastChapterJsonAndTiming() {
+    const auto parsed = parsePodcastChaptersJson(R"json({
+      "Version":"1.2.0",
+      "Chapters":[
+        null,
+        {"startTime":95.5,"endTime":130.25,"title":"Main topic","img":"https://cdn.example.test/art.jpg","url":"https://example.test/topic"},
+        {"startTime":0,"title":"Opening","url":"javascript:alert(1)"},
+        {"startTime":40,"title":"Excluded","toc":false},
+        {"startTime":95.5,"title":"Duplicate"},
+        {"startTime":-1,"title":"Invalid"},
+        {"startTime":"10","title":"Not numeric"}
+      ]
+    })json");
+    EXPECT_EQ(parsed.size(), static_cast<std::size_t>(3));
+    if (parsed.size() == 3) {
+        EXPECT_EQ(parsed[0].at("startMs").get<int64_t>(), 95500);
+        EXPECT_EQ(parsed[0].at("title").get<std::string>(), std::string("Main topic"));
+        EXPECT_EQ(parsed[0].at("imageUrl").get<std::string>(), std::string("https://cdn.example.test/art.jpg"));
+        EXPECT_EQ(parsed[0].at("url").get<std::string>(), std::string("https://example.test/topic"));
+        EXPECT_EQ(parsed[1].at("startMs").get<int64_t>(), 0);
+        EXPECT(parsed[1].at("url").is_null());
+    }
+    auto chapters = parsed;
+    finishPodcastChapters(chapters, 200000);
+    EXPECT_EQ(chapters.size(), static_cast<std::size_t>(2));
+    if (chapters.size() == 2) {
+        EXPECT_EQ(chapters[0].at("startMs").get<int64_t>(), 0);
+        EXPECT_EQ(chapters[0].at("endMs").get<int64_t>(), 95500);
+        EXPECT_EQ(chapters[1].at("startMs").get<int64_t>(), 95500);
+        EXPECT_EQ(chapters[1].at("endMs").get<int64_t>(), 130250);
+    }
+
+    auto oneChapter = parsePodcastChaptersJson(R"json({"chapters":[{"startTime":0,"title":"Entire episode"}]})json");
+    finishPodcastChapters(oneChapter, 300000);
+    EXPECT(oneChapter.empty());
+    auto shortChapter = parsePodcastChaptersJson(R"json({"chapters":[{"startTime":30,"title":"Segment"}]})json");
+    finishPodcastChapters(shortChapter, 300000);
+    EXPECT_EQ(shortChapter.size(), static_cast<std::size_t>(1));
+    if (!shortChapter.empty()) EXPECT_EQ(shortChapter[0].at("endMs").get<int64_t>(), 300000);
+
+    EXPECT(parsePodcastChaptersJson("{broken").empty());
+    EXPECT(parsePodcastChaptersJson(std::string(1'048'577, ' ')).empty());
+    EXPECT_EQ(parsePodcastDurationMs("125.75"), 125750);
+    EXPECT_EQ(parsePodcastDurationMs("01:02:03"), 3'723'000);
+    EXPECT_EQ(parsePodcastChapterTimeMs("00:01:35.500"), 95'500);
+    EXPECT_EQ(parsePodcastChapterTimeMs("invalid"), 0);
+}
+
 } // namespace
 
 int main() {
     testStateProgressDownloadsAndSavedTime();
     testLegacyListAndCorruptRecovery();
+    testPodcastChapterJsonAndTiming();
     return ottest::report("podcasts_test");
 }

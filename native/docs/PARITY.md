@@ -1159,3 +1159,17 @@ Feed fetching, audio downloads, chapter presentation, and the podcast UI are not
 Podcast persistence gate: Release build succeeded; focused `podcasts_test` passed; full CTest **35/35 PASS**;
 isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **102.8–109.2 ms**,
 working set **51.3 MB**, private bytes **46.0–46.2 MB**, and EXE **6.16 MB**.
+
+### Slice 3 podcast chapter metadata checkpoint
+
+`PodcastChapters` parses bounded Podcasting 2.0 chapter JSON (up to 1 MiB and 1,000 accepted entries), ignores
+malformed rows and `toc:false`, converts numeric second offsets to milliseconds, and keeps only HTTP(S) image and
+chapter links. Normalization sorts by start time, removes duplicate starts, fills missing end times from the next
+chapter or episode duration, and drops a lone chapter that describes the whole episode. RSS duration and chapter
+time helpers cover decimal seconds and colon-separated forms. `podcasts_test` covers filtering, URL handling,
+rounding, normalization and limits. Local ID3/MP4 chapter extraction, feed fetching and podcast UI/data binding remain
+open; the parser is currently an offline core helper.
+
+Podcast chapter metadata gate: Release build succeeded; focused `podcasts_test` **1/1 PASS**; full CTest
+**35/35 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
+**99.3–115.2 ms**, working set **49.1–49.4 MB**, private bytes **45.6–46.2 MB**, and EXE **6.16 MB**.
