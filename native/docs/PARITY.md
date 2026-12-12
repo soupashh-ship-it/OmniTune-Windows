@@ -433,6 +433,21 @@ Slice 2S gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; fu
 `--perf` runs measured HWND **91.5–94.6 ms**, working set **48.4–49.0 MB**, private bytes **43.7–44.1 MB**, and EXE
 **5.72 MB**.
 
+### Slice 2T (Shell keyboard focus)
+
+Tab and Shift+Tab move through the sidebar, visible controls on the active route, and playback controls when
+available; traversal wraps. Enter activates focused buttons, and Tab can focus the Search and Downloads text fields.
+Up/Down moves within Search results and actionable Downloads rows. The volume slider changes in 5% steps; the EQ
+bands form a two-row focus grid, with Shift+arrows changing the focused band by 0.5 dB and Home/End or PageUp/PageDown
+providing larger bounded changes. Focused controls receive an accent ring. `ui_shell_test` covers route activation,
+wrapping, text entry, Search and Downloads row movement, volume adjustment, and EQ grid/gain input. The seven static
+route screenshots were rendered and inspected; they do not show keyboard focus rings.
+
+Slice 2T gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **26/26 PASS**; isolated
+`--test-stream` exited 0; parity **84/84 PASS**; all seven route screenshots rendered and visually inspected; three
+`--perf` runs measured HWND **90.9–104.3 ms**, working set **48.5–49.0 MB**, private bytes **43.6–43.8 MB**, and EXE
+**5.73 MB**.
+
 ## Slice 1 (audio & DSP) progress
 
 Ported from ShadeTube 0.14.5 `src/audio` (namespaces adapted to `ot::audio`) and covered by `dsp_audio_test`:

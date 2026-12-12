@@ -393,6 +393,8 @@ void choosePaletteEntry(ShellState& state, const CommandPaletteEntry& entry) {
     state.commandPaletteQuery.clear();
     state.commandPaletteSelection = 0;
     state.commandPaletteFocus = CommandPaletteFocus::Query;
+    state.keyboardFocusActive = false;
+    state.keyboardFocusIndex = -1;
 }
 
 Rect commandPalettePanelRect(int windowWidth, int windowHeight) {
@@ -461,6 +463,126 @@ Rect playerBarSeekRect(const ShellState& state) {
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float centerX = (kSidebarWidth + static_cast<float>(state.windowWidth)) * 0.5f;
     return {centerX - 170.0f, top + 62.0f, centerX + 170.0f, top + 79.0f};
+}
+
+Rect playerBarToggleRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float centerX = (kSidebarWidth + static_cast<float>(state.windowWidth)) * 0.5f;
+    return {centerX - 22.0f, top + 26.0f, centerX + 22.0f, top + 60.0f};
+}
+
+enum class FocusTargetKind {
+    Button,
+    SearchInput,
+    DownloadInput,
+    VolumeSlider,
+    EqPreamp,
+    EqBand,
+    NowPlayingSeek,
+    PlayerSeek,
+    SearchResult,
+    DownloadAction
+};
+
+struct FocusTarget {
+    Rect bounds;
+    FocusTargetKind kind = FocusTargetKind::Button;
+    std::size_t index = 0;
+};
+
+Rect shellContentRect(const ShellState& state) {
+    return {kContentLeft, kTitleBarHeight + 8.0f, static_cast<float>(state.windowWidth) - 32.0f,
+            static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
+}
+
+std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
+    std::vector<FocusTarget> targets;
+    targets.reserve(32 + state.searchResults.size() + state.downloads.size());
+    const float navTop = kTitleBarHeight + 26.0f;
+    for (std::size_t i = 0; i < kNav.size(); ++i) {
+        const float top = navTop + static_cast<float>(i) * 46.0f;
+        targets.push_back({{14.0f, top, kSidebarWidth - 14.0f, top + 40.0f}, FocusTargetKind::Button});
+    }
+
+    const Rect content = shellContentRect(state);
+    switch (state.route) {
+        case Route::Search:
+            targets.push_back({searchBoxRect(content), FocusTargetKind::SearchInput});
+            for (int i = 0; i < visibleSearchResultCount(content, state); ++i)
+                targets.push_back({searchResultQueueRect(searchResultRowRect(content, i)), FocusTargetKind::SearchResult,
+                                   static_cast<std::size_t>(i)});
+            break;
+        case Route::Library:
+            targets.push_back({librarySortButtonRect(content), FocusTargetKind::Button});
+            break;
+        case Route::Downloads: {
+            targets.push_back({youtubeUrlRect(content), FocusTargetKind::DownloadInput});
+            targets.push_back({queueVideoButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({addDownloadButtonRect(content), FocusTargetKind::Button});
+            const int visible = visibleDownloadCount(content, state);
+            const std::size_t first = state.downloads.size() - static_cast<std::size_t>(visible);
+            for (int i = 0; i < visible; ++i) {
+                const auto& row = state.downloads[first + static_cast<std::size_t>(i)];
+                if (row.canCancel || row.canPlay)
+                    targets.push_back({downloadActionRect(downloadRowRect(content, i)), FocusTargetKind::DownloadAction,
+                                       first + static_cast<std::size_t>(i)});
+            }
+            break;
+        }
+        case Route::Settings:
+            targets.push_back({settingsSpotifyButtonRect(content), FocusTargetKind::Button});
+            if (state.spotifyAccounts.size() > 1)
+                targets.push_back({settingsSpotifySwitchButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({settingsThemeButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({settingsEqualizerButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({settingsDownloadsDirectoryButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({settingsOutputDeviceButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({settingsVolumeSliderRect(content), FocusTargetKind::VolumeSlider});
+            targets.push_back({settingsExclusiveButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({settingsBitrateButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({settingsSponsorButtonRect(content), FocusTargetKind::Button});
+            break;
+        case Route::NowPlaying:
+            if (state.playbackActive) {
+                targets.push_back({nowPlayingToggleRect(content), FocusTargetKind::Button});
+                targets.push_back({nowPlayingStopRect(content), FocusTargetKind::Button});
+            }
+            if (state.playbackActive && state.playbackDurationMs > 0)
+                targets.push_back({nowPlayingSeekRect(content), FocusTargetKind::NowPlayingSeek});
+            break;
+        case Route::Equalizer:
+            targets.push_back({settingsEqualizerButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({equalizerEnabledButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({equalizerPreampSliderRect(content), FocusTargetKind::EqPreamp});
+            for (std::size_t i = 0; i < state.eqGainsDb.size(); ++i)
+                targets.push_back({equalizerBandSliderRect(content, i), FocusTargetKind::EqBand, i});
+            break;
+        case Route::Home:
+            break;
+    }
+    if (state.playbackActive) targets.push_back({playerBarToggleRect(state), FocusTargetKind::Button});
+    if (state.playbackActive && state.playbackDurationMs > 0)
+        targets.push_back({playerBarSeekRect(state), FocusTargetKind::PlayerSeek});
+    return targets;
+}
+
+void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targets, int index) {
+    if (index < 0 || index >= static_cast<int>(targets.size())) {
+        state.keyboardFocusActive = false;
+        state.keyboardFocusIndex = -1;
+        state.searchFocused = false;
+        state.youtubeUrlFocused = false;
+        return;
+    }
+    state.keyboardFocusActive = true;
+    state.keyboardFocusIndex = index;
+    const FocusTargetKind kind = targets[static_cast<std::size_t>(index)].kind;
+    state.searchFocused = kind == FocusTargetKind::SearchInput;
+    state.youtubeUrlFocused = kind == FocusTargetKind::DownloadInput;
+    if (kind != FocusTargetKind::NowPlayingSeek && kind != FocusTargetKind::PlayerSeek) {
+        state.seekFocused = false;
+        state.seekFocusedInPlayerBar = false;
+    }
 }
 
 std::wstring formatPlaybackTime(int64_t milliseconds) {
@@ -1114,6 +1236,15 @@ void paintToastHost(ot::gfx::Renderer& r, const ShellState& s) {
     }
 }
 
+void paintKeyboardFocusRing(ot::gfx::Renderer& r, const ShellState& s) {
+    if (!s.keyboardFocusActive || s.commandPaletteOpen) return;
+    const auto targets = keyboardFocusTargets(s);
+    if (s.keyboardFocusIndex < 0 || s.keyboardFocusIndex >= static_cast<int>(targets.size())) return;
+    const Rect bounds = targets[static_cast<std::size_t>(s.keyboardFocusIndex)].bounds;
+    const Rect ring{bounds.left - 2.0f, bounds.top - 2.0f, bounds.right + 2.0f, bounds.bottom + 2.0f};
+    r.strokeRect(ring, s.theme.accent, 2.0f, 10.0f);
+}
+
 } // namespace
 
 Route routeFromName(std::string_view name, bool* recognized) {
@@ -1250,12 +1381,167 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 }
             }
         }
+        if (input.key == ShellKey::Tab) {
+            state.seekFocused = false;
+            state.seekFocusedInPlayerBar = false;
+            const auto targets = keyboardFocusTargets(state);
+            if (targets.empty()) {
+                applyKeyboardFocus(state, targets, -1);
+                return false;
+            }
+            const int last = static_cast<int>(targets.size()) - 1;
+            int next = input.shiftPressed ? last : 0;
+            if (state.keyboardFocusActive) {
+                const int current = std::clamp(state.keyboardFocusIndex, 0, last);
+                next = (current + (input.shiftPressed ? last : 1)) % static_cast<int>(targets.size());
+            }
+            applyKeyboardFocus(state, targets, next);
+            return true;
+        }
+        if (state.keyboardFocusActive && input.key == ShellKey::Escape) {
+            applyKeyboardFocus(state, {}, -1);
+            return true;
+        }
+        if (state.keyboardFocusActive) {
+            const auto targets = keyboardFocusTargets(state);
+            if (state.keyboardFocusIndex >= 0 && state.keyboardFocusIndex < static_cast<int>(targets.size())) {
+                const FocusTarget target = targets[static_cast<std::size_t>(state.keyboardFocusIndex)];
+                const bool positive = input.key == ShellKey::Right || input.key == ShellKey::Up;
+                const bool negative = input.key == ShellKey::Left || input.key == ShellKey::Down;
+                if (target.kind == FocusTargetKind::SearchInput && input.key == ShellKey::Down) {
+                    const auto firstResult = std::find_if(targets.begin(), targets.end(), [](const FocusTarget& item) {
+                        return item.kind == FocusTargetKind::SearchResult;
+                    });
+                    if (firstResult != targets.end()) {
+                        applyKeyboardFocus(state, targets, static_cast<int>(firstResult - targets.begin()));
+                        return true;
+                    }
+                }
+                if (target.kind == FocusTargetKind::SearchResult &&
+                    (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
+                    const int desired = static_cast<int>(target.index) + (input.key == ShellKey::Up ? -1 : 1);
+                    if (input.key == ShellKey::Up && target.index == 0) {
+                        const auto query = std::find_if(targets.begin(), targets.end(), [](const FocusTarget& item) {
+                            return item.kind == FocusTargetKind::SearchInput;
+                        });
+                        if (query != targets.end())
+                            applyKeyboardFocus(state, targets, static_cast<int>(query - targets.begin()));
+                        return true;
+                    }
+                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
+                        return item.kind == FocusTargetKind::SearchResult && static_cast<int>(item.index) == desired;
+                    });
+                    if (adjacent != targets.end())
+                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
+                    return true;
+                }
+                if (target.kind == FocusTargetKind::DownloadAction &&
+                    (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
+                    const FocusTarget* adjacent = nullptr;
+                    for (const auto& candidate : targets) {
+                        if (candidate.kind != FocusTargetKind::DownloadAction) continue;
+                        if (input.key == ShellKey::Up && candidate.index < target.index &&
+                            (!adjacent || candidate.index > adjacent->index)) adjacent = &candidate;
+                        if (input.key == ShellKey::Down && candidate.index > target.index &&
+                            (!adjacent || candidate.index < adjacent->index)) adjacent = &candidate;
+                    }
+                    if (adjacent) {
+                        const auto position = std::find_if(targets.begin(), targets.end(), [&](const FocusTarget& item) {
+                            return &item == adjacent;
+                        });
+                        if (position != targets.end()) applyKeyboardFocus(state, targets, static_cast<int>(position - targets.begin()));
+                    }
+                    return true;
+                }
+                if (target.kind == FocusTargetKind::VolumeSlider) {
+                    int value = state.volumePercent;
+                    if (input.key == ShellKey::Home) value = 0;
+                    else if (input.key == ShellKey::End) value = 100;
+                    else if (negative) value -= 5;
+                    else if (positive) value += 5;
+                    else return false;
+                    state.volumePercent = std::clamp(value, 0, 100);
+                    state.requestAudioSettingsChange = true;
+                    return true;
+                }
+                if (target.kind == FocusTargetKind::EqPreamp || target.kind == FocusTargetKind::EqBand) {
+                    if (target.kind == FocusTargetKind::EqBand && !input.shiftPressed &&
+                        (input.key == ShellKey::Left || input.key == ShellKey::Right ||
+                         input.key == ShellKey::Up || input.key == ShellKey::Down)) {
+                        int adjacentBand = static_cast<int>(target.index);
+                        if (input.key == ShellKey::Left && target.index % 5 > 0) --adjacentBand;
+                        else if (input.key == ShellKey::Right && target.index % 5 < 4) ++adjacentBand;
+                        else if (input.key == ShellKey::Up && target.index >= 5) adjacentBand -= 5;
+                        else if (input.key == ShellKey::Down && target.index < 5) adjacentBand += 5;
+                        const auto adjacent = std::find_if(targets.begin(), targets.end(), [adjacentBand](const FocusTarget& item) {
+                            return item.kind == FocusTargetKind::EqBand && static_cast<int>(item.index) == adjacentBand;
+                        });
+                        if (adjacent != targets.end())
+                            applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
+                        return true;
+                    }
+                    float* value = target.kind == FocusTargetKind::EqPreamp
+                                       ? &state.eqPreampDb
+                                       : &state.eqGainsDb[target.index];
+                    if (input.key == ShellKey::Home) *value = -12.0f;
+                    else if (input.key == ShellKey::End) *value = 12.0f;
+                    else if (input.key == ShellKey::PageUp) *value += 3.0f;
+                    else if (input.key == ShellKey::PageDown) *value -= 3.0f;
+                    else if (negative) *value -= 0.5f;
+                    else if (positive) *value += 0.5f;
+                    else return false;
+                    *value = std::clamp(*value, -12.0f, 12.0f);
+                    state.eqPreset = "custom";
+                    state.requestEqSettingsChange = true;
+                    return true;
+                }
+                if (target.kind == FocusTargetKind::NowPlayingSeek || target.kind == FocusTargetKind::PlayerSeek) {
+                    if (input.key == ShellKey::Enter) {
+                        state.keyboardFocusActive = false;
+                        state.keyboardFocusIndex = -1;
+                        state.seekFocused = true;
+                        state.seekFocusedInPlayerBar = target.kind == FocusTargetKind::PlayerSeek;
+                        return true;
+                    }
+                    if (input.key == ShellKey::Left || input.key == ShellKey::Right ||
+                        input.key == ShellKey::PageUp || input.key == ShellKey::PageDown ||
+                        input.key == ShellKey::Home || input.key == ShellKey::End) {
+                        state.keyboardFocusActive = false;
+                        state.keyboardFocusIndex = -1;
+                        state.seekFocused = true;
+                        state.seekFocusedInPlayerBar = target.kind == FocusTargetKind::PlayerSeek;
+                        int64_t targetMs = state.playbackPositionMs;
+                        switch (input.key) {
+                            case ShellKey::Left: targetMs -= 5'000; break;
+                            case ShellKey::Right: targetMs += 5'000; break;
+                            case ShellKey::PageUp: targetMs -= 30'000; break;
+                            case ShellKey::PageDown: targetMs += 30'000; break;
+                            case ShellKey::Home: targetMs = 0; break;
+                            case ShellKey::End: targetMs = state.playbackDurationMs; break;
+                            default: break;
+                        }
+                        state.requestSeekMs = std::clamp<int64_t>(targetMs, 0, state.playbackDurationMs);
+                        return true;
+                    }
+                } else if (input.key == ShellKey::Enter &&
+                           (target.kind == FocusTargetKind::Button || target.kind == FocusTargetKind::SearchResult ||
+                            target.kind == FocusTargetKind::DownloadAction)) {
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    return handleInput(state, {ShellInputKind::PointerUp,
+                                               (target.bounds.left + target.bounds.right) * 0.5f,
+                                               (target.bounds.top + target.bounds.bottom) * 0.5f});
+                }
+            }
+        }
         switch (input.key) {
             case ShellKey::Search:
                 state.commandPaletteOpen = true;
                 state.commandPaletteQuery.clear();
                 state.commandPaletteSelection = 0;
                 state.commandPaletteFocus = CommandPaletteFocus::Query;
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
                 state.searchFocused = false;
                 state.youtubeUrlFocused = false;
                 state.seekFocused = false;
@@ -1388,6 +1674,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
 
+    state.keyboardFocusActive = false;
+    state.keyboardFocusIndex = -1;
     const Rect content{kContentLeft, kTitleBarHeight + 8.0f, static_cast<float>(state.windowWidth) - 32.0f,
                        static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
     const bool nowPlayingSeekHit = state.route == Route::NowPlaying && state.playbackActive &&
@@ -1595,9 +1883,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             return true;
         }
     }
-    const float playerTop = static_cast<float>(state.windowHeight) - kPlayerHeight;
-    const float centerX = (kSidebarWidth + static_cast<float>(state.windowWidth)) * 0.5f;
-    if (Rect{centerX - 22.0f, playerTop + 26.0f, centerX + 22.0f, playerTop + 60.0f}.contains(input.x, input.y) &&
+    if (playerBarToggleRect(state).contains(input.x, input.y) &&
         state.playbackActive) {
         state.requestTogglePlayback = true;
         return true;
@@ -1639,6 +1925,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
 
     paintPlayerBar(r, state);
     paintTitleBar(r, state);
+    paintKeyboardFocusRing(r, state);
     if (state.commandPaletteOpen) paintCommandPalette(r, state);
     paintToastHost(r, state);
 }

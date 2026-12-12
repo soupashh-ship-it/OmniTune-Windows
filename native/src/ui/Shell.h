@@ -166,6 +166,8 @@ struct ShellState {
     int windowWidth = 1280;
     int windowHeight = 800;
     int commandPaletteSelection = 0;
+    int keyboardFocusIndex = -1;
+    bool keyboardFocusActive = false;
     uint64_t nextToastId = 1;
     uint64_t animationTimeMs = 0;
 };
