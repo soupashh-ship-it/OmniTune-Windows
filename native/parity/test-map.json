@@ -197,6 +197,12 @@
       "status": "implemented"
     },
     {
+      "ctest": "lyrics_lrc_test",
+      "asserts": "UTF-8/BOM LRC parsing handles offsets, multiple timestamps per line and long minute fields; serialization preserves metadata and round-trips shifted timings; malformed UTF-8 is rejected and invalid timestamp rows do not enter the sync model",
+      "phase": "3",
+      "status": "implemented"
+    },
+    {
       "ctest": "smartorder_test",
       "asserts": "the four-track v0.2.1 harmonic-order fixture returns a four-item permutation with no loss or duplicate and does not increase total transition cost",
       "phase": "3",

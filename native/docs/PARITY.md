@@ -958,3 +958,20 @@ Analytics ZIP gate: Release build succeeded; focused `analytics_import_test` pas
 isolated `--test-stream` exited 0 after retrying a transient YouTube media-download 403; parity **84/84 PASS**; three
 `--perf` runs measured HWND **79.5–85.5 ms**, working set **51.1–51.2 MB**, private bytes **45.9–46.1 MB**, and EXE
 **5.85 MB**.
+
+### Slice 3 local LRC codec checkpoint
+
+The `ot_lyrics` module now parses UTF-8 LRC sidecars with or without a BOM, preserves non-offset metadata lines,
+applies signed `[offset:]`, accepts one to three fractional digits and multiple timestamps per lyric row, and sorts
+timed lines before loading the existing `SyncEditor`. Parsing rejects malformed UTF-8 and files over 16 MiB; timed
+rows are capped at the editor's 2,048-line limit. Serialization keeps the source offset and metadata and emits two or
+three fractional digits, preserving edited millisecond positions. `lyrics_lrc_test` covers Japanese UTF-8 lyrics,
+offsets, repeated timestamps, long minute fields, metadata round-trip, malformed timestamps, and exact millisecond
+round-trip.
+
+This is the local sidecar codec only. The Sync Studio route, automatic sidecar loading/saving from playback, lyrics
+providers, and live preview remain unimplemented.
+
+LRC codec gate: Release build succeeded; focused `lyrics_lrc_test` passed; full CTest **33/33 PASS**; isolated
+`--test-stream` exited 0 using the verified isolated audio cache; parity **84/84 PASS**; three `--perf` runs measured
+HWND **72.7–75.5 ms**, working set **49.0–49.3 MB**, private bytes **45.7–46.3 MB**, and EXE **5.85 MB**.

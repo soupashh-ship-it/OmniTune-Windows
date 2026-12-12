@@ -7,3 +7,8 @@ add_executable(lyrics_sync_test lyrics_sync_test.cpp)
 target_link_libraries(lyrics_sync_test PRIVATE ot_lyrics)
 target_include_directories(lyrics_sync_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 add_test(NAME lyrics_sync_test COMMAND lyrics_sync_test)
+
+add_executable(lyrics_lrc_test lyrics_lrc_test.cpp)
+target_link_libraries(lyrics_lrc_test PRIVATE ot_lyrics)
+target_include_directories(lyrics_lrc_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME lyrics_lrc_test COMMAND lyrics_lrc_test)
