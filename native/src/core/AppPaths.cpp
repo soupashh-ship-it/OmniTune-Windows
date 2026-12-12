@@ -114,6 +114,7 @@ AppPaths::AppPaths() {
     radio = under(L"radio.json");
     podcastsState = podcasts / L"podcasts.json";
     history = under(L"history.json");
+    likedTracks = under(L"liked_tracks.json");
     library = under(L"library.json");
     queues = under(L"queues.json");
     matches = under(L"matches.json");

@@ -2,6 +2,7 @@ add_library(ot_core STATIC
     AppPaths.cpp
     CrashHandler.cpp
     HistoryStore.cpp
+    LikedTracksStore.cpp
     Http.cpp
     I18n.cpp
     Log.cpp
@@ -17,4 +18,4 @@ target_link_libraries(ot_core PUBLIC ot_options
             dbghelp    # MiniDumpWriteDump
             winhttp    # proxy-aware HTTP
             ws2_32 iphlpapi   # PublicHostGuard address checks + DNS
-            shell32 ole32)    # SHGetKnownFolderPath
+            shell32 ole32 bcrypt)    # SHGetKnownFolderPath, SHA-256 local track IDs

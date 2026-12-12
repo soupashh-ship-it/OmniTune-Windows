@@ -564,6 +564,10 @@ Rect nowPlayingStopRect(const Rect& content) {
     return {content.left + 140.0f, content.top + 176.0f, content.left + 254.0f, content.top + 224.0f};
 }
 
+Rect nowPlayingLikeRect(const Rect& content) {
+    return {content.left + 276.0f, content.top + 176.0f, content.left + 330.0f, content.top + 224.0f};
+}
+
 Rect nowPlayingSeekRect(const Rect& content) {
     return {content.left, content.top + 264.0f, content.right, content.top + 282.0f};
 }
@@ -578,6 +582,30 @@ Rect playerBarToggleRect(const ShellState& state) {
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float centerX = (kSidebarWidth + static_cast<float>(state.windowWidth)) * 0.5f;
     return {centerX - 22.0f, top + 26.0f, centerX + 22.0f, top + 60.0f};
+}
+
+Rect playerBarLikeRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float centerX = (kSidebarWidth + static_cast<float>(state.windowWidth)) * 0.5f;
+    return {centerX + 40.0f, top + 26.0f, centerX + 76.0f, top + 62.0f};
+}
+
+void paintLikeButton(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, bool inPlayerBar) {
+    const float cx = (bounds.left + bounds.right) * 0.5f;
+    const float cy = (bounds.top + bounds.bottom) * 0.5f;
+    if (s.heartPopTick > 0 && s.heartPopInPlayerBar == inPlayerBar) {
+        const float elapsed = static_cast<float>(6 - s.heartPopTick) / 5.0f;
+        for (int ring = 0; ring < 3; ++ring) {
+            const float start = static_cast<float>(ring) * 0.18f;
+            if (elapsed < start) continue;
+            const float phase = std::clamp((elapsed - start) / (1.0f - start), 0.0f, 1.0f);
+            const float radius = 7.0f + phase * 14.0f;
+            const float opacity = 0.32f * (1.0f - phase);
+            r.strokeCircle(cx, cy, radius, s.theme.accent.withAlpha(opacity), 1.4f);
+        }
+    }
+    r.drawText(s.currentTrackLiked ? L"♥" : L"♡", bounds, inPlayerBar ? 21.0f : 24.0f,
+               s.currentTrackLiked ? s.theme.accent : s.theme.fgTertiary, TextAlign::Center, true);
 }
 
 enum class FocusTargetKind {
@@ -820,6 +848,7 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             if (state.playbackActive) {
                 targets.push_back({nowPlayingToggleRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingStopRect(content), FocusTargetKind::Button});
+                targets.push_back({nowPlayingLikeRect(content), FocusTargetKind::Button});
             }
             if (state.playbackActive && state.playbackDurationMs > 0)
                 targets.push_back({nowPlayingSeekRect(content), FocusTargetKind::NowPlayingSeek});
@@ -845,7 +874,10 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
         case Route::Home:
             break;
     }
-    if (state.playbackActive) targets.push_back({playerBarToggleRect(state), FocusTargetKind::Button});
+    if (state.playbackActive) {
+        targets.push_back({playerBarToggleRect(state), FocusTargetKind::Button});
+        targets.push_back({playerBarLikeRect(state), FocusTargetKind::Button});
+    }
     if (state.playbackActive && state.playbackDurationMs > 0)
         targets.push_back({playerBarSeekRect(state), FocusTargetKind::PlayerSeek});
     return targets;
@@ -1011,6 +1043,7 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     r.strokeRect(stop, s.theme.hairlineDefault, 1.0f, 8.0f);
     r.drawText(L"Stop", {stop.left + 6.0f, stop.top + 14.0f, stop.right - 6.0f, stop.bottom - 8.0f}, 13.0f,
                s.theme.fgSecondary, TextAlign::Center, true);
+    paintLikeButton(r, s, nowPlayingLikeRect(content), false);
 
     const Rect seek = nowPlayingSeekRect(content);
     paintWaveSeekBar(r, s, seek, false);
@@ -1658,6 +1691,7 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
     r.fillCircle(centerX, top + 44, 15.0f, s.theme.accent);
     r.drawText(s.playbackPlaying ? L"||" : L">", {centerX - 12, top + 30, centerX + 12, top + 58}, 15.0f,
                s.theme.bgBase, TextAlign::Center, true);
+    paintLikeButton(r, s, playerBarLikeRect(s), true);
 
     paintWaveSeekBar(r, s, {centerX - 170, top + 62, centerX + 170, top + 79}, true);
 
@@ -1826,6 +1860,12 @@ float searchShimmerPhase(uint64_t timeMs) {
     return static_cast<float>(timeMs % kSweepPeriodMs) / static_cast<float>(kSweepPeriodMs);
 }
 
+bool advanceHeartPop(ShellState& state) {
+    if (state.heartPopTick <= 0) return false;
+    --state.heartPopTick;
+    return true;
+}
+
 bool handleInput(ShellState& state, const ShellInput& input) {
     if (input.kind == ShellInputKind::Key) {
         if (state.commandPaletteOpen) {
@@ -1890,6 +1930,11 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 return true;
             }
             return false;
+        }
+        if (input.key == ShellKey::Like && input.controlPressed && state.playbackActive) {
+            state.requestToggleLike = true;
+            state.requestLikeFromPlayerBar = state.route != Route::NowPlaying;
+            return true;
         }
         if (state.seekFocused) {
             if (input.key == ShellKey::Escape) {
@@ -2575,6 +2620,11 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
     }
     if (state.route == Route::NowPlaying) {
+        if (nowPlayingLikeRect(content).contains(input.x, input.y) && state.playbackActive) {
+            state.requestToggleLike = true;
+            state.requestLikeFromPlayerBar = false;
+            return true;
+        }
         if (nowPlayingToggleRect(content).contains(input.x, input.y) && state.playbackActive) {
             state.requestTogglePlayback = true;
             return true;
@@ -2591,6 +2641,11 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.seekFocusedInPlayerBar = false;
             return true;
         }
+    }
+    if (playerBarLikeRect(state).contains(input.x, input.y) && state.playbackActive) {
+        state.requestToggleLike = true;
+        state.requestLikeFromPlayerBar = true;
+        return true;
     }
     if (playerBarToggleRect(state).contains(input.x, input.y) &&
         state.playbackActive) {

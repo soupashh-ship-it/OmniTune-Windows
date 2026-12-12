@@ -645,6 +645,12 @@ void testNowPlayingAndPlayerBarControls() {
 
     state.requestStopPlayback = false;
     EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 567.0f, 242.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestToggleLike);
+    EXPECT(!state.requestLikeFromPlayerBar);
+    state.requestToggleLike = false;
+
+    EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 315.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(90'000));
     EXPECT(state.seekFocused);
@@ -661,6 +667,31 @@ void testNowPlayingAndPlayerBarControls() {
     EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(90'000));
     EXPECT(state.seekFocused);
     EXPECT(state.seekFocusedInPlayerBar);
+}
+
+void testLikeShortcutAndSixTickHeartPop() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Search;
+    state.playbackActive = true;
+    ot::ui::ShellInput likeKey;
+    likeKey.kind = ot::ui::ShellInputKind::Key;
+    likeKey.key = ot::ui::ShellKey::Like;
+    likeKey.controlPressed = true;
+    EXPECT(ot::ui::handleInput(state, likeKey));
+    EXPECT(state.requestToggleLike);
+    EXPECT(state.requestLikeFromPlayerBar);
+
+    state.requestToggleLike = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 814.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestToggleLike);
+    EXPECT(state.requestLikeFromPlayerBar);
+
+    state.heartPopTick = 6;
+    state.heartPopInPlayerBar = true;
+    for (int tick = 0; tick < 6; ++tick) EXPECT(ot::ui::advanceHeartPop(state));
+    EXPECT_EQ(state.heartPopTick, 0);
+    EXPECT(!ot::ui::advanceHeartPop(state));
 }
 
 void testWaveSeekBarHoverAndKeyboard() {
@@ -780,6 +811,7 @@ int main() {
     testDownloadsQueueControls();
     testCompletedDownloadStartsPlayback();
     testNowPlayingAndPlayerBarControls();
+    testLikeShortcutAndSixTickHeartPop();
     testWaveSeekBarHoverAndKeyboard();
     testToastHostBoundsAndExpiration();
     testSearchShimmerPhaseLoops();

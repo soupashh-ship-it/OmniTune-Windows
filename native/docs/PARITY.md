@@ -791,3 +791,20 @@ Global grain gate: Release build succeeded; focused UI and embedded-asset tests 
 isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **83.9–130.8 ms**,
 working set **46.7–47.1 MB**, private bytes **43.5–44.1 MB**, and EXE **5.77 MB**. The Theme Studio screenshot with
 grain enabled was captured and inspected at 1280x800.
+
+### Slice 2 local Like and HeartPop checkpoint
+
+The current local playback track can be added to or removed from the v0.2.1 `liked_tracks.json` array from Now
+Playing, the player bar, or `Ctrl+L`. The native store uses the same invariant-lowercase UTF-8 SHA-256 path ID as
+`LocalLibraryService.ReadTrackFromFile`, writes the camelCase `Track` schema with a BOM, and retains unknown fields
+when rewriting existing tracks. An unreadable file stays untouched and disables writes. Successful additions show a
+toast and play a three-ring HeartPop over six 50 ms ticks. Tests cover the storage round trip, ID compatibility,
+missing-ID artist/title fallback, unknown-field retention, click/shortcut requests, and animation countdown.
+
+This checkpoint only likes the active local audio file; browsing and playing the saved collection, and likes for
+remote Spotify tracks, remain part of the broader Library/service work. Interactive WASAPI playback and a live
+window HeartPop were not exercised by automation.
+
+Like gate: Release build succeeded; full CTest **27/27 PASS**; isolated `--test-stream` exited 0; parity
+**84/84 PASS**; three `--perf` runs measured HWND **99.5–110.1 ms**, working set **48.8–49.1 MB**, private bytes
+**43.8–44.0 MB**, and EXE **5.80 MB**.

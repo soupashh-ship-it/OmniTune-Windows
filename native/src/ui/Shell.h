@@ -111,6 +111,13 @@ struct ShellState {
     std::wstring searchError;
     std::wstring nowPlayingTitle;
     std::wstring nowPlayingArtist;
+    std::string currentTrackId;
+    std::string currentTrackPath;
+    bool currentTrackLiked = false;
+    bool requestToggleLike = false;
+    bool requestLikeFromPlayerBar = false;
+    int heartPopTick = 0;
+    bool heartPopInPlayerBar = false;
     std::wstring playbackError;
     std::wstring requestPlaybackPath;
     std::wstring requestPlaybackTitle;
@@ -203,7 +210,7 @@ struct ShellState {
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };
-enum class ShellKey { Other, Search, Enter, Escape, Tab, Up, Down, Left, Right, PageUp, PageDown, Home, End };
+enum class ShellKey { Other, Search, Like, Enter, Escape, Tab, Up, Down, Left, Right, PageUp, PageDown, Home, End };
 
 struct ShellInput {
     ShellInputKind kind = ShellInputKind::Key;
@@ -213,6 +220,7 @@ struct ShellInput {
     ShellKey key = ShellKey::Other;
     bool shiftPressed = false;
     int wheelDelta = 0;
+    bool controlPressed = false;
 };
 
 Route routeFromName(std::string_view name, bool* recognized = nullptr);
@@ -221,6 +229,7 @@ bool handleInput(ShellState& state, const ShellInput& input);
 void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs = 3'500);
 bool expireToasts(ShellState& state, int64_t nowMs);
 float searchShimmerPhase(uint64_t timeMs);
+bool advanceHeartPop(ShellState& state);
 bool scrollAnimationActive(const ShellState& state);
 bool advanceScrollAnimations(ShellState& state, float deltaSeconds);
 std::array<CoverBackdropPoint, 48> coverBackdropPoints(const ot::gfx::Rect& bounds, uint64_t timeMs);

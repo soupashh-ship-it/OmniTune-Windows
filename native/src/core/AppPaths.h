@@ -50,6 +50,7 @@ public:
     fs::path radio;
     fs::path podcastsState;
     fs::path history;
+    fs::path likedTracks;
     fs::path library;
     fs::path queues;
     fs::path matches;

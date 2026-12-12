@@ -24,6 +24,7 @@ int main() {
     EXPECT_EQ(p.base, base);
     EXPECT_EQ(p.settings, base / L"settings.json");
     EXPECT_EQ(p.history, base / L"history.json");
+    EXPECT_EQ(p.likedTracks, base / L"liked_tracks.json");
     EXPECT_EQ(p.queues, base / L"queues.json");
     EXPECT_EQ(p.smartLists, base / L"smart-lists.json");
     EXPECT_EQ(p.ruleSourcesIndex, base / L"rule-sources.json");

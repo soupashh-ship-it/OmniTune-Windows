@@ -297,6 +297,12 @@ void Renderer::fillCircle(float cx, float cy, float radius, const Color& color) 
     _d2d->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius), _brush.Get());
 }
 
+void Renderer::strokeCircle(float cx, float cy, float radius, const Color& color, float thickness) {
+    if (!_d2d || radius <= 0.0f || thickness <= 0.0f) return;
+    _brush->SetColor(toD2D(color));
+    _d2d->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius), _brush.Get(), thickness);
+}
+
 IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font) {
     const uint64_t key = formatKey(fontSize, align, bold, wrap, font);
     if (const auto found = _formats.find(key); found != _formats.end()) return found->second.Get();

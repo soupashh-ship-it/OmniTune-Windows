@@ -16,6 +16,7 @@
 #include "core/AppPaths.h"
 #include "core/CrashHandler.h"
 #include "core/HistoryStore.h"
+#include "core/LikedTracksStore.h"
 #include "core/I18n.h"
 #include "core/Log.h"
 #include "core/Settings.h"
@@ -394,6 +395,7 @@ constexpr UINT_PTR kDownloadRefreshTimer = 0xD04;
 constexpr UINT_PTR kSearchShimmerTimer = 0xD05;
 constexpr UINT_PTR kScrollAnimationTimer = 0xD06;
 constexpr UINT_PTR kCoverBackdropTimer = 0xD07;
+constexpr UINT_PTR kHeartPopTimer = 0xD08;
 
 std::wstring queueStatusName(ot::audio::downloads::DownloadQueueStatus status) {
     using ot::audio::downloads::DownloadQueueStatus;
@@ -472,16 +474,30 @@ bool refreshSearchResults(ot::ui::ShellState& state, ot::audio::YouTubeCatalogSe
     return true;
 }
 
-bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackController& playback) {
+bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackController& playback,
+                          const ot::core::LikedTracksStore& likedTracks) {
     const auto snapshot = playback.snapshot();
     const std::wstring title = ot::core::toWide(snapshot.title);
     const std::wstring artist = ot::core::toWide(snapshot.artist);
     const std::wstring error = ot::core::toWide(snapshot.error);
+    const std::string trackPath = snapshot.active ? ot::core::toUtf8(snapshot.file.wstring()) : std::string();
+    const std::string trackId = snapshot.active
+                                    ? (trackPath == state.currentTrackPath ? state.currentTrackId
+                                                                         : ot::core::localTrackId(snapshot.file))
+                                    : std::string();
+    ot::core::LikedTrack currentTrack;
+    currentTrack.id = trackId;
+    currentTrack.title = snapshot.title;
+    currentTrack.artist = snapshot.artist;
+    currentTrack.localPath = snapshot.active ? ot::core::toUtf8(snapshot.file.wstring()) : std::string();
+    const bool currentTrackLiked = snapshot.active && likedTracks.isLiked(currentTrack);
     const int64_t bufferedMs = snapshot.active && snapshot.durationMs > 0 ? snapshot.durationMs : 0;
     const bool changed = state.nowPlayingTitle != title || state.nowPlayingArtist != artist ||
                          state.playbackError != error || state.playbackPositionMs != snapshot.positionMs ||
                          state.playbackDurationMs != snapshot.durationMs || state.playbackActive != snapshot.active ||
-                         state.playbackPlaying != snapshot.playing || state.playbackBufferedMs != bufferedMs;
+                         state.playbackPlaying != snapshot.playing || state.playbackBufferedMs != bufferedMs ||
+                         state.currentTrackLiked != currentTrackLiked || state.currentTrackId != trackId ||
+                         state.currentTrackPath != trackPath;
     if (!changed) return false;
     state.nowPlayingTitle = title;
     state.nowPlayingArtist = artist;
@@ -491,6 +507,9 @@ bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackControll
     state.playbackBufferedMs = bufferedMs;
     state.playbackActive = snapshot.active;
     state.playbackPlaying = snapshot.playing;
+    state.currentTrackId = trackId;
+    state.currentTrackPath = trackPath;
+    state.currentTrackLiked = currentTrackLiked;
     return true;
 }
 
@@ -627,8 +646,11 @@ int runApp(const LaunchOptions& options) {
             if (selected != state.audioOutputDevices.end()) state.outputDeviceName = selected->name;
         }
     }
+    const ot::core::AppPaths& appPaths = ot::core::AppPaths::get();
+    ot::core::LikedTracksStore likedTracks;
+    likedTracks.load(appPaths.likedTracks);
     ot::core::HistoryStore history;
-    history.load(ot::core::AppPaths::get().history);
+    history.load(appPaths.history);
     std::vector<ot::core::HistoryEntry> recentHistory = history.entries();
     std::stable_sort(recentHistory.begin(), recentHistory.end(), [](const auto& a, const auto& b) {
         return a.startedAtUnix < b.startedAtUnix;
@@ -683,6 +705,7 @@ int runApp(const LaunchOptions& options) {
     bool searchShimmerTimerActive = false;
     bool scrollAnimationTimerActive = false;
     bool coverBackdropTimerActive = false;
+    bool heartPopTimerActive = false;
     bool uiMouseCaptured = false;
     uint64_t lastScrollAnimationTickMs = 0;
     const auto syncSearchShimmerTimer = [&] {
@@ -716,6 +739,16 @@ int runApp(const LaunchOptions& options) {
         } else {
             ::KillTimer(window.hwnd(), kCoverBackdropTimer);
             coverBackdropTimerActive = false;
+        }
+    };
+    const auto syncHeartPopTimer = [&] {
+        const bool shouldRun = state.heartPopTick > 0;
+        if (shouldRun == heartPopTimerActive) return;
+        if (shouldRun) {
+            heartPopTimerActive = ::SetTimer(window.hwnd(), kHeartPopTimer, 50, nullptr) != 0;
+        } else {
+            ::KillTimer(window.hwnd(), kHeartPopTimer);
+            heartPopTimerActive = false;
         }
     };
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
@@ -767,16 +800,22 @@ int runApp(const LaunchOptions& options) {
             state.coverBackdropTimeMs = ::GetTickCount64();
             return true;
         }
+        if (message == WM_TIMER && wparam == kHeartPopTimer) {
+            const bool changed = ot::ui::advanceHeartPop(state);
+            syncHeartPopTimer();
+            return changed;
+        }
         if (message == WM_TIMER && wparam == kDownloadRefreshTimer && downloadQueue) {
             const int64_t nowMs = ot::core::nowUnixMs();
             settings.flushIfDirty(nowMs);
             bool changed = ot::ui::expireToasts(state, nowMs);
             changed = refreshDownloadRows(state, *downloadQueue) || changed;
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch) || changed;
-            if (playback) changed = refreshPlaybackState(state, *playback) || changed;
+            if (playback) changed = refreshPlaybackState(state, *playback, likedTracks) || changed;
             syncSearchShimmerTimer();
             syncScrollAnimationTimer();
             syncCoverBackdropTimer();
+            syncHeartPopTimer();
             return changed;
         }
 
@@ -850,6 +889,7 @@ int runApp(const LaunchOptions& options) {
         } else if (message == WM_KEYDOWN) {
             input.kind = ot::ui::ShellInputKind::Key;
             if (wparam == 'K' && (::GetKeyState(VK_CONTROL) & 0x8000)) input.key = ot::ui::ShellKey::Search;
+            else if (wparam == 'L' && (::GetKeyState(VK_CONTROL) & 0x8000)) input.key = ot::ui::ShellKey::Like;
             else if (wparam == VK_RETURN) input.key = ot::ui::ShellKey::Enter;
             else if (wparam == VK_ESCAPE) input.key = ot::ui::ShellKey::Escape;
             else if (wparam == VK_TAB) input.key = ot::ui::ShellKey::Tab;
@@ -863,6 +903,7 @@ int runApp(const LaunchOptions& options) {
             else if (wparam == VK_END) input.key = ot::ui::ShellKey::End;
             else return false;
             input.shiftPressed = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            input.controlPressed = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
         } else {
             return false;
         }
@@ -932,7 +973,7 @@ int runApp(const LaunchOptions& options) {
                                    ot::core::toWide(settings.text("outputDeviceId")), settings.exclusiveAudio(),
                                    settings.volume(), &playbackError);
                 state.playbackError = ot::core::toWide(playbackError);
-                handled = refreshPlaybackState(state, *playback) || handled;
+                handled = refreshPlaybackState(state, *playback, likedTracks) || handled;
             }
             state.requestPlaybackPath.clear();
             state.requestPlaybackTitle.clear();
@@ -943,17 +984,51 @@ int runApp(const LaunchOptions& options) {
         if (playback && state.requestTogglePlayback) {
             state.requestTogglePlayback = false;
             playback->toggle();
-            handled = refreshPlaybackState(state, *playback) || handled;
+            handled = refreshPlaybackState(state, *playback, likedTracks) || handled;
         }
         if (playback && state.requestStopPlayback) {
             state.requestStopPlayback = false;
             playback->stop();
-            handled = refreshPlaybackState(state, *playback) || handled;
+            handled = refreshPlaybackState(state, *playback, likedTracks) || handled;
+        }
+        if (state.requestToggleLike) {
+            const bool fromPlayerBar = state.requestLikeFromPlayerBar;
+            state.requestToggleLike = false;
+            state.requestLikeFromPlayerBar = false;
+            if (!playback || !state.playbackActive) {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"There is no active track to like.",
+                                  ot::core::nowUnixMs());
+            } else if (!likedTracks.ready()) {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error,
+                                  L"Liked Songs could not be read, so it was left unchanged.", ot::core::nowUnixMs());
+            } else {
+                const auto snapshot = playback->snapshot();
+                ot::core::LikedTrack track;
+                track.id = state.currentTrackId.empty() ? ot::core::localTrackId(snapshot.file) : state.currentTrackId;
+                track.title = snapshot.title;
+                track.artist = snapshot.artist;
+                track.localPath = ot::core::toUtf8(snapshot.file.wstring());
+                track.durationMs = snapshot.durationMs;
+                const bool liked = likedTracks.toggle(track);
+                if (!likedTracks.save(appPaths.likedTracks)) {
+                    likedTracks.toggle(track);  // restore memory to the last persisted state
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Liked Songs could not be saved.",
+                                      ot::core::nowUnixMs());
+                } else {
+                    state.currentTrackLiked = liked;
+                    state.heartPopInPlayerBar = fromPlayerBar;
+                    state.heartPopTick = liked ? 6 : 0;
+                    ot::ui::pushToast(state, liked ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Info,
+                                      liked ? L"Added to Liked Songs" : L"Removed from Liked Songs",
+                                      ot::core::nowUnixMs());
+                }
+            }
+            handled = true;
         }
         if (playback && state.requestSeekMs >= 0) {
             playback->seekMs(state.requestSeekMs);
             state.requestSeekMs = -1;
-            handled = refreshPlaybackState(state, *playback) || handled;
+            handled = refreshPlaybackState(state, *playback, likedTracks) || handled;
         }
         if (state.requestDownloadSettingsChange) {
             settings.set("downloadMp3Kbps", state.downloadMp3Kbps);
@@ -1075,6 +1150,7 @@ int runApp(const LaunchOptions& options) {
         syncSearchShimmerTimer();
         syncScrollAnimationTimer();
         syncCoverBackdropTimer();
+        syncHeartPopTimer();
         return handled;
     });
     if (downloadQueue) {
@@ -1115,6 +1191,7 @@ int runApp(const LaunchOptions& options) {
     ::KillTimer(window.hwnd(), kSearchShimmerTimer);
     ::KillTimer(window.hwnd(), kScrollAnimationTimer);
     ::KillTimer(window.hwnd(), kCoverBackdropTimer);
+    ::KillTimer(window.hwnd(), kHeartPopTimer);
     if (downloadQueue) ::KillTimer(window.hwnd(), kDownloadRefreshTimer);
     settings.flushIfDirty(ot::core::nowUnixMs() + 500);
     return exitCode;
