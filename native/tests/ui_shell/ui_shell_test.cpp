@@ -451,6 +451,14 @@ void testScrollWheelSpringAndSearchHitTesting() {
     EXPECT(std::abs(scroll.offset - scroll.targetOffset) < 1.0f);
     EXPECT(!ot::ui::scrollAnimationActive(state));
 
+    ot::ui::ShellState reducedMotion = state;
+    reducedMotion.reduceMotion = true;
+    reducedMotion.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)].targetOffset = 320.0f;
+    EXPECT(ot::ui::advanceScrollAnimations(reducedMotion, 1.0f / 60.0f));
+    const auto& snappedScroll = reducedMotion.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)];
+    EXPECT_EQ(snappedScroll.offset, snappedScroll.targetOffset);
+    EXPECT_EQ(snappedScroll.velocity, 0.0f);
+
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 1187.0f, 272.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.requestQueueVideoId, std::string("result-3"));
@@ -863,15 +871,30 @@ void testThemeStudioPresetsAndAccentPicker() {
 
     state.requestThemeChange = false;
     EXPECT(ot::ui::handleInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 300.0f, 615.0f, 0, ot::ui::ShellKey::Other}));
+        state, {ot::ui::ShellInputKind::PointerUp, 300.0f, 575.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.uiFont, std::wstring(L"JetBrains Mono"));
     EXPECT(state.requestThemeChange);
 
     state.requestThemeChange = false;
     EXPECT(state.grainEnabled);
     EXPECT(ot::ui::handleInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 300.0f, 650.0f, 0, ot::ui::ShellKey::Other}));
+        state, {ot::ui::ShellInputKind::PointerUp, 300.0f, 622.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(!state.grainEnabled);
+    EXPECT(state.requestThemeChange);
+
+    state.requestThemeChange = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 300.0f, 666.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.reduceMotion);
+    EXPECT(state.requestThemeChange);
+
+    state.requestThemeChange = false;
+    for (int i = 0; i < 19; ++i)
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    EXPECT_EQ(state.keyboardFocusIndex, 18);
+    EXPECT(ot::ui::handleInput(state,
+        {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(!state.reduceMotion);
     EXPECT(state.requestThemeChange);
 
     for (int i = 0; i < 20; ++i)
@@ -1097,6 +1120,11 @@ void testLikeShortcutAndSixTickHeartPop() {
     state.heartPopTick = 6;
     state.heartPopInPlayerBar = true;
     for (int tick = 0; tick < 6; ++tick) EXPECT(ot::ui::advanceHeartPop(state));
+    EXPECT_EQ(state.heartPopTick, 0);
+    EXPECT(!ot::ui::advanceHeartPop(state));
+    state.reduceMotion = true;
+    state.heartPopTick = 6;
+    EXPECT(ot::ui::advanceHeartPop(state));
     EXPECT_EQ(state.heartPopTick, 0);
     EXPECT(!ot::ui::advanceHeartPop(state));
 }

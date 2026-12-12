@@ -1129,3 +1129,17 @@ do not exercise a live Win32 mouse drag or inspect the drag card interactively.
 Playlist reorder gate: Release build succeeded; focused `playlist_test` and `ui_shell_test` passed; full CTest
 **34/34 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
 **88.8–103.7 ms**, working set **51.0–51.5 MB**, private bytes **46.0–46.7 MB**, and EXE **6.16 MB**.
+
+### Slice 2 Reduce Motion setting checkpoint
+
+Theme Studio now exposes the existing v0.2.1 `reduceMotion` setting with both pointer and keyboard activation. The
+preference loads from and saves to `settings.json`; it disables the Search shimmer and CoverBackdrop timers, suppresses
+HeartPop, renders a static shimmer/backdrop, and snaps spring-scroll targets into place. The two lower Theme Studio
+controls were compacted so both stay inside the preset card at the captured 720p layout. `ui_shell_test` covers the
+toggle through click and Tab/Enter, immediate scroll snapping, and HeartPop suppression. A Theme Studio screenshot was
+captured and visually inspected; no live mouse-driven session was used.
+
+Reduce Motion gate: Release build succeeded; focused `settings_test` and `ui_shell_test` passed; full CTest
+**34/34 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; the Theme Studio screenshot was captured
+and inspected; three `--perf` runs measured HWND **84.9–95.7 ms**, working set **51.0–51.4 MB**, private bytes
+**46.1–46.3 MB**, and EXE **6.16 MB**.

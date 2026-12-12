@@ -396,13 +396,18 @@ Rect themeStudioHueRect(const Rect& content) {
 
 Rect themeStudioFontRect(const Rect& content, std::size_t index) {
     const Rect panel = themeStudioPresetPanelRect(content);
-    const float top = panel.top + 356.0f + static_cast<float>(index) * 56.0f;
+    const float top = panel.top + 340.0f + static_cast<float>(index) * 52.0f;
     return {panel.left + 16.0f, top, panel.right - 16.0f, top + 50.0f};
 }
 
 Rect themeStudioGrainRect(const Rect& content) {
     const Rect panel = themeStudioPresetPanelRect(content);
-    return {panel.left + 16.0f, panel.top + 464.0f, panel.right - 16.0f, panel.top + 506.0f};
+    return {panel.left + 16.0f, panel.top + 444.0f, panel.right - 16.0f, panel.top + 486.0f};
+}
+
+Rect themeStudioReduceMotionRect(const Rect& content) {
+    const Rect panel = themeStudioPresetPanelRect(content);
+    return {panel.left + 16.0f, panel.top + 488.0f, panel.right - 16.0f, panel.top + 530.0f};
 }
 
 constexpr std::array<std::wstring_view, 2> kThemeStudioFonts{{L"Bricolage Grotesque", L"JetBrains Mono"}};
@@ -985,6 +990,7 @@ enum class FocusTargetKind {
     ThemePreset,
     ThemeFont,
     ThemeGrain,
+    ThemeReduceMotion,
     ThemeSaturationValue,
     ThemeHue,
     LyricsText,
@@ -1308,6 +1314,7 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             for (std::size_t i = 0; i < kThemeStudioFonts.size(); ++i)
                 targets.push_back({themeStudioFontRect(content, i), FocusTargetKind::ThemeFont, i});
             targets.push_back({themeStudioGrainRect(content), FocusTargetKind::ThemeGrain});
+            targets.push_back({themeStudioReduceMotionRect(content), FocusTargetKind::ThemeReduceMotion});
             targets.push_back({themeStudioSvRect(content), FocusTargetKind::ThemeSaturationValue});
             targets.push_back({themeStudioHueRect(content), FocusTargetKind::ThemeHue});
             break;
@@ -1491,7 +1498,7 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     r.fillRect(backdrop, s.theme.bgSunken.withAlpha(0.74f), 14.0f);
     const Color accent = s.coverAccentAvailable ? s.coverAccent : s.theme.accent;
     r.pushClip(backdrop);
-    for (const CoverBackdropPoint& point : coverBackdropPoints(backdrop, s.coverBackdropTimeMs))
+    for (const CoverBackdropPoint& point : coverBackdropPoints(backdrop, s.reduceMotion ? 0 : s.coverBackdropTimeMs))
         r.fillCircle(point.x, point.y, point.radius, accent.withAlpha(point.opacity));
     r.drawEmbeddedImage(L"textures/noise-tile.png", backdrop, 0.04f);
     r.popClip();
@@ -1635,7 +1642,7 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
                s.query.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
 
     if (s.searchInProgress) {
-        const float phase = searchShimmerPhase(s.animationTimeMs);
+        const float phase = s.reduceMotion ? 0.5f : searchShimmerPhase(s.animationTimeMs);
         for (int i = 0; i < 3; ++i) {
             const Rect row = searchResultRowRect(content, i);
             r.fillRect(row, s.theme.bgRaised, 10.0f);
@@ -2253,8 +2260,8 @@ void paintThemeStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& con
     }
 
     r.drawText(L"Interface fonts",
-               {presetPanel.left + 16.0f, presetPanel.top + 328.0f, presetPanel.right - 16.0f,
-                presetPanel.top + 352.0f}, 13.0f, s.theme.fgPrimary, TextAlign::Left, true);
+               {presetPanel.left + 16.0f, presetPanel.top + 312.0f, presetPanel.right - 16.0f,
+                presetPanel.top + 336.0f}, 13.0f, s.theme.fgPrimary, TextAlign::Left, true);
     for (std::size_t index = 0; index < kThemeStudioFonts.size(); ++index) {
         const Rect card = themeStudioFontRect(content, index);
         const bool selected = s.uiFont == kThemeStudioFonts[index] || (index == 0 && s.uiFont.empty());
@@ -2277,6 +2284,16 @@ void paintThemeStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& con
     r.drawText(s.grainEnabled ? L"On" : L"Off", {grain.right - 84.0f, grain.top + 12.0f,
                                                         grain.right - 12.0f, grain.bottom - 8.0f},
                11.0f, s.grainEnabled ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right, true);
+
+    const Rect reduceMotion = themeStudioReduceMotionRect(content);
+    r.fillRect(reduceMotion, s.theme.bgOverlay, 8.0f);
+    r.strokeRect(reduceMotion, s.theme.hairlineSubtle, 1.0f, 8.0f);
+    r.drawText(L"Reduce motion  |  Disable moving UI effects", {reduceMotion.left + 12.0f, reduceMotion.top + 12.0f,
+                                                                    reduceMotion.right - 96.0f, reduceMotion.bottom - 8.0f},
+               11.0f, s.theme.fgSecondary, TextAlign::Left, true);
+    r.drawText(s.reduceMotion ? L"On" : L"Off", {reduceMotion.right - 84.0f, reduceMotion.top + 12.0f,
+                                                     reduceMotion.right - 12.0f, reduceMotion.bottom - 8.0f},
+               11.0f, s.reduceMotion ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right, true);
 
     const Rect pickerPanel = themeStudioPickerPanelRect(content);
     r.fillRect(pickerPanel, s.theme.bgRaised, 12.0f);
@@ -2677,6 +2694,12 @@ bool advanceScrollAnimations(ShellState& state, float deltaSeconds) {
             changed = changed || std::abs(previous - scroll.offset) > 0.01f;
             continue;
         }
+        if (state.reduceMotion) {
+            scroll.offset = scroll.targetOffset;
+            scroll.velocity = 0.0f;
+            changed = changed || std::abs(previous - scroll.offset) > 0.01f;
+            continue;
+        }
         const float error = scroll.targetOffset - scroll.offset;
         if (std::abs(error) < 0.25f && std::abs(scroll.velocity) < 0.5f) {
             scroll.offset = scroll.targetOffset;
@@ -2792,6 +2815,11 @@ float searchShimmerPhase(uint64_t timeMs) {
 }
 
 bool advanceHeartPop(ShellState& state) {
+    if (state.reduceMotion) {
+        const bool changed = state.heartPopTick > 0;
+        state.heartPopTick = 0;
+        return changed;
+    }
     if (state.heartPopTick <= 0) return false;
     --state.heartPopTick;
     return true;
@@ -3217,7 +3245,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                             target.kind == FocusTargetKind::PlaylistRow ||
                             target.kind == FocusTargetKind::PlaylistTrackRow ||
                             target.kind == FocusTargetKind::LyricsLine || target.kind == FocusTargetKind::ThemePreset ||
-                            target.kind == FocusTargetKind::ThemeFont || target.kind == FocusTargetKind::ThemeGrain)) {
+                            target.kind == FocusTargetKind::ThemeFont || target.kind == FocusTargetKind::ThemeGrain ||
+                            target.kind == FocusTargetKind::ThemeReduceMotion)) {
                     state.keyboardFocusActive = false;
                     state.keyboardFocusIndex = -1;
                     return handleInput(state, {ShellInputKind::PointerUp,
@@ -3955,6 +3984,11 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
         if (themeStudioGrainRect(content).contains(input.x, input.y)) {
             state.grainEnabled = !state.grainEnabled;
+            state.requestThemeChange = true;
+            return true;
+        }
+        if (themeStudioReduceMotionRect(content).contains(input.x, input.y)) {
+            state.reduceMotion = !state.reduceMotion;
             state.requestThemeChange = true;
             return true;
         }

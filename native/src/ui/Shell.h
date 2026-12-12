@@ -227,6 +227,7 @@ struct ShellState {
     bool requestMiniPlayer = false;
     bool requestThemeChange = false;
     bool grainEnabled = true;
+    bool reduceMotion = false;
     bool themeStudioHueDragging = false;
     bool themeStudioSvDragging = false;
     bool spotifyLoginBusy = false;

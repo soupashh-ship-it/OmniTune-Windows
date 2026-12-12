@@ -770,6 +770,7 @@ int runApp(const LaunchOptions& options) {
     state.fixedAccent = settings.text("fixedAccent");
     state.uiFont = ot::core::toWide(settings.text("uiFont"));
     state.grainEnabled = settings.flag("grain");
+    state.reduceMotion = settings.flag("reduceMotion");
     state.exclusiveAudio = settings.exclusiveAudio();
     state.outputDeviceId = ot::core::toWide(settings.text("outputDeviceId"));
     state.outputDeviceName = ot::core::toWide(settings.text("outputDeviceName"));
@@ -1131,7 +1132,8 @@ int runApp(const LaunchOptions& options) {
     bool uiMouseCaptured = false;
     uint64_t lastScrollAnimationTickMs = 0;
     const auto syncSearchShimmerTimer = [&] {
-        const bool shouldRun = downloadQueue && state.route == ot::ui::Route::Search && state.searchInProgress;
+        const bool shouldRun = downloadQueue && state.route == ot::ui::Route::Search && state.searchInProgress &&
+                               !state.reduceMotion;
         if (shouldRun == searchShimmerTimerActive) return;
         if (shouldRun) {
             state.animationTimeMs = ::GetTickCount64();
@@ -1153,7 +1155,8 @@ int runApp(const LaunchOptions& options) {
         }
     };
     const auto syncCoverBackdropTimer = [&] {
-        const bool shouldRun = playback && state.route == ot::ui::Route::NowPlaying && state.playbackActive;
+        const bool shouldRun = playback && state.route == ot::ui::Route::NowPlaying && state.playbackActive &&
+                               !state.reduceMotion;
         if (shouldRun == coverBackdropTimerActive) return;
         if (shouldRun) {
             state.coverBackdropTimeMs = ::GetTickCount64();
@@ -1164,6 +1167,7 @@ int runApp(const LaunchOptions& options) {
         }
     };
     const auto syncHeartPopTimer = [&] {
+        if (state.reduceMotion) state.heartPopTick = 0;
         const bool shouldRun = state.heartPopTick > 0;
         if (shouldRun == heartPopTimerActive) return;
         if (shouldRun) {
@@ -1559,7 +1563,7 @@ int runApp(const LaunchOptions& options) {
                     state.currentTrackLiked = liked;
                     refreshLikedTrackRows(state, likedTracks);
                     state.heartPopInPlayerBar = fromPlayerBar;
-                    state.heartPopTick = liked ? 6 : 0;
+                    state.heartPopTick = liked && !state.reduceMotion ? 6 : 0;
                     ot::ui::pushToast(state, liked ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Info,
                                       liked ? L"Added to Liked Songs" : L"Removed from Liked Songs",
                                       ot::core::nowUnixMs());
@@ -1844,6 +1848,7 @@ int runApp(const LaunchOptions& options) {
             settings.set("fixedAccent", state.fixedAccent);
             settings.set("uiFont", ot::core::toUtf8(state.uiFont));
             settings.set("grain", state.grainEnabled);
+            settings.set("reduceMotion", state.reduceMotion);
             applyTheme();
             handled = true;
         }
