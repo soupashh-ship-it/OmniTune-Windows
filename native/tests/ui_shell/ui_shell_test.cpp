@@ -111,6 +111,19 @@ void testLocalPlaylistsCollectionAndEditor() {
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Undo, false, 0, true}));
     EXPECT(state.requestUndoPlaylistEdit);
+    state.requestUndoPlaylistEdit = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 800.0f, 252.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestChoosePlaylistCover);
+    state.requestChoosePlaylistCover = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 950.0f, 252.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!state.requestRemovePlaylistCover);
+    state.localPlaylists[0].coverPath = L"C:\\OmniTune\\playlist-covers\\mix.jpg";
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 950.0f, 252.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestRemovePlaylistCover);
+    state.requestRemovePlaylistCover = false;
 
     state.playlistStoreReady = false;
     state.requestCreatePlaylist = false;

@@ -72,6 +72,11 @@ void testSchemaAndEditing() {
     EXPECT_EQ(playlist->at("tracks").at(2).at("unknownTrackData").at("retained").get<bool>(), true);
     EXPECT(playlist->at("tracks").at(2).at("addedAt").get<int64_t>() > 0);
     EXPECT_EQ(playlist->at("images").at(0).at("url").get<std::string>(), std::string("C:\\Music\\cover.jpg"));
+    EXPECT(store.updateCover("local:legacy123456", "C:\\OmniTune\\playlist-covers\\mix.jpg", 640, 640));
+    EXPECT_EQ(store.find("local:legacy123456")->at("images").at(0).at("width").get<uint32_t>(), 640u);
+    EXPECT(!store.updateCover("local:legacy123456", "invalid.jpg", 9000, 640));
+    EXPECT(store.updateCover("local:legacy123456", "", 0, 0));
+    EXPECT(store.find("local:legacy123456")->at("images").empty());
 
     const auto removed = store.removeTracks("local:legacy123456", {1, 1, 50});
     EXPECT_EQ(removed.size(), static_cast<std::size_t>(1));
@@ -85,6 +90,7 @@ void testSchemaAndEditing() {
     EXPECT(store.reorderTracks("local:legacy123456", {2, 0, 1}));
     EXPECT_EQ(store.find("local:legacy123456")->at("tracks").at(0).at("id").get<std::string>(),
               std::string("track-3"));
+    EXPECT(store.updateCover("local:legacy123456", "C:\\OmniTune\\playlist-covers\\mix.jpg", 640, 640));
 
     const auto created = store.create("New local list", {track("track-a", "A"), track("track-b", "B")});
     EXPECT(created.has_value());
@@ -108,6 +114,8 @@ void testSchemaAndEditing() {
               std::string("track-3"));
     EXPECT_EQ(reloaded.find("local:legacy123456")->at("legacyPlaylistData").at("keep").get<std::string>(),
               std::string("this"));
+    EXPECT_EQ(reloaded.find("local:legacy123456")->at("images").at(0).at("url").get<std::string>(),
+              std::string("C:\\OmniTune\\playlist-covers\\mix.jpg"));
     std::ifstream raw(file, std::ios::binary);
     std::array<unsigned char, 3> bom{};
     raw.read(reinterpret_cast<char*>(bom.data()), static_cast<std::streamsize>(bom.size()));

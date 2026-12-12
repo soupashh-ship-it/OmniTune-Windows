@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include <filesystem>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -50,6 +51,7 @@ public:
     void popClip();
     bool drawEmbeddedImage(std::wstring_view resourceName, const Rect& rect, float opacity = 1.0f);
     bool drawEmbeddedTiledImage(std::wstring_view resourceName, const Rect& rect, float opacity = 1.0f);
+    bool drawFileImage(std::wstring_view filePath, const Rect& rect, float opacity = 1.0f);
     void fillCircle(float cx, float cy, float radius, const Color& color);
     void strokeCircle(float cx, float cy, float radius, const Color& color, float thickness = 1.0f);
     void drawText(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
@@ -71,6 +73,7 @@ private:
     void releaseTarget();
     IDWriteTextFormat* textFormat(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font);
     ID2D1Bitmap1* embeddedBitmap(std::wstring_view resourceName);
+    ID2D1Bitmap1* fileBitmap(std::wstring_view filePath);
 
     Microsoft::WRL::ComPtr<ID3D11Device> _device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> _context;
@@ -86,6 +89,7 @@ private:
 
     std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<IDWriteTextFormat>> _formats;
     std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> _embeddedBitmaps;
+    std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> _fileBitmaps;
     std::wstring _interfaceFontOverride;
     HWND _hwnd = nullptr;
     int _width = 0;

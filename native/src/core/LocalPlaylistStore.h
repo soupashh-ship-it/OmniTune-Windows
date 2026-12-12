@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -30,6 +31,7 @@ public:
 
     std::optional<std::string> create(std::string name, const std::vector<nlohmann::json>& tracks = {});
     bool updateDetails(std::string_view id, std::string name, std::string description);
+    bool updateCover(std::string_view id, std::string imageUrl, uint32_t width, uint32_t height);
     bool addTracks(std::string_view id, const std::vector<nlohmann::json>& tracks);
     std::vector<RemovedPlaylistTrack> removeTracks(std::string_view id, const std::vector<std::size_t>& indices);
     bool reinsertTracks(std::string_view id, const std::vector<RemovedPlaylistTrack>& tracks);

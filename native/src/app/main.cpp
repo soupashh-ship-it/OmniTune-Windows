@@ -26,6 +26,7 @@
 #include "core/Shortcuts.h"
 #include "core/Util.h"
 #include "gfx/Theme.h"
+#include "gfx/JpegCover.h"
 #include "gfx/Window.h"
 #include "lyrics/LyricsLrc.h"
 #include "spotify/SpotifyAuth.h"
@@ -43,7 +44,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cctype>
 #include <cstdio>
+#include <fstream>
 #include <memory>
 #include <limits>
 #include <optional>
@@ -514,6 +517,20 @@ bool refreshLocalPlaylistRows(ot::ui::ShellState& state, const ot::core::LocalPl
         row.id = stringField(playlist, "id");
         row.name = ot::core::toWide(stringField(playlist, "name"));
         row.description = ot::core::toWide(stringField(playlist, "description"));
+        const auto images = playlist.find("images");
+        if (images != playlist.end() && images->is_array() && !images->empty() && images->front().is_object()) {
+            const Json& image = images->front();
+            const std::string url = stringField(image, "url");
+            if (!url.empty() && url.find("://") == std::string::npos) row.coverPath = ot::core::toWide(url);
+            const auto width = image.find("width");
+            const auto height = image.find("height");
+            if (width != image.end() && width->is_number_unsigned()) row.coverWidth = width->get<uint32_t>();
+            else if (width != image.end() && width->is_number_integer())
+                row.coverWidth = static_cast<uint32_t>((std::max<int64_t>)(0, width->get<int64_t>()));
+            if (height != image.end() && height->is_number_unsigned()) row.coverHeight = height->get<uint32_t>();
+            else if (height != image.end() && height->is_number_integer())
+                row.coverHeight = static_cast<uint32_t>((std::max<int64_t>)(0, height->get<int64_t>()));
+        }
         const auto tracks = playlist.find("tracks");
         if (tracks != playlist.end() && tracks->is_array()) {
             row.tracks.reserve(tracks->size());
@@ -657,6 +674,31 @@ bool chooseAudioFile(HWND owner, fs::path& source) {
     dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (!::GetOpenFileNameW(&dialog)) return false;
     source = path.data();
+    return true;
+}
+
+bool choosePlaylistCover(HWND owner, std::vector<uint8_t>& encoded, uint32_t& width, uint32_t& height,
+                         std::wstring& error) {
+    static constexpr wchar_t filter[] =
+        L"JPEG images (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0All files (*.*)\0*.*\0";
+    std::array<wchar_t, 32768> path{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrFile = path.data();
+    dialog.nMaxFile = static_cast<DWORD>(path.size());
+    dialog.lpstrTitle = L"Choose a JPEG playlist cover";
+    dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!::GetOpenFileNameW(&dialog)) {
+        if (::CommDlgExtendedError() != 0) error = L"The cover file dialog could not open.";
+        return false;
+    }
+
+    if (!ot::gfx::normalizePlaylistCoverJpeg(path.data(), encoded, width, height)) {
+        error = L"The selected image is not a supported JPEG cover.";
+        return false;
+    }
     return true;
 }
 
@@ -1548,6 +1590,55 @@ int runApp(const LaunchOptions& options) {
             } else {
                 state.playlistStatus = L"Playlist details could not be saved.";
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.playlistStatus, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestChoosePlaylistCover) {
+            state.requestChoosePlaylistCover = false;
+            std::vector<uint8_t> encodedCover;
+            uint32_t width = 0, height = 0;
+            std::wstring coverError;
+            if (choosePlaylistCover(window.hwnd(), encodedCover, width, height, coverError)) {
+                std::error_code filesystemError;
+                fs::create_directories(appPaths.playlistCovers, filesystemError);
+                std::string safeId;
+                for (const unsigned char value : state.selectedPlaylistId)
+                    safeId.push_back(std::isalnum(value) ? static_cast<char>(value) : '_');
+                const fs::path destination = appPaths.playlistCovers /
+                    (safeId + "-" + std::to_string(ot::core::nowUnixMs()) + "-" +
+                     std::to_string(::GetTickCount64()) + ".jpg");
+                if (!filesystemError) {
+                    std::ofstream output(destination, std::ios::binary | std::ios::trunc);
+                    if (!output) filesystemError = std::make_error_code(std::errc::io_error);
+                    else {
+                        output.write(reinterpret_cast<const char*>(encodedCover.data()),
+                                     static_cast<std::streamsize>(encodedCover.size()));
+                        output.flush();
+                        if (!output) filesystemError = std::make_error_code(std::errc::io_error);
+                    }
+                }
+                if (!filesystemError && localPlaylists.updateCover(
+                        state.selectedPlaylistId, ot::core::toUtf8(destination.wstring()), width, height)) {
+                    state.playlistStatus = L"Playlist cover saved.";
+                    refreshLocalPlaylistRows(state, localPlaylists);
+                } else {
+                    std::error_code cleanupError;
+                    fs::remove(destination, cleanupError);
+                    state.playlistStatus = L"The playlist cover could not be saved.";
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.playlistStatus, ot::core::nowUnixMs());
+                }
+            } else if (!coverError.empty()) {
+                state.playlistStatus = std::move(coverError);
+            }
+            handled = true;
+        }
+        if (state.requestRemovePlaylistCover) {
+            state.requestRemovePlaylistCover = false;
+            if (localPlaylists.updateCover(state.selectedPlaylistId, {}, 0, 0)) {
+                state.playlistStatus = L"Playlist cover removed.";
+                refreshLocalPlaylistRows(state, localPlaylists);
+            } else {
+                state.playlistStatus = L"The playlist cover could not be removed.";
             }
             handled = true;
         }

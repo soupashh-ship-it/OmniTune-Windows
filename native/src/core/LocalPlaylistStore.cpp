@@ -150,6 +150,23 @@ bool LocalPlaylistStore::updateDetails(std::string_view id, std::string name, st
     return false;
 }
 
+bool LocalPlaylistStore::updateCover(std::string_view id, std::string imageUrl, uint32_t width, uint32_t height) {
+    if (!_ready || (imageUrl.empty() && (width != 0 || height != 0)) ||
+        (!imageUrl.empty() && (width == 0 || height == 0 || width > 8192 || height > 8192)))
+        return false;
+    Json* playlist = findMutable(_playlists, id);
+    if (!playlist) return false;
+    Json previous = *playlist;
+    if (imageUrl.empty()) {
+        (*playlist)["images"] = Json::array();
+    } else {
+        (*playlist)["images"] = Json::array({{{"url", std::move(imageUrl)}, {"width", width}, {"height", height}}});
+    }
+    if (save()) return true;
+    *playlist = std::move(previous);
+    return false;
+}
+
 bool LocalPlaylistStore::addTracks(std::string_view id, const std::vector<Json>& tracks) {
     if (!_ready || tracks.empty()) return false;
     Json* playlist = findMutable(_playlists, id);

@@ -2,18 +2,23 @@
 #include "core/Resources.h"
 #include "core/I18n.h"
 #include "gfx/EmbeddedFonts.h"
+#include "gfx/JpegCover.h"
 #include "gfx/Renderer.h"
 #include "ui/Shell.h"
 #include "TestHarness.h"
 
 #include <windows.h>
+#include <wincodec.h>
 #include <shlwapi.h>
 #include <xmllite.h>
 
 #include <array>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <vector>
 #include <wrl/client.h>
 
 namespace {
@@ -99,10 +104,22 @@ void testEmbeddedFontCollection() {
 }
 
 void testEmbeddedNoiseTextureCanBeDrawn() {
+    const std::string_view textureBytes = ot::core::resources::load(L"textures/noise-tile.png");
+    const std::filesystem::path localImage = std::filesystem::temp_directory_path() /
+        (L"omnitune-external-image-" + std::to_wstring(::GetCurrentProcessId()) + L".png");
+    {
+        std::ofstream output(localImage, std::ios::binary | std::ios::trunc);
+        output.write(textureBytes.data(), static_cast<std::streamsize>(textureBytes.size()));
+        EXPECT(output.good());
+    }
     HWND target = ::CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 96, 96, nullptr, nullptr,
                                     ::GetModuleHandleW(nullptr), nullptr);
     EXPECT(target != nullptr);
-    if (!target) return;
+    if (!target) {
+        std::error_code error;
+        std::filesystem::remove(localImage, error);
+        return;
+    }
 
     ot::gfx::Renderer renderer;
     const bool initialized = renderer.initialize(target, 1280, 800, 1.0f);
@@ -125,6 +142,7 @@ void testEmbeddedNoiseTextureCanBeDrawn() {
         state.coverBackdropTimeMs = 3'500;
         EXPECT(renderer.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0, 0, 96, 96}, 0.04f));
         EXPECT(renderer.drawEmbeddedImage(L"textures/noise-tile.png", {0, 0, 96, 96}, 0.04f));
+        EXPECT(renderer.drawFileImage(localImage.wstring(), {96, 0, 192, 96}));
         ot::ui::paint(renderer, state);
         state.miniPlayerVolumeHudVisible = true;
         ot::ui::paintMiniPlayer(renderer, state);
@@ -133,6 +151,100 @@ void testEmbeddedNoiseTextureCanBeDrawn() {
     }
     renderer.shutdown();
     ::DestroyWindow(target);
+    std::error_code error;
+    std::filesystem::remove(localImage, error);
+    EXPECT(!error);
+}
+
+void testPlaylistCoverNormalization() {
+    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+    HRESULT hr = ::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(factory.GetAddressOf()));
+    EXPECT(SUCCEEDED(hr));
+    if (FAILED(hr)) return;
+
+    constexpr UINT sourceWidth = 320;
+    constexpr UINT sourceHeight = 180;
+    std::vector<BYTE> pixels(sourceWidth * sourceHeight * 4);
+    for (UINT y = 0; y < sourceHeight; ++y) {
+        for (UINT x = 0; x < sourceWidth; ++x) {
+            const size_t offset = (static_cast<size_t>(y) * sourceWidth + x) * 4;
+            pixels[offset + 0] = static_cast<BYTE>(x % 256);
+            pixels[offset + 1] = static_cast<BYTE>(y % 256);
+            pixels[offset + 2] = 180;
+            pixels[offset + 3] = 255;
+        }
+    }
+    Microsoft::WRL::ComPtr<IWICBitmap> bitmap;
+    hr = factory->CreateBitmapFromMemory(sourceWidth, sourceHeight, GUID_WICPixelFormat32bppBGRA,
+                                         sourceWidth * 4, static_cast<UINT>(pixels.size()), pixels.data(), &bitmap);
+    EXPECT(SUCCEEDED(hr));
+    if (FAILED(hr)) return;
+
+    Microsoft::WRL::ComPtr<IStream> stream;
+    hr = ::CreateStreamOnHGlobal(nullptr, TRUE, &stream);
+    Microsoft::WRL::ComPtr<IWICBitmapEncoder> encoder;
+    if (SUCCEEDED(hr)) hr = factory->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &encoder);
+    if (SUCCEEDED(hr)) hr = encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+    Microsoft::WRL::ComPtr<IWICBitmapFrameEncode> frame;
+    if (SUCCEEDED(hr)) hr = encoder->CreateNewFrame(&frame, nullptr);
+    if (SUCCEEDED(hr)) hr = frame->Initialize(nullptr);
+    if (SUCCEEDED(hr)) hr = frame->SetSize(sourceWidth, sourceHeight);
+    if (SUCCEEDED(hr)) {
+        WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+        hr = frame->SetPixelFormat(&format);
+    }
+    if (SUCCEEDED(hr)) hr = frame->WriteSource(bitmap.Get(), nullptr);
+    if (SUCCEEDED(hr)) hr = frame->Commit();
+    if (SUCCEEDED(hr)) hr = encoder->Commit();
+    EXPECT(SUCCEEDED(hr));
+    if (FAILED(hr)) return;
+
+    STATSTG stats{};
+    hr = stream->Stat(&stats, STATFLAG_NONAME);
+    HGLOBAL memory = nullptr;
+    if (SUCCEEDED(hr)) hr = ::GetHGlobalFromStream(stream.Get(), &memory);
+    const BYTE* sourceBytes = SUCCEEDED(hr) ? static_cast<const BYTE*>(::GlobalLock(memory)) : nullptr;
+    EXPECT(sourceBytes != nullptr);
+    if (!sourceBytes) return;
+    const std::filesystem::path source = std::filesystem::temp_directory_path() /
+        (L"omnitune-playlist-cover-source-" + std::to_wstring(::GetCurrentProcessId()) + L".jpg");
+    {
+        std::ofstream output(source, std::ios::binary | std::ios::trunc);
+        output.write(reinterpret_cast<const char*>(sourceBytes), static_cast<std::streamsize>(stats.cbSize.QuadPart));
+        EXPECT(output.good());
+    }
+    ::GlobalUnlock(memory);
+    stream.Reset();
+
+    std::vector<uint8_t> normalized;
+    uint32_t width = 0, height = 0;
+    EXPECT(ot::gfx::normalizePlaylistCoverJpeg(source, normalized, width, height));
+    EXPECT_EQ(width, 180u);
+    EXPECT_EQ(height, 180u);
+    EXPECT(!normalized.empty());
+    EXPECT(normalized.size() <= 256u * 1024u);
+
+    Microsoft::WRL::ComPtr<IStream> normalizedStream;
+    normalizedStream.Attach(SHCreateMemStream(normalized.data(), static_cast<UINT>(normalized.size())));
+    Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoded;
+    hr = normalizedStream ? factory->CreateDecoderFromStream(normalizedStream.Get(), nullptr,
+                                                               WICDecodeMetadataCacheOnLoad, &decoded)
+                          : E_OUTOFMEMORY;
+    GUID container{};
+    if (SUCCEEDED(hr)) hr = decoded->GetContainerFormat(&container);
+    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> decodedFrame;
+    if (SUCCEEDED(hr)) hr = decoded->GetFrame(0, &decodedFrame);
+    UINT decodedWidth = 0, decodedHeight = 0;
+    if (SUCCEEDED(hr)) hr = decodedFrame->GetSize(&decodedWidth, &decodedHeight);
+    EXPECT(SUCCEEDED(hr));
+    EXPECT(container == GUID_ContainerFormatJpeg);
+    EXPECT_EQ(decodedWidth, width);
+    EXPECT_EQ(decodedHeight, height);
+
+    std::error_code error;
+    std::filesystem::remove(source, error);
+    EXPECT(!error);
 }
 
 } // namespace
@@ -142,6 +254,7 @@ int main() {
     testRepresentativeResourcesAndSvgXml();
     testEmbeddedFontCollection();
     testEmbeddedNoiseTextureCanBeDrawn();
+    testPlaylistCoverNormalization();
     if (SUCCEEDED(com)) ::CoUninitialize();
     return ottest::report("embedded_assets_test");
 }

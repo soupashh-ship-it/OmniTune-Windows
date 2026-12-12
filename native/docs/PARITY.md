@@ -1087,3 +1087,19 @@ the control fits beside Playlists and Liked Songs. Grid/list view and saving the
 Library sort gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **34/34 PASS**; isolated
 `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **84.2–90.5 ms**, working set
 **51.1–51.3 MB**, private bytes **45.9–46.1 MB**, and EXE **6.14 MB**.
+
+### Slice 2 playlist cover editing checkpoint
+
+The local playlist editor can choose or remove a JPEG cover. WIC rejects non-JPEG input, files above 64 MiB, and
+images larger than 4096 pixels per side; accepted images are center-cropped to a square, resized to at most 640×640,
+and encoded with progressively lower JPEG quality and dimensions until they fit the v0.2.1 256 KiB cover limit. The
+saved `images` entry retains the existing `{url,width,height}` schema and points into the app's `playlist-covers`
+directory. The renderer caches disk images and center-crops them into both collection rows and the editor header.
+Removing a cover clears the `images` array. `playlist_test` covers image-array validation, removal and persistence;
+`embedded_assets_test` generates a wide JPEG and verifies normalized JPEG dimensions and size; `ui_shell_test` checks
+the choose/remove request states. Actual interaction with the Windows file picker and a populated cover editor was
+not exercised in this gate.
+
+Playlist cover gate: Release build succeeded; focused `playlist_test`, `ui_shell_test`, and `embedded_assets_test`
+passed; full CTest **34/34 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs
+measured HWND **90.2–92.8 ms**, working set **51.2–51.4 MB**, private bytes **45.9–46.3 MB**, and EXE **6.15 MB**.

@@ -78,6 +78,9 @@ struct LocalPlaylistRowState {
     std::wstring name;
     std::wstring description;
     std::vector<PlaylistTrackRowState> tracks;
+    std::wstring coverPath;
+    uint32_t coverWidth = 0;
+    uint32_t coverHeight = 0;
 
     friend bool operator==(const LocalPlaylistRowState&, const LocalPlaylistRowState&) = default;
 };
@@ -297,6 +300,8 @@ struct ShellState {
     bool requestMovePlaylistTrackUp = false;
     bool requestMovePlaylistTrackDown = false;
     bool requestUndoPlaylistEdit = false;
+    bool requestChoosePlaylistCover = false;
+    bool requestRemovePlaylistCover = false;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };

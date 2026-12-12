@@ -251,6 +251,14 @@ Rect playlistUndoRect(const Rect& content) {
     return {content.left + 322.0f, content.top + 190.0f, content.left + 458.0f, content.top + 230.0f};
 }
 
+Rect playlistChooseCoverRect(const Rect& content) {
+    return {content.left + 470.0f, content.top + 190.0f, content.left + 610.0f, content.top + 230.0f};
+}
+
+Rect playlistRemoveCoverRect(const Rect& content) {
+    return {content.left + 622.0f, content.top + 190.0f, content.left + 762.0f, content.top + 230.0f};
+}
+
 Rect playlistTrackRowRect(const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
     const float top = content.top + 270.0f + static_cast<float>(rowIndex) * 62.0f - scrollOffset;
     return {content.left, top, content.right, top + 54.0f};
@@ -1204,6 +1212,8 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
                 targets.push_back({playlistDeleteRect(content), FocusTargetKind::Button});
                 targets.push_back({playlistAddCurrentRect(content), FocusTargetKind::Button});
                 targets.push_back({playlistUndoRect(content), FocusTargetKind::Button});
+                targets.push_back({playlistChooseCoverRect(content), FocusTargetKind::Button});
+                targets.push_back({playlistRemoveCoverRect(content), FocusTargetKind::Button});
                 const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
                                                    [&](const auto& item) { return item.id == state.selectedPlaylistId; });
                 if (playlist != state.localPlaylists.end()) {
@@ -1865,13 +1875,16 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                 const auto& playlist = s.localPlaylists[static_cast<std::size_t>(i)];
                 r.fillRect(row, s.theme.bgRaised, 9.0f);
                 r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 9.0f);
-                r.drawText(playlist.name, {row.left + 16.0f, row.top + 9.0f, row.right - 20.0f, row.top + 32.0f},
+                const Rect cover{row.left + 8.0f, row.top + 7.0f, row.left + 60.0f, row.bottom - 7.0f};
+                r.fillRect(cover, s.theme.accent.withAlpha(0.20f), 6.0f);
+                if (!playlist.coverPath.empty()) r.drawFileImage(playlist.coverPath, cover);
+                r.drawText(playlist.name, {row.left + 72.0f, row.top + 9.0f, row.right - 20.0f, row.top + 32.0f},
                            14.0f, s.theme.fgPrimary, TextAlign::Left, true);
                 const std::wstring detail = playlist.description.empty()
                                                 ? std::to_wstring(playlist.tracks.size()) + L" tracks"
                                                 : playlist.description + L"  ·  " +
                                                       std::to_wstring(playlist.tracks.size()) + L" tracks";
-                r.drawText(detail, {row.left + 16.0f, row.top + 35.0f, row.right - 20.0f, row.bottom - 7.0f},
+                r.drawText(detail, {row.left + 72.0f, row.top + 35.0f, row.right - 20.0f, row.bottom - 7.0f},
                            11.5f, s.theme.fgTertiary);
             }
             r.popClip();
@@ -1884,7 +1897,10 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
         return;
     }
 
-    r.drawText(L"Playlist", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
+    const Rect editorCover{content.left, content.top + 23.0f, content.left + 50.0f, content.top + 73.0f};
+    r.fillRect(editorCover, s.theme.accent.withAlpha(0.20f), 8.0f);
+    if (!selected->coverPath.empty()) r.drawFileImage(selected->coverPath, editorCover);
+    r.drawText(L"Playlist", {content.left + 62.0f, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
     const Rect back = playlistsBackRect(content);
     r.fillRect(back, s.theme.bgRaised, 8.0f);
@@ -1927,6 +1943,17 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
     r.fillRect(undo, s.playlistUndoAvailable ? s.theme.bgRaised : s.theme.bgBase, 8.0f);
     r.drawText(L"Undo Remove", {undo.left + 4.0f, undo.top + 10.0f, undo.right - 4.0f, undo.bottom - 6.0f},
                11.0f, s.playlistUndoAvailable ? s.theme.fgSecondary : s.theme.fgTertiary,
+               TextAlign::Center, true);
+    const Rect chooseCover = playlistChooseCoverRect(content);
+    r.fillRect(chooseCover, s.playlistStoreReady ? s.theme.bgRaised : s.theme.bgBase, 8.0f);
+    r.drawText(L"Choose JPEG", {chooseCover.left + 4.0f, chooseCover.top + 10.0f,
+                                chooseCover.right - 4.0f, chooseCover.bottom - 6.0f},
+               10.5f, s.playlistStoreReady ? s.theme.fgSecondary : s.theme.fgTertiary, TextAlign::Center, true);
+    const Rect removeCover = playlistRemoveCoverRect(content);
+    r.fillRect(removeCover, selected->coverPath.empty() ? s.theme.bgBase : s.theme.bgRaised, 8.0f);
+    r.drawText(L"Remove Cover", {removeCover.left + 4.0f, removeCover.top + 10.0f,
+                                 removeCover.right - 4.0f, removeCover.bottom - 6.0f},
+               10.5f, selected->coverPath.empty() ? s.theme.fgTertiary : s.theme.fgSecondary,
                TextAlign::Center, true);
 
     r.drawText(std::to_wstring(selected->tracks.size()) + L" tracks",
@@ -3689,6 +3716,16 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
                                                [&](const auto& item) { return item.id == state.selectedPlaylistId; });
             if (playlist != state.localPlaylists.end()) {
+                if (playlistChooseCoverRect(content).contains(input.x, input.y)) {
+                    if (state.playlistStoreReady) state.requestChoosePlaylistCover = true;
+                    else state.playlistStatus = L"Playlist storage is read-only.";
+                    return true;
+                }
+                if (playlistRemoveCoverRect(content).contains(input.x, input.y)) {
+                    if (!playlist->coverPath.empty() && state.playlistStoreReady)
+                        state.requestRemovePlaylistCover = true;
+                    return true;
+                }
                 const VisibleRows range = visibleRows(state, ScrollSurface::PlaylistTracks);
                 const float offset = state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)].offset;
                 for (int i = range.first; i < range.first + range.count; ++i) {

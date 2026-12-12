@@ -160,6 +160,7 @@ void Renderer::setInterfaceFont(std::wstring_view family) {
 void Renderer::shutdown() {
     releaseTarget();
     _embeddedBitmaps.clear();
+    _fileBitmaps.clear();
     _brush.Reset();
     _formats.clear();
     _embeddedFonts.reset();
@@ -263,12 +264,55 @@ ID2D1Bitmap1* Renderer::embeddedBitmap(std::wstring_view resourceName) {
     return _embeddedBitmaps.emplace(key, std::move(bitmap)).first->second.Get();
 }
 
+ID2D1Bitmap1* Renderer::fileBitmap(std::wstring_view filePath) {
+    if (!_d2d || !_wic || filePath.empty()) return nullptr;
+    const std::wstring key(filePath);
+    if (const auto found = _fileBitmaps.find(key); found != _fileBitmaps.end()) return found->second.Get();
+
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(_wic->CreateDecoderFromFilename(key.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad,
+                                               &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame)) || FAILED(_wic->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr,
+                                     0.0, WICBitmapPaletteTypeCustom)))
+        return nullptr;
+
+    ComPtr<ID2D1Bitmap1> bitmap;
+    if (FAILED(_d2d->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &bitmap))) return nullptr;
+    return _fileBitmaps.emplace(key, std::move(bitmap)).first->second.Get();
+}
+
 bool Renderer::drawEmbeddedImage(std::wstring_view resourceName, const Rect& rect, float opacity) {
     if (!_d2d || rect.width() <= 0.0f || rect.height() <= 0.0f) return false;
     ID2D1Bitmap1* bitmap = embeddedBitmap(resourceName);
     if (!bitmap) return false;
     _d2d->DrawBitmap(bitmap, D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom),
                      std::clamp(opacity, 0.0f, 1.0f), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+    return true;
+}
+
+bool Renderer::drawFileImage(std::wstring_view filePath, const Rect& rect, float opacity) {
+    if (!_d2d || rect.width() <= 0.0f || rect.height() <= 0.0f) return false;
+    ID2D1Bitmap1* bitmap = fileBitmap(filePath);
+    if (!bitmap) return false;
+    const D2D1_SIZE_F size = bitmap->GetSize();
+    if (size.width <= 0.0f || size.height <= 0.0f) return false;
+    const float targetAspect = rect.width() / rect.height();
+    const float sourceAspect = size.width / size.height;
+    D2D1_RECT_F source{0.0f, 0.0f, size.width, size.height};
+    if (sourceAspect > targetAspect) {
+        source.right = size.height * targetAspect;
+        source.left = (size.width - source.right) * 0.5f;
+        source.right += source.left;
+    } else if (sourceAspect < targetAspect) {
+        source.bottom = size.width / targetAspect;
+        source.top = (size.height - source.bottom) * 0.5f;
+        source.bottom += source.top;
+    }
+    _d2d->DrawBitmap(bitmap, D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom),
+                     std::clamp(opacity, 0.0f, 1.0f), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
     return true;
 }
 
