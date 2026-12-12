@@ -133,6 +133,7 @@ struct ShellState {
     std::wstring downloadsDirectory;
     std::wstring spotifyAccountName;
     std::wstring spotifyLoginError;
+    std::wstring uiFont;
     std::string themeDark = "dark";
     std::string themeLight = "light";
     std::string fixedAccent = "#E8E8EB";

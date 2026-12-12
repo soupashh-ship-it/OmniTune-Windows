@@ -147,6 +147,16 @@ void Renderer::resize(int width, int height) {
     _d2d->SetTarget(_targetBitmap.Get());
 }
 
+void Renderer::setInterfaceFont(std::wstring_view family) {
+    std::wstring_view accepted;
+    if (_embeddedFonts.available() &&
+        (family == _embeddedFonts.interfaceFamily() || family == _embeddedFonts.monospaceFamily()))
+        accepted = family;
+    if (accepted == _interfaceFontOverride) return;
+    _interfaceFontOverride.assign(accepted);
+    _formats.clear();
+}
+
 void Renderer::shutdown() {
     releaseTarget();
     _embeddedBitmaps.clear();
@@ -273,10 +283,15 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, bool bo
     if (const auto found = _formats.find(key); found != _formats.end()) return found->second.Get();
 
     ComPtr<IDWriteTextFormat> format;
-    const wchar_t* family = _embeddedFonts.available()
-                                ? (font == TextFont::Monospace ? _embeddedFonts.monospaceFamily()
-                                                              : _embeddedFonts.interfaceFamily())
-                                : (font == TextFont::Monospace ? L"Consolas" : L"Segoe UI Variable Display");
+    const wchar_t* family = L"Segoe UI Variable Display";
+    if (_embeddedFonts.available()) {
+        if (font == TextFont::Monospace) family = _embeddedFonts.monospaceFamily();
+        else if (font == TextFont::EmbeddedDisplay || _interfaceFontOverride.empty())
+            family = _embeddedFonts.interfaceFamily();
+        else family = _interfaceFontOverride.c_str();
+    } else if (font == TextFont::Monospace) {
+        family = L"Consolas";
+    }
     if (FAILED(_dwrite->CreateTextFormat(family, _embeddedFonts.collection(),
                                          bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
                                          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"en-us",

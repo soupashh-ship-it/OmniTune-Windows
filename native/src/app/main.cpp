@@ -578,6 +578,7 @@ int runApp(const LaunchOptions& options) {
     state.themeLight = settings.text("themeLight");
     state.accentMode = settings.integer("accentMode");
     state.fixedAccent = settings.text("fixedAccent");
+    state.uiFont = ot::core::toWide(settings.text("uiFont"));
     state.exclusiveAudio = settings.exclusiveAudio();
     state.outputDeviceId = ot::core::toWide(settings.text("outputDeviceId"));
     state.outputDeviceName = ot::core::toWide(settings.text("outputDeviceName"));
@@ -975,6 +976,7 @@ int runApp(const LaunchOptions& options) {
             settings.set("themeLight", state.themeLight);
             settings.set("accentMode", state.accentMode);
             settings.set("fixedAccent", state.fixedAccent);
+            settings.set("uiFont", ot::core::toUtf8(state.uiFont));
             applyTheme();
             handled = true;
         }

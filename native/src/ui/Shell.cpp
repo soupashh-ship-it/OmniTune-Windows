@@ -17,6 +17,7 @@ namespace {
 using ot::gfx::Color;
 using ot::gfx::Rect;
 using ot::gfx::TextAlign;
+using ot::gfx::TextFont;
 
 constexpr float kSidebarWidth = 232.0f;
 constexpr float kTitleBarHeight = 34.0f;
@@ -241,6 +242,14 @@ Rect themeStudioHueRect(const Rect& content) {
     const Rect panel = themeStudioPickerPanelRect(content);
     return {panel.left + 364.0f, panel.top + 76.0f, panel.left + 390.0f, panel.top + 320.0f};
 }
+
+Rect themeStudioFontRect(const Rect& content, std::size_t index) {
+    const Rect panel = themeStudioPresetPanelRect(content);
+    const float top = panel.top + 372.0f + static_cast<float>(index) * 60.0f;
+    return {panel.left + 16.0f, top, panel.right - 16.0f, top + 50.0f};
+}
+
+constexpr std::array<std::wstring_view, 2> kThemeStudioFonts{{L"Bricolage Grotesque", L"JetBrains Mono"}};
 
 std::span<const ThemePresetOption> themePresets(bool light) {
     return light ? std::span<const ThemePresetOption>(kLightThemePresets)
@@ -579,6 +588,7 @@ enum class FocusTargetKind {
     LibraryTrack,
     DownloadAction,
     ThemePreset,
+    ThemeFont,
     ThemeSaturationValue,
     ThemeHue
 };
@@ -819,6 +829,8 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             const auto options = themePresets(state.theme.light);
             for (std::size_t i = 0; i < options.size(); ++i)
                 targets.push_back({themeStudioPresetRect(content, i), FocusTargetKind::ThemePreset, i});
+            for (std::size_t i = 0; i < kThemeStudioFonts.size(); ++i)
+                targets.push_back({themeStudioFontRect(content, i), FocusTargetKind::ThemeFont, i});
             targets.push_back({themeStudioSvRect(content), FocusTargetKind::ThemeSaturationValue});
             targets.push_back({themeStudioHueRect(content), FocusTargetKind::ThemeHue});
             break;
@@ -1361,6 +1373,23 @@ void paintThemeStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& con
         r.drawText(selected ? L"Selected" : L"Select palette",
                    {card.left + 40.0f, card.top + 38.0f, card.right - 8.0f, card.top + 59.0f},
                    10.0f, selected ? s.theme.accent : s.theme.fgTertiary);
+    }
+
+    r.drawText(L"Interface fonts",
+               {presetPanel.left + 16.0f, presetPanel.top + 340.0f, presetPanel.right - 16.0f,
+                presetPanel.top + 364.0f}, 13.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    for (std::size_t index = 0; index < kThemeStudioFonts.size(); ++index) {
+        const Rect card = themeStudioFontRect(content, index);
+        const bool selected = s.uiFont == kThemeStudioFonts[index] || (index == 0 && s.uiFont.empty());
+        r.fillRect(card, selected ? s.theme.bgElevated : s.theme.bgOverlay, 8.0f);
+        r.strokeRect(card, selected ? s.theme.accent : s.theme.hairlineSubtle, selected ? 1.5f : 1.0f, 8.0f);
+        r.drawText(kThemeStudioFonts[index], {card.left + 14.0f, card.top + 13.0f,
+                                                  card.right - 96.0f, card.bottom - 8.0f},
+                   12.0f, s.theme.fgPrimary, TextAlign::Left, true,
+                   false, index == 1 ? TextFont::Monospace : TextFont::EmbeddedDisplay);
+        r.drawText(selected ? L"Selected" : L"Use",
+                   {card.right - 92.0f, card.top + 14.0f, card.right - 12.0f, card.bottom - 8.0f},
+                   10.5f, selected ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right);
     }
 
     const Rect pickerPanel = themeStudioPickerPanelRect(content);
@@ -2052,7 +2081,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     }
                 } else if (input.key == ShellKey::Enter &&
                            (target.kind == FocusTargetKind::Button || target.kind == FocusTargetKind::SearchResult ||
-                            target.kind == FocusTargetKind::DownloadAction || target.kind == FocusTargetKind::ThemePreset)) {
+                            target.kind == FocusTargetKind::DownloadAction || target.kind == FocusTargetKind::ThemePreset ||
+                            target.kind == FocusTargetKind::ThemeFont)) {
                     state.keyboardFocusActive = false;
                     state.keyboardFocusIndex = -1;
                     return handleInput(state, {ShellInputKind::PointerUp,
@@ -2365,6 +2395,12 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.requestThemeChange = true;
             return true;
         }
+        for (std::size_t i = 0; i < kThemeStudioFonts.size(); ++i) {
+            if (!themeStudioFontRect(content, i).contains(input.x, input.y)) continue;
+            state.uiFont = std::wstring(kThemeStudioFonts[i]);
+            state.requestThemeChange = true;
+            return true;
+        }
     }
     if (state.route == Route::Settings) {
         if (settingsSpotifyButtonRect(content).contains(input.x, input.y)) {
@@ -2556,6 +2592,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
 }
 
 void paint(ot::gfx::Renderer& r, const ShellState& state) {
+    r.setInterfaceFont(state.uiFont);
     const float w = static_cast<float>(r.width()) / r.dpiScale();
     const float h = static_cast<float>(r.height()) / r.dpiScale();
 

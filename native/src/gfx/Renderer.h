@@ -30,7 +30,7 @@ struct Rect {
 };
 
 enum class TextAlign { Left, Center, Right };
-enum class TextFont { Interface, Monospace };
+enum class TextFont { Interface, Monospace, EmbeddedDisplay };
 
 class Renderer {
 public:
@@ -38,6 +38,8 @@ public:
     void shutdown();
     void resize(int width, int height);
     void setDpiScale(float scale) { _dpiScale = scale > 0.1f ? scale : 1.0f; }
+    // Selects one of the embedded interface families; an empty or unknown name uses the default family.
+    void setInterfaceFont(std::wstring_view family);
 
     bool beginFrame();
     void endFrame(bool vsync = true);
@@ -82,6 +84,7 @@ private:
 
     std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<IDWriteTextFormat>> _formats;
     std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> _embeddedBitmaps;
+    std::wstring _interfaceFontOverride;
     HWND _hwnd = nullptr;
     int _width = 0;
     int _height = 0;

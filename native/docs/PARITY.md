@@ -758,9 +758,23 @@ hue strip for a custom accent. The accent is saved through the v0.2.1 `accentMod
 black or white accent text is selected to maintain at least 4.5:1 contrast. Pointer dragging and keyboard focus with
 arrow-key adjustment are covered by `ui_shell_test`. `theme_tokens_test` checks embedded preset loading, rejects a
 wrong-variant or path-like name to the default palette, and verifies readable text contrast. The route screenshot was
-captured and visually inspected at 1280x800. Font selection and automatic live-artwork accent extraction remain
-unimplemented.
+captured and visually inspected at 1280x800. At this checkpoint the font picker had not landed; automatic live-artwork
+accent extraction remains unimplemented.
 
 Theme Studio gate: Release build succeeded; focused UI/theme/resource tests passed; full CTest **26/26 PASS**;
 isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **91.4–106.3 ms**,
 working set **46.3–46.4 MB**, private bytes **43.3–43.7 MB**, and EXE **5.76 MB**.
+
+### Slice 2 Theme Studio font browser checkpoint
+
+The Theme Studio font browser exposes the two embedded families, Bricolage Grotesque and JetBrains Mono, with a sample
+rendered in each family. Choosing one stores its family name in the existing v0.2.1 `uiFont` setting. The renderer
+applies that family to interface text and clears cached DirectWrite formats when the selection changes; unsupported
+stored names fall back to the default family. `ui_shell_test` checks selection and persistence requests, while
+`embedded_assets_test` renders the shell with JetBrains Mono selected. A screenshot using an isolated settings file
+confirmed the custom Nord palette, `#E62590` accent, and JetBrains Mono selection together. Windows system-font
+enumeration and automatic artwork accent extraction remain unimplemented.
+
+Font browser gate: Release build succeeded; focused UI and embedded-asset tests passed; full CTest **26/26 PASS**;
+isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **88.6–92.2 ms**,
+working set **48.4–48.5 MB**, private bytes **43.9–44.1 MB**, and EXE **5.77 MB**.

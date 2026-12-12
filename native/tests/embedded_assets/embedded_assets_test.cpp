@@ -108,8 +108,10 @@ void testEmbeddedNoiseTextureCanBeDrawn() {
     const bool initialized = renderer.initialize(target, 1280, 800, 1.0f);
     EXPECT(initialized);
     if (initialized) {
+        renderer.setInterfaceFont(L"JetBrains Mono");
         EXPECT(renderer.beginFrame());
         ot::ui::ShellState state;
+        state.uiFont = L"JetBrains Mono";
         state.route = ot::ui::Route::NowPlaying;
         state.playbackActive = true;
         state.playbackPlaying = true;
@@ -124,6 +126,7 @@ void testEmbeddedNoiseTextureCanBeDrawn() {
         EXPECT(renderer.drawEmbeddedImage(L"textures/noise-tile.png", {0, 0, 96, 96}, 0.04f));
         ot::ui::paint(renderer, state);
         renderer.endFrame(false);
+        renderer.setInterfaceFont(L"Bricolage Grotesque");
     }
     renderer.shutdown();
     ::DestroyWindow(target);
