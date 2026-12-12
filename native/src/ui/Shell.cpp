@@ -4,6 +4,9 @@
 #include <array>
 #include <cmath>
 #include <cwctype>
+#include <limits>
+#include <string_view>
+#include <utility>
 
 namespace ot::ui {
 
@@ -252,6 +255,162 @@ void queueSearchResult(ShellState& state, std::size_t index) {
     state.searchFocused = false;
 }
 
+int fuzzyMatchScore(std::wstring_view query, std::wstring_view text) {
+    if (query.empty()) return 0;
+    size_t queryIndex = 0;
+    size_t previousMatch = (std::numeric_limits<size_t>::max)();
+    int score = 0;
+    for (size_t i = 0; i < text.size() && queryIndex < query.size(); ++i) {
+        if (std::towlower(text[i]) != std::towlower(query[queryIndex])) continue;
+        score += 10;
+        if (i == 0 || text[i - 1] == L' ' || text[i - 1] == L'-') score += 8;
+        if (previousMatch != (std::numeric_limits<size_t>::max)() && i == previousMatch + 1) score += 6;
+        else if (previousMatch != (std::numeric_limits<size_t>::max)()) score -= static_cast<int>((std::min)(i - previousMatch, size_t{8}));
+        previousMatch = i;
+        ++queryIndex;
+    }
+    return queryIndex == query.size() ? score : -1;
+}
+
+bool samePaletteEntry(const CommandPaletteEntry& left, const CommandPaletteEntry& right) {
+    if (left.kind != right.kind) return false;
+    switch (left.kind) {
+        case CommandPaletteEntryKind::Route: return left.route == right.route;
+        case CommandPaletteEntryKind::LibraryTrack: return left.title == right.title && left.detail == right.detail;
+        case CommandPaletteEntryKind::Video: return left.videoId == right.videoId;
+    }
+    return false;
+}
+
+void rememberPaletteEntry(ShellState& state, const CommandPaletteEntry& entry) {
+    std::erase_if(state.commandPaletteRecents, [&](const auto& recent) { return samePaletteEntry(recent, entry); });
+    state.commandPaletteRecents.insert(state.commandPaletteRecents.begin(), entry);
+    if (state.commandPaletteRecents.size() > 5) state.commandPaletteRecents.resize(5);
+}
+
+std::vector<CommandPaletteEntry> commandPaletteOptions(const ShellState& state) {
+    constexpr size_t kOptionLimit = 8;
+    constexpr size_t kVideoLimit = 4;
+    std::vector<CommandPaletteEntry> result;
+    result.reserve(kOptionLimit);
+    const std::wstring_view query = state.commandPaletteQuery;
+    const auto append = [&](const CommandPaletteEntry& entry) {
+        if (result.size() >= kOptionLimit) return;
+        if (std::none_of(result.begin(), result.end(), [&](const auto& existing) {
+                return samePaletteEntry(existing, entry);
+            })) result.push_back(entry);
+    };
+
+    if (query.empty()) {
+        for (const auto& recent : state.commandPaletteRecents) append(recent);
+    } else if (query.size() >= 2) {
+        for (const auto& item : state.searchResults) {
+            CommandPaletteEntry entry;
+            entry.kind = CommandPaletteEntryKind::Video;
+            entry.title = item.title;
+            entry.artist = item.artist;
+            entry.detail = item.artist;
+            if (!item.duration.empty()) entry.detail += L"  ·  " + item.duration;
+            entry.videoId = item.videoId;
+            entry.durationMs = item.durationMs;
+            append(entry);
+            if (result.size() >= kVideoLimit) break;
+        }
+    }
+
+    std::vector<std::pair<int, CommandPaletteEntry>> matches;
+    const size_t availableSlots = kOptionLimit - result.size();
+    if (availableSlots == 0) return result;
+    matches.reserve((std::min)(availableSlots, kNav.size() + size_t{5}));
+    const auto alreadyIncluded = [&](const CommandPaletteEntry& entry) {
+        return std::any_of(result.begin(), result.end(), [&](const auto& existing) {
+                   return samePaletteEntry(existing, entry);
+               }) ||
+               std::any_of(matches.begin(), matches.end(), [&](const auto& existing) {
+                   return samePaletteEntry(existing.second, entry);
+               });
+    };
+    const auto addMatch = [&](int score, CommandPaletteEntry entry) {
+        if (alreadyIncluded(entry)) return;
+        const auto position = std::find_if(matches.begin(), matches.end(), [score](const auto& existing) {
+            return existing.first < score;
+        });
+        if (position == matches.end() && matches.size() >= availableSlots) return;
+        matches.insert(position, {score, std::move(entry)});
+        if (matches.size() > availableSlots) matches.pop_back();
+    };
+    for (const auto& item : kNav) {
+        CommandPaletteEntry entry;
+        entry.kind = CommandPaletteEntryKind::Route;
+        entry.route = item.route;
+        entry.title = L"Open " + std::wstring(item.label);
+        entry.detail = item.route == Route::Search ? L"Search YouTube videos" : L"Go to " + std::wstring(item.label);
+        if (query.empty()) addMatch(0, std::move(entry));
+        else {
+            const int score = fuzzyMatchScore(query, entry.title + L" " + entry.detail);
+            if (score >= 0) addMatch(score, std::move(entry));
+        }
+    }
+    for (const auto& item : state.libraryHistory) {
+        CommandPaletteEntry entry;
+        entry.kind = CommandPaletteEntryKind::LibraryTrack;
+        entry.route = Route::Library;
+        entry.title = item.track;
+        entry.detail = item.artist;
+        if (!item.album.empty()) entry.detail += (entry.detail.empty() ? L"" : L"  ·  ") + item.album;
+        if (query.empty()) {
+            if (matches.size() < availableSlots && matches.size() < kNav.size() + 5) addMatch(0, std::move(entry));
+        } else {
+            const int score = fuzzyMatchScore(query, entry.title + L" " + entry.detail);
+            if (score >= 0) addMatch(score, std::move(entry));
+        }
+    }
+    for (const auto& [score, entry] : matches) {
+        (void)score;
+        append(entry);
+    }
+    return result;
+}
+
+void choosePaletteEntry(ShellState& state, const CommandPaletteEntry& entry) {
+    rememberPaletteEntry(state, entry);
+    if (entry.kind == CommandPaletteEntryKind::Video) {
+        state.requestQueueVideoId = entry.videoId;
+        state.requestQueueVideoTitle = entry.title;
+        state.requestQueueVideoArtist = entry.artist;
+        state.requestQueueVideoDurationMs = entry.durationMs;
+    } else if (entry.kind == CommandPaletteEntryKind::LibraryTrack) {
+        state.route = Route::Library;
+        state.libraryHighlightTrack = entry.title;
+        state.searchFocused = false;
+    } else {
+        state.route = entry.route;
+        state.searchFocused = entry.route == Route::Search;
+        if (entry.route == Route::Search) state.query = state.commandPaletteQuery;
+    }
+    state.youtubeUrlFocused = false;
+    state.commandPaletteOpen = false;
+    state.commandPaletteQuery.clear();
+    state.commandPaletteSelection = 0;
+}
+
+Rect commandPalettePanelRect(int windowWidth, int windowHeight) {
+    const float width = (std::min)(720.0f, static_cast<float>(windowWidth) - 48.0f);
+    const float height = (std::min)(548.0f, static_cast<float>(windowHeight) - 64.0f);
+    const float left = (static_cast<float>(windowWidth) - width) * 0.5f;
+    const float top = (static_cast<float>(windowHeight) - height) * 0.32f;
+    return {left, top, left + width, top + height};
+}
+
+Rect commandPaletteQueryRect(const Rect& panel) {
+    return {panel.left + 24.0f, panel.top + 60.0f, panel.right - 24.0f, panel.top + 112.0f};
+}
+
+Rect commandPaletteRowRect(const Rect& panel, int index) {
+    const float top = panel.top + 140.0f + static_cast<float>(index) * 46.0f;
+    return {panel.left + 16.0f, top, panel.right - 16.0f, top + 42.0f};
+}
+
 Rect addDownloadButtonRect(const Rect& content) {
     const float width = (std::min)(174.0f, (std::max)(110.0f, content.width() * 0.20f));
     return {content.right - 14.0f - width, content.top + 132.0f, content.right - 14.0f, content.top + 176.0f};
@@ -420,6 +579,53 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
     }
 }
 
+void paintCommandPalette(ot::gfx::Renderer& r, const ShellState& s) {
+    const float width = static_cast<float>(r.width()) / r.dpiScale();
+    const float height = static_cast<float>(r.height()) / r.dpiScale();
+    r.fillRect({0, 0, width, height}, Color{0.015f, 0.02f, 0.03f, 0.76f});
+
+    const Rect panel = commandPalettePanelRect(static_cast<int>(width), static_cast<int>(height));
+    r.fillRect(panel, s.theme.bgRaised, 16.0f);
+    r.strokeRect(panel, s.theme.hairlineDefault, 1.0f, 16.0f);
+    r.drawText(L"COMMAND PALETTE", {panel.left + 24.0f, panel.top + 20.0f, panel.right - 24.0f, panel.top + 42.0f},
+               11.0f, s.theme.accent, TextAlign::Left, true, false, ot::gfx::TextFont::Monospace);
+
+    const Rect query = commandPaletteQueryRect(panel);
+    r.fillRect(query, s.theme.bgElevated, 9.0f);
+    r.strokeRect(query, s.theme.accent.withAlpha(0.7f), 1.25f, 9.0f);
+    const std::wstring_view queryText = s.commandPaletteQuery.empty()
+                                            ? std::wstring_view(L"Search pages, your library, or YouTube")
+                                            : std::wstring_view(s.commandPaletteQuery);
+    r.drawText(queryText, {query.left + 16.0f, query.top + 14.0f, query.right - 16.0f, query.bottom - 10.0f}, 15.0f,
+               s.commandPaletteQuery.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+
+    const auto options = commandPaletteOptions(s);
+    if (options.empty()) {
+        r.drawText(L"No matching pages or library tracks. Keep typing to search YouTube.",
+                   {panel.left + 24.0f, panel.top + 156.0f, panel.right - 24.0f, panel.top + 188.0f}, 12.5f,
+                   s.theme.fgTertiary);
+    }
+    for (size_t i = 0; i < options.size(); ++i) {
+        const Rect row = commandPaletteRowRect(panel, static_cast<int>(i));
+        const bool selected = static_cast<int>(i) == s.commandPaletteSelection;
+        r.fillRect(row, selected ? s.theme.accent.withAlpha(0.13f) : s.theme.bgRaised, 8.0f);
+        if (selected) r.strokeRect(row, s.theme.accent.withAlpha(0.62f), 1.0f, 8.0f);
+        const wchar_t* kind = options[i].kind == CommandPaletteEntryKind::Video ? L"VIDEO"
+                              : options[i].kind == CommandPaletteEntryKind::LibraryTrack ? L"TRACK"
+                                                                                       : L"PAGE";
+        r.drawText(kind, {row.left + 12.0f, row.top + 12.0f, row.left + 64.0f, row.bottom - 8.0f}, 9.5f,
+                   selected ? s.theme.accent : s.theme.fgTertiary, TextAlign::Left, true,
+                   false, ot::gfx::TextFont::Monospace);
+        r.drawText(options[i].title, {row.left + 70.0f, row.top + 5.0f, row.right - 12.0f, row.top + 23.0f},
+                   12.5f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(options[i].detail, {row.left + 70.0f, row.top + 22.0f, row.right - 12.0f, row.bottom - 5.0f},
+                   10.5f, s.theme.fgTertiary);
+    }
+    r.drawText(L"↑ ↓  Navigate     Enter  Open     Shift+Enter  Queue video     Esc  Close",
+               {panel.left + 24.0f, panel.bottom - 30.0f, panel.right - 24.0f, panel.bottom - 10.0f}, 10.0f,
+               s.theme.fgTertiary);
+}
+
 void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Library", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
@@ -465,7 +671,9 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
         const Rect row{content.left, top, content.right, top + 54.0f};
         const auto& item = s.libraryHistory[order[i]];
         r.fillRect(row, s.theme.bgRaised, 9.0f);
-        r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 9.0f);
+        const bool highlighted = item.track == s.libraryHighlightTrack;
+        r.strokeRect(row, highlighted ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
+                     highlighted ? 1.5f : 1.0f, 9.0f);
         r.drawText(item.track, {row.left + 16.0f, row.top + 8.0f, row.right - 16.0f, row.top + 29.0f}, 13.0f,
                    s.theme.fgPrimary, TextAlign::Left, true);
         std::wstring byline = item.artist;
@@ -838,10 +1046,54 @@ std::string_view routeName(Route route) {
 
 bool handleInput(ShellState& state, const ShellInput& input) {
     if (input.kind == ShellInputKind::Key) {
+        if (state.commandPaletteOpen) {
+            if (input.key == ShellKey::Search || input.key == ShellKey::Escape) {
+                state.commandPaletteOpen = false;
+                state.commandPaletteQuery.clear();
+                state.commandPaletteSelection = 0;
+                return true;
+            }
+            if (input.key == ShellKey::Up || input.key == ShellKey::Down) {
+                const auto options = commandPaletteOptions(state);
+                if (!options.empty()) {
+                    const int count = static_cast<int>(options.size());
+                    if (input.key == ShellKey::Up)
+                        state.commandPaletteSelection = (state.commandPaletteSelection + count - 1) % count;
+                    else
+                        state.commandPaletteSelection = (state.commandPaletteSelection + 1) % count;
+                }
+                return true;
+            }
+            if (input.key == ShellKey::Enter) {
+                const auto options = commandPaletteOptions(state);
+                if (input.shiftPressed) {
+                    const auto video = std::find_if(options.begin(), options.end(), [](const auto& entry) {
+                        return entry.kind == CommandPaletteEntryKind::Video;
+                    });
+                    if (video != options.end()) {
+                        choosePaletteEntry(state, *video);
+                        return true;
+                    }
+                }
+                if (!options.empty()) {
+                    const size_t selected = static_cast<size_t>(std::clamp(
+                        state.commandPaletteSelection, 0, static_cast<int>(options.size()) - 1));
+                    choosePaletteEntry(state, options[selected]);
+                }
+                return true;
+            }
+            return false;
+        }
         switch (input.key) {
             case ShellKey::Search:
-                state.route = Route::Search;
-                state.searchFocused = true;
+                state.commandPaletteOpen = true;
+                state.commandPaletteQuery.clear();
+                state.commandPaletteSelection = 0;
+                state.searchFocused = false;
+                state.youtubeUrlFocused = false;
+                state.searchResults.clear();
+                state.searchError.clear();
+                state.searchInProgress = false;
                 return true;
             case ShellKey::Enter:
                 if (state.searchFocused) {
@@ -868,11 +1120,26 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     return true;
                 }
                 return false;
+            case ShellKey::Up:
+            case ShellKey::Down:
             default: return false;
         }
     }
 
     if (input.kind == ShellInputKind::Character) {
+        if (state.commandPaletteOpen) {
+            if (input.character == L'\b') {
+                if (!state.commandPaletteQuery.empty()) state.commandPaletteQuery.pop_back();
+                state.commandPaletteSelection = 0;
+                return true;
+            }
+            if (input.character >= L' ' && input.character != 0x7f && state.commandPaletteQuery.size() < 256) {
+                state.commandPaletteQuery.push_back(input.character);
+                state.commandPaletteSelection = 0;
+                return true;
+            }
+            return false;
+        }
         if (!state.searchFocused && !state.youtubeUrlFocused) return false;
         if (input.character == L'\b') {
             if (state.searchFocused && !state.query.empty()) state.query.pop_back();
@@ -887,6 +1154,22 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             return true;
         }
         return false;
+    }
+
+    if (state.commandPaletteOpen) {
+        const Rect panel = commandPalettePanelRect(state.windowWidth, state.windowHeight);
+        if (commandPaletteQueryRect(panel).contains(input.x, input.y)) return true;
+        const auto options = commandPaletteOptions(state);
+        for (size_t i = 0; i < options.size(); ++i) {
+            if (!commandPaletteRowRect(panel, static_cast<int>(i)).contains(input.x, input.y)) continue;
+            choosePaletteEntry(state, options[i]);
+            return true;
+        }
+        if (panel.contains(input.x, input.y)) return true;
+        state.commandPaletteOpen = false;
+        state.commandPaletteQuery.clear();
+        state.commandPaletteSelection = 0;
+        return true;
     }
 
     const float navTop = kTitleBarHeight + 26.0f;
@@ -1126,6 +1409,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
 
     paintPlayerBar(r, state);
     paintTitleBar(r, state);
+    if (state.commandPaletteOpen) paintCommandPalette(r, state);
 }
 
 } // namespace ot::ui

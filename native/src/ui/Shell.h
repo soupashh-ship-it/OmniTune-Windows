@@ -47,6 +47,18 @@ struct LibraryHistoryRowState {
     friend bool operator==(const LibraryHistoryRowState&, const LibraryHistoryRowState&) = default;
 };
 
+enum class CommandPaletteEntryKind { Route, LibraryTrack, Video };
+
+struct CommandPaletteEntry {
+    CommandPaletteEntryKind kind = CommandPaletteEntryKind::Route;
+    Route route = Route::Home;
+    std::wstring title;
+    std::wstring detail;
+    std::wstring artist;
+    std::string videoId;
+    int64_t durationMs = 0;
+};
+
 struct AudioOutputDeviceState {
     std::wstring id;
     std::wstring name;
@@ -63,6 +75,8 @@ struct ShellState {
     std::wstring greeting = L"Good evening";
     std::wstring subtitle = L"Ready when you are.";
     std::wstring query;
+    std::wstring commandPaletteQuery;
+    std::wstring libraryHighlightTrack;
     std::wstring searchError;
     std::wstring nowPlayingTitle;
     std::wstring nowPlayingArtist;
@@ -76,6 +90,7 @@ struct ShellState {
     std::vector<DownloadRowState> downloads;
     std::vector<SearchResultRowState> searchResults;
     std::vector<LibraryHistoryRowState> libraryHistory;
+    std::vector<CommandPaletteEntry> commandPaletteRecents;
     std::vector<AudioOutputDeviceState> audioOutputDevices;
     std::vector<SpotifyAccountState> spotifyAccounts;
     std::wstring outputDeviceId;
@@ -87,6 +102,7 @@ struct ShellState {
     std::string requestSpotifySwitchAccountId;
     bool librarySortByName = false;
     bool searchFocused = false;
+    bool commandPaletteOpen = false;
     bool searchInProgress = false;
     bool youtubeUrlFocused = false;
     bool requestAddDownload = false;
@@ -122,10 +138,11 @@ struct ShellState {
     uint64_t cancelDownloadId = 0;
     int windowWidth = 1280;
     int windowHeight = 800;
+    int commandPaletteSelection = 0;
 };
 
 enum class ShellInputKind { PointerUp, Character, Key };
-enum class ShellKey { Other, Search, Enter, Escape };
+enum class ShellKey { Other, Search, Enter, Escape, Up, Down };
 
 struct ShellInput {
     ShellInputKind kind = ShellInputKind::Key;

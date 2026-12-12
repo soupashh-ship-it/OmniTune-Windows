@@ -1,4 +1,4 @@
-// Shell input dispatch: route clicks, Ctrl+K search, typing, backspace and Escape focus handling.
+// Shell input dispatch: route clicks, Ctrl+K command palette, fuzzy matches and keyboard selection.
 #include "ui/Shell.h"
 #include "TestHarness.h"
 
@@ -28,20 +28,67 @@ void testSearchKeyboardFlow() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
-    EXPECT(state.route == ot::ui::Route::Search);
-    EXPECT(state.searchFocused);
+    EXPECT(state.route == ot::ui::Route::Settings);
+    EXPECT(state.commandPaletteOpen);
+    EXPECT(!state.searchFocused);
 
     for (wchar_t ch : std::wstring_view(L"Jazz"))
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
-    EXPECT(state.query == L"Jazz");
+    EXPECT(state.commandPaletteQuery == L"Jazz");
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::Character, 0, 0, L'\b', ot::ui::ShellKey::Other}));
-    EXPECT(state.query == L"Jaz");
+    EXPECT(state.commandPaletteQuery == L"Jaz");
 
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
-    EXPECT(!state.searchFocused);
-    EXPECT(state.route == ot::ui::Route::Search);
+    EXPECT(!state.commandPaletteOpen);
+    EXPECT(state.route == ot::ui::Route::Settings);
     EXPECT(!ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
+}
+
+void testCommandPaletteRouteRecentsAndFuzzyLibrary() {
+    ot::ui::ShellState state;
+    state.libraryHistory = {{L"Daft Punk - Digital Love", L"Daft Punk", L"Discovery"},
+                            {L"Blue Monday", L"New Order", L"Power, Corruption & Lies"}};
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
+    for (wchar_t ch : std::wstring_view(L"dftp"))
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(!state.commandPaletteOpen);
+    EXPECT(state.route == ot::ui::Route::Library);
+    EXPECT_EQ(state.libraryHighlightTrack, std::wstring(L"Daft Punk - Digital Love"));
+    EXPECT_EQ(state.commandPaletteRecents.size(), static_cast<size_t>(1));
+
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(state.route == ot::ui::Route::Library);
+    EXPECT_EQ(state.libraryHighlightTrack, std::wstring(L"Daft Punk - Digital Love"));
+}
+
+void testCommandPaletteArrowNavigation() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
+    EXPECT_EQ(state.commandPaletteSelection, 1);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(!state.commandPaletteOpen);
+    EXPECT(state.route == ot::ui::Route::Search);
+    EXPECT(state.searchFocused);
+}
+
+void testCommandPaletteShiftEnterQueuesLiveVideoResult() {
+    ot::ui::ShellState state;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
+    for (wchar_t ch : std::wstring_view(L"rick"))
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
+    state.searchResults.push_back({"dQw4w9WgXcQ", L"Never Gonna Give You Up", L"Rick Astley", L"3:33", 213'000});
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter, true}));
+    EXPECT(!state.commandPaletteOpen);
+    EXPECT_EQ(state.requestQueueVideoId, std::string("dQw4w9WgXcQ"));
+    EXPECT_EQ(state.requestQueueVideoTitle, std::wstring(L"Never Gonna Give You Up"));
+    EXPECT_EQ(state.requestQueueVideoArtist, std::wstring(L"Rick Astley"));
+    EXPECT_EQ(state.requestQueueVideoDurationMs, static_cast<int64_t>(213'000));
 }
 
 void testYouTubeSearchResultCanBeQueued() {
@@ -293,6 +340,9 @@ void testNowPlayingAndPlayerBarControls() {
 int main() {
     testSidebarNavigation();
     testSearchKeyboardFlow();
+    testCommandPaletteRouteRecentsAndFuzzyLibrary();
+    testCommandPaletteArrowNavigation();
+    testCommandPaletteShiftEnterQueuesLiveVideoResult();
     testYouTubeSearchResultCanBeQueued();
     testShiftEnterQueuesFirstSearchResult();
     testLibraryRecentSortToggle();

@@ -361,6 +361,23 @@ Slice 2N gate: Release build succeeded; full CTest **26/26 PASS**; isolated `--t
 **84/84 PASS**; Settings screenshot captured and visually inspected; three `--perf` runs measured HWND **76.8-89.2 ms**,
 working set **46.8-47.1 MB**, private bytes **43.6-43.9 MB**, and EXE **5.70 MB**.
 
+### Slice 2O (command palette)
+
+`Ctrl+K` opens a modal palette without leaving the current route. Arrow keys select actions; Enter opens a route or
+focuses a matching Library history record, and Escape or a click outside closes the panel. Fuzzy subsequence matching
+filters route actions and local listening history, while five session recents appear when the query is empty. Queries
+of two or more characters use the existing debounced `YouTubeCatalogSearch`; video matches appear above local matches
+and `Shift+Enter` queues the first video. Ctrl+V pastes into the palette query. `ui_shell_test` covers typing,
+backspace, close/reopen, route recents, fuzzy Library selection, arrow navigation, and video queue metadata. The
+overlay was visually inspected in the native window and screenshots for all seven current routes were captured and
+inspected. The network-backed search was not typed through the live window; its 300 ms debounce and stale-result
+handling remain covered by `youtube_search_test`.
+
+Slice 2O gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **26/26 PASS**; isolated
+`--test-stream` exited 0; parity **84/84 PASS**; seven route screenshots plus the live command-palette overlay were
+visually inspected; three `--perf` runs measured HWND **76.0–110.5 ms**, working set **48.9–49.1 MB**, private bytes
+**43.7–44.3 MB**, and EXE **5.72 MB**. Recent palette picks are in-memory for the current app session.
+
 ## Slice 1 (audio & DSP) progress
 
 Ported from ShadeTube 0.14.5 `src/audio` (namespaces adapted to `ot::audio`) and covered by `dsp_audio_test`:

@@ -695,11 +695,21 @@ int runApp(const LaunchOptions& options) {
         }
 
         if (message == WM_KEYDOWN && wparam == 'V' && (::GetKeyState(VK_CONTROL) & 0x8000) &&
-            ((state.route == ot::ui::Route::Downloads && state.youtubeUrlFocused) ||
+            (state.commandPaletteOpen ||
+             (state.route == ot::ui::Route::Downloads && state.youtubeUrlFocused) ||
              (state.route == ot::ui::Route::Search && state.searchFocused))) {
             const std::wstring pasted = readClipboardText(window.hwnd());
             if (!pasted.empty()) {
-                if (state.route == ot::ui::Route::Downloads) {
+                if (state.commandPaletteOpen) {
+                    state.commandPaletteQuery = pasted.substr(0, 256);
+                    state.commandPaletteSelection = 0;
+                    if (catalogSearch) {
+                        catalogSearch->setQuery(ot::core::toUtf8(state.commandPaletteQuery));
+                        submittedSearchQuery = state.commandPaletteQuery;
+                        searchRouteActive = true;
+                        refreshSearchResults(state, *catalogSearch);
+                    }
+                } else if (state.route == ot::ui::Route::Downloads) {
                     state.youtubeUrl = pasted;
                     if (state.youtubeUrl.size() > 2048) state.youtubeUrl.resize(2048);
                     state.downloadInputError.clear();
@@ -727,6 +737,8 @@ int runApp(const LaunchOptions& options) {
             if (wparam == 'K' && (::GetKeyState(VK_CONTROL) & 0x8000)) input.key = ot::ui::ShellKey::Search;
             else if (wparam == VK_RETURN) input.key = ot::ui::ShellKey::Enter;
             else if (wparam == VK_ESCAPE) input.key = ot::ui::ShellKey::Escape;
+            else if (wparam == VK_UP) input.key = ot::ui::ShellKey::Up;
+            else if (wparam == VK_DOWN) input.key = ot::ui::ShellKey::Down;
             else return false;
             input.shiftPressed = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
         } else {
@@ -853,11 +865,13 @@ int runApp(const LaunchOptions& options) {
             handled = true;
         }
         if (catalogSearch) {
-            if (state.route == ot::ui::Route::Search) {
-                if (!searchRouteActive || submittedSearchQuery != state.query) {
+            if (state.commandPaletteOpen || state.route == ot::ui::Route::Search) {
+                const std::wstring& activeQuery = state.commandPaletteOpen ? state.commandPaletteQuery : state.query;
+                if (!searchRouteActive || submittedSearchQuery != activeQuery) {
                     searchRouteActive = true;
-                    submittedSearchQuery = state.query;
-                    catalogSearch->setQuery(ot::core::toUtf8(state.query));
+                    submittedSearchQuery = activeQuery;
+                    catalogSearch->setQuery(ot::core::toUtf8(activeQuery));
+                    handled = refreshSearchResults(state, *catalogSearch) || handled;
                 }
             } else if (searchRouteActive) {
                 searchRouteActive = false;
