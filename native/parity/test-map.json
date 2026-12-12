@@ -177,6 +177,12 @@
       "asserts": "Settings pointer and keyboard activation request the mini player; Strip hit targets distinguish Play/Pause, Like, and Close; wheel volume changes in 5% steps, clamps to 0-100%, and enables the temporary HUD; the strip painter runs through the D2D renderer; Win32 second-window open/close was exercised interactively and closing it left the main window alive",
       "phase": "2",
       "status": "implemented"
+    },
+    {
+      "ctest": "lyrics_lang_test",
+      "asserts": "script proportions detect Korean, Turkish, Russian and Ukrainian; explicit lyric language wins; Latin-script ELS-or-stopword detection recognizes Spanish; contextual Ukrainian romanization yields Kyiv; kana Hepburn produces sakura koohii; Hangul syllables romanize to non-empty Revised Romanization; empty and unsupported text are safe",
+      "phase": "3",
+      "status": "implemented"
     }
   ]
 }

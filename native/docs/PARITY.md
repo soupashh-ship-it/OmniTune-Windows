@@ -839,3 +839,19 @@ resize behavior, snap placement, and MiniPlaces remain unimplemented.
 MiniPlayer Strip gate: Release build succeeded; full CTest **27/27 PASS**; isolated `--test-stream` exited 0; parity
 **84/84 PASS**; three `--perf` runs measured HWND **82.5–94.0 ms**, working set **49.0–49.4 MB**, private bytes
 **45.6–46.0 MB**, and EXE **5.82 MB**.
+
+### Slice 3 lyrics language checkpoint
+
+The new `ot_lyrics` module detects language by script proportions, prioritizes a supplied language tag, applies the
+Turkish-character threshold, and calls the Windows ELS language detector offline for Latin-script samples. It retains
+the v0.2.1 ten-language stopword profiles as a deterministic fallback. Romanization currently covers kana, Cyrillic
+with Ukrainian contextual forms, and Hangul syllables using Revised Romanization. `lyrics_lang_test` verifies Turkish,
+Ukrainian, Russian, Korean, Spanish language recognition, explicit-language priority, Kyiv spelling, kana Hepburn
+output, and non-empty Hangul output.
+
+This checkpoint is a library and CTest port; the lyrics window, romanization cache, Japanese kanji analysis, lyric
+providers, karaoke sweep, and Sync Studio remain unimplemented. No live lyrics window or network provider was exercised.
+
+Lyrics language gate: Release build succeeded; full CTest **28/28 PASS**; isolated `--test-stream` exited 0; parity
+**84/84 PASS**; three `--perf` runs measured HWND **95.0–104.5 ms**, working set **49.2–49.4 MB**, private bytes
+**45.9–46.1 MB**, and EXE **5.82 MB**.

@@ -1,0 +1,4 @@
+add_executable(lyrics_lang_test lyrics_lang_test.cpp)
+target_link_libraries(lyrics_lang_test PRIVATE ot_lyrics)
+target_include_directories(lyrics_lang_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME lyrics_lang_test COMMAND lyrics_lang_test)
