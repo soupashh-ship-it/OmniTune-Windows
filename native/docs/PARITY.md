@@ -808,3 +808,17 @@ window HeartPop were not exercised by automation.
 Like gate: Release build succeeded; full CTest **27/27 PASS**; isolated `--test-stream` exited 0; parity
 **84/84 PASS**; three `--perf` runs measured HWND **99.5–110.1 ms**, working set **48.8–49.1 MB**, private bytes
 **43.8–44.0 MB**, and EXE **5.80 MB**.
+
+### Slice 2 Liked Songs collection checkpoint
+
+The persisted local collection now has a native page reachable from the Home tile, Library, `--route liked-songs`,
+or the command palette. It renders the existing v0.2.1 Track records, identifies entries with a local path, and starts
+local rows by pointer or focused Enter. The list uses the clipped Library-style spring scroller, arrow navigation,
+focus rings, and a Back to Library control. Fuzzy command-palette matches can open a liked track directly in the
+collection. Cloud-only records without `localPath` remain visible as unavailable because this native checkpoint only
+has local-file playback. The populated Liked Songs and Home screenshots were captured and visually inspected at
+1280x800 using one isolated fixture track.
+
+Liked collection gate: Release build succeeded; full CTest **27/27 PASS**; isolated `--test-stream` exited 0; parity
+**84/84 PASS**; three `--perf` runs measured HWND **88.4–149.3 ms**, working set **47.2–47.4 MB**, private bytes
+**43.8–44.4 MB**, and EXE **5.82 MB**.

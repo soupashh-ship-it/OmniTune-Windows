@@ -23,6 +23,28 @@ void testSidebarNavigation() {
         state, {ot::ui::ShellInputKind::PointerUp, 48.0f, 80.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.route == ot::ui::Route::Home);
     EXPECT(!state.searchFocused);
+    bool recognized = false;
+    EXPECT(ot::ui::routeFromName("liked-songs", &recognized) == ot::ui::Route::LikedSongs);
+    EXPECT(recognized);
+    EXPECT_EQ(ot::ui::routeName(ot::ui::Route::LikedSongs), std::string_view("liked-songs"));
+}
+
+void testLibraryLikedSongsNavigation() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Library;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 994.0f, 191.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.route == ot::ui::Route::LikedSongs);
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1172.0f, 141.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.route == ot::ui::Route::Library);
+}
+
+void testHomeLikedSongsTileOpensCollection() {
+    ot::ui::ShellState state;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 630.0f, 300.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.route == ot::ui::Route::LikedSongs);
 }
 
 void testSearchKeyboardFlow() {
@@ -63,6 +85,45 @@ void testCommandPaletteRouteRecentsAndFuzzyLibrary() {
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(state.route == ot::ui::Route::Library);
     EXPECT_EQ(state.libraryHighlightTrack, std::wstring(L"Daft Punk - Digital Love"));
+}
+
+void testCommandPaletteFindsLikedTracks() {
+    ot::ui::ShellState state;
+    state.likedTracks.push_back({"local:liked", L"Moonlight Drive", L"The Doors", L"The Doors", L"C:\\Music\\Moonlight Drive.mp3", 191'000});
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
+    for (wchar_t ch : std::wstring_view(L"Moonlight Drive"))
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(state.route == ot::ui::Route::LikedSongs);
+    EXPECT_EQ(state.libraryHighlightTrack, std::wstring(L"Moonlight Drive"));
+}
+
+void testLikedSongsRowsPlayAndScroll() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::LikedSongs;
+    for (int i = 0; i < 24; ++i) {
+        const std::wstring title = L"Liked track " + std::to_wstring(i);
+        state.likedTracks.push_back({"local:" + std::to_string(i), title, L"Artist", L"Album",
+                                     L"C:\\Music\\Track " + std::to_wstring(i) + L".mp3", 180'000});
+    }
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 300.0f, 205.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Music\\Track 0.mp3"));
+    EXPECT_EQ(state.requestPlaybackTitle, std::wstring(L"Liked track 0"));
+
+    state.requestPlaybackPath.clear();
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    for (int tab = 0; tab < 9; ++tab)
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Music\\Track 0.mp3"));
+
+    state.requestPlaybackPath.clear();
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::Wheel, 500.0f, 205.0f, 0, ot::ui::ShellKey::Other, false, -120}));
+    EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::LikedSongs)].targetOffset > 0.0f);
+    for (int frame = 0; frame < 120; ++frame) ot::ui::advanceScrollAnimations(state, 1.0f / 60.0f);
+    EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::LikedSongs)].offset > 0.0f);
 }
 
 void testCommandPaletteArrowNavigation() {
@@ -222,7 +283,7 @@ void testKeyboardFocusScrollsSearchLibraryAndDownloads() {
     ot::ui::ShellState library;
     library.route = ot::ui::Route::Library;
     for (int i = 0; i < 24; ++i) library.libraryHistory.push_back({L"Track", L"Artist", L"Album"});
-    for (int i = 0; i < 10; ++i) EXPECT(key(library, ot::ui::ShellKey::Tab));
+    for (int i = 0; i < 11; ++i) EXPECT(key(library, ot::ui::ShellKey::Tab));
     for (int i = 0; i < 12; ++i) EXPECT(key(library, ot::ui::ShellKey::Down));
     EXPECT(library.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Library)].targetOffset > 0.0f);
     for (int i = 0; i < 60; ++i) ot::ui::advanceScrollAnimations(library, 1.0f / 60.0f);
@@ -783,8 +844,12 @@ void testSearchShimmerPhaseLoops() {
 
 int main() {
     testSidebarNavigation();
+    testLibraryLikedSongsNavigation();
+    testHomeLikedSongsTileOpensCollection();
     testSearchKeyboardFlow();
     testCommandPaletteRouteRecentsAndFuzzyLibrary();
+    testCommandPaletteFindsLikedTracks();
+    testLikedSongsRowsPlayAndScroll();
     testCommandPaletteArrowNavigation();
     testCommandPaletteFocusScopeTabTrap();
     testShellKeyboardFocusAcrossRoutesAndText();

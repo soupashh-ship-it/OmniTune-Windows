@@ -46,6 +46,27 @@ bool matches(const nlohmann::json& value, const LikedTrack& track) {
     return id.empty() && artistLine(value) + ":" + textField(value, "name") == identity(track);
 }
 
+int64_t integerField(const nlohmann::json& value, const char* key) {
+    const auto found = value.find(key);
+    return found != value.end() && found->is_number_integer() ? found->get<int64_t>() : 0;
+}
+
+LikedTrack fromTrackJson(const nlohmann::json& value) {
+    LikedTrack track;
+    if (!value.is_object()) return track;
+    track.id = textField(value, "id");
+    track.videoId = textField(value, "videoId");
+    track.title = textField(value, "name");
+    track.artist = artistLine(value);
+    track.durationMs = integerField(value, "durationMs");
+    track.addedAtUnix = integerField(value, "addedAt");
+    if (const auto album = value.find("album"); album != value.end() && album->is_object())
+        track.album = textField(*album, "name");
+    if (const auto path = value.find("localPath"); path != value.end() && path->is_string())
+        track.localPath = path->get<std::string>();
+    return track;
+}
+
 nlohmann::json toTrackJson(const LikedTrack& track) {
     const std::string artist = track.artist.empty() ? "Unknown Artist" : track.artist;
     return {
@@ -96,6 +117,15 @@ bool LikedTracksStore::save(const fs::path& file) const {
 
 bool LikedTracksStore::isLiked(const LikedTrack& track) const {
     return std::any_of(_records.begin(), _records.end(), [&](const auto& record) { return matches(record, track); });
+}
+
+std::vector<LikedTrack> LikedTracksStore::tracks() const {
+    std::vector<LikedTrack> result;
+    result.reserve(_records.size());
+    for (const auto& record : _records) {
+        if (record.is_object()) result.push_back(fromTrackJson(record));
+    }
+    return result;
 }
 
 bool LikedTracksStore::toggle(LikedTrack track) {

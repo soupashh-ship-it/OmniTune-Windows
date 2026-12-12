@@ -33,6 +33,7 @@ public:
 
     bool isLiked(const LikedTrack& track) const;
     bool toggle(LikedTrack track);  // true when added, false when removed
+    std::vector<LikedTrack> tracks() const;
     std::size_t size() const { return _records.size(); }
 
 private:

@@ -70,7 +70,7 @@ int printUsage() {
         "  --dump-paths              print every resolved data path and exit\n"
         "  --dump-parity <dir>       write settings/shortcuts/locales JSON for the parity checker\n"
         "  --test-stream             run the headless core + audio + network diagnostic and exit\n"
-        "  --home | --route <name>   open a route (home, search, library, downloads, settings, now-playing, equalizer, theme-studio)\n"
+        "  --home | --route <name>   open a route (home, search, library, liked-songs, downloads, settings, now-playing, equalizer, theme-studio)\n"
         "  --screenshot <dir>        render one frame to <dir>/<route>.png and exit (isolated with OMNITUNE_DATA_DIR)\n"
         "  --perf                    open the window, settle, print cold-start/RAM numbers and exit\n"
         "  --help                    this text\n");
@@ -474,6 +474,19 @@ bool refreshSearchResults(ot::ui::ShellState& state, ot::audio::YouTubeCatalogSe
     return true;
 }
 
+bool refreshLikedTrackRows(ot::ui::ShellState& state, const ot::core::LikedTracksStore& store) {
+    std::vector<ot::ui::LikedTrackRowState> rows;
+    const auto tracks = store.tracks();
+    rows.reserve(tracks.size());
+    for (const auto& track : tracks) {
+        rows.push_back({track.id, ot::core::toWide(track.title), ot::core::toWide(track.artist),
+                        ot::core::toWide(track.album), ot::core::toWide(track.localPath), track.durationMs});
+    }
+    if (rows == state.likedTracks) return false;
+    state.likedTracks = std::move(rows);
+    return true;
+}
+
 bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackController& playback,
                           const ot::core::LikedTracksStore& likedTracks) {
     const auto snapshot = playback.snapshot();
@@ -649,6 +662,7 @@ int runApp(const LaunchOptions& options) {
     const ot::core::AppPaths& appPaths = ot::core::AppPaths::get();
     ot::core::LikedTracksStore likedTracks;
     likedTracks.load(appPaths.likedTracks);
+    refreshLikedTrackRows(state, likedTracks);
     ot::core::HistoryStore history;
     history.load(appPaths.history);
     std::vector<ot::core::HistoryEntry> recentHistory = history.entries();
@@ -1016,6 +1030,7 @@ int runApp(const LaunchOptions& options) {
                                       ot::core::nowUnixMs());
                 } else {
                     state.currentTrackLiked = liked;
+                    refreshLikedTrackRows(state, likedTracks);
                     state.heartPopInPlayerBar = fromPlayerBar;
                     state.heartPopTick = liked ? 6 : 0;
                     ot::ui::pushToast(state, liked ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Info,

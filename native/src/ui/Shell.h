@@ -12,7 +12,7 @@
 
 namespace ot::ui {
 
-enum class Route { Home, Search, Library, Downloads, Settings, NowPlaying, Equalizer, ThemeStudio };
+enum class Route { Home, Search, Library, LikedSongs, Downloads, Settings, NowPlaying, Equalizer, ThemeStudio };
 
 struct DownloadRowState {
     uint64_t id = 0;
@@ -45,6 +45,17 @@ struct LibraryHistoryRowState {
     std::wstring album;
 
     friend bool operator==(const LibraryHistoryRowState&, const LibraryHistoryRowState&) = default;
+};
+
+struct LikedTrackRowState {
+    std::string id;
+    std::wstring title;
+    std::wstring artist;
+    std::wstring album;
+    std::wstring localPath;
+    int64_t durationMs = 0;
+
+    friend bool operator==(const LikedTrackRowState&, const LikedTrackRowState&) = default;
 };
 
 enum class CommandPaletteEntryKind { Route, LibraryTrack, Video };
@@ -82,7 +93,7 @@ struct ToastState {
     int64_t expiresAtMs = 0;
 };
 
-enum class ScrollSurface : std::size_t { Search, Library, Downloads, Count };
+enum class ScrollSurface : std::size_t { Search, Library, LikedSongs, Downloads, Count };
 
 struct ScrollState {
     float offset = 0.0f;
@@ -128,6 +139,7 @@ struct ShellState {
     std::vector<DownloadRowState> downloads;
     std::vector<SearchResultRowState> searchResults;
     std::vector<LibraryHistoryRowState> libraryHistory;
+    std::vector<LikedTrackRowState> likedTracks;
     std::vector<CommandPaletteEntry> commandPaletteRecents;
     std::vector<PlaybackChapterState> playbackChapters;
     std::vector<ToastState> toasts;

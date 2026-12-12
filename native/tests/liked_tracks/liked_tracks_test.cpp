@@ -32,6 +32,11 @@ int main() {
     EXPECT(store.load(file));
     EXPECT(store.ready());
     EXPECT_EQ(store.size(), static_cast<std::size_t>(2));
+    const auto loadedTracks = store.tracks();
+    EXPECT_EQ(loadedTracks.size(), static_cast<std::size_t>(2));
+    EXPECT_EQ(loadedTracks.front().title, std::string("One More Time"));
+    EXPECT_EQ(loadedTracks.front().album, std::string("Discovery"));
+    EXPECT_EQ(loadedTracks.front().localPath, std::string("C:\\Music\\One More Time.flac"));
 
     ot::core::LikedTrack existing{.id = "local:existing12345678", .title = "One More Time", .artist = "Daft Punk"};
     EXPECT(store.isLiked(existing));
