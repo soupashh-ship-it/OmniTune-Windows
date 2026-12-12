@@ -395,6 +395,28 @@ void testWaveSeekBarHoverAndKeyboard() {
     EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(180'000));
 }
 
+void testToastHostBoundsAndExpiration() {
+    ot::ui::ShellState state;
+    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"", 0);
+    EXPECT(state.toasts.empty());
+
+    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"First", 0, 1'000);
+    ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Second", 100, 1'300);
+    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Third", 200, 1'800);
+    ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Fourth", 900, 2'500);
+    EXPECT_EQ(state.toasts.size(), static_cast<size_t>(3));
+    EXPECT_EQ(state.toasts[0].message, std::wstring(L"Second"));
+    EXPECT_EQ(state.toasts[2].message, std::wstring(L"Fourth"));
+    EXPECT(state.toasts[2].kind == ot::ui::ToastKind::Error);
+    EXPECT(!ot::ui::expireToasts(state, 1'399));
+    EXPECT(ot::ui::expireToasts(state, 1'400));
+    EXPECT_EQ(state.toasts.size(), static_cast<size_t>(2));
+    EXPECT_EQ(state.toasts[0].message, std::wstring(L"Third"));
+    EXPECT(ot::ui::expireToasts(state, 2'000));
+    EXPECT_EQ(state.toasts.size(), static_cast<size_t>(1));
+    EXPECT_EQ(state.toasts[0].message, std::wstring(L"Fourth"));
+}
+
 } // namespace
 
 int main() {
@@ -417,5 +439,6 @@ int main() {
     testCompletedDownloadStartsPlayback();
     testNowPlayingAndPlayerBarControls();
     testWaveSeekBarHoverAndKeyboard();
+    testToastHostBoundsAndExpiration();
     return ottest::report("ui_shell_test");
 }

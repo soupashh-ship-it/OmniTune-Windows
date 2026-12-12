@@ -429,6 +429,17 @@ bool refreshDownloadRows(ot::ui::ShellState& state, ot::audio::downloads::Downlo
         rows.push_back(std::move(row));
     }
     if (rows == state.downloads) return false;
+    for (const auto& row : rows) {
+        const auto previous = std::find_if(state.downloads.begin(), state.downloads.end(),
+                                           [&](const auto& item) { return item.id == row.id; });
+        if (previous == state.downloads.end() || previous->status == row.status) continue;
+        if (row.status == L"Completed")
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Download complete: " + row.title,
+                              ot::core::nowUnixMs());
+        else if (row.status == L"Failed")
+            ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Download failed: " + row.title,
+                              ot::core::nowUnixMs());
+    }
     state.downloads = std::move(rows);
     return true;
 }
@@ -677,11 +688,14 @@ int runApp(const LaunchOptions& options) {
                 state.activeSpotifyAccountId = account.accountId;
                 state.spotifyAccountName = ot::core::toWide(completion->account->displayName);
                 state.spotifyLoginError.clear();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Spotify account connected",
+                                  ot::core::nowUnixMs());
                 settings.set("activeSpotifyAccountId", completion->account->accountId);
             } else {
                 state.spotifyLoginError = completion && !completion->error.empty()
                                               ? completion->error
                                               : L"Spotify account validation was interrupted.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.spotifyLoginError, ot::core::nowUnixMs());
             }
             return true;
         }
@@ -690,8 +704,10 @@ int runApp(const LaunchOptions& options) {
             return true;
         }
         if (message == WM_TIMER && wparam == kDownloadRefreshTimer && downloadQueue) {
-            settings.flushIfDirty(ot::core::nowUnixMs());
-            bool changed = refreshDownloadRows(state, *downloadQueue);
+            const int64_t nowMs = ot::core::nowUnixMs();
+            settings.flushIfDirty(nowMs);
+            bool changed = ot::ui::expireToasts(state, nowMs);
+            changed = refreshDownloadRows(state, *downloadQueue) || changed;
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch) || changed;
             if (playback) changed = refreshPlaybackState(state, *playback) || changed;
             return changed;
@@ -923,6 +939,7 @@ int runApp(const LaunchOptions& options) {
             const auto videoId = ot::audio::StreamResolver::normalizeVideoId(inputText);
             if (!videoId) {
                 state.downloadInputError = L"Enter a valid YouTube link or video ID.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.downloadInputError, ot::core::nowUnixMs());
             } else if (downloadQueue) {
                 ot::audio::downloads::DownloadJobRequest request;
                 request.videoId = *videoId;

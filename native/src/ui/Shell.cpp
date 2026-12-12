@@ -1066,6 +1066,32 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
     r.fillCircle(w - 150, top + 38, 5.0f, s.theme.fgSecondary);
 }
 
+void paintToastHost(ot::gfx::Renderer& r, const ShellState& s) {
+    const float width = static_cast<float>(r.width()) / r.dpiScale();
+    const float height = static_cast<float>(r.height()) / r.dpiScale();
+    const std::size_t count = (std::min<std::size_t>)(3, s.toasts.size());
+    constexpr float kToastWidth = 360.0f;
+    constexpr float kToastHeight = 58.0f;
+    constexpr float kToastGap = 10.0f;
+    const float right = width - 24.0f;
+    const float bottom = height - kPlayerHeight - 18.0f;
+
+    for (std::size_t visible = 0; visible < count; ++visible) {
+        const ToastState& toast = s.toasts[s.toasts.size() - 1 - visible];
+        const float top = bottom - kToastHeight - static_cast<float>(visible) * (kToastHeight + kToastGap);
+        const Rect card{right - kToastWidth, top, right, top + kToastHeight};
+        const Color accent = toast.kind == ToastKind::Error
+                                 ? kErrorColor
+                                 : toast.kind == ToastKind::Success ? Color{0.32f, 0.78f, 0.56f, 1.0f}
+                                                                    : s.theme.accent;
+        r.fillRect(card, s.theme.bgElevated, 9.0f);
+        r.strokeRect(card, s.theme.hairlineDefault, 1.0f, 9.0f);
+        r.fillRect({card.left + 1.0f, card.top + 11.0f, card.left + 4.0f, card.bottom - 11.0f}, accent, 1.5f);
+        r.drawText(toast.message, {card.left + 16.0f, card.top + 13.0f, card.right - 14.0f, card.bottom - 10.0f},
+                   12.5f, s.theme.fgPrimary, TextAlign::Left, true, true);
+    }
+}
+
 } // namespace
 
 Route routeFromName(std::string_view name, bool* recognized) {
@@ -1091,6 +1117,20 @@ std::string_view routeName(Route route) {
         case Route::Equalizer: return "equalizer";
         default: return "home";
     }
+}
+
+void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs) {
+    if (message.empty()) return;
+    expireToasts(state, nowMs);
+    while (state.toasts.size() >= 3) state.toasts.erase(state.toasts.begin());
+    const int64_t safeDuration = std::clamp<int64_t>(durationMs, 100, 60'000);
+    state.toasts.push_back({state.nextToastId++, kind, std::move(message), nowMs, nowMs + safeDuration});
+}
+
+bool expireToasts(ShellState& state, int64_t nowMs) {
+    const auto previousSize = state.toasts.size();
+    std::erase_if(state.toasts, [nowMs](const ToastState& toast) { return toast.expiresAtMs <= nowMs; });
+    return state.toasts.size() != previousSize;
 }
 
 bool handleInput(ShellState& state, const ShellInput& input) {
@@ -1542,6 +1582,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
     paintPlayerBar(r, state);
     paintTitleBar(r, state);
     if (state.commandPaletteOpen) paintCommandPalette(r, state);
+    paintToastHost(r, state);
 }
 
 } // namespace ot::ui

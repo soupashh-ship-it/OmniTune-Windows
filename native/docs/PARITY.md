@@ -393,6 +393,20 @@ Slice 2P gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; fu
 three `--perf` runs measured HWND **84.5–115.7 ms**, working set **48.1–48.6 MB**, private bytes **43.3–43.9 MB**, and
 EXE **5.72 MB**.
 
+### Slice 2Q (ToastHost)
+
+`ToastHost` paints a bottom-right stack of at most three messages above the player bar. New messages evict the oldest;
+deadlines expire through the existing 200 ms app refresh timer. Info, success, and error toasts use distinct accent
+colors. The shell test covers the three-item bound, insertion order, kind, and expiry at exact deadlines. The app emits
+toasts for invalid video links, Spotify auth success/failure, and download completion/failure. A live native-window QA
+pass triggered an invalid-link toast and confirmed its placement above the player bar.
+
+Slice 2Q gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **26/26 PASS**; isolated
+`--test-stream` exited 0 (one fresh media fetch returned a transient YouTube CDN 403, then passed on retry); parity
+**84/84 PASS**; all seven route screenshots were rendered and visually inspected; the live error toast was visually
+inspected; three `--perf` runs measured HWND **83.3–97.2 ms**, working set **48.2–48.3 MB**, private bytes
+**43.3–43.6 MB**, and EXE **5.72 MB**.
+
 ## Slice 1 (audio & DSP) progress
 
 Ported from ShadeTube 0.14.5 `src/audio` (namespaces adapted to `ot::audio`) and covered by `dsp_audio_test`:

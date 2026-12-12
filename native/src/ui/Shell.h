@@ -64,6 +64,16 @@ struct PlaybackChapterState {
     std::wstring title;
 };
 
+enum class ToastKind { Info, Success, Error };
+
+struct ToastState {
+    uint64_t id = 0;
+    ToastKind kind = ToastKind::Info;
+    std::wstring message;
+    int64_t createdAtMs = 0;
+    int64_t expiresAtMs = 0;
+};
+
 struct AudioOutputDeviceState {
     std::wstring id;
     std::wstring name;
@@ -97,6 +107,7 @@ struct ShellState {
     std::vector<LibraryHistoryRowState> libraryHistory;
     std::vector<CommandPaletteEntry> commandPaletteRecents;
     std::vector<PlaybackChapterState> playbackChapters;
+    std::vector<ToastState> toasts;
     std::vector<AudioOutputDeviceState> audioOutputDevices;
     std::vector<SpotifyAccountState> spotifyAccounts;
     std::wstring outputDeviceId;
@@ -153,6 +164,7 @@ struct ShellState {
     int windowWidth = 1280;
     int windowHeight = 800;
     int commandPaletteSelection = 0;
+    uint64_t nextToastId = 1;
 };
 
 enum class ShellInputKind { PointerUp, PointerMove, PointerLeave, Character, Key };
@@ -170,6 +182,8 @@ struct ShellInput {
 Route routeFromName(std::string_view name, bool* recognized = nullptr);
 std::string_view routeName(Route route);
 bool handleInput(ShellState& state, const ShellInput& input);
+void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs = 3'500);
+bool expireToasts(ShellState& state, int64_t nowMs);
 
 void paint(ot::gfx::Renderer& renderer, const ShellState& state);
 
