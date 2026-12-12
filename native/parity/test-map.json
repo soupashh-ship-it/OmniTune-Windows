@@ -183,6 +183,12 @@
       "asserts": "script proportions detect Korean, Turkish, Russian and Ukrainian; explicit lyric language wins; Latin-script ELS-or-stopword detection recognizes Spanish; contextual Ukrainian romanization yields Kyiv; kana Hepburn produces sakura koohii; Hangul syllables romanize to non-empty Revised Romanization; empty and unsupported text are safe",
       "phase": "3",
       "status": "implemented"
+    },
+    {
+      "ctest": "video_align_test",
+      "asserts": "monotone anchor maps interpolate and invert; normalized audio cross-correlation finds positive and negative candidate delay; sponsor-cut audio positions map back to source video time; playback-rate scaling clamps to 0.25x–4x",
+      "phase": "3",
+      "status": "implemented"
     }
   ]
 }

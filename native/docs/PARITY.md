@@ -855,3 +855,18 @@ providers, karaoke sweep, and Sync Studio remain unimplemented. No live lyrics w
 Lyrics language gate: Release build succeeded; full CTest **28/28 PASS**; isolated `--test-stream` exited 0; parity
 **84/84 PASS**; three `--perf` runs measured HWND **95.0–104.5 ms**, working set **49.2–49.4 MB**, private bytes
 **45.9–46.1 MB**, and EXE **5.82 MB**.
+
+### Slice 3 video sync math checkpoint
+
+`ot_video_sync` now provides monotone piecewise `TimeMap` interpolation/inversion, normalized cross-correlation for
+estimating an audio candidate's signed delay, and a `SyncScheduler` that maps sponsor-cut audio positions back to
+source video time before applying the measured video delay and time map. Playback-rate conversion clamps to 0.25x–4x.
+`video_align_test` covers interpolation, invalid anchors, both correlation directions, sponsor-cut boundaries,
+overlapping-cut rejection, and playback-rate bounds.
+
+This is a platform-independent timing/math layer only. Media Foundation DXVA2/D3D11 decoding, zero-copy NV12
+presentation, the official-video picker, and live A/V playback synchronization remain unimplemented and unexercised.
+
+Video sync math gate: Release build succeeded; full CTest **29/29 PASS**; isolated `--test-stream` exited 0; parity
+**84/84 PASS**; three `--perf` runs measured HWND **88.3–100.0 ms**, working set **49.4–49.5 MB**, private bytes
+**46.3–46.4 MB**, and EXE **5.82 MB**.
