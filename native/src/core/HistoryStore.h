@@ -37,10 +37,10 @@ public:
 
     // Last.fm export CSV: header artist,album,track,uts (extra columns ignored, quoted fields honoured).
     std::size_t importLastfmCsv(const fs::path& file, std::string_view source = "lastfm-import");
-    // Plain-text Last.fm exports: CSV, TSV/TXT, JSON arrays/objects, or JSONL records.
+    // Last.fm exports: CSV, TSV/TXT, JSON arrays/objects, JSONL records, or those formats inside ZIP files.
     std::size_t importLastfmExportFiles(const std::vector<fs::path>& files,
                                         std::string_view source = "lastfm-import");
-    // ListenBrainz export files: JSON arrays, JSONL, and line-oriented .listens/.txt records.
+    // ListenBrainz export files: JSON arrays, JSONL, .listens/.txt records, or those formats inside ZIP files.
     std::size_t importListenBrainzExportFiles(const std::vector<fs::path>& files,
                                               std::string_view source = "listenbrainz-import");
     std::size_t importedCount(std::string_view source) const;

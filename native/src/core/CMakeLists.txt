@@ -18,4 +18,5 @@ target_link_libraries(ot_core PUBLIC ot_options
             dbghelp    # MiniDumpWriteDump
             winhttp    # proxy-aware HTTP
             ws2_32 iphlpapi   # PublicHostGuard address checks + DNS
-            shell32 ole32 bcrypt)    # SHGetKnownFolderPath, SHA-256 local track IDs
+            shell32 ole32 bcrypt   # SHGetKnownFolderPath, SHA-256 local track IDs
+            ot_miniz)              # deflate decoder for compressed analytics exports

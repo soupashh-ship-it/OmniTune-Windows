@@ -938,3 +938,23 @@ presentation, the official-video picker, and live A/V playback synchronization r
 Video sync math gate: Release build succeeded; full CTest **29/29 PASS**; isolated `--test-stream` exited 0; parity
 **84/84 PASS**; three `--perf` runs measured HWND **88.3–100.0 ms**, working set **49.4–49.5 MB**, private bytes
 **46.3–46.4 MB**, and EXE **5.82 MB**.
+
+### Slice 3 analytics ZIP import checkpoint
+
+`HistoryStore::importLastfmExportFiles` and `importListenBrainzExportFiles` now read compressed ZIP members in memory.
+Last.fm members can be CSV, TSV, TXT, JSON, or JSONL; ListenBrainz members can be JSON, JSONL, `.listens`, or TXT.
+Both paths reuse the existing parsers, stable imported IDs, duplicate windows, and source-scoped removal. The reader
+does not extract archive paths to disk. Unsupported, encrypted, corrupt, or oversized members are skipped; scanning is
+bounded to 50,000 members, 256 MiB per member, and 1 GiB of expanded text per archive. Miniz 3.1.2 is vendored at
+upstream commit `77d0dce` for ZIP/Deflate decoding.
+
+`analytics_import_test` reads a committed compressed ZIP fixture containing nested Last.fm CSV, ListenBrainz JSON,
+and an unsupported Markdown file, plus a malformed archive; it verifies both import routes, cross-source duplicate
+suppression, repeat-import deduplication, ordering, and source-scoped removal. Encrypted-member and size-limit guard
+paths are implemented but do not yet have dedicated fixtures. This is an archive read test, not a UI import workflow;
+network imports and the analytics page remain unimplemented.
+
+Analytics ZIP gate: Release build succeeded; focused `analytics_import_test` passed; full CTest **32/32 PASS**;
+isolated `--test-stream` exited 0 after retrying a transient YouTube media-download 403; parity **84/84 PASS**; three
+`--perf` runs measured HWND **79.5–85.5 ms**, working set **51.1–51.2 MB**, private bytes **45.9–46.1 MB**, and EXE
+**5.85 MB**.

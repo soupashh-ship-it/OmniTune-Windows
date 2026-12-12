@@ -3,6 +3,7 @@
 #include "core/Log.h"
 #include "core/Util.h"
 
+#include <miniz.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -11,6 +12,8 @@
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
+#include <memory>
 #include <unordered_map>
 
 namespace ot::core {
@@ -18,6 +21,82 @@ namespace ot::core {
 using nlohmann::json;
 
 namespace {
+
+constexpr mz_uint64 kMaxZipEntryBytes = 256ull * 1024 * 1024;
+constexpr mz_uint64 kMaxZipExpandedBytes = 1024ull * 1024 * 1024;
+constexpr mz_uint kMaxZipEntries = 50'000;
+
+std::string fileExtension(std::string_view filename) {
+    const size_t slash = filename.find_last_of("/\\");
+    const size_t dot = filename.find_last_of('.');
+    if (dot == std::string_view::npos || (slash != std::string_view::npos && dot < slash)) return {};
+    std::string extension(filename.substr(dot));
+    std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return extension;
+}
+
+struct ZipReader {
+    mz_zip_archive archive{};
+    bool open = false;
+    ~ZipReader() { if (open) mz_zip_reader_end(&archive); }
+};
+
+// Reads text members directly from a ZIP archive. Nothing is written to disk, so archive paths cannot escape a staging
+// directory. Limits bound directory scanning and decompressed data from untrusted or accidentally oversized exports.
+template<class Accept, class Visit>
+void visitZipTextEntries(const fs::path& file, Accept&& accept, Visit&& visit) {
+    const auto path8 = file.u8string();
+    const std::string zipPath(reinterpret_cast<const char*>(path8.data()), path8.size());
+    ZipReader reader;
+    if (!mz_zip_reader_init_file(&reader.archive, zipPath.c_str(), 0)) {
+        Log::warn("History", "Skipping an invalid ZIP export archive");
+        return;
+    }
+    reader.open = true;
+    const mz_uint entryCount = mz_zip_reader_get_num_files(&reader.archive);
+    if (entryCount > kMaxZipEntries) {
+        Log::warn("History", "Skipping a ZIP export with too many entries");
+        return;
+    }
+
+    mz_uint64 expandedBytes = 0;
+    for (mz_uint index = 0; index < entryCount; ++index) {
+        mz_zip_archive_file_stat stat{};
+        if (!mz_zip_reader_file_stat(&reader.archive, index, &stat) || stat.m_is_directory ||
+            stat.m_is_encrypted || !stat.m_is_supported) continue;
+        const std::string extension = fileExtension(stat.m_filename);
+        if (!accept(extension)) continue;
+        if (stat.m_uncomp_size > kMaxZipEntryBytes ||
+            stat.m_uncomp_size > kMaxZipExpandedBytes - expandedBytes ||
+            stat.m_uncomp_size > static_cast<mz_uint64>(std::numeric_limits<size_t>::max())) {
+            Log::warn("History", "Skipping an oversized text member in a ZIP export");
+            continue;
+        }
+
+        size_t extractedSize = 0;
+        void* extracted = mz_zip_reader_extract_to_heap(&reader.archive, index, &extractedSize, 0);
+        std::unique_ptr<void, decltype(&mz_free)> data(extracted, &mz_free);
+        if (!data || extractedSize != stat.m_uncomp_size) {
+            Log::warn("History", "Skipping an unreadable ZIP export member");
+            continue;
+        }
+        expandedBytes += extractedSize;
+        if (extractedSize == 0) continue;
+        const auto* bytes = static_cast<const char*>(data.get());
+        visit(extension, std::string(bytes, bytes + extractedSize));
+    }
+}
+
+bool isLastfmTextExtension(std::string_view extension) {
+    return extension == ".csv" || extension == ".tsv" || extension == ".txt" ||
+           extension == ".json" || extension == ".jsonl";
+}
+
+bool isListenBrainzTextExtension(std::string_view extension) {
+    return extension == ".json" || extension == ".jsonl" || extension == ".listens" || extension == ".txt";
+}
 
 // RFC 4180-style delimited field splitter: handles quoted delimiters and doubled quotes.
 std::vector<std::string> splitDelimitedLine(std::string_view line, char delimiter) {
@@ -389,8 +468,15 @@ std::size_t HistoryStore::importLastfmExportFiles(const std::vector<fs::path>& f
         std::string extension = file.extension().string();
         std::transform(extension.begin(), extension.end(), extension.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (extension != ".csv" && extension != ".tsv" && extension != ".txt" &&
-            extension != ".json" && extension != ".jsonl") continue;
+        if (extension == ".zip") {
+            visitZipTextEntries(file, isLastfmTextExtension, [&](std::string_view memberExtension, std::string contents) {
+                auto parsed = parseTextExport(std::move(contents), memberExtension, source);
+                imported.insert(imported.end(), std::make_move_iterator(parsed.begin()),
+                                std::make_move_iterator(parsed.end()));
+            });
+            continue;
+        }
+        if (!isLastfmTextExtension(extension)) continue;
 
         std::ifstream in(file, std::ios::binary);
         if (!in) continue;
@@ -409,8 +495,16 @@ std::size_t HistoryStore::importListenBrainzExportFiles(const std::vector<fs::pa
         std::string extension = file.extension().string();
         std::transform(extension.begin(), extension.end(), extension.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (extension != ".json" && extension != ".jsonl" && extension != ".listens" && extension != ".txt")
+        if (extension == ".zip") {
+            visitZipTextEntries(file, isListenBrainzTextExtension,
+                                [&](std::string_view memberExtension, std::string contents) {
+                auto parsed = parseListenBrainzText(std::move(contents), memberExtension, source);
+                imported.insert(imported.end(), std::make_move_iterator(parsed.begin()),
+                                std::make_move_iterator(parsed.end()));
+            });
             continue;
+        }
+        if (!isListenBrainzTextExtension(extension)) continue;
         std::ifstream in(file, std::ios::binary);
         if (!in) continue;
         const std::string contents{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};

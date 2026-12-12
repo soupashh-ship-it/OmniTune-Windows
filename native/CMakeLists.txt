@@ -42,6 +42,7 @@ add_subdirectory(external/libogg EXCLUDE_FROM_ALL)
 add_subdirectory(external/libopus EXCLUDE_FROM_ALL)
 add_subdirectory(external/opusfile EXCLUDE_FROM_ALL)
 add_subdirectory(external/libvorbis EXCLUDE_FROM_ALL)
+add_subdirectory(external/miniz EXCLUDE_FROM_ALL) # bounded in-memory import from Last.fm/ListenBrainz ZIP exports
 
 # ---- Modules ------------------------------------------------------------------------------------
 add_subdirectory(src/core)
