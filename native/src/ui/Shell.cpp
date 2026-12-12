@@ -469,6 +469,7 @@ enum class FocusTargetKind {
     NowPlayingSeek,
     PlayerSeek,
     SearchResult,
+    LibraryTrack,
     DownloadAction
 };
 
@@ -646,9 +647,8 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
     switch (state.route) {
         case Route::Search:
             targets.push_back({searchBoxRect(content), FocusTargetKind::SearchInput});
-            for (int i = 0, first = firstVisibleSearchResult(state), count = visibleSearchResultCount(content, state);
-                 i < count; ++i) {
-                const int rowIndex = first + i;
+            for (int rowIndex = 0; !state.searchInProgress &&
+                                  rowIndex < static_cast<int>(state.searchResults.size()); ++rowIndex) {
                 targets.push_back({searchResultQueueRect(searchResultRowRect(
                                        content, rowIndex, state.scrolls[scrollIndex(ScrollSurface::Search)].offset)),
                                    FocusTargetKind::SearchResult, static_cast<std::size_t>(rowIndex)});
@@ -656,21 +656,24 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             break;
         case Route::Library:
             targets.push_back({librarySortButtonRect(content), FocusTargetKind::Button});
+            for (int rowIndex = 0; rowIndex < static_cast<int>(state.libraryHistory.size()); ++rowIndex) {
+                const float top = content.top + 190.0f + static_cast<float>(rowIndex) * 62.0f -
+                                  state.scrolls[scrollIndex(ScrollSurface::Library)].offset;
+                targets.push_back({{content.left, top, content.right, top + 54.0f}, FocusTargetKind::LibraryTrack,
+                                   static_cast<std::size_t>(rowIndex)});
+            }
             break;
         case Route::Downloads: {
             targets.push_back({youtubeUrlRect(content), FocusTargetKind::DownloadInput});
             targets.push_back({queueVideoButtonRect(content), FocusTargetKind::Button});
             targets.push_back({addDownloadButtonRect(content), FocusTargetKind::Button});
-            const int visible = visibleDownloadCount(content, state);
-            const std::size_t first = static_cast<std::size_t>(firstVisibleDownload(state));
-            for (int i = 0; i < visible; ++i) {
-                const auto& row = state.downloads[first + static_cast<std::size_t>(i)];
+            for (std::size_t rowIndex = 0; rowIndex < state.downloads.size(); ++rowIndex) {
+                const auto& row = state.downloads[rowIndex];
                 if (row.canCancel || row.canPlay)
                     targets.push_back({downloadActionRect(downloadRowRect(
-                                           content, static_cast<int>(first) + i,
+                                           content, static_cast<int>(rowIndex),
                                            state.scrolls[scrollIndex(ScrollSurface::Downloads)].offset)),
-                                       FocusTargetKind::DownloadAction,
-                                       first + static_cast<std::size_t>(i)});
+                                       FocusTargetKind::DownloadAction, rowIndex});
             }
             break;
         }
@@ -711,6 +714,27 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
     return targets;
 }
 
+void revealFocusedScrollRow(ShellState& state, const FocusTarget& target) {
+    ScrollSurface surface = ScrollSurface::Count;
+    switch (target.kind) {
+        case FocusTargetKind::SearchResult: surface = ScrollSurface::Search; break;
+        case FocusTargetKind::LibraryTrack: surface = ScrollSurface::Library; break;
+        case FocusTargetKind::DownloadAction: surface = ScrollSurface::Downloads; break;
+        default: return;
+    }
+    const ScrollMetrics metrics = scrollMetrics(state, surface);
+    const float stride = metrics.rowHeight + metrics.rowGap;
+    const float rowTopInContent = static_cast<float>(target.index) * stride;
+    const auto& scroll = state.scrolls[scrollIndex(surface)];
+    const float rowTop = metrics.viewport.top + rowTopInContent - scroll.targetOffset;
+    const float rowBottom = rowTop + metrics.rowHeight;
+    float targetOffset = scroll.targetOffset;
+    if (rowTop < metrics.viewport.top) targetOffset = rowTopInContent;
+    else if (rowBottom > metrics.viewport.bottom)
+        targetOffset = rowTopInContent + metrics.rowHeight - metrics.viewport.height();
+    if (std::abs(targetOffset - scroll.targetOffset) > 0.5f) setScrollTarget(state, surface, targetOffset);
+}
+
 void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targets, int index) {
     if (index < 0 || index >= static_cast<int>(targets.size())) {
         state.keyboardFocusActive = false;
@@ -721,7 +745,9 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
     }
     state.keyboardFocusActive = true;
     state.keyboardFocusIndex = index;
-    const FocusTargetKind kind = targets[static_cast<std::size_t>(index)].kind;
+    const FocusTarget& target = targets[static_cast<std::size_t>(index)];
+    revealFocusedScrollRow(state, target);
+    const FocusTargetKind kind = target.kind;
     state.searchFocused = kind == FocusTargetKind::SearchInput;
     state.youtubeUrlFocused = kind == FocusTargetKind::DownloadInput;
     if (kind != FocusTargetKind::NowPlayingSeek && kind != FocusTargetKind::PlayerSeek) {
@@ -1409,9 +1435,19 @@ void paintKeyboardFocusRing(ot::gfx::Renderer& r, const ShellState& s) {
     if (!s.keyboardFocusActive || s.commandPaletteOpen) return;
     const auto targets = keyboardFocusTargets(s);
     if (s.keyboardFocusIndex < 0 || s.keyboardFocusIndex >= static_cast<int>(targets.size())) return;
-    const Rect bounds = targets[static_cast<std::size_t>(s.keyboardFocusIndex)].bounds;
+    const FocusTarget& target = targets[static_cast<std::size_t>(s.keyboardFocusIndex)];
+    ScrollSurface surface = ScrollSurface::Count;
+    switch (target.kind) {
+        case FocusTargetKind::SearchResult: surface = ScrollSurface::Search; break;
+        case FocusTargetKind::LibraryTrack: surface = ScrollSurface::Library; break;
+        case FocusTargetKind::DownloadAction: surface = ScrollSurface::Downloads; break;
+        default: break;
+    }
+    if (surface != ScrollSurface::Count) r.pushClip(scrollMetrics(s, surface).viewport);
+    const Rect bounds = target.bounds;
     const Rect ring{bounds.left - 2.0f, bounds.top - 2.0f, bounds.right + 2.0f, bounds.bottom + 2.0f};
     r.strokeRect(ring, s.theme.accent, 2.0f, 10.0f);
+    if (surface != ScrollSurface::Count) r.popClip();
 }
 
 } // namespace
@@ -1667,6 +1703,26 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     }
                     const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
                         return item.kind == FocusTargetKind::SearchResult && static_cast<int>(item.index) == desired;
+                    });
+                    if (adjacent != targets.end())
+                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
+                    return true;
+                }
+                if (target.kind == FocusTargetKind::LibraryTrack &&
+                    (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
+                    if (input.key == ShellKey::Up && target.index == 0) {
+                        const Rect sortBounds = librarySortButtonRect(shellContentRect(state));
+                        const auto sortButton = std::find_if(targets.begin(), targets.end(), [&](const FocusTarget& item) {
+                            return item.kind == FocusTargetKind::Button && item.bounds.left == sortBounds.left &&
+                                   item.bounds.top == sortBounds.top;
+                        });
+                        if (sortButton != targets.end())
+                            applyKeyboardFocus(state, targets, static_cast<int>(sortButton - targets.begin()));
+                        return true;
+                    }
+                    const int desired = static_cast<int>(target.index) + (input.key == ShellKey::Up ? -1 : 1);
+                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
+                        return item.kind == FocusTargetKind::LibraryTrack && static_cast<int>(item.index) == desired;
                     });
                     if (adjacent != targets.end())
                         applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));

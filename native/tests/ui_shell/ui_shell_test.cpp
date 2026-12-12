@@ -200,6 +200,48 @@ void testDownloadKeyboardFocusRows() {
     EXPECT_EQ(state.cancelDownloadId, static_cast<uint64_t>(42));
 }
 
+void testKeyboardFocusScrollsSearchLibraryAndDownloads() {
+    const auto key = [](ot::ui::ShellState& state, ot::ui::ShellKey value) {
+        return ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, value});
+    };
+
+    ot::ui::ShellState search;
+    search.route = ot::ui::Route::Search;
+    for (int i = 0; i < 24; ++i)
+        search.searchResults.push_back({std::to_string(i), L"Track", L"Artist", L"3:00", 180'000});
+    for (int i = 0; i < 8; ++i) EXPECT(key(search, ot::ui::ShellKey::Tab));
+    EXPECT(search.searchFocused);
+    EXPECT(key(search, ot::ui::ShellKey::Down));
+    for (int i = 0; i < 15; ++i) EXPECT(key(search, ot::ui::ShellKey::Down));
+    EXPECT(search.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)].targetOffset > 0.0f);
+    for (int i = 0; i < 60; ++i) ot::ui::advanceScrollAnimations(search, 1.0f / 60.0f);
+    EXPECT(search.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)].offset > 0.0f);
+    EXPECT(key(search, ot::ui::ShellKey::Enter));
+    EXPECT_EQ(search.requestQueueVideoId, std::string("15"));
+
+    ot::ui::ShellState library;
+    library.route = ot::ui::Route::Library;
+    for (int i = 0; i < 24; ++i) library.libraryHistory.push_back({L"Track", L"Artist", L"Album"});
+    for (int i = 0; i < 9; ++i) EXPECT(key(library, ot::ui::ShellKey::Tab));
+    for (int i = 0; i < 12; ++i) EXPECT(key(library, ot::ui::ShellKey::Down));
+    EXPECT(library.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Library)].targetOffset > 0.0f);
+    for (int i = 0; i < 60; ++i) ot::ui::advanceScrollAnimations(library, 1.0f / 60.0f);
+    EXPECT(library.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Library)].offset > 0.0f);
+    EXPECT(key(library, ot::ui::ShellKey::Up));
+
+    ot::ui::ShellState downloads;
+    downloads.route = ot::ui::Route::Downloads;
+    for (uint64_t i = 0; i < 24; ++i)
+        downloads.downloads.push_back({100 + i, L"Track", L"Queued", L"", 0.0f, true});
+    for (int i = 0; i < 11; ++i) EXPECT(key(downloads, ot::ui::ShellKey::Tab));
+    for (int i = 0; i < 12; ++i) EXPECT(key(downloads, ot::ui::ShellKey::Down));
+    EXPECT(downloads.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Downloads)].targetOffset > 0.0f);
+    for (int i = 0; i < 60; ++i) ot::ui::advanceScrollAnimations(downloads, 1.0f / 60.0f);
+    EXPECT(downloads.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Downloads)].offset > 0.0f);
+    EXPECT(key(downloads, ot::ui::ShellKey::Enter));
+    EXPECT_EQ(downloads.cancelDownloadId, static_cast<uint64_t>(112));
+}
+
 void testDownloadsKeyboardInputField() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Downloads;
@@ -652,6 +694,7 @@ int main() {
     testSearchResultArrowFocusAndVolumeKeyboardControl();
     testEqualizerKeyboardFocusGridAndGain();
     testDownloadKeyboardFocusRows();
+    testKeyboardFocusScrollsSearchLibraryAndDownloads();
     testDownloadsKeyboardInputField();
     testScrollWheelSpringAndSearchHitTesting();
     testLibraryAndDownloadsScrollTargets();

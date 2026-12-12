@@ -736,3 +736,16 @@ visual check, and the 83 ms timer cadence has not been measured under real playb
 Backdrop gate: Release build succeeded; focused `ui_shell_test` and `embedded_assets_test` passed; full CTest
 **26/26 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
 **87.9–92.0 ms**, working set **48.3–48.4 MB**, private bytes **43.5–43.8 MB**, and EXE **5.74 MB**.
+
+### Slice 2 keyboard focus through scroll surfaces
+
+Tab order and Up/Down navigation now include offscreen Search results, Library rows, and actionable Downloads rows.
+Selecting an offscreen row updates its spring target to reveal it, keeping the focus index stable while the viewport
+animates; focus rings are clipped to the corresponding list viewport. Up from the first Library row returns to its sort
+control. `ui_shell_test` drives 24 rows on each route, navigates to offscreen rows, advances the spring, and verifies
+Search enqueue and Downloads cancel requests. Library rows receive keyboard focus but still have no playback action
+because the history model does not carry a local file path.
+
+Keyboard-scroll gate: Release build succeeded; focused `ui_shell_test` passed; full CTest **26/26 PASS**; isolated
+`--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **88.8–94.1 ms**, working set
+**48.3–48.5 MB**, private bytes **43.5–44.1 MB**, and EXE **5.75 MB**.
