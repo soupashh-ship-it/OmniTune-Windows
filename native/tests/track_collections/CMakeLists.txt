@@ -1,0 +1,4 @@
+add_executable(track_collections_test track_collections_test.cpp)
+target_link_libraries(track_collections_test PRIVATE ot_core)
+target_include_directories(track_collections_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME track_collections_test COMMAND track_collections_test)

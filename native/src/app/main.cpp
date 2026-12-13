@@ -38,6 +38,8 @@
 #include "spotify/SpotifyAuth.h"
 #include "spotify/SpotifySession.h"
 #include "ui/MiniPlacement.h"
+#include "gfx/CoverImageCache.h"
+#include "gfx/FrameClock.h"
 #include "ui/Shell.h"
 
 #include <windows.h>
@@ -436,6 +438,7 @@ constexpr UINT kMiniPlayerVolumeMessage = WM_APP + 0x242;
 constexpr UINT kMiniPlayerMenuMessage = WM_APP + 0x243;
 constexpr UINT kProxyTestFinishedMessage = WM_APP + 0x244;
 constexpr UINT kAiBlocklistFinishedMessage = WM_APP + 0x245;
+constexpr UINT kCoverLoadedMessage = WM_APP + 0x246;
 constexpr WPARAM kMiniModeStrip = 1;
 constexpr WPARAM kMiniModeSquare = 2;
 constexpr WPARAM kMiniModeWide = 3;
@@ -662,12 +665,28 @@ bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackControll
     currentTrack.localPath = snapshot.active ? ot::core::toUtf8(snapshot.file.wstring()) : std::string();
     const bool currentTrackLiked = snapshot.active && likedTracks.isLiked(currentTrack);
     const int64_t bufferedMs = snapshot.active && snapshot.durationMs > 0 ? snapshot.durationMs : 0;
+    const std::wstring coverSource = snapshot.active ? ot::core::toWide(trackPath) : std::wstring();
+    std::optional<ot::gfx::Color> nextAccent;
+    if (!coverSource.empty()) {
+        if (const auto cover = ot::gfx::CoverImageCache::get().request(coverSource, 256); cover && cover->accent) {
+            nextAccent = cover->accent;
+        } else {
+            nextAccent = ot::gfx::CoverImageCache::get().accentOf(coverSource);
+        }
+    }
+    const bool nextAccentAvailable = nextAccent.has_value();
+    const bool accentChanged =
+        state.coverAccentAvailable != nextAccentAvailable ||
+        (nextAccentAvailable &&
+         (state.coverAccent.r != nextAccent->r || state.coverAccent.g != nextAccent->g ||
+          state.coverAccent.b != nextAccent->b));
     const bool changed = state.nowPlayingTitle != title || state.nowPlayingArtist != artist ||
                          state.playbackError != error || state.playbackPositionMs != snapshot.positionMs ||
                          state.playbackDurationMs != snapshot.durationMs || state.playbackActive != snapshot.active ||
                          state.playbackPlaying != snapshot.playing || state.playbackBufferedMs != bufferedMs ||
                          state.currentTrackLiked != currentTrackLiked || state.currentTrackId != trackId ||
-                         state.currentTrackPath != trackPath || state.miniPlayerLyrics != miniLyrics ||
+                         state.currentTrackPath != trackPath || state.nowPlayingCoverSource != coverSource ||
+                         accentChanged || state.miniPlayerLyrics != miniLyrics ||
                          state.lyricsCurrentLine != currentLyricsLine;
     if (!changed) return false;
     state.nowPlayingTitle = title;
@@ -680,6 +699,10 @@ bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackControll
     state.playbackPlaying = snapshot.playing;
     state.currentTrackId = trackId;
     state.currentTrackPath = trackPath;
+    state.nowPlayingCoverSource = coverSource;
+    state.coverAccentAvailable = nextAccentAvailable;
+    if (nextAccent) state.coverAccent = *nextAccent;
+    else state.coverAccent = {};
     state.currentTrackLiked = currentTrackLiked;
     state.miniPlayerLyrics = miniLyrics;
     state.lyricsCurrentLine = currentLyricsLine;
@@ -1300,7 +1323,12 @@ int runApp(const LaunchOptions& options) {
     bool coverBackdropTimerActive = false;
     bool heartPopTimerActive = false;
     bool uiMouseCaptured = false;
-    uint64_t lastScrollAnimationTickMs = 0;
+    double lastScrollAnimationQpcMs = 0.0;
+    if (window.hwnd()) {
+        ot::gfx::CoverImageCache::get().setOnLoaded([hwnd = window.hwnd()] {
+            if (hwnd) ::PostMessageW(hwnd, kCoverLoadedMessage, 0, 0);
+        });
+    }
     const auto syncSearchShimmerTimer = [&] {
         const bool shouldRun = downloadQueue && state.route == ot::ui::Route::Search && state.searchInProgress &&
                                !state.reduceMotion;
@@ -1317,8 +1345,9 @@ int runApp(const LaunchOptions& options) {
         const bool shouldRun = ot::ui::scrollAnimationActive(state);
         if (shouldRun == scrollAnimationTimerActive) return;
         if (shouldRun) {
-            lastScrollAnimationTickMs = ::GetTickCount64();
-            scrollAnimationTimerActive = ::SetTimer(window.hwnd(), kScrollAnimationTimer, 16, nullptr) != 0;
+            lastScrollAnimationQpcMs = ot::gfx::FrameClock::nowMs();
+            scrollAnimationTimerActive =
+                ::SetTimer(window.hwnd(), kScrollAnimationTimer, ot::gfx::FrameClock::timerIntervalMs(window.hwnd()), nullptr) != 0;
         } else {
             ::KillTimer(window.hwnd(), kScrollAnimationTimer);
             scrollAnimationTimerActive = false;
@@ -1521,12 +1550,19 @@ int runApp(const LaunchOptions& options) {
             return true;
         }
         if (message == WM_TIMER && wparam == kScrollAnimationTimer) {
-            const uint64_t now = ::GetTickCount64();
-            const float deltaSeconds = static_cast<float>(now - lastScrollAnimationTickMs) / 1'000.0f;
-            lastScrollAnimationTickMs = now;
+            const double nowMs = ot::gfx::FrameClock::nowMs();
+            const float deltaSeconds = ot::gfx::FrameClock::clampDeltaSeconds(lastScrollAnimationQpcMs, nowMs);
+            lastScrollAnimationQpcMs = nowMs;
             const bool changed = ot::ui::advanceScrollAnimations(state, deltaSeconds);
             syncScrollAnimationTimer();
             return changed;
+        }
+        if (message == kCoverLoadedMessage) {
+            bool updated = false;
+            if (playback) updated = refreshPlaybackState(state, *playback, likedTracks) || updated;
+            if (miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
+            syncCoverBackdropTimer();
+            return updated || true;
         }
         if (message == WM_TIMER && wparam == kCoverBackdropTimer) {
             state.coverBackdropTimeMs = ::GetTickCount64();
@@ -2394,6 +2430,8 @@ int runApp(const LaunchOptions& options) {
     ::KillTimer(window.hwnd(), kHeartPopTimer);
     ::KillTimer(window.hwnd(), kMiniPlayerVolumeHudTimer);
     if (downloadQueue) ::KillTimer(window.hwnd(), kDownloadRefreshTimer);
+    ot::gfx::CoverImageCache::get().setOnLoaded({});
+    ot::gfx::CoverImageCache::get().shutdown();
     if (state.proxyInputsDirty) applyProxySettings(false);
     settings.flushIfDirty(ot::core::nowUnixMs() + 500);
     return exitCode;

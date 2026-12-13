@@ -1,6 +1,7 @@
 #include "gfx/Renderer.h"
 
 #include "core/Resources.h"
+#include "gfx/CoverImageCache.h"
 
 #include <d2d1_1helper.h>
 #include <d3d11_1.h>
@@ -293,10 +294,8 @@ bool Renderer::drawEmbeddedImage(std::wstring_view resourceName, const Rect& rec
     return true;
 }
 
-bool Renderer::drawFileImage(std::wstring_view filePath, const Rect& rect, float opacity) {
-    if (!_d2d || rect.width() <= 0.0f || rect.height() <= 0.0f) return false;
-    ID2D1Bitmap1* bitmap = fileBitmap(filePath);
-    if (!bitmap) return false;
+bool Renderer::drawBitmapFitted(ID2D1Bitmap1* bitmap, const Rect& rect, float opacity, float radius) {
+    if (!_d2d || !bitmap || rect.width() <= 0.0f || rect.height() <= 0.0f) return false;
     const D2D1_SIZE_F size = bitmap->GetSize();
     if (size.width <= 0.0f || size.height <= 0.0f) return false;
     const float targetAspect = rect.width() / rect.height();
@@ -311,9 +310,64 @@ bool Renderer::drawFileImage(std::wstring_view filePath, const Rect& rect, float
         source.top = (size.height - source.bottom) * 0.5f;
         source.bottom += source.top;
     }
-    _d2d->DrawBitmap(bitmap, D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom),
-                     std::clamp(opacity, 0.0f, 1.0f), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
+    const float alpha = std::clamp(opacity, 0.0f, 1.0f);
+    if (radius > 0.5f && _d2dFactory) {
+        const float r = std::min(radius, std::min(rect.width(), rect.height()) * 0.5f);
+        ComPtr<ID2D1RoundedRectangleGeometry> geo;
+        const D2D1_ROUNDED_RECT rr{D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom), r, r};
+        if (SUCCEEDED(_d2dFactory->CreateRoundedRectangleGeometry(&rr, &geo))) {
+            ComPtr<ID2D1BitmapBrush1> brush;
+            const D2D1_BITMAP_BRUSH_PROPERTIES1 props = D2D1::BitmapBrushProperties1(
+                D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_LINEAR);
+            const float sx = rect.width() / std::max(1.0f, source.right - source.left);
+            const float sy = rect.height() / std::max(1.0f, source.bottom - source.top);
+            const D2D1_BRUSH_PROPERTIES bp = D2D1::BrushProperties(
+                alpha, D2D1::Matrix3x2F::Translation(-source.left, -source.top) * D2D1::Matrix3x2F::Scale(sx, sy) *
+                           D2D1::Matrix3x2F::Translation(rect.left, rect.top));
+            if (SUCCEEDED(_d2d->CreateBitmapBrush(bitmap, &props, &bp, &brush))) {
+                _d2d->FillGeometry(geo.Get(), brush.Get());
+                return true;
+            }
+        }
+    }
+    _d2d->DrawBitmap(bitmap, D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom), alpha,
+                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
     return true;
+}
+
+bool Renderer::drawFileImage(std::wstring_view filePath, const Rect& rect, float opacity) {
+    return drawBitmapFitted(fileBitmap(filePath), rect, opacity, 0.0f);
+}
+
+bool Renderer::drawCoverPixels(std::wstring_view cacheKey, const uint8_t* pbgra, int pixelWidth, int pixelHeight,
+                               int stride, const Rect& rect, float opacity, float radius) {
+    if (!_d2d || !pbgra || pixelWidth <= 0 || pixelHeight <= 0 || stride < pixelWidth * 4 || cacheKey.empty())
+        return false;
+    const std::wstring key(cacheKey);
+    ID2D1Bitmap1* bmp = nullptr;
+    if (const auto found = _fileBitmaps.find(key); found != _fileBitmaps.end()) {
+        bmp = found->second.Get();
+    } else {
+        if (_fileBitmaps.size() > 160) _fileBitmaps.clear();
+        const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        ComPtr<ID2D1Bitmap1> created;
+        if (FAILED(_d2d->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(pixelWidth), static_cast<UINT32>(pixelHeight)),
+                                      pbgra, static_cast<UINT32>(stride), &props, &created))) {
+            return false;
+        }
+        bmp = _fileBitmaps.emplace(key, std::move(created)).first->second.Get();
+    }
+    return drawBitmapFitted(bmp, rect, opacity, radius);
+}
+
+bool Renderer::drawCachedCover(std::wstring_view sourceUrlOrPath, const Rect& rect, float opacity, float radius) {
+    if (!_d2d || sourceUrlOrPath.empty() || rect.width() <= 0.0f || rect.height() <= 0.0f) return false;
+    const int targetPx = static_cast<int>(std::ceil(std::max(rect.width(), rect.height()) * _dpiScale));
+    const auto cover = CoverImageCache::get().request(sourceUrlOrPath, std::max(64, targetPx));
+    if (!cover || cover->pbgra.empty()) return false;
+    return drawCoverPixels(cover->cacheKey, cover->pbgra.data(), cover->width, cover->height, cover->stride, rect,
+                           opacity, radius);
 }
 
 bool Renderer::drawEmbeddedTiledImage(std::wstring_view resourceName, const Rect& rect, float opacity) {

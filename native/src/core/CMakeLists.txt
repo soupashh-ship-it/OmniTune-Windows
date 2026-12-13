@@ -8,6 +8,7 @@ add_library(ot_core STATIC
     NetworkAdapters.cpp
     PodcastChapters.cpp
     PodcastStore.cpp
+    QueueStore.cpp
     Http.cpp
     I18n.cpp
     Log.cpp
@@ -16,6 +17,8 @@ add_library(ot_core STATIC
     Settings.cpp
     SetupLogic.cpp
     Shortcuts.cpp
+    SnoozeStore.cpp
+    TrackColumns.cpp
     Util.cpp
 )
 target_link_libraries(ot_core PUBLIC ot_options

@@ -52,6 +52,10 @@ public:
     bool drawEmbeddedImage(std::wstring_view resourceName, const Rect& rect, float opacity = 1.0f);
     bool drawEmbeddedTiledImage(std::wstring_view resourceName, const Rect& rect, float opacity = 1.0f);
     bool drawFileImage(std::wstring_view filePath, const Rect& rect, float opacity = 1.0f);
+    bool drawCoverPixels(std::wstring_view cacheKey, const uint8_t* pbgra, int pixelWidth, int pixelHeight, int stride,
+                         const Rect& rect, float opacity = 1.0f, float radius = 0.0f);
+    bool drawCachedCover(std::wstring_view sourceUrlOrPath, const Rect& rect, float opacity = 1.0f,
+                         float radius = 0.0f);
     void fillCircle(float cx, float cy, float radius, const Color& color);
     void strokeCircle(float cx, float cy, float radius, const Color& color, float thickness = 1.0f);
     void drawText(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
@@ -74,6 +78,7 @@ private:
     IDWriteTextFormat* textFormat(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font);
     ID2D1Bitmap1* embeddedBitmap(std::wstring_view resourceName);
     ID2D1Bitmap1* fileBitmap(std::wstring_view filePath);
+    bool drawBitmapFitted(ID2D1Bitmap1* bitmap, const Rect& rect, float opacity, float radius);
 
     Microsoft::WRL::ComPtr<ID3D11Device> _device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> _context;

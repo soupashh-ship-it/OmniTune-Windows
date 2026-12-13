@@ -6,12 +6,12 @@ Everything the native build must reproduce is specified here or in the machine-r
 
 ## Current snapshot (2026-12-13)
 
-The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is YouTube Music browse (`ot_ytmusic`)
-plus MusicBrainz/ListenBrainz/Wikidata metadata and curated genre lookup (`ot_musicbrainz`): Release build succeeded,
-full CTest **44/44 PASS**, isolated `--test-stream` exit 0, binary parity **84/84 PASS**, and three `--perf` runs
-measured HWND **94.4–105.1 ms**, working set **51.4–51.6 MB**, private bytes **45.9–46.2 MB**, and EXE **6.37 MB**. All
-scored runs met the 250 ms / 95 MB / 25 MB limits. This is a verified checkpoint, not a claim of full v0.2.1 feature
-parity or release readiness.
+The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is the UI-engine and data
+layer for Checkpoint 3C-1 (`CoverImageCache`, `extractAccent`, `FrameClock`, `TrackColumns`, `SnoozeStore`, and
+`QueueStore`): Release build succeeded, full CTest **46/46 PASS**, isolated `--test-stream` exit 0, binary parity
+**84/84 PASS**, and three `--perf` runs measured HWND **98.1–103.8 ms**, working set **51.2–51.6 MB**, private bytes
+**45.9–46.5 MB**, and EXE **6.40 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits. This is a verified
+checkpoint, not a claim of full v0.2.1 feature parity or release readiness.
 
 `native/docs/GEMINI_HANDOFF_PROMPT.md` is the copy-ready continuation prompt and phase-by-phase work inventory.
 Read it together with this behavioral ledger, `native/parity/cli.json`, `native/parity/test-map.json`, the v0.2.1
@@ -1278,6 +1278,38 @@ YTM & MusicBrainz gate: Release build succeeded; full CTest **44/44 PASS** (35.7
 `musicbrainz_test`); isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
 **94.4–105.1 ms**, working set **51.4–51.6 MB**, private bytes **45.9–46.2 MB**, and EXE **6.37 MB**. All scored runs met
 the 250 ms / 95 MB / 25 MB limits.
+
+### Slice 2 CoverImageCache, Live Accent Extraction, Present-Synced FrameClock, TrackColumns, SnoozeStore, and QueueStore checkpoint
+
+* **`ot_gfx` CoverImageCache & pixel accent extraction (`CoverImageCache.{h,cpp}`, `Renderer.{h,cpp}`)**:
+  * Quantized 4096-bin HSL `extractAccent()` extracts vibrant dominant cover accents while rejecting monochrome/transparent
+    inputs; wired into `main.cpp` `refreshPlaybackState()` via asynchronous worker decode (`kCoverLoadedMessage`) so
+    `coverAccent` and `coverAccentAvailable` reflect active track/cover pixels cleanly.
+  * `readLocalArtworkBytes()` decodes local images, folder cover files, and embedded ID3v2 `APIC` (MP3) / `covr` (MP4/M4A)
+    artwork via WIC; remote URLs go through `HttpClient::get().request` (`PublicHostGuard` + `ProxyConfig` + 16 MiB cap
+    + non-image MIME rejection) and persist in `AppPaths::imageCache` with a 32 MiB LRU pixel cache. `Renderer::drawCachedCover`
+    paints rounded-corner D2D bitmaps cleanly.
+* **`ot_gfx` Present-synchronized scroll timing (`FrameClock.{h,cpp}`)**: `FrameClock` queries
+  `DwmGetCompositionTimingInfo` composition cadence (with `EnumDisplaySettingsW` fallback) and high-resolution QPC
+  timestamps (`clampDeltaSeconds` `[1 ms, 50 ms]`), replacing the fixed 16 ms `GetTickCount64` timer step in `main.cpp`.
+* **`ot_core` collection & queue state (`TrackColumns.{h,cpp}`, `SnoozeStore.{h,cpp}`, `QueueStore.{h,cpp}`)**:
+  * `TrackColumns`: v0.2.1 `trackColumns` token parser/serializer, progressive width collapse layout, `bpm:`/`genre:` filter
+    extraction, and BPM presets.
+  * `SnoozeStore`: 30-day `snooze.json` + account-scoped `snoozed.json` UTF-8 BOM persistence and automatic expiry pruning.
+  * `QueueStore`: multi-queue `queues.json` UTF-8 BOM persistence (`createQueue`, `renameQueue`, `deleteQueue`, `enqueue`,
+    `playNext`, `moveOrderItem`, `removeAtOrder`, `clearUpcoming`) preserving unknown JSON fields and enforcing
+    `isLocallyPlayable() == false` for cloud tracks.
+
+Limits of this checkpoint: `cover_cache_test` exercises embedded ID3 `APIC` decode, WIC pixel scaling, accent
+extraction, and HTTP image disk caching against a mocked fetcher plus unmocked `PublicHostGuard` loopback blocking rather
+than contacting live CDN servers or capturing a high-Hz VRR live scroll trace; rendering live artwork cards, rich
+`TrackTable`, Home support card, Search filters, Library tabs, and interactive Queue UI in `Shell` follows immediately
+in Checkpoint 3C-2.
+
+CoverCache & Collections gate: Release build succeeded; full CTest **46/46 PASS** (44.65 s, adding `cover_cache_test`
+and `track_collections_test`); isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured
+HWND **98.1–103.8 ms**, working set **51.2–51.6 MB**, private bytes **45.9–46.5 MB**, and EXE **6.40 MB**. All scored
+runs met the 250 ms / 95 MB / 25 MB limits.
 
 ### Slice 2 Library grid/list checkpoint
 

@@ -198,6 +198,7 @@ struct ShellState {
     std::vector<AutoEqSearchResultState> autoEqResults;
     std::array<ScrollState, static_cast<std::size_t>(ScrollSurface::Count)> scrolls{};
     ot::gfx::Color coverAccent{};
+    std::wstring nowPlayingCoverSource;
     std::vector<AudioOutputDeviceState> audioOutputDevices;
     std::vector<SpotifyAccountState> spotifyAccounts;
     std::vector<LanAdapterOption> lanAdapters;
