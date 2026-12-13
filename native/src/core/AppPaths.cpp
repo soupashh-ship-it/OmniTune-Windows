@@ -76,6 +76,10 @@ fs::path AppPaths::resolveBaseDir() {
     return localAppData() / L"OmniTune";
 }
 
+bool AppPaths::isSandboxDataDir() {
+    return !trim(envVar(L"OMNITUNE_DATA_DIR")).empty();
+}
+
 const AppPaths& AppPaths::get() {
     static const AppPaths instance;
     return instance;

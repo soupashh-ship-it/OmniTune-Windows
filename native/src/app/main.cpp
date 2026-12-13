@@ -46,6 +46,10 @@
 #include "gfx/CoverImageCache.h"
 #include "gfx/FrameClock.h"
 #include "ui/Shell.h"
+#include "winshell/Smtc.h"
+#include "winshell/SongNotifier.h"
+#include "winshell/Tray.h"
+#include "winshell/WinShell.h"
 #include "ytmusic/YtMusic.h"
 
 #include <windows.h>
@@ -68,6 +72,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -105,6 +110,7 @@ int printUsage() {
         "  --home | --route <name>   open a route (home, search, library, liked-songs, playlists, downloads, settings, now-playing, equalizer, theme-studio, sync-studio)\n"
         "  --open-card <name>        open Settings scrolled to a named card (e.g. proxy, connections)\n"
         "  --screenshot <dir>        render one frame to <dir>/<route>.png and exit (isolated with OMNITUNE_DATA_DIR)\n"
+        "  --command <name>          forward play-pause, next, previous, or mini to a running instance\n"
         "  --perf                    open the window, settle, print cold-start/RAM numbers and exit\n"
         "  --help                    this text\n");
     return 87;
@@ -422,6 +428,7 @@ struct LaunchOptions {
     ot::ui::Route route = ot::ui::Route::Home;
     std::string openCard;
     fs::path screenshot;
+    ot::winshell::Command shellCommand = ot::winshell::Command::None;
     bool perf = false;
 };
 
@@ -449,6 +456,8 @@ constexpr UINT kCoverLoadedMessage = WM_APP + 0x246;
 constexpr UINT kHomeShelvesLoadedMessage = WM_APP + 0x247;
 constexpr UINT kCatalogSearchLoadedMessage = WM_APP + 0x248;
 constexpr UINT kBrowseCollectionLoadedMessage = WM_APP + 0x249;
+constexpr UINT kSmtcEventMessage = WM_APP + 0x24A;
+constexpr UINT kToastActionMessage = WM_APP + 0x24B;
 constexpr WPARAM kMiniModeStrip = 1;
 constexpr WPARAM kMiniModeSquare = 2;
 constexpr WPARAM kMiniModeWide = 3;
@@ -1258,6 +1267,10 @@ int runApp(const LaunchOptions& options) {
 
     loadI18n(ot::core::I18n::get(), assetsOverride);
 
+    if (options.screenshot.empty() && !options.perf) {
+        ot::winshell::setProcessAppId();
+    }
+
     ot::gfx::Window window;
     if (!window.create(L"OmniTune", 1280, 800)) {
         std::fprintf(stderr, "window creation failed: %ls\n", window.renderer().lastError());
@@ -1435,6 +1448,163 @@ int runApp(const LaunchOptions& options) {
         ot::ytm::setDiskCacheDir(appPaths.ytmusicCache);
         startHomeShelvesFetch();
     }
+
+    const auto accentRgbFromState = [&state]() -> uint32_t {
+        const ot::gfx::Color c = (state.coverAccentAvailable && state.accentMode == 0) ? state.coverAccent
+                                                                                         : state.theme.accent;
+        auto byteVal = [](float f) -> uint32_t {
+            return static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(f * 255.0f)), 0, 255));
+        };
+        return (byteVal(c.r) << 16) | (byteVal(c.g) << 8) | byteVal(c.b);
+    };
+
+    ot::core::Bindings shortcutBindings;
+    if (const auto sc = settings.raw().find("shortcuts"); sc != settings.raw().end() && sc->is_object()) {
+        for (auto it = sc->begin(); it != sc->end(); ++it) {
+            if (it.value().is_string()) shortcutBindings[it.key()] = it.value().get<std::string>();
+        }
+    }
+    ot::core::shortcuts::normalize(shortcutBindings);
+
+    std::unique_ptr<ot::winshell::WindowIcon> windowIcon;
+    std::unique_ptr<ot::winshell::ThumbBar> thumbBar;
+    std::unique_ptr<ot::winshell::Tray> tray;
+    std::unique_ptr<ot::winshell::Smtc> smtc;
+    std::unique_ptr<ot::winshell::SongNotifier> songNotifier;
+    const UINT shellCommandMsg = ::RegisterWindowMessageW(ot::winshell::kCommandMessage);
+    std::unordered_map<int, std::string> globalHotkeyMap;
+    bool allowRealClose = false;
+    int preMuteVolume = state.volumePercent > 0 ? state.volumePercent : 70;
+    std::string lastNotifiedTrackKey;
+    std::string lastSmtcThumbKey;
+
+    const auto syncShellIntegrations = [&](bool forceTrackRefresh) {
+        const uint32_t accentRgb = accentRgbFromState();
+        if (windowIcon) windowIcon->apply(accentRgb);
+        if (tray) {
+            tray->setAccent(accentRgb);
+            std::wstring tip = L"OmniTune";
+            if (state.playbackActive && !state.nowPlayingTitle.empty()) {
+                tip = state.nowPlayingTitle;
+                if (!state.nowPlayingArtist.empty()) tip += L" \u2014 " + state.nowPlayingArtist;
+            }
+            tray->setTooltip(tip);
+        }
+        if (thumbBar) {
+            thumbBar->setState({state.playbackActive, state.playbackPlaying, !state.queueRows.empty()});
+            ot::winshell::ProgressInput pin;
+            pin.enabled = true;
+            pin.hasTrack = state.playbackActive;
+            pin.status = !state.playbackActive ? ot::winshell::PlayStatus::Idle
+                         : state.playbackPlaying ? ot::winshell::PlayStatus::Playing
+                                                 : ot::winshell::PlayStatus::Paused;
+            pin.positionMs = state.playbackPositionMs;
+            pin.durationMs = state.playbackDurationMs;
+            thumbBar->setProgress(ot::winshell::progressFor(pin));
+        }
+        const std::string trackKey = state.currentTrackId + "|" + state.currentTrackPath;
+        const bool trackChanged = forceTrackRefresh || (trackKey != lastNotifiedTrackKey);
+        if (smtc && smtc->ready()) {
+            if (!state.playbackActive) {
+                smtc->clear();
+                lastSmtcThumbKey.clear();
+            } else {
+                ot::winshell::Smtc::TrackMetadata meta;
+                meta.id = !state.currentTrackId.empty() ? state.currentTrackId : state.currentTrackPath;
+                meta.title = ot::core::toUtf8(state.nowPlayingTitle);
+                meta.artist = ot::core::toUtf8(state.nowPlayingArtist);
+                meta.album = ot::core::toUtf8(state.nowPlayingAlbum);
+                meta.coverSource = ot::core::toUtf8(state.nowPlayingCoverSource);
+                smtc->setTrack(meta);
+                smtc->setPlaying(state.playbackPlaying);
+                smtc->setTimeline(state.playbackPositionMs, state.playbackDurationMs);
+                smtc->setNavigation(!state.queueRows.empty(), !state.queueRows.empty());
+                if (!state.nowPlayingCoverSource.empty() && lastSmtcThumbKey != meta.coverSource) {
+                    if (const auto png = ot::winshell::squareCoverPng(state.nowPlayingCoverSource, 256); !png.empty()) {
+                        smtc->setThumbnailPng(meta.id, png);
+                        lastSmtcThumbKey = meta.coverSource;
+                    }
+                }
+            }
+        }
+        if (songNotifier) {
+            ot::winshell::SongNotifier::TrackInfo info;
+            info.id = !state.currentTrackId.empty() ? state.currentTrackId : state.currentTrackPath;
+            info.title = state.nowPlayingTitle;
+            info.artist = state.nowPlayingArtist;
+            info.album = state.nowPlayingAlbum;
+            info.coverSource = state.nowPlayingCoverSource;
+            info.playing = state.playbackPlaying;
+            info.canLike = !state.currentTrackPath.empty();
+            info.liked = state.currentTrackLiked;
+            info.positionMs = state.playbackPositionMs;
+            info.durationMs = state.playbackDurationMs;
+            if (trackChanged && state.playbackActive && !info.id.empty()) {
+                lastNotifiedTrackKey = trackKey;
+                songNotifier->onTrackChanged(info);
+            } else {
+                if (!state.playbackActive) lastNotifiedTrackKey.clear();
+                songNotifier->updateActiveTrack(info);
+            }
+        } else {
+            lastNotifiedTrackKey = trackKey;
+        }
+    };
+
+    const auto advanceQueue = [&](int delta) -> bool {
+        auto& q = queueStore.activeQueue();
+        if (q.order.empty()) return false;
+        const int count = static_cast<int>(q.order.size());
+        int nextOrderIdx = q.currentOrderIndex;
+        if (nextOrderIdx < 0 || nextOrderIdx >= count) nextOrderIdx = delta > 0 ? 0 : count - 1;
+        else nextOrderIdx = (nextOrderIdx + delta + count) % count;
+        const int itemIdx = q.order[static_cast<std::size_t>(nextOrderIdx)];
+        if (itemIdx < 0 || itemIdx >= static_cast<int>(q.items.size())) return false;
+        const auto& qi = q.items[static_cast<std::size_t>(itemIdx)];
+        if (qi.isLocallyPlayable() && playback) {
+            q.currentOrderIndex = nextOrderIdx;
+            queueStore.save(appPaths.queues);
+            syncQueueUi(state, queueStore);
+            std::string playbackError;
+            if (autoEqCatalog) playback->setDeviceEqProfiles(autoEqCatalog->engineProfiles());
+            playback->playFile(fs::path(ot::core::toWide(qi.localPath)), qi.name, qi.artist,
+                               qi.durationMs, ot::core::toWide(settings.text("outputDeviceId")),
+                               settings.exclusiveAudio(), settings.volume(), &playbackError);
+            state.playbackError = ot::core::toWide(playbackError);
+            refreshPlaybackState(state, *playback, likedTracks);
+            syncShellIntegrations(true);
+            return true;
+        }
+        return false;
+    };
+
+    const auto restoreMainWindow = [&] {
+        ::ShowWindow(window.hwnd(), SW_RESTORE);
+        ::ShowWindow(window.hwnd(), SW_SHOW);
+        ::SetForegroundWindow(window.hwnd());
+    };
+
+    const auto unregisterGlobalHotkeys = [&] {
+        for (const auto& [id, _] : globalHotkeyMap) {
+            ::UnregisterHotKey(window.hwnd(), id);
+        }
+        globalHotkeyMap.clear();
+    };
+    const auto registerGlobalHotkeys = [&] {
+        unregisterGlobalHotkeys();
+        if (!window.hwnd() || !options.screenshot.empty() || options.perf) return;
+        int nextId = 0x300;
+        for (const auto& act : ot::core::shortcuts::actions()) {
+            if (!act.supportsGlobal()) continue;
+            const std::string comboStr = ot::core::shortcuts::getBinding(&shortcutBindings, act.id, true);
+            if (comboStr.empty()) continue;
+            const auto combo = ot::core::shortcuts::parse(comboStr);
+            if (!combo.valid() || combo.modifiers == 0) continue;
+            if (::RegisterHotKey(window.hwnd(), nextId, combo.modifiers | ot::core::kModNoRepeat, combo.vk)) {
+                globalHotkeyMap[nextId++] = std::string(act.id);
+            }
+        }
+    };
     const auto refreshAutoEqProfileView = [&] {
         if (!autoEqCatalog) return;
         const std::string deviceId = ot::core::toUtf8(state.outputDeviceId);
@@ -1769,6 +1939,63 @@ int runApp(const LaunchOptions& options) {
         ot::core::HttpClient::get().rebuild();
     };
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
+        if (thumbBar && thumbBar->handleMessage(message, wparam, lparam)) return true;
+        if (message == shellCommandMsg && shellCommandMsg != 0) {
+            const auto cmd = static_cast<ot::winshell::Command>(wparam);
+            if (cmd == ot::winshell::Command::PlayPause && state.playbackActive) state.requestTogglePlayback = true;
+            else if (cmd == ot::winshell::Command::Next) {
+                if (songNotifier) songNotifier->noteMediaControl();
+                advanceQueue(1);
+            } else if (cmd == ot::winshell::Command::Previous) {
+                if (songNotifier) songNotifier->noteMediaControl();
+                advanceQueue(-1);
+            } else if (cmd == ot::winshell::Command::Mini) {
+                openMiniPlayer();
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return true;
+        }
+        if (message == kSmtcEventMessage && smtc) {
+            smtc->pollEvents();
+            return true;
+        }
+        if (message == kToastActionMessage && songNotifier) {
+            songNotifier->pollActions();
+            return true;
+        }
+        if (message == WM_HOTKEY) {
+            const auto found = globalHotkeyMap.find(static_cast<int>(wparam));
+            if (found != globalHotkeyMap.end()) {
+                const std::string& aid = found->second;
+                if (aid == "play-pause" && state.playbackActive) state.requestTogglePlayback = true;
+                else if (aid == "next") advanceQueue(1);
+                else if (aid == "previous") advanceQueue(-1);
+                else if (aid == "like" && state.playbackActive) state.requestToggleLike = true;
+                else if (aid == "mini-player") openMiniPlayer();
+                else if (aid == "show-window") restoreMainWindow();
+                else if (aid == "volume-up") {
+                    state.volumePercent = (std::min)(100, state.volumePercent + 5);
+                    state.requestAudioSettingsChange = true;
+                } else if (aid == "volume-down") {
+                    state.volumePercent = (std::max)(0, state.volumePercent - 5);
+                    state.requestAudioSettingsChange = true;
+                }
+                ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+                return true;
+            }
+        }
+        if (message == WM_CLOSE && options.screenshot.empty() && !options.perf &&
+            settings.flag("closeToTray") && !allowRealClose && tray && tray->added()) {
+            ::ShowWindow(window.hwnd(), SW_HIDE);
+            return true;
+        }
+        if (message == WM_DPICHANGED) {
+            if (windowIcon) windowIcon->apply(accentRgbFromState());
+            if (tray) tray->refreshThemeOrDpi();
+            return false; // allow Window::handle to execute DPI resize + renderer scaling
+        }
+        if (message == WM_TIMER && songNotifier) songNotifier->handleTimer(wparam);
+
         if (message == ot::app::kSpotifyAuthFinishedMessage) {
             std::unique_ptr<SpotifyAuthCompletion> completion(reinterpret_cast<SpotifyAuthCompletion*>(lparam));
             state.spotifyLoginBusy = false;
@@ -1882,10 +2109,17 @@ int runApp(const LaunchOptions& options) {
             }
             return true;
         }
-        if ((message == WM_SETTINGCHANGE || message == WM_THEMECHANGED) && state.themeMode == 2) {
-            applyTheme();
+        if (message == WM_SETTINGCHANGE || message == WM_THEMECHANGED) {
+            if (state.themeMode == 2) applyTheme();
+            if (tray) {
+                tray->setDarkMenus(!state.theme.light);
+                tray->refreshThemeOrDpi();
+            }
+            if (options.screenshot.empty() && !options.perf) ot::winshell::refreshJumpList();
+            syncShellIntegrations(false);
             if (miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
-            return true;
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return false;
         }
         if (message == WM_KEYDOWN && wparam == 'M' && (::GetKeyState(VK_CONTROL) & 0x8000)) {
             toggleMiniPlayer();
@@ -1980,6 +2214,7 @@ int runApp(const LaunchOptions& options) {
             changed = refreshDownloadRows(state, *downloadQueue) || changed;
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch, contentFilter) || changed;
             if (playback) changed = refreshPlaybackState(state, *playback, likedTracks) || changed;
+            syncShellIntegrations(false);
             if (miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
             syncSearchShimmerTimer();
             syncScrollAnimationTimer();
@@ -2096,7 +2331,6 @@ int runApp(const LaunchOptions& options) {
             else if (wparam == VK_NEXT) input.key = ot::ui::ShellKey::PageDown;
             else if (wparam == VK_HOME) input.key = ot::ui::ShellKey::Home;
             else if (wparam == VK_END) input.key = ot::ui::ShellKey::End;
-            else return false;
         } else {
             return false;
         }
@@ -2104,7 +2338,85 @@ int runApp(const LaunchOptions& options) {
         input.controlPressed = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
         state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
         state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
-        bool handled = miniPlayerCommand || miniPlayerVolume || ot::ui::handleInput(state, input);
+        bool handled = miniPlayerCommand || miniPlayerVolume ||
+                       (input.key != ot::ui::ShellKey::Other || input.kind != ot::ui::ShellInputKind::Key) &&
+                           ot::ui::handleInput(state, input);
+        if (message == WM_KEYDOWN && !handled) {
+            const bool inTextField =
+                state.commandPaletteOpen || state.searchFocused ||
+                (state.route == ot::ui::Route::Downloads && state.youtubeUrlFocused) ||
+                (state.route == ot::ui::Route::Playlists &&
+                 (state.playlistNameFocused || state.playlistDescriptionFocused)) ||
+                (state.route == ot::ui::Route::Equalizer && state.autoEqSearchFocused) ||
+                (state.route == ot::ui::Route::SyncStudio && state.lyricsTextFocused) ||
+                proxyTextFocused;
+            ot::core::ShortcutCombo combo;
+            if (input.controlPressed) combo.modifiers |= ot::core::kModControl;
+            if (input.shiftPressed) combo.modifiers |= ot::core::kModShift;
+            if (::GetKeyState(VK_MENU) & 0x8000) combo.modifiers |= ot::core::kModAlt;
+            combo.vk = ot::core::shortcuts::resolveVirtualKey(
+                static_cast<unsigned>(wparam), (static_cast<unsigned>(lparam) >> 16) & 0xFFu);
+            const std::string aid = ot::core::shortcuts::actionFor(&shortcutBindings, combo, false, inTextField);
+            if (!aid.empty()) {
+                handled = true;
+                if (aid == "play-pause" && state.playbackActive) state.requestTogglePlayback = true;
+                else if (aid == "next") advanceQueue(1);
+                else if (aid == "previous") advanceQueue(-1);
+                else if (aid == "seek-forward" && state.playbackActive && state.playbackDurationMs > 0)
+                    state.requestSeekMs = (std::min)(state.playbackDurationMs, state.playbackPositionMs + 5'000);
+                else if (aid == "seek-back" && state.playbackActive && state.playbackDurationMs > 0)
+                    state.requestSeekMs = (std::max<int64_t>)(0, state.playbackPositionMs - 5'000);
+                else if (aid == "seek-forward-long" && state.playbackActive && state.playbackDurationMs > 0)
+                    state.requestSeekMs = (std::min)(state.playbackDurationMs, state.playbackPositionMs + 10'000);
+                else if (aid == "seek-back-long" && state.playbackActive && state.playbackDurationMs > 0)
+                    state.requestSeekMs = (std::max<int64_t>)(0, state.playbackPositionMs - 10'000);
+                else if (aid == "volume-up") {
+                    state.volumePercent = (std::min)(100, state.volumePercent + 5);
+                    state.requestAudioSettingsChange = true;
+                } else if (aid == "volume-down") {
+                    state.volumePercent = (std::max)(0, state.volumePercent - 5);
+                    state.requestAudioSettingsChange = true;
+                } else if (aid == "mute") {
+                    if (state.volumePercent > 0) {
+                        preMuteVolume = state.volumePercent;
+                        state.volumePercent = 0;
+                    } else {
+                        state.volumePercent = preMuteVolume;
+                    }
+                    state.requestAudioSettingsChange = true;
+                } else if (aid == "like" && state.playbackActive) state.requestToggleLike = true;
+                else if (aid == "command-palette") {
+                    state.commandPaletteOpen = !state.commandPaletteOpen;
+                    state.commandPaletteFocus = ot::ui::CommandPaletteFocus::Query;
+                } else if (aid == "search") {
+                    state.route = ot::ui::Route::Search;
+                    state.searchFocused = true;
+                } else if (aid == "go-home") state.route = ot::ui::Route::Home;
+                else if (aid == "go-library") state.route = ot::ui::Route::Library;
+                else if (aid == "go-liked") state.route = ot::ui::Route::LikedSongs;
+                else if (aid == "go-downloads") state.route = ot::ui::Route::Downloads;
+                else if (aid == "settings") state.route = ot::ui::Route::Settings;
+                else if (aid == "now-playing") state.route = ot::ui::Route::NowPlaying;
+                else if (aid == "queue") state.queueDrawerOpen = !state.queueDrawerOpen;
+                else if (aid == "mini-player") openMiniPlayer();
+                else if (aid == "toggle-theme") {
+                    state.themeMode = (state.themeMode + 1) % 3;
+                    state.requestThemeChange = true;
+                } else if (aid == "mini-strip") {
+                    ::PostMessageW(window.hwnd(), kMiniPlayerMenuMessage, kMiniModeStrip, 0);
+                } else if (aid == "mini-square") {
+                    ::PostMessageW(window.hwnd(), kMiniPlayerMenuMessage, kMiniModeSquare, 0);
+                } else if (aid == "mini-wide") {
+                    ::PostMessageW(window.hwnd(), kMiniPlayerMenuMessage, kMiniModeWide, 0);
+                } else if (aid == "mini-on-top") {
+                    ::PostMessageW(window.hwnd(), kMiniPlayerMenuMessage, kMiniToggleOnTop, 0);
+                } else {
+                    handled = false;
+                }
+            } else {
+                return false;
+            }
+        }
         const bool captureUiMouse = state.scrollThumbDragging || state.themeStudioHueDragging || state.themeStudioSvDragging;
         if (captureUiMouse && !uiMouseCaptured) {
             ::SetCapture(window.hwnd());
@@ -3035,6 +3347,7 @@ int runApp(const LaunchOptions& options) {
             handled = true;
         }
         if (downloadQueue) handled = refreshDownloadRows(state, *downloadQueue) || handled;
+        if (handled) syncShellIntegrations(false);
         syncSearchShimmerTimer();
         syncScrollAnimationTimer();
         syncCoverBackdropTimer();
@@ -3042,6 +3355,106 @@ int runApp(const LaunchOptions& options) {
         if (handled && miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
         return handled;
     });
+    if (options.screenshot.empty() && !options.perf) {
+        ot::winshell::setWindowIdentity(window.hwnd());
+        ot::winshell::initWinShell();
+        windowIcon = std::make_unique<ot::winshell::WindowIcon>(window.hwnd());
+        windowIcon->apply(accentRgbFromState());
+
+        thumbBar = std::make_unique<ot::winshell::ThumbBar>(window.hwnd());
+        thumbBar->onCommand = [&](ot::winshell::Command cmd) {
+            if (songNotifier) songNotifier->noteMediaControl();
+            if (cmd == ot::winshell::Command::PlayPause && state.playbackActive) {
+                state.requestTogglePlayback = true;
+            } else if (cmd == ot::winshell::Command::Next) {
+                advanceQueue(1);
+            } else if (cmd == ot::winshell::Command::Previous) {
+                advanceQueue(-1);
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+        };
+
+        tray = std::make_unique<ot::winshell::Tray>(!state.theme.light);
+        tray->setMono(settings.flag("trayIconMono"));
+        tray->onActivate = [&] { restoreMainWindow(); };
+        tray->menuState = [&] {
+            return ot::winshell::Tray::MenuState{state.playbackPlaying, state.playbackActive};
+        };
+        tray->onCommand = [&](ot::winshell::Tray::Command cmd) {
+            using C = ot::winshell::Tray::Command;
+            if (cmd == C::TogglePlay && state.playbackActive) {
+                state.requestTogglePlayback = true;
+            } else if (cmd == C::Next) {
+                advanceQueue(1);
+            } else if (cmd == C::Previous) {
+                advanceQueue(-1);
+            } else if (cmd == C::MiniPlayer) {
+                openMiniPlayer();
+            } else if (cmd == C::Show) {
+                restoreMainWindow();
+            } else if (cmd == C::Quit) {
+                allowRealClose = true;
+                ::PostMessageW(window.hwnd(), WM_CLOSE, 0, 0);
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+        };
+
+        smtc = std::make_unique<ot::winshell::Smtc>();
+        smtc->init(window.hwnd(), kSmtcEventMessage);
+        smtc->onButton = [&](ot::winshell::Smtc::Button b) {
+            if (songNotifier) songNotifier->noteMediaControl();
+            using B = ot::winshell::Smtc::Button;
+            if ((b == B::Play || b == B::Pause) && state.playbackActive && playback) {
+                playback->toggle();
+                refreshPlaybackState(state, *playback, likedTracks);
+            } else if (b == B::Stop && state.playbackActive && playback) {
+                playback->stop();
+                refreshPlaybackState(state, *playback, likedTracks);
+            } else if (b == B::Next) {
+                advanceQueue(1);
+            } else if (b == B::Previous) {
+                advanceQueue(-1);
+            }
+            syncShellIntegrations(false);
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+        };
+        smtc->onSeek = [&](int64_t ms) {
+            if (songNotifier) songNotifier->noteMediaControl();
+            if (state.playbackActive && playback) {
+                playback->seekMs(ms);
+                refreshPlaybackState(state, *playback, likedTracks);
+                syncShellIntegrations(false);
+                ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            }
+        };
+
+        songNotifier = std::make_unique<ot::winshell::SongNotifier>();
+        songNotifier->init(window.hwnd(), kToastActionMessage);
+        songNotifier->setEnabled(settings.flag("songNotifications"));
+        songNotifier->setFallbackBalloon([&](const std::wstring& t, const std::wstring& txt) {
+            if (tray) tray->balloon(t, txt);
+        });
+        songNotifier->onAction = [&](ot::winshell::SongNotifier::Action act, const std::string& tid) {
+            using A = ot::winshell::SongNotifier::Action;
+            if (act == A::Next) {
+                advanceQueue(1);
+            } else if (act == A::Like && state.playbackActive &&
+                       (tid.empty() || tid == state.currentTrackId || tid == state.currentTrackPath)) {
+                state.requestToggleLike = true;
+            } else if (act == A::Open) {
+                restoreMainWindow();
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+        };
+
+        registerGlobalHotkeys();
+        if (const auto crashInfo = ot::core::CrashHandler::consumeUnreported()) {
+            ot::ui::pushToast(state, ot::ui::ToastKind::Error,
+                              L"Recovered from an unexpected shutdown (" + ot::core::toWide(*crashInfo) +
+                                  L"). Check crashes folder for minidump.",
+                              ot::core::nowUnixMs(), 10'000);
+        }
+    }
     if (downloadQueue) {
         refreshDownloadRows(state, *downloadQueue);
         if (catalogSearch) refreshSearchResults(state, *catalogSearch, contentFilter);
@@ -3049,7 +3462,14 @@ int runApp(const LaunchOptions& options) {
         syncSearchShimmerTimer();
         syncCoverBackdropTimer();
     }
-    window.show();
+    const bool suppressShowForTray = options.screenshot.empty() && !options.perf &&
+                                     options.shellCommand == ot::winshell::Command::None &&
+                                     options.route == ot::ui::Route::Home && settings.flag("startInTray") &&
+                                     tray && tray->added();
+    if (!suppressShowForTray) window.show();
+    if (options.shellCommand != ot::winshell::Command::None && window.hwnd()) {
+        ::PostMessageW(window.hwnd(), shellCommandMsg, static_cast<WPARAM>(options.shellCommand), 0);
+    }
 
     if (!options.screenshot.empty()) {
         const fs::path file = options.screenshot / (std::string(ot::ui::routeName(state.route)) + ".png");
@@ -3077,6 +3497,13 @@ int runApp(const LaunchOptions& options) {
     }
 
     const int exitCode = window.run();
+    unregisterGlobalHotkeys();
+    songNotifier.reset();
+    smtc.reset();
+    thumbBar.reset();
+    tray.reset();
+    windowIcon.reset();
+    ot::winshell::clearWindowIdentity(window.hwnd());
     ::KillTimer(window.hwnd(), kSearchShimmerTimer);
     ::KillTimer(window.hwnd(), kScrollAnimationTimer);
     ::KillTimer(window.hwnd(), kCoverBackdropTimer);
@@ -3126,6 +3553,20 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (arg == L"--perf") {
             launch.perf = true;
+            launchRequested = true;
+            continue;
+        }
+        if (arg == L"--command" && i + 1 < argc) {
+            const auto cmd = ot::winshell::parseCommand(argv[++i]);
+            if (cmd == ot::winshell::Command::None) {
+                std::wprintf(L"unknown command: %ls\n", argv[i]);
+                return 87;
+            }
+            if (ot::winshell::forwardCommand(cmd)) {
+                ::CoUninitialize();
+                return 0;
+            }
+            launch.shellCommand = cmd;
             launchRequested = true;
             continue;
         }

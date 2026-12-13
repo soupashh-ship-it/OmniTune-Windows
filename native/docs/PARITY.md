@@ -1349,6 +1349,41 @@ Checkpoint 3C-2 gate: Release build succeeded; full CTest **46/46 PASS** (37.00 
 (0 failures); parity **84/84 PASS**; three `--perf` runs measured HWND **98.1–121.5 ms**, working set **51.5–52.0 MB**,
 private bytes **46.0–46.3 MB**, and EXE **6.96 MB** (all within 250 ms / 95 MB / 25 MB budgets).
 
+### Slice 1B audit & Checkpoint 3D — Windows shell integration, HKCU guard & crash recovery (`ot_winshell`)
+
+- **Slice 1B audit**: Confirmed `radio_test` (7 offline container/playlist/HLS/ICY tests) and `transcoder_test` (5 CBR MP3
+  / SponsorBlock cut / ID3v2.4 + `APIC` + `USLT` + `TXXX:replaygain_track_gain` tests) already cover the implemented offline
+  pipelines. Inspected `Wasapi::renderLoop()` (`native/src/audio/Wasapi.cpp`): on render/padding errors it currently
+  continues polling while `_renderStop` is false without automatic `AUDCLNT_E_DEVICE_INVALIDATED` failover to a new
+  default endpoint. Recorded limits remain unchanged: no public radio station contacted, live HTTPS stream/HE-AAC v2 and
+  concatenated-fMP4 MF SourceReader remain unverified/unsupported, and physical DAC hotplug or hardware transition mid-fade
+  is not exercised.
+- **`OMNITUNE_DATA_DIR` HKCU isolation (`AppPaths`, `SetupRegistration`, `WinShell`)**: Added `AppPaths::isSandboxDataDir()`
+  and guarded HKCU uninstall/Run/AUMID/Jump List/WinRT toast writes so sandboxed test/CLI/gate runs never touch the
+  real user registry keys while isolated test subkeys still round-trip cleanly.
+- **Native Windows shell library (`native/src/winshell/`)**:
+  - `WinShell.{h,cpp}`: process/window AUMID identity (`OmniTune.App`), Direct2D SVG rasterization (`ID2D1DeviceContext5`) +
+    WIC `.ico`/`.png` generation (`renderAppIcon`, `renderGlyph`, `trayMarkIcon`, `squareCoverPng`), `WindowIcon`, theme-aware
+    Jump List task icons (`play`/`next`/`prev`/`mini-player`), `ICustomDestinationList` Jump List builder, `--command <name>`
+    WM_COPYDATA instance forwarding (`kWindowClass = L"OmniTune.MainWindow"`), and `ITaskbarList3` `ThumbBar` + progress state.
+  - `Tray.{h,cpp}`: hidden `OmniTune.TrayWindow` with `TaskbarCreated` re-registration, `uxtheme` Light/Dark context menu,
+    mono/accent mark toggle, balloon notifications, `closeToTray`, and `startInTray`.
+  - `Smtc.{h,cpp}`: C++/WinRT `SystemMediaTransportControls` interop marshaling media button/seek/rate events back to the
+    UI thread plus 256px square cover thumbnail sync (`squareCoverPng`).
+  - `SongNotification.{h,cpp}` & `SongNotifier.{h,cpp}`: 9-verdict decision engine (quiet hours, fullscreen/DWM 90%
+    occlusion via `DWMWA_CLOAKED` / `DWMWA_EXTENDED_FRAME_BOUNDS`, `SHQueryUserNotificationState`, media-control grace,
+    burst cap), XML toast builder with Next/Like buttons, 256px rotating artwork PNGs, WinRT toast dispatch, and `Tray` fallback.
+  - App integration (`native/src/app/main.cpp`): wired `--command`, `WM_DPICHANGED` (preserving `Window::handle` swapchain
+    scaling), `WM_SETTINGCHANGE`, global hotkeys + 56-action shortcut dispatch with text-input gating, and `CrashHandler::consumeUnreported()`
+    next-boot recovery toast prompt.
+- **Tests & limits**: Added `winshell_test` (`native/tests/winshell/winshell_test.cpp`) and synchronized `native/parity/test-map.json`.
+  Observed limits: physical Explorer taskbar icon/Jump List activation, hardware media-key presses into SMTC, and live WinRT
+  action-center toast clicks on an unpackaged build or under `OMNITUNE_DATA_DIR` HKCU guarding are not automated in CI.
+
+Checkpoint 3D gate: Release build succeeded; full CTest **47/47 PASS** (44.85 s); isolated `--test-stream` exited 0
+(0 failures); parity **84/84 PASS**; three `--perf` runs measured HWND **121.5–128.2 ms**, working set **49.6–51.8 MB**,
+private bytes **46.1–46.2 MB**, and EXE **7.10 MB** (all within 250 ms / 95 MB / 25 MB budgets).
+
 ### Slice 2 Library grid/list checkpoint
 
 The Library toolbar now switches between the existing single-column list and a three-column grid. Both modes use the

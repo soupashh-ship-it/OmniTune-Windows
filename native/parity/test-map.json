@@ -315,6 +315,12 @@
       "asserts": "enumerates OmniTune.exe by resolved image path, gracefully closes the copy inside the selected install directory, leaves a same-named executable outside that directory running, and reports no forced termination when the target closes normally",
       "phase": "4",
       "status": "implemented"
+    },
+    {
+      "ctest": "winshell_test",
+      "asserts": "OMNITUNE_DATA_DIR HKCU AppUserModelId/registration write guard plus custom-subkey registry round-trip, --command arg parsing and Jump List task icons/D2D SVG glyph rasterization across Light/Dark themes, ThumbBar state and taskbar progressFor flag/value mapping, SongNotification 9-verdict suppression/allow logic plus XML escaping and file URI building, Shortcuts 56-action normalization/matching with text-input gating, and CrashHandler unreported.txt next-boot recovery marker consumption",
+      "phase": "2",
+      "status": "implemented"
     }
   ]
 }

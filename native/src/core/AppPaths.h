@@ -18,6 +18,7 @@ public:
     // Root resolution.
     static fs::path exeDir();
     static fs::path resolveBaseDir();
+    static bool isSandboxDataDir();
 
     // Directories.
     fs::path base;

@@ -1,4 +1,5 @@
 #include "setup/SetupRegistration.h"
+#include "core/AppPaths.h"
 
 #include <windows.h>
 #include <shobjidl.h>
@@ -101,6 +102,17 @@ bool runValueTargets(std::wstring_view command, const fs::path& executable) {
     return !target.empty() && equalPath(fs::path(target), executable);
 }
 
+bool equalsInsensitive(std::wstring_view a, std::wstring_view b) {
+    return a.size() == b.size() &&
+           ::CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE) ==
+               CSTR_EQUAL;
+}
+
+bool isGuardedSandboxHkcuKey(HKEY root, std::wstring_view subKey) {
+    return root == HKEY_CURRENT_USER && ot::core::AppPaths::isSandboxDataDir() &&
+           (equalsInsensitive(subKey, kUninstallSubKey) || equalsInsensitive(subKey, kRunSubKey));
+}
+
 bool removeRunValue(HKEY root, std::wstring_view subKey, std::string& error) {
     const std::wstring keyName(subKey);
     HKEY key = nullptr;
@@ -129,6 +141,7 @@ bool readInstallDirectory(HKEY root, std::wstring_view subKey, fs::path& install
 bool writeUninstallRegistration(HKEY root, std::wstring_view subKey, const fs::path& installDirectory,
                                 std::string_view version, std::string& error) {
     error.clear();
+    if (isGuardedSandboxHkcuKey(root, subKey)) return true;
     const fs::path normalizedInstall = normalizedAbsolute(installDirectory);
     if (normalizedInstall.empty()) {
         error = "Cannot resolve the install directory for registration.";
@@ -173,6 +186,7 @@ bool writeUninstallRegistration(HKEY root, std::wstring_view subKey, const fs::p
 
 bool removeUninstallRegistration(HKEY root, std::wstring_view subKey, std::string& error) {
     error.clear();
+    if (isGuardedSandboxHkcuKey(root, subKey)) return true;
     const std::wstring keyName(subKey);
     const LSTATUS status = ::RegDeleteTreeW(root, keyName.c_str());
     if (status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) return true;
@@ -183,6 +197,7 @@ bool removeUninstallRegistration(HKEY root, std::wstring_view subKey, std::strin
 bool setAutostart(HKEY root, std::wstring_view runSubKey, bool enabled, const fs::path& executable,
                   std::string& error) {
     error.clear();
+    if (isGuardedSandboxHkcuKey(root, runSubKey)) return true;
     if (!enabled) return removeAutostartIfTargets(root, runSubKey, executable, error);
 
     const std::wstring keyName(runSubKey);
@@ -202,6 +217,7 @@ bool setAutostart(HKEY root, std::wstring_view runSubKey, bool enabled, const fs
 bool removeAutostartIfTargets(HKEY root, std::wstring_view runSubKey, const fs::path& executable,
                               std::string& error) {
     error.clear();
+    if (isGuardedSandboxHkcuKey(root, runSubKey)) return true;
     std::wstring command;
     if (!readStringValue(root, runSubKey, L"OmniTune", command) || !runValueTargets(command, executable)) return true;
     return removeRunValue(root, runSubKey, error);
