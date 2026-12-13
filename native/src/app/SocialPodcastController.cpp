@@ -1,0 +1,1377 @@
+#include "app/SocialPodcastController.h"
+
+#include "core/Util.h"
+
+#include <commdlg.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdio>
+#include <ctime>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+
+namespace ot::app {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+bool copyTextToClipboard(HWND hwnd, std::wstring_view text) {
+    if (!hwnd || text.empty() || !::OpenClipboard(hwnd)) return false;
+    ::EmptyClipboard();
+    const std::size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!mem) {
+        ::CloseClipboard();
+        return false;
+    }
+    if (void* dst = ::GlobalLock(mem)) {
+        std::memcpy(dst, text.data(), text.size() * sizeof(wchar_t));
+        static_cast<wchar_t*>(dst)[text.size()] = L'\0';
+        ::GlobalUnlock(mem);
+    }
+    if (!::SetClipboardData(CF_UNICODETEXT, mem)) ::GlobalFree(mem);
+    ::CloseClipboard();
+    return true;
+}
+
+bool chooseOpmlOpenFile(HWND owner, fs::path& outPath) {
+    static constexpr wchar_t kFilter[] = L"OPML files (*.opml;*.xml)\0*.opml;*.xml\0All files (*.*)\0*.*\0";
+    std::array<wchar_t, 32768> buf{};
+    OPENFILENAMEW dlg{};
+    dlg.lStructSize = sizeof(dlg);
+    dlg.hwndOwner = owner;
+    dlg.lpstrFilter = kFilter;
+    dlg.lpstrFile = buf.data();
+    dlg.nMaxFile = static_cast<DWORD>(buf.size());
+    dlg.lpstrTitle = L"Import Podcasts from OPML";
+    dlg.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!::GetOpenFileNameW(&dlg)) return false;
+    outPath = buf.data();
+    return true;
+}
+
+bool chooseOpmlSaveFile(HWND owner, fs::path& outPath) {
+    static constexpr wchar_t kFilter[] = L"OPML files (*.opml)\0*.opml\0All files (*.*)\0*.*\0";
+    std::array<wchar_t, 32768> buf{};
+    std::wcscpy(buf.data(), L"omnitune-podcasts.opml");
+    OPENFILENAMEW dlg{};
+    dlg.lStructSize = sizeof(dlg);
+    dlg.hwndOwner = owner;
+    dlg.lpstrFilter = kFilter;
+    dlg.lpstrFile = buf.data();
+    dlg.nMaxFile = static_cast<DWORD>(buf.size());
+    dlg.lpstrDefExt = L"opml";
+    dlg.lpstrTitle = L"Export Podcasts as OPML";
+    dlg.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!::GetSaveFileNameW(&dlg)) return false;
+    outPath = buf.data();
+    return true;
+}
+
+std::wstring formatUnixDateLabel(int64_t unixSec) {
+    if (unixSec <= 0) return {};
+    std::tm tm{};
+    const __time64_t t = static_cast<__time64_t>(unixSec);
+    if (::_localtime64_s(&tm, &t) != 0) return {};
+    wchar_t buf[32]{};
+    if (std::wcsftime(buf, 32, L"%Y-%m-%d", &tm) == 0) return {};
+    return buf;
+}
+
+std::wstring formatDurationText(int64_t ms) {
+    if (ms <= 0) return {};
+    const int64_t secs = ms / 1000;
+    const int64_t h = secs / 3600;
+    const int64_t m = (secs % 3600) / 60;
+    const int64_t s = secs % 60;
+    wchar_t buf[32]{};
+    if (h > 0) std::swprintf(buf, 32, L"%lld:%02lld:%02lld", h, m, s);
+    else std::swprintf(buf, 32, L"%lld:%02lld", m, s);
+    return buf;
+}
+
+std::wstring formatCastStateLabel(ot::cast::CastPlayState st) {
+    switch (st) {
+        case ot::cast::CastPlayState::Loading: return L"Loading...";
+        case ot::cast::CastPlayState::Playing: return L"Playing";
+        case ot::cast::CastPlayState::Paused: return L"Paused";
+        case ot::cast::CastPlayState::Ended: return L"Ended";
+        default: return L"Ready";
+    }
+}
+
+std::string normalizeCastKind(std::string_view text) {
+    if (text == "cast" || text == "Cast" || text == "Chromecast") return "cast";
+    if (text == "sonos" || text == "Sonos") return "sonos";
+    return "dlna";
+}
+
+ot::cast::CastLook castLookForKind(std::string_view kind) {
+    if (kind == "sonos") return ot::cast::CastLook::Speaker;
+    if (kind == "dlna") return ot::cast::CastLook::Speaker;
+    return ot::cast::CastLook::Tv;
+}
+
+ot::ui::ShellState::PodcastEpisodeUiState toEpisodeUi(const ot::podcasts::PodcastEpisode& ep) {
+    ot::ui::ShellState::PodcastEpisodeUiState out;
+    out.id = ep.id;
+    out.showId = ep.showId;
+    out.showName = ot::core::toWide(ep.showName);
+    out.title = ot::core::toWide(ep.title);
+    out.dateLabel = formatUnixDateLabel(ep.publishedAt);
+    out.durationLabel = formatDurationText(ep.durationMs);
+    out.durationMs = ep.durationMs;
+    out.progressMs = ep.progressMs;
+    out.completed = ep.completed;
+    if (!ep.localFile.empty()) {
+        std::error_code ec;
+        out.downloaded = fs::exists(ep.localFile, ec);
+        if (out.downloaded) out.localPath = ep.localFile.wstring();
+    }
+    out.audioUrl = ot::core::toWide(ep.audioUrl);
+    out.chaptersUrl = ot::core::toWide(ep.chaptersUrl);
+    for (const auto& ch : ep.chapters) {
+        out.chapters.push_back({ot::core::toWide(ch.title), ch.startMs, ch.endMs});
+    }
+    return out;
+}
+
+ot::ui::ShellState::PodcastShowUiState toShowUi(const ot::podcasts::PodcastShow& show) {
+    ot::ui::ShellState::PodcastShowUiState out;
+    out.feedUrl = show.feedUrl;
+    out.name = ot::core::toWide(show.name);
+    out.publisher = ot::core::toWide(show.publisher);
+    out.description = ot::core::toWide(show.description);
+    out.imageUrl = ot::core::toWide(show.imageUrl);
+    out.subscribed = show.subscribed;
+    out.savedTimeMs = show.savedTimeMs;
+    for (const auto& ep : show.episodes) out.episodes.push_back(toEpisodeUi(ep));
+    return out;
+}
+
+ot::catalog::Track queueItemToCatalogTrack(const ot::core::QueueItem& qi) {
+    ot::catalog::Track t;
+    t.id = qi.id;
+    t.videoId = qi.videoId;
+    t.localPath = qi.localPath;
+    t.name = qi.name;
+    if (!qi.artist.empty()) t.artists.push_back({{}, qi.artist});
+    t.album.name = qi.album;
+    if (!qi.coverUrl.empty()) t.album.images.push_back({qi.coverUrl, 300, 300});
+    t.durationMs = qi.durationMs;
+    return t;
+}
+
+ot::catalog::Track shellTrackToCatalogTrack(const ot::ui::ShellState& state, const ot::core::QueueStore& queues) {
+    const auto& q = queues.activeQueue();
+    if (q.currentOrderIndex >= 0 && q.currentOrderIndex < static_cast<int>(q.order.size())) {
+        const int itemIdx = q.order[static_cast<std::size_t>(q.currentOrderIndex)];
+        if (itemIdx >= 0 && itemIdx < static_cast<int>(q.items.size())) {
+            const auto& qi = q.items[static_cast<std::size_t>(itemIdx)];
+            if (qi.id == state.currentTrackId || qi.localPath == state.currentTrackPath) {
+                return queueItemToCatalogTrack(qi);
+            }
+        }
+    }
+    ot::catalog::Track t;
+    t.id = state.currentTrackId;
+    t.localPath = state.currentTrackPath;
+    t.name = ot::core::toUtf8(state.nowPlayingTitle);
+    const std::string artist = ot::core::toUtf8(state.nowPlayingArtist);
+    if (!artist.empty()) t.artists.push_back({{}, artist});
+    t.album.name = ot::core::toUtf8(state.nowPlayingAlbum);
+    const std::string cover = ot::core::toUtf8(state.nowPlayingCoverSource);
+    if (cover.rfind("http://", 0) == 0 || cover.rfind("https://", 0) == 0) {
+        t.album.images.push_back({cover, 300, 300});
+    }
+    t.durationMs = static_cast<int>((std::max<int64_t>)(0, state.playbackDurationMs));
+    return t;
+}
+
+ot::cast::CastTrack makeCastTrack(const ot::ui::ShellState& state, const ot::core::QueueStore& queues) {
+    ot::cast::CastTrack ct;
+    ct.id = state.currentTrackId;
+    ct.title = ot::core::toUtf8(state.nowPlayingTitle);
+    ct.artist = ot::core::toUtf8(state.nowPlayingArtist);
+    ct.album = ot::core::toUtf8(state.nowPlayingAlbum);
+    ct.durationMs = state.playbackDurationMs;
+    if (!state.currentTrackPath.empty()) ct.localPath = fs::path(ot::core::toWide(state.currentTrackPath));
+    const std::string cover = ot::core::toUtf8(state.nowPlayingCoverSource);
+    if (cover.rfind("http://", 0) == 0 || cover.rfind("https://", 0) == 0) ct.coverUrl = cover;
+    const auto& q = queues.activeQueue();
+    if (q.currentOrderIndex >= 0 && q.currentOrderIndex < static_cast<int>(q.order.size())) {
+        const int itemIdx = q.order[static_cast<std::size_t>(q.currentOrderIndex)];
+        if (itemIdx >= 0 && itemIdx < static_cast<int>(q.items.size())) {
+            const auto& qi = q.items[static_cast<std::size_t>(itemIdx)];
+            if (ct.id.empty()) ct.id = qi.id;
+            ct.videoId = qi.videoId;
+            if (ct.coverUrl.empty() && !qi.coverUrl.empty()) ct.coverUrl = qi.coverUrl;
+        }
+    }
+    return ct;
+}
+
+} // namespace
+
+struct SharedServices {
+    explicit SharedServices(const ot::core::AppPaths& paths)
+        : cast(paths.cache / L"cast"),
+          jam({paths.jam, paths.jamHostDat, paths.jamGuestDat}),
+          blend(paths.blends),
+          podcasts(paths.podcastsState, paths.podcastCache, {}) {}
+
+    std::atomic<bool> shuttingDown{false};
+    ot::cast::CastingService cast;
+    ot::social::ListenTogetherService jam;
+    ot::social::BlendService blend;
+    ot::podcasts::PodcastService podcasts;
+
+    std::mutex deviceMutex;
+    std::vector<ot::cast::CastDevice> knownDevices;
+
+    std::mutex podcastMutex;
+    std::vector<ot::podcasts::PodcastShow> discoverShows;
+    std::unordered_map<std::string, ot::podcasts::PodcastShow> fetchedShows;
+};
+
+struct CastMsgPayload {
+    enum class Kind { SyncStatus, Discovered, ConnectResult, TrackEnded, Toast } kind = Kind::SyncStatus;
+    std::vector<ot::cast::CastDevice> devices;
+    bool ok = false;
+    bool isError = false;
+    ot::cast::CastDevice connectedDevice;
+    std::string text;
+};
+
+struct SocialMsgPayload {
+    enum class Kind { JamChanged, JamRemoteState, JamGuestAdd, JamGuestTransport, BlendChanged, Toast } kind =
+        Kind::JamChanged;
+    bool hasCurrentTrack = false;
+    ot::catalog::Track track;
+    std::vector<ot::catalog::Track> queue;
+    int64_t posMs = 0;
+    bool playing = false;
+    bool guestsCanControl = true;
+    std::string action;
+    std::string text;
+    std::string createdBlendId;
+    std::string createdBlendLink;
+    bool blendSyncDone = false;
+    bool ok = false;
+};
+
+struct PodcastMsgPayload {
+    enum class Kind {
+        SearchDone,
+        ChartsDone,
+        FeedDone,
+        DownloadDone,
+        ChaptersDone,
+    } kind = Kind::SearchDone;
+    std::vector<ot::podcasts::PodcastShow> shows;
+    std::optional<ot::podcasts::PodcastShow> show;
+    std::string targetId;
+    fs::path localFile;
+    int64_t playStartMs = 0;
+    bool autoPlay = false;
+    std::vector<ot::podcasts::PodcastChapter> chapters;
+    std::string error;
+};
+
+struct SocialPodcastController::Impl {
+    HWND hwnd = nullptr;
+    ot::core::AppPaths paths;
+    ot::core::Settings& settings;
+    const ot::core::HistoryStore& history;
+    const ot::core::LikedTracksStore& liked;
+    const ot::core::QueueStore& queues;
+    std::shared_ptr<SharedServices> svc;
+
+    int syncedPodcastTab = 0;
+    int64_t lastCastBroadcastMs = 0;
+    int64_t lastJamBroadcastMs = 0;
+    bool lastJamPlaying = false;
+    std::string lastJamTrackId;
+
+    std::string activePodcastEpisodeId;
+    std::string activePodcastFeedUrl;
+    int64_t lastPodcastProgressSentMs = 0;
+    int64_t lastSilenceWallMs = 0;
+    int64_t lastSilencePosMs = 0;
+
+    Impl(HWND window, const ot::core::AppPaths& p, ot::core::Settings& s, const ot::core::HistoryStore& h,
+         const ot::core::LikedTracksStore& l, const ot::core::QueueStore& q)
+        : hwnd(window), paths(p), settings(s), history(h), liked(l), queues(q),
+          svc(std::make_shared<SharedServices>(p)) {}
+
+    template <typename T>
+    void postPayload(UINT msg, std::unique_ptr<T> payload) {
+        if (!hwnd || svc->shuttingDown.load(std::memory_order_relaxed)) return;
+        if (::PostMessageW(hwnd, msg, 0, reinterpret_cast<LPARAM>(payload.get()))) payload.release();
+    }
+
+    ot::social::BlendProfile buildMyBlendProfile() const {
+        std::vector<ot::catalog::Track> fallback;
+        for (const auto& lt : liked.tracks()) {
+            ot::catalog::Track t;
+            t.id = lt.id;
+            t.videoId = lt.videoId;
+            t.localPath = lt.localPath;
+            t.name = lt.title;
+            if (!lt.artist.empty()) t.artists.push_back({{}, lt.artist});
+            t.album.name = lt.album;
+            t.durationMs = static_cast<int>(lt.durationMs);
+            fallback.push_back(std::move(t));
+        }
+        std::string myName = settings.text("jamName");
+        if (myName.empty()) myName = svc->jam.myName();
+        return ot::social::BlendService::makeProfile(history.entries(), fallback, ot::core::nowUnixSeconds(),
+                                                     svc->jam.deviceId(), std::move(myName));
+    }
+
+    void syncCastUi(ot::ui::ShellState& state) {
+        const auto st = svc->cast.status();
+        const auto active = svc->cast.activeDevice();
+        state.castConnected = st.connected && active.has_value();
+        state.castPlaying = st.state == ot::cast::CastPlayState::Playing;
+        state.castPositionMs = st.positionMs;
+        state.castDurationMs = st.durationMs;
+        state.castVolumePercent = st.volumePercent;
+        state.castStateText = formatCastStateLabel(st.state);
+        if (active) {
+            state.castActiveDeviceId = active->id;
+            state.castActiveDeviceName = ot::core::toWide(active->name);
+            state.castActiveKind = ot::core::toWide(active->kindDisplay());
+        } else {
+            state.castActiveDeviceId.clear();
+            state.castActiveDeviceName.clear();
+            state.castActiveKind.clear();
+        }
+        std::lock_guard<std::mutex> lock(svc->deviceMutex);
+        state.castDevices.clear();
+        for (const auto& d : svc->knownDevices) {
+            ot::ui::ShellState::CastDeviceUiState row;
+            row.id = d.id;
+            row.name = ot::core::toWide(d.name);
+            row.address = ot::core::toWide(d.address);
+            row.kind = d.kindDisplay();
+            row.look = static_cast<int>(d.look);
+            row.active = active && active->id == d.id;
+            state.castDevices.push_back(std::move(row));
+        }
+    }
+
+    void syncJamUi(ot::ui::ShellState& state) {
+        const auto snap = svc->jam.snapshot();
+        state.jamActive = snap.active;
+        state.jamIsHost = snap.isHost;
+        state.jamConnected = snap.connected;
+        state.jamRoomCode = ot::core::toWide(snap.roomCode);
+        state.jamInviteLink = ot::core::toWide(snap.inviteLink);
+        state.jamBroker = ot::core::toWide(snap.activeBroker);
+        state.jamSyncStatus = ot::core::toWide(snap.syncStatusText);
+        state.jamGuestsCanControl = snap.guestsCanControl;
+        state.jamMembers.clear();
+        for (const auto& m : snap.members) {
+            state.jamMembers.push_back({m.deviceId, ot::core::toWide(m.name), m.online, m.host});
+        }
+    }
+
+    void syncBlendUi(ot::ui::ShellState& state) {
+        const auto list = svc->blend.blends();
+        state.blendRecords.clear();
+        for (const auto& b : list) {
+            ot::ui::ShellState::BlendRecordUiState uiRec;
+            uiRec.id = b.id;
+            uiRec.link = ot::core::toWide(b.link);
+            const auto profiles = b.activeProfiles();
+            const auto mix = ot::social::BlendService::buildMix(profiles);
+            uiRec.matchPercent = mix.matchPercent;
+            uiRec.sharedCount = mix.sharedCount;
+            std::wstring label;
+            for (const auto& n : mix.names) {
+                if (n.empty()) continue;
+                if (!label.empty()) label += L" + ";
+                label += ot::core::toWide(n);
+            }
+            if (label.empty()) label = ot::core::toWide(b.id.substr(0, (std::min<std::size_t>)(8, b.id.size())));
+            uiRec.membersLabel = std::move(label);
+            for (const auto& r : mix.rows) {
+                ot::ui::ShellState::BlendMixTrackUiState tr;
+                tr.id = !r.track.id.empty() ? r.track.id : r.track.videoId;
+                tr.title = ot::core::toWide(r.track.name);
+                tr.artist = ot::core::toWide(r.track.artistLine());
+                tr.subtitle = ot::core::toWide(r.track.album.name);
+                tr.shared = r.fromMembers.size() >= 2;
+                tr.durationMs = r.track.durationMs;
+                uiRec.rows.push_back(std::move(tr));
+            }
+            state.blendRecords.push_back(std::move(uiRec));
+        }
+        if (!state.blendRecords.empty()) {
+            const bool found = std::any_of(state.blendRecords.begin(), state.blendRecords.end(),
+                                           [&](const auto& r) { return r.id == state.selectedBlendId; });
+            if (!found) state.selectedBlendId = state.blendRecords.front().id;
+        } else {
+            state.selectedBlendId.clear();
+        }
+    }
+
+    std::optional<ot::podcasts::PodcastEpisode> findPodcastEpisode(std::string_view epId,
+                                                                   std::string* feedUrlOut = nullptr) const {
+        for (const auto& show : svc->podcasts.subscriptions()) {
+            for (const auto& ep : show.episodes) {
+                if (ep.id == epId) {
+                    if (feedUrlOut) *feedUrlOut = show.feedUrl;
+                    return ep;
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lock(svc->podcastMutex);
+        for (const auto& [url, show] : svc->fetchedShows) {
+            for (const auto& ep : show.episodes) {
+                if (ep.id == epId) {
+                    if (feedUrlOut) *feedUrlOut = url;
+                    return ep;
+                }
+            }
+        }
+        for (const auto& show : svc->discoverShows) {
+            for (const auto& ep : show.episodes) {
+                if (ep.id == epId) {
+                    if (feedUrlOut) *feedUrlOut = show.feedUrl;
+                    return ep;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    void syncPodcastsUi(ot::ui::ShellState& state) {
+        const auto subs = svc->podcasts.subscriptions();
+        state.podcastShows.clear();
+        for (const auto& s : subs) state.podcastShows.push_back(toShowUi(s));
+        state.podcastSavedTimeMs = svc->podcasts.totalSavedTimeMs();
+
+        {
+            std::lock_guard<std::mutex> lock(svc->podcastMutex);
+            state.podcastDiscoverShows.clear();
+            for (auto s : svc->discoverShows) {
+                s.subscribed = svc->podcasts.findSubscription(s.feedUrl).has_value();
+                state.podcastDiscoverShows.push_back(toShowUi(s));
+            }
+        }
+
+        state.podcastEpisodes.clear();
+        if (state.podcastTab == 2) {
+            for (const auto& ep : svc->podcasts.downloadedEpisodes()) state.podcastEpisodes.push_back(toEpisodeUi(ep));
+            return;
+        }
+        if (state.podcastTab == 1 && !state.selectedPodcastFeedUrl.empty()) {
+            std::lock_guard<std::mutex> lock(svc->podcastMutex);
+            if (const auto it = svc->fetchedShows.find(state.selectedPodcastFeedUrl); it != svc->fetchedShows.end()) {
+                for (const auto& ep : it->second.episodes) state.podcastEpisodes.push_back(toEpisodeUi(ep));
+                return;
+            }
+        }
+        if (!state.selectedPodcastFeedUrl.empty()) {
+            if (const auto sub = svc->podcasts.findSubscription(state.selectedPodcastFeedUrl)) {
+                for (const auto& ep : sub->episodes) state.podcastEpisodes.push_back(toEpisodeUi(ep));
+                return;
+            }
+            std::lock_guard<std::mutex> lock(svc->podcastMutex);
+            if (const auto it = svc->fetchedShows.find(state.selectedPodcastFeedUrl); it != svc->fetchedShows.end()) {
+                for (const auto& ep : it->second.episodes) state.podcastEpisodes.push_back(toEpisodeUi(ep));
+                return;
+            }
+        }
+        for (const auto& ep : svc->podcasts.recentEpisodesAcrossSubscriptions(60)) {
+            state.podcastEpisodes.push_back(toEpisodeUi(ep));
+        }
+    }
+};
+
+SocialPodcastController::SocialPodcastController(HWND hwnd, const ot::core::AppPaths& paths, ot::core::Settings& settings,
+                                                 const ot::core::HistoryStore& history,
+                                                 const ot::core::LikedTracksStore& liked,
+                                                 const ot::core::QueueStore& queues)
+    : _impl(std::make_unique<Impl>(hwnd, paths, settings, history, liked, queues)) {
+    auto shared = _impl->svc;
+    HWND target = _impl->hwnd;
+
+    shared->cast.onChanged = [shared, target] {
+        if (!target || shared->shuttingDown.load(std::memory_order_relaxed)) return;
+        auto msg = std::make_unique<CastMsgPayload>();
+        msg->kind = CastMsgPayload::Kind::SyncStatus;
+        if (::PostMessageW(target, kCastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+    };
+    shared->cast.onTrackEnded = [shared, target] {
+        if (!target || shared->shuttingDown.load(std::memory_order_relaxed)) return;
+        auto msg = std::make_unique<CastMsgPayload>();
+        msg->kind = CastMsgPayload::Kind::TrackEnded;
+        if (::PostMessageW(target, kCastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+    };
+    shared->cast.onToast = [shared, target](std::string text, bool isError) {
+        if (!target || shared->shuttingDown.load(std::memory_order_relaxed)) return;
+        auto msg = std::make_unique<CastMsgPayload>();
+        msg->kind = CastMsgPayload::Kind::Toast;
+        msg->text = std::move(text);
+        msg->isError = isError;
+        if (::PostMessageW(target, kCastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+    };
+
+    shared->jam.onChanged = [shared, target] {
+        if (!target || shared->shuttingDown.load(std::memory_order_relaxed)) return;
+        auto msg = std::make_unique<SocialMsgPayload>();
+        msg->kind = SocialMsgPayload::Kind::JamChanged;
+        if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+    };
+    shared->jam.onRemoteState = [shared, target](const ot::catalog::Track* current,
+                                                 const std::vector<ot::catalog::Track>& q, int64_t posMs, bool playing,
+                                                 bool guestsCanControl) {
+        if (!target || shared->shuttingDown.load(std::memory_order_relaxed)) return;
+        auto msg = std::make_unique<SocialMsgPayload>();
+        msg->kind = SocialMsgPayload::Kind::JamRemoteState;
+        if (current) {
+            msg->hasCurrentTrack = true;
+            msg->track = *current;
+        }
+        msg->queue = q;
+        msg->posMs = posMs;
+        msg->playing = playing;
+        msg->guestsCanControl = guestsCanControl;
+        if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+    };
+    shared->jam.onGuestAddRequest = [shared, target](const ot::catalog::Track& t, std::string guestName) {
+        if (!target || shared->shuttingDown.load(std::memory_order_relaxed)) return;
+        auto msg = std::make_unique<SocialMsgPayload>();
+        msg->kind = SocialMsgPayload::Kind::JamGuestAdd;
+        msg->track = t;
+        msg->text = std::move(guestName);
+        if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+    };
+    shared->jam.onGuestTransportRequest = [shared, target](std::string action, int64_t posMs) {
+        if (!target || shared->shuttingDown.load(std::memory_order_relaxed)) return;
+        auto msg = std::make_unique<SocialMsgPayload>();
+        msg->kind = SocialMsgPayload::Kind::JamGuestTransport;
+        msg->action = std::move(action);
+        msg->posMs = posMs;
+        if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+    };
+    shared->jam.onToast = [shared, target](std::string text) {
+        if (!target || shared->shuttingDown.load(std::memory_order_relaxed)) return;
+        auto msg = std::make_unique<SocialMsgPayload>();
+        msg->kind = SocialMsgPayload::Kind::Toast;
+        msg->text = std::move(text);
+        if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+    };
+
+    shared->blend.onChanged = [shared, target] {
+        if (!target || shared->shuttingDown.load(std::memory_order_relaxed)) return;
+        auto msg = std::make_unique<SocialMsgPayload>();
+        msg->kind = SocialMsgPayload::Kind::BlendChanged;
+        if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+    };
+}
+
+SocialPodcastController::~SocialPodcastController() { stop(); }
+
+void SocialPodcastController::initialize(ot::ui::ShellState& state, bool allowBackgroundNetwork) {
+    const std::string dlDir = _impl->settings.text("downloadsDir");
+    if (!dlDir.empty()) _impl->svc->podcasts.setDownloadsRoot(fs::path(ot::core::toWide(dlDir)));
+
+    const std::string jamName = _impl->settings.text("jamName");
+    if (!jamName.empty()) _impl->svc->jam.setMyName(jamName);
+    const std::string jamBroker = _impl->settings.text("jamBroker");
+    if (!jamBroker.empty()) {
+        _impl->svc->jam.setPreferredBroker(jamBroker);
+        _impl->svc->blend.setDefaultBroker(jamBroker);
+    }
+
+    const std::string savedCastId = _impl->settings.text("castDevice");
+    const std::string savedCastAddr = _impl->settings.text("castDeviceAddress");
+    if (!savedCastId.empty() && !savedCastAddr.empty()) {
+        ot::cast::CastDevice dev;
+        dev.id = savedCastId;
+        dev.name = _impl->settings.text("castDeviceName");
+        if (dev.name.empty()) dev.name = savedCastAddr;
+        dev.address = savedCastAddr;
+        dev.ip = savedCastAddr;
+        dev.kind = normalizeCastKind(_impl->settings.text("castDeviceKind"));
+        dev.look = castLookForKind(dev.kind);
+        std::lock_guard<std::mutex> lock(_impl->svc->deviceMutex);
+        _impl->svc->knownDevices.push_back(std::move(dev));
+    }
+
+    _impl->svc->blend.load();
+    _impl->syncCastUi(state);
+    _impl->syncJamUi(state);
+    _impl->syncBlendUi(state);
+    state.podcastMeteredConnection = ot::podcasts::PodcastService::isConnectionMetered();
+    const auto subs = _impl->svc->podcasts.subscriptions();
+    if (state.selectedPodcastFeedUrl.empty() && !subs.empty()) state.selectedPodcastFeedUrl = subs.front().feedUrl;
+    _impl->syncPodcastsUi(state);
+
+    if (allowBackgroundNetwork) {
+        auto shared = _impl->svc;
+        std::thread([shared] {
+            if (!shared->shuttingDown.load(std::memory_order_relaxed)) {
+                shared->jam.tryResumeSession();
+            }
+        }).detach();
+    }
+}
+
+void SocialPodcastController::stop() {
+    if (!_impl || !_impl->svc) return;
+    _impl->svc->shuttingDown.store(true, std::memory_order_relaxed);
+    _impl->svc->cast.disconnect(false);
+}
+
+bool SocialPodcastController::isCastConnected() const {
+    return _impl && _impl->svc && _impl->svc->cast.isConnected();
+}
+
+bool SocialPodcastController::isJamHost() const {
+    if (!_impl || !_impl->svc) return false;
+    const auto s = _impl->svc->jam.snapshot();
+    return s.active && s.isHost;
+}
+
+void SocialPodcastController::updateDownloadsDirectory(const fs::path& dir) {
+    if (_impl && _impl->svc) _impl->svc->podcasts.setDownloadsRoot(dir);
+}
+
+void SocialPodcastController::onLocalTrackStarted(const ot::ui::ShellState& state) {
+    if (!_impl || !_impl->svc) return;
+    if (_impl->svc->cast.isConnected() && state.playbackActive) {
+        const ot::cast::CastTrack ct = makeCastTrack(state, _impl->queues);
+        auto shared = _impl->svc;
+        std::thread([shared, ct] {
+            if (!shared->shuttingDown.load(std::memory_order_relaxed)) shared->cast.playTrack(ct, 0, true);
+        }).detach();
+    }
+    const auto snap = _impl->svc->jam.snapshot();
+    if (snap.active && snap.isHost) {
+        const ot::catalog::Track cur = shellTrackToCatalogTrack(state, _impl->queues);
+        std::vector<ot::catalog::Track> upcoming;
+        for (const auto& qi : _impl->queues.upcomingItems()) {
+            if (upcoming.size() >= 25) break;
+            upcoming.push_back(queueItemToCatalogTrack(qi));
+        }
+        _impl->svc->jam.broadcastHostState(state.playbackActive ? &cur : nullptr, upcoming, state.playbackPositionMs,
+                                           state.playbackPlaying, false);
+        _impl->lastJamBroadcastMs = ot::core::nowUnixMs();
+        _impl->lastJamPlaying = state.playbackPlaying;
+        _impl->lastJamTrackId = state.currentTrackId;
+    }
+}
+
+bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM, LPARAM lparam, ot::ui::ShellState& state,
+                                                  const SocialPlaybackActions& actions) {
+    if (message == kCastMessage) {
+        std::unique_ptr<CastMsgPayload> p(reinterpret_cast<CastMsgPayload*>(lparam));
+        if (!p) return true;
+        if (p->kind == CastMsgPayload::Kind::Discovered) {
+            state.castDiscovering = false;
+            {
+                std::lock_guard<std::mutex> lock(_impl->svc->deviceMutex);
+                _impl->svc->knownDevices = std::move(p->devices);
+            }
+            _impl->syncCastUi(state);
+        } else if (p->kind == CastMsgPayload::Kind::ConnectResult) {
+            if (p->ok) {
+                _impl->settings.set("castDevice", p->connectedDevice.id);
+                _impl->settings.set("castDeviceName", p->connectedDevice.name);
+                _impl->settings.set("castDeviceAddress", p->connectedDevice.address);
+                _impl->settings.set("castDeviceKind", p->connectedDevice.kind);
+                _impl->settings.save();
+                if (state.playbackPlaying && actions.pauseLocal) actions.pauseLocal();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                  L"Casting to " + ot::core::toWide(p->connectedDevice.name), ot::core::nowUnixMs());
+            } else {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error,
+                                  p->text.empty() ? std::wstring(L"Could not connect to speaker.")
+                                                  : ot::core::toWide(p->text),
+                                  ot::core::nowUnixMs());
+            }
+            _impl->syncCastUi(state);
+        } else if (p->kind == CastMsgPayload::Kind::SyncStatus) {
+            _impl->syncCastUi(state);
+        } else if (p->kind == CastMsgPayload::Kind::TrackEnded) {
+            _impl->syncCastUi(state);
+            if (actions.advanceQueue) actions.advanceQueue();
+        } else if (p->kind == CastMsgPayload::Kind::Toast && !p->text.empty()) {
+            ot::ui::pushToast(state, p->isError ? ot::ui::ToastKind::Error : ot::ui::ToastKind::Info,
+                              ot::core::toWide(p->text), ot::core::nowUnixMs());
+        }
+        return true;
+    }
+
+    if (message == kSocialMessage) {
+        std::unique_ptr<SocialMsgPayload> p(reinterpret_cast<SocialMsgPayload*>(lparam));
+        if (!p) return true;
+        if (p->kind == SocialMsgPayload::Kind::JamChanged) {
+            _impl->syncJamUi(state);
+        } else if (p->kind == SocialMsgPayload::Kind::JamRemoteState) {
+            _impl->syncJamUi(state);
+            if (actions.applyJamRemoteState) {
+                actions.applyJamRemoteState(p->hasCurrentTrack ? &p->track : nullptr, p->queue, p->posMs, p->playing);
+            }
+        } else if (p->kind == SocialMsgPayload::Kind::JamGuestAdd) {
+            if (actions.enqueueTrack && actions.enqueueTrack(p->track)) {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                  ot::core::toWide(p->text) + L" queued " + ot::core::toWide(p->track.name),
+                                  ot::core::nowUnixMs());
+            }
+        } else if (p->kind == SocialMsgPayload::Kind::JamGuestTransport) {
+            if (p->action == "toggle" && actions.toggleLocal) actions.toggleLocal();
+            else if (p->action == "seek" && actions.seekLocal) actions.seekLocal(p->posMs);
+            else if (p->action == "next" && actions.advanceQueue) actions.advanceQueue();
+        } else if (p->kind == SocialMsgPayload::Kind::BlendChanged) {
+            if (p->blendSyncDone) {
+                state.blendBusy = false;
+                if (!p->createdBlendId.empty()) state.selectedBlendId = p->createdBlendId;
+                if (!p->createdBlendLink.empty()) {
+                    copyTextToClipboard(_impl->hwnd, ot::core::toWide(p->createdBlendLink));
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                      L"Blend ready — invite link copied to clipboard.", ot::core::nowUnixMs());
+                } else if (!p->text.empty()) {
+                    ot::ui::pushToast(state, p->ok ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
+                                      ot::core::toWide(p->text), ot::core::nowUnixMs());
+                }
+            }
+            _impl->syncBlendUi(state);
+        } else if (p->kind == SocialMsgPayload::Kind::Toast && !p->text.empty()) {
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::toWide(p->text), ot::core::nowUnixMs());
+        }
+        return true;
+    }
+
+    if (message == kPodcastMessage) {
+        std::unique_ptr<PodcastMsgPayload> p(reinterpret_cast<PodcastMsgPayload*>(lparam));
+        if (!p) return true;
+        state.podcastLoading = false;
+        if (p->kind == PodcastMsgPayload::Kind::SearchDone || p->kind == PodcastMsgPayload::Kind::ChartsDone) {
+            {
+                std::lock_guard<std::mutex> lock(_impl->svc->podcastMutex);
+                _impl->svc->discoverShows = p->shows;
+            }
+            state.podcastTab = 1;
+            _impl->syncedPodcastTab = 1;
+            state.podcastStatus = p->shows.empty()
+                                      ? L"No podcasts found."
+                                      : std::to_wstring(p->shows.size()) + L" show(s) found";
+            if (!p->shows.empty()) {
+                const std::string feed = p->shows.front().feedUrl;
+                state.selectedPodcastFeedUrl = feed;
+                if (!feed.empty()) state.requestPodcastOpenFeedUrl = feed;
+            }
+            _impl->syncPodcastsUi(state);
+        } else if (p->kind == PodcastMsgPayload::Kind::FeedDone) {
+            if (p->show) {
+                {
+                    std::lock_guard<std::mutex> lock(_impl->svc->podcastMutex);
+                    _impl->svc->fetchedShows[p->show->feedUrl] = *p->show;
+                }
+                state.selectedPodcastFeedUrl = p->show->feedUrl;
+                state.podcastStatus = ot::core::toWide(p->show->name);
+            } else if (!p->error.empty()) {
+                state.podcastStatus = ot::core::toWide(p->error);
+            }
+            _impl->syncPodcastsUi(state);
+        } else if (p->kind == PodcastMsgPayload::Kind::DownloadDone) {
+            if (!p->localFile.empty()) {
+                if (p->autoPlay && actions.playLocalFile) {
+                    if (const auto ep = _impl->findPodcastEpisode(p->targetId)) {
+                        if (actions.playLocalFile(p->localFile, ep->title, ep->showName, ep->durationMs, p->playStartMs,
+                                                  "pod:" + ep->id)) {
+                            _impl->activePodcastEpisodeId = ep->id;
+                            std::string f;
+                            _impl->findPodcastEpisode(ep->id, &f);
+                            _impl->activePodcastFeedUrl = f;
+                            _impl->lastSilencePosMs = p->playStartMs;
+                            _impl->lastSilenceWallMs = ot::core::nowUnixMs();
+                        }
+                    }
+                } else {
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Podcast episode downloaded.",
+                                      ot::core::nowUnixMs());
+                }
+            } else {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error,
+                                  p->error.empty() ? std::wstring(L"Podcast download failed.")
+                                                   : ot::core::toWide(p->error),
+                                  ot::core::nowUnixMs());
+            }
+            _impl->syncPodcastsUi(state);
+        } else if (p->kind == PodcastMsgPayload::Kind::ChaptersDone) {
+            for (auto& ep : state.podcastEpisodes) {
+                if (ep.id == p->targetId) {
+                    ep.chapters.clear();
+                    for (const auto& ch : p->chapters) {
+                        ep.chapters.push_back({ot::core::toWide(ch.title), ch.startMs, ch.endMs});
+                    }
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lock(_impl->svc->podcastMutex);
+                for (auto& [_, show] : _impl->svc->fetchedShows) {
+                    for (auto& ep : show.episodes) {
+                        if (ep.id == p->targetId) ep.chapters = p->chapters;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    return false;
+}
+
+bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const SocialPlaybackActions& actions) {
+    bool handled = false;
+
+    if (state.podcastTab != _impl->syncedPodcastTab) {
+        _impl->syncedPodcastTab = state.podcastTab;
+        _impl->syncPodcastsUi(state);
+        handled = true;
+    }
+
+    // ---- Cast ----
+    if (state.requestCastDiscover) {
+        state.requestCastDiscover = false;
+        state.castDiscovering = true;
+        auto shared = _impl->svc;
+        HWND target = _impl->hwnd;
+        std::thread([shared, target] {
+            auto msg = std::make_unique<CastMsgPayload>();
+            msg->kind = CastMsgPayload::Kind::Discovered;
+            msg->devices = shared->cast.discover(2400);
+            if (!shared->shuttingDown.load(std::memory_order_relaxed) && target) {
+                if (::PostMessageW(target, kCastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+            }
+        }).detach();
+        handled = true;
+    }
+    if (!state.requestCastConnectId.empty()) {
+        const std::string cid = std::move(state.requestCastConnectId);
+        state.requestCastConnectId.clear();
+        std::optional<ot::cast::CastDevice> found;
+        {
+            std::lock_guard<std::mutex> lock(_impl->svc->deviceMutex);
+            for (const auto& d : _impl->svc->knownDevices) {
+                if (d.id == cid) {
+                    found = d;
+                    break;
+                }
+            }
+        }
+        if (found) {
+            const bool hasTrack = state.playbackActive;
+            const ot::cast::CastTrack ct = makeCastTrack(state, _impl->queues);
+            const int64_t posMs = state.playbackPositionMs;
+            const bool autoplay = state.playbackPlaying;
+            auto shared = _impl->svc;
+            HWND target = _impl->hwnd;
+            std::thread([shared, target, dev = *found, ct, hasTrack, posMs, autoplay] {
+                std::string err;
+                const bool ok = shared->cast.connect(dev, hasTrack ? &ct : nullptr, posMs, autoplay, &err);
+                auto msg = std::make_unique<CastMsgPayload>();
+                msg->kind = CastMsgPayload::Kind::ConnectResult;
+                msg->ok = ok;
+                msg->connectedDevice = dev;
+                msg->text = std::move(err);
+                if (!shared->shuttingDown.load(std::memory_order_relaxed) && target) {
+                    if (::PostMessageW(target, kCastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+                }
+            }).detach();
+        }
+        handled = true;
+    }
+    if (state.requestCastTogglePause) {
+        state.requestCastTogglePause = false;
+        _impl->svc->cast.togglePause();
+        _impl->syncCastUi(state);
+        handled = true;
+    }
+    if (state.requestCastDisconnect) {
+        state.requestCastDisconnect = false;
+        const int64_t resumePosMs = state.castPositionMs;
+        const bool wasPlaying = state.castPlaying;
+        _impl->svc->cast.disconnect(true);
+        _impl->syncCastUi(state);
+        if (wasPlaying && !state.currentTrackPath.empty() && actions.seekLocal && actions.toggleLocal &&
+            !state.playbackPlaying) {
+            actions.seekLocal(resumePosMs);
+            actions.toggleLocal();
+        }
+        ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Cast disconnected.", ot::core::nowUnixMs());
+        handled = true;
+    }
+    if (state.requestCastVolumeDelta != 0) {
+        const int nextVol = std::clamp(state.castVolumePercent + state.requestCastVolumeDelta, 0, 100);
+        state.requestCastVolumeDelta = 0;
+        _impl->svc->cast.setVolume(nextVol);
+        _impl->syncCastUi(state);
+        handled = true;
+    }
+    if (state.requestCastSeekMs >= 0) {
+        const int64_t ms = state.requestCastSeekMs;
+        state.requestCastSeekMs = -1;
+        _impl->svc->cast.seek(ms);
+        _impl->syncCastUi(state);
+        handled = true;
+    }
+
+    // ---- Listen Together ----
+    if (state.requestJamStartHost) {
+        state.requestJamStartHost = false;
+        ot::catalog::Track cur = shellTrackToCatalogTrack(state, _impl->queues);
+        const bool hasCur = state.playbackActive;
+        std::vector<ot::catalog::Track> upcoming;
+        for (const auto& qi : _impl->queues.upcomingItems()) {
+            if (upcoming.size() >= 25) break;
+            upcoming.push_back(queueItemToCatalogTrack(qi));
+        }
+        const int64_t posMs = state.playbackPositionMs;
+        const bool playing = state.playbackPlaying;
+        auto shared = _impl->svc;
+        std::thread([shared, cur, hasCur, upcoming, posMs, playing] {
+            if (!shared->shuttingDown.load(std::memory_order_relaxed)) {
+                shared->jam.startHostSession({}, hasCur ? &cur : nullptr, upcoming, posMs, playing);
+            }
+        }).detach();
+        handled = true;
+    }
+    if (state.requestJamJoin) {
+        state.requestJamJoin = false;
+        const std::string inv = ot::core::toUtf8(state.jamInviteInput);
+        if (inv.empty()) {
+            ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Paste a Jam invite link or code first.",
+                              ot::core::nowUnixMs());
+        } else {
+            auto shared = _impl->svc;
+            HWND target = _impl->hwnd;
+            std::thread([shared, target, inv] {
+                if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
+                if (!shared->jam.joinSession(inv)) {
+                    auto msg = std::make_unique<SocialMsgPayload>();
+                    msg->kind = SocialMsgPayload::Kind::Toast;
+                    msg->text = "Invalid Listen Together invite link.";
+                    if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+                }
+            }).detach();
+        }
+        handled = true;
+    }
+    if (state.requestJamLeave) {
+        state.requestJamLeave = false;
+        _impl->svc->jam.leaveSession(true);
+        _impl->syncJamUi(state);
+        handled = true;
+    }
+    if (state.requestJamCopyInvite) {
+        state.requestJamCopyInvite = false;
+        if (!state.jamInviteLink.empty() && copyTextToClipboard(_impl->hwnd, state.jamInviteLink)) {
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Jam invite copied to clipboard.",
+                              ot::core::nowUnixMs());
+        }
+        handled = true;
+    }
+    if (state.requestJamRotateInvite) {
+        state.requestJamRotateInvite = false;
+        const ot::catalog::Track cur = shellTrackToCatalogTrack(state, _impl->queues);
+        std::vector<ot::catalog::Track> upcoming;
+        for (const auto& qi : _impl->queues.upcomingItems()) {
+            if (upcoming.size() >= 25) break;
+            upcoming.push_back(queueItemToCatalogTrack(qi));
+        }
+        const std::string link = _impl->svc->jam.rotateInvite(
+            state.playbackActive ? &cur : nullptr, upcoming, state.playbackPositionMs, state.playbackPlaying);
+        if (!link.empty()) {
+            copyTextToClipboard(_impl->hwnd, ot::core::toWide(link));
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"New Jam invite copied.", ot::core::nowUnixMs());
+        }
+        _impl->syncJamUi(state);
+        handled = true;
+    }
+    if (state.requestJamToggleGuestsControl) {
+        state.requestJamToggleGuestsControl = false;
+        _impl->svc->jam.setGuestsControl(!state.jamGuestsCanControl);
+        _impl->syncJamUi(state);
+        handled = true;
+    }
+    if (!state.requestJamKickMemberId.empty()) {
+        const std::string mid = std::move(state.requestJamKickMemberId);
+        state.requestJamKickMemberId.clear();
+        _impl->svc->jam.removeMember(mid);
+        _impl->syncJamUi(state);
+        handled = true;
+    }
+
+    // ---- Taste Blend ----
+    if (state.requestBlendCreate) {
+        state.requestBlendCreate = false;
+        state.blendBusy = true;
+        auto prof = _impl->buildMyBlendProfile();
+        auto shared = _impl->svc;
+        HWND target = _impl->hwnd;
+        std::thread([shared, target, prof] {
+            auto rec = shared->blend.createBlend(prof, 1200);
+            if (!shared->shuttingDown.load(std::memory_order_relaxed) && target) {
+                auto msg = std::make_unique<SocialMsgPayload>();
+                msg->kind = SocialMsgPayload::Kind::BlendChanged;
+                msg->blendSyncDone = true;
+                msg->ok = true;
+                msg->createdBlendId = rec.id;
+                msg->createdBlendLink = rec.link;
+                if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+            }
+        }).detach();
+        handled = true;
+    }
+    if (state.requestBlendJoin) {
+        state.requestBlendJoin = false;
+        const std::string inv = ot::core::toUtf8(state.blendInviteInput);
+        if (inv.empty()) {
+            ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Paste an omnitune://blend/... link first.",
+                              ot::core::nowUnixMs());
+        } else {
+            state.blendBusy = true;
+            auto prof = _impl->buildMyBlendProfile();
+            auto shared = _impl->svc;
+            HWND target = _impl->hwnd;
+            std::thread([shared, target, inv, prof] {
+                const auto rec = shared->blend.joinOrSyncInvite(inv, prof, 1500);
+                if (!shared->shuttingDown.load(std::memory_order_relaxed) && target) {
+                    auto msg = std::make_unique<SocialMsgPayload>();
+                    msg->kind = SocialMsgPayload::Kind::BlendChanged;
+                    msg->blendSyncDone = true;
+                    msg->ok = rec.has_value();
+                    if (rec) msg->createdBlendId = rec->id;
+                    msg->text = rec ? "Joined Taste Blend." : "Invalid Taste Blend invite link.";
+                    if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+                }
+            }).detach();
+        }
+        handled = true;
+    }
+    if (!state.requestBlendRefreshId.empty()) {
+        const std::string bid = std::move(state.requestBlendRefreshId);
+        state.requestBlendRefreshId.clear();
+        state.blendBusy = true;
+        auto prof = _impl->buildMyBlendProfile();
+        auto shared = _impl->svc;
+        HWND target = _impl->hwnd;
+        std::thread([shared, target, bid, prof] {
+            const bool ok = shared->blend.refreshBlend(bid, prof, 1500);
+            if (!shared->shuttingDown.load(std::memory_order_relaxed) && target) {
+                auto msg = std::make_unique<SocialMsgPayload>();
+                msg->kind = SocialMsgPayload::Kind::BlendChanged;
+                msg->blendSyncDone = true;
+                msg->ok = ok;
+                msg->text = ok ? "Blend refreshed." : "Could not refresh blend.";
+                if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+            }
+        }).detach();
+        handled = true;
+    }
+    if (!state.requestBlendLeaveId.empty()) {
+        const std::string bid = std::move(state.requestBlendLeaveId);
+        state.requestBlendLeaveId.clear();
+        _impl->svc->blend.leaveBlend(bid);
+        _impl->syncBlendUi(state);
+        handled = true;
+    }
+    if (!state.requestBlendPlayId.empty()) {
+        const std::string bid = std::move(state.requestBlendPlayId);
+        state.requestBlendPlayId.clear();
+        for (const auto& b : _impl->svc->blend.blends()) {
+            if (b.id != bid) continue;
+            const auto mix = ot::social::BlendService::buildMix(b.activeProfiles());
+            std::vector<ot::catalog::Track> tracks;
+            for (const auto& r : mix.rows) tracks.push_back(r.track);
+            if (actions.replaceQueueAndPlayFirst && !tracks.empty()) {
+                actions.replaceQueueAndPlayFirst(std::move(tracks));
+            }
+            break;
+        }
+        handled = true;
+    }
+
+    // ---- Podcasts ----
+    if (state.requestPodcastSearch) {
+        state.requestPodcastSearch = false;
+        const std::string q = ot::core::toUtf8(state.podcastQuery);
+        if (!q.empty()) {
+            state.podcastLoading = true;
+            const std::string region = _impl->settings.text("region").empty() ? "US" : _impl->settings.text("region");
+            auto shared = _impl->svc;
+            HWND target = _impl->hwnd;
+            std::thread([shared, target, q, region] {
+                if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
+                if (q.rfind("http://", 0) == 0 || q.rfind("https://", 0) == 0) {
+                    auto msg = std::make_unique<PodcastMsgPayload>();
+                    msg->kind = PodcastMsgPayload::Kind::FeedDone;
+                    msg->show = shared->podcasts.fetchFeed(q, true);
+                    if (!msg->show) msg->error = "Could not load RSS feed.";
+                    if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+                } else {
+                    auto msg = std::make_unique<PodcastMsgPayload>();
+                    msg->kind = PodcastMsgPayload::Kind::SearchDone;
+                    msg->shows = shared->podcasts.searchDirectory(q, region);
+                    if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+                }
+            }).detach();
+        }
+        handled = true;
+    }
+    if (state.requestPodcastCharts) {
+        state.requestPodcastCharts = false;
+        state.podcastLoading = true;
+        std::string region = _impl->settings.text("region");
+        if (region.empty()) region = "us";
+        for (char& c : region) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        auto shared = _impl->svc;
+        HWND target = _impl->hwnd;
+        std::thread([shared, target, region] {
+            if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
+            auto msg = std::make_unique<PodcastMsgPayload>();
+            msg->kind = PodcastMsgPayload::Kind::ChartsDone;
+            msg->shows = shared->podcasts.topCharts(region);
+            if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+        }).detach();
+        handled = true;
+    }
+    if (!state.requestPodcastOpenFeedUrl.empty()) {
+        const std::string feed = std::move(state.requestPodcastOpenFeedUrl);
+        state.requestPodcastOpenFeedUrl.clear();
+        state.selectedPodcastFeedUrl = feed;
+        bool needFetch = false;
+        {
+            std::lock_guard<std::mutex> lock(_impl->svc->podcastMutex);
+            needFetch = _impl->svc->fetchedShows.find(feed) == _impl->svc->fetchedShows.end();
+        }
+        if (needFetch) {
+            state.podcastLoading = true;
+            auto shared = _impl->svc;
+            HWND target = _impl->hwnd;
+            std::thread([shared, target, feed] {
+                if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
+                auto msg = std::make_unique<PodcastMsgPayload>();
+                msg->kind = PodcastMsgPayload::Kind::FeedDone;
+                msg->show = shared->podcasts.fetchFeed(feed, false);
+                if (!msg->show) msg->error = "Failed to refresh feed.";
+                if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+            }).detach();
+        }
+        _impl->syncPodcastsUi(state);
+        handled = true;
+    }
+    if (!state.requestPodcastToggleSubscribeUrl.empty()) {
+        const std::string feed = std::move(state.requestPodcastToggleSubscribeUrl);
+        state.requestPodcastToggleSubscribeUrl.clear();
+        if (_impl->svc->podcasts.findSubscription(feed)) {
+            _impl->svc->podcasts.unsubscribe(feed);
+        } else {
+            std::optional<ot::podcasts::PodcastShow> toSub;
+            {
+                std::lock_guard<std::mutex> lock(_impl->svc->podcastMutex);
+                if (const auto it = _impl->svc->fetchedShows.find(feed); it != _impl->svc->fetchedShows.end()) {
+                    toSub = it->second;
+                } else {
+                    for (const auto& s : _impl->svc->discoverShows) {
+                        if (s.feedUrl == feed) {
+                            toSub = s;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!toSub) toSub = _impl->svc->podcasts.fetchFeed(feed, false);
+            if (toSub) _impl->svc->podcasts.subscribe(*toSub);
+        }
+        _impl->syncPodcastsUi(state);
+        handled = true;
+    }
+    if (!state.requestPodcastPlayEpisodeId.empty()) {
+        const std::string epId = std::move(state.requestPodcastPlayEpisodeId);
+        const int64_t startMs = state.requestPodcastPlayStartMs;
+        state.requestPodcastPlayEpisodeId.clear();
+        state.requestPodcastPlayStartMs = 0;
+        std::string feedUrl;
+        if (const auto ep = _impl->findPodcastEpisode(epId, &feedUrl)) {
+            std::error_code ec;
+            if (!ep->localFile.empty() && fs::exists(ep->localFile, ec)) {
+                if (actions.playLocalFile &&
+                    actions.playLocalFile(ep->localFile, ep->title, ep->showName, ep->durationMs, startMs,
+                                          "pod:" + ep->id)) {
+                    _impl->activePodcastEpisodeId = ep->id;
+                    _impl->activePodcastFeedUrl = feedUrl;
+                    _impl->lastSilencePosMs = startMs;
+                    _impl->lastSilenceWallMs = ot::core::nowUnixMs();
+                }
+            } else {
+                state.podcastLoading = true;
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Downloading episode to play...",
+                                  ot::core::nowUnixMs());
+                auto shared = _impl->svc;
+                HWND target = _impl->hwnd;
+                const bool syncMetered = _impl->settings.flag("syncOnMetered");
+                std::thread([shared, target, ep = *ep, syncMetered, startMs] {
+                    if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
+                    std::string err;
+                    auto file = shared->podcasts.downloadEpisode(ep, syncMetered, true, {}, &shared->shuttingDown, &err);
+                    auto msg = std::make_unique<PodcastMsgPayload>();
+                    msg->kind = PodcastMsgPayload::Kind::DownloadDone;
+                    msg->targetId = ep.id;
+                    msg->playStartMs = startMs;
+                    msg->autoPlay = true;
+                    if (file) msg->localFile = *file;
+                    else msg->error = std::move(err);
+                    if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+                }).detach();
+            }
+        }
+        handled = true;
+    }
+    if (!state.requestPodcastDownloadEpisodeId.empty()) {
+        const std::string epId = std::move(state.requestPodcastDownloadEpisodeId);
+        state.requestPodcastDownloadEpisodeId.clear();
+        if (const auto ep = _impl->findPodcastEpisode(epId)) {
+            state.podcastLoading = true;
+            auto shared = _impl->svc;
+            HWND target = _impl->hwnd;
+            const bool syncMetered = _impl->settings.flag("syncOnMetered");
+            std::thread([shared, target, ep = *ep, syncMetered] {
+                if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
+                std::string err;
+                auto file = shared->podcasts.downloadEpisode(ep, syncMetered, false, {}, &shared->shuttingDown, &err);
+                auto msg = std::make_unique<PodcastMsgPayload>();
+                msg->kind = PodcastMsgPayload::Kind::DownloadDone;
+                msg->targetId = ep.id;
+                if (file) msg->localFile = *file;
+                else msg->error = std::move(err);
+                if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+            }).detach();
+        }
+        handled = true;
+    }
+    if (!state.requestPodcastDeleteDownloadEpisodeId.empty()) {
+        const std::string epId = std::move(state.requestPodcastDeleteDownloadEpisodeId);
+        state.requestPodcastDeleteDownloadEpisodeId.clear();
+        _impl->svc->podcasts.deleteEpisodeDownload(epId);
+        _impl->syncPodcastsUi(state);
+        handled = true;
+    }
+    if (!state.requestPodcastTogglePlayedEpisodeId.empty()) {
+        const std::string epId = std::move(state.requestPodcastTogglePlayedEpisodeId);
+        state.requestPodcastTogglePlayedEpisodeId.clear();
+        if (const auto ep = _impl->findPodcastEpisode(epId)) {
+            _impl->svc->podcasts.togglePlayed(*ep);
+            _impl->syncPodcastsUi(state);
+        }
+        handled = true;
+    }
+    if (!state.requestPodcastLoadChaptersEpisodeId.empty()) {
+        const std::string epId = std::move(state.requestPodcastLoadChaptersEpisodeId);
+        state.requestPodcastLoadChaptersEpisodeId.clear();
+        if (const auto ep = _impl->findPodcastEpisode(epId)) {
+            auto shared = _impl->svc;
+            HWND target = _impl->hwnd;
+            std::thread([shared, target, ep = *ep] {
+                if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
+                auto msg = std::make_unique<PodcastMsgPayload>();
+                msg->kind = PodcastMsgPayload::Kind::ChaptersDone;
+                msg->targetId = ep.id;
+                msg->chapters = shared->podcasts.loadChapters(ep);
+                if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+            }).detach();
+        }
+        handled = true;
+    }
+    if (state.requestPodcastImportOpml) {
+        state.requestPodcastImportOpml = false;
+        fs::path opml;
+        if (chooseOpmlOpenFile(_impl->hwnd, opml)) {
+            std::string err;
+            const int added = _impl->svc->podcasts.importOpml(opml, &err);
+            _impl->syncPodcastsUi(state);
+            ot::ui::pushToast(state, added >= 0 ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
+                              added >= 0 ? (L"Imported " + std::to_wstring(added) + L" podcast(s) from OPML.")
+                                         : ot::core::toWide(err),
+                              ot::core::nowUnixMs());
+        }
+        handled = true;
+    }
+    if (state.requestPodcastExportOpml) {
+        state.requestPodcastExportOpml = false;
+        fs::path opml;
+        if (chooseOpmlSaveFile(_impl->hwnd, opml)) {
+            const bool ok = _impl->svc->podcasts.exportOpml(opml);
+            ot::ui::pushToast(state, ok ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
+                              ok ? L"Exported podcast OPML." : L"Could not export OPML.", ot::core::nowUnixMs());
+        }
+        handled = true;
+    }
+
+    return handled;
+}
+
+void SocialPodcastController::syncPeriodic(ot::ui::ShellState& state, int64_t nowMs, const std::string& activeTrackId) {
+    if (!_impl || !_impl->svc) return;
+
+    if (_impl->svc->cast.isConnected() && nowMs - _impl->lastCastBroadcastMs >= 800) {
+        _impl->lastCastBroadcastMs = nowMs;
+        _impl->syncCastUi(state);
+    }
+
+    const auto snap = _impl->svc->jam.snapshot();
+    if (snap.active && snap.isHost) {
+        const bool trackChanged = activeTrackId != _impl->lastJamTrackId || state.playbackPlaying != _impl->lastJamPlaying;
+        if (trackChanged || nowMs - _impl->lastJamBroadcastMs >= 1500) {
+            _impl->lastJamBroadcastMs = nowMs;
+            _impl->lastJamPlaying = state.playbackPlaying;
+            _impl->lastJamTrackId = activeTrackId;
+            const ot::catalog::Track cur = shellTrackToCatalogTrack(state, _impl->queues);
+            std::vector<ot::catalog::Track> upcoming;
+            for (const auto& qi : _impl->queues.upcomingItems()) {
+                if (upcoming.size() >= 25) break;
+                upcoming.push_back(queueItemToCatalogTrack(qi));
+            }
+            _impl->svc->jam.broadcastHostState(state.playbackActive ? &cur : nullptr, upcoming,
+                                               state.playbackPositionMs, state.playbackPlaying, false);
+        }
+    }
+
+    if (state.playbackActive && state.playbackPlaying && !_impl->activePodcastEpisodeId.empty() &&
+        activeTrackId == ("pod:" + _impl->activePodcastEpisodeId)) {
+        if (nowMs - _impl->lastPodcastProgressSentMs >= 2000) {
+            _impl->lastPodcastProgressSentMs = nowMs;
+            _impl->svc->podcasts.updateProgress(_impl->activePodcastEpisodeId, state.playbackPositionMs,
+                                                state.playbackDurationMs);
+        }
+        if (state.podcastTrimSilence && _impl->lastSilenceWallMs > 0) {
+            const int64_t dtWall = nowMs - _impl->lastSilenceWallMs;
+            const int64_t dtPos = state.playbackPositionMs - _impl->lastSilencePosMs;
+            if (dtWall > 200 && dtPos > dtWall + 30 && dtPos < dtWall * 3 + 500) {
+                const int64_t saved = dtPos - dtWall;
+                _impl->svc->podcasts.addSavedTimeMs(_impl->activePodcastFeedUrl, saved);
+                state.podcastSavedTimeMs = _impl->svc->podcasts.totalSavedTimeMs();
+            }
+        }
+        _impl->lastSilenceWallMs = nowMs;
+        _impl->lastSilencePosMs = state.playbackPositionMs;
+    } else {
+        _impl->lastSilenceWallMs = 0;
+    }
+}
+
+} // namespace ot::app

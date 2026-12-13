@@ -1,6 +1,7 @@
 #include "core/PodcastStore.h"
 #include "core/PodcastChapters.h"
 #include "core/Util.h"
+#include "podcasts/PodcastService.h"
 #include "TestHarness.h"
 
 #include <windows.h>
@@ -237,11 +238,124 @@ void testPodcastChapterJsonAndTiming() {
     EXPECT_EQ(parsePodcastChapterTimeMs("invalid"), 0);
 }
 
+void testPodcastServiceFeedCacheChaptersOpmlAndSearch() {
+    const fs::path root = tempDir() / L"svc";
+    const fs::path stateFile = root / L"podcasts" / L"podcasts.json";
+    const fs::path cacheDir = root / L"cache" / L"podcasts";
+    std::error_code ec;
+    fs::create_directories(root / L"podcasts", ec);
+
+    const std::string rssXml =
+        R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"
+     xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+     xmlns:psc="http://podlove.org/simple-chapters"
+     xmlns:podcast="https://podcastindex.org/namespace/1.0"
+     xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>Wave &amp; Signal</title>
+    <itunes:author>Studio North</itunes:author>
+    <description>&lt;p&gt;Deep audio engineering.&lt;/p&gt;</description>
+    <itunes:image href="https://cdn.example.test/show.jpg" />
+    <item>
+      <title>Episode 12: Analog Chains</title>
+      <guid>ep-12</guid>
+      <pubDate>Tue, 10 Dec 2024 12:00:00 GMT</pubDate>
+      <itunes:duration>00:10:00</itunes:duration>
+      <itunes:season>2</itunes:season>
+      <itunes:episode>12</itunes:episode>
+      <enclosure url="https://cdn.example.test/ep12.mp3" type="audio/mpeg" length="12345" />
+      <psc:chapters>
+        <psc:chapter start="00:00:00" title="Intro" />
+        <psc:chapter start="00:02:00" title="Tape Path" />
+      </psc:chapters>
+      <podcast:transcript url="https://cdn.example.test/ep12.vtt" type="text/vtt" language="en" />
+    </item>
+    <item>
+      <title>Episode 11: Room Modes</title>
+      <guid>ep-11</guid>
+      <pubDate>Mon, 02 Dec 2024 12:00:00 GMT</pubDate>
+      <itunes:duration>300</itunes:duration>
+      <enclosure url="https://cdn.example.test/ep11.mp3" type="audio/mpeg" />
+      <podcast:chapters url="https://cdn.example.test/ep11-chapters.json" type="application/json+chapters" />
+    </item>
+  </channel>
+</rss>)xml";
+
+    int feedFetches = 0;
+    ot::podcasts::PodcastService svc(stateFile, cacheDir, root / L"downloads");
+    svc.setHttpGetForTests([&](std::string_view url) -> std::optional<std::string> {
+        if (url.find("itunes.apple.com/search") != std::string_view::npos) {
+            return R"({"results":[{"feedUrl":"https://cdn.example.test/feed.xml","collectionName":"Wave & Signal","artistName":"Studio North","artworkUrl600":"https://cdn.example.test/show.jpg"}]})";
+        }
+        if (url.find("rss.applemarketingtools.com") != std::string_view::npos) {
+            return R"({"feed":{"results":[{"id":"999","name":"Top Cast","artistName":"Top Host","artworkUrl100":"https://cdn.example.test/100x100bb.jpg"}]}})";
+        }
+        if (url.find("itunes.apple.com/lookup") != std::string_view::npos) {
+            return R"({"results":[{"feedUrl":"https://cdn.example.test/feed.xml"}]})";
+        }
+        if (url == "https://cdn.example.test/feed.xml") {
+            ++feedFetches;
+            return rssXml;
+        }
+        if (url == "https://cdn.example.test/ep11-chapters.json") {
+            return R"({"version":"1.2.0","chapters":[{"startTime":0,"title":"Warmup"},{"startTime":90,"title":"Acoustics"}]})";
+        }
+        return std::nullopt;
+    });
+
+    const auto searched = svc.searchDirectory("wave");
+    EXPECT_EQ(searched.size(), static_cast<std::size_t>(1));
+    const auto charts = svc.topCharts("us");
+    EXPECT_EQ(charts.size(), static_cast<std::size_t>(1));
+    EXPECT_EQ(charts[0].id, std::string("apple:999"));
+
+    // Resolve via apple:999 -> feed.xml, parse Podlove + Podcasting 2.0 tags, and hit 30-min disk cache on second call
+    const auto show1 = svc.fetchFeed("apple:999", false);
+    EXPECT(show1.has_value());
+    EXPECT_EQ(feedFetches, 1);
+    EXPECT_EQ(show1->name, std::string("Wave & Signal"));
+    EXPECT_EQ(show1->episodes.size(), static_cast<std::size_t>(2));
+    EXPECT_EQ(show1->episodes[0].chapters.size(), static_cast<std::size_t>(2));
+    EXPECT_EQ(show1->episodes[0].chapters[1].title, std::string("Tape Path"));
+    EXPECT_EQ(show1->episodes[0].transcripts.size(), static_cast<std::size_t>(1));
+
+    const auto showCached = svc.fetchFeed("https://cdn.example.test/feed.xml", false);
+    EXPECT(showCached.has_value());
+    EXPECT_EQ(feedFetches, 1);   // served from 30m XML disk cache
+
+    // Load remote JSON chapters for episode 11
+    const auto ch11 = svc.loadChapters(show1->episodes[1]);
+    EXPECT_EQ(ch11.size(), static_cast<std::size_t>(2));
+    EXPECT_EQ(ch11[1].title, std::string("Acoustics"));
+
+    // Subscribe + SavedTimeMs + OPML export/import into fresh service
+    EXPECT(svc.subscribe(*show1));
+    svc.addSavedTimeMs(show1->feedUrl, 4500);
+    EXPECT_EQ(svc.totalSavedTimeMs(), int64_t{4500});
+    EXPECT_EQ(svc.recentEpisodesAcrossSubscriptions().size(), static_cast<std::size_t>(2));
+
+    const fs::path opmlFile = root / L"export.opml";
+    EXPECT(svc.exportOpml(opmlFile));
+
+    const fs::path root2 = root / L"reimport";
+    ot::podcasts::PodcastService svc2(root2 / L"podcasts" / L"podcasts.json", root2 / L"cache" / L"podcasts",
+                                     root2 / L"downloads");
+    svc2.setHttpGetForTests([&](std::string_view url) -> std::optional<std::string> {
+        return url == "https://cdn.example.test/feed.xml" ? std::optional<std::string>(rssXml) : std::nullopt;
+    });
+    EXPECT_EQ(svc2.importOpml(opmlFile), 1);
+    EXPECT_EQ(svc2.subscriptions().size(), static_cast<std::size_t>(1));
+    EXPECT(svc2.unsubscribe(show1->feedUrl));
+    EXPECT(svc2.subscriptions().empty());
+}
+
 } // namespace
 
 int main() {
     testStateProgressDownloadsAndSavedTime();
     testLegacyListAndCorruptRecovery();
     testPodcastChapterJsonAndTiming();
+    testPodcastServiceFeedCacheChaptersOpmlAndSearch();
     return ottest::report("podcasts_test");
 }

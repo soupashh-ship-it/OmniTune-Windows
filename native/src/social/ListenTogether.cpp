@@ -1,0 +1,903 @@
+#include "social/ListenTogether.h"
+
+#include "core/Log.h"
+#include "core/Secret.h"
+#include "core/Util.h"
+#include "social/EnvelopeCrypto.h"
+#include "social/MqttLite.h"
+
+#include <nlohmann/json.hpp>
+
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <fstream>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace ot::social {
+
+namespace fs = std::filesystem;
+using nlohmann::json;
+
+namespace {
+
+constexpr const char* kTag = "ListenTogether";
+constexpr int64_t kResumeWindowSec = 10 * 60;
+constexpr std::size_t kMaxMembers = 10;
+constexpr std::array<const char*, 3> kBuiltInBrokers = {"broker.emqx.io", "broker.hivemq.com", "test.mosquitto.org"};
+
+std::string trimAscii(std::string_view s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+    return std::string(s);
+}
+
+std::string upperAscii(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return out;
+}
+
+bool istartsWith(std::string_view s, std::string_view prefix) {
+    if (s.size() < prefix.size()) return false;
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(s[i])) != std::tolower(static_cast<unsigned char>(prefix[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string stripScheme(std::string_view s, std::string_view scheme) {
+    return istartsWith(s, scheme) ? std::string(s.substr(scheme.size())) : std::string(s);
+}
+
+json trackToDto(const ot::catalog::Track& t) {
+    json artists = json::array();
+    for (const auto& a : t.artists) artists.push_back({{"id", a.id}, {"name", a.name}});
+    json images = json::array();
+    for (const auto& img : t.album.images) images.push_back({{"url", img.url}, {"width", img.width}, {"height", img.height}});
+    return {
+        {"id", t.id},
+        {"videoId", t.videoId},
+        {"name", t.name},
+        {"artists", std::move(artists)},
+        {"album", {{"id", t.album.id}, {"name", t.album.name}, {"images", std::move(images)}}},
+        {"durationMs", t.durationMs},
+        {"addedBy", ""},
+    };
+}
+
+ot::catalog::Track trackFromDto(const json& j) {
+    ot::catalog::Track t;
+    if (!j.is_object()) return t;
+    t.id = j.value("id", std::string{});
+    t.videoId = j.value("videoId", std::string{});
+    t.name = j.value("name", std::string{});
+    t.durationMs = j.value("durationMs", 0);
+    if (const auto ar = j.find("artists"); ar != j.end() && ar->is_array()) {
+        for (const auto& a : *ar) {
+            if (a.is_object()) t.artists.push_back({a.value("id", std::string{}), a.value("name", std::string{})});
+        }
+    }
+    if (const auto al = j.find("album"); al != j.end() && al->is_object()) {
+        t.album.id = al->value("id", std::string{});
+        t.album.name = al->value("name", std::string{});
+        if (const auto im = al->find("images"); im != al->end() && im->is_array()) {
+            for (const auto& m : *im) {
+                if (m.is_object()) {
+                    t.album.images.push_back({m.value("url", std::string{}), m.value("width", 0), m.value("height", 0)});
+                }
+            }
+        }
+    }
+    return t;
+}
+
+std::string loadOrCreateDeviceId(const fs::path& jamFile) {
+    if (!jamFile.empty()) {
+        std::ifstream in(jamFile, std::ios::binary);
+        if (in) {
+            const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const json j = json::parse(raw, nullptr, false);
+            if (j.is_object() && j.contains("device") && j["device"].is_string() &&
+                !j["device"].get<std::string>().empty()) {
+                return j["device"].get<std::string>();
+            }
+        }
+    }
+    const auto bytes = randomBytes(8);
+    const std::string id = hexLower(bytes.data(), bytes.size());
+    if (!jamFile.empty()) {
+        std::error_code ec;
+        fs::create_directories(jamFile.parent_path(), ec);
+        std::ofstream out(jamFile, std::ios::binary | std::ios::trunc);
+        if (out) out << json({{"device", id}}).dump();
+    }
+    return id;
+}
+
+} // namespace
+
+bool ListenTogetherService::ReplayWindow::accept(uint64_t seq) {
+    if (!any) {
+        top = seq;
+        bits = 1ULL;
+        any = true;
+        return true;
+    }
+    if (seq > top) {
+        const uint64_t shift = seq - top;
+        bits = shift >= 64 ? 1ULL : ((bits << shift) | 1ULL);
+        top = seq;
+        return true;
+    }
+    const uint64_t diff = top - seq;
+    if (diff >= 64) return false;
+    const uint64_t mask = 1ULL << diff;
+    if ((bits & mask) != 0) return false;
+    bits |= mask;
+    return true;
+}
+
+struct ListenTogetherService::Impl {
+    JamStoragePaths paths;
+    std::string deviceId;
+    std::string customName;
+    std::string customBroker;
+
+    mutable std::mutex mu;
+    std::unique_ptr<MqttClient> client;
+    std::vector<uint8_t> roomId;
+    std::vector<uint8_t> roomKey;
+    std::string topicBase;
+
+    uint64_t seqEpoch = 0;
+    uint64_t seqCounter = 0;
+    std::unordered_map<std::string, ReplayWindow> replay;
+    std::unordered_set<std::string> bans;
+    std::vector<JamMember> members;
+
+    int64_t clockOffsetMs = 0;
+    bool hasClockOffset = false;
+
+    bool active = false;
+    bool isHost = false;
+    bool connected = false;
+    std::string activeBroker;
+    std::string roomCode;
+    std::string inviteLink;
+    std::string hostName;
+    bool guestsCanControl = true;
+    std::string syncStatusText;
+    bool syncAligned = true;
+
+    std::atomic<bool> hbStop{false};
+    std::thread hbThread;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+
+    ListenTogetherService* owner = nullptr;
+
+    explicit Impl(ListenTogetherService* o, JamStoragePaths p)
+        : paths(std::move(p)), deviceId(loadOrCreateDeviceId(paths.jam)), owner(o) {}
+
+    ~Impl() {
+        alive->store(false, std::memory_order_relaxed);
+        stopTimers();
+        if (client) client->disconnect();
+    }
+
+    std::string defaultUserName() const {
+        if (!customName.empty()) return trimAscii(customName);
+        wchar_t buf[128]{};
+        DWORD sz = 128;
+        if (::GetUserNameW(buf, &sz) && buf[0]) return ot::core::toUtf8(buf);
+        return "Listener";
+    }
+
+    std::vector<std::string> brokerOrder(std::string_view preferred) const {
+        std::vector<std::string> list;
+        auto add = [&](std::string_view b) {
+            const std::string s = trimAscii(b);
+            if (s.empty()) return;
+            for (const auto& ex : list) {
+                if (_stricmp(ex.c_str(), s.c_str()) == 0) return;
+            }
+            list.push_back(s);
+        };
+        add(preferred);
+        add(customBroker);
+        for (const char* b : kBuiltInBrokers) add(b);
+        return list;
+    }
+
+    void updateTopicsLocked() {
+        const auto h = sha256Bytes(roomId.data(), roomId.size());
+        topicBase = "omnitune/jam/v1/" + hexLower(h.data(), h.size()).substr(0, 24);
+    }
+
+    std::vector<uint8_t> sealLocked(std::string_view topic, std::string_view type, const json& body, bool will) {
+        const uint64_t seq = will ? ((seqEpoch << 24) | 0x800000ULL) : ((seqEpoch << 24) | (++seqCounter & 0x7FFFFFULL));
+        const json env = {{"v", 1}, {"t", type}, {"d", deviceId}, {"s", seq}, {"b", body}};
+        if (roomKey.size() != 32) {
+            const auto defKey = sha256Bytes("omnitune-default");
+            return sealJamEnvelope(defKey.data(), topic, env.dump());
+        }
+        return sealJamEnvelope(roomKey.data(), topic, env.dump());
+    }
+
+    bool publishEnvelope(std::string_view topic, std::string_view type, const json& body, bool retain = false) {
+        MqttClient* c = nullptr;
+        std::vector<uint8_t> sealed;
+        {
+            std::scoped_lock lock(mu);
+            c = client.get();
+            if (!c || !c->connected()) return false;
+            sealed = sealLocked(topic, type, body, false);
+        }
+        return !sealed.empty() && c->publish(topic, sealed.data(), sealed.size(), retain);
+    }
+
+    void saveResumeStateLocked() {
+        if (!active || inviteLink.empty()) return;
+        const fs::path& dst = isHost ? paths.jamHostDat : paths.jamGuestDat;
+        if (!dst.empty()) {
+            (void)ot::core::Secret::write(
+                dst, json({{"invite", inviteLink}, {"at", ot::core::nowUnixSeconds()}}).dump());
+        }
+    }
+
+    void resetRoomLocked() {
+        members.clear();
+        bans.clear();
+        replay.clear();
+        hasClockOffset = false;
+        clockOffsetMs = 0;
+        syncStatusText.clear();
+        syncAligned = true;
+    }
+
+    void stopTimers() {
+        hbStop = true;
+        if (hbThread.joinable()) hbThread.join();
+    }
+
+    void startTimers() {
+        stopTimers();
+        hbStop = false;
+        auto flag = alive;
+        hbThread = std::thread([this, flag] {
+            while (!hbStop.load() && flag->load(std::memory_order_relaxed)) {
+                for (int i = 0; i < 100 && !hbStop.load(); ++i) ::Sleep(100);
+                if (hbStop.load() || !flag->load(std::memory_order_relaxed)) break;
+                std::string topic;
+                {
+                    std::scoped_lock lock(mu);
+                    if (!active) continue;
+                    topic = topicBase + (isHost ? "/h" : "/g");
+                }
+                (void)publishEnvelope(topic, "hb", json::object(), false);
+
+                bool pruned = false;
+                const int64_t nowMs = static_cast<int64_t>(::GetTickCount64());
+                {
+                    std::scoped_lock lock(mu);
+                    for (auto& m : members) {
+                        if (m.deviceId == deviceId) continue;
+                        const bool on = (nowMs - m.lastSeenMs) < 35'000;
+                        if (m.online != on) {
+                            m.online = on;
+                            pruned = true;
+                        }
+                    }
+                }
+                if (pruned && owner->onChanged) owner->onChanged();
+            }
+        });
+    }
+
+    void connectWithFailover(const std::vector<std::string>& brokers) {
+        std::string topicAll;
+        std::string willTopic;
+        std::vector<uint8_t> willPayload;
+        {
+            std::scoped_lock lock(mu);
+            updateTopicsLocked();
+            topicAll = topicBase + "/#";
+            seqEpoch = static_cast<uint64_t>(ot::core::nowUnixSeconds());
+            seqCounter = 0;
+            willTopic = topicBase + (isHost ? "/h" : "/g");
+            willPayload = sealLocked(willTopic, "bye", json({{"reason", isHost ? "away" : "lost"}}), true);
+        }
+
+        for (const auto& broker : brokers) {
+            auto nextClient = std::make_unique<MqttClient>();
+            nextClient->setOnMessage([this](std::string_view topic, const uint8_t* wire, std::size_t size) {
+                onMqttMessage(topic, wire, size);
+            });
+            MqttClient::ConnectOptions opt;
+            opt.broker = broker;
+            const auto rnd = randomBytes(2);
+            opt.clientId = "ot_" + deviceId.substr(0, (std::min<std::size_t>)(10, deviceId.size())) + "_" +
+                           hexLower(rnd.data(), rnd.size());
+            opt.willTopic = willTopic;
+            opt.willPayload = willPayload;
+            opt.willRetain = false;
+            opt.keepAliveSec = 30;
+            opt.timeoutMs = 5000;
+            std::string err;
+            if (nextClient->connect(opt, &err) && nextClient->subscribe(topicAll)) {
+                std::scoped_lock lock(mu);
+                client = std::move(nextClient);
+                activeBroker = broker;
+                connected = true;
+                return;
+            }
+            ot::core::Log::warn(kTag, "Broker " + broker + " failed: " + err);
+        }
+        std::scoped_lock lock(mu);
+        connected = false;
+    }
+
+    void onMqttMessage(std::string_view topic, const uint8_t* wire, std::size_t size) {
+        std::vector<uint8_t> keyCopy;
+        bool currentlyHost = false;
+        {
+            std::scoped_lock lock(mu);
+            if (roomKey.size() != 32 || !active) return;
+            keyCopy = roomKey;
+            currentlyHost = isHost;
+        }
+        const auto plain = openJamEnvelope(keyCopy.data(), topic, wire, size);
+        if (!plain) return;
+        const json doc = json::parse(*plain, nullptr, false);
+        if (!doc.is_object() || doc.value("v", 0) != 1) return;
+        const std::string type = doc.value("t", std::string{});
+        const std::string sender = doc.value("d", std::string{});
+        const uint64_t seq = doc.value("s", uint64_t{0});
+        const json body = doc.contains("b") ? doc["b"] : json::object();
+        if (type.empty() || sender.empty() || sender == deviceId) return;
+
+        {
+            std::scoped_lock lock(mu);
+            if (bans.find(sender) != bans.end() || !replay[sender].accept(seq)) return;
+        }
+
+        const int64_t nowMs = static_cast<int64_t>(::GetTickCount64());
+        auto endsWith = [](std::string_view s, std::string_view suffix) {
+            return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+        };
+
+        if (endsWith(topic, "/state") && !currentlyHost) {
+            bool kicked = false;
+            ot::catalog::Track curTrack;
+            bool hasCur = false;
+            std::vector<ot::catalog::Track> qList;
+            int64_t targetPos = 0;
+            bool playing = false;
+            bool away = false;
+            bool gcc = true;
+            std::string pingTopic;
+            {
+                std::scoped_lock lock(mu);
+                hostName = body.value("hostName", std::string{"Host"});
+                guestsCanControl = body.value("gc", true);
+                gcc = guestsCanControl;
+                const int64_t posMs = body.value("posMs", int64_t{0});
+                playing = body.value("playing", false);
+                away = body.value("away", false);
+
+                if (const auto bansEl = body.find("bans"); bansEl != body.end() && bansEl->is_array()) {
+                    for (const auto& b : *bansEl) {
+                        if (b.is_string() && b.get<std::string>() == deviceId) {
+                            kicked = true;
+                            break;
+                        }
+                    }
+                }
+                if (!kicked) {
+                    if (const auto mEl = body.find("members"); mEl != body.end() && mEl->is_array()) {
+                        members.clear();
+                        for (const auto& m : *mEl) {
+                            if (!m.is_object()) continue;
+                            members.push_back({m.value("d", std::string{}), m.value("n", std::string{"Listener"}),
+                                               m.value("o", true), m.value("h", false), nowMs});
+                        }
+                    }
+                    if (const auto cEl = body.find("cur"); cEl != body.end() && cEl->is_string()) {
+                        const json tj = json::parse(cEl->get<std::string>(), nullptr, false);
+                        if (tj.is_object()) {
+                            curTrack = trackFromDto(tj);
+                            hasCur = true;
+                        }
+                    }
+                    if (const auto qEl = body.find("q"); qEl != body.end() && qEl->is_array()) {
+                        for (const auto& it : *qEl) {
+                            if (!it.is_string()) continue;
+                            const json tj = json::parse(it.get<std::string>(), nullptr, false);
+                            if (tj.is_object()) qList.push_back(trackFromDto(tj));
+                        }
+                    }
+                    const int64_t drift = hasClockOffset ? std::clamp<int64_t>(clockOffsetMs, -2000, 2000) : 0;
+                    targetPos = (std::max<int64_t>)(0, posMs + (playing ? drift : 0));
+                    syncStatusText = away ? "Host paused / away" : ("Synced · +/-" + std::to_string(std::llabs(drift)) + " ms");
+                    syncAligned = !away;
+                    pingTopic = topicBase + "/g";
+                }
+            }
+            if (kicked) {
+                owner->leaveSession(false);
+                if (owner->onToast) owner->onToast("You were removed from the Listen Together session");
+                return;
+            }
+            (void)publishEnvelope(pingTopic, "ping", {{"t", nowMs}});
+            if (owner->onRemoteState) owner->onRemoteState(hasCur ? &curTrack : nullptr, qList, targetPos, playing && !away, gcc);
+            if (owner->onChanged) owner->onChanged();
+        } else if (endsWith(topic, "/h") && !currentlyHost) {
+            if (type == "pong" && body.contains("t")) {
+                const int64_t rtt = nowMs - body.value("t", nowMs);
+                if (rtt >= 0 && rtt < 3000) {
+                    {
+                        std::scoped_lock lock(mu);
+                        clockOffsetMs = rtt / 2;
+                        hasClockOffset = true;
+                        syncStatusText = "Synced · RTT " + std::to_string(rtt) + " ms";
+                        syncAligned = true;
+                    }
+                    if (owner->onChanged) owner->onChanged();
+                }
+            } else if (type == "kick" && body.value("d", std::string{}) == deviceId) {
+                owner->leaveSession(false);
+                if (owner->onToast) owner->onToast("Removed from session");
+            } else if (type == "end") {
+                owner->leaveSession(false);
+                if (owner->onToast) owner->onToast("Host ended the Listen Together session");
+            } else if (type == "move" && body.contains("invite")) {
+                const std::string nextInv = body.value("invite", std::string{});
+                if (!nextInv.empty()) {
+                    const std::string nm = defaultUserName();
+                    std::thread([this, nextInv, nm] { owner->joinSession(nextInv, nm); }).detach();
+                }
+            } else if (type == "hb") {
+                std::scoped_lock lock(mu);
+                for (auto& m : members) {
+                    if (m.deviceId == sender) {
+                        m.lastSeenMs = nowMs;
+                        m.online = true;
+                        break;
+                    }
+                }
+            }
+        } else if (endsWith(topic, "/g") && currentlyHost) {
+            if (type == "hello") {
+                {
+                    std::scoped_lock lock(mu);
+                    const std::string nm = body.value("name", std::string{"Guest"});
+                    auto it = std::find_if(members.begin(), members.end(),
+                                           [&](const JamMember& m) { return m.deviceId == sender; });
+                    if (it == members.end() && members.size() < kMaxMembers) {
+                        members.push_back({sender, nm, true, false, nowMs});
+                    } else if (it != members.end()) {
+                        it->name = nm;
+                        it->online = true;
+                        it->lastSeenMs = nowMs;
+                    }
+                }
+                if (owner->onChanged) owner->onChanged();
+            } else if (type == "hb") {
+                std::scoped_lock lock(mu);
+                for (auto& m : members) {
+                    if (m.deviceId == sender) {
+                        m.online = true;
+                        m.lastSeenMs = nowMs;
+                        break;
+                    }
+                }
+            } else if (type == "bye") {
+                {
+                    std::scoped_lock lock(mu);
+                    for (auto& m : members) {
+                        if (m.deviceId == sender) {
+                            m.online = false;
+                            break;
+                        }
+                    }
+                }
+                if (owner->onChanged) owner->onChanged();
+            } else if (type == "ping" && body.contains("t")) {
+                std::string hTopic;
+                {
+                    std::scoped_lock lock(mu);
+                    hTopic = topicBase + "/h";
+                }
+                (void)publishEnvelope(hTopic, "pong", {{"t", body.value("t", nowMs)}, {"to", sender}});
+            } else if (type == "req") {
+                const std::string action = body.value("a", std::string{});
+                std::string gName = "Guest";
+                bool allowCtrl = false;
+                {
+                    std::scoped_lock lock(mu);
+                    allowCtrl = guestsCanControl;
+                    for (const auto& m : members) {
+                        if (m.deviceId == sender) {
+                            gName = m.name;
+                            break;
+                        }
+                    }
+                }
+                if (action == "add" && body.contains("tr") && body["tr"].is_string()) {
+                    const json tj = json::parse(body["tr"].get<std::string>(), nullptr, false);
+                    if (tj.is_object() && owner->onGuestAddRequest) {
+                        owner->onGuestAddRequest(trackFromDto(tj), gName);
+                    }
+                } else if (allowCtrl &&
+                           (action == "toggle" || action == "next" || action == "prev" || action == "seek")) {
+                    if (owner->onGuestTransportRequest) {
+                        owner->onGuestTransportRequest(action, body.value("posMs", int64_t{0}));
+                    }
+                }
+            }
+        }
+    }
+};
+
+JamStoragePaths JamStoragePaths::defaults() {
+    const auto& ap = ot::core::AppPaths::get();
+    return {ap.jam, ap.jamHostDat, ap.jamGuestDat};
+}
+
+ListenTogetherService::ListenTogetherService(JamStoragePaths paths)
+    : _impl(std::make_unique<Impl>(this, std::move(paths))) {}
+
+ListenTogetherService::~ListenTogetherService() = default;
+
+std::string ListenTogetherService::deviceId() const { return _impl->deviceId; }
+
+std::string ListenTogetherService::myName() const {
+    std::scoped_lock lock(_impl->mu);
+    return _impl->defaultUserName();
+}
+
+void ListenTogetherService::setMyName(std::string name) {
+    std::scoped_lock lock(_impl->mu);
+    _impl->customName = std::move(name);
+}
+
+void ListenTogetherService::setPreferredBroker(std::string broker) {
+    std::scoped_lock lock(_impl->mu);
+    _impl->customBroker = std::move(broker);
+}
+
+std::string ListenTogetherService::formatInvite(const std::vector<uint8_t>& roomId, const std::vector<uint8_t>& key,
+                                                std::string_view broker) {
+    return "omnitune://jam/" + base64UrlEncode(roomId.data(), roomId.size()) + "|" +
+           base64UrlEncode(key.data(), key.size()) + "|" + std::string(broker);
+}
+
+bool ListenTogetherService::tryParseInvite(std::string_view input, std::vector<uint8_t>& roomIdOut,
+                                           std::vector<uint8_t>& keyOut, std::string& brokerOut) {
+    roomIdOut.clear();
+    keyOut.clear();
+    brokerOut.clear();
+    std::string s = trimAscii(input);
+    s = stripScheme(s, "omnitune://jam/");
+    s = stripScheme(s, "shadetube://jam/");
+    const std::size_t p1 = s.find('|');
+    if (p1 == std::string::npos) return false;
+    const std::size_t p2 = s.find('|', p1 + 1);
+    const std::string_view idPart = std::string_view(s).substr(0, p1);
+    const std::string_view keyPart =
+        p2 == std::string::npos ? std::string_view(s).substr(p1 + 1) : std::string_view(s).substr(p1 + 1, p2 - p1 - 1);
+    const std::string_view bPart = p2 == std::string::npos ? std::string_view{} : std::string_view(s).substr(p2 + 1);
+
+    const auto decId = base64UrlDecode(idPart);
+    const auto decKey = base64UrlDecode(keyPart);
+    if (!decId || !decKey || decId->size() < 8 || decKey->size() != 32) return false;
+    roomIdOut = *decId;
+    keyOut = *decKey;
+    brokerOut = std::string(bPart);
+    return true;
+}
+
+bool ListenTogetherService::startHostSession(std::string hostName, const ot::catalog::Track* current,
+                                           const std::vector<ot::catalog::Track>& queue, int64_t posMs, bool playing) {
+    leaveSession(false);
+    std::vector<std::string> brokers;
+    {
+        std::scoped_lock lock(_impl->mu);
+        _impl->resetRoomLocked();
+        _impl->roomId = randomBytes(12);
+        _impl->roomKey = randomBytes(32);
+        _impl->roomCode = upperAscii(hexLower(_impl->roomId.data(), 4));
+        _impl->hostName = trimAscii(hostName).empty() ? _impl->defaultUserName() : trimAscii(hostName);
+        _impl->isHost = true;
+        _impl->active = true;
+        _impl->guestsCanControl = true;
+        _impl->members.push_back({_impl->deviceId, _impl->hostName, true, true, static_cast<int64_t>(::GetTickCount64())});
+        brokers = _impl->brokerOrder({});
+    }
+    _impl->connectWithFailover(brokers);
+    {
+        std::scoped_lock lock(_impl->mu);
+        _impl->inviteLink = formatInvite(_impl->roomId, _impl->roomKey, _impl->activeBroker);
+        _impl->saveResumeStateLocked();
+    }
+    broadcastHostState(current, queue, posMs, playing, false);
+    _impl->startTimers();
+    if (onChanged) onChanged();
+    return snapshot().connected;
+}
+
+bool ListenTogetherService::joinSession(std::string_view inviteOrCode, std::string guestName) {
+    const std::string raw = trimAscii(inviteOrCode);
+    if (raw.empty()) return false;
+    leaveSession(false);
+
+    std::string preferredBroker;
+    std::vector<std::string> brokers;
+    std::string gTopic;
+    std::string gName;
+    {
+        std::scoped_lock lock(_impl->mu);
+        _impl->resetRoomLocked();
+        if (tryParseInvite(raw, _impl->roomId, _impl->roomKey, preferredBroker)) {
+            _impl->roomCode = upperAscii(hexLower(_impl->roomId.data(), (std::min<std::size_t>)(4, _impl->roomId.size())));
+            _impl->inviteLink = raw;
+        } else {
+            std::string code = stripScheme(raw, "omnitune://jam/");
+            code = stripScheme(code, "shadetube://jam/");
+            code = upperAscii(trimAscii(code));
+            _impl->roomCode = code;
+            const auto ridFull = sha256Bytes("omnitune-jam-id-" + code);
+            _impl->roomId.assign(ridFull.begin(), ridFull.begin() + 12);
+            _impl->roomKey = sha256Bytes("omnitune-jam-" + code);
+            _impl->inviteLink = "omnitune://jam/" + code;
+        }
+        _impl->isHost = false;
+        _impl->active = true;
+        gName = trimAscii(guestName).empty() ? _impl->defaultUserName() : trimAscii(guestName);
+        _impl->members.push_back({_impl->deviceId, gName, true, false, static_cast<int64_t>(::GetTickCount64())});
+        _impl->syncStatusText = "Connecting...";
+        _impl->syncAligned = false;
+        brokers = _impl->brokerOrder(preferredBroker);
+    }
+    _impl->connectWithFailover(brokers);
+    {
+        std::scoped_lock lock(_impl->mu);
+        gTopic = _impl->topicBase + "/g";
+        _impl->saveResumeStateLocked();
+    }
+    (void)_impl->publishEnvelope(gTopic, "hello", {{"name", gName}, {"pv", 2}});
+    _impl->startTimers();
+    if (onChanged) onChanged();
+    return snapshot().connected;
+}
+
+bool ListenTogetherService::tryResumeSession() {
+    const int64_t nowSec = ot::core::nowUnixSeconds();
+    if (!_impl->paths.jamHostDat.empty()) {
+        std::error_code ec;
+        if (fs::exists(_impl->paths.jamHostDat, ec)) {
+            if (const auto raw = ot::core::Secret::read(_impl->paths.jamHostDat)) {
+                const json doc = json::parse(*raw, nullptr, false);
+                if (doc.is_object() && (nowSec - doc.value("at", int64_t{0})) <= kResumeWindowSec) {
+                    const std::string inv = doc.value("invite", std::string{});
+                    std::vector<uint8_t> rId, rKey;
+                    std::string brk;
+                    if (tryParseInvite(inv, rId, rKey, brk)) {
+                        leaveSession(false);
+                        std::vector<std::string> brokers;
+                        {
+                            std::scoped_lock lock(_impl->mu);
+                            _impl->resetRoomLocked();
+                            _impl->roomId = std::move(rId);
+                            _impl->roomKey = std::move(rKey);
+                            _impl->roomCode = upperAscii(hexLower(_impl->roomId.data(), 4));
+                            _impl->hostName = _impl->defaultUserName();
+                            _impl->isHost = true;
+                            _impl->active = true;
+                            _impl->inviteLink = inv;
+                            _impl->members.push_back(
+                                {_impl->deviceId, _impl->hostName, true, true, static_cast<int64_t>(::GetTickCount64())});
+                            brokers = _impl->brokerOrder(brk);
+                        }
+                        _impl->connectWithFailover(brokers);
+                        _impl->startTimers();
+                        if (onChanged) onChanged();
+                        return true;
+                    }
+                }
+            }
+            fs::remove(_impl->paths.jamHostDat, ec);
+        }
+    }
+    if (!_impl->paths.jamGuestDat.empty()) {
+        std::error_code ec;
+        if (fs::exists(_impl->paths.jamGuestDat, ec)) {
+            if (const auto raw = ot::core::Secret::read(_impl->paths.jamGuestDat)) {
+                const json doc = json::parse(*raw, nullptr, false);
+                if (doc.is_object() && (nowSec - doc.value("at", int64_t{0})) <= kResumeWindowSec) {
+                    const std::string inv = doc.value("invite", std::string{});
+                    if (!inv.empty()) return joinSession(inv, myName());
+                }
+            }
+            fs::remove(_impl->paths.jamGuestDat, ec);
+        }
+    }
+    return false;
+}
+
+void ListenTogetherService::broadcastHostState(const ot::catalog::Track* current,
+                                               const std::vector<ot::catalog::Track>& upcoming, int64_t posMs,
+                                               bool playing, bool away) {
+    std::string stateTopic;
+    json payload;
+    {
+        std::scoped_lock lock(_impl->mu);
+        if (!_impl->active || !_impl->isHost) return;
+        stateTopic = _impl->topicBase + "/state";
+        json qArr = json::array();
+        for (std::size_t i = 0; i < upcoming.size() && i < 50; ++i) {
+            qArr.push_back(trackToDto(upcoming[i]).dump());
+        }
+        json bansArr = json::array();
+        for (const auto& b : _impl->bans) bansArr.push_back(b);
+        json memArr = json::array();
+        for (const auto& m : _impl->members) {
+            memArr.push_back({{"d", m.deviceId}, {"n", m.name}, {"h", m.host}, {"o", m.online}});
+        }
+        payload = {
+            {"hostName", _impl->hostName},
+            {"gc", _impl->guestsCanControl},
+            {"posMs", posMs},
+            {"playing", playing},
+            {"away", away},
+            {"cur", current ? json(trackToDto(*current).dump()) : json(nullptr)},
+            {"q", std::move(qArr)},
+            {"bans", std::move(bansArr)},
+            {"members", std::move(memArr)},
+        };
+    }
+    (void)_impl->publishEnvelope(stateTopic, "state", payload, true);
+}
+
+void ListenTogetherService::requestGuestAdd(const ot::catalog::Track& track) {
+    std::string topic;
+    {
+        std::scoped_lock lock(_impl->mu);
+        if (!_impl->active || _impl->isHost) return;
+        topic = _impl->topicBase + "/g";
+    }
+    (void)_impl->publishEnvelope(topic, "req", {{"a", "add"}, {"tr", trackToDto(track).dump()}});
+}
+
+void ListenTogetherService::requestGuestTransport(std::string_view action, int64_t posMs) {
+    std::string topic;
+    {
+        std::scoped_lock lock(_impl->mu);
+        if (!_impl->active || _impl->isHost || !_impl->guestsCanControl) return;
+        topic = _impl->topicBase + "/g";
+    }
+    (void)_impl->publishEnvelope(topic, "req", {{"a", action}, {"posMs", posMs}});
+}
+
+void ListenTogetherService::setGuestsControl(bool allow) {
+    {
+        std::scoped_lock lock(_impl->mu);
+        if (!_impl->isHost) return;
+        _impl->guestsCanControl = allow;
+    }
+    if (onChanged) onChanged();
+}
+
+void ListenTogetherService::removeMember(std::string_view memberDeviceId) {
+    std::string topic;
+    {
+        std::scoped_lock lock(_impl->mu);
+        if (!_impl->isHost || memberDeviceId.empty() || memberDeviceId == _impl->deviceId) return;
+        _impl->bans.insert(std::string(memberDeviceId));
+        _impl->members.erase(
+            std::remove_if(_impl->members.begin(), _impl->members.end(),
+                           [&](const JamMember& m) { return m.deviceId == memberDeviceId; }),
+            _impl->members.end());
+        topic = _impl->topicBase + "/h";
+    }
+    (void)_impl->publishEnvelope(topic, "kick", {{"d", memberDeviceId}});
+    if (onChanged) onChanged();
+}
+
+std::string ListenTogetherService::rotateInvite(const ot::catalog::Track* current,
+                                                const std::vector<ot::catalog::Track>& queue, int64_t posMs,
+                                                bool playing) {
+    std::vector<uint8_t> nextId = randomBytes(12);
+    std::vector<uint8_t> nextKey = randomBytes(32);
+    std::string oldHTopic;
+    std::string newInvite;
+    std::string subAll;
+    {
+        std::scoped_lock lock(_impl->mu);
+        if (!_impl->isHost) return _impl->inviteLink;
+        oldHTopic = _impl->topicBase + "/h";
+        newInvite = formatInvite(nextId, nextKey, _impl->activeBroker);
+    }
+    (void)_impl->publishEnvelope(oldHTopic, "move", {{"invite", newInvite}});
+
+    MqttClient* rawClient = nullptr;
+    {
+        std::scoped_lock lock(_impl->mu);
+        _impl->roomId = std::move(nextId);
+        _impl->roomKey = std::move(nextKey);
+        _impl->roomCode = upperAscii(hexLower(_impl->roomId.data(), 4));
+        _impl->inviteLink = newInvite;
+        _impl->bans.clear();
+        _impl->replay.clear();
+        _impl->updateTopicsLocked();
+        subAll = _impl->topicBase + "/#";
+        _impl->saveResumeStateLocked();
+        rawClient = _impl->client.get();
+    }
+    if (rawClient && rawClient->connected()) (void)rawClient->subscribe(subAll);
+    broadcastHostState(current, queue, posMs, playing, false);
+    if (onChanged) onChanged();
+    return newInvite;
+}
+
+JamSnapshot ListenTogetherService::snapshot() const {
+    std::scoped_lock lock(_impl->mu);
+    JamSnapshot s;
+    s.active = _impl->active;
+    s.isHost = _impl->isHost;
+    s.connected = _impl->connected && _impl->client && _impl->client->connected();
+    s.activeBroker = _impl->activeBroker;
+    s.roomCode = _impl->roomCode;
+    s.inviteLink = _impl->inviteLink;
+    s.hostName = _impl->hostName;
+    s.guestsCanControl = _impl->guestsCanControl;
+    s.syncStatusText = _impl->syncStatusText;
+    s.syncAligned = _impl->syncAligned;
+    s.members = _impl->members;
+    return s;
+}
+
+void ListenTogetherService::leaveSession(bool notifyEnd) {
+    std::string tH, tS, tG;
+    bool wasActive = false;
+    bool wasHost = false;
+    {
+        std::scoped_lock lock(_impl->mu);
+        wasActive = _impl->active;
+        wasHost = _impl->isHost;
+        tH = _impl->topicBase + "/h";
+        tS = _impl->topicBase + "/state";
+        tG = _impl->topicBase + "/g";
+    }
+    if (wasActive) {
+        if (wasHost && notifyEnd) {
+            (void)_impl->publishEnvelope(tH, "end", json::object());
+            (void)_impl->publishEnvelope(tS, "state", {{"ended", true}}, true);
+        } else if (!wasHost) {
+            (void)_impl->publishEnvelope(tG, "bye", json::object());
+        }
+    }
+    _impl->stopTimers();
+    std::unique_ptr<MqttClient> oldClient;
+    {
+        std::scoped_lock lock(_impl->mu);
+        _impl->active = false;
+        _impl->isHost = false;
+        _impl->connected = false;
+        _impl->resetRoomLocked();
+        oldClient = std::move(_impl->client);
+    }
+    if (oldClient) oldClient->disconnect();
+    std::error_code ec;
+    if (!_impl->paths.jamHostDat.empty()) fs::remove(_impl->paths.jamHostDat, ec);
+    if (!_impl->paths.jamGuestDat.empty()) fs::remove(_impl->paths.jamGuestDat, ec);
+    if (onChanged) onChanged();
+}
+
+} // namespace ot::social

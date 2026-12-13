@@ -230,7 +230,7 @@ void testLikedSongsRowsPlayAndScroll() {
 
     state.requestPlaybackPath.clear();
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    for (int tab = 0; tab < 10; ++tab)
+    for (int tab = 0; tab < 12; ++tab)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Music\\Track 0.mp3"));
@@ -296,23 +296,23 @@ void testShellKeyboardFocusAcrossRoutesAndText() {
     EXPECT(state.query == L"Q");
 
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    for (int i = 0; i < 9; ++i)
+    for (int i = 0; i < 11; ++i)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT_EQ(state.keyboardFocusIndex, 9);
+    EXPECT_EQ(state.keyboardFocusIndex, 11);
     EXPECT(state.searchFocused);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'Z', ot::ui::ShellKey::Other}));
     EXPECT(state.query == L"QZ");
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
-    EXPECT_EQ(state.keyboardFocusIndex, 8);
+    EXPECT_EQ(state.keyboardFocusIndex, 10);
     EXPECT(!state.searchFocused);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT_EQ(state.keyboardFocusIndex, 9);
+    EXPECT_EQ(state.keyboardFocusIndex, 11);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
     EXPECT_EQ(state.keyboardFocusIndex, 0);
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
-    EXPECT_EQ(state.keyboardFocusIndex, 9);
+    EXPECT_EQ(state.keyboardFocusIndex, 11);
 }
 
 void testSearchResultArrowFocusAndVolumeKeyboardControl() {
@@ -320,22 +320,22 @@ void testSearchResultArrowFocusAndVolumeKeyboardControl() {
     search.route = ot::ui::Route::Search;
     search.searchResults = {{"one", L"One", L"Artist", L"1:00", 60'000},
                             {"two", L"Two", L"Artist", L"2:00", 120'000}};
-    for (int i = 0; i < 10; ++i)
+    for (int i = 0; i < 12; ++i)
         EXPECT(ot::ui::handleInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
     EXPECT(search.searchFocused);
     EXPECT(ot::ui::handleInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
-    EXPECT_EQ(search.keyboardFocusIndex, 10);
+    EXPECT_EQ(search.keyboardFocusIndex, 12);
     EXPECT(ot::ui::handleInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
+    EXPECT_EQ(search.keyboardFocusIndex, 13);
+    EXPECT(ot::ui::handleInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
+    EXPECT_EQ(search.keyboardFocusIndex, 12);
+    EXPECT(ot::ui::handleInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
     EXPECT_EQ(search.keyboardFocusIndex, 11);
-    EXPECT(ot::ui::handleInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
-    EXPECT_EQ(search.keyboardFocusIndex, 10);
-    EXPECT(ot::ui::handleInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
-    EXPECT_EQ(search.keyboardFocusIndex, 9);
 
     ot::ui::ShellState settings;
     settings.route = ot::ui::Route::Settings;
     bool adjustedVolume = false;
-    for (int i = 0; i < 32 && !adjustedVolume; ++i) {
+    for (int i = 0; i < 36 && !adjustedVolume; ++i) {
         EXPECT(ot::ui::handleInput(settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
         adjustedVolume = ot::ui::handleInput(
             settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Left});
@@ -348,13 +348,13 @@ void testSearchResultArrowFocusAndVolumeKeyboardControl() {
 void testEqualizerKeyboardFocusGridAndGain() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Equalizer;
-    for (int i = 0; i < 14; ++i)
+    for (int i = 0; i < 16; ++i)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT_EQ(state.keyboardFocusIndex, 13);
+    EXPECT_EQ(state.keyboardFocusIndex, 15);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
-    EXPECT_EQ(state.keyboardFocusIndex, 14);
+    EXPECT_EQ(state.keyboardFocusIndex, 16);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
-    EXPECT_EQ(state.keyboardFocusIndex, 19);
+    EXPECT_EQ(state.keyboardFocusIndex, 21);
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right, true}));
     EXPECT_EQ(state.eqGainsDb[6], 0.5f);
@@ -366,13 +366,13 @@ void testDownloadKeyboardFocusRows() {
     state.route = ot::ui::Route::Downloads;
     state.downloads = {{41, L"First", L"Running", L"", 0.4f, true},
                        {42, L"Second", L"Queued", L"", 0.0f, true}};
-    for (int i = 0; i < 13; ++i)
+    for (int i = 0; i < 15; ++i)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT_EQ(state.keyboardFocusIndex, 12);
+    EXPECT_EQ(state.keyboardFocusIndex, 14);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
-    EXPECT_EQ(state.keyboardFocusIndex, 13);
+    EXPECT_EQ(state.keyboardFocusIndex, 15);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
-    EXPECT_EQ(state.keyboardFocusIndex, 12);
+    EXPECT_EQ(state.keyboardFocusIndex, 14);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT_EQ(state.cancelDownloadId, static_cast<uint64_t>(42));
@@ -387,7 +387,7 @@ void testKeyboardFocusScrollsSearchLibraryAndDownloads() {
     search.route = ot::ui::Route::Search;
     for (int i = 0; i < 24; ++i)
         search.searchResults.push_back({std::to_string(i), L"Track", L"Artist", L"3:00", 180'000});
-    for (int i = 0; i < 10; ++i) EXPECT(key(search, ot::ui::ShellKey::Tab));
+    for (int i = 0; i < 12; ++i) EXPECT(key(search, ot::ui::ShellKey::Tab));
     EXPECT(search.searchFocused);
     EXPECT(key(search, ot::ui::ShellKey::Down));
     for (int i = 0; i < 15; ++i) EXPECT(key(search, ot::ui::ShellKey::Down));
@@ -400,7 +400,7 @@ void testKeyboardFocusScrollsSearchLibraryAndDownloads() {
     ot::ui::ShellState library;
     library.route = ot::ui::Route::Library;
     for (int i = 0; i < 24; ++i) library.libraryHistory.push_back({L"Track", L"Artist", L"Album"});
-    for (int i = 0; i < 13; ++i) EXPECT(key(library, ot::ui::ShellKey::Tab));
+    for (int i = 0; i < 15; ++i) EXPECT(key(library, ot::ui::ShellKey::Tab));
     for (int i = 0; i < 12; ++i) EXPECT(key(library, ot::ui::ShellKey::Down));
     EXPECT(library.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Library)].targetOffset > 0.0f);
     for (int i = 0; i < 60; ++i) ot::ui::advanceScrollAnimations(library, 1.0f / 60.0f);
@@ -411,7 +411,7 @@ void testKeyboardFocusScrollsSearchLibraryAndDownloads() {
     downloads.route = ot::ui::Route::Downloads;
     for (uint64_t i = 0; i < 24; ++i)
         downloads.downloads.push_back({100 + i, L"Track", L"Queued", L"", 0.0f, true});
-    for (int i = 0; i < 13; ++i) EXPECT(key(downloads, ot::ui::ShellKey::Tab));
+    for (int i = 0; i < 15; ++i) EXPECT(key(downloads, ot::ui::ShellKey::Tab));
     for (int i = 0; i < 12; ++i) EXPECT(key(downloads, ot::ui::ShellKey::Down));
     EXPECT(downloads.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Downloads)].targetOffset > 0.0f);
     for (int i = 0; i < 60; ++i) ot::ui::advanceScrollAnimations(downloads, 1.0f / 60.0f);
@@ -423,7 +423,7 @@ void testKeyboardFocusScrollsSearchLibraryAndDownloads() {
 void testDownloadsKeyboardInputField() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Downloads;
-    for (int i = 0; i < 10; ++i)
+    for (int i = 0; i < 12; ++i)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
     EXPECT(state.youtubeUrlFocused);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'x', ot::ui::ShellKey::Other}));
@@ -602,16 +602,16 @@ void testLibraryGridListAndDirectionalFocus() {
     for (int i = 0; i < 24; ++i)
         grid.libraryHistory.push_back({L"Track " + std::to_wstring(i), L"Artist", L"Album"});
 
-    for (int i = 0; i < 13; ++i)
+    for (int i = 0; i < 15; ++i)
         EXPECT(ot::ui::handleInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
     EXPECT(ot::ui::handleInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
-    EXPECT_EQ(grid.keyboardFocusIndex, 13);
-    EXPECT(ot::ui::handleInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
-    EXPECT_EQ(grid.keyboardFocusIndex, 16);
-    EXPECT(ot::ui::handleInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Left}));
     EXPECT_EQ(grid.keyboardFocusIndex, 15);
+    EXPECT(ot::ui::handleInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
+    EXPECT_EQ(grid.keyboardFocusIndex, 18);
+    EXPECT(ot::ui::handleInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Left}));
+    EXPECT_EQ(grid.keyboardFocusIndex, 17);
     EXPECT(ot::ui::handleInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
-    EXPECT_EQ(grid.keyboardFocusIndex, 12);
+    EXPECT_EQ(grid.keyboardFocusIndex, 14);
 
     ot::ui::ShellState toggle;
     toggle.route = ot::ui::Route::Library;
@@ -951,10 +951,10 @@ void testMiniPlayerSettingsControlAndStripActions() {
 
     state.requestMiniPlayer = false;
     state.keyboardFocusActive = false;
-    for (int i = 0; i < 10; ++i)
+    for (int i = 0; i < 12; ++i)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
     EXPECT(state.keyboardFocusActive);
-    EXPECT_EQ(state.keyboardFocusIndex, 9);
+    EXPECT_EQ(state.keyboardFocusIndex, 11);
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(state.requestMiniPlayer);
 
@@ -1165,17 +1165,17 @@ void testThemeStudioPresetsAndAccentPicker() {
     EXPECT(state.requestThemeChange);
 
     state.requestThemeChange = false;
-    for (int i = 0; i < 19; ++i)
+    for (int i = 0; i < 21; ++i)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT_EQ(state.keyboardFocusIndex, 18);
+    EXPECT_EQ(state.keyboardFocusIndex, 20);
     EXPECT(ot::ui::handleInput(state,
         {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(!state.reduceMotion);
     EXPECT(state.requestThemeChange);
 
-    for (int i = 0; i < 20; ++i)
+    for (int i = 0; i < 22; ++i)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT_EQ(state.keyboardFocusIndex, 19);
+    EXPECT_EQ(state.keyboardFocusIndex, 21);
     const std::string beforeArrow = state.fixedAccent;
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
     EXPECT(state.fixedAccent != beforeArrow);
@@ -1903,6 +1903,108 @@ void testPhoneRemoteSettingsAndQrModal() {
     EXPECT_EQ(state.requestRemoteRevokeDeviceId, std::string("dev1a2b3c4d5e6f7"));
 }
 
+void testCastPodcastsAndSocialRoutes() {
+    bool recognized = false;
+    EXPECT(ot::ui::routeFromName("podcasts", &recognized) == ot::ui::Route::Podcasts && recognized);
+    EXPECT(ot::ui::routeFromName("social", &recognized) == ot::ui::Route::Social && recognized);
+    EXPECT_EQ(ot::ui::routeName(ot::ui::Route::Podcasts), std::string_view("podcasts"));
+    EXPECT_EQ(ot::ui::routeName(ot::ui::Route::Social), std::string_view("social"));
+
+    ot::ui::ShellState state;
+    // Click Cast pill on PlayerBar -> opens modal + requests discovery.
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 992.0f, 751.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.castPickerOpen);
+    EXPECT(state.requestCastDiscover);
+    state.requestCastDiscover = false;
+
+    state.castDevices.push_back({"cast:living", L"Living Room", L"192.168.1.50", "Chromecast", 0, false});
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 550.0f, 281.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestCastConnectId, std::string("cast:living"));
+    state.requestCastConnectId.clear();
+
+    state.castConnected = true;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 453.0f, 600.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestCastTogglePause);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 607.0f, 600.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestCastVolumeDelta, 10);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 820.0f, 600.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestCastDisconnect);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
+    EXPECT(!state.castPickerOpen);
+
+    // Sidebar click on Podcasts row 9 -> y=494.
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 110.0f, 494.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.route == ot::ui::Route::Podcasts);
+
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 500.0f, 167.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.podcastQueryFocused);
+    for (wchar_t ch : std::wstring_view(L"science")) {
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
+    }
+    EXPECT_EQ(state.podcastQuery, std::wstring(L"science"));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(state.requestPodcastSearch);
+
+    ot::ui::ShellState::PodcastShowUiState show;
+    show.feedUrl = "https://feeds.example.com/sci.xml";
+    show.name = L"Science Weekly";
+    state.podcastShows.push_back(show);
+    ot::ui::ShellState::PodcastEpisodeUiState ep;
+    ep.id = "ep-1";
+    ep.showId = show.feedUrl;
+    ep.showName = show.name;
+    ep.title = L"Black Holes";
+    ep.durationMs = 1'200'000;
+    ep.chapters = {{L"Intro", 0, 60'000}, {L"Event Horizon", 60'000, 300'000}};
+    state.podcastEpisodes.push_back(ep);
+
+    // Subscribe button on show 0 + Chapters toggle + jump to Chapter 2 (index 1).
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 495.0f, 235.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestPodcastToggleSubscribeUrl, show.feedUrl);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 1182.0f, 228.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.expandedChaptersEpisodeId, std::string("ep-1"));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 700.0f, 628.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestPodcastPlayEpisodeId, std::string("ep-1"));
+    EXPECT_EQ(state.requestPodcastPlayStartMs, int64_t{60'000});
+
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 1078.0f, 121.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestPodcastImportOpml);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 1194.0f, 121.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestPodcastExportOpml);
+
+    // Sidebar click on Social row 10 -> y=540.
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 110.0f, 540.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.route == ot::ui::Route::Social);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 347.0f, 181.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestJamStartHost);
+
+    state.jamActive = true;
+    state.jamIsHost = true;
+    state.jamMembers = {{"dev1", L"Host", true, true}, {"dev2", L"Guest", true, false}};
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 370.0f, 275.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestJamToggleGuestsControl);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 675.0f, 377.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestJamKickMemberId, std::string("dev2"));
+
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 1083.0f, 183.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestBlendCreate);
+    ot::ui::ShellState::BlendRecordUiState brec;
+    brec.id = "blend-1";
+    brec.membersLabel = L"Alice + Bob";
+    brec.matchPercent = 82;
+    brec.sharedCount = 2;
+    for (int i = 0; i < 12; ++i) {
+        brec.rows.push_back({"t" + std::to_string(i), L"Track", L"Artist", L"Album", i < 2, 180'000});
+    }
+    state.blendRecords.push_back(brec);
+    state.selectedBlendId = "blend-1";
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 1043.0f, 267.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestBlendPlayId, std::string("blend-1"));
+    EXPECT(ot::ui::handleInput(state,
+                               {ot::ui::ShellInputKind::Wheel, 900.0f, 380.0f, 0, ot::ui::ShellKey::Other, false, -120}));
+    EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Social)].targetOffset > 0.0f);
+}
+
 } // namespace
 
 int main() {
@@ -1910,6 +2012,7 @@ int main() {
     testVideoSettingsAndNowPlayingControls();
     testLyricsSettingsOverlayPickerSearchAndSyncPreview();
     testPhoneRemoteSettingsAndQrModal();
+    testCastPodcastsAndSocialRoutes();
     testLibraryLikedSongsNavigation();
     testLocalPlaylistsCollectionAndEditor();
     testPlaylistListScrollSurface();

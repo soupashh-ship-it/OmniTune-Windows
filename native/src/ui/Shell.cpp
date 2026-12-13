@@ -37,7 +37,7 @@ struct NavItem {
     const wchar_t* label;
 };
 
-constexpr std::array<NavItem, 9> kNav{{
+constexpr std::array<NavItem, 11> kNav{{
     {Route::Home, L"Home"},
     {Route::Search, L"Search"},
     {Route::Library, L"Library"},
@@ -47,6 +47,8 @@ constexpr std::array<NavItem, 9> kNav{{
     {Route::Equalizer, L"Equalizer"},
     {Route::ThemeStudio, L"Theme Studio"},
     {Route::SyncStudio, L"Sync Studio"},
+    {Route::Podcasts, L"Podcasts"},
+    {Route::Social, L"Social"},
 }};
 
 struct ThemePresetOption {
@@ -1663,10 +1665,230 @@ Rect playerBarLikeRect(const ShellState& state) {
     return {centerX + 40.0f, top + 26.0f, centerX + 76.0f, top + 62.0f};
 }
 
+Rect playerBarCastRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float w = static_cast<float>(state.windowWidth);
+    return {w - 322.0f, top + 24.0f, w - 254.0f, top + 54.0f};
+}
+
 Rect playerBarQueueRect(const ShellState& state) {
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
     return {w - 246.0f, top + 24.0f, w - 166.0f, top + 54.0f};
+}
+
+Rect castPickerPanelRect(int windowWidth, int windowHeight) {
+    const float w = static_cast<float>(windowWidth);
+    const float h = static_cast<float>(windowHeight);
+    const float pw = (std::min)(500.0f, (std::max)(340.0f, w - 80.0f));
+    const float ph = (std::min)(470.0f, (std::max)(320.0f, h - 80.0f));
+    const float left = (w - pw) * 0.5f;
+    const float top = (h - ph) * 0.5f;
+    return {left, top, left + pw, top + ph};
+}
+
+Rect castPickerScanRect(const Rect& panel) {
+    return {panel.right - 202.0f, panel.top + 18.0f, panel.right - 98.0f, panel.top + 48.0f};
+}
+
+Rect castPickerCloseRect(const Rect& panel) {
+    return {panel.right - 90.0f, panel.top + 18.0f, panel.right - 18.0f, panel.top + 48.0f};
+}
+
+Rect castPickerDeviceRowRect(const Rect& panel, int idx) {
+    const float top = panel.top + 88.0f + static_cast<float>(idx) * 64.0f;
+    return {panel.left + 18.0f, top, panel.right - 18.0f, top + 56.0f};
+}
+
+Rect castPickerPlayPauseRect(const Rect& panel) {
+    return {panel.left + 18.0f, panel.bottom - 52.0f, panel.left + 108.0f, panel.bottom - 18.0f};
+}
+
+Rect castPickerVolDownRect(const Rect& panel) {
+    return {panel.left + 116.0f, panel.bottom - 52.0f, panel.left + 178.0f, panel.bottom - 18.0f};
+}
+
+Rect castPickerVolUpRect(const Rect& panel) {
+    return {panel.left + 186.0f, panel.bottom - 52.0f, panel.left + 248.0f, panel.bottom - 18.0f};
+}
+
+Rect castPickerDisconnectRect(const Rect& panel) {
+    return {panel.right - 122.0f, panel.bottom - 52.0f, panel.right - 18.0f, panel.bottom - 18.0f};
+}
+
+Rect podcastTabRect(const Rect& content, std::size_t idx) {
+    const float top = content.top + 64.0f;
+    const float left = content.left + static_cast<float>(idx) * 124.0f;
+    return {left, top, left + 116.0f, top + 30.0f};
+}
+
+Rect podcastImportOpmlRect(const Rect& content) {
+    return {content.right - 224.0f, content.top + 64.0f, content.right - 116.0f, content.top + 94.0f};
+}
+
+Rect podcastExportOpmlRect(const Rect& content) {
+    return {content.right - 108.0f, content.top + 64.0f, content.right, content.top + 94.0f};
+}
+
+Rect podcastQueryRect(const Rect& content) {
+    const float top = content.top + 106.0f;
+    return {content.left, top, content.right - 216.0f, top + 38.0f};
+}
+
+Rect podcastSearchBtnRect(const Rect& content) {
+    const float top = content.top + 106.0f;
+    return {content.right - 208.0f, top, content.right - 116.0f, top + 38.0f};
+}
+
+Rect podcastChartsBtnRect(const Rect& content) {
+    const float top = content.top + 106.0f;
+    return {content.right - 108.0f, top, content.right, top + 38.0f};
+}
+
+const std::vector<ShellState::PodcastShowUiState>& visiblePodcastShows(const ShellState& state) {
+    return state.podcastTab == 1 ? state.podcastDiscoverShows : state.podcastShows;
+}
+
+Rect podcastShowRowRect(const Rect& content, int idx) {
+    const float top = content.top + 158.0f + static_cast<float>(idx) * 80.0f;
+    return {content.left, top, content.left + 278.0f, top + 72.0f};
+}
+
+Rect podcastShowSubRect(const Rect& row) {
+    return {row.right - 84.0f, row.top + 20.0f, row.right - 10.0f, row.top + 50.0f};
+}
+
+Rect podcastEpisodesViewport(const ShellState& state, const Rect& content) {
+    const float top = content.top + 158.0f;
+    const float reserveChapters = state.expandedChaptersEpisodeId.empty() ? 0.0f : 142.0f;
+    const float bottom = (std::max)(top + 92.0f, content.bottom - reserveChapters);
+    return {content.left + 294.0f, top, content.right, bottom};
+}
+
+Rect podcastEpisodeRowRect(const ShellState& state, const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
+    const Rect vp = podcastEpisodesViewport(state, content);
+    const float top = vp.top + static_cast<float>(rowIndex) * 102.0f - scrollOffset;
+    return {vp.left, top, vp.right - 10.0f, top + 92.0f};
+}
+
+Rect podcastEpPlayRect(const Rect& row) {
+    return {row.right - 246.0f, row.top + 52.0f, row.right - 188.0f, row.top + 80.0f};
+}
+
+Rect podcastEpDownloadRect(const Rect& row) {
+    return {row.right - 182.0f, row.top + 52.0f, row.right - 106.0f, row.top + 80.0f};
+}
+
+Rect podcastEpPlayedRect(const Rect& row) {
+    return {row.right - 100.0f, row.top + 52.0f, row.right - 12.0f, row.top + 80.0f};
+}
+
+Rect podcastEpChaptersRect(const Rect& row) {
+    return {row.right - 100.0f, row.top + 14.0f, row.right - 12.0f, row.top + 42.0f};
+}
+
+Rect podcastChaptersPanelRect(const Rect& content) {
+    return {content.left + 294.0f, content.bottom - 134.0f, content.right, content.bottom};
+}
+
+Rect podcastChapterRowRect(const Rect& panel, std::size_t idx) {
+    const float top = panel.top + 32.0f + static_cast<float>(idx) * 24.0f;
+    return {panel.left + 12.0f, top, panel.right - 12.0f, top + 22.0f};
+}
+
+Rect socialLeftPanelRect(const Rect& content) {
+    const float split = content.left + (content.width() - 18.0f) * 0.48f;
+    return {content.left, content.top + 66.0f, split, content.bottom};
+}
+
+Rect socialRightPanelRect(const Rect& content) {
+    const float split = content.left + (content.width() - 18.0f) * 0.48f;
+    return {split + 18.0f, content.top + 66.0f, content.right, content.bottom};
+}
+
+Rect jamStartHostBtnRect(const Rect& leftPanel) {
+    return {leftPanel.left + 16.0f, leftPanel.top + 56.0f, leftPanel.left + 150.0f, leftPanel.top + 90.0f};
+}
+
+Rect jamInviteInputRect(const Rect& leftPanel) {
+    return {leftPanel.left + 16.0f, leftPanel.top + 102.0f, leftPanel.right - 116.0f, leftPanel.top + 140.0f};
+}
+
+Rect jamJoinBtnRect(const Rect& leftPanel) {
+    return {leftPanel.right - 108.0f, leftPanel.top + 102.0f, leftPanel.right - 16.0f, leftPanel.top + 140.0f};
+}
+
+Rect jamCopyInviteRect(const Rect& leftPanel) {
+    return {leftPanel.left + 16.0f, leftPanel.top + 114.0f, leftPanel.left + 122.0f, leftPanel.top + 144.0f};
+}
+
+Rect jamRotateInviteRect(const Rect& leftPanel) {
+    return {leftPanel.left + 128.0f, leftPanel.top + 114.0f, leftPanel.left + 216.0f, leftPanel.top + 144.0f};
+}
+
+Rect jamGuestsControlRect(const Rect& leftPanel) {
+    return {leftPanel.left + 16.0f, leftPanel.top + 152.0f, leftPanel.left + 196.0f, leftPanel.top + 182.0f};
+}
+
+Rect jamLeaveBtnRect(const Rect& leftPanel) {
+    return {leftPanel.right - 102.0f, leftPanel.top + 152.0f, leftPanel.right - 16.0f, leftPanel.top + 182.0f};
+}
+
+Rect jamMemberRowRect(const Rect& leftPanel, int idx) {
+    const float top = leftPanel.top + 206.0f + static_cast<float>(idx) * 44.0f;
+    return {leftPanel.left + 16.0f, top, leftPanel.right - 16.0f, top + 38.0f};
+}
+
+Rect jamMemberKickRect(const Rect& row) {
+    return {row.right - 64.0f, row.top + 6.0f, row.right - 8.0f, row.bottom - 6.0f};
+}
+
+Rect blendInviteInputRect(const Rect& rightPanel) {
+    return {rightPanel.left + 16.0f, rightPanel.top + 56.0f, rightPanel.right - 224.0f, rightPanel.top + 94.0f};
+}
+
+Rect blendCreateBtnRect(const Rect& rightPanel) {
+    return {rightPanel.right - 216.0f, rightPanel.top + 56.0f, rightPanel.right - 114.0f, rightPanel.top + 94.0f};
+}
+
+Rect blendJoinBtnRect(const Rect& rightPanel) {
+    return {rightPanel.right - 106.0f, rightPanel.top + 56.0f, rightPanel.right - 16.0f, rightPanel.top + 94.0f};
+}
+
+Rect blendRecordPillRect(const Rect& rightPanel, std::size_t idx) {
+    const float left = rightPanel.left + 16.0f + static_cast<float>(idx) * 116.0f;
+    return {left, rightPanel.top + 104.0f, (std::min)(rightPanel.right - 16.0f, left + 110.0f),
+            rightPanel.top + 132.0f};
+}
+
+Rect blendPlayMixBtnRect(const Rect& rightPanel) {
+    return {rightPanel.right - 248.0f, rightPanel.top + 144.0f, rightPanel.right - 162.0f, rightPanel.top + 174.0f};
+}
+
+Rect blendRefreshBtnRect(const Rect& rightPanel) {
+    return {rightPanel.right - 156.0f, rightPanel.top + 144.0f, rightPanel.right - 84.0f, rightPanel.top + 174.0f};
+}
+
+Rect blendLeaveBtnRect(const Rect& rightPanel) {
+    return {rightPanel.right - 78.0f, rightPanel.top + 144.0f, rightPanel.right - 16.0f, rightPanel.top + 174.0f};
+}
+
+Rect blendTracksViewport(const Rect& rightPanel) {
+    return {rightPanel.left + 16.0f, rightPanel.top + 190.0f, rightPanel.right - 10.0f, rightPanel.bottom - 14.0f};
+}
+
+Rect blendTrackRowRect(const Rect& rightPanel, int rowIndex, float scrollOffset = 0.0f) {
+    const Rect vp = blendTracksViewport(rightPanel);
+    const float top = vp.top + static_cast<float>(rowIndex) * 58.0f - scrollOffset;
+    return {vp.left, top, vp.right - 8.0f, top + 50.0f};
+}
+
+const ShellState::BlendRecordUiState* activeBlendRecord(const ShellState& state) {
+    if (state.blendRecords.empty()) return nullptr;
+    for (const auto& b : state.blendRecords) {
+        if (b.id == state.selectedBlendId) return &b;
+    }
+    return &state.blendRecords.front();
 }
 
 Rect queueDrawerPanelRect(const ShellState& state) {
@@ -1762,7 +1984,10 @@ enum class FocusTargetKind {
     ThemeSaturationValue,
     ThemeHue,
     LyricsText,
-    LyricsLine
+    LyricsLine,
+    PodcastQueryInput,
+    JamInviteInput,
+    BlendInviteInput
 };
 
 struct FocusTarget {
@@ -1943,6 +2168,21 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             metrics.itemCount = static_cast<int>(state.queueRows.size());
             break;
         }
+        case ScrollSurface::Podcasts:
+            metrics.viewport = podcastEpisodesViewport(state, content);
+            metrics.rowHeight = 92.0f;
+            metrics.rowGap = 10.0f;
+            metrics.itemCount = static_cast<int>(state.podcastEpisodes.size());
+            break;
+        case ScrollSurface::Social: {
+            const Rect rightPanel = socialRightPanelRect(content);
+            const auto* active = activeBlendRecord(state);
+            metrics.viewport = blendTracksViewport(rightPanel);
+            metrics.rowHeight = 50.0f;
+            metrics.rowGap = 8.0f;
+            metrics.itemCount = active ? static_cast<int>(active->rows.size()) : 0;
+            break;
+        }
         case ScrollSurface::Count:
             return metrics;
     }
@@ -2012,6 +2252,8 @@ ScrollSurface scrollSurfaceForRoute(const ShellState& state, Route route) {
             return state.selectedPlaylistId.empty() ? ScrollSurface::Playlists : ScrollSurface::PlaylistTracks;
         case Route::Downloads: return ScrollSurface::Downloads;
         case Route::Settings: return ScrollSurface::Settings;
+        case Route::Podcasts: return ScrollSurface::Podcasts;
+        case Route::Social: return ScrollSurface::Social;
         default: return ScrollSurface::Count;
     }
 }
@@ -2297,6 +2539,35 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             targets.push_back({homeLikedCardRect(content, state.scrolls[scrollIndex(ScrollSurface::Home)].offset),
                                FocusTargetKind::Button});
             break;
+        case Route::Podcasts: {
+            for (std::size_t t = 0; t < 3; ++t) targets.push_back({podcastTabRect(content, t), FocusTargetKind::Button});
+            targets.push_back({podcastQueryRect(content), FocusTargetKind::PodcastQueryInput});
+            targets.push_back({podcastSearchBtnRect(content), FocusTargetKind::Button});
+            targets.push_back({podcastChartsBtnRect(content), FocusTargetKind::Button});
+            targets.push_back({podcastImportOpmlRect(content), FocusTargetKind::Button});
+            targets.push_back({podcastExportOpmlRect(content), FocusTargetKind::Button});
+            break;
+        }
+        case Route::Social: {
+            const Rect leftPanel = socialLeftPanelRect(content);
+            const Rect rightPanel = socialRightPanelRect(content);
+            if (!state.jamActive) {
+                targets.push_back({jamStartHostBtnRect(leftPanel), FocusTargetKind::Button});
+                targets.push_back({jamInviteInputRect(leftPanel), FocusTargetKind::JamInviteInput});
+                targets.push_back({jamJoinBtnRect(leftPanel), FocusTargetKind::Button});
+            } else {
+                targets.push_back({jamCopyInviteRect(leftPanel), FocusTargetKind::Button});
+                if (state.jamIsHost) {
+                    targets.push_back({jamRotateInviteRect(leftPanel), FocusTargetKind::Button});
+                    targets.push_back({jamGuestsControlRect(leftPanel), FocusTargetKind::Button});
+                }
+                targets.push_back({jamLeaveBtnRect(leftPanel), FocusTargetKind::Button});
+            }
+            targets.push_back({blendInviteInputRect(rightPanel), FocusTargetKind::BlendInviteInput});
+            targets.push_back({blendCreateBtnRect(rightPanel), FocusTargetKind::Button});
+            targets.push_back({blendJoinBtnRect(rightPanel), FocusTargetKind::Button});
+            break;
+        }
     }
     if (state.playbackActive) {
         targets.push_back({playerBarToggleRect(state), FocusTargetKind::Button});
@@ -2360,6 +2631,9 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
         state.autoEqSearchFocused = false;
         state.playlistNameFocused = false;
         state.playlistDescriptionFocused = false;
+        state.podcastQueryFocused = false;
+        state.jamInviteFocused = false;
+        state.blendInviteFocused = false;
         clearProxyInputFocus(state, true);
         return;
     }
@@ -2373,6 +2647,9 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
     state.autoEqSearchFocused = kind == FocusTargetKind::AutoEqSearchInput || kind == FocusTargetKind::AutoEqResult;
     state.playlistNameFocused = kind == FocusTargetKind::PlaylistNameInput;
     state.playlistDescriptionFocused = kind == FocusTargetKind::PlaylistDescriptionInput;
+    state.podcastQueryFocused = kind == FocusTargetKind::PodcastQueryInput;
+    state.jamInviteFocused = kind == FocusTargetKind::JamInviteInput;
+    state.blendInviteFocused = kind == FocusTargetKind::BlendInviteInput;
     const bool isProxyInput = kind == FocusTargetKind::ProxyHostInput || kind == FocusTargetKind::ProxyPortInput ||
                               kind == FocusTargetKind::ProxyUserInput || kind == FocusTargetKind::ProxyPasswordInput;
     if (!isProxyInput) {
@@ -4454,6 +4731,12 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
 
     paintWaveSeekBar(r, s, {centerX - 170, top + 62, centerX + 170, top + 79}, true);
 
+    const Rect castBtn = playerBarCastRect(s);
+    r.fillRect(castBtn, s.castConnected ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 7.0f);
+    r.strokeRect(castBtn, s.castConnected ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
+    paintButtonLabel(r, s.castConnected ? L"Casting" : L"Cast", castBtn, 10.5f,
+                     s.castConnected ? s.theme.fgPrimary : s.theme.fgSecondary, true);
+
     const Rect queueBtn = playerBarQueueRect(s);
     r.fillRect(queueBtn, s.queueDrawerOpen ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 7.0f);
     r.strokeRect(queueBtn, s.queueDrawerOpen ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
@@ -4872,6 +5155,8 @@ Route routeFromName(std::string_view name, bool* recognized) {
     if (name == "equalizer" || name == "eq") return Route::Equalizer;
     if (name == "theme-studio" || name == "theme") return Route::ThemeStudio;
     if (name == "sync-studio" || name == "lyrics") return Route::SyncStudio;
+    if (name == "podcasts" || name == "podcast") return Route::Podcasts;
+    if (name == "social" || name == "jam" || name == "listen-together" || name == "blend") return Route::Social;
     if (recognized) *recognized = false;
     return Route::Home;
 }
@@ -4888,6 +5173,8 @@ std::string_view routeName(Route route) {
         case Route::Equalizer: return "equalizer";
         case Route::ThemeStudio: return "theme-studio";
         case Route::SyncStudio: return "sync-studio";
+        case Route::Podcasts: return "podcasts";
+        case Route::Social: return "social";
         default: return "home";
     }
 }
@@ -5084,6 +5371,9 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
         if (input.key == ShellKey::Tab) {
             if (state.route == Route::SyncStudio) state.lyricsTextFocused = false;
+            state.podcastQueryFocused = false;
+            state.jamInviteFocused = false;
+            state.blendInviteFocused = false;
             state.seekFocused = false;
             state.seekFocusedInPlayerBar = false;
             const auto targets = keyboardFocusTargets(state);
@@ -5341,6 +5631,18 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     state.keyboardFocusIndex = -1;
                     state.lyricsTextFocused = true;
                     return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::PodcastQueryInput) {
+                    state.podcastQueryFocused = true;
+                    state.requestPodcastSearch = true;
+                    return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::JamInviteInput) {
+                    state.jamInviteFocused = true;
+                    state.requestJamJoin = true;
+                    return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::BlendInviteInput) {
+                    state.blendInviteFocused = true;
+                    state.requestBlendJoin = true;
+                    return true;
                 } else if (input.key == ShellKey::Enter &&
                            (target.kind == FocusTargetKind::ProxyHostInput ||
                             target.kind == FocusTargetKind::ProxyPortInput ||
@@ -5403,6 +5705,9 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.keyboardFocusIndex = -1;
                 state.searchFocused = false;
                 state.youtubeUrlFocused = false;
+                state.podcastQueryFocused = false;
+                state.jamInviteFocused = false;
+                state.blendInviteFocused = false;
                 clearProxyInputFocus(state, true);
                 state.seekFocused = false;
                 state.seekFocusedInPlayerBar = false;
@@ -5440,12 +5745,36 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     state.requestYouTubeDownload = true;
                     return true;
                 }
+                if (state.route == Route::Podcasts && state.podcastQueryFocused) {
+                    state.podcastQueryFocused = false;
+                    state.requestPodcastSearch = true;
+                    return true;
+                }
+                if (state.route == Route::Social && state.jamInviteFocused) {
+                    state.jamInviteFocused = false;
+                    state.requestJamJoin = true;
+                    return true;
+                }
+                if (state.route == Route::Social && state.blendInviteFocused) {
+                    state.blendInviteFocused = false;
+                    state.requestBlendJoin = true;
+                    return true;
+                }
                 return false;
             case ShellKey::Escape:
                 if (state.route == Route::Settings && anyProxyInputFocused(state)) {
                     clearProxyInputFocus(state, true);
                     state.keyboardFocusActive = false;
                     state.keyboardFocusIndex = -1;
+                    return true;
+                }
+                if (state.route == Route::Podcasts && state.podcastQueryFocused) {
+                    state.podcastQueryFocused = false;
+                    return true;
+                }
+                if (state.route == Route::Social && (state.jamInviteFocused || state.blendInviteFocused)) {
+                    state.jamInviteFocused = false;
+                    state.blendInviteFocused = false;
                     return true;
                 }
                 if (state.route == Route::Equalizer && state.autoEqSearchFocused) {
@@ -5476,6 +5805,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 }
                 if (state.remoteQrModalOpen) {
                     state.remoteQrModalOpen = false;
+                    return true;
+                }
+                if (state.castPickerOpen) {
+                    state.castPickerOpen = false;
                     return true;
                 }
                 if (state.videoPickerOpen) {
@@ -5664,6 +5997,29 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             return false;
         }
+        if (state.route == Route::Podcasts && state.podcastQueryFocused) {
+            if (input.character == L'\b') {
+                if (!state.podcastQuery.empty()) state.podcastQuery.pop_back();
+                return true;
+            }
+            if (input.character >= L' ' && input.character != 0x7f && state.podcastQuery.size() < 512) {
+                state.podcastQuery.push_back(input.character);
+                return true;
+            }
+            return false;
+        }
+        if (state.route == Route::Social && (state.jamInviteFocused || state.blendInviteFocused)) {
+            std::wstring& entry = state.jamInviteFocused ? state.jamInviteInput : state.blendInviteInput;
+            if (input.character == L'\b') {
+                if (!entry.empty()) entry.pop_back();
+                return true;
+            }
+            if (input.character >= L' ' && input.character != 0x7f && entry.size() < 2048) {
+                entry.push_back(input.character);
+                return true;
+            }
+            return false;
+        }
         if (!state.searchFocused && !state.youtubeUrlFocused) {
             if (input.character == L'[' || input.character == L']') {
                 state.requestLyricsOffsetDeltaMs += (input.character == L'[' ? -250 : 250);
@@ -5710,6 +6066,47 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.commandPaletteQuery.clear();
         state.commandPaletteSelection = 0;
         state.commandPaletteFocus = CommandPaletteFocus::Query;
+        return true;
+    }
+
+    if (state.castPickerOpen) {
+        if (input.kind != ShellInputKind::PointerUp) return true;
+        const Rect panel = castPickerPanelRect(state.windowWidth, state.windowHeight);
+        if (castPickerCloseRect(panel).contains(input.x, input.y)) {
+            state.castPickerOpen = false;
+            return true;
+        }
+        if (castPickerScanRect(panel).contains(input.x, input.y)) {
+            state.requestCastDiscover = true;
+            return true;
+        }
+        if (state.castConnected) {
+            if (castPickerPlayPauseRect(panel).contains(input.x, input.y)) {
+                state.requestCastTogglePause = true;
+                return true;
+            }
+            if (castPickerVolDownRect(panel).contains(input.x, input.y)) {
+                state.requestCastVolumeDelta -= 10;
+                return true;
+            }
+            if (castPickerVolUpRect(panel).contains(input.x, input.y)) {
+                state.requestCastVolumeDelta += 10;
+                return true;
+            }
+            if (castPickerDisconnectRect(panel).contains(input.x, input.y)) {
+                state.requestCastDisconnect = true;
+                return true;
+            }
+        }
+        const std::size_t maxShow = (std::min<std::size_t>)(4, state.castDevices.size());
+        for (std::size_t idx = 0; idx < maxShow; ++idx) {
+            if (!castPickerDeviceRowRect(panel, static_cast<int>(idx)).contains(input.x, input.y)) continue;
+            if (state.castDevices[idx].active) state.requestCastDisconnect = true;
+            else state.requestCastConnectId = state.castDevices[idx].id;
+            return true;
+        }
+        if (panel.contains(input.x, input.y)) return true;
+        state.castPickerOpen = false;
         return true;
     }
 
@@ -6113,6 +6510,9 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.youtubeUrlFocused = false;
         state.lyricsTextFocused = false;
         state.autoEqSearchFocused = false;
+        state.podcastQueryFocused = false;
+        state.jamInviteFocused = false;
+        state.blendInviteFocused = false;
         clearProxyInputFocus(state, true);
         return true;
     }
@@ -7162,6 +7562,196 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             return true;
         }
     }
+    if (state.route == Route::Podcasts) {
+        state.podcastQueryFocused = false;
+        for (std::size_t t = 0; t < 3; ++t) {
+            if (!podcastTabRect(content, t).contains(input.x, input.y)) continue;
+            state.podcastTab = static_cast<int>(t);
+            state.expandedChaptersEpisodeId.clear();
+            state.scrolls[scrollIndex(ScrollSurface::Podcasts)] = {};
+            return true;
+        }
+        if (podcastImportOpmlRect(content).contains(input.x, input.y)) {
+            state.requestPodcastImportOpml = true;
+            return true;
+        }
+        if (podcastExportOpmlRect(content).contains(input.x, input.y)) {
+            state.requestPodcastExportOpml = true;
+            return true;
+        }
+        if (podcastQueryRect(content).contains(input.x, input.y)) {
+            state.podcastQueryFocused = true;
+            return true;
+        }
+        if (podcastSearchBtnRect(content).contains(input.x, input.y)) {
+            state.requestPodcastSearch = true;
+            return true;
+        }
+        if (podcastChartsBtnRect(content).contains(input.x, input.y)) {
+            state.podcastTab = 1;
+            state.requestPodcastCharts = true;
+            return true;
+        }
+        const auto& shows = visiblePodcastShows(state);
+        const std::size_t showLimit = (std::min<std::size_t>)(6, shows.size());
+        for (std::size_t i = 0; i < showLimit; ++i) {
+            const Rect row = podcastShowRowRect(content, static_cast<int>(i));
+            if (!row.contains(input.x, input.y)) continue;
+            if (podcastShowSubRect(row).contains(input.x, input.y)) {
+                state.requestPodcastToggleSubscribeUrl = shows[i].feedUrl;
+                return true;
+            }
+            state.selectedPodcastFeedUrl = shows[i].feedUrl;
+            state.expandedChaptersEpisodeId.clear();
+            state.scrolls[scrollIndex(ScrollSurface::Podcasts)] = {};
+            state.requestPodcastOpenFeedUrl = shows[i].feedUrl;
+            return true;
+        }
+        if (!state.expandedChaptersEpisodeId.empty()) {
+            const Rect panel = podcastChaptersPanelRect(content);
+            if (panel.contains(input.x, input.y)) {
+                for (const auto& ep : state.podcastEpisodes) {
+                    if (ep.id != state.expandedChaptersEpisodeId) continue;
+                    const std::size_t maxCh = (std::min<std::size_t>)(4, ep.chapters.size());
+                    for (std::size_t c = 0; c < maxCh; ++c) {
+                        if (!podcastChapterRowRect(panel, c).contains(input.x, input.y)) continue;
+                        state.requestPodcastPlayEpisodeId = ep.id;
+                        state.requestPodcastPlayStartMs = ep.chapters[c].startMs;
+                        return true;
+                    }
+                    break;
+                }
+                return true;
+            }
+        }
+        const Rect epVp = podcastEpisodesViewport(state, content);
+        if (epVp.contains(input.x, input.y)) {
+            const VisibleRows range = visibleRows(state, ScrollSurface::Podcasts);
+            const float offset = state.scrolls[scrollIndex(ScrollSurface::Podcasts)].offset;
+            for (int i = range.first; i < range.first + range.count; ++i) {
+                const Rect row = podcastEpisodeRowRect(state, content, i, offset);
+                if (!row.contains(input.x, input.y) || !epVp.contains(input.x, input.y)) continue;
+                const auto& ep = state.podcastEpisodes[static_cast<std::size_t>(i)];
+                if (podcastEpChaptersRect(row).contains(input.x, input.y) &&
+                    (!ep.chapters.empty() || !ep.chaptersUrl.empty())) {
+                    if (state.expandedChaptersEpisodeId == ep.id) {
+                        state.expandedChaptersEpisodeId.clear();
+                    } else {
+                        state.expandedChaptersEpisodeId = ep.id;
+                        if (ep.chapters.empty() && !ep.chaptersUrl.empty())
+                            state.requestPodcastLoadChaptersEpisodeId = ep.id;
+                    }
+                    return true;
+                }
+                if (podcastEpPlayRect(row).contains(input.x, input.y)) {
+                    state.requestPodcastPlayEpisodeId = ep.id;
+                    state.requestPodcastPlayStartMs = ep.progressMs > 0 ? ep.progressMs : 0;
+                    return true;
+                }
+                if (podcastEpDownloadRect(row).contains(input.x, input.y)) {
+                    if (ep.downloaded) state.requestPodcastDeleteDownloadEpisodeId = ep.id;
+                    else state.requestPodcastDownloadEpisodeId = ep.id;
+                    return true;
+                }
+                if (podcastEpPlayedRect(row).contains(input.x, input.y)) {
+                    state.requestPodcastTogglePlayedEpisodeId = ep.id;
+                    return true;
+                }
+            }
+        }
+    }
+
+    if (state.route == Route::Social) {
+        state.jamInviteFocused = false;
+        state.blendInviteFocused = false;
+        const Rect leftPanel = socialLeftPanelRect(content);
+        if (leftPanel.contains(input.x, input.y)) {
+            if (!state.jamActive) {
+                if (jamStartHostBtnRect(leftPanel).contains(input.x, input.y)) {
+                    state.requestJamStartHost = true;
+                    return true;
+                }
+                if (jamInviteInputRect(leftPanel).contains(input.x, input.y)) {
+                    state.jamInviteFocused = true;
+                    return true;
+                }
+                if (jamJoinBtnRect(leftPanel).contains(input.x, input.y)) {
+                    state.requestJamJoin = true;
+                    return true;
+                }
+            } else {
+                if (jamCopyInviteRect(leftPanel).contains(input.x, input.y)) {
+                    state.requestJamCopyInvite = true;
+                    return true;
+                }
+                if (state.jamIsHost && jamRotateInviteRect(leftPanel).contains(input.x, input.y)) {
+                    state.requestJamRotateInvite = true;
+                    return true;
+                }
+                if (state.jamIsHost && jamGuestsControlRect(leftPanel).contains(input.x, input.y)) {
+                    state.requestJamToggleGuestsControl = true;
+                    return true;
+                }
+                if (jamLeaveBtnRect(leftPanel).contains(input.x, input.y)) {
+                    state.requestJamLeave = true;
+                    return true;
+                }
+                if (state.jamIsHost) {
+                    const std::size_t maxM = (std::min<std::size_t>)(6, state.jamMembers.size());
+                    for (std::size_t m = 0; m < maxM; ++m) {
+                        if (state.jamMembers[m].host) continue;
+                        const Rect row = jamMemberRowRect(leftPanel, static_cast<int>(m));
+                        if (jamMemberKickRect(row).contains(input.x, input.y)) {
+                            state.requestJamKickMemberId = state.jamMembers[m].deviceId;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        const Rect rightPanel = socialRightPanelRect(content);
+        if (rightPanel.contains(input.x, input.y)) {
+            if (blendInviteInputRect(rightPanel).contains(input.x, input.y)) {
+                state.blendInviteFocused = true;
+                return true;
+            }
+            if (blendCreateBtnRect(rightPanel).contains(input.x, input.y)) {
+                state.requestBlendCreate = true;
+                return true;
+            }
+            if (blendJoinBtnRect(rightPanel).contains(input.x, input.y)) {
+                state.requestBlendJoin = true;
+                return true;
+            }
+            const std::size_t pillMax = (std::min<std::size_t>)(4, state.blendRecords.size());
+            for (std::size_t b = 0; b < pillMax; ++b) {
+                if (!blendRecordPillRect(rightPanel, b).contains(input.x, input.y)) continue;
+                state.selectedBlendId = state.blendRecords[b].id;
+                state.scrolls[scrollIndex(ScrollSurface::Social)] = {};
+                return true;
+            }
+            if (const auto* active = activeBlendRecord(state)) {
+                if (blendPlayMixBtnRect(rightPanel).contains(input.x, input.y)) {
+                    state.requestBlendPlayId = active->id;
+                    return true;
+                }
+                if (blendRefreshBtnRect(rightPanel).contains(input.x, input.y)) {
+                    state.requestBlendRefreshId = active->id;
+                    return true;
+                }
+                if (blendLeaveBtnRect(rightPanel).contains(input.x, input.y)) {
+                    state.requestBlendLeaveId = active->id;
+                    return true;
+                }
+            }
+        }
+    }
+
+    if (playerBarCastRect(state).contains(input.x, input.y)) {
+        state.castPickerOpen = true;
+        state.requestCastDiscover = true;
+        return true;
+    }
     if (playerBarQueueRect(state).contains(input.x, input.y)) {
         state.queueDrawerOpen = !state.queueDrawerOpen;
         return true;
@@ -7291,6 +7881,430 @@ void paintLyricsFullscreenOverlay(ot::gfx::Renderer& r, const ShellState& s) {
     r.drawText(formatPlaybackTime(s.playbackPositionMs) + L" / " + formatPlaybackTime(s.playbackDurationMs),
                {seek.right + 10.0f, static_cast<float>(ih) - 52.0f, w - 20.0f, static_cast<float>(ih) - 26.0f},
                11.0f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+}
+
+void paintPodcasts(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"Podcasts", {content.left, content.top, content.left + 260.0f, content.top + 34.0f}, 24.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    const std::wstring savedLabel = formatSavedTimeLabel(s.podcastSavedTimeMs);
+    std::wstring subtitle = savedLabel.empty() ? L"Subscriptions, chapters, and offline downloads"
+                                               : savedLabel + L" via silence trimming";
+    if (s.podcastMeteredConnection) subtitle += L"  \u2022  Metered connection";
+    r.drawText(subtitle, {content.left, content.top + 36.0f, content.right - 220.0f, content.top + 56.0f}, 12.0f,
+               s.theme.fgSecondary);
+    if (!s.podcastStatus.empty()) {
+        r.drawText(s.podcastStatus, {content.left + 260.0f, content.top + 8.0f, content.right, content.top + 30.0f},
+                   11.5f, s.theme.fgTertiary, TextAlign::Right);
+    }
+
+    static constexpr std::array<const wchar_t*, 3> kTabs{{L"Subscriptions", L"Discover", L"Downloaded"}};
+    for (std::size_t t = 0; t < kTabs.size(); ++t) {
+        const Rect btn = podcastTabRect(content, t);
+        const bool active = s.podcastTab == static_cast<int>(t);
+        r.fillRect(btn, active ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 8.0f);
+        r.strokeRect(btn, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, kTabs[t], btn, 11.5f, active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
+    }
+    const Rect impBtn = podcastImportOpmlRect(content);
+    r.fillRect(impBtn, s.theme.bgElevated, 8.0f);
+    r.strokeRect(impBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintButtonLabel(r, L"Import OPML", impBtn, 11.0f, s.theme.fgSecondary, true);
+    const Rect expBtn = podcastExportOpmlRect(content);
+    r.fillRect(expBtn, s.theme.bgElevated, 8.0f);
+    r.strokeRect(expBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintButtonLabel(r, L"Export OPML", expBtn, 11.0f, s.theme.fgSecondary, true);
+
+    const Rect qBox = podcastQueryRect(content);
+    r.fillRect(qBox, s.theme.bgRaised, 10.0f);
+    r.strokeRect(qBox, s.podcastQueryFocused ? s.theme.accent : s.theme.hairlineDefault, 1.2f, 10.0f);
+    const std::wstring qDisplay = s.podcastQuery.empty() ? L"Search podcasts or paste an RSS feed URL..."
+                                                       : s.podcastQuery;
+    r.drawText(qDisplay, {qBox.left + 12.0f, qBox.top + 9.0f, qBox.right - 12.0f, qBox.bottom - 8.0f}, 12.5f,
+               s.podcastQuery.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+
+    const Rect searchBtn = podcastSearchBtnRect(content);
+    r.fillRect(searchBtn, s.theme.accent, 9.0f);
+    paintButtonLabel(r, s.podcastLoading ? L"..." : L"Search", searchBtn, 12.0f, s.theme.bgBase, true);
+
+    const Rect chartsBtn = podcastChartsBtnRect(content);
+    r.fillRect(chartsBtn, s.theme.bgElevated, 9.0f);
+    r.strokeRect(chartsBtn, s.theme.hairlineDefault, 1.0f, 9.0f);
+    paintButtonLabel(r, L"Top Charts", chartsBtn, 11.5f, s.theme.fgPrimary, true);
+
+    const auto& shows = visiblePodcastShows(s);
+    if (shows.empty()) {
+        const Rect emptyLeft{content.left, content.top + 158.0f, content.left + 278.0f, content.top + 240.0f};
+        r.fillRect(emptyLeft, s.theme.bgRaised, 12.0f);
+        r.strokeRect(emptyLeft, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        r.drawText(s.podcastTab == 1 ? L"Search shows or open Top Charts." : L"No podcast subscriptions yet.",
+                   {emptyLeft.left + 14.0f, emptyLeft.top + 24.0f, emptyLeft.right - 14.0f, emptyLeft.bottom - 14.0f},
+                   12.0f, s.theme.fgTertiary, TextAlign::Center);
+    } else {
+        const std::size_t maxShows = (std::min<std::size_t>)(6, shows.size());
+        for (std::size_t i = 0; i < maxShows; ++i) {
+            const auto& show = shows[i];
+            const Rect row = podcastShowRowRect(content, static_cast<int>(i));
+            const bool selected = !s.selectedPodcastFeedUrl.empty() && s.selectedPodcastFeedUrl == show.feedUrl;
+            r.fillRect(row, selected ? s.theme.accent.withAlpha(0.14f) : s.theme.bgRaised, 10.0f);
+            r.strokeRect(row, selected ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 10.0f);
+            r.drawText(show.name, {row.left + 12.0f, row.top + 12.0f, row.right - 92.0f, row.top + 34.0f}, 13.0f,
+                       s.theme.fgPrimary, TextAlign::Left, true);
+            r.drawText(show.publisher.empty() ? L"Podcast" : show.publisher,
+                       {row.left + 12.0f, row.top + 36.0f, row.right - 92.0f, row.bottom - 10.0f}, 11.0f,
+                       s.theme.fgTertiary);
+            const Rect subBtn = podcastShowSubRect(row);
+            r.fillRect(subBtn, show.subscribed ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 7.0f);
+            r.strokeRect(subBtn, show.subscribed ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
+            paintButtonLabel(r, show.subscribed ? L"Subbed" : L"+ Sub", subBtn, 10.5f,
+                             show.subscribed ? s.theme.accent : s.theme.fgSecondary, true);
+        }
+    }
+
+    const Rect epVp = podcastEpisodesViewport(s, content);
+    if (s.podcastEpisodes.empty()) {
+        r.fillRect(epVp, s.theme.bgRaised, 12.0f);
+        r.strokeRect(epVp, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        r.drawText(L"Select a podcast show to inspect or download episodes.",
+                   {epVp.left + 20.0f, epVp.top + 60.0f, epVp.right - 20.0f, epVp.top + 96.0f}, 13.0f,
+                   s.theme.fgTertiary, TextAlign::Center);
+    } else {
+        const VisibleRows range = visibleRows(s, ScrollSurface::Podcasts);
+        const float offset = s.scrolls[scrollIndex(ScrollSurface::Podcasts)].offset;
+        r.pushClip(epVp);
+        for (int i = range.first; i < range.first + range.count; ++i) {
+            const auto& ep = s.podcastEpisodes[static_cast<std::size_t>(i)];
+            const Rect row = podcastEpisodeRowRect(s, content, i, offset);
+            r.fillRect(row, s.theme.bgRaised, 11.0f);
+            r.strokeRect(row, s.expandedChaptersEpisodeId == ep.id ? s.theme.accent : s.theme.hairlineSubtle, 1.0f,
+                         11.0f);
+            r.drawText(ep.title, {row.left + 14.0f, row.top + 10.0f, row.right - 112.0f, row.top + 32.0f}, 13.5f,
+                       ep.completed ? s.theme.fgTertiary : s.theme.fgPrimary, TextAlign::Left, true);
+            std::wstring meta = ep.showName;
+            if (!ep.dateLabel.empty()) meta += (meta.empty() ? L"" : L"  \u2022  ") + ep.dateLabel;
+            if (!ep.durationLabel.empty()) meta += (meta.empty() ? L"" : L"  \u2022  ") + ep.durationLabel;
+            r.drawText(meta, {row.left + 14.0f, row.top + 33.0f, row.right - 256.0f, row.top + 52.0f}, 11.0f,
+                       s.theme.fgTertiary);
+
+            if (ep.durationMs > 0 && ep.progressMs > 0) {
+                const float ratio = std::clamp(
+                    static_cast<float>(ep.progressMs) / static_cast<float>(ep.durationMs), 0.0f, 1.0f);
+                const float barW = (std::max)(80.0f, row.right - 270.0f - (row.left + 14.0f));
+                r.fillRect({row.left + 14.0f, row.top + 62.0f, row.left + 14.0f + barW, row.top + 66.0f},
+                           s.theme.hairlineDefault, 2.0f);
+                r.fillRect({row.left + 14.0f, row.top + 62.0f, row.left + 14.0f + barW * ratio, row.top + 66.0f},
+                           s.theme.accent, 2.0f);
+            }
+
+            if (!ep.chapters.empty() || !ep.chaptersUrl.empty()) {
+                const Rect chBtn = podcastEpChaptersRect(row);
+                const bool expanded = s.expandedChaptersEpisodeId == ep.id;
+                r.fillRect(chBtn, expanded ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 7.0f);
+                r.strokeRect(chBtn, expanded ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
+                paintButtonLabel(r, expanded ? L"Hide ch." : L"Chapters", chBtn, 10.5f,
+                                 expanded ? s.theme.accent : s.theme.fgSecondary, true);
+            }
+            const Rect playBtn = podcastEpPlayRect(row);
+            r.fillRect(playBtn, s.theme.accent, 7.0f);
+            paintButtonLabel(r, ep.progressMs > 0 ? L"Resume" : L"Play", playBtn, 11.0f, s.theme.bgBase, true);
+
+            const Rect dlBtn = podcastEpDownloadRect(row);
+            r.fillRect(dlBtn, ep.downloaded ? s.theme.accent.withAlpha(0.14f) : s.theme.bgElevated, 7.0f);
+            r.strokeRect(dlBtn, ep.downloaded ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
+            paintButtonLabel(r, ep.downloaded ? L"Delete" : L"Download", dlBtn, 10.5f,
+                             ep.downloaded ? s.theme.accent : s.theme.fgSecondary, true);
+
+            const Rect plBtn = podcastEpPlayedRect(row);
+            r.fillRect(plBtn, ep.completed ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 7.0f);
+            r.strokeRect(plBtn, ep.completed ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
+            paintButtonLabel(r, ep.completed ? L"Played" : L"Mark done", plBtn, 10.5f,
+                             ep.completed ? s.theme.fgPrimary : s.theme.fgSecondary, true);
+        }
+        r.popClip();
+        paintScrollBar(r, s, ScrollSurface::Podcasts);
+    }
+
+    if (!s.expandedChaptersEpisodeId.empty()) {
+        const Rect chPanel = podcastChaptersPanelRect(content);
+        r.fillRect(chPanel, s.theme.bgRaised, 12.0f);
+        r.strokeRect(chPanel, s.theme.accent.withAlpha(0.45f), 1.0f, 12.0f);
+        r.drawText(L"Chapters (click to jump)",
+                   {chPanel.left + 12.0f, chPanel.top + 8.0f, chPanel.right - 12.0f, chPanel.top + 28.0f}, 12.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        for (const auto& ep : s.podcastEpisodes) {
+            if (ep.id != s.expandedChaptersEpisodeId) continue;
+            if (ep.chapters.empty()) {
+                r.drawText(L"No chapter timestamps found for this episode.",
+                           {chPanel.left + 12.0f, chPanel.top + 48.0f, chPanel.right - 12.0f, chPanel.bottom - 12.0f},
+                           11.5f, s.theme.fgTertiary);
+            } else {
+                const std::size_t maxCh = (std::min<std::size_t>)(4, ep.chapters.size());
+                for (std::size_t c = 0; c < maxCh; ++c) {
+                    const Rect cRow = podcastChapterRowRect(chPanel, c);
+                    r.fillRect(cRow, s.theme.bgElevated, 6.0f);
+                    r.drawText(formatPlaybackTime(ep.chapters[c].startMs),
+                               {cRow.left + 8.0f, cRow.top + 3.0f, cRow.left + 64.0f, cRow.bottom - 2.0f}, 11.0f,
+                               s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
+                    r.drawText(ep.chapters[c].title,
+                               {cRow.left + 72.0f, cRow.top + 3.0f, cRow.right - 8.0f, cRow.bottom - 2.0f}, 11.5f,
+                               s.theme.fgPrimary);
+                }
+            }
+            break;
+        }
+    }
+}
+
+void paintSocial(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"Social", {content.left, content.top, content.left + 260.0f, content.top + 34.0f}, 24.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Encrypted Listen Together sessions & Taste Blend mixes",
+               {content.left, content.top + 36.0f, content.right, content.top + 56.0f}, 12.0f, s.theme.fgSecondary);
+
+    const Rect leftPanel = socialLeftPanelRect(content);
+    r.fillRect(leftPanel, s.theme.bgRaised, 14.0f);
+    r.strokeRect(leftPanel, s.jamActive ? s.theme.accent.withAlpha(0.5f) : s.theme.hairlineSubtle, 1.0f, 14.0f);
+    r.drawText(L"Listen Together",
+               {leftPanel.left + 16.0f, leftPanel.top + 14.0f, leftPanel.right - 130.0f, leftPanel.top + 42.0f}, 16.5f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    const std::wstring jamBadge = s.jamActive
+                                      ? (s.jamConnected ? L"CONNECTED" : L"CONNECTING")
+                                      : L"IDLE";
+    r.drawText(jamBadge, {leftPanel.right - 126.0f, leftPanel.top + 18.0f, leftPanel.right - 16.0f, leftPanel.top + 38.0f},
+               10.5f, s.jamConnected ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right, true, false,
+               TextFont::Monospace);
+
+    if (!s.jamActive) {
+        const Rect hostBtn = jamStartHostBtnRect(leftPanel);
+        r.fillRect(hostBtn, s.theme.accent, 9.0f);
+        paintButtonLabel(r, L"Start Jam", hostBtn, 12.0f, s.theme.bgBase, true);
+
+        const Rect invBox = jamInviteInputRect(leftPanel);
+        r.fillRect(invBox, s.theme.bgSunken, 9.0f);
+        r.strokeRect(invBox, s.jamInviteFocused ? s.theme.accent : s.theme.hairlineDefault, 1.2f, 9.0f);
+        const std::wstring disp = s.jamInviteInput.empty() ? L"Paste omnitune://jam/... invite link" : s.jamInviteInput;
+        r.drawText(disp, {invBox.left + 10.0f, invBox.top + 9.0f, invBox.right - 10.0f, invBox.bottom - 8.0f}, 11.5f,
+                   s.jamInviteInput.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+
+        const Rect joinBtn = jamJoinBtnRect(leftPanel);
+        r.fillRect(joinBtn, s.theme.bgElevated, 9.0f);
+        r.strokeRect(joinBtn, s.theme.hairlineDefault, 1.0f, 9.0f);
+        paintButtonLabel(r, L"Join Jam", joinBtn, 11.5f, s.theme.fgPrimary, true);
+    } else {
+        const std::wstring roomLine = L"Room " + (s.jamRoomCode.empty() ? L"\u2014" : s.jamRoomCode) + L"  \u2022  " +
+                                      (s.jamIsHost ? L"Hosting" : L"Listening along");
+        r.drawText(roomLine, {leftPanel.left + 16.0f, leftPanel.top + 52.0f, leftPanel.right - 16.0f, leftPanel.top + 74.0f},
+                   13.0f, s.theme.fgPrimary, TextAlign::Left, true, false, TextFont::Monospace);
+        if (!s.jamInviteLink.empty()) {
+            r.drawText(s.jamInviteLink,
+                       {leftPanel.left + 16.0f, leftPanel.top + 78.0f, leftPanel.right - 16.0f, leftPanel.top + 102.0f},
+                       10.5f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
+        }
+        const Rect copyBtn = jamCopyInviteRect(leftPanel);
+        r.fillRect(copyBtn, s.theme.accent, 8.0f);
+        paintButtonLabel(r, L"Copy invite", copyBtn, 11.0f, s.theme.bgBase, true);
+
+        if (s.jamIsHost) {
+            const Rect rotBtn = jamRotateInviteRect(leftPanel);
+            r.fillRect(rotBtn, s.theme.bgElevated, 8.0f);
+            r.strokeRect(rotBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+            paintButtonLabel(r, L"New link", rotBtn, 11.0f, s.theme.fgSecondary, true);
+
+            const Rect ctrlBtn = jamGuestsControlRect(leftPanel);
+            r.fillRect(ctrlBtn, s.jamGuestsCanControl ? s.theme.accent.withAlpha(0.16f) : s.theme.bgElevated, 8.0f);
+            r.strokeRect(ctrlBtn, s.jamGuestsCanControl ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+            paintButtonLabel(r, s.jamGuestsCanControl ? L"Guests control: On" : L"Guests control: Off", ctrlBtn,
+                             11.0f, s.jamGuestsCanControl ? s.theme.fgPrimary : s.theme.fgSecondary, true);
+        }
+
+        const Rect leaveBtn = jamLeaveBtnRect(leftPanel);
+        r.fillRect(leaveBtn, s.theme.bgElevated, 8.0f);
+        r.strokeRect(leaveBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, L"Leave", leaveBtn, 11.0f, s.theme.fgSecondary, true);
+
+        const std::size_t maxM = (std::min<std::size_t>)(6, s.jamMembers.size());
+        for (std::size_t m = 0; m < maxM; ++m) {
+            const auto& mem = s.jamMembers[m];
+            const Rect row = jamMemberRowRect(leftPanel, static_cast<int>(m));
+            r.fillRect(row, s.theme.bgSunken, 8.0f);
+            std::wstring label = mem.name + (mem.host ? L"  [HOST]" : (mem.online ? L"" : L"  (away)"));
+            r.drawText(label, {row.left + 10.0f, row.top + 8.0f, row.right - 74.0f, row.bottom - 6.0f}, 12.0f,
+                       mem.online ? s.theme.fgPrimary : s.theme.fgTertiary);
+            if (s.jamIsHost && !mem.host) {
+                const Rect kBtn = jamMemberKickRect(row);
+                r.fillRect(kBtn, s.theme.bgElevated, 6.0f);
+                r.strokeRect(kBtn, s.theme.hairlineDefault, 1.0f, 6.0f);
+                paintButtonLabel(r, L"Kick", kBtn, 10.0f, s.theme.fgSecondary, true);
+            }
+        }
+    }
+    if (!s.jamSyncStatus.empty()) {
+        r.drawText(s.jamSyncStatus,
+                   {leftPanel.left + 16.0f, leftPanel.bottom - 34.0f, leftPanel.right - 16.0f, leftPanel.bottom - 12.0f},
+                   11.0f, s.theme.fgTertiary);
+    }
+
+    const Rect rightPanel = socialRightPanelRect(content);
+    r.fillRect(rightPanel, s.theme.bgRaised, 14.0f);
+    r.strokeRect(rightPanel, s.theme.hairlineSubtle, 1.0f, 14.0f);
+    r.drawText(L"Taste Blend",
+               {rightPanel.left + 16.0f, rightPanel.top + 14.0f, rightPanel.right - 16.0f, rightPanel.top + 42.0f}, 16.5f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+
+    const Rect bBox = blendInviteInputRect(rightPanel);
+    r.fillRect(bBox, s.theme.bgSunken, 9.0f);
+    r.strokeRect(bBox, s.blendInviteFocused ? s.theme.accent : s.theme.hairlineDefault, 1.2f, 9.0f);
+    const std::wstring bDisp = s.blendInviteInput.empty() ? L"Paste omnitune://blend/... invite" : s.blendInviteInput;
+    r.drawText(bDisp, {bBox.left + 10.0f, bBox.top + 9.0f, bBox.right - 10.0f, bBox.bottom - 8.0f}, 11.5f,
+               s.blendInviteInput.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+
+    const Rect createBtn = blendCreateBtnRect(rightPanel);
+    r.fillRect(createBtn, s.theme.accent, 9.0f);
+    paintButtonLabel(r, s.blendBusy ? L"..." : L"New Blend", createBtn, 11.5f, s.theme.bgBase, true);
+
+    const Rect bJoinBtn = blendJoinBtnRect(rightPanel);
+    r.fillRect(bJoinBtn, s.theme.bgElevated, 9.0f);
+    r.strokeRect(bJoinBtn, s.theme.hairlineDefault, 1.0f, 9.0f);
+    paintButtonLabel(r, L"Join Blend", bJoinBtn, 11.5f, s.theme.fgPrimary, true);
+
+    const auto* active = activeBlendRecord(s);
+    const std::size_t pillMax = (std::min<std::size_t>)(4, s.blendRecords.size());
+    for (std::size_t b = 0; b < pillMax; ++b) {
+        const Rect pill = blendRecordPillRect(rightPanel, b);
+        const bool sel = active && active->id == s.blendRecords[b].id;
+        r.fillRect(pill, sel ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 7.0f);
+        r.strokeRect(pill, sel ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
+        paintButtonLabel(r, s.blendRecords[b].membersLabel.empty() ? L"Blend" : s.blendRecords[b].membersLabel, pill,
+                         10.5f, sel ? s.theme.fgPrimary : s.theme.fgSecondary, sel);
+    }
+
+    if (active) {
+        const std::wstring matchText =
+            active->matchPercent >= 0
+                ? std::to_wstring(active->matchPercent) + L"% Taste Match  \u2022  " +
+                      std::to_wstring(active->sharedCount) + L" shared"
+                : L"Waiting for friend profile sync...";
+        r.drawText(matchText,
+                   {rightPanel.left + 16.0f, rightPanel.top + 148.0f, rightPanel.right - 256.0f, rightPanel.top + 172.0f},
+                   12.5f, active->matchPercent >= 0 ? s.theme.accent : s.theme.fgSecondary, TextAlign::Left, true);
+
+        const Rect playMixBtn = blendPlayMixBtnRect(rightPanel);
+        r.fillRect(playMixBtn, s.theme.accent, 8.0f);
+        paintButtonLabel(r, L"Play Mix", playMixBtn, 11.0f, s.theme.bgBase, true);
+
+        const Rect refBtn = blendRefreshBtnRect(rightPanel);
+        r.fillRect(refBtn, s.theme.bgElevated, 8.0f);
+        r.strokeRect(refBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, L"Refresh", refBtn, 11.0f, s.theme.fgSecondary, true);
+
+        const Rect lvBtn = blendLeaveBtnRect(rightPanel);
+        r.fillRect(lvBtn, s.theme.bgElevated, 8.0f);
+        r.strokeRect(lvBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, L"Leave", lvBtn, 11.0f, s.theme.fgSecondary, true);
+
+        const Rect vp = blendTracksViewport(rightPanel);
+        if (active->rows.empty()) {
+            r.drawText(L"Share your blend invite or click Refresh to compute the blended playlist.",
+                       {vp.left + 16.0f, vp.top + 40.0f, vp.right - 16.0f, vp.top + 80.0f}, 12.0f, s.theme.fgTertiary,
+                       TextAlign::Center);
+        } else {
+            const VisibleRows range = visibleRows(s, ScrollSurface::Social);
+            const float offset = s.scrolls[scrollIndex(ScrollSurface::Social)].offset;
+            r.pushClip(vp);
+            for (int i = range.first; i < range.first + range.count; ++i) {
+                const auto& rowData = active->rows[static_cast<std::size_t>(i)];
+                const Rect row = blendTrackRowRect(rightPanel, i, offset);
+                r.fillRect(row, s.theme.bgSunken, 9.0f);
+                r.drawText(rowData.title, {row.left + 12.0f, row.top + 7.0f, row.right - 88.0f, row.top + 27.0f}, 12.5f,
+                           s.theme.fgPrimary, TextAlign::Left, true);
+                std::wstring sub = rowData.artist;
+                if (!rowData.subtitle.empty()) sub += (sub.empty() ? L"" : L"  \u2022  ") + rowData.subtitle;
+                r.drawText(sub, {row.left + 12.0f, row.top + 28.0f, row.right - 88.0f, row.bottom - 5.0f}, 10.5f,
+                           s.theme.fgTertiary);
+                if (rowData.shared) {
+                    r.drawText(L"SHARED", {row.right - 82.0f, row.top + 16.0f, row.right - 10.0f, row.bottom - 10.0f},
+                               10.0f, s.theme.accent, TextAlign::Right, true, false, TextFont::Monospace);
+                }
+            }
+            r.popClip();
+            paintScrollBar(r, s, ScrollSurface::Social);
+        }
+    } else {
+        r.drawText(L"Create a Taste Blend and swap the encrypted invite link with a friend.",
+                   {rightPanel.left + 20.0f, rightPanel.top + 160.0f, rightPanel.right - 20.0f, rightPanel.top + 210.0f},
+                   12.5f, s.theme.fgTertiary, TextAlign::Center);
+    }
+}
+
+void paintCastPickerModal(ot::gfx::Renderer& r, const ShellState& s, float w, float h) {
+    r.fillRect({0.0f, 0.0f, w, h}, Color{0.0f, 0.0f, 0.0f, 0.58f}, 0.0f);
+    const Rect panel = castPickerPanelRect(s.windowWidth, s.windowHeight);
+    r.fillRect(panel, s.theme.bgOverlay, 14.0f);
+    r.strokeRect(panel, s.theme.hairlineDefault, 1.0f, 14.0f);
+
+    r.drawText(L"Cast to device", {panel.left + 20.0f, panel.top + 18.0f, panel.right - 210.0f, panel.top + 46.0f},
+               18.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect scanBtn = castPickerScanRect(panel);
+    r.fillRect(scanBtn, s.theme.bgElevated, 8.0f);
+    r.strokeRect(scanBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintButtonLabel(r, s.castDiscovering ? L"Scanning..." : L"Scan LAN", scanBtn, 11.0f, s.theme.fgPrimary, true);
+
+    const Rect closeBtn = castPickerCloseRect(panel);
+    r.fillRect(closeBtn, s.theme.accent, 8.0f);
+    paintButtonLabel(r, L"Close", closeBtn, 11.0f, s.theme.bgBase, true);
+
+    const std::wstring sub = s.castConnected
+                                 ? (L"Active: " + s.castActiveDeviceName + L" (" + s.castActiveKind + L")")
+                                 : (s.castDiscovering ? L"Searching Chromecast, Sonos, and DLNA speakers on your LAN..."
+                                                      : L"Pick a Chromecast, Sonos, or DLNA renderer");
+    r.drawText(sub, {panel.left + 20.0f, panel.top + 52.0f, panel.right - 20.0f, panel.top + 76.0f}, 11.5f,
+               s.theme.fgSecondary);
+
+    const std::size_t maxShow = (std::min<std::size_t>)(4, s.castDevices.size());
+    for (std::size_t i = 0; i < maxShow; ++i) {
+        const auto& dev = s.castDevices[i];
+        const Rect row = castPickerDeviceRowRect(panel, static_cast<int>(i));
+        r.fillRect(row, dev.active ? s.theme.accent.withAlpha(0.16f) : s.theme.bgRaised, 9.0f);
+        r.strokeRect(row, dev.active ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 9.0f);
+        r.drawText(dev.name, {row.left + 12.0f, row.top + 7.0f, row.right - 108.0f, row.top + 28.0f}, 13.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        const std::wstring meta = std::wstring(dev.kind.begin(), dev.kind.end()) + L"  \u2022  " + dev.address;
+        r.drawText(meta, {row.left + 12.0f, row.top + 30.0f, row.right - 108.0f, row.bottom - 6.0f}, 10.5f,
+                   s.theme.fgTertiary);
+        r.drawText(dev.active ? L"CONNECTED" : L"CONNECT",
+                   {row.right - 104.0f, row.top + 18.0f, row.right - 12.0f, row.bottom - 10.0f}, 10.0f,
+                   dev.active ? s.theme.accent : s.theme.fgSecondary, TextAlign::Right, true, false,
+                   TextFont::Monospace);
+    }
+    if (s.castDevices.empty() && !s.castDiscovering) {
+        r.drawText(L"No cast speakers discovered on local adapters yet.",
+                   {panel.left + 20.0f, panel.top + 170.0f, panel.right - 20.0f, panel.top + 204.0f}, 12.5f,
+                   s.theme.fgTertiary, TextAlign::Center);
+    }
+
+    if (s.castConnected) {
+        const Rect pp = castPickerPlayPauseRect(panel);
+        r.fillRect(pp, s.theme.accent, 8.0f);
+        paintButtonLabel(r, s.castPlaying ? L"Pause" : L"Play", pp, 11.5f, s.theme.bgBase, true);
+
+        const Rect vd = castPickerVolDownRect(panel);
+        r.fillRect(vd, s.theme.bgElevated, 8.0f);
+        r.strokeRect(vd, s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, L"Vol -", vd, 11.0f, s.theme.fgSecondary, true);
+
+        const Rect vu = castPickerVolUpRect(panel);
+        r.fillRect(vu, s.theme.bgElevated, 8.0f);
+        r.strokeRect(vu, s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, L"Vol +", vu, 11.0f, s.theme.fgSecondary, true);
+
+        const std::wstring volText = std::to_wstring(s.castVolumePercent) + L"%  " + s.castStateText;
+        r.drawText(volText, {vu.right + 10.0f, panel.bottom - 44.0f, panel.right - 128.0f, panel.bottom - 20.0f},
+                   11.0f, s.theme.fgSecondary, TextAlign::Left, false, false, TextFont::Monospace);
+
+        const Rect dc = castPickerDisconnectRect(panel);
+        r.fillRect(dc, s.theme.bgElevated, 8.0f);
+        r.strokeRect(dc, s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, L"Disconnect", dc, 11.0f, s.theme.fgPrimary, true);
+    }
 }
 
 void paintLyricsPickerModal(ot::gfx::Renderer& r, const ShellState& s, float w, float h) {
@@ -7443,6 +8457,8 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
         case Route::Equalizer: paintEqualizer(r, state, content); break;
         case Route::ThemeStudio: paintThemeStudio(r, state, content); break;
         case Route::SyncStudio: paintSyncStudio(r, state, content); break;
+        case Route::Podcasts: paintPodcasts(r, state, content); break;
+        case Route::Social: paintSocial(r, state, content); break;
     }
 
     paintPlayerBar(r, state);
@@ -7508,6 +8524,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
     }
     if (state.lyricsPickerOpen) paintLyricsPickerModal(r, state, w, h);
     if (state.remoteQrModalOpen) paintRemoteQrModal(r, state, w, h);
+    if (state.castPickerOpen) paintCastPickerModal(r, state, w, h);
     if (state.commandPaletteOpen) paintCommandPalette(r, state);
     paintToastHost(r, state);
     if (state.grainEnabled) r.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0.0f, 0.0f, w, h}, 0.04f);

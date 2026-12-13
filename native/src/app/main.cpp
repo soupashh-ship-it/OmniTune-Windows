@@ -1,6 +1,7 @@
 // OmniTune entry point. Phase 1 is a headless diagnostic host (console subsystem); Phase 2 turns the default path
 // into the Win32 window and keeps these flags scriptable.
 #include "app/RemoteController.h"
+#include "app/SocialPodcastController.h"
 #include "app/SpotifyLoginWindow.h"
 #include "audio/AudioCache.h"
 #include "audio/AutoEq.h"
@@ -1340,8 +1341,11 @@ int runApp(const LaunchOptions& options) {
     ot::audio::AutoEqCatalog* autoEqCatalog = nullptr;
     std::unique_ptr<ot::audio::AutoEqWorker> autoEqWorker;
     std::unique_ptr<ot::app::RemoteController> remoteController;
+    std::unique_ptr<ot::app::SocialPodcastController> socialPodcastController;
     if (!options.perf) {
         remoteController = std::make_unique<ot::app::RemoteController>(window.hwnd(), appPaths);
+        socialPodcastController = std::make_unique<ot::app::SocialPodcastController>(
+            window.hwnd(), appPaths, settings, history, likedTracks, queueStore);
     }
     if (options.screenshot.empty() && !options.perf) {
         downloadCache = std::make_unique<ot::audio::AudioCacheStore>(ot::core::AppPaths::get().audioCache);
@@ -1731,6 +1735,9 @@ int runApp(const LaunchOptions& options) {
             lastNotifiedTrackKey = trackKey;
         }
         if (remoteController) remoteController->publishPlayback(state, queueStore);
+        if (socialPodcastController && trackChanged && state.playbackActive) {
+            socialPodcastController->onLocalTrackStarted(state);
+        }
     };
 
     const auto advanceQueue = [&](int delta) -> bool {
@@ -1758,6 +1765,147 @@ int runApp(const LaunchOptions& options) {
             return true;
         }
         return false;
+    };
+
+    const auto makeSocialPlaybackActions = [&]() -> ot::app::SocialPlaybackActions {
+        ot::app::SocialPlaybackActions act;
+        act.playLocalFile = [&](const fs::path& file, std::string_view title, std::string_view artist,
+                                int64_t durationMs, int64_t startMs, std::string_view trackId) -> bool {
+            if (!playback) return false;
+            std::string playbackError;
+            playback->setEqualizer(makeEqSettings());
+            playback->setSpeech(makeSpeechSettings());
+            if (autoEqCatalog) playback->setDeviceEqProfiles(autoEqCatalog->engineProfiles());
+            const bool ok = playback->playFile(
+                file, std::string(title), std::string(artist), durationMs,
+                ot::core::toWide(settings.text("outputDeviceId")), settings.exclusiveAudio(),
+                settings.volume(), &playbackError);
+            state.playbackError = ot::core::toWide(playbackError);
+            if (ok && !trackId.empty()) {
+                state.currentTrackPath = ot::core::toUtf8(file.wstring());
+                state.currentTrackId = std::string(trackId);
+            }
+            if (ok && startMs > 0) playback->seekMs(startMs);
+            refreshPlaybackState(state, *playback, likedTracks);
+            syncShellIntegrations(true);
+            return ok;
+        };
+        act.pauseLocal = [&] {
+            if (playback) {
+                playback->pause();
+                refreshPlaybackState(state, *playback, likedTracks);
+            }
+        };
+        act.toggleLocal = [&] {
+            if (playback && state.playbackActive) {
+                playback->toggle();
+                refreshPlaybackState(state, *playback, likedTracks);
+            }
+        };
+        act.seekLocal = [&](int64_t ms) {
+            if (playback && state.playbackActive) {
+                playback->seekMs(ms);
+                refreshPlaybackState(state, *playback, likedTracks);
+            }
+        };
+        act.advanceQueue = [&] { advanceQueue(1); };
+        act.enqueueTrack = [&](const ot::catalog::Track& t) {
+            ot::core::QueueItem qi;
+            qi.id = t.id;
+            qi.videoId = t.videoId;
+            qi.name = t.name;
+            qi.artist = t.artistLine();
+            qi.album = t.album.name;
+            qi.localPath = t.localPath;
+            qi.coverUrl = t.album.images.empty() ? std::string{} : t.album.images.front().url;
+            qi.durationMs = t.durationMs;
+            queueStore.enqueue(std::move(qi));
+            queueStore.save(appPaths.queues);
+            syncQueueUi(state, queueStore);
+            return true;
+        };
+        act.applyJamRemoteState = [&](const ot::catalog::Track* current,
+                                      const std::vector<ot::catalog::Track>& queue, int64_t posMs,
+                                      bool playing) -> bool {
+            auto& q = queueStore.activeQueue();
+            q.items.clear();
+            q.order.clear();
+            auto pushTrack = [&](const ot::catalog::Track& t) {
+                ot::core::QueueItem qi;
+                qi.id = t.id;
+                qi.videoId = t.videoId;
+                qi.name = t.name;
+                qi.artist = t.artistLine();
+                qi.album = t.album.name;
+                qi.localPath = t.localPath;
+                qi.coverUrl = t.album.images.empty() ? std::string{} : t.album.images.front().url;
+                qi.durationMs = t.durationMs;
+                q.items.push_back(std::move(qi));
+                q.order.push_back(static_cast<int>(q.items.size()) - 1);
+            };
+            if (current) pushTrack(*current);
+            for (const auto& t : queue) pushTrack(t);
+            q.currentOrderIndex = current ? 0 : -1;
+            queueStore.save(appPaths.queues);
+            syncQueueUi(state, queueStore);
+            if (current && current->isLocallyPlayable() && playback) {
+                if (state.currentTrackPath != current->localPath) {
+                    std::string err;
+                    playback->playFile(fs::path(ot::core::toWide(current->localPath)), current->name,
+                                       current->artistLine(), current->durationMs,
+                                       ot::core::toWide(settings.text("outputDeviceId")),
+                                       settings.exclusiveAudio(), settings.volume(), &err);
+                }
+                if (posMs > 0) playback->seekMs(posMs);
+                const auto snap = playback->snapshot();
+                if (snap.active && snap.playing != playing) playback->toggle();
+                refreshPlaybackState(state, *playback, likedTracks);
+            } else if (!playing && playback && state.playbackPlaying) {
+                playback->pause();
+                refreshPlaybackState(state, *playback, likedTracks);
+            }
+            syncShellIntegrations(false);
+            return true;
+        };
+        act.replaceQueueAndPlayFirst = [&](std::vector<ot::catalog::Track> tracks) -> bool {
+            if (tracks.empty()) return false;
+            auto& q = queueStore.activeQueue();
+            q.items.clear();
+            q.order.clear();
+            for (std::size_t i = 0; i < tracks.size(); ++i) {
+                const auto& t = tracks[i];
+                ot::core::QueueItem qi;
+                qi.id = t.id;
+                qi.videoId = t.videoId;
+                qi.name = t.name;
+                qi.artist = t.artistLine();
+                qi.album = t.album.name;
+                qi.localPath = t.localPath;
+                qi.coverUrl = t.album.images.empty() ? std::string{} : t.album.images.front().url;
+                qi.durationMs = t.durationMs;
+                q.items.push_back(std::move(qi));
+                q.order.push_back(static_cast<int>(i));
+            }
+            q.currentOrderIndex = 0;
+            queueStore.save(appPaths.queues);
+            syncQueueUi(state, queueStore);
+            const auto& first = q.items.front();
+            if (first.isLocallyPlayable() && playback) {
+                std::string err;
+                playback->playFile(fs::path(ot::core::toWide(first.localPath)), first.name, first.artist,
+                                   first.durationMs, ot::core::toWide(settings.text("outputDeviceId")),
+                                   settings.exclusiveAudio(), settings.volume(), &err);
+                refreshPlaybackState(state, *playback, likedTracks);
+                syncShellIntegrations(true);
+            } else {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                  L"Blend mix loaded into Queue (" + std::to_wstring(q.items.size()) +
+                                      L" tracks).",
+                                  ot::core::nowUnixMs());
+            }
+            return true;
+        };
+        return act;
     };
 
     const auto restoreMainWindow = [&] {
@@ -2844,6 +2992,16 @@ int runApp(const LaunchOptions& options) {
             }
             return true;
         }
+        if (socialPodcastController &&
+            (message == ot::app::SocialPodcastController::kCastMessage ||
+             message == ot::app::SocialPodcastController::kSocialMessage ||
+             message == ot::app::SocialPodcastController::kPodcastMessage)) {
+            socialPodcastController->handleWindowMessage(message, wparam, lparam, state, makeSocialPlaybackActions());
+            if (remoteController) remoteController->publishPlayback(state, queueStore);
+            syncShellIntegrations(false);
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return true;
+        }
         if (message == WM_TIMER && wparam == kVideoRefreshTimer) {
             pumpVideoFrame();
             if (state.route == ot::ui::Route::NowPlaying) ::InvalidateRect(window.hwnd(), nullptr, FALSE);
@@ -3073,6 +3231,7 @@ int runApp(const LaunchOptions& options) {
             changed = refreshDownloadRows(state, *downloadQueue) || changed;
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch, contentFilter) || changed;
             if (playback) changed = refreshPlaybackState(state, *playback, likedTracks) || changed;
+            if (socialPodcastController) socialPodcastController->syncPeriodic(state, nowMs, state.currentTrackId);
             syncRichLyricsForTrack();
             syncShellIntegrations(false);
             if (miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
@@ -3085,11 +3244,14 @@ int runApp(const LaunchOptions& options) {
 
         const bool proxyTextFocused = state.route == ot::ui::Route::Settings &&
             (state.proxyHostFocused || state.proxyPortFocused || state.proxyUserFocused || state.proxyPasswordFocused);
+        const bool socialTextFocused =
+            (state.route == ot::ui::Route::Podcasts && state.podcastQueryFocused) ||
+            (state.route == ot::ui::Route::Social && (state.jamInviteFocused || state.blendInviteFocused));
         if (message == WM_KEYDOWN && wparam == 'V' && (::GetKeyState(VK_CONTROL) & 0x8000) &&
             (state.commandPaletteOpen ||
              (state.route == ot::ui::Route::Downloads && state.youtubeUrlFocused) ||
              (state.route == ot::ui::Route::Search && state.searchFocused) ||
-             proxyTextFocused)) {
+             proxyTextFocused || socialTextFocused)) {
             const std::wstring pasted = readClipboardText(window.hwnd());
             if (!pasted.empty()) {
                 if (state.commandPaletteOpen) {
@@ -3125,6 +3287,12 @@ int runApp(const LaunchOptions& options) {
                     state.youtubeUrl = pasted;
                     if (state.youtubeUrl.size() > 2048) state.youtubeUrl.resize(2048);
                     state.downloadInputError.clear();
+                } else if (state.route == ot::ui::Route::Podcasts && state.podcastQueryFocused) {
+                    state.podcastQuery = pasted.substr(0, 512);
+                } else if (state.route == ot::ui::Route::Social && state.jamInviteFocused) {
+                    state.jamInviteInput = trimWide(pasted).substr(0, 2048);
+                } else if (state.route == ot::ui::Route::Social && state.blendInviteFocused) {
+                    state.blendInviteInput = trimWide(pasted).substr(0, 2048);
                 } else {
                     state.query = pasted.substr(0, 256);
                     state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)] = {};
@@ -3417,10 +3585,15 @@ int runApp(const LaunchOptions& options) {
             state.requestPlaybackDurationMs = 0;
             handled = true;
         }
-        if (playback && state.requestTogglePlayback) {
-            state.requestTogglePlayback = false;
-            playback->toggle();
-            handled = refreshPlaybackState(state, *playback, likedTracks) || handled;
+        if (state.requestTogglePlayback) {
+            if (socialPodcastController && socialPodcastController->isCastConnected()) {
+                state.requestTogglePlayback = false;
+                state.requestCastTogglePause = true;
+            } else if (playback) {
+                state.requestTogglePlayback = false;
+                playback->toggle();
+                handled = refreshPlaybackState(state, *playback, likedTracks) || handled;
+            }
         }
         if (playback && state.requestStopPlayback) {
             state.requestStopPlayback = false;
@@ -3462,10 +3635,15 @@ int runApp(const LaunchOptions& options) {
             }
             handled = true;
         }
-        if (playback && state.requestSeekMs >= 0) {
-            playback->seekMs(state.requestSeekMs);
-            state.requestSeekMs = -1;
-            handled = refreshPlaybackState(state, *playback, likedTracks) || handled;
+        if (state.requestSeekMs >= 0) {
+            if (socialPodcastController && socialPodcastController->isCastConnected()) {
+                state.requestCastSeekMs = state.requestSeekMs;
+                state.requestSeekMs = -1;
+            } else if (playback) {
+                playback->seekMs(state.requestSeekMs);
+                state.requestSeekMs = -1;
+                handled = refreshPlaybackState(state, *playback, likedTracks) || handled;
+            }
         }
         if (state.requestCreatePlaylist) {
             state.requestCreatePlaylist = false;
@@ -3744,6 +3922,7 @@ int runApp(const LaunchOptions& options) {
             if (chooseDownloadsDirectory(window.hwnd(), selectedDirectory)) {
                 state.downloadsDirectory = selectedDirectory.wstring();
                 settings.set("downloadsDir", ot::core::toUtf8(state.downloadsDirectory));
+                if (socialPodcastController) socialPodcastController->updateDownloadsDirectory(selectedDirectory);
             }
             handled = true;
         }
@@ -4131,6 +4310,9 @@ int runApp(const LaunchOptions& options) {
             state.supportCardHiddenAt = nowSec;
             settings.set("supportCardHiddenAt", nowSec);
             settings.save();
+            handled = true;
+        }
+        if (socialPodcastController && socialPodcastController->drainRequests(state, makeSocialPlaybackActions())) {
             handled = true;
         }
         if (state.requestTrackColumnsChange) {
@@ -4634,6 +4816,10 @@ int runApp(const LaunchOptions& options) {
         remoteController->applySettings(state, options.screenshot.empty() && !options.perf);
         if (options.openCard == "remote-qr") state.remoteQrModalOpen = true;
     }
+    if (socialPodcastController) {
+        socialPodcastController->initialize(state, options.screenshot.empty() && !options.perf);
+        if (options.openCard == "cast") state.castPickerOpen = true;
+    }
     if (!options.screenshot.empty()) {
         const fs::path file = options.screenshot / (std::string(ot::ui::routeName(state.route)) + ".png");
         const bool ok = window.paintOnce(true, file);
@@ -4660,6 +4846,7 @@ int runApp(const LaunchOptions& options) {
     }
 
     const int exitCode = window.run();
+    if (socialPodcastController) socialPodcastController->stop();
     if (remoteController) remoteController->stop();
     lyricsShuttingDown->store(true, std::memory_order_relaxed);
     if (videoResolveCancel) videoResolveCancel->store(true, std::memory_order_relaxed);

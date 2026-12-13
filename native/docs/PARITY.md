@@ -6,12 +6,14 @@ Everything the native build must reproduce is specified here or in the machine-r
 
 ## Current snapshot (2026-12-13)
 
-The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is **Checkpoint 3F**
-(Multi-provider lyrics, Genius/LRCLIB lyric search, karaoke word-sweep UI, fullscreen overlay, romanization cache,
-and Sync Studio enhancements): Release build succeeded, full CTest **49/49 PASS** (36.91 s), isolated `--test-stream`
-exit 0, binary parity **84/84 PASS**, and three `--perf` runs measured HWND **78.4–80.3 ms**, working set
-**51.9–52.1 MB**, private bytes **46.2–46.9 MB**, and EXE **7.58 MB**. All scored runs met the 250 ms / 95 MB / 25 MB
-limits. This is a verified checkpoint, not a claim of full v0.2.1 feature parity or release readiness.
+The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is **Checkpoint 3H**
+(Chromecast/DLNA/Sonos casting with local playback handoff, E2E Listen Together rooms & Taste Blend mixes via
+`ot_social`, and Podcasts directory/charts/RSS/chapters/downloads/metered-guard/OPML via `ot_podcasts` + `Podcasts`,
+`Social`, and `Cast` desktop UI): Release build succeeded, full CTest **52/52 PASS**, isolated `--test-stream` exit 0,
+binary parity **84/84 PASS**, and three `--perf` runs measured HWND **73.3–86.3 ms**, working set **52.2–52.6 MB**,
+private bytes **46.1–46.9 MB**, and EXE **8.56 MB** (with `podcasts.png`, `social.png`, and Cast modal `home.png`
+visually inspected). All scored runs met the 250 ms / 95 MB / 25 MB limits. This is a verified checkpoint, not a
+claim of full v0.2.1 feature parity or release readiness.
 
 `native/docs/GEMINI_HANDOFF_PROMPT.md` is the copy-ready continuation prompt and phase-by-phase work inventory.
 Read it together with this behavioral ledger, `native/parity/cli.json`, `native/parity/test-map.json`, the v0.2.1
@@ -1517,6 +1519,58 @@ Checkpoint 3G gate: Release build succeeded; full CTest **50/50 PASS** (36.81 s,
 **84/84 PASS**; three `--perf` runs measured HWND **76.4–78.2 ms**, working set **52.0–52.5 MB**, private bytes
 **46.1–46.9 MB**, and EXE **7.91 MB** (all within 250 ms / 95 MB / 25 MB budgets); inspected `remote-server.png` and
 `remote-qr.png`.
+
+### Checkpoint 3H — Casting (`ot_cast`), Listen Together & Taste Blend (`ot_social`), Podcasts (`ot_podcasts`) & Desktop UI
+
+- **Casting (`native/src/cast/`, `CastProtocol`, `CastDiscovery`, `CastMediaServer`, `CastRenderer`)**:
+  - Multi-NIC SSDP (`upnp:rootdevice` / `MediaRenderer` / `ZonePlayer`) and mDNS (`_googlecast._tcp.local` DNS
+    compression) discovery + `lanHttpRequest` UPnP XML & SOAP transport.
+  - `CastMediaServer`: token-gated WinSock HTTP/1.1 `206 Partial Content` range server on ports `49100..49139`
+    serving local audio files, MF 16-bit WAV transcode fallback for DLNA/Sonos, DLNA streaming headers, and
+    SSRF-guarded proxy relay.
+  - `CastingService`: Chromecast CASTV2 over Schannel TLS (`CastTlsSocket`, port `8009`, `CC1AD845` Default Media
+    Receiver, 5s PING/PONG heartbeat) plus DLNA/Sonos UPnP AVTransport/RenderingControl SOAP state machine, playback
+    handoff (pausing local WASAPI playback on connect, auto-casting on track changes, routing PlayerBar toggle/seek
+    when connected), and `castDevice*` persistence in `settings.json`.
+- **Listen Together & Taste Blend (`native/src/social/`, `EnvelopeCrypto`, `MqttLite`, `ListenTogether`, `BlendService`)**:
+  - `EnvelopeCrypto`: BCrypt AES-256-GCM sealing/opening (`J\x01||nonce[12]||ct||tag[16]` for Jam and `nonce||tag||ct`
+    for Blend) with topic AAD authentication and CSPRNG invite keys.
+  - `MqttLite` + `ListenTogetherService`: MQTT 3.1.1 over WinSock TCP with LWT, RETAIN publish, 64-bit sliding
+    anti-replay window, ping/pong clock drift tracking, `omnitune://` & `shadetube://` invite links, member list with
+    kick/ban and link rotation, guest-control toggle, and 10-minute DPAPI resume persistence (`jam-host.dat`,
+    `jam-guest.dat`, `jam.json`).
+  - `BlendService`: DPAPI `blends.dat` persistence, 180-day window / 60-day half-life taste extraction from
+    `HistoryStore` + `LikedTracksStore` fallback, FNV-1a song/artist keys, 70/30 cubic-curved match %, 50-row
+    shared-first interleaved mix builder, MQTT encrypted profile sync, and `Play Mix` queue loading.
+- **Podcasts (`native/src/podcasts/`, `PodcastService`)**:
+  - Apple iTunes Search & Top Charts integration, `xmllite` RSS/iTunes/Podlove Simple Chapters/Podcasting 2.0 XML
+    parser with 30-minute disk cache (`podcastCache`), JSON external chapter fetching, episode downloader to
+    `<downloadsRoot>/Podcasts/<Show>/` with Win32 `INetworkCostManager` metered-network guard (`syncOnMetered`),
+    OPML 2.0 import/export via Win32 file dialogs, episode progress resumption, and `SavedTimeMs` tracking when
+    `podcastTrimSilence` accelerates speech playback.
+- **Desktop UI & App Wiring (`Shell.{h,cpp}`, `SocialPodcastController.{h,cpp}`, `main.cpp`)**:
+  - Added `Cast`/`Casting` button on PlayerBar + centered `Cast to device` modal (`Scan LAN`, device selection,
+    Play/Pause, Vol-/+, Disconnect, `--open-card cast`), `Podcasts` sidebar route (`Subscriptions`/`Discover`/`Downloaded`,
+    OPML buttons, RSS/directory search, Top Charts, show list + subscribe, spring-scrolling episode cards, expandable
+    clickable chapter jump panel), and `Social` sidebar route (`Listen Together` host/join/invite/members/kick +
+    `Taste Blend` create/join/pills/match%/`Play Mix`/`Refresh`/`Leave`/spring-scrolling mix list).
+  - Updated `ShellState` keyboard focus order (`+2` sidebar routes -> `Podcasts` and `Social`) and wired Ctrl+V
+    paste into Podcasts query and Social invite inputs.
+- **Verification & honest limits**: `cast_test` verifies SSDP/UPnP/DIDL/mDNS/CASTV2 codecs, live `127.0.0.1` loopback
+  `CastMediaServer` `HEAD`/`206` ranges & 404 rejection, and mock-SOAP DLNA `CastingService` transport state;
+  `social_test` verifies BCrypt AES-256-GCM envelopes + tamper rejection, replay window, live `127.0.0.1` loopback
+  WinSock MQTT 3.1.1 broker Listen Together host/guest state sync + DPAPI reload, and Blend match/mix + loopback sync;
+  `podcasts_test` verifies RSS/Podlove/Podcasting 2.0 XML via `xmllite`, 30m cache, external JSON chapters, mocked
+  Apple directory/charts, OPML 2.0 round-trip, `SavedTimeMs`, and `INetworkCostManager`; `ui_shell_test` covers
+  Cast modal, Podcasts route/chapters/OPML, Social Jam/Blend & spring scroll, and shifted sidebar Tab navigation. No
+  physical Chromecast/Sonos/DLNA hardware on a LAN, live public MQTT broker, or live Apple/RSS endpoints were contacted
+  by automated tests. Live `--screenshot` images (`podcasts.png`, `social.png`, and Cast modal `home.png`) were
+  visually inspected.
+
+Checkpoint 3H gate: Release build succeeded; full CTest **52/52 PASS** (`cast_test`, `social_test`, extended
+`podcasts_test` & `ui_shell_test` included); isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf`
+runs measured HWND **73.3–86.3 ms**, working set **52.2–52.6 MB**, private bytes **46.1–46.9 MB**, and EXE **8.56 MB**
+(all within 250 ms / 95 MB / 25 MB budgets); inspected `podcasts.png`, `social.png`, and Cast modal `home.png`.
 
 ### Slice 2 Library grid/list checkpoint
 

@@ -21,7 +21,21 @@
 
 namespace ot::ui {
 
-enum class Route { Home, Search, Library, LikedSongs, Playlists, Downloads, Settings, NowPlaying, Equalizer, ThemeStudio, SyncStudio };
+enum class Route {
+    Home,
+    Search,
+    Library,
+    LikedSongs,
+    Playlists,
+    Downloads,
+    Settings,
+    NowPlaying,
+    Equalizer,
+    ThemeStudio,
+    SyncStudio,
+    Podcasts,
+    Social
+};
 
 struct DownloadRowState {
     uint64_t id = 0;
@@ -216,7 +230,20 @@ struct ToastState {
     int64_t expiresAtMs = 0;
 };
 
-enum class ScrollSurface : std::size_t { Search, Library, LikedSongs, Playlists, PlaylistTracks, Downloads, Settings, Home, Queue, Count };
+enum class ScrollSurface : std::size_t {
+    Search,
+    Library,
+    LikedSongs,
+    Playlists,
+    PlaylistTracks,
+    Downloads,
+    Settings,
+    Home,
+    Queue,
+    Podcasts,
+    Social,
+    Count
+};
 
 struct ScrollState {
     float offset = 0.0f;
@@ -585,6 +612,150 @@ struct ShellState {
     std::vector<RemotePairedDeviceState> remotePairedDevices;
     bool requestRemoteRotateSecret = false;
     std::string requestRemoteRevokeDeviceId;
+
+    // ---- Cast (Chromecast / DLNA / Sonos) UI ----
+    struct CastDeviceUiState {
+        std::string id;
+        std::wstring name;
+        std::wstring address;
+        std::string kind;
+        int look = 0;   // 0=Tv, 1=Speaker, 2=Group
+        bool active = false;
+        friend bool operator==(const CastDeviceUiState&, const CastDeviceUiState&) = default;
+    };
+    bool castPickerOpen = false;
+    bool castDiscovering = false;
+    bool castConnected = false;
+    std::string castActiveDeviceId;
+    std::wstring castActiveDeviceName;
+    std::wstring castActiveKind;
+    std::wstring castStateText;
+    bool castPlaying = false;
+    int64_t castPositionMs = 0;
+    int64_t castDurationMs = 0;
+    int castVolumePercent = 70;
+    std::vector<CastDeviceUiState> castDevices;
+    bool requestCastDiscover = false;
+    std::string requestCastConnectId;
+    bool requestCastTogglePause = false;
+    bool requestCastDisconnect = false;
+    int requestCastVolumeDelta = 0;
+    int64_t requestCastSeekMs = -1;
+
+    // ---- Podcasts UI ----
+    struct PodcastChapterUiState {
+        std::wstring title;
+        int64_t startMs = 0;
+        int64_t endMs = 0;
+        friend bool operator==(const PodcastChapterUiState&, const PodcastChapterUiState&) = default;
+    };
+    struct PodcastEpisodeUiState {
+        std::string id;
+        std::string showId;
+        std::wstring showName;
+        std::wstring title;
+        std::wstring dateLabel;
+        std::wstring durationLabel;
+        int64_t durationMs = 0;
+        int64_t progressMs = 0;
+        bool completed = false;
+        bool downloaded = false;
+        std::wstring audioUrl;
+        std::wstring localPath;
+        std::wstring chaptersUrl;
+        std::vector<PodcastChapterUiState> chapters;
+        friend bool operator==(const PodcastEpisodeUiState&, const PodcastEpisodeUiState&) = default;
+    };
+    struct PodcastShowUiState {
+        std::string feedUrl;
+        std::wstring name;
+        std::wstring publisher;
+        std::wstring description;
+        std::wstring imageUrl;
+        bool subscribed = false;
+        int64_t savedTimeMs = 0;
+        std::vector<PodcastEpisodeUiState> episodes;
+        friend bool operator==(const PodcastShowUiState&, const PodcastShowUiState&) = default;
+    };
+    int podcastTab = 0;   // 0=Subscriptions/Recent, 1=Discover, 2=Downloaded
+    std::wstring podcastQuery;
+    bool podcastQueryFocused = false;
+    bool podcastLoading = false;
+    std::wstring podcastStatus;
+    std::string selectedPodcastFeedUrl;
+    bool podcastMeteredConnection = false;
+    std::vector<PodcastShowUiState> podcastShows;
+    std::vector<PodcastShowUiState> podcastDiscoverShows;
+    std::vector<PodcastEpisodeUiState> podcastEpisodes;
+    std::string expandedChaptersEpisodeId;
+    bool requestPodcastSearch = false;
+    bool requestPodcastCharts = false;
+    std::string requestPodcastOpenFeedUrl;
+    std::string requestPodcastToggleSubscribeUrl;
+    std::string requestPodcastPlayEpisodeId;
+    int64_t requestPodcastPlayStartMs = 0;
+    std::string requestPodcastDownloadEpisodeId;
+    std::string requestPodcastDeleteDownloadEpisodeId;
+    std::string requestPodcastTogglePlayedEpisodeId;
+    std::string requestPodcastLoadChaptersEpisodeId;
+    bool requestPodcastImportOpml = false;
+    bool requestPodcastExportOpml = false;
+
+    // ---- Social (Listen Together & Taste Blend) UI ----
+    struct JamMemberUiState {
+        std::string deviceId;
+        std::wstring name;
+        bool online = true;
+        bool host = false;
+        friend bool operator==(const JamMemberUiState&, const JamMemberUiState&) = default;
+    };
+    struct BlendMixTrackUiState {
+        std::string id;
+        std::wstring title;
+        std::wstring artist;
+        std::wstring subtitle;
+        bool shared = false;
+        int64_t durationMs = 0;
+        friend bool operator==(const BlendMixTrackUiState&, const BlendMixTrackUiState&) = default;
+    };
+    struct BlendRecordUiState {
+        std::string id;
+        std::wstring link;
+        std::wstring membersLabel;
+        int matchPercent = -1;
+        int sharedCount = 0;
+        std::vector<BlendMixTrackUiState> rows;
+        friend bool operator==(const BlendRecordUiState&, const BlendRecordUiState&) = default;
+    };
+    std::wstring jamInviteInput;
+    bool jamInviteFocused = false;
+    bool jamActive = false;
+    bool jamIsHost = false;
+    bool jamConnected = false;
+    std::wstring jamRoomCode;
+    std::wstring jamInviteLink;
+    std::wstring jamBroker;
+    std::wstring jamSyncStatus;
+    bool jamGuestsCanControl = true;
+    std::vector<JamMemberUiState> jamMembers;
+    bool requestJamStartHost = false;
+    bool requestJamJoin = false;
+    bool requestJamLeave = false;
+    bool requestJamCopyInvite = false;
+    bool requestJamRotateInvite = false;
+    bool requestJamToggleGuestsControl = false;
+    std::string requestJamKickMemberId;
+
+    std::wstring blendInviteInput;
+    bool blendInviteFocused = false;
+    bool blendBusy = false;
+    std::vector<BlendRecordUiState> blendRecords;
+    std::string selectedBlendId;
+    bool requestBlendCreate = false;
+    bool requestBlendJoin = false;
+    std::string requestBlendRefreshId;
+    std::string requestBlendLeaveId;
+    std::string requestBlendPlayId;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };

@@ -1,0 +1,222 @@
+#include "social/EnvelopeCrypto.h"
+
+#include <windows.h>
+#include <bcrypt.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace ot::social {
+
+namespace {
+
+bool gcmOp(bool encrypt, const uint8_t key[32], const uint8_t nonce[12], const uint8_t* aad, std::size_t aadLen,
+           const uint8_t* in, std::size_t inLen, uint8_t* out, uint8_t tag[16]) {
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    if (!BCRYPT_SUCCESS(::BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_AES_ALGORITHM, nullptr, 0))) return false;
+    struct AlgGuard {
+        BCRYPT_ALG_HANDLE h;
+        ~AlgGuard() { if (h) ::BCryptCloseAlgorithmProvider(h, 0); }
+    } algGuard{hAlg};
+
+    if (!BCRYPT_SUCCESS(::BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE,
+                                            reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(BCRYPT_CHAIN_MODE_GCM)),
+                                            sizeof(BCRYPT_CHAIN_MODE_GCM), 0))) {
+        return false;
+    }
+
+    BCRYPT_KEY_HANDLE hKey = nullptr;
+    if (!BCRYPT_SUCCESS(::BCryptGenerateSymmetricKey(hAlg, &hKey, nullptr, 0, const_cast<PUCHAR>(key), 32, 0))) {
+        return false;
+    }
+    struct KeyGuard {
+        BCRYPT_KEY_HANDLE h;
+        ~KeyGuard() { if (h) ::BCryptDestroyKey(h); }
+    } keyGuard{hKey};
+
+    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
+    BCRYPT_INIT_AUTH_MODE_INFO(info);
+    info.pbNonce = const_cast<PUCHAR>(nonce);
+    info.cbNonce = 12;
+    info.pbAuthData = const_cast<PUCHAR>(aad);
+    info.cbAuthData = static_cast<ULONG>(aadLen);
+    info.pbTag = tag;
+    info.cbTag = 16;
+
+    ULONG resultLen = 0;
+    uint8_t dummy = 0;
+    PUCHAR inPtr = inLen > 0 ? const_cast<PUCHAR>(in) : &dummy;
+    PUCHAR outPtr = inLen > 0 ? out : &dummy;
+    const NTSTATUS st = encrypt
+                            ? ::BCryptEncrypt(hKey, inPtr, static_cast<ULONG>(inLen), &info, nullptr, 0, outPtr,
+                                              static_cast<ULONG>(inLen), &resultLen, 0)
+                            : ::BCryptDecrypt(hKey, inPtr, static_cast<ULONG>(inLen), &info, nullptr, 0, outPtr,
+                                              static_cast<ULONG>(inLen), &resultLen, 0);
+    return BCRYPT_SUCCESS(st) && resultLen == inLen;
+}
+
+} // namespace
+
+std::vector<uint8_t> randomBytes(std::size_t n) {
+    std::vector<uint8_t> out(n);
+    if (n > 0) {
+        (void)::BCryptGenRandom(nullptr, out.data(), static_cast<ULONG>(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    }
+    return out;
+}
+
+std::vector<uint8_t> sha256Bytes(const uint8_t* data, std::size_t size) {
+    std::vector<uint8_t> out(32);
+    uint8_t dummy = 0;
+    (void)::BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+                       size > 0 ? const_cast<PUCHAR>(data) : &dummy, static_cast<ULONG>(size), out.data(), 32);
+    return out;
+}
+
+std::vector<uint8_t> sha256Bytes(std::string_view text) {
+    return sha256Bytes(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+}
+
+std::string hexLower(const uint8_t* data, std::size_t size) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(size * 2);
+    for (std::size_t i = 0; i < size; ++i) {
+        out.push_back(kHex[data[i] >> 4]);
+        out.push_back(kHex[data[i] & 0xF]);
+    }
+    return out;
+}
+
+std::string base64UrlEncode(const uint8_t* data, std::size_t size) {
+    static constexpr char kAlpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string out;
+    out.reserve((size * 4 + 2) / 3);
+    std::size_t i = 0;
+    while (i + 3 <= size) {
+        const uint32_t v = (uint32_t{data[i]} << 16) | (uint32_t{data[i + 1]} << 8) | uint32_t{data[i + 2]};
+        out.push_back(kAlpha[(v >> 18) & 63]);
+        out.push_back(kAlpha[(v >> 12) & 63]);
+        out.push_back(kAlpha[(v >> 6) & 63]);
+        out.push_back(kAlpha[v & 63]);
+        i += 3;
+    }
+    if (size - i == 1) {
+        const uint32_t v = uint32_t{data[i]} << 16;
+        out.push_back(kAlpha[(v >> 18) & 63]);
+        out.push_back(kAlpha[(v >> 12) & 63]);
+    } else if (size - i == 2) {
+        const uint32_t v = (uint32_t{data[i]} << 16) | (uint32_t{data[i + 1]} << 8);
+        out.push_back(kAlpha[(v >> 18) & 63]);
+        out.push_back(kAlpha[(v >> 12) & 63]);
+        out.push_back(kAlpha[(v >> 6) & 63]);
+    }
+    return out;
+}
+
+std::optional<std::vector<uint8_t>> base64UrlDecode(std::string_view input) {
+    auto val = [](unsigned char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '-' || c == '+') return 62;
+        if (c == '_' || c == '/') return 63;
+        return -1;
+    };
+    while (!input.empty() && input.back() == '=') input.remove_suffix(1);
+    std::vector<uint8_t> out;
+    out.reserve((input.size() * 3) / 4);
+    uint32_t acc = 0;
+    int bits = 0;
+    for (unsigned char c : input) {
+        const int d = val(c);
+        if (d < 0) return std::nullopt;
+        acc = (acc << 6) | static_cast<uint32_t>(d);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<uint8_t>((acc >> bits) & 0xFF));
+        }
+    }
+    return out;
+}
+
+bool aesGcmEncrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8_t* aad, std::size_t aadLen,
+                   const uint8_t* plain, std::size_t plainLen, std::vector<uint8_t>& cipherOut,
+                   uint8_t tagOut[16]) {
+    cipherOut.resize(plainLen);
+    return gcmOp(true, key, nonce, aad, aadLen, plain, plainLen, cipherOut.data(), tagOut);
+}
+
+bool aesGcmDecrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8_t* aad, std::size_t aadLen,
+                   const uint8_t* cipher, std::size_t cipherLen, const uint8_t tag[16],
+                   std::vector<uint8_t>& plainOut) {
+    plainOut.resize(cipherLen);
+    uint8_t tagCopy[16];
+    std::memcpy(tagCopy, tag, 16);
+    return gcmOp(false, key, nonce, aad, aadLen, cipher, cipherLen, plainOut.data(), tagCopy);
+}
+
+std::vector<uint8_t> sealJamEnvelope(const uint8_t key[32], std::string_view topic, std::string_view plaintext) {
+    const auto nonce = randomBytes(12);
+    std::vector<uint8_t> ct;
+    uint8_t tag[16]{};
+    if (!aesGcmEncrypt(key, nonce.data(), reinterpret_cast<const uint8_t*>(topic.data()), topic.size(),
+                       reinterpret_cast<const uint8_t*>(plaintext.data()), plaintext.size(), ct, tag)) {
+        return {};
+    }
+    std::vector<uint8_t> wire;
+    wire.reserve(2 + 12 + ct.size() + 16);
+    wire.push_back('J');
+    wire.push_back(1);
+    wire.insert(wire.end(), nonce.begin(), nonce.end());
+    wire.insert(wire.end(), ct.begin(), ct.end());
+    wire.insert(wire.end(), tag, tag + 16);
+    return wire;
+}
+
+std::optional<std::string> openJamEnvelope(const uint8_t key[32], std::string_view topic, const uint8_t* wire,
+                                           std::size_t wireLen) {
+    if (!wire || wireLen < 30 || wire[0] != 'J' || wire[1] != 1) return std::nullopt;
+    const uint8_t* nonce = wire + 2;
+    const std::size_t ctLen = wireLen - 30;
+    const uint8_t* ct = wire + 14;
+    const uint8_t* tag = wire + 14 + ctLen;
+    std::vector<uint8_t> pt;
+    if (!aesGcmDecrypt(key, nonce, reinterpret_cast<const uint8_t*>(topic.data()), topic.size(), ct, ctLen, tag, pt)) {
+        return std::nullopt;
+    }
+    return std::string(reinterpret_cast<const char*>(pt.data()), pt.size());
+}
+
+std::vector<uint8_t> sealBlendPayload(const uint8_t key[32], std::string_view topic, std::string_view plaintext) {
+    const auto nonce = randomBytes(12);
+    std::vector<uint8_t> ct;
+    uint8_t tag[16]{};
+    if (!aesGcmEncrypt(key, nonce.data(), reinterpret_cast<const uint8_t*>(topic.data()), topic.size(),
+                       reinterpret_cast<const uint8_t*>(plaintext.data()), plaintext.size(), ct, tag)) {
+        return {};
+    }
+    std::vector<uint8_t> wire;
+    wire.reserve(12 + 16 + ct.size());
+    wire.insert(wire.end(), nonce.begin(), nonce.end());
+    wire.insert(wire.end(), tag, tag + 16);
+    wire.insert(wire.end(), ct.begin(), ct.end());
+    return wire;
+}
+
+std::optional<std::string> openBlendPayload(const uint8_t key[32], std::string_view topic, const uint8_t* wire,
+                                            std::size_t wireLen) {
+    if (!wire || wireLen < 28) return std::nullopt;
+    const uint8_t* nonce = wire;
+    const uint8_t* tag = wire + 12;
+    const uint8_t* ct = wire + 28;
+    const std::size_t ctLen = wireLen - 28;
+    std::vector<uint8_t> pt;
+    if (!aesGcmDecrypt(key, nonce, reinterpret_cast<const uint8_t*>(topic.data()), topic.size(), ct, ctLen, tag, pt)) {
+        return std::nullopt;
+    }
+    return std::string(reinterpret_cast<const char*>(pt.data()), pt.size());
+}
+
+} // namespace ot::social
