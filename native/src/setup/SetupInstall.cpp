@@ -302,8 +302,13 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
     const bool hasMainExecutable = std::any_of(newFiles.begin(), newFiles.end(), [](const FileEntry& entry) {
         return entry.relative.parent_path().empty() && _wcsicmp(entry.relative.filename().c_str(), L"OmniTune.exe") == 0;
     });
-    if (!hasMainExecutable) {
-        error = "OmniTune.exe is missing from the setup payload.";
+    const bool hasSetupExecutable = std::any_of(newFiles.begin(), newFiles.end(), [](const FileEntry& entry) {
+        return entry.relative.parent_path().empty() &&
+               _wcsicmp(entry.relative.filename().c_str(), L"OmniTuneSetup.exe") == 0;
+    });
+    if (!hasMainExecutable || !hasSetupExecutable) {
+        error = !hasMainExecutable ? "OmniTune.exe is missing from the setup payload."
+                                  : "OmniTuneSetup.exe is missing from the setup payload.";
         return false;
     }
 
@@ -380,13 +385,19 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
 }
 
 bool removeOwnedInstallFiles(const fs::path& installDirectory, bool removeRootWhenEmpty,
-                             std::size_t& removedFiles, std::string& error) {
+                             std::size_t& removedFiles, std::string& error,
+                             const fs::path& excludedRelativeFile) {
     removedFiles = 0;
     error.clear();
     fs::path installRoot;
     if (!validInstallRoot(installDirectory, installRoot, error)) return false;
     std::vector<FileEntry> files;
     if (!collectOwnedFiles(installRoot, files, error)) return false;
+    if (!excludedRelativeFile.empty()) {
+        files.erase(std::remove_if(files.begin(), files.end(), [&](const FileEntry& entry) {
+            return _wcsicmp(entry.relative.c_str(), excludedRelativeFile.c_str()) == 0;
+        }), files.end());
+    }
     if (files.empty()) {
         pruneEmptyDirectories(installRoot, removeRootWhenEmpty);
         return true;

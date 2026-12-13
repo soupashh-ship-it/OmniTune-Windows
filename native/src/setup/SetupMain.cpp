@@ -258,7 +258,9 @@ bool install(const ot::core::SetupArgs& args, const fs::path& previousInstall, b
     return true;
 }
 
-bool uninstall(const ot::core::SetupArgs& args, std::string& error, fs::path& installDirectory) {
+bool uninstall(const ot::core::SetupArgs& args, std::string& error, fs::path& installDirectory,
+               bool& helperRemovalDeferred) {
+    helperRemovalDeferred = false;
     if (!ot::setup::readInstallDirectory(HKEY_CURRENT_USER, ot::setup::kUninstallSubKey, installDirectory))
         installDirectory = defaultInstallDirectory(error);
     if (installDirectory.empty()) return false;
@@ -279,7 +281,12 @@ bool uninstall(const ot::core::SetupArgs& args, std::string& error, fs::path& in
     if (!ot::setup::closeInstallProcesses(installDirectory, 3000, closeResult, error)) return false;
 
     std::size_t removed = 0;
-    if (!ot::setup::removeOwnedInstallFiles(installDirectory, true, removed, error)) return false;
+    const fs::path currentExecutable(executablePath());
+    const bool runningInstalledSetup = !currentExecutable.empty() &&
+        _wcsicmp(currentExecutable.filename().c_str(), L"OmniTuneSetup.exe") == 0 &&
+        sameDirectory(currentExecutable.parent_path(), installDirectory);
+    const fs::path excludedHelper = runningInstalledSetup ? fs::path(L"OmniTuneSetup.exe") : fs::path{};
+    if (!ot::setup::removeOwnedInstallFiles(installDirectory, true, removed, error, excludedHelper)) return false;
     if (args.removeData && !removeUserData(installDirectory, error)) return false;
 
     const fs::path executable = installDirectory / L"OmniTune.exe";
@@ -289,8 +296,15 @@ bool uninstall(const ot::core::SetupArgs& args, std::string& error, fs::path& in
     if (desktop.empty()) return false;
     if (!ot::setup::removeShortcutIfTargets(programs / L"OmniTune.lnk", executable, error) ||
         !ot::setup::removeShortcutIfTargets(desktop / L"OmniTune.lnk", executable, error) ||
-        !ot::setup::removeAutostartIfTargets(HKEY_CURRENT_USER, ot::setup::kRunSubKey, executable, error) ||
-        !ot::setup::removeUninstallRegistration(HKEY_CURRENT_USER, ot::setup::kUninstallSubKey, error)) return false;
+        !ot::setup::removeAutostartIfTargets(HKEY_CURRENT_USER, ot::setup::kRunSubKey, executable, error)) return false;
+    if (runningInstalledSetup) {
+        if (!::MoveFileExW(currentExecutable.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
+            error = "OmniTune was removed, but Windows could not schedule its running setup helper for deletion.";
+            return false;
+        }
+        helperRemovalDeferred = true;
+    }
+    if (!ot::setup::removeUninstallRegistration(HKEY_CURRENT_USER, ot::setup::kUninstallSubKey, error)) return false;
     return true;
 }
 
@@ -327,11 +341,17 @@ int runSetup() {
     std::string error;
     fs::path path;
     if (args.uninstall) {
-        if (!uninstall(args, error, path)) {
+        bool helperRemovalDeferred = false;
+        if (!uninstall(args, error, path, helperRemovalDeferred)) {
             if (!args.silent && error == "Uninstall was cancelled.") return kMsiUserExit;
             return reportFailure(args, ot::core::toWide(error));
         }
-        if (!args.silent) showMessage(L"OmniTune was uninstalled.", L"OmniTune Setup");
+        if (!args.silent) {
+            const wchar_t* message = helperRemovalDeferred
+                ? L"OmniTune was uninstalled. Windows will remove the setup helper after you restart."
+                : L"OmniTune was uninstalled.";
+            showMessage(message, L"OmniTune Setup");
+        }
         return kMsiSuccess;
     }
 

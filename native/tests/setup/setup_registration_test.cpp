@@ -90,7 +90,10 @@ void testRegistryAndShortcuts() {
     EXPECT_EQ(registryValue, std::wstring(L"0.4.2"));
     EXPECT(registryString(uninstallKey, L"UninstallString", registryValue));
     EXPECT(registryValue.starts_with(L"\""));
-    EXPECT(registryValue.find(L" --uninstall") != std::wstring::npos);
+    EXPECT(registryValue.find(L"OmniTuneSetup.exe\" /UNINSTALL") != std::wstring::npos);
+    EXPECT(registryValue.find(L" --uninstall") == std::wstring::npos);
+    EXPECT(registryString(uninstallKey, L"QuietUninstallString", registryValue));
+    EXPECT(registryValue.find(L"OmniTuneSetup.exe\" /UNINSTALL /S") != std::wstring::npos);
     DWORD noModify = 0;
     DWORD type = 0;
     DWORD bytes = sizeof(noModify);

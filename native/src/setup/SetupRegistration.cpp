@@ -135,6 +135,7 @@ bool writeUninstallRegistration(HKEY root, std::wstring_view subKey, const fs::p
         return false;
     }
     const fs::path executable = normalizedInstall / L"OmniTune.exe";
+    const fs::path setupExecutable = normalizedInstall / L"OmniTuneSetup.exe";
     const std::wstring keyName(subKey);
     HKEY key = nullptr;
     DWORD disposition = 0;
@@ -155,7 +156,7 @@ bool writeUninstallRegistration(HKEY root, std::wstring_view subKey, const fs::p
         return converted;
     }();
     const std::wstring icon = executable.wstring() + L",0";
-    const std::wstring uninstall = quotedExecutable(executable) + L" --uninstall";
+    const std::wstring uninstall = quotedExecutable(setupExecutable) + L" /UNINSTALL";
     const std::wstring quietUninstall = uninstall + L" /S";
     const bool success = !versionWide.empty() && writeString(key, L"DisplayName", L"OmniTune") &&
                          writeString(key, L"DisplayVersion", versionWide) &&

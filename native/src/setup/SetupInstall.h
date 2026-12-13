@@ -26,6 +26,7 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
 // Removes only setup-owned regular files, skips reparse points, prunes empty child directories, and optionally
 // removes the install root when it becomes empty.
 bool removeOwnedInstallFiles(const fs::path& installDirectory, bool removeRootWhenEmpty,
-                             std::size_t& removedFiles, std::string& error);
+                             std::size_t& removedFiles, std::string& error,
+                             const fs::path& excludedRelativeFile = {});
 
 } // namespace ot::setup

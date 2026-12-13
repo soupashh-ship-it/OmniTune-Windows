@@ -252,7 +252,7 @@
     },
     {
       "ctest": "setup_install_test",
-      "asserts": "mirrors v0.2.1 IsOwnFile ownership matching; requires a root OmniTune.exe and rejects unexpected payload files before touching the destination; installs verified files from a completed staging copy, replaces and removes stale owned files, preserves unrelated files, rejects overlapping roots, and removes only owned regular files while skipping reparse points",
+      "asserts": "mirrors v0.2.1 IsOwnFile ownership matching; requires root OmniTune.exe and OmniTuneSetup.exe helpers and rejects unexpected payload files before touching the destination; installs verified files from a completed staging copy, replaces and removes stale owned files, preserves unrelated files, rejects overlapping roots, and removes only owned regular files while skipping reparse points and supporting the running setup helper's deferred self-removal",
       "phase": "4",
       "status": "implemented"
     },
@@ -264,7 +264,7 @@
     },
     {
       "ctest": "setup_registration_test",
-      "asserts": "writes and reads v0.2.1-compatible uninstall registry values and install location; sets/removes the Run value only when it targets OmniTune.exe; creates a shell-link shortcut with OmniTune.Desktop AUMID; removes shortcuts only when their target matches the app; uses a task-scoped HKCU test key and temp folder",
+      "asserts": "writes and reads uninstall registry values whose uninstall commands launch the installed OmniTuneSetup.exe with /UNINSTALL and /S; sets/removes the Run value only when it targets OmniTune.exe; creates a shell-link shortcut with OmniTune.Desktop AUMID; removes shortcuts only when their target matches the app; uses a task-scoped HKCU test key and temp folder",
       "phase": "4",
       "status": "implemented"
     },

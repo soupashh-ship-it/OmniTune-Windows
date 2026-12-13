@@ -59,6 +59,7 @@ void testInstallAndOwnedCleanup() {
     EXPECT(!ec);
 
     EXPECT(writeText(stage / L"OmniTune.exe", "native-v2"));
+    EXPECT(writeText(stage / L"OmniTuneSetup.exe", "setup-stub"));
     EXPECT(writeText(stage / L"omnitune.dll", "new-dll"));
     EXPECT(writeText(stage / L"assets" / L"tokens" / L"tokens.dark.json", "new-theme"));
 
@@ -86,22 +87,34 @@ void testInstallAndOwnedCleanup() {
     EXPECT(!ot::setup::installStagedFiles(missingExeStage, missingExeInstall, result, error));
     EXPECT(!fs::exists(missingExeInstall));
 
+    const fs::path missingSetupStage = root / L"missing-setup-stage";
+    const fs::path missingSetupInstall = root / L"MissingSetup" / L"OmniTune";
+    EXPECT(writeText(missingSetupStage / L"OmniTune.exe", "app-only"));
+    EXPECT(!ot::setup::installStagedFiles(missingSetupStage, missingSetupInstall, result, error));
+    EXPECT(!fs::exists(missingSetupInstall));
+
     EXPECT(ot::setup::installStagedFiles(stage, freshInstall, result, error));
     EXPECT(error.empty());
-    EXPECT_EQ(result.copiedFiles, 3u);
+    EXPECT_EQ(result.copiedFiles, 4u);
     EXPECT_EQ(result.replacedFiles, 0u);
     EXPECT_EQ(result.removedStaleFiles, 0u);
     std::size_t freshRemoved = 0;
-    EXPECT(ot::setup::removeOwnedInstallFiles(freshInstall, true, freshRemoved, error));
+    EXPECT(ot::setup::removeOwnedInstallFiles(freshInstall, true, freshRemoved, error, L"OmniTuneSetup.exe"));
     EXPECT_EQ(freshRemoved, 3u);
+    EXPECT(fs::exists(freshInstall / L"OmniTuneSetup.exe"));
+    EXPECT(fs::remove(freshInstall / L"OmniTuneSetup.exe", ec));
+    EXPECT(!ec);
+    EXPECT(fs::remove(freshInstall, ec));
+    EXPECT(!ec);
     EXPECT(!fs::exists(freshInstall));
 
     EXPECT(ot::setup::installStagedFiles(stage, install, result, error));
     EXPECT(error.empty());
-    EXPECT_EQ(result.copiedFiles, 1u);
+    EXPECT_EQ(result.copiedFiles, 2u);
     EXPECT_EQ(result.replacedFiles, 2u);
     EXPECT_EQ(result.removedStaleFiles, 2u);
     EXPECT_EQ(readText(install / L"OmniTune.exe"), std::string("native-v2"));
+    EXPECT_EQ(readText(install / L"OmniTuneSetup.exe"), std::string("setup-stub"));
     EXPECT_EQ(readText(install / L"omnitune.dll"), std::string("new-dll"));
     EXPECT_EQ(readText(install / L"assets" / L"tokens" / L"tokens.dark.json"), std::string("new-theme"));
     EXPECT(!fs::exists(install / L"stale.dll"));
@@ -121,8 +134,9 @@ void testInstallAndOwnedCleanup() {
 
     std::size_t removed = 0;
     EXPECT(ot::setup::removeOwnedInstallFiles(install, false, removed, error));
-    EXPECT_EQ(removed, 3u);
+    EXPECT_EQ(removed, 4u);
     EXPECT(!fs::exists(install / L"OmniTune.exe"));
+    EXPECT(!fs::exists(install / L"OmniTuneSetup.exe"));
     EXPECT(!fs::exists(install / L"omnitune.dll"));
     EXPECT(!fs::exists(install / L"assets" / L"tokens" / L"tokens.dark.json"));
     EXPECT_EQ(readText(linkTarget), std::string("outside user file"));

@@ -1274,9 +1274,8 @@ it cleans the old owned files only if the old and new roots do not overlap. Lock
 and are left for a later cleanup pass.
 
 The full package install path is not yet exercised because the build-tree `OmniTuneSetup.exe` has no appended payload.
-The installed app's own `--uninstall` dispatch is also not wired to this native setup flow yet, so Add/Remove Programs
-uninstall remains an end-to-end gap. Target-path process shutdown is covered by the next checkpoint. The themed wizard
-and screenshot route remain open.
+At this checkpoint the registered uninstall command still targets an app option that was not wired; the next
+checkpoint adds path-filtered process shutdown. The themed wizard and screenshot route remain open.
 
 Setup registration integration gate: Release build succeeded; focused `setup_cli_test`, `setup_install_test`, and
 `setup_registration_test` **3/3 PASS**; full CTest **39/39 PASS**; isolated `--test-stream` exited 0; parity
@@ -1295,8 +1294,29 @@ different directories, verifies the selected copy exits from its window close an
 cleans the task-scoped temp root.
 
 The graceful path and outside-path isolation are exercised; the forced-termination fallback is not directly exercised.
-The build-tree setup executable still has no appended install package, and the installed app still does not dispatch
-`--uninstall` to this setup flow. The themed setup window and screenshot path also remain open.
+The build-tree setup executable still has no appended install package. The registered uninstall command still needs a
+packaged installed helper; that is covered by the next checkpoint. The themed setup window and screenshot path remain
+open.
+
+### Slice 4 installed uninstaller helper checkpoint
+
+Install deployment now requires both root executables: `OmniTune.exe` and the unbundled `OmniTuneSetup.exe` helper.
+Uninstall registration points directly to the installed helper with `/UNINSTALL`, and its quiet command adds `/S`.
+When that helper runs from inside the selected install directory, owned-file cleanup preserves the currently mapped
+helper long enough to finish; it schedules that image for deletion at reboot after removing the app, shortcuts,
+autostart value and uninstall registration. The interactive completion message reports the deferred helper cleanup.
+If setup was launched from elsewhere, all installed owned files are removed immediately. `setup_install_test` checks
+the helper requirement and its exclusion path; `setup_registration_test` checks both registered commands.
+
+The Release build-tree executable has no appended package, so a full successful install/uninstall cycle and the deferred
+self-delete path have not yet been exercised. Native release packaging still must put the unbundled setup helper in the
+verified payload; the current release packaging script still targets the .NET baseline and remains untouched until the
+final cutover. The themed setup window and screenshot capture remain open.
+
+Installed uninstaller helper gate: Release build succeeded; focused `setup_install_test`, `setup_registration_test`, and
+`setup_cli_test` **3/3 PASS**; full CTest **40/40 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three
+`--perf` runs measured HWND **85.8–98.8 ms**, working set **49.2–49.3 MB**, private bytes **46.0–46.1 MB**, and EXE
+**6.16 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits.
 
 Path-filtered process shutdown gate: Release build succeeded; focused `setup_process_test` **1/1 PASS**; full CTest
 **40/40 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
