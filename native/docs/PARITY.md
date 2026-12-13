@@ -1275,10 +1275,30 @@ and are left for a later cleanup pass.
 
 The full package install path is not yet exercised because the build-tree `OmniTuneSetup.exe` has no appended payload.
 The installed app's own `--uninstall` dispatch is also not wired to this native setup flow yet, so Add/Remove Programs
-registration and process shutdown still need an end-to-end pass before release. The themed wizard and screenshot route
-remain open.
+uninstall remains an end-to-end gap. Target-path process shutdown is covered by the next checkpoint. The themed wizard
+and screenshot route remain open.
 
 Setup registration integration gate: Release build succeeded; focused `setup_cli_test`, `setup_install_test`, and
 `setup_registration_test` **3/3 PASS**; full CTest **39/39 PASS**; isolated `--test-stream` exited 0; parity
 **84/84 PASS**; three `--perf` runs measured HWND **85.3–87.8 ms**, working set **49.0–49.5 MB**, private bytes
 **45.7–46.5 MB**, and EXE **6.16 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits.
+
+### Slice 4 path-filtered process shutdown checkpoint
+
+`closeInstallProcesses` enumerates process IDs, opens each `OmniTune.exe` with query/synchronize/terminate rights, and
+compares its canonical image path to exactly `<install directory>\\OmniTune.exe`. It posts `WM_CLOSE` to matching
+top-level windows, uses `WM_QUIT` for a matching process without a closeable window, waits three seconds in the setup
+flow, and terminates only a still-running process whose image path was verified. The install path checks the selected
+target and any different registered previous install before replacing files; uninstall checks the selected registered
+install before removing owned files. `setup_process_test` launches two copies of itself under the same basename in
+different directories, verifies the selected copy exits from its window close and the outside copy stays running, then
+cleans the task-scoped temp root.
+
+The graceful path and outside-path isolation are exercised; the forced-termination fallback is not directly exercised.
+The build-tree setup executable still has no appended install package, and the installed app still does not dispatch
+`--uninstall` to this setup flow. The themed setup window and screenshot path also remain open.
+
+Path-filtered process shutdown gate: Release build succeeded; focused `setup_process_test` **1/1 PASS**; full CTest
+**40/40 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
+**90.6–94.6 ms**, working set **48.8–49.3 MB**, private bytes **45.5–46.0 MB**, and EXE **6.16 MB**. All scored runs
+met the 250 ms / 95 MB / 25 MB limits.

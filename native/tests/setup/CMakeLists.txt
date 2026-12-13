@@ -22,3 +22,8 @@ add_executable(setup_registration_test setup_registration_test.cpp)
 target_link_libraries(setup_registration_test PRIVATE ot_setup advapi32 ole32 propsys)
 target_include_directories(setup_registration_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 add_test(NAME setup_registration_test COMMAND setup_registration_test)
+
+add_executable(setup_process_test setup_process_test.cpp)
+target_link_libraries(setup_process_test PRIVATE ot_setup ot_core)
+target_include_directories(setup_process_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME setup_process_test COMMAND setup_process_test)

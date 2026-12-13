@@ -3,6 +3,7 @@
 #include "core/Util.h"
 #include "setup/SetupInstall.h"
 #include "setup/SetupPayload.h"
+#include "setup/SetupProcess.h"
 #include "setup/SetupRegistration.h"
 
 #include <windows.h>
@@ -229,7 +230,8 @@ bool removeUserData(const fs::path& installDirectory, std::string& error) {
     return true;
 }
 
-bool install(const ot::core::SetupArgs& args, std::string& error, fs::path& installedExe, std::string& version) {
+bool install(const ot::core::SetupArgs& args, const fs::path& previousInstall, bool hadPreviousInstall,
+             std::string& error, fs::path& installedExe, std::string& version) {
     ot::setup::PayloadInfo payload;
     const fs::path setupExe(executablePath());
     if (setupExe.empty() || !ot::setup::readPayloadInfo(setupExe, payload, error)) return false;
@@ -242,6 +244,11 @@ bool install(const ot::core::SetupArgs& args, std::string& error, fs::path& inst
     if (!args.dir.empty()) installDirectory = ot::core::toWide(args.dir);
     else installDirectory = defaultInstallDirectory(error);
     if (installDirectory.empty()) return false;
+
+    ot::setup::CloseProcessesResult closeResult;
+    if (!ot::setup::closeInstallProcesses(installDirectory, 3000, closeResult, error)) return false;
+    if (hadPreviousInstall && !sameDirectory(previousInstall, installDirectory) &&
+        !ot::setup::closeInstallProcesses(previousInstall, 3000, closeResult, error)) return false;
 
     ot::setup::InstallFilesResult result;
     if (!ot::setup::installStagedFiles(staging.path(), installDirectory, result, error)) return false;
@@ -267,6 +274,9 @@ bool uninstall(const ot::core::SetupArgs& args, std::string& error, fs::path& in
             return false;
         }
     }
+
+    ot::setup::CloseProcessesResult closeResult;
+    if (!ot::setup::closeInstallProcesses(installDirectory, 3000, closeResult, error)) return false;
 
     std::size_t removed = 0;
     if (!ot::setup::removeOwnedInstallFiles(installDirectory, true, removed, error)) return false;
@@ -337,7 +347,8 @@ int runSetup() {
     const bool hadPreviousInstall = ot::setup::readInstallDirectory(HKEY_CURRENT_USER, ot::setup::kUninstallSubKey,
                                                                     previousInstall);
     std::string version;
-    if (!install(args, error, path, version)) return reportFailure(args, ot::core::toWide(error));
+    if (!install(args, previousInstall, hadPreviousInstall, error, path, version))
+        return reportFailure(args, ot::core::toWide(error));
     if (!registerInstalledApp(args, path.parent_path(), version, previousInstall, hadPreviousInstall, error))
         return reportFailure(args, ot::core::toWide(error));
     if (!args.silent) showMessage(L"OmniTune was installed successfully.", L"OmniTune Setup");
