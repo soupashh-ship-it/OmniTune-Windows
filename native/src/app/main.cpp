@@ -43,6 +43,9 @@
 #include "spotify/SpotifyAuth.h"
 #include "spotify/SpotifySession.h"
 #include "ui/MiniPlacement.h"
+#include "video/OfficialVideo.h"
+#include "video/VideoPlayer.h"
+#include "video/VideoStreams.h"
 #include "gfx/CoverImageCache.h"
 #include "gfx/FrameClock.h"
 #include "ui/Shell.h"
@@ -441,12 +444,29 @@ struct AiBlocklistCompletion {
     ot::core::AiFetchResult result;
 };
 
+struct VideoResolveCompletion {
+    uint64_t generation = 0;
+    std::string trackKey;
+    std::string videoId;
+    bool usingOfficial = false;
+    std::vector<ot::video::TimeAnchor> anchors;
+    ot::video::VideoSource source;
+    std::wstring statusText;
+    bool ok = false;
+};
+
+struct OfficialCandidatesCompletion {
+    std::string trackKey;
+    std::vector<ot::video::OfficialCandidate> candidates;
+};
+
 constexpr UINT_PTR kDownloadRefreshTimer = 0xD04;
 constexpr UINT_PTR kSearchShimmerTimer = 0xD05;
 constexpr UINT_PTR kScrollAnimationTimer = 0xD06;
 constexpr UINT_PTR kCoverBackdropTimer = 0xD07;
 constexpr UINT_PTR kHeartPopTimer = 0xD08;
 constexpr UINT_PTR kMiniPlayerVolumeHudTimer = 0xD09;
+constexpr UINT_PTR kVideoRefreshTimer = 0xD0A;
 constexpr UINT kMiniPlayerCommandMessage = WM_APP + 0x241;
 constexpr UINT kMiniPlayerVolumeMessage = WM_APP + 0x242;
 constexpr UINT kMiniPlayerMenuMessage = WM_APP + 0x243;
@@ -458,6 +478,11 @@ constexpr UINT kCatalogSearchLoadedMessage = WM_APP + 0x248;
 constexpr UINT kBrowseCollectionLoadedMessage = WM_APP + 0x249;
 constexpr UINT kSmtcEventMessage = WM_APP + 0x24A;
 constexpr UINT kToastActionMessage = WM_APP + 0x24B;
+constexpr UINT kVideoResolveFinishedMessage = WM_APP + 0x24C;
+constexpr UINT kOfficialCandidatesFinishedMessage = WM_APP + 0x24D;
+constexpr UINT kVideoWindowCloseMessage = WM_APP + 0x24E;
+constexpr WPARAM kVideoMenuAlwaysOnTop = 1;
+constexpr WPARAM kVideoMenuClose = 2;
 constexpr WPARAM kMiniModeStrip = 1;
 constexpr WPARAM kMiniModeSquare = 2;
 constexpr WPARAM kMiniModeWide = 3;
@@ -1061,6 +1086,14 @@ int runApp(const LaunchOptions& options) {
     state.newReleaseNotifications = settings.flag("newReleaseNotifications");
     state.genreLookup = settings.flag("genreLookup");
     state.remoteAddress = settings.text("remoteAddress");
+    {
+        const int q = settings.integer("videoQuality");
+        state.videoQuality = (q == 360 || q == 480 || q == 720 || q == 1080) ? q : 720;
+        state.videoOfficial = settings.flag("videoOfficial");
+        state.rememberVideoMode = settings.flag("rememberVideoMode");
+        state.videoModeActive = state.rememberVideoMode && settings.flag("videoMode");
+        state.videoOnTop = settings.flag("videoOnTop");
+    }
     const std::string savedAiFilter = settings.text("aiFilter");
     state.aiFilter = (savedAiFilter == "mark" || savedAiFilter == "hide") ? savedAiFilter : "off";
     state.nowUnixSeconds = ot::core::nowUnixSeconds();
@@ -1637,7 +1670,356 @@ int runApp(const LaunchOptions& options) {
         submittedSearchQuery = state.query;
         catalogSearch->setQuery(ot::core::toUtf8(state.query));
     }
-    window.setPaint([&](ot::gfx::Renderer& renderer) { ot::ui::paint(renderer, state); });
+    auto videoWindow = std::make_unique<ot::gfx::Window>();
+    std::unique_ptr<ot::video::VideoPlayer> videoPlayer;
+    ot::video::OfficialVideoCache officialVideoCache(appPaths.cache / L"official-video.json");
+    std::shared_ptr<std::atomic<bool>> videoResolveCancel;
+    uint64_t videoGeneration = 0;
+    bool videoRefreshTimerActive = false;
+    std::string activeVideoTrackKey;
+    std::string currentVideoStreamId;
+    ot::video::VideoSource activeVideoSource{};
+    ot::video::TimeMap activeVideoTimeMap;
+    bool videoSoftwareMode = false;
+    bool videoFullscreen = false;
+    WINDOWPLACEMENT videoPrevPlacement{sizeof(WINDOWPLACEMENT)};
+
+    const auto extractTrackVideoId = [&](const std::string& trackPath) -> std::string {
+        const auto& q = queueStore.activeQueue();
+        if (q.currentOrderIndex >= 0 && q.currentOrderIndex < static_cast<int>(q.order.size())) {
+            const int itemIdx = q.order[static_cast<std::size_t>(q.currentOrderIndex)];
+            if (itemIdx >= 0 && itemIdx < static_cast<int>(q.items.size()) &&
+                !q.items[static_cast<std::size_t>(itemIdx)].videoId.empty()) {
+                return q.items[static_cast<std::size_t>(itemIdx)].videoId;
+            }
+        }
+        const std::string stem = fs::path(ot::core::toWide(trackPath)).stem().string();
+        if (stem.size() >= 13 && stem[11] == '-') {
+            const std::string cand = stem.substr(0, 11);
+            if (ot::audio::StreamResolver::normalizeVideoId(cand)) return cand;
+        }
+        return {};
+    };
+
+    const auto syncVideoTimer = [&] {
+        const bool viewVisible = state.route == ot::ui::Route::NowPlaying || (videoWindow && videoWindow->hwnd() != nullptr);
+        const bool shouldRun = state.videoModeActive && state.playbackActive && viewVisible && videoPlayer != nullptr &&
+                               (state.playbackPlaying || videoPlayer->state() == ot::video::DecoderState::Opening);
+        if (shouldRun && window.hwnd()) {
+            const UINT interval = static_cast<UINT>(std::clamp(
+                videoPlayer->nextFrameInMs(state.playbackPositionMs, state.playbackPlaying ? 1.0 : 0.0), 8.0, 33.0));
+            videoRefreshTimerActive = ::SetTimer(window.hwnd(), kVideoRefreshTimer, interval, nullptr) != 0;
+        } else if (videoRefreshTimerActive && window.hwnd()) {
+            ::KillTimer(window.hwnd(), kVideoRefreshTimer);
+            videoRefreshTimerActive = false;
+        }
+    };
+
+    const auto dropVideoPlayer = [&] {
+        state.videoBitmap = nullptr;
+        state.videoBitmapSrc = {};
+        state.videoSoftwareFallback = false;
+        videoPlayer.reset();
+        syncVideoTimer();
+    };
+
+    const auto saveVideoWindowRect = [&] {
+        if (!videoWindow || !videoWindow->hwnd() || videoFullscreen) return;
+        RECT rc{};
+        if (!::GetWindowRect(videoWindow->hwnd(), &rc)) return;
+        settings.set("videoX", static_cast<int>(rc.left));
+        settings.set("videoY", static_cast<int>(rc.top));
+        settings.set("videoW", static_cast<int>(rc.right - rc.left));
+        settings.set("videoH", static_cast<int>(rc.bottom - rc.top));
+        settings.markDirty();
+    };
+
+    const auto startVideoResolve = [&](std::string overrideVideoId, bool forceUseOriginal) {
+        if (videoResolveCancel) videoResolveCancel->store(true, std::memory_order_relaxed);
+        videoResolveCancel = std::make_shared<std::atomic<bool>>(false);
+        const uint64_t gen = ++videoGeneration;
+        dropVideoPlayer();
+        activeVideoSource = {};
+        activeVideoTimeMap = {};
+        videoSoftwareMode = false;
+        state.videoUsingOfficial = false;
+        state.videoLoading = false;
+        state.videoStatusText.clear();
+
+        if (!state.videoModeActive || !state.playbackActive) return;
+        const std::string trackKey = state.currentTrackPath + "|" + state.currentTrackId;
+        activeVideoTrackKey = trackKey;
+        const std::string audioVidId = extractTrackVideoId(state.currentTrackPath);
+        const fs::path songAudioPath = ot::core::toWide(state.currentTrackPath);
+        const std::string title = ot::core::toUtf8(state.nowPlayingTitle);
+        const std::string artist = ot::core::toUtf8(state.nowPlayingArtist);
+        const int64_t durationMs = state.playbackDurationMs;
+        const int maxRows = state.videoQuality;
+        const bool allowOfficial = state.videoOfficial;
+        const int64_t nowSec = ot::core::nowUnixSeconds();
+
+        if (!forceUseOriginal && overrideVideoId.empty()) {
+            if (const auto cached = officialVideoCache.find(trackKey, audioVidId, nowSec)) {
+                if (!cached->hasVideo()) {
+                    state.videoStatusText = cached->manual ? L"Video disabled for this song (cover only)"
+                                                           : L"No official music video match found";
+                    return;
+                }
+                overrideVideoId = cached->videoId;
+                activeVideoTimeMap = cached->timeMap();
+                state.videoUsingOfficial = true;
+                state.videoPickerCurrentId = cached->videoId;
+            }
+        }
+
+        state.videoLoading = true;
+        state.videoStatusText = overrideVideoId.empty() ? L"Finding music video..." : L"Resolving video stream...";
+        const HWND targetHwnd = window.hwnd();
+        const auto cancel = videoResolveCancel;
+        const bool preMatchedOfficial = state.videoUsingOfficial;
+        const auto preAnchors =
+            std::vector<ot::video::TimeAnchor>(activeVideoTimeMap.anchors().begin(), activeVideoTimeMap.anchors().end());
+
+        std::thread([=, &officialVideoCache]() mutable {
+            auto post = [&](std::unique_ptr<VideoResolveCompletion> res) {
+                if (targetHwnd && ::IsWindow(targetHwnd)) {
+                    if (!::PostMessageW(targetHwnd, kVideoResolveFinishedMessage, 0,
+                                        reinterpret_cast<LPARAM>(res.get()))) {
+                        return;
+                    }
+                    res.release();
+                }
+            };
+            auto result = std::make_unique<VideoResolveCompletion>();
+            result->generation = gen;
+            result->trackKey = trackKey;
+
+            const auto decoders = ot::video::probeMediaFoundationDecoders();
+            auto openManifestFor = [&](const std::string& vid) -> std::optional<ot::video::VideoCandidate> {
+                const auto manifest = ot::video::resolveYouTubeVideoManifest(vid, cancel.get());
+                if (!manifest.ok) return std::nullopt;
+                return ot::video::pickVideoStream(manifest.videoStreams, maxRows, decoders);
+            };
+
+            std::string chosenVid = overrideVideoId;
+            bool chosenOfficial = preMatchedOfficial;
+            std::vector<ot::video::TimeAnchor> chosenAnchors = preAnchors;
+
+            if (!chosenVid.empty()) {
+                if (chosenAnchors.empty() && chosenVid != audioVidId && !songAudioPath.empty()) {
+                    ot::video::OfficialCandidate cand;
+                    cand.videoId = chosenVid;
+                    const auto aligned =
+                        ot::video::resolveAndAlignCandidate(cand, audioVidId, songAudioPath, cancel.get(), true);
+                    if (!aligned.anchors.empty()) {
+                        chosenAnchors = aligned.anchors;
+                        chosenOfficial = true;
+                    }
+                }
+                if (const auto pick = openManifestFor(chosenVid)) {
+                    result->ok = true;
+                    result->videoId = chosenVid;
+                    result->usingOfficial = chosenOfficial;
+                    result->anchors = chosenAnchors;
+                    result->source = {pick->url, L"", pick->contentLength, pick->mimeType, 6LL << 20};
+                    post(std::move(result));
+                    return;
+                }
+                result->statusText = L"Video stream could not be opened";
+                post(std::move(result));
+                return;
+            }
+
+            if (!audioVidId.empty()) {
+                if (const auto pick = openManifestFor(audioVidId)) {
+                    const double durSec = static_cast<double>(durationMs) / 1000.0;
+                    if (forceUseOriginal || !allowOfficial || !ot::video::looksStatic(*pick, durSec)) {
+                        result->ok = true;
+                        result->videoId = audioVidId;
+                        result->usingOfficial = false;
+                        result->source = {pick->url, L"", pick->contentLength, pick->mimeType, 6LL << 20};
+                        post(std::move(result));
+                        return;
+                    }
+                }
+            }
+
+            if (allowOfficial && (!title.empty() || !artist.empty())) {
+                const auto candidates = ot::video::findOfficialCandidates(title, artist, audioVidId, cancel.get());
+                for (const auto& cand : candidates) {
+                    if (cancel->load(std::memory_order_relaxed)) return;
+                    const auto aligned = ot::video::resolveAndAlignCandidate(cand, audioVidId, songAudioPath, cancel.get(), false);
+                    if (!aligned.hasVideo()) continue;
+                    if (const auto pick = openManifestFor(cand.videoId)) {
+                        result->ok = true;
+                        result->videoId = cand.videoId;
+                        result->usingOfficial = true;
+                        result->anchors = aligned.anchors;
+                        result->source = {pick->url, L"", pick->contentLength, pick->mimeType, 6LL << 20};
+                        post(std::move(result));
+                        return;
+                    }
+                }
+            }
+
+            result->statusText = L"Cover only (no synced music video available)";
+            post(std::move(result));
+        }).detach();
+    };
+
+    const auto pumpVideoFrame = [&] {
+        const bool viewVisible = state.route == ot::ui::Route::NowPlaying || (videoWindow && videoWindow->hwnd() != nullptr);
+        if (!state.videoModeActive || !state.playbackActive || !viewVisible) {
+            if (videoPlayer && (!state.videoModeActive || !state.playbackActive)) dropVideoPlayer();
+            else state.videoBitmap = nullptr;
+            return;
+        }
+        const std::string trackKey = state.currentTrackPath + "|" + state.currentTrackId;
+        if (trackKey != activeVideoTrackKey) {
+            startVideoResolve({}, false);
+            return;
+        }
+        if (!videoPlayer && !state.videoLoading && activeVideoSource.url.empty() && activeVideoSource.localPath.empty()) {
+            if (state.videoStatusText.empty()) startVideoResolve({}, false);
+            return;
+        }
+        if (!videoPlayer) return;
+        const auto pic = videoPlayer->frame(window.renderer(), state.playbackPositionMs,
+                                            state.playbackPlaying ? 1.0 : 0.0, ot::gfx::FrameClock::nowMs());
+        if (videoPlayer->lost()) {
+            const bool reopenSoftware = videoPlayer->needsSoftware();
+            videoSoftwareMode = reopenSoftware || videoSoftwareMode;
+            videoPlayer = std::make_unique<ot::video::VideoPlayer>(activeVideoSource, window.renderer(),
+                                                                   state.playbackPositionMs, videoSoftwareMode);
+            videoPlayer->setSyncParams(activeVideoTimeMap, {}, 0, 1.0);
+            state.videoBitmap = nullptr;
+            return;
+        }
+        state.videoBitmap = pic.bitmap;
+        state.videoBitmapSrc = pic.sourceRect;
+        state.videoSoftwareFallback = !videoPlayer->hardware();
+        state.videoLoading = (pic.bitmap == nullptr && videoPlayer->state() == ot::video::DecoderState::Opening);
+        if (videoPlayer->state() == ot::video::DecoderState::Failed) {
+            state.videoStatusText = L"Video playback error (" + ot::core::toWide(videoPlayer->error()) + L")";
+            dropVideoPlayer();
+        } else if (pic.bitmap) {
+            state.videoStatusText.clear();
+        }
+        syncVideoTimer();
+    };
+
+    const auto openVideoWindow = [&] {
+        if (!videoWindow->hwnd()) {
+            ot::gfx::WindowOptions vOpts;
+            vOpts.dragRegionHeight = 30;
+            vOpts.dragRegionWidth = -1;
+            vOpts.resizable = true;
+            vOpts.postQuitOnDestroy = false;
+            vOpts.alwaysOnTop = state.videoOnTop;
+            vOpts.scaleInitialSizeForDpi = true;
+            vOpts.minimumClientWidthDip = 320;
+            vOpts.minimumClientHeightDip = 180;
+            vOpts.shareResourcesFrom = &window.renderer();
+            const int vw = std::clamp(settings.integer("videoW"), 320, 3840);
+            const int vh = std::clamp(settings.integer("videoH"), 180, 2160);
+            if (!videoWindow->create(L"OmniTune Video", vw, vh, vOpts)) {
+                videoWindow->closeNow();
+                return;
+            }
+            videoWindow->setPaint([&](ot::gfx::Renderer& renderer) {
+                pumpVideoFrame();
+                ot::ui::paintVideoWindow(renderer, state);
+            });
+            videoWindow->setInput([&](UINT message, WPARAM wparam, LPARAM) -> bool {
+                if (message == WM_CLOSE) {
+                    saveVideoWindowRect();
+                    ::PostMessageW(window.hwnd(), kVideoWindowCloseMessage, 0, 0);
+                    return false;
+                }
+                if (message == WM_DESTROY) {
+                    state.videoWindowOpen = false;
+                    videoFullscreen = false;
+                    return false;
+                }
+                if (message == WM_LBUTTONDBLCLK || (message == WM_KEYDOWN && wparam == VK_F11)) {
+                    HWND vhWnd = videoWindow->hwnd();
+                    if (!vhWnd) return true;
+                    if (!videoFullscreen) {
+                        videoPrevPlacement.length = sizeof(videoPrevPlacement);
+                        ::GetWindowPlacement(vhWnd, &videoPrevPlacement);
+                        MONITORINFO mi{sizeof(mi)};
+                        ::GetMonitorInfoW(::MonitorFromWindow(vhWnd, MONITOR_DEFAULTTONEAREST), &mi);
+                        ::SetWindowPos(vhWnd, state.videoOnTop ? HWND_TOPMOST : HWND_TOP,
+                                       mi.rcMonitor.left, mi.rcMonitor.top,
+                                       mi.rcMonitor.right - mi.rcMonitor.left,
+                                       mi.rcMonitor.bottom - mi.rcMonitor.top,
+                                       SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+                        videoFullscreen = true;
+                    } else {
+                        ::SetWindowPlacement(vhWnd, &videoPrevPlacement);
+                        ::SetWindowPos(vhWnd, state.videoOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                                       0, 0, 0, 0,
+                                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                        videoFullscreen = false;
+                    }
+                    return true;
+                }
+                if (message == WM_KEYDOWN && wparam == VK_ESCAPE) {
+                    if (videoFullscreen) {
+                        ::SendMessageW(videoWindow->hwnd(), WM_KEYDOWN, VK_F11, 0);
+                    } else {
+                        ::PostMessageW(videoWindow->hwnd(), WM_CLOSE, 0, 0);
+                    }
+                    return true;
+                }
+                if (message == WM_KEYDOWN && wparam == VK_SPACE) {
+                    state.requestTogglePlayback = true;
+                    ::PostMessageW(window.hwnd(), WM_NULL, 0, 0);
+                    return true;
+                }
+                if (message == WM_CONTEXTMENU) {
+                    HMENU menu = ::CreatePopupMenu();
+                    if (!menu) return false;
+                    ::AppendMenuW(menu, MF_STRING | (state.videoOnTop ? MF_CHECKED : 0),
+                                  kVideoMenuAlwaysOnTop, L"Always on top");
+                    ::AppendMenuW(menu, MF_STRING, kVideoMenuClose, L"Close video window");
+                    POINT pt{};
+                    ::GetCursorPos(&pt);
+                    const UINT pick = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0,
+                                                       videoWindow->hwnd(), nullptr);
+                    ::DestroyMenu(menu);
+                    if (pick == kVideoMenuAlwaysOnTop) {
+                        state.videoOnTop = !state.videoOnTop;
+                        settings.set("videoOnTop", state.videoOnTop);
+                        ::SetWindowPos(videoWindow->hwnd(), state.videoOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                                       0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    } else if (pick == kVideoMenuClose) {
+                        ::PostMessageW(videoWindow->hwnd(), WM_CLOSE, 0, 0);
+                    }
+                    return true;
+                }
+                return false;
+            });
+            const int vx = settings.integer("videoX");
+            const int vy = settings.integer("videoY");
+            if (vx >= 0 && vy >= 0) {
+                ::SetWindowPos(videoWindow->hwnd(), state.videoOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                               vx, vy, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        state.videoWindowOpen = true;
+        videoWindow->show();
+        if (!state.videoModeActive) {
+            state.videoModeActive = true;
+            settings.set("videoMode", true);
+        }
+        pumpVideoFrame();
+    };
+
+    window.setPaint([&](ot::gfx::Renderer& renderer) {
+        pumpVideoFrame();
+        ot::ui::paint(renderer, state);
+    });
     auto miniPlayerWindow = std::make_unique<ot::gfx::Window>();
     bool miniMouseLeaveTracking = false;
     const auto saveMiniPlayerPlacement = [&] {
@@ -1996,6 +2378,63 @@ int runApp(const LaunchOptions& options) {
         }
         if (message == WM_TIMER && songNotifier) songNotifier->handleTimer(wparam);
 
+        if (message == kVideoWindowCloseMessage) {
+            state.videoWindowOpen = false;
+            syncVideoTimer();
+            return true;
+        }
+        if (message == kVideoResolveFinishedMessage) {
+            std::unique_ptr<VideoResolveCompletion> res(reinterpret_cast<VideoResolveCompletion*>(lparam));
+            if (res && res->generation == videoGeneration && state.videoModeActive) {
+                state.videoLoading = false;
+                if (res->ok) {
+                    currentVideoStreamId = res->videoId;
+                    activeVideoSource = res->source;
+                    activeVideoTimeMap.setAnchors(res->anchors);
+                    state.videoUsingOfficial = res->usingOfficial;
+                    state.videoPickerCurrentId = res->videoId;
+                    state.videoStatusText.clear();
+                    videoPlayer = std::make_unique<ot::video::VideoPlayer>(activeVideoSource, window.renderer(),
+                                                                           state.playbackPositionMs, videoSoftwareMode);
+                    videoPlayer->setSyncParams(activeVideoTimeMap, {}, 0, 1.0);
+                    syncVideoTimer();
+                } else {
+                    state.videoStatusText = res->statusText;
+                }
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            if (videoWindow->hwnd()) ::InvalidateRect(videoWindow->hwnd(), nullptr, FALSE);
+            return true;
+        }
+        if (message == kOfficialCandidatesFinishedMessage) {
+            std::unique_ptr<OfficialCandidatesCompletion> cand(reinterpret_cast<OfficialCandidatesCompletion*>(lparam));
+            if (cand && cand->trackKey == (state.currentTrackPath + "|" + state.currentTrackId)) {
+                state.videoPickerSearching = false;
+                state.videoPickerChoices.clear();
+                for (const auto& c : cand->candidates) {
+                    ot::ui::ShellState::OfficialVideoChoice item;
+                    item.videoId = c.videoId;
+                    item.title = ot::core::toWide(c.title);
+                    item.channel = ot::core::toWide(c.channel);
+                    item.officialHint = c.officialHint;
+                    if (c.durationSec > 0) {
+                        const int m = c.durationSec / 60;
+                        const int s = c.durationSec % 60;
+                        wchar_t buf[16]{};
+                        std::swprintf(buf, sizeof(buf) / sizeof(wchar_t), L"%d:%02d", m, s);
+                        item.duration = buf;
+                    }
+                    state.videoPickerChoices.push_back(std::move(item));
+                }
+            }
+            return true;
+        }
+        if (message == WM_TIMER && wparam == kVideoRefreshTimer) {
+            pumpVideoFrame();
+            if (state.route == ot::ui::Route::NowPlaying) ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            if (videoWindow->hwnd()) ::InvalidateRect(videoWindow->hwnd(), nullptr, FALSE);
+            return true;
+        }
         if (message == ot::app::kSpotifyAuthFinishedMessage) {
             std::unique_ptr<SpotifyAuthCompletion> completion(reinterpret_cast<SpotifyAuthCompletion*>(lparam));
             state.spotifyLoginBusy = false;
@@ -2410,6 +2849,10 @@ int runApp(const LaunchOptions& options) {
                     ::PostMessageW(window.hwnd(), kMiniPlayerMenuMessage, kMiniModeWide, 0);
                 } else if (aid == "mini-on-top") {
                     ::PostMessageW(window.hwnd(), kMiniPlayerMenuMessage, kMiniToggleOnTop, 0);
+                } else if (aid == "video-mode") {
+                    state.requestToggleVideoMode = true;
+                } else if (aid == "video-window") {
+                    state.requestToggleVideoWindow = true;
                 } else {
                     handled = false;
                 }
@@ -2949,6 +3392,100 @@ int runApp(const LaunchOptions& options) {
             settings.set("syncOnMetered", state.syncOnMetered);
             settings.set("newReleaseNotifications", state.newReleaseNotifications);
             settings.set("genreLookup", state.genreLookup);
+            handled = true;
+        }
+        if (state.requestVideoSettingsChange) {
+            state.requestVideoSettingsChange = false;
+            settings.set("videoQuality", state.videoQuality);
+            settings.set("videoOfficial", state.videoOfficial);
+            settings.set("rememberVideoMode", state.rememberVideoMode);
+            if (state.videoModeActive) startVideoResolve({}, false);
+            handled = true;
+        }
+        if (state.requestToggleVideoMode) {
+            state.requestToggleVideoMode = false;
+            state.videoModeActive = !state.videoModeActive;
+            settings.set("videoMode", state.videoModeActive);
+            if (state.videoModeActive) {
+                startVideoResolve({}, false);
+            } else {
+                dropVideoPlayer();
+                if (videoWindow->hwnd()) {
+                    saveVideoWindowRect();
+                    videoWindow->closeNow();
+                    state.videoWindowOpen = false;
+                }
+            }
+            handled = true;
+        }
+        if (state.requestToggleVideoWindow) {
+            state.requestToggleVideoWindow = false;
+            if (videoWindow->hwnd()) {
+                saveVideoWindowRect();
+                videoWindow->closeNow();
+                state.videoWindowOpen = false;
+            } else {
+                openVideoWindow();
+                if (!videoPlayer && !state.videoLoading) startVideoResolve({}, false);
+            }
+            handled = true;
+        }
+        if (state.requestOpenVideoPicker) {
+            state.requestOpenVideoPicker = false;
+            state.videoPickerOpen = true;
+            state.videoPickerSearching = true;
+            state.videoPickerError.clear();
+            state.videoPickerChoices.clear();
+            const std::string trackKey = state.currentTrackPath + "|" + state.currentTrackId;
+            const std::string title = ot::core::toUtf8(state.nowPlayingTitle);
+            const std::string artist = ot::core::toUtf8(state.nowPlayingArtist);
+            const HWND targetHwnd = window.hwnd();
+            std::thread([trackKey, title, artist, targetHwnd] {
+                auto done = std::make_unique<OfficialCandidatesCompletion>();
+                done->trackKey = trackKey;
+                done->candidates = ot::video::findOfficialCandidates(title, artist);
+                if (targetHwnd && ::IsWindow(targetHwnd)) {
+                    if (::PostMessageW(targetHwnd, kOfficialCandidatesFinishedMessage, 0,
+                                       reinterpret_cast<LPARAM>(done.get()))) {
+                        done.release();
+                    }
+                }
+            }).detach();
+            handled = true;
+        }
+        if (!state.requestSelectOfficialVideoId.empty()) {
+            const std::string chosen = std::move(state.requestSelectOfficialVideoId);
+            state.requestSelectOfficialVideoId.clear();
+            const std::string trackKey = state.currentTrackPath + "|" + state.currentTrackId;
+            ot::video::OfficialDecision d;
+            d.audioVideoId = extractTrackVideoId(state.currentTrackPath);
+            d.videoId = chosen;
+            d.manual = true;
+            d.verdict = "manual";
+            d.decidedAt = ot::core::nowUnixSeconds();
+            officialVideoCache.put(trackKey, d);
+            officialVideoCache.flush();
+            state.videoModeActive = true;
+            settings.set("videoMode", true);
+            startVideoResolve(chosen, false);
+            handled = true;
+        }
+        if (state.requestUseOriginalVideo) {
+            state.requestUseOriginalVideo = false;
+            officialVideoCache.erase(state.currentTrackPath + "|" + state.currentTrackId);
+            officialVideoCache.flush();
+            state.videoModeActive = true;
+            startVideoResolve({}, true);
+            handled = true;
+        }
+        if (state.requestRejectOfficialVideo) {
+            state.requestRejectOfficialVideo = false;
+            const std::string trackKey = state.currentTrackPath + "|" + state.currentTrackId;
+            const std::string rejectId = currentVideoStreamId.empty() ? state.videoPickerCurrentId : currentVideoStreamId;
+            officialVideoCache.rejectVideo(trackKey, extractTrackVideoId(state.currentTrackPath), rejectId);
+            officialVideoCache.flush();
+            dropVideoPlayer();
+            state.videoStatusText = L"Video disabled for this song (cover only)";
             handled = true;
         }
         if (state.requestRemoteSettingsChange) {
@@ -3497,6 +4034,13 @@ int runApp(const LaunchOptions& options) {
     }
 
     const int exitCode = window.run();
+    if (videoResolveCancel) videoResolveCancel->store(true, std::memory_order_relaxed);
+    dropVideoPlayer();
+    if (videoWindow && videoWindow->hwnd()) {
+        saveVideoWindowRect();
+        videoWindow->closeNow();
+    }
+    officialVideoCache.flush();
     unregisterGlobalHotkeys();
     songNotifier.reset();
     smtc.reset();

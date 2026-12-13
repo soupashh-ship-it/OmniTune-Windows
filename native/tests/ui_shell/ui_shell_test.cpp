@@ -822,17 +822,18 @@ void testProxySettingsEditorAndScrolling() {
     // selects SOCKS5, then Shift+Tab wraps up into Host input.
     ot::ui::ShellState kb;
     kb.route = ot::ui::Route::Settings;
-    EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    for (int i = 0; i < 4; ++i)
+        EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(kb.requestRefreshAiBlocklist);
     kb.requestRefreshAiBlocklist = false;
-    for (int i = 0; i < 12; ++i)
+    for (int i = 0; i < 15; ++i)
         EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT_EQ(kb.proxyMode, std::string("socks5"));
     EXPECT(kb.requestProxySettingsChange);
     kb.requestProxySettingsChange = false;
-    for (int i = 0; i < 17; ++i)
+    for (int i = 0; i < 20; ++i)
         EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(kb.proxyHostFocused);
     EXPECT(kb.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].targetOffset > 0.0f);
@@ -1700,10 +1701,65 @@ void testQueueDrawerMultiQueueSmartOrderAndProvenance() {
     EXPECT(!state.queueDrawerOpen);
 }
 
+void testVideoSettingsAndNowPlayingControls() {
+    ot::ui::ShellState state;
+    state.windowWidth = 1120;
+    state.windowHeight = 760;
+    state.route = ot::ui::Route::NowPlaying;
+    state.playbackActive = true;
+    state.nowPlayingTitle = L"Song";
+
+    // Clicking Video, Pop-out, and Match buttons on Now Playing sets their request flags.
+    constexpr float kContentLeft = 240.0f + 32.0f;
+    constexpr float kContentTop = 34.0f + 8.0f;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, kContentLeft + 60.0f, kContentTop + 334.0f}));
+    EXPECT(state.requestToggleVideoMode);
+
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, kContentLeft + 180.0f, kContentTop + 334.0f}));
+    EXPECT(state.requestToggleVideoWindow);
+
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, kContentLeft + 320.0f, kContentTop + 334.0f}));
+    EXPECT(state.requestOpenVideoPicker);
+
+    state.videoPickerOpen = true;
+    state.videoPickerChoices.push_back({"vid12345678", L"Official MV", L"Vevo", L"3:42", true});
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
+    EXPECT(!state.videoPickerOpen);
+
+    // Settings exposes Video quality ceiling, Prefer official music video, and Remember video mode via keyboard focus.
+    state.playbackActive = false;
+    state.route = ot::ui::Route::Settings;
+    EXPECT(ot::ui::scrollSettingsToCard(state, "video"));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    // Shift+Tab from index 0 wraps to last Settings focus target (Remember video mode).
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(state.requestVideoSettingsChange);
+    EXPECT(state.rememberVideoMode);
+
+    state.requestVideoSettingsChange = false;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(state.requestVideoSettingsChange);
+    EXPECT(!state.videoOfficial);
+
+    state.requestVideoSettingsChange = false;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(state.requestVideoSettingsChange);
+    EXPECT_EQ(state.videoQuality, 1080);
+}
+
 } // namespace
 
 int main() {
     testSidebarNavigation();
+    testVideoSettingsAndNowPlayingControls();
     testLibraryLikedSongsNavigation();
     testLocalPlaylistsCollectionAndEditor();
     testPlaylistListScrollSurface();

@@ -1,0 +1,5 @@
+add_executable(video_decode_test video_decode_test.cpp)
+ot_add_embedded_assets(video_decode_test)
+target_link_libraries(video_decode_test PRIVATE ot_video ot_gfx ot_core mfplat mfreadwrite mfuuid d3d11 dxgi ole32)
+target_include_directories(video_decode_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME video_decode_test COMMAND video_decode_test)

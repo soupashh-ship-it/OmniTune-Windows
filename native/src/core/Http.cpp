@@ -636,6 +636,22 @@ bool HttpClient::stream(std::string_view url,
     streamInfo.status = static_cast<int>(opened.status);
     streamInfo.finalUrl = toUtf8(opened.finalUrl);
     streamInfo.contentType = toUtf8(opened.contentType);
+    const std::wstring lenText = queryHeaderText(opened.request.handle, WINHTTP_QUERY_CONTENT_LENGTH);
+    if (!lenText.empty()) {
+        const std::string lenBytes = toUtf8(lenText);
+        int64_t parsedLen = -1;
+        const auto [end, err] = std::from_chars(lenBytes.data(), lenBytes.data() + lenBytes.size(), parsedLen);
+        if (err == std::errc{} && end == lenBytes.data() + lenBytes.size() && parsedLen >= 0)
+            streamInfo.contentLength = parsedLen;
+    }
+    const std::wstring rangeText = queryHeaderText(opened.request.handle, WINHTTP_QUERY_CONTENT_RANGE);
+    if (const auto slash = rangeText.rfind(L'/'); slash != std::wstring::npos && slash + 1 < rangeText.size()) {
+        const std::string totalBytes = toUtf8(rangeText.substr(slash + 1));
+        int64_t parsedTotal = -1;
+        const auto [end, err] = std::from_chars(totalBytes.data(), totalBytes.data() + totalBytes.size(), parsedTotal);
+        if (err == std::errc{} && end == totalBytes.data() + totalBytes.size() && parsedTotal > 0)
+            streamInfo.contentRangeTotal = parsedTotal;
+    }
     const std::wstring metaText = queryCustomHeaderText(opened.request.handle, L"icy-metaint");
     if (!metaText.empty()) {
         const std::string metaBytes = toUtf8(metaText);

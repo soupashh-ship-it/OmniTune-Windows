@@ -1384,6 +1384,51 @@ Checkpoint 3D gate: Release build succeeded; full CTest **47/47 PASS** (44.85 s)
 (0 failures); parity **84/84 PASS**; three `--perf` runs measured HWND **121.5–128.2 ms**, working set **49.6–51.8 MB**,
 private bytes **46.1–46.2 MB**, and EXE **7.10 MB** (all within 250 ms / 95 MB / 25 MB budgets).
 
+### Checkpoint 3E — Zero-copy DXVA2/D3D11 Media Foundation video pipeline, Official Video alignment & pop-out window (`ot_video`)
+
+- **Shared multithreaded D3D11/D2D1 graphics (`ot_gfx`)**: Switched `Renderer` to `D2D1_FACTORY_TYPE_MULTI_THREADED` +
+  `ID3D10Multithread::SetMultithreadProtected(TRUE)`, exposed `d3dDevice()`, `d2dContext()`, `d2dMultithread()`, and
+  device `generation()`, added shared-device multi-window initialization (`Renderer::initializeShared`, `WindowOptions::shareResourcesFrom`,
+  non-copying shared `EmbeddedFonts` pointer), and added `Renderer::drawBitmapRect(...)` for aperture-cropped
+  contain/cover drawing with optional rounded clipping. Added `contentLength` / `contentRangeTotal` metadata to
+  `ot::core::HttpStreamInfo`.
+- **Native video decode & GPU presenter (`native/src/video/`, `ot_video`)**:
+  - `VideoStreams.{h,cpp}`: H.264-priority / VP9 & AV1 fallback stream picker (`pickVideoStream`), `probeMediaFoundationDecoders()`
+    (cached MFT + WebM ByteStreamHandler query), `looksStatic()` bitrate heuristic, and `resolveYouTubeVideoManifest()`
+    (video-only, muxed, and smallest Opus soundtrack via `YoutubeExplode`).
+  - `VideoByteStream.{h,cpp}`: SSRF-guarded WinHTTP ranged `VideoRangeBuffer` (`PublicHostGuard`, read-ahead window,
+    out-of-order range seek prioritization, temporary delete-on-close backing file, instant cancel) + async `IMFByteStream`
+    (`MFASYNC_CALLBACK_QUEUE_LONG_FUNCTION` + fragmented MP4 `ByteStreamView` offset mapping via `ot::audio::parseFmp4Index`).
+  - `VideoDecoder.{h,cpp}`: Media Foundation DXVA2/D3D11 `IMFDXGIDeviceManager` `SourceReader` decoding `NV12` into
+    pooled `ID3D11Texture2D` slots inside `ID2D1Multithread` lock (releasing decoder samples immediately), automatic
+    `MF_MT_MINIMUM_DISPLAY_APERTURE` / `GEOMETRIC_APERTURE` cropping, BT.709/BT.601 + nominal range handling, `sidx`
+    segment seeks, and CPU `RGB32` software fallback.
+  - `FrameScheduler.{h,cpp}` & `VideoPlayer.{h,cpp}`: pairs `ot::video::SyncScheduler` (`TimeMap`, `SponsorCut`,
+    playback rate) with `FrameScheduler` (jump resync, catch-up skip, frame drop) and converts `NV12` slot textures
+    to persistent `DXGI_FORMAT_B8G8R8A8_UNORM` display texture on the GPU via `ID3D11VideoContext::VideoProcessorBlt`,
+    wrapped once as `ID2D1Bitmap1` (zero CPU frame copy).
+  - `OfficialVideo.{h,cpp}`: `OfficialVideoCache` (`cache/official-video.json`, 30d/7d TTLs, manual picks & user
+    rejections), 12 kHz mono WebM/MP4 soundtrack extraction, `alignSoundtrackFiles` cross-correlation into `TimeMap`
+    anchors, and `findOfficialCandidates` / `resolveAndAlignCandidate`.
+- **UI, pop-out window & settings integration (`Shell`, `main.cpp`)**:
+  - Added Settings › **Video playback** card (`videoQuality` `360p`/`480p`/`720p`/`1080p`, `videoOfficial`,
+    `rememberVideoMode`, matching existing v0.2.1 `settings.json` keys).
+  - Added Now Playing video toolbar (`Video: On`, `Pop-out video`, `Video match...`), zero-copy inline stage,
+    Official Video Picker modal (`Use track upload`, `Cover only`, candidate alignment), shortcuts (`video-mode` `W`,
+    `video-window` `Shift+W`), and shared-device resizable `OmniTune Video` pop-out window (`videoX`/`Y`/`W`/`H`,
+    `videoOnTop`, `F11`/double-click fullscreen).
+- **Tests, visual inspection & limits**: Added `video_decode_test` (`native/tests/video_decode/video_decode_test.cpp`),
+  extended `ui_shell_test` (`testVideoSettingsAndNowPlayingControls`), updated `native/parity/test-map.json`, and
+  visually inspected `--screenshot` captures for `--route settings --open-card video` and `--route now-playing`.
+  Observed limits: `video_decode_test` exercised a locally generated H.264 MP4 on the host GPU (`DXVA2+VideoProcessor`
+  zero-copy path passed); live YouTube VP9/AV1 playback, live pop-out `OmniTune Video` window interaction, and
+  end-to-end live soundtrack network download + alignment remain unverified offline and depend on host MFT extensions
+  and live responses.
+
+Checkpoint 3E gate: Release build succeeded; full CTest **48/48 PASS** (44.39 s); isolated `--test-stream` exited 0
+(0 failures); parity **84/84 PASS**; three `--perf` runs measured HWND **110.9–119.2 ms**, working set **49.3–51.7 MB**,
+private bytes **45.7–46.2 MB**, and EXE **7.28 MB** (all within 250 ms / 95 MB / 25 MB budgets).
+
 ### Slice 2 Library grid/list checkpoint
 
 The Library toolbar now switches between the existing single-column list and a three-column grid. Both modes use the

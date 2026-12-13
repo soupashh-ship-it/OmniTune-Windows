@@ -321,6 +321,12 @@
       "asserts": "OMNITUNE_DATA_DIR HKCU AppUserModelId/registration write guard plus custom-subkey registry round-trip, --command arg parsing and Jump List task icons/D2D SVG glyph rasterization across Light/Dark themes, ThumbBar state and taskbar progressFor flag/value mapping, SongNotification 9-verdict suppression/allow logic plus XML escaping and file URI building, Shortcuts 56-action normalization/matching with text-input gating, and CrashHandler unreported.txt next-boot recovery marker consumption",
       "phase": "2",
       "status": "implemented"
+    },
+    {
+      "ctest": "video_decode_test",
+      "asserts": "VideoStreams H.264/VP9/AV1 selection rules and static-cover bitrate detection, FrameScheduler initial seek/jump resync/catch-up, VideoRangeBuffer and IMFByteStream ByteStreamView offset remapping, OfficialVideoCache JSON persistence/TTL/rejection tracking, and local MF H.264 decode through zero-copy DXVA2/D3D11 VideoProcessorBlt to ID2D1Bitmap1 with visible aperture rect",
+      "phase": "3",
+      "status": "implemented"
     }
   ]
 }

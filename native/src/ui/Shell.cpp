@@ -656,8 +656,27 @@ Rect settingsAiListRefreshButtonRect(const Rect& content, const ShellState& stat
     return {content.right - 184.0f, top + 21.0f, content.right - 24.0f, top + 65.0f};
 }
 
+float settingsVideoHeaderTop(const ShellState& state) { return settingsAfterProxyTop(state) + 902.0f; }
+float settingsVideoQualityTop(const ShellState& state) { return settingsAfterProxyTop(state) + 932.0f; }
+float settingsVideoOfficialTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1024.0f; }
+float settingsRememberVideoTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1116.0f; }
+
+Rect settingsVideoQualityButtonRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const float top = content.top + settingsVideoQualityTop(state) - scrollOffset;
+    return {content.right - 200.0f, top + 14.0f, content.right - 24.0f, top + 58.0f};
+}
+
+int nextVideoQuality(int current) {
+    switch (current) {
+        case 360: return 480;
+        case 480: return 720;
+        case 720: return 1080;
+        default: return 360;
+    }
+}
+
 float settingsContentHeight(const ShellState& state) {
-    return settingsAfterProxyTop(state) + 798.0f;
+    return settingsAfterProxyTop(state) + 1236.0f;
 }
 
 bool anyProxyInputFocused(const ShellState& state) {
@@ -1179,6 +1198,49 @@ Rect nowPlayingCoverRect(const Rect& content) {
 
 Rect nowPlayingSeekRect(const Rect& content) {
     return {content.left, content.top + 264.0f, content.right, content.top + 282.0f};
+}
+
+Rect nowPlayingVideoToggleRect(const Rect& content) {
+    return {content.left, content.top + 316.0f, content.left + 124.0f, content.top + 352.0f};
+}
+
+Rect nowPlayingVideoWindowRect(const Rect& content) {
+    return {content.left + 134.0f, content.top + 316.0f, content.left + 258.0f, content.top + 352.0f};
+}
+
+Rect nowPlayingVideoPickerRect(const Rect& content) {
+    return {content.left + 268.0f, content.top + 316.0f, content.left + 408.0f, content.top + 352.0f};
+}
+
+Rect nowPlayingVideoStageRect(const Rect& content) {
+    const float top = content.top + 366.0f;
+    const float maxBottom = (std::max)(top + 140.0f, (std::min)(content.bottom - 8.0f, top + 340.0f));
+    return {content.left, top, content.right, maxBottom};
+}
+
+Rect videoPickerPanelRect(int windowWidth, int windowHeight) {
+    const float w = (std::min)(540.0f, (std::max)(340.0f, static_cast<float>(windowWidth) - 64.0f));
+    const float h = (std::min)(460.0f, (std::max)(300.0f, static_cast<float>(windowHeight) - 72.0f));
+    const float left = (static_cast<float>(windowWidth) - w) * 0.5f;
+    const float top = (static_cast<float>(windowHeight) - h) * 0.5f;
+    return {left, top, left + w, top + h};
+}
+
+Rect videoPickerRowRect(const Rect& panel, int index) {
+    const float top = panel.top + 86.0f + static_cast<float>(index) * 58.0f;
+    return {panel.left + 20.0f, top, panel.right - 20.0f, top + 50.0f};
+}
+
+Rect videoPickerOriginalRect(const Rect& panel) {
+    return {panel.left + 20.0f, panel.bottom - 52.0f, panel.left + 168.0f, panel.bottom - 18.0f};
+}
+
+Rect videoPickerDisableRect(const Rect& panel) {
+    return {panel.left + 178.0f, panel.bottom - 52.0f, panel.left + 322.0f, panel.bottom - 18.0f};
+}
+
+Rect videoPickerCloseRect(const Rect& panel) {
+    return {panel.right - 110.0f, panel.bottom - 52.0f, panel.right - 20.0f, panel.bottom - 18.0f};
 }
 
 Rect lyricsStepRect(const Rect& content, std::size_t index) {
@@ -1882,6 +1944,12 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             }
             targets.push_back({settingsAiListRefreshButtonRect(content, state, scrollOffset),
                                FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsVideoQualityButtonRect(content, state, scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRightToggleRect(content, settingsVideoOfficialTop(state), scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRightToggleRect(content, settingsRememberVideoTop(state), scrollOffset),
+                               FocusTargetKind::Button, 0, true});
             break;
         }
         case Route::NowPlaying:
@@ -1889,6 +1957,9 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
                 targets.push_back({nowPlayingToggleRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingStopRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingLikeRect(content), FocusTargetKind::Button});
+                targets.push_back({nowPlayingVideoToggleRect(content), FocusTargetKind::Button});
+                targets.push_back({nowPlayingVideoWindowRect(content), FocusTargetKind::Button});
+                targets.push_back({nowPlayingVideoPickerRect(content), FocusTargetKind::Button});
             }
             if (state.playbackActive && state.playbackDurationMs > 0)
                 targets.push_back({nowPlayingSeekRect(content), FocusTargetKind::NowPlayingSeek});
@@ -2175,6 +2246,53 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                s.theme.fgTertiary);
     r.drawText(duration, {seek.right - 100.0f, seek.bottom + 8.0f, seek.right, seek.bottom + 30.0f}, 11.0f,
                s.theme.fgTertiary, TextAlign::Right);
+
+    const Rect vBtn = nowPlayingVideoToggleRect(content);
+    r.fillRect(vBtn, s.videoModeActive ? s.theme.accent : s.theme.bgRaised, 8.0f);
+    r.strokeRect(vBtn, s.videoModeActive ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(s.videoModeActive ? L"Video: On" : L"Video mode",
+               {vBtn.left + 4.0f, vBtn.top + 9.0f, vBtn.right - 4.0f, vBtn.bottom - 6.0f}, 12.0f,
+               s.videoModeActive ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+
+    const Rect popBtn = nowPlayingVideoWindowRect(content);
+    r.fillRect(popBtn, s.videoWindowOpen ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
+    r.strokeRect(popBtn, s.videoWindowOpen ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(s.videoWindowOpen ? L"Close window" : L"Pop-out video",
+               {popBtn.left + 4.0f, popBtn.top + 9.0f, popBtn.right - 4.0f, popBtn.bottom - 6.0f}, 12.0f,
+               s.videoWindowOpen ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
+
+    const Rect pickBtn = nowPlayingVideoPickerRect(content);
+    r.fillRect(pickBtn, s.theme.bgRaised, 8.0f);
+    r.strokeRect(pickBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"Video match...",
+               {pickBtn.left + 4.0f, pickBtn.top + 9.0f, pickBtn.right - 4.0f, pickBtn.bottom - 6.0f}, 12.0f,
+               s.theme.fgSecondary, TextAlign::Center, true);
+
+    if (s.videoModeActive) {
+        const Rect stage = nowPlayingVideoStageRect(content);
+        if (stage.height() >= 100.0f) {
+            r.fillRect(stage, Color{0.03f, 0.03f, 0.04f, 1.0f}, 12.0f);
+            if (s.videoBitmap) {
+                r.drawBitmapRect(s.videoBitmap, stage, s.videoBitmapSrc, true, 1.0f, 12.0f);
+            } else {
+                const std::wstring msg = s.videoStatusText.empty()
+                                             ? (s.videoLoading ? L"Preparing video stream..." : L"Cover only (no video)")
+                                             : s.videoStatusText;
+                r.drawText(msg, {stage.left + 20.0f, stage.top + stage.height() * 0.44f, stage.right - 20.0f, stage.bottom - 12.0f},
+                           13.0f, s.theme.fgSecondary, TextAlign::Center, false, true);
+            }
+            if (s.videoUsingOfficial || s.videoSoftwareFallback) {
+                const wchar_t* tag = s.videoUsingOfficial
+                                         ? (s.videoSoftwareFallback ? L"OFFICIAL \u2022 SW" : L"OFFICIAL")
+                                         : L"SW";
+                const Rect pill{stage.left + 12.0f, stage.top + 10.0f, stage.left + 132.0f, stage.top + 32.0f};
+                r.fillRect(pill, Color{0.05f, 0.05f, 0.07f, 0.78f}, 6.0f);
+                r.drawText(tag, {pill.left + 4.0f, pill.top + 4.0f, pill.right - 4.0f, pill.bottom - 3.0f}, 10.0f,
+                           s.theme.fgPrimary, TextAlign::Center, true, false, TextFont::Monospace);
+            }
+            r.strokeRect(stage, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        }
+    }
 }
 
 void paintSyncStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -3361,9 +3479,33 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                 aiRefreshBtn.right - 6.0f, aiRefreshBtn.bottom - 8.0f},
                11.5f, s.aiBlocklistBusy ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
 
+    paintSectionTitle(afterProxy + 902.0f, L"VIDEO PLAYBACK");
+    const Rect vQualRow{content.left, content.top + settingsVideoQualityTop(s) - scrollOffset,
+                        content.right, content.top + settingsVideoQualityTop(s) + 86.0f - scrollOffset};
+    r.fillRect(vQualRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(vQualRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"Video quality ceiling", {vQualRow.left + 18.0f, vQualRow.top + 15.0f,
+                                          vQualRow.right - 220.0f, vQualRow.top + 39.0f},
+               14.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Maximum picture height selected for synced music videos",
+               {vQualRow.left + 18.0f, vQualRow.top + 44.0f,
+                vQualRow.right - 220.0f, vQualRow.bottom - 12.0f},
+               11.5f, s.theme.fgTertiary);
+    const Rect vQualBtn = settingsVideoQualityButtonRect(content, s, scrollOffset);
+    r.fillRect(vQualBtn, s.theme.bgElevated, 8.0f);
+    r.drawText(std::to_wstring(s.videoQuality) + L"p",
+               {vQualBtn.left + 6.0f, vQualBtn.top + 13.0f, vQualBtn.right - 6.0f, vQualBtn.bottom - 8.0f},
+               12.0f, s.theme.fgSecondary, TextAlign::Center, true);
+
+    paintToggleRow(settingsVideoOfficialTop(s), L"Prefer official music video",
+                   L"When an audio upload only carries a still cover, automatically align the artist's music video",
+                   s.videoOfficial);
+    paintToggleRow(settingsRememberVideoTop(s), L"Remember video mode",
+                   L"Keep video mode active across restarts", s.rememberVideoMode);
+
     r.drawText(L"Settings are saved automatically.",
-               {content.left, content.top + afterProxy + 890.0f - scrollOffset,
-                content.right, content.top + afterProxy + 912.0f - scrollOffset},
+               {content.left, content.top + afterProxy + 1212.0f - scrollOffset,
+                content.right, content.top + afterProxy + 1234.0f - scrollOffset},
                11.0f, s.theme.fgTertiary);
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::Settings);
@@ -4177,8 +4319,9 @@ bool scrollSettingsToCard(ShellState& state, std::string_view card) {
     else if (card == "podcasts") target = settingsAfterProxyTop(state) - 138.0f;
     else if (card == "sync" || card == "offline") target = settingsAfterProxyTop(state) + 86.0f;
     else if (card == "notifications" || card == "catalog") target = settingsAfterProxyTop(state) + 178.0f;
-    else if (card == "remote") target = settingsAfterProxyTop(state) + 402.0f;
-    else if (card == "filters" || card == "ai") target = settingsAfterProxyTop(state) + 534.0f;
+    else if (card == "remote") target = settingsAfterProxyTop(state) + 276.0f;
+    else if (card == "filters" || card == "ai") target = settingsAfterProxyTop(state) + 276.0f;
+    else if (card == "video") target = settingsAfterProxyTop(state) + 792.0f;
     else return false;
 
     state.route = Route::Settings;
@@ -4791,6 +4934,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     state.queueDrawerOpen = false;
                     return true;
                 }
+                if (state.videoPickerOpen) {
+                    state.videoPickerOpen = false;
+                    return true;
+                }
                 return false;
             case ShellKey::Up:
             case ShellKey::Down:
@@ -5008,6 +5155,35 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.commandPaletteQuery.clear();
         state.commandPaletteSelection = 0;
         state.commandPaletteFocus = CommandPaletteFocus::Query;
+        return true;
+    }
+
+    if (state.videoPickerOpen) {
+        if (input.kind != ShellInputKind::PointerUp) return true;
+        const Rect panel = videoPickerPanelRect(state.windowWidth, state.windowHeight);
+        if (videoPickerCloseRect(panel).contains(input.x, input.y)) {
+            state.videoPickerOpen = false;
+            return true;
+        }
+        if (videoPickerOriginalRect(panel).contains(input.x, input.y)) {
+            state.requestUseOriginalVideo = true;
+            state.videoPickerOpen = false;
+            return true;
+        }
+        if (videoPickerDisableRect(panel).contains(input.x, input.y)) {
+            state.requestRejectOfficialVideo = true;
+            state.videoPickerOpen = false;
+            return true;
+        }
+        const std::size_t maxShow = (std::min<std::size_t>)(5, state.videoPickerChoices.size());
+        for (std::size_t idx = 0; idx < maxShow; ++idx) {
+            if (!videoPickerRowRect(panel, static_cast<int>(idx)).contains(input.x, input.y)) continue;
+            state.requestSelectOfficialVideoId = state.videoPickerChoices[idx].videoId;
+            state.videoPickerOpen = false;
+            return true;
+        }
+        if (panel.contains(input.x, input.y)) return true;
+        state.videoPickerOpen = false;
         return true;
     }
 
@@ -6006,6 +6182,24 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 if (!state.aiBlocklistBusy) state.requestRefreshAiBlocklist = true;
                 return true;
             }
+            if (settingsVideoQualityButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.videoQuality = nextVideoQuality(state.videoQuality);
+                state.requestVideoSettingsChange = true;
+                return true;
+            }
+            if (settingsRightToggleRect(content, settingsVideoOfficialTop(state), scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.videoOfficial = !state.videoOfficial;
+                state.requestVideoSettingsChange = true;
+                return true;
+            }
+            if (settingsRightToggleRect(content, settingsRememberVideoTop(state), scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.rememberVideoMode = !state.rememberVideoMode;
+                state.requestVideoSettingsChange = true;
+                return true;
+            }
         }
         if (anyProxyInputFocused(state)) {
             clearProxyInputFocus(state, true);
@@ -6143,6 +6337,18 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.requestStopPlayback = true;
             return true;
         }
+        if (nowPlayingVideoToggleRect(content).contains(input.x, input.y) && state.playbackActive) {
+            state.requestToggleVideoMode = true;
+            return true;
+        }
+        if (nowPlayingVideoWindowRect(content).contains(input.x, input.y) && state.playbackActive) {
+            state.requestToggleVideoWindow = true;
+            return true;
+        }
+        if (nowPlayingVideoPickerRect(content).contains(input.x, input.y) && state.playbackActive) {
+            state.requestOpenVideoPicker = true;
+            return true;
+        }
         const Rect seek = nowPlayingSeekRect(content);
         if (seek.contains(input.x, input.y) && state.playbackDurationMs > 0) {
             const float ratio = std::clamp((input.x - seek.left) / seek.width(), 0.0f, 1.0f);
@@ -6210,6 +6416,62 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
     if (state.queueDrawerOpen) paintQueueDrawer(r, state);
     paintTitleBar(r, state);
     paintKeyboardFocusRing(r, state);
+    if (state.videoPickerOpen) {
+        const Rect scrim{0.0f, 0.0f, w, h};
+        r.fillRect(scrim, Color{0.0f, 0.0f, 0.0f, 0.56f}, 0.0f);
+        const Rect panel = videoPickerPanelRect(state.windowWidth, state.windowHeight);
+        r.fillRect(panel, state.theme.bgOverlay, 14.0f);
+        r.strokeRect(panel, state.theme.hairlineDefault, 1.0f, 14.0f);
+        r.drawText(L"Music video match", {panel.left + 20.0f, panel.top + 18.0f, panel.right - 20.0f, panel.top + 46.0f},
+                   18.0f, state.theme.fgPrimary, TextAlign::Left, true);
+        const std::wstring sub = state.videoPickerSearching
+                                     ? L"Searching YouTube music video candidates..."
+                                     : (!state.videoPickerError.empty() ? state.videoPickerError
+                                                                        : L"Pick an official video to align against playback");
+        r.drawText(sub, {panel.left + 20.0f, panel.top + 50.0f, panel.right - 20.0f, panel.top + 74.0f}, 12.0f,
+                   state.theme.fgSecondary);
+        const std::size_t maxShow = (std::min<std::size_t>)(5, state.videoPickerChoices.size());
+        for (std::size_t i = 0; i < maxShow; ++i) {
+            const auto& c = state.videoPickerChoices[i];
+            const Rect row = videoPickerRowRect(panel, static_cast<int>(i));
+            const bool active = !state.videoPickerCurrentId.empty() && state.videoPickerCurrentId == c.videoId;
+            r.fillRect(row, active ? state.theme.accent.withAlpha(0.16f) : state.theme.bgRaised, 8.0f);
+            r.strokeRect(row, active ? state.theme.accent : state.theme.hairlineSubtle, 1.0f, 8.0f);
+            r.drawText(c.title, {row.left + 12.0f, row.top + 6.0f, row.right - 92.0f, row.top + 26.0f}, 12.5f,
+                       state.theme.fgPrimary, TextAlign::Left, true);
+            std::wstring meta = c.channel;
+            if (!c.duration.empty()) meta += (meta.empty() ? L"" : L"  \u2022  ") + c.duration;
+            r.drawText(meta, {row.left + 12.0f, row.top + 27.0f, row.right - 92.0f, row.bottom - 5.0f}, 10.5f,
+                       state.theme.fgTertiary);
+            if (c.officialHint || active) {
+                r.drawText(active ? L"ACTIVE" : L"OFFICIAL",
+                           {row.right - 88.0f, row.top + 16.0f, row.right - 10.0f, row.bottom - 10.0f}, 10.0f,
+                           state.theme.accent, TextAlign::Right, true, false, TextFont::Monospace);
+            }
+        }
+        if (!state.videoPickerSearching && state.videoPickerChoices.empty()) {
+            r.drawText(L"No video candidates found for this track.",
+                       {panel.left + 20.0f, panel.top + 140.0f, panel.right - 20.0f, panel.top + 170.0f}, 13.0f,
+                       state.theme.fgTertiary, TextAlign::Center);
+        }
+        const Rect origBtn = videoPickerOriginalRect(panel);
+        r.fillRect(origBtn, state.theme.bgRaised, 8.0f);
+        r.strokeRect(origBtn, state.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(L"Use track upload",
+                   {origBtn.left + 4.0f, origBtn.top + 8.0f, origBtn.right - 4.0f, origBtn.bottom - 5.0f},
+                   11.5f, state.theme.fgSecondary, TextAlign::Center, true);
+        const Rect offBtn = videoPickerDisableRect(panel);
+        r.fillRect(offBtn, state.theme.bgRaised, 8.0f);
+        r.strokeRect(offBtn, state.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(L"Cover only",
+                   {offBtn.left + 4.0f, offBtn.top + 8.0f, offBtn.right - 4.0f, offBtn.bottom - 5.0f},
+                   11.5f, state.theme.fgSecondary, TextAlign::Center, true);
+        const Rect closeBtn = videoPickerCloseRect(panel);
+        r.fillRect(closeBtn, state.theme.accent, 8.0f);
+        r.drawText(L"Close",
+                   {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
+                   11.5f, state.theme.bgBase, TextAlign::Center, true);
+    }
     if (state.commandPaletteOpen) paintCommandPalette(r, state);
     paintToastHost(r, state);
     if (state.grainEnabled) r.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0.0f, 0.0f, w, h}, 0.04f);
@@ -6386,6 +6648,31 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
         r.drawText(L"Volume  " + std::to_wstring(state.volumePercent) + L"%",
                    {hud.left + 4.0f, hud.top + 11.0f, hud.right - 4.0f, hud.bottom - 7.0f}, 11.0f,
                    state.theme.fgPrimary, TextAlign::Center, true);
+    }
+}
+
+void paintVideoWindow(ot::gfx::Renderer& r, const ShellState& state) {
+    const float w = static_cast<float>(r.width()) / r.dpiScale();
+    const float h = static_cast<float>(r.height()) / r.dpiScale();
+    const Rect frame{0.0f, 0.0f, w, h};
+    r.fillRect(frame, Color{0.02f, 0.02f, 0.03f, 1.0f});
+    if (state.videoBitmap) {
+        r.drawBitmapRect(state.videoBitmap, frame, state.videoBitmapSrc, true, 1.0f, 0.0f);
+        if (state.videoUsingOfficial) {
+            const Rect pill{14.0f, 14.0f, 112.0f, 36.0f};
+            r.fillRect(pill, Color{0.04f, 0.04f, 0.05f, 0.78f}, 6.0f);
+            r.drawText(L"OFFICIAL", {pill.left + 6.0f, pill.top + 5.0f, pill.right - 6.0f, pill.bottom - 4.0f},
+                       10.0f, state.theme.fgPrimary, TextAlign::Center, true, false, TextFont::Monospace);
+        }
+    } else {
+        const float artSide = (std::min)(w * 0.42f, h * 0.56f);
+        const Rect art{(w - artSide) * 0.5f, (h - artSide) * 0.42f, (w + artSide) * 0.5f, (h + artSide) * 0.42f};
+        paintCoverArt(r, state, art, state.nowPlayingCoverSource, 12.0f);
+        const std::wstring msg = state.videoStatusText.empty()
+                                     ? (state.playbackActive ? L"No video picture for this track" : L"Nothing playing")
+                                     : state.videoStatusText;
+        r.drawText(msg, {24.0f, art.bottom + 18.0f, w - 24.0f, art.bottom + 46.0f}, 13.0f, state.theme.fgSecondary,
+                   TextAlign::Center);
     }
 }
 

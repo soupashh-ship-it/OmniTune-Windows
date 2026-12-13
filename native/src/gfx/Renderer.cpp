@@ -4,6 +4,7 @@
 #include "gfx/CoverImageCache.h"
 
 #include <d2d1_1helper.h>
+#include <d3d10.h>
 #include <d3d11_1.h>
 #include <dxgi1_3.h>
 
@@ -32,10 +33,12 @@ bool Renderer::initialize(HWND hwnd, int width, int height, float dpiScale) {
     _height = std::max(1, height);
     _dpiScale = dpiScale > 0.1f ? dpiScale : 1.0f;
 
-    if (FAILED(::D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(&_d2dFactory)))) {
+    _ownsDevice = true;
+    if (FAILED(::D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, IID_PPV_ARGS(&_d2dFactory)))) {
         _error = L"D2D1CreateFactory failed";
         return false;
     }
+    _d2dFactory.As(&_d2dMultithread);
     if (!createDeviceResources()) return false;
     if (!createSwapChain(hwnd)) return false;
 
@@ -49,6 +52,39 @@ bool Renderer::initialize(HWND hwnd, int width, int height, float dpiScale) {
         _error = L"WIC imaging factory unavailable";
         return false;
     }
+    resize(_width, _height);
+    ++_generation;
+    return true;
+}
+
+bool Renderer::initializeShared(HWND hwnd, int width, int height, float dpiScale, Renderer& sharedFrom) {
+    if (!sharedFrom._device || !sharedFrom._d2dDevice || !sharedFrom._d2dFactory) return false;
+    _hwnd = hwnd;
+    _width = std::max(1, width);
+    _height = std::max(1, height);
+    _dpiScale = dpiScale > 0.1f ? dpiScale : 1.0f;
+    _ownsDevice = false;
+    _d2dFactory = sharedFrom._d2dFactory;
+    _d2dMultithread = sharedFrom._d2dMultithread;
+    _device = sharedFrom._device;
+    _context = sharedFrom._context;
+    _d2dDevice = sharedFrom._d2dDevice;
+    _dwrite = sharedFrom._dwrite;
+    _wic = sharedFrom._wic;
+    _sharedFonts = sharedFrom._sharedFonts ? sharedFrom._sharedFonts : &sharedFrom._embeddedFonts;
+    _generation = sharedFrom._generation;
+
+    if (FAILED(_d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &_d2d))) {
+        _error = L"CreateDeviceContext (shared) failed";
+        return false;
+    }
+    _d2d->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    _d2d->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    if (FAILED(_d2d->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &_brush))) {
+        _error = L"CreateSolidColorBrush failed";
+        return false;
+    }
+    if (!createSwapChain(hwnd)) return false;
     resize(_width, _height);
     return true;
 }
@@ -69,6 +105,9 @@ bool Renderer::createDeviceResources() {
         _error = L"D3D11CreateDevice failed (no hardware or WARP device)";
         return false;
     }
+
+    ComPtr<ID3D10Multithread> mt;
+    if (SUCCEEDED(_device.As(&mt))) mt->SetMultithreadProtected(TRUE);
 
     ComPtr<IDXGIDevice> dxgiDevice;
     if (FAILED(_device.As(&dxgiDevice))) {
@@ -93,6 +132,9 @@ bool Renderer::createDeviceResources() {
 }
 
 bool Renderer::createSwapChain(HWND hwnd) {
+    ComPtr<ID3D10Multithread> mt;
+    if (SUCCEEDED(_device.As(&mt))) mt->SetMultithreadProtected(TRUE);
+
     ComPtr<IDXGIDevice> dxgiDevice;
     if (FAILED(_device.As(&dxgiDevice))) return false;
     ComPtr<IDXGIAdapter> adapter;
@@ -150,8 +192,9 @@ void Renderer::resize(int width, int height) {
 
 void Renderer::setInterfaceFont(std::wstring_view family) {
     std::wstring_view accepted;
-    if (_embeddedFonts.available() &&
-        (family == _embeddedFonts.interfaceFamily() || family == _embeddedFonts.monospaceFamily()))
+    const EmbeddedFonts& fonts = _sharedFonts ? *_sharedFonts : _embeddedFonts;
+    if (fonts.available() &&
+        (family == fonts.interfaceFamily() || family == fonts.monospaceFamily()))
         accepted = family;
     if (accepted == _interfaceFontOverride) return;
     _interfaceFontOverride.assign(accepted);
@@ -164,16 +207,27 @@ void Renderer::shutdown() {
     _fileBitmaps.clear();
     _brush.Reset();
     _formats.clear();
-    _embeddedFonts.reset();
     if (_d2d) _d2d->SetTarget(nullptr);
     _d2d.Reset();
-    _d2dDevice.Reset();
-    _d2dFactory.Reset();
     _swapChain.Reset();
-    _context.Reset();
-    _device.Reset();
-    _dwrite.Reset();
-    _wic.Reset();
+    if (_ownsDevice) {
+        _embeddedFonts.reset();
+        _d2dDevice.Reset();
+        _d2dMultithread.Reset();
+        _d2dFactory.Reset();
+        _context.Reset();
+        _device.Reset();
+        _dwrite.Reset();
+        _wic.Reset();
+    } else {
+        _d2dDevice.Reset();
+        _d2dMultithread.Reset();
+        _d2dFactory.Reset();
+        _context.Reset();
+        _device.Reset();
+        _dwrite.Reset();
+        _wic.Reset();
+    }
 }
 
 bool Renderer::beginFrame() {
@@ -192,6 +246,7 @@ void Renderer::endFrame(bool vsync) {
 
     if (hr == D2DERR_RECREATE_TARGET) {
         releaseTarget();
+        ++_generation;
         resize(_width, _height);
         return;
     }
@@ -294,45 +349,70 @@ bool Renderer::drawEmbeddedImage(std::wstring_view resourceName, const Rect& rec
     return true;
 }
 
-bool Renderer::drawBitmapFitted(ID2D1Bitmap1* bitmap, const Rect& rect, float opacity, float radius) {
-    if (!_d2d || !bitmap || rect.width() <= 0.0f || rect.height() <= 0.0f) return false;
-    const D2D1_SIZE_F size = bitmap->GetSize();
-    if (size.width <= 0.0f || size.height <= 0.0f) return false;
-    const float targetAspect = rect.width() / rect.height();
-    const float sourceAspect = size.width / size.height;
-    D2D1_RECT_F source{0.0f, 0.0f, size.width, size.height};
-    if (sourceAspect > targetAspect) {
-        source.right = size.height * targetAspect;
-        source.left = (size.width - source.right) * 0.5f;
-        source.right += source.left;
-    } else if (sourceAspect < targetAspect) {
-        source.bottom = size.width / targetAspect;
-        source.top = (size.height - source.bottom) * 0.5f;
-        source.bottom += source.top;
+bool Renderer::drawBitmapRect(ID2D1Bitmap1* bitmap, const Rect& dest, const Rect& src, bool contain,
+                              float opacity, float radius) {
+    if (!_d2d || !bitmap || dest.width() <= 0.0f || dest.height() <= 0.0f) return false;
+    const D2D1_SIZE_F bmpSize = bitmap->GetSize();
+    const float sw = src.width() > 0.0f ? std::min(src.width(), bmpSize.width - src.left) : bmpSize.width;
+    const float sh = src.height() > 0.0f ? std::min(src.height(), bmpSize.height - src.top) : bmpSize.height;
+    if (sw <= 0.0f || sh <= 0.0f) return false;
+
+    D2D1_RECT_F source{src.left, src.top, src.left + sw, src.top + sh};
+    D2D1_RECT_F target{dest.left, dest.top, dest.right, dest.bottom};
+    const float targetAspect = dest.width() / dest.height();
+    const float sourceAspect = sw / sh;
+    if (contain) {
+        if (sourceAspect > targetAspect) {
+            const float fittedH = dest.width() / sourceAspect;
+            const float padY = (dest.height() - fittedH) * 0.5f;
+            target.top += padY;
+            target.bottom = target.top + fittedH;
+        } else if (sourceAspect < targetAspect) {
+            const float fittedW = dest.height() * sourceAspect;
+            const float padX = (dest.width() - fittedW) * 0.5f;
+            target.left += padX;
+            target.right = target.left + fittedW;
+        }
+    } else {
+        if (sourceAspect > targetAspect) {
+            const float cropW = sh * targetAspect;
+            source.left += (sw - cropW) * 0.5f;
+            source.right = source.left + cropW;
+        } else if (sourceAspect < targetAspect) {
+            const float cropH = sw / targetAspect;
+            source.top += (sh - cropH) * 0.5f;
+            source.bottom = source.top + cropH;
+        }
     }
+
     const float alpha = std::clamp(opacity, 0.0f, 1.0f);
     if (radius > 0.5f && _d2dFactory) {
-        const float r = std::min(radius, std::min(rect.width(), rect.height()) * 0.5f);
+        const float r = std::min(radius, std::min(target.right - target.left, target.bottom - target.top) * 0.5f);
         ComPtr<ID2D1RoundedRectangleGeometry> geo;
-        const D2D1_ROUNDED_RECT rr{D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom), r, r};
+        const D2D1_ROUNDED_RECT rr{target, r, r};
         if (SUCCEEDED(_d2dFactory->CreateRoundedRectangleGeometry(&rr, &geo))) {
             ComPtr<ID2D1BitmapBrush1> brush;
             const D2D1_BITMAP_BRUSH_PROPERTIES1 props = D2D1::BitmapBrushProperties1(
                 D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_LINEAR);
-            const float sx = rect.width() / std::max(1.0f, source.right - source.left);
-            const float sy = rect.height() / std::max(1.0f, source.bottom - source.top);
+            const float sx = (target.right - target.left) / std::max(1.0f, source.right - source.left);
+            const float sy = (target.bottom - target.top) / std::max(1.0f, source.bottom - source.top);
             const D2D1_BRUSH_PROPERTIES bp = D2D1::BrushProperties(
                 alpha, D2D1::Matrix3x2F::Translation(-source.left, -source.top) * D2D1::Matrix3x2F::Scale(sx, sy) *
-                           D2D1::Matrix3x2F::Translation(rect.left, rect.top));
+                           D2D1::Matrix3x2F::Translation(target.left, target.top));
             if (SUCCEEDED(_d2d->CreateBitmapBrush(bitmap, &props, &bp, &brush))) {
                 _d2d->FillGeometry(geo.Get(), brush.Get());
                 return true;
             }
         }
     }
-    _d2d->DrawBitmap(bitmap, D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom), alpha,
-                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
+    _d2d->DrawBitmap(bitmap, target, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
     return true;
+}
+
+bool Renderer::drawBitmapFitted(ID2D1Bitmap1* bitmap, const Rect& rect, float opacity, float radius) {
+    if (!bitmap) return false;
+    const D2D1_SIZE_F size = bitmap->GetSize();
+    return drawBitmapRect(bitmap, rect, {0.0f, 0.0f, size.width, size.height}, false, opacity, radius);
 }
 
 bool Renderer::drawFileImage(std::wstring_view filePath, const Rect& rect, float opacity) {
@@ -407,15 +487,16 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, bool bo
 
     ComPtr<IDWriteTextFormat> format;
     const wchar_t* family = L"Segoe UI Variable Display";
-    if (_embeddedFonts.available()) {
-        if (font == TextFont::Monospace) family = _embeddedFonts.monospaceFamily();
+    const EmbeddedFonts& fonts = _sharedFonts ? *_sharedFonts : _embeddedFonts;
+    if (fonts.available()) {
+        if (font == TextFont::Monospace) family = fonts.monospaceFamily();
         else if (font == TextFont::EmbeddedDisplay || _interfaceFontOverride.empty())
-            family = _embeddedFonts.interfaceFamily();
+            family = fonts.interfaceFamily();
         else family = _interfaceFontOverride.c_str();
     } else if (font == TextFont::Monospace) {
         family = L"Consolas";
     }
-    if (FAILED(_dwrite->CreateTextFormat(family, _embeddedFonts.collection(),
+    if (FAILED(_dwrite->CreateTextFormat(family, fonts.collection(),
                                          bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
                                          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"en-us",
                                          &format))) {

@@ -36,7 +36,15 @@ enum class TextFont { Interface, Monospace, EmbeddedDisplay };
 class Renderer {
 public:
     bool initialize(HWND hwnd, int width, int height, float dpiScale);
+    bool initializeShared(HWND hwnd, int width, int height, float dpiScale, Renderer& sharedFrom);
     void shutdown();
+    ID3D11Device* d3dDevice() const { return _device.Get(); }
+    ID3D11DeviceContext* d3dContext() const { return _context.Get(); }
+    ID2D1DeviceContext* d2dContext() const { return _d2d.Get(); }
+    ID2D1Multithread* d2dMultithread() const { return _d2dMultithread.Get(); }
+    uint64_t generation() const { return _generation; }
+    bool drawBitmapRect(ID2D1Bitmap1* bitmap, const Rect& dest, const Rect& src, bool contain = true,
+                        float opacity = 1.0f, float radius = 0.0f);
     void resize(int width, int height);
     void setDpiScale(float scale) { _dpiScale = scale > 0.1f ? scale : 1.0f; }
     // Selects one of the embedded interface families; an empty or unknown name uses the default family.
@@ -84,13 +92,17 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> _context;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> _swapChain;
     Microsoft::WRL::ComPtr<ID2D1Factory1> _d2dFactory;
+    Microsoft::WRL::ComPtr<ID2D1Multithread> _d2dMultithread;
     Microsoft::WRL::ComPtr<ID2D1Device> _d2dDevice;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> _d2d;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> _targetBitmap;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> _brush;
     Microsoft::WRL::ComPtr<IDWriteFactory> _dwrite;
     EmbeddedFonts _embeddedFonts;
+    const EmbeddedFonts* _sharedFonts = nullptr;
     Microsoft::WRL::ComPtr<IWICImagingFactory> _wic;
+    bool _ownsDevice = true;
+    uint64_t _generation = 1;
 
     std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<IDWriteTextFormat>> _formats;
     std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> _embeddedBitmaps;

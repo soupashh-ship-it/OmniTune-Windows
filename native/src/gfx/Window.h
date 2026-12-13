@@ -23,6 +23,7 @@ struct WindowOptions {
     int maximumClientWidthDip = 0;
     int maximumClientHeightDip = 0;
     bool squareSizing = false;
+    Renderer* shareResourcesFrom = nullptr;
 };
 
 class Window {

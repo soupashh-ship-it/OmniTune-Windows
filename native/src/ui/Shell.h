@@ -456,6 +456,39 @@ struct ShellState {
     int64_t nowUnixSeconds = 0;
     bool requestOpenGitHub = false;
     bool requestDismissSupportCard = false;
+
+    int videoQuality = 720;
+    bool videoOfficial = true;
+    bool rememberVideoMode = false;
+    bool videoModeActive = false;
+    bool videoWindowOpen = false;
+    bool videoOnTop = false;
+    bool videoUsingOfficial = false;
+    bool videoSoftwareFallback = false;
+    bool videoLoading = false;
+    std::wstring videoStatusText;
+    ID2D1Bitmap1* videoBitmap = nullptr;
+    ot::gfx::Rect videoBitmapSrc{};
+
+    struct OfficialVideoChoice {
+        std::string videoId;
+        std::wstring title;
+        std::wstring channel;
+        std::wstring duration;
+        bool officialHint = false;
+    };
+    bool videoPickerOpen = false;
+    bool videoPickerSearching = false;
+    std::vector<OfficialVideoChoice> videoPickerChoices;
+    std::string videoPickerCurrentId;
+    std::wstring videoPickerError;
+    bool requestToggleVideoMode = false;
+    bool requestToggleVideoWindow = false;
+    bool requestOpenVideoPicker = false;
+    bool requestUseOriginalVideo = false;
+    bool requestRejectOfficialVideo = false;
+    std::string requestSelectOfficialVideoId;
+    bool requestVideoSettingsChange = false;
     bool homeShelvesLoading = false;
     std::vector<HomeShelfState> homeShelves;
     std::string requestOpenShelfCardId;
@@ -539,6 +572,7 @@ std::array<CoverBackdropPoint, 48> coverBackdropPoints(const ot::gfx::Rect& boun
 
 void paint(ot::gfx::Renderer& renderer, const ShellState& state);
 void paintMiniPlayer(ot::gfx::Renderer& renderer, const ShellState& state);
+void paintVideoWindow(ot::gfx::Renderer& renderer, const ShellState& state);
 MiniPlayerSize miniPlayerSize(std::string_view mode);
 MiniPlayerAction miniPlayerActionAt(float x, float y, std::string_view mode = "strip");
 bool adjustMiniPlayerVolume(ShellState& state, int wheelDelta);

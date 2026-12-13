@@ -79,7 +79,10 @@ bool Window::create(std::wstring title, int width, int height, WindowOptions opt
     RECT client{};
     ::GetClientRect(_hwnd, &client);
     const float dpiScale = static_cast<float>(::GetDpiForWindow(_hwnd)) / 96.0f;
-    _rendererReady = _renderer.initialize(_hwnd, client.right - client.left, client.bottom - client.top, dpiScale);
+    _rendererReady = _options.shareResourcesFrom
+                         ? _renderer.initializeShared(_hwnd, client.right - client.left, client.bottom - client.top,
+                                                      dpiScale, *_options.shareResourcesFrom)
+                         : _renderer.initialize(_hwnd, client.right - client.left, client.bottom - client.top, dpiScale);
     return _rendererReady;
 }
 
