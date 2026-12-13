@@ -3,6 +3,7 @@
 #include "core/Util.h"
 #include "setup/SetupInstall.h"
 #include "setup/SetupPayload.h"
+#include "setup/SetupRegistration.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -61,6 +62,79 @@ fs::path defaultInstallDirectory(std::string& error) {
     fs::path result = fs::path(localAppData) / L"Programs" / L"OmniTune";
     ::CoTaskMemFree(localAppData);
     return result;
+}
+
+fs::path knownFolder(REFKNOWNFOLDERID folderId, std::string& error) {
+    PWSTR path = nullptr;
+    if (FAILED(::SHGetKnownFolderPath(folderId, KF_FLAG_DEFAULT, nullptr, &path)) || !path) {
+        error = "Cannot resolve a Windows user folder.";
+        return {};
+    }
+    fs::path result(path);
+    ::CoTaskMemFree(path);
+    return result;
+}
+
+bool sameDirectory(const fs::path& first, const fs::path& second) {
+    std::error_code ec;
+    const fs::path a = fs::absolute(first, ec).lexically_normal();
+    if (ec) return false;
+    const fs::path b = fs::absolute(second, ec).lexically_normal();
+    return !ec && _wcsicmp(a.c_str(), b.c_str()) == 0;
+}
+
+bool registerInstalledApp(const ot::core::SetupArgs& args, const fs::path& installDirectory,
+                          const std::string& version, const fs::path& previousInstall,
+                          bool hadPreviousInstall, std::string& error) {
+    const fs::path executable = fs::absolute(installDirectory).lexically_normal() / L"OmniTune.exe";
+    const fs::path previousExecutable = previousInstall / L"OmniTune.exe";
+    const fs::path programs = knownFolder(FOLDERID_Programs, error);
+    if (programs.empty()) return false;
+    const fs::path startMenuShortcut = programs / L"OmniTune.lnk";
+    const fs::path desktop = knownFolder(FOLDERID_Desktop, error);
+    if (desktop.empty()) return false;
+    const fs::path desktopShortcut = desktop / L"OmniTune.lnk";
+
+    if (args.noStartMenu) {
+        if (hadPreviousInstall &&
+            !ot::setup::removeShortcutIfTargets(startMenuShortcut, previousExecutable, error)) return false;
+        if (!ot::setup::removeShortcutIfTargets(startMenuShortcut, executable, error)) return false;
+    } else if (!ot::setup::createShortcut(startMenuShortcut, executable, error)) {
+        return false;
+    }
+
+    if (args.desktop) {
+        if (!ot::setup::createShortcut(desktopShortcut, executable, error)) return false;
+    } else {
+        if (hadPreviousInstall &&
+            !ot::setup::removeShortcutIfTargets(desktopShortcut, previousExecutable, error)) return false;
+        if (!ot::setup::removeShortcutIfTargets(desktopShortcut, executable, error)) return false;
+    }
+
+    if (args.autostart) {
+        if (!ot::setup::setAutostart(HKEY_CURRENT_USER, ot::setup::kRunSubKey, true, executable, error)) return false;
+    } else {
+        if (!ot::setup::removeAutostartIfTargets(HKEY_CURRENT_USER, ot::setup::kRunSubKey, executable, error)) return false;
+        if (hadPreviousInstall && !ot::setup::removeAutostartIfTargets(HKEY_CURRENT_USER, ot::setup::kRunSubKey,
+                                                                       previousExecutable, error)) return false;
+    }
+
+    if (!ot::setup::writeUninstallRegistration(HKEY_CURRENT_USER, ot::setup::kUninstallSubKey,
+                                               installDirectory, version, error)) return false;
+
+    if (hadPreviousInstall && !sameDirectory(previousInstall, installDirectory)) {
+        const bool overlaps = ot::core::isPathInside(previousInstall, installDirectory) ||
+                              ot::core::isPathInside(installDirectory, previousInstall);
+        if (!overlaps && fs::exists(previousExecutable)) {
+            std::size_t removed = 0;
+            std::string cleanupError;
+            if (!ot::setup::removeOwnedInstallFiles(previousInstall, true, removed, cleanupError)) {
+                ::OutputDebugStringW((L"OmniTune Setup left old install files: " + ot::core::toWide(cleanupError) +
+                                      L"\n").c_str());
+            }
+        }
+    }
+    return true;
 }
 
 class StageDirectory final {
@@ -155,7 +229,7 @@ bool removeUserData(const fs::path& installDirectory, std::string& error) {
     return true;
 }
 
-bool install(const ot::core::SetupArgs& args, std::string& error, fs::path& installedExe) {
+bool install(const ot::core::SetupArgs& args, std::string& error, fs::path& installedExe, std::string& version) {
     ot::setup::PayloadInfo payload;
     const fs::path setupExe(executablePath());
     if (setupExe.empty() || !ot::setup::readPayloadInfo(setupExe, payload, error)) return false;
@@ -172,12 +246,14 @@ bool install(const ot::core::SetupArgs& args, std::string& error, fs::path& inst
     ot::setup::InstallFilesResult result;
     if (!ot::setup::installStagedFiles(staging.path(), installDirectory, result, error)) return false;
     installedExe = fs::absolute(installDirectory).lexically_normal() / L"OmniTune.exe";
+    version = payload.version;
     if (!result.cleanupWarning.empty()) ::OutputDebugStringW(ot::core::toWide(result.cleanupWarning).c_str());
     return true;
 }
 
 bool uninstall(const ot::core::SetupArgs& args, std::string& error, fs::path& installDirectory) {
-    installDirectory = defaultInstallDirectory(error);
+    if (!ot::setup::readInstallDirectory(HKEY_CURRENT_USER, ot::setup::kUninstallSubKey, installDirectory))
+        installDirectory = defaultInstallDirectory(error);
     if (installDirectory.empty()) return false;
 
     if (!args.silent) {
@@ -195,6 +271,16 @@ bool uninstall(const ot::core::SetupArgs& args, std::string& error, fs::path& in
     std::size_t removed = 0;
     if (!ot::setup::removeOwnedInstallFiles(installDirectory, true, removed, error)) return false;
     if (args.removeData && !removeUserData(installDirectory, error)) return false;
+
+    const fs::path executable = installDirectory / L"OmniTune.exe";
+    const fs::path programs = knownFolder(FOLDERID_Programs, error);
+    if (programs.empty()) return false;
+    const fs::path desktop = knownFolder(FOLDERID_Desktop, error);
+    if (desktop.empty()) return false;
+    if (!ot::setup::removeShortcutIfTargets(programs / L"OmniTune.lnk", executable, error) ||
+        !ot::setup::removeShortcutIfTargets(desktop / L"OmniTune.lnk", executable, error) ||
+        !ot::setup::removeAutostartIfTargets(HKEY_CURRENT_USER, ot::setup::kRunSubKey, executable, error) ||
+        !ot::setup::removeUninstallRegistration(HKEY_CURRENT_USER, ot::setup::kUninstallSubKey, error)) return false;
     return true;
 }
 
@@ -214,8 +300,6 @@ int runSetup() {
 
     if (!args.screenshotDir.empty())
         return reportFailure(args, L"Setup screenshot capture is not available until the installer window is enabled.");
-    if (args.desktop || args.noStartMenu || args.autostart)
-        return reportFailure(args, L"Shortcut and sign-in options are not available until setup registration is enabled.");
 
     HANDLE mutex = ::CreateMutexW(nullptr, TRUE, L"Local\\OmniTune.Setup");
     if (!mutex) return reportFailure(args, L"Cannot create the OmniTune Setup mutex.");
@@ -249,7 +333,13 @@ int runSetup() {
                                                                            MB_DEFBUTTON2 | MB_SETFOREGROUND);
         if (choice != IDYES) return kMsiUserExit;
     }
-    if (!install(args, error, path)) return reportFailure(args, ot::core::toWide(error));
+    fs::path previousInstall;
+    const bool hadPreviousInstall = ot::setup::readInstallDirectory(HKEY_CURRENT_USER, ot::setup::kUninstallSubKey,
+                                                                    previousInstall);
+    std::string version;
+    if (!install(args, error, path, version)) return reportFailure(args, ot::core::toWide(error));
+    if (!registerInstalledApp(args, path.parent_path(), version, previousInstall, hadPreviousInstall, error))
+        return reportFailure(args, ot::core::toWide(error));
     if (!args.silent) showMessage(L"OmniTune was installed successfully.", L"OmniTune Setup");
     if (args.launch) ::ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, path.parent_path().c_str(), SW_SHOWNORMAL);
     return kMsiSuccess;

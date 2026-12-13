@@ -1262,3 +1262,23 @@ Setup registration primitives gate: Release build succeeded; focused `setup_regi
 **39/39 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
 **85.8–91.3 ms**, working set **49.1–49.3 MB**, private bytes **45.8–46.4 MB**, and EXE **6.16 MB**. All scored runs
 met the 250 ms / 95 MB / 25 MB limits.
+
+### Slice 4 setup registration integration checkpoint
+
+`OmniTuneSetup` now applies the registration helpers after file deployment: it writes the chosen install location and
+version, creates the default Start menu shortcut, honors `/NOSTARTMENU`, `/DESKTOP`, and `/AUTOSTART`, and removes only
+old shortcuts/Run values that point to the previous OmniTune executable. `/UNINSTALL` reads the registered custom
+location, removes owned files, cleans target-matching shortcuts/startup state, and deletes the uninstall key;
+`/REMOVEDATA` still targets only the checked `%LOCALAPPDATA%\OmniTune` directory. When an upgrade moves locations,
+it cleans the old owned files only if the old and new roots do not overlap. Locked old files produce a debug warning
+and are left for a later cleanup pass.
+
+The full package install path is not yet exercised because the build-tree `OmniTuneSetup.exe` has no appended payload.
+The installed app's own `--uninstall` dispatch is also not wired to this native setup flow yet, so Add/Remove Programs
+registration and process shutdown still need an end-to-end pass before release. The themed wizard and screenshot route
+remain open.
+
+Setup registration integration gate: Release build succeeded; focused `setup_cli_test`, `setup_install_test`, and
+`setup_registration_test` **3/3 PASS**; full CTest **39/39 PASS**; isolated `--test-stream` exited 0; parity
+**84/84 PASS**; three `--perf` runs measured HWND **85.3–87.8 ms**, working set **49.0–49.5 MB**, private bytes
+**45.7–46.5 MB**, and EXE **6.16 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits.
