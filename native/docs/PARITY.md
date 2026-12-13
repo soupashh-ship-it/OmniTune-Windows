@@ -6,13 +6,12 @@ Everything the native build must reproduce is specified here or in the machine-r
 
 ## Current snapshot (2026-12-13)
 
-The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is Slice 2 remaining Settings
-controls/statistics, Output format display, Equalizer presets & AutoEq import/clear controls, and AI blocklist UI:
-Release build succeeded, full CTest **41/41 PASS**, isolated `--test-stream` exit 0, binary parity **84/84 PASS**,
-four `--screenshot` renders (`settings-top`, `settings-podcasts`, `settings-filters`, `equalizer`) captured and visually
-inspected, and three `--perf` runs measured HWND **102.5–105.4 ms**, working set **51.2–51.6 MB**, private bytes
-**45.6–46.4 MB**, and EXE **6.34 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits. This is a verified
-checkpoint, not a claim of full v0.2.1 feature parity or release readiness.
+The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is `ot_catalog` plus full
+Spotify Pathfinder/Web API, `SpotifyHashRegistry`, `SpotifyPlaylistTree`, and verified `sp_dc` account switching:
+Release build succeeded, full CTest **42/42 PASS**, isolated `--test-stream` exit 0, binary parity **84/84 PASS**, and
+three `--perf` runs measured HWND **101.5–112.3 ms**, working set **51.3 MB**, private bytes **46.0–46.4 MB**, and EXE
+**6.36 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits. This is a verified checkpoint, not a claim of
+full v0.2.1 feature parity or release readiness.
 
 `native/docs/GEMINI_HANDOFF_PROMPT.md` is the copy-ready continuation prompt and phase-by-phase work inventory.
 Read it together with this behavioral ledger, `native/parity/cli.json`, `native/parity/test-map.json`, the v0.2.1
@@ -1219,6 +1218,35 @@ contact GitHub live via `Update now`, or test Phone Remote binding until the Pho
 Remaining Settings & EQ UI gate: Release build succeeded; full CTest **41/41 PASS** (38.58 s); isolated `--test-stream`
 exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **102.5–105.4 ms**, working set **51.2–51.6 MB**,
 private bytes **45.6–46.4 MB**, and EXE **6.34 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits.
+
+### Slice 2 Spotify Pathfinder/Web API, HashRegistry, PlaylistTree, and verified sp_dc switching checkpoint
+
+* **Catalog domain library (`ot_catalog`, `native/src/catalog/`)**: Shared `Track`, `Artist`, `Album`, `Playlist`,
+  `PodcastShow`, `Profile`, `CardItem`, `Shelf`, `ArtistPage`, `SearchResults`, `Credits`, `CreditGroup`, and `Page<T>`
+  value types decoupled from individual catalog providers. `Track::isLocallyPlayable()` is false unless `localPath` is
+  populated, ensuring Spotify/cloud rows cannot masquerade as locally playable files.
+* **Spotify Pathfinder & Web API (`ot_spotify`, `native/src/spotify/`)**:
+  * `SpotifyHashRegistry`: 28 builtin persisted operation hashes, bundle/chunk script URL discovery, regex extraction of
+    operation hashes, 412/`PersistedQueryNotFound` and variable error classification, Retry-After clamping, flat and
+    structured `spotify_hashes.json` atomic persistence, and serialized `heal()` on rejected hashes.
+  * `SpotifyPlaylistTree`: Folder hierarchy parser (`spotify:start-group` / `end-group`) and collapsible `treeRows`
+    projection.
+  * `SpotifyApi`: Dual Pathfinder GraphQL + `spclient`/Web API client with automatic 401 bearer renewal retry, 412
+    hash self-healing retry, 429 `Retry-After` propagation (`ApiError`), injectable mock HTTP `Transport`, and parsers
+    for `Search`, `Home`, `ArtistPage`, `ArtistReleases`, `Credits`, `BuddyList`, `WhatsNew`, `Shows`, and `Profile`.
+  * `SpotifyAuth` & `SpotifySession`: Added `mintToken`, `mintAnonymousToken`, Pathfinder `profileAttributes` fallback when
+    `/v1/me` fails/throttles, DPAPI `saveAccount`, and `SpotifySession::switchTo()`, which verifies the candidate account's
+    `sp_dc` cookie and identity BEFORE mutating the active account, bearer token, or `accounts/` state in `main.cpp`.
+
+Limits of this checkpoint: `spotify_auth_test` and `spotify_api_test` verify TOTP/token minting, `profileAttributes`
+fallback, failed/mismatched-identity switch preservation, HashRegistry healing, and response parsing offline against mocked
+HTTP transports rather than contacting live `open.spotify.com` or `api-partner.spotify.com` with user credentials;
+rich UI routes (Home shelves, Search tabs, Playlist/Artist pages) remain for Checkpoint 3C.
+
+Spotify API & Verified Switching gate: Release build succeeded; full CTest **42/42 PASS** (42.24 s, including
+`spotify_api_test` and extended `spotify_auth_test`); isolated `--test-stream` exited 0; parity **84/84 PASS**; three
+`--perf` runs measured HWND **101.5–112.3 ms**, working set **51.3 MB**, private bytes **46.0–46.4 MB**, and EXE
+**6.36 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits.
 
 ### Slice 2 Library grid/list checkpoint
 

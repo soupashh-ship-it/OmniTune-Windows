@@ -46,6 +46,7 @@ add_subdirectory(external/miniz EXCLUDE_FROM_ALL) # bounded in-memory import fro
 
 # ---- Modules ------------------------------------------------------------------------------------
 add_subdirectory(src/core)
+add_subdirectory(src/catalog)
 add_subdirectory(src/audio)
 add_subdirectory(src/spotify)
 add_subdirectory(src/lyrics)

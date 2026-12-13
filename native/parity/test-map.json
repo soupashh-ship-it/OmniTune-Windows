@@ -150,7 +150,13 @@
     },
     {
       "ctest": "spotify_auth_test",
-      "asserts": "Base32 decode and BCrypt TOTP match the v0.2.1 Spotify Web Player contract; AccountInfo camelCase JSON matches the fields stored in DPAPI spotify.dat; incomplete saved account is rejected before validation",
+      "asserts": "Base32 decode and BCrypt TOTP match the v0.2.1 Spotify Web Player contract; AccountInfo camelCase JSON matches the fields stored in DPAPI spotify.dat; incomplete saved account is rejected before validation; mock mintToken/mintAnonymousToken retrieve nuances TOTP secrets/server time and fall back to Pathfinder profileAttributes when /v1/me is rate-limited; SpotifySession::switchTo rejects failed or mismatched-identity candidate sp_dc cookies without mutating the active account/token and persists verified switches atomically",
+      "phase": 2,
+      "status": "implemented"
+    },
+    {
+      "ctest": "spotify_api_test",
+      "asserts": "SpotifyHashRegistry extracts persisted operations, bundle/chunk URLs, classifies 412/PersistedQueryNotFound and variable errors, clamps Retry-After, loads v0.2.1 flat/structured spotify_hashes.json, and heals missing hashes into disk storage; SpotifyPlaylistTree parses nested folders/groups and builds collapsed/expanded rows; SpotifyApi recovers from 401 via token renewer and 412 via HashRegistry heal on mocked HTTP transport, propagates 429 Retry-After, parses Search/BuddyList/Credits, and keeps cloud tracks strictly non-locally-playable (isLocallyPlayable() == false)",
       "phase": 2,
       "status": "implemented"
     },

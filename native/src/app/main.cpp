@@ -36,6 +36,7 @@
 #include "gfx/Window.h"
 #include "lyrics/LyricsLrc.h"
 #include "spotify/SpotifyAuth.h"
+#include "spotify/SpotifySession.h"
 #include "ui/MiniPlacement.h"
 #include "ui/Shell.h"
 
@@ -66,13 +67,20 @@ namespace fs = std::filesystem;
 
 struct SpotifyAuthCompletion {
     std::optional<ot::spotify::AccountInfo> account;
+    std::string accessToken;
+    int64_t expiresAtUnix = 0;
     std::wstring error;
 };
 
 void postSpotifyAuthCompletion(HWND target, ot::spotify::AuthResult result) {
     auto completion = std::make_unique<SpotifyAuthCompletion>();
-    if (result.ok) completion->account = std::move(result.account);
-    else completion->error = ot::core::toWide(result.error);
+    if (result.ok) {
+        completion->account = std::move(result.account);
+        completion->accessToken = std::move(result.accessToken);
+        completion->expiresAtUnix = result.tokenExpiresAtUnix;
+    } else {
+        completion->error = ot::core::toWide(result.error);
+    }
     if (::PostMessageW(target, ot::app::kSpotifyAuthFinishedMessage, 0,
                        reinterpret_cast<LPARAM>(completion.get())))
         completion.release();
@@ -852,7 +860,9 @@ int runApp(const LaunchOptions& options) {
                                              });
     if (activeSpotifyAccount == savedSpotifyAccounts.end() && !savedSpotifyAccounts.empty())
         activeSpotifyAccount = savedSpotifyAccounts.begin();
+    ot::spotify::SpotifySession spotifySession;
     if (activeSpotifyAccount != savedSpotifyAccounts.end()) {
+        spotifySession.applyValidatedAccount(*activeSpotifyAccount, {}, 0);
         state.activeSpotifyAccountId = activeSpotifyAccount->accountId;
         state.spotifyAccountName = ot::core::toWide(activeSpotifyAccount->displayName);
         if (savedActiveSpotifyAccountId != activeSpotifyAccount->accountId)
@@ -1387,6 +1397,8 @@ int runApp(const LaunchOptions& options) {
             state.spotifySwitchBusy = false;
             if (completion && completion->account) {
                 const auto& account = *completion->account;
+                spotifySession.applyValidatedAccount(account, completion->accessToken, completion->expiresAtUnix);
+                ot::spotify::SpotifyAuth::saveAccount(account);
                 const auto existing = std::find_if(state.spotifyAccounts.begin(), state.spotifyAccounts.end(),
                                                    [&](const auto& saved) { return saved.id == account.accountId; });
                 if (existing == state.spotifyAccounts.end())

@@ -35,6 +35,7 @@ struct HttpResponse {
     std::string finalUrl;   // effective URL after validated redirects
     std::string contentType;
     std::string etag;
+    std::string retryAfter;
     int64_t bytes = 0;
     bool ok() const { return status >= 200 && status < 300; }
 };
@@ -52,6 +53,10 @@ public:
 
     HttpResponse get(std::string_view url,
                      const std::vector<std::pair<std::string, std::string>>& headers = {});
+
+    HttpResponse request(std::string_view method, std::string_view url,
+                         const std::vector<std::pair<std::string, std::string>>& headers = {},
+                         std::string_view body = {});
 
     // Reads a public HTTP(S) response incrementally. Each redirect is checked before its connection is opened.
     bool stream(std::string_view url, const std::vector<std::pair<std::string, std::string>>& headers,

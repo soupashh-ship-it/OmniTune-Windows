@@ -315,14 +315,17 @@ struct OpenedRequest {
     std::wstring finalUrl;
     std::wstring contentType;
     std::wstring etag;
+    std::wstring retryAfter;
 };
 
-bool openSafeGet(HINTERNET session, const ProxyConfig& proxy, std::wstring currentUrl, const std::wstring& headers,
-                 OpenedRequest& opened, std::string& error) {
+bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_view method, std::wstring currentUrl,
+                     const std::wstring& headers, std::string_view body, OpenedRequest& opened, std::string& error) {
     std::unordered_set<std::wstring> visited;
     visited.insert(lower(currentUrl));
     std::wstring currentOrigin = urlOrigin(currentUrl);
     std::wstring requestHeaders = headers;
+    std::string activeMethod(method.empty() ? std::string_view("GET") : method);
+    std::string activeBody(body);
     for (int hop = 0; hop <= 5; ++hop) {
         const auto guard = PublicHostGuard::validateUrl(toUtf8(currentUrl));
         if (!guard.allowed) {
@@ -339,8 +342,9 @@ bool openSafeGet(HINTERNET session, const ProxyConfig& proxy, std::wstring curre
             error = "WinHttpConnect failed";
             return false;
         }
+        const std::wstring wideMethod = toWide(activeMethod);
         const wchar_t* acceptTypes[] = {L"*/*", nullptr};
-        WinHttpHandle request(::WinHttpOpenRequest(connection.handle, L"GET", parsed.path.c_str(), nullptr,
+        WinHttpHandle request(::WinHttpOpenRequest(connection.handle, wideMethod.c_str(), parsed.path.c_str(), nullptr,
             WINHTTP_NO_REFERER, acceptTypes, parsed.scheme == L"https" ? WINHTTP_FLAG_SECURE : 0));
         if (!request.handle) {
             error = "WinHttpOpenRequest failed";
@@ -352,8 +356,11 @@ bool openSafeGet(HINTERNET session, const ProxyConfig& proxy, std::wstring curre
             return false;
         }
         applyRequestProxyCredentials(request.handle, proxy);
-        if (!::WinHttpSendRequest(request.handle, requestHeaders.c_str(), static_cast<DWORD>(-1), WINHTTP_NO_REQUEST_DATA, 0,
-                                  0, 0) || !::WinHttpReceiveResponse(request.handle, nullptr)) {
+        const void* payload = activeBody.empty() ? WINHTTP_NO_REQUEST_DATA : activeBody.data();
+        const DWORD payloadBytes = static_cast<DWORD>(activeBody.size());
+        if (!::WinHttpSendRequest(request.handle, requestHeaders.c_str(), static_cast<DWORD>(-1),
+                                  const_cast<void*>(payload), payloadBytes, payloadBytes, 0) ||
+            !::WinHttpReceiveResponse(request.handle, nullptr)) {
             error = "request failed (error " + std::to_string(::GetLastError()) + ")";
             return false;
         }
@@ -361,7 +368,7 @@ bool openSafeGet(HINTERNET session, const ProxyConfig& proxy, std::wstring curre
         DWORD size = sizeof(status);
         ::WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                               WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
-        if (isRedirectStatus(status)) {
+        if (isRedirectStatus(status) && (activeMethod == "GET" || activeMethod == "HEAD" || status == 303)) {
             const auto location = queryLocation(request.handle);
             if (location) {
                 if (hop == 5) {
@@ -381,6 +388,10 @@ bool openSafeGet(HINTERNET session, const ProxyConfig& proxy, std::wstring curre
                 const std::wstring nextOrigin = urlOrigin(*next);
                 if (!nextOrigin.empty() && !currentOrigin.empty() && nextOrigin != currentOrigin)
                     requestHeaders = stripCredentialHeaders(requestHeaders);
+                if (status == 303) {
+                    activeMethod = "GET";
+                    activeBody.clear();
+                }
                 currentOrigin = nextOrigin;
                 currentUrl = *next;
                 continue;
@@ -392,6 +403,7 @@ bool openSafeGet(HINTERNET session, const ProxyConfig& proxy, std::wstring curre
         opened.finalUrl = currentUrl;
         opened.contentType = queryHeaderText(opened.request.handle, WINHTTP_QUERY_CONTENT_TYPE);
         opened.etag = queryHeaderText(opened.request.handle, WINHTTP_QUERY_ETAG);
+        opened.retryAfter = queryHeaderText(opened.request.handle, WINHTTP_QUERY_RETRY_AFTER);
         return true;
     }
     error = "too many HTTP redirects";
@@ -538,6 +550,12 @@ std::string readAll(HINTERNET request, int64_t maxBytes, bool* overflow) {
 
 HttpResponse HttpClient::get(std::string_view url,
                              const std::vector<std::pair<std::string, std::string>>& headers) {
+    return request("GET", url, headers, {});
+}
+
+HttpResponse HttpClient::request(std::string_view method, std::string_view url,
+                                 const std::vector<std::pair<std::string, std::string>>& headers,
+                                 std::string_view body) {
     HttpResponse response;
     const ProxyConfig proxy = readProxyConfig();
     WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
@@ -558,12 +576,13 @@ HttpResponse HttpClient::get(std::string_view url,
     for (const auto& [name, value] : headers) headerBlock += toWide(name + ": " + value) + L"\r\n";
 
     OpenedRequest opened;
-    if (!openSafeGet(session.handle, proxy, toWide(url), headerBlock, opened, response.error))
+    if (!openSafeRequest(session.handle, proxy, method, toWide(url), headerBlock, body, opened, response.error))
         return response;
     response.status = static_cast<int>(opened.status);
     response.finalUrl = toUtf8(opened.finalUrl);
     response.contentType = toUtf8(opened.contentType);
     response.etag = toUtf8(opened.etag);
+    response.retryAfter = toUtf8(opened.retryAfter);
     response.body = readAll(opened.request.handle, 32ll << 20, nullptr);
     response.bytes = static_cast<int64_t>(response.body.size());
     return response;
@@ -599,7 +618,8 @@ bool HttpClient::stream(std::string_view url,
 
     OpenedRequest opened;
     std::string openError;
-    if (!openSafeGet(session.handle, proxy, toWide(url), headerBlock, opened, openError)) return fail(std::move(openError));
+    if (!openSafeRequest(session.handle, proxy, "GET", toWide(url), headerBlock, {}, opened, openError))
+        return fail(std::move(openError));
     if (opened.status < 200 || opened.status >= 300)
         return fail("HTTP " + std::to_string(opened.status) + " from the stream host");
 
@@ -669,7 +689,8 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
         L"Range: bytes=0-\r\n";
     OpenedRequest opened;
     std::string openError;
-    if (!openSafeGet(session.handle, proxy, toWide(url), headers, opened, openError)) return fail(openError);
+    if (!openSafeRequest(session.handle, proxy, "GET", toWide(url), headers, {}, opened, openError))
+        return fail(openError);
     const DWORD status = opened.status;
     if (status != 200 && status != 206)
         return fail("HTTP " + std::to_string(status) + " from the media host");
