@@ -36,6 +36,8 @@ struct HttpResponse {
     std::string contentType;
     std::string etag;
     std::string retryAfter;
+    int rateLimitRemaining = -1;
+    int rateLimitResetIn = -1;
     int64_t bytes = 0;
     bool ok() const { return status >= 200 && status < 300; }
 };

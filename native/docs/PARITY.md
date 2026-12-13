@@ -6,12 +6,12 @@ Everything the native build must reproduce is specified here or in the machine-r
 
 ## Current snapshot (2026-12-13)
 
-The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is `ot_catalog` plus full
-Spotify Pathfinder/Web API, `SpotifyHashRegistry`, `SpotifyPlaylistTree`, and verified `sp_dc` account switching:
-Release build succeeded, full CTest **42/42 PASS**, isolated `--test-stream` exit 0, binary parity **84/84 PASS**, and
-three `--perf` runs measured HWND **101.5–112.3 ms**, working set **51.3 MB**, private bytes **46.0–46.4 MB**, and EXE
-**6.36 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits. This is a verified checkpoint, not a claim of
-full v0.2.1 feature parity or release readiness.
+The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is YouTube Music browse (`ot_ytmusic`)
+plus MusicBrainz/ListenBrainz/Wikidata metadata and curated genre lookup (`ot_musicbrainz`): Release build succeeded,
+full CTest **44/44 PASS**, isolated `--test-stream` exit 0, binary parity **84/84 PASS**, and three `--perf` runs
+measured HWND **94.4–105.1 ms**, working set **51.4–51.6 MB**, private bytes **45.9–46.2 MB**, and EXE **6.37 MB**. All
+scored runs met the 250 ms / 95 MB / 25 MB limits. This is a verified checkpoint, not a claim of full v0.2.1 feature
+parity or release readiness.
 
 `native/docs/GEMINI_HANDOFF_PROMPT.md` is the copy-ready continuation prompt and phase-by-phase work inventory.
 Read it together with this behavioral ledger, `native/parity/cli.json`, `native/parity/test-map.json`, the v0.2.1
@@ -1247,6 +1247,37 @@ Spotify API & Verified Switching gate: Release build succeeded; full CTest **42/
 `spotify_api_test` and extended `spotify_auth_test`); isolated `--test-stream` exited 0; parity **84/84 PASS**; three
 `--perf` runs measured HWND **101.5–112.3 ms**, working set **51.3 MB**, private bytes **46.0–46.4 MB**, and EXE
 **6.36 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits.
+
+### Slice 2 YouTube Music Browse and MusicBrainz / ListenBrainz / Genre Lookup checkpoint
+
+* **`ot_core` additions**: `ot::core::urlEncode` in `Util.{h,cpp}` and ListenBrainz `rateLimitRemaining` /
+  `rateLimitResetIn` header parsing (`X-RateLimit-Remaining`, `X-RateLimit-Reset-In`) on `HttpResponse`.
+* **YouTube Music browse (`ot_ytmusic`, `native/src/ytmusic/`)**: InnerTube WEB_REMIX search (unfiltered overview,
+  filtered tabs, Featured -> Community playlist paging, continuations), album, artist (discography releases, top songs
+  via `OLAK5uy_`), playlist/continuations, Home/Explore/Charts shelves, Moods & Genres, and watch-next radio queues;
+  10–30 min in-memory TTL caches plus 32 MB bounded JSON-pruned disk cache (`AppPaths::ytmusicCache`). All tracks emit
+  `yt:<videoId>` with empty `localPath` (`isLocallyPlayable() == false`).
+* **MusicBrainz / ListenBrainz / Wikidata & Genre Lookup (`ot_musicbrainz`, `native/src/musicbrainz/`)**:
+  * Polite rate-limited `mb::net` client (`HttpClient::get().request` enforcing `PublicHostGuard` & `ProxyConfig`), 1
+    req/s global MusicBrainz slot, ListenBrainz `X-RateLimit-*` backoff, 4 MB LRU + disk response cache (`cache/mb`),
+    and stale-on-5xx/429 fallback.
+  * Full entity search/lookup, Lucene query builder/escaping, representative official release picker, Credits/relations,
+    ISRC batch lookup, barcode lookup, Wikidata P18 + Wikimedia Commons photos, localized Wikipedia leads,
+    ListenBrainz popularity/similar-artists/sitewide charts/fresh-releases, and LB Radio (`troi` prompts, JSPF, tag,
+    artist radio, metadata hydration).
+  * `ArtistGenresStore` & `lookupArtistGenres()`: v0.2.1 `cache/artist_genres.json` persistence with UTF-8 BOM, case- and
+    diacritic-folded keys, 180-day (populated) / 30-day (empty) TTLs, and `Settings::flag("genreLookup")` guard.
+
+Limits of this checkpoint: `ytmusic_test` and `musicbrainz_test` verify parsing across 42 captured InnerTube,
+MusicBrainz, ListenBrainz, Wikidata, and LB Radio fixtures plus offline caching, retries, rate-limit backoff, token
+forwarding, `ArtistGenresStore`, and live `PublicHostGuard` loopback blocking via mocked transports rather than calling
+live `music.youtube.com`, `musicbrainz.org`, or `api.listenbrainz.org`; wiring browse/artist/credits routes into `Shell`
+remains for Checkpoint 3C / Slice 3.
+
+YTM & MusicBrainz gate: Release build succeeded; full CTest **44/44 PASS** (35.78 s, adding `ytmusic_test` and
+`musicbrainz_test`); isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
+**94.4–105.1 ms**, working set **51.4–51.6 MB**, private bytes **45.9–46.2 MB**, and EXE **6.37 MB**. All scored runs met
+the 250 ms / 95 MB / 25 MB limits.
 
 ### Slice 2 Library grid/list checkpoint
 

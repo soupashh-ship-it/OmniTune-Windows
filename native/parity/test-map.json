@@ -149,6 +149,18 @@
       "status": "implemented"
     },
     {
+      "ctest": "ytmusic_test",
+      "asserts": "YTM ID prefixes, duration/count parsing, square banner cropping and malformed JSON handling; all 20 captured InnerTube fixtures parse Search (overview/songs/albums/artists/playlists + continuation, filtering episodes/music videos/profiles), Album, Artist (top songs/albums/singles/similar/bio/RadioBrowse), Releases, Playlist + continuation, Next/Watch radio (incl. explicit badges), Home/Explore/Charts shelves and Moods; mocked transport exercises search continuation paging, memory LRU cache hits, disk cache hits, radio queues, 429 ApiError mapping, and enforces non-local cloud track invariant (isLocallyPlayable() == false)",
+      "phase": 2,
+      "status": "implemented"
+    },
+    {
+      "ctest": "musicbrainz_test",
+      "asserts": "CoverArt URLs, Lucene escaping and MusicBrainz query building; all 22 MusicBrainz, ListenBrainz, Wikidata, and LB Radio fixtures parse artists, curated genres, pickArtistByName folding, Commons photos, social links, Wikipedia summaries, representative official releases, release-group/recording rankings, recording Credits and relations, ListenBrainz stats/fresh/similar lists, and JSPF/tag/artist radios + metadata; mocked HTTP transport verifies 503 retry/backoff, memory LRU and disk cache hits, ListenBrainz token forwarding, live PublicHostGuard blocking for loopback targets, and OmniTune ArtistGenresStore (case-folded lookup, 180d/30d TTLs, UTF-8 BOM persistence, and Settings genreLookup toggle)",
+      "phase": 2,
+      "status": "implemented"
+    },
+    {
       "ctest": "spotify_auth_test",
       "asserts": "Base32 decode and BCrypt TOTP match the v0.2.1 Spotify Web Player contract; AccountInfo camelCase JSON matches the fields stored in DPAPI spotify.dat; incomplete saved account is rejected before validation; mock mintToken/mintAnonymousToken retrieve nuances TOTP secrets/server time and fall back to Pathfinder profileAttributes when /v1/me is rate-limited; SpotifySession::switchTo rejects failed or mismatched-identity candidate sp_dc cookies without mutating the active account/token and persists verified switches atomically",
       "phase": 2,

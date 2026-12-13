@@ -1,0 +1,5 @@
+add_executable(musicbrainz_test musicbrainz_test.cpp)
+target_link_libraries(musicbrainz_test PRIVATE ot_musicbrainz)
+target_include_directories(musicbrainz_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_definitions(musicbrainz_test PRIVATE MB_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+add_test(NAME musicbrainz_test COMMAND musicbrainz_test)

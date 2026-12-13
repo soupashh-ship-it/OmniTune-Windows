@@ -583,6 +583,15 @@ HttpResponse HttpClient::request(std::string_view method, std::string_view url,
     response.contentType = toUtf8(opened.contentType);
     response.etag = toUtf8(opened.etag);
     response.retryAfter = toUtf8(opened.retryAfter);
+    const auto parseIntHeader = [](HINTERNET reqHandle, const wchar_t* name) -> int {
+        const std::string raw = toUtf8(queryCustomHeaderText(reqHandle, name));
+        if (raw.empty()) return -1;
+        int parsed = -1;
+        const auto [end, ec] = std::from_chars(raw.data(), raw.data() + raw.size(), parsed);
+        return (ec == std::errc{} && end == raw.data() + raw.size()) ? parsed : -1;
+    };
+    response.rateLimitRemaining = parseIntHeader(opened.request.handle, L"X-RateLimit-Remaining");
+    response.rateLimitResetIn = parseIntHeader(opened.request.handle, L"X-RateLimit-Reset-In");
     response.body = readAll(opened.request.handle, 32ll << 20, nullptr);
     response.bytes = static_cast<int64_t>(response.body.size());
     return response;

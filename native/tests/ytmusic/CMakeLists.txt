@@ -1,0 +1,5 @@
+add_executable(ytmusic_test ytmusic_test.cpp)
+target_link_libraries(ytmusic_test PRIVATE ot_ytmusic)
+target_include_directories(ytmusic_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_definitions(ytmusic_test PRIVATE YTM_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+add_test(NAME ytmusic_test COMMAND ytmusic_test)
