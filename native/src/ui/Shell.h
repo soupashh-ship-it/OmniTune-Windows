@@ -157,6 +157,11 @@ struct SpotifyAccountState {
     std::wstring displayName;
 };
 
+struct LanAdapterOption {
+    std::string ip;
+    std::wstring label;
+};
+
 struct ShellState {
     ot::gfx::Theme theme;
     Route route = Route::Home;
@@ -195,8 +200,10 @@ struct ShellState {
     ot::gfx::Color coverAccent{};
     std::vector<AudioOutputDeviceState> audioOutputDevices;
     std::vector<SpotifyAccountState> spotifyAccounts;
+    std::vector<LanAdapterOption> lanAdapters;
     std::wstring outputDeviceId;
     std::wstring outputDeviceName;
+    std::wstring outputDeviceFormatText;
     std::wstring autoEqSearchQuery;
     std::wstring autoEqStatus = L"Search the AutoEq headphone and IEM catalog.";
     std::wstring autoEqActiveProfile;
@@ -250,9 +257,13 @@ struct ShellState {
     float eqPreampDb = 0.0f;
     std::array<float, 10> eqGainsDb{};
     std::string eqPreset = "flat";
+    float eqAutoHeadroomDb = 0.0f;
+    std::vector<float> eqResponseDb;
     std::string requestAutoEqProfilePath;
     std::vector<float> autoEqResponseDb;
     bool requestEqSettingsChange = false;
+    bool requestImportAutoEqProfile = false;
+    bool requestClearAutoEqProfile = false;
     bool autoEqSearchFocused = false;
     bool autoEqSearching = false;
     bool autoEqProfileLoading = false;
@@ -347,6 +358,21 @@ struct ShellState {
     bool requestProxySettingsChange = false;
     bool requestClearProxyPassword = false;
     bool requestTestProxyConnection = false;
+    std::string remoteAddress;
+    bool requestRemoteSettingsChange = false;
+    bool podcastVoiceBoost = false;
+    bool podcastTrimSilence = false;
+    int64_t podcastSavedTimeMs = 0;
+    bool requestPodcastSettingsChange = false;
+    bool syncOnMetered = false;
+    bool newReleaseNotifications = false;
+    bool genreLookup = true;
+    bool requestBehaviorSettingsChange = false;
+    std::string aiFilter = "off";
+    bool aiBlocklistBusy = false;
+    std::wstring aiBlocklistStatus;
+    bool requestAiFilterChange = false;
+    bool requestRefreshAiBlocklist = false;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };
@@ -373,6 +399,7 @@ Route routeFromName(std::string_view name, bool* recognized = nullptr);
 std::string_view routeName(Route route);
 std::vector<std::size_t> libraryHistoryOrder(const ShellState& state);
 std::optional<int> parseProxyPort(std::wstring_view text);
+std::wstring formatSavedTimeLabel(int64_t savedMs);
 bool scrollSettingsToCard(ShellState& state, std::string_view card);
 bool handleInput(ShellState& state, const ShellInput& input);
 void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs = 3'500);

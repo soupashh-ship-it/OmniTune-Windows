@@ -4,6 +4,7 @@
 #include "audio/AudioCache.h"
 #include "audio/AutoEq.h"
 #include "audio/AutoEqWorker.h"
+#include "audio/Equalizer.h"
 #include "audio/ProgressiveBuffer.h"
 #include "audio/StreamResolver.h"
 #include "audio/YouTubeCatalogSearch.h"
@@ -16,11 +17,14 @@
 #include "audio/MixGains.h"
 #include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
+#include "core/ContentFilter.h"
 #include "core/CrashHandler.h"
 #include "core/HistoryStore.h"
 #include "core/Http.h"
 #include "core/LocalPlaylistStore.h"
 #include "core/LikedTracksStore.h"
+#include "core/NetworkAdapters.h"
+#include "core/PodcastStore.h"
 #include "core/I18n.h"
 #include "core/Log.h"
 #include "core/Secret.h"
@@ -409,6 +413,10 @@ struct ProxyTestCompletion {
     std::wstring message;
 };
 
+struct AiBlocklistCompletion {
+    ot::core::AiFetchResult result;
+};
+
 constexpr UINT_PTR kDownloadRefreshTimer = 0xD04;
 constexpr UINT_PTR kSearchShimmerTimer = 0xD05;
 constexpr UINT_PTR kScrollAnimationTimer = 0xD06;
@@ -419,6 +427,7 @@ constexpr UINT kMiniPlayerCommandMessage = WM_APP + 0x241;
 constexpr UINT kMiniPlayerVolumeMessage = WM_APP + 0x242;
 constexpr UINT kMiniPlayerMenuMessage = WM_APP + 0x243;
 constexpr UINT kProxyTestFinishedMessage = WM_APP + 0x244;
+constexpr UINT kAiBlocklistFinishedMessage = WM_APP + 0x245;
 constexpr WPARAM kMiniModeStrip = 1;
 constexpr WPARAM kMiniModeSquare = 2;
 constexpr WPARAM kMiniModeWide = 3;
@@ -687,6 +696,23 @@ bool chooseAudioFile(HWND owner, fs::path& source) {
     return true;
 }
 
+bool chooseAutoEqFile(HWND owner, fs::path& profileFile) {
+    static constexpr wchar_t filter[] =
+        L"Equalizer APO profiles (*.txt)\0*.txt\0All files (*.*)\0*.*\0";
+    std::array<wchar_t, 32768> path{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrFile = path.data();
+    dialog.nMaxFile = static_cast<DWORD>(path.size());
+    dialog.lpstrTitle = L"Import an Equalizer APO AutoEq profile";
+    dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!::GetOpenFileNameW(&dialog)) return false;
+    profileFile = path.data();
+    return true;
+}
+
 bool choosePlaylistCover(HWND owner, std::vector<uint8_t>& encoded, uint32_t& width, uint32_t& height,
                          std::wstring& error) {
     static constexpr wchar_t filter[] =
@@ -790,6 +816,14 @@ int runApp(const LaunchOptions& options) {
     state.exclusiveAudio = settings.exclusiveAudio();
     state.outputDeviceId = ot::core::toWide(settings.text("outputDeviceId"));
     state.outputDeviceName = ot::core::toWide(settings.text("outputDeviceName"));
+    state.podcastVoiceBoost = settings.flag("podcastVoiceBoost");
+    state.podcastTrimSilence = settings.flag("podcastTrimSilence");
+    state.syncOnMetered = settings.flag("syncOnMetered");
+    state.newReleaseNotifications = settings.flag("newReleaseNotifications");
+    state.genreLookup = settings.flag("genreLookup");
+    state.remoteAddress = settings.text("remoteAddress");
+    const std::string savedAiFilter = settings.text("aiFilter");
+    state.aiFilter = (savedAiFilter == "mark" || savedAiFilter == "hide") ? savedAiFilter : "off";
     const std::string savedProxyMode = settings.proxyMode();
     state.proxyMode = (savedProxyMode == "off" || savedProxyMode == "http" || savedProxyMode == "socks5")
                           ? savedProxyMode : "system";
@@ -839,6 +873,70 @@ int runApp(const LaunchOptions& options) {
         eq.gainsDb = state.eqGainsDb;
         return eq;
     };
+    const auto makeSpeechSettings = [&state] {
+        return ot::audio::SpeechDsp{state.podcastTrimSilence, state.podcastVoiceBoost};
+    };
+    const auto refreshEqCurveState = [&state] {
+        state.eqAutoHeadroomDb = static_cast<float>(ot::audio::eqHeadroomDb(state.eqGainsDb, 48'000.0));
+        state.eqResponseDb.clear();
+        state.eqResponseDb.reserve(24);
+        constexpr double kMinHz = 20.0;
+        constexpr double kMaxHz = 20'000.0;
+        for (int i = 0; i < 24; ++i) {
+            const double t = static_cast<double>(i) / 23.0;
+            const double freq = kMinHz * std::pow(kMaxHz / kMinHz, t);
+            state.eqResponseDb.push_back(static_cast<float>(ot::audio::eqResponseDb(state.eqGainsDb, freq, 48'000.0)));
+        }
+    };
+    refreshEqCurveState();
+
+    const auto refreshOutputFormatText = [&state] {
+        if (!state.outputDeviceId.empty()) {
+            const auto found = std::find_if(state.audioOutputDevices.begin(), state.audioOutputDevices.end(),
+                                            [&](const auto& d) { return d.id == state.outputDeviceId; });
+            if (found == state.audioOutputDevices.end()) {
+                state.outputDeviceFormatText = L"Device offline \u2014 playback uses Windows Default until reconnected";
+                return;
+            }
+        }
+        if (const auto fmt = ot::audio::mixFormatFor(state.outputDeviceId); fmt && fmt->sampleRate > 0) {
+            std::wstring khz;
+            if (fmt->sampleRate % 1000 == 0) khz = std::to_wstring(fmt->sampleRate / 1000) + L" kHz";
+            else {
+                wchar_t buf[32]{};
+                std::swprintf(buf, 32, L"%.1f kHz", static_cast<double>(fmt->sampleRate) / 1000.0);
+                khz = buf;
+            }
+            state.outputDeviceFormatText = khz + L" \u2022 " + std::to_wstring(fmt->bitsPerSample) + L"-bit \u2022 " +
+                                           (state.exclusiveAudio ? std::wstring(L"Exclusive")
+                                                                 : std::wstring(L"Shared"));
+            return;
+        }
+        state.outputDeviceFormatText = L"Used the next time playback starts";
+    };
+
+    const ot::core::AppPaths& appPaths = ot::core::AppPaths::get();
+    ot::core::ContentFilterStore* contentFilter = nullptr;
+    const auto refreshAiBlocklistStatus = [&state, &contentFilter] {
+        if (state.aiBlocklistBusy) {
+            state.aiBlocklistStatus = L"Updating community AI artist blocklist...";
+            return;
+        }
+        if (!contentFilter) return;
+        const ot::core::AiListMeta meta = contentFilter->meta();
+        const size_t count = contentFilter->listEntryCount();
+        if (count == 0) {
+            state.aiBlocklistStatus = meta.error.empty()
+                                          ? std::wstring(L"No blocklist cached yet (CennoxX / loved.music)")
+                                          : (L"Last update failed: " + ot::core::toWide(meta.error));
+            return;
+        }
+        std::wstring status = std::to_wstring(count) + L" artists cached";
+        if (!meta.source.empty()) status += L" \u2022 " + ot::core::toWide(meta.source);
+        if (!meta.error.empty()) status += L" \u2022 last check failed";
+        state.aiBlocklistStatus = std::move(status);
+    };
+
     if (!options.perf) {
         for (const auto& device : ot::audio::listOutputDevices())
             state.audioOutputDevices.push_back({device.id, device.name});
@@ -847,8 +945,19 @@ int runApp(const LaunchOptions& options) {
                                                [&](const auto& device) { return device.id == state.outputDeviceId; });
             if (selected != state.audioOutputDevices.end()) state.outputDeviceName = selected->name;
         }
+        refreshOutputFormatText();
+        for (const auto& adapter : ot::core::listLanAdapters())
+            state.lanAdapters.push_back({adapter.ip, adapter.displayLabel()});
+
+        ot::core::PodcastStore podcasts;
+        podcasts.load(appPaths.podcastsState);
+        state.podcastSavedTimeMs = podcasts.totalSavedTimeMs();
+
+        contentFilter = &ot::core::ContentFilterStore::current();
+        contentFilter->load();
+        contentFilter->setPolicy({ot::core::aiModeFrom(state.aiFilter), settings.flag("skipExplicit")});
+        refreshAiBlocklistStatus();
     }
-    const ot::core::AppPaths& appPaths = ot::core::AppPaths::get();
     ot::core::LikedTracksStore likedTracks;
     likedTracks.load(appPaths.likedTracks);
     refreshLikedTrackRows(state, likedTracks);
@@ -918,9 +1027,32 @@ int runApp(const LaunchOptions& options) {
         catalogSearch = std::make_unique<ot::audio::YouTubeCatalogSearch>();
         playback = std::make_unique<ot::audio::PlaybackController>();
         playback->setEqualizer(makeEqSettings());
+        playback->setSpeech(makeSpeechSettings());
         autoEqCatalog = &ot::audio::AutoEqCatalog::current();
         autoEqWorker = std::make_unique<ot::audio::AutoEqWorker>(*autoEqCatalog);
     }
+    const auto startAiBlocklistRefresh = [&](bool force) {
+        if (!contentFilter || state.aiBlocklistBusy) return;
+        const int64_t nowSec = ot::core::nowUnixSeconds();
+        if (!force && !ot::core::aiRefreshDue(contentFilter->meta(), nowSec)) return;
+        state.aiBlocklistBusy = true;
+        refreshAiBlocklistStatus();
+        const HWND parent = window.hwnd();
+        try {
+            std::thread([parent, force, nowSec, contentFilter] {
+                auto completion = std::make_unique<AiBlocklistCompletion>();
+                completion->result = contentFilter->refresh(force, nowSec);
+                if (::PostMessageW(parent, kAiBlocklistFinishedMessage, 0,
+                                   reinterpret_cast<LPARAM>(completion.get())))
+                    completion.release();
+            }).detach();
+        } catch (...) {
+            state.aiBlocklistBusy = false;
+            refreshAiBlocklistStatus();
+        }
+    };
+    if (options.screenshot.empty() && !options.perf && ot::core::aiModeFrom(state.aiFilter) != ot::core::AiMode::Off)
+        startAiBlocklistRefresh(false);
     const auto refreshAutoEqProfileView = [&] {
         if (!autoEqCatalog) return;
         const std::string deviceId = ot::core::toUtf8(state.outputDeviceId);
@@ -1284,6 +1416,30 @@ int runApp(const LaunchOptions& options) {
             state.proxyTestStatus = completion ? completion->message : L"Connection test failed.";
             ot::ui::pushToast(state, state.proxyTestOk ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
                               state.proxyTestStatus, ot::core::nowUnixMs());
+            return true;
+        }
+        if (message == kAiBlocklistFinishedMessage) {
+            std::unique_ptr<AiBlocklistCompletion> completion(reinterpret_cast<AiBlocklistCompletion*>(lparam));
+            state.aiBlocklistBusy = false;
+            refreshAiBlocklistStatus();
+            if (completion) {
+                using Kind = ot::core::AiFetchResult::Kind;
+                if (completion->result.kind == Kind::Updated) {
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                      L"AI blocklist updated (" +
+                                          std::to_wstring(completion->result.meta.entries) + L" artists).",
+                                      ot::core::nowUnixMs());
+                } else if (completion->result.kind == Kind::Unchanged) {
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"AI artist blocklist is already up to date.",
+                                      ot::core::nowUnixMs());
+                } else {
+                    const std::wstring reason = completion->result.meta.error.empty()
+                                                    ? L"Could not update AI artist blocklist."
+                                                    : ot::core::toWide(completion->result.meta.error);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"AI blocklist update failed: " + reason,
+                                      ot::core::nowUnixMs());
+                }
+            }
             return true;
         }
         if ((message == WM_SETTINGCHANGE || message == WM_THEMECHANGED) && state.themeMode == 2) {
@@ -1973,6 +2129,7 @@ int runApp(const LaunchOptions& options) {
             settings.set("outputDeviceId", ot::core::toUtf8(state.outputDeviceId));
             settings.set("outputDeviceName", ot::core::toUtf8(state.outputDeviceName));
             if (playback) playback->setVolume(volume);
+            refreshOutputFormatText();
             refreshAutoEqProfileView();
             handled = true;
         }
@@ -1982,7 +2139,77 @@ int runApp(const LaunchOptions& options) {
             settings.set("eqPreampDb", state.eqPreampDb);
             settings.set("eqGains", std::vector<float>(state.eqGainsDb.begin(), state.eqGainsDb.end()));
             settings.set("eqPreset", state.eqPreset);
+            refreshEqCurveState();
             if (playback) playback->setEqualizer(makeEqSettings());
+            handled = true;
+        }
+        if (state.requestImportAutoEqProfile) {
+            state.requestImportAutoEqProfile = false;
+            fs::path importedFile;
+            if (autoEqCatalog && chooseAutoEqFile(window.hwnd(), importedFile)) {
+                std::string importError;
+                const auto name = autoEqCatalog->importProfileFile(importedFile, &importError);
+                const std::string devId = ot::core::toUtf8(state.outputDeviceId);
+                if (!name) {
+                    state.autoEqStatus = importError.empty() ? std::wstring(L"Could not import AutoEq file.")
+                                                             : ot::core::toWide(importError);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.autoEqStatus, ot::core::nowUnixMs());
+                } else if (!autoEqCatalog->bindProfileToDevice(devId, *name)) {
+                    state.autoEqStatus = L"Could not bind imported AutoEq profile to this output.";
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.autoEqStatus, ot::core::nowUnixMs());
+                } else {
+                    refreshAutoEqProfileView();
+                    if (playback) playback->setDeviceEqProfiles(autoEqCatalog->engineProfiles());
+                    state.autoEqStatus = L"Imported AutoEq '" + ot::core::toWide(*name) + L"'.";
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.autoEqStatus, ot::core::nowUnixMs());
+                }
+            }
+            handled = true;
+        }
+        if (state.requestClearAutoEqProfile) {
+            state.requestClearAutoEqProfile = false;
+            if (autoEqCatalog) {
+                autoEqCatalog->unbindProfileFromDevice(ot::core::toUtf8(state.outputDeviceId));
+                refreshAutoEqProfileView();
+                if (playback) playback->setDeviceEqProfiles(autoEqCatalog->engineProfiles());
+                state.autoEqStatus = L"Cleared headphone correction for this output.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, state.autoEqStatus, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestPodcastSettingsChange) {
+            state.requestPodcastSettingsChange = false;
+            settings.set("podcastVoiceBoost", state.podcastVoiceBoost);
+            settings.set("podcastTrimSilence", state.podcastTrimSilence);
+            if (playback) playback->setSpeech(makeSpeechSettings());
+            handled = true;
+        }
+        if (state.requestBehaviorSettingsChange) {
+            state.requestBehaviorSettingsChange = false;
+            settings.set("syncOnMetered", state.syncOnMetered);
+            settings.set("newReleaseNotifications", state.newReleaseNotifications);
+            settings.set("genreLookup", state.genreLookup);
+            handled = true;
+        }
+        if (state.requestRemoteSettingsChange) {
+            state.requestRemoteSettingsChange = false;
+            settings.set("remoteAddress", state.remoteAddress);
+            handled = true;
+        }
+        if (state.requestAiFilterChange) {
+            state.requestAiFilterChange = false;
+            const ot::core::AiMode mode = ot::core::aiModeFrom(state.aiFilter);
+            state.aiFilter = ot::core::aiModeName(mode);
+            settings.set("aiFilter", state.aiFilter);
+            if (contentFilter) {
+                contentFilter->setPolicy({mode, settings.flag("skipExplicit")});
+                if (mode != ot::core::AiMode::Off) startAiBlocklistRefresh(false);
+            }
+            handled = true;
+        }
+        if (state.requestRefreshAiBlocklist) {
+            state.requestRefreshAiBlocklist = false;
+            startAiBlocklistRefresh(true);
             handled = true;
         }
         if (state.requestClearProxyPassword) {

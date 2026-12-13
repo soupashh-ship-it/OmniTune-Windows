@@ -6,12 +6,13 @@ Everything the native build must reproduce is specified here or in the machine-r
 
 ## Current snapshot (2026-12-13)
 
-The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is Slice 2 AI artist blocklist core,
-LAN interface enumeration, ETag support, and live podcast speech DSP wiring (`ContentFilterStore`, `NetworkAdapters`,
-`HttpResponse::etag`, `PlaybackController::setSpeech`): Release build succeeded, full CTest **41/41 PASS**, isolated
-`--test-stream` exit 0, binary parity **84/84 PASS**, and three `--perf` runs measured HWND **101.2–106.8 ms**, working
-set **51.2–51.3 MB**, private bytes **46.2–46.5 MB**, and EXE **6.19 MB**. All scored runs met the 250 ms / 95 MB /
-25 MB limits. This is a verified checkpoint, not a claim of full v0.2.1 feature parity or release readiness.
+The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is Slice 2 remaining Settings
+controls/statistics, Output format display, Equalizer presets & AutoEq import/clear controls, and AI blocklist UI:
+Release build succeeded, full CTest **41/41 PASS**, isolated `--test-stream` exit 0, binary parity **84/84 PASS**,
+four `--screenshot` renders (`settings-top`, `settings-podcasts`, `settings-filters`, `equalizer`) captured and visually
+inspected, and three `--perf` runs measured HWND **102.5–105.4 ms**, working set **51.2–51.6 MB**, private bytes
+**45.6–46.4 MB**, and EXE **6.34 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits. This is a verified
+checkpoint, not a claim of full v0.2.1 feature parity or release readiness.
 
 `native/docs/GEMINI_HANDOFF_PROMPT.md` is the copy-ready continuation prompt and phase-by-phase work inventory.
 Read it together with this behavioral ledger, `native/parity/cli.json`, `native/parity/test-map.json`, the v0.2.1
@@ -1188,6 +1189,36 @@ AI filter & LAN adapter core gate: Release build succeeded; full CTest **41/41 P
 `content_filter_test`); isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
 **101.2–106.8 ms**, working set **51.2–51.3 MB**, private bytes **46.2–46.5 MB**, and EXE **6.19 MB**. All scored runs
 met the 250 ms / 95 MB / 25 MB limits.
+
+### Slice 2 Remaining Settings, SpeechDSP, Remote Adapter, AI Filter UI, and Equalizer Presets checkpoint
+
+The Settings and Equalizer routes now expose the remaining v0.2.1 Settings controls and audio/EQ UI features without
+adding duplicate settings keys or breaking existing layout coordinates:
+
+* **Settings controls & statistics**: Podcasts section toggles `podcastVoiceBoost` and `podcastTrimSilence` (wired to
+  `PlaybackController::setSpeech` / `AudioEngine`) and formats live saved time from `PodcastStore::totalSavedTimeMs()`
+  (`0.0 sec saved so far` / `{min:.1} min saved so far`). Offline/Catalog/Notifications exposes `syncOnMetered`,
+  `newReleaseNotifications`, and `genreLookup`. Phone Remote exposes `remoteAddress` cycling `Automatic (best LAN)`,
+  live `listLanAdapters()` results, and offline-IP fallback reset. Content Filters exposes the `aiFilter` segmented
+  mode (`Off`/`Mark`/`Hide`), cached blocklist status (`entries • source`), and `Update now` background worker
+  (`kAiBlocklistFinishedMessage`). `scrollSettingsToCard` supports `podcasts`, `sync`/`offline`,
+  `notifications`/`catalog`, `remote`, and `filters`/`ai` while keeping `proxy`/`connections` aligned.
+* **Output device & Equalizer / AutoEq UI**: Settings Output device displays the endpoint mix format from
+  `mixFormatFor()` (`96 kHz • 32-bit • Shared/Exclusive`) or disconnected fallback notice. `Route::Equalizer` now
+  exposes all 15 `kEqPresets` via `Preset: <Name>` cycling and `Reset` (`EqPresets.h` shared with `Equalizer.cpp`),
+  smooth 24-point log-frequency curve plotting (`eqResponseDb`), automatic headroom display (`eqAutoHeadroomDb`), and
+  AutoEq `Import .txt` (`IFileOpenDialog` / `AutoEqCatalog::importProfileFile`) plus `Clear`
+  (`unbindProfileFromDevice`).
+
+Verification & limits: `ui_shell_test` covers card scrolling, Podcast/Sync/Notification/Genre/Remote/AI toggles and
+cycling, `formatSavedTimeLabel`, updated bottom-wrap keyboard traversal, EQ preset cycling/Reset, and AutoEq Import/Clear
+requests. Four `--screenshot` captures (`settings-top`, `settings-podcasts`, `settings-filters`, `equalizer`) were
+visually inspected. Automated shell tests do not invoke the Win32 `IFileOpenDialog` picker for AutoEq `.txt` import,
+contact GitHub live via `Update now`, or test Phone Remote binding until the Phone Remote HTTP server lands in Slice 3.
+
+Remaining Settings & EQ UI gate: Release build succeeded; full CTest **41/41 PASS** (38.58 s); isolated `--test-stream`
+exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **102.5–105.4 ms**, working set **51.2–51.6 MB**,
+private bytes **45.6–46.4 MB**, and EXE **6.34 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits.
 
 ### Slice 2 Library grid/list checkpoint
 

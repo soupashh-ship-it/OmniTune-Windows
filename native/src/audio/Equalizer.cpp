@@ -1,4 +1,5 @@
 #include "audio/Equalizer.h"
+#include "audio/EqPresets.h"
 
 #include <algorithm>
 #include <cmath>
@@ -39,24 +40,12 @@ bool EqSettings::flat() const {
 }
 
 const std::vector<EqPreset>& eqPresets() {
-    //                                   31   62  125  250  500   1k   2k   4k   8k  16k
-    static const std::vector<EqPreset> presets = {
-        {"flat", {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        {"bass", {6, 5, 4, 2, 0.5f, 0, 0, 0, 0, 0}},
-        {"bass-cut", {-6, -5, -4, -2, -0.5f, 0, 0, 0, 0, 0}},
-        {"treble", {0, 0, 0, 0, 0, 0.5f, 1.5f, 3, 5, 6}},
-        {"treble-cut", {0, 0, 0, 0, 0, -0.5f, -1.5f, -3, -5, -6}},
-        {"vocal", {-2, -2, -1, 1, 3, 4, 3.5f, 2.5f, 1, 0}},
-        {"pop", {-1, 0, 1.5f, 3, 3.5f, 2, 0, -0.5f, -0.5f, -1}},
-        {"rock", {4.5f, 3.5f, 2, 0, -1, -1, 0.5f, 2, 3, 3.5f}},
-        {"hiphop", {5, 4.5f, 2, 3, -0.5f, -1, 1, -0.5f, 2, 3}},
-        {"electronic", {5, 4, 1.5f, 0, -2, 1.5f, 0.5f, 1.5f, 4, 5}},
-        {"jazz", {3, 2, 1, 2, -1.5f, -1.5f, 0, 1, 2, 3}},
-        {"classical", {3, 2.5f, 1.5f, 1, 0, 0, 0, 1, 2, 2.5f}},
-        {"acoustic", {3, 3, 2, 1, 1.5f, 1, 2, 2.5f, 2, 1}},
-        {"loudness", {4, 3, 1, 0, -1, -0.5f, 0, 1, 3, 3.5f}},
-        {"speech", {-4, -3, -1, 1, 3, 4, 4, 3, 1, -1}},
-    };
+    static const std::vector<EqPreset> presets = [] {
+        std::vector<EqPreset> out;
+        out.reserve(kEqPresets.size());
+        for (const auto& def : kEqPresets) out.push_back({def.id, def.gainsDb});
+        return out;
+    }();
     return presets;
 }
 

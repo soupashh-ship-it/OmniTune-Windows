@@ -1,12 +1,16 @@
 #include "ui/Shell.h"
 
+#include "audio/EqPresets.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cwctype>
+#include <iomanip>
 #include <limits>
 #include <span>
+#include <sstream>
 #include <string_view>
 #include <utility>
 
@@ -396,8 +400,46 @@ Rect settingsProxyTestButtonRect(const Rect& content, const ShellState& state, f
     return {content.right - 184.0f, top + 21.0f, content.right - 24.0f, top + 65.0f};
 }
 
+float settingsAfterProxyTop(const ShellState& state) { return settingsProxyTestTop(state) + 102.0f; }
+float settingsVoiceBoostTop(const ShellState& state) { return settingsAfterProxyTop(state) + 30.0f; }
+float settingsTrimSilenceTop(const ShellState& state) { return settingsAfterProxyTop(state) + 122.0f; }
+float settingsSyncMeteredTop(const ShellState& state) { return settingsAfterProxyTop(state) + 254.0f; }
+float settingsNewReleasesTop(const ShellState& state) { return settingsAfterProxyTop(state) + 346.0f; }
+float settingsGenreLookupTop(const ShellState& state) { return settingsAfterProxyTop(state) + 438.0f; }
+float settingsRemoteAdapterTop(const ShellState& state) { return settingsAfterProxyTop(state) + 570.0f; }
+float settingsAiFilterTop(const ShellState& state) { return settingsAfterProxyTop(state) + 702.0f; }
+float settingsAiListTop(const ShellState& state) { return settingsAfterProxyTop(state) + 794.0f; }
+
+Rect settingsRightToggleRect(const Rect& content, float rowTop, float scrollOffset = 0.0f) {
+    return {content.right - 200.0f, content.top + rowTop + 14.0f - scrollOffset,
+            content.right - 24.0f, content.top + rowTop + 58.0f - scrollOffset};
+}
+
+Rect settingsRemoteAdapterButtonRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const float top = content.top + settingsRemoteAdapterTop(state) - scrollOffset;
+    return {content.right - 380.0f, top + 21.0f, content.right - 24.0f, top + 65.0f};
+}
+
+constexpr std::array<std::pair<std::string_view, const wchar_t*>, 3> kAiFilterModes{{
+    {"off", L"Off"},
+    {"mark", L"Mark"},
+    {"hide", L"Hide"},
+}};
+
+Rect settingsAiFilterButtonRect(const Rect& content, const ShellState& state, std::size_t index,
+                                float scrollOffset = 0.0f) {
+    const float top = content.top + settingsAiFilterTop(state) - scrollOffset;
+    const float left = content.right - 282.0f + static_cast<float>(index) * 88.0f;
+    return {left, top + 21.0f, left + 82.0f, top + 65.0f};
+}
+
+Rect settingsAiListRefreshButtonRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const float top = content.top + settingsAiListTop(state) - scrollOffset;
+    return {content.right - 184.0f, top + 21.0f, content.right - 24.0f, top + 65.0f};
+}
+
 float settingsContentHeight(const ShellState& state) {
-    return settingsProxyTestTop(state) - 8.0f;
+    return settingsAfterProxyTop(state) + 798.0f;
 }
 
 bool anyProxyInputFocused(const ShellState& state) {
@@ -562,12 +604,28 @@ Rect equalizerEnabledButtonRect(const Rect& content) {
     return {content.right - 170.0f, content.top + 102.0f, content.right - 24.0f, content.top + 144.0f};
 }
 
+Rect equalizerPresetButtonRect(const Rect& content) {
+    return {content.right - 422.0f, content.top + 102.0f, content.right - 252.0f, content.top + 144.0f};
+}
+
+Rect equalizerResetButtonRect(const Rect& content) {
+    return {content.right - 244.0f, content.top + 102.0f, content.right - 178.0f, content.top + 144.0f};
+}
+
 Rect equalizerPreampSliderRect(const Rect& content) {
     return {content.left + 190.0f, content.top + 230.0f, content.right - 24.0f, content.top + 242.0f};
 }
 
 Rect autoEqSearchRect(const Rect& content) {
-    return {content.left, content.top + 157.0f, content.left + content.width() * 0.60f, content.top + 195.0f};
+    return {content.left, content.top + 157.0f, content.left + content.width() * 0.48f, content.top + 195.0f};
+}
+
+Rect autoEqImportButtonRect(const Rect& content) {
+    return {content.right - 182.0f, content.top + 157.0f, content.right - 88.0f, content.top + 195.0f};
+}
+
+Rect autoEqClearButtonRect(const Rect& content) {
+    return {content.right - 80.0f, content.top + 157.0f, content.right, content.top + 195.0f};
 }
 
 Rect autoEqResultsPanelRect(const Rect& content) {
@@ -605,6 +663,24 @@ std::wstring selectedOutputDeviceName(const ShellState& s) {
     });
     if (found != s.audioOutputDevices.end()) return found->name;
     return (s.outputDeviceName.empty() ? L"Previous output device" : s.outputDeviceName) + L" (Disconnected)";
+}
+
+std::wstring selectedRemoteAdapterLabel(const ShellState& s) {
+    if (s.remoteAddress.empty()) return L"Automatic (best LAN)";
+    const auto found = std::find_if(s.lanAdapters.begin(), s.lanAdapters.end(), [&](const auto& adapter) {
+        return adapter.ip == s.remoteAddress;
+    });
+    if (found != s.lanAdapters.end()) return found->label;
+    std::wstring wideIp;
+    wideIp.reserve(s.remoteAddress.size());
+    for (unsigned char ch : s.remoteAddress) wideIp.push_back(static_cast<wchar_t>(ch));
+    return wideIp + L" (Offline)";
+}
+
+std::wstring eqPresetDisplayLabel(std::string_view presetId) {
+    const std::size_t index = ot::audio::findEqPresetIndex(presetId);
+    if (index < ot::audio::kEqPresets.size()) return ot::audio::kEqPresets[index].label;
+    return L"Custom";
 }
 
 std::wstring themeModeLabel(int themeMode) {
@@ -1401,6 +1477,24 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
                 targets.push_back({settingsProxyBypassButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
             }
             targets.push_back({settingsProxyTestButtonRect(content, state, scrollOffset), FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRightToggleRect(content, settingsVoiceBoostTop(state), scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRightToggleRect(content, settingsTrimSilenceTop(state), scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRightToggleRect(content, settingsSyncMeteredTop(state), scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRightToggleRect(content, settingsNewReleasesTop(state), scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRightToggleRect(content, settingsGenreLookupTop(state), scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRemoteAdapterButtonRect(content, state, scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            for (std::size_t aiIndex = 0; aiIndex < kAiFilterModes.size(); ++aiIndex) {
+                targets.push_back({settingsAiFilterButtonRect(content, state, aiIndex, scrollOffset),
+                                   FocusTargetKind::Button, 0, true});
+            }
+            targets.push_back({settingsAiListRefreshButtonRect(content, state, scrollOffset),
+                               FocusTargetKind::Button, 0, true});
             break;
         }
         case Route::NowPlaying:
@@ -1423,6 +1517,11 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             targets.push_back({equalizerPreampSliderRect(content), FocusTargetKind::EqPreamp});
             for (std::size_t i = 0; i < state.eqGainsDb.size(); ++i)
                 targets.push_back({equalizerBandSliderRect(content, i), FocusTargetKind::EqBand, i});
+            targets.push_back({equalizerPresetButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({equalizerResetButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({autoEqImportButtonRect(content), FocusTargetKind::Button});
+            if (!state.autoEqActiveProfile.empty())
+                targets.push_back({autoEqClearButtonRect(content), FocusTargetKind::Button});
             break;
         case Route::ThemeStudio: {
             const auto options = themePresets(state.theme.light);
@@ -2338,8 +2437,10 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     r.drawText(L"Output device", {outputRow.left + 18.0f, outputRow.top + 16.0f,
                                       outputRow.right - 360.0f, outputRow.top + 40.0f}, 14.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
-    r.drawText(L"Used the next time playback starts", {outputRow.left + 18.0f, outputRow.top + 45.0f,
-                                                            outputRow.right - 360.0f, outputRow.bottom - 12.0f},
+    r.drawText(s.outputDeviceFormatText.empty() ? std::wstring_view(L"Used the next time playback starts")
+                                                : std::wstring_view(s.outputDeviceFormatText),
+               {outputRow.left + 18.0f, outputRow.top + 45.0f,
+                outputRow.right - 360.0f, outputRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
     const Rect outputButton = settingsOutputDeviceButtonRect(content, scrollOffset);
     r.fillRect(outputButton, s.theme.bgElevated, 8.0f);
@@ -2504,9 +2605,105 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                {testBtn.left + 6.0f, testBtn.top + 13.0f, testBtn.right - 6.0f, testBtn.bottom - 8.0f}, 11.5f,
                s.proxyTestBusy ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
 
+    const float afterProxy = settingsAfterProxyTop(s);
+    const auto paintSectionTitle = [&](float topOffset, const wchar_t* title) {
+        r.drawText(title, {content.left, content.top + topOffset - scrollOffset,
+                           content.right - 24.0f, content.top + topOffset + 24.0f - scrollOffset},
+                   11.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    };
+    const auto paintToggleRow = [&](float topOffset, const wchar_t* title, std::wstring_view detail, bool enabled) {
+        const Rect row{content.left, content.top + topOffset - scrollOffset,
+                       content.right, content.top + topOffset + 86.0f - scrollOffset};
+        r.fillRect(row, s.theme.bgRaised, 10.0f);
+        r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 10.0f);
+        r.drawText(title, {row.left + 18.0f, row.top + 15.0f, row.right - 220.0f, row.top + 39.0f}, 14.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(detail, {row.left + 18.0f, row.top + 44.0f, row.right - 220.0f, row.bottom - 12.0f}, 11.5f,
+                   s.theme.fgTertiary);
+        const Rect toggle = settingsRightToggleRect(content, topOffset, scrollOffset);
+        r.fillRect(toggle, enabled ? s.theme.accent : s.theme.bgElevated, 8.0f);
+        r.drawText(enabled ? L"On" : L"Off", {toggle.left + 6.0f, toggle.top + 13.0f,
+                                              toggle.right - 6.0f, toggle.bottom - 8.0f},
+                   12.0f, enabled ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    };
+
+    paintSectionTitle(afterProxy, L"PODCASTS");
+    paintToggleRow(settingsVoiceBoostTop(s), L"Voice boost",
+                   L"High-pass filter and gentle compression for clearer dialogue", s.podcastVoiceBoost);
+    const std::wstring trimSubtitle = L"Shorten long pauses in speech  \u2022  " + formatSavedTimeLabel(s.podcastSavedTimeMs);
+    paintToggleRow(settingsTrimSilenceTop(s), L"Shorten silences", trimSubtitle, s.podcastTrimSilence);
+
+    paintSectionTitle(afterProxy + 224.0f, L"OFFLINE, CATALOG & NOTIFICATIONS");
+    paintToggleRow(settingsSyncMeteredTop(s), L"Sync on metered connections",
+                   L"Allow automatic offline sync downloads on metered Wi-Fi or cellular networks", s.syncOnMetered);
+    paintToggleRow(settingsNewReleasesTop(s), L"New release notifications",
+                   L"Notify when followed artists publish new releases", s.newReleaseNotifications);
+    paintToggleRow(settingsGenreLookupTop(s), L"Genre lookup",
+                   L"Resolve artist genres via MusicBrainz and YouTube tags", s.genreLookup);
+
+    paintSectionTitle(afterProxy + 540.0f, L"PHONE REMOTE");
+    const Rect remoteRow{content.left, content.top + settingsRemoteAdapterTop(s) - scrollOffset,
+                         content.right, content.top + settingsRemoteAdapterTop(s) + 86.0f - scrollOffset};
+    r.fillRect(remoteRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(remoteRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"Remote network adapter", {remoteRow.left + 18.0f, remoteRow.top + 15.0f,
+                                            remoteRow.right - 398.0f, remoteRow.top + 39.0f},
+               14.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Network interface shown in the Phone Remote pairing link",
+               {remoteRow.left + 18.0f, remoteRow.top + 44.0f,
+                remoteRow.right - 398.0f, remoteRow.bottom - 12.0f},
+               11.5f, s.theme.fgTertiary);
+    const Rect remoteBtn = settingsRemoteAdapterButtonRect(content, s, scrollOffset);
+    r.fillRect(remoteBtn, s.theme.bgElevated, 8.0f);
+    r.drawText(selectedRemoteAdapterLabel(s),
+               {remoteBtn.left + 8.0f, remoteBtn.top + 13.0f, remoteBtn.right - 8.0f, remoteBtn.bottom - 8.0f},
+               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+
+    paintSectionTitle(afterProxy + 672.0f, L"CONTENT FILTERS");
+    const Rect aiRow{content.left, content.top + settingsAiFilterTop(s) - scrollOffset,
+                     content.right, content.top + settingsAiFilterTop(s) + 86.0f - scrollOffset};
+    r.fillRect(aiRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(aiRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"AI-generated artists", {aiRow.left + 18.0f, aiRow.top + 15.0f,
+                                         aiRow.right - 300.0f, aiRow.top + 39.0f},
+               14.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Mark or hide artists identified on the community blocklist",
+               {aiRow.left + 18.0f, aiRow.top + 44.0f,
+                aiRow.right - 300.0f, aiRow.bottom - 12.0f},
+               11.5f, s.theme.fgTertiary);
+    const std::string_view activeAiMode =
+        (s.aiFilter == "mark" || s.aiFilter == "hide") ? std::string_view(s.aiFilter) : std::string_view("off");
+    for (std::size_t modeIndex = 0; modeIndex < kAiFilterModes.size(); ++modeIndex) {
+        const Rect btn = settingsAiFilterButtonRect(content, s, modeIndex, scrollOffset);
+        const bool selected = activeAiMode == kAiFilterModes[modeIndex].first;
+        r.fillRect(btn, selected ? s.theme.accent : s.theme.bgElevated, 8.0f);
+        r.drawText(kAiFilterModes[modeIndex].second,
+                   {btn.left + 4.0f, btn.top + 13.0f, btn.right - 4.0f, btn.bottom - 8.0f}, 11.5f,
+                   selected ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    }
+
+    const Rect aiListRow{content.left, content.top + settingsAiListTop(s) - scrollOffset,
+                         content.right, content.top + settingsAiListTop(s) + 86.0f - scrollOffset};
+    r.fillRect(aiListRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(aiListRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"Community AI blocklist", {aiListRow.left + 18.0f, aiListRow.top + 15.0f,
+                                            aiListRow.right - 200.0f, aiListRow.top + 39.0f},
+               14.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    const std::wstring aiDetail = s.aiBlocklistStatus.empty() ? std::wstring(L"CennoxX / loved.music weekly cache")
+                                                             : s.aiBlocklistStatus;
+    r.drawText(aiDetail, {aiListRow.left + 18.0f, aiListRow.top + 44.0f,
+                          aiListRow.right - 200.0f, aiListRow.bottom - 12.0f},
+               11.5f, s.aiBlocklistBusy ? s.theme.fgSecondary : s.theme.fgTertiary);
+    const Rect aiRefreshBtn = settingsAiListRefreshButtonRect(content, s, scrollOffset);
+    r.fillRect(aiRefreshBtn, s.aiBlocklistBusy ? s.theme.accent : s.theme.bgElevated, 8.0f);
+    r.drawText(s.aiBlocklistBusy ? L"Updating..." : L"Update now",
+               {aiRefreshBtn.left + 6.0f, aiRefreshBtn.top + 13.0f,
+                aiRefreshBtn.right - 6.0f, aiRefreshBtn.bottom - 8.0f},
+               11.5f, s.aiBlocklistBusy ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+
     r.drawText(L"Settings are saved automatically.",
-               {content.left, content.top + testTop + 94.0f - scrollOffset,
-                content.right, content.top + testTop + 116.0f - scrollOffset},
+               {content.left, content.top + afterProxy + 890.0f - scrollOffset,
+                content.right, content.top + afterProxy + 912.0f - scrollOffset},
                11.0f, s.theme.fgTertiary);
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::Settings);
@@ -2657,11 +2854,20 @@ void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
     r.fillRect(enabledRow, s.theme.bgRaised, 10.0f);
     r.strokeRect(enabledRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
     r.drawText(L"10-band equalizer", {enabledRow.left + 18.0f, enabledRow.top + 13.0f,
-                                          enabledRow.right - 190.0f, enabledRow.top + 36.0f}, 14.0f,
+                                          enabledRow.right - 434.0f, enabledRow.top + 36.0f}, 14.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
-    r.drawText(L"Graphic EQ and headphone correction for " + selectedOutputDeviceName(s),
-               {enabledRow.left + 18.0f, enabledRow.top + 38.0f, enabledRow.right - 190.0f,
+    r.drawText(L"For " + selectedOutputDeviceName(s),
+               {enabledRow.left + 18.0f, enabledRow.top + 38.0f, enabledRow.right - 434.0f,
                 enabledRow.bottom - 8.0f}, 11.5f, s.theme.fgTertiary);
+    const Rect presetBtn = equalizerPresetButtonRect(content);
+    r.fillRect(presetBtn, s.theme.bgElevated, 8.0f);
+    r.drawText(L"Preset: " + eqPresetDisplayLabel(s.eqPreset),
+               {presetBtn.left + 6.0f, presetBtn.top + 12.0f, presetBtn.right - 6.0f, presetBtn.bottom - 8.0f},
+               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+    const Rect resetBtn = equalizerResetButtonRect(content);
+    r.fillRect(resetBtn, s.theme.bgElevated, 8.0f);
+    r.drawText(L"Reset", {resetBtn.left + 4.0f, resetBtn.top + 12.0f, resetBtn.right - 4.0f, resetBtn.bottom - 8.0f},
+               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
     const Rect enabled = equalizerEnabledButtonRect(content);
     r.fillRect(enabled, s.eqEnabled ? s.theme.accent : s.theme.bgElevated, 8.0f);
     r.drawText(s.eqEnabled ? L"On" : L"Off", {enabled.left + 6.0f, enabled.top + 12.0f,
@@ -2673,23 +2879,40 @@ void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
     r.strokeRect(search, s.autoEqSearchFocused ? s.theme.accent.withAlpha(0.8f) : s.theme.hairlineDefault,
                  s.autoEqSearchFocused ? 1.5f : 1.0f, 8.0f);
     const std::wstring_view query = s.autoEqSearchQuery.empty()
-                                        ? std::wstring_view(L"Search 8,800+ AutoEq headphone and IEM measurements")
+                                        ? std::wstring_view(L"Search 8,800+ AutoEq profiles")
                                         : std::wstring_view(s.autoEqSearchQuery);
     r.drawText(query, {search.left + 14.0f, search.top + 9.0f, search.right - 12.0f, search.bottom - 7.0f},
                12.0f, s.autoEqSearchQuery.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
-    const Rect applied{search.right + 12.0f, search.top, content.right, search.bottom};
+    const Rect applied{search.right + 12.0f, search.top, content.right - 190.0f, search.bottom};
     const std::wstring appliedLabel = s.autoEqActiveProfile.empty()
                                           ? L"No correction profile selected"
                                           : L"Applied: " + s.autoEqActiveProfile;
     r.drawText(appliedLabel, {applied.left + 6.0f, applied.top + 9.0f, applied.right - 6.0f, applied.bottom - 7.0f},
                11.0f, s.autoEqActiveProfile.empty() ? s.theme.fgTertiary : s.theme.accent);
+    const Rect importBtn = autoEqImportButtonRect(content);
+    r.fillRect(importBtn, s.theme.bgElevated, 8.0f);
+    r.drawText(L"Import .txt", {importBtn.left + 4.0f, importBtn.top + 10.0f, importBtn.right - 4.0f,
+                                 importBtn.bottom - 7.0f}, 11.0f, s.theme.fgSecondary, TextAlign::Center, true);
+    const Rect clearBtn = autoEqClearButtonRect(content);
+    const bool hasAutoEq = !s.autoEqActiveProfile.empty();
+    r.fillRect(clearBtn, hasAutoEq ? s.theme.bgElevated : s.theme.bgBase, 8.0f);
+    r.drawText(L"Clear", {clearBtn.left + 4.0f, clearBtn.top + 10.0f, clearBtn.right - 4.0f, clearBtn.bottom - 7.0f},
+               11.0f, hasAutoEq ? s.theme.fgSecondary : s.theme.fgTertiary, TextAlign::Center, true);
 
     const Rect preampRow{content.left, content.top + 204.0f, content.right, content.top + 266.0f};
     r.fillRect(preampRow, s.theme.bgRaised, 10.0f);
     r.strokeRect(preampRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
     const std::wstring preampLabel = L"Preamp  " + formatDb(s.eqPreampDb);
-    r.drawText(preampLabel, {preampRow.left + 18.0f, preampRow.top + 18.0f, preampRow.left + 172.0f,
-                                 preampRow.bottom - 12.0f}, 13.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(preampLabel, {preampRow.left + 18.0f,
+                             s.eqAutoHeadroomDb > 0.05f ? preampRow.top + 10.0f : preampRow.top + 18.0f,
+                             preampRow.left + 178.0f,
+                             s.eqAutoHeadroomDb > 0.05f ? preampRow.top + 34.0f : preampRow.bottom - 12.0f},
+               13.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    if (s.eqAutoHeadroomDb > 0.05f) {
+        r.drawText(L"Auto cut " + formatDb(-s.eqAutoHeadroomDb),
+                   {preampRow.left + 18.0f, preampRow.top + 36.0f, preampRow.left + 178.0f, preampRow.bottom - 8.0f},
+                   10.5f, s.theme.fgTertiary, TextAlign::Left);
+    }
     const Rect preamp = equalizerPreampSliderRect(content);
     r.fillRect(preamp, s.theme.hairlineDefault, 3.0f);
     const float preampFraction = std::clamp((s.eqPreampDb + 12.0f) / 24.0f, 0.0f, 1.0f);
@@ -2703,17 +2926,15 @@ void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
     r.strokeRect(plot, s.theme.hairlineSubtle, 1.0f, 10.0f);
     const float zeroY = plot.top + plot.height() * 0.5f;
     r.fillRect({plot.left + 12.0f, zeroY, plot.right - 12.0f, zeroY + 1.0f}, s.theme.hairlineDefault);
-    if (s.autoEqResponseDb.size() >= 2) {
-        const std::size_t segments = s.autoEqResponseDb.size() - 1;
+    const auto drawCurve = [&](const std::vector<float>& curve) {
+        const std::size_t segments = curve.size() - 1;
         for (std::size_t i = 0; i < segments; ++i) {
             const float x1 = plot.left + 20.0f + (plot.width() - 40.0f) * static_cast<float>(i) /
                                                    static_cast<float>(segments);
             const float x2 = plot.left + 20.0f + (plot.width() - 40.0f) * static_cast<float>(i + 1) /
                                                    static_cast<float>(segments);
-            const float y1 = zeroY - std::clamp(s.autoEqResponseDb[i] / 12.0f, -1.0f, 1.0f) *
-                                      (plot.height() * 0.42f);
-            const float y2 = zeroY - std::clamp(s.autoEqResponseDb[i + 1] / 12.0f, -1.0f, 1.0f) *
-                                      (plot.height() * 0.42f);
+            const float y1 = zeroY - std::clamp(curve[i] / 12.0f, -1.0f, 1.0f) * (plot.height() * 0.42f);
+            const float y2 = zeroY - std::clamp(curve[i + 1] / 12.0f, -1.0f, 1.0f) * (plot.height() * 0.42f);
             const int steps = (std::max)(1, static_cast<int>((x2 - x1) / 2.5f));
             for (int step = 0; step <= steps; ++step) {
                 const float t = static_cast<float>(step) / steps;
@@ -2722,6 +2943,11 @@ void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                 r.fillRect({x, y, x + 3.0f, y + 3.0f}, s.theme.accent);
             }
         }
+    };
+    if (s.autoEqResponseDb.size() >= 2) {
+        drawCurve(s.autoEqResponseDb);
+    } else if (s.eqResponseDb.size() >= 2) {
+        drawCurve(s.eqResponseDb);
     } else {
         for (int step = 0; step < 9; ++step) {
             const float x1 = plot.left + 20.0f + (plot.width() - 40.0f) * step / 9.0f;
@@ -3098,11 +3324,27 @@ std::optional<int> parseProxyPort(std::wstring_view text) {
     return port;
 }
 
+std::wstring formatSavedTimeLabel(int64_t savedMs) {
+    const int64_t clamped = (std::max<int64_t>)(0, savedMs);
+    std::wostringstream out;
+    out << std::fixed << std::setprecision(1);
+    if (clamped >= 60'000) out << (static_cast<double>(clamped) / 60'000.0) << L" min saved so far";
+    else out << (static_cast<double>(clamped) / 1'000.0) << L" sec saved so far";
+    return out.str();
+}
+
 bool scrollSettingsToCard(ShellState& state, std::string_view card) {
-    if (card != "proxy" && card != "connections") return false;
+    float target = -1.0f;
+    if (card == "proxy" || card == "connections") target = settingsProxyTestTop(state) - 530.0f;
+    else if (card == "podcasts") target = settingsAfterProxyTop(state) - 138.0f;
+    else if (card == "sync" || card == "offline") target = settingsAfterProxyTop(state) + 86.0f;
+    else if (card == "notifications" || card == "catalog") target = settingsAfterProxyTop(state) + 178.0f;
+    else if (card == "remote") target = settingsAfterProxyTop(state) + 402.0f;
+    else if (card == "filters" || card == "ai") target = settingsAfterProxyTop(state) + 534.0f;
+    else return false;
+
     state.route = Route::Settings;
-    const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::Settings);
-    setScrollOffset(state, ScrollSurface::Settings, metrics.maxOffset);
+    setScrollOffset(state, ScrollSurface::Settings, target);
     return true;
 }
 
@@ -4572,6 +4814,65 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.requestDownloadSettingsChange = true;
                 return true;
             }
+            if (settingsRightToggleRect(content, settingsVoiceBoostTop(state), scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.podcastVoiceBoost = !state.podcastVoiceBoost;
+                state.requestPodcastSettingsChange = true;
+                return true;
+            }
+            if (settingsRightToggleRect(content, settingsTrimSilenceTop(state), scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.podcastTrimSilence = !state.podcastTrimSilence;
+                state.requestPodcastSettingsChange = true;
+                return true;
+            }
+            if (settingsRightToggleRect(content, settingsSyncMeteredTop(state), scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.syncOnMetered = !state.syncOnMetered;
+                state.requestBehaviorSettingsChange = true;
+                return true;
+            }
+            if (settingsRightToggleRect(content, settingsNewReleasesTop(state), scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.newReleaseNotifications = !state.newReleaseNotifications;
+                state.requestBehaviorSettingsChange = true;
+                return true;
+            }
+            if (settingsRightToggleRect(content, settingsGenreLookupTop(state), scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.genreLookup = !state.genreLookup;
+                state.requestBehaviorSettingsChange = true;
+                return true;
+            }
+            if (settingsRemoteAdapterButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                const std::size_t optionCount = state.lanAdapters.size() + 1;
+                const auto current = std::find_if(state.lanAdapters.begin(), state.lanAdapters.end(),
+                                                  [&](const auto& adapter) { return adapter.ip == state.remoteAddress; });
+                const std::size_t currentIndex = state.remoteAddress.empty()
+                                                     ? 0
+                                                     : (current == state.lanAdapters.end()
+                                                            ? optionCount
+                                                            : static_cast<std::size_t>(current - state.lanAdapters.begin()) + 1);
+                const std::size_t nextIndex = currentIndex >= optionCount ? 0 : (currentIndex + 1) % optionCount;
+                if (nextIndex == 0) state.remoteAddress.clear();
+                else state.remoteAddress = state.lanAdapters[nextIndex - 1].ip;
+                state.requestRemoteSettingsChange = true;
+                return true;
+            }
+            for (std::size_t aiIndex = 0; aiIndex < kAiFilterModes.size(); ++aiIndex) {
+                if (!settingsAiFilterButtonRect(content, state, aiIndex, scrollOffset).contains(input.x, input.y))
+                    continue;
+                clearProxyInputFocus(state, true);
+                state.aiFilter = std::string(kAiFilterModes[aiIndex].first);
+                state.requestAiFilterChange = true;
+                return true;
+            }
+            if (settingsAiListRefreshButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                if (!state.aiBlocklistBusy) state.requestRefreshAiBlocklist = true;
+                return true;
+            }
         }
         if (anyProxyInputFocused(state)) {
             clearProxyInputFocus(state, true);
@@ -4582,6 +4883,35 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         if (settingsEqualizerButtonRect(content).contains(input.x, input.y)) {
             state.autoEqSearchFocused = false;
             state.route = Route::Settings;
+            return true;
+        }
+        if (autoEqImportButtonRect(content).contains(input.x, input.y)) {
+            state.autoEqSearchFocused = false;
+            state.requestImportAutoEqProfile = true;
+            return true;
+        }
+        if (autoEqClearButtonRect(content).contains(input.x, input.y)) {
+            state.autoEqSearchFocused = false;
+            if (!state.autoEqActiveProfile.empty()) state.requestClearAutoEqProfile = true;
+            return true;
+        }
+        if (equalizerPresetButtonRect(content).contains(input.x, input.y)) {
+            state.autoEqSearchFocused = false;
+            const std::size_t current = ot::audio::findEqPresetIndex(state.eqPreset);
+            const std::size_t next = current >= ot::audio::kEqPresets.size()
+                                         ? 0
+                                         : (current + 1) % ot::audio::kEqPresets.size();
+            state.eqPreset = ot::audio::kEqPresets[next].id;
+            state.eqGainsDb = ot::audio::kEqPresets[next].gainsDb;
+            state.requestEqSettingsChange = true;
+            return true;
+        }
+        if (equalizerResetButtonRect(content).contains(input.x, input.y)) {
+            state.autoEqSearchFocused = false;
+            state.eqPreset = "flat";
+            state.eqPreampDb = 0.0f;
+            state.eqGainsDb.fill(0.0f);
+            state.requestEqSettingsChange = true;
             return true;
         }
         if (autoEqSearchRect(content).contains(input.x, input.y)) {

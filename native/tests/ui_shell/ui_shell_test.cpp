@@ -807,22 +807,32 @@ void testProxySettingsEditorAndScrolling() {
         state, {ot::ui::ShellInputKind::PointerUp, 1144.0f, 615.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.requestTestProxyConnection);
 
-    // Switching back to Off hides custom rows and clamps scroll offset to the shorter content height.
+    // Switching back to Off collapses the 276 px of custom proxy rows and reduces Settings max scroll height.
+    EXPECT(ot::ui::scrollSettingsToCard(state, "filters"));
+    const float httpMaxOffset = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset;
+    EXPECT(ot::ui::scrollSettingsToCard(state, "connections"));
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 1007.0f, 247.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.proxyMode, std::string("off"));
-    EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset <= 234.0f);
+    EXPECT(ot::ui::scrollSettingsToCard(state, "filters"));
+    const float offMaxOffset = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset;
+    EXPECT(offMaxOffset + 200.0f < httpMaxOffset);
 
-    // Keyboard Shift+Tab wraps into Proxy controls, selects SOCKS5, then Shift+Tab reaches Host input.
+    // Keyboard Shift+Tab wraps from the bottom of Settings through Content Filters/Podcasts into Proxy controls,
+    // selects SOCKS5, then Shift+Tab wraps up into Host input.
     ot::ui::ShellState kb;
     kb.route = ot::ui::Route::Settings;
     EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
-    EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(kb.requestRefreshAiBlocklist);
+    kb.requestRefreshAiBlocklist = false;
+    for (int i = 0; i < 12; ++i)
+        EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT_EQ(kb.proxyMode, std::string("socks5"));
     EXPECT(kb.requestProxySettingsChange);
     kb.requestProxySettingsChange = false;
-    for (int i = 0; i < 7; ++i)
+    for (int i = 0; i < 17; ++i)
         EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(kb.proxyHostFocused);
     EXPECT(kb.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].targetOffset > 0.0f);
@@ -838,6 +848,97 @@ void testProxySettingsEditorAndScrolling() {
     EXPECT(!ot::ui::parseProxyPort(L"0").has_value());
     EXPECT(!ot::ui::parseProxyPort(L"65536").has_value());
     EXPECT(!ot::ui::parseProxyPort(L"12ab").has_value());
+}
+
+void testRemainingSettingsControlsAndStats() {
+    EXPECT_EQ(ot::ui::formatSavedTimeLabel(0), std::wstring(L"0.0 sec saved so far"));
+    EXPECT_EQ(ot::ui::formatSavedTimeLabel(12'500), std::wstring(L"12.5 sec saved so far"));
+    EXPECT_EQ(ot::ui::formatSavedTimeLabel(150'000), std::wstring(L"2.5 min saved so far"));
+
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    state.lanAdapters = {{"192.168.1.42", L"Wi-Fi \u2014 192.168.1.42 (Wi-Fi)"},
+                         {"10.0.0.5", L"Ethernet \u2014 10.0.0.5 (Ethernet)"}};
+    state.podcastSavedTimeMs = 150'000;
+    EXPECT(!ot::ui::scrollSettingsToCard(state, "does-not-exist"));
+
+    EXPECT(ot::ui::scrollSettingsToCard(state, "podcasts"));
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1136.0f, 246.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.podcastVoiceBoost);
+    EXPECT(state.requestPodcastSettingsChange);
+    state.requestPodcastSettingsChange = false;
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1136.0f, 338.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.podcastTrimSilence);
+    EXPECT(state.requestPodcastSettingsChange);
+    state.requestPodcastSettingsChange = false;
+
+    EXPECT(ot::ui::scrollSettingsToCard(state, "sync"));
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1136.0f, 246.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.syncOnMetered);
+    EXPECT(state.requestBehaviorSettingsChange);
+    state.requestBehaviorSettingsChange = false;
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1136.0f, 338.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.newReleaseNotifications);
+    EXPECT(state.requestBehaviorSettingsChange);
+    state.requestBehaviorSettingsChange = false;
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1136.0f, 430.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!state.genreLookup);
+    EXPECT(state.requestBehaviorSettingsChange);
+    state.requestBehaviorSettingsChange = false;
+
+    EXPECT(ot::ui::scrollSettingsToCard(state, "filters"));
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1046.0f, 379.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.remoteAddress, std::string("192.168.1.42"));
+    EXPECT(state.requestRemoteSettingsChange);
+    state.requestRemoteSettingsChange = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1046.0f, 379.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.remoteAddress, std::string("10.0.0.5"));
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1046.0f, 379.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.remoteAddress.empty());
+
+    // Disconnected saved remote IP resets cleanly back to Automatic on click.
+    state.remoteAddress = "10.99.99.9";
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1046.0f, 379.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.remoteAddress.empty());
+
+    // AI Artist filter segmented control & community blocklist Update now.
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1095.0f, 511.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.aiFilter, std::string("mark"));
+    EXPECT(state.requestAiFilterChange);
+    state.requestAiFilterChange = false;
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1183.0f, 511.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.aiFilter, std::string("hide"));
+    EXPECT(state.requestAiFilterChange);
+    state.requestAiFilterChange = false;
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1007.0f, 511.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.aiFilter, std::string("off"));
+    EXPECT(state.requestAiFilterChange);
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1144.0f, 603.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestRefreshAiBlocklist);
+    state.requestRefreshAiBlocklist = false;
+    state.aiBlocklistBusy = true;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1144.0f, 603.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!state.requestRefreshAiBlocklist);
 }
 
 void testMiniPlayerSettingsControlAndStripActions() {
@@ -958,6 +1059,42 @@ void testEqualizerRouteAndControls() {
     EXPECT_EQ(state.eqGainsDb[0], 6.0f);
     EXPECT_EQ(state.eqPreset, std::string("custom"));
     EXPECT(state.requestEqSettingsChange);
+    state.requestEqSettingsChange = false;
+
+    // Preset cycling ("custom" -> "flat" -> "bass"), Reset, and AutoEq Import / Clear controls.
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 910.0f, 165.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.eqPreset, std::string("flat"));
+    EXPECT_EQ(state.eqGainsDb[0], 0.0f);
+    EXPECT(state.requestEqSettingsChange);
+    state.requestEqSettingsChange = false;
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 910.0f, 165.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.eqPreset, std::string("bass"));
+    EXPECT_EQ(state.eqGainsDb[0], 6.0f);
+    state.eqPreampDb = -3.0f;
+    state.requestEqSettingsChange = false;
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1036.0f, 165.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.eqPreset, std::string("flat"));
+    EXPECT_EQ(state.eqPreampDb, 0.0f);
+    EXPECT_EQ(state.eqGainsDb[0], 0.0f);
+    EXPECT(state.requestEqSettingsChange);
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1110.0f, 218.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestImportAutoEqProfile);
+    state.requestImportAutoEqProfile = false;
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1208.0f, 218.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!state.requestClearAutoEqProfile);   // ignored when no profile is bound
+    state.autoEqActiveProfile = L"Sennheiser HD 600";
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1208.0f, 218.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestClearAutoEqProfile);
 
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
@@ -1388,6 +1525,7 @@ int main() {
     testSpotifyAccountSwitchRequestsNextSavedAccount();
     testPlaybackOutputSettingsControls();
     testProxySettingsEditorAndScrolling();
+    testRemainingSettingsControlsAndStats();
     testMiniPlayerSettingsControlAndStripActions();
     testMiniPlayerPlacementSnapsAndVisibility();
     testEqualizerRouteAndControls();
