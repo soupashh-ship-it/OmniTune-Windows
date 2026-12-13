@@ -65,6 +65,7 @@ int main() {
 
     EXPECT(isPathInside(root, root / "app" / "OmniTune.exe"));
     EXPECT(isPathInside(root, root / "assets" / "logo.svg"));
+    EXPECT(isPathInside(root, root / "x"));                    // one-character leaf stays inside the trailing separator
     EXPECT(!isPathInside(root, sibling / "pwn.txt"));       // the sibling-prefix trap
     EXPECT(!isPathInside(root, root));
     EXPECT(!isPathInside(root, root.parent_path() / "other" / "x.txt"));

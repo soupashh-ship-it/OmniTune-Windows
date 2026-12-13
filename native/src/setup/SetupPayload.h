@@ -22,4 +22,8 @@ bool readPayloadInfo(const std::filesystem::path& setupExe, PayloadInfo& info, s
 bool copyAndVerifyPayload(const std::filesystem::path& setupExe, const PayloadInfo& info,
                           const std::filesystem::path& destination, std::string& error);
 
+// Requires an empty staging directory, verifies the embedded ZIP first, and rejects unsafe archive paths.
+bool verifyAndUnpackPayload(const std::filesystem::path& setupExe, const PayloadInfo& info,
+                            const std::filesystem::path& stagingDirectory, std::string& error);
+
 } // namespace ot::setup

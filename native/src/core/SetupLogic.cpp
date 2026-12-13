@@ -168,7 +168,7 @@ bool isPathInside(const fs::path& root, const fs::path& candidate) {
     if (candidateText.size() < rootText.size()) return false;
     if (_wcsicmp(candidateText.substr(0, rootText.size()).c_str(), rootText.c_str()) != 0) return false;
     // Reject the root itself: an entry must resolve to a file/dir strictly inside it.
-    return candidateText.size() > rootText.size() + 1;
+    return candidateText.size() > rootText.size();
 }
 
 } // namespace ot::core

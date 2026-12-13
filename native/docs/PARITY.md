@@ -1181,10 +1181,26 @@ Podcast chapter metadata gate: Release build succeeded; focused `podcasts_test` 
 and unpacked-size JSON metadata, checks offsets and lengths against the executable size, and bounds metadata and
 declared unpacked size. It copies the embedded ZIP to a temporary file in 128 KiB blocks, verifies the payload with
 Windows BCrypt SHA-256, then replaces the staged destination only after a match. `setup_payload_test` covers a valid
-package, exact payload copy, tampering, absent files, marker mismatch, malformed JSON and a negative unpacked size.
-Zip extraction, the native setup executable/UI, installer mutex, registration/shortcuts, uninstall flow and MSI exit
-codes remain open.
+package, exact payload copy, tampering, absent files, marker mismatch, malformed JSON and invalid unpacked sizes.
+Safe ZIP extraction is covered in the following checkpoint. The native setup executable/UI, installer mutex,
+registration/shortcuts, uninstall flow and MSI exit codes remain open.
 
 Setup package verification gate: Release build succeeded; focused `setup_payload_test` **1/1 PASS**; full CTest
 **36/36 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
 **76.7–83.7 ms**, working set **48.9–49.0 MB**, private bytes **45.4–45.7 MB**, and EXE **6.16 MB**.
+
+### Slice 4 setup safe extraction checkpoint
+
+`verifyAndUnpackPayload` verifies the appended ZIP before extraction and requires an empty staging directory. Each
+entry is CRC-checked as it streams to disk; UTF-8 names must remain under the staging root. Absolute paths, `..`,
+alternate data streams, Unix symlinks, the reserved `payload.zip` name, unsupported/encrypted entries, over 50,000
+entries, and expansion beyond the declared size or 2 GiB cap are rejected. `setup_test` now also covers a one-letter
+filename, which the prior containment helper incorrectly rejected. The test builds ZIPs in memory and verifies valid
+files/directories extract while a sibling-directory traversal leaves no outside file. The setup executable/UI,
+install/uninstall transaction, registration, and MSI exit-code integration remain open.
+
+Safe extraction gate: Release build succeeded; focused `setup_test` and `setup_payload_test` **2/2 PASS**; full CTest
+**36/36 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**. A first un-warmed perf sample in an
+earlier attempt was a cold-start outlier at **500.3 ms HWND**; after one warm-up, the final three measured `--perf`
+runs were **92.2–95.8 ms HWND**, **49.0–49.1 MB working set**, **45.5–45.7 MB private bytes**, and **6.16 MB EXE**.
+All three scored runs met the 250 ms / 95 MB / 25 MB limits.

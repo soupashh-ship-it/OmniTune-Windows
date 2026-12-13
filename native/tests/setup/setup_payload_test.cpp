@@ -8,9 +8,12 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+#include <miniz.h>
 
 namespace fs = std::filesystem;
 using ot::setup::PayloadInfo;
@@ -56,7 +59,8 @@ void appendLe64(std::ofstream& output, uint64_t value) {
 
 fs::path makePackage(const fs::path& directory, std::string_view payload, std::string_view metadata,
                      std::string_view magic = "OTSETUP1") {
-    const fs::path path = directory / L"setup.exe";
+    static size_t nextId = 0;
+    const fs::path path = directory / (L"setup-" + std::to_wstring(++nextId) + L".exe");
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     const std::string stub = "MZ-native-setup-stub";
     output.write(stub.data(), static_cast<std::streamsize>(stub.size()));
@@ -74,6 +78,55 @@ fs::path makePackage(const fs::path& directory, std::string_view payload, std::s
         output.write(padding.data(), static_cast<std::streamsize>(8 - magic.size()));
     }
     return path;
+}
+
+std::string makeZip(std::initializer_list<std::pair<std::string_view, std::string_view>> entries) {
+    mz_zip_archive writer{};
+    EXPECT(::mz_zip_writer_init_heap(&writer, 0, 4096));
+    for (const auto& [name, contents] : entries) {
+        EXPECT(::mz_zip_writer_add_mem(&writer, name.data(), contents.data(), contents.size(),
+                                       static_cast<mz_uint>(MZ_DEFAULT_COMPRESSION)));
+    }
+    void* bytes = nullptr;
+    size_t size = 0;
+    EXPECT(::mz_zip_writer_finalize_heap_archive(&writer, &bytes, &size));
+    std::string result;
+    if (bytes) result.assign(static_cast<const char*>(bytes), size);
+    if (bytes) ::mz_free(bytes);
+    EXPECT(::mz_zip_writer_end(&writer));
+    return result;
+}
+
+uint16_t readLe16(const std::string& bytes, size_t offset) {
+    return static_cast<uint16_t>(static_cast<uint8_t>(bytes[offset])) |
+           static_cast<uint16_t>(static_cast<uint8_t>(bytes[offset + 1]) << 8);
+}
+
+void writeLe16(std::string& bytes, size_t offset, uint16_t value) {
+    bytes[offset] = static_cast<char>(value & 0xFF);
+    bytes[offset + 1] = static_cast<char>(value >> 8);
+}
+
+bool markUnixSymlink(std::string& archive, std::string_view wantedName) {
+    constexpr std::string_view signature("\x50\x4B\x01\x02", 4);
+    size_t offset = 0;
+    while ((offset = archive.find(signature, offset)) != std::string::npos) {
+        if (archive.size() - offset < 46) return false;
+        const size_t nameLength = readLe16(archive, offset + 28);
+        const size_t extraLength = readLe16(archive, offset + 30);
+        const size_t commentLength = readLe16(archive, offset + 32);
+        const size_t next = offset + 46 + nameLength + extraLength + commentLength;
+        if (next > archive.size()) return false;
+        if (nameLength == wantedName.size() && archive.compare(offset + 46, nameLength, wantedName) == 0) {
+            writeLe16(archive, offset + 4, 0x0314); // Unix creator, version 2.0
+            const uint32_t symlinkMode = 0120777u << 16;
+            for (unsigned i = 0; i < 4; ++i)
+                archive[offset + 38 + i] = static_cast<char>(symlinkMode >> (i * 8));
+            return true;
+        }
+        offset = next;
+    }
+    return false;
 }
 
 std::string readBytes(const fs::path& path) {
@@ -136,6 +189,99 @@ void testMalformedPackages() {
     EXPECT(!ot::setup::readPayloadInfo(fractionalSize, info, error));
     EXPECT(error.find("fields") != std::string::npos);
 
+    const fs::path oversized = makePackage(directory, "zip",
+        R"({"version":"1.0.0","unpackedSize":2147483649})");
+    EXPECT(!ot::setup::readPayloadInfo(oversized, info, error));
+    EXPECT(error.find("supported limit") != std::string::npos);
+
+    std::error_code ec;
+    fs::remove_all(directory, ec);
+    EXPECT(!ec);
+}
+
+void testSafeExtraction() {
+    const fs::path directory = tempDir();
+    const std::string archive = makeZip({{"OmniTune.exe", "native executable"},
+                                         {"assets/icons/logo.svg", "<svg/>"},
+                                         {"x", "single-character path"},
+                                         {"empty/", ""}});
+    const fs::path package = makePackage(directory, archive,
+        R"({"version":"0.2.1","unpackedSize":4096})");
+    PayloadInfo info;
+    std::string error;
+    EXPECT(ot::setup::readPayloadInfo(package, info, error));
+    const fs::path stage = directory / L"stage";
+    EXPECT(ot::setup::verifyAndUnpackPayload(package, info, stage, error));
+    EXPECT(error.empty());
+    EXPECT_EQ(readBytes(stage / L"OmniTune.exe"), std::string("native executable"));
+    EXPECT_EQ(readBytes(stage / L"assets" / L"icons" / L"logo.svg"), std::string("<svg/>"));
+    EXPECT_EQ(readBytes(stage / L"x"), std::string("single-character path"));
+    EXPECT(fs::is_directory(stage / L"empty"));
+    EXPECT(!fs::exists(stage / L"payload.zip"));
+
+    const std::string traversal = makeZip({{"../stage-evil/pwn.txt", "escape"}});
+    const fs::path malicious = makePackage(directory, traversal,
+        R"({"version":"0.2.1","unpackedSize":4096})");
+    PayloadInfo maliciousInfo;
+    EXPECT(ot::setup::readPayloadInfo(malicious, maliciousInfo, error));
+    const fs::path maliciousStage = directory / L"malicious-stage";
+    EXPECT(!ot::setup::verifyAndUnpackPayload(malicious, maliciousInfo, maliciousStage, error));
+    EXPECT(error.find("Unsafe ZIP") != std::string::npos);
+    EXPECT(!fs::exists(directory / L"stage-evil" / L"pwn.txt"));
+    EXPECT(!fs::exists(maliciousStage / L"payload.zip"));
+
+    const std::string absolute = makeZip({{"C:/stage-evil/abs.txt", "escape"}});
+    const fs::path absolutePackage = makePackage(directory, absolute,
+        R"({"version":"0.2.1","unpackedSize":4096})");
+    PayloadInfo absoluteInfo;
+    EXPECT(ot::setup::readPayloadInfo(absolutePackage, absoluteInfo, error));
+    EXPECT(!ot::setup::verifyAndUnpackPayload(absolutePackage, absoluteInfo, directory / L"absolute-stage", error));
+    EXPECT(error.find("absolute") != std::string::npos);
+
+    const std::string alternateStream = makeZip({{"assets/file.txt:payload", "escape"}});
+    const fs::path streamPackage = makePackage(directory, alternateStream,
+        R"({"version":"0.2.1","unpackedSize":4096})");
+    PayloadInfo streamInfo;
+    EXPECT(ot::setup::readPayloadInfo(streamPackage, streamInfo, error));
+    EXPECT(!ot::setup::verifyAndUnpackPayload(streamPackage, streamInfo, directory / L"stream-stage", error));
+    EXPECT(error.find("alternate stream") != std::string::npos);
+
+    std::string symlink = makeZip({{"link", "target"}});
+    EXPECT(markUnixSymlink(symlink, "link"));
+    const fs::path symlinkPackage = makePackage(directory, symlink,
+        R"({"version":"0.2.1","unpackedSize":4096})");
+    PayloadInfo symlinkInfo;
+    EXPECT(ot::setup::readPayloadInfo(symlinkPackage, symlinkInfo, error));
+    EXPECT(!ot::setup::verifyAndUnpackPayload(symlinkPackage, symlinkInfo, directory / L"symlink-stage", error));
+    EXPECT(error.find("symbolic link") != std::string::npos);
+
+    const std::string reserved = makeZip({{"payload.zip", "clobber"}});
+    const fs::path reservedPackage = makePackage(directory, reserved,
+        R"({"version":"0.2.1","unpackedSize":4096})");
+    PayloadInfo reservedInfo;
+    EXPECT(ot::setup::readPayloadInfo(reservedPackage, reservedInfo, error));
+    EXPECT(!ot::setup::verifyAndUnpackPayload(reservedPackage, reservedInfo, directory / L"reserved-stage", error));
+    EXPECT(error.find("reserved") != std::string::npos);
+
+    const std::string tempCollision = makeZip({{"file.setup-tmp", "archive entry"}, {"file", "target entry"}});
+    const fs::path collisionPackage = makePackage(directory, tempCollision,
+        R"({"version":"0.2.1","unpackedSize":4096})");
+    PayloadInfo collisionInfo;
+    EXPECT(ot::setup::readPayloadInfo(collisionPackage, collisionInfo, error));
+    EXPECT(!ot::setup::verifyAndUnpackPayload(collisionPackage, collisionInfo, directory / L"collision-stage", error));
+    EXPECT(error.find("temporary") != std::string::npos);
+
+    PayloadInfo tooSmallInfo = info;
+    tooSmallInfo.unpackedSize = 1;
+    EXPECT(!ot::setup::verifyAndUnpackPayload(package, tooSmallInfo, directory / L"small-stage", error));
+    EXPECT(error.find("declared") != std::string::npos);
+
+    PayloadInfo expansionLimitInfo = info;
+    expansionLimitInfo.unpackedSize = 2ull * 1024 * 1024 * 1024 + 1;
+    EXPECT(!ot::setup::verifyAndUnpackPayload(package, expansionLimitInfo, directory / L"over-limit-stage", error));
+    EXPECT(error.find("supported limit") != std::string::npos);
+
+    EXPECT(!ot::setup::verifyAndUnpackPayload(package, info, stage, error)); // caller must provide an empty staging dir
     std::error_code ec;
     fs::remove_all(directory, ec);
     EXPECT(!ec);
@@ -146,5 +292,6 @@ void testMalformedPackages() {
 int main() {
     testReadAndVerify();
     testMalformedPackages();
+    testSafeExtraction();
     return ottest::report("setup_payload_test");
 }

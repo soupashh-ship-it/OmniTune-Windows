@@ -246,7 +246,7 @@
     },
     {
       "ctest": "setup_payload_test",
-      "asserts": "reads the OTSETUP1 64-byte footer and JSON metadata, validates payload bounds and supported unpacked size, copies the ZIP payload with streamed Windows BCrypt SHA-256 verification, rejects tampered bytes and malformed marker/metadata, and atomically replaces the staged payload file",
+      "asserts": "reads the OTSETUP1 64-byte footer and JSON metadata, validates payload bounds and supported unpacked size, copies the ZIP payload with streamed Windows BCrypt SHA-256 verification, rejects tampering and malformed metadata, extracts CRC-checked files under an empty staging root, rejects absolute/traversal/alternate-stream/symlink/reserved paths, enforces declared and 2 GiB expansion limits, and handles one-character filenames",
       "phase": "4",
       "status": "implemented"
     }
