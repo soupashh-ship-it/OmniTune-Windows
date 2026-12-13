@@ -1,0 +1,4 @@
+add_executable(content_filter_test content_filter_test.cpp)
+target_link_libraries(content_filter_test PRIVATE ot_core)
+target_include_directories(content_filter_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME content_filter_test COMMAND content_filter_test)

@@ -4,7 +4,9 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cwctype>
 #include <fstream>
+#include <vector>
 
 namespace ot::core {
 
@@ -37,6 +39,81 @@ std::wstring toWide(std::string_view text) {
     std::wstring out(static_cast<size_t>(n), L'\0');
     ::MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), n);
     return out;
+}
+
+std::string foldForSearch(std::string_view text) {
+    if (text.empty()) return {};
+    std::wstring wide = toWide(text);
+    if (wide.empty()) return {};
+
+    // Pre-map Turkish I variants before invariant case folding / NFD decomposition.
+    std::wstring mapped;
+    mapped.reserve(wide.size());
+    for (wchar_t ch : wide) {
+        if (ch == L'\u0131' || ch == L'\u0130') mapped.push_back(L'i');   // ı / İ -> i
+        else mapped.push_back(ch);
+    }
+
+    // Decompose canonically so combining marks can be dropped uniformly for Latin and European scripts.
+    int needed = ::FoldStringW(MAP_COMPOSITE, mapped.data(), static_cast<int>(mapped.size()), nullptr, 0);
+    std::wstring decomposed;
+    if (needed > 0) {
+        decomposed.resize(static_cast<size_t>(needed));
+        const int written = ::FoldStringW(MAP_COMPOSITE, mapped.data(), static_cast<int>(mapped.size()),
+                                          decomposed.data(), needed);
+        if (written > 0) decomposed.resize(static_cast<size_t>(written));
+        else decomposed = mapped;
+    } else {
+        decomposed = mapped;
+    }
+
+    std::vector<WORD> ctype3(decomposed.size(), 0);
+    if (!decomposed.empty())
+        ::GetStringTypeW(CT_CTYPE3, decomposed.data(), static_cast<int>(decomposed.size()), ctype3.data());
+
+    std::wstring stripped;
+    stripped.reserve(decomposed.size());
+    bool pendingSpace = false;
+    for (std::size_t i = 0; i < decomposed.size(); ++i) {
+        const wchar_t ch = decomposed[i];
+        if ((ctype3[i] & C3_NONSPACING) != 0) continue;
+        if (std::iswspace(ch)) {
+            if (!stripped.empty()) pendingSpace = true;
+            continue;
+        }
+        if (pendingSpace) {
+            stripped.push_back(L' ');
+            pendingSpace = false;
+        }
+        if (ch == L'\u00DF') {   // ß -> ss
+            stripped.append(L"ss");
+            continue;
+        }
+        if (ch == L'\u00C6' || ch == L'\u00E6') {
+            stripped.append(L"ae");
+            continue;
+        }
+        if (ch == L'\u0152' || ch == L'\u0153') {
+            stripped.append(L"oe");
+            continue;
+        }
+        if (ch == L'\u00D8' || ch == L'\u00F8') {
+            stripped.push_back(L'o');
+            continue;
+        }
+        if (ch == L'\u0141' || ch == L'\u0142') {
+            stripped.push_back(L'l');
+            continue;
+        }
+        if (ch == L'\u0110' || ch == L'\u0111') {
+            stripped.push_back(L'd');
+            continue;
+        }
+        wchar_t lower = ch;
+        ::LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, &ch, 1, &lower, 1, nullptr, nullptr, 0);
+        stripped.push_back(lower);
+    }
+    return toUtf8(stripped);
 }
 
 std::optional<std::string> readFileUtf8(const fs::path& path) {

@@ -14,6 +14,8 @@ namespace fs = std::filesystem;
 
 std::string toUtf8(std::wstring_view text);
 std::wstring toWide(std::string_view text);
+// Case-, Turkish dotless-i, and diacritic-folded UTF-8 string with collapsed ASCII spaces for search and artist matching.
+std::string foldForSearch(std::string_view text);
 
 // Reads a whole file. Strips a leading UTF-8 BOM. Empty optional on failure.
 std::optional<std::string> readFileUtf8(const fs::path& path);

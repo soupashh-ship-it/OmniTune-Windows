@@ -34,6 +34,7 @@ struct HttpResponse {
     std::string error;      // transport error (empty on success)
     std::string finalUrl;   // effective URL after validated redirects
     std::string contentType;
+    std::string etag;
     int64_t bytes = 0;
     bool ok() const { return status >= 200 && status < 300; }
 };

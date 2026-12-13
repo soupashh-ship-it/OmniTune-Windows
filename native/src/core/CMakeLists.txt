@@ -1,9 +1,11 @@
 add_library(ot_core STATIC
     AppPaths.cpp
+    ContentFilter.cpp
     CrashHandler.cpp
     HistoryStore.cpp
     LikedTracksStore.cpp
     LocalPlaylistStore.cpp
+    NetworkAdapters.cpp
     PodcastChapters.cpp
     PodcastStore.cpp
     Http.cpp

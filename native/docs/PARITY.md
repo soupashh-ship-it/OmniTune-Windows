@@ -6,13 +6,12 @@ Everything the native build must reproduce is specified here or in the machine-r
 
 ## Current snapshot (2026-12-13)
 
-The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is Slice 2 Network & Proxy
-Settings editor and loopback mock HTTP proxy transport: Release build succeeded, focused `ssrf_test` and `ui_shell_test`
-**2/2 PASS**, full CTest **40/40 PASS**, isolated `--test-stream` exit 0, binary parity **84/84 PASS**, Settings top and
-scrolled proxy screenshots captured and visually inspected, and three `--perf` runs measured HWND **89.8–98.3 ms**,
-working set **51.1–51.5 MB**, private bytes **46.0–46.6 MB**, and EXE **6.19 MB**. All scored runs met the
-250 ms / 95 MB / 25 MB limits. This is a verified checkpoint, not a claim of full v0.2.1 feature parity or release
-readiness.
+The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is Slice 2 AI artist blocklist core,
+LAN interface enumeration, ETag support, and live podcast speech DSP wiring (`ContentFilterStore`, `NetworkAdapters`,
+`HttpResponse::etag`, `PlaybackController::setSpeech`): Release build succeeded, full CTest **41/41 PASS**, isolated
+`--test-stream` exit 0, binary parity **84/84 PASS**, and three `--perf` runs measured HWND **101.2–106.8 ms**, working
+set **51.2–51.3 MB**, private bytes **46.2–46.5 MB**, and EXE **6.19 MB**. All scored runs met the 250 ms / 95 MB /
+25 MB limits. This is a verified checkpoint, not a claim of full v0.2.1 feature parity or release readiness.
 
 `native/docs/GEMINI_HANDOFF_PROMPT.md` is the copy-ready continuation prompt and phase-by-phase work inventory.
 Read it together with this behavioral ledger, `native/parity/cli.json`, `native/parity/test-map.json`, the v0.2.1
@@ -1165,6 +1164,29 @@ proxying (WinHTTP lacks native SOCKS5 without a local bridge) remain unverified/
 Proxy Settings editor gate: Release build succeeded; focused `ssrf_test` and `ui_shell_test` **2/2 PASS**; full CTest
 **40/40 PASS** (40.54 s); isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
 **89.8–98.3 ms**, working set **51.1–51.5 MB**, private bytes **46.0–46.6 MB**, and EXE **6.19 MB**. All scored runs
+met the 250 ms / 95 MB / 25 MB limits.
+
+### Slice 2 AI filter core, LAN adapters, ETag, and SpeechDSP checkpoint
+
+`ot::core::ContentFilterStore` (`native/src/core/ContentFilter.h/.cpp`) implements the v0.2.1 `ContentFilterService`
+contract: Spotify artist ID extraction (`spotify:artist:<id>`, `open.spotify.com` links, bare base62 IDs), Turkish `ı`/`İ`
+and accent folding (`foldForSearch` in `Util.h/.cpp`), CSV (with headers, quotes, and unquoted commas), URI/URL/ID line,
+and Spicetify/loved.music JSON list parsing, ambiguity-filtered weak names (`>= 3` codepoints), `ai-artists.txt` +
+`ai-artists.json` atomic caching under `AppPaths::aiArtistsCache` / `aiArtistsMeta`, corrupt-tolerant
+`content-filters.json` user corrections (`AppPaths::contentFilters`) overriding community verdicts, weekly/6-hour retry
+refresh timing, and minimum-50 / quarter-size truncation guards with ETag `If-None-Match` (`304 Not Modified`) and
+primary-to-secondary source fallback (`CennoxX/spotify-ai-blocker` -> `loved.music`). `HttpResponse` now exposes
+`etag` (`WINHTTP_QUERY_ETAG`). `NetworkAdapters` enumerates active IPv4 interfaces via `GetAdaptersAddresses` using the
+v0.2.1 Wi-Fi/Ethernet/gateway/RFC1918/virtual/CGNAT ranking rules, and `PlaybackController::setSpeech` persists and
+applies `podcastVoiceBoost` / `podcastTrimSilence` to `AudioEngine`.
+
+Limits of this checkpoint: the Settings/Equalizer UI controls, live blocklist fetch over GitHub, and live speech playback
+settings persistence remain for the immediate follow-up UI checkpoint (`2B`); `content_filter_test` exercises fetching
+with a mocked HTTP getter and checks adapter scoring offline rather than contacting GitHub or assuming specific host NICs.
+
+AI filter & LAN adapter core gate: Release build succeeded; full CTest **41/41 PASS** (42.45 s, including
+`content_filter_test`); isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
+**101.2–106.8 ms**, working set **51.2–51.3 MB**, private bytes **46.2–46.5 MB**, and EXE **6.19 MB**. All scored runs
 met the 250 ms / 95 MB / 25 MB limits.
 
 ### Slice 2 Library grid/list checkpoint

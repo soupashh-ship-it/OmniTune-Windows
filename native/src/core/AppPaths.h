@@ -78,6 +78,9 @@ public:
     fs::path officialVideosCache;
     fs::path artistEventsCache;
     fs::path artistGenres;
+    fs::path aiArtistsCache;
+    fs::path aiArtistsMeta;
+    fs::path contentFilters;
 
     // DPAPI-protected secrets.
     fs::path scrobbleSecrets;

@@ -141,6 +141,9 @@ AppPaths::AppPaths() {
     officialVideosCache = cache / L"officialvideos.json";
     artistEventsCache = cache / L"artist-events.json";
     artistGenres = cache / L"artist-genres.json";
+    aiArtistsCache = cache / L"ai-artists.txt";
+    aiArtistsMeta = cache / L"ai-artists.json";
+    contentFilters = under(L"content-filters.json");
 
     scrobbleSecrets = under(L"scrobble.dat");
     proxySecrets = under(L"proxy.dat");

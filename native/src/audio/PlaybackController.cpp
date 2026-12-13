@@ -33,6 +33,7 @@ bool PlaybackController::playFile(const std::filesystem::path& file, std::string
     _title = std::move(title);
     _artist = std::move(artist);
     _durationHintMs = durationHintMs;
+    _engine.setSpeech(_speech);
     _engine.setVolume(volume);
     if (!_output.startRender([this](float* out, std::size_t frames) { return render(out, frames); })) {
         _error = "could not start the audio output thread";
@@ -85,6 +86,11 @@ void PlaybackController::stop() {
 }
 
 void PlaybackController::setVolume(float volume) { _engine.setVolume(volume); }
+
+void PlaybackController::setSpeech(SpeechDsp speech) {
+    _speech = speech;
+    _engine.setSpeech(speech);
+}
 
 void PlaybackController::setEqualizer(const EqSettings& settings) { _engine.setEqualizer(settings); }
 

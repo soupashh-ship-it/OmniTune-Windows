@@ -314,6 +314,7 @@ struct OpenedRequest {
     DWORD status = 0;
     std::wstring finalUrl;
     std::wstring contentType;
+    std::wstring etag;
 };
 
 bool openSafeGet(HINTERNET session, const ProxyConfig& proxy, std::wstring currentUrl, const std::wstring& headers,
@@ -390,6 +391,7 @@ bool openSafeGet(HINTERNET session, const ProxyConfig& proxy, std::wstring curre
         opened.status = status;
         opened.finalUrl = currentUrl;
         opened.contentType = queryHeaderText(opened.request.handle, WINHTTP_QUERY_CONTENT_TYPE);
+        opened.etag = queryHeaderText(opened.request.handle, WINHTTP_QUERY_ETAG);
         return true;
     }
     error = "too many HTTP redirects";
@@ -561,6 +563,7 @@ HttpResponse HttpClient::get(std::string_view url,
     response.status = static_cast<int>(opened.status);
     response.finalUrl = toUtf8(opened.finalUrl);
     response.contentType = toUtf8(opened.contentType);
+    response.etag = toUtf8(opened.etag);
     response.body = readAll(opened.request.handle, 32ll << 20, nullptr);
     response.bytes = static_cast<int64_t>(response.body.size());
     return response;

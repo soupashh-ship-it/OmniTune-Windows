@@ -40,6 +40,7 @@ public:
     void seekMs(int64_t positionMs);
     void stop();
     void setVolume(float volume);
+    void setSpeech(SpeechDsp speech);
     void setEqualizer(const EqSettings& settings);
     void setDeviceEqProfiles(std::map<std::wstring, PeqProfile> profiles);
     PlaybackSnapshot snapshot();
@@ -54,6 +55,7 @@ private:
     std::string _artist;
     std::string _error;
     int64_t _durationHintMs = -1;
+    SpeechDsp _speech{};
     std::vector<float> _sourceBuffer;
 };
 
