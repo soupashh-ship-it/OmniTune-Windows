@@ -2762,6 +2762,41 @@ std::vector<std::size_t> libraryHistoryOrder(const ShellState& state) {
     return order;
 }
 
+LibraryPreferences loadLibraryPreferences(const nlohmann::json& viewMap, const nlohmann::json& sortMap) {
+    constexpr const char* kNativeHistoryKey = "native-history";
+    LibraryPreferences result;
+    if (viewMap.is_object()) {
+        const auto found = viewMap.find(kNativeHistoryKey);
+        if (found != viewMap.end() && found->is_string()) {
+            const std::string value = found->get<std::string>();
+            if (value == "grid") result.view = LibraryViewMode::Grid;
+        }
+    }
+    if (sortMap.is_object()) {
+        const auto found = sortMap.find(kNativeHistoryKey);
+        if (found != sortMap.end() && found->is_string()) {
+            const std::string value = found->get<std::string>();
+            if (value == "track-az") result.sort = LibrarySortMode::Track;
+            else if (value == "artist-az") result.sort = LibrarySortMode::Artist;
+        }
+    }
+    return result;
+}
+
+void storeLibraryPreferences(nlohmann::json& viewMap, nlohmann::json& sortMap,
+                             const LibraryPreferences& preferences) {
+    constexpr const char* kNativeHistoryKey = "native-history";
+    if (!viewMap.is_object()) viewMap = nlohmann::json::object();
+    if (!sortMap.is_object()) sortMap = nlohmann::json::object();
+
+    viewMap[kNativeHistoryKey] = preferences.view == LibraryViewMode::Grid ? "grid" : "list";
+    switch (preferences.sort) {
+        case LibrarySortMode::Track: sortMap[kNativeHistoryKey] = "track-az"; break;
+        case LibrarySortMode::Artist: sortMap[kNativeHistoryKey] = "artist-az"; break;
+        default: sortMap[kNativeHistoryKey] = "recent"; break;
+    }
+}
+
 Route routeFromName(std::string_view name, bool* recognized) {
     if (recognized) *recognized = true;
     if (name == "home") return Route::Home;
@@ -3795,6 +3830,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.libraryViewMode = state.libraryViewMode == LibraryViewMode::List ? LibraryViewMode::Grid
                                                                                      : LibraryViewMode::List;
             state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
+            state.requestLibraryPreferencesChange = true;
             return true;
         }
         if (libraryPlaylistsButtonRect(content).contains(input.x, input.y)) {
@@ -3815,6 +3851,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 case LibrarySortMode::Track: state.librarySortMode = LibrarySortMode::Artist; break;
                 case LibrarySortMode::Artist: state.librarySortMode = LibrarySortMode::Recent; break;
             }
+            state.requestLibraryPreferencesChange = true;
             return true;
         }
         const VisibleRows range = visibleRows(state, ScrollSurface::Library);

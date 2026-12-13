@@ -1089,6 +1089,20 @@ Library sort gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**
 `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **84.2–90.5 ms**, working set
 **51.1–51.3 MB**, private bytes **45.9–46.1 MB**, and EXE **6.14 MB**.
 
+### Slice 2 Library preference persistence checkpoint
+
+The Library history page now restores and saves its grid/list mode and Recent/Track A–Z/Artist A–Z ordering through the
+existing `libraryView` and `librarySort` dictionaries in `settings.json`. Native history uses its own `native-history`
+entry in each dictionary, preserving the v0.2.1 `playlists`, `albums`, `artists`, and `history` entries. The app keeps
+the existing 128-key top-level schema and lets the normal 500 ms settings save debounce write changes. Invalid or
+non-object maps fall back to List/Recent and are repaired on the next user change. `ui_shell_test` covers map loading,
+round-trip values, preservation of other tab settings, malformed-map repair, and the UI request signal.
+
+Library preference gate: Release build succeeded; focused `ui_shell_test` **1/1 PASS**; full CTest **40/40 PASS**;
+isolated `--test-stream` exited 0; parity **84/84 PASS**; the Library screenshot rendered for the visual gate; three
+`--perf` runs measured HWND **92.1–94.9 ms**, working set **49.1–49.3 MB**, private bytes **45.8–46.0 MB**, and EXE
+**6.17 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits.
+
 ### Slice 2 Library grid/list checkpoint
 
 The Library toolbar now switches between the existing single-column list and a three-column grid. Both modes use the

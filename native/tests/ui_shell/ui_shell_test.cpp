@@ -559,6 +559,7 @@ void testLibraryRecentSortToggle() {
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Track);
+    EXPECT(state.requestLibraryPreferencesChange);
     EXPECT(ot::ui::libraryHistoryOrder(state) == std::vector<std::size_t>({1, 2, 0}));
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
@@ -567,6 +568,31 @@ void testLibraryRecentSortToggle() {
     EXPECT(ot::ui::handleInput(
         state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Recent);
+}
+
+void testLibraryPreferencesPersistInKnownMaps() {
+    nlohmann::json views = {{"playlists", "grid"}, {"history", "list"}, {"native-history", "grid"}};
+    nlohmann::json sorts = {{"playlists", "az"}, {"history", "recent"}, {"native-history", "artist-az"}};
+    const auto loaded = ot::ui::loadLibraryPreferences(views, sorts);
+    EXPECT(loaded.view == ot::ui::LibraryViewMode::Grid);
+    EXPECT(loaded.sort == ot::ui::LibrarySortMode::Artist);
+
+    ot::ui::storeLibraryPreferences(views, sorts,
+        {ot::ui::LibrarySortMode::Track, ot::ui::LibraryViewMode::List});
+    EXPECT_EQ(views["playlists"].get<std::string>(), std::string("grid"));
+    EXPECT_EQ(views["history"].get<std::string>(), std::string("list"));
+    EXPECT_EQ(views["native-history"].get<std::string>(), std::string("list"));
+    EXPECT_EQ(sorts["playlists"].get<std::string>(), std::string("az"));
+    EXPECT_EQ(sorts["history"].get<std::string>(), std::string("recent"));
+    EXPECT_EQ(sorts["native-history"].get<std::string>(), std::string("track-az"));
+    const auto reloaded = ot::ui::loadLibraryPreferences(views, sorts);
+    EXPECT(reloaded.view == ot::ui::LibraryViewMode::List);
+    EXPECT(reloaded.sort == ot::ui::LibrarySortMode::Track);
+
+    nlohmann::json malformed = "not a map";
+    ot::ui::storeLibraryPreferences(malformed, malformed, {});
+    EXPECT(malformed.is_object());
+    EXPECT(malformed.contains("native-history"));
 }
 
 void testLibraryGridListAndDirectionalFocus() {
@@ -1241,6 +1267,7 @@ int main() {
     testYouTubeSearchResultCanBeQueued();
     testShiftEnterQueuesFirstSearchResult();
     testLibraryRecentSortToggle();
+    testLibraryPreferencesPersistInKnownMaps();
     testLibraryGridListAndDirectionalFocus();
     testDownloadSettingsControls();
     testDownloadsFolderSettingsControl();

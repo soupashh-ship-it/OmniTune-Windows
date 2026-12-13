@@ -760,6 +760,12 @@ int runApp(const LaunchOptions& options) {
 
     auto& settings = ot::core::Settings::get();
     ot::ui::ShellState state;
+    const nlohmann::json emptySettingsMap = nlohmann::json::object();
+    const ot::ui::LibraryPreferences libraryPreferences = ot::ui::loadLibraryPreferences(
+        settings.raw().value("libraryView", emptySettingsMap),
+        settings.raw().value("librarySort", emptySettingsMap));
+    state.libraryViewMode = libraryPreferences.view;
+    state.librarySortMode = libraryPreferences.sort;
     state.downloadMp3Kbps = settings.integer("downloadMp3Kbps");
     state.sponsorBlockEnabled = settings.flag("sponsorBlockEnabled");
     state.volumePercent = static_cast<int>(std::lround(std::clamp(settings.volume(), 0.0f, 1.0f) * 100.0f));
@@ -1828,6 +1834,16 @@ int runApp(const LaunchOptions& options) {
             settings.set("downloadMp3Kbps", state.downloadMp3Kbps);
             settings.set("sponsorBlockEnabled", state.sponsorBlockEnabled);
             state.requestDownloadSettingsChange = false;
+            handled = true;
+        }
+        if (state.requestLibraryPreferencesChange) {
+            state.requestLibraryPreferencesChange = false;
+            nlohmann::json libraryViews = settings.raw().value("libraryView", nlohmann::json::object());
+            nlohmann::json librarySorts = settings.raw().value("librarySort", nlohmann::json::object());
+            ot::ui::storeLibraryPreferences(libraryViews, librarySorts,
+                {state.librarySortMode, state.libraryViewMode});
+            settings.set("libraryView", std::move(libraryViews));
+            settings.set("librarySort", std::move(librarySorts));
             handled = true;
         }
         if (state.requestChooseDownloadsDirectory) {

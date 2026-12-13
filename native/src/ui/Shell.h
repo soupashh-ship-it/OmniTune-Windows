@@ -6,6 +6,8 @@
 #include "gfx/Theme.h"
 #include "lyrics/LyricsLrc.h"
 
+#include <nlohmann/json.hpp>
+
 #include <array>
 #include <cstdint>
 #include <string>
@@ -51,6 +53,15 @@ struct LibraryHistoryRowState {
 
 enum class LibrarySortMode { Recent, Track, Artist };
 enum class LibraryViewMode { List, Grid };
+
+struct LibraryPreferences {
+    LibrarySortMode sort = LibrarySortMode::Recent;
+    LibraryViewMode view = LibraryViewMode::List;
+};
+
+LibraryPreferences loadLibraryPreferences(const nlohmann::json& viewMap, const nlohmann::json& sortMap);
+void storeLibraryPreferences(nlohmann::json& viewMap, nlohmann::json& sortMap,
+                             const LibraryPreferences& preferences);
 
 struct LikedTrackRowState {
     std::string id;
@@ -199,6 +210,7 @@ struct ShellState {
     std::string requestSpotifySwitchAccountId;
     LibrarySortMode librarySortMode = LibrarySortMode::Recent;
     LibraryViewMode libraryViewMode = LibraryViewMode::List;
+    bool requestLibraryPreferencesChange = false;
     bool searchFocused = false;
     bool commandPaletteOpen = false;
     CommandPaletteFocus commandPaletteFocus = CommandPaletteFocus::Query;
