@@ -1470,6 +1470,54 @@ extended `ui_shell_test`); isolated `--test-stream` exited 0 (0 failures); parit
 measured HWND **78.4–80.3 ms**, working set **51.9–52.1 MB**, private bytes **46.2–46.9 MB**, and EXE **7.58 MB** (all
 within 250 ms / 95 MB / 25 MB budgets); inspected `settings.png`, `search.png`, `now-playing.png`, and `sync-studio.png`.
 
+### Checkpoint 3G — Phone Remote Control HTTP/SSE LAN server, QR pairing & device revocation (`ot_remote`, `ot_ui`, `OmniTune`)
+
+- **Core server, auth, HTTP/SSE & state (`native/src/remote/`, `AppPaths::remoteSecrets`)**:
+  - `RemoteAuth`: DPAPI-encrypted `remote.dat` (`ot::core::Secret`) persisting pairing secret and up to `kMaxDevices = 16`
+    paired phones (LRU eviction on overflow, SHA-256 token hashes with constant-time comparison, User-Agent OS/browser
+    naming, `rotateSecret()` keeping existing device tokens valid, debounced `saveIfDirty`) plus per-IP exponential
+    backoff `Throttle` for failed auth/pair attempts.
+  - `RemoteHttp`: bounded HTTP/1.1 keep-alive & pipelining parser (`400`/`413`/`414`/`431`/`501`/`505` status guards,
+    `Content-Length` + `Transfer-Encoding` conflict rejection, percent-decoding NUL safety) and serializer (`HEAD` strip,
+    `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, SSE helpers).
+  - `RemoteApi`: Host DNS-rebinding check (`allowedHost` accepting localhost and dotted IPv4 only, rejecting hostnames
+    with `403`), embedded `remote/{index.html,app.js,app.css}`, `fonts/*`, `icons/24/*`, and `logo/logo-mark.svg` via
+    `ot::core::resources::load` with branding, CSP, and ETag `304` caching, dynamic `/theme.css` generated from
+    embedded `tokens.dark.json` / `tokens.light.json`, `/api/i18n`, rate-limited `/api/pair`, Bearer `/api/state`,
+    `/api/events` SSE, `/api/unpair`, `/api/cmd`, `/api/library`, `/api/search`, `/api/album`, `/api/playlist`,
+    `/api/artist`, and `/api/cover/<16hex>`.
+  - `RemoteState`: v0.2.1 JSON formatters (`stateJson`, `queueJson`, `positionJson`, `trackJson`, `albumJson`,
+    `artistJson`, `playlistJson`), `buildRemoteI18nJson`, and `encodeQrCode` wrapping embedded Nayuki `qrcodegen`.
+  - `RemoteServer`: non-blocking IPv4 WinSock2 `WSAPoll` listener (`SO_EXCLUSIVEADDRUSE` across up to 10 port attempts,
+    loopback UDP wake socket, connection/SSE stream caps, backlog limit, idle/request/reply timeouts, 1s `onTick`
+    position+lyric updates, 15s `: ping` heartbeats, `dropDevice()` disconnection).
+- **UI & desktop controller (`Shell.{h,cpp}`, `RemoteController.{h,cpp}`, `main.cpp`)**:
+  - Settings › `PHONE REMOTE SERVER & PAIRING` adds the `Phone remote server` toggle (`remoteEnabled`), LAN pairing URL
+    & manual code status row, `Show QR code` & `New code` buttons, paired device cards with connection state and `Revoke`
+    buttons, keyboard Tab/Shift+Tab/Enter navigation, and `scrollSettingsToCard` anchors (`remote-server`,
+    `remote-pairing`, `remote-qr`, `phone-remote`).
+  - Centered `Pair your phone` modal (`paintRemoteQrModal`) renders the pixel-snapped `QrMatrix` with a 4-module white
+    quiet zone, monospace LAN URL, manual pairing code, connected count, `New code`, and `Close` (`Escape`/backdrop).
+  - `RemoteController` bridges playback/queue state, `LikedTracksStore` + `LocalPlaylistStore` `/api/library` and
+    `/api/playlist?id=liked`, SSRF-guarded remote cover fetches (`HttpClient`) / local audio tag artwork reads
+    (`readLocalArtworkBytes`), detached worker threads for YTM `/api/search`, `/api/album`, `/api/playlist`, and
+    `/api/artist`, and UI-thread `PostMessageW` execution of `/api/cmd` (`toggle`, `play`, `pause`, `prev`, `next`,
+    `seek`, `volume`, `like`, `shuffle`, `repeat`, `jump`, `remove`, `playList`, `playNext`, `enqueue`).
+- **Verification & honest limits**: `remote_test` verifies DPAPI `remote.dat` round-trip, `kMaxDevices=16` LRU
+  eviction, secret rotation, throttle backoff, pipelined HTTP parser/limits, `allowedHost` DNS-rebinding `403`,
+  embedded `/`, `/app.js`, `/theme.css` ETag `304`, `/api/i18n`, `/api/pair`, `/api/unpair`, QR matrix finder patterns,
+  and a live `127.0.0.1` loopback WinSock server serving HTTP, SSE `/api/events` (`state` + `onTick` `pos`), async
+  `/api/cmd`, and `dropDevice()` EOF. `ui_shell_test` covers `remote-server` card scroll, `remoteEnabled` toggle, QR
+  modal open/lazy QR matrix/rotate/Escape, and `Revoke` device action. No external physical phone on a LAN browser
+  connected to the running server during automated tests; loopback verification and static `--screenshot` inspection
+  (`remote-server.png`, `remote-qr.png`) confirm behavior and rendered QR layout locally.
+
+Checkpoint 3G gate: Release build succeeded; full CTest **50/50 PASS** (36.81 s, adding `remote_test` and extending
+`ui_shell_test`); isolated `--test-stream` exited 0 on retry after one transient external googlevideo 403; parity
+**84/84 PASS**; three `--perf` runs measured HWND **76.4–78.2 ms**, working set **52.0–52.5 MB**, private bytes
+**46.1–46.9 MB**, and EXE **7.91 MB** (all within 250 ms / 95 MB / 25 MB budgets); inspected `remote-server.png` and
+`remote-qr.png`.
+
 ### Slice 2 Library grid/list checkpoint
 
 The Library toolbar now switches between the existing single-column list and a three-column grid. Both modes use the

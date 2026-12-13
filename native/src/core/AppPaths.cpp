@@ -151,6 +151,7 @@ AppPaths::AppPaths() {
 
     scrobbleSecrets = under(L"scrobble.dat");
     proxySecrets = under(L"proxy.dat");
+    remoteSecrets = under(L"remote.dat");
     jam = under(L"jam.json");
     jamHostDat = under(L"jam-host.dat");
     jamGuestDat = under(L"jam-guest.dat");

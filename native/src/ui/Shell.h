@@ -7,6 +7,7 @@
 #include "lyrics/LyricsLanguage.h"
 #include "lyrics/LyricsLrc.h"
 #include "lyrics/LyricsProvider.h"
+#include "remote/RemoteState.h"
 
 #include <nlohmann/json.hpp>
 
@@ -563,6 +564,27 @@ struct ShellState {
     bool requestSyncImportOnline = false;
     bool requestSyncAlignClipboard = false;
     bool requestLyricsSettingsChange = false;
+
+    struct RemotePairedDeviceState {
+        std::string id;
+        std::wstring name;
+        std::wstring seenText;
+        bool connected = false;
+        friend bool operator==(const RemotePairedDeviceState&, const RemotePairedDeviceState&) = default;
+    };
+    bool remoteEnabled = false;
+    int remotePort = 48484;
+    int remoteActivePort = 0;
+    bool remoteRunning = false;
+    std::wstring remoteUrl;
+    std::wstring remotePairingUrl;
+    std::wstring remotePairingSecret;
+    std::wstring remoteError;
+    ot::remote::QrMatrix remoteQrMatrix;
+    bool remoteQrModalOpen = false;
+    std::vector<RemotePairedDeviceState> remotePairedDevices;
+    bool requestRemoteRotateSecret = false;
+    std::string requestRemoteRevokeDeviceId;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };

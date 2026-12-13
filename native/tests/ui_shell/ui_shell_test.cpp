@@ -818,22 +818,22 @@ void testProxySettingsEditorAndScrolling() {
     const float offMaxOffset = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset;
     EXPECT(offMaxOffset + 200.0f < httpMaxOffset);
 
-    // Keyboard Shift+Tab wraps from the bottom of Settings (past Video & Lyrics) into Content Filters/Podcasts/Proxy controls,
+    // Keyboard Shift+Tab wraps from the bottom of Settings (past Phone Remote, Lyrics & Video) into Content Filters/Podcasts/Proxy controls,
     // selects SOCKS5, then Shift+Tab wraps up into Host input.
     ot::ui::ShellState kb;
     kb.route = ot::ui::Route::Settings;
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 11; ++i)
         EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(kb.requestRefreshAiBlocklist);
     kb.requestRefreshAiBlocklist = false;
-    for (int i = 0; i < 19; ++i)
+    for (int i = 0; i < 22; ++i)
         EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT_EQ(kb.proxyMode, std::string("socks5"));
     EXPECT(kb.requestProxySettingsChange);
     kb.requestProxySettingsChange = false;
-    for (int i = 0; i < 24; ++i)
+    for (int i = 0; i < 27; ++i)
         EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(kb.proxyHostFocused);
     EXPECT(kb.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].targetOffset > 0.0f);
@@ -1732,8 +1732,8 @@ void testVideoSettingsAndNowPlayingControls() {
     state.route = ot::ui::Route::Settings;
     EXPECT(ot::ui::scrollSettingsToCard(state, "video"));
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    // Shift+Tab from index 0 wraps through the 4 Lyrics settings to Remember video mode.
-    for (int i = 0; i < 5; ++i)
+    // Shift+Tab from index 0 wraps past Phone Remote (3) + Lyrics (4) to Remember video mode.
+    for (int i = 0; i < 8; ++i)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(state.requestVideoSettingsChange);
@@ -1741,7 +1741,7 @@ void testVideoSettingsAndNowPlayingControls() {
 
     state.requestVideoSettingsChange = false;
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < 9; ++i)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(state.requestVideoSettingsChange);
@@ -1749,7 +1749,7 @@ void testVideoSettingsAndNowPlayingControls() {
 
     state.requestVideoSettingsChange = false;
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    for (int i = 0; i < 7; ++i)
+    for (int i = 0; i < 10; ++i)
         EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(state.requestVideoSettingsChange);
@@ -1762,8 +1762,9 @@ void testLyricsSettingsOverlayPickerSearchAndSyncPreview() {
     settings.route = ot::ui::Route::Settings;
     EXPECT(ot::ui::scrollSettingsToCard(settings, "lyrics-settings"));
     EXPECT(ot::ui::handleInput(settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    // Last Settings item is Lyrics source priority cycler.
-    EXPECT(ot::ui::handleInput(settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    // Lyrics source priority cycler sits 4 items before the bottom of Settings (before Phone Remote's 3 items).
+    for (int i = 0; i < 4; ++i)
+        EXPECT(ot::ui::handleInput(settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(settings.requestLyricsSettingsChange);
     EXPECT(settings.lyricsSources == "betterlyrics,kugou,netease,lrclib,apple,spotify");
@@ -1855,12 +1856,60 @@ void testLyricsSettingsOverlayPickerSearchAndSyncPreview() {
     EXPECT_EQ(fs.requestSeekMs, int64_t{5'000});
 }
 
+void testPhoneRemoteSettingsAndQrModal() {
+    ot::ui::ShellState state;
+    state.windowWidth = 1280;
+    state.windowHeight = 800;
+    state.remotePairingUrl = L"http://192.168.1.42:48484/#p=testsecret123456";
+    state.remoteUrl = L"http://192.168.1.42:48484";
+    state.remotePairingSecret = L"testsecret123456";
+
+    EXPECT(ot::ui::scrollSettingsToCard(state, "remote-server"));
+    EXPECT(state.route == ot::ui::Route::Settings);
+
+    // 3rd focus item from the bottom via Shift+Tab is Phone remote server toggle.
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    for (int i = 0; i < 3; ++i)
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(state.remoteEnabled);
+    EXPECT(state.requestRemoteSettingsChange);
+    state.requestRemoteSettingsChange = false;
+
+    // Enter resets keyboardFocusIndex to -1; Tab then Shift+Tab twice reaches Show QR code.
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    for (int i = 0; i < 2; ++i)
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(state.remoteQrModalOpen);
+    EXPECT(!state.remoteQrMatrix.empty());
+    EXPECT(state.remoteQrMatrix.size >= 21);
+
+    // Panel centered in 1280x800 (460x520 -> left=410, top=140, bottom=660): New code button at (480, 624).
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::PointerUp, 480.0f, 624.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestRemoteRotateSecret);
+    state.requestRemoteRotateSecret = false;
+
+    // Escape closes QR modal cleanly.
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
+    EXPECT(!state.remoteQrModalOpen);
+
+    // Paired device row adds a Revoke button at the very end of Settings focus order.
+    state.remotePairedDevices.push_back({"dev1a2b3c4d5e6f7", L"iPhone \xC2\xB7 Safari", L"Connected now", true});
+    state.keyboardFocusActive = false;
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT_EQ(state.requestRemoteRevokeDeviceId, std::string("dev1a2b3c4d5e6f7"));
+}
+
 } // namespace
 
 int main() {
     testSidebarNavigation();
     testVideoSettingsAndNowPlayingControls();
     testLyricsSettingsOverlayPickerSearchAndSyncPreview();
+    testPhoneRemoteSettingsAndQrModal();
     testLibraryLikedSongsNavigation();
     testLocalPlaylistsCollectionAndEditor();
     testPlaylistListScrollSurface();

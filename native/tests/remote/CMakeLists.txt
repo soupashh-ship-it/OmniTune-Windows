@@ -1,0 +1,5 @@
+add_executable(remote_test remote_test.cpp)
+ot_add_embedded_assets(remote_test)
+target_link_libraries(remote_test PRIVATE ot_remote ot_core ws2_32)
+target_include_directories(remote_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME remote_test COMMAND remote_test)

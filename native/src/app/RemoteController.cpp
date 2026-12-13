@@ -1,0 +1,730 @@
+#include "app/RemoteController.h"
+
+#include "core/Http.h"
+#include "core/NetworkAdapters.h"
+#include "core/Resources.h"
+#include "core/Util.h"
+#include "gfx/CoverImageCache.h"
+#include "lyrics/LyricsLrc.h"
+#include "lyrics/LyricsProvider.h"
+#include "remote/RemoteApi.h"
+#include "remote/RemoteAuth.h"
+#include "remote/RemoteHttp.h"
+#include "remote/RemoteServer.h"
+#include "ytmusic/YtMusic.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <deque>
+#include <filesystem>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+
+namespace ot::app {
+
+namespace fs = std::filesystem;
+using nlohmann::json;
+
+namespace {
+
+std::string fnv1aHex16(std::string_view s) {
+    uint64_t h = 1469598103934665603ULL;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+    return buf;
+}
+
+std::string imageContentType(const uint8_t* data, std::size_t size) {
+    if (size >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') return "image/png";
+    if (size >= 12 && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F' &&
+        data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P')
+        return "image/webp";
+    return "image/jpeg";
+}
+
+std::wstring formatLastSeen(int64_t lastSeenUnix, int64_t nowUnix) {
+    if (lastSeenUnix <= 0) return L"Paired";
+    const int64_t diff = nowUnix - lastSeenUnix;
+    if (diff < 60) return L"Active just now";
+    if (diff < 3600) return L"Last seen " + std::to_wstring(diff / 60) + L"m ago";
+    if (diff < 86400) return L"Last seen " + std::to_wstring(diff / 3600) + L"h ago";
+    return L"Last seen " + std::to_wstring(diff / 86400) + L"d ago";
+}
+
+std::string resolveActiveLyricLine(const ot::ui::ShellState& state) {
+    if (!state.playbackActive || !state.lyricsEnabled || state.lyricsNoneChosen) return {};
+    if (state.activeRichLyrics.synced && !state.activeRichLyrics.lines.empty()) {
+        const int64_t adjPos = (std::max<int64_t>)(0, state.playbackPositionMs + state.lyricsOffsetMs);
+        const int idx = ot::lyrics::activeRichLineIndex(state.activeRichLyrics, adjPos);
+        if (idx >= 0 && static_cast<std::size_t>(idx) < state.activeRichLyrics.lines.size()) {
+            return ot::core::toUtf8(state.activeRichLyrics.lines[static_cast<std::size_t>(idx)].text);
+        }
+    }
+    const auto preview = ot::lyrics::previewAt(state.lyricsEditor.lines(), state.playbackPositionMs);
+    if (preview.currentLine < state.lyricsEditor.lines().size()) {
+        return ot::core::toUtf8(state.lyricsEditor.lines()[preview.currentLine].text);
+    }
+    return {};
+}
+
+struct PendingCmd {
+    nlohmann::json body;
+    ot::remote::Reply reply;
+};
+
+} // namespace
+
+struct RemoteController::Impl {
+    struct LocalPlaylistSnapshot {
+        ot::catalog::Playlist info;
+        std::vector<ot::catalog::Track> tracks;
+    };
+
+    HWND hwnd = nullptr;
+    ot::core::AppPaths paths;
+    ot::remote::DeviceStore store;
+    std::unique_ptr<ot::remote::Router> router;
+    std::unique_ptr<ot::remote::Server> server;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    bool storeLoaded = false;
+
+    std::string activeBind;
+    int activePort = 0;
+
+    std::mutex stateMu;
+    std::string stateJsonStr = "{\"v\":1,\"status\":\"idle\",\"playing\":false,\"track\":null}";
+    std::string queueJsonStr = "{\"current\":-1,\"items\":[],\"more\":0}";
+    int64_t basePosMs = 0;
+    int64_t basePosSteadyMs = 0;
+    bool playing = false;
+    float speed = 1.0f;
+    std::string lyricLine;
+
+    std::mutex coverMu;
+    std::unordered_map<std::string, std::string> coverSources;
+    std::deque<std::string> coverOrder;
+
+    std::mutex listMu;
+    std::unordered_map<std::string, std::vector<ot::catalog::Track>> lists;
+    std::deque<std::string> listOrder;
+    std::unordered_map<std::string, LocalPlaylistSnapshot> localPlaylists;
+    std::string libraryJsonStr = "{\"playlists\":[],\"albums\":[],\"artists\":[]}";
+
+    Impl(HWND windowHwnd, const ot::core::AppPaths& appPaths)
+        : hwnd(windowHwnd), paths(appPaths), store(appPaths.remoteSecrets) {}
+
+    ~Impl() {
+        alive->store(false, std::memory_order_relaxed);
+        if (server) server->stop();
+    }
+
+    void ensureLoaded() {
+        if (storeLoaded) return;
+        storeLoaded = true;
+        store.load();
+    }
+
+    std::string registerCover(const std::string& source) {
+        if (source.empty()) return {};
+        const std::string id = fnv1aHex16(source);
+        std::scoped_lock lock(coverMu);
+        if (coverSources.find(id) == coverSources.end()) {
+            coverSources.emplace(id, source);
+            coverOrder.push_back(id);
+            while (coverOrder.size() > 1024) {
+                coverSources.erase(coverOrder.front());
+                coverOrder.pop_front();
+            }
+        }
+        return "/api/cover/" + id;
+    }
+
+    void cacheList(const std::string& key, std::vector<ot::catalog::Track> tracks) {
+        std::scoped_lock lock(listMu);
+        if (lists.find(key) == lists.end()) {
+            listOrder.push_back(key);
+            while (listOrder.size() > 64) {
+                lists.erase(listOrder.front());
+                listOrder.pop_front();
+            }
+        }
+        lists[key] = std::move(tracks);
+    }
+
+    std::string resolveDisplayHost(const ot::ui::ShellState& state) const {
+        if (!state.remoteAddress.empty()) return state.remoteAddress;
+        const std::string lan = ot::core::bestLanIpv4();
+        return lan.empty() ? std::string("127.0.0.1") : lan;
+    }
+
+    void ensureRouterServer() {
+        if (router) return;
+        ot::remote::Router::Config cfg;
+        cfg.asset = [](std::wstring_view path) { return ot::core::resources::load(path); };
+        cfg.strings = [] { return ot::remote::buildRemoteI18nJson(); };
+        cfg.state = [this] {
+            std::scoped_lock lock(stateMu);
+            return stateJsonStr;
+        };
+        router = std::make_unique<ot::remote::Router>(store, std::move(cfg));
+        router->onPaired = [this](const ot::remote::Device&) {
+            if (alive->load(std::memory_order_relaxed) && hwnd && ::IsWindow(hwnd)) {
+                ::PostMessageW(hwnd, RemoteController::kSyncUiMessage, 0, 0);
+            }
+        };
+        router->onUnpaired = [this](const ot::remote::Device&) {
+            if (alive->load(std::memory_order_relaxed) && hwnd && ::IsWindow(hwnd)) {
+                ::PostMessageW(hwnd, RemoteController::kSyncUiMessage, 0, 0);
+            }
+        };
+        router->onCall = [this](ot::remote::ApiCall call, ot::remote::Reply reply) {
+            handleApiCall(std::move(call), std::move(reply));
+        };
+        server = std::make_unique<ot::remote::Server>(*router);
+        server->onTick = [this] {
+            store.saveIfDirty(ot::core::nowUnixSeconds(), 60);
+            if (!server || server->streamCount() == 0) return;
+            int64_t pos = 0;
+            bool isPlaying = false;
+            std::string lyric;
+            {
+                std::scoped_lock lock(stateMu);
+                pos = basePosMs;
+                isPlaying = playing;
+                if (isPlaying) {
+                    const int64_t nowSteady =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+                    pos += static_cast<int64_t>(std::llround(static_cast<double>((std::max<int64_t>)(0, nowSteady - basePosSteadyMs)) * speed));
+                }
+                lyric = lyricLine;
+            }
+            server->broadcast("pos", ot::remote::positionJson(pos, isPlaying, lyric));
+        };
+        server->onStreamsChanged = [this] {
+            if (alive->load(std::memory_order_relaxed) && hwnd && ::IsWindow(hwnd)) {
+                ::PostMessageW(hwnd, RemoteController::kSyncUiMessage, 0, 0);
+            }
+        };
+    }
+
+    void handleApiCall(ot::remote::ApiCall call, ot::remote::Reply reply) {
+        using namespace ot::remote;
+        if (call.name == "cmd") {
+            if (!alive->load(std::memory_order_relaxed) || !hwnd || !::IsWindow(hwnd)) {
+                reply(Response::error(503));
+                return;
+            }
+            auto pending = std::make_unique<PendingCmd>(PendingCmd{std::move(call.body), std::move(reply)});
+            if (::PostMessageW(hwnd, RemoteController::kCmdMessage, 0, reinterpret_cast<LPARAM>(pending.get()))) {
+                pending.release();
+            } else {
+                pending->reply(Response::error(503));
+            }
+            return;
+        }
+
+        if (call.name == "library") {
+            std::string body;
+            {
+                std::scoped_lock lock(listMu);
+                body = libraryJsonStr;
+            }
+            reply(Response::json(200, std::move(body)));
+            return;
+        }
+
+        if (call.name == "playlist") {
+            std::optional<LocalPlaylistSnapshot> local;
+            {
+                std::scoped_lock lock(listMu);
+                if (const auto it = localPlaylists.find(call.arg); it != localPlaylists.end()) local = it->second;
+            }
+            if (local) {
+                const CoverMapper covers = [this](const std::string& src) { return registerCover(src); };
+                const std::string listId = "pl:" + call.arg;
+                json arr = json::array();
+                for (const auto& t : local->tracks) arr.push_back(trackJson(t, covers, kThumbPx));
+                const std::string countText = std::to_string(local->tracks.size()) + " songs";
+                json out = {
+                    {"playlist", playlistJson(local->info, call.arg, countText, covers, kCoverPx)},
+                    {"count", countText},
+                    {"list", listId},
+                    {"tracks", std::move(arr)},
+                };
+                cacheList(listId, local->tracks);
+                reply(Response::json(200, out.dump(-1, ' ', false, json::error_handler_t::replace)));
+                return;
+            }
+        }
+
+        if (call.name == "cover") {
+            std::string source;
+            {
+                std::scoped_lock lock(coverMu);
+                if (const auto it = coverSources.find(call.arg); it != coverSources.end()) source = it->second;
+            }
+            if (source.empty()) {
+                reply(Response::error(404));
+                return;
+            }
+            auto flag = alive;
+            std::thread([flag, source = std::move(source), reply = std::move(reply)]() mutable {
+                if (!flag->load(std::memory_order_relaxed)) {
+                    reply(Response::error(503));
+                    return;
+                }
+                std::string bytes;
+                std::string mime = "image/jpeg";
+                if (source.rfind("https://", 0) == 0 || source.rfind("http://", 0) == 0) {
+                    const auto res = ot::core::HttpClient::get().get(source);
+                    if (res.ok() && !res.body.empty()) {
+                        bytes = res.body;
+                        if (!res.contentType.empty() && res.contentType.rfind("image/", 0) == 0) {
+                            mime = res.contentType;
+                        } else {
+                            mime = imageContentType(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+                        }
+                    }
+                } else {
+                    const auto raw = ot::gfx::readLocalArtworkBytes(fs::path(ot::core::toWide(source)));
+                    if (!raw.empty()) {
+                        mime = imageContentType(raw.data(), raw.size());
+                        bytes.assign(reinterpret_cast<const char*>(raw.data()), raw.size());
+                    }
+                }
+                if (bytes.empty()) {
+                    reply(Response::error(404));
+                    return;
+                }
+                Response r;
+                r.status = 200;
+                r.contentType = std::move(mime);
+                r.body = std::move(bytes);
+                r.headers.push_back({"Cache-Control", "public, max-age=86400"});
+                reply(std::move(r));
+            }).detach();
+            return;
+        }
+
+        auto flag = alive;
+        std::thread([this, flag, call = std::move(call), reply = std::move(reply)]() mutable {
+            if (!flag->load(std::memory_order_relaxed)) {
+                reply(Response::error(503));
+                return;
+            }
+            try {
+                const CoverMapper covers = [this](const std::string& src) { return registerCover(src); };
+                if (call.name == "search") {
+                    const auto res = ot::ytm::search(call.arg, 20);
+                    const std::string listId = "search:" + call.arg;
+                    json tracks = json::array();
+                    json albums = json::array();
+                    json playlists = json::array();
+                    json artists = json::array();
+                    for (const auto& t : res.tracks) tracks.push_back(trackJson(t, covers, kThumbPx));
+                    for (const auto& a : res.albums) albums.push_back(albumJson(a, covers, kThumbPx));
+                    for (const auto& p : res.playlists) {
+                        playlists.push_back(playlistJson(p, p.id, "", covers, kThumbPx));
+                    }
+                    for (const auto& ar : res.artists) artists.push_back(artistJson(ar, covers, kThumbPx));
+                    cacheList(listId, res.tracks);
+                    json out = {
+                        {"list", listId},
+                        {"tracks", std::move(tracks)},
+                        {"albums", std::move(albums)},
+                        {"playlists", std::move(playlists)},
+                        {"artists", std::move(artists)},
+                    };
+                    reply(Response::json(200, out.dump(-1, ' ', false, json::error_handler_t::replace)));
+                } else if (call.name == "album") {
+                    const auto alb = ot::ytm::album(call.arg);
+                    const std::string listId = "alb:" + call.arg;
+                    json tracks = json::array();
+                    for (const auto& t : alb.tracks) tracks.push_back(trackJson(t, covers, kThumbPx));
+                    const std::string countText = std::to_string(alb.tracks.size()) + " songs";
+                    cacheList(listId, alb.tracks);
+                    json out = {
+                        {"album", albumJson(alb, covers, kCoverPx)},
+                        {"count", countText},
+                        {"list", listId},
+                        {"tracks", std::move(tracks)},
+                    };
+                    reply(Response::json(200, out.dump(-1, ' ', false, json::error_handler_t::replace)));
+                } else if (call.name == "playlist") {
+                    const auto pl = ot::ytm::playlist(call.arg);
+                    const std::string listId = "pl:" + call.arg;
+                    json tracks = json::array();
+                    for (const auto& t : pl.tracks) tracks.push_back(trackJson(t, covers, kThumbPx));
+                    const std::string countText = std::to_string(pl.tracks.size()) + " songs";
+                    cacheList(listId, pl.tracks);
+                    json out = {
+                        {"playlist", playlistJson(pl.playlist, call.arg, countText, covers, kCoverPx)},
+                        {"count", countText},
+                        {"list", listId},
+                        {"tracks", std::move(tracks)},
+                    };
+                    reply(Response::json(200, out.dump(-1, ' ', false, json::error_handler_t::replace)));
+                } else if (call.name == "artist") {
+                    const auto page = ot::ytm::artistPage(call.arg);
+                    const std::string listId = "art:" + call.arg;
+                    json tracks = json::array();
+                    for (const auto& t : page.topTracks) tracks.push_back(trackJson(t, covers, kThumbPx));
+                    json albums = json::array();
+                    for (const auto& a : page.albums) albums.push_back(albumJson(a, covers, kThumbPx));
+                    cacheList(listId, page.topTracks);
+                    json out = {
+                        {"artist", artistJson(page.artist, covers, kCoverPx)},
+                        {"list", listId},
+                        {"tracks", std::move(tracks)},
+                        {"albums", std::move(albums)},
+                    };
+                    reply(Response::json(200, out.dump(-1, ' ', false, json::error_handler_t::replace)));
+                } else {
+                    reply(Response::error(404));
+                }
+            } catch (const std::exception& ex) {
+                reply(Response::json(502, json({{"toast", ex.what()}}).dump()));
+            } catch (...) {
+                reply(Response::error(500));
+            }
+        }).detach();
+    }
+};
+
+RemoteController::RemoteController(HWND hwnd, const ot::core::AppPaths& paths)
+    : _impl(std::make_unique<Impl>(hwnd, paths)) {}
+
+RemoteController::~RemoteController() = default;
+
+void RemoteController::applySettings(ot::ui::ShellState& state, bool allowListen) {
+    _impl->ensureLoaded();
+    const int wantedPort = std::clamp(state.remotePort > 0 ? state.remotePort : 48484, 1, 65535);
+    const std::string wantedBind = state.remoteAddress.empty() ? std::string("0.0.0.0") : state.remoteAddress;
+
+    if (!state.remoteEnabled || !allowListen) {
+        if (_impl->server && _impl->server->running()) {
+            _impl->server->stop();
+        }
+        _impl->activeBind.clear();
+        _impl->activePort = 0;
+        if (!state.remoteEnabled) state.remoteError.clear();
+        syncUiState(state);
+        return;
+    }
+
+    _impl->ensureRouterServer();
+    if (_impl->server->running() && _impl->activeBind == wantedBind && _impl->activePort == wantedPort) {
+        syncUiState(state);
+        return;
+    }
+    if (_impl->server->running()) _impl->server->stop();
+
+    ot::remote::Server::Options opt;
+    opt.bindAddress = wantedBind;
+    opt.port = static_cast<uint16_t>(wantedPort);
+    opt.portAttempts = 10;
+    std::string err;
+    bool inUse = false;
+    if (_impl->server->start(opt, &err, &inUse)) {
+        _impl->activeBind = wantedBind;
+        _impl->activePort = wantedPort;
+        state.remoteError.clear();
+        std::string sJson, qJson;
+        {
+            std::scoped_lock lock(_impl->stateMu);
+            sJson = _impl->stateJsonStr;
+            qJson = _impl->queueJsonStr;
+        }
+        _impl->server->broadcast("state", std::move(sJson));
+        _impl->server->broadcast("queue", std::move(qJson));
+    } else {
+        _impl->activeBind.clear();
+        _impl->activePort = 0;
+        state.remoteError = err.empty() ? L"Could not start remote server." : ot::core::toWide(err);
+    }
+    syncUiState(state);
+}
+
+void RemoteController::stop() {
+    if (_impl && _impl->server) _impl->server->stop();
+}
+
+void RemoteController::rotateSecret(ot::ui::ShellState& state) {
+    _impl->ensureLoaded();
+    _impl->store.rotateSecret();
+    syncUiState(state);
+}
+
+bool RemoteController::revokeDevice(ot::ui::ShellState& state, std::string_view deviceId) {
+    _impl->ensureLoaded();
+    const std::string id(deviceId);
+    const bool removed = _impl->store.revoke(id);
+    if (_impl->server) _impl->server->dropDevice(id);
+    syncUiState(state);
+    return removed;
+}
+
+void RemoteController::syncUiState(ot::ui::ShellState& state) {
+    _impl->ensureLoaded();
+    const std::string host = _impl->resolveDisplayHost(state);
+    const uint16_t boundPort =
+        (_impl->server && _impl->server->running())
+            ? _impl->server->port()
+            : static_cast<uint16_t>(std::clamp(state.remotePort > 0 ? state.remotePort : 48484, 1, 65535));
+    const std::string secret = _impl->store.pairingSecret();
+    const std::string baseUrl = "http://" + host + ":" + std::to_string(boundPort);
+    const std::string pairUrl = baseUrl + "/#p=" + secret;
+
+    state.remoteRunning = _impl->server && _impl->server->running();
+    state.remoteActivePort = state.remoteRunning ? static_cast<int>(boundPort) : 0;
+    state.remoteUrl = ot::core::toWide(baseUrl);
+    state.remotePairingSecret = ot::core::toWide(secret);
+    const std::wstring widePairUrl = ot::core::toWide(pairUrl);
+    if (state.remotePairingUrl != widePairUrl || state.remoteQrMatrix.empty()) {
+        state.remotePairingUrl = widePairUrl;
+        state.remoteQrMatrix = ot::remote::encodeQrCode(pairUrl);
+    }
+
+    const std::vector<std::string> connectedIds =
+        _impl->server ? _impl->server->streamDevices() : std::vector<std::string>{};
+    const int64_t nowUnix = ot::core::nowUnixSeconds();
+    const auto stored = _impl->store.devices();
+    state.remotePairedDevices.clear();
+    state.remotePairedDevices.reserve(stored.size());
+    for (const auto& dev : stored) {
+        ot::ui::ShellState::RemotePairedDeviceState uiDev;
+        uiDev.id = dev.id;
+        uiDev.name = dev.name.empty() ? L"Phone browser" : ot::core::toWide(dev.name);
+        uiDev.connected = std::find(connectedIds.begin(), connectedIds.end(), dev.id) != connectedIds.end();
+        uiDev.seenText = uiDev.connected ? L"Connected now" : formatLastSeen(dev.lastSeen, nowUnix);
+        state.remotePairedDevices.push_back(std::move(uiDev));
+    }
+}
+
+void RemoteController::publishPlayback(const ot::ui::ShellState& state, const ot::core::QueueStore& queueStore) {
+    const ot::remote::CoverMapper covers = [this](const std::string& src) { return _impl->registerCover(src); };
+    const auto& q = queueStore.activeQueue();
+
+    ot::catalog::Track currentTrack;
+    ot::remote::NowPlaying np;
+    np.status = state.playbackActive ? (state.playbackPlaying ? "playing" : "paused") : "idle";
+    np.playing = state.playbackActive && state.playbackPlaying;
+    np.positionMs = state.playbackPositionMs;
+    np.durationMs = state.playbackDurationMs;
+    np.speed = 1.0f;
+    np.shuffle = q.shuffle ? "on" : "off";
+    np.repeat = (q.repeat == "All") ? "all" : ((q.repeat == "One") ? "one" : "off");
+    np.liked = state.currentTrackLiked;
+    np.canLike = state.playbackActive;
+    np.hasNext = !q.order.empty();
+    np.volume = std::clamp(static_cast<float>(state.volumePercent) / 100.0f, 0.0f, 1.0f);
+    np.contextName = q.name;
+    if (state.coverAccentAvailable && state.accentMode == 0) {
+        const std::string hex = ot::remote::hexColor(state.coverAccent.r, state.coverAccent.g, state.coverAccent.b);
+        const float lum =
+            0.2126f * state.coverAccent.r + 0.7152f * state.coverAccent.g + 0.0722f * state.coverAccent.b;
+        const std::string onHex = lum > 0.45f ? "#111317" : "#FFFFFF";
+        np.accentDark = {hex, onHex};
+        np.accentLight = {hex, onHex};
+    }
+
+    if (state.playbackActive) {
+        currentTrack.id = !state.currentTrackId.empty() ? state.currentTrackId : state.currentTrackPath;
+        currentTrack.name = ot::core::toUtf8(state.nowPlayingTitle);
+        if (!state.nowPlayingArtist.empty()) {
+            currentTrack.artists.push_back({"", ot::core::toUtf8(state.nowPlayingArtist)});
+        }
+        currentTrack.album.name = ot::core::toUtf8(state.nowPlayingAlbum);
+        currentTrack.durationMs = static_cast<int>(state.playbackDurationMs);
+        const std::string cov = ot::core::toUtf8(state.nowPlayingCoverSource);
+        if (cov.rfind("https://", 0) == 0 || cov.rfind("http://", 0) == 0) {
+            currentTrack.album.images.push_back({cov, ot::remote::kCoverPx, ot::remote::kCoverPx});
+        } else {
+            currentTrack.localPath = !cov.empty() ? cov : state.currentTrackPath;
+        }
+        np.track = &currentTrack;
+    }
+
+    std::vector<ot::catalog::Track> queueTrackStorage;
+    queueTrackStorage.reserve((std::min<std::size_t>)(50, q.order.size()));
+    ot::remote::QueueView qv;
+    qv.current = q.currentOrderIndex;
+    const std::size_t startIdx =
+        (q.currentOrderIndex > 8) ? static_cast<std::size_t>(q.currentOrderIndex - 8) : std::size_t{0};
+    const std::size_t maxCount = (std::min<std::size_t>)(q.order.size(), startIdx + 50);
+    for (std::size_t oi = startIdx; oi < maxCount; ++oi) {
+        const int idx = q.order[oi];
+        if (idx < 0 || idx >= static_cast<int>(q.items.size())) continue;
+        const auto& qi = q.items[static_cast<std::size_t>(idx)];
+        ot::catalog::Track tr;
+        tr.id = !qi.id.empty() ? qi.id : (!qi.videoId.empty() ? "yt:" + qi.videoId : qi.localPath);
+        tr.videoId = qi.videoId;
+        tr.name = qi.name;
+        if (!qi.artist.empty()) tr.artists.push_back({"", qi.artist});
+        tr.album.name = qi.album;
+        tr.localPath = qi.localPath;
+        tr.durationMs = qi.durationMs;
+        tr.playable = qi.isLocallyPlayable() || !qi.videoId.empty();
+        if (!qi.coverUrl.empty()) tr.album.images.push_back({qi.coverUrl, ot::remote::kThumbPx, ot::remote::kThumbPx});
+        queueTrackStorage.push_back(std::move(tr));
+        qv.items.emplace_back(static_cast<int>(oi), &queueTrackStorage.back());
+    }
+    if (q.order.size() > maxCount) {
+        qv.more = static_cast<int>(q.order.size() - maxCount);
+        qv.moreText = "+" + std::to_string(qv.more) + " more queued";
+    }
+
+    std::string nextState = ot::remote::stateJson(np, covers);
+    std::string nextQueue = ot::remote::queueJson(qv, covers);
+    std::string activeLyric = resolveActiveLyricLine(state);
+    const int64_t steadyNow =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+
+    bool stateChanged = false;
+    bool queueChanged = false;
+    {
+        std::scoped_lock lock(_impl->stateMu);
+        if (nextState != _impl->stateJsonStr) {
+            _impl->stateJsonStr = nextState;
+            stateChanged = true;
+        }
+        if (nextQueue != _impl->queueJsonStr) {
+            _impl->queueJsonStr = nextQueue;
+            queueChanged = true;
+        }
+        _impl->basePosMs = state.playbackPositionMs;
+        _impl->basePosSteadyMs = steadyNow;
+        _impl->playing = np.playing;
+        _impl->speed = np.speed > 0.1f ? np.speed : 1.0f;
+        _impl->lyricLine = std::move(activeLyric);
+    }
+
+    if (_impl->server && _impl->server->running()) {
+        if (stateChanged) _impl->server->broadcast("state", std::move(nextState));
+        if (queueChanged) _impl->server->broadcast("queue", std::move(nextQueue));
+    }
+}
+
+void RemoteController::publishLibrary(const ot::core::LikedTracksStore& liked,
+                                      const ot::core::LocalPlaylistStore& playlists) {
+    const ot::remote::CoverMapper covers = [this](const std::string& src) { return _impl->registerCover(src); };
+    std::unordered_map<std::string, Impl::LocalPlaylistSnapshot> map;
+    json plsJson = json::array();
+
+    if (liked.ready()) {
+        Impl::LocalPlaylistSnapshot snap;
+        snap.info.id = "liked";
+        snap.info.name = "Liked Songs";
+        snap.info.ownerName = "OmniTune";
+        for (const auto& lt : liked.tracks()) {
+            ot::catalog::Track tr;
+            tr.id = lt.id;
+            tr.videoId = lt.videoId;
+            tr.name = lt.title;
+            if (!lt.artist.empty()) tr.artists.push_back({"", lt.artist});
+            tr.album.name = lt.album;
+            tr.localPath = lt.localPath;
+            tr.durationMs = static_cast<int>(lt.durationMs);
+            tr.playable = !lt.localPath.empty() || !lt.videoId.empty();
+            snap.tracks.push_back(std::move(tr));
+        }
+        const std::string countText = std::to_string(snap.tracks.size()) + " songs";
+        plsJson.push_back(ot::remote::playlistJson(snap.info, "liked", countText, covers, ot::remote::kThumbPx));
+        map.emplace("liked", std::move(snap));
+    }
+
+    for (const auto& pj : playlists.playlists()) {
+        if (!pj.is_object()) continue;
+        const std::string id = pj.value("id", std::string{});
+        if (id.empty()) continue;
+        Impl::LocalPlaylistSnapshot snap;
+        snap.info.id = id;
+        snap.info.name = pj.value("name", std::string{"Playlist"});
+        snap.info.ownerName = pj.value("owner", std::string{"You"});
+        if (const auto img = pj.find("imageUrl"); img != pj.end() && img->is_string() && !img->get<std::string>().empty()) {
+            snap.info.images.push_back({img->get<std::string>(), ot::remote::kCoverPx, ot::remote::kCoverPx});
+        }
+        if (const auto tracks = pj.find("tracks"); tracks != pj.end() && tracks->is_array()) {
+            for (const auto& tj : *tracks) {
+                if (!tj.is_object()) continue;
+                ot::catalog::Track tr;
+                tr.id = tj.value("id", std::string{});
+                tr.videoId = tj.value("videoId", std::string{});
+                tr.name = tj.value("name", tj.value("title", std::string{}));
+                tr.localPath = tj.value("localPath", std::string{});
+                tr.durationMs = tj.value("durationMs", 0);
+                tr.playable = !tr.localPath.empty() || !tr.videoId.empty();
+                if (const auto artists = tj.find("artists"); artists != tj.end() && artists->is_array()) {
+                    for (const auto& aj : *artists) {
+                        if (aj.is_object())
+                            tr.artists.push_back({aj.value("id", std::string{}), aj.value("name", std::string{})});
+                    }
+                } else if (const auto an = tj.find("artist"); an != tj.end() && an->is_string()) {
+                    tr.artists.push_back({"", an->get<std::string>()});
+                }
+                if (const auto alb = tj.find("album"); alb != tj.end() && alb->is_object()) {
+                    tr.album.id = alb->value("id", std::string{});
+                    tr.album.name = alb->value("name", std::string{});
+                    if (const auto imgs = alb->find("images"); imgs != alb->end() && imgs->is_array()) {
+                        for (const auto& im : *imgs) {
+                            if (im.is_object()) {
+                                tr.album.images.push_back(
+                                    {im.value("url", std::string{}), im.value("width", 0), im.value("height", 0)});
+                            }
+                        }
+                    }
+                }
+                snap.tracks.push_back(std::move(tr));
+            }
+        }
+        const std::string countText = std::to_string(snap.tracks.size()) + " songs";
+        plsJson.push_back(ot::remote::playlistJson(snap.info, id, countText, covers, ot::remote::kThumbPx));
+        map.emplace(id, std::move(snap));
+    }
+
+    const std::string nextLib =
+        json({{"playlists", std::move(plsJson)}, {"albums", json::array()}, {"artists", json::array()}})
+            .dump(-1, ' ', false, json::error_handler_t::replace);
+    std::scoped_lock lock(_impl->listMu);
+    _impl->localPlaylists = std::move(map);
+    _impl->libraryJsonStr = std::move(nextLib);
+}
+
+void RemoteController::handleCmdMessage(LPARAM lparam, const CommandExecutor& exec) {
+    std::unique_ptr<PendingCmd> req(reinterpret_cast<PendingCmd*>(lparam));
+    if (!req || !req->reply) return;
+
+    std::vector<ot::catalog::Track> copy;
+    const std::vector<ot::catalog::Track>* listPtr = nullptr;
+    if (req->body.contains("list") && req->body["list"].is_string()) {
+        const std::string key = req->body["list"].get<std::string>();
+        std::scoped_lock lock(_impl->listMu);
+        if (const auto it = _impl->lists.find(key); it != _impl->lists.end()) {
+            copy = it->second;
+            listPtr = &copy;
+        }
+    }
+
+    std::string toastErr;
+    const bool ok = exec ? exec(req->body, listPtr, &toastErr) : false;
+    if (ok) {
+        req->reply(ot::remote::Response::json(200, "{\"ok\":true}"));
+    } else if (!toastErr.empty()) {
+        req->reply(ot::remote::Response::json(409, json({{"ok", false}, {"toast", toastErr}}).dump()));
+    } else {
+        req->reply(ot::remote::Response::error(400));
+    }
+}
+
+} // namespace ot::app

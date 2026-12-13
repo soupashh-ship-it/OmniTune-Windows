@@ -1,5 +1,6 @@
 // OmniTune entry point. Phase 1 is a headless diagnostic host (console subsystem); Phase 2 turns the default path
 // into the Win32 window and keeps these flags scriptable.
+#include "app/RemoteController.h"
 #include "app/SpotifyLoginWindow.h"
 #include "audio/AudioCache.h"
 #include "audio/AutoEq.h"
@@ -1101,6 +1102,8 @@ int runApp(const LaunchOptions& options) {
     state.syncOnMetered = settings.flag("syncOnMetered");
     state.newReleaseNotifications = settings.flag("newReleaseNotifications");
     state.genreLookup = settings.flag("genreLookup");
+    state.remoteEnabled = settings.flag("remoteEnabled");
+    state.remotePort = settings.integer("remotePort");
     state.remoteAddress = settings.text("remoteAddress");
     {
         const int q = settings.integer("videoQuality");
@@ -1336,6 +1339,10 @@ int runApp(const LaunchOptions& options) {
     std::unique_ptr<ot::audio::PlaybackController> playback;
     ot::audio::AutoEqCatalog* autoEqCatalog = nullptr;
     std::unique_ptr<ot::audio::AutoEqWorker> autoEqWorker;
+    std::unique_ptr<ot::app::RemoteController> remoteController;
+    if (!options.perf) {
+        remoteController = std::make_unique<ot::app::RemoteController>(window.hwnd(), appPaths);
+    }
     if (options.screenshot.empty() && !options.perf) {
         downloadCache = std::make_unique<ot::audio::AudioCacheStore>(ot::core::AppPaths::get().audioCache);
         downloadQueue = std::make_unique<ot::audio::downloads::DownloadQueue>(downloadCache.get());
@@ -1723,6 +1730,7 @@ int runApp(const LaunchOptions& options) {
         } else {
             lastNotifiedTrackKey = trackKey;
         }
+        if (remoteController) remoteController->publishPlayback(state, queueStore);
     };
 
     const auto advanceQueue = [&](int delta) -> bool {
@@ -2629,6 +2637,210 @@ int runApp(const LaunchOptions& options) {
                 state.lyricsPickerSearching = false;
                 state.lyricsPickerChoices = std::move(done->hits);
                 state.lyricsPickerError = ot::core::toWide(done->error);
+            }
+            return true;
+        }
+        if (message == ot::app::RemoteController::kSyncUiMessage) {
+            if (remoteController) {
+                remoteController->syncUiState(state);
+                remoteController->publishPlayback(state, queueStore);
+            }
+            return true;
+        }
+        if (message == ot::app::RemoteController::kCmdMessage) {
+            if (remoteController) {
+                remoteController->handleCmdMessage(
+                    lparam, [&](const nlohmann::json& body, const std::vector<ot::catalog::Track>* listTracks,
+                                std::string* toastErr) -> bool {
+                        const std::string cmd = body.value("cmd", std::string{});
+                        if (cmd == "toggle") {
+                            if (playback && state.playbackActive) {
+                                playback->toggle();
+                                refreshPlaybackState(state, *playback, likedTracks);
+                            } else {
+                                advanceQueue(1);
+                            }
+                        } else if (cmd == "play") {
+                            if (playback && state.playbackActive && !state.playbackPlaying) {
+                                playback->toggle();
+                                refreshPlaybackState(state, *playback, likedTracks);
+                            } else if (!state.playbackActive) {
+                                advanceQueue(1);
+                            }
+                        } else if (cmd == "pause") {
+                            if (playback && state.playbackActive && state.playbackPlaying) {
+                                playback->toggle();
+                                refreshPlaybackState(state, *playback, likedTracks);
+                            }
+                        } else if (cmd == "prev") {
+                            advanceQueue(-1);
+                        } else if (cmd == "next") {
+                            advanceQueue(1);
+                        } else if (cmd == "seek") {
+                            const int64_t ms = body.value("ms", int64_t{-1});
+                            if (ms < 0) return false;
+                            if (playback && state.playbackActive) {
+                                playback->seekMs(ms);
+                                refreshPlaybackState(state, *playback, likedTracks);
+                            }
+                        } else if (cmd == "volume") {
+                            if (!body.contains("value") || !body["value"].is_number()) return false;
+                            const float vol = std::clamp(body["value"].get<float>(), 0.0f, 1.0f);
+                            state.volumePercent = static_cast<int>(std::lround(vol * 100.0f));
+                            settings.set("volume", vol);
+                            if (playback) playback->setVolume(vol);
+                        } else if (cmd == "like") {
+                            if (!playback || !state.playbackActive) {
+                                if (toastErr) *toastErr = "No active track to like.";
+                                return false;
+                            }
+                            if (!likedTracks.ready()) {
+                                if (toastErr) *toastErr = "Liked Songs store is read-only.";
+                                return false;
+                            }
+                            const auto snapshot = playback->snapshot();
+                            ot::core::LikedTrack lt;
+                            lt.id = state.currentTrackId.empty() ? ot::core::localTrackId(snapshot.file)
+                                                                 : state.currentTrackId;
+                            lt.title = snapshot.title;
+                            lt.artist = snapshot.artist;
+                            lt.localPath = ot::core::toUtf8(snapshot.file.wstring());
+                            lt.durationMs = snapshot.durationMs;
+                            const bool liked = likedTracks.toggle(lt);
+                            if (likedTracks.save(appPaths.likedTracks)) {
+                                state.currentTrackLiked = liked;
+                                refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore);
+                                remoteController->publishLibrary(likedTracks, localPlaylists);
+                            } else {
+                                likedTracks.toggle(lt);
+                                return false;
+                            }
+                        } else if (cmd == "shuffle") {
+                            auto& q = queueStore.activeQueue();
+                            q.shuffle = !q.shuffle;
+                            queueStore.save(appPaths.queues);
+                            syncQueueUi(state, queueStore);
+                        } else if (cmd == "repeat") {
+                            auto& q = queueStore.activeQueue();
+                            q.repeat = (q.repeat == "Off") ? "All" : (q.repeat == "All" ? "One" : "Off");
+                            queueStore.save(appPaths.queues);
+                            syncQueueUi(state, queueStore);
+                        } else if (cmd == "jump") {
+                            const int idx = body.value("index", -1);
+                            auto& q = queueStore.activeQueue();
+                            if (idx < 0 || idx >= static_cast<int>(q.order.size())) return false;
+                            const int itemIdx = q.order[static_cast<std::size_t>(idx)];
+                            if (itemIdx < 0 || itemIdx >= static_cast<int>(q.items.size())) return false;
+                            const auto& qi = q.items[static_cast<std::size_t>(itemIdx)];
+                            if (qi.isLocallyPlayable() && playback) {
+                                q.currentOrderIndex = idx;
+                                queueStore.save(appPaths.queues);
+                                syncQueueUi(state, queueStore);
+                                std::string playbackError;
+                                if (autoEqCatalog) playback->setDeviceEqProfiles(autoEqCatalog->engineProfiles());
+                                playback->playFile(fs::path(ot::core::toWide(qi.localPath)), qi.name, qi.artist,
+                                                   qi.durationMs, ot::core::toWide(settings.text("outputDeviceId")),
+                                                   settings.exclusiveAudio(), settings.volume(), &playbackError);
+                                state.playbackError = ot::core::toWide(playbackError);
+                                refreshPlaybackState(state, *playback, likedTracks);
+                            } else if (!qi.videoId.empty() && downloadQueue) {
+                                ot::audio::downloads::DownloadJobRequest dreq;
+                                dreq.videoId = qi.videoId;
+                                dreq.title = qi.name;
+                                dreq.artistLine = qi.artist;
+                                dreq.trackDurationMs = qi.durationMs;
+                                downloadQueue->enqueue(std::move(dreq), settings);
+                                ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                                  L"Cloud track queued for local download.", ot::core::nowUnixMs());
+                            } else {
+                                if (toastErr) *toastErr = "Cloud track cannot play until downloaded.";
+                                return false;
+                            }
+                        } else if (cmd == "remove") {
+                            const int idx = body.value("index", -1);
+                            if (!queueStore.removeAtOrder(idx)) return false;
+                            queueStore.save(appPaths.queues);
+                            syncQueueUi(state, queueStore);
+                        } else if (cmd == "playList" || cmd == "playNext" || cmd == "enqueue") {
+                            if (!listTracks || listTracks->empty()) {
+                                if (toastErr) *toastErr = "Track list is no longer available.";
+                                return false;
+                            }
+                            const int index = body.value("index", -1);
+                            const bool shuffleList = body.value("shuffle", false);
+                            auto toQueueItem = [](const ot::catalog::Track& t) {
+                                ot::core::QueueItem qi;
+                                qi.id = t.id;
+                                qi.videoId = t.videoId;
+                                qi.name = t.name;
+                                qi.artist = catalogArtistsText(t.artists);
+                                qi.album = t.album.name;
+                                qi.localPath = t.localPath;
+                                qi.coverUrl = t.album.images.empty() ? std::string{} : t.album.images.front().url;
+                                qi.durationMs = t.durationMs;
+                                return qi;
+                            };
+                            if (cmd == "enqueue") {
+                                if (index >= 0 && index < static_cast<int>(listTracks->size())) {
+                                    queueStore.enqueue(toQueueItem((*listTracks)[static_cast<std::size_t>(index)]));
+                                } else {
+                                    for (const auto& t : *listTracks) queueStore.enqueue(toQueueItem(t));
+                                }
+                            } else if (cmd == "playNext") {
+                                if (index >= 0 && index < static_cast<int>(listTracks->size())) {
+                                    queueStore.playNext(toQueueItem((*listTracks)[static_cast<std::size_t>(index)]));
+                                } else {
+                                    for (auto it = listTracks->rbegin(); it != listTracks->rend(); ++it) {
+                                        queueStore.playNext(toQueueItem(*it));
+                                    }
+                                }
+                            } else {
+                                auto& q = queueStore.activeQueue();
+                                q.items.clear();
+                                q.order.clear();
+                                q.items.reserve(listTracks->size());
+                                q.order.reserve(listTracks->size());
+                                for (std::size_t i = 0; i < listTracks->size(); ++i) {
+                                    q.items.push_back(toQueueItem((*listTracks)[i]));
+                                    q.order.push_back(static_cast<int>(i));
+                                }
+                                q.shuffle = shuffleList;
+                                const int targetIdx =
+                                    (index >= 0 && index < static_cast<int>(q.items.size())) ? index : 0;
+                                q.currentOrderIndex = q.items.empty() ? -1 : targetIdx;
+                                if (q.currentOrderIndex >= 0) {
+                                    const auto& qi = q.items[static_cast<std::size_t>(q.currentOrderIndex)];
+                                    if (qi.isLocallyPlayable() && playback) {
+                                        std::string playbackError;
+                                        if (autoEqCatalog) playback->setDeviceEqProfiles(autoEqCatalog->engineProfiles());
+                                        playback->playFile(fs::path(ot::core::toWide(qi.localPath)), qi.name, qi.artist,
+                                                           qi.durationMs,
+                                                           ot::core::toWide(settings.text("outputDeviceId")),
+                                                           settings.exclusiveAudio(), settings.volume(), &playbackError);
+                                        state.playbackError = ot::core::toWide(playbackError);
+                                        refreshPlaybackState(state, *playback, likedTracks);
+                                    } else if (!qi.videoId.empty() && downloadQueue) {
+                                        ot::audio::downloads::DownloadJobRequest dreq;
+                                        dreq.videoId = qi.videoId;
+                                        dreq.title = qi.name;
+                                        dreq.artistLine = qi.artist;
+                                        dreq.trackDurationMs = qi.durationMs;
+                                        downloadQueue->enqueue(std::move(dreq), settings);
+                                        ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                                          L"Cloud track queued for local download.",
+                                                          ot::core::nowUnixMs());
+                                    }
+                                }
+                            }
+                            queueStore.save(appPaths.queues);
+                            syncQueueUi(state, queueStore);
+                        } else {
+                            return false;
+                        }
+                        syncShellIntegrations(true);
+                        return true;
+                    });
+                ::InvalidateRect(window.hwnd(), nullptr, FALSE);
             }
             return true;
         }
@@ -3871,7 +4083,27 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestRemoteSettingsChange) {
             state.requestRemoteSettingsChange = false;
+            settings.set("remoteEnabled", state.remoteEnabled);
             settings.set("remoteAddress", state.remoteAddress);
+            if (remoteController) remoteController->applySettings(state, options.screenshot.empty() && !options.perf);
+            handled = true;
+        }
+        if (state.requestRemoteRotateSecret) {
+            state.requestRemoteRotateSecret = false;
+            if (remoteController) {
+                remoteController->rotateSecret(state);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"New pairing code generated.",
+                                  ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (!state.requestRemoteRevokeDeviceId.empty()) {
+            const std::string rid = std::move(state.requestRemoteRevokeDeviceId);
+            state.requestRemoteRevokeDeviceId.clear();
+            if (remoteController && remoteController->revokeDevice(state, rid)) {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Paired phone disconnected.",
+                                  ot::core::nowUnixMs());
+            }
             handled = true;
         }
         if (state.requestAiFilterChange) {
@@ -4266,7 +4498,13 @@ int runApp(const LaunchOptions& options) {
         }
         if (downloadQueue) handled = refreshDownloadRows(state, *downloadQueue) || handled;
         syncRichLyricsForTrack();
-        if (handled) syncShellIntegrations(false);
+        if (handled) {
+            if (remoteController &&
+                (state.route == ot::ui::Route::Playlists || state.route == ot::ui::Route::LikedSongs)) {
+                remoteController->publishLibrary(likedTracks, localPlaylists);
+            }
+            syncShellIntegrations(false);
+        }
         syncSearchShimmerTimer();
         syncScrollAnimationTimer();
         syncCoverBackdropTimer();
@@ -4390,6 +4628,12 @@ int runApp(const LaunchOptions& options) {
         ::PostMessageW(window.hwnd(), shellCommandMsg, static_cast<WPARAM>(options.shellCommand), 0);
     }
 
+    if (remoteController) {
+        remoteController->publishLibrary(likedTracks, localPlaylists);
+        remoteController->publishPlayback(state, queueStore);
+        remoteController->applySettings(state, options.screenshot.empty() && !options.perf);
+        if (options.openCard == "remote-qr") state.remoteQrModalOpen = true;
+    }
     if (!options.screenshot.empty()) {
         const fs::path file = options.screenshot / (std::string(ot::ui::routeName(state.route)) + ".png");
         const bool ok = window.paintOnce(true, file);
@@ -4416,6 +4660,7 @@ int runApp(const LaunchOptions& options) {
     }
 
     const int exitCode = window.run();
+    if (remoteController) remoteController->stop();
     lyricsShuttingDown->store(true, std::memory_order_relaxed);
     if (videoResolveCancel) videoResolveCancel->store(true, std::memory_order_relaxed);
     dropVideoPlayer();

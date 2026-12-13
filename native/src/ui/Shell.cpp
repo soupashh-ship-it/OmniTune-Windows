@@ -670,6 +670,36 @@ float settingsLyricsRomanizeTop(const ShellState& state) { return settingsAfterP
 float settingsLyricsDownloadsTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1444.0f; }
 float settingsLyricsSourcesTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1536.0f; }
 
+float settingsRemoteServerHeaderTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1656.0f; }
+float settingsRemoteEnabledTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1686.0f; }
+float settingsRemotePairingTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1778.0f; }
+float settingsRemoteDevicesTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1872.0f; }
+
+float settingsRemoteDeviceRowTop(const ShellState& state, std::size_t index) {
+    return settingsRemoteDevicesTop(state) + static_cast<float>(index) * 78.0f;
+}
+
+float settingsRemoteFooterTop(const ShellState& state) {
+    return settingsRemoteDevicesTop(state) +
+           (state.remotePairedDevices.empty() ? 4.0f : static_cast<float>(state.remotePairedDevices.size()) * 78.0f + 8.0f);
+}
+
+Rect settingsRemoteShowQrButtonRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const float top = content.top + settingsRemotePairingTop(state) - scrollOffset;
+    return {content.right - 260.0f, top + 20.0f, content.right - 134.0f, top + 66.0f};
+}
+
+Rect settingsRemoteNewCodeButtonRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const float top = content.top + settingsRemotePairingTop(state) - scrollOffset;
+    return {content.right - 122.0f, top + 20.0f, content.right - 24.0f, top + 66.0f};
+}
+
+Rect settingsRemoteDeviceRevokeRect(const Rect& content, const ShellState& state, std::size_t index,
+                                    float scrollOffset = 0.0f) {
+    const float top = content.top + settingsRemoteDeviceRowTop(state, index) - scrollOffset;
+    return {content.right - 122.0f, top + 14.0f, content.right - 24.0f, top + 56.0f};
+}
+
 Rect settingsVideoQualityButtonRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
     const float top = content.top + settingsVideoQualityTop(state) - scrollOffset;
     return {content.right - 200.0f, top + 14.0f, content.right - 24.0f, top + 58.0f};
@@ -707,7 +737,7 @@ std::string nextLyricsSourcesPreset(std::string_view current) {
 }
 
 float settingsContentHeight(const ShellState& state) {
-    return settingsAfterProxyTop(state) + 1672.0f;
+    return settingsRemoteFooterTop(state) + 42.0f;
 }
 
 bool anyProxyInputFocused(const ShellState& state) {
@@ -1304,6 +1334,29 @@ Rect lyricsPickerNoneRect(const Rect& panel) {
 
 Rect lyricsPickerCloseRect(const Rect& panel) {
     return {panel.right - 110.0f, panel.bottom - 52.0f, panel.right - 20.0f, panel.bottom - 18.0f};
+}
+
+Rect remoteQrPanelRect(int windowWidth, int windowHeight) {
+    const float w = (std::min)(460.0f, (std::max)(340.0f, static_cast<float>(windowWidth) - 64.0f));
+    const float h = (std::min)(520.0f, (std::max)(400.0f, static_cast<float>(windowHeight) - 72.0f));
+    const float left = (static_cast<float>(windowWidth) - w) * 0.5f;
+    const float top = (static_cast<float>(windowHeight) - h) * 0.5f;
+    return {left, top, left + w, top + h};
+}
+
+Rect remoteQrRotateRect(const Rect& panel) {
+    return {panel.left + 20.0f, panel.bottom - 54.0f, panel.left + 164.0f, panel.bottom - 18.0f};
+}
+
+Rect remoteQrCloseRect(const Rect& panel) {
+    return {panel.right - 124.0f, panel.bottom - 54.0f, panel.right - 20.0f, panel.bottom - 18.0f};
+}
+
+void ensureRemoteQrMatrix(ShellState& state) {
+    if (!state.remoteQrMatrix.empty()) return;
+    if (!state.remotePairingUrl.empty()) {
+        state.remoteQrMatrix = ot::remote::encodeQrCode(ot::core::toUtf8(state.remotePairingUrl));
+    }
 }
 
 Rect lyricsFullscreenCloseRect(int w) {
@@ -2165,6 +2218,16 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
                                FocusTargetKind::Button, 0, true});
             targets.push_back({settingsLyricsSourcesButtonRect(content, state, scrollOffset),
                                FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRightToggleRect(content, settingsRemoteEnabledTop(state), scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRemoteShowQrButtonRect(content, state, scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRemoteNewCodeButtonRect(content, state, scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            for (std::size_t idx = 0; idx < state.remotePairedDevices.size(); ++idx) {
+                targets.push_back({settingsRemoteDeviceRevokeRect(content, state, idx, scrollOffset),
+                                   FocusTargetKind::Button, 0, true});
+            }
             break;
         }
         case Route::NowPlaying:
@@ -3910,9 +3973,65 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                {srcBtn.left + 6.0f, srcBtn.top + 13.0f, srcBtn.right - 6.0f, srcBtn.bottom - 8.0f},
                12.0f, s.theme.fgSecondary, TextAlign::Center, true);
 
+    paintSectionTitle(settingsRemoteServerHeaderTop(s), L"PHONE REMOTE SERVER & PAIRING");
+    paintToggleRow(settingsRemoteEnabledTop(s), L"Phone remote server",
+                   L"Control playback, queue, and search from your phone on local Wi-Fi", s.remoteEnabled);
+
+    const Rect pairRow{content.left, content.top + settingsRemotePairingTop(s) - scrollOffset,
+                       content.right, content.top + settingsRemotePairingTop(s) + 86.0f - scrollOffset};
+    r.fillRect(pairRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(pairRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"QR code & pairing link",
+               {pairRow.left + 18.0f, pairRow.top + 15.0f, pairRow.right - 280.0f, pairRow.top + 39.0f},
+               14.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    std::wstring pairSub = L"Turn on Phone remote server to pair a device";
+    if (!s.remoteError.empty()) {
+        pairSub = s.remoteError;
+    } else if (s.remoteRunning && !s.remoteUrl.empty()) {
+        pairSub = s.remoteUrl;
+        if (!s.remotePairingSecret.empty()) pairSub += L"  \u2022  Code: " + s.remotePairingSecret;
+    } else if (s.remoteEnabled && !s.remoteUrl.empty()) {
+        pairSub = s.remoteUrl;
+    }
+    r.drawText(pairSub, {pairRow.left + 18.0f, pairRow.top + 44.0f, pairRow.right - 280.0f, pairRow.bottom - 12.0f},
+               11.5f,
+               !s.remoteError.empty() ? Color{0.94f, 0.38f, 0.38f, 1.0f}
+                                      : (s.remoteRunning ? s.theme.accent : s.theme.fgTertiary),
+               TextAlign::Left, false, false, s.remoteRunning ? TextFont::Monospace : TextFont::Interface);
+    const Rect qrBtn = settingsRemoteShowQrButtonRect(content, s, scrollOffset);
+    r.fillRect(qrBtn, s.remoteRunning ? s.theme.accent : s.theme.bgElevated, 8.0f);
+    r.drawText(L"Show QR code",
+               {qrBtn.left + 6.0f, qrBtn.top + 13.0f, qrBtn.right - 6.0f, qrBtn.bottom - 8.0f},
+               12.0f, s.remoteRunning ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    const Rect rotBtn = settingsRemoteNewCodeButtonRect(content, s, scrollOffset);
+    r.fillRect(rotBtn, s.theme.bgElevated, 8.0f);
+    r.drawText(L"New code",
+               {rotBtn.left + 6.0f, rotBtn.top + 13.0f, rotBtn.right - 6.0f, rotBtn.bottom - 8.0f},
+               12.0f, s.theme.fgSecondary, TextAlign::Center, true);
+
+    for (std::size_t idx = 0; idx < s.remotePairedDevices.size(); ++idx) {
+        const auto& dev = s.remotePairedDevices[idx];
+        const float top = settingsRemoteDeviceRowTop(s, idx);
+        const Rect devRow{content.left, content.top + top - scrollOffset,
+                          content.right, content.top + top + 70.0f - scrollOffset};
+        r.fillRect(devRow, s.theme.bgRaised, 10.0f);
+        r.strokeRect(devRow, dev.connected ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 10.0f);
+        r.drawText(dev.name.empty() ? L"Paired phone" : dev.name,
+                   {devRow.left + 18.0f, devRow.top + 12.0f, devRow.right - 140.0f, devRow.top + 36.0f},
+                   13.5f, s.theme.fgPrimary, TextAlign::Left, true);
+        const std::wstring sub = dev.connected ? L"Connected now" : dev.seenText;
+        r.drawText(sub, {devRow.left + 18.0f, devRow.top + 38.0f, devRow.right - 140.0f, devRow.bottom - 10.0f},
+                   11.0f, dev.connected ? s.theme.accent : s.theme.fgTertiary);
+        const Rect revBtn = settingsRemoteDeviceRevokeRect(content, s, idx, scrollOffset);
+        r.fillRect(revBtn, s.theme.bgElevated, 8.0f);
+        r.drawText(L"Revoke", {revBtn.left + 6.0f, revBtn.top + 11.0f, revBtn.right - 6.0f, revBtn.bottom - 6.0f},
+                   12.0f, s.theme.fgSecondary, TextAlign::Center, true);
+    }
+
+    const float footerTop = settingsRemoteFooterTop(s);
     r.drawText(L"Settings are saved automatically.",
-               {content.left, content.top + afterProxy + 1646.0f - scrollOffset,
-                content.right, content.top + afterProxy + 1668.0f - scrollOffset},
+               {content.left, content.top + footerTop - scrollOffset,
+                content.right, content.top + footerTop + 22.0f - scrollOffset},
                11.0f, s.theme.fgTertiary);
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::Settings);
@@ -4731,6 +4850,8 @@ bool scrollSettingsToCard(ShellState& state, std::string_view card) {
     else if (card == "video") target = settingsAfterProxyTop(state) + 792.0f;
     else if (card == "lyrics" || card == "lyrics-settings" || card == "lyrics-panel")
         target = settingsAfterProxyTop(state) + 1120.0f;
+    else if (card == "remote-server" || card == "remote-pairing" || card == "remote-qr" || card == "phone-remote")
+        target = settingsAfterProxyTop(state) + 1530.0f;
     else return false;
 
     state.route = Route::Settings;
@@ -5353,6 +5474,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     state.lyricsPickerOpen = false;
                     return true;
                 }
+                if (state.remoteQrModalOpen) {
+                    state.remoteQrModalOpen = false;
+                    return true;
+                }
                 if (state.videoPickerOpen) {
                     state.videoPickerOpen = false;
                     return true;
@@ -5585,6 +5710,22 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.commandPaletteQuery.clear();
         state.commandPaletteSelection = 0;
         state.commandPaletteFocus = CommandPaletteFocus::Query;
+        return true;
+    }
+
+    if (state.remoteQrModalOpen) {
+        if (input.kind != ShellInputKind::PointerUp) return true;
+        const Rect panel = remoteQrPanelRect(state.windowWidth, state.windowHeight);
+        if (remoteQrCloseRect(panel).contains(input.x, input.y)) {
+            state.remoteQrModalOpen = false;
+            return true;
+        }
+        if (remoteQrRotateRect(panel).contains(input.x, input.y)) {
+            state.requestRemoteRotateSecret = true;
+            return true;
+        }
+        if (panel.contains(input.x, input.y)) return true;
+        state.remoteQrModalOpen = false;
         return true;
     }
 
@@ -6784,6 +6925,31 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.requestLyricsSettingsChange = true;
                 return true;
             }
+            if (settingsRightToggleRect(content, settingsRemoteEnabledTop(state), scrollOffset)
+                    .contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.remoteEnabled = !state.remoteEnabled;
+                state.requestRemoteSettingsChange = true;
+                return true;
+            }
+            if (settingsRemoteShowQrButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                ensureRemoteQrMatrix(state);
+                state.remoteQrModalOpen = true;
+                return true;
+            }
+            if (settingsRemoteNewCodeButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.requestRemoteRotateSecret = true;
+                return true;
+            }
+            for (std::size_t idx = 0; idx < state.remotePairedDevices.size(); ++idx) {
+                if (!settingsRemoteDeviceRevokeRect(content, state, idx, scrollOffset).contains(input.x, input.y))
+                    continue;
+                clearProxyInputFocus(state, true);
+                state.requestRemoteRevokeDeviceId = state.remotePairedDevices[idx].id;
+                return true;
+            }
         }
         if (anyProxyInputFocused(state)) {
             clearProxyInputFocus(state, true);
@@ -7184,6 +7350,76 @@ void paintLyricsPickerModal(ot::gfx::Renderer& r, const ShellState& s, float w, 
                11.5f, s.theme.bgBase, TextAlign::Center, true);
 }
 
+void paintRemoteQrModal(ot::gfx::Renderer& r, const ShellState& s, float w, float h) {
+    const Rect scrim{0.0f, 0.0f, w, h};
+    r.fillRect(scrim, Color{0.0f, 0.0f, 0.0f, 0.62f}, 0.0f);
+    const Rect panel = remoteQrPanelRect(s.windowWidth, s.windowHeight);
+    r.fillRect(panel, s.theme.bgOverlay, 14.0f);
+    r.strokeRect(panel, s.theme.hairlineDefault, 1.0f, 14.0f);
+    r.drawText(L"Pair your phone", {panel.left + 20.0f, panel.top + 18.0f, panel.right - 20.0f, panel.top + 46.0f},
+               18.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Scan with your phone's camera on the same Wi-Fi, or enter the code below.",
+               {panel.left + 20.0f, panel.top + 48.0f, panel.right - 20.0f, panel.top + 74.0f}, 11.5f,
+               s.theme.fgSecondary);
+
+    const float boxSide = 256.0f;
+    const float boxLeft = panel.left + (panel.width() - boxSide) * 0.5f;
+    const float boxTop = panel.top + 86.0f;
+    const Rect qrCard{boxLeft, boxTop, boxLeft + boxSide, boxTop + boxSide};
+    r.fillRect(qrCard, Color{0.99f, 0.99f, 0.99f, 1.0f}, 12.0f);
+    r.strokeRect(qrCard, s.theme.hairlineDefault, 1.0f, 12.0f);
+
+    if (!s.remoteQrMatrix.empty()) {
+        const int sz = s.remoteQrMatrix.size;
+        constexpr int kQuiet = 4;
+        const float cell = std::floor((boxSide - 16.0f) / static_cast<float>(sz + 2 * kQuiet));
+        const float gridSide = cell * static_cast<float>(sz);
+        const float originX = std::floor(qrCard.left + (boxSide - gridSide) * 0.5f);
+        const float originY = std::floor(qrCard.top + (boxSide - gridSide) * 0.5f);
+        const Color darkModule{0.05f, 0.06f, 0.08f, 1.0f};
+        for (int y = 0; y < sz; ++y) {
+            for (int x = 0; x < sz; ++x) {
+                if (!s.remoteQrMatrix.at(x, y)) continue;
+                const float rx = originX + static_cast<float>(x) * cell;
+                const float ry = originY + static_cast<float>(y) * cell;
+                r.fillRect({rx, ry, rx + cell, ry + cell}, darkModule, 0.0f);
+            }
+        }
+    } else {
+        r.drawText(!s.remoteError.empty() ? s.remoteError
+                                          : L"Enable Phone remote server in Settings to generate the LAN QR code.",
+                   {qrCard.left + 16.0f, qrCard.top + 96.0f, qrCard.right - 16.0f, qrCard.bottom - 16.0f}, 12.0f,
+                   Color{0.25f, 0.27f, 0.30f, 1.0f}, TextAlign::Center);
+    }
+
+    const std::wstring urlText = s.remoteUrl.empty() ? L"Not listening" : s.remoteUrl;
+    r.drawText(urlText, {panel.left + 20.0f, boxTop + boxSide + 16.0f, panel.right - 20.0f, boxTop + boxSide + 38.0f},
+               12.5f, s.theme.fgPrimary, TextAlign::Center, true, false, TextFont::Monospace);
+    const std::wstring codeText = s.remotePairingSecret.empty() ? L"Code: \u2014" : L"Code: " + s.remotePairingSecret;
+    r.drawText(codeText, {panel.left + 20.0f, boxTop + boxSide + 40.0f, panel.right - 20.0f, boxTop + boxSide + 64.0f},
+               12.0f, s.theme.accent, TextAlign::Center, true, false, TextFont::Monospace);
+
+    std::size_t activeCount = 0;
+    for (const auto& dev : s.remotePairedDevices) {
+        if (dev.connected) ++activeCount;
+    }
+    const std::wstring statusText = std::to_wstring(s.remotePairedDevices.size()) + L" paired  \u2022  " +
+                                    std::to_wstring(activeCount) + L" connected";
+    r.drawText(statusText,
+               {panel.left + 20.0f, boxTop + boxSide + 68.0f, panel.right - 20.0f, boxTop + boxSide + 90.0f}, 11.0f,
+               s.theme.fgTertiary, TextAlign::Center);
+
+    const Rect rotBtn = remoteQrRotateRect(panel);
+    r.fillRect(rotBtn, s.theme.bgRaised, 8.0f);
+    r.strokeRect(rotBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"New code", {rotBtn.left + 4.0f, rotBtn.top + 8.0f, rotBtn.right - 4.0f, rotBtn.bottom - 5.0f}, 12.0f,
+               s.theme.fgSecondary, TextAlign::Center, true);
+    const Rect closeBtn = remoteQrCloseRect(panel);
+    r.fillRect(closeBtn, s.theme.accent, 8.0f);
+    r.drawText(L"Close", {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
+               12.0f, s.theme.bgBase, TextAlign::Center, true);
+}
+
 void paint(ot::gfx::Renderer& r, const ShellState& state) {
     r.setInterfaceFont(state.uiFont);
     const float w = static_cast<float>(r.width()) / r.dpiScale();
@@ -7271,6 +7507,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
                    11.5f, state.theme.bgBase, TextAlign::Center, true);
     }
     if (state.lyricsPickerOpen) paintLyricsPickerModal(r, state, w, h);
+    if (state.remoteQrModalOpen) paintRemoteQrModal(r, state, w, h);
     if (state.commandPaletteOpen) paintCommandPalette(r, state);
     paintToastHost(r, state);
     if (state.grainEnabled) r.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0.0f, 0.0f, w, h}, 0.04f);
