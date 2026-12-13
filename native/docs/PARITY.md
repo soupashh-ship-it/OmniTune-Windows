@@ -1247,3 +1247,18 @@ isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs me
 set **48.9–49.2 MB**, private bytes **45.7–46.0 MB**, and EXE **6.16 MB**. All scored runs met the 250 ms / 95 MB /
 25 MB limits. The build-tree setup executable still lacks the appended package, so success code **0** has not been
 exercised through a real setup installation.
+
+### Slice 4 setup registration primitives checkpoint
+
+`SetupRegistration` provides testable HKCU uninstall registration (`DisplayName`, version, publisher, icon, install
+location, uninstall commands, estimated size, `NoModify`, and `NoRepair`), install-location lookup, the `OmniTune` Run
+value, and Start menu/desktop shell links with the `OmniTune.Desktop` AppUserModelID. Shortcut and Run-key removal
+checks the target executable first, preserving links or startup commands that point elsewhere. `setup_registration_test`
+uses a PID-scoped HKCU test subtree and a named temp folder, then verifies registration values, autostart targeting,
+shortcut AUMID and target-filtered removal. These primitives are not yet connected to `OmniTuneSetup`'s install flow;
+that integration follows as its own checkpoint.
+
+Setup registration primitives gate: Release build succeeded; focused `setup_registration_test` **1/1 PASS**; full CTest
+**39/39 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
+**85.8–91.3 ms**, working set **49.1–49.3 MB**, private bytes **45.8–46.4 MB**, and EXE **6.16 MB**. All scored runs
+met the 250 ms / 95 MB / 25 MB limits.

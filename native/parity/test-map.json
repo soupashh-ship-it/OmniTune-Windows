@@ -261,6 +261,12 @@
       "asserts": "the built OmniTuneSetup.exe maps invalid silent arguments to 87, returns 1618 while Local\\OmniTune.Setup is held, and returns general failure 1 for the valid silent command when the build-tree exe has no appended OTSETUP1 package",
       "phase": "4",
       "status": "implemented"
+    },
+    {
+      "ctest": "setup_registration_test",
+      "asserts": "writes and reads v0.2.1-compatible uninstall registry values and install location; sets/removes the Run value only when it targets OmniTune.exe; creates a shell-link shortcut with OmniTune.Desktop AUMID; removes shortcuts only when their target matches the app; uses a task-scoped HKCU test key and temp folder",
+      "phase": "4",
+      "status": "implemented"
     }
   ]
 }
