@@ -68,6 +68,7 @@ public:
 
     // Proxy actually in use, for diagnostics: "system", "off", "http://host:port", "socks5://host:port".
     std::string proxyDescription() const;
+    static std::wstring proxyBypassList(bool bypassLocal);
 
 private:
     HttpClient() = default;

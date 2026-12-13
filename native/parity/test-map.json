@@ -53,8 +53,8 @@
     },
     {
       "dotnetTest": "Network_SsrfHostGuardRejectsLoopbackAndPrivateIps",
-      "asserts": "127.0.0.1 / 10.0.0.1 / 192.168.1.5 are private; 8.8.8.8 is not; localhost, a private IP URL and file:// are all rejected",
-      "nativeCtest": "http_ssrf_test",
+      "asserts": "127.0.0.1 / 10.0.0.1 / 192.168.1.5 are private; 8.8.8.8 is not; localhost, a private IP URL and file:// are all rejected; native HTTP proxy bypass-local maps to WinHTTP's <local> bypass list",
+      "nativeCtest": "ssrf_test",
       "nativeModule": "core",
       "phase": 1
     },

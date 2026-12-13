@@ -331,6 +331,7 @@ bool openSafeGet(HINTERNET session, std::wstring currentUrl, const std::wstring&
 struct ProxyConfig {
     bool useSystem = true;
     bool enabled = false;
+    bool bypassLocal = false;
     std::wstring server;      // "http://host:port" or "socks5://host:port"
     std::wstring user;
     std::wstring password;
@@ -362,6 +363,7 @@ ProxyConfig readProxyConfig() {
 
     config.useSystem = false;
     config.enabled = true;
+    config.bypassLocal = settings.flag("proxyBypassLocal");
     const std::wstring scheme = mode == "socks5" ? L"socks5" : L"http";
     config.server = scheme + L"://" + toWide(host) + L":" + std::to_wstring(port);
     config.user = toWide(settings.text("proxyUser"));
@@ -370,6 +372,22 @@ ProxyConfig readProxyConfig() {
     }
     config.description = config.server;
     return config;
+}
+
+void applyProxyOptions(HINTERNET session, const ProxyConfig& proxy) {
+    if (!session || !proxy.enabled) return;
+    std::wstring bypass = HttpClient::proxyBypassList(proxy.bypassLocal);
+    WINHTTP_PROXY_INFO info{};
+    info.dwAccessType = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
+    info.lpszProxy = const_cast<wchar_t*>(proxy.server.c_str());
+    info.lpszProxyBypass = bypass.empty() ? WINHTTP_NO_PROXY_BYPASS : bypass.data();
+    ::WinHttpSetOption(session, WINHTTP_OPTION_PROXY, &info, sizeof(info));
+    if (!proxy.user.empty())
+        ::WinHttpSetOption(session, WINHTTP_OPTION_PROXY_USERNAME, const_cast<wchar_t*>(proxy.user.c_str()),
+                           static_cast<DWORD>(proxy.user.size() * sizeof(wchar_t)));
+    if (!proxy.password.empty())
+        ::WinHttpSetOption(session, WINHTTP_OPTION_PROXY_PASSWORD, const_cast<wchar_t*>(proxy.password.c_str()),
+                           static_cast<DWORD>(proxy.password.size() * sizeof(wchar_t)));
 }
 
 } // namespace
@@ -478,6 +496,10 @@ void HttpClient::rebuild() { _proxyDescription = toUtf8(readProxyConfig().descri
 
 std::string HttpClient::proxyDescription() const { return _proxyDescription; }
 
+std::wstring HttpClient::proxyBypassList(bool bypassLocal) {
+    return bypassLocal ? L"<local>" : std::wstring{};
+}
+
 namespace {
 
 std::string readAll(HINTERNET request, int64_t maxBytes, bool* overflow) {
@@ -512,20 +534,7 @@ HttpResponse HttpClient::get(std::string_view url,
     }
     ::WinHttpSetTimeouts(session.handle, 15000, 15000, 30000, 30000);
 
-    if (proxy.enabled) {
-        WINHTTP_PROXY_INFO info{};
-        info.dwAccessType = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
-        info.lpszProxy = const_cast<wchar_t*>(proxy.server.c_str());
-        ::WinHttpSetOption(session.handle, WINHTTP_OPTION_PROXY, &info, sizeof info);
-        if (!proxy.user.empty())
-            ::WinHttpSetOption(session.handle, WINHTTP_OPTION_PROXY_USERNAME,
-                               const_cast<wchar_t*>(proxy.user.c_str()),
-                               static_cast<DWORD>(proxy.user.size() * sizeof(wchar_t)));
-        if (!proxy.password.empty())
-            ::WinHttpSetOption(session.handle, WINHTTP_OPTION_PROXY_PASSWORD,
-                               const_cast<wchar_t*>(proxy.password.c_str()),
-                               static_cast<DWORD>(proxy.password.size() * sizeof(wchar_t)));
-    }
+    applyProxyOptions(session.handle, proxy);
 
     std::wstring headerBlock;
     headerBlock += L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -563,20 +572,7 @@ bool HttpClient::stream(std::string_view url,
     if (!session.handle) return fail("WinHttpOpen failed");
     ::WinHttpSetTimeouts(session.handle, 15000, 15000, 30000, 1000);
 
-    if (proxy.enabled) {
-        WINHTTP_PROXY_INFO info{};
-        info.dwAccessType = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
-        info.lpszProxy = const_cast<wchar_t*>(proxy.server.c_str());
-        ::WinHttpSetOption(session.handle, WINHTTP_OPTION_PROXY, &info, sizeof info);
-        if (!proxy.user.empty())
-            ::WinHttpSetOption(session.handle, WINHTTP_OPTION_PROXY_USERNAME,
-                               const_cast<wchar_t*>(proxy.user.c_str()),
-                               static_cast<DWORD>(proxy.user.size() * sizeof(wchar_t)));
-        if (!proxy.password.empty())
-            ::WinHttpSetOption(session.handle, WINHTTP_OPTION_PROXY_PASSWORD,
-                               const_cast<wchar_t*>(proxy.password.c_str()),
-                               static_cast<DWORD>(proxy.password.size() * sizeof(wchar_t)));
-    }
+    applyProxyOptions(session.handle, proxy);
 
     std::wstring headerBlock =
         L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -645,6 +641,7 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
                                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.handle) return fail("WinHttpOpen failed");
     ::WinHttpSetTimeouts(session.handle, 15000, 15000, 30000, 30000);
+    applyProxyOptions(session.handle, proxy);
 
     // googlevideo rejects requests without a browser identity, and honours Range for progressive reads
     // (v0.2.1's MediaStream fetches ~10 MB ranges for the same reason).

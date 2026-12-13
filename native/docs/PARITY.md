@@ -1103,6 +1103,21 @@ isolated `--test-stream` exited 0; parity **84/84 PASS**; the Library screenshot
 `--perf` runs measured HWND **92.1–94.9 ms**, working set **49.1–49.3 MB**, private bytes **45.8–46.0 MB**, and EXE
 **6.17 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits.
 
+### Slice 2 proxy bypass transport checkpoint
+
+Custom WinHTTP proxy configuration now consumes the existing v0.2.1 `proxyBypassLocal` setting and passes the
+`<local>` bypass list when enabled. GET, streaming, and download requests share the same proxy option setup, including
+the DPAPI-protected proxy password and username; the password is not read from or written to plain `settings.json`.
+`ssrf_test` checks the enabled and disabled bypass-list mapping. This does not weaken the SSRF host guard, which still
+rejects private and local targets before a request. The Settings UI for editing proxy mode, host, credentials and
+bypass remains open. No live custom proxy, bypass decision, or authenticated proxy request is exercised yet, so this
+checkpoint verifies WinHTTP option mapping rather than end-to-end proxy behavior.
+
+Proxy bypass gate: Release build succeeded; focused `ssrf_test` **1/1 PASS**; full CTest **40/40 PASS**; isolated
+`--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **93.4–104.0 ms**, working set
+**49.1–49.5 MB**, private bytes **45.9–46.4 MB**, and EXE **6.17 MB**. All scored runs met the 250 ms / 95 MB /
+25 MB limits.
+
 ### Slice 2 Library grid/list checkpoint
 
 The Library toolbar now switches between the existing single-column list and a three-column grid. Both modes use the

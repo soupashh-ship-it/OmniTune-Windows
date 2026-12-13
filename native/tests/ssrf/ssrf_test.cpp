@@ -42,6 +42,9 @@ int main() {
     EXPECT(!PublicHostGuard::validateUrl("http://[2001:db8::1]/stream").allowed);
     EXPECT(!PublicHostGuard::validateUrl("not a url").allowed);
 
+    EXPECT_EQ(ot::core::HttpClient::proxyBypassList(true), std::wstring(L"<local>"));
+    EXPECT(ot::core::HttpClient::proxyBypassList(false).empty());
+
     // A public literal address needs no DNS and must pass.
     const auto publicIp = PublicHostGuard::validateUrl("https://1.1.1.1/");
     EXPECT(publicIp.allowed);
