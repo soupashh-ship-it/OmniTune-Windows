@@ -1204,3 +1204,23 @@ Safe extraction gate: Release build succeeded; focused `setup_test` and `setup_p
 earlier attempt was a cold-start outlier at **500.3 ms HWND**; after one warm-up, the final three measured `--perf`
 runs were **92.2–95.8 ms HWND**, **49.0–49.1 MB working set**, **45.5–45.7 MB private bytes**, and **6.16 MB EXE**.
 All three scored runs met the 250 ms / 95 MB / 25 MB limits.
+
+### Slice 4 setup file deployment checkpoint
+
+`installStagedFiles` installs the already verified extraction into the selected install directory. It uses the v0.2.1
+`IsOwnFile` path rules for `assets/`, OmniTune executables, and `.dll`/`.pdb`/`.json` files; unrelated file types stay in
+place. Payload entries outside that file set and a package without a root `OmniTune.exe` are rejected before the target
+directory is changed. New files are copied to a sibling transaction directory first. Existing owned files are moved to a backup,
+staged replacements are moved into place, and a failed move attempts to restore the backup. Staging and install roots
+may not overlap, and existing reparse-point path components are rejected. `removeOwnedInstallFiles` applies the same
+filter during uninstall cleanup, skips reparse points, and prunes empty directories. `setup_install_test` verifies file
+replacement, stale owned-file removal, unexpected-payload and missing-executable rejection, preservation of user
+text/audio files, overlap rejection, and cleanup. The
+directory-symlink check runs when Windows permits an unprivileged symlink; rollback after an injected disk failure is
+not covered yet. Registry/shortcut registration, process shutdown, the native setup executable/UI, and MSI exit codes
+remain open.
+
+Setup file deployment gate: Release build succeeded; focused `setup_install_test` **1/1 PASS**; full CTest
+**37/37 PASS**; isolated `--test-stream` exited 0 on a fresh retry after the first attempt received a Googlevideo
+HTTP 403; parity **84/84 PASS**; three `--perf` runs measured HWND **90.8–97.1 ms**, working set **49.0–49.1 MB**,
+private bytes **45.8–46.3 MB**, and EXE **6.16 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits.
