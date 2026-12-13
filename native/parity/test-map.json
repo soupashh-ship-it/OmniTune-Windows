@@ -255,6 +255,12 @@
       "asserts": "mirrors v0.2.1 IsOwnFile ownership matching; requires a root OmniTune.exe and rejects unexpected payload files before touching the destination; installs verified files from a completed staging copy, replaces and removes stale owned files, preserves unrelated files, rejects overlapping roots, and removes only owned regular files while skipping reparse points",
       "phase": "4",
       "status": "implemented"
+    },
+    {
+      "ctest": "setup_cli_test",
+      "asserts": "the built OmniTuneSetup.exe maps invalid silent arguments to 87, returns 1618 while Local\\OmniTune.Setup is held, and returns general failure 1 for the valid silent command when the build-tree exe has no appended OTSETUP1 package",
+      "phase": "4",
+      "status": "implemented"
     }
   ]
 }

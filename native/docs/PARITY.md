@@ -1224,3 +1224,26 @@ Setup file deployment gate: Release build succeeded; focused `setup_install_test
 **37/37 PASS**; isolated `--test-stream` exited 0 on a fresh retry after the first attempt received a Googlevideo
 HTTP 403; parity **84/84 PASS**; three `--perf` runs measured HWND **90.8–97.1 ms**, working set **49.0–49.1 MB**,
 private bytes **45.8–46.3 MB**, and EXE **6.16 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits.
+
+### Slice 4 native setup command-line checkpoint
+
+The Release build now produces a separate GUI-subsystem `OmniTuneSetup.exe` with embedded runtime resources. Its
+entry point parses the existing setup contract, loads the requested embedded language, enforces
+`Local\OmniTune.Setup`, and maps invalid arguments, concurrent runs and general failures to MSI codes **87**, **1618**
+and **1**. Silent install reads its own `OTSETUP1` payload, verifies and extracts it to a unique temporary directory,
+then calls the tested deployment layer. `/UNINSTALL` removes only owned install files; `/REMOVEDATA` additionally
+removes the current user's `%LOCALAPPDATA%\OmniTune` after path checks. Interactive calls currently use Win32
+confirmation/completion message boxes, and `/LAUNCH` starts the installed app.
+
+`setup_cli_test` runs the actual setup executable and checks the 87/1618/1 exit paths. The build-tree setup executable
+does not contain an appended payload, so a valid `/S` install correctly returns general failure until package cutover.
+Install registration, custom install-path persistence for uninstall, process shutdown, Start menu/desktop shortcuts,
+autostart, the full themed installer window, and screenshot capture remain open. The **1602** cancel return is wired to
+both confirmation prompts, but no automated interaction test drives those dialogs yet. The shortcut flags are parsed
+but report a general failure until those operations are available.
+
+Native setup CLI gate: Release build succeeded; focused `setup_cli_test` **1/1 PASS**; full CTest **38/38 PASS**;
+isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **89.1–91.8 ms**, working
+set **48.9–49.2 MB**, private bytes **45.7–46.0 MB**, and EXE **6.16 MB**. All scored runs met the 250 ms / 95 MB /
+25 MB limits. The build-tree setup executable still lacks the appended package, so success code **0** has not been
+exercised through a real setup installation.
