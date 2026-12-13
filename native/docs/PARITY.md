@@ -4,6 +4,23 @@ Oracle: **OmniTune v0.2.1**, commit `cff3c65` (tag `v0.2.1`). Branch `native-cpp
 Everything the native build must reproduce is specified here or in the machine-readable files under
 `native/parity/`. If a Phase gate and this document disagree, this document wins until it is updated.
 
+## Current handoff snapshot (2026-12-13)
+
+The latest native implementation checkpoint is **`a40d23d`**; its working tree was clean when that code gate ran. This
+handoff adds documentation after that code checkpoint. The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**.
+The latest verified checkpoint is Slice 2 proxy-bypass
+transport: Release build succeeded, focused `ssrf_test` **1/1 PASS**, full CTest **40/40 PASS**, isolated
+`--test-stream` exit 0, binary parity **84/84 PASS**, and three `--perf` runs measured HWND **93.4–104.0 ms**,
+working set **49.1–49.5 MB**, private bytes **45.9–46.4 MB**, and EXE **6.17 MB**. All scored runs met the
+250 ms / 95 MB / 25 MB limits. This is a verified checkpoint, not a claim of full v0.2.1 feature parity or release
+readiness.
+
+`native/docs/GEMINI_HANDOFF_PROMPT.md` is the copy-ready continuation prompt and phase-by-phase work inventory.
+Read it together with this behavioral ledger, `native/parity/cli.json`, `native/parity/test-map.json`, the v0.2.1
+source/tests, and the ShadeTube 0.14.5 architecture reference. Entries below are historical checkpoint notes; where
+an older note says work was pending, later checkpoint entries supersede it. Remaining live limitations are gathered
+in the handoff prompt so they are not confused with those historical snapshots.
+
 ## 1. Where user data lives (must not change)
 
 Resolution order, identical to `AppPaths.cs`:
@@ -59,11 +76,12 @@ are specified there too, and `parseSetupArgs` is already tested against them.
 
 ## 6. Test ledger
 
-`native/parity/test-map.json` maps each of the 12 v0.2.1 xunit tests to its native CTest. Phase 1 covers the
-core/audio/containers/SSRF/history/setup rows; the UI, lyrics, analytics-UI and asset rows land with their
-phases.
+`native/parity/test-map.json` maps each of the 12 v0.2.1 xUnit tests to its native CTest. Phase labels follow the
+rewrite plan: core/audio/containers/SSRF/history are Phase 1, setup parity is Phase 4, and UI, lyrics, analytics and
+asset rows land with their respective phases. The table is representative; newer slice-specific tests are listed in
+the checkpoint entries below. The current Release tree registers 40 CTest tests.
 
-| CTest | Ports | Phase |
+| Representative CTest | Ports | Phase |
 |---|---|---|
 | `paths_test` | AppPaths resolution, sanitization | 1 |
 | `settings_test` | schema, migration, BOM, damaged files, real fixture | 1 |
@@ -71,8 +89,9 @@ phases.
 | `ssrf_test` | PublicHostGuard (address classes, scheme, localhost) | 1 |
 | `containers_test` | ProgressiveBuffer growth/restart, AudioCache naming + FNV-1a | 1 |
 | `dsp_test` | EQ headroom, 5 ms limiter ceiling, WSOLA 3.0x clamp | 1 |
+| `dsp_audio_test` | EQ response, parametric EQ, speech DSP, spectrum, ReplayGain, WSOLA, preview windows | 1 |
 | `history_test` | last.fm CSV import, per-source removal, on-disk shape | 1 |
-| `setup_test` | setup args/validation, version compare, Zip-Slip containment | 1 |
+| `setup_test` | setup args/validation, version compare, Zip-Slip containment | 4 |
 | `setup_payload_test` | OTSETUP1 footer/metadata, streamed SHA-256 verification, tamper rejection | 4 |
 | `tempo_test` | onset-grid BPM estimate, Media Foundation mono PCM analysis, `bpm.json` upsert/cancel | 1B |
 | `automix_test`, `radio_test`, `transcoder_test` | beat-grid transitions, live stream formats, MP3/SponsorBlock output and settings-driven download jobs | 1B |
@@ -126,15 +145,19 @@ The window layer is live: frameless per-monitor-DPI-aware `HWND` (custom `WM_NCC
 Direct3D 11 device + DXGI flip-model swapchain with a Direct2D 1.1 context bound to the backbuffer, DirectWrite text,
 WIC PNG capture, and the theme tokens read from the same `assets/tokens/*.json` the WPF build ships.
 
-Routes rendered today: `home`, `search`, `library`, `settings`, `now-playing`. Home has a composed landing page.
-Search has an interactive query field and a debounced YouTube video catalog search that can enqueue a result;
-Library displays recent local history with Recent/A-Z sorting; Settings exposes download controls, the download folder,
-Dark/Light/System theme selection, basic audio output, volume and exclusive-mode options, and a separate 10-band EQ editor.
-Now Playing can start completed Downloads and provides basic pause/resume, stop, seek, and progress controls through
-`AudioEngine` and WASAPI. The full Settings surface, broader playback queue and remaining UI engine are still pending.
+The current shell has routes for `home`, `search`, `library`, `liked-songs`, `playlists`, `downloads`, `settings`,
+`now-playing`, `equalizer`, `theme-studio`, and `sync-studio`. Implemented route work includes local history and
+playlists, liked local tracks, a Downloads queue, YouTube catalog search/queueing, Spotify WebView2 auth foundations,
+basic local playback, a 10-band EQ with AutoEq search/response data, Theme Studio, LRC Sync Studio, and several
+keyboard, scroll, mini-player, toast, shimmer, backdrop, and motion features. The route names do not imply full parity:
+the Settings page still lacks many v0.2.1 controls, remote/cloud playback services and the rich TrackTable are
+incomplete, artwork-backed playback is limited, and several primary pages and companion services are not present.
+The recent proxy transport checkpoint honors `proxyBypassLocal`; there is still no native UI for editing proxy mode,
+host, port, username, password, or bypass.
 
-`--home --screenshot <dir>` renders one frame per route to `<dir>/<route>.png`; `--perf` prints cold-start and idle
-footprint. Measured on the development machine (3 consecutive runs, isolated `OMNITUNE_DATA_DIR`):
+`--home --screenshot <dir>` renders a frame for each supported route to `<dir>/<route>.png`; `--perf` prints cold-start
+and idle footprint. The table below records the **original Slice 2A checkpoint** on the development machine, not the
+current binary:
 
 | Metric | Native (3 runs) | ShadeTube 0.14.5 | OmniTune v0.2.1 |
 | --- | --- | --- | --- |

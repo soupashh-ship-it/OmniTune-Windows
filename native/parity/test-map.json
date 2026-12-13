@@ -26,14 +26,14 @@
     {
       "dotnetTest": "Dsp_EqHeadroomAndLimiterProtectAgainstClipping",
       "asserts": "10-band EQ with +6 dB band yields negative headroom; look-ahead limiter clamps a 4.0-amplitude sine into (0.01, 1.01]",
-      "nativeCtest": "audio_dsp_test",
+      "nativeCtest": "dsp_test",
       "nativeModule": "audio",
       "phase": 1
     },
     {
       "dotnetTest": "Dsp_WsolaSupportsUpToThreeTimesTempo",
       "asserts": "WSOLA tempo clamps at 3.0x (SetTempo(4.5) stays 3.0)",
-      "nativeCtest": "audio_dsp_test (case 2)",
+      "nativeCtest": "dsp_test (WSOLA case)",
       "nativeModule": "audio",
       "phase": 1
     },
@@ -68,14 +68,14 @@
     {
       "dotnetTest": "Setup_ArgsAndVersionComparisonBehaveCorrectly",
       "asserts": "/S --lang=de /DESKTOP /LAUNCH parses; '--badflag' rejected; CompareVersions(0.2.0,0.1.5) > 0; NormalizeVersion('v0.2.0+abc') == '0.2.0'",
-      "nativeCtest": "setup_args_test",
+      "nativeCtest": "setup_test",
       "nativeModule": "setup",
       "phase": 4
     },
     {
       "dotnetTest": "Setup_ZipSlipTrailingSlashGuardBlocksSiblingDirectoryEscape",
       "asserts": "'../stage-evil/pwn.txt' resolves outside the staging root, i.e. the trailing-separator prefix check rejects sibling-prefix escapes",
-      "nativeCtest": "setup_zipslip_test",
+      "nativeCtest": "setup_test (Zip-Slip case)",
       "nativeModule": "setup",
       "phase": 4
     },
