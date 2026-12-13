@@ -88,4 +88,11 @@ std::optional<std::string> Secret::read(const fs::path& path) {
     return unprotect(blob);
 }
 
+bool Secret::remove(const fs::path& path) {
+    std::error_code ec;
+    if (!fs::exists(path, ec)) return !ec;
+    fs::remove(path, ec);
+    return !ec;
+}
+
 } // namespace ot::core

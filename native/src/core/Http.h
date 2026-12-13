@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -72,6 +73,7 @@ public:
 
 private:
     HttpClient() = default;
+    mutable std::mutex _mutex;
     std::string _proxyDescription = "system";
 };
 

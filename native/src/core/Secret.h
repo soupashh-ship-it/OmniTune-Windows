@@ -18,6 +18,9 @@ public:
     // Returns nullopt when the file is missing or DPAPI refuses it (different user/machine) - never throws.
     static std::optional<std::string> read(const fs::path& path);
 
+    // Removes a secret file if present (used when clearing saved credentials).
+    static bool remove(const fs::path& path);
+
     // In-memory helpers (used by tests and by the fixture generator).
     static std::optional<std::string> protect(std::string_view plainTextUtf8);
     static std::optional<std::string> unprotect(std::string_view blob);

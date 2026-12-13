@@ -4,14 +4,13 @@ Oracle: **OmniTune v0.2.1**, commit `cff3c65` (tag `v0.2.1`). Branch `native-cpp
 Everything the native build must reproduce is specified here or in the machine-readable files under
 `native/parity/`. If a Phase gate and this document disagree, this document wins until it is updated.
 
-## Current handoff snapshot (2026-12-13)
+## Current snapshot (2026-12-13)
 
-The latest native implementation checkpoint is **`a40d23d`**; its working tree was clean when that code gate ran. This
-handoff adds documentation after that code checkpoint. The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**.
-The latest verified checkpoint is Slice 2 proxy-bypass
-transport: Release build succeeded, focused `ssrf_test` **1/1 PASS**, full CTest **40/40 PASS**, isolated
-`--test-stream` exit 0, binary parity **84/84 PASS**, and three `--perf` runs measured HWND **93.4–104.0 ms**,
-working set **49.1–49.5 MB**, private bytes **45.9–46.4 MB**, and EXE **6.17 MB**. All scored runs met the
+The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is Slice 2 Network & Proxy
+Settings editor and loopback mock HTTP proxy transport: Release build succeeded, focused `ssrf_test` and `ui_shell_test`
+**2/2 PASS**, full CTest **40/40 PASS**, isolated `--test-stream` exit 0, binary parity **84/84 PASS**, Settings top and
+scrolled proxy screenshots captured and visually inspected, and three `--perf` runs measured HWND **89.8–98.3 ms**,
+working set **51.1–51.5 MB**, private bytes **46.0–46.6 MB**, and EXE **6.19 MB**. All scored runs met the
 250 ms / 95 MB / 25 MB limits. This is a verified checkpoint, not a claim of full v0.2.1 feature parity or release
 readiness.
 
@@ -152,8 +151,9 @@ basic local playback, a 10-band EQ with AutoEq search/response data, Theme Studi
 keyboard, scroll, mini-player, toast, shimmer, backdrop, and motion features. The route names do not imply full parity:
 the Settings page still lacks many v0.2.1 controls, remote/cloud playback services and the rich TrackTable are
 incomplete, artwork-backed playback is limited, and several primary pages and companion services are not present.
-The recent proxy transport checkpoint honors `proxyBypassLocal`; there is still no native UI for editing proxy mode,
-host, port, username, password, or bypass.
+The Network & Proxy Settings editor is now wired to `settings.json` and DPAPI `proxy.dat`, and verified against an
+offline loopback mock HTTP proxy with Basic auth; Settings still lacks several remaining v0.2.1 controls, and SOCKS5
+proxying lacks a local WinHTTP bridge.
 
 `--home --screenshot <dir>` renders a frame for each supported route to `<dir>/<route>.png`; `--perf` prints cold-start
 and idle footprint. The table below records the **original Slice 2A checkpoint** on the development machine, not the
@@ -1140,6 +1140,32 @@ Proxy bypass gate: Release build succeeded; focused `ssrf_test` **1/1 PASS**; fu
 `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND **93.4–104.0 ms**, working set
 **49.1–49.5 MB**, private bytes **45.9–46.4 MB**, and EXE **6.17 MB**. All scored runs met the 250 ms / 95 MB /
 25 MB limits.
+
+### Slice 2 Network & Proxy Settings editor checkpoint
+
+The Settings route now scrolls vertically (`ScrollSurface::Settings`) via mouse wheel, draggable right-edge scrollbar,
+keyboard Tab reveal, and `--open-card proxy` / `--open-card connections`, while preserving top-of-page control
+coordinates at zero scroll. The new Network & Proxy section exposes `proxyMode` (`system`, `off`, `http`, `socks5`),
+conditional `proxyHost`, digit-filtered `proxyPort` (`1..65535`), `proxyUser`, masked `proxyPassword` (persisted via
+DPAPI `Secret::write` / `Secret::remove` in `proxy.dat`, never in `settings.json`), `Apply`, `proxyBypassLocal`, and
+worker-thread `Connection test` (`https://music.youtube.com/generate_204`). Commits run on Enter, Apply, mode/bypass
+change, focus loss, route switch, or window close, and immediately call `HttpClient::rebuild()`.
+
+In `HttpClient`, proxy credentials (`WINHTTP_OPTION_PROXY_USERNAME` and `WINHTTP_OPTION_PROXY_PASSWORD`) now apply on
+the WinHTTP request handle with character counts instead of session byte counts, and HTTP named proxies pass
+`host:port` so Basic authentication succeeds across `407 Proxy Authentication Required` challenges. `PublicHostGuard`
+remains unchanged and continues to block loopback and private target URLs upfront. `ssrf_test` verifies DPAPI
+`proxy.dat` round-trip/removal, `407 Basic` authentication against a local loopback mock HTTP proxy for
+`http://1.1.1.1/proxy-check`, and `PublicHostGuard` rejection with custom proxy + `proxyBypassLocal` active.
+`ui_shell_test` covers Settings scrolling, pointer and keyboard Tab/Enter editing, `parseProxyPort`, and state flags.
+Three `--screenshot` renders (top Settings, scrolled System mode, scrolled HTTP mode) were captured and visually
+inspected. Live external proxies, live `Test connection`, `<local>` bypass routing for non-public names, and SOCKS5
+proxying (WinHTTP lacks native SOCKS5 without a local bridge) remain unverified/open.
+
+Proxy Settings editor gate: Release build succeeded; focused `ssrf_test` and `ui_shell_test` **2/2 PASS**; full CTest
+**40/40 PASS** (40.54 s); isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
+**89.8–98.3 ms**, working set **51.1–51.5 MB**, private bytes **46.0–46.6 MB**, and EXE **6.19 MB**. All scored runs
+met the 250 ms / 95 MB / 25 MB limits.
 
 ### Slice 2 Library grid/list checkpoint
 

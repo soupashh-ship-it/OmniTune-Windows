@@ -18,10 +18,12 @@
 #include "core/AppPaths.h"
 #include "core/CrashHandler.h"
 #include "core/HistoryStore.h"
+#include "core/Http.h"
 #include "core/LocalPlaylistStore.h"
 #include "core/LikedTracksStore.h"
 #include "core/I18n.h"
 #include "core/Log.h"
+#include "core/Secret.h"
 #include "core/Settings.h"
 #include "core/Shortcuts.h"
 #include "core/Util.h"
@@ -80,6 +82,7 @@ int printUsage() {
         "  --dump-parity <dir>       write settings/shortcuts/locales JSON for the parity checker\n"
         "  --test-stream             run the headless core + audio + network diagnostic and exit\n"
         "  --home | --route <name>   open a route (home, search, library, liked-songs, playlists, downloads, settings, now-playing, equalizer, theme-studio, sync-studio)\n"
+        "  --open-card <name>        open Settings scrolled to a named card (e.g. proxy, connections)\n"
         "  --screenshot <dir>        render one frame to <dir>/<route>.png and exit (isolated with OMNITUNE_DATA_DIR)\n"
         "  --perf                    open the window, settle, print cold-start/RAM numbers and exit\n"
         "  --help                    this text\n");
@@ -396,8 +399,14 @@ MemorySample memorySample() {
 
 struct LaunchOptions {
     ot::ui::Route route = ot::ui::Route::Home;
+    std::string openCard;
     fs::path screenshot;
     bool perf = false;
+};
+
+struct ProxyTestCompletion {
+    bool ok = false;
+    std::wstring message;
 };
 
 constexpr UINT_PTR kDownloadRefreshTimer = 0xD04;
@@ -409,6 +418,7 @@ constexpr UINT_PTR kMiniPlayerVolumeHudTimer = 0xD09;
 constexpr UINT kMiniPlayerCommandMessage = WM_APP + 0x241;
 constexpr UINT kMiniPlayerVolumeMessage = WM_APP + 0x242;
 constexpr UINT kMiniPlayerMenuMessage = WM_APP + 0x243;
+constexpr UINT kProxyTestFinishedMessage = WM_APP + 0x244;
 constexpr WPARAM kMiniModeStrip = 1;
 constexpr WPARAM kMiniModeSquare = 2;
 constexpr WPARAM kMiniModeWide = 3;
@@ -780,6 +790,17 @@ int runApp(const LaunchOptions& options) {
     state.exclusiveAudio = settings.exclusiveAudio();
     state.outputDeviceId = ot::core::toWide(settings.text("outputDeviceId"));
     state.outputDeviceName = ot::core::toWide(settings.text("outputDeviceName"));
+    const std::string savedProxyMode = settings.proxyMode();
+    state.proxyMode = (savedProxyMode == "off" || savedProxyMode == "http" || savedProxyMode == "socks5")
+                          ? savedProxyMode : "system";
+    state.proxyHost = ot::core::toWide(settings.text("proxyHost"));
+    const int savedProxyPort = settings.integer("proxyPort");
+    state.proxyPort = savedProxyPort > 0 && savedProxyPort <= 65535
+                          ? std::to_wstring(savedProxyPort) : std::wstring{};
+    state.proxyUser = ot::core::toWide(settings.text("proxyUser"));
+    state.proxyBypassLocal = settings.flag("proxyBypassLocal");
+    if (const auto savedProxyPass = ot::core::Secret::read(ot::core::AppPaths::get().proxySecrets))
+        state.proxyPasswordSaved = !savedProxyPass->empty();
     state.miniPlayerMode = settings.text("miniMode");
     if (state.miniPlayerMode != "strip" && state.miniPlayerMode != "square" && state.miniPlayerMode != "wide")
         state.miniPlayerMode = "wide";
@@ -876,6 +897,7 @@ int runApp(const LaunchOptions& options) {
     };
     applyTheme();
     state.route = options.route;
+    if (!options.openCard.empty()) ot::ui::scrollSettingsToCard(state, options.openCard);
 
     loadI18n(ot::core::I18n::get(), assetsOverride);
 
@@ -1183,6 +1205,49 @@ int runApp(const LaunchOptions& options) {
             heartPopTimerActive = false;
         }
     };
+    const auto trimWide = [](std::wstring value) {
+        while (!value.empty() && (value.front() == L' ' || value.front() == L'\t' ||
+                                  value.front() == L'\r' || value.front() == L'\n'))
+            value.erase(value.begin());
+        while (!value.empty() && (value.back() == L' ' || value.back() == L'\t' ||
+                                  value.back() == L'\r' || value.back() == L'\n'))
+            value.pop_back();
+        return value;
+    };
+    const auto applyProxySettings = [&](bool showErrorToast) {
+        state.proxyInputsDirty = false;
+        state.proxyHost = trimWide(std::move(state.proxyHost));
+        state.proxyUser = trimWide(std::move(state.proxyUser));
+        state.proxyPort = trimWide(std::move(state.proxyPort));
+        const std::string normalizedMode =
+            (state.proxyMode == "off" || state.proxyMode == "http" || state.proxyMode == "socks5")
+                ? state.proxyMode : "system";
+        state.proxyMode = normalizedMode;
+        if (const auto parsedPort = ot::ui::parseProxyPort(state.proxyPort)) {
+            state.proxyError.clear();
+            state.proxyPort = *parsedPort > 0 ? std::to_wstring(*parsedPort) : std::wstring{};
+            settings.set("proxyPort", *parsedPort);
+        } else {
+            state.proxyError = L"Proxy port must be between 1 and 65535.";
+            if (showErrorToast)
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.proxyError, ot::core::nowUnixMs());
+        }
+        settings.set("proxyMode", state.proxyMode);
+        settings.set("proxyHost", ot::core::toUtf8(state.proxyHost));
+        settings.set("proxyUser", ot::core::toUtf8(state.proxyUser));
+        settings.set("proxyBypassLocal", state.proxyBypassLocal);
+        if (!state.proxyPassword.empty()) {
+            const std::string utf8Password = ot::core::toUtf8(state.proxyPassword);
+            if (ot::core::Secret::write(appPaths.proxySecrets, utf8Password)) {
+                state.proxyPasswordSaved = true;
+                state.proxyPassword.clear();
+            } else if (showErrorToast) {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Could not save proxy password.",
+                                  ot::core::nowUnixMs());
+            }
+        }
+        ot::core::HttpClient::get().rebuild();
+    };
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
         if (message == ot::app::kSpotifyAuthFinishedMessage) {
             std::unique_ptr<SpotifyAuthCompletion> completion(reinterpret_cast<SpotifyAuthCompletion*>(lparam));
@@ -1210,6 +1275,15 @@ int runApp(const LaunchOptions& options) {
                                               : L"Spotify account validation was interrupted.";
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.spotifyLoginError, ot::core::nowUnixMs());
             }
+            return true;
+        }
+        if (message == kProxyTestFinishedMessage) {
+            std::unique_ptr<ProxyTestCompletion> completion(reinterpret_cast<ProxyTestCompletion*>(lparam));
+            state.proxyTestBusy = false;
+            state.proxyTestOk = completion && completion->ok;
+            state.proxyTestStatus = completion ? completion->message : L"Connection test failed.";
+            ot::ui::pushToast(state, state.proxyTestOk ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
+                              state.proxyTestStatus, ot::core::nowUnixMs());
             return true;
         }
         if ((message == WM_SETTINGCHANGE || message == WM_THEMECHANGED) && state.themeMode == 2) {
@@ -1310,10 +1384,13 @@ int runApp(const LaunchOptions& options) {
             return changed;
         }
 
+        const bool proxyTextFocused = state.route == ot::ui::Route::Settings &&
+            (state.proxyHostFocused || state.proxyPortFocused || state.proxyUserFocused || state.proxyPasswordFocused);
         if (message == WM_KEYDOWN && wparam == 'V' && (::GetKeyState(VK_CONTROL) & 0x8000) &&
             (state.commandPaletteOpen ||
              (state.route == ot::ui::Route::Downloads && state.youtubeUrlFocused) ||
-             (state.route == ot::ui::Route::Search && state.searchFocused))) {
+             (state.route == ot::ui::Route::Search && state.searchFocused) ||
+             proxyTextFocused)) {
             const std::wstring pasted = readClipboardText(window.hwnd());
             if (!pasted.empty()) {
                 if (state.commandPaletteOpen) {
@@ -1325,6 +1402,26 @@ int runApp(const LaunchOptions& options) {
                         searchRouteActive = true;
                         refreshSearchResults(state, *catalogSearch);
                     }
+                } else if (proxyTextFocused) {
+                    if (state.proxyPortFocused) {
+                        std::wstring digits;
+                        for (wchar_t ch : pasted) {
+                            if (ch >= L'0' && ch <= L'9' && digits.size() < 5) digits.push_back(ch);
+                        }
+                        state.proxyPort = std::move(digits);
+                    } else {
+                        std::wstring cleaned = trimWide(pasted);
+                        cleaned.erase(std::remove_if(cleaned.begin(), cleaned.end(), [](wchar_t ch) {
+                            return ch == L'\r' || ch == L'\n';
+                        }), cleaned.end());
+                        const std::size_t limit = state.proxyUserFocused ? 128u : 256u;
+                        if (cleaned.size() > limit) cleaned.resize(limit);
+                        if (state.proxyHostFocused) state.proxyHost = std::move(cleaned);
+                        else if (state.proxyUserFocused) state.proxyUser = std::move(cleaned);
+                        else state.proxyPassword = std::move(cleaned);
+                    }
+                    state.proxyInputsDirty = true;
+                    state.proxyError.clear();
                 } else if (state.route == ot::ui::Route::Downloads) {
                     state.youtubeUrl = pasted;
                     if (state.youtubeUrl.size() > 2048) state.youtubeUrl.resize(2048);
@@ -1888,6 +1985,57 @@ int runApp(const LaunchOptions& options) {
             if (playback) playback->setEqualizer(makeEqSettings());
             handled = true;
         }
+        if (state.requestClearProxyPassword) {
+            state.requestClearProxyPassword = false;
+            state.proxyPassword.clear();
+            if (ot::core::Secret::remove(appPaths.proxySecrets)) {
+                state.proxyPasswordSaved = false;
+                ot::core::HttpClient::get().rebuild();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Saved proxy password cleared.",
+                                  ot::core::nowUnixMs());
+            } else {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Could not clear saved proxy password.",
+                                  ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestProxySettingsChange) {
+            state.requestProxySettingsChange = false;
+            applyProxySettings(true);
+            handled = true;
+        }
+        if (state.requestTestProxyConnection) {
+            state.requestTestProxyConnection = false;
+            if (!state.proxyTestBusy) {
+                state.proxyTestBusy = true;
+                state.proxyTestOk = false;
+                state.proxyTestStatus = L"Testing connection...";
+                const HWND parent = window.hwnd();
+                try {
+                    std::thread([parent] {
+                        const auto response = ot::core::HttpClient::get().get("https://music.youtube.com/generate_204");
+                        auto completion = std::make_unique<ProxyTestCompletion>();
+                        if (response.error.empty() && response.ok()) {
+                            completion->ok = true;
+                            completion->message = L"Connection OK (HTTP " + std::to_wstring(response.status) + L")";
+                        } else {
+                            completion->ok = false;
+                            const std::string reason = !response.error.empty()
+                                                           ? response.error
+                                                           : ("HTTP " + std::to_string(response.status));
+                            completion->message = L"Connection failed: " + ot::core::toWide(reason);
+                        }
+                        if (::PostMessageW(parent, kProxyTestFinishedMessage, 0,
+                                           reinterpret_cast<LPARAM>(completion.get())))
+                            completion.release();
+                    }).detach();
+                } catch (...) {
+                    state.proxyTestBusy = false;
+                    state.proxyTestStatus = L"Could not start connection test.";
+                }
+            }
+            handled = true;
+        }
         if (catalogSearch) {
             if (state.commandPaletteOpen || state.route == ot::ui::Route::Search) {
                 const std::wstring& activeQuery = state.commandPaletteOpen ? state.commandPaletteQuery : state.query;
@@ -2007,6 +2155,7 @@ int runApp(const LaunchOptions& options) {
     ::KillTimer(window.hwnd(), kHeartPopTimer);
     ::KillTimer(window.hwnd(), kMiniPlayerVolumeHudTimer);
     if (downloadQueue) ::KillTimer(window.hwnd(), kDownloadRefreshTimer);
+    if (state.proxyInputsDirty) applyProxySettings(false);
     settings.flushIfDirty(ot::core::nowUnixMs() + 500);
     return exitCode;
 }
@@ -2031,6 +2180,12 @@ int wmain(int argc, wchar_t** argv) {
                 std::wprintf(L"unknown route: %ls\n", argv[i]);
                 return 87;
             }
+            launchRequested = true;
+            continue;
+        }
+        if (arg == L"--open-card" && i + 1 < argc) {
+            launch.openCard = ot::core::toUtf8(argv[++i]);
+            if (!launchRequested) launch.route = ot::ui::Route::Settings;
             launchRequested = true;
             continue;
         }

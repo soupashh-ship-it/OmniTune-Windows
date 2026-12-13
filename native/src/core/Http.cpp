@@ -241,6 +241,73 @@ struct WinHttpHandle {
     }
 };
 
+struct ProxyConfig {
+    bool useSystem = true;
+    bool enabled = false;
+    bool bypassLocal = false;
+    std::wstring server;      // WinHTTP named proxy target ("host:port" for HTTP)
+    std::wstring user;
+    std::wstring password;
+    std::wstring description = L"system";
+};
+
+ProxyConfig readProxyConfig() {
+    ProxyConfig config;
+    const Settings& settings = Settings::get();
+    const std::string mode = settings.proxyMode();
+
+    if (mode == "off") {
+        config.useSystem = false;
+        config.enabled = false;
+        config.description = L"off";
+        return config;
+    }
+    if (mode != "http" && mode != "socks5") {
+        config.description = L"system";
+        return config;
+    }
+
+    const std::string host = settings.text("proxyHost");
+    const int port = settings.integer("proxyPort");
+    if (host.empty() || port <= 0 || port > 65535) {
+        config.description = L"system";
+        return config;
+    }
+
+    config.useSystem = false;
+    config.enabled = true;
+    config.bypassLocal = settings.flag("proxyBypassLocal");
+    const std::wstring scheme = mode == "socks5" ? L"socks5" : L"http";
+    const std::wstring hostPort = toWide(host) + L":" + std::to_wstring(port);
+    config.server = mode == "socks5" ? (L"socks5://" + hostPort) : hostPort;
+    config.user = toWide(settings.text("proxyUser"));
+    if (!config.user.empty()) {
+        if (const auto secret = Secret::read(AppPaths::get().proxySecrets)) config.password = toWide(*secret);
+    }
+    config.description = scheme + L"://" + hostPort;
+    return config;
+}
+
+void applyProxyOptions(HINTERNET session, const ProxyConfig& proxy) {
+    if (!session || !proxy.enabled) return;
+    std::wstring bypass = HttpClient::proxyBypassList(proxy.bypassLocal);
+    WINHTTP_PROXY_INFO info{};
+    info.dwAccessType = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
+    info.lpszProxy = const_cast<wchar_t*>(proxy.server.c_str());
+    info.lpszProxyBypass = bypass.empty() ? WINHTTP_NO_PROXY_BYPASS : bypass.data();
+    ::WinHttpSetOption(session, WINHTTP_OPTION_PROXY, &info, sizeof(info));
+}
+
+void applyRequestProxyCredentials(HINTERNET request, const ProxyConfig& proxy) {
+    if (!request || !proxy.enabled || proxy.user.empty()) return;
+    ::WinHttpSetOption(request, WINHTTP_OPTION_PROXY_USERNAME, const_cast<wchar_t*>(proxy.user.c_str()),
+                       static_cast<DWORD>(proxy.user.size()));
+    if (!proxy.password.empty()) {
+        ::WinHttpSetOption(request, WINHTTP_OPTION_PROXY_PASSWORD, const_cast<wchar_t*>(proxy.password.c_str()),
+                           static_cast<DWORD>(proxy.password.size()));
+    }
+}
+
 struct OpenedRequest {
     WinHttpHandle connection;
     WinHttpHandle request;
@@ -249,7 +316,7 @@ struct OpenedRequest {
     std::wstring contentType;
 };
 
-bool openSafeGet(HINTERNET session, std::wstring currentUrl, const std::wstring& headers,
+bool openSafeGet(HINTERNET session, const ProxyConfig& proxy, std::wstring currentUrl, const std::wstring& headers,
                  OpenedRequest& opened, std::string& error) {
     std::unordered_set<std::wstring> visited;
     visited.insert(lower(currentUrl));
@@ -283,6 +350,7 @@ bool openSafeGet(HINTERNET session, std::wstring currentUrl, const std::wstring&
             error = "could not disable automatic HTTP redirects";
             return false;
         }
+        applyRequestProxyCredentials(request.handle, proxy);
         if (!::WinHttpSendRequest(request.handle, requestHeaders.c_str(), static_cast<DWORD>(-1), WINHTTP_NO_REQUEST_DATA, 0,
                                   0, 0) || !::WinHttpReceiveResponse(request.handle, nullptr)) {
             error = "request failed (error " + std::to_string(::GetLastError()) + ")";
@@ -326,68 +394,6 @@ bool openSafeGet(HINTERNET session, std::wstring currentUrl, const std::wstring&
     }
     error = "too many HTTP redirects";
     return false;
-}
-
-struct ProxyConfig {
-    bool useSystem = true;
-    bool enabled = false;
-    bool bypassLocal = false;
-    std::wstring server;      // "http://host:port" or "socks5://host:port"
-    std::wstring user;
-    std::wstring password;
-    std::wstring description = L"system";
-};
-
-ProxyConfig readProxyConfig() {
-    ProxyConfig config;
-    const Settings& settings = Settings::get();
-    const std::string mode = settings.proxyMode();
-
-    if (mode == "off") {
-        config.useSystem = false;
-        config.enabled = false;
-        config.description = L"off";
-        return config;
-    }
-    if (mode != "http" && mode != "socks5") {
-        config.description = L"system";
-        return config;
-    }
-
-    const std::string host = settings.text("proxyHost");
-    const int port = settings.integer("proxyPort");
-    if (host.empty() || port <= 0) {
-        config.description = L"system";
-        return config;
-    }
-
-    config.useSystem = false;
-    config.enabled = true;
-    config.bypassLocal = settings.flag("proxyBypassLocal");
-    const std::wstring scheme = mode == "socks5" ? L"socks5" : L"http";
-    config.server = scheme + L"://" + toWide(host) + L":" + std::to_wstring(port);
-    config.user = toWide(settings.text("proxyUser"));
-    if (!config.user.empty()) {
-        if (const auto secret = Secret::read(AppPaths::get().proxySecrets)) config.password = toWide(*secret);
-    }
-    config.description = config.server;
-    return config;
-}
-
-void applyProxyOptions(HINTERNET session, const ProxyConfig& proxy) {
-    if (!session || !proxy.enabled) return;
-    std::wstring bypass = HttpClient::proxyBypassList(proxy.bypassLocal);
-    WINHTTP_PROXY_INFO info{};
-    info.dwAccessType = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
-    info.lpszProxy = const_cast<wchar_t*>(proxy.server.c_str());
-    info.lpszProxyBypass = bypass.empty() ? WINHTTP_NO_PROXY_BYPASS : bypass.data();
-    ::WinHttpSetOption(session, WINHTTP_OPTION_PROXY, &info, sizeof(info));
-    if (!proxy.user.empty())
-        ::WinHttpSetOption(session, WINHTTP_OPTION_PROXY_USERNAME, const_cast<wchar_t*>(proxy.user.c_str()),
-                           static_cast<DWORD>(proxy.user.size() * sizeof(wchar_t)));
-    if (!proxy.password.empty())
-        ::WinHttpSetOption(session, WINHTTP_OPTION_PROXY_PASSWORD, const_cast<wchar_t*>(proxy.password.c_str()),
-                           static_cast<DWORD>(proxy.password.size() * sizeof(wchar_t)));
 }
 
 } // namespace
@@ -492,9 +498,16 @@ HttpClient& HttpClient::get() {
     return instance;
 }
 
-void HttpClient::rebuild() { _proxyDescription = toUtf8(readProxyConfig().description); }
+void HttpClient::rebuild() {
+    std::string description = toUtf8(readProxyConfig().description);
+    std::lock_guard lock(_mutex);
+    _proxyDescription = std::move(description);
+}
 
-std::string HttpClient::proxyDescription() const { return _proxyDescription; }
+std::string HttpClient::proxyDescription() const {
+    std::lock_guard lock(_mutex);
+    return _proxyDescription;
+}
 
 std::wstring HttpClient::proxyBypassList(bool bypassLocal) {
     return bypassLocal ? L"<local>" : std::wstring{};
@@ -543,7 +556,7 @@ HttpResponse HttpClient::get(std::string_view url,
     for (const auto& [name, value] : headers) headerBlock += toWide(name + ": " + value) + L"\r\n";
 
     OpenedRequest opened;
-    if (!openSafeGet(session.handle, toWide(url), headerBlock, opened, response.error))
+    if (!openSafeGet(session.handle, proxy, toWide(url), headerBlock, opened, response.error))
         return response;
     response.status = static_cast<int>(opened.status);
     response.finalUrl = toUtf8(opened.finalUrl);
@@ -583,7 +596,7 @@ bool HttpClient::stream(std::string_view url,
 
     OpenedRequest opened;
     std::string openError;
-    if (!openSafeGet(session.handle, toWide(url), headerBlock, opened, openError)) return fail(std::move(openError));
+    if (!openSafeGet(session.handle, proxy, toWide(url), headerBlock, opened, openError)) return fail(std::move(openError));
     if (opened.status < 200 || opened.status >= 300)
         return fail("HTTP " + std::to_string(opened.status) + " from the stream host");
 
@@ -653,7 +666,7 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
         L"Range: bytes=0-\r\n";
     OpenedRequest opened;
     std::string openError;
-    if (!openSafeGet(session.handle, toWide(url), headers, opened, openError)) return fail(openError);
+    if (!openSafeGet(session.handle, proxy, toWide(url), headers, opened, openError)) return fail(openError);
     const DWORD status = opened.status;
     if (status != 200 && status != 206)
         return fail("HTTP " + std::to_string(status) + " from the media host");

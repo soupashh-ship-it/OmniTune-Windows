@@ -306,28 +306,116 @@ void requestLikedPlayback(ShellState& state, std::size_t index) {
     state.requestPlaybackDurationMs = track.durationMs;
 }
 
-Rect settingsBitrateButtonRect(const Rect& content) {
-    return {content.right - 238.0f, content.top + 152.0f, content.right - 24.0f, content.top + 198.0f};
+Rect settingsBitrateButtonRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.right - 238.0f, content.top + 152.0f - scrollOffset,
+            content.right - 24.0f, content.top + 198.0f - scrollOffset};
 }
 
-Rect settingsSponsorButtonRect(const Rect& content) {
-    return {content.right - 238.0f, content.top + 244.0f, content.right - 24.0f, content.top + 290.0f};
+Rect settingsSponsorButtonRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.right - 238.0f, content.top + 244.0f - scrollOffset,
+            content.right - 24.0f, content.top + 290.0f - scrollOffset};
 }
 
-Rect settingsDownloadsDirectoryButtonRect(const Rect& content) {
-    return {content.right - 430.0f, content.top + 314.0f, content.right - 14.0f, content.top + 356.0f};
+Rect settingsDownloadsDirectoryButtonRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.right - 430.0f, content.top + 314.0f - scrollOffset,
+            content.right - 24.0f, content.top + 356.0f - scrollOffset};
 }
 
-Rect settingsOutputDeviceButtonRect(const Rect& content) {
-    return {content.right - 340.0f, content.top + 378.0f, content.right - 24.0f, content.top + 422.0f};
+Rect settingsOutputDeviceButtonRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.right - 340.0f, content.top + 378.0f - scrollOffset,
+            content.right - 24.0f, content.top + 422.0f - scrollOffset};
 }
 
-Rect settingsVolumeSliderRect(const Rect& content) {
-    return {content.left + 190.0f, content.top + 484.0f, content.right - 24.0f, content.top + 496.0f};
+Rect settingsVolumeSliderRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.left + 190.0f, content.top + 484.0f - scrollOffset,
+            content.right - 24.0f, content.top + 496.0f - scrollOffset};
 }
 
-Rect settingsExclusiveButtonRect(const Rect& content) {
-    return {content.right - 200.0f, content.top + 554.0f, content.right - 24.0f, content.top + 598.0f};
+Rect settingsExclusiveButtonRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.right - 200.0f, content.top + 554.0f - scrollOffset,
+            content.right - 24.0f, content.top + 598.0f - scrollOffset};
+}
+
+bool isCustomProxyMode(std::string_view mode) {
+    return mode == "http" || mode == "socks5";
+}
+
+constexpr std::array<std::pair<std::string_view, const wchar_t*>, 4> kProxyModes{{
+    {"system", L"System"},
+    {"off", L"Off"},
+    {"http", L"HTTP"},
+    {"socks5", L"SOCKS5"},
+}};
+
+Rect settingsProxyModeButtonRect(const Rect& content, std::size_t index, float scrollOffset = 0.0f) {
+    const float left = content.right - 370.0f + static_cast<float>(index) * 88.0f;
+    return {left, content.top + 693.0f - scrollOffset, left + 82.0f, content.top + 737.0f - scrollOffset};
+}
+
+Rect settingsProxyHostRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.right - 418.0f, content.top + 784.0f - scrollOffset,
+            content.right - 156.0f, content.top + 830.0f - scrollOffset};
+}
+
+Rect settingsProxyPortRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.right - 146.0f, content.top + 784.0f - scrollOffset,
+            content.right - 24.0f, content.top + 830.0f - scrollOffset};
+}
+
+Rect settingsProxyUserRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.right - 498.0f, content.top + 876.0f - scrollOffset,
+            content.right - 294.0f, content.top + 922.0f - scrollOffset};
+}
+
+Rect settingsProxyPasswordRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.right - 284.0f, content.top + 876.0f - scrollOffset,
+            content.right - 98.0f, content.top + 922.0f - scrollOffset};
+}
+
+Rect settingsProxyClearPasswordRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.right - 90.0f, content.top + 876.0f - scrollOffset,
+            content.right - 24.0f, content.top + 922.0f - scrollOffset};
+}
+
+Rect settingsProxyApplyButtonRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.right - 216.0f, content.top + 970.0f - scrollOffset,
+            content.right - 118.0f, content.top + 1014.0f - scrollOffset};
+}
+
+Rect settingsProxyBypassButtonRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.right - 106.0f, content.top + 970.0f - scrollOffset,
+            content.right - 24.0f, content.top + 1014.0f - scrollOffset};
+}
+
+float settingsProxyTestTop(const ShellState& state) {
+    return isCustomProxyMode(state.proxyMode) ? 1040.0f : 764.0f;
+}
+
+Rect settingsProxyTestButtonRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const float top = content.top + settingsProxyTestTop(state) - scrollOffset;
+    return {content.right - 184.0f, top + 21.0f, content.right - 24.0f, top + 65.0f};
+}
+
+float settingsContentHeight(const ShellState& state) {
+    return settingsProxyTestTop(state) - 8.0f;
+}
+
+bool anyProxyInputFocused(const ShellState& state) {
+    return state.proxyHostFocused || state.proxyPortFocused || state.proxyUserFocused || state.proxyPasswordFocused;
+}
+
+void commitProxyEditsIfDirty(ShellState& state) {
+    if (!state.proxyInputsDirty) return;
+    state.proxyInputsDirty = false;
+    state.requestProxySettingsChange = true;
+}
+
+void clearProxyInputFocus(ShellState& state, bool commitIfDirty = true) {
+    state.proxyHostFocused = false;
+    state.proxyPortFocused = false;
+    state.proxyUserFocused = false;
+    state.proxyPasswordFocused = false;
+    if (commitIfDirty) commitProxyEditsIfDirty(state);
 }
 
 Rect settingsEqualizerButtonRect(const Rect& content) {
@@ -722,6 +810,7 @@ void choosePaletteEntry(ShellState& state, const CommandPaletteEntry& entry) {
     }
     state.youtubeUrlFocused = false;
     state.autoEqSearchFocused = false;
+    clearProxyInputFocus(state, true);
     state.commandPaletteOpen = false;
     state.commandPaletteQuery.clear();
     state.commandPaletteSelection = 0;
@@ -987,6 +1076,10 @@ enum class FocusTargetKind {
     PlaylistRow,
     PlaylistTrackRow,
     DownloadAction,
+    ProxyHostInput,
+    ProxyPortInput,
+    ProxyUserInput,
+    ProxyPasswordInput,
     ThemePreset,
     ThemeFont,
     ThemeGrain,
@@ -1001,6 +1094,7 @@ struct FocusTarget {
     Rect bounds;
     FocusTargetKind kind = FocusTargetKind::Button;
     std::size_t index = 0;
+    bool scrollable = false;
 };
 
 Rect shellContentRect(const ShellState& state) {
@@ -1079,6 +1173,10 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             metrics.rowGap = kDownloadRowGap;
             metrics.itemCount = static_cast<int>(state.downloads.size());
             break;
+        case ScrollSurface::Settings:
+            metrics.viewport = {content.left, content.top + 132.0f, content.right, content.bottom};
+            metrics.contentHeight = settingsContentHeight(state);
+            break;
         case ScrollSurface::Count:
             return metrics;
     }
@@ -1146,6 +1244,7 @@ ScrollSurface scrollSurfaceForRoute(const ShellState& state, Route route) {
         case Route::Playlists:
             return state.selectedPlaylistId.empty() ? ScrollSurface::Playlists : ScrollSurface::PlaylistTracks;
         case Route::Downloads: return ScrollSurface::Downloads;
+        case Route::Settings: return ScrollSurface::Settings;
         default: return ScrollSurface::Count;
     }
 }
@@ -1272,20 +1371,38 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             }
             break;
         }
-        case Route::Settings:
+        case Route::Settings: {
+            const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::Settings)].offset;
             targets.push_back({settingsMiniPlayerButtonRect(content), FocusTargetKind::Button});
             targets.push_back({settingsSpotifyButtonRect(content), FocusTargetKind::Button});
             if (state.spotifyAccounts.size() > 1)
                 targets.push_back({settingsSpotifySwitchButtonRect(content), FocusTargetKind::Button});
             targets.push_back({settingsThemeButtonRect(content), FocusTargetKind::Button});
             targets.push_back({settingsEqualizerButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({settingsDownloadsDirectoryButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({settingsOutputDeviceButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({settingsVolumeSliderRect(content), FocusTargetKind::VolumeSlider});
-            targets.push_back({settingsExclusiveButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({settingsBitrateButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({settingsSponsorButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({settingsDownloadsDirectoryButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsOutputDeviceButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsVolumeSliderRect(content, scrollOffset), FocusTargetKind::VolumeSlider, 0, true});
+            targets.push_back({settingsExclusiveButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsBitrateButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsSponsorButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
+            for (std::size_t modeIndex = 0; modeIndex < kProxyModes.size(); ++modeIndex) {
+                targets.push_back({settingsProxyModeButtonRect(content, modeIndex, scrollOffset),
+                                   FocusTargetKind::Button, 0, true});
+            }
+            if (isCustomProxyMode(state.proxyMode)) {
+                targets.push_back({settingsProxyHostRect(content, scrollOffset), FocusTargetKind::ProxyHostInput, 0, true});
+                targets.push_back({settingsProxyPortRect(content, scrollOffset), FocusTargetKind::ProxyPortInput, 0, true});
+                targets.push_back({settingsProxyUserRect(content, scrollOffset), FocusTargetKind::ProxyUserInput, 0, true});
+                targets.push_back({settingsProxyPasswordRect(content, scrollOffset), FocusTargetKind::ProxyPasswordInput, 0, true});
+                if (state.proxyPasswordSaved || !state.proxyPassword.empty()) {
+                    targets.push_back({settingsProxyClearPasswordRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
+                }
+                targets.push_back({settingsProxyApplyButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
+                targets.push_back({settingsProxyBypassButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
+            }
+            targets.push_back({settingsProxyTestButtonRect(content, state, scrollOffset), FocusTargetKind::Button, 0, true});
             break;
+        }
         case Route::NowPlaying:
             if (state.playbackActive) {
                 targets.push_back({nowPlayingToggleRect(content), FocusTargetKind::Button});
@@ -1350,6 +1467,23 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
 }
 
 void revealFocusedScrollRow(ShellState& state, const FocusTarget& target) {
+    if (state.route == Route::Settings && target.scrollable) {
+        const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::Settings);
+        const auto& scroll = state.scrolls[scrollIndex(ScrollSurface::Settings)];
+        const float topInContent = target.bounds.top + scroll.offset - metrics.viewport.top;
+        const float height = target.bounds.height();
+        const float topAtTarget = metrics.viewport.top + topInContent - scroll.targetOffset;
+        const float bottomAtTarget = topAtTarget + height;
+        float targetOffset = scroll.targetOffset;
+        if (topAtTarget < metrics.viewport.top + 24.0f) targetOffset = topInContent - 24.0f;
+        else if (bottomAtTarget > metrics.viewport.bottom - 24.0f)
+            targetOffset = topInContent + height - metrics.viewport.height() + 24.0f;
+        if (targetOffset < 24.0f) targetOffset = 0.0f;
+        else if (metrics.maxOffset - targetOffset < 24.0f) targetOffset = metrics.maxOffset;
+        if (std::abs(targetOffset - scroll.targetOffset) > 0.5f)
+            setScrollTarget(state, ScrollSurface::Settings, targetOffset);
+        return;
+    }
     ScrollSurface surface = ScrollSurface::Count;
     switch (target.kind) {
         case FocusTargetKind::SearchResult: surface = ScrollSurface::Search; break;
@@ -1385,6 +1519,7 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
         state.autoEqSearchFocused = false;
         state.playlistNameFocused = false;
         state.playlistDescriptionFocused = false;
+        clearProxyInputFocus(state, true);
         return;
     }
     state.keyboardFocusActive = true;
@@ -1397,6 +1532,16 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
     state.autoEqSearchFocused = kind == FocusTargetKind::AutoEqSearchInput || kind == FocusTargetKind::AutoEqResult;
     state.playlistNameFocused = kind == FocusTargetKind::PlaylistNameInput;
     state.playlistDescriptionFocused = kind == FocusTargetKind::PlaylistDescriptionInput;
+    const bool isProxyInput = kind == FocusTargetKind::ProxyHostInput || kind == FocusTargetKind::ProxyPortInput ||
+                              kind == FocusTargetKind::ProxyUserInput || kind == FocusTargetKind::ProxyPasswordInput;
+    if (!isProxyInput) {
+        clearProxyInputFocus(state, true);
+    } else {
+        state.proxyHostFocused = kind == FocusTargetKind::ProxyHostInput;
+        state.proxyPortFocused = kind == FocusTargetKind::ProxyPortInput;
+        state.proxyUserFocused = kind == FocusTargetKind::ProxyUserInput;
+        state.proxyPasswordFocused = kind == FocusTargetKind::ProxyPasswordInput;
+    }
     if (kind != FocusTargetKind::NowPlayingSeek && kind != FocusTargetKind::PlayerSeek) {
         state.seekFocused = false;
         state.seekFocusedInPlayerBar = false;
@@ -2085,6 +2230,11 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
 void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Settings", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect miniPlayerButton = settingsMiniPlayerButtonRect(content);
+    r.fillRect(miniPlayerButton, s.theme.bgRaised, 8.0f);
+    r.drawText(L"Mini player", {miniPlayerButton.left + 4.0f, miniPlayerButton.top + 12.0f,
+                                    miniPlayerButton.right - 4.0f, miniPlayerButton.bottom - 8.0f},
+               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
     const Rect spotifyButton = settingsSpotifyButtonRect(content);
     const bool spotifyBusy = s.spotifyLoginBusy || s.spotifySwitchBusy;
     r.fillRect(spotifyButton, spotifyBusy ? s.theme.accent : s.theme.bgRaised, 8.0f);
@@ -2127,7 +2277,12 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
         r.drawText(spotifyStatus, {content.left, content.top + 108.0f, content.right, content.top + 130.0f}, 11.0f,
                    s.spotifyLoginError.empty() ? s.theme.accent : ot::gfx::Color{0.85f, 0.28f, 0.28f, 1.0f});
 
-    const Rect bitrateRow{content.left, content.top + 132.0f, content.right, content.top + 218.0f};
+    const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Settings);
+    const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::Settings)].offset;
+    r.pushClip(metrics.viewport);
+
+    const Rect bitrateRow{content.left, content.top + 132.0f - scrollOffset,
+                          content.right, content.top + 218.0f - scrollOffset};
     r.fillRect(bitrateRow, s.theme.bgRaised, 10.0f);
     r.strokeRect(bitrateRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
     r.drawText(L"MP3 output quality", {bitrateRow.left + 18.0f, bitrateRow.top + 15.0f,
@@ -2136,7 +2291,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     r.drawText(L"Applies to the next download", {bitrateRow.left + 18.0f, bitrateRow.top + 44.0f,
                                                      bitrateRow.right - 254.0f, bitrateRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
-    const Rect bitrate = settingsBitrateButtonRect(content);
+    const Rect bitrate = settingsBitrateButtonRect(content, scrollOffset);
     r.fillRect(bitrate, s.theme.bgElevated, 8.0f);
     const std::wstring bitrateLabel = s.downloadMp3Kbps > 0
                                           ? std::to_wstring(s.downloadMp3Kbps) + L" kbps"
@@ -2144,7 +2299,8 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     r.drawText(bitrateLabel, {bitrate.left + 6.0f, bitrate.top + 13.0f, bitrate.right - 6.0f,
                                   bitrate.bottom - 8.0f}, 12.0f, s.theme.fgSecondary, TextAlign::Center, true);
 
-    const Rect sponsorRow{content.left, content.top + 224.0f, content.right, content.top + 310.0f};
+    const Rect sponsorRow{content.left, content.top + 224.0f - scrollOffset,
+                          content.right, content.top + 310.0f - scrollOffset};
     r.fillRect(sponsorRow, s.theme.bgRaised, 10.0f);
     r.strokeRect(sponsorRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
     r.drawText(L"Skip SponsorBlock segments", {sponsorRow.left + 18.0f, sponsorRow.top + 15.0f,
@@ -2153,18 +2309,19 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     r.drawText(L"Remove marked segments from MP3 output", {sponsorRow.left + 18.0f, sponsorRow.top + 44.0f,
                                                              sponsorRow.right - 254.0f, sponsorRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
-    const Rect sponsor = settingsSponsorButtonRect(content);
+    const Rect sponsor = settingsSponsorButtonRect(content, scrollOffset);
     r.fillRect(sponsor, s.sponsorBlockEnabled ? s.theme.accent : s.theme.bgElevated, 8.0f);
     r.drawText(s.sponsorBlockEnabled ? L"On" : L"Off", {sponsor.left + 6.0f, sponsor.top + 13.0f,
                                                             sponsor.right - 6.0f, sponsor.bottom - 8.0f}, 12.0f,
                s.sponsorBlockEnabled ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
-    const Rect downloadsFolderRow{content.left, content.top + 314.0f, content.right, content.top + 356.0f};
+    const Rect downloadsFolderRow{content.left, content.top + 314.0f - scrollOffset,
+                                  content.right, content.top + 356.0f - scrollOffset};
     r.fillRect(downloadsFolderRow, s.theme.bgRaised, 10.0f);
     r.strokeRect(downloadsFolderRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
     r.drawText(L"Download folder", {downloadsFolderRow.left + 18.0f, downloadsFolderRow.top + 10.0f,
                                          downloadsFolderRow.right - 446.0f, downloadsFolderRow.bottom - 8.0f},
                13.0f, s.theme.fgPrimary, TextAlign::Left, true);
-    const Rect downloadsFolder = settingsDownloadsDirectoryButtonRect(content);
+    const Rect downloadsFolder = settingsDownloadsDirectoryButtonRect(content, scrollOffset);
     r.fillRect(downloadsFolder, s.theme.bgElevated, 8.0f);
     std::wstring folderLabel = s.downloadsDirectory;
     constexpr std::size_t kMaxFolderLabel = 46;
@@ -2174,12 +2331,8 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                {downloadsFolder.left + 10.0f, downloadsFolder.top + 11.0f,
                 downloadsFolder.right - 10.0f, downloadsFolder.bottom - 7.0f},
                11.5f, s.theme.fgSecondary, TextAlign::Center, true);
-    const Rect miniPlayerButton = settingsMiniPlayerButtonRect(content);
-    r.fillRect(miniPlayerButton, s.theme.bgRaised, 8.0f);
-    r.drawText(L"Mini player", {miniPlayerButton.left + 4.0f, miniPlayerButton.top + 12.0f,
-                                    miniPlayerButton.right - 4.0f, miniPlayerButton.bottom - 8.0f},
-               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
-    const Rect outputRow{content.left, content.top + 360.0f, content.right, content.top + 446.0f};
+    const Rect outputRow{content.left, content.top + 360.0f - scrollOffset,
+                         content.right, content.top + 446.0f - scrollOffset};
     r.fillRect(outputRow, s.theme.bgRaised, 10.0f);
     r.strokeRect(outputRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
     r.drawText(L"Output device", {outputRow.left + 18.0f, outputRow.top + 16.0f,
@@ -2188,13 +2341,14 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     r.drawText(L"Used the next time playback starts", {outputRow.left + 18.0f, outputRow.top + 45.0f,
                                                             outputRow.right - 360.0f, outputRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
-    const Rect outputButton = settingsOutputDeviceButtonRect(content);
+    const Rect outputButton = settingsOutputDeviceButtonRect(content, scrollOffset);
     r.fillRect(outputButton, s.theme.bgElevated, 8.0f);
     r.drawText(selectedOutputDeviceName(s), {outputButton.left + 8.0f, outputButton.top + 12.0f,
                                                 outputButton.right - 8.0f, outputButton.bottom - 8.0f}, 12.0f,
                s.theme.fgSecondary, TextAlign::Center, true);
 
-    const Rect volumeRow{content.left, content.top + 450.0f, content.right, content.top + 536.0f};
+    const Rect volumeRow{content.left, content.top + 450.0f - scrollOffset,
+                         content.right, content.top + 536.0f - scrollOffset};
     r.fillRect(volumeRow, s.theme.bgRaised, 10.0f);
     r.strokeRect(volumeRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
     r.drawText(L"Playback volume", {volumeRow.left + 18.0f, volumeRow.top + 16.0f,
@@ -2203,13 +2357,14 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     r.drawText(std::to_wstring(s.volumePercent) + L"%", {volumeRow.left + 18.0f, volumeRow.top + 45.0f,
                                                              volumeRow.left + 172.0f, volumeRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
-    const Rect volume = settingsVolumeSliderRect(content);
+    const Rect volume = settingsVolumeSliderRect(content, scrollOffset);
     r.fillRect(volume, s.theme.hairlineDefault, 3.0f);
     const float volumeFraction = std::clamp(static_cast<float>(s.volumePercent) / 100.0f, 0.0f, 1.0f);
     r.fillRect({volume.left, volume.top, volume.left + volume.width() * volumeFraction, volume.bottom}, s.theme.accent,
                3.0f);
 
-    const Rect exclusiveRow{content.left, content.top + 540.0f, content.right, content.top + 626.0f};
+    const Rect exclusiveRow{content.left, content.top + 540.0f - scrollOffset,
+                            content.right, content.top + 626.0f - scrollOffset};
     r.fillRect(exclusiveRow, s.theme.bgRaised, 10.0f);
     r.strokeRect(exclusiveRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
     r.drawText(L"WASAPI exclusive mode", {exclusiveRow.left + 18.0f, exclusiveRow.top + 16.0f,
@@ -2218,13 +2373,143 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     r.drawText(L"Used the next time playback starts", {exclusiveRow.left + 18.0f, exclusiveRow.top + 45.0f,
                                                             exclusiveRow.right - 220.0f, exclusiveRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
-    const Rect exclusive = settingsExclusiveButtonRect(content);
+    const Rect exclusive = settingsExclusiveButtonRect(content, scrollOffset);
     r.fillRect(exclusive, s.exclusiveAudio ? s.theme.accent : s.theme.bgElevated, 8.0f);
     r.drawText(s.exclusiveAudio ? L"On" : L"Off", {exclusive.left + 6.0f, exclusive.top + 13.0f,
                                                        exclusive.right - 6.0f, exclusive.bottom - 8.0f}, 12.0f,
                s.exclusiveAudio ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
-    r.drawText(L"Settings are saved automatically.", {content.left, content.top + 630.0f, content.right,
-                                                           content.top + 652.0f}, 11.0f, s.theme.fgTertiary);
+
+    r.drawText(L"NETWORK & PROXY", {content.left, content.top + 640.0f - scrollOffset,
+                                    content.right - 24.0f, content.top + 664.0f - scrollOffset},
+               11.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+
+    const Rect proxyModeRow{content.left, content.top + 672.0f - scrollOffset,
+                            content.right, content.top + 758.0f - scrollOffset};
+    r.fillRect(proxyModeRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(proxyModeRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"Connect via", {proxyModeRow.left + 18.0f, proxyModeRow.top + 15.0f,
+                                proxyModeRow.right - 386.0f, proxyModeRow.top + 39.0f}, 14.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"System uses Windows proxy. Off connects directly.",
+               {proxyModeRow.left + 18.0f, proxyModeRow.top + 44.0f,
+                proxyModeRow.right - 386.0f, proxyModeRow.bottom - 12.0f},
+               11.5f, s.theme.fgTertiary);
+    const std::string_view activeProxyMode =
+        (s.proxyMode == "off" || s.proxyMode == "http" || s.proxyMode == "socks5")
+            ? std::string_view(s.proxyMode)
+            : std::string_view("system");
+    for (std::size_t modeIndex = 0; modeIndex < kProxyModes.size(); ++modeIndex) {
+        const Rect button = settingsProxyModeButtonRect(content, modeIndex, scrollOffset);
+        const bool selected = activeProxyMode == kProxyModes[modeIndex].first;
+        r.fillRect(button, selected ? s.theme.accent : s.theme.bgElevated, 8.0f);
+        r.drawText(kProxyModes[modeIndex].second,
+                   {button.left + 4.0f, button.top + 13.0f, button.right - 4.0f, button.bottom - 8.0f}, 11.5f,
+                   selected ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    }
+
+    const auto paintProxyTextBox = [&](const Rect& box, bool focused, const std::wstring& value,
+                                       const std::wstring& placeholder) {
+        r.fillRect(box, s.theme.bgElevated, 8.0f);
+        r.strokeRect(box, focused ? s.theme.accent : s.theme.hairlineDefault, focused ? 1.5f : 1.0f, 8.0f);
+        r.pushClip({box.left + 8.0f, box.top + 4.0f, box.right - 8.0f, box.bottom - 4.0f});
+        r.drawText(value.empty() ? placeholder : value,
+                   {box.left + 12.0f, box.top + 13.0f, box.right - 12.0f, box.bottom - 8.0f}, 12.0f,
+                   value.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+        r.popClip();
+    };
+
+    if (isCustomProxyMode(activeProxyMode)) {
+        const Rect serverRow{content.left, content.top + 764.0f - scrollOffset,
+                             content.right, content.top + 850.0f - scrollOffset};
+        r.fillRect(serverRow, s.theme.bgRaised, 10.0f);
+        r.strokeRect(serverRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+        r.drawText(L"Proxy server", {serverRow.left + 18.0f, serverRow.top + 15.0f,
+                                     serverRow.right - 434.0f, serverRow.top + 39.0f}, 14.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"Hostname or IP address and port (1-65535)",
+                   {serverRow.left + 18.0f, serverRow.top + 44.0f,
+                    serverRow.right - 434.0f, serverRow.bottom - 12.0f},
+                   11.5f, s.theme.fgTertiary);
+        paintProxyTextBox(settingsProxyHostRect(content, scrollOffset), s.proxyHostFocused, s.proxyHost, L"127.0.0.1");
+        paintProxyTextBox(settingsProxyPortRect(content, scrollOffset), s.proxyPortFocused, s.proxyPort, L"7890");
+
+        const Rect credsRow{content.left, content.top + 856.0f - scrollOffset,
+                            content.right, content.top + 942.0f - scrollOffset};
+        r.fillRect(credsRow, s.theme.bgRaised, 10.0f);
+        r.strokeRect(credsRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+        r.drawText(L"Proxy credentials", {credsRow.left + 18.0f, credsRow.top + 15.0f,
+                                          credsRow.right - 514.0f, credsRow.top + 39.0f}, 14.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"Password is stored encrypted with DPAPI",
+                   {credsRow.left + 18.0f, credsRow.top + 44.0f,
+                    credsRow.right - 514.0f, credsRow.bottom - 12.0f},
+                   11.5f, s.theme.fgTertiary);
+        paintProxyTextBox(settingsProxyUserRect(content, scrollOffset), s.proxyUserFocused, s.proxyUser,
+                          L"Username (optional)");
+        const std::wstring maskedPassword(s.proxyPassword.size(), L'\u2022');
+        paintProxyTextBox(settingsProxyPasswordRect(content, scrollOffset), s.proxyPasswordFocused, maskedPassword,
+                          s.proxyPasswordSaved ? L"\u2022\u2022\u2022\u2022\u2022\u2022 (saved)"
+                                               : L"Password (optional)");
+        const Rect clearPassword = settingsProxyClearPasswordRect(content, scrollOffset);
+        const bool canClearPassword = s.proxyPasswordSaved || !s.proxyPassword.empty();
+        r.fillRect(clearPassword, canClearPassword ? s.theme.bgElevated : s.theme.bgBase, 8.0f);
+        r.drawText(L"Clear", {clearPassword.left + 4.0f, clearPassword.top + 13.0f,
+                              clearPassword.right - 4.0f, clearPassword.bottom - 8.0f},
+                   11.5f, canClearPassword ? s.theme.fgSecondary : s.theme.fgTertiary, TextAlign::Center, true);
+
+        const Rect bypassRow{content.left, content.top + 948.0f - scrollOffset,
+                             content.right, content.top + 1034.0f - scrollOffset};
+        r.fillRect(bypassRow, s.theme.bgRaised, 10.0f);
+        r.strokeRect(bypassRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+        r.drawText(L"Bypass proxy for local addresses", {bypassRow.left + 18.0f, bypassRow.top + 15.0f,
+                                                         bypassRow.right - 232.0f, bypassRow.top + 39.0f}, 14.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"Connect directly to localhost and intranet names",
+                   {bypassRow.left + 18.0f, bypassRow.top + 44.0f,
+                    bypassRow.right - 232.0f, bypassRow.bottom - 12.0f},
+                   11.5f, s.theme.fgTertiary);
+        const Rect apply = settingsProxyApplyButtonRect(content, scrollOffset);
+        r.fillRect(apply, s.proxyInputsDirty ? s.theme.accent : s.theme.bgElevated, 8.0f);
+        r.drawText(L"Apply", {apply.left + 4.0f, apply.top + 13.0f, apply.right - 4.0f, apply.bottom - 8.0f},
+                   11.5f, s.proxyInputsDirty ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+        const Rect bypass = settingsProxyBypassButtonRect(content, scrollOffset);
+        r.fillRect(bypass, s.proxyBypassLocal ? s.theme.accent : s.theme.bgElevated, 8.0f);
+        r.drawText(s.proxyBypassLocal ? L"On" : L"Off",
+                   {bypass.left + 4.0f, bypass.top + 13.0f, bypass.right - 4.0f, bypass.bottom - 8.0f}, 11.5f,
+                   s.proxyBypassLocal ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    }
+
+    const float testTop = settingsProxyTestTop(s);
+    const Rect testRow{content.left, content.top + testTop - scrollOffset,
+                       content.right, content.top + testTop + 86.0f - scrollOffset};
+    r.fillRect(testRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(testRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"Connection test", {testRow.left + 18.0f, testRow.top + 15.0f,
+                                    testRow.right - 200.0f, testRow.top + 39.0f}, 14.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    const std::wstring testDetail = !s.proxyError.empty() ? s.proxyError
+                                    : (!s.proxyTestStatus.empty() ? s.proxyTestStatus
+                                                                  : L"Sends a request to YouTube with this setting.");
+    const Color testDetailColor = !s.proxyError.empty() ? kErrorColor
+                                  : (!s.proxyTestStatus.empty()
+                                         ? (s.proxyTestBusy ? s.theme.fgSecondary
+                                                            : (s.proxyTestOk ? s.theme.accent : kErrorColor))
+                                         : s.theme.fgTertiary);
+    r.drawText(testDetail, {testRow.left + 18.0f, testRow.top + 44.0f,
+                            testRow.right - 200.0f, testRow.bottom - 12.0f},
+               11.5f, testDetailColor);
+    const Rect testBtn = settingsProxyTestButtonRect(content, s, scrollOffset);
+    r.fillRect(testBtn, s.proxyTestBusy ? s.theme.accent : s.theme.bgElevated, 8.0f);
+    r.drawText(s.proxyTestBusy ? L"Testing..." : L"Test connection",
+               {testBtn.left + 6.0f, testBtn.top + 13.0f, testBtn.right - 6.0f, testBtn.bottom - 8.0f}, 11.5f,
+               s.proxyTestBusy ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+
+    r.drawText(L"Settings are saved automatically.",
+               {content.left, content.top + testTop + 94.0f - scrollOffset,
+                content.right, content.top + testTop + 116.0f - scrollOffset},
+               11.0f, s.theme.fgTertiary);
+    r.popClip();
+    paintScrollBar(r, s, ScrollSurface::Settings);
 }
 
 void paintThemeStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -2655,7 +2940,9 @@ void paintKeyboardFocusRing(ot::gfx::Renderer& r, const ShellState& s) {
         case FocusTargetKind::LibraryTrack: surface = ScrollSurface::Library; break;
         case FocusTargetKind::LikedTrack: surface = ScrollSurface::LikedSongs; break;
         case FocusTargetKind::DownloadAction: surface = ScrollSurface::Downloads; break;
-        default: break;
+        default:
+            if (s.route == Route::Settings && target.scrollable) surface = ScrollSurface::Settings;
+            break;
     }
     if (surface != ScrollSurface::Count) r.pushClip(scrollMetrics(s, surface).viewport);
     const Rect bounds = target.bounds;
@@ -2795,6 +3082,28 @@ void storeLibraryPreferences(nlohmann::json& viewMap, nlohmann::json& sortMap,
         case LibrarySortMode::Artist: sortMap[kNativeHistoryKey] = "artist-az"; break;
         default: sortMap[kNativeHistoryKey] = "recent"; break;
     }
+}
+
+std::optional<int> parseProxyPort(std::wstring_view text) {
+    while (!text.empty() && (text.front() == L' ' || text.front() == L'\t')) text.remove_prefix(1);
+    while (!text.empty() && (text.back() == L' ' || text.back() == L'\t')) text.remove_suffix(1);
+    if (text.empty()) return 0;
+    if (text.size() > 5) return std::nullopt;
+    int port = 0;
+    for (wchar_t ch : text) {
+        if (ch < L'0' || ch > L'9') return std::nullopt;
+        port = port * 10 + (ch - L'0');
+    }
+    if (port <= 0 || port > 65535) return std::nullopt;
+    return port;
+}
+
+bool scrollSettingsToCard(ShellState& state, std::string_view card) {
+    if (card != "proxy" && card != "connections") return false;
+    state.route = Route::Settings;
+    const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::Settings);
+    setScrollOffset(state, ScrollSurface::Settings, metrics.maxOffset);
+    return true;
 }
 
 Route routeFromName(std::string_view name, bool* recognized) {
@@ -3274,6 +3583,17 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     state.lyricsTextFocused = true;
                     return true;
                 } else if (input.key == ShellKey::Enter &&
+                           (target.kind == FocusTargetKind::ProxyHostInput ||
+                            target.kind == FocusTargetKind::ProxyPortInput ||
+                            target.kind == FocusTargetKind::ProxyUserInput ||
+                            target.kind == FocusTargetKind::ProxyPasswordInput)) {
+                    clearProxyInputFocus(state, false);
+                    state.proxyInputsDirty = false;
+                    state.requestProxySettingsChange = true;
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    return true;
+                } else if (input.key == ShellKey::Enter &&
                            (target.kind == FocusTargetKind::Button || target.kind == FocusTargetKind::SearchResult ||
                             target.kind == FocusTargetKind::DownloadAction || target.kind == FocusTargetKind::LikedTrack ||
                             target.kind == FocusTargetKind::LibraryTrack ||
@@ -3284,9 +3604,22 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                             target.kind == FocusTargetKind::ThemeReduceMotion)) {
                     state.keyboardFocusActive = false;
                     state.keyboardFocusIndex = -1;
+                    Rect clickTarget = target.bounds;
+                    if (state.route == Route::Settings && target.scrollable) {
+                        const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::Settings);
+                        const float centerY = (clickTarget.top + clickTarget.bottom) * 0.5f;
+                        if (centerY < metrics.viewport.top || centerY > metrics.viewport.bottom) {
+                            const float oldOffset = state.scrolls[scrollIndex(ScrollSurface::Settings)].offset;
+                            const float targetOffset = state.scrolls[scrollIndex(ScrollSurface::Settings)].targetOffset;
+                            setScrollOffset(state, ScrollSurface::Settings, targetOffset);
+                            const float delta = state.scrolls[scrollIndex(ScrollSurface::Settings)].offset - oldOffset;
+                            clickTarget.top -= delta;
+                            clickTarget.bottom -= delta;
+                        }
+                    }
                     return handleInput(state, {ShellInputKind::PointerUp,
-                                               (target.bounds.left + target.bounds.right) * 0.5f,
-                                               (target.bounds.top + target.bounds.bottom) * 0.5f});
+                                               (clickTarget.left + clickTarget.right) * 0.5f,
+                                               (clickTarget.top + clickTarget.bottom) * 0.5f});
                 }
             }
         }
@@ -3311,6 +3644,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.keyboardFocusIndex = -1;
                 state.searchFocused = false;
                 state.youtubeUrlFocused = false;
+                clearProxyInputFocus(state, true);
                 state.seekFocused = false;
                 state.seekFocusedInPlayerBar = false;
                 state.searchResults.clear();
@@ -3318,6 +3652,12 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.searchInProgress = false;
                 return true;
             case ShellKey::Enter:
+                if (state.route == Route::Settings && anyProxyInputFocused(state)) {
+                    clearProxyInputFocus(state, false);
+                    state.proxyInputsDirty = false;
+                    state.requestProxySettingsChange = true;
+                    return true;
+                }
                 if (state.route == Route::Equalizer && state.autoEqSearchFocused) {
                     if (!state.autoEqResults.empty()) {
                         const int selected = std::clamp(state.autoEqSelection, 0,
@@ -3343,6 +3683,12 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 }
                 return false;
             case ShellKey::Escape:
+                if (state.route == Route::Settings && anyProxyInputFocused(state)) {
+                    clearProxyInputFocus(state, true);
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    return true;
+                }
                 if (state.route == Route::Equalizer && state.autoEqSearchFocused) {
                     state.autoEqSearchFocused = false;
                     state.keyboardFocusActive = false;
@@ -3504,6 +3850,40 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.requestAutoEqSearch = true;
             return true;
         }
+        if (state.route == Route::Settings && anyProxyInputFocused(state)) {
+            if (state.proxyPortFocused) {
+                if (input.character == L'\b') {
+                    if (!state.proxyPort.empty()) state.proxyPort.pop_back();
+                    state.proxyInputsDirty = true;
+                    state.proxyError.clear();
+                    return true;
+                }
+                if (input.character >= L'0' && input.character <= L'9' && state.proxyPort.size() < 5) {
+                    state.proxyPort.push_back(input.character);
+                    state.proxyInputsDirty = true;
+                    state.proxyError.clear();
+                    return true;
+                }
+                return false;
+            }
+            std::wstring* target = state.proxyHostFocused ? &state.proxyHost
+                                   : state.proxyUserFocused ? &state.proxyUser
+                                                            : &state.proxyPassword;
+            const std::size_t limit = state.proxyUserFocused ? 128u : 256u;
+            if (input.character == L'\b') {
+                if (!target->empty()) target->pop_back();
+                state.proxyInputsDirty = true;
+                state.proxyError.clear();
+                return true;
+            }
+            if (input.character >= L' ' && input.character != 0x7f && target->size() < limit) {
+                target->push_back(input.character);
+                state.proxyInputsDirty = true;
+                state.proxyError.clear();
+                return true;
+            }
+            return false;
+        }
         if (!state.searchFocused && !state.youtubeUrlFocused) return false;
         if (input.character == L'\b') {
             if (state.searchFocused && !state.query.empty()) {
@@ -3554,9 +3934,9 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         if (!metrics.scrollable() || !metrics.viewport.contains(input.x, input.y) || input.wheelDelta == 0)
             return false;
         const float notches = static_cast<float>(input.wheelDelta) / 120.0f;
-        const float stride = metrics.rowHeight + metrics.rowGap;
+        const float stride = metrics.rowHeight > 0.0f ? (metrics.rowHeight + metrics.rowGap) * 3.0f : 144.0f;
         auto& scroll = state.scrolls[scrollIndex(surface)];
-        setScrollTarget(state, surface, scroll.targetOffset - notches * stride * 3.0f);
+        setScrollTarget(state, surface, scroll.targetOffset - notches * stride);
         return true;
     }
 
@@ -3710,6 +4090,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.youtubeUrlFocused = false;
         state.lyricsTextFocused = false;
         state.autoEqSearchFocused = false;
+        clearProxyInputFocus(state, true);
         return true;
     }
 
@@ -4032,14 +4413,17 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
     if (state.route == Route::Settings) {
         if (settingsMiniPlayerButtonRect(content).contains(input.x, input.y)) {
+            clearProxyInputFocus(state, true);
             state.requestMiniPlayer = true;
             return true;
         }
         if (settingsSpotifyButtonRect(content).contains(input.x, input.y)) {
+            clearProxyInputFocus(state, true);
             if (!state.spotifyLoginBusy && !state.spotifySwitchBusy) state.requestSpotifyLogin = true;
             return true;
         }
         if (settingsSpotifySwitchButtonRect(content).contains(input.x, input.y)) {
+            clearProxyInputFocus(state, true);
             if (!state.spotifyLoginBusy && !state.spotifySwitchBusy && state.spotifyAccounts.size() > 1) {
                 const auto active = std::find_if(state.spotifyAccounts.begin(), state.spotifyAccounts.end(),
                                                  [&](const auto& account) {
@@ -4054,66 +4438,143 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             return true;
         }
         if (settingsThemeButtonRect(content).contains(input.x, input.y)) {
+            clearProxyInputFocus(state, true);
             state.themeMode = (std::clamp(state.themeMode, 0, 2) + 1) % 3;
             state.requestThemeChange = true;
             return true;
         }
         if (settingsEqualizerButtonRect(content).contains(input.x, input.y)) {
+            clearProxyInputFocus(state, true);
             state.route = Route::Equalizer;
             return true;
         }
-        if (settingsDownloadsDirectoryButtonRect(content).contains(input.x, input.y)) {
-            state.requestChooseDownloadsDirectory = true;
-            return true;
-        }
-        if (settingsOutputDeviceButtonRect(content).contains(input.x, input.y)) {
-            const std::size_t optionCount = state.audioOutputDevices.size() + 1;
-            const auto current = std::find_if(state.audioOutputDevices.begin(), state.audioOutputDevices.end(),
-                                               [&](const auto& device) { return device.id == state.outputDeviceId; });
-            const std::size_t currentIndex = state.outputDeviceId.empty()
-                                                 ? 0
-                                                 : current == state.audioOutputDevices.end()
-                                                       ? optionCount
-                                                       : static_cast<std::size_t>(current - state.audioOutputDevices.begin()) + 1;
-            const std::size_t nextIndex = currentIndex >= optionCount ? 0 : (currentIndex + 1) % optionCount;
-            if (nextIndex == 0) {
-                state.outputDeviceId.clear();
-                state.outputDeviceName.clear();
-            } else {
-                const auto& device = state.audioOutputDevices[nextIndex - 1];
-                state.outputDeviceId = device.id;
-                state.outputDeviceName = device.name;
+
+        const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::Settings);
+        const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::Settings)].offset;
+        if (metrics.viewport.contains(input.x, input.y)) {
+            if (isCustomProxyMode(state.proxyMode)) {
+                if (settingsProxyHostRect(content, scrollOffset).contains(input.x, input.y)) {
+                    clearProxyInputFocus(state, false);
+                    state.proxyHostFocused = true;
+                    return true;
+                }
+                if (settingsProxyPortRect(content, scrollOffset).contains(input.x, input.y)) {
+                    clearProxyInputFocus(state, false);
+                    state.proxyPortFocused = true;
+                    return true;
+                }
+                if (settingsProxyUserRect(content, scrollOffset).contains(input.x, input.y)) {
+                    clearProxyInputFocus(state, false);
+                    state.proxyUserFocused = true;
+                    return true;
+                }
+                if (settingsProxyPasswordRect(content, scrollOffset).contains(input.x, input.y)) {
+                    clearProxyInputFocus(state, false);
+                    state.proxyPasswordFocused = true;
+                    return true;
+                }
+                if (settingsProxyClearPasswordRect(content, scrollOffset).contains(input.x, input.y)) {
+                    clearProxyInputFocus(state, false);
+                    if (state.proxyPasswordSaved || !state.proxyPassword.empty()) {
+                        state.proxyPassword.clear();
+                        state.proxyError.clear();
+                        state.requestClearProxyPassword = true;
+                    }
+                    return true;
+                }
+                if (settingsProxyApplyButtonRect(content, scrollOffset).contains(input.x, input.y)) {
+                    clearProxyInputFocus(state, false);
+                    state.proxyInputsDirty = false;
+                    state.requestProxySettingsChange = true;
+                    return true;
+                }
+                if (settingsProxyBypassButtonRect(content, scrollOffset).contains(input.x, input.y)) {
+                    clearProxyInputFocus(state, false);
+                    state.proxyBypassLocal = !state.proxyBypassLocal;
+                    state.proxyInputsDirty = false;
+                    state.requestProxySettingsChange = true;
+                    return true;
+                }
             }
-            state.requestAudioSettingsChange = true;
-            return true;
+            for (std::size_t modeIndex = 0; modeIndex < kProxyModes.size(); ++modeIndex) {
+                if (!settingsProxyModeButtonRect(content, modeIndex, scrollOffset).contains(input.x, input.y)) continue;
+                clearProxyInputFocus(state, false);
+                state.proxyMode = std::string(kProxyModes[modeIndex].first);
+                state.proxyInputsDirty = false;
+                state.proxyError.clear();
+                state.requestProxySettingsChange = true;
+                setScrollOffset(state, ScrollSurface::Settings,
+                                state.scrolls[scrollIndex(ScrollSurface::Settings)].offset);
+                return true;
+            }
+            if (settingsProxyTestButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                if (!state.proxyTestBusy) state.requestTestProxyConnection = true;
+                return true;
+            }
+            if (settingsDownloadsDirectoryButtonRect(content, scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.requestChooseDownloadsDirectory = true;
+                return true;
+            }
+            if (settingsOutputDeviceButtonRect(content, scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                const std::size_t optionCount = state.audioOutputDevices.size() + 1;
+                const auto current = std::find_if(state.audioOutputDevices.begin(), state.audioOutputDevices.end(),
+                                                   [&](const auto& device) { return device.id == state.outputDeviceId; });
+                const std::size_t currentIndex = state.outputDeviceId.empty()
+                                                     ? 0
+                                                     : current == state.audioOutputDevices.end()
+                                                           ? optionCount
+                                                           : static_cast<std::size_t>(current - state.audioOutputDevices.begin()) + 1;
+                const std::size_t nextIndex = currentIndex >= optionCount ? 0 : (currentIndex + 1) % optionCount;
+                if (nextIndex == 0) {
+                    state.outputDeviceId.clear();
+                    state.outputDeviceName.clear();
+                } else {
+                    const auto& device = state.audioOutputDevices[nextIndex - 1];
+                    state.outputDeviceId = device.id;
+                    state.outputDeviceName = device.name;
+                }
+                state.requestAudioSettingsChange = true;
+                return true;
+            }
+            const Rect volume = settingsVolumeSliderRect(content, scrollOffset);
+            if (volume.contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.volumePercent = std::clamp(static_cast<int>(std::lround(
+                                                       ((input.x - volume.left) / volume.width()) * 100.0f)),
+                                                   0, 100);
+                state.requestAudioSettingsChange = true;
+                return true;
+            }
+            if (settingsExclusiveButtonRect(content, scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.exclusiveAudio = !state.exclusiveAudio;
+                state.requestAudioSettingsChange = true;
+                return true;
+            }
+            if (settingsBitrateButtonRect(content, scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                static constexpr int kBitrates[] = {320, 256, 192, 128, 0};
+                const auto current = std::find(std::begin(kBitrates), std::end(kBitrates), state.downloadMp3Kbps);
+                const std::size_t next = current == std::end(kBitrates)
+                                             ? 0
+                                             : (static_cast<std::size_t>(current - std::begin(kBitrates)) + 1) %
+                                                   std::size(kBitrates);
+                state.downloadMp3Kbps = kBitrates[next];
+                state.requestDownloadSettingsChange = true;
+                return true;
+            }
+            if (settingsSponsorButtonRect(content, scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.sponsorBlockEnabled = !state.sponsorBlockEnabled;
+                state.requestDownloadSettingsChange = true;
+                return true;
+            }
         }
-        const Rect volume = settingsVolumeSliderRect(content);
-        if (volume.contains(input.x, input.y)) {
-            state.volumePercent = std::clamp(static_cast<int>(std::lround(
-                                                   ((input.x - volume.left) / volume.width()) * 100.0f)),
-                                               0, 100);
-            state.requestAudioSettingsChange = true;
-            return true;
-        }
-        if (settingsExclusiveButtonRect(content).contains(input.x, input.y)) {
-            state.exclusiveAudio = !state.exclusiveAudio;
-            state.requestAudioSettingsChange = true;
-            return true;
-        }
-        if (settingsBitrateButtonRect(content).contains(input.x, input.y)) {
-            static constexpr int kBitrates[] = {320, 256, 192, 128, 0};
-            const auto current = std::find(std::begin(kBitrates), std::end(kBitrates), state.downloadMp3Kbps);
-            const std::size_t next = current == std::end(kBitrates)
-                                         ? 0
-                                         : (static_cast<std::size_t>(current - std::begin(kBitrates)) + 1) %
-                                               std::size(kBitrates);
-            state.downloadMp3Kbps = kBitrates[next];
-            state.requestDownloadSettingsChange = true;
-            return true;
-        }
-        if (settingsSponsorButtonRect(content).contains(input.x, input.y)) {
-            state.sponsorBlockEnabled = !state.sponsorBlockEnabled;
-            state.requestDownloadSettingsChange = true;
+        if (anyProxyInputFocused(state)) {
+            clearProxyInputFocus(state, true);
             return true;
         }
     }

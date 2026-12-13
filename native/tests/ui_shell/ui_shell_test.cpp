@@ -728,6 +728,118 @@ void testPlaybackOutputSettingsControls() {
     EXPECT(state.requestAudioSettingsChange);
 }
 
+void testProxySettingsEditorAndScrolling() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::Wheel, 700.0f, 400.0f, 0, ot::ui::ShellKey::Other, false, -240}));
+    EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].targetOffset > 0.0f);
+    for (int frame = 0; frame < 60; ++frame) ot::ui::advanceScrollAnimations(state, 1.0f / 60.0f);
+    EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset > 0.0f);
+
+    EXPECT(ot::ui::scrollSettingsToCard(state, "proxy"));
+    EXPECT_EQ(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset, 234.0f);
+
+    // Click HTTP mode segment at scrolled offset 234 (content.top=42, button top=693, height=44).
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1095.0f, 523.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.proxyMode, std::string("http"));
+    EXPECT(state.requestProxySettingsChange);
+    state.requestProxySettingsChange = false;
+
+    EXPECT(ot::ui::scrollSettingsToCard(state, "connections"));
+    EXPECT_EQ(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset, 510.0f);
+
+    // Host, numeric Port, Username, Password.
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 900.0f, 339.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.proxyHostFocused);
+    for (wchar_t ch : std::wstring_view(L"proxy.example.com"))
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.proxyHost, std::wstring(L"proxy.example.com"));
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1160.0f, 339.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.proxyPortFocused);
+    EXPECT(!state.proxyHostFocused);
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'8', ot::ui::ShellKey::Other}));
+    EXPECT(!ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'a', ot::ui::ShellKey::Other}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'0', ot::ui::ShellKey::Other}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'8', ot::ui::ShellKey::Other}));
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'0', ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.proxyPort, std::wstring(L"8080"));
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 850.0f, 431.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.proxyUserFocused);
+    for (wchar_t ch : std::wstring_view(L"alice"))
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.proxyUser, std::wstring(L"alice"));
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1050.0f, 431.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.proxyPasswordFocused);
+    for (wchar_t ch : std::wstring_view(L"s3cr3t"))
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.proxyPassword, std::wstring(L"s3cr3t"));
+    EXPECT(state.proxyInputsDirty);
+
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(!state.proxyPasswordFocused);
+    EXPECT(!state.proxyInputsDirty);
+    EXPECT(state.requestProxySettingsChange);
+    state.requestProxySettingsChange = false;
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1180.0f, 524.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.proxyBypassLocal);
+    EXPECT(state.requestProxySettingsChange);
+    state.requestProxySettingsChange = false;
+
+    state.proxyPasswordSaved = true;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1190.0f, 431.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestClearProxyPassword);
+    EXPECT(state.proxyPassword.empty());
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1144.0f, 615.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestTestProxyConnection);
+
+    // Switching back to Off hides custom rows and clamps scroll offset to the shorter content height.
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1007.0f, 247.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.proxyMode, std::string("off"));
+    EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset <= 234.0f);
+
+    // Keyboard Shift+Tab wraps into Proxy controls, selects SOCKS5, then Shift+Tab reaches Host input.
+    ot::ui::ShellState kb;
+    kb.route = ot::ui::Route::Settings;
+    EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT_EQ(kb.proxyMode, std::string("socks5"));
+    EXPECT(kb.requestProxySettingsChange);
+    kb.requestProxySettingsChange = false;
+    for (int i = 0; i < 7; ++i)
+        EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(kb.proxyHostFocused);
+    EXPECT(kb.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].targetOffset > 0.0f);
+    EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Character, 0, 0, L'1', ot::ui::ShellKey::Other}));
+    EXPECT_EQ(kb.proxyHost, std::wstring(L"1"));
+    for (int i = 0; i < 4; ++i)
+        EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    EXPECT(!kb.proxyHostFocused);
+    EXPECT(kb.requestProxySettingsChange);
+
+    EXPECT_EQ(ot::ui::parseProxyPort(L"").value_or(-1), 0);
+    EXPECT_EQ(ot::ui::parseProxyPort(L" 7890 ").value_or(-1), 7890);
+    EXPECT(!ot::ui::parseProxyPort(L"0").has_value());
+    EXPECT(!ot::ui::parseProxyPort(L"65536").has_value());
+    EXPECT(!ot::ui::parseProxyPort(L"12ab").has_value());
+}
+
 void testMiniPlayerSettingsControlAndStripActions() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
@@ -1275,6 +1387,7 @@ int main() {
     testSpotifyLoginSettingsControl();
     testSpotifyAccountSwitchRequestsNextSavedAccount();
     testPlaybackOutputSettingsControls();
+    testProxySettingsEditorAndScrolling();
     testMiniPlayerSettingsControlAndStripActions();
     testMiniPlayerPlacementSnapsAndVisibility();
     testEqualizerRouteAndControls();

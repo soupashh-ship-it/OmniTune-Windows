@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -132,7 +133,7 @@ struct ToastState {
     int64_t expiresAtMs = 0;
 };
 
-enum class ScrollSurface : std::size_t { Search, Library, LikedSongs, Playlists, PlaylistTracks, Downloads, Count };
+enum class ScrollSurface : std::size_t { Search, Library, LikedSongs, Playlists, PlaylistTracks, Downloads, Settings, Count };
 
 struct ScrollState {
     float offset = 0.0f;
@@ -327,6 +328,25 @@ struct ShellState {
     bool requestUndoPlaylistEdit = false;
     bool requestChoosePlaylistCover = false;
     bool requestRemovePlaylistCover = false;
+    std::string proxyMode = "system";
+    std::wstring proxyHost;
+    std::wstring proxyPort;
+    std::wstring proxyUser;
+    std::wstring proxyPassword;
+    bool proxyBypassLocal = false;
+    bool proxyPasswordSaved = false;
+    bool proxyHostFocused = false;
+    bool proxyPortFocused = false;
+    bool proxyUserFocused = false;
+    bool proxyPasswordFocused = false;
+    bool proxyInputsDirty = false;
+    bool proxyTestBusy = false;
+    bool proxyTestOk = false;
+    std::wstring proxyError;
+    std::wstring proxyTestStatus;
+    bool requestProxySettingsChange = false;
+    bool requestClearProxyPassword = false;
+    bool requestTestProxyConnection = false;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };
@@ -352,6 +372,8 @@ struct ShellInput {
 Route routeFromName(std::string_view name, bool* recognized = nullptr);
 std::string_view routeName(Route route);
 std::vector<std::size_t> libraryHistoryOrder(const ShellState& state);
+std::optional<int> parseProxyPort(std::wstring_view text);
+bool scrollSettingsToCard(ShellState& state, std::string_view card);
 bool handleInput(ShellState& state, const ShellInput& input);
 void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs = 3'500);
 bool expireToasts(ShellState& state, int64_t nowMs);
