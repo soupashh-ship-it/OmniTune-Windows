@@ -1,4 +1,4 @@
 add_executable(OmniTune main.cpp SpotifyLoginWindow.cpp)
 ot_add_embedded_assets(OmniTune)
-target_link_libraries(OmniTune PRIVATE ot_ui ot_audio ot_core ot_spotify webview2 psapi comdlg32 ole32 uuid)
+target_link_libraries(OmniTune PRIVATE ot_ui ot_audio ot_core ot_spotify ot_ytmusic ot_musicbrainz webview2 psapi comdlg32 ole32 uuid)
 set_target_properties(OmniTune PROPERTIES OUTPUT_NAME "OmniTune")

@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <cwctype>
 #include <iomanip>
 #include <limits>
@@ -122,27 +123,98 @@ void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
                s.playbackActive ? s.theme.fgPrimary : s.theme.fgTertiary, TextAlign::Left, s.playbackActive);
 }
 
+void paintScrollBar(ot::gfx::Renderer& r, const ShellState& state, ScrollSurface surface);
+
+void paintButtonLabel(ot::gfx::Renderer& r, std::wstring_view text, const Rect& bounds, float fontSize,
+                      Color color, bool bold = false, TextFont font = TextFont::Interface) {
+    const float vpad = (std::max)(0.0f, (bounds.height() - fontSize * 1.35f) * 0.5f);
+    r.drawText(text, {bounds.left + 4.0f, bounds.top + vpad, bounds.right - 4.0f, bounds.bottom - vpad * 0.4f},
+               fontSize, color, TextAlign::Center, bold, false, font);
+}
+
+void paintCoverArt(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, std::wstring_view coverSource,
+                   float radius, std::wstring_view glyph = L"\u266A", float opacity = 1.0f) {
+    r.fillRect(bounds, s.theme.accent.withAlpha(0.16f * opacity), radius);
+    if (!coverSource.empty() && r.drawCachedCover(coverSource, bounds, opacity, radius)) return;
+    const float fontSize = (std::min)(22.0f, bounds.height() * 0.44f);
+    r.drawText(glyph, bounds, fontSize, s.theme.accent.withAlpha(opacity), TextAlign::Center, true);
+}
+
 void paintCard(ot::gfx::Renderer& r, const ShellState& s, const Rect& card, const wchar_t* title,
-               const wchar_t* subtitle) {
+               const wchar_t* subtitle, std::wstring_view coverSource = {}) {
     r.fillRect(card, s.theme.bgRaised, 14.0f);
     r.strokeRect(card, s.theme.hairlineSubtle, 1.0f, 14.0f);
-    r.fillRect({card.left + 16, card.top + 16, card.right - 16, card.top + 16 + (card.width() - 32) * 0.52f},
-               s.theme.bgElevated, 10.0f);
+    const Rect art{card.left + 16, card.top + 16, card.right - 16, card.top + 16 + (card.width() - 32) * 0.52f};
+    r.fillRect(art, s.theme.bgElevated, 10.0f);
+    if (!coverSource.empty()) r.drawCachedCover(coverSource, art, 1.0f, 10.0f);
     r.drawText(title, {card.left + 16, card.bottom - 48, card.right - 16, card.bottom - 28}, 14.0f, s.theme.fgPrimary,
                TextAlign::Left, true);
     r.drawText(subtitle, {card.left + 16, card.bottom - 28, card.right - 16, card.bottom - 10}, 12.0f,
                s.theme.fgTertiary);
 }
 
-Rect homeLikedCardRect(const Rect& content) {
+Rect homeLikedCardRect(const Rect& content, float scrollOffset = 0.0f) {
     constexpr float gap = 16.0f;
     const int columns = content.width() > 900.0f ? 4 : (content.width() > 600.0f ? 3 : 2);
     const float cardWidth = (content.width() - gap * (columns - 1)) / columns;
     const float cardHeight = cardWidth * 0.82f;
     const int column = 1;
-    return {content.left + column * (cardWidth + gap), content.top + 164.0f,
+    const float top = content.top + 164.0f - scrollOffset;
+    return {content.left + column * (cardWidth + gap), top,
             content.left + column * (cardWidth + gap) + cardWidth,
-            content.top + 164.0f + cardHeight};
+            top + cardHeight};
+}
+
+float homeJumpGridBottom(const Rect& content) {
+    constexpr float gap = 16.0f;
+    const int columns = content.width() > 900.0f ? 4 : (content.width() > 600.0f ? 3 : 2);
+    const float cardWidth = (content.width() - gap * (columns - 1)) / columns;
+    const float cardHeight = cardWidth * 0.82f;
+    const int rows = (4 + columns - 1) / columns;
+    return content.top + 164.0f + rows * cardHeight + (rows - 1) * gap;
+}
+
+Rect homeSupportCardRect(const Rect& content, float scrollOffset = 0.0f) {
+    const float top = homeJumpGridBottom(content) + 20.0f - scrollOffset;
+    return {content.left, top, content.right, top + 92.0f};
+}
+
+Rect homeSupportGitHubRect(const Rect& content, float scrollOffset = 0.0f) {
+    const Rect card = homeSupportCardRect(content, scrollOffset);
+    return {card.right - 304.0f, card.top + 26.0f, card.right - 160.0f, card.top + 66.0f};
+}
+
+Rect homeSupportDismissRect(const Rect& content, float scrollOffset = 0.0f) {
+    const Rect card = homeSupportCardRect(content, scrollOffset);
+    return {card.right - 148.0f, card.top + 26.0f, card.right - 16.0f, card.top + 66.0f};
+}
+
+float homeShelvesTop(const ShellState& state, const Rect& content) {
+    float top = homeJumpGridBottom(content) + 24.0f;
+    if (isSupportCardVisible(state)) top += 112.0f;
+    return top;
+}
+
+Rect homeShelfCardRect(const ShellState& state, const Rect& content, std::size_t shelfIndex,
+                       std::size_t cardIndex, float scrollOffset = 0.0f) {
+    constexpr float gap = 16.0f;
+    constexpr float shelfStride = 224.0f;
+    const int columns = content.width() > 900.0f ? 4 : (content.width() > 600.0f ? 3 : 2);
+    const float cardWidth = (content.width() - gap * (columns - 1)) / columns;
+    const float shelfTop = homeShelvesTop(state, content) + static_cast<float>(shelfIndex) * shelfStride - scrollOffset;
+    const int col = static_cast<int>(cardIndex % static_cast<std::size_t>(columns));
+    const float left = content.left + static_cast<float>(col) * (cardWidth + gap);
+    return {left, shelfTop + 30.0f, left + cardWidth, shelfTop + 206.0f};
+}
+
+float homeContentHeight(const ShellState& state, const Rect& content) {
+    float bottom = homeShelvesTop(state, content);
+    if (!state.homeShelves.empty()) {
+        bottom += static_cast<float>(state.homeShelves.size()) * 224.0f;
+    } else if (state.homeShelvesLoading) {
+        bottom += 56.0f;
+    }
+    return (std::max)(0.0f, bottom - (content.top + 126.0f));
 }
 
 void paintHome(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -151,8 +223,13 @@ void paintHome(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(s.subtitle, {content.left, content.top + 56, content.right, content.top + 104}, 32.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
 
-    r.drawText(L"JUMP BACK IN", {content.left, content.top + 130, content.right, content.top + 150}, 11.5f,
-               s.theme.fgTertiary, TextAlign::Left, true, false, ot::gfx::TextFont::Monospace);
+    const float scrollOffset = s.scrolls[static_cast<std::size_t>(ScrollSurface::Home)].offset;
+    const Rect viewport{content.left, content.top + 126.0f, content.right, content.bottom};
+    r.pushClip(viewport);
+
+    r.drawText(L"JUMP BACK IN",
+               {content.left, content.top + 130.0f - scrollOffset, content.right, content.top + 150.0f - scrollOffset},
+               11.5f, s.theme.fgTertiary, TextAlign::Left, true, false, ot::gfx::TextFont::Monospace);
 
     const float gap = 16.0f;
     const float available = content.width();
@@ -164,16 +241,65 @@ void paintHome(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     for (int i = 0; i < 4; ++i) {
         const int column = i % columns;
         const int row = i / columns;
-        const Rect card{content.left + column * (cardWidth + gap), content.top + 164 + row * (cardHeight + gap),
-                        content.left + column * (cardWidth + gap) + cardWidth,
-                        content.top + 164 + row * (cardHeight + gap) + cardHeight};
+        const float cardTop = content.top + 164.0f + row * (cardHeight + gap) - scrollOffset;
+        const Rect card{content.left + column * (cardWidth + gap), cardTop,
+                        content.left + column * (cardWidth + gap) + cardWidth, cardTop + cardHeight};
         if (i == 1) {
             const std::wstring likedSubtitle = std::to_wstring(s.likedTracks.size()) + L" tracks";
-            paintCard(r, s, card, titles[static_cast<std::size_t>(i)], likedSubtitle.c_str());
+            const std::wstring_view cover = (!s.likedTracks.empty() ? std::wstring_view(s.likedTracks.front().coverSource)
+                                                                    : std::wstring_view{});
+            paintCard(r, s, card, titles[static_cast<std::size_t>(i)], likedSubtitle.c_str(), cover);
         } else {
             paintCard(r, s, card, titles[static_cast<std::size_t>(i)], subtitles[static_cast<std::size_t>(i)]);
         }
     }
+
+    if (isSupportCardVisible(s)) {
+        const Rect card = homeSupportCardRect(content, scrollOffset);
+        r.fillRect(card, s.theme.bgRaised, 14.0f);
+        r.strokeRect(card, s.theme.accent.withAlpha(0.35f), 1.0f, 14.0f);
+        r.drawText(L"OmniTune is free & open source",
+                   {card.left + 18.0f, card.top + 18.0f, card.right - 320.0f, card.top + 42.0f}, 14.5f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"Enjoying native playback? Star the project on GitHub or dismiss this reminder for 30 days.",
+                   {card.left + 18.0f, card.top + 46.0f, card.right - 320.0f, card.bottom - 14.0f}, 11.5f,
+                   s.theme.fgSecondary, TextAlign::Left, false, true);
+        const Rect gh = homeSupportGitHubRect(content, scrollOffset);
+        r.fillRect(gh, s.theme.accent, 8.0f);
+        paintButtonLabel(r, L"View on GitHub", gh, 11.5f, s.theme.bgBase, true);
+        const Rect dismiss = homeSupportDismissRect(content, scrollOffset);
+        r.fillRect(dismiss, s.theme.bgElevated, 8.0f);
+        r.strokeRect(dismiss, s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, L"Remind me later", dismiss, 11.5f, s.theme.fgSecondary, true);
+    }
+
+    if (s.homeShelvesLoading && s.homeShelves.empty()) {
+        const float top = homeShelvesTop(s, content) - scrollOffset;
+        r.drawText(L"Loading YouTube Music shelves...", {content.left, top, content.right, top + 28.0f}, 12.0f,
+                   s.theme.fgTertiary);
+    }
+    for (std::size_t si = 0; si < s.homeShelves.size(); ++si) {
+        const auto& shelf = s.homeShelves[si];
+        const float shelfTop = homeShelvesTop(s, content) + static_cast<float>(si) * 224.0f - scrollOffset;
+        r.drawText(upper(shelf.title), {content.left, shelfTop, content.right, shelfTop + 22.0f}, 11.5f,
+                   s.theme.fgTertiary, TextAlign::Left, true, false, ot::gfx::TextFont::Monospace);
+        const std::size_t maxCards = (std::min<std::size_t>)(shelf.items.size(), static_cast<std::size_t>(columns));
+        for (std::size_t ci = 0; ci < maxCards; ++ci) {
+            const auto& cardItem = shelf.items[ci];
+            const Rect card = homeShelfCardRect(s, content, si, ci, scrollOffset);
+            r.fillRect(card, s.theme.bgRaised, 12.0f);
+            r.strokeRect(card, s.theme.hairlineSubtle, 1.0f, 12.0f);
+            const Rect art{card.left + 12.0f, card.top + 12.0f, card.right - 12.0f, card.bottom - 56.0f};
+            paintCoverArt(r, s, art, cardItem.coverSource, 8.0f);
+            r.drawText(cardItem.title, {card.left + 12.0f, card.bottom - 48.0f, card.right - 12.0f, card.bottom - 28.0f},
+                       13.0f, s.theme.fgPrimary, TextAlign::Left, true);
+            r.drawText(cardItem.subtitle,
+                       {card.left + 12.0f, card.bottom - 26.0f, card.right - 12.0f, card.bottom - 10.0f},
+                       11.0f, s.theme.fgTertiary);
+        }
+    }
+    r.popClip();
+    paintScrollBar(r, s, ScrollSurface::Home);
 }
 
 void paintPlaceholder(ot::gfx::Renderer& r, const ShellState& s, const Rect& content, const wchar_t* title,
@@ -188,6 +314,24 @@ Rect searchBoxRect(const Rect& content) {
     return {content.left, content.top + 136.0f, (std::min)(content.right, content.left + 620.0f), content.top + 184.0f};
 }
 
+constexpr std::array<std::pair<SearchFilterMode, const wchar_t*>, 5> kSearchFilterModes{{
+    {SearchFilterMode::YouTubeSongs, L"Songs"},
+    {SearchFilterMode::YouTubeAlbums, L"Albums"},
+    {SearchFilterMode::YouTubeArtists, L"Artists"},
+    {SearchFilterMode::YouTubePlaylists, L"Lists"},
+    {SearchFilterMode::MusicBrainz, L"MB"},
+}};
+
+Rect searchFilterPillRect(const Rect& content, std::size_t index) {
+    const Rect box = searchBoxRect(content);
+    const float leftStart = box.right + 12.0f;
+    const float available = (std::max)(150.0f, content.right - leftStart);
+    constexpr float gap = 4.0f;
+    const float pillW = (available - gap * 4.0f) / 5.0f;
+    const float left = leftStart + static_cast<float>(index) * (pillW + gap);
+    return {left, box.top + 4.0f, left + pillW, box.bottom - 4.0f};
+}
+
 Rect searchResultRowRect(const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
     const float top = content.top + kSearchRowsTop + rowIndex * (kSearchRowHeight + kSearchRowGap) - scrollOffset;
     return {content.left, top, content.right, top + kSearchRowHeight};
@@ -195,6 +339,18 @@ Rect searchResultRowRect(const Rect& content, int rowIndex, float scrollOffset =
 
 Rect searchResultQueueRect(const Rect& row) {
     return {row.right - 108.0f, row.top + 11.0f, row.right - 14.0f, row.bottom - 11.0f};
+}
+
+constexpr std::array<std::pair<LibraryTab, const wchar_t*>, 4> kLibraryTabs{{
+    {LibraryTab::History, L"History"},
+    {LibraryTab::Tracks, L"Tracks"},
+    {LibraryTab::Albums, L"Albums"},
+    {LibraryTab::Artists, L"Artists"},
+}};
+
+Rect libraryTabButtonRect(const Rect& content, std::size_t index) {
+    const float left = content.left + static_cast<float>(index) * 80.0f;
+    return {left, content.top + 132.0f, left + 74.0f, content.top + 166.0f};
 }
 
 Rect librarySortButtonRect(const Rect& content) {
@@ -233,9 +389,71 @@ Rect likedSongsBackRect(const Rect& content) {
     return {content.right - 166.0f, content.top + 80.0f, content.right - 14.0f, content.top + 118.0f};
 }
 
+Rect likedToolbarColsRect(const Rect& content) {
+    return {content.left, content.top + 80.0f, content.left + 72.0f, content.top + 102.0f};
+}
+
+Rect likedToolbarBpmRect(const Rect& content) {
+    return {content.left + 78.0f, content.top + 80.0f, content.left + 206.0f, content.top + 102.0f};
+}
+
+Rect likedToolbarKeyRect(const Rect& content) {
+    return {content.left + 212.0f, content.top + 80.0f, content.left + 314.0f, content.top + 102.0f};
+}
+
+Rect likedBatchButtonRect(const Rect& content, std::size_t index) {
+    const float left = content.left + 324.0f + static_cast<float>(index) * 74.0f;
+    return {left, content.top + 80.0f, (std::min)(content.right - 178.0f, left + 70.0f), content.top + 102.0f};
+}
+
+struct RichColumnHeaderSpec {
+    TrackSortColumn sortKey = TrackSortColumn::None;
+    const wchar_t* label = L"";
+    Rect bounds{};
+    bool rightAligned = false;
+};
+
+std::vector<RichColumnHeaderSpec> richTrackColumnHeaders(const Rect& content, uint32_t mask) {
+    std::vector<RichColumnHeaderSpec> cols;
+    const float headerTop = content.top + 106.0f;
+    const float headerBottom = content.top + 132.0f;
+    float rightCursor = content.right - 178.0f;
+
+    auto pushRight = [&](TrackSortColumn col, const wchar_t* label, float width) {
+        if (rightCursor - width < content.left + 210.0f) return;
+        cols.push_back({col, label, {rightCursor - width, headerTop, rightCursor, headerBottom}, true});
+        rightCursor -= (width + 6.0f);
+    };
+
+    pushRight(TrackSortColumn::Duration, L"DUR", 52.0f);
+    if ((mask & 32u) != 0) pushRight(TrackSortColumn::Key, L"KEY", 58.0f);
+    if ((mask & 16u) != 0) pushRight(TrackSortColumn::Bpm, L"BPM", 52.0f);
+    if ((mask & 8u) != 0) pushRight(TrackSortColumn::Plays, L"PLAYS", 52.0f);
+    if ((mask & 4u) != 0) pushRight(TrackSortColumn::Year, L"YEAR", 48.0f);
+    if ((mask & 2u) != 0) pushRight(TrackSortColumn::Added, L"ADDED", 72.0f);
+    if ((mask & 1u) != 0) {
+        constexpr float w = 156.0f;
+        if (rightCursor - w >= content.left + 210.0f) {
+            cols.push_back({TrackSortColumn::Album, L"ALBUM",
+                            {rightCursor - w, headerTop, rightCursor, headerBottom}, false});
+            rightCursor -= (w + 10.0f);
+        }
+    }
+
+    cols.push_back({TrackSortColumn::Title, L"TITLE",
+                    {content.left + 44.0f, headerTop, (std::max)(content.left + 120.0f, rightCursor - 6.0f),
+                     headerBottom},
+                    false});
+    return cols;
+}
+
 Rect likedTrackRowRect(const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
     const float top = content.top + 136.0f + static_cast<float>(rowIndex) * 66.0f - scrollOffset;
     return {content.left, top, content.right, top + 58.0f};
+}
+
+Rect likedTrackSelectRect(const Rect& row) {
+    return {row.left + 6.0f, row.top + 20.0f, row.left + 22.0f, row.top + 36.0f};
 }
 
 Rect playlistsBackRect(const Rect& content) {
@@ -951,6 +1169,14 @@ Rect nowPlayingLikeRect(const Rect& content) {
     return {content.left + 276.0f, content.top + 176.0f, content.left + 330.0f, content.top + 224.0f};
 }
 
+Rect nowPlayingQueueRect(const Rect& content) {
+    return {content.left + 344.0f, content.top + 176.0f, content.left + 462.0f, content.top + 224.0f};
+}
+
+Rect nowPlayingCoverRect(const Rect& content) {
+    return {content.right - 162.0f, content.top + 92.0f, content.right - 22.0f, content.top + 232.0f};
+}
+
 Rect nowPlayingSeekRect(const Rect& content) {
     return {content.left, content.top + 264.0f, content.right, content.top + 282.0f};
 }
@@ -1115,6 +1341,57 @@ Rect playerBarLikeRect(const ShellState& state) {
     return {centerX + 40.0f, top + 26.0f, centerX + 76.0f, top + 62.0f};
 }
 
+Rect playerBarQueueRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float w = static_cast<float>(state.windowWidth);
+    return {w - 246.0f, top + 24.0f, w - 166.0f, top + 54.0f};
+}
+
+Rect queueDrawerPanelRect(const ShellState& state) {
+    const float w = static_cast<float>(state.windowWidth);
+    const float h = static_cast<float>(state.windowHeight);
+    return {(std::max)(kSidebarWidth + 16.0f, w - 404.0f), kTitleBarHeight + 12.0f,
+            w - 16.0f, h - kPlayerHeight - 12.0f};
+}
+
+Rect queueDrawerCloseRect(const Rect& panel) {
+    return {panel.right - 78.0f, panel.top + 14.0f, panel.right - 16.0f, panel.top + 42.0f};
+}
+
+Rect queueDrawerAddButtonRect(const Rect& panel) {
+    return {panel.right - 88.0f, panel.top + 52.0f, panel.right - 16.0f, panel.top + 78.0f};
+}
+
+Rect queueDrawerTabRect(const Rect& panel, std::size_t index) {
+    const float left = panel.left + 16.0f + static_cast<float>(index) * 86.0f;
+    return {left, panel.top + 52.0f, (std::min)(panel.right - 94.0f, left + 80.0f), panel.top + 78.0f};
+}
+
+Rect queueDrawerSmartOrderRect(const Rect& panel) {
+    return {panel.left + 16.0f, panel.top + 86.0f, panel.left + 140.0f, panel.top + 114.0f};
+}
+
+Rect queueDrawerClearRect(const Rect& panel) {
+    return {panel.left + 148.0f, panel.top + 86.0f, panel.left + 236.0f, panel.top + 114.0f};
+}
+
+Rect queueDrawerRowRect(const Rect& panel, int rowIndex, float scrollOffset = 0.0f) {
+    const float top = panel.top + 124.0f + static_cast<float>(rowIndex) * 62.0f - scrollOffset;
+    return {panel.left + 16.0f, top, panel.right - 20.0f, top + 54.0f};
+}
+
+Rect queueDrawerRowUpRect(const Rect& row) {
+    return {row.right - 102.0f, row.top + 12.0f, row.right - 72.0f, row.bottom - 12.0f};
+}
+
+Rect queueDrawerRowDownRect(const Rect& row) {
+    return {row.right - 68.0f, row.top + 12.0f, row.right - 38.0f, row.bottom - 12.0f};
+}
+
+Rect queueDrawerRowRemoveRect(const Rect& row) {
+    return {row.right - 34.0f, row.top + 12.0f, row.right - 8.0f, row.bottom - 12.0f};
+}
+
 void paintLikeButton(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, bool inPlayerBar) {
     const float cx = (bounds.left + bounds.right) * 0.5f;
     const float cy = (bounds.top + bounds.bottom) * 0.5f;
@@ -1200,33 +1477,116 @@ constexpr std::size_t scrollIndex(ScrollSurface surface) {
     return static_cast<std::size_t>(surface);
 }
 
+struct LibraryUnifiedTrack {
+    std::string id;
+    std::wstring title;
+    std::wstring artist;
+    std::wstring album;
+    std::wstring coverSource;
+    std::wstring localPath;
+    int64_t durationMs = 0;
+    double bpm = 0.0;
+    std::wstring camelotKey;
+    std::wstring musicalKey;
+    int playCount = 0;
+
+    bool isLocal() const { return !localPath.empty(); }
+};
+
+struct LibraryGroupSummary {
+    std::wstring name;
+    std::wstring subtitle;
+    std::wstring coverSource;
+    int trackCount = 0;
+};
+
+std::vector<LibraryUnifiedTrack> buildLibraryTracks(const ShellState& state) {
+    std::vector<LibraryUnifiedTrack> rows;
+    rows.reserve(state.likedTracks.size() + state.libraryHistory.size());
+    for (const auto& t : state.likedTracks) {
+        rows.push_back({t.id, t.title, t.artist, t.album, t.coverSource, t.localPath, t.durationMs,
+                        t.bpm, t.camelotKey, t.musicalKey, t.playCount});
+    }
+    for (const auto& h : state.libraryHistory) {
+        const bool exists = std::any_of(rows.begin(), rows.end(), [&](const LibraryUnifiedTrack& existing) {
+            return existing.title == h.track && existing.artist == h.artist;
+        });
+        if (exists) continue;
+        rows.push_back({h.id, h.track, h.artist, h.album, h.coverSource, h.localPath, h.durationMs,
+                        h.bpm, h.camelotKey, h.musicalKey, h.playCount});
+    }
+    return rows;
+}
+
+std::vector<LibraryGroupSummary> buildLibraryGroups(const ShellState& state, bool byAlbum) {
+    std::vector<LibraryGroupSummary> groups;
+    auto pushTrack = [&](const std::wstring& key, const std::wstring& secondary, const std::wstring& cover) {
+        const std::wstring groupName = key.empty() ? (byAlbum ? L"Unknown Album" : L"Unknown Artist") : key;
+        auto found = std::find_if(groups.begin(), groups.end(), [&](const auto& g) { return g.name == groupName; });
+        if (found == groups.end()) {
+            groups.push_back({groupName, secondary, cover, 1});
+        } else {
+            ++found->trackCount;
+            if (found->coverSource.empty() && !cover.empty()) found->coverSource = cover;
+        }
+    };
+    for (const auto& t : state.likedTracks) {
+        pushTrack(byAlbum ? t.album : t.artist, byAlbum ? t.artist : t.album, t.coverSource);
+    }
+    for (const auto& h : state.libraryHistory) {
+        pushTrack(byAlbum ? h.album : h.track, byAlbum ? h.artist : h.album, h.coverSource);
+    }
+    std::stable_sort(groups.begin(), groups.end(), [](const auto& a, const auto& b) {
+        return std::lexicographical_compare(a.name.begin(), a.name.end(), b.name.begin(), b.name.end(),
+            [](wchar_t c1, wchar_t c2) { return std::towlower(c1) < std::towlower(c2); });
+    });
+    return groups;
+}
+
 ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
     const Rect content = shellContentRect(state);
     ScrollMetrics metrics;
     switch (surface) {
-        case ScrollSurface::Search:
+        case ScrollSurface::Home:
+            metrics.viewport = {content.left, content.top + 126.0f, content.right, content.bottom};
+            metrics.contentHeight = homeContentHeight(state, content);
+            break;
+        case ScrollSurface::Search: {
             metrics.viewport = {content.left, content.top + kSearchRowsTop, content.right, content.bottom};
             metrics.rowHeight = kSearchRowHeight;
             metrics.rowGap = kSearchRowGap;
-            metrics.itemCount = state.searchInProgress ? 0 : static_cast<int>(state.searchResults.size());
+            const auto vis = visibleSearchIndices(state);
+            metrics.itemCount = state.searchInProgress
+                                    ? 0
+                                    : static_cast<int>(vis.size() + (state.searchHasMore ? 1 : 0));
             break;
-        case ScrollSurface::Library:
+        }
+        case ScrollSurface::Library: {
             metrics.viewport = {content.left, content.top + 190.0f, content.right, content.bottom};
+            int count = static_cast<int>(state.libraryHistory.size());
+            if (state.libraryTab == LibraryTab::Tracks) {
+                count = static_cast<int>(buildLibraryTracks(state).size());
+            } else if (state.libraryTab == LibraryTab::Albums) {
+                count = static_cast<int>(buildLibraryGroups(state, true).size());
+            } else if (state.libraryTab == LibraryTab::Artists) {
+                count = static_cast<int>(buildLibraryGroups(state, false).size());
+            }
             if (state.libraryViewMode == LibraryViewMode::Grid) {
                 metrics.rowHeight = 132.0f;
                 metrics.rowGap = 12.0f;
-                metrics.itemCount = static_cast<int>((state.libraryHistory.size() + 2) / 3);
+                metrics.itemCount = (count + 2) / 3;
             } else {
                 metrics.rowHeight = 54.0f;
                 metrics.rowGap = 8.0f;
-                metrics.itemCount = static_cast<int>(state.libraryHistory.size());
+                metrics.itemCount = count;
             }
             break;
+        }
         case ScrollSurface::LikedSongs:
             metrics.viewport = {content.left, content.top + 136.0f, content.right, content.bottom};
             metrics.rowHeight = 58.0f;
             metrics.rowGap = 8.0f;
-            metrics.itemCount = static_cast<int>(state.likedTracks.size());
+            metrics.itemCount = static_cast<int>(visibleLikedTrackIndices(state).size());
             break;
         case ScrollSurface::Playlists:
             metrics.viewport = {content.left, content.top + 136.0f, content.right, content.bottom};
@@ -1253,6 +1613,14 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             metrics.viewport = {content.left, content.top + 132.0f, content.right, content.bottom};
             metrics.contentHeight = settingsContentHeight(state);
             break;
+        case ScrollSurface::Queue: {
+            const Rect panel = queueDrawerPanelRect(state);
+            metrics.viewport = {panel.left + 16.0f, panel.top + 124.0f, panel.right - 8.0f, panel.bottom - 12.0f};
+            metrics.rowHeight = 54.0f;
+            metrics.rowGap = 8.0f;
+            metrics.itemCount = static_cast<int>(state.queueRows.size());
+            break;
+        }
         case ScrollSurface::Count:
             return metrics;
     }
@@ -1314,6 +1682,7 @@ int firstVisibleDownload(const ShellState& state) {
 
 ScrollSurface scrollSurfaceForRoute(const ShellState& state, Route route) {
     switch (route) {
+        case Route::Home: return ScrollSurface::Home;
         case Route::Search: return ScrollSurface::Search;
         case Route::Library: return ScrollSurface::Library;
         case Route::LikedSongs: return ScrollSurface::LikedSongs;
@@ -1374,20 +1743,35 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
 
     const Rect content = shellContentRect(state);
     switch (state.route) {
-        case Route::Search:
+        case Route::Search: {
             targets.push_back({searchBoxRect(content), FocusTargetKind::SearchInput});
-            for (int rowIndex = 0; !state.searchInProgress &&
-                                  rowIndex < static_cast<int>(state.searchResults.size()); ++rowIndex) {
+            const auto vis = visibleSearchIndices(state);
+            const int visCount = state.searchInProgress ? 0 : static_cast<int>(vis.size());
+            for (int rowIndex = 0; rowIndex < visCount; ++rowIndex) {
                 targets.push_back({searchResultQueueRect(searchResultRowRect(
                                        content, rowIndex, state.scrolls[scrollIndex(ScrollSurface::Search)].offset)),
                                    FocusTargetKind::SearchResult, static_cast<std::size_t>(rowIndex)});
             }
+            if (!state.searchInProgress && state.searchHasMore) {
+                targets.push_back({searchResultRowRect(
+                                       content, visCount, state.scrolls[scrollIndex(ScrollSurface::Search)].offset),
+                                   FocusTargetKind::SearchResult, static_cast<std::size_t>(visCount)});
+            }
             break;
-        case Route::Library:
+        }
+        case Route::Library: {
             targets.push_back({libraryViewButtonRect(content), FocusTargetKind::Button});
             targets.push_back({librarySortButtonRect(content), FocusTargetKind::Button});
             targets.push_back({libraryLikedButtonRect(content), FocusTargetKind::Button});
-            for (int rowIndex = 0; rowIndex < static_cast<int>(state.libraryHistory.size()); ++rowIndex) {
+            int itemCount = static_cast<int>(state.libraryHistory.size());
+            if (state.libraryTab == LibraryTab::Tracks) {
+                itemCount = static_cast<int>(buildLibraryTracks(state).size());
+            } else if (state.libraryTab == LibraryTab::Albums) {
+                itemCount = static_cast<int>(buildLibraryGroups(state, true).size());
+            } else if (state.libraryTab == LibraryTab::Artists) {
+                itemCount = static_cast<int>(buildLibraryGroups(state, false).size());
+            }
+            for (int rowIndex = 0; rowIndex < itemCount; ++rowIndex) {
                 targets.push_back({libraryTrackRect(
                                        content, rowIndex, state.scrolls[scrollIndex(ScrollSurface::Library)].offset,
                                        state.libraryViewMode),
@@ -1395,15 +1779,18 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             }
             targets.push_back({libraryPlaylistsButtonRect(content), FocusTargetKind::Button});
             break;
-        case Route::LikedSongs:
+        }
+        case Route::LikedSongs: {
             targets.push_back({likedSongsBackRect(content), FocusTargetKind::Button});
-            for (std::size_t rowIndex = 0; rowIndex < state.likedTracks.size(); ++rowIndex) {
+            const auto vis = visibleLikedTrackIndices(state);
+            for (std::size_t rowIndex = 0; rowIndex < vis.size(); ++rowIndex) {
                 targets.push_back({likedTrackRowRect(
                                        content, static_cast<int>(rowIndex),
                                        state.scrolls[scrollIndex(ScrollSurface::LikedSongs)].offset),
                                    FocusTargetKind::LikedTrack, rowIndex});
             }
             break;
+        }
         case Route::Playlists:
             targets.push_back({playlistsBackRect(content), FocusTargetKind::Button});
             if (state.selectedPlaylistId.empty()) {
@@ -1553,7 +1940,8 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             break;
         }
         case Route::Home:
-            targets.push_back({homeLikedCardRect(content), FocusTargetKind::Button});
+            targets.push_back({homeLikedCardRect(content, state.scrolls[scrollIndex(ScrollSurface::Home)].offset),
+                               FocusTargetKind::Button});
             break;
     }
     if (state.playbackActive) {
@@ -1749,11 +2137,17 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     r.strokeRect(backdrop, s.theme.hairlineSubtle, 1.0f, 14.0f);
 
     r.drawText(s.nowPlayingTitle.empty() ? L"Unknown track" : s.nowPlayingTitle,
-               {content.left, content.top + 96.0f, content.right, content.top + 132.0f}, 20.0f, s.theme.fgPrimary,
-               TextAlign::Left, true);
-    if (!s.nowPlayingArtist.empty())
-        r.drawText(s.nowPlayingArtist, {content.left, content.top + 136.0f, content.right, content.top + 158.0f},
+               {content.left + 16.0f, content.top + 96.0f, content.right - 178.0f, content.top + 132.0f},
+               20.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    std::wstring artistLine = s.nowPlayingArtist;
+    if (!s.nowPlayingAlbum.empty()) {
+        if (!artistLine.empty()) artistLine += L"  |  ";
+        artistLine += s.nowPlayingAlbum;
+    }
+    if (!artistLine.empty())
+        r.drawText(artistLine, {content.left + 16.0f, content.top + 136.0f, content.right - 178.0f, content.top + 158.0f},
                    13.0f, s.theme.fgSecondary);
+    paintCoverArt(r, s, nowPlayingCoverRect(content), s.nowPlayingCoverSource, 12.0f);
 
     const Rect toggle = nowPlayingToggleRect(content);
     r.fillRect(toggle, s.theme.accent, 8.0f);
@@ -1766,6 +2160,12 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     r.drawText(L"Stop", {stop.left + 6.0f, stop.top + 14.0f, stop.right - 6.0f, stop.bottom - 8.0f}, 13.0f,
                s.theme.fgSecondary, TextAlign::Center, true);
     paintLikeButton(r, s, nowPlayingLikeRect(content), false);
+    const Rect queueBtn = nowPlayingQueueRect(content);
+    r.fillRect(queueBtn, s.queueDrawerOpen ? s.theme.accent.withAlpha(0.16f) : s.theme.bgRaised, 8.0f);
+    r.strokeRect(queueBtn, s.queueDrawerOpen ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"Queue \u00B7 " + std::to_wstring(s.queueRows.size()),
+               {queueBtn.left + 4.0f, queueBtn.top + 14.0f, queueBtn.right - 4.0f, queueBtn.bottom - 8.0f}, 12.5f,
+               s.queueDrawerOpen ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
 
     const Rect seek = nowPlayingSeekRect(content);
     paintWaveSeekBar(r, s, seek, false);
@@ -1880,10 +2280,19 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
     r.fillRect(box, s.theme.bgRaised, 8.0f);
     r.strokeRect(box, s.searchFocused ? s.theme.accent.withAlpha(0.75f) : s.theme.hairlineDefault,
                  s.searchFocused ? 1.5f : 1.0f, 8.0f);
-    const std::wstring_view text = s.query.empty() ? std::wstring_view(L"Search YouTube videos")
+    const std::wstring_view text = s.query.empty() ? std::wstring_view(L"Search YouTube Music & MusicBrainz")
                                                    : std::wstring_view(s.query);
     r.drawText(text, {box.left + 16, box.top + 12, box.right - 16, box.bottom - 10}, 14.0f,
                s.query.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+
+    for (std::size_t p = 0; p < kSearchFilterModes.size(); ++p) {
+        const Rect pill = searchFilterPillRect(content, p);
+        const bool active = s.searchFilter == kSearchFilterModes[p].first;
+        r.fillRect(pill, active ? s.theme.accent.withAlpha(0.16f) : s.theme.bgRaised, 8.0f);
+        r.strokeRect(pill, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, kSearchFilterModes[p].second, pill, 10.5f,
+                         active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
+    }
 
     if (s.searchInProgress) {
         const float phase = s.reduceMotion ? 0.5f : searchShimmerPhase(s.animationTimeMs);
@@ -1909,10 +2318,13 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
                    12.5f, kErrorColor);
         return;
     }
-    if (s.searchResults.empty()) {
+    const auto vis = visibleSearchIndices(s);
+    if (vis.empty() && !s.searchHasMore) {
         const wchar_t* message = s.query.empty() ? L"Type a song or artist to start searching."
                                  : s.query.size() < 2 ? L"Enter at least two characters to search."
-                                                     : L"No videos found for this search.";
+                                 : (!s.searchResults.empty() && s.aiFilter == "hide")
+                                     ? L"All matching results were hidden by the AI artist filter."
+                                     : L"No matching results found.";
         r.drawText(message, {content.left, content.top + 198.0f, content.right, content.top + 224.0f}, 12.5f,
                    s.theme.fgTertiary);
         return;
@@ -1923,20 +2335,54 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
     const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Search);
     r.pushClip(metrics.viewport);
     for (int i = range.first; i < range.first + range.count; ++i) {
-        const auto& item = s.searchResults[static_cast<size_t>(i)];
         const Rect row = searchResultRowRect(content, i, scrollOffset);
+        if (i == static_cast<int>(vis.size())) {
+            r.fillRect(row, s.theme.bgRaised, 10.0f);
+            r.strokeRect(row, s.theme.hairlineDefault, 1.0f, 10.0f);
+            r.drawText(s.searchLoadingMore ? L"Loading more results..." : L"Load more results",
+                       row, 12.5f, s.theme.accent, TextAlign::Center, true);
+            continue;
+        }
+        const auto& item = s.searchResults[vis[static_cast<size_t>(i)]];
         r.fillRect(row, s.theme.bgRaised, 10.0f);
         r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 10.0f);
+        const Rect art{row.left + 10.0f, row.top + 9.0f, row.left + 48.0f, row.top + 47.0f};
+        paintCoverArt(r, s, art, item.coverSource, 6.0f);
+
         const Rect queue = searchResultQueueRect(row);
-        r.drawText(item.title, {row.left + 16.0f, row.top + 8.0f, queue.left - 12.0f, row.top + 29.0f}, 13.0f,
+        const float badgesRight = queue.left - 10.0f;
+        float textRight = badgesRight;
+        if (s.aiFilter == "mark" && item.isAiMarked) {
+            const Rect aiBadge{textRight - 36.0f, row.top + 16.0f, textRight, row.top + 38.0f};
+            r.fillRect(aiBadge, kErrorColor.withAlpha(0.18f), 6.0f);
+            r.drawText(L"AI", aiBadge, 9.5f, kErrorColor, TextAlign::Center, true);
+            textRight -= 42.0f;
+        }
+        if (!item.isLocal()) {
+            const wchar_t* tag = item.kind == "musicbrainz" ? L"CATALOG" : L"CLOUD";
+            const Rect provBadge{textRight - 58.0f, row.top + 16.0f, textRight, row.top + 38.0f};
+            r.fillRect(provBadge, s.theme.bgElevated, 6.0f);
+            r.drawText(tag, provBadge, 9.0f, s.theme.fgTertiary, TextAlign::Center, true, false,
+                       ot::gfx::TextFont::Monospace);
+            textRight -= 64.0f;
+        }
+
+        r.drawText(item.title, {row.left + 58.0f, row.top + 8.0f, textRight - 6.0f, row.top + 29.0f}, 13.0f,
                    s.theme.fgPrimary, TextAlign::Left, true);
         std::wstring byline = item.artist;
+        if (!item.album.empty()) {
+            if (!byline.empty()) byline += L"  |  ";
+            byline += item.album;
+        }
         if (!item.duration.empty()) byline += L"  |  " + item.duration;
-        r.drawText(byline, {row.left + 16.0f, row.top + 31.0f, queue.left - 12.0f, row.bottom - 8.0f}, 11.0f,
+        r.drawText(byline, {row.left + 58.0f, row.top + 31.0f, textRight - 6.0f, row.bottom - 8.0f}, 11.0f,
                    s.theme.fgTertiary);
         r.fillRect(queue, s.theme.bgElevated, 7.0f);
-        r.drawText(L"Queue", {queue.left + 2.0f, queue.top + 5.0f, queue.right - 2.0f, queue.bottom - 4.0f}, 11.0f,
-                   s.theme.fgSecondary, TextAlign::Center, true);
+        const wchar_t* actionLabel = L"Queue";
+        if (item.kind == "album" || item.kind == "artist" || item.kind == "playlist") actionLabel = L"Open";
+        else if (item.kind == "musicbrainz") actionLabel = L"Find";
+        r.drawText(actionLabel, {queue.left + 2.0f, queue.top + 5.0f, queue.right - 2.0f, queue.bottom - 4.0f},
+                   11.0f, s.theme.fgSecondary, TextAlign::Center, true);
     }
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::Search);
@@ -2003,6 +2449,15 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
                {content.left, content.top + 84.0f, content.right, content.top + 112.0f}, 14.0f,
                s.theme.fgSecondary);
 
+    for (std::size_t t = 0; t < kLibraryTabs.size(); ++t) {
+        const Rect tab = libraryTabButtonRect(content, t);
+        const bool active = s.libraryTab == kLibraryTabs[t].first;
+        r.fillRect(tab, active ? s.theme.accent.withAlpha(0.16f) : s.theme.bgRaised, 8.0f);
+        r.strokeRect(tab, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, kLibraryTabs[t].second, tab, 11.0f,
+                         active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
+    }
+
     const Rect view = libraryViewButtonRect(content);
     r.fillRect(view, s.theme.bgRaised, 8.0f);
     r.strokeRect(view, s.theme.hairlineDefault, 1.0f, 8.0f);
@@ -2032,7 +2487,8 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
                {liked.left + 4.0f, liked.top + 10.0f, liked.right - 4.0f, liked.bottom - 7.0f}, 11.5f,
                s.theme.fgSecondary, TextAlign::Center, true);
 
-    if (s.libraryHistory.empty()) {
+    const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Library);
+    if (metrics.itemCount <= 0) {
         const Rect empty{content.left, content.top + 190.0f, content.right, content.top + 316.0f};
         r.fillRect(empty, s.theme.bgRaised, 12.0f);
         r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
@@ -2044,60 +2500,170 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
         return;
     }
 
-    const std::vector<std::size_t> order = libraryHistoryOrder(s);
     const VisibleRows range = visibleRows(s, ScrollSurface::Library);
     const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::Library)].offset;
-    const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Library);
     r.pushClip(metrics.viewport);
-    if (s.libraryViewMode == LibraryViewMode::Grid) {
-        constexpr int columns = 3;
-        for (int gridRow = range.first; gridRow < range.first + range.count; ++gridRow) {
-            for (int column = 0; column < columns; ++column) {
-                const int itemIndex = gridRow * columns + column;
-                if (itemIndex >= static_cast<int>(order.size())) break;
-                const auto& item = s.libraryHistory[order[static_cast<std::size_t>(itemIndex)]];
-                const Rect tile = libraryTrackRect(content, itemIndex, scrollOffset, s.libraryViewMode);
-                r.fillRect(tile, s.theme.bgRaised, 10.0f);
+    if (s.libraryTab == LibraryTab::History) {
+        const std::vector<std::size_t> order = libraryHistoryOrder(s);
+        if (s.libraryViewMode == LibraryViewMode::Grid) {
+            constexpr int columns = 3;
+            for (int gridRow = range.first; gridRow < range.first + range.count; ++gridRow) {
+                for (int column = 0; column < columns; ++column) {
+                    const int itemIndex = gridRow * columns + column;
+                    if (itemIndex >= static_cast<int>(order.size())) break;
+                    const auto& item = s.libraryHistory[order[static_cast<std::size_t>(itemIndex)]];
+                    const Rect tile = libraryTrackRect(content, itemIndex, scrollOffset, s.libraryViewMode);
+                    r.fillRect(tile, s.theme.bgRaised, 10.0f);
+                    const bool highlighted = item.track == s.libraryHighlightTrack;
+                    r.strokeRect(tile, highlighted ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
+                                 highlighted ? 1.5f : 1.0f, 10.0f);
+                    const Rect art{tile.left + 14.0f, tile.top + 14.0f, tile.left + 66.0f, tile.top + 66.0f};
+                    paintCoverArt(r, s, art, item.coverSource, 8.0f);
+                    r.drawText(item.track, {tile.left + 78.0f, tile.top + 15.0f, tile.right - 14.0f, tile.top + 42.0f},
+                               12.5f, s.theme.fgPrimary, TextAlign::Left, true);
+                    r.drawText(item.artist, {tile.left + 78.0f, tile.top + 43.0f, tile.right - 14.0f, tile.top + 64.0f},
+                               10.5f, s.theme.fgTertiary);
+                    r.drawText(item.album, {tile.left + 14.0f, tile.top + 84.0f, tile.right - 14.0f, tile.bottom - 12.0f},
+                               10.5f, s.theme.fgSecondary);
+                }
+            }
+        } else {
+            for (int i = range.first; i < range.first + range.count; ++i) {
+                const auto& item = s.libraryHistory[order[static_cast<std::size_t>(i)]];
+                const Rect row = libraryTrackRect(content, i, scrollOffset, s.libraryViewMode);
+                r.fillRect(row, s.theme.bgRaised, 9.0f);
                 const bool highlighted = item.track == s.libraryHighlightTrack;
-                r.strokeRect(tile, highlighted ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
-                             highlighted ? 1.5f : 1.0f, 10.0f);
-                const Rect art{tile.left + 14.0f, tile.top + 14.0f, tile.left + 66.0f, tile.top + 66.0f};
-                r.fillRect(art, s.theme.accent.withAlpha(0.18f), 8.0f);
-                r.drawText(L"♪", {art.left + 4.0f, art.top + 8.0f, art.right - 4.0f, art.bottom - 8.0f},
-                           20.0f, s.theme.accent, TextAlign::Center, true);
-                r.drawText(item.track, {tile.left + 78.0f, tile.top + 15.0f, tile.right - 14.0f, tile.top + 42.0f},
-                           12.5f, s.theme.fgPrimary, TextAlign::Left, true);
-                r.drawText(item.artist, {tile.left + 78.0f, tile.top + 43.0f, tile.right - 14.0f, tile.top + 64.0f},
-                           10.5f, s.theme.fgTertiary);
-                r.drawText(item.album, {tile.left + 14.0f, tile.top + 84.0f, tile.right - 14.0f, tile.bottom - 12.0f},
-                           10.5f, s.theme.fgSecondary);
+                r.strokeRect(row, highlighted ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
+                             highlighted ? 1.5f : 1.0f, 9.0f);
+                const Rect art{row.left + 10.0f, row.top + 8.0f, row.left + 48.0f, row.top + 46.0f};
+                paintCoverArt(r, s, art, item.coverSource, 6.0f);
+                r.drawText(item.track, {row.left + 58.0f, row.top + 8.0f, row.right - 16.0f, row.top + 29.0f}, 13.0f,
+                           s.theme.fgPrimary, TextAlign::Left, true);
+                std::wstring byline = item.artist;
+                if (!item.album.empty()) byline += L"  |  " + item.album;
+                r.drawText(byline, {row.left + 58.0f, row.top + 31.0f, row.right - 16.0f, row.bottom - 7.0f}, 11.0f,
+                           s.theme.fgTertiary);
+            }
+        }
+    } else if (s.libraryTab == LibraryTab::Tracks) {
+        const auto tracks = buildLibraryTracks(s);
+        if (s.libraryViewMode == LibraryViewMode::Grid) {
+            constexpr int columns = 3;
+            for (int gridRow = range.first; gridRow < range.first + range.count; ++gridRow) {
+                for (int column = 0; column < columns; ++column) {
+                    const int itemIndex = gridRow * columns + column;
+                    if (itemIndex >= static_cast<int>(tracks.size())) break;
+                    const auto& item = tracks[static_cast<std::size_t>(itemIndex)];
+                    const Rect tile = libraryTrackRect(content, itemIndex, scrollOffset, s.libraryViewMode);
+                    r.fillRect(tile, s.theme.bgRaised, 10.0f);
+                    r.strokeRect(tile, s.theme.hairlineSubtle, 1.0f, 10.0f);
+                    paintCoverArt(r, s, {tile.left + 14.0f, tile.top + 14.0f, tile.left + 66.0f, tile.top + 66.0f},
+                                  item.coverSource, 8.0f);
+                    r.drawText(item.title, {tile.left + 78.0f, tile.top + 15.0f, tile.right - 14.0f, tile.top + 42.0f},
+                               12.5f, s.theme.fgPrimary, TextAlign::Left, true);
+                    r.drawText(item.artist, {tile.left + 78.0f, tile.top + 43.0f, tile.right - 14.0f, tile.top + 64.0f},
+                               10.5f, s.theme.fgTertiary);
+                    r.drawText(item.isLocal() ? L"Local" : L"Cloud / History",
+                               {tile.left + 14.0f, tile.top + 84.0f, tile.right - 14.0f, tile.bottom - 12.0f},
+                               10.5f, s.theme.fgSecondary);
+                }
+            }
+        } else {
+            for (int i = range.first; i < range.first + range.count; ++i) {
+                const auto& item = tracks[static_cast<std::size_t>(i)];
+                const Rect row = libraryTrackRect(content, i, scrollOffset, s.libraryViewMode);
+                r.fillRect(row, s.theme.bgRaised, 9.0f);
+                r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 9.0f);
+                paintCoverArt(r, s, {row.left + 10.0f, row.top + 8.0f, row.left + 48.0f, row.top + 46.0f},
+                              item.coverSource, 6.0f);
+                r.drawText(item.title, {row.left + 58.0f, row.top + 8.0f, row.right - 130.0f, row.top + 29.0f}, 13.0f,
+                           s.theme.fgPrimary, TextAlign::Left, true);
+                std::wstring byline = item.artist;
+                if (!item.album.empty()) byline += L"  |  " + item.album;
+                r.drawText(byline, {row.left + 58.0f, row.top + 31.0f, row.right - 130.0f, row.bottom - 7.0f}, 11.0f,
+                           s.theme.fgTertiary);
+                r.drawText(item.isLocal() ? L"LOCAL" : L"CLOUD",
+                           {row.right - 116.0f, row.top + 16.0f, row.right - 16.0f, row.bottom - 16.0f},
+                           10.0f, item.isLocal() ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right, true, false,
+                           ot::gfx::TextFont::Monospace);
             }
         }
     } else {
-        for (int i = range.first; i < range.first + range.count; ++i) {
-            const auto& item = s.libraryHistory[order[static_cast<std::size_t>(i)]];
-            const Rect row = libraryTrackRect(content, i, scrollOffset, s.libraryViewMode);
-            r.fillRect(row, s.theme.bgRaised, 9.0f);
-            const bool highlighted = item.track == s.libraryHighlightTrack;
-            r.strokeRect(row, highlighted ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
-                         highlighted ? 1.5f : 1.0f, 9.0f);
-            r.drawText(item.track, {row.left + 16.0f, row.top + 8.0f, row.right - 16.0f, row.top + 29.0f}, 13.0f,
-                       s.theme.fgPrimary, TextAlign::Left, true);
-            std::wstring byline = item.artist;
-            if (!item.album.empty()) byline += L"  |  " + item.album;
-            r.drawText(byline, {row.left + 16.0f, row.top + 31.0f, row.right - 16.0f, row.bottom - 7.0f}, 11.0f,
-                       s.theme.fgTertiary);
+        const auto groups = buildLibraryGroups(s, s.libraryTab == LibraryTab::Albums);
+        if (s.libraryViewMode == LibraryViewMode::Grid) {
+            constexpr int columns = 3;
+            for (int gridRow = range.first; gridRow < range.first + range.count; ++gridRow) {
+                for (int column = 0; column < columns; ++column) {
+                    const int itemIndex = gridRow * columns + column;
+                    if (itemIndex >= static_cast<int>(groups.size())) break;
+                    const auto& item = groups[static_cast<std::size_t>(itemIndex)];
+                    const Rect tile = libraryTrackRect(content, itemIndex, scrollOffset, s.libraryViewMode);
+                    r.fillRect(tile, s.theme.bgRaised, 10.0f);
+                    r.strokeRect(tile, s.theme.hairlineSubtle, 1.0f, 10.0f);
+                    paintCoverArt(r, s, {tile.left + 14.0f, tile.top + 14.0f, tile.left + 66.0f, tile.top + 66.0f},
+                                  item.coverSource, 8.0f);
+                    r.drawText(item.name, {tile.left + 78.0f, tile.top + 15.0f, tile.right - 14.0f, tile.top + 42.0f},
+                               12.5f, s.theme.fgPrimary, TextAlign::Left, true);
+                    r.drawText(item.subtitle, {tile.left + 78.0f, tile.top + 43.0f, tile.right - 14.0f, tile.top + 64.0f},
+                               10.5f, s.theme.fgTertiary);
+                    r.drawText(std::to_wstring(item.trackCount) + L" tracks",
+                               {tile.left + 14.0f, tile.top + 84.0f, tile.right - 14.0f, tile.bottom - 12.0f},
+                               10.5f, s.theme.fgSecondary);
+                }
+            }
+        } else {
+            for (int i = range.first; i < range.first + range.count; ++i) {
+                const auto& item = groups[static_cast<std::size_t>(i)];
+                const Rect row = libraryTrackRect(content, i, scrollOffset, s.libraryViewMode);
+                r.fillRect(row, s.theme.bgRaised, 9.0f);
+                r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 9.0f);
+                paintCoverArt(r, s, {row.left + 10.0f, row.top + 8.0f, row.left + 48.0f, row.top + 46.0f},
+                              item.coverSource, 6.0f);
+                r.drawText(item.name, {row.left + 58.0f, row.top + 8.0f, row.right - 110.0f, row.top + 29.0f}, 13.0f,
+                           s.theme.fgPrimary, TextAlign::Left, true);
+                r.drawText(item.subtitle, {row.left + 58.0f, row.top + 31.0f, row.right - 110.0f, row.bottom - 7.0f},
+                           11.0f, s.theme.fgTertiary);
+                r.drawText(std::to_wstring(item.trackCount) + L" tracks",
+                           {row.right - 106.0f, row.top + 16.0f, row.right - 16.0f, row.bottom - 16.0f},
+                           11.0f, s.theme.fgTertiary, TextAlign::Right);
+            }
         }
     }
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::Library);
 }
 
+std::wstring bpmFilterLabel(BpmPresetFilter filter) {
+    switch (filter) {
+        case BpmPresetFilter::Calm: return L"BPM: Calm 60-90";
+        case BpmPresetFilter::Walk: return L"BPM: Walk 100-125";
+        case BpmPresetFilter::Upbeat: return L"BPM: Upbeat 125-145";
+        case BpmPresetFilter::Run: return L"BPM: Run 150-175";
+        default: return L"BPM: All";
+    }
+}
+
+std::wstring keyNotationLabel(std::string_view mode) {
+    if (mode == "musical") return L"Key: Musical";
+    if (mode == "both") return L"Key: Both";
+    return L"Key: Camelot";
+}
+
+std::wstring formatShortDate(int64_t unixSec) {
+    if (unixSec <= 0) return L"-";
+    const __time64_t t = static_cast<__time64_t>(unixSec);
+    std::tm utc{};
+    if (_gmtime64_s(&utc, &t) != 0) return L"-";
+    wchar_t buf[16]{};
+    std::swprintf(buf, 16, L"%04d-%02d-%02d", utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday);
+    return buf;
+}
+
 void paintLikedSongs(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
-    r.drawText(L"Liked Songs", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
+    r.drawText(L"Liked Songs", {content.left, content.top + 22.0f, content.right - 180.0f, content.top + 58.0f}, 28.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
     const std::wstring subtitle = std::to_wstring(s.likedTracks.size()) + L" saved tracks \u00B7 Local files play here";
-    r.drawText(subtitle, {content.left, content.top + 84.0f, content.right, content.top + 112.0f}, 14.0f,
+    r.drawText(subtitle, {content.left, content.top + 58.0f, content.right - 180.0f, content.top + 78.0f}, 12.5f,
                s.theme.fgSecondary);
     const Rect back = likedSongsBackRect(content);
     r.fillRect(back, s.theme.bgRaised, 8.0f);
@@ -2105,13 +2671,56 @@ void paintLikedSongs(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     r.drawText(L"Back to Library", {back.left + 4.0f, back.top + 10.0f, back.right - 4.0f, back.bottom - 6.0f},
                11.5f, s.theme.fgSecondary, TextAlign::Center, true);
 
-    if (s.likedTracks.empty()) {
+    const Rect colsBtn = likedToolbarColsRect(content);
+    r.fillRect(colsBtn, s.theme.bgRaised, 6.0f);
+    r.strokeRect(colsBtn, s.theme.hairlineDefault, 1.0f, 6.0f);
+    paintButtonLabel(r, L"Cols", colsBtn, 10.5f, s.theme.fgSecondary, true);
+
+    const Rect bpmBtn = likedToolbarBpmRect(content);
+    const bool bpmActive = s.bpmPresetFilter != BpmPresetFilter::All;
+    r.fillRect(bpmBtn, bpmActive ? s.theme.accent.withAlpha(0.16f) : s.theme.bgRaised, 6.0f);
+    r.strokeRect(bpmBtn, bpmActive ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 6.0f);
+    paintButtonLabel(r, bpmFilterLabel(s.bpmPresetFilter), bpmBtn, 10.0f,
+                     bpmActive ? s.theme.fgPrimary : s.theme.fgSecondary, bpmActive);
+
+    const Rect keyBtn = likedToolbarKeyRect(content);
+    r.fillRect(keyBtn, s.theme.bgRaised, 6.0f);
+    r.strokeRect(keyBtn, s.theme.hairlineDefault, 1.0f, 6.0f);
+    paintButtonLabel(r, keyNotationLabel(s.keyNotation), keyBtn, 10.0f, s.theme.fgSecondary, false);
+
+    if (!s.selectedTrackIds.empty()) {
+        constexpr std::array<const wchar_t*, 4> kBatchLabels{{L"Play Next", L"Queue", L"Snooze", L"Unsnooze"}};
+        for (std::size_t b = 0; b < kBatchLabels.size(); ++b) {
+            const Rect btn = likedBatchButtonRect(content, b);
+            if (btn.width() < 28.0f) continue;
+            r.fillRect(btn, b == 0 ? s.theme.accent : s.theme.bgRaised, 6.0f);
+            r.strokeRect(btn, b == 0 ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 6.0f);
+            paintButtonLabel(r, kBatchLabels[b], btn, 9.5f, b == 0 ? s.theme.bgBase : s.theme.fgPrimary, true);
+        }
+    }
+
+    const auto headers = richTrackColumnHeaders(content, s.trackColumnsMask);
+    for (const auto& h : headers) {
+        const bool sorted = s.trackSortColumn == h.sortKey;
+        std::wstring label = h.label;
+        if (sorted) label += s.trackSortAscending ? L" \u2191" : L" \u2193";
+        r.drawText(label, h.bounds, 10.0f, sorted ? s.theme.accent : s.theme.fgTertiary,
+                   h.rightAligned ? TextAlign::Right : TextAlign::Left, sorted, false,
+                   ot::gfx::TextFont::Monospace);
+    }
+
+    const auto vis = visibleLikedTrackIndices(s);
+    if (vis.empty()) {
         const Rect empty{content.left, content.top + 154.0f, content.right, content.top + 280.0f};
         r.fillRect(empty, s.theme.bgRaised, 12.0f);
         r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
-        r.drawText(L"No liked tracks yet", {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f,
-                                                empty.top + 52.0f}, 16.0f, s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(L"Use the heart in Now Playing, the player bar, or Ctrl+L to save a local track.",
+        const bool filteredOut = !s.likedTracks.empty() && s.bpmPresetFilter != BpmPresetFilter::All;
+        r.drawText(filteredOut ? L"No liked tracks match this BPM filter" : L"No liked tracks yet",
+                   {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f, empty.top + 52.0f},
+                   16.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(filteredOut
+                       ? L"Click the BPM pill above to reset or switch tempo bands."
+                       : L"Use the heart in Now Playing, the player bar, or Ctrl+L to save a local track.",
                    {empty.left + 20.0f, empty.top + 58.0f, empty.right - 20.0f, empty.top + 88.0f}, 13.0f,
                    s.theme.fgSecondary);
         return;
@@ -2123,18 +2732,69 @@ void paintLikedSongs(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     r.pushClip(metrics.viewport);
     for (int i = range.first; i < range.first + range.count; ++i) {
         const Rect row = likedTrackRowRect(content, i, scrollOffset);
-        const auto& item = s.likedTracks[static_cast<std::size_t>(i)];
-        r.fillRect(row, s.theme.bgRaised, 9.0f);
+        const auto& item = s.likedTracks[vis[static_cast<std::size_t>(i)]];
+        const bool selected = std::find(s.selectedTrackIds.begin(), s.selectedTrackIds.end(), item.id) !=
+                              s.selectedTrackIds.end();
+        const bool snoozed = isTrackSnoozed(s, item.id);
+        const float rowAlpha = snoozed ? 0.48f : 1.0f;
+
+        r.fillRect(row, selected ? s.theme.accent.withAlpha(0.14f) : s.theme.bgRaised, 9.0f);
         const bool highlighted = item.title == s.libraryHighlightTrack;
-        r.strokeRect(row, highlighted ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
-                     highlighted ? 1.5f : 1.0f, 9.0f);
+        r.strokeRect(row, (selected || highlighted) ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
+                     (selected || highlighted) ? 1.5f : 1.0f, 9.0f);
+
+        const Rect chk = likedTrackSelectRect(row);
+        r.fillRect(chk, selected ? s.theme.accent : s.theme.bgBase, 4.0f);
+        r.strokeRect(chk, selected ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 4.0f);
+        if (selected) r.drawText(L"\u2713", chk, 10.0f, s.theme.bgBase, TextAlign::Center, true);
+
+        paintCoverArt(r, s, {row.left + 28.0f, row.top + 9.0f, row.left + 68.0f, row.top + 49.0f},
+                      item.coverSource, 6.0f, L"\u266A", rowAlpha);
+
+        const Rect& titleCol = headers.back().bounds;
+        const float titleRight = titleCol.right;
+        std::wstring titleText = item.title;
+        if (snoozed) titleText += L"  [SNOOZED]";
+        else if (!item.isLocal()) titleText += L"  [CLOUD]";
+        r.drawText(titleText, {row.left + 78.0f, row.top + 7.0f, titleRight, row.top + 29.0f}, 13.0f,
+                   s.theme.fgPrimary.withAlpha(rowAlpha), TextAlign::Left, true);
+        r.drawText(item.artist, {row.left + 78.0f, row.top + 31.0f, titleRight, row.bottom - 6.0f}, 11.0f,
+                   s.theme.fgTertiary.withAlpha(rowAlpha));
+
+        for (std::size_t c = 0; c + 1 < headers.size(); ++c) {
+            const auto& col = headers[c];
+            const Rect cell{col.bounds.left, row.top + 18.0f, col.bounds.right, row.bottom - 14.0f};
+            std::wstring cellText;
+            switch (col.sortKey) {
+                case TrackSortColumn::Album: cellText = item.album.empty() ? L"-" : item.album; break;
+                case TrackSortColumn::Added: cellText = formatShortDate(item.addedAtUnix); break;
+                case TrackSortColumn::Year:
+                    cellText = item.releaseYear > 0 ? std::to_wstring(item.releaseYear) : L"-";
+                    break;
+                case TrackSortColumn::Plays: cellText = std::to_wstring(item.playCount); break;
+                case TrackSortColumn::Bpm:
+                    cellText = item.bpm > 0.0 ? std::to_wstring(static_cast<int>(std::lround(item.bpm))) : L"-";
+                    break;
+                case TrackSortColumn::Key:
+                    if (s.keyNotation == "musical") cellText = item.musicalKey.empty() ? L"-" : item.musicalKey;
+                    else if (s.keyNotation == "both")
+                        cellText = !item.camelotKey.empty() && !item.musicalKey.empty()
+                                       ? (item.camelotKey + L"/" + item.musicalKey)
+                                       : (!item.camelotKey.empty() ? item.camelotKey : L"-");
+                    else cellText = item.camelotKey.empty() ? L"-" : item.camelotKey;
+                    break;
+                case TrackSortColumn::Duration:
+                    cellText = item.durationMs > 0 ? formatPlaybackTime(item.durationMs) : L"--:--";
+                    break;
+                default: break;
+            }
+            r.pushClip(cell);
+            r.drawText(cellText, cell, 11.0f, s.theme.fgSecondary.withAlpha(rowAlpha),
+                       col.rightAligned ? TextAlign::Right : TextAlign::Left, false);
+            r.popClip();
+        }
+
         const float actionLeft = row.right - 118.0f;
-        r.drawText(item.title, {row.left + 16.0f, row.top + 7.0f, actionLeft - 12.0f, row.top + 29.0f},
-                   13.0f, s.theme.fgPrimary, TextAlign::Left, true);
-        std::wstring byline = item.artist;
-        if (!item.album.empty()) byline += L"  |  " + item.album;
-        r.drawText(byline, {row.left + 16.0f, row.top + 31.0f, actionLeft - 12.0f, row.bottom - 6.0f}, 11.0f,
-                   s.theme.fgTertiary);
         const Rect action{actionLeft, row.top + 12.0f, row.right - 14.0f, row.bottom - 12.0f};
         r.fillRect(action, item.localPath.empty() ? s.theme.bgBase : s.theme.bgElevated, 7.0f);
         const std::wstring actionLabel = item.localPath.empty() ? L"Unavailable"
@@ -3111,7 +3771,8 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
     r.fillRect({kSidebarWidth, top, w, h}, s.theme.bgRaised);
     r.fillRect({kSidebarWidth, top, w, top + 1}, s.theme.hairlineDefault);
 
-    r.fillRect({kSidebarWidth + 20, top + 20, kSidebarWidth + 68, top + 68}, s.theme.bgElevated, 8.0f);
+    paintCoverArt(r, s, {kSidebarWidth + 20, top + 20, kSidebarWidth + 68, top + 68}, s.nowPlayingCoverSource,
+                  8.0f);
     r.drawText(s.playbackActive && !s.nowPlayingTitle.empty() ? s.nowPlayingTitle : L"Nothing playing",
                {kSidebarWidth + 80, top + 21, centerX - 190, top + 43}, 11.0f,
                s.playbackActive ? s.theme.fgPrimary : s.theme.fgTertiary, TextAlign::Left, true);
@@ -3125,8 +3786,92 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
 
     paintWaveSeekBar(r, s, {centerX - 170, top + 62, centerX + 170, top + 79}, true);
 
+    const Rect queueBtn = playerBarQueueRect(s);
+    r.fillRect(queueBtn, s.queueDrawerOpen ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 7.0f);
+    r.strokeRect(queueBtn, s.queueDrawerOpen ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
+    paintButtonLabel(r, L"Queue (" + std::to_wstring(s.queueRows.size()) + L")", queueBtn, 10.5f,
+                     s.queueDrawerOpen ? s.theme.fgPrimary : s.theme.fgSecondary, true);
+
     r.fillRect({w - 150, top + 36, w - 30, top + 40}, s.theme.hairlineDefault, 2.0f);
     r.fillCircle(w - 150, top + 38, 5.0f, s.theme.fgSecondary);
+}
+
+void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
+    const Rect panel = queueDrawerPanelRect(s);
+    r.fillRect(panel, s.theme.bgSunken, 14.0f);
+    r.strokeRect(panel, s.theme.hairlineDefault, 1.2f, 14.0f);
+
+    r.drawText(L"Queues", {panel.left + 16.0f, panel.top + 14.0f, panel.right - 90.0f, panel.top + 42.0f},
+               18.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect closeBtn = queueDrawerCloseRect(panel);
+    r.fillRect(closeBtn, s.theme.bgRaised, 7.0f);
+    r.strokeRect(closeBtn, s.theme.hairlineDefault, 1.0f, 7.0f);
+    paintButtonLabel(r, L"Close", closeBtn, 10.5f, s.theme.fgSecondary, true);
+
+    const std::size_t tabCount = (std::min<std::size_t>)(3, s.queueNames.size());
+    for (std::size_t q = 0; q < tabCount; ++q) {
+        const Rect tab = queueDrawerTabRect(panel, q);
+        const bool active = static_cast<int>(q) == s.activeQueueIndex;
+        r.fillRect(tab, active ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 7.0f);
+        r.strokeRect(tab, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
+        const std::string& raw = s.queueNames[q];
+        const std::wstring wide(raw.begin(), raw.end());
+        paintButtonLabel(r, wide, tab, 10.5f, active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
+    }
+    const Rect addQ = queueDrawerAddButtonRect(panel);
+    r.fillRect(addQ, s.theme.bgRaised, 7.0f);
+    r.strokeRect(addQ, s.theme.hairlineDefault, 1.0f, 7.0f);
+    paintButtonLabel(r, L"+ Queue", addQ, 10.5f, s.theme.accent, true);
+
+    const Rect smartBtn = queueDrawerSmartOrderRect(panel);
+    r.fillRect(smartBtn, s.theme.bgRaised, 7.0f);
+    r.strokeRect(smartBtn, s.theme.hairlineDefault, 1.0f, 7.0f);
+    paintButtonLabel(r, L"Smart Order", smartBtn, 10.5f, s.theme.fgPrimary, true);
+
+    const Rect clearBtn = queueDrawerClearRect(panel);
+    r.fillRect(clearBtn, s.theme.bgRaised, 7.0f);
+    r.strokeRect(clearBtn, s.theme.hairlineDefault, 1.0f, 7.0f);
+    paintButtonLabel(r, L"Clear", clearBtn, 10.5f, s.theme.fgSecondary, false);
+
+    if (s.queueRows.empty()) {
+        r.drawText(L"Queue is empty. Add songs from Search, Liked Songs, or Downloads.",
+                   {panel.left + 16.0f, panel.top + 136.0f, panel.right - 16.0f, panel.top + 188.0f},
+                   12.0f, s.theme.fgTertiary, TextAlign::Left, false, true);
+        return;
+    }
+
+    const VisibleRows range = visibleRows(s, ScrollSurface::Queue);
+    const float offset = s.scrolls[scrollIndex(ScrollSurface::Queue)].offset;
+    const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Queue);
+    r.pushClip(metrics.viewport);
+    for (int i = range.first; i < range.first + range.count; ++i) {
+        const auto& rowItem = s.queueRows[static_cast<std::size_t>(i)];
+        const Rect row = queueDrawerRowRect(panel, i, offset);
+        r.fillRect(row, rowItem.current ? s.theme.accent.withAlpha(0.14f) : s.theme.bgRaised, 8.0f);
+        r.strokeRect(row, rowItem.current ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 8.0f);
+        paintCoverArt(r, s, {row.left + 8.0f, row.top + 8.0f, row.left + 44.0f, row.top + 44.0f},
+                      rowItem.coverSource, 6.0f);
+
+        const float controlsLeft = row.right - 108.0f;
+        r.drawText(rowItem.title, {row.left + 52.0f, row.top + 7.0f, controlsLeft - 4.0f, row.top + 27.0f},
+                   12.0f, s.theme.fgPrimary, TextAlign::Left, rowItem.current);
+        std::wstring meta = rowItem.artist;
+        meta += rowItem.isLocal() ? L"  [LOCAL]" : L"  [STREAM]";
+        r.drawText(meta, {row.left + 52.0f, row.top + 28.0f, controlsLeft - 4.0f, row.bottom - 6.0f},
+                   10.0f, rowItem.isLocal() ? s.theme.fgTertiary : s.theme.accent);
+
+        const Rect up = queueDrawerRowUpRect(row);
+        const Rect down = queueDrawerRowDownRect(row);
+        const Rect rem = queueDrawerRowRemoveRect(row);
+        r.fillRect(up, s.theme.bgElevated, 5.0f);
+        r.drawText(L"\u2191", up, 11.0f, s.theme.fgSecondary, TextAlign::Center, true);
+        r.fillRect(down, s.theme.bgElevated, 5.0f);
+        r.drawText(L"\u2193", down, 11.0f, s.theme.fgSecondary, TextAlign::Center, true);
+        r.fillRect(rem, s.theme.bgElevated, 5.0f);
+        r.drawText(L"\u00D7", rem, 11.0f, s.theme.fgTertiary, TextAlign::Center, true);
+    }
+    r.popClip();
+    paintScrollBar(r, s, ScrollSurface::Queue);
 }
 
 void paintToastHost(ot::gfx::Renderer& r, const ShellState& s) {
@@ -3178,6 +3923,99 @@ void paintKeyboardFocusRing(ot::gfx::Renderer& r, const ShellState& s) {
 }
 
 } // namespace
+
+bool isTrackSnoozed(const ShellState& state, std::string_view trackId) {
+    if (trackId.empty()) return false;
+    return std::find(state.snoozedTrackIds.begin(), state.snoozedTrackIds.end(), trackId) !=
+           state.snoozedTrackIds.end();
+}
+
+bool isSupportCardVisible(const ShellState& state) {
+    if (state.supportCardHiddenAt <= 0) return true;
+    if (state.nowUnixSeconds <= 0 || state.nowUnixSeconds < state.supportCardHiddenAt) return false;
+    return (state.nowUnixSeconds - state.supportCardHiddenAt) >= 30LL * 86'400LL;
+}
+
+std::vector<std::size_t> visibleSearchIndices(const ShellState& state) {
+    std::vector<std::size_t> indices;
+    indices.reserve(state.searchResults.size());
+    const bool hideAi = state.aiFilter == "hide";
+    for (std::size_t i = 0; i < state.searchResults.size(); ++i) {
+        if (hideAi && state.searchResults[i].isAiMarked) continue;
+        indices.push_back(i);
+    }
+    return indices;
+}
+
+std::pair<double, double> bpmFilterBounds(BpmPresetFilter filter) {
+    switch (filter) {
+        case BpmPresetFilter::Calm: return {60.0, 90.0};
+        case BpmPresetFilter::Walk: return {100.0, 125.0};
+        case BpmPresetFilter::Upbeat: return {125.0, 145.0};
+        case BpmPresetFilter::Run: return {150.0, 175.0};
+        default: return {0.0, 0.0};
+    }
+}
+
+std::vector<std::size_t> visibleLikedTrackIndices(const ShellState& state) {
+    std::vector<std::size_t> indices;
+    indices.reserve(state.likedTracks.size());
+    const auto [minBpm, maxBpm] = bpmFilterBounds(state.bpmPresetFilter);
+    for (std::size_t i = 0; i < state.likedTracks.size(); ++i) {
+        if (state.bpmPresetFilter != BpmPresetFilter::All) {
+            const double bpm = state.likedTracks[i].bpm;
+            if (bpm <= 0.0 || bpm < minBpm || bpm > maxBpm) continue;
+        }
+        indices.push_back(i);
+    }
+    if (state.trackSortColumn == TrackSortColumn::None) return indices;
+
+    const auto lessInsensitive = [](std::wstring_view left, std::wstring_view right) {
+        return std::lexicographical_compare(left.begin(), left.end(), right.begin(), right.end(),
+            [](wchar_t a, wchar_t b) { return std::towlower(a) < std::towlower(b); });
+    };
+    const auto equalInsensitive = [](std::wstring_view left, std::wstring_view right) {
+        return left.size() == right.size() &&
+               std::equal(left.begin(), left.end(), right.begin(),
+                          [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); });
+    };
+    std::stable_sort(indices.begin(), indices.end(), [&](std::size_t leftIdx, std::size_t rightIdx) {
+        const auto& a = state.likedTracks[state.trackSortAscending ? leftIdx : rightIdx];
+        const auto& b = state.likedTracks[state.trackSortAscending ? rightIdx : leftIdx];
+        switch (state.trackSortColumn) {
+            case TrackSortColumn::Title:
+                if (!equalInsensitive(a.title, b.title)) return lessInsensitive(a.title, b.title);
+                return lessInsensitive(a.artist, b.artist);
+            case TrackSortColumn::Album:
+                if (!equalInsensitive(a.album, b.album)) return lessInsensitive(a.album, b.album);
+                return lessInsensitive(a.title, b.title);
+            case TrackSortColumn::Added:
+                if (a.addedAtUnix != b.addedAtUnix) return a.addedAtUnix < b.addedAtUnix;
+                return lessInsensitive(a.title, b.title);
+            case TrackSortColumn::Year:
+                if (a.releaseYear != b.releaseYear) return a.releaseYear < b.releaseYear;
+                return lessInsensitive(a.title, b.title);
+            case TrackSortColumn::Plays:
+                if (a.playCount != b.playCount) return a.playCount < b.playCount;
+                return lessInsensitive(a.title, b.title);
+            case TrackSortColumn::Bpm:
+                if (a.bpm != b.bpm) return a.bpm < b.bpm;
+                return lessInsensitive(a.title, b.title);
+            case TrackSortColumn::Key: {
+                const std::wstring& ak = state.keyNotation == "musical" ? a.musicalKey : a.camelotKey;
+                const std::wstring& bk = state.keyNotation == "musical" ? b.musicalKey : b.camelotKey;
+                if (!equalInsensitive(ak, bk)) return lessInsensitive(ak, bk);
+                return lessInsensitive(a.title, b.title);
+            }
+            case TrackSortColumn::Duration:
+                if (a.durationMs != b.durationMs) return a.durationMs < b.durationMs;
+                return lessInsensitive(a.title, b.title);
+            default:
+                return leftIdx < rightIdx;
+        }
+    });
+    return indices;
+}
 
 bool scrollAnimationActive(const ShellState& state) {
     if (state.scrollThumbDragging) return false;
@@ -3949,6 +4787,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     state.youtubeUrlFocused = false;
                     return true;
                 }
+                if (state.queueDrawerOpen) {
+                    state.queueDrawerOpen = false;
+                    return true;
+                }
                 return false;
             case ShellKey::Up:
             case ShellKey::Down:
@@ -4170,6 +5012,15 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
 
     if (input.kind == ShellInputKind::Wheel) {
+        if (state.queueDrawerOpen && queueDrawerPanelRect(state).contains(input.x, input.y) && input.wheelDelta != 0) {
+            const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::Queue);
+            if (!metrics.scrollable()) return true;
+            const float notches = static_cast<float>(input.wheelDelta) / 120.0f;
+            const float stride = (metrics.rowHeight + metrics.rowGap) * 3.0f;
+            auto& scroll = state.scrolls[scrollIndex(ScrollSurface::Queue)];
+            setScrollTarget(state, ScrollSurface::Queue, scroll.targetOffset - notches * stride);
+            return true;
+        }
         const ScrollSurface surface = scrollSurfaceForRoute(state, state.route);
         if (surface == ScrollSurface::Count) return false;
         const ScrollMetrics metrics = scrollMetrics(state, surface);
@@ -4253,6 +5104,27 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 }
             }
         }
+        if (state.queueDrawerOpen && queueDrawerPanelRect(state).contains(input.x, input.y)) {
+            const ScrollMetrics qm = scrollMetrics(state, ScrollSurface::Queue);
+            if (qm.scrollable() && qm.hitBounds.contains(input.x, input.y)) {
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
+                if (input.y >= qm.thumb.top && input.y < qm.thumb.bottom) {
+                    state.scrollThumbDragging = true;
+                    state.scrollDragSurface = ScrollSurface::Queue;
+                    state.scrollDragGrabOffset = input.y - qm.thumb.top;
+                    auto& scroll = state.scrolls[scrollIndex(ScrollSurface::Queue)];
+                    scroll.targetOffset = scroll.offset;
+                    scroll.velocity = 0.0f;
+                } else {
+                    auto& scroll = state.scrolls[scrollIndex(ScrollSurface::Queue)];
+                    const float direction = input.y < qm.thumb.top ? -1.0f : 1.0f;
+                    setScrollTarget(state, ScrollSurface::Queue, scroll.targetOffset + direction * qm.viewport.height());
+                }
+                return true;
+            }
+            return true;
+        }
         const ScrollSurface surface = scrollSurfaceForRoute(state, state.route);
         if (surface == ScrollSurface::Count) return false;
         const ScrollMetrics metrics = scrollMetrics(state, surface);
@@ -4320,6 +5192,60 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     if (!nowPlayingSeekHit && !playerSeekHit) {
         state.seekFocused = false;
         state.seekFocusedInPlayerBar = false;
+    }
+
+    if (state.queueDrawerOpen && queueDrawerPanelRect(state).contains(input.x, input.y)) {
+        const Rect panel = queueDrawerPanelRect(state);
+        if (queueDrawerCloseRect(panel).contains(input.x, input.y)) {
+            state.queueDrawerOpen = false;
+            return true;
+        }
+        const std::size_t tabCount = (std::min<std::size_t>)(3, state.queueNames.size());
+        for (std::size_t q = 0; q < tabCount; ++q) {
+            if (!queueDrawerTabRect(panel, q).contains(input.x, input.y)) continue;
+            state.requestSwitchQueueIndex = static_cast<int>(q);
+            state.scrolls[scrollIndex(ScrollSurface::Queue)] = {};
+            return true;
+        }
+        if (queueDrawerAddButtonRect(panel).contains(input.x, input.y)) {
+            state.requestCreateQueue = true;
+            return true;
+        }
+        if (queueDrawerSmartOrderRect(panel).contains(input.x, input.y)) {
+            state.requestSmartOrderQueue = true;
+            return true;
+        }
+        if (queueDrawerClearRect(panel).contains(input.x, input.y)) {
+            state.requestClearQueue = true;
+            return true;
+        }
+        const VisibleRows range = visibleRows(state, ScrollSurface::Queue);
+        const float offset = state.scrolls[scrollIndex(ScrollSurface::Queue)].offset;
+        for (int i = range.first; i < range.first + range.count; ++i) {
+            const Rect row = queueDrawerRowRect(panel, i, offset);
+            if (!row.contains(input.x, input.y)) continue;
+            if (queueDrawerRowUpRect(row).contains(input.x, input.y)) {
+                if (i > 0) {
+                    state.requestMoveQueueFrom = i;
+                    state.requestMoveQueueTo = i - 1;
+                }
+                return true;
+            }
+            if (queueDrawerRowDownRect(row).contains(input.x, input.y)) {
+                if (i + 1 < static_cast<int>(state.queueRows.size())) {
+                    state.requestMoveQueueFrom = i;
+                    state.requestMoveQueueTo = i + 1;
+                }
+                return true;
+            }
+            if (queueDrawerRowRemoveRect(row).contains(input.x, input.y)) {
+                state.requestRemoveQueueIndex = i;
+                return true;
+            }
+            state.requestPlayQueueIndex = i;
+            return true;
+        }
+        return true;
     }
 
     const float navTop = kTitleBarHeight + 26.0f;
@@ -4432,23 +5358,101 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
     if (state.route == Route::Search) {
+        for (std::size_t p = 0; p < kSearchFilterModes.size(); ++p) {
+            if (!searchFilterPillRect(content, p).contains(input.x, input.y)) continue;
+            state.searchFocused = false;
+            if (state.searchFilter != kSearchFilterModes[p].first) {
+                state.searchFilter = kSearchFilterModes[p].first;
+                state.searchContinuation.clear();
+                state.searchHasMore = false;
+                state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+                state.requestSearchRefresh = true;
+            }
+            return true;
+        }
+        const auto vis = visibleSearchIndices(state);
         const int visible = visibleSearchResultCount(content, state);
         const int first = firstVisibleSearchResult(state);
         const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::Search)].offset;
         for (int i = 0; i < visible; ++i) {
             const int rowIndex = first + i;
-            if (!searchResultQueueRect(searchResultRowRect(content, rowIndex, scrollOffset)).contains(input.x, input.y))
+            const Rect row = searchResultRowRect(content, rowIndex, scrollOffset);
+            if (rowIndex == static_cast<int>(vis.size()) && state.searchHasMore) {
+                if (row.contains(input.x, input.y)) {
+                    if (!state.searchLoadingMore) state.requestSearchMore = true;
+                    return true;
+                }
                 continue;
-            queueSearchResult(state, static_cast<size_t>(rowIndex));
+            }
+            if (rowIndex < 0 || rowIndex >= static_cast<int>(vis.size())) continue;
+            if (!searchResultQueueRect(row).contains(input.x, input.y)) continue;
+            const std::size_t originalIndex = vis[static_cast<std::size_t>(rowIndex)];
+            const auto& item = state.searchResults[originalIndex];
+            if (item.kind == "album" || item.kind == "playlist") {
+                state.requestOpenSearchBrowseId = item.browseId;
+            } else if (item.kind == "artist") {
+                state.requestOpenSearchArtistId = item.artistId.empty() ? item.browseId : item.artistId;
+            } else if (item.kind == "musicbrainz") {
+                state.query = item.title;
+                state.searchFilter = SearchFilterMode::YouTubeSongs;
+                state.searchContinuation.clear();
+                state.searchHasMore = false;
+                state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+                state.requestSearchRefresh = true;
+            } else {
+                queueSearchResult(state, originalIndex);
+            }
             return true;
         }
     }
-    if (state.route == Route::Home && homeLikedCardRect(content).contains(input.x, input.y)) {
-        state.route = Route::LikedSongs;
-        state.libraryHighlightTrack.clear();
-        return true;
+    if (state.route == Route::Home) {
+        const float homeScroll = state.scrolls[scrollIndex(ScrollSurface::Home)].offset;
+        if (homeLikedCardRect(content, homeScroll).contains(input.x, input.y)) {
+            state.route = Route::LikedSongs;
+            state.libraryHighlightTrack.clear();
+            return true;
+        }
+        if (isSupportCardVisible(state)) {
+            if (homeSupportGitHubRect(content, homeScroll).contains(input.x, input.y)) {
+                state.requestOpenGitHub = true;
+                return true;
+            }
+            if (homeSupportDismissRect(content, homeScroll).contains(input.x, input.y)) {
+                state.requestDismissSupportCard = true;
+                state.supportCardHiddenAt = state.nowUnixSeconds > 0 ? state.nowUnixSeconds : 1;
+                return true;
+            }
+        }
+        const int columns = content.width() > 900.0f ? 4 : (content.width() > 600.0f ? 3 : 2);
+        for (std::size_t si = 0; si < state.homeShelves.size(); ++si) {
+            const auto& shelf = state.homeShelves[si];
+            const std::size_t maxCards = (std::min<std::size_t>)(shelf.items.size(), static_cast<std::size_t>(columns));
+            for (std::size_t ci = 0; ci < maxCards; ++ci) {
+                if (!homeShelfCardRect(state, content, si, ci, homeScroll).contains(input.x, input.y)) continue;
+                const auto& cardItem = shelf.items[ci];
+                if (cardItem.isLocal()) {
+                    state.requestPlaybackPath = cardItem.localPath;
+                    state.requestPlaybackTitle = cardItem.title;
+                    state.requestPlaybackArtist = cardItem.subtitle;
+                    state.requestPlaybackDurationMs = cardItem.durationMs;
+                } else {
+                    state.requestOpenShelfCardId = cardItem.id;
+                    state.requestOpenShelfCardBrowseId = cardItem.browseId;
+                    state.requestOpenShelfCardKind = cardItem.kind;
+                }
+                return true;
+            }
+        }
     }
     if (state.route == Route::Library) {
+        for (std::size_t t = 0; t < kLibraryTabs.size(); ++t) {
+            if (!libraryTabButtonRect(content, t).contains(input.x, input.y)) continue;
+            if (state.libraryTab != kLibraryTabs[t].first) {
+                state.libraryTab = kLibraryTabs[t].first;
+                state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
+            }
+            return true;
+        }
         if (libraryViewButtonRect(content).contains(input.x, input.y)) {
             state.libraryViewMode = state.libraryViewMode == LibraryViewMode::List ? LibraryViewMode::Grid
                                                                                      : LibraryViewMode::List;
@@ -4479,40 +5483,169 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
         const VisibleRows range = visibleRows(state, ScrollSurface::Library);
         const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::Library)].offset;
-        const std::vector<std::size_t> order = libraryHistoryOrder(state);
-        if (state.libraryViewMode == LibraryViewMode::Grid) {
-            for (int gridRow = range.first; gridRow < range.first + range.count; ++gridRow) {
-                for (int column = 0; column < 3; ++column) {
-                    const int itemIndex = gridRow * 3 + column;
-                    if (itemIndex >= static_cast<int>(order.size())) break;
+        if (state.libraryTab == LibraryTab::History) {
+            const std::vector<std::size_t> order = libraryHistoryOrder(state);
+            if (state.libraryViewMode == LibraryViewMode::Grid) {
+                for (int gridRow = range.first; gridRow < range.first + range.count; ++gridRow) {
+                    for (int column = 0; column < 3; ++column) {
+                        const int itemIndex = gridRow * 3 + column;
+                        if (itemIndex >= static_cast<int>(order.size())) break;
+                        if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode)
+                                 .contains(input.x, input.y)) continue;
+                        state.libraryHighlightTrack =
+                            state.libraryHistory[order[static_cast<std::size_t>(itemIndex)]].track;
+                        return true;
+                    }
+                }
+            } else {
+                for (int row = range.first; row < range.first + range.count; ++row) {
+                    if (!libraryTrackRect(content, row, scrollOffset, state.libraryViewMode).contains(input.x, input.y))
+                        continue;
+                    state.libraryHighlightTrack = state.libraryHistory[order[static_cast<std::size_t>(row)]].track;
+                    return true;
+                }
+            }
+        } else if (state.libraryTab == LibraryTab::Tracks) {
+            const auto tracks = buildLibraryTracks(state);
+            const int cols = state.libraryViewMode == LibraryViewMode::Grid ? 3 : 1;
+            for (int r = range.first; r < range.first + range.count; ++r) {
+                for (int c = 0; c < cols; ++c) {
+                    const int itemIndex = r * cols + c;
+                    if (itemIndex >= static_cast<int>(tracks.size())) break;
                     if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode)
                              .contains(input.x, input.y)) continue;
-                    state.libraryHighlightTrack =
-                        state.libraryHistory[order[static_cast<std::size_t>(itemIndex)]].track;
+                    const auto& item = tracks[static_cast<std::size_t>(itemIndex)];
+                    state.libraryHighlightTrack = item.title;
+                    if (item.isLocal()) {
+                        state.requestPlaybackPath = item.localPath;
+                        state.requestPlaybackTitle = item.title;
+                        state.requestPlaybackArtist = item.artist;
+                        state.requestPlaybackDurationMs = item.durationMs;
+                    }
                     return true;
                 }
             }
         } else {
-            for (int row = range.first; row < range.first + range.count; ++row) {
-                if (!libraryTrackRect(content, row, scrollOffset, state.libraryViewMode).contains(input.x, input.y))
-                    continue;
-                state.libraryHighlightTrack = state.libraryHistory[order[static_cast<std::size_t>(row)]].track;
-                return true;
+            const auto groups = buildLibraryGroups(state, state.libraryTab == LibraryTab::Albums);
+            const int cols = state.libraryViewMode == LibraryViewMode::Grid ? 3 : 1;
+            for (int r = range.first; r < range.first + range.count; ++r) {
+                for (int c = 0; c < cols; ++c) {
+                    const int itemIndex = r * cols + c;
+                    if (itemIndex >= static_cast<int>(groups.size())) break;
+                    if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode)
+                             .contains(input.x, input.y)) continue;
+                    state.libraryHighlightTrack = groups[static_cast<std::size_t>(itemIndex)].name;
+                    state.libraryTab = LibraryTab::Tracks;
+                    state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
+                    return true;
+                }
             }
         }
     }
     if (state.route == Route::LikedSongs) {
         if (likedSongsBackRect(content).contains(input.x, input.y)) {
+            state.selectedTrackIds.clear();
             state.route = Route::Library;
             return true;
         }
+        if (likedToolbarColsRect(content).contains(input.x, input.y)) {
+            if (state.trackColumnsMask == (1u | 2u | 8u)) state.trackColumnsMask = 1u | 16u | 32u;
+            else if (state.trackColumnsMask == (1u | 16u | 32u)) state.trackColumnsMask = 63u;
+            else if (state.trackColumnsMask == 63u) state.trackColumnsMask = 0u;
+            else state.trackColumnsMask = 1u | 2u | 8u;
+            state.requestTrackColumnsChange = true;
+            return true;
+        }
+        if (likedToolbarBpmRect(content).contains(input.x, input.y)) {
+            switch (state.bpmPresetFilter) {
+                case BpmPresetFilter::All: state.bpmPresetFilter = BpmPresetFilter::Calm; break;
+                case BpmPresetFilter::Calm: state.bpmPresetFilter = BpmPresetFilter::Walk; break;
+                case BpmPresetFilter::Walk: state.bpmPresetFilter = BpmPresetFilter::Upbeat; break;
+                case BpmPresetFilter::Upbeat: state.bpmPresetFilter = BpmPresetFilter::Run; break;
+                case BpmPresetFilter::Run: state.bpmPresetFilter = BpmPresetFilter::All; break;
+            }
+            state.scrolls[scrollIndex(ScrollSurface::LikedSongs)] = {};
+            return true;
+        }
+        if (likedToolbarKeyRect(content).contains(input.x, input.y)) {
+            if (state.keyNotation == "camelot") state.keyNotation = "musical";
+            else if (state.keyNotation == "musical") state.keyNotation = "both";
+            else state.keyNotation = "camelot";
+            state.requestTrackColumnsChange = true;
+            return true;
+        }
+        if (!state.selectedTrackIds.empty()) {
+            for (std::size_t b = 0; b < 4; ++b) {
+                const Rect btn = likedBatchButtonRect(content, b);
+                if (btn.width() < 28.0f || !btn.contains(input.x, input.y)) continue;
+                state.requestBatchTrackIds = state.selectedTrackIds;
+                if (b == 0) state.requestBatchPlayNext = true;
+                else if (b == 1) state.requestBatchQueue = true;
+                else if (b == 2) {
+                    state.requestBatchSnooze = true;
+                    for (const auto& id : state.selectedTrackIds) {
+                        if (!isTrackSnoozed(state, id)) state.snoozedTrackIds.push_back(id);
+                    }
+                } else {
+                    state.requestBatchUnsnooze = true;
+                    for (const auto& id : state.selectedTrackIds) {
+                        std::erase(state.snoozedTrackIds, id);
+                    }
+                }
+                return true;
+            }
+        }
+        for (const auto& h : richTrackColumnHeaders(content, state.trackColumnsMask)) {
+            if (!h.bounds.contains(input.x, input.y)) continue;
+            if (state.trackSortColumn == h.sortKey) {
+                state.trackSortAscending = !state.trackSortAscending;
+            } else {
+                state.trackSortColumn = h.sortKey;
+                state.trackSortAscending = true;
+            }
+            state.scrolls[scrollIndex(ScrollSurface::LikedSongs)] = {};
+            return true;
+        }
+        const auto vis = visibleLikedTrackIndices(state);
         const VisibleRows range = visibleRows(state, ScrollSurface::LikedSongs);
         const int first = range.first;
         const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::LikedSongs)].offset;
         for (int i = 0; i < range.count; ++i) {
-            const int index = first + i;
-            if (!likedTrackRowRect(content, index, scrollOffset).contains(input.x, input.y)) continue;
-            requestLikedPlayback(state, static_cast<std::size_t>(index));
+            const int visIndex = first + i;
+            if (visIndex < 0 || visIndex >= static_cast<int>(vis.size())) continue;
+            const Rect row = likedTrackRowRect(content, visIndex, scrollOffset);
+            if (!row.contains(input.x, input.y)) continue;
+            const std::size_t origIdx = vis[static_cast<std::size_t>(visIndex)];
+            const auto& item = state.likedTracks[origIdx];
+            const bool checkboxHit = likedTrackSelectRect(row).contains(input.x, input.y);
+            if (input.shiftPressed && !state.selectionAnchorTrackId.empty()) {
+                int anchorVis = -1;
+                for (int v = 0; v < static_cast<int>(vis.size()); ++v) {
+                    if (state.likedTracks[vis[static_cast<std::size_t>(v)]].id == state.selectionAnchorTrackId) {
+                        anchorVis = v;
+                        break;
+                    }
+                }
+                if (anchorVis >= 0) {
+                    const int lo = (std::min)(anchorVis, visIndex);
+                    const int hi = (std::max)(anchorVis, visIndex);
+                    state.selectedTrackIds.clear();
+                    for (int v = lo; v <= hi; ++v) {
+                        state.selectedTrackIds.push_back(state.likedTracks[vis[static_cast<std::size_t>(v)]].id);
+                    }
+                    return true;
+                }
+            }
+            if (checkboxHit || input.controlPressed) {
+                auto found = std::find(state.selectedTrackIds.begin(), state.selectedTrackIds.end(), item.id);
+                if (found != state.selectedTrackIds.end()) state.selectedTrackIds.erase(found);
+                else state.selectedTrackIds.push_back(item.id);
+                state.selectionAnchorTrackId = item.id;
+                return true;
+            }
+            state.selectedTrackIds.clear();
+            state.selectionAnchorTrackId = item.id;
+            requestLikedPlayback(state, origIdx);
             return true;
         }
     }
@@ -4993,6 +6126,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
     }
     if (state.route == Route::NowPlaying) {
+        if (nowPlayingQueueRect(content).contains(input.x, input.y) && state.playbackActive) {
+            state.queueDrawerOpen = !state.queueDrawerOpen;
+            return true;
+        }
         if (nowPlayingLikeRect(content).contains(input.x, input.y) && state.playbackActive) {
             state.requestToggleLike = true;
             state.requestLikeFromPlayerBar = false;
@@ -5014,6 +6151,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.seekFocusedInPlayerBar = false;
             return true;
         }
+    }
+    if (playerBarQueueRect(state).contains(input.x, input.y)) {
+        state.queueDrawerOpen = !state.queueDrawerOpen;
+        return true;
     }
     if (playerBarLikeRect(state).contains(input.x, input.y) && state.playbackActive) {
         state.requestToggleLike = true;
@@ -5066,6 +6207,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
     }
 
     paintPlayerBar(r, state);
+    if (state.queueDrawerOpen) paintQueueDrawer(r, state);
     paintTitleBar(r, state);
     paintKeyboardFocusRing(r, state);
     if (state.commandPaletteOpen) paintCommandPalette(r, state);
@@ -5117,8 +6259,10 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
         const float center = width * 0.5f;
         const Rect cover{center - 72.0f, 22.0f, center + 72.0f, 166.0f};
         r.fillRect(cover, state.theme.accent.withAlpha(0.18f), 12.0f);
-        r.fillCircle(center, 94.0f, 38.0f, state.theme.accent.withAlpha(0.8f));
-        r.fillCircle(center, 94.0f, 11.0f, state.theme.bgSunken);
+        if (state.nowPlayingCoverSource.empty() || !r.drawCachedCover(state.nowPlayingCoverSource, cover, 1.0f, 12.0f)) {
+            r.fillCircle(center, 94.0f, 38.0f, state.theme.accent.withAlpha(0.8f));
+            r.fillCircle(center, 94.0f, 11.0f, state.theme.bgSunken);
+        }
         r.drawText(title, {20.0f, 174.0f, width - 20.0f, 202.0f}, 14.0f,
                    state.playbackActive ? state.theme.fgPrimary : state.theme.fgTertiary,
                    TextAlign::Center, true);
@@ -5156,8 +6300,10 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
     if (state.miniPlayerMode == "wide") {
         const Rect cover{16.0f, 16.0f, 62.0f, 62.0f};
         r.fillRect(cover, state.theme.accent.withAlpha(0.18f), 8.0f);
-        r.fillCircle(cover.left + 23.0f, cover.top + 23.0f, 12.0f, state.theme.accent);
-        r.fillCircle(cover.left + 23.0f, cover.top + 23.0f, 4.0f, state.theme.bgSunken);
+        if (state.nowPlayingCoverSource.empty() || !r.drawCachedCover(state.nowPlayingCoverSource, cover, 1.0f, 8.0f)) {
+            r.fillCircle(cover.left + 23.0f, cover.top + 23.0f, 12.0f, state.theme.accent);
+            r.fillCircle(cover.left + 23.0f, cover.top + 23.0f, 4.0f, state.theme.bgSunken);
+        }
         r.drawText(title, {76.0f, 18.0f, 398.0f, 42.0f}, 13.0f,
                    state.playbackActive ? state.theme.fgPrimary : state.theme.fgTertiary, TextAlign::Left, true);
         r.drawText(artist, {76.0f, 42.0f, 398.0f, 62.0f}, 11.0f, state.theme.fgTertiary);
@@ -5204,8 +6350,10 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
 
     const Rect cover{10.0f, 10.0f, 46.0f, 46.0f};
     r.fillRect(cover, state.theme.accent.withAlpha(0.18f), 7.0f);
-    r.fillCircle(cover.left + 18.0f, cover.top + 18.0f, 4.0f, state.theme.accent);
-    r.fillCircle(cover.left + 18.0f, cover.top + 18.0f, 1.6f, state.theme.bgSunken);
+    if (state.nowPlayingCoverSource.empty() || !r.drawCachedCover(state.nowPlayingCoverSource, cover, 1.0f, 7.0f)) {
+        r.fillCircle(cover.left + 18.0f, cover.top + 18.0f, 4.0f, state.theme.accent);
+        r.fillCircle(cover.left + 18.0f, cover.top + 18.0f, 1.6f, state.theme.bgSunken);
+    }
     r.drawText(title,
                {56.0f, 8.0f, 254.0f, 29.0f}, 12.0f,
                state.playbackActive ? state.theme.fgPrimary : state.theme.fgTertiary, TextAlign::Left, true);

@@ -34,12 +34,68 @@ struct DownloadRowState {
     friend bool operator==(const DownloadRowState&, const DownloadRowState&) = default;
 };
 
+enum class SearchFilterMode { YouTubeSongs, YouTubeAlbums, YouTubeArtists, YouTubePlaylists, MusicBrainz };
+
+enum class LibraryTab { History, Tracks, Albums, Artists };
+
+enum class TrackSortColumn { None, Title, Album, Added, Year, Plays, Bpm, Key, Duration };
+
+enum class BpmPresetFilter { All, Calm, Walk, Upbeat, Run };
+
+struct HomeShelfCard {
+    std::string id;
+    std::string browseId;
+    std::string kind; // "song", "video", "album", "artist", "playlist"
+    std::wstring title;
+    std::wstring subtitle;
+    std::wstring coverSource;
+    std::wstring localPath;
+    int64_t durationMs = 0;
+
+    bool isLocal() const { return !localPath.empty(); }
+
+    friend bool operator==(const HomeShelfCard&, const HomeShelfCard&) = default;
+};
+
+struct HomeShelfState {
+    std::wstring title;
+    std::vector<HomeShelfCard> items;
+
+    friend bool operator==(const HomeShelfState&, const HomeShelfState&) = default;
+};
+
+struct QueueDrawerRowState {
+    std::string id;
+    std::string videoId;
+    std::wstring title;
+    std::wstring artist;
+    std::wstring album;
+    std::wstring coverSource;
+    std::wstring localPath;
+    int64_t durationMs = 0;
+    double bpm = 0.0;
+    bool current = false;
+
+    bool isLocal() const { return !localPath.empty(); }
+
+    friend bool operator==(const QueueDrawerRowState&, const QueueDrawerRowState&) = default;
+};
+
 struct SearchResultRowState {
     std::string videoId;
     std::wstring title;
     std::wstring artist;
     std::wstring duration;
     int64_t durationMs = 0;
+    std::string artistId;
+    std::string kind = "song"; // song, video, album, artist, playlist, musicbrainz
+    std::string browseId;
+    std::wstring album;
+    std::wstring coverSource;
+    std::wstring localPath;
+    bool isAiMarked = false;
+
+    bool isLocal() const { return !localPath.empty(); }
 
     friend bool operator==(const SearchResultRowState&, const SearchResultRowState&) = default;
 };
@@ -48,6 +104,18 @@ struct LibraryHistoryRowState {
     std::wstring track;
     std::wstring artist;
     std::wstring album;
+    std::string id;
+    std::wstring coverSource;
+    std::wstring localPath;
+    int64_t durationMs = 0;
+    int64_t addedAtUnix = 0;
+    int releaseYear = 0;
+    int playCount = 0;
+    double bpm = 0.0;
+    std::wstring camelotKey;
+    std::wstring musicalKey;
+
+    bool isLocal() const { return !localPath.empty(); }
 
     friend bool operator==(const LibraryHistoryRowState&, const LibraryHistoryRowState&) = default;
 };
@@ -71,6 +139,15 @@ struct LikedTrackRowState {
     std::wstring album;
     std::wstring localPath;
     int64_t durationMs = 0;
+    std::wstring coverSource;
+    int64_t addedAtUnix = 0;
+    int releaseYear = 0;
+    int playCount = 0;
+    double bpm = 0.0;
+    std::wstring camelotKey;
+    std::wstring musicalKey;
+
+    bool isLocal() const { return !localPath.empty(); }
 
     friend bool operator==(const LikedTrackRowState&, const LikedTrackRowState&) = default;
 };
@@ -133,7 +210,7 @@ struct ToastState {
     int64_t expiresAtMs = 0;
 };
 
-enum class ScrollSurface : std::size_t { Search, Library, LikedSongs, Playlists, PlaylistTracks, Downloads, Settings, Count };
+enum class ScrollSurface : std::size_t { Search, Library, LikedSongs, Playlists, PlaylistTracks, Downloads, Settings, Home, Queue, Count };
 
 struct ScrollState {
     float offset = 0.0f;
@@ -374,6 +451,51 @@ struct ShellState {
     std::wstring aiBlocklistStatus;
     bool requestAiFilterChange = false;
     bool requestRefreshAiBlocklist = false;
+    std::wstring nowPlayingAlbum;
+    int64_t supportCardHiddenAt = 0;
+    int64_t nowUnixSeconds = 0;
+    bool requestOpenGitHub = false;
+    bool requestDismissSupportCard = false;
+    bool homeShelvesLoading = false;
+    std::vector<HomeShelfState> homeShelves;
+    std::string requestOpenShelfCardId;
+    std::string requestOpenShelfCardBrowseId;
+    std::string requestOpenShelfCardKind;
+    SearchFilterMode searchFilter = SearchFilterMode::YouTubeSongs;
+    bool requestSearchRefresh = false;
+    bool requestSearchMore = false;
+    bool searchHasMore = false;
+    bool searchLoadingMore = false;
+    std::string searchContinuation;
+    std::string requestOpenSearchArtistId;
+    std::string requestOpenSearchBrowseId;
+    LibraryTab libraryTab = LibraryTab::History;
+    uint32_t trackColumnsMask = 1 | 2 | 8; // Album | Added | Plays (TrackColumn::Default)
+    TrackSortColumn trackSortColumn = TrackSortColumn::None;
+    bool trackSortAscending = true;
+    BpmPresetFilter bpmPresetFilter = BpmPresetFilter::All;
+    std::string keyNotation = "camelot";
+    std::vector<std::string> selectedTrackIds;
+    std::string selectionAnchorTrackId;
+    std::vector<std::string> snoozedTrackIds;
+    bool requestTrackColumnsChange = false;
+    std::vector<std::string> requestBatchTrackIds;
+    bool requestBatchPlayNext = false;
+    bool requestBatchQueue = false;
+    bool requestBatchSnooze = false;
+    bool requestBatchUnsnooze = false;
+    bool queueDrawerOpen = false;
+    std::vector<std::string> queueNames;
+    int activeQueueIndex = 0;
+    std::vector<QueueDrawerRowState> queueRows;
+    int requestSwitchQueueIndex = -1;
+    bool requestCreateQueue = false;
+    bool requestSmartOrderQueue = false;
+    bool requestClearQueue = false;
+    int requestPlayQueueIndex = -1;
+    int requestRemoveQueueIndex = -1;
+    int requestMoveQueueFrom = -1;
+    int requestMoveQueueTo = -1;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };
@@ -399,6 +521,10 @@ struct ShellInput {
 Route routeFromName(std::string_view name, bool* recognized = nullptr);
 std::string_view routeName(Route route);
 std::vector<std::size_t> libraryHistoryOrder(const ShellState& state);
+std::vector<std::size_t> visibleSearchIndices(const ShellState& state);
+std::vector<std::size_t> visibleLikedTrackIndices(const ShellState& state);
+bool isTrackSnoozed(const ShellState& state, std::string_view trackId);
+bool isSupportCardVisible(const ShellState& state);
 std::optional<int> parseProxyPort(std::wstring_view text);
 std::wstring formatSavedTimeLabel(int64_t savedMs);
 bool scrollSettingsToCard(ShellState& state, std::string_view card);

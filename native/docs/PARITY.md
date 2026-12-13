@@ -1311,6 +1311,44 @@ and `track_collections_test`); isolated `--test-stream` exited 0; parity **84/84
 HWND **98.1–103.8 ms**, working set **51.2–51.6 MB**, private bytes **45.9–46.5 MB**, and EXE **6.40 MB**. All scored
 runs met the 250 ms / 95 MB / 25 MB limits.
 
+### Slice 2 Primary Page Parity, RichTrackTable, Cover Rendering & Queue Drawer (Checkpoint 3C-2)
+
+Checkpoint 3C-2 wires the Checkpoint 3C-1 foundations and catalog services directly into `ot_ui` (`Shell.{h,cpp}`) and
+the main Win32 host (`native/src/app/{CMakeLists.txt,main.cpp}`):
+
+* **Home route (`ScrollSurface::Home`, Support Card & YTM Shelves)**: `paintHome` renders the Jump Back In grid with
+  cover thumbnails, the GitHub Support Card controlled by `supportCardHiddenAt` with `View on GitHub` (`ShellExecuteW`)
+  and 30-day `Remind me later` persistence, plus background `ot::ytm::home()` shelves (`kHomeShelvesLoadedMessage`,
+  suppressed under `--perf` and `--screenshot`) keeping cloud cards non-locally-playable until downloaded.
+* **Search route filters, AI filter & pagination**: Category pills (`Songs`, `Albums`, `Artists`, `Lists`, `MB`) sit beside
+  the search box; `SearchFilterMode` switches between debounced `YouTubeCatalogSearch` songs, `ot::ytm::searchMore`
+  albums/artists/playlists/continuations, and `ot::mb::search` catalog lookups; rows render `CoverImageCache` thumbnails,
+  `[AI]` amber badges (`mark`) or exclusion (`hide`) via `ContentFilterStore`, explicit `[CLOUD]` / `[CATALOG]` badges,
+  browse collection dispatch (`kBrowseCollectionLoadedMessage`), and `Load more results` pagination.
+* **Library tabs & RichTrackTable (`LikedSongs` & `LibraryTab::Tracks`)**: Library adds `History`, `Tracks`, `Albums`,
+  and `Artists` tabs alongside its persistent `View`/`Sort`/`Playlists`/`Liked` actions; `LikedSongs` implements
+  `RichTrackTable` with `trackColumns` mask cycling (`Cols`), `BPM` preset range filtering (`All`/`Calm`/`Walk`/`Upbeat`/`Run`),
+  `keyNotation` cycling (`camelot`/`musical`/`both`), ISO `YYYY-MM-DD` added dates, clipped `ALBUM` cells, clickable
+  ascending/descending column sort headers, Shift-range and Ctrl-toggle multi-select, batch `Play Next`/`Queue`/`Snooze`
+  30d/`Unsnooze` via `SnoozeStore` + `QueueStore`, and BPM/Camelot enrichment from `bpm.json`.
+* **Live Covers & Multi-Queue Drawer (`ScrollSurface::Queue`)**: `paintCoverArt` renders rounded `CoverImageCache` artwork
+  across `NowPlaying`, `PlayerBar`, and `MiniPlayer` (`strip`/`square`/`wide`); both `NowPlaying` and `PlayerBar` expose
+  a `Queue (N)` toggle for the dockable Queue Drawer supporting multi-queue tabs, `+ Queue`, `ot::audio::optimize`
+  Smart Order reordering, Up/Down move, remove, clear, `Escape` dismissal, and explicit `[LOCAL]` vs `[STREAM]` status
+  (cloud items enqueue for download instead of claiming local playback).
+
+Verification & Limits: `ui_shell_test` expanded with 5 automated UI interaction suites (`testHomeSupportCardAndShelves`,
+`testSearchCategoryPillsAiFilterAndPagination`, `testRichTrackTableColumnsSortBpmMultiSelectAndSnooze`,
+`testLibraryTabsAndUnifiedTrackPlayback`, `testQueueDrawerMultiQueueSmartOrderAndProvenance`). Captured and visually
+inspected isolated `--screenshot` PNGs for `home`, `search`, `library`, `liked-songs`, and `now-playing` (with seeded
+`liked_tracks.json`, `snooze.json`, `bpm.json`, `queues.json`, and `history.json`). Interactive Win32 multi-step mouse
+captures of an open Queue Drawer, live `ShellExecuteW` launch, and live network YTM Home shelf / MusicBrainz responses in
+a windowed session were not exercised interactively here (offline unit/fixture coverage only).
+
+Checkpoint 3C-2 gate: Release build succeeded; full CTest **46/46 PASS** (37.00 s); isolated `--test-stream` exited 0
+(0 failures); parity **84/84 PASS**; three `--perf` runs measured HWND **98.1–121.5 ms**, working set **51.5–52.0 MB**,
+private bytes **46.0–46.3 MB**, and EXE **6.96 MB** (all within 250 ms / 95 MB / 25 MB budgets).
+
 ### Slice 2 Library grid/list checkpoint
 
 The Library toolbar now switches between the existing single-column list and a three-column grid. Both modes use the

@@ -1489,6 +1489,217 @@ void testSearchShimmerPhaseLoops() {
     EXPECT_EQ(ot::ui::searchShimmerPhase(2'250), 0.5f);
 }
 
+void testHomeSupportCardAndShelves() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Home;
+    state.nowUnixSeconds = 1'000'000;
+    EXPECT(ot::ui::isSupportCardVisible(state));
+
+    // At 1280x800, content starts at (272, 48)..(1248, 704); 4 Jump Back In cards fit on 1 row (~y=402 bottom),
+    // Support card starts at ~y=422, buttons occupy x=[944..1088] and [1100..1232], y=[448..488].
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1020.0f, 468.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestOpenGitHub);
+
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1170.0f, 468.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestDismissSupportCard);
+    EXPECT(state.supportCardHiddenAt == state.nowUnixSeconds);
+    EXPECT(!ot::ui::isSupportCardVisible(state));
+    state.nowUnixSeconds += 29LL * 86'400LL;
+    EXPECT(!ot::ui::isSupportCardVisible(state));
+    state.nowUnixSeconds += 86'400LL;
+    EXPECT(ot::ui::isSupportCardVisible(state));
+
+    // Dismiss support card and verify shelf cards preserve cloud non-local invariant.
+    state.supportCardHiddenAt = state.nowUnixSeconds;
+    ot::ui::HomeShelfCard cloudCard;
+    cloudCard.id = "vid-shelf";
+    cloudCard.browseId = "MPREb_test";
+    cloudCard.kind = "album";
+    cloudCard.title = L"Cloud Shelf Album";
+    EXPECT(!cloudCard.isLocal());
+    state.homeShelves.push_back({L"Quick Picks", {cloudCard}});
+    // Below grid (~402) + 24 gap + 30 header = ~456 card top.
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 520.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestPlaybackPath.empty());
+    EXPECT_EQ(state.requestOpenShelfCardBrowseId, std::string("MPREb_test"));
+}
+
+void testSearchCategoryPillsAiFilterAndPagination() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Search;
+    state.query = L"daft punk";
+
+    // Filter pills sit to right of searchBoxRect (x=272..892 -> pills start at 904, 5 pills across ~344px).
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 980.0f, 208.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.searchFilter == ot::ui::SearchFilterMode::YouTubeAlbums);
+    EXPECT(state.requestSearchRefresh);
+    state.requestSearchRefresh = false;
+
+    ot::ui::SearchResultRowState albumRow;
+    albumRow.kind = "album";
+    albumRow.browseId = "MPREb_123";
+    albumRow.title = L"Discovery";
+    albumRow.artist = L"Daft Punk";
+    albumRow.isAiMarked = false;
+    EXPECT(!albumRow.isLocal());
+
+    ot::ui::SearchResultRowState aiRow;
+    aiRow.videoId = "aiVid1";
+    aiRow.kind = "song";
+    aiRow.title = L"Synthetic Track";
+    aiRow.artist = L"AI Bot";
+    aiRow.isAiMarked = true;
+    state.searchResults = {albumRow, aiRow};
+    state.searchHasMore = true;
+
+    state.aiFilter = "mark";
+    EXPECT_EQ(ot::ui::visibleSearchIndices(state).size(), static_cast<std::size_t>(2));
+    state.aiFilter = "hide";
+    const auto filtered = ot::ui::visibleSearchIndices(state);
+    EXPECT_EQ(filtered.size(), static_cast<std::size_t>(1));
+    EXPECT_EQ(filtered[0], static_cast<std::size_t>(0));
+
+    // Clicking "Open" button on row 0 dispatches browseId rather than local playback.
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1180.0f, 272.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestOpenSearchBrowseId, std::string("MPREb_123"));
+
+    // Row 1 (now Load more row when AI filter hides row 1): top = 48 + 202 + 1 * 64 = 314..370.
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 600.0f, 340.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestSearchMore);
+}
+
+void testRichTrackTableColumnsSortBpmMultiSelectAndSnooze() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::LikedSongs;
+
+    ot::ui::LikedTrackRowState t1{"id-1", L"Zulu", L"Artist A", L"Album Z", L"C:\\Music\\z.mp3", 180'000};
+    t1.bpm = 75.0;
+    t1.camelotKey = L"8A";
+    t1.musicalKey = L"Am";
+    ot::ui::LikedTrackRowState t2{"id-2", L"Alpha", L"Artist B", L"Album A", L"C:\\Music\\a.mp3", 210'000};
+    t2.bpm = 135.0;
+    t2.camelotKey = L"5B";
+    t2.musicalKey = L"C";
+    ot::ui::LikedTrackRowState t3{"id-3", L"Cloud Only", L"Artist C", L"Album C", L"", 200'000};
+    t3.bpm = 162.0;
+    EXPECT(!t3.isLocal());
+    state.likedTracks = {t1, t2, t3};
+
+    // Cols pill cycles trackColumnsMask (x=272..344, y=128..150)
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 308.0f, 138.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestTrackColumnsChange);
+    EXPECT_EQ(state.trackColumnsMask, 1u | 16u | 32u);
+
+    // Key notation cycles camelot -> musical (x=484..586)
+    state.requestTrackColumnsChange = false;
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 535.0f, 138.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestTrackColumnsChange);
+    EXPECT_EQ(state.keyNotation, std::string("musical"));
+
+    // BPM preset filter cycles All -> Calm (75) (x=350..478)
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 414.0f, 138.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.bpmPresetFilter == ot::ui::BpmPresetFilter::Calm);
+    EXPECT_EQ(ot::ui::visibleLikedTrackIndices(state).size(), static_cast<std::size_t>(1));
+    EXPECT_EQ(ot::ui::visibleLikedTrackIndices(state)[0], static_cast<std::size_t>(0));
+    state.bpmPresetFilter = ot::ui::BpmPresetFilter::All;
+
+    // Sort by TITLE ascending then toggle descending
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 166.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.trackSortColumn == ot::ui::TrackSortColumn::Title);
+    const auto sortedAsc = ot::ui::visibleLikedTrackIndices(state);
+    EXPECT_EQ(state.likedTracks[sortedAsc[0]].title, std::wstring(L"Alpha"));
+
+    // Ctrl+Click selects row 0 (id-2 "Alpha"), Shift+Click row 2 selects all 3
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 420.0f, 205.0f, 0, ot::ui::ShellKey::Other, false, 0, true}));
+    EXPECT_EQ(state.selectedTrackIds.size(), static_cast<std::size_t>(1));
+    EXPECT(state.requestPlaybackPath.empty());
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 420.0f, 336.0f, 0, ot::ui::ShellKey::Other, true, 0, false}));
+    EXPECT_EQ(state.selectedTrackIds.size(), static_cast<std::size_t>(3));
+
+    // Batch Snooze button (index 2 at x = 272 + 324 + 2*74 = 744..814, y = 138)
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 780.0f, 138.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestBatchSnooze);
+    EXPECT(ot::ui::isTrackSnoozed(state, "id-1"));
+    EXPECT(ot::ui::isTrackSnoozed(state, "id-2"));
+}
+
+void testLibraryTabsAndUnifiedTrackPlayback() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Library;
+    state.likedTracks.push_back({"local:1", L"Local Song", L"Artist One", L"Album One", L"C:\\Music\\one.mp3", 180'000});
+    state.likedTracks.push_back({"cloud:1", L"Cloud Song", L"Artist Two", L"Album Two", L"", 200'000});
+
+    // Click Tracks tab (content.left + 80 + 10 = 362, content.top + 148 = 196)
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 375.0f, 196.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.libraryTab == ot::ui::LibraryTab::Tracks);
+
+    // Click row 0 (Local Song at y = 48 + 190 + 20 = 258) -> starts playback
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 400.0f, 258.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Music\\one.mp3"));
+
+    // Switch to Albums tab -> Tracks stays safe on cloud items
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 455.0f, 196.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.libraryTab == ot::ui::LibraryTab::Albums);
+}
+
+void testQueueDrawerMultiQueueSmartOrderAndProvenance() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::NowPlaying;
+    state.playbackActive = true;
+    state.queueNames = {"Queue 1", "Queue 2"};
+    state.activeQueueIndex = 0;
+
+    ot::ui::QueueDrawerRowState localRow;
+    localRow.id = "local:1";
+    localRow.title = L"Local Jam";
+    localRow.artist = L"Artist A";
+    localRow.localPath = L"C:\\Music\\jam.mp3";
+    localRow.current = true;
+    ot::ui::QueueDrawerRowState cloudRow;
+    cloudRow.id = "yt:abc";
+    cloudRow.videoId = "abc";
+    cloudRow.title = L"Cloud Track";
+    cloudRow.artist = L"Artist B";
+    EXPECT(localRow.isLocal());
+    EXPECT(!cloudRow.isLocal());
+    state.queueRows = {localRow, cloudRow};
+
+    // PlayerBar Queue toggle at w=1280 -> x in [1034..1114], y in [740..770]
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1070.0f, 755.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.queueDrawerOpen);
+
+    // Drawer panel x=[876..1264], y=[44..704]. Queue 2 tab is at x=[978..1058], y=[96..122].
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 1010.0f, 108.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.requestSwitchQueueIndex, 1);
+
+    // Smart Order button at x=[892..1016], y=[130..158]
+    EXPECT(ot::ui::handleInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 940.0f, 144.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.requestSmartOrderQueue);
+
+    // Escape closes Queue drawer
+    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
+    EXPECT(!state.queueDrawerOpen);
+}
+
 } // namespace
 
 int main() {
@@ -1538,5 +1749,10 @@ int main() {
     testWaveSeekBarHoverAndKeyboard();
     testToastHostBoundsAndExpiration();
     testSearchShimmerPhaseLoops();
+    testHomeSupportCardAndShelves();
+    testSearchCategoryPillsAiFilterAndPagination();
+    testRichTrackTableColumnsSortBpmMultiSelectAndSnooze();
+    testLibraryTabsAndUnifiedTrackPlayback();
+    testQueueDrawerMultiQueueSmartOrderAndProvenance();
     return ottest::report("ui_shell_test");
 }

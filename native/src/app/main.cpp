@@ -15,6 +15,7 @@
 #include "audio/DownloadJob.h"
 #include "audio/DownloadQueue.h"
 #include "audio/MixGains.h"
+#include "audio/SmartOrder.h"
 #include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
 #include "core/ContentFilter.h"
@@ -25,25 +26,31 @@
 #include "core/LikedTracksStore.h"
 #include "core/NetworkAdapters.h"
 #include "core/PodcastStore.h"
+#include "core/QueueStore.h"
 #include "core/I18n.h"
 #include "core/Log.h"
 #include "core/Secret.h"
 #include "core/Settings.h"
 #include "core/Shortcuts.h"
+#include "core/SnoozeStore.h"
+#include "core/TrackColumns.h"
 #include "core/Util.h"
 #include "gfx/Theme.h"
 #include "gfx/JpegCover.h"
 #include "gfx/Window.h"
 #include "lyrics/LyricsLrc.h"
+#include "musicbrainz/MusicBrainz.h"
 #include "spotify/SpotifyAuth.h"
 #include "spotify/SpotifySession.h"
 #include "ui/MiniPlacement.h"
 #include "gfx/CoverImageCache.h"
 #include "gfx/FrameClock.h"
 #include "ui/Shell.h"
+#include "ytmusic/YtMusic.h"
 
 #include <windows.h>
 #include <windowsx.h>
+#include <shellapi.h>
 #include <objbase.h>
 #include <shobjidl.h>
 #include <commdlg.h>
@@ -439,6 +446,9 @@ constexpr UINT kMiniPlayerMenuMessage = WM_APP + 0x243;
 constexpr UINT kProxyTestFinishedMessage = WM_APP + 0x244;
 constexpr UINT kAiBlocklistFinishedMessage = WM_APP + 0x245;
 constexpr UINT kCoverLoadedMessage = WM_APP + 0x246;
+constexpr UINT kHomeShelvesLoadedMessage = WM_APP + 0x247;
+constexpr UINT kCatalogSearchLoadedMessage = WM_APP + 0x248;
+constexpr UINT kBrowseCollectionLoadedMessage = WM_APP + 0x249;
 constexpr WPARAM kMiniModeStrip = 1;
 constexpr WPARAM kMiniModeSquare = 2;
 constexpr WPARAM kMiniModeWide = 3;
@@ -504,30 +514,219 @@ std::wstring formatDurationMs(int64_t durationMs) {
     return std::to_wstring(minutes) + (seconds < 10 ? L":0" : L":") + std::to_wstring(seconds);
 }
 
-bool refreshSearchResults(ot::ui::ShellState& state, ot::audio::YouTubeCatalogSearch& search) {
+struct HomeShelvesCompletion {
+    std::vector<ot::ui::HomeShelfState> shelves;
+    std::string error;
+};
+
+struct CatalogSearchCompletion {
+    uint64_t seq = 0;
+    bool append = false;
+    bool hasMore = false;
+    std::vector<ot::ui::SearchResultRowState> rows;
+    std::string error;
+};
+
+struct BrowseCollectionCompletion {
+    std::wstring title;
+    std::vector<ot::core::QueueItem> tracks;
+    std::string error;
+};
+
+std::wstring firstCatalogImageUrl(const std::vector<ot::catalog::Image>& images) {
+    return images.empty() ? std::wstring{} : ot::core::toWide(images.front().url);
+}
+
+std::string catalogArtistsText(const std::vector<ot::catalog::ArtistRef>& artists) {
+    std::string out;
+    for (const auto& a : artists) {
+        if (a.name.empty()) continue;
+        if (!out.empty()) out += ", ";
+        out += a.name;
+    }
+    return out;
+}
+
+std::vector<ot::ui::SearchResultRowState> mapCatalogSearchResults(
+    const ot::catalog::SearchResults& results, ot::ui::SearchFilterMode mode,
+    const ot::core::ContentFilterStore* contentFilter) {
+    std::vector<ot::ui::SearchResultRowState> rows;
+    auto isAi = [&](const std::string& artistId, const std::string& artistName) {
+        return contentFilter && contentFilter->isCertainAi({artistId, artistName});
+    };
+    if (mode == ot::ui::SearchFilterMode::YouTubeAlbums) {
+        rows.reserve(results.albums.size());
+        for (const auto& a : results.albums) {
+            ot::ui::SearchResultRowState row;
+            row.kind = "album";
+            row.browseId = a.id;
+            row.title = ot::core::toWide(a.name);
+            const std::string artistName = catalogArtistsText(a.artists);
+            const std::string artistId = a.artists.empty() ? std::string{} : a.artists.front().id;
+            row.artistId = artistId;
+            row.artist = ot::core::toWide(artistName);
+            row.album = ot::core::toWide(a.year());
+            row.coverSource = firstCatalogImageUrl(a.images);
+            row.isAiMarked = isAi(artistId, artistName);
+            rows.push_back(std::move(row));
+        }
+        return rows;
+    }
+    if (mode == ot::ui::SearchFilterMode::YouTubeArtists) {
+        rows.reserve(results.artists.size());
+        for (const auto& a : results.artists) {
+            ot::ui::SearchResultRowState row;
+            row.kind = "artist";
+            row.artistId = a.id;
+            row.browseId = a.id;
+            row.title = ot::core::toWide(a.name);
+            row.artist = ot::core::toWide(!a.disambiguation.empty() ? a.disambiguation : "Artist");
+            row.coverSource = firstCatalogImageUrl(a.images);
+            row.isAiMarked = isAi(a.id, a.name);
+            rows.push_back(std::move(row));
+        }
+        return rows;
+    }
+    if (mode == ot::ui::SearchFilterMode::YouTubePlaylists) {
+        rows.reserve(results.playlists.size());
+        for (const auto& p : results.playlists) {
+            ot::ui::SearchResultRowState row;
+            row.kind = "playlist";
+            row.browseId = p.id;
+            row.title = ot::core::toWide(p.name);
+            row.artist = ot::core::toWide(p.ownerName.empty() ? "Playlist" : p.ownerName);
+            row.coverSource = firstCatalogImageUrl(p.images);
+            rows.push_back(std::move(row));
+        }
+        return rows;
+    }
+    rows.reserve(results.tracks.size() + results.albums.size() + results.artists.size());
+    for (const auto& t : results.tracks) {
+        ot::ui::SearchResultRowState row;
+        row.videoId = t.videoId;
+        row.kind = mode == ot::ui::SearchFilterMode::MusicBrainz ? "musicbrainz" : "song";
+        row.browseId = t.id;
+        row.title = ot::core::toWide(t.name);
+        const std::string artistName = catalogArtistsText(t.artists);
+        const std::string artistId = t.artists.empty() ? std::string{} : t.artists.front().id;
+        row.artistId = artistId;
+        row.artist = ot::core::toWide(artistName);
+        row.album = ot::core::toWide(t.album.name);
+        row.durationMs = t.durationMs;
+        row.duration = formatDurationMs(t.durationMs);
+        row.coverSource = firstCatalogImageUrl(t.album.images);
+        row.isAiMarked = isAi(artistId, artistName);
+        rows.push_back(std::move(row));
+    }
+    if (mode == ot::ui::SearchFilterMode::MusicBrainz) {
+        for (const auto& a : results.albums) {
+            ot::ui::SearchResultRowState row;
+            row.kind = "musicbrainz";
+            row.browseId = a.id;
+            row.title = ot::core::toWide(a.name);
+            const std::string artistName = catalogArtistsText(a.artists);
+            row.artist = ot::core::toWide(artistName.empty() ? "Release Group" : artistName);
+            row.album = ot::core::toWide(a.year());
+            rows.push_back(std::move(row));
+        }
+    }
+    return rows;
+}
+
+void syncQueueUi(ot::ui::ShellState& state, const ot::core::QueueStore& store) {
+    state.queueNames.clear();
+    for (const auto& q : store.queues()) state.queueNames.push_back(q.name);
+    state.activeQueueIndex = store.activeIndex();
+    state.queueRows.clear();
+    const auto& q = store.activeQueue();
+    state.queueRows.reserve(q.order.size());
+    for (int oi = 0; oi < static_cast<int>(q.order.size()); ++oi) {
+        const int idx = q.order[static_cast<std::size_t>(oi)];
+        if (idx < 0 || idx >= static_cast<int>(q.items.size())) continue;
+        const auto& item = q.items[static_cast<std::size_t>(idx)];
+        ot::ui::QueueDrawerRowState row;
+        row.id = item.id;
+        row.videoId = item.videoId;
+        row.title = ot::core::toWide(item.name);
+        row.artist = ot::core::toWide(item.artist);
+        row.album = ot::core::toWide(item.album);
+        row.localPath = ot::core::toWide(item.localPath);
+        row.coverSource = !item.localPath.empty() ? ot::core::toWide(item.localPath) : ot::core::toWide(item.coverUrl);
+        row.durationMs = item.durationMs;
+        row.bpm = item.bpm;
+        row.current = (oi == q.currentOrderIndex);
+        state.queueRows.push_back(std::move(row));
+    }
+}
+
+void syncSnoozeUi(ot::ui::ShellState& state, const ot::core::SnoozeStore& snooze) {
+    state.snoozedTrackIds.clear();
+    const int64_t now = ot::core::nowUnixSeconds();
+    const auto& map = snooze.untilMap();
+    state.snoozedTrackIds.reserve(map.size());
+    for (const auto& [id, until] : map) {
+        if (until > now) state.snoozedTrackIds.push_back(id);
+    }
+}
+
+void syncAiMarkers(ot::ui::ShellState& state, const ot::core::ContentFilterStore* contentFilter) {
+    for (auto& row : state.searchResults) {
+        row.isAiMarked = contentFilter && contentFilter->isCertainAi({row.artistId, ot::core::toUtf8(row.artist)});
+    }
+}
+
+bool refreshSearchResults(ot::ui::ShellState& state, ot::audio::YouTubeCatalogSearch& search,
+                          const ot::core::ContentFilterStore* contentFilter = nullptr) {
+    if (state.searchFilter != ot::ui::SearchFilterMode::YouTubeSongs) return false;
     const auto snapshot = search.snapshot();
     std::vector<ot::ui::SearchResultRowState> rows;
     rows.reserve(snapshot.results.size());
     for (const auto& item : snapshot.results) {
-        rows.push_back({item.videoId, ot::core::toWide(item.title), ot::core::toWide(item.artist),
-                        formatDurationMs(item.durationMs), item.durationMs});
+        ot::ui::SearchResultRowState row;
+        row.videoId = item.videoId;
+        row.title = ot::core::toWide(item.title);
+        row.artist = ot::core::toWide(item.artist);
+        row.duration = formatDurationMs(item.durationMs);
+        row.durationMs = item.durationMs;
+        row.kind = "song";
+        row.isAiMarked = contentFilter && contentFilter->isCertainAi({"", item.artist});
+        rows.push_back(std::move(row));
     }
     const std::wstring error = ot::core::toWide(snapshot.error);
-    if (rows == state.searchResults && error == state.searchError && snapshot.searching == state.searchInProgress)
+    const bool hasMore = !rows.empty() && ot::core::toWide(snapshot.query).size() >= 2;
+    if (rows == state.searchResults && error == state.searchError && snapshot.searching == state.searchInProgress &&
+        hasMore == state.searchHasMore)
         return false;
     state.searchResults = std::move(rows);
     state.searchError = error;
     state.searchInProgress = snapshot.searching;
+    state.searchHasMore = hasMore;
+    state.searchLoadingMore = false;
     return true;
 }
 
-bool refreshLikedTrackRows(ot::ui::ShellState& state, const ot::core::LikedTracksStore& store) {
+bool refreshLikedTrackRows(ot::ui::ShellState& state, const ot::core::LikedTracksStore& store,
+                           const fs::path& bpmStorePath = {}) {
     std::vector<ot::ui::LikedTrackRowState> rows;
     const auto tracks = store.tracks();
     rows.reserve(tracks.size());
     for (const auto& track : tracks) {
-        rows.push_back({track.id, ot::core::toWide(track.title), ot::core::toWide(track.artist),
-                        ot::core::toWide(track.album), ot::core::toWide(track.localPath), track.durationMs});
+        ot::ui::LikedTrackRowState row;
+        row.id = track.id;
+        row.title = ot::core::toWide(track.title);
+        row.artist = ot::core::toWide(track.artist);
+        row.album = ot::core::toWide(track.album);
+        row.localPath = ot::core::toWide(track.localPath);
+        row.durationMs = track.durationMs;
+        row.coverSource = row.localPath;
+        row.addedAtUnix = track.addedAtUnix;
+        if (!bpmStorePath.empty()) {
+            if (const auto bpmEntry = ot::audio::readBpmEntry(bpmStorePath, track.id)) {
+                row.bpm = bpmEntry->bpm;
+                row.camelotKey = ot::core::toWide(bpmEntry->camelot);
+            }
+        }
+        rows.push_back(std::move(row));
     }
     if (rows == state.likedTracks) return false;
     state.likedTracks = std::move(rows);
@@ -855,6 +1054,16 @@ int runApp(const LaunchOptions& options) {
     state.remoteAddress = settings.text("remoteAddress");
     const std::string savedAiFilter = settings.text("aiFilter");
     state.aiFilter = (savedAiFilter == "mark" || savedAiFilter == "hide") ? savedAiFilter : "off";
+    state.nowUnixSeconds = ot::core::nowUnixSeconds();
+    if (const auto hidden = settings.raw().find("supportCardHiddenAt");
+        hidden != settings.raw().end() && hidden->is_number_integer()) {
+        state.supportCardHiddenAt = hidden->get<int64_t>();
+    }
+    state.trackColumnsMask = static_cast<uint32_t>(ot::core::parseTrackColumns(settings.text("trackColumns")));
+    {
+        const std::string kn = settings.text("keyNotation");
+        state.keyNotation = (kn == "musical" || kn == "both") ? kn : "camelot";
+    }
     const std::string savedProxyMode = settings.proxyMode();
     state.proxyMode = (savedProxyMode == "off" || savedProxyMode == "http" || savedProxyMode == "socks5")
                           ? savedProxyMode : "system";
@@ -993,7 +1202,13 @@ int runApp(const LaunchOptions& options) {
     }
     ot::core::LikedTracksStore likedTracks;
     likedTracks.load(appPaths.likedTracks);
-    refreshLikedTrackRows(state, likedTracks);
+    refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore);
+    ot::core::SnoozeStore snoozeStore;
+    snoozeStore.loadForAccount(state.activeSpotifyAccountId);
+    syncSnoozeUi(state, snoozeStore);
+    ot::core::QueueStore queueStore;
+    queueStore.load(appPaths.queues);
+    syncQueueUi(state, queueStore);
     ot::core::LocalPlaylistStore localPlaylists;
     state.playlistStoreReady = localPlaylists.load(appPaths.playlists / L"local_playlists.json");
     refreshLocalPlaylistRows(state, localPlaylists);
@@ -1086,6 +1301,140 @@ int runApp(const LaunchOptions& options) {
     };
     if (options.screenshot.empty() && !options.perf && ot::core::aiModeFrom(state.aiFilter) != ot::core::AiMode::Off)
         startAiBlocklistRefresh(false);
+    std::atomic<uint64_t> catalogSearchSeq{0};
+    const auto startHomeShelvesFetch = [&] {
+        state.homeShelvesLoading = true;
+        const HWND parent = window.hwnd();
+        try {
+            std::thread([parent] {
+                auto completion = std::make_unique<HomeShelvesCompletion>();
+                try {
+                    const auto shelves = ot::ytm::home();
+                    completion->shelves.reserve(shelves.size());
+                    for (const auto& s : shelves) {
+                        ot::ui::HomeShelfState shelf;
+                        shelf.title = ot::core::toWide(s.title);
+                        shelf.items.reserve(s.items.size());
+                        for (const auto& c : s.items) {
+                            ot::ui::HomeShelfCard card;
+                            card.id = c.track.videoId.empty() ? c.id : c.track.videoId;
+                            card.browseId = c.id;
+                            switch (c.kind) {
+                                case ot::catalog::CardItem::Kind::Album: card.kind = "album"; break;
+                                case ot::catalog::CardItem::Kind::Artist: card.kind = "artist"; break;
+                                case ot::catalog::CardItem::Kind::Playlist: card.kind = "playlist"; break;
+                                default: card.kind = "song"; break;
+                            }
+                            card.title = ot::core::toWide(c.title);
+                            card.subtitle = ot::core::toWide(c.subtitle);
+                            card.coverSource = firstCatalogImageUrl(c.images);
+                            card.durationMs = c.track.durationMs;
+                            shelf.items.push_back(std::move(card));
+                        }
+                        if (!shelf.items.empty()) completion->shelves.push_back(std::move(shelf));
+                    }
+                } catch (const std::exception& ex) {
+                    completion->error = ex.what();
+                }
+                if (::PostMessageW(parent, kHomeShelvesLoadedMessage, 0,
+                                   reinterpret_cast<LPARAM>(completion.get())))
+                    completion.release();
+            }).detach();
+        } catch (...) {
+            state.homeShelvesLoading = false;
+        }
+    };
+    const auto startCatalogSearch = [&](bool append) {
+        const std::wstring& activeQuery = state.commandPaletteOpen ? state.commandPaletteQuery : state.query;
+        const std::string queryUtf8 = ot::core::toUtf8(activeQuery);
+        if (queryUtf8.size() < 2) return;
+        const uint64_t seq = ++catalogSearchSeq;
+        const ot::ui::SearchFilterMode mode = state.searchFilter;
+        const int offset = append ? static_cast<int>(state.searchResults.size()) : 0;
+        if (append) state.searchLoadingMore = true;
+        else {
+            state.searchInProgress = true;
+            state.searchError.clear();
+        }
+        const HWND parent = window.hwnd();
+        try {
+            std::thread([parent, seq, append, mode, offset, queryUtf8, contentFilter] {
+                auto completion = std::make_unique<CatalogSearchCompletion>();
+                completion->seq = seq;
+                completion->append = append;
+                try {
+                    if (mode == ot::ui::SearchFilterMode::MusicBrainz) {
+                        const auto res = ot::mb::search(queryUtf8, 20);
+                        completion->rows = mapCatalogSearchResults(res, mode, contentFilter);
+                        completion->hasMore = false;
+                    } else {
+                        ot::ytm::SearchKind kind = ot::ytm::SearchKind::Songs;
+                        if (mode == ot::ui::SearchFilterMode::YouTubeAlbums) kind = ot::ytm::SearchKind::Albums;
+                        else if (mode == ot::ui::SearchFilterMode::YouTubeArtists) kind = ot::ytm::SearchKind::Artists;
+                        else if (mode == ot::ui::SearchFilterMode::YouTubePlaylists) kind = ot::ytm::SearchKind::Playlists;
+                        const auto batch = ot::ytm::searchMore(queryUtf8, kind, offset, 20);
+                        completion->rows = mapCatalogSearchResults(batch.results, mode, contentFilter);
+                        completion->hasMore = batch.hasMore;
+                    }
+                } catch (const std::exception& ex) {
+                    completion->error = ex.what();
+                }
+                if (::PostMessageW(parent, kCatalogSearchLoadedMessage, 0,
+                                   reinterpret_cast<LPARAM>(completion.get())))
+                    completion.release();
+            }).detach();
+        } catch (...) {
+            state.searchInProgress = false;
+            state.searchLoadingMore = false;
+        }
+    };
+    const auto startBrowseCollection = [&](std::string id, std::string kind) {
+        if (id.empty()) return;
+        const HWND parent = window.hwnd();
+        try {
+            std::thread([parent, id = std::move(id), kind = std::move(kind)] {
+                auto completion = std::make_unique<BrowseCollectionCompletion>();
+                try {
+                    std::vector<ot::catalog::Track> tracks;
+                    if (kind == "playlist") {
+                        const auto pl = ot::ytm::playlist(id);
+                        completion->title = ot::core::toWide(pl.playlist.name);
+                        tracks = pl.tracks;
+                    } else if (kind == "artist") {
+                        const auto page = ot::ytm::artistPage(id);
+                        completion->title = ot::core::toWide(page.artist.name);
+                        tracks = page.topTracks;
+                    } else {
+                        const auto alb = ot::ytm::album(id);
+                        completion->title = ot::core::toWide(alb.name);
+                        tracks = alb.tracks;
+                    }
+                    completion->tracks.reserve(tracks.size());
+                    for (const auto& t : tracks) {
+                        ot::core::QueueItem qi;
+                        qi.id = t.id;
+                        qi.videoId = t.videoId;
+                        qi.name = t.name;
+                        qi.artist = catalogArtistsText(t.artists);
+                        qi.album = t.album.name;
+                        qi.coverUrl = t.album.images.empty() ? std::string{} : t.album.images.front().url;
+                        qi.durationMs = t.durationMs;
+                        completion->tracks.push_back(std::move(qi));
+                    }
+                } catch (const std::exception& ex) {
+                    completion->error = ex.what();
+                }
+                if (::PostMessageW(parent, kBrowseCollectionLoadedMessage, 0,
+                                   reinterpret_cast<LPARAM>(completion.get())))
+                    completion.release();
+            }).detach();
+        } catch (...) {
+        }
+    };
+    if (options.screenshot.empty() && !options.perf) {
+        ot::ytm::setDiskCacheDir(appPaths.ytmusicCache);
+        startHomeShelvesFetch();
+    }
     const auto refreshAutoEqProfileView = [&] {
         if (!autoEqCatalog) return;
         const std::string deviceId = ot::core::toUtf8(state.outputDeviceId);
@@ -1463,6 +1812,7 @@ int runApp(const LaunchOptions& options) {
             std::unique_ptr<AiBlocklistCompletion> completion(reinterpret_cast<AiBlocklistCompletion*>(lparam));
             state.aiBlocklistBusy = false;
             refreshAiBlocklistStatus();
+            syncAiMarkers(state, contentFilter);
             if (completion) {
                 using Kind = ot::core::AiFetchResult::Kind;
                 if (completion->result.kind == Kind::Updated) {
@@ -1480,6 +1830,55 @@ int runApp(const LaunchOptions& options) {
                     ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"AI blocklist update failed: " + reason,
                                       ot::core::nowUnixMs());
                 }
+            }
+            return true;
+        }
+        if (message == kHomeShelvesLoadedMessage) {
+            std::unique_ptr<HomeShelvesCompletion> completion(reinterpret_cast<HomeShelvesCompletion*>(lparam));
+            state.homeShelvesLoading = false;
+            if (completion && !completion->shelves.empty()) {
+                state.homeShelves = std::move(completion->shelves);
+            }
+            return true;
+        }
+        if (message == kCatalogSearchLoadedMessage) {
+            std::unique_ptr<CatalogSearchCompletion> completion(reinterpret_cast<CatalogSearchCompletion*>(lparam));
+            if (!completion || completion->seq != catalogSearchSeq.load()) return true;
+            state.searchInProgress = false;
+            state.searchLoadingMore = false;
+            if (!completion->error.empty()) {
+                state.searchError = ot::core::toWide(completion->error);
+            } else {
+                state.searchError.clear();
+                if (completion->append) {
+                    state.searchResults.insert(state.searchResults.end(),
+                                               std::make_move_iterator(completion->rows.begin()),
+                                               std::make_move_iterator(completion->rows.end()));
+                } else {
+                    state.searchResults = std::move(completion->rows);
+                }
+                state.searchHasMore = completion->hasMore;
+            }
+            syncSearchShimmerTimer();
+            syncScrollAnimationTimer();
+            return true;
+        }
+        if (message == kBrowseCollectionLoadedMessage) {
+            std::unique_ptr<BrowseCollectionCompletion> completion(
+                reinterpret_cast<BrowseCollectionCompletion*>(lparam));
+            if (completion && completion->error.empty() && !completion->tracks.empty()) {
+                for (auto& item : completion->tracks) queueStore.enqueue(std::move(item));
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+                state.queueDrawerOpen = true;
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                  L"Added '" + completion->title + L"' (" +
+                                      std::to_wstring(completion->tracks.size()) + L" tracks) to queue.",
+                                  ot::core::nowUnixMs());
+            } else if (completion && !completion->error.empty()) {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error,
+                                  L"Could not open catalog collection: " + ot::core::toWide(completion->error),
+                                  ot::core::nowUnixMs());
             }
             return true;
         }
@@ -1575,10 +1974,11 @@ int runApp(const LaunchOptions& options) {
         }
         if (message == WM_TIMER && wparam == kDownloadRefreshTimer && downloadQueue) {
             const int64_t nowMs = ot::core::nowUnixMs();
+            state.nowUnixSeconds = nowMs / 1000;
             settings.flushIfDirty(nowMs);
             bool changed = ot::ui::expireToasts(state, nowMs);
             changed = refreshDownloadRows(state, *downloadQueue) || changed;
-            if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch) || changed;
+            if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch, contentFilter) || changed;
             if (playback) changed = refreshPlaybackState(state, *playback, likedTracks) || changed;
             if (miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
             syncSearchShimmerTimer();
@@ -1868,7 +2268,7 @@ int runApp(const LaunchOptions& options) {
                                       ot::core::nowUnixMs());
                 } else {
                     state.currentTrackLiked = liked;
-                    refreshLikedTrackRows(state, likedTracks);
+                    refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore);
                     state.heartPopInPlayerBar = fromPlayerBar;
                     state.heartPopTick = liked && !state.reduceMotion ? 6 : 0;
                     ot::ui::pushToast(state, liked ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Info,
@@ -2253,6 +2653,237 @@ int runApp(const LaunchOptions& options) {
                 contentFilter->setPolicy({mode, settings.flag("skipExplicit")});
                 if (mode != ot::core::AiMode::Off) startAiBlocklistRefresh(false);
             }
+            syncAiMarkers(state, contentFilter);
+            handled = true;
+        }
+        if (state.requestOpenGitHub) {
+            state.requestOpenGitHub = false;
+            ::ShellExecuteW(window.hwnd(), L"open",
+                            L"https://github.com/soupashh-ship-it/OmniTune-Windows",
+                            nullptr, nullptr, SW_SHOWNORMAL);
+            handled = true;
+        }
+        if (state.requestDismissSupportCard) {
+            state.requestDismissSupportCard = false;
+            const int64_t nowSec = ot::core::nowUnixSeconds();
+            state.supportCardHiddenAt = nowSec;
+            settings.set("supportCardHiddenAt", nowSec);
+            settings.save();
+            handled = true;
+        }
+        if (state.requestTrackColumnsChange) {
+            state.requestTrackColumnsChange = false;
+            settings.set("trackColumns", ot::core::serializeTrackColumns(
+                                             static_cast<ot::core::TrackColumn>(state.trackColumnsMask)));
+            settings.set("keyNotation", state.keyNotation);
+            settings.markDirty();
+            handled = true;
+        }
+        if (state.requestBatchPlayNext || state.requestBatchQueue) {
+            const bool playNext = state.requestBatchPlayNext;
+            state.requestBatchPlayNext = false;
+            state.requestBatchQueue = false;
+            const auto ids = std::move(state.requestBatchTrackIds);
+            state.requestBatchTrackIds.clear();
+            int added = 0;
+            for (const auto& t : likedTracks.tracks()) {
+                if (std::find(ids.begin(), ids.end(), t.id) == ids.end()) continue;
+                ot::core::QueueItem qi;
+                qi.id = t.id;
+                qi.videoId = t.videoId;
+                qi.name = t.title;
+                qi.artist = t.artist;
+                qi.album = t.album;
+                qi.localPath = t.localPath;
+                qi.durationMs = static_cast<int>(t.durationMs);
+                if (const auto bpm = ot::audio::readBpmEntry(appPaths.bpmStore, t.id)) {
+                    qi.bpm = bpm->bpm;
+                    qi.camelotKey = bpm->camelot;
+                }
+                if (playNext) queueStore.playNext(std::move(qi));
+                else queueStore.enqueue(std::move(qi));
+                ++added;
+            }
+            if (added > 0) {
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                  (playNext ? L"Playing next: " : L"Queued: ") +
+                                      std::to_wstring(added) + L" track(s).",
+                                  ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestBatchSnooze || state.requestBatchUnsnooze) {
+            const bool doSnooze = state.requestBatchSnooze;
+            state.requestBatchSnooze = false;
+            state.requestBatchUnsnooze = false;
+            const auto ids = std::move(state.requestBatchTrackIds);
+            state.requestBatchTrackIds.clear();
+            const int64_t nowSec = ot::core::nowUnixSeconds();
+            for (const auto& id : ids) {
+                if (!doSnooze) {
+                    snoozeStore.unsnooze(id);
+                } else {
+                    ot::core::SnoozeEntry entry;
+                    entry.id = id;
+                    for (const auto& t : likedTracks.tracks()) {
+                        if (t.id == id) {
+                            entry.name = t.title;
+                            entry.artistLine = t.artist;
+                            entry.firstArtist = t.artist;
+                            entry.durationMs = static_cast<int>(t.durationMs);
+                            break;
+                        }
+                    }
+                    snoozeStore.snooze(std::move(entry), 30, nowSec);
+                }
+            }
+            snoozeStore.save();
+            syncSnoozeUi(state, snoozeStore);
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              doSnooze ? L"Snoozed selected tracks for 30 days."
+                                       : L"Unsnoozed selected tracks.",
+                              ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestSwitchQueueIndex >= 0) {
+            queueStore.switchQueue(state.requestSwitchQueueIndex);
+            state.requestSwitchQueueIndex = -1;
+            queueStore.save(appPaths.queues);
+            syncQueueUi(state, queueStore);
+            handled = true;
+        }
+        if (state.requestCreateQueue) {
+            state.requestCreateQueue = false;
+            queueStore.createQueue("Queue " + std::to_string(queueStore.queues().size() + 1));
+            queueStore.save(appPaths.queues);
+            syncQueueUi(state, queueStore);
+            handled = true;
+        }
+        if (state.requestSmartOrderQueue) {
+            state.requestSmartOrderQueue = false;
+            const auto upcoming = queueStore.upcomingItems();
+            if (upcoming.size() >= 2) {
+                std::vector<ot::audio::SmartTrack> smart;
+                smart.reserve(upcoming.size());
+                for (const auto& qi : upcoming) {
+                    ot::audio::SmartTrack st{qi.bpm, 0.0, qi.camelotKey, qi.musicalKey};
+                    if (st.bpm <= 0.0 && !qi.id.empty()) {
+                        if (const auto b = ot::audio::readBpmEntry(appPaths.bpmStore, qi.id)) {
+                            st.bpm = b->bpm;
+                            st.camelot = b->camelot;
+                        }
+                    }
+                    smart.push_back(std::move(st));
+                }
+                const auto opt = ot::audio::optimize(smart);
+                std::vector<ot::core::QueueItem> reordered;
+                reordered.reserve(upcoming.size());
+                for (int idx : opt.order) {
+                    if (idx >= 0 && idx < static_cast<int>(upcoming.size())) {
+                        reordered.push_back(upcoming[static_cast<std::size_t>(idx)]);
+                    }
+                }
+                if (reordered.size() == upcoming.size()) {
+                    queueStore.replaceUpcoming(std::move(reordered));
+                    queueStore.save(appPaths.queues);
+                    syncQueueUi(state, queueStore);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                      L"Smart Order reordered " + std::to_wstring(opt.movedCount) + L" track(s).",
+                                      ot::core::nowUnixMs());
+                }
+            }
+            handled = true;
+        }
+        if (state.requestClearQueue) {
+            state.requestClearQueue = false;
+            queueStore.clearUpcoming();
+            queueStore.save(appPaths.queues);
+            syncQueueUi(state, queueStore);
+            handled = true;
+        }
+        if (state.requestMoveQueueFrom >= 0 && state.requestMoveQueueTo >= 0) {
+            queueStore.moveOrderItem(state.requestMoveQueueFrom, state.requestMoveQueueTo);
+            state.requestMoveQueueFrom = -1;
+            state.requestMoveQueueTo = -1;
+            queueStore.save(appPaths.queues);
+            syncQueueUi(state, queueStore);
+            handled = true;
+        }
+        if (state.requestRemoveQueueIndex >= 0) {
+            queueStore.removeAtOrder(state.requestRemoveQueueIndex);
+            state.requestRemoveQueueIndex = -1;
+            queueStore.save(appPaths.queues);
+            syncQueueUi(state, queueStore);
+            handled = true;
+        }
+        if (state.requestPlayQueueIndex >= 0) {
+            const int qIdx = state.requestPlayQueueIndex;
+            state.requestPlayQueueIndex = -1;
+            auto& q = queueStore.activeQueue();
+            if (qIdx >= 0 && qIdx < static_cast<int>(q.order.size())) {
+                const int itemIdx = q.order[static_cast<std::size_t>(qIdx)];
+                if (itemIdx >= 0 && itemIdx < static_cast<int>(q.items.size())) {
+                    const auto& qi = q.items[static_cast<std::size_t>(itemIdx)];
+                    if (qi.isLocallyPlayable() && playback) {
+                        q.currentOrderIndex = qIdx;
+                        queueStore.save(appPaths.queues);
+                        syncQueueUi(state, queueStore);
+                        std::string playbackError;
+                        if (autoEqCatalog) playback->setDeviceEqProfiles(autoEqCatalog->engineProfiles());
+                        playback->playFile(fs::path(ot::core::toWide(qi.localPath)), qi.name, qi.artist,
+                                           qi.durationMs, ot::core::toWide(settings.text("outputDeviceId")),
+                                           settings.exclusiveAudio(), settings.volume(), &playbackError);
+                        state.playbackError = ot::core::toWide(playbackError);
+                        refreshPlaybackState(state, *playback, likedTracks);
+                    } else if (!qi.videoId.empty() && downloadQueue) {
+                        ot::audio::downloads::DownloadJobRequest req;
+                        req.videoId = qi.videoId;
+                        req.title = qi.name;
+                        req.artistLine = qi.artist;
+                        req.trackDurationMs = qi.durationMs;
+                        downloadQueue->enqueue(std::move(req), settings);
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                          L"Cloud track queued for local download.", ot::core::nowUnixMs());
+                    } else {
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                          L"Cloud item is not locally playable yet.", ot::core::nowUnixMs());
+                    }
+                }
+            }
+            handled = true;
+        }
+        if (!state.requestOpenSearchBrowseId.empty()) {
+            std::string bid = std::move(state.requestOpenSearchBrowseId);
+            state.requestOpenSearchBrowseId.clear();
+            const std::string kind = state.searchFilter == ot::ui::SearchFilterMode::YouTubePlaylists
+                                         ? "playlist" : "album";
+            startBrowseCollection(std::move(bid), kind);
+            handled = true;
+        }
+        if (!state.requestOpenSearchArtistId.empty()) {
+            std::string aid = std::move(state.requestOpenSearchArtistId);
+            state.requestOpenSearchArtistId.clear();
+            startBrowseCollection(std::move(aid), "artist");
+            handled = true;
+        }
+        if (!state.requestOpenShelfCardId.empty() || !state.requestOpenShelfCardBrowseId.empty()) {
+            std::string cid = std::move(state.requestOpenShelfCardId);
+            std::string bid = std::move(state.requestOpenShelfCardBrowseId);
+            std::string kind = std::move(state.requestOpenShelfCardKind);
+            state.requestOpenShelfCardId.clear();
+            state.requestOpenShelfCardBrowseId.clear();
+            state.requestOpenShelfCardKind.clear();
+            if ((kind == "song" || kind == "video") && !cid.empty() && downloadQueue) {
+                ot::audio::downloads::DownloadJobRequest req;
+                req.videoId = cid;
+                req.title = cid;
+                downloadQueue->enqueue(std::move(req), settings);
+                state.route = ot::ui::Route::Downloads;
+            } else if (!bid.empty()) {
+                startBrowseCollection(std::move(bid), std::move(kind));
+            }
             handled = true;
         }
         if (state.requestRefreshAiBlocklist) {
@@ -2311,14 +2942,36 @@ int runApp(const LaunchOptions& options) {
             }
             handled = true;
         }
+        if (state.requestSearchRefresh || state.requestSearchMore) {
+            const bool more = state.requestSearchMore;
+            state.requestSearchRefresh = false;
+            state.requestSearchMore = false;
+            if (!more && state.searchFilter == ot::ui::SearchFilterMode::YouTubeSongs) {
+                if (catalogSearch) {
+                    const std::wstring& activeQuery = state.commandPaletteOpen ? state.commandPaletteQuery : state.query;
+                    submittedSearchQuery = activeQuery;
+                    searchRouteActive = true;
+                    catalogSearch->setQuery(ot::core::toUtf8(activeQuery));
+                    refreshSearchResults(state, *catalogSearch, contentFilter);
+                }
+            } else {
+                startCatalogSearch(more);
+            }
+            handled = true;
+        }
         if (catalogSearch) {
             if (state.commandPaletteOpen || state.route == ot::ui::Route::Search) {
                 const std::wstring& activeQuery = state.commandPaletteOpen ? state.commandPaletteQuery : state.query;
                 if (!searchRouteActive || submittedSearchQuery != activeQuery) {
                     searchRouteActive = true;
                     submittedSearchQuery = activeQuery;
-                    catalogSearch->setQuery(ot::core::toUtf8(activeQuery));
-                    handled = refreshSearchResults(state, *catalogSearch) || handled;
+                    if (state.searchFilter == ot::ui::SearchFilterMode::YouTubeSongs || state.commandPaletteOpen) {
+                        catalogSearch->setQuery(ot::core::toUtf8(activeQuery));
+                        handled = refreshSearchResults(state, *catalogSearch, contentFilter) || handled;
+                    } else {
+                        startCatalogSearch(false);
+                        handled = true;
+                    }
                 }
             } else if (searchRouteActive) {
                 searchRouteActive = false;
@@ -2391,7 +3044,7 @@ int runApp(const LaunchOptions& options) {
     });
     if (downloadQueue) {
         refreshDownloadRows(state, *downloadQueue);
-        if (catalogSearch) refreshSearchResults(state, *catalogSearch);
+        if (catalogSearch) refreshSearchResults(state, *catalogSearch, contentFilter);
         ::SetTimer(window.hwnd(), kDownloadRefreshTimer, 200, nullptr);
         syncSearchShimmerTimer();
         syncCoverBackdropTimer();
