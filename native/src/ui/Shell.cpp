@@ -1,6 +1,8 @@
 #include "ui/Shell.h"
 
 #include "audio/EqPresets.h"
+#include "core/Util.h"
+#include "lyrics/LyricsCache.h"
 
 #include <algorithm>
 #include <array>
@@ -314,20 +316,21 @@ Rect searchBoxRect(const Rect& content) {
     return {content.left, content.top + 136.0f, (std::min)(content.right, content.left + 620.0f), content.top + 184.0f};
 }
 
-constexpr std::array<std::pair<SearchFilterMode, const wchar_t*>, 5> kSearchFilterModes{{
+constexpr std::array<std::pair<SearchFilterMode, const wchar_t*>, 6> kSearchFilterModes{{
     {SearchFilterMode::YouTubeSongs, L"Songs"},
     {SearchFilterMode::YouTubeAlbums, L"Albums"},
     {SearchFilterMode::YouTubeArtists, L"Artists"},
     {SearchFilterMode::YouTubePlaylists, L"Lists"},
     {SearchFilterMode::MusicBrainz, L"MB"},
+    {SearchFilterMode::Lyrics, L"Lyrics"},
 }};
 
 Rect searchFilterPillRect(const Rect& content, std::size_t index) {
     const Rect box = searchBoxRect(content);
     const float leftStart = box.right + 12.0f;
-    const float available = (std::max)(150.0f, content.right - leftStart);
+    const float available = (std::max)(180.0f, content.right - leftStart);
     constexpr float gap = 4.0f;
-    const float pillW = (available - gap * 4.0f) / 5.0f;
+    const float pillW = (available - gap * 5.0f) / 6.0f;
     const float left = leftStart + static_cast<float>(index) * (pillW + gap);
     return {left, box.top + 4.0f, left + pillW, box.bottom - 4.0f};
 }
@@ -661,9 +664,20 @@ float settingsVideoQualityTop(const ShellState& state) { return settingsAfterPro
 float settingsVideoOfficialTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1024.0f; }
 float settingsRememberVideoTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1116.0f; }
 
+float settingsLyricsHeaderTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1230.0f; }
+float settingsLyricsEnabledTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1260.0f; }
+float settingsLyricsRomanizeTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1352.0f; }
+float settingsLyricsDownloadsTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1444.0f; }
+float settingsLyricsSourcesTop(const ShellState& state) { return settingsAfterProxyTop(state) + 1536.0f; }
+
 Rect settingsVideoQualityButtonRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
     const float top = content.top + settingsVideoQualityTop(state) - scrollOffset;
     return {content.right - 200.0f, top + 14.0f, content.right - 24.0f, top + 58.0f};
+}
+
+Rect settingsLyricsSourcesButtonRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const float top = content.top + settingsLyricsSourcesTop(state) - scrollOffset;
+    return {content.right - 220.0f, top + 14.0f, content.right - 24.0f, top + 58.0f};
 }
 
 int nextVideoQuality(int current) {
@@ -675,8 +689,25 @@ int nextVideoQuality(int current) {
     }
 }
 
+constexpr const char* kLyricsPresetWordFirst = "betterlyrics,apple,lrclib,spotify,kugou,-netease";
+constexpr const char* kLyricsPresetAllAsian = "betterlyrics,kugou,netease,lrclib,apple,spotify";
+constexpr const char* kLyricsPresetCommunity = "lrclib,betterlyrics,apple,spotify,-kugou,-netease";
+
+std::wstring_view lyricsSourcesLabel(std::string_view sources) {
+    if (sources == kLyricsPresetWordFirst || sources.empty()) return L"Word-first";
+    if (sources == kLyricsPresetAllAsian) return L"All \u2022 Asian+";
+    if (sources == kLyricsPresetCommunity) return L"Community";
+    return L"Custom";
+}
+
+std::string nextLyricsSourcesPreset(std::string_view current) {
+    if (current == kLyricsPresetWordFirst || current.empty()) return kLyricsPresetAllAsian;
+    if (current == kLyricsPresetAllAsian) return kLyricsPresetCommunity;
+    return kLyricsPresetWordFirst;
+}
+
 float settingsContentHeight(const ShellState& state) {
-    return settingsAfterProxyTop(state) + 1236.0f;
+    return settingsAfterProxyTop(state) + 1672.0f;
 }
 
 bool anyProxyInputFocused(const ShellState& state) {
@@ -1201,21 +1232,189 @@ Rect nowPlayingSeekRect(const Rect& content) {
 }
 
 Rect nowPlayingVideoToggleRect(const Rect& content) {
-    return {content.left, content.top + 316.0f, content.left + 124.0f, content.top + 352.0f};
+    return {content.left, content.top + 316.0f, content.left + 112.0f, content.top + 352.0f};
 }
 
 Rect nowPlayingVideoWindowRect(const Rect& content) {
-    return {content.left + 134.0f, content.top + 316.0f, content.left + 258.0f, content.top + 352.0f};
+    return {content.left + 120.0f, content.top + 316.0f, content.left + 232.0f, content.top + 352.0f};
 }
 
 Rect nowPlayingVideoPickerRect(const Rect& content) {
-    return {content.left + 268.0f, content.top + 316.0f, content.left + 408.0f, content.top + 352.0f};
+    return {content.left + 240.0f, content.top + 316.0f, content.left + 364.0f, content.top + 352.0f};
+}
+
+Rect nowPlayingLyricsFullscreenRect(const Rect& content) {
+    return {content.left + 374.0f, content.top + 316.0f, content.left + 468.0f, content.top + 352.0f};
+}
+
+Rect nowPlayingLyricsPickerRect(const Rect& content) {
+    return {content.left + 476.0f, content.top + 316.0f, content.left + 574.0f, content.top + 352.0f};
+}
+
+Rect nowPlayingLyricsRomanizeRect(const Rect& content) {
+    return {content.left + 582.0f, content.top + 316.0f, content.left + 654.0f, content.top + 352.0f};
+}
+
+Rect nowPlayingLyricsMinusRect(const Rect& content) {
+    return {content.right - 134.0f, content.top + 316.0f, content.right - 92.0f, content.top + 352.0f};
+}
+
+Rect nowPlayingLyricsOffsetRect(const Rect& content) {
+    return {content.right - 90.0f, content.top + 316.0f, content.right - 44.0f, content.top + 352.0f};
+}
+
+Rect nowPlayingLyricsPlusRect(const Rect& content) {
+    return {content.right - 42.0f, content.top + 316.0f, content.right, content.top + 352.0f};
 }
 
 Rect nowPlayingVideoStageRect(const Rect& content) {
     const float top = content.top + 366.0f;
     const float maxBottom = (std::max)(top + 140.0f, (std::min)(content.bottom - 8.0f, top + 340.0f));
     return {content.left, top, content.right, maxBottom};
+}
+
+Rect nowPlayingInlineLyricsLineRect(const Rect& stage, std::size_t slot, std::size_t slotCount) {
+    const float innerTop = stage.top + 40.0f;
+    const float innerHeight = (std::max)(60.0f, stage.height() - 50.0f);
+    const float stride = innerHeight / static_cast<float>((std::max<std::size_t>)(1, slotCount));
+    const float top = innerTop + static_cast<float>(slot) * stride;
+    return {stage.left + 16.0f, top, stage.right - 16.0f, top + stride};
+}
+
+Rect lyricsPickerPanelRect(int windowWidth, int windowHeight) {
+    const float w = (std::min)(580.0f, (std::max)(360.0f, static_cast<float>(windowWidth) - 64.0f));
+    const float h = (std::min)(490.0f, (std::max)(320.0f, static_cast<float>(windowHeight) - 72.0f));
+    const float left = (static_cast<float>(windowWidth) - w) * 0.5f;
+    const float top = (static_cast<float>(windowHeight) - h) * 0.5f;
+    return {left, top, left + w, top + h};
+}
+
+Rect lyricsPickerRowRect(const Rect& panel, int index) {
+    const float top = panel.top + 86.0f + static_cast<float>(index) * 58.0f;
+    return {panel.left + 20.0f, top, panel.right - 20.0f, top + 50.0f};
+}
+
+Rect lyricsPickerAutoRect(const Rect& panel) {
+    return {panel.left + 20.0f, panel.bottom - 52.0f, panel.left + 150.0f, panel.bottom - 18.0f};
+}
+
+Rect lyricsPickerNoneRect(const Rect& panel) {
+    return {panel.left + 160.0f, panel.bottom - 52.0f, panel.left + 286.0f, panel.bottom - 18.0f};
+}
+
+Rect lyricsPickerCloseRect(const Rect& panel) {
+    return {panel.right - 110.0f, panel.bottom - 52.0f, panel.right - 20.0f, panel.bottom - 18.0f};
+}
+
+Rect lyricsFullscreenCloseRect(int w) {
+    return {static_cast<float>(w) - 110.0f, 36.0f, static_cast<float>(w) - 24.0f, 70.0f};
+}
+
+Rect lyricsFullscreenPickerRect(int w) {
+    return {static_cast<float>(w) - 224.0f, 36.0f, static_cast<float>(w) - 120.0f, 70.0f};
+}
+
+Rect lyricsFullscreenRomanizeRect(int w) {
+    return {static_cast<float>(w) - 320.0f, 36.0f, static_cast<float>(w) - 234.0f, 70.0f};
+}
+
+Rect lyricsFullscreenSyncRect(int w) {
+    return {static_cast<float>(w) - 420.0f, 36.0f, static_cast<float>(w) - 330.0f, 70.0f};
+}
+
+Rect lyricsFullscreenPlusRect(int w) {
+    return {static_cast<float>(w) - 472.0f, 36.0f, static_cast<float>(w) - 430.0f, 70.0f};
+}
+
+Rect lyricsFullscreenResetRect(int w) {
+    return {static_cast<float>(w) - 524.0f, 36.0f, static_cast<float>(w) - 476.0f, 70.0f};
+}
+
+Rect lyricsFullscreenMinusRect(int w) {
+    return {static_cast<float>(w) - 570.0f, 36.0f, static_cast<float>(w) - 528.0f, 70.0f};
+}
+
+Rect lyricsFullscreenToggleRect(int h) {
+    return {28.0f, static_cast<float>(h) - 60.0f, 108.0f, static_cast<float>(h) - 24.0f};
+}
+
+Rect lyricsFullscreenSeekRect(int w, int h) {
+    return {124.0f, static_cast<float>(h) - 50.0f, static_cast<float>(w) - 120.0f, static_cast<float>(h) - 32.0f};
+}
+
+Rect lyricsFullscreenLineRect(int w, int h, std::size_t slot, std::size_t visibleCount) {
+    const float topBase = 112.0f;
+    const float availH = (std::max)(220.0f, static_cast<float>(h) - 196.0f);
+    const float stride = availH / static_cast<float>((std::max<std::size_t>)(1, visibleCount));
+    const float top = topBase + static_cast<float>(slot) * stride;
+    return {56.0f, top, static_cast<float>(w) - 56.0f, top + stride};
+}
+
+std::wstring formatLyricsOffsetShort(int ms) {
+    if (ms == 0) return L"0s";
+    const int absMs = std::abs(ms);
+    wchar_t buf[32]{};
+    if (absMs % 1000 == 0) {
+        std::swprintf(buf, std::size(buf), L"%s%ds", ms > 0 ? L"+" : L"-", absMs / 1000);
+    } else if (absMs % 10 == 0) {
+        std::swprintf(buf, std::size(buf), L"%s%.2fs", ms > 0 ? L"+" : L"-", static_cast<double>(absMs) / 1000.0);
+    } else {
+        std::swprintf(buf, std::size(buf), L"%s%dms", ms > 0 ? L"+" : L"-", absMs);
+    }
+    return buf;
+}
+
+std::wstring lyricsSourceUpperBadge(std::string_view source) {
+    if (source == ot::lyrics::kSourceBetterLyrics) return L"BETTER LYRICS";
+    if (source == ot::lyrics::kSourceApple) return L"APPLE MUSIC";
+    if (source == ot::lyrics::kSourceSpotify) return L"SPOTIFY";
+    if (source == ot::lyrics::kSourceKugou) return L"KUGOU";
+    if (source == ot::lyrics::kSourceNetease) return L"NETEASE";
+    if (source == ot::lyrics::kSourceFile) return L".LRC FILE";
+    if (source == ot::lyrics::kSourceTag) return L"EMBEDDED TAG";
+    if (source == ot::lyrics::kSourceLrclib) return L"LRCLIB";
+    return source.empty() ? L"LYRICS" : ot::core::toWide(source);
+}
+
+void paintRichLyricLine(ot::gfx::Renderer& r, const Rect& bounds, const ot::lyrics::RichLyrics& doc,
+                        std::size_t index, int64_t adjustedPosMs, bool showRomanize, bool smooth,
+                        const ot::gfx::Theme& theme, float fontSize, bool active) {
+    if (index >= doc.lines.size()) return;
+    const auto& line = doc.lines[index];
+    const TextAlign align = line.voice == ot::lyrics::LyricsVoice::Two ? TextAlign::Right : TextAlign::Center;
+    const bool hasRom = showRomanize && !line.romanized.empty();
+    const bool hasBg = !line.bgText.empty();
+    const float extraRowsHeight = (hasRom ? (fontSize * 0.62f + 6.0f) : 0.0f) +
+                                  (hasBg ? (fontSize * 0.68f + 6.0f) : 0.0f);
+    const Rect mainRect{bounds.left, bounds.top, bounds.right,
+                        (std::max)(bounds.top + fontSize + 8.0f, bounds.bottom - extraRowsHeight)};
+
+    if (active) {
+        const float sweep = ot::lyrics::karaokeCharProgress(doc, index, adjustedPosMs, smooth);
+        r.drawKaraokeLine(line.text, mainRect, fontSize, theme.accent, theme.fgPrimary.withAlpha(0.58f),
+                          sweep, align, true, true);
+    } else {
+        const bool past = doc.synced && line.timeMs >= 0 && line.timeMs < adjustedPosMs;
+        r.drawText(line.text, mainRect, fontSize * 0.86f,
+                   theme.fgSecondary.withAlpha(past ? 0.34f : 0.50f), align, false, true);
+    }
+
+    float subTop = mainRect.bottom + 2.0f;
+    if (hasBg && subTop + 14.0f <= bounds.bottom) {
+        r.drawText(L"(" + line.bgText + L")",
+                   {bounds.left, subTop, bounds.right, (std::min)(bounds.bottom, subTop + fontSize * 0.68f + 4.0f)},
+                   (std::max)(10.5f, fontSize * 0.56f),
+                   active ? theme.fgSecondary.withAlpha(0.85f) : theme.fgTertiary.withAlpha(0.65f),
+                   align, false, false);
+        subTop += fontSize * 0.68f + 4.0f;
+    }
+    if (hasRom && subTop + 13.0f <= bounds.bottom) {
+        r.drawText(line.romanized,
+                   {bounds.left, subTop, bounds.right, bounds.bottom},
+                   (std::max)(10.5f, fontSize * 0.52f),
+                   active ? theme.accent.withAlpha(0.85f) : theme.fgTertiary.withAlpha(0.75f),
+                   align, false, false);
+    }
 }
 
 Rect videoPickerPanelRect(int windowWidth, int windowHeight) {
@@ -1264,6 +1463,14 @@ Rect lyricsAddRect(const Rect& content) {
 
 Rect lyricsActionRect(const Rect& content) {
     return {content.left, content.top + 232.0f, content.left + 180.0f, content.top + 270.0f};
+}
+
+Rect lyricsAlignClipboardRect(const Rect& content) {
+    return {content.left + 190.0f, content.top + 232.0f, content.left + 356.0f, content.top + 270.0f};
+}
+
+Rect lyricsFetchOnlineRect(const Rect& content) {
+    return {content.left + 366.0f, content.top + 232.0f, content.left + 518.0f, content.top + 270.0f};
 }
 
 Rect lyricsUndoRect(const Rect& content) {
@@ -1950,6 +2157,14 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
                                FocusTargetKind::Button, 0, true});
             targets.push_back({settingsRightToggleRect(content, settingsRememberVideoTop(state), scrollOffset),
                                FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRightToggleRect(content, settingsLyricsEnabledTop(state), scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRightToggleRect(content, settingsLyricsRomanizeTop(state), scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsRightToggleRect(content, settingsLyricsDownloadsTop(state), scrollOffset),
+                               FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsLyricsSourcesButtonRect(content, state, scrollOffset),
+                               FocusTargetKind::Button, 0, true});
             break;
         }
         case Route::NowPlaying:
@@ -1960,6 +2175,9 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
                 targets.push_back({nowPlayingVideoToggleRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingVideoWindowRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingVideoPickerRect(content), FocusTargetKind::Button});
+                targets.push_back({nowPlayingLyricsFullscreenRect(content), FocusTargetKind::Button});
+                targets.push_back({nowPlayingLyricsPickerRect(content), FocusTargetKind::Button});
+                targets.push_back({nowPlayingLyricsRomanizeRect(content), FocusTargetKind::Button});
             }
             if (state.playbackActive && state.playbackDurationMs > 0)
                 targets.push_back({nowPlayingSeekRect(content), FocusTargetKind::NowPlayingSeek});
@@ -2002,6 +2220,8 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Timestamp ||
                 state.lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate)
                 targets.push_back({lyricsActionRect(content), FocusTargetKind::Button});
+            targets.push_back({lyricsAlignClipboardRect(content), FocusTargetKind::Button});
+            targets.push_back({lyricsFetchOnlineRect(content), FocusTargetKind::Button});
             targets.push_back({lyricsUndoRect(content), FocusTargetKind::Button});
             targets.push_back({lyricsSaveRect(content), FocusTargetKind::Button});
             const std::size_t first = lyricsFirstVisibleIndex(state);
@@ -2268,7 +2488,47 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                {pickBtn.left + 4.0f, pickBtn.top + 9.0f, pickBtn.right - 4.0f, pickBtn.bottom - 6.0f}, 12.0f,
                s.theme.fgSecondary, TextAlign::Center, true);
 
-    if (s.videoModeActive) {
+    const Rect fsBtn = nowPlayingLyricsFullscreenRect(content);
+    r.fillRect(fsBtn, s.lyricsFullscreenOpen ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
+    r.strokeRect(fsBtn, s.lyricsFullscreenOpen ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"Lyrics", {fsBtn.left + 4.0f, fsBtn.top + 9.0f, fsBtn.right - 4.0f, fsBtn.bottom - 6.0f},
+               12.0f, s.lyricsFullscreenOpen ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
+
+    const Rect lPickBtn = nowPlayingLyricsPickerRect(content);
+    r.fillRect(lPickBtn, s.theme.bgRaised, 8.0f);
+    r.strokeRect(lPickBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"Wrong lyrics?", {lPickBtn.left + 4.0f, lPickBtn.top + 9.0f, lPickBtn.right - 4.0f, lPickBtn.bottom - 6.0f},
+               11.0f, s.theme.fgSecondary, TextAlign::Center, true);
+
+    const Rect romBtn = nowPlayingLyricsRomanizeRect(content);
+    r.fillRect(romBtn, s.lyricsRomanize ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
+    r.strokeRect(romBtn, s.lyricsRomanize ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"Rom", {romBtn.left + 4.0f, romBtn.top + 9.0f, romBtn.right - 4.0f, romBtn.bottom - 6.0f},
+               11.5f, s.lyricsRomanize ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
+
+    if (content.width() >= 790.0f) {
+        const Rect minusBtn = nowPlayingLyricsMinusRect(content);
+        r.fillRect(minusBtn, s.theme.bgRaised, 7.0f);
+        r.strokeRect(minusBtn, s.theme.hairlineSubtle, 1.0f, 7.0f);
+        r.drawText(L"-0.25", {minusBtn.left + 2.0f, minusBtn.top + 9.0f, minusBtn.right - 2.0f, minusBtn.bottom - 6.0f},
+                   10.5f, s.theme.fgSecondary, TextAlign::Center, true, false, TextFont::Monospace);
+
+        const Rect offBtn = nowPlayingLyricsOffsetRect(content);
+        r.fillRect(offBtn, s.lyricsOffsetMs != 0 ? s.theme.accent.withAlpha(0.14f) : s.theme.bgElevated, 7.0f);
+        r.drawText(formatLyricsOffsetShort(s.lyricsOffsetMs),
+                   {offBtn.left + 2.0f, offBtn.top + 9.0f, offBtn.right - 2.0f, offBtn.bottom - 6.0f},
+                   10.0f, s.lyricsOffsetMs != 0 ? s.theme.accent : s.theme.fgTertiary, TextAlign::Center, true, false,
+                   TextFont::Monospace);
+
+        const Rect plusBtn = nowPlayingLyricsPlusRect(content);
+        r.fillRect(plusBtn, s.theme.bgRaised, 7.0f);
+        r.strokeRect(plusBtn, s.theme.hairlineSubtle, 1.0f, 7.0f);
+        r.drawText(L"+0.25", {plusBtn.left + 2.0f, plusBtn.top + 9.0f, plusBtn.right - 2.0f, plusBtn.bottom - 6.0f},
+                   10.5f, s.theme.fgSecondary, TextAlign::Center, true, false, TextFont::Monospace);
+    }
+
+    const int64_t adjLyricsPosMs = s.playbackPositionMs - static_cast<int64_t>(s.lyricsOffsetMs);
+    if (s.videoModeActive && !s.videoWindowOpen) {
         const Rect stage = nowPlayingVideoStageRect(content);
         if (stage.height() >= 100.0f) {
             r.fillRect(stage, Color{0.03f, 0.03f, 0.04f, 1.0f}, 12.0f);
@@ -2290,7 +2550,73 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                 r.drawText(tag, {pill.left + 4.0f, pill.top + 4.0f, pill.right - 4.0f, pill.bottom - 3.0f}, 10.0f,
                            s.theme.fgPrimary, TextAlign::Center, true, false, TextFont::Monospace);
             }
+            if (s.lyricsEnabled && !s.lyricsNoneChosen && s.activeRichLyrics.synced && !s.activeRichLyrics.lines.empty()) {
+                const int activeIdx = ot::lyrics::activeRichLineIndex(s.activeRichLyrics, adjLyricsPosMs);
+                if (activeIdx >= 0 && static_cast<std::size_t>(activeIdx) < s.activeRichLyrics.lines.size()) {
+                    const Rect caption{stage.left + 24.0f, stage.bottom - 52.0f, stage.right - 24.0f, stage.bottom - 10.0f};
+                    r.fillRect(caption, Color{0.04f, 0.04f, 0.06f, 0.80f}, 8.0f);
+                    paintRichLyricLine(r, {caption.left + 10.0f, caption.top + 4.0f, caption.right - 10.0f, caption.bottom - 2.0f},
+                                       s.activeRichLyrics, static_cast<std::size_t>(activeIdx), adjLyricsPosMs,
+                                       s.lyricsRomanize, !s.reduceMotion, s.theme, 15.0f, true);
+                }
+            }
             r.strokeRect(stage, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        }
+    } else if (s.lyricsEnabled) {
+        const Rect stage = nowPlayingVideoStageRect(content);
+        if (stage.height() >= 100.0f) {
+            r.fillRect(stage, s.theme.bgRaised.withAlpha(0.84f), 12.0f);
+            r.strokeRect(stage, s.theme.hairlineSubtle, 1.0f, 12.0f);
+            const std::wstring srcBadge = lyricsSourceUpperBadge(s.activeRichLyrics.source);
+            const Rect pill{stage.left + 16.0f, stage.top + 12.0f, stage.left + 148.0f, stage.top + 32.0f};
+            r.fillRect(pill, s.theme.bgElevated, 6.0f);
+            r.drawText(srcBadge, {pill.left + 4.0f, pill.top + 4.0f, pill.right - 4.0f, pill.bottom - 3.0f}, 9.5f,
+                       s.theme.fgTertiary, TextAlign::Center, true, false, TextFont::Monospace);
+            const std::string scriptName =
+                ot::lyrics::scriptDisplayLabel(s.lyricsDetectedScript, s.activeRichLyrics.language);
+            if (!scriptName.empty()) {
+                std::wstring scriptW = ot::core::toWide(scriptName);
+                std::transform(scriptW.begin(), scriptW.end(), scriptW.begin(),
+                               [](wchar_t c) { return static_cast<wchar_t>(std::towupper(c)); });
+                const Rect sPill{pill.right + 8.0f, stage.top + 12.0f, pill.right + 120.0f, stage.top + 32.0f};
+                r.fillRect(sPill, s.theme.accent.withAlpha(0.16f), 6.0f);
+                r.drawText(scriptW, {sPill.left + 4.0f, sPill.top + 4.0f, sPill.right - 4.0f, sPill.bottom - 3.0f},
+                           9.5f, s.theme.accent, TextAlign::Center, true, false, TextFont::Monospace);
+            }
+            if (s.lyricsLoading) {
+                r.drawText(L"Fetching synced lyrics...",
+                           {stage.left + 20.0f, stage.top + stage.height() * 0.48f, stage.right - 20.0f, stage.bottom - 12.0f},
+                           13.5f, s.theme.fgSecondary, TextAlign::Center);
+            } else if (s.lyricsNoneChosen) {
+                r.drawText(L"Lyrics hidden for this track. Click Wrong lyrics? to choose one.",
+                           {stage.left + 20.0f, stage.top + stage.height() * 0.48f, stage.right - 20.0f, stage.bottom - 12.0f},
+                           13.0f, s.theme.fgTertiary, TextAlign::Center);
+            } else if (s.activeRichLyrics.instrumental) {
+                r.drawText(L"\u266A   Instrumental track   \u266A",
+                           {stage.left + 20.0f, stage.top + stage.height() * 0.48f, stage.right - 20.0f, stage.bottom - 12.0f},
+                           16.0f, s.theme.fgSecondary, TextAlign::Center, true);
+            } else if (s.activeRichLyrics.lines.empty()) {
+                r.drawText(L"No synced lyrics yet. Try Wrong lyrics? or Sync Studio.",
+                           {stage.left + 20.0f, stage.top + stage.height() * 0.48f, stage.right - 20.0f, stage.bottom - 12.0f},
+                           13.0f, s.theme.fgTertiary, TextAlign::Center);
+            } else {
+                const int activeIdx = s.activeRichLyrics.synced
+                                          ? ot::lyrics::activeRichLineIndex(s.activeRichLyrics, adjLyricsPosMs)
+                                          : -1;
+                constexpr std::size_t kInlineSlots = 5;
+                const std::size_t count = s.activeRichLyrics.lines.size();
+                const std::size_t center = activeIdx >= 0 ? static_cast<std::size_t>(activeIdx) : 0;
+                const std::size_t first = count <= kInlineSlots ? 0
+                                                                : (std::min)(center > 2 ? center - 2 : 0, count - kInlineSlots);
+                const std::size_t shown = (std::min)(kInlineSlots, count - first);
+                for (std::size_t slot = 0; slot < shown; ++slot) {
+                    const std::size_t lineIdx = first + slot;
+                    const Rect row = nowPlayingInlineLyricsLineRect(stage, slot, shown);
+                    const bool isActive = activeIdx >= 0 && lineIdx == static_cast<std::size_t>(activeIdx);
+                    paintRichLyricLine(r, row, s.activeRichLyrics, lineIdx, adjLyricsPosMs, s.lyricsRomanize,
+                                       !s.reduceMotion, s.theme, 16.5f, isActive);
+                }
+            }
         }
     }
 }
@@ -2314,48 +2640,90 @@ void paintSyncStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
         const bool active = index == activeStep;
         r.fillRect(step, active ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
         r.strokeRect(step, active ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 8.0f);
-        r.drawText(labels[index], step, 12.0f, active ? s.theme.fgPrimary : s.theme.fgSecondary,
-                   TextAlign::Center, active);
+        r.drawText(labels[index], {step.left + 6.0f, step.top + 10.0f, step.right - 6.0f, step.bottom - 6.0f}, 12.0f,
+                   active ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, active);
     }
 
-    const Rect text = lyricsTextRect(content);
-    r.fillRect(text, s.theme.bgRaised, 8.0f);
-    r.strokeRect(text, s.lyricsTextFocused ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(s.lyricsTextEntry.empty() ? L"Type or edit one lyric line" : s.lyricsTextEntry,
-               {text.left + 14.0f, text.top + 10.0f, text.right - 12.0f, text.bottom - 8.0f}, 13.0f,
-               s.lyricsTextEntry.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
-    const Rect apply = lyricsApplyRect(content);
-    r.fillRect(apply, s.theme.bgRaised, 8.0f);
-    r.strokeRect(apply, s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(L"Apply text", apply, 12.0f, s.theme.fgSecondary, TextAlign::Center, true);
-    const Rect add = lyricsAddRect(content);
-    r.fillRect(add, s.theme.bgRaised, 8.0f);
-    r.strokeRect(add, s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(L"Add line", add, 12.0f, s.theme.fgSecondary, TextAlign::Center, true);
+    if (s.lyricsEditor.step() == ot::lyrics::SyncStep::Preview) {
+        const Rect previewCard{content.left, content.top + 178.0f, content.right, content.top + 220.0f};
+        r.fillRect(previewCard, s.theme.bgRaised, 8.0f);
+        r.strokeRect(previewCard, s.theme.accent.withAlpha(0.55f), 1.0f, 8.0f);
+        const ot::lyrics::RichLyrics previewRich =
+            ot::lyrics::fromSyncLines(s.lyricsEditor.lines(), ot::lyrics::kSourceFile);
+        const int64_t adjPos = s.playbackPositionMs - static_cast<int64_t>(s.lyricsOffsetMs);
+        const int activeIdx = ot::lyrics::activeRichLineIndex(previewRich, adjPos);
+        if (activeIdx >= 0 && static_cast<std::size_t>(activeIdx) < previewRich.lines.size()) {
+            const float sweep = ot::lyrics::karaokeCharProgress(previewRich, static_cast<std::size_t>(activeIdx),
+                                                                adjPos, !s.reduceMotion);
+            r.drawKaraokeLine(previewRich.lines[static_cast<std::size_t>(activeIdx)].text,
+                              {previewCard.left + 16.0f, previewCard.top + 7.0f, previewCard.right - 16.0f,
+                               previewCard.bottom - 5.0f},
+                              15.0f, s.theme.accent, s.theme.fgPrimary.withAlpha(0.55f), sweep, TextAlign::Center, true,
+                              false);
+        } else {
+            r.drawText(L"Live karaoke preview — click any timed row below to audition playback.",
+                       {previewCard.left + 16.0f, previewCard.top + 11.0f, previewCard.right - 16.0f,
+                        previewCard.bottom - 7.0f},
+                       12.5f, s.theme.fgSecondary, TextAlign::Center);
+        }
+    } else {
+        const Rect text = lyricsTextRect(content);
+        r.fillRect(text, s.theme.bgRaised, 8.0f);
+        r.strokeRect(text, s.lyricsTextFocused ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(s.lyricsTextEntry.empty() ? L"Type or edit one lyric line" : s.lyricsTextEntry,
+                   {text.left + 14.0f, text.top + 10.0f, text.right - 12.0f, text.bottom - 8.0f}, 13.0f,
+                   s.lyricsTextEntry.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+        const Rect apply = lyricsApplyRect(content);
+        r.fillRect(apply, s.theme.bgRaised, 8.0f);
+        r.strokeRect(apply, s.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(L"Apply text", {apply.left + 4.0f, apply.top + 11.0f, apply.right - 4.0f, apply.bottom - 6.0f},
+                   12.0f, s.theme.fgSecondary, TextAlign::Center, true);
+        const Rect add = lyricsAddRect(content);
+        r.fillRect(add, s.theme.bgRaised, 8.0f);
+        r.strokeRect(add, s.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(L"Add line", {add.left + 4.0f, add.top + 11.0f, add.right - 4.0f, add.bottom - 6.0f}, 12.0f,
+                   s.theme.fgSecondary, TextAlign::Center, true);
+    }
+
+    const Rect alignClip = lyricsAlignClipboardRect(content);
+    r.fillRect(alignClip, s.theme.bgRaised, 8.0f);
+    r.strokeRect(alignClip, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"Align clipboard",
+               {alignClip.left + 6.0f, alignClip.top + 10.0f, alignClip.right - 6.0f, alignClip.bottom - 6.0f}, 11.5f,
+               s.theme.fgSecondary, TextAlign::Center, true);
+
+    const Rect fetchOnline = lyricsFetchOnlineRect(content);
+    r.fillRect(fetchOnline, s.theme.bgRaised, 8.0f);
+    r.strokeRect(fetchOnline, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"Fetch online",
+               {fetchOnline.left + 6.0f, fetchOnline.top + 10.0f, fetchOnline.right - 6.0f, fetchOnline.bottom - 6.0f},
+               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
 
     const Rect action = lyricsActionRect(content);
     const bool hasLines = !s.lyricsEditor.lines().empty();
     if (s.lyricsEditor.step() == ot::lyrics::SyncStep::Timestamp) {
         r.fillRect(action, hasLines && s.playbackActive ? s.theme.accent : s.theme.bgRaised, 8.0f);
-        r.drawText(L"Stamp at playhead", action, 12.0f,
+        r.drawText(L"Stamp at playhead",
+                   {action.left + 6.0f, action.top + 10.0f, action.right - 6.0f, action.bottom - 6.0f}, 12.0f,
                    hasLines && s.playbackActive ? s.theme.bgBase : s.theme.fgTertiary, TextAlign::Center, true);
     } else if (s.lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate) {
         const bool anchors = s.lyricsHasFirstAnchor && s.lyricsHasSecondAnchor;
         r.fillRect(action, anchors ? s.theme.accent : s.theme.bgRaised, 8.0f);
-        r.drawText(anchors ? L"Interpolate anchors" : L"Shift-click two anchors", action, 11.5f,
+        r.drawText(anchors ? L"Interpolate anchors" : L"Shift-click two anchors",
+                   {action.left + 6.0f, action.top + 10.0f, action.right - 6.0f, action.bottom - 6.0f}, 11.5f,
                    anchors ? s.theme.bgBase : s.theme.fgTertiary, TextAlign::Center, true);
     }
     const Rect undo = lyricsUndoRect(content);
     r.fillRect(undo, s.theme.bgRaised, 8.0f);
     r.strokeRect(undo, s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(L"Undo", undo, 12.0f,
+    r.drawText(L"Undo", {undo.left + 4.0f, undo.top + 10.0f, undo.right - 4.0f, undo.bottom - 6.0f}, 12.0f,
                s.lyricsEditor.undoCount() > 0 ? s.theme.fgSecondary : s.theme.fgTertiary,
                TextAlign::Center, true);
     const Rect save = lyricsSaveRect(content);
     const bool canSave = !s.currentTrackPath.empty();
     r.fillRect(save, canSave && s.lyricsDirty ? s.theme.accent : s.theme.bgRaised, 8.0f);
     r.strokeRect(save, canSave && s.lyricsDirty ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(L"Save", save, 12.0f,
+    r.drawText(L"Save", {save.left + 4.0f, save.top + 10.0f, save.right - 4.0f, save.bottom - 6.0f}, 12.0f,
                !canSave ? s.theme.fgTertiary : s.lyricsDirty ? s.theme.bgBase : s.theme.fgSecondary,
                TextAlign::Center, true);
 
@@ -2477,28 +2845,41 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
             textRight -= 42.0f;
         }
         if (!item.isLocal()) {
-            const wchar_t* tag = item.kind == "musicbrainz" ? L"CATALOG" : L"CLOUD";
+            const wchar_t* tag = item.kind == "lyrics"
+                                     ? (item.snippetSource == "lrclib" ? L"LRCLIB" : L"LYRICS")
+                                     : (item.kind == "musicbrainz" ? L"CATALOG" : L"CLOUD");
             const Rect provBadge{textRight - 58.0f, row.top + 16.0f, textRight, row.top + 38.0f};
-            r.fillRect(provBadge, s.theme.bgElevated, 6.0f);
-            r.drawText(tag, provBadge, 9.0f, s.theme.fgTertiary, TextAlign::Center, true, false,
-                       ot::gfx::TextFont::Monospace);
+            r.fillRect(provBadge, item.kind == "lyrics" ? s.theme.accent.withAlpha(0.16f) : s.theme.bgElevated, 6.0f);
+            r.drawText(tag, provBadge, 9.0f, item.kind == "lyrics" ? s.theme.accent : s.theme.fgTertiary,
+                       TextAlign::Center, true, false, ot::gfx::TextFont::Monospace);
             textRight -= 64.0f;
         }
 
         r.drawText(item.title, {row.left + 58.0f, row.top + 8.0f, textRight - 6.0f, row.top + 29.0f}, 13.0f,
                    s.theme.fgPrimary, TextAlign::Left, true);
-        std::wstring byline = item.artist;
-        if (!item.album.empty()) {
-            if (!byline.empty()) byline += L"  |  ";
-            byline += item.album;
+        if (item.kind == "lyrics" && !item.subtitleHighlights.empty() && !item.album.empty()) {
+            const std::wstring prefix = item.artist.empty() ? L"" : item.artist + L"  \u2014  ";
+            std::vector<std::pair<uint32_t, uint32_t>> shifted;
+            shifted.reserve(item.subtitleHighlights.size());
+            const uint32_t delta = static_cast<uint32_t>(prefix.size());
+            for (const auto& [st, en] : item.subtitleHighlights) shifted.push_back({st + delta, en + delta});
+            r.drawHighlightedText(prefix + item.album,
+                                  {row.left + 58.0f, row.top + 31.0f, textRight - 6.0f, row.bottom - 8.0f}, 11.0f,
+                                  s.theme.fgTertiary, s.theme.accent, s.theme.accent.withAlpha(0.18f), shifted);
+        } else {
+            std::wstring byline = item.artist;
+            if (!item.album.empty()) {
+                if (!byline.empty()) byline += L"  |  ";
+                byline += item.album;
+            }
+            if (!item.duration.empty()) byline += L"  |  " + item.duration;
+            r.drawText(byline, {row.left + 58.0f, row.top + 31.0f, textRight - 6.0f, row.bottom - 8.0f}, 11.0f,
+                       s.theme.fgTertiary);
         }
-        if (!item.duration.empty()) byline += L"  |  " + item.duration;
-        r.drawText(byline, {row.left + 58.0f, row.top + 31.0f, textRight - 6.0f, row.bottom - 8.0f}, 11.0f,
-                   s.theme.fgTertiary);
         r.fillRect(queue, s.theme.bgElevated, 7.0f);
         const wchar_t* actionLabel = L"Queue";
         if (item.kind == "album" || item.kind == "artist" || item.kind == "playlist") actionLabel = L"Open";
-        else if (item.kind == "musicbrainz") actionLabel = L"Find";
+        else if (item.kind == "musicbrainz" || item.kind == "lyrics") actionLabel = L"Find";
         r.drawText(actionLabel, {queue.left + 2.0f, queue.top + 5.0f, queue.right - 2.0f, queue.bottom - 4.0f},
                    11.0f, s.theme.fgSecondary, TextAlign::Center, true);
     }
@@ -3503,9 +3884,35 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     paintToggleRow(settingsRememberVideoTop(s), L"Remember video mode",
                    L"Keep video mode active across restarts", s.rememberVideoMode);
 
+    paintSectionTitle(settingsLyricsHeaderTop(s), L"LYRICS");
+    paintToggleRow(settingsLyricsEnabledTop(s), L"Song lyrics",
+                   L"Show synced and word-level lyrics on Now Playing and fullscreen", s.lyricsEnabled);
+    paintToggleRow(settingsLyricsRomanizeTop(s), L"Romanize non-Latin lyrics",
+                   L"Add Latin phonetic lines beneath Japanese, Korean, Russian, and Ukrainian lyrics",
+                   s.lyricsRomanize);
+    paintToggleRow(settingsLyricsDownloadsTop(s), L"Embed lyrics in downloads",
+                   L"Save synced LRC tags and .lrc sidecar files with offline MP3 downloads", s.lyricsInDownloads);
+
+    const Rect srcRow{content.left, content.top + settingsLyricsSourcesTop(s) - scrollOffset,
+                      content.right, content.top + settingsLyricsSourcesTop(s) + 86.0f - scrollOffset};
+    r.fillRect(srcRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(srcRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"Lyrics source priority", {srcRow.left + 18.0f, srcRow.top + 15.0f,
+                                           srcRow.right - 240.0f, srcRow.top + 39.0f},
+               14.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Order used when matching word-timed and community lyrics",
+               {srcRow.left + 18.0f, srcRow.top + 44.0f,
+                srcRow.right - 240.0f, srcRow.bottom - 12.0f},
+               11.5f, s.theme.fgTertiary);
+    const Rect srcBtn = settingsLyricsSourcesButtonRect(content, s, scrollOffset);
+    r.fillRect(srcBtn, s.theme.bgElevated, 8.0f);
+    r.drawText(lyricsSourcesLabel(s.lyricsSources),
+               {srcBtn.left + 6.0f, srcBtn.top + 13.0f, srcBtn.right - 6.0f, srcBtn.bottom - 8.0f},
+               12.0f, s.theme.fgSecondary, TextAlign::Center, true);
+
     r.drawText(L"Settings are saved automatically.",
-               {content.left, content.top + afterProxy + 1212.0f - scrollOffset,
-                content.right, content.top + afterProxy + 1234.0f - scrollOffset},
+               {content.left, content.top + afterProxy + 1646.0f - scrollOffset,
+                content.right, content.top + afterProxy + 1668.0f - scrollOffset},
                11.0f, s.theme.fgTertiary);
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::Settings);
@@ -4322,6 +4729,8 @@ bool scrollSettingsToCard(ShellState& state, std::string_view card) {
     else if (card == "remote") target = settingsAfterProxyTop(state) + 276.0f;
     else if (card == "filters" || card == "ai") target = settingsAfterProxyTop(state) + 276.0f;
     else if (card == "video") target = settingsAfterProxyTop(state) + 792.0f;
+    else if (card == "lyrics" || card == "lyrics-settings" || card == "lyrics-panel")
+        target = settingsAfterProxyTop(state) + 1120.0f;
     else return false;
 
     state.route = Route::Settings;
@@ -4505,6 +4914,12 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.requestUndoPlaylistEdit = true;
                 return true;
             }
+        }
+        if (input.key == ShellKey::Like && input.controlPressed && input.shiftPressed) {
+            state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
+            state.lyricsFullscreenScrollOffset = 0;
+            state.requestToggleLyricsFullscreen = true;
+            return true;
         }
         if (input.key == ShellKey::Like && input.controlPressed && state.playbackActive) {
             state.requestToggleLike = true;
@@ -4934,8 +5349,17 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     state.queueDrawerOpen = false;
                     return true;
                 }
+                if (state.lyricsPickerOpen) {
+                    state.lyricsPickerOpen = false;
+                    return true;
+                }
                 if (state.videoPickerOpen) {
                     state.videoPickerOpen = false;
+                    return true;
+                }
+                if (state.lyricsFullscreenOpen) {
+                    state.lyricsFullscreenOpen = false;
+                    state.lyricsFullscreenScrollOffset = 0;
                     return true;
                 }
                 return false;
@@ -5115,7 +5539,13 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             return false;
         }
-        if (!state.searchFocused && !state.youtubeUrlFocused) return false;
+        if (!state.searchFocused && !state.youtubeUrlFocused) {
+            if (input.character == L'[' || input.character == L']') {
+                state.requestLyricsOffsetDeltaMs += (input.character == L'[' ? -250 : 250);
+                return true;
+            }
+            return false;
+        }
         if (input.character == L'\b') {
             if (state.searchFocused && !state.query.empty()) {
                 state.query.pop_back();
@@ -5158,6 +5588,35 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
 
+    if (state.lyricsPickerOpen) {
+        if (input.kind != ShellInputKind::PointerUp) return true;
+        const Rect panel = lyricsPickerPanelRect(state.windowWidth, state.windowHeight);
+        if (lyricsPickerCloseRect(panel).contains(input.x, input.y)) {
+            state.lyricsPickerOpen = false;
+            return true;
+        }
+        if (lyricsPickerAutoRect(panel).contains(input.x, input.y)) {
+            state.requestLyricsAuto = true;
+            state.lyricsPickerOpen = false;
+            return true;
+        }
+        if (lyricsPickerNoneRect(panel).contains(input.x, input.y)) {
+            state.requestLyricsSetNone = true;
+            state.lyricsPickerOpen = false;
+            return true;
+        }
+        const std::size_t maxShow = (std::min<std::size_t>)(5, state.lyricsPickerChoices.size());
+        for (std::size_t idx = 0; idx < maxShow; ++idx) {
+            if (!lyricsPickerRowRect(panel, static_cast<int>(idx)).contains(input.x, input.y)) continue;
+            state.requestSelectLyricsHitIndex = static_cast<int>(idx);
+            state.lyricsPickerOpen = false;
+            return true;
+        }
+        if (panel.contains(input.x, input.y)) return true;
+        state.lyricsPickerOpen = false;
+        return true;
+    }
+
     if (state.videoPickerOpen) {
         if (input.kind != ShellInputKind::PointerUp) return true;
         const Rect panel = videoPickerPanelRect(state.windowWidth, state.windowHeight);
@@ -5184,6 +5643,85 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
         if (panel.contains(input.x, input.y)) return true;
         state.videoPickerOpen = false;
+        return true;
+    }
+
+    if (state.lyricsFullscreenOpen) {
+        if (input.kind == ShellInputKind::Wheel && input.wheelDelta != 0) {
+            const int step = input.wheelDelta > 0 ? -1 : 1;
+            const int maxLines = static_cast<int>(state.activeRichLyrics.lines.size());
+            state.lyricsFullscreenScrollOffset = std::clamp(
+                state.lyricsFullscreenScrollOffset + step, -(std::max)(4, maxLines), (std::max)(4, maxLines));
+            return true;
+        }
+        if (input.kind != ShellInputKind::PointerUp) return true;
+        const int w = state.windowWidth;
+        const int h = state.windowHeight;
+        if (lyricsFullscreenCloseRect(w).contains(input.x, input.y)) {
+            state.lyricsFullscreenOpen = false;
+            state.lyricsFullscreenScrollOffset = 0;
+            return true;
+        }
+        if (lyricsFullscreenPickerRect(w).contains(input.x, input.y)) {
+            state.requestOpenLyricsPicker = true;
+            return true;
+        }
+        if (lyricsFullscreenRomanizeRect(w).contains(input.x, input.y)) {
+            state.lyricsRomanize = !state.lyricsRomanize;
+            state.requestToggleLyricsRomanize = true;
+            state.requestLyricsSettingsChange = true;
+            return true;
+        }
+        if (lyricsFullscreenSyncRect(w).contains(input.x, input.y)) {
+            state.lyricsFullscreenOpen = false;
+            state.route = Route::SyncStudio;
+            return true;
+        }
+        if (lyricsFullscreenMinusRect(w).contains(input.x, input.y)) {
+            state.requestLyricsOffsetDeltaMs -= 250;
+            return true;
+        }
+        if (lyricsFullscreenResetRect(w).contains(input.x, input.y)) {
+            state.requestLyricsResetOffset = true;
+            return true;
+        }
+        if (lyricsFullscreenPlusRect(w).contains(input.x, input.y)) {
+            state.requestLyricsOffsetDeltaMs += 250;
+            return true;
+        }
+        if (lyricsFullscreenToggleRect(h).contains(input.x, input.y) && state.playbackActive) {
+            state.requestTogglePlayback = true;
+            return true;
+        }
+        const Rect fsSeek = lyricsFullscreenSeekRect(w, h);
+        if (fsSeek.contains(input.x, input.y) && state.playbackDurationMs > 0) {
+            const float ratio = std::clamp((input.x - fsSeek.left) / fsSeek.width(), 0.0f, 1.0f);
+            state.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
+            return true;
+        }
+        if (state.lyricsEnabled && !state.lyricsNoneChosen && state.activeRichLyrics.synced &&
+            !state.activeRichLyrics.lines.empty()) {
+            const int64_t adjPos = state.playbackPositionMs - static_cast<int64_t>(state.lyricsOffsetMs);
+            const int activeIdx = ot::lyrics::activeRichLineIndex(state.activeRichLyrics, adjPos);
+            constexpr std::size_t kFsSlots = 7;
+            const std::size_t count = state.activeRichLyrics.lines.size();
+            const int baseCenter = activeIdx >= 0 ? activeIdx : 0;
+            const int shiftedCenter = std::clamp(baseCenter + state.lyricsFullscreenScrollOffset, 0,
+                                                 static_cast<int>(count) - 1);
+            const std::size_t center = static_cast<std::size_t>(shiftedCenter);
+            const std::size_t first = count <= kFsSlots ? 0 : (std::min)(center > 3 ? center - 3 : 0, count - kFsSlots);
+            const std::size_t shown = (std::min)(kFsSlots, count - first);
+            for (std::size_t slot = 0; slot < shown; ++slot) {
+                if (!lyricsFullscreenLineRect(w, h, slot, shown).contains(input.x, input.y)) continue;
+                const auto& line = state.activeRichLyrics.lines[first + slot];
+                if (line.timeMs >= 0 && state.playbackDurationMs > 0) {
+                    state.lyricsFullscreenScrollOffset = 0;
+                    state.requestSeekMs = std::clamp<int64_t>(
+                        line.timeMs + static_cast<int64_t>(state.lyricsOffsetMs), 0, state.playbackDurationMs);
+                    return true;
+                }
+            }
+        }
         return true;
     }
 
@@ -5477,6 +6015,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     state.lyricsDirty = true;
                     state.lyricsStatus = L"Timestamp set from the playback position.";
                 }
+                if (!input.shiftPressed && state.lyricsSelectedLine + 1 < state.lyricsEditor.lines().size()) {
+                    ++state.lyricsSelectedLine;
+                    state.lyricsTextEntry = state.lyricsEditor.lines()[state.lyricsSelectedLine].text;
+                }
             } else if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate) {
                 if (!state.lyricsHasFirstAnchor || !state.lyricsHasSecondAnchor) {
                     state.lyricsStatus = L"Shift-click two timed lyric rows to set interpolation anchors.";
@@ -5510,6 +6052,14 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             return true;
         }
+        if (lyricsAlignClipboardRect(content).contains(input.x, input.y)) {
+            state.requestSyncAlignClipboard = true;
+            return true;
+        }
+        if (lyricsFetchOnlineRect(content).contains(input.x, input.y)) {
+            state.requestSyncImportOnline = true;
+            return true;
+        }
         if (lyricsSaveRect(content).contains(input.x, input.y)) {
             if (state.currentTrackPath.empty()) {
                 state.lyricsStatus = L"Play a local track before saving a lyric sidecar.";
@@ -5523,6 +6073,13 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         for (std::size_t line = first; line < end; ++line) {
             if (!lyricsLineRect(content, line - first).contains(input.x, input.y)) continue;
             selectLyricsLine(state, line, input.shiftPressed);
+            if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Preview && state.playbackActive &&
+                state.playbackDurationMs > 0) {
+                if (const auto ts = state.lyricsEditor.lines()[line].timestampMs; ts.has_value()) {
+                    state.requestSeekMs = std::clamp<int64_t>(
+                        *ts + static_cast<int64_t>(state.lyricsOffsetMs), 0, state.playbackDurationMs);
+                }
+            }
             return true;
         }
         return false;
@@ -5568,8 +6125,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.requestOpenSearchBrowseId = item.browseId;
             } else if (item.kind == "artist") {
                 state.requestOpenSearchArtistId = item.artistId.empty() ? item.browseId : item.artistId;
-            } else if (item.kind == "musicbrainz") {
-                state.query = item.title;
+            } else if (item.kind == "musicbrainz" || item.kind == "lyrics") {
+                state.query = item.kind == "lyrics" && !item.artist.empty()
+                                  ? (item.title + L" " + item.artist)
+                                  : item.title;
                 state.searchFilter = SearchFilterMode::YouTubeSongs;
                 state.searchContinuation.clear();
                 state.searchHasMore = false;
@@ -6200,6 +6759,31 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.requestVideoSettingsChange = true;
                 return true;
             }
+            if (settingsRightToggleRect(content, settingsLyricsEnabledTop(state), scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.lyricsEnabled = !state.lyricsEnabled;
+                state.requestLyricsSettingsChange = true;
+                return true;
+            }
+            if (settingsRightToggleRect(content, settingsLyricsRomanizeTop(state), scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.lyricsRomanize = !state.lyricsRomanize;
+                state.requestToggleLyricsRomanize = true;
+                state.requestLyricsSettingsChange = true;
+                return true;
+            }
+            if (settingsRightToggleRect(content, settingsLyricsDownloadsTop(state), scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.lyricsInDownloads = !state.lyricsInDownloads;
+                state.requestLyricsSettingsChange = true;
+                return true;
+            }
+            if (settingsLyricsSourcesButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
+                clearProxyInputFocus(state, true);
+                state.lyricsSources = nextLyricsSourcesPreset(state.lyricsSources);
+                state.requestLyricsSettingsChange = true;
+                return true;
+            }
         }
         if (anyProxyInputFocused(state)) {
             clearProxyInputFocus(state, true);
@@ -6349,6 +6933,60 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.requestOpenVideoPicker = true;
             return true;
         }
+        if (nowPlayingLyricsFullscreenRect(content).contains(input.x, input.y) && state.playbackActive) {
+            state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
+            state.lyricsFullscreenScrollOffset = 0;
+            state.requestToggleLyricsFullscreen = true;
+            return true;
+        }
+        if (nowPlayingLyricsPickerRect(content).contains(input.x, input.y) && state.playbackActive) {
+            state.requestOpenLyricsPicker = true;
+            return true;
+        }
+        if (nowPlayingLyricsRomanizeRect(content).contains(input.x, input.y) && state.playbackActive) {
+            state.lyricsRomanize = !state.lyricsRomanize;
+            state.requestToggleLyricsRomanize = true;
+            state.requestLyricsSettingsChange = true;
+            return true;
+        }
+        if (content.width() >= 790.0f && state.playbackActive) {
+            if (nowPlayingLyricsMinusRect(content).contains(input.x, input.y)) {
+                state.requestLyricsOffsetDeltaMs -= 250;
+                return true;
+            }
+            if (nowPlayingLyricsOffsetRect(content).contains(input.x, input.y)) {
+                state.requestLyricsResetOffset = true;
+                return true;
+            }
+            if (nowPlayingLyricsPlusRect(content).contains(input.x, input.y)) {
+                state.requestLyricsOffsetDeltaMs += 250;
+                return true;
+            }
+        }
+        if (state.playbackActive && (!state.videoModeActive || state.videoWindowOpen) && state.lyricsEnabled &&
+            !state.lyricsNoneChosen && state.activeRichLyrics.synced && !state.activeRichLyrics.lines.empty() &&
+            state.playbackDurationMs > 0) {
+            const Rect stage = nowPlayingVideoStageRect(content);
+            if (stage.contains(input.x, input.y)) {
+                const int64_t adjPos = state.playbackPositionMs - static_cast<int64_t>(state.lyricsOffsetMs);
+                const int activeIdx = ot::lyrics::activeRichLineIndex(state.activeRichLyrics, adjPos);
+                constexpr std::size_t kInlineSlots = 5;
+                const std::size_t count = state.activeRichLyrics.lines.size();
+                const std::size_t center = activeIdx >= 0 ? static_cast<std::size_t>(activeIdx) : 0;
+                const std::size_t first = count <= kInlineSlots ? 0
+                                                                : (std::min)(center > 2 ? center - 2 : 0, count - kInlineSlots);
+                const std::size_t shown = (std::min)(kInlineSlots, count - first);
+                for (std::size_t slot = 0; slot < shown; ++slot) {
+                    if (!nowPlayingInlineLyricsLineRect(stage, slot, shown).contains(input.x, input.y)) continue;
+                    const auto& line = state.activeRichLyrics.lines[first + slot];
+                    if (line.timeMs >= 0) {
+                        state.requestSeekMs = std::clamp<int64_t>(
+                            line.timeMs + static_cast<int64_t>(state.lyricsOffsetMs), 0, state.playbackDurationMs);
+                        return true;
+                    }
+                }
+            }
+        }
         const Rect seek = nowPlayingSeekRect(content);
         if (seek.contains(input.x, input.y) && state.playbackDurationMs > 0) {
             const float ratio = std::clamp((input.x - seek.left) / seek.width(), 0.0f, 1.0f);
@@ -6387,6 +7025,165 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     return false;
 }
 
+void paintLyricsFullscreenOverlay(ot::gfx::Renderer& r, const ShellState& s) {
+    const float w = static_cast<float>(r.width()) / r.dpiScale();
+    const float h = static_cast<float>(r.height()) / r.dpiScale();
+    const int iw = static_cast<int>(w);
+    const int ih = static_cast<int>(h);
+
+    r.fillRect({0.0f, 0.0f, w, h}, s.theme.bgBase);
+    const float phase = s.reduceMotion ? 0.0f : static_cast<float>(s.animationTimeMs) * 0.00025f;
+    const Color halo = s.coverAccentAvailable ? s.coverAccent : s.theme.accent;
+    r.fillCircle(w * (0.28f + 0.07f * std::sin(phase)), h * (0.34f + 0.05f * std::cos(phase * 0.8f)),
+                 (std::max)(w, h) * 0.42f, halo.withAlpha(s.theme.light ? 0.16f : 0.22f));
+    r.fillCircle(w * (0.72f + 0.06f * std::cos(phase * 1.1f)), h * (0.64f + 0.06f * std::sin(phase * 0.7f)),
+                 (std::max)(w, h) * 0.36f, s.theme.accent.withAlpha(s.theme.light ? 0.12f : 0.16f));
+
+    const Rect coverBox{28.0f, 28.0f, 76.0f, 76.0f};
+    if (!s.nowPlayingCoverSource.empty()) paintCoverArt(r, s, coverBox, s.nowPlayingCoverSource, 8.0f);
+    else {
+        r.fillRect(coverBox, s.theme.bgRaised, 8.0f);
+        r.strokeRect(coverBox, s.theme.hairlineSubtle, 1.0f, 8.0f);
+    }
+    r.drawText(s.nowPlayingTitle.empty() ? L"No track playing" : s.nowPlayingTitle,
+               {88.0f, 28.0f, (std::max)(160.0f, w - 586.0f), 54.0f}, 17.0f, s.theme.fgPrimary, TextAlign::Left,
+               true);
+    std::wstring sub = s.nowPlayingArtist;
+    if (!s.activeRichLyrics.source.empty()) {
+        if (!sub.empty()) sub += L"   \u2022   ";
+        sub += lyricsSourceUpperBadge(s.activeRichLyrics.source);
+    }
+    if (const std::string scriptName = ot::lyrics::scriptDisplayLabel(s.lyricsDetectedScript, s.activeRichLyrics.language);
+        !scriptName.empty()) {
+        sub += L"   \u2022   " + ot::core::toWide(scriptName);
+    }
+    r.drawText(sub, {88.0f, 54.0f, (std::max)(160.0f, w - 586.0f), 76.0f}, 12.0f, s.theme.fgSecondary);
+
+    auto drawFsButton = [&](const Rect& rect, std::wstring_view label, bool active) {
+        r.fillRect(rect, active ? s.theme.accent.withAlpha(0.20f) : s.theme.bgRaised.withAlpha(0.86f), 8.0f);
+        r.strokeRect(rect, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(label, {rect.left + 4.0f, rect.top + 8.0f, rect.right - 4.0f, rect.bottom - 5.0f}, 11.5f,
+                   active ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
+    };
+    drawFsButton(lyricsFullscreenMinusRect(iw), L"-0.25", false);
+    drawFsButton(lyricsFullscreenResetRect(iw), formatLyricsOffsetShort(s.lyricsOffsetMs), s.lyricsOffsetMs != 0);
+    drawFsButton(lyricsFullscreenPlusRect(iw), L"+0.25", false);
+    drawFsButton(lyricsFullscreenSyncRect(iw), L"Sync Studio", false);
+    drawFsButton(lyricsFullscreenRomanizeRect(iw), L"Romanize", s.lyricsRomanize);
+    drawFsButton(lyricsFullscreenPickerRect(iw), L"Wrong lyrics?", false);
+    drawFsButton(lyricsFullscreenCloseRect(iw), L"Close (Esc)", false);
+
+    const int64_t adjPos = s.playbackPositionMs - static_cast<int64_t>(s.lyricsOffsetMs);
+    if (!s.lyricsEnabled) {
+        r.drawText(L"Lyrics are turned off in Settings.", {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 18.0f,
+                   s.theme.fgSecondary, TextAlign::Center);
+    } else if (s.lyricsLoading) {
+        r.drawText(L"Searching lyrics providers...", {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 18.0f,
+                   s.theme.fgSecondary, TextAlign::Center);
+    } else if (s.lyricsNoneChosen) {
+        r.drawText(L"Lyrics muted for this track. Use Wrong lyrics? to pick a match.",
+                   {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 16.0f, s.theme.fgTertiary, TextAlign::Center);
+    } else if (s.activeRichLyrics.instrumental) {
+        r.drawText(L"\u266A   Instrumental   \u266A", {56.0f, h * 0.44f, w - 56.0f, h * 0.56f}, 24.0f,
+                   s.theme.fgSecondary, TextAlign::Center, true);
+    } else if (s.activeRichLyrics.lines.empty()) {
+        r.drawText(L"No lyrics available yet. Try Wrong lyrics? or Sync Studio.",
+                   {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 16.0f, s.theme.fgTertiary, TextAlign::Center);
+    } else {
+        const int activeIdx = s.activeRichLyrics.synced
+                                  ? ot::lyrics::activeRichLineIndex(s.activeRichLyrics, adjPos)
+                                  : -1;
+        constexpr std::size_t kFsSlots = 7;
+        const std::size_t count = s.activeRichLyrics.lines.size();
+        const int baseCenter = activeIdx >= 0 ? activeIdx : 0;
+        const int shifted = std::clamp(baseCenter + s.lyricsFullscreenScrollOffset, 0,
+                                       static_cast<int>(count) - 1);
+        const std::size_t center = static_cast<std::size_t>(shifted);
+        const std::size_t first = count <= kFsSlots ? 0 : (std::min)(center > 3 ? center - 3 : 0, count - kFsSlots);
+        const std::size_t shown = (std::min)(kFsSlots, count - first);
+        for (std::size_t slot = 0; slot < shown; ++slot) {
+            const std::size_t lineIdx = first + slot;
+            const Rect row = lyricsFullscreenLineRect(iw, ih, slot, shown);
+            const bool isActive = activeIdx >= 0 && lineIdx == static_cast<std::size_t>(activeIdx);
+            paintRichLyricLine(r, row, s.activeRichLyrics, lineIdx, adjPos, s.lyricsRomanize, !s.reduceMotion,
+                               s.theme, 26.0f, isActive);
+        }
+    }
+
+    const Rect playBtn = lyricsFullscreenToggleRect(ih);
+    drawFsButton(playBtn, s.playbackPlaying ? L"Pause" : L"Play", s.playbackPlaying);
+    const Rect seek = lyricsFullscreenSeekRect(iw, ih);
+    r.fillRect({seek.left, seek.top + 6.0f, seek.right, seek.bottom - 6.0f}, s.theme.hairlineDefault, 3.0f);
+    if (s.playbackDurationMs > 0) {
+        const float ratio = std::clamp(
+            static_cast<float>(s.playbackPositionMs) / static_cast<float>(s.playbackDurationMs), 0.0f, 1.0f);
+        const float fillR = seek.left + seek.width() * ratio;
+        if (fillR > seek.left)
+            r.fillRect({seek.left, seek.top + 6.0f, fillR, seek.bottom - 6.0f}, s.theme.accent, 3.0f);
+        r.fillCircle(fillR, (seek.top + seek.bottom) * 0.5f, 6.0f, s.theme.accent);
+    }
+    r.drawText(formatPlaybackTime(s.playbackPositionMs) + L" / " + formatPlaybackTime(s.playbackDurationMs),
+               {seek.right + 10.0f, static_cast<float>(ih) - 52.0f, w - 20.0f, static_cast<float>(ih) - 26.0f},
+               11.0f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+}
+
+void paintLyricsPickerModal(ot::gfx::Renderer& r, const ShellState& s, float w, float h) {
+    const Rect scrim{0.0f, 0.0f, w, h};
+    r.fillRect(scrim, Color{0.0f, 0.0f, 0.0f, 0.58f}, 0.0f);
+    const Rect panel = lyricsPickerPanelRect(s.windowWidth, s.windowHeight);
+    r.fillRect(panel, s.theme.bgOverlay, 14.0f);
+    r.strokeRect(panel, s.theme.hairlineDefault, 1.0f, 14.0f);
+    r.drawText(L"Wrong lyrics?", {panel.left + 20.0f, panel.top + 18.0f, panel.right - 20.0f, panel.top + 46.0f},
+               18.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    const std::wstring sub = s.lyricsPickerSearching
+                                 ? L"Searching LRCLIB, Better Lyrics, Apple Music, KuGou & NetEase..."
+                                 : (!s.lyricsPickerError.empty()
+                                        ? s.lyricsPickerError
+                                        : L"Pick a synced, word-level, or plain match for this track");
+    r.drawText(sub, {panel.left + 20.0f, panel.top + 50.0f, panel.right - 20.0f, panel.top + 74.0f}, 12.0f,
+               s.theme.fgSecondary);
+    const std::size_t maxShow = (std::min<std::size_t>)(5, s.lyricsPickerChoices.size());
+    for (std::size_t i = 0; i < maxShow; ++i) {
+        const auto& hit = s.lyricsPickerChoices[i];
+        const Rect row = lyricsPickerRowRect(panel, static_cast<int>(i));
+        const bool active = s.activeRichLyrics.source == hit.source &&
+                            (hit.id == 0 || hit.id == s.activeRichLyrics.lrclibId);
+        r.fillRect(row, active ? s.theme.accent.withAlpha(0.16f) : s.theme.bgRaised, 8.0f);
+        r.strokeRect(row, active ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 8.0f);
+        std::wstring title = ot::core::toWide(hit.title);
+        if (!hit.artist.empty()) title += L"  \u2022  " + ot::core::toWide(hit.artist);
+        r.drawText(title, {row.left + 12.0f, row.top + 6.0f, row.right - 134.0f, row.top + 26.0f}, 12.5f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(ot::core::toWide(hit.preview),
+                   {row.left + 12.0f, row.top + 27.0f, row.right - 134.0f, row.bottom - 5.0f}, 10.5f,
+                   s.theme.fgTertiary);
+        const wchar_t* kindBadge = hit.lyrics.wordSynced ? L"WORD" : (hit.synced ? L"SYNCED" : L"PLAIN");
+        r.drawText(lyricsSourceUpperBadge(hit.source) + L" \u2022 " + kindBadge,
+                   {row.right - 132.0f, row.top + 16.0f, row.right - 10.0f, row.bottom - 10.0f}, 9.5f,
+                   hit.lyrics.wordSynced ? s.theme.accent : s.theme.fgSecondary, TextAlign::Right, true, false,
+                   TextFont::Monospace);
+    }
+    if (!s.lyricsPickerSearching && s.lyricsPickerChoices.empty()) {
+        r.drawText(L"No lyric candidates matched this track yet.",
+                   {panel.left + 20.0f, panel.top + 150.0f, panel.right - 20.0f, panel.top + 180.0f}, 13.0f,
+                   s.theme.fgTertiary, TextAlign::Center);
+    }
+    const Rect autoBtn = lyricsPickerAutoRect(panel);
+    r.fillRect(autoBtn, s.theme.bgRaised, 8.0f);
+    r.strokeRect(autoBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"Auto match", {autoBtn.left + 4.0f, autoBtn.top + 8.0f, autoBtn.right - 4.0f, autoBtn.bottom - 5.0f},
+               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+    const Rect noneBtn = lyricsPickerNoneRect(panel);
+    r.fillRect(noneBtn, s.theme.bgRaised, 8.0f);
+    r.strokeRect(noneBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(L"No lyrics", {noneBtn.left + 4.0f, noneBtn.top + 8.0f, noneBtn.right - 4.0f, noneBtn.bottom - 5.0f},
+               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+    const Rect closeBtn = lyricsPickerCloseRect(panel);
+    r.fillRect(closeBtn, s.theme.accent, 8.0f);
+    r.drawText(L"Close", {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
+               11.5f, s.theme.bgBase, TextAlign::Center, true);
+}
+
 void paint(ot::gfx::Renderer& r, const ShellState& state) {
     r.setInterfaceFont(state.uiFont);
     const float w = static_cast<float>(r.width()) / r.dpiScale();
@@ -6416,6 +7213,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
     if (state.queueDrawerOpen) paintQueueDrawer(r, state);
     paintTitleBar(r, state);
     paintKeyboardFocusRing(r, state);
+    if (state.lyricsFullscreenOpen) paintLyricsFullscreenOverlay(r, state);
     if (state.videoPickerOpen) {
         const Rect scrim{0.0f, 0.0f, w, h};
         r.fillRect(scrim, Color{0.0f, 0.0f, 0.0f, 0.56f}, 0.0f);
@@ -6472,6 +7270,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
                    {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
                    11.5f, state.theme.bgBase, TextAlign::Center, true);
     }
+    if (state.lyricsPickerOpen) paintLyricsPickerModal(r, state, w, h);
     if (state.commandPaletteOpen) paintCommandPalette(r, state);
     paintToastHost(r, state);
     if (state.grainEnabled) r.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0.0f, 0.0f, w, h}, 0.04f);

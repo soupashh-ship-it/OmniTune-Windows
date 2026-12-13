@@ -157,7 +157,9 @@ DownloadJobResult runDownloadJob(const DownloadJobRequest& request, const ot::co
             if (settings.flag("sponsorBlockEnabled")) options.cuts = request.sponsorCuts;
             options.metadata = request.metadata;
             if (options.metadata.title.empty()) options.metadata.title = request.title;
-            options.writeLrcSidecar = request.writeLrcSidecar;
+            const bool embedLyrics = settings.flag("lyricsInDownloads");
+            if (!embedLyrics) options.metadata.syncedLyrics.clear();
+            options.writeLrcSidecar = request.writeLrcSidecar && embedLyrics;
             options.cancel = request.cancel;
             options.onProgress = request.onProgress;
             result.transcode = transcodeToMp3(source, result.outputPath, options);

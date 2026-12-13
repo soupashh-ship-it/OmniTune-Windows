@@ -6,12 +6,12 @@ Everything the native build must reproduce is specified here or in the machine-r
 
 ## Current snapshot (2026-12-13)
 
-The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is the UI-engine and data
-layer for Checkpoint 3C-1 (`CoverImageCache`, `extractAccent`, `FrameClock`, `TrackColumns`, `SnoozeStore`, and
-`QueueStore`): Release build succeeded, full CTest **46/46 PASS**, isolated `--test-stream` exit 0, binary parity
-**84/84 PASS**, and three `--perf` runs measured HWND **98.1–103.8 ms**, working set **51.2–51.6 MB**, private bytes
-**45.9–46.5 MB**, and EXE **6.40 MB**. All scored runs met the 250 ms / 95 MB / 25 MB limits. This is a verified
-checkpoint, not a claim of full v0.2.1 feature parity or release readiness.
+The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is **Checkpoint 3F**
+(Multi-provider lyrics, Genius/LRCLIB lyric search, karaoke word-sweep UI, fullscreen overlay, romanization cache,
+and Sync Studio enhancements): Release build succeeded, full CTest **49/49 PASS** (36.91 s), isolated `--test-stream`
+exit 0, binary parity **84/84 PASS**, and three `--perf` runs measured HWND **78.4–80.3 ms**, working set
+**51.9–52.1 MB**, private bytes **46.2–46.9 MB**, and EXE **7.58 MB**. All scored runs met the 250 ms / 95 MB / 25 MB
+limits. This is a verified checkpoint, not a claim of full v0.2.1 feature parity or release readiness.
 
 `native/docs/GEMINI_HANDOFF_PROMPT.md` is the copy-ready continuation prompt and phase-by-phase work inventory.
 Read it together with this behavioral ledger, `native/parity/cli.json`, `native/parity/test-map.json`, the v0.2.1
@@ -1428,6 +1428,47 @@ private bytes **46.1–46.2 MB**, and EXE **7.10 MB** (all within 250 ms / 95 MB
 Checkpoint 3E gate: Release build succeeded; full CTest **48/48 PASS** (44.39 s); isolated `--test-stream` exited 0
 (0 failures); parity **84/84 PASS**; three `--perf` runs measured HWND **110.9–119.2 ms**, working set **49.3–51.7 MB**,
 private bytes **45.7–46.2 MB**, and EXE **7.28 MB** (all within 250 ms / 95 MB / 25 MB budgets).
+
+### Checkpoint 3F — Multi-provider lyrics, Genius/LRCLIB search, karaoke rendering & Sync Studio enhancements (`ot_lyrics`, `ot_gfx`, `ot_ui`, `ot_spotify`)
+
+- **Lyrics providers, formats & local tags (`native/src/lyrics/LyricsProvider.{h,cpp}`)**: Implemented parsers and
+  serializers for Enhanced LRC (`<mm:ss.xx>` word spans and line round-tripping), Apple Music / BetterLyrics TTML
+  (`xml:lang`, word timing spans, `ttm:agent` duets `Voice::One/Two`, `ttm:role="x-bg"` background vocals, and
+  durations), KuGou KRC (16-byte XOR key + `ot_miniz` zlib inflate), NetEase YRC, and Spotify `color-lyrics` JSON
+  (wired via `SpotifyApi::trackLyricsJson`). Added local `.lrc` sidecar, ID3v2 (`SYLT` / `USLT`), MP4 `©lyr` atom, and
+  Windows Shell `PKEY_Music_Lyrics` extraction, plus Genius `/api/search/lyric` snippet/UTF-16 highlight matching and
+  LRCLIB duration-ranked candidate search with offline `HttpGetFn` test injection.
+- **Persistent cache, offsets & romanization (`native/src/lyrics/LyricsCache.{h,cpp}`)**: Implemented
+  `LyricsOffsetStore` (`lyrics-offsets.json` clamped per-track offsets and `Auto`/`Lrclib`/`Spotify`/`Source`/`None`
+  choices), `LyricsDiskCache` (positive hit cache plus 7-day negative TTL per source), `RomanizationCache` wired to
+  `detectLanguage`/`detectScript`/`romanize` (including Windows Japanese phonetic analyzer for Kanji/Kana alongside
+  Korean, Russian, and contextual Ukrainian), and `fetchOrLoadTrackLyrics` priority waterfall (local `.lrc`/tags ->
+  explicit choice -> disk cache -> configured source waterfall). `DownloadJob` now gates MP3 `SYLT` tags and `.lrc`
+  sidecar writes behind `lyricsInDownloads`.
+- **Direct2D/DirectWrite karaoke & highlight rendering (`ot_gfx`)**: Added `Renderer::drawKaraokeLine(...)` using
+  `IDWriteTextLayout::HitTestTextPosition` per-row clip sweep and `Renderer::drawHighlightedText(...)` using
+  `HitTestTextRange` + `SetDrawingEffect` for matched Genius lyric snippets. `karaokeCharProgress(..., !reduceMotion)`
+  quantizes to whole word/line steps when `reduceMotion` is enabled.
+- **UI shell, shortcuts & Sync Studio (`Shell.{h,cpp}`, `main.cpp`)**: Added the `Lyrics` category pill in Search
+  with snippet highlighting and click-to-search playback handoff; Now Playing toolbar controls (`Lyrics`, `Wrong
+  lyrics?`, `Rom`, `-0.25`/`+0.25`/reset offset), inline synced lyrics pane with click-to-seek, and bottom synced
+  caption overlay when inline video is active; `Ctrl+Shift+L` Fullscreen Lyrics overlay with drifting `coverAccent`
+  backdrop, duet alignment, `[` / `]` offset hotkeys, wheel scrolling, and bottom scrub bar; `Wrong lyrics?` candidate
+  picker modal; Settings › `LYRICS` controls (`lyricsEnabled`, `lyricsRomanize`, `lyricsInDownloads`,
+  `lyricsSources` presets); and Sync Studio `Align clipboard` (LCS), `Fetch online`, auto-advance tap stamping, and
+  live Step 3 karaoke preview with click-to-seek.
+- **Verification & honest limits**: `lyrics_provider_test` (all parsers, synthetic XOR+zlib KRC, synthetic ID3v2/MP4
+  tags, sidecar, Genius/LRCLIB offline mocks, 7-day negative TTL, offsets/choices, Romanization cache, and Reduce
+  Motion sweep) and extended `ui_shell_test` pass offline. Live requests to third-party lyric hosts (`betterlyrics`,
+  `paxsenix`, `lrclib.net`, `genius.com`, KuGou/NetEase, Spotify `color-lyrics`) were not exercised; Shell `PKEY_Music_Lyrics`
+  COM property lookup is compiled against Windows propsys without a live WMA/FLAC media fixture; and `--screenshot`
+  captures (`settings.png` at `lyrics-settings`, `search.png`, `now-playing.png`, `sync-studio.png`) were visually
+  inspected in the idle shell state without active playback rendering fullscreen/inline karaoke frames at screenshot time.
+
+Checkpoint 3F gate: Release build succeeded; full CTest **49/49 PASS** (36.91 s, adding `lyrics_provider_test` and
+extended `ui_shell_test`); isolated `--test-stream` exited 0 (0 failures); parity **84/84 PASS**; three `--perf` runs
+measured HWND **78.4–80.3 ms**, working set **51.9–52.1 MB**, private bytes **46.2–46.9 MB**, and EXE **7.58 MB** (all
+within 250 ms / 95 MB / 25 MB budgets); inspected `settings.png`, `search.png`, `now-playing.png`, and `sync-studio.png`.
 
 ### Slice 2 Library grid/list checkpoint
 

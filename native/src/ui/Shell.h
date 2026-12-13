@@ -4,7 +4,9 @@
 
 #include "gfx/Renderer.h"
 #include "gfx/Theme.h"
+#include "lyrics/LyricsLanguage.h"
 #include "lyrics/LyricsLrc.h"
+#include "lyrics/LyricsProvider.h"
 
 #include <nlohmann/json.hpp>
 
@@ -13,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ot::ui {
@@ -34,7 +37,7 @@ struct DownloadRowState {
     friend bool operator==(const DownloadRowState&, const DownloadRowState&) = default;
 };
 
-enum class SearchFilterMode { YouTubeSongs, YouTubeAlbums, YouTubeArtists, YouTubePlaylists, MusicBrainz };
+enum class SearchFilterMode { YouTubeSongs, YouTubeAlbums, YouTubeArtists, YouTubePlaylists, MusicBrainz, Lyrics };
 
 enum class LibraryTab { History, Tracks, Albums, Artists };
 
@@ -94,6 +97,8 @@ struct SearchResultRowState {
     std::wstring coverSource;
     std::wstring localPath;
     bool isAiMarked = false;
+    std::string snippetSource;
+    std::vector<std::pair<uint32_t, uint32_t>> subtitleHighlights;
 
     bool isLocal() const { return !localPath.empty(); }
 
@@ -529,6 +534,35 @@ struct ShellState {
     int requestRemoveQueueIndex = -1;
     int requestMoveQueueFrom = -1;
     int requestMoveQueueTo = -1;
+
+    // Rich lyrics display, Settings, Fullscreen overlay, and Wrong-lyrics picker state.
+    bool lyricsEnabled = true;
+    bool lyricsRomanize = false;
+    bool lyricsInDownloads = true;
+    std::string lyricsSources = "betterlyrics,apple,lrclib,spotify,kugou,-netease";
+    ot::lyrics::RichLyrics activeRichLyrics;
+    std::string lyricsTrackKey;
+    bool lyricsLoading = false;
+    bool lyricsNoneChosen = false;
+    ot::lyrics::RomanizeScript lyricsDetectedScript = ot::lyrics::RomanizeScript::None;
+    int lyricsOffsetMs = 0;
+    bool lyricsFullscreenOpen = false;
+    int lyricsFullscreenScrollOffset = 0;
+    bool lyricsPickerOpen = false;
+    bool lyricsPickerSearching = false;
+    std::wstring lyricsPickerError;
+    std::vector<ot::lyrics::LyricsHit> lyricsPickerChoices;
+    bool requestToggleLyricsFullscreen = false;
+    int requestLyricsOffsetDeltaMs = 0;
+    bool requestLyricsResetOffset = false;
+    bool requestToggleLyricsRomanize = false;
+    bool requestOpenLyricsPicker = false;
+    int requestSelectLyricsHitIndex = -1;
+    bool requestLyricsSetNone = false;
+    bool requestLyricsAuto = false;
+    bool requestSyncImportOnline = false;
+    bool requestSyncAlignClipboard = false;
+    bool requestLyricsSettingsChange = false;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };

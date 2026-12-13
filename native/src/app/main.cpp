@@ -38,6 +38,7 @@
 #include "gfx/Theme.h"
 #include "gfx/JpegCover.h"
 #include "gfx/Window.h"
+#include "lyrics/LyricsCache.h"
 #include "lyrics/LyricsLrc.h"
 #include "musicbrainz/MusicBrainz.h"
 #include "spotify/SpotifyAuth.h"
@@ -460,6 +461,19 @@ struct OfficialCandidatesCompletion {
     std::vector<ot::video::OfficialCandidate> candidates;
 };
 
+struct LyricsFetchCompletion {
+    uint64_t seq = 0;
+    std::string trackKey;
+    ot::lyrics::LyricsLoadResult result;
+};
+
+struct LyricsPickerCompletion {
+    uint64_t seq = 0;
+    std::string trackKey;
+    std::vector<ot::lyrics::LyricsHit> hits;
+    std::string error;
+};
+
 constexpr UINT_PTR kDownloadRefreshTimer = 0xD04;
 constexpr UINT_PTR kSearchShimmerTimer = 0xD05;
 constexpr UINT_PTR kScrollAnimationTimer = 0xD06;
@@ -481,6 +495,8 @@ constexpr UINT kToastActionMessage = WM_APP + 0x24B;
 constexpr UINT kVideoResolveFinishedMessage = WM_APP + 0x24C;
 constexpr UINT kOfficialCandidatesFinishedMessage = WM_APP + 0x24D;
 constexpr UINT kVideoWindowCloseMessage = WM_APP + 0x24E;
+constexpr UINT kLyricsLoadedMessage = WM_APP + 0x24F;
+constexpr UINT kLyricsPickerLoadedMessage = WM_APP + 0x250;
 constexpr WPARAM kVideoMenuAlwaysOnTop = 1;
 constexpr WPARAM kVideoMenuClose = 2;
 constexpr WPARAM kMiniModeStrip = 1;
@@ -1094,6 +1110,10 @@ int runApp(const LaunchOptions& options) {
         state.videoModeActive = state.rememberVideoMode && settings.flag("videoMode");
         state.videoOnTop = settings.flag("videoOnTop");
     }
+    state.lyricsEnabled = settings.flag("lyricsEnabled");
+    state.lyricsRomanize = settings.flag("lyricsRomanize");
+    state.lyricsInDownloads = settings.flag("lyricsInDownloads");
+    state.lyricsSources = settings.text("lyricsSources");
     const std::string savedAiFilter = settings.text("aiFilter");
     state.aiFilter = (savedAiFilter == "mark" || savedAiFilter == "hide") ? savedAiFilter : "off";
     state.nowUnixSeconds = ot::core::nowUnixSeconds();
@@ -1134,7 +1154,8 @@ int runApp(const LaunchOptions& options) {
                                              });
     if (activeSpotifyAccount == savedSpotifyAccounts.end() && !savedSpotifyAccounts.empty())
         activeSpotifyAccount = savedSpotifyAccounts.begin();
-    ot::spotify::SpotifySession spotifySession;
+    auto spotifySessionPtr = std::make_shared<ot::spotify::SpotifySession>();
+    ot::spotify::SpotifySession& spotifySession = *spotifySessionPtr;
     if (activeSpotifyAccount != savedSpotifyAccounts.end()) {
         spotifySession.applyValidatedAccount(*activeSpotifyAccount, {}, 0);
         state.activeSpotifyAccountId = activeSpotifyAccount->accountId;
@@ -1413,6 +1434,39 @@ int runApp(const LaunchOptions& options) {
                         const auto res = ot::mb::search(queryUtf8, 20);
                         completion->rows = mapCatalogSearchResults(res, mode, contentFilter);
                         completion->hasMore = false;
+                    } else if (mode == ot::ui::SearchFilterMode::Lyrics) {
+                        std::vector<ot::ui::SearchResultRowState> rows;
+                        if (const auto genius = ot::lyrics::searchGeniusLyrics(queryUtf8)) {
+                            for (const auto& gm : *genius) {
+                                ot::ui::SearchResultRowState row;
+                                row.kind = "lyrics";
+                                row.snippetSource = "genius";
+                                row.title = ot::core::toWide(gm.title);
+                                row.artist = ot::core::toWide(gm.mainArtist.empty() ? gm.artist : gm.mainArtist);
+                                const auto best = ot::lyrics::bestLyricsSnippet(ot::core::toWide(gm.snippet), gm.highlights);
+                                row.album = best.first;
+                                row.subtitleHighlights = best.second;
+                                row.coverSource = ot::core::toWide(gm.imageUrl);
+                                row.isAiMarked = contentFilter && contentFilter->isCertainAi({"", gm.mainArtist});
+                                rows.push_back(std::move(row));
+                            }
+                        }
+                        if (rows.size() < 5) {
+                            if (const auto lrcHits = ot::lyrics::searchLrclib(queryUtf8, 0)) {
+                                for (const auto& hit : *lrcHits) {
+                                    ot::ui::SearchResultRowState row;
+                                    row.kind = "lyrics";
+                                    row.snippetSource = "lrclib";
+                                    row.title = ot::core::toWide(hit.title);
+                                    row.artist = ot::core::toWide(hit.artist);
+                                    row.album = ot::core::toWide(hit.preview);
+                                    rows.push_back(std::move(row));
+                                    if (rows.size() >= 15) break;
+                                }
+                            }
+                        }
+                        completion->rows = std::move(rows);
+                        completion->hasMore = false;
                     } else {
                         ot::ytm::SearchKind kind = ot::ytm::SearchKind::Songs;
                         if (mode == ot::ui::SearchFilterMode::YouTubeAlbums) kind = ot::ytm::SearchKind::Albums;
@@ -1433,6 +1487,93 @@ int runApp(const LaunchOptions& options) {
             state.searchInProgress = false;
             state.searchLoadingMore = false;
         }
+    };
+    ot::lyrics::LyricsOffsetStore lyricsOffsets(appPaths.lyricsOffsets);
+    lyricsOffsets.load();
+    ot::lyrics::LyricsDiskCache lyricsCache(appPaths.lyricsCache);
+    ot::lyrics::RomanizationCache lyricsRomCache(appPaths.lyricsRomanizations);
+    auto lyricsShuttingDown = std::make_shared<std::atomic<bool>>(false);
+    std::atomic<uint64_t> lyricsFetchSeq{0};
+    std::atomic<uint64_t> lyricsPickerSeq{0};
+    std::string lastRichLyricsTrackKey;
+    const auto buildLyricsQuery = [&] {
+        ot::lyrics::LyricsQuery q;
+        const std::string key = !state.currentTrackId.empty() ? state.currentTrackId : state.currentTrackPath;
+        q.cacheKey = key;
+        q.trackUri = state.currentTrackId;
+        q.title = ot::core::toUtf8(state.nowPlayingTitle);
+        q.artist = ot::core::toUtf8(state.nowPlayingArtist);
+        q.durationSec = static_cast<int>(state.playbackDurationMs / 1000);
+        q.order = ot::lyrics::enabledLyricsSources(state.lyricsSources);
+        q.audioPath = fs::path(ot::core::toWide(state.currentTrackPath));
+        q.choice = lyricsOffsets.choice(key);
+        if (spotifySessionPtr->hasActiveAccount()) {
+            q.spotifyFetcher = [spotifySessionPtr, lyricsShuttingDown](const std::string& tid)
+                                   -> std::optional<ot::lyrics::RichLyrics> {
+                if (lyricsShuttingDown->load(std::memory_order_relaxed)) return std::nullopt;
+                if (tid.rfind("spotify:track:", 0) != 0 && tid.size() != 22) return std::nullopt;
+                const auto body = spotifySessionPtr->api().trackLyricsJson(
+                    tid, [lyricsShuttingDown] { return lyricsShuttingDown->load(std::memory_order_relaxed); });
+                if (!body) return std::nullopt;
+                return ot::lyrics::parseSpotifyLyricsJson(body->dump());
+            };
+        }
+        return q;
+    };
+    const auto startTrackLyricsLoad = [&](bool forceRefresh) {
+        auto query = buildLyricsQuery();
+        lastRichLyricsTrackKey = state.currentTrackPath + "|" + state.currentTrackId;
+        state.lyricsTrackKey = query.cacheKey;
+        state.lyricsOffsetMs = lyricsOffsets.offsetMs(query.cacheKey);
+        state.lyricsPickerChoices.clear();
+        state.lyricsPickerError.clear();
+        if (!state.lyricsEnabled || !state.playbackActive || query.cacheKey.empty()) {
+            state.lyricsLoading = false;
+            state.lyricsNoneChosen = false;
+            state.lyricsDetectedScript = ot::lyrics::RomanizeScript::None;
+            state.activeRichLyrics = {};
+            return;
+        }
+        if (options.screenshot.empty() && !options.perf) {
+            state.lyricsLoading = true;
+            const uint64_t seq = ++lyricsFetchSeq;
+            const HWND parent = window.hwnd();
+            const bool romOn = state.lyricsRomanize;
+            const fs::path cacheDir = lyricsCache.directory();
+            const fs::path romDir = lyricsRomCache.directory();
+            const ot::lyrics::LyricsChoice ch = lyricsOffsets.choice(query.cacheKey);
+            const int offMs = lyricsOffsets.offsetMs(query.cacheKey);
+            try {
+                std::thread([parent, seq, query = std::move(query), cacheDir, romDir, ch, offMs, romOn, forceRefresh,
+                             lyricsShuttingDown]() mutable {
+                    if (lyricsShuttingDown->load(std::memory_order_relaxed)) return;
+                    ot::lyrics::LyricsDiskCache localDisk(cacheDir);
+                    ot::lyrics::RomanizationCache localRom(romDir);
+                    ot::lyrics::LyricsOffsetStore tempOff;
+                    if (!query.cacheKey.empty()) {
+                        if (offMs != 0) tempOff.setOffsetMs(query.cacheKey, offMs);
+                        if (ch.kind != ot::lyrics::LyricsChoice::Kind::Auto) tempOff.setChoice(query.cacheKey, ch);
+                    }
+                    auto res = ot::lyrics::fetchOrLoadTrackLyrics(query, localDisk, localRom, tempOff, romOn, {}, 0,
+                                                                  forceRefresh);
+                    if (lyricsShuttingDown->load(std::memory_order_relaxed)) return;
+                    auto msg = std::make_unique<LyricsFetchCompletion>();
+                    msg->seq = seq;
+                    msg->trackKey = query.cacheKey;
+                    msg->result = std::move(res);
+                    if (parent && ::IsWindow(parent) &&
+                        ::PostMessageW(parent, kLyricsLoadedMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) {
+                        msg.release();
+                    }
+                }).detach();
+            } catch (...) {
+                state.lyricsLoading = false;
+            }
+        }
+    };
+    const auto syncRichLyricsForTrack = [&] {
+        const std::string tk = state.currentTrackPath + "|" + state.currentTrackId;
+        if (tk != lastRichLyricsTrackKey) startTrackLyricsLoad(false);
     };
     const auto startBrowseCollection = [&](std::string id, std::string kind) {
         if (id.empty()) return;
@@ -2255,15 +2396,56 @@ int runApp(const LaunchOptions& options) {
         }
     };
     const auto syncCoverBackdropTimer = [&] {
-        const bool shouldRun = playback && state.route == ot::ui::Route::NowPlaying && state.playbackActive &&
-                               !state.reduceMotion;
+        const bool karaokeAnimating =
+            state.playbackPlaying && state.lyricsEnabled &&
+            (state.lyricsFullscreenOpen ||
+             (state.route == ot::ui::Route::NowPlaying && state.activeRichLyrics.synced && !state.lyricsNoneChosen) ||
+             (state.route == ot::ui::Route::SyncStudio &&
+              state.lyricsEditor.step() == ot::lyrics::SyncStep::Preview));
+        const bool shouldRun =
+            playback && !state.reduceMotion &&
+            ((state.route == ot::ui::Route::NowPlaying && state.playbackActive) || karaokeAnimating);
         if (shouldRun == coverBackdropTimerActive) return;
         if (shouldRun) {
             state.coverBackdropTimeMs = ::GetTickCount64();
-            coverBackdropTimerActive = ::SetTimer(window.hwnd(), kCoverBackdropTimer, 83, nullptr) != 0;
+            coverBackdropTimerActive = ::SetTimer(window.hwnd(), kCoverBackdropTimer, 42, nullptr) != 0;
         } else {
             ::KillTimer(window.hwnd(), kCoverBackdropTimer);
             coverBackdropTimerActive = false;
+        }
+    };
+    const auto startLyricsPickerSearch = [&] {
+        auto query = buildLyricsQuery();
+        state.lyricsPickerOpen = true;
+        state.lyricsPickerSearching = true;
+        state.lyricsPickerChoices.clear();
+        state.lyricsPickerError.clear();
+        if (query.title.empty()) {
+            state.lyricsPickerSearching = false;
+            state.lyricsPickerError = L"Start playing a track with a title to match lyrics.";
+            return;
+        }
+        const uint64_t seq = ++lyricsPickerSeq;
+        const HWND parent = window.hwnd();
+        try {
+            std::thread([parent, seq, query = std::move(query), lyricsShuttingDown] {
+                if (lyricsShuttingDown->load(std::memory_order_relaxed)) return;
+                auto done = std::make_unique<LyricsPickerCompletion>();
+                done->seq = seq;
+                done->trackKey = query.cacheKey;
+                try {
+                    done->hits = ot::lyrics::searchAllLyricsSources(query);
+                } catch (const std::exception& ex) {
+                    done->error = ex.what();
+                }
+                if (lyricsShuttingDown->load(std::memory_order_relaxed)) return;
+                if (parent && ::IsWindow(parent) &&
+                    ::PostMessageW(parent, kLyricsPickerLoadedMessage, 0, reinterpret_cast<LPARAM>(done.get()))) {
+                    done.release();
+                }
+            }).detach();
+        } catch (...) {
+            state.lyricsPickerSearching = false;
         }
     };
     const auto syncHeartPopTimer = [&] {
@@ -2426,6 +2608,27 @@ int runApp(const LaunchOptions& options) {
                     }
                     state.videoPickerChoices.push_back(std::move(item));
                 }
+            }
+            return true;
+        }
+        if (message == kLyricsLoadedMessage) {
+            std::unique_ptr<LyricsFetchCompletion> done(reinterpret_cast<LyricsFetchCompletion*>(lparam));
+            if (done && done->seq == lyricsFetchSeq.load() && done->trackKey == state.lyricsTrackKey) {
+                state.lyricsLoading = false;
+                state.lyricsNoneChosen = done->result.noneChosen;
+                state.lyricsOffsetMs = done->result.offsetMs;
+                state.lyricsDetectedScript = done->result.script;
+                state.activeRichLyrics = done->result.found ? std::move(done->result.lyrics) : ot::lyrics::RichLyrics{};
+                syncCoverBackdropTimer();
+            }
+            return true;
+        }
+        if (message == kLyricsPickerLoadedMessage) {
+            std::unique_ptr<LyricsPickerCompletion> done(reinterpret_cast<LyricsPickerCompletion*>(lparam));
+            if (done && done->seq == lyricsPickerSeq.load() && done->trackKey == state.lyricsTrackKey) {
+                state.lyricsPickerSearching = false;
+                state.lyricsPickerChoices = std::move(done->hits);
+                state.lyricsPickerError = ot::core::toWide(done->error);
             }
             return true;
         }
@@ -2638,6 +2841,11 @@ int runApp(const LaunchOptions& options) {
         }
         if (message == WM_TIMER && wparam == kCoverBackdropTimer) {
             state.coverBackdropTimeMs = ::GetTickCount64();
+            state.animationTimeMs = state.coverBackdropTimeMs;
+            if (playback && state.playbackPlaying) {
+                refreshPlaybackState(state, *playback, likedTracks);
+                syncRichLyricsForTrack();
+            }
             return true;
         }
         if (message == WM_TIMER && wparam == kHeartPopTimer) {
@@ -2653,6 +2861,7 @@ int runApp(const LaunchOptions& options) {
             changed = refreshDownloadRows(state, *downloadQueue) || changed;
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch, contentFilter) || changed;
             if (playback) changed = refreshPlaybackState(state, *playback, likedTracks) || changed;
+            syncRichLyricsForTrack();
             syncShellIntegrations(false);
             if (miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
             syncSearchShimmerTimer();
@@ -2853,6 +3062,14 @@ int runApp(const LaunchOptions& options) {
                     state.requestToggleVideoMode = true;
                 } else if (aid == "video-window") {
                     state.requestToggleVideoWindow = true;
+                } else if (aid == "lyrics-fullscreen") {
+                    state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
+                    state.lyricsFullscreenScrollOffset = 0;
+                    syncCoverBackdropTimer();
+                } else if (aid == "lyrics-earlier") {
+                    state.requestLyricsOffsetDeltaMs -= 250;
+                } else if (aid == "lyrics-later") {
+                    state.requestLyricsOffsetDeltaMs += 250;
                 } else {
                     handled = false;
                 }
@@ -3277,6 +3494,13 @@ int runApp(const LaunchOptions& options) {
                 if (ot::lyrics::writeLrcFile(fs::path(state.lyricsPath), state.lyricsDocument,
                                              state.lyricsEditor.lines())) {
                     state.lyricsDirty = false;
+                    state.activeRichLyrics =
+                        ot::lyrics::fromSyncLines(state.lyricsEditor.lines(), ot::lyrics::kSourceFile);
+                    if (state.lyricsRomanize && !state.activeRichLyrics.lines.empty()) {
+                        const auto rom = ot::lyrics::detectAndRomanizeLyrics(state.activeRichLyrics);
+                        ot::lyrics::applyRomanization(state.activeRichLyrics, rom);
+                        state.lyricsDetectedScript = rom.script;
+                    }
                     state.lyricsStatus = L"Saved the local .lrc sidecar.";
                     ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.lyricsStatus, ot::core::nowUnixMs());
                 } else {
@@ -3400,6 +3624,163 @@ int runApp(const LaunchOptions& options) {
             settings.set("videoOfficial", state.videoOfficial);
             settings.set("rememberVideoMode", state.rememberVideoMode);
             if (state.videoModeActive) startVideoResolve({}, false);
+            handled = true;
+        }
+        if (state.requestLyricsSettingsChange) {
+            state.requestLyricsSettingsChange = false;
+            settings.set("lyricsEnabled", state.lyricsEnabled);
+            settings.set("lyricsRomanize", state.lyricsRomanize);
+            settings.set("lyricsInDownloads", state.lyricsInDownloads);
+            settings.set("lyricsSources", state.lyricsSources);
+            if (!state.lyricsEnabled) {
+                state.activeRichLyrics = {};
+                state.lyricsLoading = false;
+            } else if (state.playbackActive && state.activeRichLyrics.lines.empty() && !state.lyricsNoneChosen) {
+                startTrackLyricsLoad(false);
+            }
+            handled = true;
+        }
+        if (state.requestToggleLyricsFullscreen) {
+            state.requestToggleLyricsFullscreen = false;
+            syncCoverBackdropTimer();
+            handled = true;
+        }
+        if (state.requestToggleLyricsRomanize) {
+            state.requestToggleLyricsRomanize = false;
+            if (state.lyricsRomanize && !state.activeRichLyrics.lines.empty()) {
+                const auto rom = ot::lyrics::detectAndRomanizeLyrics(state.activeRichLyrics);
+                ot::lyrics::applyRomanization(state.activeRichLyrics, rom);
+                state.lyricsDetectedScript = rom.script;
+                if (!state.lyricsTrackKey.empty() &&
+                    (!rom.language.empty() || rom.script != ot::lyrics::RomanizeScript::None)) {
+                    (void)lyricsRomCache.save(state.lyricsTrackKey, rom);
+                }
+            }
+            handled = true;
+        }
+        if (state.requestLyricsOffsetDeltaMs != 0 || state.requestLyricsResetOffset) {
+            const int next = state.requestLyricsResetOffset
+                                 ? 0
+                                 : (state.lyricsOffsetMs + state.requestLyricsOffsetDeltaMs);
+            state.requestLyricsOffsetDeltaMs = 0;
+            state.requestLyricsResetOffset = false;
+            if (!state.lyricsTrackKey.empty()) {
+                lyricsOffsets.setOffsetMs(state.lyricsTrackKey, next);
+                state.lyricsOffsetMs = lyricsOffsets.offsetMs(state.lyricsTrackKey);
+            } else {
+                state.lyricsOffsetMs = std::clamp(next, -30'000, 30'000);
+            }
+            handled = true;
+        }
+        if (state.requestOpenLyricsPicker) {
+            state.requestOpenLyricsPicker = false;
+            startLyricsPickerSearch();
+            handled = true;
+        }
+        if (state.requestSelectLyricsHitIndex >= 0) {
+            const int idx = state.requestSelectLyricsHitIndex;
+            state.requestSelectLyricsHitIndex = -1;
+            if (idx >= 0 && static_cast<std::size_t>(idx) < state.lyricsPickerChoices.size() &&
+                !state.lyricsTrackKey.empty()) {
+                const auto hit = state.lyricsPickerChoices[static_cast<std::size_t>(idx)];
+                ot::lyrics::LyricsChoice ch;
+                if (hit.id > 0 && hit.source == ot::lyrics::kSourceLrclib) {
+                    ch.kind = ot::lyrics::LyricsChoice::Kind::Lrclib;
+                    ch.lrclibId = hit.id;
+                    ch.source = hit.source;
+                } else {
+                    ch.kind = ot::lyrics::LyricsChoice::Kind::Source;
+                    ch.source = hit.source;
+                }
+                lyricsOffsets.setChoice(state.lyricsTrackKey, ch);
+                state.lyricsNoneChosen = false;
+                if (!hit.lyrics.lines.empty() || hit.lyrics.instrumental) {
+                    state.activeRichLyrics = hit.lyrics;
+                    (void)lyricsCache.savePositive(state.lyricsTrackKey, state.activeRichLyrics);
+                    if (state.lyricsRomanize) {
+                        const auto rom = ot::lyrics::detectAndRomanizeLyrics(state.activeRichLyrics);
+                        ot::lyrics::applyRomanization(state.activeRichLyrics, rom);
+                        state.lyricsDetectedScript = rom.script;
+                        (void)lyricsRomCache.save(state.lyricsTrackKey, rom);
+                    }
+                } else {
+                    lyricsCache.erase(state.lyricsTrackKey);
+                    startTrackLyricsLoad(true);
+                }
+            }
+            handled = true;
+        }
+        if (state.requestLyricsAuto) {
+            state.requestLyricsAuto = false;
+            if (!state.lyricsTrackKey.empty()) {
+                lyricsOffsets.setChoice(state.lyricsTrackKey, {ot::lyrics::LyricsChoice::Kind::Auto});
+                lyricsCache.erase(state.lyricsTrackKey);
+                state.lyricsNoneChosen = false;
+                startTrackLyricsLoad(true);
+            }
+            handled = true;
+        }
+        if (state.requestLyricsSetNone) {
+            state.requestLyricsSetNone = false;
+            if (!state.lyricsTrackKey.empty()) {
+                lyricsOffsets.setChoice(state.lyricsTrackKey, {ot::lyrics::LyricsChoice::Kind::None});
+            }
+            state.lyricsNoneChosen = true;
+            state.activeRichLyrics = {};
+            state.lyricsLoading = false;
+            handled = true;
+        }
+        if (state.requestSyncAlignClipboard) {
+            state.requestSyncAlignClipboard = false;
+            const std::wstring raw = readClipboardText(window.hwnd());
+            std::vector<std::wstring> pasted;
+            std::size_t pos = 0;
+            while (pos < raw.size() && pasted.size() < ot::lyrics::SyncEditor::kMaxAlignmentLines) {
+                const std::size_t nl = raw.find(L'\n', pos);
+                std::wstring line = raw.substr(pos, nl == std::wstring::npos ? raw.size() - pos : nl - pos);
+                while (!line.empty() && (line.back() == L'\r' || line.back() == L' ' || line.back() == L'\t'))
+                    line.pop_back();
+                std::size_t lead = 0;
+                while (lead < line.size() && (line[lead] == L' ' || line[lead] == L'\t')) ++lead;
+                if (lead > 0) line.erase(0, lead);
+                if (!line.empty()) pasted.push_back(std::move(line));
+                if (nl == std::wstring::npos) break;
+                pos = nl + 1;
+            }
+            if (pasted.empty()) {
+                state.lyricsStatus = L"Clipboard does not contain lyric lines to align.";
+            } else if (state.lyricsEditor.alignEditedText(pasted)) {
+                state.lyricsDirty = true;
+                state.lyricsSelectedLine = 0;
+                state.lyricsTextEntry = state.lyricsEditor.lines().empty() ? std::wstring{}
+                                                                           : state.lyricsEditor.lines().front().text;
+                state.lyricsHasFirstAnchor = false;
+                state.lyricsHasSecondAnchor = false;
+                state.lyricsStatus = L"Aligned pasted lyrics against existing timestamps.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.lyricsStatus, ot::core::nowUnixMs());
+            } else {
+                state.lyricsStatus = L"Could not align clipboard lyrics (check line count limit).";
+            }
+            handled = true;
+        }
+        if (state.requestSyncImportOnline) {
+            state.requestSyncImportOnline = false;
+            if (!state.activeRichLyrics.lines.empty()) {
+                const auto syncLines = ot::lyrics::toSyncLines(state.activeRichLyrics);
+                if (state.lyricsEditor.load(syncLines)) {
+                    state.lyricsDirty = true;
+                    state.lyricsSelectedLine = 0;
+                    state.lyricsTextEntry = state.lyricsEditor.lines().empty()
+                                                ? std::wstring{}
+                                                : state.lyricsEditor.lines().front().text;
+                    state.lyricsHasFirstAnchor = false;
+                    state.lyricsHasSecondAnchor = false;
+                    state.lyricsStatus = L"Loaded online lyrics into Sync Studio editor.";
+                }
+            } else {
+                startTrackLyricsLoad(true);
+                state.lyricsStatus = L"Fetching online lyrics — open Sync Studio once loaded or use Wrong lyrics?.";
+            }
             handled = true;
         }
         if (state.requestToggleVideoMode) {
@@ -3884,6 +4265,7 @@ int runApp(const LaunchOptions& options) {
             handled = true;
         }
         if (downloadQueue) handled = refreshDownloadRows(state, *downloadQueue) || handled;
+        syncRichLyricsForTrack();
         if (handled) syncShellIntegrations(false);
         syncSearchShimmerTimer();
         syncScrollAnimationTimer();
@@ -4034,6 +4416,7 @@ int runApp(const LaunchOptions& options) {
     }
 
     const int exitCode = window.run();
+    lyricsShuttingDown->store(true, std::memory_order_relaxed);
     if (videoResolveCancel) videoResolveCancel->store(true, std::memory_order_relaxed);
     dropVideoPlayer();
     if (videoWindow && videoWindow->hwnd()) {

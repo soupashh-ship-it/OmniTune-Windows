@@ -1551,4 +1551,18 @@ bool SpotifyApi::removeFromPlaylist(const std::string& playlistUri, const std::v
     }
 }
 
+std::optional<json> SpotifyApi::trackLyricsJson(std::string_view trackIdOrUri,
+                                                const std::function<bool()>& shouldStop) {
+    const std::string id = lastSegment(std::string(trackIdOrUri));
+    if (id.empty() || !hasCredentials()) return std::nullopt;
+    try {
+        return spclient("GET",
+                        "https://spclient.wg.spotify.com/color-lyrics/v2/track/" + detail::urlEncode(id) +
+                            "?format=json&vocalRemoval=false&market=from_token",
+                        nullptr, shouldStop);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
 } // namespace ot::spotify

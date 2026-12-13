@@ -523,6 +523,105 @@ void Renderer::drawText(std::wstring_view text, const Rect& rect, float fontSize
                     D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
+bool Renderer::drawKaraokeLine(std::wstring_view text, const Rect& rect, float fontSize, const Color& sungColor,
+                               const Color& restColor, float sweepCharProgress, TextAlign align, bool bold,
+                               bool wrap, TextFont font) {
+    if (!_d2d || !_dwrite || text.empty() || rect.width() <= 1.0f || rect.height() <= 1.0f) return false;
+    IDWriteTextFormat* format = textFormat(fontSize, align, bold, wrap, font);
+    if (!format) return false;
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(_dwrite->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, rect.width(),
+                                         rect.height(), &layout)) ||
+        !layout) {
+        return false;
+    }
+
+    const float totalChars = static_cast<float>(text.size());
+    if (sweepCharProgress >= totalChars) {
+        _brush->SetColor(toD2D(sungColor));
+        pushClip(rect);
+        _d2d->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), _brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        popClip();
+        return true;
+    }
+
+    pushClip(rect);
+    _brush->SetColor(toD2D(restColor));
+    _d2d->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), _brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    popClip();
+
+    if (sweepCharProgress <= 0.0f) return true;
+
+    const UINT32 charIdx =
+        (std::min<UINT32>)(static_cast<UINT32>(text.size() - 1), static_cast<UINT32>(std::floor(sweepCharProgress)));
+    const float frac = std::clamp(sweepCharProgress - static_cast<float>(charIdx), 0.0f, 1.0f);
+    FLOAT hx = 0.0f, hy = 0.0f;
+    DWRITE_HIT_TEST_METRICS htm{};
+    if (FAILED(layout->HitTestTextPosition(charIdx, FALSE, &hx, &hy, &htm))) return true;
+
+    _brush->SetColor(toD2D(sungColor));
+    if (htm.top > 0.5f) {
+        const Rect above{rect.left, rect.top, rect.right, (std::min)(rect.bottom, rect.top + htm.top)};
+        if (above.height() > 0.5f) {
+            pushClip(above);
+            _d2d->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), _brush.Get(),
+                                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            popClip();
+        }
+    }
+    const float sweepX = rect.left + htm.left + frac * htm.width;
+    const Rect currentRowClip{rect.left, (std::max)(rect.top, rect.top + htm.top),
+                              (std::min)(rect.right, sweepX),
+                              (std::min)(rect.bottom, rect.top + htm.top + htm.height)};
+    if (currentRowClip.width() > 0.25f && currentRowClip.height() > 0.25f) {
+        pushClip(currentRowClip);
+        _d2d->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), _brush.Get(),
+                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        popClip();
+    }
+    return true;
+}
+
+bool Renderer::drawHighlightedText(std::wstring_view text, const Rect& rect, float fontSize, const Color& baseColor,
+                                   const Color& highlightColor, const Color& highlightFill,
+                                   const std::vector<std::pair<uint32_t, uint32_t>>& ranges, TextAlign align,
+                                   bool bold, bool wrap, TextFont font) {
+    if (!_d2d || !_dwrite || text.empty() || rect.width() <= 1.0f || rect.height() <= 1.0f) return false;
+    IDWriteTextFormat* format = textFormat(fontSize, align, bold, wrap, font);
+    if (!format) return false;
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(_dwrite->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, rect.width(),
+                                         rect.height(), &layout)))
+        return false;
+
+    const UINT32 total = static_cast<UINT32>(text.size());
+    ComPtr<ID2D1SolidColorBrush> hiBrush;
+    _d2d->CreateSolidColorBrush(toD2D(highlightColor), &hiBrush);
+    for (const auto& [start, end] : ranges) {
+        if (start >= end || start >= total) continue;
+        const UINT32 len = (std::min)(end, total) - start;
+        UINT32 actual = 0;
+        layout->HitTestTextRange(start, len, 0.0f, 0.0f, nullptr, 0, &actual);
+        if (actual > 0 && highlightFill.a > 0.0f) {
+            std::vector<DWRITE_HIT_TEST_METRICS> boxes(actual);
+            if (SUCCEEDED(layout->HitTestTextRange(start, len, 0.0f, 0.0f, boxes.data(), actual, &actual))) {
+                for (UINT32 i = 0; i < actual; ++i) {
+                    const auto& b = boxes[i];
+                    fillRect({rect.left + b.left - 2.0f, rect.top + b.top, rect.left + b.left + b.width + 2.0f,
+                              rect.top + b.top + b.height},
+                             highlightFill, 3.0f);
+                }
+            }
+        }
+        if (hiBrush) layout->SetDrawingEffect(hiBrush.Get(), DWRITE_TEXT_RANGE{start, len});
+    }
+    if (_brush) {
+        _brush->SetColor(toD2D(baseColor));
+        _d2d->DrawTextLayout({rect.left, rect.top}, layout.Get(), _brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+    return true;
+}
+
 bool Renderer::savePng(const fs::path& file) {
     _pendingCapture = file;
     _captureOk = false;   // set true by writeCapture on the next endFrame

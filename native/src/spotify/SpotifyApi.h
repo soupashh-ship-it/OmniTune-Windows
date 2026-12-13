@@ -137,6 +137,8 @@ public:
     ProfilePlaylists profilePlaylists(const std::string& userUri, int offset = 0, int limit = 50,
                                       const std::function<bool()>& shouldStop = {});
     catalog::Credits trackCredits(const std::string& trackUri, const std::function<bool()>& shouldStop = {});
+    std::optional<nlohmann::json> trackLyricsJson(std::string_view trackIdOrUri,
+                                                  const std::function<bool()>& shouldStop = {});
     std::vector<FriendActivity> friendActivity(const std::function<bool()>& shouldStop = {});
     std::vector<catalog::Album> whatsNewReleases(int limit = 50, const std::function<bool()>& shouldStop = {});
     std::vector<catalog::Album> artistLatestReleases(const std::string& artistUri,

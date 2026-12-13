@@ -818,22 +818,22 @@ void testProxySettingsEditorAndScrolling() {
     const float offMaxOffset = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset;
     EXPECT(offMaxOffset + 200.0f < httpMaxOffset);
 
-    // Keyboard Shift+Tab wraps from the bottom of Settings through Content Filters/Podcasts into Proxy controls,
+    // Keyboard Shift+Tab wraps from the bottom of Settings (past Video & Lyrics) into Content Filters/Podcasts/Proxy controls,
     // selects SOCKS5, then Shift+Tab wraps up into Host input.
     ot::ui::ShellState kb;
     kb.route = ot::ui::Route::Settings;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 8; ++i)
         EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(kb.requestRefreshAiBlocklist);
     kb.requestRefreshAiBlocklist = false;
-    for (int i = 0; i < 15; ++i)
+    for (int i = 0; i < 19; ++i)
         EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT_EQ(kb.proxyMode, std::string("socks5"));
     EXPECT(kb.requestProxySettingsChange);
     kb.requestProxySettingsChange = false;
-    for (int i = 0; i < 20; ++i)
+    for (int i = 0; i < 24; ++i)
         EXPECT(ot::ui::handleInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(kb.proxyHostFocused);
     EXPECT(kb.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].targetOffset > 0.0f);
@@ -1726,33 +1726,133 @@ void testVideoSettingsAndNowPlayingControls() {
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
     EXPECT(!state.videoPickerOpen);
 
-    // Settings exposes Video quality ceiling, Prefer official music video, and Remember video mode via keyboard focus.
+    // Settings exposes Video quality ceiling, Prefer official music video, and Remember video mode via keyboard focus
+    // (above the 4 Lyrics settings focusables at the bottom).
     state.playbackActive = false;
     state.route = ot::ui::Route::Settings;
     EXPECT(ot::ui::scrollSettingsToCard(state, "video"));
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    // Shift+Tab from index 0 wraps to last Settings focus target (Remember video mode).
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    // Shift+Tab from index 0 wraps through the 4 Lyrics settings to Remember video mode.
+    for (int i = 0; i < 5; ++i)
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(state.requestVideoSettingsChange);
     EXPECT(state.rememberVideoMode);
 
     state.requestVideoSettingsChange = false;
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    for (int i = 0; i < 6; ++i)
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(state.requestVideoSettingsChange);
     EXPECT(!state.videoOfficial);
 
     state.requestVideoSettingsChange = false;
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    for (int i = 0; i < 7; ++i)
+        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
     EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(state.requestVideoSettingsChange);
     EXPECT_EQ(state.videoQuality, 1080);
+}
+
+void testLyricsSettingsOverlayPickerSearchAndSyncPreview() {
+    // 1. Settings -> Lyrics controls (sources cycle, download embed, romanize, enable)
+    ot::ui::ShellState settings;
+    settings.route = ot::ui::Route::Settings;
+    EXPECT(ot::ui::scrollSettingsToCard(settings, "lyrics-settings"));
+    EXPECT(ot::ui::handleInput(settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    // Last Settings item is Lyrics source priority cycler.
+    EXPECT(ot::ui::handleInput(settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
+    EXPECT(ot::ui::handleInput(settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(settings.requestLyricsSettingsChange);
+    EXPECT(settings.lyricsSources == "betterlyrics,kugou,netease,lrclib,apple,spotify");
+
+    // 2. Search -> Lyrics filter pill & snippet click-through
+    ot::ui::ShellState search;
+    search.route = ot::ui::Route::Search;
+    search.query = L"neon skyline";
+    // 6 pills spanning 904..1248 -> pill index 5 ("Lyrics") covers ~1194..1248 at y=208.
+    EXPECT(ot::ui::handleInput(
+        search, {ot::ui::ShellInputKind::PointerUp, 1220.0f, 208.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(search.searchFilter == ot::ui::SearchFilterMode::Lyrics);
+    EXPECT(search.requestSearchRefresh);
+    ot::ui::SearchResultRowState lrcRow;
+    lrcRow.kind = "lyrics";
+    lrcRow.snippetSource = "genius";
+    lrcRow.title = L"Neon Skyline";
+    lrcRow.artist = L"Synth Artist";
+    lrcRow.album = L"Neon skyline glowing";
+    lrcRow.subtitleHighlights = {{0, 12}};
+    search.searchResults = {lrcRow};
+    search.requestSearchRefresh = false;
+    EXPECT(ot::ui::handleInput(
+        search, {ot::ui::ShellInputKind::PointerUp, 1180.0f, 272.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(search.searchFilter == ot::ui::SearchFilterMode::YouTubeSongs);
+    EXPECT_EQ(search.query, std::wstring(L"Neon Skyline Synth Artist"));
+    EXPECT(search.requestSearchRefresh);
+
+    // 3. Ctrl+Shift+L fullscreen lyrics, [ / ] offsets, seek click, and Escape close
+    ot::ui::ShellState fs;
+    fs.windowWidth = 1280;
+    fs.windowHeight = 760;
+    fs.route = ot::ui::Route::NowPlaying;
+    fs.playbackActive = true;
+    fs.playbackDurationMs = 180'000;
+    fs.playbackPositionMs = 2'000;
+    fs.activeRichLyrics.synced = true;
+    fs.activeRichLyrics.source = ot::lyrics::kSourceBetterLyrics;
+    fs.activeRichLyrics.lines.push_back({1'000, 4'000, L"Line one"});
+    fs.activeRichLyrics.lines.push_back({5'000, 9'000, L"Line two"});
+
+    EXPECT(ot::ui::handleInput(
+        fs, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Like, true, 0, true}));
+    EXPECT(fs.lyricsFullscreenOpen);
+    EXPECT(fs.requestToggleLyricsFullscreen);
+
+    EXPECT(ot::ui::handleInput(fs, {ot::ui::ShellInputKind::Character, 0, 0, L'[', ot::ui::ShellKey::Other}));
+    EXPECT(ot::ui::handleInput(fs, {ot::ui::ShellInputKind::Character, 0, 0, L']', ot::ui::ShellKey::Other}));
+    EXPECT(ot::ui::handleInput(fs, {ot::ui::ShellInputKind::Character, 0, 0, L']', ot::ui::ShellKey::Other}));
+    EXPECT_EQ(fs.requestLyricsOffsetDeltaMs, 250);
+
+    // Click second line inside fullscreen center stack to seek.
+    EXPECT(ot::ui::handleInput(
+        fs, {ot::ui::ShellInputKind::PointerUp, 640.0f, 440.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(fs.requestSeekMs == 5'000);
+
+    EXPECT(ot::ui::handleInput(fs, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
+    EXPECT(!fs.lyricsFullscreenOpen);
+    EXPECT(fs.route == ot::ui::Route::NowPlaying);
+
+    // 4. Wrong lyrics? picker modal & Sync Studio align/fetch/preview-seek
+    fs.lyricsPickerOpen = true;
+    ot::lyrics::LyricsHit hit;
+    hit.id = 42;
+    hit.title = "Song";
+    hit.artist = "Artist";
+    hit.source = ot::lyrics::kSourceLrclib;
+    hit.synced = true;
+    fs.lyricsPickerChoices = {hit};
+    EXPECT(ot::ui::handleInput(
+        fs, {ot::ui::ShellInputKind::PointerUp, 640.0f, 246.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!fs.lyricsPickerOpen);
+    EXPECT_EQ(fs.requestSelectLyricsHitIndex, 0);
+
+    fs.route = ot::ui::Route::SyncStudio;
+    EXPECT(fs.lyricsEditor.load({{1'000, L"Alpha"}, {5'000, L"Beta"}}));
+    EXPECT(ot::ui::handleInput(
+        fs, {ot::ui::ShellInputKind::PointerUp, 540.0f, 292.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(fs.requestSyncAlignClipboard);
+    EXPECT(ot::ui::handleInput(
+        fs, {ot::ui::ShellInputKind::PointerUp, 710.0f, 292.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(fs.requestSyncImportOnline);
+    EXPECT(ot::ui::handleInput(
+        fs, {ot::ui::ShellInputKind::PointerUp, 1086.0f, 187.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(fs.lyricsEditor.step() == ot::lyrics::SyncStep::Preview);
+    fs.requestSeekMs = -1;
+    EXPECT(ot::ui::handleInput(
+        fs, {ot::ui::ShellInputKind::PointerUp, 480.0f, 400.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(fs.requestSeekMs, int64_t{5'000});
 }
 
 } // namespace
@@ -1760,6 +1860,7 @@ void testVideoSettingsAndNowPlayingControls() {
 int main() {
     testSidebarNavigation();
     testVideoSettingsAndNowPlayingControls();
+    testLyricsSettingsOverlayPickerSearchAndSyncPreview();
     testLibraryLikedSongsNavigation();
     testLocalPlaylistsCollectionAndEditor();
     testPlaylistListScrollSurface();

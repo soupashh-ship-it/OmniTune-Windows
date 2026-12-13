@@ -18,6 +18,8 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace ot::gfx {
 
@@ -69,6 +71,14 @@ public:
     void drawText(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
                   TextAlign align = TextAlign::Left, bool bold = false, bool wrap = false,
                   TextFont font = TextFont::Interface);
+    bool drawKaraokeLine(std::wstring_view text, const Rect& rect, float fontSize, const Color& sungColor,
+                         const Color& restColor, float sweepCharProgress, TextAlign align = TextAlign::Center,
+                         bool bold = true, bool wrap = true, TextFont font = TextFont::Interface);
+    bool drawHighlightedText(std::wstring_view text, const Rect& rect, float fontSize, const Color& baseColor,
+                             const Color& highlightColor, const Color& highlightFill,
+                             const std::vector<std::pair<uint32_t, uint32_t>>& ranges,
+                             TextAlign align = TextAlign::Left, bool bold = false, bool wrap = false,
+                             TextFont font = TextFont::Interface);
 
     // Queues a PNG of the next presented frame (captured before Present: a flip-model backbuffer is rotated by it).
     bool savePng(const fs::path& file);
