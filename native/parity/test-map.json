@@ -1,6 +1,10 @@
 {
-  "$comment": "The rows map the 12 tests in tests/OmniTune.Tests/UnitTests.cs (v0.2.1, cff3c65) to native CTest replacements. nativeSliceTests tracks additional rewrite gates. A Phase-4 gate passes only when every parity row and native slice test has a green CTest. 'asserts' is the behavioural claim that must survive the port, not a transliteration.",
-  "oracle": { "file": "tests/OmniTune.Tests/UnitTests.cs", "count": 12, "lastRun": "12 passed / 0 failed" },
+  "$comment": "The rows map the 12 tests in tests/OmniTune.Tests/UnitTests.cs (v0.2.1, cff3c65) to native CTest replacements. nativeSliceTests maps the remaining native suites and adds checkpoint-specific gates. All 57 registered Release CTests must pass; check_parity.py separately verifies the 84 persisted-settings/CLI invariants.",
+  "oracle": {
+    "file": "tests/OmniTune.Tests/UnitTests.cs",
+    "count": 12,
+    "lastRun": "12 passed / 0 failed"
+  },
   "rows": [
     {
       "dotnetTest": "ThemePalette_HasSkeletonContrastTokens",
@@ -350,6 +354,114 @@
       "ctest": "social_test",
       "asserts": "BCrypt AES-256-GCM J\\x01 Listen Together and Taste Blend payload sealing/opening with AAD topic and tamper rejection, omnitune:// and shadetube:// invite link encoding/parsing, 64-bit sliding replay window, live 127.0.0.1 WinSock MQTT 3.1.1 broker Listen Together host/guest state sync + DPAPI 10-minute resume reload, 180d/60d half-life Taste Blend profile extraction, FNV-1a deduplication keys, match% computation, shared-first mix ordering, and encrypted loopback Blend exchange + DPAPI blends.dat persistence",
       "phase": "3",
+      "status": "implemented"
+    },
+    {
+      "ctest": "audiofocus_test",
+      "asserts": "Audio focus policy and WASAPI device-change handling preserve playback state and avoid duplicate focus transitions.",
+      "phase": "1B",
+      "status": "implemented"
+    },
+    {
+      "ctest": "cache_test",
+      "asserts": "Cache path naming, key normalization, and bounded cache behavior stay deterministic across reloads.",
+      "phase": "1",
+      "status": "implemented"
+    },
+    {
+      "ctest": "containers_test",
+      "asserts": "ProgressiveBuffer growth/read/seek behavior and audio-cache naming/hash remain stable for streamed media.",
+      "phase": "1B",
+      "status": "implemented"
+    },
+    {
+      "ctest": "dsp_audio_test",
+      "asserts": "Audio DSP and rendering fixtures verify processed samples remain bounded and audible through the native audio path.",
+      "phase": "1B",
+      "status": "implemented"
+    },
+    {
+      "ctest": "fmp4index_test",
+      "asserts": "Fragmented MP4 index parsing handles init/moof/trun offsets, timestamps, and malformed or truncated ranges.",
+      "phase": "3E/3H",
+      "status": "implemented"
+    },
+    {
+      "ctest": "history_test",
+      "asserts": "History schema persistence, duplicate handling, and source-scoped imported records remain stable across reloads.",
+      "phase": "3I",
+      "status": "implemented"
+    },
+    {
+      "ctest": "mp4_test",
+      "asserts": "MP4 metadata and audio sample-table parsing accepts valid fixtures and rejects malformed box bounds.",
+      "phase": "1B/3E",
+      "status": "implemented"
+    },
+    {
+      "ctest": "paths_test",
+      "asserts": "OMNITUNE_DATA_DIR and default paths resolve consistently, with path normalization and account-safe filenames.",
+      "phase": "1",
+      "status": "implemented"
+    },
+    {
+      "ctest": "settings_test",
+      "asserts": "Settings schema/defaults, migration, BOM handling, and malformed-file recovery preserve v0.2.1 compatibility.",
+      "phase": "1",
+      "status": "implemented"
+    },
+    {
+      "ctest": "stream_test",
+      "asserts": "Streaming resolver/cache behavior is exercised against deterministic fixtures and injected transports without relying on live account credentials.",
+      "phase": "1B",
+      "status": "implemented"
+    },
+    {
+      "ctest": "playlist_link_test",
+      "asserts": "YouTube Music, Deezer, Apple Music, and TIDAL playlist links are recognized and mapped to source-specific import requests; malformed and unsupported links are rejected.",
+      "phase": "3I",
+      "status": "implemented"
+    },
+    {
+      "ctest": "rule_lists_test",
+      "asserts": "Rule-list JSON import/export, nested all/any groups, supported predicates, and dynamic local-track matching preserve valid rules and reject invalid input.",
+      "phase": "3I",
+      "status": "implemented"
+    },
+    {
+      "ctest": "ui_shell_test (Checkpoint 3I companion routes)",
+      "asserts": "Profile and Track Info navigation/back behavior; Artist links from Search/Library/Now Playing; SmartLists rule input and StationMix generation controls; Year Review slide navigation and local/Spotify export requests; analytics import/clear controls; playlist-link import input.",
+      "phase": "3I",
+      "status": "implemented"
+    },
+    {
+      "ctest": "setup_cli_test (Checkpoint 4A wizard)",
+      "asserts": "The native Setup Wizard renders install/progress/uninstall/data-removal screens, supports keyboard navigation and Escape cancellation, and retains documented CLI exit codes.",
+      "phase": "4A",
+      "status": "implemented"
+    },
+    {
+      "ctest": "setup_install_test (Checkpoint 4A safety)",
+      "asserts": "Installer-owned files replace transactionally; cancellation rolls back without damaging the existing install; uninstall removes only owned files and never traverses reparse points or deletes adjacent user files.",
+      "phase": "4A",
+      "status": "implemented"
+    },
+    {
+      "ctest": "updater_test",
+      "asserts": "Mock GitHub release metadata and stream transport exercise asset selection, checksum validation, bounded ZIP extraction, PE64 product/version metadata, download progress, and cancellation without contacting GitHub.",
+      "phase": "4B",
+      "status": "implemented"
+    },
+    {
+      "ctest": "setup_e2e_test",
+      "asserts": "The real OTSETUP1 container path installs and upgrades the native app in an isolated temp root, then uninstalls with and without data removal while checking registry redirection and outside-file safety.",
+      "phase": "4C",
+      "status": "implemented"
+    },
+    {
+      "ctest": "app_cli_test",
+      "asserts": "In an isolated OMNITUNE_DATA_DIR, launches the app with --version, the v0.2.1 legacy RouteKind/id/title route triplet, native route-name form, --lang, --connect, --installed, --updated, and --autostart; validates the rendered route screenshots and exit codes.",
+      "phase": "4D",
       "status": "implemented"
     }
   ]

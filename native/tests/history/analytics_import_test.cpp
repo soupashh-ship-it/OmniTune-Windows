@@ -82,6 +82,14 @@ int main() {
     EXPECT_EQ(store.entries()[1].source, std::string("listenbrainz-import"));
     EXPECT_EQ(store.entries()[2].source, std::string("listenbrainz-import"));
 
+    ot::core::HistoryStore online;
+    const std::string apiResponse =
+        R"({"payload":{"listens":[{"listened_at":1700003000,"track_metadata":{"track_name":"Everything In Its Right Place","artist_name":"Radiohead","release_name":"Kid A"}}]}})";
+    EXPECT_EQ(online.importListenBrainzJson(apiResponse), static_cast<std::size_t>(1));
+    EXPECT_EQ(online.importedCount("listenbrainz-import"), static_cast<std::size_t>(1));
+    EXPECT_EQ(online.entries().front().trackName, std::string("Everything In Its Right Place"));
+    EXPECT_EQ(online.importListenBrainzJson(apiResponse), static_cast<std::size_t>(0));
+
     std::error_code ec;
     fs::remove_all(dir, ec);
     EXPECT(!ec);

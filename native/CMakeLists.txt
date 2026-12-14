@@ -61,6 +61,7 @@ add_subdirectory(src/gfx)
 add_subdirectory(src/ui)
 add_subdirectory(src/winshell)
 add_subdirectory(src/setup)
+add_subdirectory(src/updater)
 add_subdirectory(src/app)
 
 option(OT_BUILD_TESTS "Build developer test programs" ON)

@@ -108,6 +108,8 @@ SetupParseResult parseSetupArgs(const std::vector<std::string>& rawArgs) {
             args.uninstall = true;
         } else if (key == "REMOVEDATA") {
             args.removeData = true;
+        } else if (key == "UPDATED") {
+            args.updated = true;
         } else if (key == "?" || key == "H" || key == "HELP") {
             args.help = true;
         } else {

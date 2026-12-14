@@ -233,6 +233,18 @@ void appendListenBrainzEntries(const json& value, std::string_view source, std::
     out.push_back(std::move(entry));
 }
 
+void appendListenBrainzResponse(const json& value, std::string_view source, std::vector<HistoryEntry>& out) {
+    const auto payload = value.find("payload");
+    if (payload != value.end() && payload->is_object()) {
+        const auto listens = payload->find("listens");
+        if (listens != payload->end()) appendListenBrainzEntries(*listens, source, out);
+        return;
+    }
+    const auto listens = value.find("listens");
+    if (listens != value.end()) appendListenBrainzEntries(*listens, source, out);
+    else appendListenBrainzEntries(value, source, out);
+}
+
 std::vector<HistoryEntry> parseListenBrainzText(std::string text, std::string_view extension,
                                                 std::string_view source) {
     if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
@@ -512,6 +524,14 @@ std::size_t HistoryStore::importListenBrainzExportFiles(const std::vector<fs::pa
         imported.insert(imported.end(), std::make_move_iterator(parsed.begin()),
                         std::make_move_iterator(parsed.end()));
     }
+    return mergeImportedEntries(_entries, std::move(imported));
+}
+
+std::size_t HistoryStore::importListenBrainzJson(std::string_view response, std::string_view source) {
+    const json parsed = json::parse(response, nullptr, false);
+    if (parsed.is_discarded()) return 0;
+    std::vector<HistoryEntry> imported;
+    appendListenBrainzResponse(parsed, source, imported);
     return mergeImportedEntries(_entries, std::move(imported));
 }
 

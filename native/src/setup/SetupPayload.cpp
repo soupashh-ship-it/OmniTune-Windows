@@ -169,7 +169,8 @@ bool readPayloadInfo(const std::filesystem::path& setupExe, PayloadInfo& info, s
 }
 
 bool copyAndVerifyPayload(const std::filesystem::path& setupExe, const PayloadInfo& info,
-                          const std::filesystem::path& destination, std::string& error) {
+                          const std::filesystem::path& destination, std::string& error,
+                          const SetupIoProgressFn& progress) {
     error.clear();
     if (setupExe.empty() || destination.empty() || info.payloadOffset == 0 || info.payloadLength == 0 ||
         info.payloadLength > static_cast<uint64_t>((std::numeric_limits<std::streamsize>::max)())) {
@@ -227,6 +228,12 @@ bool copyAndVerifyPayload(const std::filesystem::path& setupExe, const PayloadIn
             return false;
         }
         remaining -= static_cast<uint64_t>(toRead);
+        if (progress && !progress(info.payloadLength - remaining, info.payloadLength, "verify")) {
+            output.close();
+            std::filesystem::remove(temporary, ec);
+            writeError(error, "Operation cancelled by user.");
+            return false;
+        }
     }
     output.flush();
     output.close();

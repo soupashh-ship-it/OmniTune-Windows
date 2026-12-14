@@ -1,5 +1,5 @@
 {
-  "$comment": "CLI + diagnostic hook contract, transcribed from OmniTune v0.2.1 App.xaml.cs / SetupArgs.cs at commit cff3c65. The native EXE and OmniTuneSetup.exe must accept exactly these, with the same exit semantics. Verified by check_parity.py against a running binary.",
+  "$comment": "Oracle CLI flags are transcribed from OmniTune v0.2.1 App.xaml.cs / SetupArgs.cs at cff3c65. The native app accepts the oracle route triplet and a shorter native route-name form; native-only diagnostics are listed separately. check_parity.py validates contract shape and settings/shortcut/catalog data.",
   "oracle": {
     "commit": "cff3c65",
     "tag": "v0.2.1",
@@ -16,42 +16,165 @@
       "secondInstanceBehaviour": "signal existing window with forwarded arg, then exit 0"
     },
     "flags": [
-      { "flag": "--test-stream", "arity": 0, "effect": "run headless stream diagnostic, then exit", "phase": 1, "gate": "exit code 0" },
-      { "flag": "--home", "arity": 0, "effect": "open Home route and dismiss the Connect/Spotify gate" },
-      { "flag": "--connect", "arity": 0, "effect": "open the Connect (Spotify sign-in) screen" },
-      { "flag": "--route", "arity": 3, "args": ["RouteKind", "id (_ means empty)", "optional sub-id"], "effect": "navigate to a route before first paint" },
-      { "flag": "--open-card", "arity": 1, "effect": "expand a named Settings card" },
-      { "flag": "--screenshot", "arity": 1, "effect": "render, write PNG to the given dir, exit; suppresses the single-instance mutex", "phase": 2 },
-      { "flag": "--autostart", "arity": 0, "effect": "start minimized to tray when settings.startInTray is true" },
-      { "flag": "--updated", "arity": 0, "effect": "toast 'Updated to OmniTune v<version>'" },
-      { "flag": "--installed", "arity": 0, "effect": "toast 'OmniTune installed. Open from the Start menu anytime.'" },
-      { "flag": "--command", "arity": 1, "effect": "forward an internal command id to the running instance" },
-      { "flag": "--lang=<code>", "arity": 1, "effect": "force UI language for this process" }
+      {
+        "flag": "--test-stream",
+        "arity": 0,
+        "effect": "run headless stream diagnostic, then exit",
+        "phase": 1,
+        "gate": "exit code 0"
+      },
+      {
+        "flag": "--home",
+        "arity": 0,
+        "effect": "open Home route and dismiss the Connect/Spotify gate"
+      },
+      {
+        "flag": "--connect",
+        "arity": 0,
+        "effect": "open the Spotify sign-in window"
+      },
+      {
+        "flag": "--route",
+        "arity": 3,
+        "args": [
+          "RouteKind",
+          "id (_ means empty)",
+          "optional sub-id"
+        ],
+        "effect": "navigate before first paint; legacy route arguments remain accepted",
+        "nativeForm": "--route <name> or --route <RouteKind> <id> [sub-id]"
+      },
+      {
+        "flag": "--open-card",
+        "arity": 1,
+        "effect": "expand a named Settings card"
+      },
+      {
+        "flag": "--screenshot",
+        "arity": 1,
+        "effect": "render, write PNG to the given dir, exit; suppresses the single-instance mutex",
+        "phase": 2
+      },
+      {
+        "flag": "--autostart",
+        "arity": 0,
+        "effect": "start minimized to tray when settings.startInTray is true"
+      },
+      {
+        "flag": "--updated",
+        "arity": 0,
+        "effect": "toast 'Updated to OmniTune v<version>'"
+      },
+      {
+        "flag": "--installed",
+        "arity": 0,
+        "effect": "show the successful-install toast"
+      },
+      {
+        "flag": "--command",
+        "arity": 1,
+        "effect": "forward an internal command id to the running instance"
+      },
+      {
+        "flag": "--lang=<code>",
+        "arity": 1,
+        "effect": "force the process UI language without changing the saved preference"
+      }
     ],
-    "forwardedArgPrefixes": ["omnitune://", "spotify:", "https://"],
+    "forwardedArgPrefixes": [
+      "omnitune://",
+      "spotify:",
+      "https://"
+    ],
     "routing": "unknown args are ignored; a forwarded arg is handled after first paint"
   },
   "setup": {
     "exe": "OmniTuneSetup.exe",
     "acceptedFlags": [
-      { "flag": "/S | /SILENT | /QUIET", "effect": "silent install" },
-      { "flag": "/D=<path> | -D=<path>", "effect": "install directory; consumes the rest of the command line; cannot combine with /UNINSTALL" },
-      { "flag": "/DESKTOP", "effect": "create a desktop shortcut" },
-      { "flag": "/NOSTARTMENU", "effect": "skip the Start Menu shortcut" },
-      { "flag": "/AUTOSTART", "effect": "register the app to start with Windows" },
-      { "flag": "/LAUNCH", "effect": "launch the app after install" },
-      { "flag": "/UNINSTALL", "effect": "uninstall; cannot combine with /D=" },
-      { "flag": "/REMOVEDATA", "effect": "also delete user data; requires /UNINSTALL" },
-      { "flag": "/? | /H | /HELP", "effect": "show usage" },
-      { "flag": "/LANG=<code> | --lang=<code>", "effect": "force setup UI language" },
-      { "flag": "--screenshot <dir>", "effect": "render setup UI to PNG and exit" }
+      {
+        "flag": "/S | /SILENT | /QUIET",
+        "effect": "silent install"
+      },
+      {
+        "flag": "/D=<path> | -D=<path>",
+        "effect": "install directory; consumes the rest of the command line; cannot combine with /UNINSTALL"
+      },
+      {
+        "flag": "/DESKTOP",
+        "effect": "create a desktop shortcut"
+      },
+      {
+        "flag": "/NOSTARTMENU",
+        "effect": "skip the Start Menu shortcut"
+      },
+      {
+        "flag": "/AUTOSTART",
+        "effect": "register the app to start with Windows"
+      },
+      {
+        "flag": "/LAUNCH",
+        "effect": "launch the app after install"
+      },
+      {
+        "flag": "/UNINSTALL",
+        "effect": "uninstall; cannot combine with /D="
+      },
+      {
+        "flag": "/REMOVEDATA",
+        "effect": "also delete user data; requires /UNINSTALL"
+      },
+      {
+        "flag": "/? | /H | /HELP",
+        "effect": "show usage"
+      },
+      {
+        "flag": "/LANG=<code> | --lang=<code>",
+        "effect": "force setup UI language"
+      },
+      {
+        "flag": "--screenshot <dir>",
+        "effect": "render setup UI to PNG and exit"
+      }
     ],
     "parseErrors": {
       "unknownFlag": "any arg not starting with / or - fails parsing and is reported verbatim",
       "removeDataWithoutUninstall": "/REMOVEDATA requires /UNINSTALL",
       "dirWithUninstall": "/D= cannot be combined with /UNINSTALL"
     },
-    "exitCodes": { "0": "success", "1": "general failure", "87": "bad command line", "1602": "user cancelled", "1618": "another install is already running" },
+    "exitCodes": {
+      "0": "success",
+      "1": "general failure",
+      "87": "bad command line",
+      "1602": "user cancelled",
+      "1618": "another install is already running"
+    },
     "singleInstanceMutex": "Local\\OmniTune.Setup"
-  }
+  },
+  "nativeDiagnostics": [
+    {
+      "flag": "--version",
+      "arity": 0,
+      "effect": "print native version and exit"
+    },
+    {
+      "flag": "--dump-paths",
+      "arity": 0,
+      "effect": "print resolved app-data paths and exit"
+    },
+    {
+      "flag": "--dump-parity <dir>",
+      "arity": 1,
+      "effect": "write settings defaults, shortcuts, and locale data for check_parity.py"
+    },
+    {
+      "flag": "--perf",
+      "arity": 0,
+      "effect": "open, settle, print HWND and memory numbers, then exit"
+    },
+    {
+      "flag": "--help",
+      "arity": 0,
+      "effect": "print native command usage"
+    }
+  ]
 }

@@ -108,6 +108,12 @@ void testInstallAndOwnedCleanup() {
     EXPECT(!ec);
     EXPECT(!fs::exists(freshInstall));
 
+    const auto cancelCopy = [](uint64_t, uint64_t, std::string_view) { return false; };
+    EXPECT(!ot::setup::installStagedFiles(stage, install, result, error, cancelCopy));
+    EXPECT(error.find("cancelled") != std::string::npos);
+    EXPECT_EQ(readText(install / L"OmniTune.exe"), std::string("native-v1"));
+    EXPECT(fs::exists(install / L"stale.dll"));
+
     EXPECT(ot::setup::installStagedFiles(stage, install, result, error));
     EXPECT(error.empty());
     EXPECT_EQ(result.copiedFiles, 2u);

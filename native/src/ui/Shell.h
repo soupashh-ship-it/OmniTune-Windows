@@ -4,6 +4,7 @@
 
 #include "gfx/Renderer.h"
 #include "gfx/Theme.h"
+#include "core/RuleLists.h"
 #include "lyrics/LyricsLanguage.h"
 #include "lyrics/LyricsLrc.h"
 #include "lyrics/LyricsProvider.h"
@@ -25,6 +26,11 @@ enum class Route {
     Home,
     Search,
     Library,
+    YearReview,
+    Artist,
+    TrackInfo,
+    SmartLists,
+    StationMix,
     LikedSongs,
     Playlists,
     Downloads,
@@ -34,7 +40,8 @@ enum class Route {
     ThemeStudio,
     SyncStudio,
     Podcasts,
-    Social
+    Social,
+    Profile
 };
 
 struct DownloadRowState {
@@ -195,6 +202,56 @@ struct LocalPlaylistRowState {
     friend bool operator==(const LocalPlaylistRowState&, const LocalPlaylistRowState&) = default;
 };
 
+struct YearReviewSlideState {
+    std::wstring eyebrow;
+    std::wstring headline;
+    std::wstring detail;
+};
+
+struct ArtistTrackUiState {
+    std::string id;
+    std::string videoId;
+    std::wstring title;
+    std::wstring album;
+    int64_t durationMs = 0;
+};
+
+struct ArtistReleaseUiState {
+    std::wstring title;
+    std::wstring year;
+    std::wstring cover;
+};
+
+struct ProfilePlaylistUiState {
+    std::string id;
+    std::wstring title;
+    std::wstring owner;
+    std::wstring cover;
+    int trackCount = 0;
+};
+
+struct TrackCreditUiState {
+    std::wstring group;
+    std::wstring name;
+    std::wstring roles;
+};
+
+struct GeniusFactUiState {
+    std::wstring title;
+    std::wstring artist;
+    std::wstring snippet;
+};
+
+struct StationMixRowUiState {
+    std::string recordingId;
+    std::string videoId;
+    std::wstring title;
+    std::wstring artist;
+    std::wstring album;
+    std::wstring year;
+    int64_t durationMs = 0;
+};
+
 enum class CommandPaletteEntryKind { Route, LibraryTrack, Video };
 enum class CommandPaletteFocus { Query, Results };
 
@@ -300,6 +357,19 @@ struct ShellState {
     std::vector<DownloadRowState> downloads;
     std::vector<SearchResultRowState> searchResults;
     std::vector<LibraryHistoryRowState> libraryHistory;
+    std::vector<YearReviewSlideState> yearReviewSlides;
+    std::vector<PlaylistTrackRowState> yearReviewTracks;
+    std::vector<ArtistTrackUiState> artistTopTracks;
+    std::vector<ArtistReleaseUiState> artistAlbums;
+    std::vector<ArtistReleaseUiState> artistSingles;
+    std::vector<std::wstring> artistSimilar;
+    std::vector<std::wstring> artistEvents;
+    std::vector<ProfilePlaylistUiState> profilePlaylists;
+    std::vector<TrackCreditUiState> trackCredits;
+    std::vector<GeniusFactUiState> geniusFacts;
+    std::vector<ot::core::SmartRuleList> smartRuleLists;
+    std::vector<ot::core::RuleTrack> smartListResults;
+    std::vector<StationMixRowUiState> stationMixRecordings;
     std::vector<LikedTrackRowState> likedTracks;
     std::vector<LocalPlaylistRowState> localPlaylists;
     std::vector<CommandPaletteEntry> commandPaletteRecents;
@@ -330,6 +400,90 @@ struct ShellState {
     LibrarySortMode librarySortMode = LibrarySortMode::Recent;
     LibraryViewMode libraryViewMode = LibraryViewMode::List;
     bool requestLibraryPreferencesChange = false;
+    bool requestOpenYearReview = false;
+    bool requestArtistQueueTopTracks = false;
+    bool requestLoadProfile = false;
+    bool requestOpenTrackInfo = false;
+    bool requestSmartListAdd = false;
+    bool requestSmartListDelete = false;
+    bool requestSmartListAddRule = false;
+    bool requestSmartListToggleGroup = false;
+    bool requestSmartListImport = false;
+    bool requestSmartListExport = false;
+    bool requestSmartListSave = false;
+    bool requestStationMixGenerate = false;
+    bool requestStationMixQueue = false;
+    bool requestAnalyseNow = false;
+    int smartListSelectedIndex = -1;
+    int smartListRemoveRuleIndex = -1;
+    bool smartListNameFocused = false;
+    bool smartListValueFocused = false;
+    bool stationMixArtistFocused = false;
+    bool stationMixTagsFocused = false;
+    bool smartListAnyGroup = false;
+    std::wstring smartListNameInput;
+    std::wstring smartListValueInput;
+    std::string smartListField = "plays";
+    std::string smartListOperator = "gt";
+    std::wstring smartListStatus;
+    std::wstring stationMixArtist;
+    std::wstring stationMixTags;
+    int stationMixDiscovery = 50;
+    bool stationMixLoading = false;
+    std::wstring stationMixStatus;
+    int analyseNowCompleted = 0;
+    int analyseNowTotal = 0;
+    bool analyseNowBusy = false;
+    bool analyseNowCancel = false;
+    std::wstring analyseNowStatus;
+    std::string requestOpenProfilePlaylistId;
+    std::string requestOpenArtistId;
+    std::wstring requestOpenArtistName;
+    std::string artistId;
+    std::wstring artistName;
+    std::wstring artistBio;
+    std::wstring artistCountry;
+    std::wstring artistImage;
+    std::wstring artistStatus;
+    Route artistBackRoute = Route::Search;
+    bool artistLoading = false;
+    int64_t artistMonthlyListeners = 0;
+    std::wstring profileName;
+    std::wstring profileUsername;
+    std::wstring profileImage;
+    std::wstring profileStatus;
+    int64_t profileFollowers = -1;
+    int64_t profileFollowing = -1;
+    int profilePublicPlaylists = -1;
+    bool profileVerified = false;
+    bool profileLoading = false;
+    bool trackInfoLoading = false;
+    Route trackInfoBackRoute = Route::NowPlaying;
+    std::wstring trackInfoTitle;
+    std::wstring trackInfoArtist;
+    std::wstring trackInfoAlbum;
+    std::wstring trackInfoProvider;
+    std::wstring trackInfoStatus;
+    bool requestYearReviewPrevious = false;
+    bool requestYearReviewNext = false;
+    bool requestYearReviewLocalExport = false;
+    bool requestYearReviewSpotifyExport = false;
+    int yearReviewYear = 0;
+    int yearReviewSlide = 0;
+    uint64_t yearReviewSlideStartedAtMs = 0;
+    bool yearReviewExportBusy = false;
+    std::wstring yearReviewStatus;
+    bool requestImportLastfmHistory = false;
+    bool requestClearLastfmHistory = false;
+    bool requestImportListenBrainzHistory = false;
+    bool requestClearListenBrainzHistory = false;
+    bool requestImportListenBrainzUsername = false;
+    bool listenBrainzUsernameFocused = false;
+    bool analyticsImportBusy = false;
+    int lastfmImportedCount = 0;
+    int listenBrainzImportedCount = 0;
+    std::wstring listenBrainzUsername;
+    std::wstring analyticsImportStatus;
     bool searchFocused = false;
     bool commandPaletteOpen = false;
     CommandPaletteFocus commandPaletteFocus = CommandPaletteFocus::Query;
@@ -413,6 +567,7 @@ struct ShellState {
     std::wstring lyricsStatus = L"Play a local track to load its .lrc sidecar.";
     std::wstring playlistNameInput;
     std::wstring playlistDescriptionInput;
+    std::wstring playlistImportUrl;
     std::wstring playlistStatus;
     std::wstring lyricsTextEntry;
     std::size_t lyricsSelectedLine = 0;
@@ -429,6 +584,8 @@ struct ShellState {
     bool playlistStoreReady = true;
     bool playlistNameFocused = false;
     bool playlistDescriptionFocused = false;
+    bool playlistImportUrlFocused = false;
+    bool playlistImportBusy = false;
     bool playlistUndoAvailable = false;
     bool playlistTrackPressActive = false;
     bool playlistTrackDragging = false;
@@ -450,6 +607,7 @@ struct ShellState {
     bool requestUndoPlaylistEdit = false;
     bool requestChoosePlaylistCover = false;
     bool requestRemovePlaylistCover = false;
+    bool requestImportPlaylistLink = false;
     std::string proxyMode = "system";
     std::wstring proxyHost;
     std::wstring proxyPort;
@@ -489,6 +647,19 @@ struct ShellState {
     int64_t nowUnixSeconds = 0;
     bool requestOpenGitHub = false;
     bool requestDismissSupportCard = false;
+    bool updateCheckEnabled = true;
+    bool updateBusy = false;
+    bool updateAvailable = false;
+    bool updateDownloading = false;
+    int updateProgressPercent = -1;
+    std::wstring updateVersion;
+    std::wstring updateNotes;
+    std::wstring updateStatus = L"Check GitHub Releases for a newer version.";
+    bool requestUpdateCheck = false;
+    bool requestUpdateDownload = false;
+    bool requestUpdateCancel = false;
+    bool requestUpdateSkip = false;
+    bool requestUpdateCheckSettingChange = false;
 
     int videoQuality = 720;
     bool videoOfficial = true;

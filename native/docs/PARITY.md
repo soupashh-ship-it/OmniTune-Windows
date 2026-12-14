@@ -4,22 +4,20 @@ Oracle: **OmniTune v0.2.1**, commit `cff3c65` (tag `v0.2.1`). Branch `native-cpp
 Everything the native build must reproduce is specified here or in the machine-readable files under
 `native/parity/`. If a Phase gate and this document disagree, this document wins until it is updated.
 
-## Current snapshot (2026-12-13)
+## Current snapshot (2026-12-14)
 
-The `.NET` `main` baseline remains **`cff3c65` / v0.2.1**. The latest verified checkpoint is **Checkpoint 3H**
-(Chromecast/DLNA/Sonos casting with local playback handoff, E2E Listen Together rooms & Taste Blend mixes via
-`ot_social`, and Podcasts directory/charts/RSS/chapters/downloads/metered-guard/OPML via `ot_podcasts` + `Podcasts`,
-`Social`, and `Cast` desktop UI): Release build succeeded, full CTest **52/52 PASS**, isolated `--test-stream` exit 0,
-binary parity **84/84 PASS**, and three `--perf` runs measured HWND **73.3–86.3 ms**, working set **52.2–52.6 MB**,
-private bytes **46.1–46.9 MB**, and EXE **8.56 MB** (with `podcasts.png`, `social.png`, and Cast modal `home.png`
-visually inspected). All scored runs met the 250 ms / 95 MB / 25 MB limits. This is a verified checkpoint, not a
-claim of full v0.2.1 feature parity or release readiness.
+The `.NET` `main` baseline remains **`cff3c65e62e3469ccb4c16171eebeceef2577a7e` / v0.2.1**. On
+`native-cpp-rewrite`, Checkpoint **3I** and Slice 4 **4A–4D** are implemented, audited, and documented. Release build
+succeeded; full CTest **57/57 PASS**; every registered CTest has a row in `native/parity/test-map.json`; isolated
+`--test-stream` passed; settings/CLI parity passed **84/84**; and all three native `--perf` samples met the
+250 ms / 95 MB / 25 MB budgets. The final audit, screenshots, limits, and side-by-side measurements are recorded at
+the end of this document. Native release packaging is wired into `tools/package.ps1` and the Windows release
+workflow. No GitHub release was published during this work.
 
-`native/docs/GEMINI_HANDOFF_PROMPT.md` is the copy-ready continuation prompt and phase-by-phase work inventory.
-Read it together with this behavioral ledger, `native/parity/cli.json`, `native/parity/test-map.json`, the v0.2.1
-source/tests, and the ShadeTube 0.14.5 architecture reference. Entries below are historical checkpoint notes; where
-an older note says work was pending, later checkpoint entries supersede it. Remaining live limitations are gathered
-in the handoff prompt so they are not confused with those historical snapshots.
+`native/docs/GEMINI_HANDOFF_PROMPT.md` is the copy-ready final-state handoff. Read it with this behavioral ledger,
+`native/parity/cli.json`, `native/parity/test-map.json`, the v0.2.1 source/tests, and the ShadeTube 0.14.5 reference.
+Entries before the final audit section are chronological checkpoint notes; their pending statements describe the
+state at that time.
 
 ## 1. Where user data lives (must not change)
 
@@ -78,8 +76,9 @@ are specified there too, and `parseSetupArgs` is already tested against them.
 
 `native/parity/test-map.json` maps each of the 12 v0.2.1 xUnit tests to its native CTest. Phase labels follow the
 rewrite plan: core/audio/containers/SSRF/history are Phase 1, setup parity is Phase 4, and UI, lyrics, analytics and
-asset rows land with their respective phases. The table is representative; newer slice-specific tests are listed in
-the checkpoint entries below. The current Release tree registers 40 CTest tests.
+asset rows land with their respective phases. The table is representative; native slice tests are listed in the
+checkpoint entries and final audit below. The current Release tree registers 57 CTest tests, and all 57 registered
+names are covered by the map.
 
 | Representative CTest | Ports | Phase |
 |---|---|---|
@@ -1805,3 +1804,111 @@ Path-filtered process shutdown gate: Release build succeeded; focused `setup_pro
 **40/40 PASS**; isolated `--test-stream` exited 0; parity **84/84 PASS**; three `--perf` runs measured HWND
 **90.6–94.6 ms**, working set **48.8–49.3 MB**, private bytes **45.5–46.0 MB**, and EXE **6.16 MB**. All scored runs
 met the 250 ms / 95 MB / 25 MB limits.
+
+## Final audit — Checkpoint 3I and Slice 4A–4D (2026-12-14)
+
+This section records the completed native rewrite scope and supersedes earlier checkpoint notes that describe these
+features, setup integration, updater, package E2E, or release packaging as pending.
+
+### Checkpoint 3I — companion pages, imports, and UI polish
+
+- Added Profile, Artist, and Track Info/Credits routes, reachable from Search, Library, and Now Playing. Track Info
+  combines Spotify, MusicBrainz, Genius, and lyric-provider details when those sources are available.
+- Added the 10-slide Year Review, local playlist export, and Spotify playlist export request; added SmartLists with a
+  nested all/any RuleLists editor and JSON import/export; added ListenBrainz Station Mix controls.
+- Added YouTube Music, Deezer, Apple Music, and TIDAL playlist-link import controls and source-specific parsing.
+- Added Last.fm and ListenBrainz local history imports, including CSV/TSV/TXT/JSON/JSONL and ZIP-contained exports,
+  a ListenBrainz username import request, and per-source history removal controls.
+- Added the Theme Studio contrast readout/warnings, bulk BPM analysis progress state, and the queue's SmartOrder
+  energy arc. `analytics_import_test`, `playlist_link_test`, `rule_lists_test`, and `ui_shell_test` cover the
+  corresponding parsing and UI request/state behavior.
+
+The account and history-dependent pages were captured using an isolated, empty data directory. Profile shows the
+disconnected account state; Artist, Track Info, and Year Review show the no-result/no-history states. Live provider
+responses and import of a user's own service playlist were not exercised in this audit.
+
+### Slice 4A — native Setup Wizard
+
+`OmniTuneSetup.exe` now hosts the themed Win32/Direct2D wizard: install location and Browse, Start Menu/Desktop/
+autostart options, Light/Dark and Reduce Motion preferences, localized labels, install progress, interactive
+uninstall, a separate Remove Data confirmation, keyboard navigation, and Escape cancellation with exit code 1602.
+`setup_cli_test` exercises the wizard screenshots and cancellation. The four stored captures are
+[`setup-install.png`](screenshots/checkpoint-4/setup-install.png),
+[`setup-progress.png`](screenshots/checkpoint-4/setup-progress.png),
+[`setup-uninstall.png`](screenshots/checkpoint-4/setup-uninstall.png), and
+[`setup-uninstall-confirm.png`](screenshots/checkpoint-4/setup-uninstall-confirm.png). They were visually inspected;
+the screenshot temp root uses `C:\Windows\Temp` and contains no profile name.
+
+### Slice 4B — in-app updater
+
+The updater checks GitHub Releases after a delay when `updateCheck` is enabled, records `lastUpdateCheck`, displays
+release notes, persists `skippedVersion`, downloads the win64 ZIP with progress/cancel, verifies the release SHA-256,
+extracts within size/path limits, verifies the setup PE32+ AMD64 image and embedded CompanyName/ProductName/
+ProductVersion, then launches Setup with `/S /LAUNCH /UPDATED`. `updater_test` uses mock GitHub metadata, mock
+streaming, and synthetic packages; it does not contact the public release service. The embedded publisher metadata
+check is a version-resource check; Authenticode signature validation is not implemented, and the release binaries
+remain unsigned.
+
+### Slice 4C — setup package end-to-end
+
+`setup_e2e_test` creates versioned `OTSETUP1` packages with the real native app and test-only setup executable, then
+performs isolated silent install, upgrade, uninstall, and uninstall with data removal. It checks redirected HKCU
+registration, helper self-delete scheduling, preservation/removal of app data, and protection of outside files. Its
+temporary roots and registry subtree are isolated and checked before cleanup. The production `OmniTuneSetup.exe` was
+also packaged separately and its `OTSETUP1` footer, offsets, version metadata, payload SHA-256, required archive
+entries, and release sidecar hashes were parsed and checked in a temporary output directory. No installer was run
+against the user's real profile or `%LOCALAPPDATA%\OmniTune`.
+
+### Slice 4D — parity gate and native packaging cutover
+
+The final local Release gate on this checkout:
+
+- `\.\native\build.bat Release` — passed.
+- `ctest --test-dir native\build\Release --output-on-failure` — **57/57 passed**, 44.04 seconds.
+- `native/parity/test-map.json` and `native/parity/cli.json` — valid JSON; map coverage check found **57/57 registered
+  CTest names** covered by the oracle rows and native slice rows.
+- Isolated `--dump-parity` plus `check_parity.py --fixture native/tests/fixtures/settings-v0.2.1.json` — **84/84 passed**.
+- Isolated `--test-stream` — exit 0; core diagnostics, settings, 7 render endpoints, WASAPI shared/exclusive checks,
+  streamed decode, cache reuse, audio-engine output, seek, and dither checks passed.
+- Three isolated `--perf` samples: HWND **85.1 / 84.1 / 86.9 ms**; working set **50.4 / 50.5 / 50.4 MB**;
+  private bytes **46.3 / 46.2 / 46.2 MB**; EXE **9.30 MB**. All samples are within the 250 ms / 95 MB / 25 MB
+  budgets.
+- `git diff --quiet cff3c65 -- src tests` — passed; `.NET` source and tests are unchanged. `git rev-parse main` is
+  `cff3c65e62e3469ccb4c16171eebeceef2577a7e`.
+
+The three-run side-by-side numbers below use an external PowerShell harness: start each GUI executable, measure until
+`MainWindowHandle` becomes nonzero, wait 1.2 seconds, then sample process working set and private bytes. Each run used
+a unique isolated data directory. Later starts for each app used the same host with warm filesystem cache. These
+process-to-window timings include process-launch overhead and differ from native `--perf`'s internal HWND timer.
+
+| Application | HWND ms (R1 / R2 / R3; median) | Working set MB (R1 / R2 / R3; median) | Private MB (R1 / R2 / R3; median) | EXE MB |
+|---|---:|---:|---:|---:|
+| Native OmniTune | 407.9 / 410.9 / 442.5 (**410.9**) | 66.7 / 66.9 / 66.3 (**66.7**) | 51.0 / 51.3 / 50.6 (**51.0**) | 9.30 |
+| ShadeTube 0.14.5 | 192.1 / 175.8 / 158.9 (**175.8**) | 65.2 / 66.6 / 64.4 (**65.2**) | 41.3 / 42.8 / 40.4 (**41.3**) | 19.30 |
+| .NET 10 OmniTune v0.2.1 | 1236.2 / 1260.9 / 1237.9 (**1237.9**) | 444.7 / 440.1 / 440.2 (**440.2**) | 295.0 / 290.2 / 292.1 (**292.1**) | 89.00 |
+
+The .NET comparison was a self-contained single-file Release publish of the unchanged v0.2.1 source/test tree; its
+version resource is 0.2.1. ShadeTube 0.14.5 was built as an out-of-source Release executable from the local reference
+checkout. These numbers describe this machine and this launch harness.
+
+The native release scripts now package `native/build/Release/src/app/OmniTune.exe` and
+`native/build/Release/src/setup/OmniTuneSetup.exe`. The setup SFX appends the inner verified ZIP, UTF-8 version/size
+metadata, BCrypt-compatible SHA-256, and the 64-byte `OTSETUP1` footer. Its inner payload has the app and the
+unbundled setup helper; license documents are installed under `assets/licenses`. The portable ZIP contains the
+standalone app, the SFX setup at its root (the updater's expected entry), a README, and license files. The workflow
+builds native Release, runs full CTest and the 84-check parity gate, packages both artifacts, and uploads them only
+when triggered for a release tag. `package.ps1` was exercised against a unique temp output directory and its
+portable/SFX archive structures and checksum sidecars passed inspection. The final smoke output was a 10,493,417-byte
+setup and 11,831,713-byte portable ZIP; the embedded 5,916,542-byte payload hash, `OTSETUP1` footer, version/size
+metadata, required inner and outer entries, and both sidecar hashes matched. The GitHub workflow itself has not yet
+been run on a hosted runner, and no release has been uploaded. The workflow requires a new tag whose version matches
+`native/CMakeLists.txt`; it fails on an existing release instead of silently skipping or overwriting its assets.
+
+### Remaining external validation
+
+Automated/mock coverage does not replace these device/service checks: a physical Chromecast, Sonos, or DLNA target;
+a public MQTT broker with separate clients; live public radio stations; a real DAC hotplug/device-transition session;
+an external phone browser on the LAN; public GitHub release lookup/download and update launch; and account-backed
+Spotify, Genius, MusicBrainz, ListenBrainz, YouTube Music, Deezer, Apple Music, and TIDAL flows. The audit used local
+mock data and disconnected/empty account states for these pages. Code signing and Authenticode verification are also
+outside the current implementation.

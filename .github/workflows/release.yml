@@ -17,29 +17,61 @@ jobs:
   release-windows:
     runs-on: windows-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout release source
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Package portable zip, custom setup, and release notes
+      - name: Build and verify native Release
         shell: pwsh
         run: |
-          .\tools\package.ps1
+          $ErrorActionPreference = 'Stop'
+          python -m json.tool native\parity\test-map.json > $null
+          python -m json.tool native\parity\cli.json > $null
+
+          .\native\build.bat Release
+          if ($LASTEXITCODE -ne 0) { throw "Native Release build failed ($LASTEXITCODE)" }
+
+          ctest --test-dir native\build\Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "Native CTest suite failed ($LASTEXITCODE)" }
+
+          $app = (Resolve-Path 'native\build\Release\src\app\OmniTune.exe').Path
+          $auditRoot = Join-Path $env:TEMP ('OmniTuneReleaseAudit-' + [guid]::NewGuid().ToString('N'))
+          $dataRoot = Join-Path $auditRoot 'data'
+          New-Item -ItemType Directory -Force -Path $dataRoot | Out-Null
+          $env:OMNITUNE_DATA_DIR = $dataRoot
+          $dump = Join-Path $auditRoot 'parity-dump.json'
+          & $app --dump-parity $dump
+          if ($LASTEXITCODE -ne 0) { throw "Native parity dump failed ($LASTEXITCODE)" }
+          python native\parity\check_parity.py --dump $dump --fixture native\tests\fixtures\settings-v0.2.1.json
+          if ($LASTEXITCODE -ne 0) { throw "Native settings/CLI parity gate failed ($LASTEXITCODE)" }
+
+      - name: Package native portable ZIP and setup executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cmake = Get-Content native\CMakeLists.txt -Raw
+          if ($cmake -notmatch 'project\(OmniTune\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)') {
+            throw 'Could not read the native OmniTune version from native/CMakeLists.txt.'
+          }
+          $nativeVersion = $Matches[1]
+          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          $tagVersion = $tag.TrimStart('v', 'V')
+          if ($tagVersion -ne $nativeVersion) { throw "Release tag $tag does not match native version $nativeVersion." }
+
+          .\tools\package.ps1 -SkipBuild
+          if ($LASTEXITCODE -ne 0) { throw "Native package generation failed ($LASTEXITCODE)" }
 
       - name: Publish GitHub Release with Patch Notes
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ErrorActionPreference = 'Stop'
+          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
           $ver = $tag.TrimStart('v', 'V')
-          $notes = "dist\RELEASE_NOTES.md"
+          $notes = 'dist\RELEASE_NOTES.md'
           if (-not (Test-Path $notes)) { throw "Generated release notes missing: $notes" }
 
           $assets = @(
@@ -48,12 +80,15 @@ jobs:
             "dist\OmniTune-$ver-win64.zip",
             "dist\OmniTune-$ver-win64.zip.sha256"
           )
+          foreach ($asset in $assets) {
+            if (-not (Test-Path $asset -PathType Leaf)) { throw "Release asset missing: $asset" }
+          }
 
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
-            Write-Host "Release $tag already exists; skipping duplicate upload."
-          } else {
-            gh release create $tag @assets `
-              --title "OmniTune $ver (Windows x64)" `
-              --notes-file $notes
+            throw "Release $tag already exists. Choose a new version tag or explicitly update it with tools/release.ps1 -UpdateExisting."
           }
+          gh release create $tag @assets `
+            --title "OmniTune $ver (Windows x64)" `
+            --notes-file $notes
+          if ($LASTEXITCODE -ne 0) { throw "GitHub Release creation failed ($LASTEXITCODE)" }

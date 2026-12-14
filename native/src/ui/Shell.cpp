@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -15,6 +16,7 @@
 #include <span>
 #include <sstream>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace ot::ui {
@@ -257,7 +259,6 @@ void paintHome(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
             paintCard(r, s, card, titles[static_cast<std::size_t>(i)], subtitles[static_cast<std::size_t>(i)]);
         }
     }
-
     if (isSupportCardVisible(s)) {
         const Rect card = homeSupportCardRect(content, scrollOffset);
         r.fillRect(card, s.theme.bgRaised, 14.0f);
@@ -374,6 +375,105 @@ Rect libraryPlaylistsButtonRect(const Rect& content) {
     return {content.right - 494.0f, content.top + 128.0f, content.right - 342.0f, content.top + 170.0f};
 }
 
+Rect libraryLastfmImportRect(const Rect& content) {
+    return {content.left, content.top + 176.0f, content.left + 150.0f, content.top + 212.0f};
+}
+
+Rect libraryLastfmClearRect(const Rect& content) {
+    return {content.left + 158.0f, content.top + 176.0f, content.left + 290.0f, content.top + 212.0f};
+}
+
+Rect libraryListenBrainzImportRect(const Rect& content) {
+    return {content.left + 298.0f, content.top + 176.0f, content.left + 486.0f, content.top + 212.0f};
+}
+
+Rect libraryListenBrainzClearRect(const Rect& content) {
+    return {content.left + 494.0f, content.top + 176.0f, content.left + 652.0f, content.top + 212.0f};
+}
+
+Rect libraryListenBrainzUsernameRect(const Rect& content) {
+    return {content.left, content.top + 220.0f, content.left + 270.0f, content.top + 256.0f};
+}
+
+Rect libraryListenBrainzUsernameImportRect(const Rect& content) {
+    return {content.left + 278.0f, content.top + 220.0f, content.left + 464.0f, content.top + 256.0f};
+}
+
+Rect libraryYearReviewRect(const Rect& content) {
+    return {content.right - 170.0f, content.top + 176.0f, content.right, content.top + 212.0f};
+}
+
+Rect librarySmartListsRect(const Rect& content) {
+    return {content.right - 170.0f, content.top + 220.0f, content.right, content.top + 256.0f};
+}
+
+Rect libraryAnalyseNowRect(const Rect& content) {
+    return {content.right - 340.0f, content.top + 220.0f, content.right - 180.0f, content.top + 256.0f};
+}
+
+Rect smartListsBackRect(const Rect& content) { return {content.left, content.top + 14.0f, content.left + 126.0f, content.top + 52.0f}; }
+Rect smartListsStationMixRect(const Rect& content) { return {content.right - 160.0f, content.top + 14.0f, content.right, content.top + 52.0f}; }
+Rect smartListsCreateRect(const Rect& content) { return {content.left, content.top + 68.0f, content.left + 270.0f, content.top + 108.0f}; }
+Rect smartListsNameRect(const Rect& content) { return {content.left + 300.0f, content.top + 68.0f, content.left + 545.0f, content.top + 108.0f}; }
+Rect smartListsImportRect(const Rect& content) { return {content.left + 556.0f, content.top + 68.0f, content.left + 652.0f, content.top + 108.0f}; }
+Rect smartListsExportRect(const Rect& content) { return {content.left + 660.0f, content.top + 68.0f, content.left + 756.0f, content.top + 108.0f}; }
+Rect smartListsAddGroupRect(const Rect& content) { return {content.left + 764.0f, content.top + 68.0f, content.left + 862.0f, content.top + 108.0f}; }
+Rect smartListsAddRuleRect(const Rect& content) { return {content.left + 870.0f, content.top + 68.0f, content.right, content.top + 108.0f}; }
+Rect smartListsFieldRect(const Rect& content) { return {content.left + 300.0f, content.top + 122.0f, content.left + 456.0f, content.top + 160.0f}; }
+Rect smartListsOperatorRect(const Rect& content) { return {content.left + 468.0f, content.top + 122.0f, content.left + 624.0f, content.top + 160.0f}; }
+Rect smartListsValueRect(const Rect& content) { return {content.left + 636.0f, content.top + 122.0f, content.right - 164.0f, content.top + 160.0f}; }
+Rect smartListsDeleteRect(const Rect& content) { return {content.right - 154.0f, content.top + 122.0f, content.right, content.top + 160.0f}; }
+Rect stationMixBackRect(const Rect& content) { return {content.left, content.top + 14.0f, content.left + 126.0f, content.top + 52.0f}; }
+Rect stationMixArtistRect(const Rect& content) { return {content.left, content.top + 112.0f, content.left + 380.0f, content.top + 152.0f}; }
+Rect stationMixTagsRect(const Rect& content) { return {content.left + 398.0f, content.top + 112.0f, content.left + 758.0f, content.top + 152.0f}; }
+Rect stationMixDiscoveryRect(const Rect& content) { return {content.left, content.top + 178.0f, content.left + 500.0f, content.top + 202.0f}; }
+Rect stationMixGenerateRect(const Rect& content) { return {content.right - 180.0f, content.top + 164.0f, content.right, content.top + 208.0f}; }
+Rect stationMixQueueRect(const Rect& content) { return {content.right - 180.0f, content.top + 214.0f, content.right, content.top + 258.0f}; }
+
+Rect yearReviewBackRect(const Rect& content) {
+    return {content.left, content.bottom - 52.0f, content.left + 154.0f, content.bottom - 12.0f};
+}
+
+Rect yearReviewPreviousRect(const Rect& content) {
+    return {content.right - 394.0f, content.bottom - 52.0f, content.right - 308.0f, content.bottom - 12.0f};
+}
+
+Rect yearReviewNextRect(const Rect& content) {
+    return {content.right - 298.0f, content.bottom - 52.0f, content.right - 212.0f, content.bottom - 12.0f};
+}
+
+Rect yearReviewLocalExportRect(const Rect& content) {
+    return {content.right - 198.0f, content.bottom - 52.0f, content.right - 104.0f, content.bottom - 12.0f};
+}
+
+Rect yearReviewSpotifyExportRect(const Rect& content) {
+    return {content.right - 92.0f, content.bottom - 52.0f, content.right, content.bottom - 12.0f};
+}
+
+Rect artistBackRect(const Rect& content) {
+    return {content.left, content.top + 20.0f, content.left + 142.0f, content.top + 58.0f};
+}
+
+Rect artistQueueTopTracksRect(const Rect& content) {
+    return {content.right - 190.0f, content.top + 20.0f, content.right, content.top + 58.0f};
+}
+
+Rect artistSimilarRect(const Rect& content, std::size_t index) {
+    const float gap = 8.0f;
+    const float mid = content.left + (content.width() - 18.0f) * 0.52f;
+    const Rect releases{mid + 18.0f, content.top + 260.0f, content.right, content.bottom - 108.0f};
+    const std::size_t count = 4;
+    const float itemWidth = (releases.width() - 32.0f - gap * static_cast<float>(count - 1)) /
+                            static_cast<float>(count);
+    const float left = releases.left + 16.0f + static_cast<float>(index) * (itemWidth + gap);
+    return {left, releases.bottom - 30.0f, left + itemWidth, releases.bottom - 8.0f};
+}
+
+Rect profilePlaylistRect(const Rect& content, std::size_t index) {
+    const float top = content.top + 244.0f + static_cast<float>(index) * 64.0f;
+    return {content.left, top, content.right, top + 56.0f};
+}
+
 Rect libraryTrackRect(const Rect& content, int itemIndex, float scrollOffset, LibraryViewMode viewMode) {
     if (viewMode == LibraryViewMode::Grid) {
         constexpr int columns = 3;
@@ -383,10 +483,10 @@ Rect libraryTrackRect(const Rect& content, int itemIndex, float scrollOffset, Li
         const int row = itemIndex / columns;
         const int column = itemIndex % columns;
         const float left = content.left + column * (tileWidth + gap);
-        const float top = content.top + 190.0f + row * (rowHeight + gap) - scrollOffset;
+        const float top = content.top + 274.0f + row * (rowHeight + gap) - scrollOffset;
         return {left, top, left + tileWidth, top + rowHeight};
     }
-    const float top = content.top + 190.0f + static_cast<float>(itemIndex) * 62.0f - scrollOffset;
+    const float top = content.top + 274.0f + static_cast<float>(itemIndex) * 62.0f - scrollOffset;
     return {content.left, top, content.right, top + 54.0f};
 }
 
@@ -466,11 +566,19 @@ Rect playlistsBackRect(const Rect& content) {
 }
 
 Rect playlistCreateRect(const Rect& content) {
-    return {content.right - 166.0f, content.top + 80.0f, content.right - 14.0f, content.top + 120.0f};
+    return {content.right - 166.0f, content.top + 128.0f, content.right - 14.0f, content.top + 168.0f};
+}
+
+Rect playlistImportUrlRect(const Rect& content) {
+    return {content.left, content.top + 128.0f, content.right - 368.0f, content.top + 168.0f};
+}
+
+Rect playlistImportLinkRect(const Rect& content) {
+    return {content.right - 356.0f, content.top + 128.0f, content.right - 178.0f, content.top + 168.0f};
 }
 
 Rect playlistListRowRect(const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
-    const float top = content.top + 136.0f + static_cast<float>(rowIndex) * 74.0f - scrollOffset;
+    const float top = content.top + 182.0f + static_cast<float>(rowIndex) * 74.0f - scrollOffset;
     return {content.left, top, content.right, top + 66.0f};
 }
 
@@ -686,6 +794,23 @@ float settingsRemoteFooterTop(const ShellState& state) {
            (state.remotePairedDevices.empty() ? 4.0f : static_cast<float>(state.remotePairedDevices.size()) * 78.0f + 8.0f);
 }
 
+float settingsUpdateTop(const ShellState& state) { return settingsRemoteFooterTop(state) + 46.0f; }
+
+Rect settingsUpdateToggleRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const float top = content.top + settingsUpdateTop(state) + 30.0f - scrollOffset;
+    return {content.right - 184.0f, top + 16.0f, content.right - 24.0f, top + 58.0f};
+}
+
+Rect settingsUpdateActionRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const float top = content.top + settingsUpdateTop(state) + 30.0f - scrollOffset;
+    return {content.right - 184.0f, top + 70.0f, content.right - 24.0f, top + 112.0f};
+}
+
+Rect settingsUpdateSkipRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const float top = content.top + settingsUpdateTop(state) + 30.0f - scrollOffset;
+    return {content.right - 184.0f, top + 122.0f, content.right - 24.0f, top + 164.0f};
+}
+
 Rect settingsRemoteShowQrButtonRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
     const float top = content.top + settingsRemotePairingTop(state) - scrollOffset;
     return {content.right - 260.0f, top + 20.0f, content.right - 134.0f, top + 66.0f};
@@ -739,7 +864,7 @@ std::string nextLyricsSourcesPreset(std::string_view current) {
 }
 
 float settingsContentHeight(const ShellState& state) {
-    return settingsRemoteFooterTop(state) + 42.0f;
+    return settingsUpdateTop(state) + 236.0f;
 }
 
 bool anyProxyInputFocused(const ShellState& state) {
@@ -778,6 +903,10 @@ Rect settingsSpotifySwitchButtonRect(const Rect& content) {
 
 Rect settingsMiniPlayerButtonRect(const Rect& content) {
     return {content.right - 814.0f, content.top + 26.0f, content.right - 664.0f, content.top + 72.0f};
+}
+
+Rect settingsProfileButtonRect(const Rect& content) {
+    return {content.right - 150.0f, content.top + 84.0f, content.right, content.top + 124.0f};
 }
 
 Rect miniPlayerPlayRect() { return {264.0f, 7.0f, 302.0f, 49.0f}; }
@@ -1109,6 +1238,32 @@ std::vector<CommandPaletteEntry> commandPaletteOptions(const ShellState& state) 
     {
         CommandPaletteEntry entry;
         entry.kind = CommandPaletteEntryKind::Route;
+        entry.route = Route::Profile;
+        entry.title = L"Open My Profile";
+        entry.detail = L"View your Spotify profile";
+        if (query.empty()) addMatch(0, std::move(entry));
+        else {
+            const int score = fuzzyMatchScore(query, entry.title + L" " + entry.detail);
+            if (score >= 0) addMatch(score, std::move(entry));
+        }
+    }
+    for (const auto [route, title, detail] : {
+             std::tuple{Route::SmartLists, L"Open Smart Lists", L"Build dynamic playlists and rule groups"},
+             std::tuple{Route::StationMix, L"Open StationMix", L"Create a ListenBrainz radio station"}}) {
+        CommandPaletteEntry entry;
+        entry.kind = CommandPaletteEntryKind::Route;
+        entry.route = route;
+        entry.title = title;
+        entry.detail = detail;
+        if (query.empty()) addMatch(0, std::move(entry));
+        else {
+            const int score = fuzzyMatchScore(query, entry.title + L" " + entry.detail);
+            if (score >= 0) addMatch(score, std::move(entry));
+        }
+    }
+    {
+        CommandPaletteEntry entry;
+        entry.kind = CommandPaletteEntryKind::Route;
         entry.route = Route::LikedSongs;
         entry.title = L"Open Liked Songs";
         entry.detail = L"Saved local tracks";
@@ -1179,6 +1334,8 @@ void choosePaletteEntry(ShellState& state, const CommandPaletteEntry& entry) {
     } else {
         state.route = entry.route;
         state.searchFocused = entry.route == Route::Search;
+        if (entry.route == Route::Profile && state.profileName.empty() && !state.profileLoading)
+            state.requestLoadProfile = true;
         if (entry.route == Route::Search) {
             state.query = state.commandPaletteQuery;
             state.scrolls[static_cast<std::size_t>(ScrollSurface::Search)] = {};
@@ -1253,6 +1410,18 @@ Rect nowPlayingLikeRect(const Rect& content) {
 
 Rect nowPlayingQueueRect(const Rect& content) {
     return {content.left + 344.0f, content.top + 176.0f, content.left + 462.0f, content.top + 224.0f};
+}
+
+Rect nowPlayingCreditsRect(const Rect& content) {
+    return {content.left + 474.0f, content.top + 176.0f, content.left + 634.0f, content.top + 224.0f};
+}
+
+Rect nowPlayingArtistRect(const Rect& content) {
+    return {content.left + 16.0f, content.top + 136.0f, content.right - 178.0f, content.top + 156.0f};
+}
+
+Rect trackInfoBackRect(const Rect& content) {
+    return {content.left, content.top + 18.0f, content.left + 138.0f, content.top + 56.0f};
 }
 
 Rect nowPlayingCoverRect(const Rect& content) {
@@ -1970,6 +2139,7 @@ enum class FocusTargetKind {
     LikedTrack,
     PlaylistNameInput,
     PlaylistDescriptionInput,
+    PlaylistImportInput,
     PlaylistRow,
     PlaylistTrackRow,
     DownloadAction,
@@ -1987,7 +2157,11 @@ enum class FocusTargetKind {
     LyricsLine,
     PodcastQueryInput,
     JamInviteInput,
-    BlendInviteInput
+    BlendInviteInput,
+    SmartListNameInput,
+    SmartListValueInput,
+    StationArtistInput,
+    StationTagsInput
 };
 
 struct FocusTarget {
@@ -2081,7 +2255,7 @@ std::vector<LibraryGroupSummary> buildLibraryGroups(const ShellState& state, boo
         pushTrack(byAlbum ? t.album : t.artist, byAlbum ? t.artist : t.album, t.coverSource);
     }
     for (const auto& h : state.libraryHistory) {
-        pushTrack(byAlbum ? h.album : h.track, byAlbum ? h.artist : h.album, h.coverSource);
+        pushTrack(byAlbum ? h.album : h.artist, byAlbum ? h.artist : h.album, h.coverSource);
     }
     std::stable_sort(groups.begin(), groups.end(), [](const auto& a, const auto& b) {
         return std::lexicographical_compare(a.name.begin(), a.name.end(), b.name.begin(), b.name.end(),
@@ -2109,7 +2283,7 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             break;
         }
         case ScrollSurface::Library: {
-            metrics.viewport = {content.left, content.top + 190.0f, content.right, content.bottom};
+            metrics.viewport = {content.left, content.top + 274.0f, content.right, content.bottom};
             int count = static_cast<int>(state.libraryHistory.size());
             if (state.libraryTab == LibraryTab::Tracks) {
                 count = static_cast<int>(buildLibraryTracks(state).size());
@@ -2136,7 +2310,7 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             metrics.itemCount = static_cast<int>(visibleLikedTrackIndices(state).size());
             break;
         case ScrollSurface::Playlists:
-            metrics.viewport = {content.left, content.top + 136.0f, content.right, content.bottom};
+            metrics.viewport = {content.left, content.top + 182.0f, content.right, content.bottom};
             metrics.rowHeight = 66.0f;
             metrics.rowGap = 8.0f;
             metrics.itemCount = state.selectedPlaylistId.empty() ? static_cast<int>(state.localPlaylists.size()) : 0;
@@ -2247,6 +2421,12 @@ ScrollSurface scrollSurfaceForRoute(const ShellState& state, Route route) {
         case Route::Home: return ScrollSurface::Home;
         case Route::Search: return ScrollSurface::Search;
         case Route::Library: return ScrollSurface::Library;
+        case Route::YearReview: return ScrollSurface::Count;
+        case Route::Artist: return ScrollSurface::Count;
+        case Route::TrackInfo: return ScrollSurface::Count;
+        case Route::SmartLists: return ScrollSurface::Count;
+        case Route::StationMix: return ScrollSurface::Count;
+        case Route::Profile: return ScrollSurface::Count;
         case Route::LikedSongs: return ScrollSurface::LikedSongs;
         case Route::Playlists:
             return state.selectedPlaylistId.empty() ? ScrollSurface::Playlists : ScrollSurface::PlaylistTracks;
@@ -2327,6 +2507,15 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             targets.push_back({libraryViewButtonRect(content), FocusTargetKind::Button});
             targets.push_back({librarySortButtonRect(content), FocusTargetKind::Button});
             targets.push_back({libraryLikedButtonRect(content), FocusTargetKind::Button});
+            targets.push_back({libraryLastfmImportRect(content), FocusTargetKind::Button});
+            targets.push_back({libraryLastfmClearRect(content), FocusTargetKind::Button});
+            targets.push_back({libraryListenBrainzImportRect(content), FocusTargetKind::Button});
+            targets.push_back({libraryListenBrainzClearRect(content), FocusTargetKind::Button});
+            targets.push_back({libraryListenBrainzUsernameRect(content), FocusTargetKind::Button});
+            targets.push_back({libraryListenBrainzUsernameImportRect(content), FocusTargetKind::Button});
+            targets.push_back({libraryYearReviewRect(content), FocusTargetKind::Button});
+            targets.push_back({librarySmartListsRect(content), FocusTargetKind::Button});
+            targets.push_back({libraryAnalyseNowRect(content), FocusTargetKind::Button});
             int itemCount = static_cast<int>(state.libraryHistory.size());
             if (state.libraryTab == LibraryTab::Tracks) {
                 itemCount = static_cast<int>(buildLibraryTracks(state).size());
@@ -2344,6 +2533,47 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             targets.push_back({libraryPlaylistsButtonRect(content), FocusTargetKind::Button});
             break;
         }
+        case Route::YearReview:
+            targets.push_back({yearReviewBackRect(content), FocusTargetKind::Button});
+            targets.push_back({yearReviewPreviousRect(content), FocusTargetKind::Button});
+            targets.push_back({yearReviewNextRect(content), FocusTargetKind::Button});
+            targets.push_back({yearReviewLocalExportRect(content), FocusTargetKind::Button});
+            targets.push_back({yearReviewSpotifyExportRect(content), FocusTargetKind::Button});
+            break;
+        case Route::Artist:
+            targets.push_back({artistBackRect(content), FocusTargetKind::Button});
+            targets.push_back({artistQueueTopTracksRect(content), FocusTargetKind::Button});
+            for (std::size_t index = 0; index < state.artistSimilar.size() && index < 4; ++index)
+                targets.push_back({artistSimilarRect(content, index), FocusTargetKind::Button});
+            break;
+        case Route::Profile:
+            for (std::size_t i = 0; i < state.profilePlaylists.size() && i < 6; ++i)
+                targets.push_back({profilePlaylistRect(content, i), FocusTargetKind::Button});
+            break;
+        case Route::TrackInfo:
+            targets.push_back({trackInfoBackRect(content), FocusTargetKind::Button});
+            break;
+        case Route::SmartLists:
+            targets.push_back({smartListsBackRect(content), FocusTargetKind::Button});
+            targets.push_back({smartListsStationMixRect(content), FocusTargetKind::Button});
+            targets.push_back({smartListsCreateRect(content), FocusTargetKind::Button});
+            targets.push_back({smartListsNameRect(content), FocusTargetKind::SmartListNameInput});
+            targets.push_back({smartListsImportRect(content), FocusTargetKind::Button});
+            targets.push_back({smartListsExportRect(content), FocusTargetKind::Button});
+            targets.push_back({smartListsAddGroupRect(content), FocusTargetKind::Button});
+            targets.push_back({smartListsAddRuleRect(content), FocusTargetKind::Button});
+            targets.push_back({smartListsFieldRect(content), FocusTargetKind::Button});
+            targets.push_back({smartListsOperatorRect(content), FocusTargetKind::Button});
+            targets.push_back({smartListsValueRect(content), FocusTargetKind::SmartListValueInput});
+            targets.push_back({smartListsDeleteRect(content), FocusTargetKind::Button});
+            break;
+        case Route::StationMix:
+            targets.push_back({stationMixBackRect(content), FocusTargetKind::Button});
+            targets.push_back({stationMixArtistRect(content), FocusTargetKind::StationArtistInput});
+            targets.push_back({stationMixTagsRect(content), FocusTargetKind::StationTagsInput});
+            targets.push_back({stationMixGenerateRect(content), FocusTargetKind::Button});
+            targets.push_back({stationMixQueueRect(content), FocusTargetKind::Button});
+            break;
         case Route::LikedSongs: {
             targets.push_back({likedSongsBackRect(content), FocusTargetKind::Button});
             const auto vis = visibleLikedTrackIndices(state);
@@ -2358,6 +2588,8 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
         case Route::Playlists:
             targets.push_back({playlistsBackRect(content), FocusTargetKind::Button});
             if (state.selectedPlaylistId.empty()) {
+                targets.push_back({playlistImportUrlRect(content), FocusTargetKind::PlaylistImportInput});
+                targets.push_back({playlistImportLinkRect(content), FocusTargetKind::Button});
                 targets.push_back({playlistCreateRect(content), FocusTargetKind::Button});
                 for (std::size_t rowIndex = 0; rowIndex < state.localPlaylists.size(); ++rowIndex)
                     targets.push_back({playlistListRowRect(
@@ -2470,13 +2702,20 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
                 targets.push_back({settingsRemoteDeviceRevokeRect(content, state, idx, scrollOffset),
                                    FocusTargetKind::Button, 0, true});
             }
+            targets.push_back({settingsUpdateToggleRect(content, state, scrollOffset), FocusTargetKind::Button, 0, true});
+            targets.push_back({settingsUpdateActionRect(content, state, scrollOffset), FocusTargetKind::Button, 0, true});
+            if (state.updateAvailable)
+                targets.push_back({settingsUpdateSkipRect(content, state, scrollOffset), FocusTargetKind::Button, 0, true});
             break;
         }
         case Route::NowPlaying:
             if (state.playbackActive) {
+                if (!state.nowPlayingArtist.empty())
+                    targets.push_back({nowPlayingArtistRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingToggleRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingStopRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingLikeRect(content), FocusTargetKind::Button});
+                targets.push_back({nowPlayingCreditsRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingVideoToggleRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingVideoWindowRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingVideoPickerRect(content), FocusTargetKind::Button});
@@ -2631,9 +2870,14 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
         state.autoEqSearchFocused = false;
         state.playlistNameFocused = false;
         state.playlistDescriptionFocused = false;
+        state.listenBrainzUsernameFocused = false;
         state.podcastQueryFocused = false;
         state.jamInviteFocused = false;
         state.blendInviteFocused = false;
+        state.smartListNameFocused = false;
+        state.smartListValueFocused = false;
+        state.stationMixArtistFocused = false;
+        state.stationMixTagsFocused = false;
         clearProxyInputFocus(state, true);
         return;
     }
@@ -2647,9 +2891,15 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
     state.autoEqSearchFocused = kind == FocusTargetKind::AutoEqSearchInput || kind == FocusTargetKind::AutoEqResult;
     state.playlistNameFocused = kind == FocusTargetKind::PlaylistNameInput;
     state.playlistDescriptionFocused = kind == FocusTargetKind::PlaylistDescriptionInput;
+    state.playlistImportUrlFocused = kind == FocusTargetKind::PlaylistImportInput;
+    state.listenBrainzUsernameFocused = false;
     state.podcastQueryFocused = kind == FocusTargetKind::PodcastQueryInput;
     state.jamInviteFocused = kind == FocusTargetKind::JamInviteInput;
     state.blendInviteFocused = kind == FocusTargetKind::BlendInviteInput;
+    state.smartListNameFocused = kind == FocusTargetKind::SmartListNameInput;
+    state.smartListValueFocused = kind == FocusTargetKind::SmartListValueInput;
+    state.stationMixArtistFocused = kind == FocusTargetKind::StationArtistInput;
+    state.stationMixTagsFocused = kind == FocusTargetKind::StationTagsInput;
     const bool isProxyInput = kind == FocusTargetKind::ProxyHostInput || kind == FocusTargetKind::ProxyPortInput ||
                               kind == FocusTargetKind::ProxyUserInput || kind == FocusTargetKind::ProxyPasswordInput;
     if (!isProxyInput) {
@@ -2770,14 +3020,12 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     r.drawText(s.nowPlayingTitle.empty() ? L"Unknown track" : s.nowPlayingTitle,
                {content.left + 16.0f, content.top + 96.0f, content.right - 178.0f, content.top + 132.0f},
                20.0f, s.theme.fgPrimary, TextAlign::Left, true);
-    std::wstring artistLine = s.nowPlayingArtist;
-    if (!s.nowPlayingAlbum.empty()) {
-        if (!artistLine.empty()) artistLine += L"  |  ";
-        artistLine += s.nowPlayingAlbum;
-    }
-    if (!artistLine.empty())
-        r.drawText(artistLine, {content.left + 16.0f, content.top + 136.0f, content.right - 178.0f, content.top + 158.0f},
-                   13.0f, s.theme.fgSecondary);
+    if (!s.nowPlayingArtist.empty())
+        r.drawText(s.nowPlayingArtist, nowPlayingArtistRect(content), 13.0f, s.theme.accent);
+    if (!s.nowPlayingAlbum.empty())
+        r.drawText(s.nowPlayingAlbum,
+                   {content.left + 16.0f, content.top + 156.0f, content.right - 178.0f, content.top + 174.0f},
+                   11.0f, s.theme.fgTertiary);
     paintCoverArt(r, s, nowPlayingCoverRect(content), s.nowPlayingCoverSource, 12.0f);
 
     const Rect toggle = nowPlayingToggleRect(content);
@@ -2797,6 +3045,11 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     r.drawText(L"Queue \u00B7 " + std::to_wstring(s.queueRows.size()),
                {queueBtn.left + 4.0f, queueBtn.top + 14.0f, queueBtn.right - 4.0f, queueBtn.bottom - 8.0f}, 12.5f,
                s.queueDrawerOpen ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
+
+    const Rect creditsBtn = nowPlayingCreditsRect(content);
+    r.fillRect(creditsBtn, s.theme.bgRaised, 8.0f);
+    r.strokeRect(creditsBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintButtonLabel(r, L"Credits & facts", creditsBtn, 11.5f, s.theme.fgSecondary, true);
 
     const Rect seek = nowPlayingSeekRect(content);
     paintWaveSeekBar(r, s, seek, false);
@@ -3326,9 +3579,50 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
                {liked.left + 4.0f, liked.top + 10.0f, liked.right - 4.0f, liked.bottom - 7.0f}, 11.5f,
                s.theme.fgSecondary, TextAlign::Center, true);
 
+    const auto paintAnalyticsButton = [&](const Rect& bounds, const std::wstring& label, bool enabled = true) {
+        r.fillRect(bounds, s.theme.bgRaised, 8.0f);
+        r.strokeRect(bounds, enabled ? s.theme.hairlineDefault : s.theme.hairlineSubtle, 1.0f, 8.0f);
+        paintButtonLabel(r, label, bounds, 10.5f, enabled ? s.theme.fgSecondary : s.theme.fgTertiary, enabled);
+    };
+    paintAnalyticsButton(libraryLastfmImportRect(content), L"Import Last.fm files");
+    paintAnalyticsButton(libraryLastfmClearRect(content), L"Clear Last.fm \u00B7 " +
+                         std::to_wstring(s.lastfmImportedCount), s.lastfmImportedCount > 0);
+    paintAnalyticsButton(libraryListenBrainzImportRect(content), L"Import ListenBrainz files");
+    paintAnalyticsButton(libraryListenBrainzClearRect(content), L"Clear ListenBrainz \u00B7 " +
+                         std::to_wstring(s.listenBrainzImportedCount), s.listenBrainzImportedCount > 0);
+    paintAnalyticsButton(libraryYearReviewRect(content), L"Open Year Review");
+    paintAnalyticsButton(librarySmartListsRect(content), L"Smart Lists & rules");
+    paintAnalyticsButton(libraryAnalyseNowRect(content),
+                         s.analyseNowBusy ? L"Analyse " + std::to_wstring(s.analyseNowCompleted) + L"/" +
+                                                std::to_wstring(s.analyseNowTotal)
+                                          : L"Analyse Now: local BPM",
+                         !s.analyseNowBusy && !s.libraryHistory.empty());
+    if (!s.analyseNowStatus.empty()) {
+        r.drawText(s.analyseNowStatus,
+                   {content.right - 340.0f, content.top + 258.0f, content.right, content.top + 278.0f},
+                   9.5f, s.theme.fgTertiary, TextAlign::Right);
+    }
+
+    const Rect username = libraryListenBrainzUsernameRect(content);
+    r.fillRect(username, s.theme.bgRaised, 8.0f);
+    r.strokeRect(username, s.listenBrainzUsernameFocused ? s.theme.accent : s.theme.hairlineDefault,
+                 s.listenBrainzUsernameFocused ? 1.5f : 1.0f, 8.0f);
+    const bool usernamePlaceholder = s.listenBrainzUsername.empty() && !s.listenBrainzUsernameFocused;
+    r.drawText(usernamePlaceholder ? L"ListenBrainz username" : s.listenBrainzUsername,
+               {username.left + 12.0f, username.top + 7.0f, username.right - 10.0f, username.bottom - 5.0f},
+               11.0f, usernamePlaceholder ? s.theme.fgTertiary : s.theme.fgPrimary);
+    paintAnalyticsButton(libraryListenBrainzUsernameImportRect(content),
+                         s.analyticsImportBusy ? L"Importing\u2026" : L"Import recent listens",
+                         !s.analyticsImportBusy);
+    if (!s.analyticsImportStatus.empty()) {
+        r.drawText(s.analyticsImportStatus,
+                   {content.left + 478.0f, content.top + 220.0f, content.right - 180.0f, content.top + 256.0f},
+                   10.5f, s.theme.fgTertiary, TextAlign::Left, false);
+    }
+
     const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Library);
     if (metrics.itemCount <= 0) {
-        const Rect empty{content.left, content.top + 190.0f, content.right, content.top + 316.0f};
+        const Rect empty{content.left, content.top + 274.0f, content.right, content.top + 400.0f};
         r.fillRect(empty, s.theme.bgRaised, 12.0f);
         r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
         r.drawText(L"No listening history yet", {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f,
@@ -3470,6 +3764,455 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
     }
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::Library);
+}
+
+void paintYearReview(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"Your Year in Music", {content.left, content.top + 20.0f, content.right, content.top + 58.0f},
+               28.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(s.yearReviewYear > 0 ? std::to_wstring(s.yearReviewYear) + L" · a look back at your listening"
+                                    : L"A look back at your listening",
+               {content.left, content.top + 62.0f, content.right, content.top + 86.0f}, 12.5f,
+               s.theme.fgSecondary);
+
+    const Rect card{content.left, content.top + 106.0f, content.right, content.bottom - 82.0f};
+    r.fillRect(card, s.theme.bgRaised, 18.0f);
+    r.strokeRect(card, s.theme.hairlineSubtle, 1.0f, 18.0f);
+    if (s.yearReviewSlides.empty()) {
+        r.drawText(L"No listening history for a Year Review yet.",
+                   {card.left + 32.0f, card.top + 78.0f, card.right - 32.0f, card.top + 118.0f},
+                   24.0f, s.theme.fgPrimary, TextAlign::Center, true);
+        r.drawText(L"Play music or import a Last.fm / ListenBrainz history file from Library.",
+                   {card.left + 32.0f, card.top + 130.0f, card.right - 32.0f, card.top + 160.0f},
+                   13.0f, s.theme.fgSecondary, TextAlign::Center);
+    } else {
+        const std::size_t index = static_cast<std::size_t>(std::clamp(
+            s.yearReviewSlide, 0, static_cast<int>(s.yearReviewSlides.size()) - 1));
+        const auto& slide = s.yearReviewSlides[index];
+        const uint64_t elapsed = s.animationTimeMs >= s.yearReviewSlideStartedAtMs
+                                     ? s.animationTimeMs - s.yearReviewSlideStartedAtMs : 0;
+        const float fade = (s.reduceMotion || s.yearReviewSlideStartedAtMs == 0)
+                               ? 1.0f
+                               : std::clamp(static_cast<float>(elapsed) / 300.0f, 0.0f, 1.0f);
+        const float inset = 36.0f;
+        const Rect cover{card.left + inset, card.top + inset, card.left + 232.0f, card.bottom - inset};
+        r.fillRect(cover, s.theme.accent.withAlpha(0.22f), 14.0f);
+        r.strokeRect(cover, s.theme.accent.withAlpha(0.48f), 1.0f, 14.0f);
+        r.drawText(L"OT", {cover.left + 8.0f, cover.top + 20.0f, cover.right - 8.0f, cover.top + 82.0f},
+                   50.0f, s.theme.accent.withAlpha(fade), TextAlign::Center, true, false,
+                   ot::gfx::TextFont::Monospace);
+        r.drawText(std::to_wstring(index + 1) + L" / " + std::to_wstring(s.yearReviewSlides.size()),
+                   {cover.left + 8.0f, cover.bottom - 48.0f, cover.right - 8.0f, cover.bottom - 20.0f},
+                   11.0f, s.theme.fgSecondary, TextAlign::Center, true, false,
+                   ot::gfx::TextFont::Monospace);
+        const float textLeft = cover.right + 48.0f;
+        const float textRight = card.right - inset;
+        r.drawText(slide.eyebrow, {textLeft, card.top + 72.0f, textRight, card.top + 98.0f},
+                   12.0f, s.theme.accent.withAlpha(fade), TextAlign::Left, true, false,
+                   ot::gfx::TextFont::Monospace);
+        r.drawText(slide.headline, {textLeft, card.top + 112.0f, textRight, card.top + 236.0f},
+                   36.0f, s.theme.fgPrimary.withAlpha(fade), TextAlign::Left, true);
+        r.drawText(slide.detail, {textLeft, card.top + 246.0f, textRight, card.top + 312.0f},
+                   16.0f, s.theme.fgSecondary.withAlpha(fade));
+        const float dotGap = 14.0f;
+        const float dotStart = (card.left + card.right - static_cast<float>(s.yearReviewSlides.size() - 1) * dotGap) * 0.5f;
+        for (std::size_t i = 0; i < s.yearReviewSlides.size(); ++i) {
+            const float x = dotStart + static_cast<float>(i) * dotGap;
+            r.fillRect({x, card.bottom - 24.0f, x + 6.0f, card.bottom - 18.0f},
+                       i == index ? s.theme.accent : s.theme.fgTertiary.withAlpha(0.42f), 3.0f);
+        }
+    }
+
+    const auto paintButton = [&](const Rect& bounds, std::wstring_view text, bool primary = false) {
+        r.fillRect(bounds, primary ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
+        r.strokeRect(bounds, primary ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, text, bounds, 11.0f, primary ? s.theme.fgPrimary : s.theme.fgSecondary, primary);
+    };
+    paintButton(yearReviewBackRect(content), L"Back to Library");
+    paintButton(yearReviewPreviousRect(content), L"Previous");
+    paintButton(yearReviewNextRect(content), L"Next", true);
+    paintButton(yearReviewLocalExportRect(content), L"Save local list");
+    paintButton(yearReviewSpotifyExportRect(content), s.yearReviewExportBusy ? L"Saving…" : L"Spotify");
+    if (!s.yearReviewStatus.empty()) {
+        r.drawText(s.yearReviewStatus,
+                   {content.left + 168.0f, content.bottom - 44.0f, content.right - 410.0f, content.bottom - 18.0f},
+                   10.5f, s.theme.fgTertiary);
+    }
+}
+
+void paintArtistPage(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    paintButtonLabel(r, L"Back", artistBackRect(content), 12.0f, s.theme.fgSecondary, true);
+    r.strokeRect(artistBackRect(content), s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.fillRect(artistQueueTopTracksRect(content), s.theme.accent.withAlpha(0.16f), 8.0f);
+    r.strokeRect(artistQueueTopTracksRect(content), s.theme.accent, 1.0f, 8.0f);
+    paintButtonLabel(r, L"Queue top tracks", artistQueueTopTracksRect(content), 11.5f,
+                     s.theme.fgPrimary, true);
+
+    const Rect hero{content.left, content.top + 72.0f, content.right, content.top + 222.0f};
+    r.fillRect(hero, s.theme.bgRaised, 16.0f);
+    if (!s.artistImage.empty()) r.drawCachedCover(s.artistImage, hero, 0.24f, 16.0f);
+    r.fillRect(hero, s.theme.bgRaised.withAlpha(0.70f), 16.0f);
+    r.drawText(s.artistName.empty() ? L"Artist" : s.artistName,
+               {hero.left + 24.0f, hero.top + 28.0f, hero.right - 24.0f, hero.top + 82.0f}, 34.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    std::wstring facts = s.artistCountry.empty() ? L"Artist" : s.artistCountry;
+    if (s.artistMonthlyListeners > 0)
+        facts += L"  •  " + std::to_wstring(s.artistMonthlyListeners) + L" monthly listeners";
+    r.drawText(facts, {hero.left + 26.0f, hero.top + 91.0f, hero.right - 24.0f, hero.top + 115.0f},
+               12.0f, s.theme.fgSecondary);
+
+    if (s.artistLoading || !s.artistStatus.empty())
+        r.drawText(s.artistStatus, {content.left, content.top + 230.0f, content.right, content.top + 254.0f},
+                   11.5f, s.theme.fgTertiary);
+    if (s.artistLoading) return;
+    if (s.artistId.empty()) {
+        r.drawText(L"Choose an artist from Search to see top songs, releases, biography and similar artists.",
+                   {content.left + 12.0f, content.top + 236.0f, content.right - 12.0f, content.top + 270.0f},
+                   12.5f, s.theme.fgSecondary, TextAlign::Center);
+        return;
+    }
+
+    const float columnGap = 18.0f;
+    const float mid = content.left + (content.width() - columnGap) * 0.52f;
+    const Rect tracks{content.left, content.top + 260.0f, mid, content.bottom - 108.0f};
+    const Rect releases{mid + columnGap, content.top + 260.0f, content.right, content.bottom - 108.0f};
+    r.fillRect(tracks, s.theme.bgRaised, 12.0f);
+    r.fillRect(releases, s.theme.bgRaised, 12.0f);
+    r.drawText(L"TOP SONGS", {tracks.left + 16.0f, tracks.top + 14.0f, tracks.right - 16.0f, tracks.top + 36.0f},
+               11.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    r.drawText(L"ABOUT & RELEASES", {releases.left + 16.0f, releases.top + 14.0f,
+                                    releases.right - 16.0f, releases.top + 36.0f},
+               11.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    const std::size_t trackCount = (std::min<std::size_t>)(s.artistTopTracks.size(), 7);
+    for (std::size_t i = 0; i < trackCount; ++i) {
+        const float y = tracks.top + 48.0f + static_cast<float>(i) * 35.0f;
+        r.drawText(std::to_wstring(i + 1), {tracks.left + 14.0f, y, tracks.left + 39.0f, y + 24.0f},
+                   11.0f, s.theme.fgTertiary, TextAlign::Center);
+        r.drawText(s.artistTopTracks[i].title, {tracks.left + 46.0f, y, tracks.right - 16.0f, y + 24.0f},
+                   12.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    }
+    r.drawText(s.artistBio.empty() ? L"Artist biography is not available from this catalog." : s.artistBio,
+               {releases.left + 16.0f, releases.top + 48.0f, releases.right - 16.0f, releases.top + 122.0f},
+               11.0f, s.theme.fgSecondary, TextAlign::Left, false, true);
+    float releaseY = releases.top + 132.0f;
+    const auto paintReleases = [&](const std::vector<ArtistReleaseUiState>& list, std::wstring_view label) {
+        if (list.empty()) return;
+        r.drawText(label, {releases.left + 16.0f, releaseY, releases.right - 16.0f, releaseY + 20.0f},
+                   10.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        releaseY += 22.0f;
+        for (std::size_t i = 0; i < list.size() && i < 3; ++i) {
+            const std::wstring text = list[i].title + (list[i].year.empty() ? L"" : L"  •  " + list[i].year);
+            r.drawText(text, {releases.left + 16.0f, releaseY, releases.right - 16.0f, releaseY + 20.0f},
+                       10.5f, s.theme.fgPrimary, TextAlign::Left, true);
+            releaseY += 22.0f;
+        }
+    };
+    paintReleases(s.artistAlbums, L"ALBUMS");
+    paintReleases(s.artistSingles, L"SINGLES & EPS");
+    if (!s.artistSimilar.empty()) {
+        r.drawText(L"SIMILAR ARTISTS", {releases.left + 16.0f, releases.bottom - 51.0f,
+                                        releases.right - 16.0f, releases.bottom - 33.0f},
+                   9.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        for (std::size_t i = 0; i < s.artistSimilar.size() && i < 4; ++i) {
+            const Rect item = artistSimilarRect(content, i);
+            r.fillRect(item, s.theme.bgElevated, 6.0f);
+            r.strokeRect(item, s.theme.hairlineDefault, 1.0f, 6.0f);
+            r.drawText(s.artistSimilar[i], {item.left + 3.0f, item.top + 5.0f, item.right - 3.0f,
+                                            item.bottom - 3.0f},
+                       8.5f, s.theme.accent, TextAlign::Center, true);
+        }
+    }
+    if (!s.artistEvents.empty()) {
+        r.drawText(L"Upcoming: " + s.artistEvents.front(),
+                   {content.left, content.bottom - 84.0f, content.right, content.bottom - 62.0f},
+                   11.0f, s.theme.fgSecondary);
+    }
+}
+
+void paintProfilePage(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"Your Profile", {content.left, content.top + 20.0f, content.right, content.top + 60.0f},
+               28.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    if (s.profileLoading) {
+        r.drawText(L"Loading your Spotify profile…",
+                   {content.left, content.top + 86.0f, content.right, content.top + 112.0f},
+                   12.5f, s.theme.fgSecondary);
+        return;
+    }
+    if (s.profileName.empty()) {
+        r.fillRect({content.left, content.top + 82.0f, content.right, content.top + 186.0f},
+                   s.theme.bgRaised, 14.0f);
+        r.drawText(s.profileStatus.empty() ? L"Connect Spotify to open your user profile."
+                                           : s.profileStatus,
+                   {content.left + 20.0f, content.top + 104.0f, content.right - 20.0f, content.top + 138.0f},
+                   14.0f, s.theme.fgSecondary, TextAlign::Center);
+        return;
+    }
+
+    const Rect hero{content.left, content.top + 78.0f, content.right, content.top + 216.0f};
+    r.fillRect(hero, s.theme.bgRaised, 14.0f);
+    paintCoverArt(r, s, {hero.left + 20.0f, hero.top + 20.0f, hero.left + 118.0f, hero.top + 118.0f},
+                  s.profileImage, 49.0f, L"\u266B");
+    std::wstring name = s.profileName;
+    if (s.profileVerified) name += L"  \u2713";
+    r.drawText(name, {hero.left + 140.0f, hero.top + 28.0f, hero.right - 20.0f, hero.top + 66.0f},
+               24.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    const std::wstring followerText = s.profileFollowers >= 0
+                                          ? std::to_wstring(s.profileFollowers) + L" followers"
+                                          : L"Followers unavailable";
+    const std::wstring followingText = s.profileFollowing >= 0
+                                           ? std::to_wstring(s.profileFollowing) + L" following"
+                                           : L"Following unavailable";
+    r.drawText(L"@" + s.profileUsername + L"  \u2022  " + followerText + L"  \u2022  " + followingText,
+               {hero.left + 142.0f, hero.top + 72.0f, hero.right - 20.0f, hero.top + 98.0f},
+               11.5f, s.theme.fgSecondary);
+    const std::wstring playlistsText = s.profilePublicPlaylists >= 0
+                                           ? std::to_wstring(s.profilePublicPlaylists) + L" public playlists"
+                                           : L"Public playlist count unavailable";
+    r.drawText(playlistsText,
+               {hero.left + 142.0f, hero.top + 101.0f, hero.right - 20.0f, hero.top + 122.0f},
+               10.5f, s.theme.fgTertiary);
+    r.drawText(L"PUBLIC PLAYLISTS", {content.left, content.top + 222.0f, content.right,
+                                    content.top + 242.0f},
+               10.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    for (std::size_t i = 0; i < s.profilePlaylists.size() && i < 6; ++i) {
+        const auto& item = s.profilePlaylists[i];
+        const Rect row = profilePlaylistRect(content, i);
+        r.fillRect(row, s.theme.bgRaised, 9.0f);
+        paintCoverArt(r, s, {row.left + 8.0f, row.top + 7.0f, row.left + 49.0f, row.bottom - 7.0f},
+                      item.cover, 6.0f);
+        r.drawText(item.title, {row.left + 62.0f, row.top + 8.0f, row.right - 220.0f, row.top + 29.0f},
+                   12.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(item.owner + L"  \u2022  " + std::to_wstring(item.trackCount) + L" tracks",
+                   {row.left + 62.0f, row.top + 30.0f, row.right - 220.0f, row.bottom - 6.0f},
+                   10.5f, s.theme.fgTertiary);
+        r.drawText(L"Open", {row.right - 84.0f, row.top + 12.0f, row.right - 12.0f, row.bottom - 12.0f},
+                   10.5f, s.theme.accent, TextAlign::Center, true);
+    }
+    if (!s.profileStatus.empty())
+        r.drawText(s.profileStatus, {content.left, content.bottom - 34.0f, content.right, content.bottom - 10.0f},
+                   10.5f, s.theme.fgTertiary);
+}
+
+void paintTrackInfo(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.fillRect(trackInfoBackRect(content), s.theme.bgRaised, 8.0f);
+    r.strokeRect(trackInfoBackRect(content), s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintButtonLabel(r, L"Back", trackInfoBackRect(content), 11.5f, s.theme.fgSecondary, true);
+    r.drawText(L"Credits & facts", {content.left, content.top + 64.0f, content.right, content.top + 102.0f},
+               28.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(s.trackInfoTitle + (s.trackInfoArtist.empty() ? L"" : L"  •  " + s.trackInfoArtist) +
+                   (s.trackInfoAlbum.empty() ? L"" : L"  •  " + s.trackInfoAlbum),
+               {content.left, content.top + 106.0f, content.right, content.top + 130.0f},
+               11.5f, s.theme.fgSecondary);
+    if (s.trackInfoLoading) {
+        r.drawText(L"Looking up credits and Genius facts…",
+                   {content.left, content.top + 150.0f, content.right, content.top + 180.0f},
+                   12.5f, s.theme.fgTertiary);
+        return;
+    }
+    const float gap = 18.0f;
+    const float mid = content.left + (content.width() - gap) * 0.52f;
+    const Rect left{content.left, content.top + 142.0f, mid, content.bottom - 18.0f};
+    const Rect right{mid + gap, content.top + 142.0f, content.right, content.bottom - 18.0f};
+    r.fillRect(left, s.theme.bgRaised, 12.0f);
+    r.fillRect(right, s.theme.bgRaised, 12.0f);
+    r.drawText(L"RECORDING CREDITS", {left.left + 16.0f, left.top + 14.0f, left.right - 16.0f, left.top + 34.0f},
+               10.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    r.drawText(s.trackInfoProvider.empty() ? L"MusicBrainz" : s.trackInfoProvider,
+               {left.left + 16.0f, left.top + 38.0f, left.right - 16.0f, left.top + 58.0f},
+               10.0f, s.theme.accent);
+    if (s.trackCredits.empty()) {
+        r.drawText(L"No recording credits were returned for this track.",
+                   {left.left + 16.0f, left.top + 72.0f, left.right - 16.0f, left.top + 104.0f},
+                   12.0f, s.theme.fgSecondary, TextAlign::Left, false, true);
+    }
+    for (std::size_t i = 0; i < s.trackCredits.size() && i < 13; ++i) {
+        const auto& row = s.trackCredits[i];
+        const float y = left.top + 64.0f + static_cast<float>(i) * 38.0f;
+        r.drawText(row.group, {left.left + 16.0f, y, left.left + 124.0f, y + 18.0f},
+                   9.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        r.drawText(row.name, {left.left + 132.0f, y, left.right - 16.0f, y + 19.0f},
+                   11.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(row.roles, {left.left + 132.0f, y + 17.0f, left.right - 16.0f, y + 34.0f},
+                   9.0f, s.theme.fgTertiary);
+    }
+    r.drawText(L"GENIUS LYRIC FACTS", {right.left + 16.0f, right.top + 14.0f,
+                                      right.right - 16.0f, right.top + 34.0f},
+               10.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    if (s.geniusFacts.empty()) {
+        r.drawText(L"No matching Genius lyric snippets were found.",
+                   {right.left + 16.0f, right.top + 48.0f, right.right - 16.0f, right.top + 82.0f},
+                   12.0f, s.theme.fgSecondary, TextAlign::Left, false, true);
+    }
+    for (std::size_t i = 0; i < s.geniusFacts.size() && i < 4; ++i) {
+        const auto& fact = s.geniusFacts[i];
+        const float y = right.top + 48.0f + static_cast<float>(i) * 118.0f;
+        r.drawText(fact.title, {right.left + 16.0f, y, right.right - 16.0f, y + 24.0f},
+                   12.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(fact.artist, {right.left + 16.0f, y + 23.0f, right.right - 16.0f, y + 42.0f},
+                   10.0f, s.theme.accent);
+        r.drawText(fact.snippet, {right.left + 16.0f, y + 45.0f, right.right - 16.0f, y + 110.0f},
+                   10.0f, s.theme.fgSecondary, TextAlign::Left, false, true);
+    }
+    if (!s.trackInfoStatus.empty())
+        r.drawText(s.trackInfoStatus, {content.left, content.bottom - 16.0f, content.right, content.bottom + 4.0f},
+                   9.5f, s.theme.fgTertiary);
+}
+
+void paintSmartLists(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    const auto button = [&](const Rect& rect, std::wstring_view label, bool active = false) {
+        r.fillRect(rect, active ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
+        r.strokeRect(rect, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, label, rect, 10.5f, active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
+    };
+    button(smartListsBackRect(content), L"Back to Library");
+    r.drawText(L"Smart Lists & Rule Builder", {content.left + 144.0f, content.top + 12.0f,
+               content.right - 180.0f, content.top + 48.0f}, 22.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    button(smartListsStationMixRect(content), L"StationMix");
+
+    const Rect listPane{content.left, content.top + 66.0f, content.left + 282.0f, content.bottom - 14.0f};
+    const Rect editorPane{content.left + 298.0f, content.top + 66.0f, content.right, content.bottom - 14.0f};
+    r.fillRect(listPane, s.theme.bgRaised, 12.0f);
+    r.fillRect(editorPane, s.theme.bgRaised, 12.0f);
+    button(smartListsCreateRect(content), L"+ Create smart list");
+    const Rect name = smartListsNameRect(content);
+    r.fillRect(name, s.theme.bgSunken, 8.0f);
+    r.strokeRect(name, s.smartListNameFocused ? s.theme.accent : s.theme.hairlineDefault,
+                 s.smartListNameFocused ? 1.5f : 1.0f, 8.0f);
+    r.drawText(s.smartListNameInput.empty() && !s.smartListNameFocused ? L"List name" : s.smartListNameInput,
+               {name.left + 10.0f, name.top + 10.0f, name.right - 8.0f, name.bottom - 6.0f},
+               11.0f, s.smartListNameInput.empty() && !s.smartListNameFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
+    button(smartListsImportRect(content), L"Import JSON");
+    button(smartListsExportRect(content), L"Export JSON");
+    button(smartListsAddGroupRect(content), s.smartListAnyGroup ? L"Add Any group" : L"Add All group",
+           s.smartListAnyGroup);
+    button(smartListsAddRuleRect(content), L"Add rule", true);
+
+    const float rowTop = listPane.top + 52.0f;
+    const std::size_t shownLists = (std::min<std::size_t>)(s.smartRuleLists.size(), 10);
+    for (std::size_t i = 0; i < shownLists; ++i) {
+        const Rect row{listPane.left + 10.0f, rowTop + static_cast<float>(i) * 48.0f,
+                       listPane.right - 10.0f, rowTop + 42.0f + static_cast<float>(i) * 48.0f};
+        const bool selected = static_cast<int>(i) == s.smartListSelectedIndex;
+        r.fillRect(row, selected ? s.theme.accent.withAlpha(0.14f) : s.theme.bgSunken, 7.0f);
+        r.strokeRect(row, selected ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 7.0f);
+        r.drawText(ot::core::toWide(s.smartRuleLists[i].name), {row.left + 9.0f, row.top + 5.0f, row.right - 8.0f, row.top + 23.0f},
+                   10.5f, selected ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Left, true);
+        r.drawText(std::to_wstring(s.smartRuleLists[i].lastCount) + L" matching tracks",
+                   {row.left + 9.0f, row.top + 23.0f, row.right - 8.0f, row.bottom - 3.0f},
+                   9.0f, s.theme.fgTertiary);
+    }
+    if (shownLists == 0)
+        r.drawText(L"Create a list to start building a dynamic playlist.",
+                   {listPane.left + 14.0f, rowTop + 4.0f, listPane.right - 14.0f, rowTop + 62.0f},
+                   10.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
+
+    if (s.smartListSelectedIndex >= 0 && s.smartListSelectedIndex < static_cast<int>(s.smartRuleLists.size())) {
+        const auto& list = s.smartRuleLists[static_cast<std::size_t>(s.smartListSelectedIndex)];
+        button(smartListsFieldRect(content), L"Field: " + ot::core::toWide(s.smartListField));
+        button(smartListsOperatorRect(content), L"Operator: " + ot::core::toWide(s.smartListOperator));
+        const Rect value = smartListsValueRect(content);
+        r.fillRect(value, s.theme.bgSunken, 8.0f);
+        r.strokeRect(value, s.smartListValueFocused ? s.theme.accent : s.theme.hairlineDefault,
+                     s.smartListValueFocused ? 1.5f : 1.0f, 8.0f);
+        r.drawText(s.smartListValueInput.empty() && !s.smartListValueFocused ? L"Rule value" : s.smartListValueInput,
+                   {value.left + 10.0f, value.top + 9.0f, value.right - 8.0f, value.bottom - 6.0f},
+                   10.5f, s.smartListValueInput.empty() && !s.smartListValueFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
+        button(smartListsDeleteRect(content), L"Delete list");
+        float y = editorPane.top + 104.0f;
+        for (std::size_t groupIndex = 0; groupIndex < list.groups.size() && groupIndex < 5; ++groupIndex) {
+            const auto& group = list.groups[groupIndex];
+            r.drawText(group.matchAny ? L"ANY OF THESE" : L"ALL OF THESE",
+                       {editorPane.left + 14.0f, y, editorPane.right - 14.0f, y + 18.0f},
+                       9.0f, s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
+            y += 20.0f;
+            for (std::size_t ruleIndex = 0; ruleIndex < group.rules.size() && ruleIndex < 12; ++ruleIndex) {
+                const auto& rule = group.rules[ruleIndex];
+                const Rect row{editorPane.left + 14.0f, y, editorPane.right - 14.0f, y + 28.0f};
+                r.fillRect(row, s.theme.bgSunken, 6.0f);
+                r.drawText(ot::core::toWide(rule.field + "  " + rule.op + "  " + rule.value1),
+                           {row.left + 8.0f, row.top + 4.0f, row.right - 10.0f, row.bottom - 4.0f},
+                           10.0f, s.theme.fgSecondary);
+                y += 32.0f;
+            }
+            y += 4.0f;
+        }
+        if (list.groups.empty() && list.rules.empty())
+            r.drawText(L"Add All/Any groups, then add rules. Results update from your listening history.",
+                       {editorPane.left + 14.0f, y, editorPane.right - 14.0f, y + 44.0f},
+                       10.0f, s.theme.fgTertiary, TextAlign::Left, false, true);
+        const float resultTop = (std::max)(y + 8.0f, editorPane.top + 210.0f);
+        r.drawText(L"MATCHING TRACKS · " + std::to_wstring(s.smartListResults.size()),
+                   {editorPane.left + 14.0f, resultTop, editorPane.right - 14.0f, resultTop + 18.0f},
+                   9.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        for (std::size_t i = 0; i < s.smartListResults.size() && i < 5; ++i) {
+            const auto& track = s.smartListResults[i];
+            r.drawText(ot::core::toWide(track.title + "  ·  " + track.artist),
+                       {editorPane.left + 14.0f, resultTop + 20.0f + static_cast<float>(i) * 20.0f,
+                        editorPane.right - 14.0f, resultTop + 38.0f + static_cast<float>(i) * 20.0f},
+                       9.5f, s.theme.fgSecondary);
+        }
+    } else {
+        r.drawText(L"Choose a smart list or create one to edit its rule groups.",
+                   {editorPane.left + 18.0f, editorPane.top + 22.0f, editorPane.right - 18.0f, editorPane.top + 70.0f},
+                   12.0f, s.theme.fgTertiary);
+    }
+    if (!s.smartListStatus.empty())
+        r.drawText(s.smartListStatus, {content.left, content.bottom - 12.0f, content.right, content.bottom + 8.0f},
+                   9.5f, s.theme.fgTertiary);
+}
+
+void paintStationMix(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    const auto button = [&](const Rect& rect, std::wstring_view label, bool active = false) {
+        r.fillRect(rect, active ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
+        r.strokeRect(rect, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintButtonLabel(r, label, rect, 11.0f, active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
+    };
+    button(stationMixBackRect(content), L"Back to Smart Lists");
+    r.drawText(L"ListenBrainz StationMix", {content.left + 142.0f, content.top + 12.0f,
+               content.right, content.top + 48.0f}, 24.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Build a discovery radio from an artist seed or comma separated tags.",
+               {content.left, content.top + 62.0f, content.right, content.top + 88.0f}, 12.0f, s.theme.fgSecondary);
+    const Rect artist = stationMixArtistRect(content);
+    r.fillRect(artist, s.theme.bgRaised, 8.0f);
+    r.strokeRect(artist, s.stationMixArtistFocused ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(s.stationMixArtist.empty() && !s.stationMixArtistFocused ? L"Artist name or MBID seed" : s.stationMixArtist,
+               {artist.left + 10.0f, artist.top + 10.0f, artist.right - 8.0f, artist.bottom - 6.0f},
+               11.0f, s.stationMixArtist.empty() && !s.stationMixArtistFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
+    const Rect tags = stationMixTagsRect(content);
+    r.fillRect(tags, s.theme.bgRaised, 8.0f);
+    r.strokeRect(tags, s.stationMixTagsFocused ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(s.stationMixTags.empty() && !s.stationMixTagsFocused ? L"Tags, e.g. dream pop, shoegaze" : s.stationMixTags,
+               {tags.left + 10.0f, tags.top + 10.0f, tags.right - 8.0f, tags.bottom - 6.0f},
+               11.0f, s.stationMixTags.empty() && !s.stationMixTagsFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
+    r.drawText(L"Familiar", {content.left, content.top + 156.0f, content.left + 88.0f, content.top + 174.0f},
+               10.0f, s.theme.fgTertiary);
+    r.drawText(L"More discovery", {content.left + 408.0f, content.top + 156.0f, content.left + 520.0f, content.top + 174.0f},
+               10.0f, s.theme.fgTertiary, TextAlign::Right);
+    const Rect slider = stationMixDiscoveryRect(content);
+    r.fillRect(slider, s.theme.hairlineDefault, 4.0f);
+    r.fillRect({slider.left, slider.top + 3.0f, slider.left + slider.width() * s.stationMixDiscovery / 100.0f,
+                slider.bottom - 3.0f}, s.theme.accent, 3.0f);
+    r.fillCircle(slider.left + slider.width() * s.stationMixDiscovery / 100.0f,
+                 (slider.top + slider.bottom) * 0.5f, 7.0f, s.theme.accent);
+    button(stationMixGenerateRect(content), s.stationMixLoading ? L"Building radio…" : L"Generate station", true);
+    button(stationMixQueueRect(content), L"Queue station", !s.stationMixRecordings.empty());
+    const Rect list{content.left, content.top + 226.0f, content.right - 196.0f, content.bottom - 8.0f};
+    r.fillRect(list, s.theme.bgRaised, 12.0f);
+    if (s.stationMixRecordings.empty())
+        r.drawText(L"Your generated recordings will appear here.",
+                   {list.left + 18.0f, list.top + 18.0f, list.right - 18.0f, list.top + 44.0f},
+                   11.0f, s.theme.fgTertiary);
+    for (std::size_t i = 0; i < s.stationMixRecordings.size() && i < 9; ++i) {
+        const auto& row = s.stationMixRecordings[i];
+        const float y = list.top + 8.0f + static_cast<float>(i) * 48.0f;
+        r.drawText(row.title, {list.left + 14.0f, y, list.right - 12.0f, y + 21.0f},
+                   11.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(row.artist + (row.year.empty() ? L"" : L"  ·  " + row.year),
+                   {list.left + 14.0f, y + 21.0f, list.right - 12.0f, y + 39.0f},
+                   9.5f, s.theme.fgTertiary);
+    }
+    if (!s.stationMixStatus.empty())
+        r.drawText(s.stationMixStatus, {content.right - 184.0f, content.top + 274.0f, content.right, content.bottom - 8.0f},
+                   10.0f, s.theme.fgTertiary, TextAlign::Left, false, true);
 }
 
 std::wstring bpmFilterLabel(BpmPresetFilter filter) {
@@ -3662,13 +4405,30 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
         r.strokeRect(back, s.theme.hairlineDefault, 1.0f, 8.0f);
         r.drawText(L"Back to Library", {back.left + 4.0f, back.top + 10.0f, back.right - 4.0f, back.bottom - 6.0f},
                    11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+        const Rect importUrl = playlistImportUrlRect(content);
+        r.fillRect(importUrl, s.theme.bgSunken, 8.0f);
+        r.strokeRect(importUrl, s.playlistImportUrlFocused ? s.theme.accent : s.theme.hairlineDefault,
+                     s.playlistImportUrlFocused ? 1.5f : 1.0f, 8.0f);
+        const std::wstring importText = s.playlistImportUrl.empty() && !s.playlistImportUrlFocused
+            ? L"Paste YouTube Music, Deezer, Apple Music, or TIDAL link"
+            : s.playlistImportUrl;
+        r.drawText(importText, {importUrl.left + 12.0f, importUrl.top + 11.0f, importUrl.right - 10.0f,
+                                importUrl.bottom - 7.0f}, 11.0f,
+                   s.playlistImportUrl.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
+        const Rect importButton = playlistImportLinkRect(content);
+        r.fillRect(importButton, s.theme.bgRaised, 8.0f);
+        r.strokeRect(importButton, s.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(s.playlistImportBusy ? L"Fetching…" : L"Fetch & Import",
+                   {importButton.left + 4.0f, importButton.top + 11.0f,
+                    importButton.right - 4.0f, importButton.bottom - 6.0f},
+                   11.0f, s.theme.accent, TextAlign::Center, true);
         const Rect create = playlistCreateRect(content);
         r.fillRect(create, s.playlistStoreReady ? s.theme.accent : s.theme.bgBase, 8.0f);
         r.drawText(L"Create Playlist", {create.left + 4.0f, create.top + 10.0f, create.right - 4.0f,
                                             create.bottom - 6.0f},
                    11.5f, s.playlistStoreReady ? s.theme.bgBase : s.theme.fgTertiary, TextAlign::Center, true);
         if (s.localPlaylists.empty()) {
-            const Rect empty{content.left, content.top + 142.0f, content.right, content.top + 268.0f};
+            const Rect empty{content.left, content.top + 190.0f, content.right, content.top + 316.0f};
             r.fillRect(empty, s.theme.bgRaised, 12.0f);
             r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
             r.drawText(L"No local playlists yet", {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f,
@@ -3828,6 +4588,10 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
 void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Settings", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect profileButton = settingsProfileButtonRect(content);
+    r.fillRect(profileButton, s.theme.bgRaised, 8.0f);
+    r.strokeRect(profileButton, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintButtonLabel(r, L"My Profile", profileButton, 11.5f, s.theme.fgSecondary, true);
     const Rect miniPlayerButton = settingsMiniPlayerButtonRect(content);
     r.fillRect(miniPlayerButton, s.theme.bgRaised, 8.0f);
     r.drawText(L"Mini player", {miniPlayerButton.left + 4.0f, miniPlayerButton.top + 12.0f,
@@ -3872,7 +4636,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                                                   ? L"Saved Spotify account: " + s.spotifyAccountName
                                                   : (s.spotifyLoginBusy ? L"Complete sign-in in the Spotify window." : L"")));
     if (!spotifyStatus.empty())
-        r.drawText(spotifyStatus, {content.left, content.top + 108.0f, content.right, content.top + 130.0f}, 11.0f,
+        r.drawText(spotifyStatus, {content.left, content.top + 108.0f, content.right - 160.0f, content.top + 130.0f}, 11.0f,
                    s.spotifyLoginError.empty() ? s.theme.accent : ot::gfx::Color{0.85f, 0.28f, 0.28f, 1.0f});
 
     const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Settings);
@@ -4310,6 +5074,49 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                {content.left, content.top + footerTop - scrollOffset,
                 content.right, content.top + footerTop + 22.0f - scrollOffset},
                11.0f, s.theme.fgTertiary);
+
+    const float updateTop = settingsUpdateTop(s);
+    r.drawText(L"ABOUT & UPDATES", {content.left, content.top + updateTop - scrollOffset,
+                                   content.right, content.top + updateTop + 23.0f - scrollOffset},
+               11.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    const Rect updateRow{content.left, content.top + updateTop + 30.0f - scrollOffset,
+                         content.right, content.top + updateTop + 204.0f - scrollOffset};
+    r.fillRect(updateRow, s.theme.bgRaised, 10.0f);
+    r.strokeRect(updateRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    r.drawText(L"OmniTune updates", {updateRow.left + 18.0f, updateRow.top + 14.0f,
+                                     updateRow.right - 210.0f, updateRow.top + 37.0f},
+               14.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    std::wstring updateLine = s.updateStatus;
+    if (s.updateAvailable && !s.updateVersion.empty()) updateLine = L"Version " + s.updateVersion + L" is available.";
+    if (s.updateDownloading && s.updateProgressPercent >= 0)
+        updateLine = L"Downloading update: " + std::to_wstring(s.updateProgressPercent) + L"%";
+    r.drawText(updateLine, {updateRow.left + 18.0f, updateRow.top + 42.0f,
+                            updateRow.right - 210.0f, updateRow.top + 68.0f},
+               11.5f, s.updateBusy ? s.theme.accent : s.theme.fgSecondary);
+    if (!s.updateNotes.empty())
+        r.drawText(s.updateNotes, {updateRow.left + 18.0f, updateRow.top + 76.0f,
+                                   updateRow.right - 210.0f, updateRow.bottom - 14.0f},
+                   10.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
+    const Rect updateToggle = settingsUpdateToggleRect(content, s, scrollOffset);
+    r.fillRect(updateToggle, s.updateCheckEnabled ? s.theme.accent : s.theme.bgElevated, 8.0f);
+    r.drawText(s.updateCheckEnabled ? L"Auto-check: On" : L"Auto-check: Off",
+               {updateToggle.left + 4.0f, updateToggle.top + 11.0f, updateToggle.right - 4.0f,
+                updateToggle.bottom - 7.0f}, 11.0f,
+               s.updateCheckEnabled ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    const Rect updateAction = settingsUpdateActionRect(content, s, scrollOffset);
+    r.fillRect(updateAction, s.updateBusy ? s.theme.bgElevated : s.theme.accent, 8.0f);
+    r.drawText(s.updateBusy ? (s.updateDownloading ? L"Cancel download" : L"Checking…")
+                            : (s.updateAvailable ? L"Download and install" : L"Check now"),
+               {updateAction.left + 4.0f, updateAction.top + 11.0f,
+                updateAction.right - 4.0f, updateAction.bottom - 7.0f}, 11.0f,
+               s.updateBusy ? s.theme.fgSecondary : s.theme.bgBase, TextAlign::Center, true);
+    if (s.updateAvailable) {
+        const Rect skip = settingsUpdateSkipRect(content, s, scrollOffset);
+        r.fillRect(skip, s.theme.bgElevated, 8.0f);
+        r.drawText(L"Skip this version", {skip.left + 4.0f, skip.top + 11.0f,
+                                          skip.right - 4.0f, skip.bottom - 7.0f}, 11.0f,
+                   s.theme.fgSecondary, TextAlign::Center, true);
+    }
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::Settings);
 }
@@ -4778,6 +5585,23 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     r.fillRect(smartBtn, s.theme.bgRaised, 7.0f);
     r.strokeRect(smartBtn, s.theme.hairlineDefault, 1.0f, 7.0f);
     paintButtonLabel(r, L"Smart Order", smartBtn, 10.5f, s.theme.fgPrimary, true);
+    const float arcLeft = panel.left + 248.0f;
+    const float arcRight = panel.right - 18.0f;
+    if (arcRight > arcLeft + 24.0f) {
+        r.drawText(L"ENERGY ARC", {arcLeft, panel.top + 84.0f, arcRight, panel.top + 99.0f},
+                   8.5f, s.theme.fgTertiary, TextAlign::Center, true, false, TextFont::Monospace);
+        constexpr int kArcDots = 7;
+        for (int i = 0; i < kArcDots; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(kArcDots - 1);
+            constexpr float kHalfPi = 1.57079632679f;
+            const float energy = t <= 0.62f
+                ? 0.15f + 0.85f * std::sin((t / 0.62f) * kHalfPi)
+                : 1.0f - 0.50f * std::sin(((t - 0.62f) / 0.38f) * kHalfPi);
+            const float x = arcLeft + (arcRight - arcLeft) * t;
+            const float y = panel.top + 111.0f - energy * 11.0f;
+            r.fillCircle(x, y, 2.3f, s.theme.accent.withAlpha(0.55f + energy * 0.45f));
+        }
+    }
 
     const Rect clearBtn = queueDrawerClearRect(panel);
     r.fillRect(clearBtn, s.theme.bgRaised, 7.0f);
@@ -5144,10 +5968,27 @@ bool scrollSettingsToCard(ShellState& state, std::string_view card) {
 
 Route routeFromName(std::string_view name, bool* recognized) {
     if (recognized) *recognized = true;
+    std::string normalized(name);
+    std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+    name = normalized;
     if (name == "home") return Route::Home;
     if (name == "search") return Route::Search;
     if (name == "library") return Route::Library;
+    if (name == "album" || name == "localfiles" || name == "local-files" || name == "newreleases" ||
+        name == "new-releases") return Route::Library;
+    if (name == "stats") return Route::YearReview;
+    if (name == "year-review" || name == "yearreview" || name == "wrapped") return Route::YearReview;
+    if (name == "artist") return Route::Artist;
+    if (name == "credits" || name == "track-info" || name == "facts") return Route::TrackInfo;
+    if (name == "profile" || name == "my-profile") return Route::Profile;
+    if (name == "smart-lists" || name == "smartlists" || name == "rule-lists" || name == "rulelists")
+        return Route::SmartLists;
+    if (name == "station-mix" || name == "listenbrainz-radio" || name == "lb-radio" || name == "radio")
+        return Route::StationMix;
     if (name == "liked" || name == "liked-songs") return Route::LikedSongs;
+    if (name == "blend") return Route::Social;
     if (name == "playlists" || name == "playlist") return Route::Playlists;
     if (name == "downloads" || name == "download") return Route::Downloads;
     if (name == "settings") return Route::Settings;
@@ -5165,6 +6006,12 @@ std::string_view routeName(Route route) {
     switch (route) {
         case Route::Search: return "search";
         case Route::Library: return "library";
+        case Route::YearReview: return "year-review";
+        case Route::Artist: return "artist";
+        case Route::TrackInfo: return "track-info";
+        case Route::Profile: return "profile";
+        case Route::SmartLists: return "smart-lists";
+        case Route::StationMix: return "station-mix";
         case Route::LikedSongs: return "liked-songs";
         case Route::Playlists: return "playlists";
         case Route::Downloads: return "downloads";
@@ -5274,7 +6121,64 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             return false;
         }
+        if (state.route == Route::Library && state.listenBrainzUsernameFocused) {
+            if (input.key == ShellKey::Enter) {
+                state.listenBrainzUsernameFocused = false;
+                if (!state.analyticsImportBusy) state.requestImportListenBrainzUsername = true;
+                return true;
+            }
+            if (input.key == ShellKey::Escape) {
+                state.listenBrainzUsernameFocused = false;
+                return true;
+            }
+        }
+        if (state.route == Route::SmartLists && state.smartListValueFocused && input.key == ShellKey::Enter) {
+            state.requestSmartListAddRule = true;
+            state.smartListValueFocused = false;
+            return true;
+        }
+        if (state.route == Route::StationMix && (state.stationMixArtistFocused || state.stationMixTagsFocused) &&
+            input.key == ShellKey::Enter) {
+            state.stationMixArtistFocused = false;
+            state.stationMixTagsFocused = false;
+            state.requestStationMixGenerate = true;
+            return true;
+        }
+        if (state.route == Route::YearReview && !state.keyboardFocusActive &&
+            (input.key == ShellKey::Left || input.key == ShellKey::Right)) {
+            if (!state.yearReviewSlides.empty()) {
+                const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
+                state.yearReviewSlide = std::clamp(state.yearReviewSlide + (input.key == ShellKey::Right ? 1 : -1),
+                                                   0, last);
+                state.yearReviewSlideStartedAtMs = state.animationTimeMs;
+            }
+            return true;
+        }
         if (state.route == Route::Playlists) {
+            if (input.key == ShellKey::Tab && state.playlistImportUrlFocused) {
+                state.playlistImportUrlFocused = false;
+                const auto targets = keyboardFocusTargets(state);
+                const auto found = std::find_if(targets.begin(), targets.end(), [](const FocusTarget& target) {
+                    return target.kind == FocusTargetKind::PlaylistImportInput;
+                });
+                if (found == targets.end()) return false;
+                const int currentIndex = static_cast<int>(found - targets.begin());
+                const int nextIndex = (currentIndex +
+                    (input.shiftPressed ? static_cast<int>(targets.size()) - 1 : 1)) % static_cast<int>(targets.size());
+                applyKeyboardFocus(state, targets, nextIndex);
+                return true;
+            }
+            if (input.key == ShellKey::Enter && state.playlistImportUrlFocused) {
+                state.playlistImportUrlFocused = false;
+                if (state.playlistImportBusy) return true;
+                if (state.playlistImportUrl.empty()) state.playlistStatus = L"Paste a service playlist link first.";
+                else state.requestImportPlaylistLink = true;
+                return true;
+            }
+            if (input.key == ShellKey::Escape && state.playlistImportUrlFocused) {
+                state.playlistImportUrlFocused = false;
+                return true;
+            }
             if (input.key == ShellKey::Tab && (state.playlistNameFocused || state.playlistDescriptionFocused)) {
                 const auto targets = keyboardFocusTargets(state);
                 const FocusTargetKind current = state.playlistNameFocused ? FocusTargetKind::PlaylistNameInput
@@ -5660,6 +6564,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                             target.kind == FocusTargetKind::LibraryTrack ||
                             target.kind == FocusTargetKind::PlaylistRow ||
                             target.kind == FocusTargetKind::PlaylistTrackRow ||
+                            target.kind == FocusTargetKind::PlaylistImportInput ||
                             target.kind == FocusTargetKind::LyricsLine || target.kind == FocusTargetKind::ThemePreset ||
                             target.kind == FocusTargetKind::ThemeFont || target.kind == FocusTargetKind::ThemeGrain ||
                             target.kind == FocusTargetKind::ThemeReduceMotion)) {
@@ -5704,6 +6609,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.keyboardFocusActive = false;
                 state.keyboardFocusIndex = -1;
                 state.searchFocused = false;
+                state.listenBrainzUsernameFocused = false;
                 state.youtubeUrlFocused = false;
                 state.podcastQueryFocused = false;
                 state.jamInviteFocused = false;
@@ -5934,6 +6840,36 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             return false;
         }
+        if (state.route == Route::Library && state.listenBrainzUsernameFocused) {
+            if (input.character == L'\b') {
+                if (!state.listenBrainzUsername.empty()) state.listenBrainzUsername.pop_back();
+                return true;
+            }
+            if (input.character >= L' ' && input.character != 0x7f && state.listenBrainzUsername.size() < 128) {
+                state.listenBrainzUsername.push_back(input.character);
+                return true;
+            }
+            return false;
+        }
+        if (state.route == Route::SmartLists && (state.smartListNameFocused || state.smartListValueFocused)) {
+            std::wstring& text = state.smartListNameFocused ? state.smartListNameInput : state.smartListValueInput;
+            const std::size_t limit = state.smartListNameFocused ? 100 : 80;
+            if (input.character == L'\b') { if (!text.empty()) text.pop_back(); return true; }
+            if (input.character >= L' ' && input.character != 0x7f && text.size() < limit) {
+                text.push_back(input.character);
+                return true;
+            }
+            return false;
+        }
+        if (state.route == Route::StationMix && (state.stationMixArtistFocused || state.stationMixTagsFocused)) {
+            std::wstring& text = state.stationMixArtistFocused ? state.stationMixArtist : state.stationMixTags;
+            if (input.character == L'\b') { if (!text.empty()) text.pop_back(); return true; }
+            if (input.character >= L' ' && input.character != 0x7f && text.size() < 180) {
+                text.push_back(input.character);
+                return true;
+            }
+            return false;
+        }
         if (state.route == Route::Playlists && (state.playlistNameFocused || state.playlistDescriptionFocused)) {
             std::wstring& entry = state.playlistNameFocused ? state.playlistNameInput : state.playlistDescriptionInput;
             const std::size_t limit = state.playlistNameFocused ? 120 : 500;
@@ -5943,6 +6879,17 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             if (input.character >= L' ' && input.character != 0x7f && entry.size() < limit) {
                 entry.push_back(input.character);
+                return true;
+            }
+            return false;
+        }
+        if (state.route == Route::Playlists && state.playlistImportUrlFocused) {
+            if (input.character == L'\b') {
+                if (!state.playlistImportUrl.empty()) state.playlistImportUrl.pop_back();
+                return true;
+            }
+            if (input.character >= L' ' && input.character != 0x7f && state.playlistImportUrl.size() < 2048) {
+                state.playlistImportUrl.push_back(input.character);
                 return true;
             }
             return false;
@@ -6506,6 +7453,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         const Rect row{14.0f, top, kSidebarWidth - 14.0f, top + 40.0f};
         if (!row.contains(input.x, input.y)) continue;
         state.route = kNav[i].route;
+        if (state.route == Route::Profile && state.profileName.empty() && !state.profileLoading)
+            state.requestLoadProfile = true;
         state.searchFocused = state.route == Route::Search;
         state.youtubeUrlFocused = false;
         state.lyricsTextFocused = false;
@@ -6665,7 +7614,11 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             if (item.kind == "album" || item.kind == "playlist") {
                 state.requestOpenSearchBrowseId = item.browseId;
             } else if (item.kind == "artist") {
-                state.requestOpenSearchArtistId = item.artistId.empty() ? item.browseId : item.artistId;
+                state.requestOpenArtistId = item.artistId.empty() ? item.browseId : item.artistId;
+                state.artistBackRoute = Route::Search;
+                state.artistLoading = true;
+                state.artistStatus = L"Loading artist details…";
+                state.route = Route::Artist;
             } else if (item.kind == "musicbrainz" || item.kind == "lyrics") {
                 state.query = item.kind == "lyrics" && !item.artist.empty()
                                   ? (item.title + L" " + item.artist)
@@ -6712,15 +7665,224 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     state.requestPlaybackArtist = cardItem.subtitle;
                     state.requestPlaybackDurationMs = cardItem.durationMs;
                 } else {
-                    state.requestOpenShelfCardId = cardItem.id;
-                    state.requestOpenShelfCardBrowseId = cardItem.browseId;
-                    state.requestOpenShelfCardKind = cardItem.kind;
+                    if (cardItem.kind == "artist") {
+                        state.requestOpenArtistId = !cardItem.browseId.empty() ? cardItem.browseId : cardItem.id;
+                        state.artistBackRoute = Route::Home;
+                        state.artistLoading = true;
+                        state.artistStatus = L"Loading artist details…";
+                        state.route = Route::Artist;
+                    } else {
+                        state.requestOpenShelfCardId = cardItem.id;
+                        state.requestOpenShelfCardBrowseId = cardItem.browseId;
+                        state.requestOpenShelfCardKind = cardItem.kind;
+                    }
                 }
                 return true;
             }
         }
     }
+    if (state.route == Route::Artist) {
+        if (artistBackRect(content).contains(input.x, input.y)) {
+            state.route = state.artistBackRoute;
+            return true;
+        }
+        if (artistQueueTopTracksRect(content).contains(input.x, input.y)) {
+            if (!state.artistTopTracks.empty()) state.requestArtistQueueTopTracks = true;
+            return true;
+        }
+        for (std::size_t index = 0; index < state.artistSimilar.size() && index < 4; ++index) {
+            if (!artistSimilarRect(content, index).contains(input.x, input.y)) continue;
+            state.requestOpenArtistName = state.artistSimilar[index];
+            state.artistName = state.artistSimilar[index];
+            state.artistId.clear();
+            state.artistLoading = true;
+            state.artistStatus = L"Loading artist details…";
+            return true;
+        }
+        return true;
+    }
+    if (state.route == Route::Profile) {
+        for (std::size_t i = 0; i < state.profilePlaylists.size() && i < 6; ++i) {
+            if (!profilePlaylistRect(content, i).contains(input.x, input.y)) continue;
+            state.requestOpenProfilePlaylistId = state.profilePlaylists[i].id;
+            return true;
+        }
+        return true;
+    }
+    if (state.route == Route::YearReview) {
+        if (yearReviewBackRect(content).contains(input.x, input.y)) {
+            state.route = Route::Library;
+            return true;
+        }
+        if (yearReviewPreviousRect(content).contains(input.x, input.y)) {
+            if (!state.yearReviewSlides.empty()) {
+                const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
+                state.yearReviewSlide = (state.yearReviewSlide + last) % (last + 1);
+                state.yearReviewSlideStartedAtMs = state.animationTimeMs;
+            }
+            return true;
+        }
+        if (yearReviewNextRect(content).contains(input.x, input.y)) {
+            if (!state.yearReviewSlides.empty()) {
+                const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
+                state.yearReviewSlide = (state.yearReviewSlide + 1) % (last + 1);
+                state.yearReviewSlideStartedAtMs = state.animationTimeMs;
+            }
+            return true;
+        }
+        if (yearReviewLocalExportRect(content).contains(input.x, input.y)) {
+            if (!state.yearReviewTracks.empty()) state.requestYearReviewLocalExport = true;
+            return true;
+        }
+        if (yearReviewSpotifyExportRect(content).contains(input.x, input.y)) {
+            if (!state.yearReviewTracks.empty() && !state.yearReviewExportBusy)
+                state.requestYearReviewSpotifyExport = true;
+            return true;
+        }
+        return true;
+    }
+    if (state.route == Route::SmartLists) {
+        if (smartListsBackRect(content).contains(input.x, input.y)) {
+            state.route = Route::Library;
+            state.smartListNameFocused = false;
+            state.smartListValueFocused = false;
+            return true;
+        }
+        if (smartListsStationMixRect(content).contains(input.x, input.y)) {
+            state.route = Route::StationMix;
+            return true;
+        }
+        if (smartListsCreateRect(content).contains(input.x, input.y)) {
+            state.requestSmartListAdd = true;
+            return true;
+        }
+        if (smartListsNameRect(content).contains(input.x, input.y)) {
+            state.smartListNameFocused = true;
+            state.smartListValueFocused = false;
+            return true;
+        }
+        if (smartListsImportRect(content).contains(input.x, input.y)) {
+            state.requestSmartListImport = true;
+            return true;
+        }
+        if (smartListsExportRect(content).contains(input.x, input.y)) {
+            state.requestSmartListExport = true;
+            return true;
+        }
+        if (smartListsAddGroupRect(content).contains(input.x, input.y)) {
+            state.smartListAnyGroup = !state.smartListAnyGroup;
+            state.requestSmartListToggleGroup = true;
+            return true;
+        }
+        if (smartListsAddRuleRect(content).contains(input.x, input.y)) {
+            state.requestSmartListAddRule = true;
+            return true;
+        }
+        if (smartListsFieldRect(content).contains(input.x, input.y)) {
+            static constexpr std::array<std::string_view, 6> fields = {"plays", "title", "artist", "album", "year", "bpm"};
+            const auto found = std::find(fields.begin(), fields.end(), state.smartListField);
+            const std::size_t next = found == fields.end() ? 0 : (static_cast<std::size_t>(found - fields.begin()) + 1) % fields.size();
+            state.smartListField = fields[next];
+            return true;
+        }
+        if (smartListsOperatorRect(content).contains(input.x, input.y)) {
+            static constexpr std::array<std::string_view, 6> ops = {"gt", "lt", "eq", "contains", "is", "known"};
+            const auto found = std::find(ops.begin(), ops.end(), state.smartListOperator);
+            const std::size_t next = found == ops.end() ? 0 : (static_cast<std::size_t>(found - ops.begin()) + 1) % ops.size();
+            state.smartListOperator = ops[next];
+            return true;
+        }
+        if (smartListsValueRect(content).contains(input.x, input.y)) {
+            state.smartListNameFocused = false;
+            state.smartListValueFocused = true;
+            return true;
+        }
+        if (smartListsDeleteRect(content).contains(input.x, input.y) &&
+            state.smartListSelectedIndex >= 0 && state.smartListSelectedIndex < static_cast<int>(state.smartRuleLists.size())) {
+            state.requestSmartListDelete = true;
+            return true;
+        }
+        const Rect listPane{content.left, content.top + 66.0f, content.left + 282.0f, content.bottom - 14.0f};
+        if (listPane.contains(input.x, input.y)) {
+            const int index = static_cast<int>((input.y - (listPane.top + 52.0f)) / 48.0f);
+            if (index >= 0 && index < static_cast<int>(state.smartRuleLists.size())) {
+                state.smartListSelectedIndex = index;
+                state.requestSmartListSave = true;
+                return true;
+            }
+        }
+        return true;
+    }
+    if (state.route == Route::StationMix) {
+        state.stationMixArtistFocused = false;
+        state.stationMixTagsFocused = false;
+        if (stationMixBackRect(content).contains(input.x, input.y)) {
+            state.route = Route::SmartLists;
+            return true;
+        }
+        if (stationMixArtistRect(content).contains(input.x, input.y)) {
+            state.stationMixArtistFocused = true;
+            return true;
+        }
+        if (stationMixTagsRect(content).contains(input.x, input.y)) {
+            state.stationMixTagsFocused = true;
+            return true;
+        }
+        if (stationMixDiscoveryRect(content).contains(input.x, input.y)) {
+            const Rect slider = stationMixDiscoveryRect(content);
+            state.stationMixDiscovery = std::clamp(static_cast<int>(std::lround((input.x - slider.left) / slider.width() * 100.0f)), 0, 100);
+            return true;
+        }
+        if (stationMixGenerateRect(content).contains(input.x, input.y)) {
+            if (!state.stationMixLoading) state.requestStationMixGenerate = true;
+            return true;
+        }
+        if (stationMixQueueRect(content).contains(input.x, input.y)) {
+            if (!state.stationMixRecordings.empty()) state.requestStationMixQueue = true;
+            return true;
+        }
+        return true;
+    }
     if (state.route == Route::Library) {
+        state.listenBrainzUsernameFocused = false;
+        if (libraryLastfmImportRect(content).contains(input.x, input.y)) {
+            state.requestImportLastfmHistory = true;
+            return true;
+        }
+        if (libraryLastfmClearRect(content).contains(input.x, input.y)) {
+            if (state.lastfmImportedCount > 0) state.requestClearLastfmHistory = true;
+            return true;
+        }
+        if (libraryListenBrainzImportRect(content).contains(input.x, input.y)) {
+            state.requestImportListenBrainzHistory = true;
+            return true;
+        }
+        if (libraryListenBrainzClearRect(content).contains(input.x, input.y)) {
+            if (state.listenBrainzImportedCount > 0) state.requestClearListenBrainzHistory = true;
+            return true;
+        }
+        if (libraryListenBrainzUsernameRect(content).contains(input.x, input.y)) {
+            state.listenBrainzUsernameFocused = true;
+            return true;
+        }
+        if (libraryListenBrainzUsernameImportRect(content).contains(input.x, input.y)) {
+            if (!state.analyticsImportBusy) state.requestImportListenBrainzUsername = true;
+            return true;
+        }
+        if (libraryYearReviewRect(content).contains(input.x, input.y)) {
+            state.requestOpenYearReview = true;
+            return true;
+        }
+        if (librarySmartListsRect(content).contains(input.x, input.y)) {
+            state.route = Route::SmartLists;
+            state.smartListNameInput.clear();
+            state.requestSmartListSave = true;
+            return true;
+        }
+        if (libraryAnalyseNowRect(content).contains(input.x, input.y)) {
+            if (!state.analyseNowBusy) state.requestAnalyseNow = true;
+            return true;
+        }
         for (std::size_t t = 0; t < kLibraryTabs.size(); ++t) {
             if (!libraryTabButtonRect(content, t).contains(input.x, input.y)) continue;
             if (state.libraryTab != kLibraryTabs[t].first) {
@@ -6811,6 +7973,16 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode)
                              .contains(input.x, input.y)) continue;
                     state.libraryHighlightTrack = groups[static_cast<std::size_t>(itemIndex)].name;
+                    if (state.libraryTab == LibraryTab::Artists) {
+                        state.requestOpenArtistName = groups[static_cast<std::size_t>(itemIndex)].name;
+                        state.artistBackRoute = Route::Library;
+                        state.artistName = groups[static_cast<std::size_t>(itemIndex)].name;
+                        state.artistId.clear();
+                        state.artistLoading = true;
+                        state.artistStatus = L"Loading artist details…";
+                        state.route = Route::Artist;
+                        return true;
+                    }
                     state.libraryTab = LibraryTab::Tracks;
                     state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
                     return true;
@@ -6929,6 +8101,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         if (playlistsBackRect(content).contains(input.x, input.y)) {
             state.playlistNameFocused = false;
             state.playlistDescriptionFocused = false;
+            state.playlistImportUrlFocused = false;
             if (!state.selectedPlaylistId.empty()) {
                 state.selectedPlaylistId.clear();
                 state.scrolls[scrollIndex(ScrollSurface::Playlists)] = {};
@@ -6938,6 +8111,21 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             return true;
         }
         if (state.selectedPlaylistId.empty()) {
+            if (playlistImportUrlRect(content).contains(input.x, input.y)) {
+                state.playlistImportUrlFocused = true;
+                state.playlistNameFocused = false;
+                state.playlistDescriptionFocused = false;
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
+                return true;
+            }
+            if (playlistImportLinkRect(content).contains(input.x, input.y)) {
+                state.playlistImportUrlFocused = false;
+                if (state.playlistImportBusy) return true;
+                if (state.playlistImportUrl.empty()) state.playlistStatus = L"Paste a service playlist link first.";
+                else state.requestImportPlaylistLink = true;
+                return true;
+            }
             if (playlistCreateRect(content).contains(input.x, input.y)) {
                 if (!state.playlistStoreReady) {
                     state.playlistStatus = L"Playlist storage is read-only.";
@@ -7063,6 +8251,12 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
     }
     if (state.route == Route::Settings) {
+        if (settingsProfileButtonRect(content).contains(input.x, input.y)) {
+            clearProxyInputFocus(state, true);
+            state.route = Route::Profile;
+            if (state.profileName.empty() && !state.profileLoading) state.requestLoadProfile = true;
+            return true;
+        }
         if (settingsMiniPlayerButtonRect(content).contains(input.x, input.y)) {
             clearProxyInputFocus(state, true);
             state.requestMiniPlayer = true;
@@ -7350,6 +8544,21 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.requestRemoteRevokeDeviceId = state.remotePairedDevices[idx].id;
                 return true;
             }
+            if (settingsUpdateToggleRect(content, state, scrollOffset).contains(input.x, input.y)) {
+                state.updateCheckEnabled = !state.updateCheckEnabled;
+                state.requestUpdateCheckSettingChange = true;
+                return true;
+            }
+            if (settingsUpdateActionRect(content, state, scrollOffset).contains(input.x, input.y)) {
+                if (state.updateDownloading) state.requestUpdateCancel = true;
+                else if (state.updateAvailable) state.requestUpdateDownload = true;
+                else if (!state.updateBusy) state.requestUpdateCheck = true;
+                return true;
+            }
+            if (state.updateAvailable && settingsUpdateSkipRect(content, state, scrollOffset).contains(input.x, input.y)) {
+                state.requestUpdateSkip = true;
+                return true;
+            }
         }
         if (anyProxyInputFocused(state)) {
             clearProxyInputFocus(state, true);
@@ -7470,6 +8679,30 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
     }
     if (state.route == Route::NowPlaying) {
+        if (state.playbackActive && !state.nowPlayingArtist.empty() &&
+            nowPlayingArtistRect(content).contains(input.x, input.y)) {
+            state.requestOpenArtistName = state.nowPlayingArtist;
+            state.artistBackRoute = Route::NowPlaying;
+            state.artistName = state.nowPlayingArtist;
+            state.artistId.clear();
+            state.artistLoading = true;
+            state.artistStatus = L"Loading artist details…";
+            state.route = Route::Artist;
+            return true;
+        }
+        if (nowPlayingCreditsRect(content).contains(input.x, input.y) && state.playbackActive) {
+            state.trackInfoBackRoute = Route::NowPlaying;
+            state.trackInfoTitle = state.nowPlayingTitle;
+            state.trackInfoArtist = state.nowPlayingArtist;
+            state.trackInfoAlbum = state.nowPlayingAlbum;
+            state.trackInfoLoading = true;
+            state.trackInfoStatus.clear();
+            state.trackCredits.clear();
+            state.geniusFacts.clear();
+            state.requestOpenTrackInfo = true;
+            state.route = Route::TrackInfo;
+            return true;
+        }
         if (nowPlayingQueueRect(content).contains(input.x, input.y) && state.playbackActive) {
             state.queueDrawerOpen = !state.queueDrawerOpen;
             return true;
@@ -7561,6 +8794,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.seekFocusedInPlayerBar = false;
             return true;
         }
+    }
+    if (state.route == Route::TrackInfo && trackInfoBackRect(content).contains(input.x, input.y)) {
+        state.route = state.trackInfoBackRoute;
+        return true;
     }
     if (state.route == Route::Podcasts) {
         state.podcastQueryFocused = false;
@@ -8447,6 +9684,12 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
         case Route::Home: paintHome(r, state, content); break;
         case Route::Search: paintSearch(r, state, content); break;
         case Route::Library: paintLibrary(r, state, content); break;
+        case Route::YearReview: paintYearReview(r, state, content); break;
+        case Route::Artist: paintArtistPage(r, state, content); break;
+        case Route::TrackInfo: paintTrackInfo(r, state, content); break;
+        case Route::Profile: paintProfilePage(r, state, content); break;
+        case Route::SmartLists: paintSmartLists(r, state, content); break;
+        case Route::StationMix: paintStationMix(r, state, content); break;
         case Route::LikedSongs: paintLikedSongs(r, state, content); break;
         case Route::Playlists: paintPlaylists(r, state, content); break;
         case Route::Downloads: paintDownloads(r, state, content); break;

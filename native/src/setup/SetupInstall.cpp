@@ -5,7 +5,10 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <cwctype>
+#include <fstream>
+#include <limits>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -158,6 +161,42 @@ bool moveFile(const fs::path& source, const fs::path& destination, std::string& 
     return true;
 }
 
+bool copyFileWithProgress(const fs::path& source, const fs::path& destination, uint64_t total,
+                          uint64_t& copied, const SetupIoProgressFn& progress, std::string& error) {
+    std::ifstream input(source, std::ios::binary);
+    std::ofstream output(destination, std::ios::binary | std::ios::trunc);
+    if (!input || !output) {
+        error = "Cannot prepare a setup-owned file for installation.";
+        return false;
+    }
+    std::array<char, 128 * 1024> buffer{};
+    while (input) {
+        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const std::streamsize count = input.gcount();
+        if (count <= 0) break;
+        output.write(buffer.data(), count);
+        if (!output) {
+            error = "Cannot copy a setup-owned file into the transaction directory.";
+            return false;
+        }
+        copied += static_cast<uint64_t>(count);
+        if (progress && !progress(copied, total, "install")) {
+            error = "Operation cancelled by user.";
+            return false;
+        }
+    }
+    if (input.bad()) {
+        error = "Cannot read a setup-owned file for installation.";
+        return false;
+    }
+    output.flush();
+    if (!output) {
+        error = "Cannot finish copying a setup-owned file.";
+        return false;
+    }
+    return true;
+}
+
 bool removeFile(const fs::path& path) {
     const DWORD attributes = ::GetFileAttributesW(path.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
@@ -275,7 +314,8 @@ bool isOwnedInstallFile(const fs::path& relativePath) {
 }
 
 bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& installDirectory,
-                        InstallFilesResult& result, std::string& error) {
+                        InstallFilesResult& result, std::string& error,
+                        const SetupIoProgressFn& progress) {
     result = {};
     error.clear();
     fs::path stageRoot;
@@ -312,6 +352,18 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
         return false;
     }
 
+    uint64_t totalCopyBytes = 0;
+    for (const auto& entry : newFiles) {
+        std::error_code ec;
+        const uint64_t size = fs::file_size(entry.full, ec);
+        if (ec || size > (std::numeric_limits<uint64_t>::max)() - totalCopyBytes) {
+            error = "Cannot determine the size of the setup payload.";
+            return false;
+        }
+        totalCopyBytes += size;
+    }
+    if (totalCopyBytes == 0) totalCopyBytes = 1;
+
     if (!ensureDirectory(installRoot, error)) return false;
     fs::path transaction;
     if (!createTransactionDirectory(installRoot.parent_path(), transaction, error)) return false;
@@ -323,6 +375,7 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
         return false;
     }
 
+    uint64_t copiedBytes = 0;
     for (const auto& entry : newFiles) {
         const fs::path copyPath = stagedRoot / entry.relative;
         if (!ensureDirectory(copyPath.parent_path(), error)) {
@@ -330,10 +383,7 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
             discardTransaction(transaction, installRoot.parent_path(), ignored);
             return false;
         }
-        std::error_code ec;
-        fs::copy_file(entry.full, copyPath, fs::copy_options::none, ec);
-        if (ec) {
-            error = "Cannot prepare a setup-owned file for installation.";
+        if (!copyFileWithProgress(entry.full, copyPath, totalCopyBytes, copiedBytes, progress, error)) {
             std::string ignored;
             discardTransaction(transaction, installRoot.parent_path(), ignored);
             return false;

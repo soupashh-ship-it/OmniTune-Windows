@@ -44,6 +44,10 @@ struct ZipArchive {
 
 struct OutputContext {
     std::ofstream output;
+    const SetupIoProgressFn* progress = nullptr;
+    uint64_t base = 0;
+    uint64_t total = 0;
+    bool cancelled = false;
 };
 
 size_t writeChunk(void* opaque, mz_uint64 offset, const void* bytes, size_t length) {
@@ -51,7 +55,14 @@ size_t writeChunk(void* opaque, mz_uint64 offset, const void* bytes, size_t leng
     if (offset > static_cast<mz_uint64>((std::numeric_limits<std::streamoff>::max)())) return 0;
     context.output.seekp(static_cast<std::streamoff>(offset), std::ios::beg);
     context.output.write(static_cast<const char*>(bytes), static_cast<std::streamsize>(length));
-    return context.output.good() ? length : 0;
+    if (!context.output.good()) return 0;
+    if (context.progress && *context.progress &&
+        !(*context.progress)(context.base + static_cast<uint64_t>(offset) + length,
+                             context.total, "extract")) {
+        context.cancelled = true;
+        return 0;
+    }
+    return length;
 }
 
 bool archiveEntryName(mz_zip_archive& archive, mz_uint index, std::string& name, std::string& error) {
@@ -121,8 +132,9 @@ bool safeEntryDestination(const std::filesystem::path& root, std::string_view na
     return true;
 }
 
-bool extractArchive(const std::filesystem::path& zipPath, const PayloadInfo& info,
-                    const std::filesystem::path& stagingDirectory, std::string& error) {
+bool extractArchive(const std::filesystem::path& zipPath, uint64_t unpackedSize,
+                    const std::filesystem::path& stagingDirectory, std::string& error,
+                    const SetupIoProgressFn& progress = {}) {
     std::error_code ec;
     const uint64_t zipLength = std::filesystem::file_size(zipPath, ec);
     if (ec || zipLength == 0) {
@@ -178,10 +190,13 @@ bool extractArchive(const std::filesystem::path& zipPath, const PayloadInfo& inf
             }
             continue;
         }
-        if (stat.m_uncomp_size > kMaxExpandedSize || stat.m_uncomp_size > info.unpackedSize - expandedBytes) {
+        if (stat.m_uncomp_size > kMaxExpandedSize || stat.m_uncomp_size > kMaxExpandedSize - expandedBytes ||
+            (unpackedSize > 0 &&
+             (expandedBytes > unpackedSize || stat.m_uncomp_size > unpackedSize - expandedBytes))) {
             error = "Setup ZIP exceeds its declared or supported unpacked size.";
             return false;
         }
+        const uint64_t entryBase = expandedBytes;
         expandedBytes += stat.m_uncomp_size;
 
         std::filesystem::create_directories(destination.parent_path(), ec);
@@ -196,11 +211,22 @@ bool extractArchive(const std::filesystem::path& zipPath, const PayloadInfo& inf
             return false;
         }
         OutputContext output;
+        output.progress = &progress;
+        output.base = entryBase;
+        output.total = unpackedSize == 0 ? kMaxExpandedSize : unpackedSize;
         output.output.open(temporary, std::ios::binary | std::ios::trunc);
         if (!output.output || !::mz_zip_reader_extract_to_callback(&holder.reader, index, &writeChunk, &output, 0)) {
             output.output.close();
             std::filesystem::remove(temporary, ec);
-            error = "Cannot extract a setup ZIP entry or its CRC is invalid.";
+            error = output.cancelled ? "Operation cancelled by user."
+                                     : "Cannot extract a setup ZIP entry or its CRC is invalid.";
+            return false;
+        }
+        if (progress && stat.m_uncomp_size == 0 &&
+            !progress(expandedBytes, unpackedSize == 0 ? kMaxExpandedSize : unpackedSize, "extract")) {
+            output.output.close();
+            std::filesystem::remove(temporary, ec);
+            error = "Operation cancelled by user.";
             return false;
         }
         output.output.flush();
@@ -218,7 +244,8 @@ bool extractArchive(const std::filesystem::path& zipPath, const PayloadInfo& inf
 } // namespace
 
 bool verifyAndUnpackPayload(const std::filesystem::path& setupExe, const PayloadInfo& info,
-                            const std::filesystem::path& stagingDirectory, std::string& error) {
+                            const std::filesystem::path& stagingDirectory, std::string& error,
+                            const SetupIoProgressFn& progress) {
     error.clear();
     if (stagingDirectory.empty()) {
         error = "Setup staging directory is empty.";
@@ -254,8 +281,8 @@ bool verifyAndUnpackPayload(const std::filesystem::path& setupExe, const Payload
     }
 
     const auto zipPath = stagingDirectory / L"payload.zip";
-    if (!copyAndVerifyPayload(setupExe, info, zipPath, error)) return false;
-    const bool extracted = extractArchive(zipPath, info, stagingDirectory, error);
+    if (!copyAndVerifyPayload(setupExe, info, zipPath, error, progress)) return false;
+    const bool extracted = extractArchive(zipPath, info.unpackedSize, stagingDirectory, error, progress);
     ec.clear();
     std::filesystem::remove(zipPath, ec);
     if (ec || std::filesystem::exists(zipPath)) {
@@ -265,6 +292,39 @@ bool verifyAndUnpackPayload(const std::filesystem::path& setupExe, const Payload
     if (!extracted) return false;
     error.clear();
     return true;
+}
+
+bool extractVerifiedZip(const std::filesystem::path& zipFile, uint64_t expectedUnpackedSize,
+                        const std::filesystem::path& stagingDirectory, std::string& error) {
+    error.clear();
+    if (stagingDirectory.empty() || expectedUnpackedSize > kMaxExpandedSize) {
+        error = "Update staging path or declared ZIP size is outside the supported limit.";
+        return false;
+    }
+    std::error_code ec;
+    const auto existingStatus = std::filesystem::symlink_status(stagingDirectory, ec);
+    if (!ec && std::filesystem::exists(existingStatus)) {
+        if (std::filesystem::is_symlink(existingStatus) || !std::filesystem::is_directory(existingStatus) ||
+            !std::filesystem::is_empty(stagingDirectory, ec) || ec) {
+            error = "Update staging directory must be a new, empty directory.";
+            return false;
+        }
+        const DWORD attributes = ::GetFileAttributesW(stagingDirectory.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            error = "Update staging directory cannot be a reparse point.";
+            return false;
+        }
+    } else if (ec != std::errc::no_such_file_or_directory && ec) {
+        error = "Cannot inspect the update staging directory.";
+        return false;
+    }
+    ec.clear();
+    std::filesystem::create_directories(stagingDirectory, ec);
+    if (ec) {
+        error = "Cannot create the update staging directory.";
+        return false;
+    }
+    return extractArchive(zipFile, expectedUnpackedSize, stagingDirectory, error);
 }
 
 } // namespace ot::setup

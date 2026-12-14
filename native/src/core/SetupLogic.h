@@ -19,6 +19,7 @@ struct SetupArgs {
     bool launch = false;
     bool uninstall = false;
     bool removeData = false;
+    bool updated = false;
     bool help = false;
     std::string dir;
     std::string lang;

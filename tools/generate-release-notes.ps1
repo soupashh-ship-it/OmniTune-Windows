@@ -1,12 +1,19 @@
 ﻿# Generates dist\RELEASE_NOTES.md automatically from CHANGELOG.md, git history, and built dist artifacts.
 param(
     [Parameter(Mandatory = $true)][string]$Version,
-    [string]$OutPath
+    [string]$OutPath,
+    [string]$ArtifactDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$dist = Join-Path $root 'dist'
+$dist = if ([string]::IsNullOrWhiteSpace($ArtifactDirectory)) {
+    Join-Path $root 'dist'
+} elseif ([System.IO.Path]::IsPathRooted($ArtifactDirectory)) {
+    [System.IO.Path]::GetFullPath($ArtifactDirectory)
+} else {
+    [System.IO.Path]::GetFullPath((Join-Path $root $ArtifactDirectory))
+}
 if ([string]::IsNullOrWhiteSpace($OutPath)) {
     $OutPath = Join-Path $dist 'RELEASE_NOTES.md'
 }
@@ -60,7 +67,7 @@ foreach ($f in @($setupPath, $zipPath)) {
 $sb = New-Object System.Text.StringBuilder
 [void]$sb.AppendLine("## OmniTune for Windows v$Version")
 [void]$sb.AppendLine()
-[void]$sb.AppendLine("Native Windows music player (.NET 10 / WPF / SkiaSharp / Direct WASAPI): stream your Spotify library from YouTube with no ads and no Premium, or browse YouTube Music & MusicBrainz without an account.")
+[void]$sb.AppendLine("Native C++20 Windows music player built with Win32, Direct2D 1.1, Direct3D 11, WASAPI, and Media Foundation. The Windows x64 app and installer are self-contained; a separate .NET runtime is not required.")
 [void]$sb.AppendLine()
 if ($patchBody -notmatch '^\s*###\s+') {
     [void]$sb.AppendLine("### Patch Notes")
@@ -77,7 +84,7 @@ if (-not [string]::IsNullOrWhiteSpace($commitSection)) {
 [void]$sb.AppendLine("| Edition | File | Notes |")
 [void]$sb.AppendLine("|---|---|---|")
 [void]$sb.AppendLine("| **Windows Installer** | ``$setupName`` | Custom native-styled OmniTune Setup (per-user install, no admin required), Start Menu & optional Desktop shortcut, Windows Apps uninstaller, silent ``/S`` support. |")
-[void]$sb.AppendLine("| **Portable Archive** | ``$zipName`` | Self-contained Windows x64 build; extract and run ``OmniTune.exe`` directly (no separate .NET runtime required). |")
+[void]$sb.AppendLine("| **Portable Archive** | ``$zipName`` | Self-contained Windows x64 app with the native setup launcher and license files; extract and run ``OmniTune.exe`` directly. |")
 [void]$sb.AppendLine()
 [void]$sb.AppendLine("> **SmartScreen note:** Binaries are currently unsigned, so Windows SmartScreen may prompt on first run - click **More info -> Run anyway**.")
 

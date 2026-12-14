@@ -1,94 +1,99 @@
-# Gemini handoff prompt — OmniTune native rewrite
+# Gemini handoff — completed OmniTune native rewrite
 
-Copy the prompt below into Gemini with this repository available. It is written against the current **Checkpoint 3H** checkout on **`native-cpp-rewrite`**. Treat `native\docs\PARITY.md` as the behavioral contract and authority for historical details and verification limits.
+Copy the prompt below into Gemini with this repository available. The worktree is `E:\GITHUB\Omnitune Windows\OmniTune` on branch `native-cpp-rewrite`. This handoff reflects the committed native rewrite completion; `native/docs/PARITY.md` contains the detailed chronological parity ledger and final audit record.
 
 ---
 
 ## Prompt
 
-You are continuing the **native C++20 / Win32 / Direct2D 1.1 / Direct3D 11 rewrite** of OmniTune for Windows. Work in `E:\GITHUB\Omnitune Windows\OmniTune` on branch **`native-cpp-rewrite`**. Check `git log -n 5 --oneline` and `git status` at start and work from the current branch tip (**Checkpoint 3H**, succeeding `38f4cec`). The untouched `.NET 10` v0.2.1 baseline stays read-only on **`main`** at **`cff3c65`**.
+You are taking over the final review of the OmniTune native Windows rewrite. Work in `E:\GITHUB\Omnitune Windows\OmniTune` on branch `native-cpp-rewrite`. Start by checking `git status`, `git log -n 8 --oneline`, the current branch, and `git rev-parse main`.
 
-Continue sequentially until all remaining planned native scope (**Checkpoint 3I** and **Slice 4 Checkpoints 4A–4D**) is implemented, verified, and documented. Do not start over. Do not modify `.NET` baseline files, alter `main`, or switch release packaging scripts (`tools/package.ps1`, `.github/workflows/release.yml`) to native binaries until the final Phase 4 parity audit passes.
+The native implementation scope through Checkpoint 3I and Slice 4 Checkpoints 4A–4D is complete. The native release packaging cutover is implemented. Do not restart the rewrite or recreate completed features. The `.NET` v0.2.1 baseline remains read-only: `main` points to `cff3c65e62e3469ccb4c16171eebeceef2577a7e`, and the `src` and `tests` trees match that commit. Do not change `.NET` sources/tests or move `main`.
 
-### Current verified state (Checkpoint 3H)
+### Completed work
 
-- Release build: `.\native\build.bat Release` passed cleanly (0 errors/warnings).
-- Full CTest: **52/52 passed** (`ctest --test-dir native\build\Release --output-on-failure`). Always run `ctest --test-dir native\build\Release --show-only` rather than guessing target names.
-- Isolated `OMNITUNE_DATA_DIR` `OmniTune.exe --test-stream`: exit **0**.
-- `--dump-parity` + `python native\parity\check_parity.py --dump ... --fixture native\tests\fixtures\settings-v0.2.1.json`: **84/84 passed**.
-- Three `--perf` runs: HWND **73.3–86.3 ms**, working set **52.2–52.6 MB**, private bytes **46.1–46.9 MB**, EXE **8.56 MB** (well inside 250 ms / 95 MB / 25 MB budgets).
-- Visually inspected `--screenshot` captures (`podcasts.png`, `social.png`, Cast modal `home.png`, plus earlier `settings.png`, `search.png`, `now-playing.png`, `sync-studio.png`, `remote-server.png`, `remote-qr.png`).
+#### Checkpoint 3I — companion pages, rules, and imports
 
-### Read these sources before changing code
+- Profile, Artist, and Track Info/Credits routes with navigation from Search, Library, and Now Playing; credits use Spotify, MusicBrainz, Genius, and lyric metadata when available.
+- Ten-slide Year Review with local playlist export and Spotify export request.
+- SmartLists and nested all/any RuleLists builder with JSON import/export.
+- ListenBrainz Station Mix controls, queue SmartOrder energy arc, and bulk BPM analysis progress state.
+- Playlist link import support for YouTube Music, Deezer, Apple Music, and TIDAL.
+- Last.fm and ListenBrainz history import formats: CSV, TSV, TXT, JSON, JSONL, and ZIP members; ListenBrainz username import request; per-source clear controls.
+- Theme Studio contrast readout and warnings.
+- Tests: `analytics_import_test`, `playlist_link_test`, `rule_lists_test`, and Checkpoint 3I cases in `ui_shell_test`.
 
-1. `native\docs\PARITY.md` — chronological behavioral/parity ledger. Later checkpoint entries (3A–3H) supersede older notes; check current live/device verification limits before editing.
-2. `native\parity\cli.json`, `native\parity\test-map.json`, and `native\parity\check_parity.py`.
-3. v0.2.1 read-only baseline on `main`: `src\`, `tests\OmniTune.Tests\UnitTests.cs`, and `native\tests\fixtures\settings-v0.2.1.json`. Do not edit `main`.
-4. Native Win32/D2D reference: `E:\GITHUB\Omnitune Windows\ShadeTube-0.14.5\ShadeTube-0.14.5\`.
+#### Slice 4A — native setup wizard
 
-### What is ALREADY implemented (do not duplicate or rewrite)
+`OmniTuneSetup.exe` has a themed Win32/Direct2D setup and uninstall wizard with install folder browsing, Start Menu/Desktop/autostart choices, Light/Dark and Reduce Motion settings, localization, progress, keyboard navigation, Escape cancellation with exit code 1602, and separate Remove Data confirmation. Setup screens support `--screenshot`.
 
-#### Core, audio, catalogs & Slice 1B
-- CMake/MSVC C++20 app & setup targets, static CRT Release build, D3D11/DXGI flip swapchain, Direct2D 1.1, DirectWrite, WIC, frameless DPI-aware Win32 window.
-- `AppPaths`, `Settings` (128 v0.2.1 keys, integer enums, UTF-8 BOM), `Secret`/DPAPI, i18n (`2633` strings / `11` languages), `Shortcuts` (56 actions), `CrashHandler` (`unreported.txt` toast recovery), `HistoryStore`, `PublicHostGuard` SSRF protection, WinHTTP proxy/bypass config.
-- Audio DSP & Engine (`ot_audio`): 10-band & parametric EQ, AutoEq catalog search/cache/profile binding, silence trim, VoiceBoost, FFT spectrum, ReplayGain, WSOLA up to 3x, SmartOrder, previews, Multi-slot `AudioEngine` (`main`/`fade`/`preview`), WebM/Opus, Ogg Opus/Vorbis, MP4/M4A/AAC, fMP4, crossfade, AutoMix beat-grid/phrase planning, Tempo/BPM (`bpm.json`), Media Foundation CBR MP3 transcoder + SponsorBlock physical cuts + ID3v2.4 tags + shifted LRC output, background `DownloadQueue`, Radio PLS/M3U/ASX/HLS/AES-128/ADTS/MPEG-TS/ICY.
-- Catalog APIs: Spotify Web/Internal Pathfinder + `SpotifyHashRegistry` + verified `sp_dc` switching + `SpotifyPlaylistTree` (`ot_spotify`); YouTube Music browse/search/home/album/artist/playlist/watch (`ot_ytmusic`); MusicBrainz/ListenBrainz/Wikidata/`ArtistGenresStore` (`ot_musicbrainz`); AI Artist filter (`Off`/`Mark`/`Hide`) & blocklist store (`ContentFilterStore`).
+#### Slice 4B — updater
 
-#### Slice 2 shell, settings & Windows integration (completed through 3D)
-- Embedded assets (`ot_gfx` tokens, fonts Bricolage Grotesque & JetBrains Mono, icons, SVGs, noise texture, remote web assets).
-- Routes implemented & wired: `Home` (Jump Back In, GitHub Support card w/ 30d dismiss, YTM Home shelves), `Search` (YTM/MusicBrainz/Lyrics category pills, pagination, AI filter badges, Queue), `Library` (History/Tracks/Albums/Artists tabs, List/Grid, sort), `Liked Songs` + `RichTrackTable` (custom columns, BPM filter, Camelot/Musical key, click sort, multi-select, batch Play Next/Queue/Snooze), `Playlists` (local create/edit/cover JPEG/drag reorder/Undo), `Downloads` (YouTube + local file), `Settings` (all controls: Output Device, Audio/Exclusive, Volume, EQ/AutoEq, Network Proxy + DPAPI `proxy.dat` + live test, Downloads, Podcast speech/stats, Sync on metered, New Release notifications, Genre lookup, Remote server/address/QR/revocation, AI filter, Video quality/official/remember, Lyrics options/sources, Shortcuts, Mini-player), `Now Playing`, `Equalizer`, `Theme Studio`, `Sync Studio`, `Podcasts`, `Social`.
-- Windows shell (`ot_winshell` / Checkpoint 3D): `OMNITUNE_DATA_DIR` HKCU guard, theme-aware ThumbBar/JumpList icons, native tray + taskbar recreation, WinRT rich toast notifications (`256px` cover + Next/Like + DWM occlusion check), SMTC proxy, global/local hotkeys, crash recovery toast.
+The app performs a delayed GitHub Releases check when enabled, records `lastUpdateCheck`, shows release notes, persists `skippedVersion`, downloads the win64 ZIP with progress/cancel, checks release SHA-256, extracts within path/size limits, verifies PE32+ AMD64 plus CompanyName/ProductName/ProductVersion resources, and launches the SFX installer silently with `/LAUNCH /UPDATED`. `updater_test` uses mock release metadata and mock streaming; no public GitHub release was contacted.
 
-#### Slice 3 checkpoints already done (3E–3H)
-- **3E (`ot_video`)**: Zero-copy Media Foundation DXVA2/D3D11 `SourceReader` (H.264/VP9/AV1) -> `VideoProcessorBlt` -> `ID2D11Bitmap1`, `TimeMap`, audio cross-correlation align, `SyncScheduler`, official-video picker modal & pop-out window (`video_decode_test`, `video_align_test`).
-- **3F (`ot_lyrics`)**: Enhanced LRC + Apple/BetterLyrics TTML + KuGou KRC + NetEase YRC + Spotify color-lyrics + ID3v2 SYLT/USLT + MP4 `©lyr`, Genius/LRCLIB lyric-by-line search, 7-day negative cache, karaoke word sweep UI, fullscreen lyrics (`CoverBackdrop`), Wrong Lyrics picker modal, Kana/Cyrillic/Hangul/Japanese Kanji (`IFELanguage` STA) romanization & cache, 3-step Sync Studio with clipboard alignment (`lyrics_lang_test`, `lyrics_sync_test`, `lyrics_lrc_test`, `lyrics_provider_test`).
-- **3G (`ot_remote`)**: WinSock2 `WSAPoll` Phone Remote HTTP/SSE `/api/events` server, DPAPI `remote.dat` (`kMaxDevices = 16`), backoff throttle, DNS-rebinding `403`, `/theme.css` + embedded fonts/icons, `/api/pair`/`state`/`cmd`/`library`/`search`/`album`/`playlist`/`artist`/`cover`, Nayuki QR modal & Settings device revocation (`remote_test`).
-- **3H (`ot_cast`, `ot_social`, `ot_podcasts`)**:
-  - Cast (`ot_cast`): SSDP + mDNS discovery, `CastMediaServer` HTTP byte-range + MF WAV fallback, Chromecast CASTV2 Schannel TLS (`CC1AD845`) + DLNA/Sonos UPnP SOAP control, PlayerBar `Cast` button & modal (`--open-card cast`), local/Cast playback handoff (`cast_test`).
-  - Social (`ot_social`): E2E AES-256-GCM MQTT 3.1.1 Listen Together rooms (anti-replay, clock drift, kick/ban, invite rotate, 10-min DPAPI resume) & Taste Blend (`blends.dat`, 180d/60d profile decay, FNV-1a dedup, 70/30 cubic match %, 50-row mix, MQTT sync) + `Social` route (`social_test`).
-  - Podcasts (`ot_podcasts`): iTunes Search & Top Charts, `xmllite` RSS/Podlove/Podcasting 2.0 XML + 30m cache, JSON chapters + jump UI, downloader with Win32 `INetworkCostManager` metered guard, OPML 2.0 import/export, `SavedTimeMs` speech tracking + `Podcasts` route (`podcasts_test`).
+Publisher validation reads PE version resources. Authenticode signature validation is not implemented. Release binaries are currently unsigned.
 
-### Remaining work — finish in sequential checkpoints
+#### Slice 4C — setup E2E
 
-Audit existing code before extending it, and record offline/loopback/mock limits honestly:
+`setup_e2e_test` creates real `OTSETUP1` package containers with the app and test-only setup executable, then verifies silent install, upgrade, uninstall, and uninstall with data removal inside isolated temporary paths and redirected HKCU keys. It checks helper self-delete scheduling and protects data outside the selected app directory. The production package format and checksums were also inspected in a temporary package output directory. No setup operation used the user's real `%LOCALAPPDATA%\OmniTune`.
 
-1. **Checkpoint 3I — Companion Pages, Analytics Import UI & Remaining UI Polish**
-   - Interactive user/artist **Profile** page, full **SmartLists** (dynamic playlists & saved rules), and nested **RuleLists** visual rule builder + JSON import/export UI (audit `core/RuleLists` or add missing engine/UI).
-   - Animated 10-slide **Year Review** (Stats/Wrapped summary across history + generated playlist export to local/Spotify).
-   - **Credits / Genius** metadata & facts sheet from `ot_spotify` / `ot_musicbrainz` / `ot_lyrics`.
-   - Dedicated **Artist page** (banner/bio/top songs/albums/singles/similar artists/events, reachable from Search/Library/Now Playing artist links) & **Service Playlist Importers** (YouTube Music / Deezer / Apple Music / TIDAL import UI).
-   - **StationMix / ListenBrainz Radio** interactive generator route/drawer & visual **SmartOrder arc / Analyse Now** bulk BPM scanner progress UI.
-   - **Analytics Import UI**: Settings/Library UI for CSV/TSV/TXT/JSON/JSONL/ZIP Last.fm & ListenBrainz file imports (already implemented in `HistoryStore`) + network username import & per-source clear buttons.
-   - **Theme Studio WCAG audit**: verify interactive contrast readout badges / warnings on custom accents & presets.
-   - Add CTest unit + `ui_shell_test` coverage, capture & visually inspect `--screenshot` PNGs, pass full gate, commit 3I.
+#### Slice 4D — parity, packaging, and documentation
 
-2. **Slice 4A — Full Themed Native Setup Wizard (`OmniTuneSetup.exe`)**
-   - Replace current setup MessageBox flow with the planned themed Direct2D/Win32 wizard window supporting Light/Dark theme, Reduce Motion, `--lang=` localization, install path picker, start-menu/desktop/autostart checkboxes, progress/error/cancel (**1602**), interactive uninstall + `RemoveData` confirmation, accessibility/Tab navigation, and `--screenshot` support for setup screens. Add setup wizard UI/CLI tests.
+- `tools/package.ps1` builds a self-contained native portable ZIP and a native SFX installer using the 64-byte `OTSETUP1` footer, UTF-8 version/size metadata, and SHA-256 payload digest. The inner setup payload contains `OmniTune.exe`, the unbundled `OmniTuneSetup.exe` helper, optional native assets, and license files under `assets/licenses`.
+- The portable ZIP contains the app, the SFX `OmniTuneSetup.exe` at archive root (required by the in-app updater), README, and licenses. Both artifacts receive `.sha256` sidecars.
+- `.github/workflows/release.yml` checks out the release tag, builds native Release, runs full CTest and the settings/CLI parity gate, and packages the native artifacts. It requires a new tag matching `native/CMakeLists.txt` and fails if that release already exists.
+- `tools/release.ps1` now targets the current native commit and refuses a dirty/non-native worktree. Updating an existing public release requires `-UpdateExisting`.
+- Root `README.md`, `CHANGELOG.md`, `tools/generate-release-notes.ps1`, `native/docs/PARITY.md`, and this handoff describe the native build and package.
+- The app accepts the v0.2.1 `--route <RouteKind> <id> [sub-id]` form and the shorter native `--route <name>` form. It also supports `--connect`, `--installed`, `--updated`, `--autostart`, and `--lang=<code>`; `app_cli_test` covers these arguments in an isolated data directory.
+- No GitHub release was published. The hosted GitHub workflow has not been run yet.
 
-3. **Slice 4B — In-App Updater**
-   - Delayed startup GitHub Release check (`updateCheck`, `lastUpdateCheck`), release notes dialog, skipped version persistence (`skippedVersion`), ZIP download to temp with progress & cancel, asset freshness & PE64 publisher/product/version verification, staging + launching setup with `--updated` post-update banner flow. Add CTest suite with mocked GitHub API & synthetic PE/ZIP verification.
+### Verified results on the completed worktree
 
-4. **Slice 4C — Real `OTSETUP1` Self-Extracting Package E2E Verification**
-   - Produce a test installer package combining real `OmniTuneSetup.exe` + ZIP payload (`OmniTune.exe`, unbundled `OmniTuneSetup.exe`) + `OTSETUP1` 64-byte trailer + BCrypt SHA-256, and exercise isolated temp-root `/S` install, upgrade, `/UNINSTALL` (including installed helper deferred self-delete test path / isolated verification), and `/REMOVEDATA` safety without touching the user's real `%LOCALAPPDATA%\OmniTune`.
+Latest local verification on Windows:
 
-5. **Slice 4D — Slice 1B Limits Audit, Final Parity Audit & Packaging Cutover**
-   - Re-verify all 52+ CTests, every row of `native\parity\test-map.json`, `--test-stream`, `check_parity.py` (84/84), audio/video/radio/UI/setup edges, and audit every known hardware/live-network limit (note: no physical Chromecast/Sonos/DLNA hardware, public MQTT brokers, live radio stations, DAC hotplug transitions, or external phone browser were tested automatically unless exercised).
-   - **ONLY after full parity audit passes**: update `tools\package.ps1` and `.github\workflows\release.yml` to build/bundle native `OmniTune.exe` + `OmniTuneSetup.exe` (`OTSETUP1` package).
-   - Capture final side-by-side 3-run perf table: **Native (`OmniTune.exe`)** vs **ShadeTube 0.14.5** vs **.NET 10 OmniTune v0.2.1** (HWND ms, working set MB, private MB, EXE/bundle MB).
+- `.\native\build.bat Release` — passed.
+- `ctest --test-dir native\build\Release --output-on-failure` — **57/57 passed** in 44.04 seconds.
+- `native/parity/test-map.json` and `native/parity/cli.json` parse as JSON. The map coverage check matches **all 57 registered CTest names**.
+- Isolated `--dump-parity` followed by `python native\parity\check_parity.py --dump <dump> --fixture native\tests\fixtures\settings-v0.2.1.json` — **84/84 passed**.
+- Isolated `OmniTune.exe --test-stream` — exit 0; local endpoint/WASAPI, streaming, decode, cache reuse, engine output, seek, and audio checks passed.
+- Three isolated native `--perf` runs: HWND 85.1 / 84.1 / 86.9 ms; working set 50.4 / 50.5 / 50.4 MB; private 46.3 / 46.2 / 46.2 MB; executable 9.30 MB. All meet the 250 ms / 95 MB / 25 MB budgets.
+- `git diff --quiet cff3c65 -- src tests` passes; `.NET` sources/tests are unchanged from the preserved baseline.
+- `git diff --check` passed.
+- A packaging smoke run used `-SkipBuild -OutputDirectory <unique temp directory>`. It generated a 10,493,417-byte SFX and an 11,831,713-byte portable ZIP. I verified the `OTSETUP1` 64-byte footer, metadata, embedded 5,916,542-byte payload SHA-256, inner/outer archive entries, and both SHA sidecars. These sample artifacts are temporary and are not a published release.
 
-### Required work protocol and gate (after every checkpoint)
+#### Three-run process-to-window comparison
 
-1. Stay on `native-cpp-rewrite`; never edit `main` or `.NET` sources/tests.
-2. Validate edited JSON (`python -m json.tool native\parity\test-map.json`) and run `git diff --check`.
-3. Build Release: `.\native\build.bat Release`, then run full `ctest --test-dir native\build\Release --output-on-failure` (never filter out suites for final gate).
-4. Use unique isolated `OMNITUNE_DATA_DIR` under `%TEMP%` (never touch real `%LOCALAPPDATA%\OmniTune`; verify no reparse points before cleanup):
-   - `native\build\Release\src\app\OmniTune.exe --test-stream` (exit 0; retry once on transient googlevideo 403)
-   - `--dump-parity <dump.json>` + `python native\parity\check_parity.py --dump <dump.json> --fixture native\tests\fixtures\settings-v0.2.1.json` (84/84 PASS)
-   - 3x `--perf` (HWND <= 250 ms, WS <= 95 MB, EXE <= 25 MB; record private bytes)
-   - `--screenshot` for modified UI routes and visually inspect every PNG via `read_file`.
-5. Update `native\parity\test-map.json`, `native\docs\PARITY.md`, and this handoff prompt, then commit cleanly.
+The comparison used unique isolated app data directories. A common external PowerShell harness measured from process launch until `MainWindowHandle` was available, waited 1.2 seconds, then sampled memory. Later launches for each app used warm filesystem cache. Native `--perf` uses an internal HWND timer and has separate numbers above.
 
-Start immediately with **Checkpoint 3I** (Companion Pages & Analytics Import UI).
+| App | HWND ms (R1 / R2 / R3; median) | Working set MB (R1 / R2 / R3; median) | Private MB (R1 / R2 / R3; median) | EXE MB |
+|---|---:|---:|---:|---:|
+| Native OmniTune | 407.9 / 410.9 / 442.5 (**410.9**) | 66.7 / 66.9 / 66.3 (**66.7**) | 51.0 / 51.3 / 50.6 (**51.0**) | 9.30 |
+| ShadeTube 0.14.5 | 192.1 / 175.8 / 158.9 (**175.8**) | 65.2 / 66.6 / 64.4 (**65.2**) | 41.3 / 42.8 / 40.4 (**41.3**) | 19.30 |
+| .NET 10 OmniTune v0.2.1 | 1236.2 / 1260.9 / 1237.9 (**1237.9**) | 444.7 / 440.1 / 440.2 (**440.2**) | 295.0 / 290.2 / 292.1 (**292.1**) | 89.00 |
+
+The .NET comparison was a self-contained single-file Release publish of the unchanged v0.2.1 source tree. ShadeTube was built in Release from the local ShadeTube 0.14.5 checkout. These measurements describe this host and launch harness.
+
+### Screenshots already captured and visually inspected
+
+Checkpoint 3I pages (`native/docs/screenshots/checkpoint-3i/`): `profile.png`, `artist.png`, `track-info.png`, `smart-lists.png`, `station-mix.png`, `year-review.png`, `library.png`, `playlists.png`, `theme-studio.png`, and `settings.png`. These show isolated/offline or empty-data states where a user account, local history, or service response is absent. The Settings “About & Updates” panel was also visually inspected in a live app session with automatic checks disabled.
+
+Setup captures (`native/docs/screenshots/checkpoint-4/`): `setup-install.png`, `setup-progress.png`, `setup-uninstall.png`, and `setup-uninstall-confirm.png`. They were recaptured to use `C:\Windows\Temp`, visually inspected, and do not expose the Windows profile name.
+
+### Remaining work and boundaries
+
+No planned native feature checkpoint remains. If you take follow-up action:
+
+1. Independently inspect the current commit and rerun build/tests only if source changes or the checkout differs from this handoff.
+2. Run the new GitHub Actions workflow on the hosted Windows runner and fix concrete CI failures. The workflow includes full CTest and settings/CLI parity; local `--test-stream` is also verified above.
+3. Before publishing, confirm the intended release version/tag and check whether that tag already has the earlier .NET artifact set. The current native CMake/resource version is `0.2.1`; packaging and workflow enforce a tag match. Do not replace an existing release unless explicitly requested.
+4. Complete any desired live-device/service checks when access is available: physical Chromecast/Sonos/DLNA, separate clients on a public MQTT broker, public radio playback, DAC hotplug transitions, external phone browser, live GitHub update download/launch, and account-backed provider/playlist import flows.
+5. Decide whether to add code signing and Authenticode verification. Current updater checks release checksum and PE metadata only.
+
+Hardware and live provider checks above were not exercised in the automated audit. No public release, external message, or account-backed operation should be started without the user's explicit request.
+
+### Review instructions
+
+Read `native/docs/PARITY.md`, `native/parity/test-map.json`, `native/parity/cli.json`, and `.github/workflows/release.yml` before editing. Preserve `main` at `cff3c65e62e3469ccb4c16171eebeceef2577a7e` and keep `.NET` sources/tests read-only. Avoid reimplementing completed 3I/4A–4D work; make a targeted change only if review uncovers a concrete defect.
 
 ---
 

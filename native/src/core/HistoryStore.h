@@ -43,6 +43,9 @@ public:
     // ListenBrainz export files: JSON arrays, JSONL, .listens/.txt records, or those formats inside ZIP files.
     std::size_t importListenBrainzExportFiles(const std::vector<fs::path>& files,
                                               std::string_view source = "listenbrainz-import");
+    // Public ListenBrainz /user/<name>/listens response (up to 1000 recent listens).
+    std::size_t importListenBrainzJson(std::string_view response,
+                                       std::string_view source = "listenbrainz-import");
     std::size_t importedCount(std::string_view source) const;
     void removeImported(std::string_view source);   // only that source's rows
 

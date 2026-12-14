@@ -219,6 +219,18 @@ void testSafeExtraction() {
     EXPECT(fs::is_directory(stage / L"empty"));
     EXPECT(!fs::exists(stage / L"payload.zip"));
 
+    const fs::path cancelledStage = directory / L"cancelled-stage";
+    bool reachedExtraction = false;
+    const auto cancelExtraction = [&](uint64_t, uint64_t, std::string_view phase) {
+        if (phase == "extract") { reachedExtraction = true; return false; }
+        return true;
+    };
+    EXPECT(!ot::setup::verifyAndUnpackPayload(package, info, cancelledStage, error, cancelExtraction));
+    EXPECT(reachedExtraction);
+    EXPECT(error.find("cancelled") != std::string::npos);
+    EXPECT(!fs::exists(cancelledStage / L"OmniTune.exe"));
+    EXPECT(!fs::exists(cancelledStage / L"payload.zip"));
+
     const std::string traversal = makeZip({{"../stage-evil/pwn.txt", "escape"}});
     const fs::path malicious = makePackage(directory, traversal,
         R"({"version":"0.2.1","unpackedSize":4096})");

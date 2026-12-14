@@ -1,6 +1,7 @@
 // OmniTune entry point. Phase 1 is a headless diagnostic host (console subsystem); Phase 2 turns the default path
 // into the Win32 window and keeps these flags scriptable.
 #include "app/RemoteController.h"
+#include "app/PlaylistImport.h"
 #include "app/SocialPodcastController.h"
 #include "app/SpotifyLoginWindow.h"
 #include "audio/AudioCache.h"
@@ -18,6 +19,7 @@
 #include "audio/DownloadQueue.h"
 #include "audio/MixGains.h"
 #include "audio/SmartOrder.h"
+#include "audio/Tempo.h"
 #include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
 #include "core/ContentFilter.h"
@@ -29,9 +31,11 @@
 #include "core/NetworkAdapters.h"
 #include "core/PodcastStore.h"
 #include "core/QueueStore.h"
+#include "core/RuleLists.h"
 #include "core/I18n.h"
 #include "core/Log.h"
 #include "core/Secret.h"
+#include "core/SetupLogic.h"
 #include "core/Settings.h"
 #include "core/Shortcuts.h"
 #include "core/SnoozeStore.h"
@@ -43,6 +47,7 @@
 #include "lyrics/LyricsCache.h"
 #include "lyrics/LyricsLrc.h"
 #include "musicbrainz/MusicBrainz.h"
+#include "musicbrainz/LbRadio.h"
 #include "spotify/SpotifyAuth.h"
 #include "spotify/SpotifySession.h"
 #include "ui/MiniPlacement.h"
@@ -52,6 +57,7 @@
 #include "gfx/CoverImageCache.h"
 #include "gfx/FrameClock.h"
 #include "ui/Shell.h"
+#include "updater/Updater.h"
 #include "winshell/Smtc.h"
 #include "winshell/SongNotifier.h"
 #include "winshell/Tray.h"
@@ -69,9 +75,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cctype>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <memory>
 #include <limits>
@@ -79,6 +87,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -90,6 +99,33 @@ struct SpotifyAuthCompletion {
     std::string accessToken;
     int64_t expiresAtUnix = 0;
     std::wstring error;
+};
+
+struct UpdateCheckCompletion {
+    ot::updater::CheckResult result;
+    std::string error;
+};
+
+struct UpdateDownloadCompletion {
+    fs::path installer;
+    fs::path installDirectory;
+    std::string error;
+};
+
+struct UpdateDownloadTask {
+    std::atomic_bool cancelled{false};
+    std::atomic<int64_t> done{0};
+    std::atomic<int64_t> total{0};
+};
+
+struct ListenBrainzFetchCompletion {
+    std::string body;
+    std::string error;
+};
+
+struct YearReviewSpotifyCompletion {
+    std::string message;
+    bool ok = false;
 };
 
 void postSpotifyAuthCompletion(HWND target, ot::spotify::AuthResult result) {
@@ -113,8 +149,12 @@ int printUsage() {
         "  --dump-paths              print every resolved data path and exit\n"
         "  --dump-parity <dir>       write settings/shortcuts/locales JSON for the parity checker\n"
         "  --test-stream             run the headless core + audio + network diagnostic and exit\n"
-        "  --home | --route <name>   open a route (home, search, library, liked-songs, playlists, downloads, settings, now-playing, equalizer, theme-studio, sync-studio)\n"
+        "  --home | --route <name>   open a route; also accepts v0.2.1 --route <RouteKind> <id> [sub-id]\n"
         "  --open-card <name>        open Settings scrolled to a named card (e.g. proxy, connections)\n"
+        "  --connect                 open the Spotify sign-in window\n"
+        "  --installed | --updated   show the install or update confirmation toast\n"
+        "  --autostart               use the configured start-in-tray behavior\n"
+        "  --lang=<code>             override the UI language for this process\n"
         "  --screenshot <dir>        render one frame to <dir>/<route>.png and exit (isolated with OMNITUNE_DATA_DIR)\n"
         "  --command <name>          forward play-pause, next, previous, or mini to a running instance\n"
         "  --perf                    open the window, settle, print cold-start/RAM numbers and exit\n"
@@ -133,9 +173,9 @@ fs::path assetsOverrideDir() {
     return env.empty() ? fs::path{} : fs::path(env);
 }
 
-void loadI18n(ot::core::I18n& i18n, const fs::path& overrideDir) {
-    if (overrideDir.empty()) i18n.loadEmbedded("");
-    else i18n.load("", overrideDir);
+void loadI18n(ot::core::I18n& i18n, const fs::path& overrideDir, std::string_view languageCode) {
+    if (overrideDir.empty()) i18n.loadEmbedded(languageCode);
+    else i18n.load(languageCode, overrideDir);
 }
 
 int dumpPaths() {
@@ -209,7 +249,7 @@ int testStream() {
 
     // i18n: 11 languages, catalog present.
     auto& i18n = ot::core::I18n::get();
-    loadI18n(i18n, assetsOverrideDir());
+    loadI18n(i18n, assetsOverrideDir(), {});
     report("i18n catalog", i18n.catalogLoaded(),
            i18n.current() + ", " + std::to_string(i18n.keyCount()) + " strings, " +
                std::to_string(ot::core::I18n::supported().size()) + " languages");
@@ -433,9 +473,16 @@ MemorySample memorySample() {
 struct LaunchOptions {
     ot::ui::Route route = ot::ui::Route::Home;
     std::string openCard;
+    std::string languageCode;
+    std::string routeId;
+    std::wstring routeTitle;
     fs::path screenshot;
     ot::winshell::Command shellCommand = ot::winshell::Command::None;
     bool perf = false;
+    bool updated = false;
+    bool installed = false;
+    bool connect = false;
+    bool autostart = false;
 };
 
 struct ProxyTestCompletion {
@@ -483,6 +530,8 @@ constexpr UINT_PTR kCoverBackdropTimer = 0xD07;
 constexpr UINT_PTR kHeartPopTimer = 0xD08;
 constexpr UINT_PTR kMiniPlayerVolumeHudTimer = 0xD09;
 constexpr UINT_PTR kVideoRefreshTimer = 0xD0A;
+constexpr UINT_PTR kUpdateAutoCheckTimer = 0xD0B;
+constexpr UINT_PTR kUpdateProgressTimer = 0xD0C;
 constexpr UINT kMiniPlayerCommandMessage = WM_APP + 0x241;
 constexpr UINT kMiniPlayerVolumeMessage = WM_APP + 0x242;
 constexpr UINT kMiniPlayerMenuMessage = WM_APP + 0x243;
@@ -499,6 +548,18 @@ constexpr UINT kOfficialCandidatesFinishedMessage = WM_APP + 0x24D;
 constexpr UINT kVideoWindowCloseMessage = WM_APP + 0x24E;
 constexpr UINT kLyricsLoadedMessage = WM_APP + 0x24F;
 constexpr UINT kLyricsPickerLoadedMessage = WM_APP + 0x250;
+constexpr UINT kListenBrainzFetchFinishedMessage = WM_APP + 0x251;
+constexpr UINT kYearReviewSpotifyFinishedMessage = WM_APP + 0x252;
+constexpr UINT kArtistPageLoadedMessage = WM_APP + 0x253;
+constexpr UINT kProfilePageLoadedMessage = WM_APP + 0x254;
+constexpr UINT kTrackInfoLoadedMessage = WM_APP + 0x255;
+constexpr UINT kStationMixLoadedMessage = WM_APP + 0x256;
+constexpr UINT kStationMixQueueLoadedMessage = WM_APP + 0x257;
+constexpr UINT kAnalyseNowProgressMessage = WM_APP + 0x258;
+constexpr UINT kPlaylistImportFinishedMessage = WM_APP + 0x259;
+constexpr UINT kUpdateCheckFinishedMessage = WM_APP + 0x25A;
+constexpr UINT kUpdateDownloadFinishedMessage = WM_APP + 0x25B;
+constexpr UINT kInitialLaunchRequestMessage = WM_APP + 0x25C;
 constexpr WPARAM kVideoMenuAlwaysOnTop = 1;
 constexpr WPARAM kVideoMenuClose = 2;
 constexpr WPARAM kMiniModeStrip = 1;
@@ -583,6 +644,50 @@ struct BrowseCollectionCompletion {
     std::wstring title;
     std::vector<ot::core::QueueItem> tracks;
     std::string error;
+};
+
+struct PlaylistImportCompletion {
+    ot::app::PlaylistImportResult result;
+};
+
+struct ArtistPageCompletion {
+    std::string id;
+    std::string resolvedId;
+    ot::catalog::ArtistPage page;
+    std::string error;
+};
+
+struct ProfilePageCompletion {
+    ot::catalog::Profile profile;
+    std::vector<ot::catalog::Playlist> playlists;
+    std::string error;
+};
+
+struct TrackInfoCompletion {
+    ot::catalog::Credits credits;
+    std::vector<ot::lyrics::GeniusMatch> genius;
+    std::string creditsError;
+    std::string geniusError;
+};
+
+struct StationMixCompletion {
+    std::vector<ot::mb::lbradio::Recording> recordings;
+    std::string error;
+};
+
+struct StationMixQueueCompletion {
+    std::vector<ot::core::QueueItem> items;
+    std::string error;
+};
+
+struct AnalyseNowProgress {
+    int completed = 0;
+    int total = 0;
+    std::wstring title;
+    double bpm = 0.0;
+    bool ok = false;
+    bool finished = false;
+    std::wstring error;
 };
 
 std::wstring firstCatalogImageUrl(const std::vector<ot::catalog::Image>& images) {
@@ -995,6 +1100,65 @@ bool chooseAutoEqFile(HWND owner, fs::path& profileFile) {
     return true;
 }
 
+bool chooseAnalyticsFiles(HWND owner, bool listenBrainz, std::vector<fs::path>& files) {
+    HRESULT dialogResult = E_FAIL;
+    std::vector<fs::path> selectedPaths;
+    std::thread dialogThread([&] {
+        const HRESULT apartmentResult = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        if (FAILED(apartmentResult)) {
+            dialogResult = apartmentResult;
+            return;
+        }
+
+        Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+        dialogResult = ::CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
+                                         IID_PPV_ARGS(dialog.GetAddressOf()));
+        if (SUCCEEDED(dialogResult)) {
+            const COMDLG_FILTERSPEC lastfmFilters[] = {
+                {L"Last.fm exports (*.csv;*.tsv;*.txt;*.json;*.jsonl;*.zip)",
+                 L"*.csv;*.tsv;*.txt;*.json;*.jsonl;*.zip"},
+                {L"All files (*.*)", L"*.*"}};
+            const COMDLG_FILTERSPEC listenBrainzFilters[] = {
+                {L"ListenBrainz exports (*.json;*.jsonl;*.listens;*.txt;*.zip)",
+                 L"*.json;*.jsonl;*.listens;*.txt;*.zip"},
+                {L"All files (*.*)", L"*.*"}};
+            dialogResult = dialog->SetFileTypes(2, listenBrainz ? listenBrainzFilters : lastfmFilters);
+            if (SUCCEEDED(dialogResult)) {
+                DWORD options = 0;
+                dialogResult = dialog->GetOptions(&options);
+                if (SUCCEEDED(dialogResult)) {
+                    dialogResult = dialog->SetOptions(options | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM |
+                                                      FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+                }
+            }
+            if (SUCCEEDED(dialogResult))
+                dialogResult = dialog->SetTitle(listenBrainz ? L"Import ListenBrainz history files"
+                                                              : L"Import Last.fm history files");
+            if (SUCCEEDED(dialogResult)) dialogResult = dialog->Show(owner);
+            if (SUCCEEDED(dialogResult)) {
+                Microsoft::WRL::ComPtr<IShellItemArray> results;
+                dialogResult = dialog->GetResults(results.GetAddressOf());
+                DWORD count = 0;
+                if (SUCCEEDED(dialogResult)) dialogResult = results->GetCount(&count);
+                for (DWORD i = 0; SUCCEEDED(dialogResult) && i < count; ++i) {
+                    Microsoft::WRL::ComPtr<IShellItem> item;
+                    dialogResult = results->GetItemAt(i, item.GetAddressOf());
+                    if (FAILED(dialogResult)) break;
+                    PWSTR path = nullptr;
+                    dialogResult = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
+                    if (SUCCEEDED(dialogResult) && path) selectedPaths.emplace_back(path);
+                    ::CoTaskMemFree(path);
+                }
+            }
+        }
+        ::CoUninitialize();
+    });
+    dialogThread.join();
+    if (FAILED(dialogResult) || selectedPaths.empty()) return false;
+    files = std::move(selectedPaths);
+    return true;
+}
+
 bool choosePlaylistCover(HWND owner, std::vector<uint8_t>& encoded, uint32_t& width, uint32_t& height,
                          std::wstring& error) {
     static constexpr wchar_t filter[] =
@@ -1078,6 +1242,8 @@ int runApp(const LaunchOptions& options) {
 
     auto& settings = ot::core::Settings::get();
     ot::ui::ShellState state;
+    std::shared_ptr<UpdateDownloadTask> updateDownloadTask;
+    ot::updater::ReleaseInfo pendingUpdateRelease;
     const nlohmann::json emptySettingsMap = nlohmann::json::object();
     const ot::ui::LibraryPreferences libraryPreferences = ot::ui::loadLibraryPreferences(
         settings.raw().value("libraryView", emptySettingsMap),
@@ -1102,6 +1268,7 @@ int runApp(const LaunchOptions& options) {
     state.podcastTrimSilence = settings.flag("podcastTrimSilence");
     state.syncOnMetered = settings.flag("syncOnMetered");
     state.newReleaseNotifications = settings.flag("newReleaseNotifications");
+    state.updateCheckEnabled = settings.flag("updateCheck");
     state.genreLookup = settings.flag("genreLookup");
     state.remoteEnabled = settings.flag("remoteEnabled");
     state.remotePort = settings.integer("remotePort");
@@ -1121,6 +1288,13 @@ int runApp(const LaunchOptions& options) {
     const std::string savedAiFilter = settings.text("aiFilter");
     state.aiFilter = (savedAiFilter == "mark" || savedAiFilter == "hide") ? savedAiFilter : "off";
     state.nowUnixSeconds = ot::core::nowUnixSeconds();
+    if (options.updated)
+        ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"OmniTune was updated successfully.",
+                          state.nowUnixSeconds * 1000, 7000);
+    if (options.installed)
+        ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                          L"OmniTune installed. Open from the Start menu anytime.",
+                          state.nowUnixSeconds * 1000, 7000);
     if (const auto hidden = settings.raw().find("supportCardHiddenAt");
         hidden != settings.raw().end() && hidden->is_number_integer()) {
         state.supportCardHiddenAt = hidden->get<int64_t>();
@@ -1297,19 +1471,218 @@ int runApp(const LaunchOptions& options) {
         state.playlistStatus = L"The playlist file could not be read. It is open in read-only mode.";
     ot::core::HistoryStore history;
     history.load(appPaths.history);
-    std::vector<ot::core::HistoryEntry> recentHistory = history.entries();
-    std::stable_sort(recentHistory.begin(), recentHistory.end(), [](const auto& a, const auto& b) {
-        return a.startedAtUnix < b.startedAtUnix;
-    });
-    if (recentHistory.size() > 50)
-        recentHistory.erase(recentHistory.begin(), recentHistory.end() - 50);
-    state.libraryHistory.reserve(recentHistory.size());
-    for (const auto& item : recentHistory) {
-        const std::string title = !item.trackName.empty() ? item.trackName
-                                  : (!item.trackId.empty() ? item.trackId : "Unknown track");
-        state.libraryHistory.push_back(
-            {ot::core::toWide(title), ot::core::toWide(item.artistName), ot::core::toWide(item.albumName)});
+    const auto refreshHistoryView = [&] {
+        std::vector<ot::core::HistoryEntry> recentHistory = history.entries();
+        std::stable_sort(recentHistory.begin(), recentHistory.end(), [](const auto& a, const auto& b) {
+            return a.startedAtUnix < b.startedAtUnix;
+        });
+        if (recentHistory.size() > 50)
+            recentHistory.erase(recentHistory.begin(), recentHistory.end() - 50);
+        state.libraryHistory.clear();
+        state.libraryHistory.reserve(recentHistory.size());
+        for (const auto& item : recentHistory) {
+            const std::string title = !item.trackName.empty() ? item.trackName
+                                      : (!item.trackId.empty() ? item.trackId : "Unknown track");
+            state.libraryHistory.push_back(
+                {ot::core::toWide(title), ot::core::toWide(item.artistName), ot::core::toWide(item.albumName)});
+        }
+        state.lastfmImportedCount = static_cast<int>(history.importedCount("lastfm-import"));
+        state.listenBrainzImportedCount = static_cast<int>(history.importedCount("listenbrainz-import"));
+    };
+    refreshHistoryView();
+    std::string ruleListLoadError;
+    if (!ot::core::load(appPaths.ruleLists, state.smartRuleLists, &ruleListLoadError)) {
+        state.smartListStatus = L"Could not load rule lists: " + ot::core::toWide(ruleListLoadError);
+        state.smartRuleLists.clear();
     }
+    if (state.smartRuleLists.empty()) {
+        auto starter = ot::core::makeDefault("recently-replayed", "Recently replayed");
+        starter.groups = {{false, {{"plays", "gt", "1", ""}}}};
+        state.smartRuleLists.push_back(std::move(starter));
+        std::string saveError;
+        if (!ot::core::save(appPaths.ruleLists, state.smartRuleLists, &saveError))
+            state.smartListStatus = L"Could not save the starter rule list: " + ot::core::toWide(saveError);
+    }
+    state.smartListSelectedIndex = 0;
+    const auto refreshSmartListResults = [&] {
+        std::unordered_map<std::string, ot::core::RuleTrack> pool;
+        for (const auto& entry : history.entries()) {
+            std::string key = !entry.trackId.empty() ? entry.trackId
+                : ot::core::foldForSearch(entry.artistName + " " + entry.trackName);
+            auto& track = pool[key];
+            track.id = key;
+            track.title = entry.trackName;
+            track.artist = entry.artistName;
+            track.album = entry.albumName;
+            track.durationMs = (std::max)(track.durationMs, entry.durationMs);
+            ++track.plays;
+            if (track.firstPlayedUnix == 0 || entry.startedAtUnix < track.firstPlayedUnix)
+                track.firstPlayedUnix = entry.startedAtUnix;
+            track.lastPlayedUnix = (std::max)(track.lastPlayedUnix, entry.startedAtUnix);
+            track.sources.push_back("history");
+            if (entry.trackId.rfind("local:", 0) == 0) {
+                track.localFile = true;
+                track.sources.push_back("local");
+            }
+        }
+        for (const auto& liked : state.likedTracks) {
+            std::string key = !liked.id.empty() ? liked.id : ot::core::toUtf8(liked.title + L" " + liked.artist);
+            auto& track = pool[key];
+            track.id = key;
+            if (track.title.empty()) track.title = ot::core::toUtf8(liked.title);
+            if (track.artist.empty()) track.artist = ot::core::toUtf8(liked.artist);
+            if (track.album.empty()) track.album = ot::core::toUtf8(liked.album);
+            track.durationMs = (std::max)(track.durationMs, liked.durationMs);
+            track.year = liked.releaseYear;
+            track.plays = (std::max)(track.plays, liked.playCount);
+            track.bpm = liked.bpm;
+            track.key = ot::core::toUtf8(liked.camelotKey);
+            track.liked = true;
+            track.likedAtUnix = liked.addedAtUnix;
+            track.addedAtUnix = liked.addedAtUnix;
+            track.sources.push_back("liked");
+            if (liked.isLocal()) {
+                track.localFile = true;
+                track.sources.push_back("local");
+            }
+        }
+        for (const auto& playlist : state.localPlaylists) {
+            for (const auto& item : playlist.tracks) {
+                const std::string key = !item.id.empty() ? item.id :
+                    ot::core::foldForSearch(ot::core::toUtf8(item.artist + L" " + item.title));
+                auto& track = pool[key];
+                track.id = key;
+                if (track.title.empty()) track.title = ot::core::toUtf8(item.title);
+                if (track.artist.empty()) track.artist = ot::core::toUtf8(item.artist);
+                if (track.album.empty()) track.album = ot::core::toUtf8(item.album);
+                track.durationMs = (std::max)(track.durationMs, item.durationMs);
+                track.playlists.push_back(ot::core::toUtf8(playlist.name));
+                track.sources.push_back("playlists");
+                if (!item.localPath.empty()) {
+                    track.localFile = true;
+                    track.sources.push_back("local");
+                }
+            }
+        }
+        for (const auto& item : state.downloads) {
+            if (!item.canPlay || item.filePath.empty()) continue;
+            const std::string key = "download:" + std::to_string(item.id);
+            auto& track = pool[key];
+            track.id = key;
+            track.title = ot::core::toUtf8(item.title);
+            track.artist = ot::core::toUtf8(item.artist);
+            track.durationMs = item.durationMs;
+            track.downloaded = true;
+            track.localFile = true;
+            track.sources = {"downloads", "local"};
+        }
+        std::vector<ot::core::RuleTrack> rows;
+        rows.reserve(pool.size());
+        for (auto& [id, track] : pool) rows.push_back(std::move(track));
+        if (state.smartListSelectedIndex < 0 || state.smartListSelectedIndex >= static_cast<int>(state.smartRuleLists.size())) {
+            state.smartListResults.clear();
+            return;
+        }
+        auto& list = state.smartRuleLists[static_cast<std::size_t>(state.smartListSelectedIndex)];
+        state.smartListResults = ot::core::evaluate(list, std::move(rows));
+        list.lastCount = static_cast<int>(state.smartListResults.size());
+        list.lastMs = 0;
+        for (const auto& track : state.smartListResults)
+            list.lastMs += track.durationMs > 0 ? track.durationMs : 210'000;
+    };
+    refreshSmartListResults();
+    const auto persistSmartLists = [&] {
+        refreshSmartListResults();
+        std::string error;
+        if (!ot::core::save(appPaths.ruleLists, state.smartRuleLists, &error)) {
+            state.smartListStatus = L"Could not save rule lists: " + ot::core::toWide(error);
+            return false;
+        }
+        return true;
+    };
+    const auto buildYearReview = [&] {
+        state.yearReviewSlides.clear();
+        state.yearReviewTracks.clear();
+        state.yearReviewSlide = 0;
+        state.yearReviewSlideStartedAtMs = state.animationTimeMs;
+        state.yearReviewStatus.clear();
+        int latestYear = 0;
+        for (const auto& entry : history.entries()) {
+            if (entry.startedAtUnix <= 0) continue;
+            const std::time_t stamp = static_cast<std::time_t>(entry.startedAtUnix);
+            std::tm local{};
+            if (::localtime_s(&local, &stamp) == 0) latestYear = (std::max)(latestYear, local.tm_year + 1900);
+        }
+        if (latestYear == 0) {
+            state.yearReviewYear = 0;
+            return;
+        }
+
+        std::unordered_map<std::string, int> trackCounts;
+        std::unordered_map<std::string, int> artistCounts;
+        std::unordered_map<std::string, int> albumCounts;
+        std::unordered_map<std::string, int> dayCounts;
+        std::unordered_map<std::string, bool> seenTracks;
+        int64_t playedMs = 0;
+        int plays = 0;
+        for (const auto& entry : history.entries()) {
+            if (entry.startedAtUnix <= 0) continue;
+            const std::time_t stamp = static_cast<std::time_t>(entry.startedAtUnix);
+            std::tm local{};
+            if (::localtime_s(&local, &stamp) != 0 || local.tm_year + 1900 != latestYear) continue;
+            const std::string title = entry.trackName.empty() ? "Unknown track" : entry.trackName;
+            const std::string artist = entry.artistName.empty() ? "Unknown artist" : entry.artistName;
+            const std::string trackKey = !entry.trackId.empty() ? entry.trackId : artist + "\n" + title;
+            ++trackCounts[trackKey];
+            ++artistCounts[artist];
+            if (!entry.albumName.empty()) ++albumCounts[entry.albumName];
+            wchar_t date[16]{};
+            std::swprintf(date, 16, L"%04d-%02d-%02d", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
+            ++dayCounts[ot::core::toUtf8(date)];
+            ++plays;
+            playedMs += entry.playedMs > 0 ? entry.playedMs : entry.durationMs;
+            if (!seenTracks.contains(trackKey) && state.yearReviewTracks.size() < 1000) {
+                seenTracks.emplace(trackKey, true);
+                ot::ui::PlaylistTrackRowState track;
+                track.id = entry.trackId.empty() ? "history:" + trackKey : entry.trackId;
+                track.title = ot::core::toWide(title);
+                track.artist = ot::core::toWide(artist);
+                track.album = ot::core::toWide(entry.albumName);
+                track.durationMs = entry.durationMs;
+                state.yearReviewTracks.push_back(std::move(track));
+            }
+        }
+        const auto topEntry = [](const auto& counts) {
+            using Value = std::pair<std::string, int>;
+            Value top{"No data", 0};
+            for (const auto& item : counts) {
+                if (item.second > top.second || (item.second == top.second && item.first < top.first)) top = item;
+            }
+            return top;
+        };
+        std::size_t discoveries = 0;
+        for (const auto& [_, count] : trackCounts) if (count == 1) ++discoveries;
+        const auto topTrack = topEntry(trackCounts);
+        const auto topArtist = topEntry(artistCounts);
+        const auto topAlbum = topEntry(albumCounts);
+        const auto topDay = topEntry(dayCounts);
+        state.yearReviewYear = latestYear;
+        const std::wstring year = std::to_wstring(latestYear);
+        state.yearReviewSlides = {
+            {L"YOUR YEAR", year + L" in music", L"A personal snapshot built from your listening history."},
+            {L"EVERY LISTEN COUNTS", std::to_wstring(plays) + L" plays", L"Tracks recorded in your history for " + year + L"."},
+            {L"TIME WELL SPENT", std::to_wstring(playedMs / 3'600'000) + L" hours",
+             L"Estimated listening time from the play durations in your history."},
+            {L"MOST PLAYED TRACK", ot::core::toWide(topTrack.first), std::to_wstring(topTrack.second) + L" plays this year."},
+            {L"TOP ARTIST", ot::core::toWide(topArtist.first), std::to_wstring(topArtist.second) + L" plays in your history."},
+            {L"ALBUM ON REPEAT", ot::core::toWide(topAlbum.first), std::to_wstring(topAlbum.second) + L" plays across this album."},
+            {L"MUSIC MAP", std::to_wstring(artistCounts.size()) + L" artists", L"Different artist names appeared in your year."},
+            {L"YOUR BIG DAY", ot::core::toWide(topDay.first), std::to_wstring(topDay.second) + L" plays on this day."},
+            {L"NEW FINDS", std::to_wstring(discoveries) + L" one-time tracks", L"Tracks that appeared once in this year's history."},
+            {L"KEEP THE YEAR", std::to_wstring(state.yearReviewTracks.size()) + L" tracks ready",
+             L"Save this year as a playlist in OmniTune or your Spotify account."}
+        };
+    };
     const fs::path assetsOverride = assetsOverrideDir();
 
     const auto applyTheme = [&] {
@@ -1321,9 +1694,21 @@ int runApp(const LaunchOptions& options) {
     };
     applyTheme();
     state.route = options.route;
+    if (state.route == ot::ui::Route::Search && !options.routeId.empty())
+        state.query = ot::core::toWide(options.routeId);
+    if (state.route == ot::ui::Route::Artist && !options.routeId.empty()) {
+        state.requestOpenArtistId = options.routeId;
+        state.artistName = options.routeTitle;
+    }
+    if (state.route == ot::ui::Route::Profile && !options.routeId.empty()) {
+        state.profileUsername = options.routeTitle.empty() ? ot::core::toWide(options.routeId) : options.routeTitle;
+        state.requestLoadProfile = true;
+    }
+    if (options.connect) state.requestSpotifyLogin = true;
+    if (state.route == ot::ui::Route::YearReview) buildYearReview();
     if (!options.openCard.empty()) ot::ui::scrollSettingsToCard(state, options.openCard);
 
-    loadI18n(ot::core::I18n::get(), assetsOverride);
+    loadI18n(ot::core::I18n::get(), assetsOverride, options.languageCode);
 
     if (options.screenshot.empty() && !options.perf) {
         ot::winshell::setProcessAppId();
@@ -1627,6 +2012,261 @@ int runApp(const LaunchOptions& options) {
                     completion.release();
             }).detach();
         } catch (...) {
+        }
+    };
+    const auto fetchArtistPage = [](const std::string& id) {
+        auto page = ot::ytm::artistPage(id);
+        if (!page.artist.name.empty()) {
+            try {
+                const auto matches = ot::mb::searchArtists(page.artist.name, 5);
+                const auto exact = std::find_if(matches.begin(), matches.end(), [&](const auto& artist) {
+                    return _wcsicmp(ot::core::toWide(artist.name).c_str(),
+                                    ot::core::toWide(page.artist.name).c_str()) == 0;
+                });
+                if (exact != matches.end()) {
+                    const auto catalogPage = ot::mb::artistPage(exact->id);
+                    if (page.bio.empty()) page.bio = catalogPage.bio;
+                    if (page.artist.country.empty()) page.artist.country = catalogPage.artist.country;
+                    if (page.similar.empty()) page.similar = catalogPage.similar;
+                    if (page.concerts.empty()) page.concerts = catalogPage.concerts;
+                }
+            } catch (...) {
+                // The YouTube Music artist page remains usable when the supplemental open catalog is offline.
+            }
+        }
+        return page;
+    };
+    const auto startArtistPage = [&](std::string id) {
+        if (id.empty()) return;
+        const HWND parent = window.hwnd();
+        try {
+            std::thread([parent, fetchArtistPage, id = std::move(id)] {
+                auto completion = std::make_unique<ArtistPageCompletion>();
+                completion->id = id;
+                completion->resolvedId = id;
+                try {
+                    completion->page = fetchArtistPage(id);
+                } catch (const std::exception& ex) {
+                    completion->error = ex.what();
+                }
+                if (::PostMessageW(parent, kArtistPageLoadedMessage, 0,
+                                   reinterpret_cast<LPARAM>(completion.get())))
+                    completion.release();
+            }).detach();
+        } catch (const std::exception& ex) {
+            state.artistLoading = false;
+            state.artistStatus = ot::core::toWide(ex.what());
+        }
+    };
+    const auto startArtistPageByName = [&](std::wstring name, std::string requestKey) {
+        if (name.empty()) return;
+        const HWND parent = window.hwnd();
+        try {
+            std::thread([parent, fetchArtistPage, name = std::move(name), requestKey = std::move(requestKey)] {
+                auto completion = std::make_unique<ArtistPageCompletion>();
+                completion->id = requestKey;
+                try {
+                    const auto matches = ot::ytm::searchKind(ot::core::toUtf8(name), ot::ytm::SearchKind::Artists);
+                    const auto exact = std::find_if(matches.artists.begin(), matches.artists.end(), [&](const auto& item) {
+                        return _wcsicmp(ot::core::toWide(item.name).c_str(), name.c_str()) == 0;
+                    });
+                    if (exact == matches.artists.end()) {
+                        completion->error = "No matching artist was found.";
+                    } else {
+                        completion->resolvedId = exact->id;
+                        completion->page = fetchArtistPage(exact->id);
+                    }
+                } catch (const std::exception& ex) {
+                    completion->error = ex.what();
+                }
+                if (::PostMessageW(parent, kArtistPageLoadedMessage, 0,
+                                   reinterpret_cast<LPARAM>(completion.get())))
+                    completion.release();
+            }).detach();
+        } catch (const std::exception& ex) {
+            state.artistLoading = false;
+            state.artistStatus = ot::core::toWide(ex.what());
+        }
+    };
+    const auto startProfilePage = [&] {
+        const auto account = spotifySessionPtr->activeAccount();
+        if (!account) {
+            state.profileLoading = false;
+            state.profileStatus = L"Connect Spotify in Settings before viewing your profile.";
+            return;
+        }
+        std::string username = !account->username.empty() ? account->username : account->accountId;
+        constexpr std::string_view userPrefix = "spotify:user:";
+        if (username.rfind(userPrefix, 0) == 0) username.erase(0, userPrefix.size());
+        const HWND parent = window.hwnd();
+        try {
+            std::thread([parent, spotifySessionPtr, username = std::move(username)] {
+                auto completion = std::make_unique<ProfilePageCompletion>();
+                try {
+                    const std::string userUri = "spotify:user:" + username;
+                    completion->profile = spotifySessionPtr->api().profile(userUri);
+                    const auto page = spotifySessionPtr->api().profilePlaylists(userUri, 0, 12);
+                    completion->playlists = page.playlists;
+                } catch (const std::exception& ex) {
+                    completion->error = ex.what();
+                }
+                if (::PostMessageW(parent, kProfilePageLoadedMessage, 0,
+                                   reinterpret_cast<LPARAM>(completion.get())))
+                    completion.release();
+            }).detach();
+        } catch (const std::exception& ex) {
+            state.profileLoading = false;
+            state.profileStatus = ot::core::toWide(ex.what());
+        }
+    };
+    const auto startTrackInfo = [&] {
+        const std::string trackId = state.currentTrackId;
+        const std::string title = ot::core::toUtf8(state.trackInfoTitle);
+        const std::string artist = ot::core::toUtf8(state.trackInfoArtist);
+        const int durationMs = static_cast<int>(state.playbackDurationMs);
+        const HWND parent = window.hwnd();
+        try {
+            std::thread([parent, spotifySessionPtr, trackId, title, artist, durationMs] {
+                auto completion = std::make_unique<TrackInfoCompletion>();
+                try {
+                    constexpr std::string_view spotifyPrefix = "spotify:track:";
+                    if (spotifySessionPtr->hasActiveAccount() && trackId.rfind(spotifyPrefix, 0) == 0)
+                        completion->credits = spotifySessionPtr->api().trackCredits(trackId);
+                    else
+                        completion->credits = ot::mb::songCredits(title, artist, durationMs);
+                } catch (const std::exception& ex) {
+                    completion->creditsError = ex.what();
+                }
+                try {
+                    std::string query = title;
+                    if (!artist.empty()) query += " " + artist;
+                    if (const auto matches = ot::lyrics::searchGeniusLyrics(query))
+                        completion->genius = *matches;
+                } catch (const std::exception& ex) {
+                    completion->geniusError = ex.what();
+                }
+                if (::PostMessageW(parent, kTrackInfoLoadedMessage, 0,
+                                   reinterpret_cast<LPARAM>(completion.get())))
+                    completion.release();
+            }).detach();
+        } catch (const std::exception& ex) {
+            state.trackInfoLoading = false;
+            state.trackInfoStatus = ot::core::toWide(ex.what());
+        }
+    };
+    const auto startStationMix = [&] {
+        const std::string artistQuery = ot::core::toUtf8(state.stationMixArtist);
+        const std::string tagsInput = ot::core::toUtf8(state.stationMixTags);
+        const auto mode = ot::mb::lbradio::modeFor(static_cast<double>(state.stationMixDiscovery) / 100.0);
+        const HWND parent = window.hwnd();
+        try {
+            std::thread([parent, artistQuery, tagsInput, mode] {
+                auto completion = std::make_unique<StationMixCompletion>();
+                try {
+                    if (!artistQuery.empty()) {
+                        const auto artists = ot::mb::searchArtists(artistQuery, 5);
+                        const std::string folded = ot::core::foldForSearch(artistQuery);
+                        const auto match = std::find_if(artists.begin(), artists.end(), [&](const auto& candidate) {
+                            return ot::core::foldForSearch(candidate.name) == folded;
+                        });
+                        const auto selected = match != artists.end() ? match : artists.begin();
+                        if (selected == artists.end() || selected->id.empty())
+                            throw std::runtime_error("MusicBrainz did not find that artist seed.");
+                        completion->recordings = ot::mb::lbradio::artistRadio(selected->id, mode, 15, 8, true, {});
+                    } else {
+                        std::vector<std::string> tags;
+                        std::size_t begin = 0;
+                        while (begin <= tagsInput.size()) {
+                            const std::size_t end = tagsInput.find(',', begin);
+                            std::string tag = tagsInput.substr(begin, end == std::string::npos ? end : end - begin);
+                            const auto first = tag.find_first_not_of(" \t\r\n");
+                            const auto last = tag.find_last_not_of(" \t\r\n");
+                            if (first != std::string::npos) tags.push_back(tag.substr(first, last - first + 1));
+                            if (end == std::string::npos) break;
+                            begin = end + 1;
+                        }
+                        if (tags.empty()) throw std::runtime_error("Enter an artist seed or at least one tag.");
+                        completion->recordings = ot::mb::lbradio::tagRadio(tags, mode, false, 30, true, {});
+                    }
+                    ot::mb::lbradio::recordingMetadata(completion->recordings, true, {});
+                    std::erase_if(completion->recordings, [](const auto& item) { return !item.named(); });
+                    if (completion->recordings.empty()) completion->error = "ListenBrainz returned no named recordings.";
+                } catch (const std::exception& ex) {
+                    completion->error = ex.what();
+                }
+                if (::PostMessageW(parent, kStationMixLoadedMessage, 0,
+                                   reinterpret_cast<LPARAM>(completion.get()))) completion.release();
+            }).detach();
+        } catch (const std::exception& ex) {
+            state.stationMixLoading = false;
+            state.stationMixStatus = ot::core::toWide(ex.what());
+        }
+    };
+    const auto startStationMixQueue = [&](std::vector<ot::ui::StationMixRowUiState> rows) {
+        const HWND parent = window.hwnd();
+        try {
+            std::thread([parent, rows = std::move(rows)] {
+                auto completion = std::make_unique<StationMixQueueCompletion>();
+                try {
+                    for (std::size_t i = 0; i < rows.size() && i < 12; ++i) {
+                        const auto& row = rows[i];
+                        std::string query = ot::core::toUtf8(row.title);
+                        if (!row.artist.empty()) query += " " + ot::core::toUtf8(row.artist);
+                        const auto results = ot::ytm::searchQuick(query, 6);
+                        if (results.tracks.empty() || results.tracks.front().videoId.empty()) continue;
+                        const auto& track = results.tracks.front();
+                        ot::core::QueueItem item;
+                        item.id = track.id;
+                        item.videoId = track.videoId;
+                        item.name = track.name;
+                        item.artist = catalogArtistsText(track.artists);
+                        item.album = track.album.name;
+                        item.durationMs = track.durationMs;
+                        if (!track.album.images.empty()) item.coverUrl = track.album.images.front().url;
+                        completion->items.push_back(std::move(item));
+                    }
+                    if (completion->items.empty()) completion->error = "No YouTube Music matches could be queued.";
+                } catch (const std::exception& ex) {
+                    completion->error = ex.what();
+                }
+                if (::PostMessageW(parent, kStationMixQueueLoadedMessage, 0,
+                                   reinterpret_cast<LPARAM>(completion.get()))) completion.release();
+            }).detach();
+        } catch (const std::exception& ex) {
+            state.stationMixLoading = false;
+            state.stationMixStatus = ot::core::toWide(ex.what());
+        }
+    };
+    using AnalyseEntry = std::pair<std::string, fs::path>;
+    const auto startAnalyseNow = [&](std::vector<AnalyseEntry> entries) {
+        const HWND parent = window.hwnd();
+        const fs::path bpmStore = appPaths.bpmStore;
+        try {
+            std::thread([parent, bpmStore, entries = std::move(entries)] {
+                const int total = static_cast<int>(entries.size());
+                for (int index = 0; index < total; ++index) {
+                    const auto& [trackId, path] = entries[static_cast<std::size_t>(index)];
+                    auto progress = std::make_unique<AnalyseNowProgress>();
+                    progress->total = total;
+                    progress->completed = index + 1;
+                    progress->title = path.stem().wstring();
+                    const auto result = ot::audio::tempo::analyzeNow(trackId, path, bpmStore);
+                    progress->ok = result.analysis.ok && result.stored;
+                    progress->bpm = result.analysis.tempo.bpm;
+                    progress->error = ot::core::toWide(result.analysis.error);
+                    if (::PostMessageW(parent, kAnalyseNowProgressMessage, 0,
+                                       reinterpret_cast<LPARAM>(progress.get()))) progress.release();
+                }
+                auto finished = std::make_unique<AnalyseNowProgress>();
+                finished->total = total;
+                finished->completed = total;
+                finished->finished = true;
+                if (::PostMessageW(parent, kAnalyseNowProgressMessage, 0,
+                                   reinterpret_cast<LPARAM>(finished.get()))) finished.release();
+            }).detach();
+        } catch (const std::exception& ex) {
+            state.analyseNowBusy = false;
+            state.analyseNowStatus = ot::core::toWide(ex.what());
         }
     };
     if (options.screenshot.empty() && !options.perf) {
@@ -2658,6 +3298,65 @@ int runApp(const LaunchOptions& options) {
         }
         ot::core::HttpClient::get().rebuild();
     };
+    const auto startUpdateCheck = [&] {
+        if (state.updateBusy) return;
+        state.updateBusy = true;
+        state.updateDownloading = false;
+        state.updateStatus = L"Checking GitHub Releases…";
+        const HWND parent = window.hwnd();
+        std::thread([parent] {
+            auto completion = std::make_unique<UpdateCheckCompletion>();
+            try {
+                completion->result = ot::updater::checkForUpdates(
+                    "0.2.1", ot::updater::kLatestReleaseUrl, completion->error);
+            } catch (const std::exception& ex) {
+                completion->error = ex.what();
+            }
+            if (::PostMessageW(parent, kUpdateCheckFinishedMessage, 0,
+                               reinterpret_cast<LPARAM>(completion.get())))
+                completion.release();
+        }).detach();
+    };
+    const auto startUpdateDownload = [&] {
+        if (state.updateBusy || !state.updateAvailable) return;
+        const auto* selected = ot::updater::pickInstallerAsset(pendingUpdateRelease);
+        if (!selected) {
+            state.updateStatus = L"This release has no Windows x64 setup asset.";
+            state.updateAvailable = false;
+            return;
+        }
+        std::wstring executable(32768, L'\0');
+        const DWORD length = ::GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+        if (length == 0 || length >= executable.size()) {
+            state.updateStatus = L"Could not locate the installed OmniTune folder.";
+            return;
+        }
+        executable.resize(length);
+        const fs::path installDirectory = fs::path(executable).parent_path();
+        const ot::updater::ReleaseInfo release = pendingUpdateRelease;
+        const ot::updater::ReleaseAsset asset = *selected;
+        auto task = std::make_shared<UpdateDownloadTask>();
+        task->total.store(asset.size, std::memory_order_relaxed);
+        updateDownloadTask = task;
+        state.updateBusy = true;
+        state.updateDownloading = true;
+        state.updateProgressPercent = 0;
+        state.updateStatus = L"Preparing the verified setup download…";
+        ::SetTimer(window.hwnd(), kUpdateProgressTimer, 200, nullptr);
+        const HWND parent = window.hwnd();
+        std::thread([parent, task, release, asset, installDirectory] {
+            auto completion = std::make_unique<UpdateDownloadCompletion>();
+            completion->installDirectory = installDirectory;
+            ot::updater::downloadInstaller(release, asset, task->cancelled,
+                [task](int64_t done, int64_t total) {
+                    task->done.store(done, std::memory_order_relaxed);
+                    if (total > 0) task->total.store(total, std::memory_order_relaxed);
+                }, completion->installer, completion->error);
+            if (::PostMessageW(parent, kUpdateDownloadFinishedMessage, 0,
+                               reinterpret_cast<LPARAM>(completion.get())))
+                completion.release();
+        }).detach();
+    };
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
         if (thumbBar && thumbBar->handleMessage(message, wparam, lparam)) return true;
         if (message == shellCommandMsg && shellCommandMsg != 0) {
@@ -2715,6 +3414,88 @@ int runApp(const LaunchOptions& options) {
             return false; // allow Window::handle to execute DPI resize + renderer scaling
         }
         if (message == WM_TIMER && songNotifier) songNotifier->handleTimer(wparam);
+        if (message == WM_TIMER && wparam == kUpdateAutoCheckTimer) {
+            ::KillTimer(window.hwnd(), kUpdateAutoCheckTimer);
+            const int64_t now = ot::core::nowUnixSeconds();
+            const int64_t last = settings.integer("lastUpdateCheck");
+            if (state.updateCheckEnabled && (last <= 0 || now < last || now - last >= 86'400))
+                startUpdateCheck();
+            return true;
+        }
+        if (message == WM_TIMER && wparam == kUpdateProgressTimer) {
+            if (updateDownloadTask) {
+                const int64_t total = updateDownloadTask->total.load(std::memory_order_relaxed);
+                const int64_t done = updateDownloadTask->done.load(std::memory_order_relaxed);
+                if (total > 0)
+                    state.updateProgressPercent = static_cast<int>(std::clamp<int64_t>(done * 100 / total, 0, 100));
+                state.updateStatus = L"Downloading verified installer…";
+                ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            }
+            return true;
+        }
+        if (message == kUpdateCheckFinishedMessage) {
+            std::unique_ptr<UpdateCheckCompletion> completion(
+                reinterpret_cast<UpdateCheckCompletion*>(lparam));
+            state.updateBusy = false;
+            if (!completion || !completion->error.empty()) {
+                state.updateAvailable = false;
+                state.updateStatus = completion ? L"Update check failed: " + ot::core::toWide(completion->error)
+                                                : L"Update check failed.";
+            } else {
+                settings.set("lastUpdateCheck", ot::core::nowUnixSeconds());
+                settings.markDirty();
+                if (completion->result.status == ot::updater::CheckStatus::Available) {
+                    pendingUpdateRelease = std::move(completion->result.release);
+                    const std::string skipped = settings.text("skippedVersion");
+                    const bool isSkipped = !skipped.empty() &&
+                        ot::core::compareVersions(skipped, pendingUpdateRelease.version) == 0;
+                    state.updateVersion = ot::core::toWide(pendingUpdateRelease.version);
+                    const std::string notes = pendingUpdateRelease.notes.substr(0, 1200);
+                    state.updateNotes = ot::core::toWide(notes);
+                    state.updateAvailable = !isSkipped;
+                    state.updateStatus = isSkipped ? L"This release is skipped." : L"A new version is ready to install.";
+                    if (!isSkipped)
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                          L"OmniTune " + state.updateVersion + L" is available in Settings.",
+                                          ot::core::nowUnixMs(), 7000);
+                } else if (completion->result.status == ot::updater::CheckStatus::NoReleases) {
+                    state.updateAvailable = false;
+                    state.updateNotes.clear();
+                    state.updateStatus = L"No public GitHub release is available.";
+                } else {
+                    state.updateAvailable = false;
+                    state.updateNotes.clear();
+                    state.updateStatus = L"OmniTune is up to date (v0.2.1).";
+                }
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return true;
+        }
+        if (message == kUpdateDownloadFinishedMessage) {
+            ::KillTimer(window.hwnd(), kUpdateProgressTimer);
+            std::unique_ptr<UpdateDownloadCompletion> completion(
+                reinterpret_cast<UpdateDownloadCompletion*>(lparam));
+            state.updateBusy = false;
+            state.updateDownloading = false;
+            updateDownloadTask.reset();
+            if (!completion || !completion->error.empty()) {
+                state.updateAvailable = true;
+                state.updateStatus = completion ? L"Update not installed: " + ot::core::toWide(completion->error)
+                                                : L"Update download did not complete.";
+            } else {
+                std::string launchError;
+                if (ot::updater::launchSetup(completion->installer, completion->installDirectory, launchError)) {
+                    state.updateStatus = L"Starting the verified setup…";
+                    allowRealClose = true;
+                    ::PostMessageW(window.hwnd(), WM_CLOSE, 0, 0);
+                } else {
+                    state.updateAvailable = true;
+                    state.updateStatus = L"Could not start the setup: " + ot::core::toWide(launchError);
+                }
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return true;
+        }
 
         if (message == kVideoWindowCloseMessage) {
             state.videoWindowOpen = false;
@@ -2858,6 +3639,7 @@ int runApp(const LaunchOptions& options) {
                             if (likedTracks.save(appPaths.likedTracks)) {
                                 state.currentTrackLiked = liked;
                                 refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore);
+                                refreshSmartListResults();
                                 remoteController->publishLibrary(likedTracks, localPlaylists);
                             } else {
                                 likedTracks.toggle(lt);
@@ -3035,6 +3817,254 @@ int runApp(const LaunchOptions& options) {
                                               ? completion->error
                                               : L"Spotify account validation was interrupted.";
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.spotifyLoginError, ot::core::nowUnixMs());
+            }
+            return true;
+        }
+        if (message == kListenBrainzFetchFinishedMessage) {
+            std::unique_ptr<ListenBrainzFetchCompletion> completion(
+                reinterpret_cast<ListenBrainzFetchCompletion*>(lparam));
+            state.analyticsImportBusy = false;
+            if (!completion || !completion->error.empty() || completion->body.empty()) {
+                state.analyticsImportStatus = completion && !completion->error.empty()
+                                                  ? ot::core::toWide(completion->error)
+                                                  : L"ListenBrainz returned no history.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.analyticsImportStatus,
+                                  ot::core::nowUnixMs());
+            } else {
+                const std::size_t count = history.importListenBrainzJson(completion->body);
+                const bool saved = history.save(appPaths.history);
+                refreshHistoryView();
+                refreshSmartListResults();
+                state.analyticsImportStatus = count > 0
+                                                  ? L"Imported " + std::to_wstring(count) + L" recent listens."
+                                                  : L"No new listens were found for that username.";
+                if (!saved) state.analyticsImportStatus += L" Could not save history.";
+                ot::ui::pushToast(state, saved ? (count > 0 ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Info)
+                                               : ot::ui::ToastKind::Error,
+                                  state.analyticsImportStatus, ot::core::nowUnixMs());
+            }
+            return true;
+        }
+        if (message == kYearReviewSpotifyFinishedMessage) {
+            std::unique_ptr<YearReviewSpotifyCompletion> completion(
+                reinterpret_cast<YearReviewSpotifyCompletion*>(lparam));
+            state.yearReviewExportBusy = false;
+            state.yearReviewStatus = completion ? ot::core::toWide(completion->message)
+                                                : L"Spotify playlist export failed.";
+            ot::ui::pushToast(state, completion && completion->ok ? ot::ui::ToastKind::Success
+                                                                  : ot::ui::ToastKind::Error,
+                              state.yearReviewStatus, ot::core::nowUnixMs());
+            return true;
+        }
+        if (message == kArtistPageLoadedMessage) {
+            std::unique_ptr<ArtistPageCompletion> completion(reinterpret_cast<ArtistPageCompletion*>(lparam));
+            if (!completion || completion->id != state.artistId) return true;
+            state.artistLoading = false;
+            state.artistTopTracks.clear();
+            state.artistAlbums.clear();
+            state.artistSingles.clear();
+            state.artistSimilar.clear();
+            state.artistEvents.clear();
+            if (!completion->error.empty()) {
+                state.artistStatus = ot::core::toWide(completion->error);
+            } else {
+                const auto& page = completion->page;
+                if (!completion->resolvedId.empty()) state.artistId = completion->resolvedId;
+                state.artistName = ot::core::toWide(page.artist.name);
+                state.artistBio = ot::core::toWide(page.bio);
+                state.artistCountry = ot::core::toWide(!page.artist.country.empty() ? page.artist.country
+                                                                                     : page.artist.disambiguation);
+                state.artistMonthlyListeners = page.monthlyListeners;
+                state.artistImage = firstCatalogImageUrl(!page.banner.empty() ? page.banner : page.artist.images);
+                for (const auto& track : page.topTracks) {
+                    state.artistTopTracks.push_back({track.id, track.videoId, ot::core::toWide(track.name),
+                                                      ot::core::toWide(track.album.name), track.durationMs});
+                }
+                const auto appendReleases = [](std::vector<ot::ui::ArtistReleaseUiState>& dest,
+                                               const std::vector<ot::catalog::Album>& source) {
+                    for (const auto& release : source) {
+                        dest.push_back({ot::core::toWide(release.name), ot::core::toWide(release.year()),
+                                        firstCatalogImageUrl(release.images)});
+                    }
+                };
+                appendReleases(state.artistAlbums, page.albums);
+                appendReleases(state.artistSingles, page.singles);
+                for (const auto& artist : page.similar) state.artistSimilar.push_back(ot::core::toWide(artist.name));
+                for (const auto& event : page.concerts) {
+                    std::wstring item = ot::core::toWide(event.title);
+                    if (!event.city.empty()) item += L" • " + ot::core::toWide(event.city);
+                    if (!event.startsAt.empty()) item += L" • " + ot::core::toWide(event.startsAt);
+                    state.artistEvents.push_back(std::move(item));
+                }
+                state.artistStatus.clear();
+                if (state.artistName.empty()) state.artistName = L"Artist";
+            }
+            return true;
+        }
+        if (message == kProfilePageLoadedMessage) {
+            std::unique_ptr<ProfilePageCompletion> completion(reinterpret_cast<ProfilePageCompletion*>(lparam));
+            state.profileLoading = false;
+            state.profilePlaylists.clear();
+            if (!completion || !completion->error.empty()) {
+                state.profileStatus = completion ? ot::core::toWide(completion->error)
+                                                 : L"Could not load the Spotify profile.";
+            } else {
+                const auto& profile = completion->profile;
+                state.profileName = ot::core::toWide(profile.name);
+                state.profileUsername = ot::core::toWide(profile.username);
+                state.profileImage = firstCatalogImageUrl(profile.images);
+                state.profileFollowers = profile.followers;
+                state.profileFollowing = profile.following;
+                state.profilePublicPlaylists = profile.publicPlaylists;
+                state.profileVerified = profile.verified;
+                for (const auto& playlist : completion->playlists) {
+                    state.profilePlaylists.push_back({playlist.id, ot::core::toWide(playlist.name),
+                        ot::core::toWide(playlist.ownerName), firstCatalogImageUrl(playlist.images),
+                        playlist.totalTracks});
+                }
+                state.profileStatus = state.profilePlaylists.empty()
+                                          ? L"No public playlists were returned for this profile."
+                                          : L"Select a playlist to open it in Spotify.";
+                if (state.profileName.empty())
+                    state.profileStatus = L"Spotify returned an incomplete profile.";
+            }
+            return true;
+        }
+        if (message == kTrackInfoLoadedMessage) {
+            std::unique_ptr<TrackInfoCompletion> completion(reinterpret_cast<TrackInfoCompletion*>(lparam));
+            state.trackInfoLoading = false;
+            state.trackCredits.clear();
+            state.geniusFacts.clear();
+            if (completion) {
+                state.trackInfoProvider = ot::core::toWide(completion->credits.provider.empty()
+                                                               ? "MusicBrainz"
+                                                               : completion->credits.provider);
+                static constexpr std::array<std::wstring_view, ot::catalog::kCreditGroups> groupNames = {
+                    L"PERFORMER", L"WRITER", L"PRODUCER", L"ENGINEER", L"OTHER"};
+                for (std::size_t group = 0; group < completion->credits.groups.size(); ++group) {
+                    for (const auto& credit : completion->credits.groups[group]) {
+                        std::wstring roles;
+                        for (const auto& role : credit.roles) {
+                            if (!roles.empty()) roles += L", ";
+                            roles += ot::core::toWide(role);
+                        }
+                        state.trackCredits.push_back({std::wstring(groupNames[group]),
+                                                      ot::core::toWide(credit.name), std::move(roles)});
+                    }
+                }
+                for (const auto& match : completion->genius) {
+                    state.geniusFacts.push_back({ot::core::toWide(match.title),
+                        ot::core::toWide(match.mainArtist.empty() ? match.artist : match.mainArtist),
+                        ot::core::toWide(match.snippet)});
+                }
+                state.trackInfoStatus.clear();
+                if (!completion->creditsError.empty())
+                    state.trackInfoStatus = L"Credits lookup: " + ot::core::toWide(completion->creditsError);
+                if (!completion->geniusError.empty()) {
+                    if (!state.trackInfoStatus.empty()) state.trackInfoStatus += L"  •  ";
+                    state.trackInfoStatus += L"Genius lookup: " + ot::core::toWide(completion->geniusError);
+                }
+            } else {
+                state.trackInfoStatus = L"Could not load track credits.";
+            }
+            return true;
+        }
+        if (message == kPlaylistImportFinishedMessage) {
+            std::unique_ptr<PlaylistImportCompletion> completion(
+                reinterpret_cast<PlaylistImportCompletion*>(lparam));
+            state.playlistImportBusy = false;
+            if (!completion || !completion->result.error.empty() || completion->result.tracks.empty()) {
+                state.playlistStatus = completion && !completion->result.error.empty()
+                    ? ot::core::toWide(completion->result.error) : L"The service returned no playlist tracks.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.playlistStatus, ot::core::nowUnixMs());
+                return true;
+            }
+            const std::wstring playlistName = ot::core::toWide(completion->result.name.empty()
+                ? "Imported playlist" : completion->result.name);
+            const std::wstring playlistDescription = ot::core::toWide(completion->result.description);
+            const std::size_t trackCount = completion->result.tracks.size();
+            if (!state.playlistStoreReady) {
+                state.playlistStatus = L"Playlist storage is read-only; the service playlist was not saved.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.playlistStatus, ot::core::nowUnixMs());
+                return true;
+            }
+            const auto id = localPlaylists.create(ot::core::toUtf8(playlistName), completion->result.tracks);
+            if (!id) {
+                state.playlistStatus = L"Could not save the imported playlist.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.playlistStatus, ot::core::nowUnixMs());
+                return true;
+            }
+            if (!playlistDescription.empty())
+                localPlaylists.updateDetails(*id, ot::core::toUtf8(playlistName),
+                                             ot::core::toUtf8(playlistDescription));
+            if (!completion->result.coverUrl.empty())
+                localPlaylists.updateCover(*id, completion->result.coverUrl, 600, 600);
+            state.playlistImportUrl.clear();
+            state.selectedPlaylistId = *id;
+            state.playlistNameInput = playlistName;
+            state.playlistDescriptionInput = playlistDescription;
+            state.playlistStatus = L"Imported " + std::to_wstring(trackCount) + L" tracks from " + playlistName + L".";
+            state.route = ot::ui::Route::Playlists;
+            refreshLocalPlaylistRows(state, localPlaylists);
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.playlistStatus, ot::core::nowUnixMs());
+            return true;
+        }
+        if (message == kStationMixLoadedMessage) {
+            std::unique_ptr<StationMixCompletion> completion(reinterpret_cast<StationMixCompletion*>(lparam));
+            state.stationMixLoading = false;
+            state.stationMixRecordings.clear();
+            if (!completion || !completion->error.empty()) {
+                state.stationMixStatus = completion ? ot::core::toWide(completion->error)
+                                                   : L"Could not build the ListenBrainz station.";
+            } else {
+                for (const auto& recording : completion->recordings) {
+                    std::wstring artistLine;
+                    for (const auto& artist : recording.artists) {
+                        if (!artistLine.empty()) artistLine += L", ";
+                        artistLine += ot::core::toWide(artist.name);
+                    }
+                    state.stationMixRecordings.push_back({recording.mbid, {}, ot::core::toWide(recording.title),
+                        std::move(artistLine), ot::core::toWide(recording.releaseName),
+                        recording.year > 0 ? std::to_wstring(recording.year) : L"", recording.durationMs});
+                }
+                state.stationMixStatus = L"Built " + std::to_wstring(state.stationMixRecordings.size()) +
+                                         L" tracks. YouTube Music resolves matches when queued.";
+            }
+            return true;
+        }
+        if (message == kStationMixQueueLoadedMessage) {
+            std::unique_ptr<StationMixQueueCompletion> completion(
+                reinterpret_cast<StationMixQueueCompletion*>(lparam));
+            if (!completion || !completion->error.empty() || completion->items.empty()) {
+                state.stationMixStatus = completion ? ot::core::toWide(completion->error)
+                                                   : L"Could not resolve station tracks.";
+            } else {
+                const int count = static_cast<int>(completion->items.size());
+                for (auto& item : completion->items) queueStore.enqueue(std::move(item));
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+                state.queueDrawerOpen = true;
+                state.stationMixStatus = L"Queued " + std::to_wstring(count) + L" station tracks.";
+            }
+            return true;
+        }
+        if (message == kAnalyseNowProgressMessage) {
+            std::unique_ptr<AnalyseNowProgress> progress(reinterpret_cast<AnalyseNowProgress*>(lparam));
+            if (progress) {
+                state.analyseNowTotal = progress->total;
+                state.analyseNowCompleted = progress->completed;
+                if (progress->finished) {
+                    state.analyseNowBusy = false;
+                    state.analyseNowStatus = progress->total == 0 ? L"No local tracks were available to analyse."
+                                                                  : L"BPM analysis complete; library values refreshed.";
+                    refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore);
+                    refreshSmartListResults();
+                } else if (progress->ok) {
+                    state.analyseNowStatus = L"Analysed " + progress->title + L" · " +
+                        std::to_wstring(static_cast<int>(std::lround(progress->bpm))) + L" BPM";
+                } else if (!progress->error.empty()) {
+                    state.analyseNowStatus = L"Skipped " + progress->title + L": " + progress->error;
+                }
             }
             return true;
         }
@@ -3251,6 +4281,7 @@ int runApp(const LaunchOptions& options) {
             (state.commandPaletteOpen ||
              (state.route == ot::ui::Route::Downloads && state.youtubeUrlFocused) ||
              (state.route == ot::ui::Route::Search && state.searchFocused) ||
+             (state.route == ot::ui::Route::Playlists && state.playlistImportUrlFocused) ||
              proxyTextFocused || socialTextFocused)) {
             const std::wstring pasted = readClipboardText(window.hwnd());
             if (!pasted.empty()) {
@@ -3283,6 +4314,8 @@ int runApp(const LaunchOptions& options) {
                     }
                     state.proxyInputsDirty = true;
                     state.proxyError.clear();
+                } else if (state.route == ot::ui::Route::Playlists && state.playlistImportUrlFocused) {
+                    state.playlistImportUrl = trimWide(pasted).substr(0, 2048);
                 } else if (state.route == ot::ui::Route::Downloads) {
                     state.youtubeUrl = pasted;
                     if (state.youtubeUrl.size() > 2048) state.youtubeUrl.resize(2048);
@@ -3308,7 +4341,10 @@ int runApp(const LaunchOptions& options) {
         }
 
         ot::ui::ShellInput input;
-        if (miniPlayerCommand || miniPlayerVolume) {
+        if (message == kInitialLaunchRequestMessage) {
+            input.kind = ot::ui::ShellInputKind::Key;
+            input.key = ot::ui::ShellKey::Other;
+        } else if (miniPlayerCommand || miniPlayerVolume) {
             input.kind = ot::ui::ShellInputKind::Key;
         } else if (message == WM_MOUSEMOVE) {
             if (!mouseLeaveTracking) {
@@ -3626,6 +4662,7 @@ int runApp(const LaunchOptions& options) {
                 } else {
                     state.currentTrackLiked = liked;
                     refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore);
+                    refreshSmartListResults();
                     state.heartPopInPlayerBar = fromPlayerBar;
                     state.heartPopTick = liked && !state.reduceMotion ? 6 : 0;
                     ot::ui::pushToast(state, liked ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Info,
@@ -3657,6 +4694,23 @@ int runApp(const LaunchOptions& options) {
             } else {
                 state.playlistStatus = L"The playlist could not be saved.";
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.playlistStatus, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestImportPlaylistLink) {
+            state.requestImportPlaylistLink = false;
+            if (!state.playlistImportBusy) {
+                state.playlistImportBusy = true;
+                state.playlistStatus = L"Fetching playlist details and tracks…";
+                const HWND parent = window.hwnd();
+                const std::string url = ot::core::toUtf8(state.playlistImportUrl);
+                std::thread([parent, url] {
+                    auto completion = std::make_unique<PlaylistImportCompletion>();
+                    completion->result = ot::app::fetchPlaylistImport(url);
+                    if (::PostMessageW(parent, kPlaylistImportFinishedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get())))
+                        completion.release();
+                }).detach();
             }
             handled = true;
         }
@@ -3914,6 +4968,359 @@ int runApp(const LaunchOptions& options) {
                 {state.librarySortMode, state.libraryViewMode});
             settings.set("libraryView", std::move(libraryViews));
             settings.set("librarySort", std::move(librarySorts));
+            handled = true;
+        }
+        if (state.requestUpdateCheckSettingChange) {
+            state.requestUpdateCheckSettingChange = false;
+            settings.set("updateCheck", state.updateCheckEnabled);
+            settings.markDirty();
+            if (!state.updateCheckEnabled) ::KillTimer(window.hwnd(), kUpdateAutoCheckTimer);
+            handled = true;
+        }
+        if (state.requestUpdateCheck) {
+            state.requestUpdateCheck = false;
+            state.updateAvailable = false;
+            state.updateNotes.clear();
+            startUpdateCheck();
+            handled = true;
+        }
+        if (state.requestUpdateDownload) {
+            state.requestUpdateDownload = false;
+            startUpdateDownload();
+            handled = true;
+        }
+        if (state.requestUpdateCancel) {
+            state.requestUpdateCancel = false;
+            if (updateDownloadTask && state.updateDownloading) {
+                updateDownloadTask->cancelled.store(true, std::memory_order_relaxed);
+                state.updateStatus = L"Cancelling update download…";
+            }
+            handled = true;
+        }
+        if (state.requestUpdateSkip) {
+            state.requestUpdateSkip = false;
+            if (!pendingUpdateRelease.version.empty()) {
+                settings.set("skippedVersion", pendingUpdateRelease.version);
+                settings.markDirty();
+                state.updateAvailable = false;
+                state.updateStatus = L"Skipped version " + ot::core::toWide(pendingUpdateRelease.version) + L".";
+            }
+            handled = true;
+        }
+        if (state.requestSmartListAdd) {
+            state.requestSmartListAdd = false;
+            std::string name = ot::core::toUtf8(state.smartListNameInput);
+            if (name.empty()) name = "New Rule Playlist " + std::to_string(state.smartRuleLists.size() + 1);
+            const std::string id = "rule-" + std::to_string(ot::core::nowUnixMs());
+            state.smartRuleLists.push_back(ot::core::makeDefault(id, name));
+            state.smartListSelectedIndex = static_cast<int>(state.smartRuleLists.size()) - 1;
+            state.smartListNameInput.clear();
+            state.smartListStatus = L"Created a dynamic list. Edit its groups and rules to refine the matches.";
+            persistSmartLists();
+            handled = true;
+        }
+        if (state.requestSmartListToggleGroup) {
+            state.requestSmartListToggleGroup = false;
+            if (state.smartListSelectedIndex >= 0 && state.smartListSelectedIndex <
+                static_cast<int>(state.smartRuleLists.size())) {
+                auto& list = state.smartRuleLists[static_cast<std::size_t>(state.smartListSelectedIndex)];
+                list.groups.push_back({state.smartListAnyGroup, {}});
+                state.smartListStatus = state.smartListAnyGroup ? L"Added a nested Any group." : L"Added a nested All group.";
+                persistSmartLists();
+            }
+            handled = true;
+        }
+        if (state.requestSmartListAddRule) {
+            state.requestSmartListAddRule = false;
+            if (state.smartListSelectedIndex >= 0 && state.smartListSelectedIndex <
+                static_cast<int>(state.smartRuleLists.size())) {
+                auto& list = state.smartRuleLists[static_cast<std::size_t>(state.smartListSelectedIndex)];
+                if (list.groups.empty()) list.groups.push_back({false, {}});
+                list.groups.back().rules.push_back({state.smartListField, state.smartListOperator,
+                    ot::core::toUtf8(state.smartListValueInput), {}});
+                state.smartListValueInput.clear();
+                state.smartListStatus = L"Rule added; matching tracks updated.";
+                persistSmartLists();
+            }
+            handled = true;
+        }
+        if (state.requestSmartListDelete) {
+            state.requestSmartListDelete = false;
+            if (state.smartListSelectedIndex >= 0 && state.smartListSelectedIndex <
+                static_cast<int>(state.smartRuleLists.size())) {
+                const int answer = ::MessageBoxW(window.hwnd(), L"Delete this smart list and its saved rules?",
+                    L"Delete Smart List", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND);
+                if (answer == IDYES) {
+                    state.smartRuleLists.erase(state.smartRuleLists.begin() + state.smartListSelectedIndex);
+                    state.smartListSelectedIndex = state.smartRuleLists.empty() ? -1 :
+                        std::clamp(state.smartListSelectedIndex, 0, static_cast<int>(state.smartRuleLists.size()) - 1);
+                    state.smartListStatus = L"Smart list deleted.";
+                    persistSmartLists();
+                }
+            }
+            handled = true;
+        }
+        if (state.requestSmartListSave) {
+            state.requestSmartListSave = false;
+            refreshSmartListResults();
+            handled = true;
+        }
+        if (state.requestSmartListImport) {
+            state.requestSmartListImport = false;
+            std::vector<wchar_t> selectedPath(32768, L'\0');
+            OPENFILENAMEW dialog{};
+            dialog.lStructSize = sizeof(dialog);
+            dialog.hwndOwner = window.hwnd();
+            dialog.lpstrFilter = L"Rule list JSON (*.json)\0*.json\0All files (*.*)\0*.*\0\0";
+            dialog.lpstrFile = selectedPath.data();
+            dialog.nMaxFile = static_cast<DWORD>(selectedPath.size());
+            dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_HIDEREADONLY;
+            if (::GetOpenFileNameW(&dialog)) {
+                const auto content = ot::core::readFileUtf8(selectedPath.data());
+                std::vector<ot::core::SmartRuleList> imported;
+                std::string error;
+                if (content && ot::core::importJson(*content, imported, &error)) {
+                    for (auto& list : imported) {
+                        const bool idInUse = std::any_of(state.smartRuleLists.begin(), state.smartRuleLists.end(),
+                            [&](const auto& existing) { return existing.id == list.id; });
+                        if (idInUse) list.id += "-" + std::to_string(ot::core::nowUnixMs());
+                        state.smartRuleLists.push_back(std::move(list));
+                    }
+                    state.smartListSelectedIndex = static_cast<int>(state.smartRuleLists.size()) - 1;
+                    state.smartListStatus = L"Imported rule list JSON.";
+                    persistSmartLists();
+                } else {
+                    state.smartListStatus = content ? L"Rule list JSON was not compatible: " + ot::core::toWide(error)
+                                                    : L"Could not read the selected rule list file.";
+                }
+            }
+            handled = true;
+        }
+        if (state.requestSmartListExport) {
+            state.requestSmartListExport = false;
+            if (state.smartListSelectedIndex >= 0 && state.smartListSelectedIndex <
+                static_cast<int>(state.smartRuleLists.size())) {
+                std::vector<wchar_t> selectedPath(32768, L'\0');
+                OPENFILENAMEW dialog{};
+                dialog.lStructSize = sizeof(dialog);
+                dialog.hwndOwner = window.hwnd();
+                dialog.lpstrFilter = L"Rule list JSON (*.json)\0*.json\0\0";
+                dialog.lpstrFile = selectedPath.data();
+                dialog.nMaxFile = static_cast<DWORD>(selectedPath.size());
+                dialog.lpstrDefExt = L"json";
+                dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_HIDEREADONLY;
+                if (::GetSaveFileNameW(&dialog)) {
+                    const auto& list = state.smartRuleLists[static_cast<std::size_t>(state.smartListSelectedIndex)];
+                    if (ot::core::writeFileUtf8(selectedPath.data(), ot::core::exportJson(list)))
+                        state.smartListStatus = L"Exported '" + ot::core::toWide(list.name) + L"'.";
+                    else state.smartListStatus = L"Could not export the selected smart list.";
+                }
+            }
+            handled = true;
+        }
+        if (state.requestStationMixGenerate) {
+            state.requestStationMixGenerate = false;
+            state.stationMixLoading = true;
+            state.stationMixRecordings.clear();
+            state.stationMixStatus = L"Building a ListenBrainz radio station…";
+            startStationMix();
+            handled = true;
+        }
+        if (state.requestStationMixQueue) {
+            state.requestStationMixQueue = false;
+            state.stationMixLoading = true;
+            state.stationMixStatus = L"Resolving the radio tracks in YouTube Music…";
+            startStationMixQueue(state.stationMixRecordings);
+            handled = true;
+        }
+        if (state.requestAnalyseNow) {
+            state.requestAnalyseNow = false;
+            std::vector<AnalyseEntry> entries;
+            std::unordered_set<std::wstring> paths;
+            const auto addLocal = [&](const std::string& id, const std::wstring& localPath) {
+                if (localPath.empty() || !paths.insert(localPath).second) return;
+                const fs::path path(localPath);
+                std::error_code ec;
+                if (fs::is_regular_file(path, ec) && !ec)
+                    entries.emplace_back(id.empty() ? ot::core::toUtf8(localPath) : id, path);
+            };
+            for (const auto& track : state.likedTracks) addLocal(track.id, track.localPath);
+            for (const auto& playlist : state.localPlaylists)
+                for (const auto& track : playlist.tracks) addLocal(track.id, track.localPath);
+            state.analyseNowCompleted = 0;
+            state.analyseNowTotal = static_cast<int>(entries.size());
+            state.analyseNowBusy = true;
+            state.analyseNowStatus = entries.empty() ? L"No local files are available in Liked Songs or Playlists."
+                                                     : L"Starting local BPM analysis…";
+            if (entries.empty()) state.analyseNowBusy = false;
+            else startAnalyseNow(std::move(entries));
+            handled = true;
+        }
+        if (state.requestImportLastfmHistory) {
+            state.requestImportLastfmHistory = false;
+            std::vector<fs::path> files;
+            if (chooseAnalyticsFiles(window.hwnd(), false, files)) {
+                const std::size_t count = history.importLastfmExportFiles(files);
+                const bool saved = history.save(appPaths.history);
+                refreshHistoryView();
+                refreshSmartListResults();
+                state.analyticsImportStatus = count > 0
+                                                  ? L"Imported " + std::to_wstring(count) + L" Last.fm plays."
+                                                  : L"No new Last.fm plays were found.";
+                if (!saved) state.analyticsImportStatus += L" Could not save history.";
+                ot::ui::pushToast(state, saved ? (count > 0 ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Info)
+                                               : ot::ui::ToastKind::Error,
+                                  state.analyticsImportStatus, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestImportListenBrainzHistory) {
+            state.requestImportListenBrainzHistory = false;
+            std::vector<fs::path> files;
+            if (chooseAnalyticsFiles(window.hwnd(), true, files)) {
+                const std::size_t count = history.importListenBrainzExportFiles(files);
+                const bool saved = history.save(appPaths.history);
+                refreshHistoryView();
+                refreshSmartListResults();
+                state.analyticsImportStatus = count > 0
+                                                  ? L"Imported " + std::to_wstring(count) + L" ListenBrainz plays."
+                                                  : L"No new ListenBrainz plays were found.";
+                if (!saved) state.analyticsImportStatus += L" Could not save history.";
+                ot::ui::pushToast(state, saved ? (count > 0 ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Info)
+                                               : ot::ui::ToastKind::Error,
+                                  state.analyticsImportStatus, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestClearLastfmHistory) {
+            state.requestClearLastfmHistory = false;
+            history.removeImported("lastfm-import");
+            const bool saved = history.save(appPaths.history);
+            refreshHistoryView();
+            refreshSmartListResults();
+            state.analyticsImportStatus = saved ? L"Cleared imported Last.fm plays."
+                                                : L"Could not save cleared listening history.";
+            ot::ui::pushToast(state, saved ? ot::ui::ToastKind::Info : ot::ui::ToastKind::Error,
+                              state.analyticsImportStatus, ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestClearListenBrainzHistory) {
+            state.requestClearListenBrainzHistory = false;
+            history.removeImported("listenbrainz-import");
+            const bool saved = history.save(appPaths.history);
+            refreshHistoryView();
+            refreshSmartListResults();
+            state.analyticsImportStatus = saved ? L"Cleared imported ListenBrainz plays."
+                                                : L"Could not save cleared listening history.";
+            ot::ui::pushToast(state, saved ? ot::ui::ToastKind::Info : ot::ui::ToastKind::Error,
+                              state.analyticsImportStatus, ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestImportListenBrainzUsername) {
+            state.requestImportListenBrainzUsername = false;
+            std::string username = ot::core::toUtf8(state.listenBrainzUsername);
+            const auto isSpace = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+            while (!username.empty() && isSpace(static_cast<unsigned char>(username.front()))) username.erase(0, 1);
+            while (!username.empty() && isSpace(static_cast<unsigned char>(username.back()))) username.pop_back();
+            if (username.empty()) {
+                state.analyticsImportStatus = L"Enter a ListenBrainz username first.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.analyticsImportStatus,
+                                  ot::core::nowUnixMs());
+            } else if (!state.analyticsImportBusy) {
+                state.analyticsImportBusy = true;
+                state.analyticsImportStatus = L"Fetching up to 1,000 recent ListenBrainz listens…";
+                const HWND parent = window.hwnd();
+                std::thread([parent, username = std::move(username)] {
+                    auto completion = std::make_unique<ListenBrainzFetchCompletion>();
+                    const std::string url = "https://api.listenbrainz.org/1/user/" +
+                                            ot::core::urlEncode(username) + "/listens?count=1000";
+                    const auto response = ot::core::HttpClient::get().get(url);
+                    if (response.ok()) completion->body = response.body;
+                    else completion->error = response.error.empty()
+                                                 ? "ListenBrainz request failed (HTTP " +
+                                                       std::to_string(response.status) + ")."
+                                                 : response.error;
+                    if (::PostMessageW(parent, kListenBrainzFetchFinishedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get())))
+                        completion.release();
+                }).detach();
+            }
+            handled = true;
+        }
+        if (state.requestOpenYearReview) {
+            state.requestOpenYearReview = false;
+            buildYearReview();
+            state.route = ot::ui::Route::YearReview;
+            handled = true;
+        }
+        if (state.requestYearReviewLocalExport) {
+            state.requestYearReviewLocalExport = false;
+            std::vector<nlohmann::json> playlistTracks;
+            playlistTracks.reserve(state.yearReviewTracks.size());
+            for (const auto& track : state.yearReviewTracks) {
+                nlohmann::json artists = nlohmann::json::array();
+                if (!track.artist.empty()) artists.push_back({{"name", ot::core::toUtf8(track.artist)}});
+                playlistTracks.push_back({{"id", track.id}, {"name", ot::core::toUtf8(track.title)},
+                                          {"artists", std::move(artists)},
+                                          {"album", {{"name", ot::core::toUtf8(track.album)}}},
+                                          {"durationMs", track.durationMs},
+                                          {"localPath", ot::core::toUtf8(track.localPath)}});
+            }
+            const std::string name = "OmniTune Year Review " + std::to_string(state.yearReviewYear);
+            if (const auto id = localPlaylists.create(name, playlistTracks)) {
+                refreshLocalPlaylistRows(state, localPlaylists);
+                state.yearReviewStatus = L"Saved as '" + ot::core::toWide(name) + L"' in Playlists.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.yearReviewStatus,
+                                  ot::core::nowUnixMs());
+            } else {
+                state.yearReviewStatus = L"Could not save the Year Review playlist.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.yearReviewStatus,
+                                  ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestYearReviewSpotifyExport) {
+            state.requestYearReviewSpotifyExport = false;
+            std::vector<std::string> spotifyTrackIds;
+            for (const auto& track : state.yearReviewTracks) {
+                std::string id = track.id;
+                constexpr std::string_view prefix = "spotify:track:";
+                if (id.rfind(prefix, 0) == 0) id.erase(0, prefix.size());
+                const bool base62 = id.size() == 22 && std::all_of(id.begin(), id.end(), [](unsigned char c) {
+                    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+                });
+                if (base62) spotifyTrackIds.push_back(std::move(id));
+            }
+            if (!spotifySessionPtr->hasActiveAccount()) {
+                state.yearReviewStatus = L"Connect a Spotify account in Settings to export there.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.yearReviewStatus,
+                                  ot::core::nowUnixMs());
+            } else if (spotifyTrackIds.empty()) {
+                state.yearReviewStatus = L"This history has no Spotify track IDs to export.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, state.yearReviewStatus,
+                                  ot::core::nowUnixMs());
+            } else if (!state.yearReviewExportBusy) {
+                state.yearReviewExportBusy = true;
+                state.yearReviewStatus = L"Creating a Spotify playlist…";
+                const HWND parent = window.hwnd();
+                const auto session = spotifySessionPtr;
+                const std::string name = "OmniTune Year Review " + std::to_string(state.yearReviewYear);
+                std::thread([parent, session, tracks = std::move(spotifyTrackIds), name] {
+                    auto completion = std::make_unique<YearReviewSpotifyCompletion>();
+                    try {
+                        const std::string uri = session->api().createPlaylist(name, "Created from OmniTune Year Review");
+                        completion->ok = !uri.empty() && session->api().addToPlaylist(uri, tracks);
+                        completion->message = completion->ok
+                                                  ? "Spotify playlist created (" + std::to_string(tracks.size()) + " tracks)."
+                                                  : "Spotify could not create or fill the Year Review playlist.";
+                    } catch (const std::exception& error) {
+                        completion->message = error.what();
+                    }
+                    if (::PostMessageW(parent, kYearReviewSpotifyFinishedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get())))
+                        completion.release();
+                }).detach();
+            }
             handled = true;
         }
         if (state.requestChooseDownloadsDirectory) {
@@ -4506,6 +5913,107 @@ int runApp(const LaunchOptions& options) {
             startBrowseCollection(std::move(bid), kind);
             handled = true;
         }
+        if (!state.requestOpenArtistId.empty()) {
+            std::string artistId = std::move(state.requestOpenArtistId);
+            state.requestOpenArtistId.clear();
+            state.artistId = artistId;
+            state.artistName.clear();
+            state.artistBio.clear();
+            state.artistCountry.clear();
+            state.artistImage.clear();
+            state.artistMonthlyListeners = 0;
+            state.artistTopTracks.clear();
+            state.artistAlbums.clear();
+            state.artistSingles.clear();
+            state.artistSimilar.clear();
+            state.artistEvents.clear();
+            state.artistLoading = true;
+            state.artistStatus = L"Loading artist details…";
+            startArtistPage(std::move(artistId));
+            handled = true;
+        }
+        if (!state.requestOpenArtistName.empty()) {
+            std::wstring artistName = std::move(state.requestOpenArtistName);
+            state.requestOpenArtistName.clear();
+            const std::string requestKey = "lookup:" + ot::core::toUtf8(artistName);
+            state.artistId = requestKey;
+            state.artistName = artistName;
+            state.artistBio.clear();
+            state.artistCountry.clear();
+            state.artistImage.clear();
+            state.artistMonthlyListeners = 0;
+            state.artistTopTracks.clear();
+            state.artistAlbums.clear();
+            state.artistSingles.clear();
+            state.artistSimilar.clear();
+            state.artistEvents.clear();
+            state.artistLoading = true;
+            state.artistStatus = L"Finding artist details…";
+            startArtistPageByName(std::move(artistName), requestKey);
+            handled = true;
+        }
+        if (state.requestLoadProfile) {
+            state.requestLoadProfile = false;
+            state.profileName.clear();
+            state.profileUsername.clear();
+            state.profileImage.clear();
+            state.profilePlaylists.clear();
+            state.profileLoading = true;
+            state.profileStatus = L"Loading your Spotify profile…";
+            startProfilePage();
+            handled = true;
+        }
+        if (state.requestOpenTrackInfo) {
+            state.requestOpenTrackInfo = false;
+            state.trackInfoTitle = state.nowPlayingTitle;
+            state.trackInfoArtist = state.nowPlayingArtist;
+            state.trackInfoAlbum = state.nowPlayingAlbum;
+            state.trackInfoLoading = true;
+            state.trackInfoStatus.clear();
+            state.trackCredits.clear();
+            state.geniusFacts.clear();
+            startTrackInfo();
+            handled = true;
+        }
+        if (!state.requestOpenProfilePlaylistId.empty()) {
+            std::string playlistId = std::move(state.requestOpenProfilePlaylistId);
+            state.requestOpenProfilePlaylistId.clear();
+            constexpr std::string_view prefix = "spotify:playlist:";
+            if (playlistId.rfind(prefix, 0) == 0) playlistId.erase(0, prefix.size());
+            const std::wstring url = ot::core::toWide("https://open.spotify.com/playlist/" + playlistId);
+            const auto result = reinterpret_cast<INT_PTR>(::ShellExecuteW(window.hwnd(), L"open", url.c_str(),
+                                                                          nullptr, nullptr, SW_SHOWNORMAL));
+            state.profileStatus = result > 32 ? L"Opened the playlist in Spotify."
+                                               : L"Windows could not open the Spotify playlist.";
+            handled = true;
+        }
+        if (state.requestArtistQueueTopTracks) {
+            state.requestArtistQueueTopTracks = false;
+            int added = 0;
+            for (const auto& track : state.artistTopTracks) {
+                if (track.videoId.empty()) continue;
+                ot::core::QueueItem item;
+                item.id = track.id;
+                item.videoId = track.videoId;
+                item.name = ot::core::toUtf8(track.title);
+                item.artist = ot::core::toUtf8(state.artistName);
+                item.album = ot::core::toUtf8(track.album);
+                item.durationMs = static_cast<int>(track.durationMs);
+                queueStore.enqueue(std::move(item));
+                ++added;
+            }
+            if (added > 0) {
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+                state.queueDrawerOpen = true;
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                  L"Queued " + std::to_wstring(added) + L" top tracks.", ot::core::nowUnixMs());
+            } else {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"No playable top tracks were returned.",
+                                  ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
         if (!state.requestOpenSearchArtistId.empty()) {
             std::string aid = std::move(state.requestOpenSearchArtistId);
             state.requestOpenSearchArtistId.clear();
@@ -4801,11 +6309,16 @@ int runApp(const LaunchOptions& options) {
         syncSearchShimmerTimer();
         syncCoverBackdropTimer();
     }
-    const bool suppressShowForTray = options.screenshot.empty() && !options.perf &&
+    const bool suppressShowForTray = options.autostart && options.screenshot.empty() && !options.perf &&
                                      options.shellCommand == ot::winshell::Command::None &&
                                      options.route == ot::ui::Route::Home && settings.flag("startInTray") &&
                                      tray && tray->added();
     if (!suppressShowForTray) window.show();
+    if (options.screenshot.empty() && !options.perf &&
+        (state.requestSpotifyLogin || state.requestLoadProfile || !state.requestOpenArtistId.empty()))
+        ::PostMessageW(window.hwnd(), kInitialLaunchRequestMessage, 0, 0);
+    if (options.screenshot.empty() && !options.perf && state.updateCheckEnabled)
+        ::SetTimer(window.hwnd(), kUpdateAutoCheckTimer, 20'000, nullptr);
     if (options.shellCommand != ot::winshell::Command::None && window.hwnd()) {
         ::PostMessageW(window.hwnd(), shellCommandMsg, static_cast<WPARAM>(options.shellCommand), 0);
     }
@@ -4867,6 +6380,9 @@ int runApp(const LaunchOptions& options) {
     ::KillTimer(window.hwnd(), kScrollAnimationTimer);
     ::KillTimer(window.hwnd(), kCoverBackdropTimer);
     ::KillTimer(window.hwnd(), kHeartPopTimer);
+    ::KillTimer(window.hwnd(), kUpdateAutoCheckTimer);
+    ::KillTimer(window.hwnd(), kUpdateProgressTimer);
+    if (updateDownloadTask) updateDownloadTask->cancelled.store(true, std::memory_order_relaxed);
     ::KillTimer(window.hwnd(), kMiniPlayerVolumeHudTimer);
     if (downloadQueue) ::KillTimer(window.hwnd(), kDownloadRefreshTimer);
     ot::gfx::CoverImageCache::get().setOnLoaded({});
@@ -4889,12 +6405,23 @@ int wmain(int argc, wchar_t** argv) {
             launchRequested = true;
             continue;
         }
+        if (arg == L"--connect") {
+            launch.connect = true;
+            launchRequested = true;
+            continue;
+        }
         if (arg == L"--route" && i + 1 < argc) {
+            const std::wstring routeToken = argv[++i];
             bool recognized = false;
-            launch.route = ot::ui::routeFromName(ot::core::toUtf8(argv[++i]), &recognized);
+            launch.route = ot::ui::routeFromName(ot::core::toUtf8(routeToken), &recognized);
             if (!recognized) {
-                std::wprintf(L"unknown route: %ls\n", argv[i]);
+                std::wprintf(L"unknown route: %ls\n", routeToken.c_str());
                 return 87;
+            }
+            if (i + 1 < argc && argv[i + 1][0] != L'-') {
+                const std::wstring routeId = argv[++i];
+                launch.routeId = routeId == L"_" ? std::string{} : ot::core::toUtf8(routeId);
+                if (i + 1 < argc && argv[i + 1][0] != L'-') launch.routeTitle = argv[++i];
             }
             launchRequested = true;
             continue;
@@ -4912,6 +6439,30 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (arg == L"--perf") {
             launch.perf = true;
+            launchRequested = true;
+            continue;
+        }
+        if (arg == L"--updated") {
+            launch.updated = true;
+            launchRequested = true;
+            continue;
+        }
+        if (arg == L"--installed") {
+            launch.installed = true;
+            launchRequested = true;
+            continue;
+        }
+        if (arg == L"--autostart") {
+            launch.autostart = true;
+            launchRequested = true;
+            continue;
+        }
+        if (arg.starts_with(L"--lang=")) {
+            launch.languageCode = ot::core::toUtf8(arg.substr(7));
+            if (launch.languageCode.empty()) {
+                std::fwprintf(stderr, L"--lang requires a language code\n");
+                return 87;
+            }
             launchRequested = true;
             continue;
         }

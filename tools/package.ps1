@@ -1,146 +1,210 @@
-# Builds an OmniTune for Windows release, both editions:
-#   dist\OmniTune-<version>-win64.zip    portable: self-contained single-file OmniTune.exe + assets + licenses
-#   dist\OmniTune-<version>-setup.exe    custom native-styled OmniTune Setup carrying the verified zip payload
-#                                        (per-user install, no admin required, /S for silent CLI install)
-# Each with a .sha256 file next to it. The printed "sha256: <hex>" lines go into the GitHub release notes
-# so the in-app updater (UpdaterService) can verify downloaded packages against them.
+# Builds the native C++20 Windows release artifacts:
+#   OmniTune-<version>-win64.zip  portable app, setup launcher, and license files
+#   OmniTune-<version>-setup.exe  native per-user installer with an OTSETUP1 payload
+# The portable ZIP includes the SFX installer at its root because the in-app updater
+# downloads and launches that file after validating the ZIP and release checksum.
 param(
     [switch]$SkipBuild,
-    [switch]$SkipSetup
+    [string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$proj = Join-Path $root 'src\OmniTune.App\OmniTune.App.csproj'
-$setupProj = Join-Path $root 'src\OmniTune.Setup\OmniTune.Setup.csproj'
+$nativeRoot = Join-Path $root 'native'
+$buildDir = Join-Path $nativeRoot 'build\Release'
+$appExe = Join-Path $buildDir 'src\app\OmniTune.exe'
+$setupStub = Join-Path $buildDir 'src\setup\OmniTuneSetup.exe'
 
-[xml]$csproj = Get-Content $proj -Raw
-$version = ($csproj.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
-if ([string]::IsNullOrWhiteSpace($version)) { throw "Version not found in $proj" }
-
-$pubDir = Join-Path $root 'src\OmniTune.App\bin\Release\net10.0-windows10.0.19041.0\win-x64\publish'
-$setupPubDir = Join-Path $root 'src\OmniTune.Setup\bin\Release\net10.0-windows10.0.19041.0\win-x64\publish'
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $dist = Join-Path $root 'dist'
+} elseif ([System.IO.Path]::IsPathRooted($OutputDirectory)) {
+    $dist = [System.IO.Path]::GetFullPath($OutputDirectory)
+} else {
+    $dist = [System.IO.Path]::GetFullPath((Join-Path $root $OutputDirectory))
+}
+New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
 if (-not $SkipBuild) {
-    if (Test-Path $pubDir) { Remove-Item $pubDir -Recurse -Force }
-    dotnet publish $proj -c Release -r win-x64 --self-contained true `
-        -p:PublishSingleFile=true `
-        -p:IncludeNativeLibrariesForSelfExtract=true `
-        -p:EnableCompressionInSingleFile=true `
-        -p:DebugType=none `
-        -p:DebugSymbols=false
-    if ($LASTEXITCODE -ne 0) { throw "App publish failed ($LASTEXITCODE)" }
+    $buildScript = Join-Path $nativeRoot 'build.bat'
+    & $buildScript Release
+    if ($LASTEXITCODE -ne 0) { throw "Native Release build failed ($LASTEXITCODE)" }
+}
 
-    if (-not $SkipSetup) {
-        if (Test-Path $setupPubDir) { Remove-Item $setupPubDir -Recurse -Force }
-        dotnet publish $setupProj -c Release -r win-x64 --self-contained true `
-            -p:PublishSingleFile=true `
-            -p:IncludeNativeLibrariesForSelfExtract=true `
-            -p:EnableCompressionInSingleFile=true `
-            -p:DebugType=none `
-            -p:DebugSymbols=false
-        if ($LASTEXITCODE -ne 0) { throw "Setup publish failed ($LASTEXITCODE)" }
+foreach ($required in @($appExe, $setupStub)) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+        throw "Missing native Release executable: $required"
+    }
+    if ((Get-Item -LiteralPath $required).Length -le 0) {
+        throw "Native Release executable is empty: $required"
     }
 }
 
-$exe = Join-Path $pubDir 'OmniTune.exe'
-if (-not (Test-Path $exe)) { throw "Missing published executable: $exe" }
-
-$dist = Join-Path $root 'dist'
+$setupVersion = (Get-Item -LiteralPath $setupStub).VersionInfo.ProductVersion.Trim()
+if ($setupVersion -match '\+') { $setupVersion = $setupVersion.Split('+')[0] }
+if ($setupVersion -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$') {
+    throw "Native setup has an invalid ProductVersion: '$setupVersion'"
+}
+$versionParts = $setupVersion.Split('.')
+$version = ($versionParts | Select-Object -First 3) -join '.'
 $stageName = "OmniTune-$version-win64"
-$stage = Join-Path $dist $stageName
-if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $stage | Out-Null
+$zipPath = Join-Path $dist "$stageName.zip"
+$setupPath = Join-Path $dist "OmniTune-$version-setup.exe"
 
-Copy-Item $exe $stage -Force
-$assetsSrc = Join-Path $pubDir 'assets'
-if (-not (Test-Path $assetsSrc)) { $assetsSrc = Join-Path $root 'assets' }
-Copy-Item $assetsSrc (Join-Path $stage 'assets') -Recurse -Force
+$workRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('OmniTunePackage-' + [guid]::NewGuid().ToString('N'))
+$payloadStage = Join-Path $workRoot 'payload'
+$portableStage = Join-Path $workRoot 'portable'
+$payloadZip = Join-Path $workRoot 'payload.zip'
 
-foreach ($lic in @('LICENSE', 'THIRD_PARTY_NOTICES.md')) {
-    $srcLic = Join-Path $root $lic
-    if (Test-Path $srcLic) {
-        $dstName = if ($lic -eq 'LICENSE') { 'LICENSE.txt' } else { $lic }
-        Copy-Item $srcLic (Join-Path $stage $dstName) -Force
+function Copy-NativeAssets([string]$destination) {
+    $source = Join-Path $nativeRoot 'assets'
+    if (-not (Test-Path -LiteralPath $source -PathType Container)) { return }
+    New-Item -ItemType Directory -Force -Path $destination | Out-Null
+    Get-ChildItem -LiteralPath $source -Force | Copy-Item -Destination $destination -Recurse -Force
+}
+
+function Copy-LicenseFiles([string]$destination, [switch]$UnderAssets) {
+    if ($UnderAssets) { $destination = Join-Path $destination 'assets\licenses' }
+    New-Item -ItemType Directory -Force -Path $destination | Out-Null
+    $license = Join-Path $root 'LICENSE'
+    $notices = Join-Path $root 'THIRD_PARTY_NOTICES.md'
+    $ofl = Join-Path $root 'assets\fonts\OFL.txt'
+    if (Test-Path -LiteralPath $license -PathType Leaf) {
+        Copy-Item -LiteralPath $license -Destination (Join-Path $destination 'LICENSE.txt') -Force
+    }
+    if (Test-Path -LiteralPath $notices -PathType Leaf) {
+        Copy-Item -LiteralPath $notices -Destination (Join-Path $destination 'THIRD_PARTY_NOTICES.md') -Force
+    }
+    if (Test-Path -LiteralPath $ofl -PathType Leaf) {
+        Copy-Item -LiteralPath $ofl -Destination (Join-Path $destination 'OFL.txt') -Force
     }
 }
-$ofl = Join-Path $root 'assets\fonts\OFL.txt'
-if (Test-Path $ofl) { Copy-Item $ofl (Join-Path $stage 'OFL.txt') -Force }
 
-$readme = @"
-OmniTune $version (Windows x64, portable)
-==========================================
-- Portable: Extract this folder anywhere and run OmniTune.exe directly (no .NET install required).
-- Installer: Prefer an installer? Run OmniTune-$version-setup.exe to install per-user with Start Menu & Uninstall support.
-- Data directory: %LOCALAPPDATA%\OmniTune (credentials protected via Windows DPAPI).
-- Updates: Automatic SHA-256 verified updates from GitHub Releases (Settings > About OmniTune).
-"@
-[System.IO.File]::WriteAllText((Join-Path $stage 'README.txt'), $readme, (New-Object System.Text.UTF8Encoding($true)))
+try {
+    New-Item -ItemType Directory -Force -Path $payloadStage, $portableStage | Out-Null
+    Copy-Item -LiteralPath $appExe -Destination (Join-Path $payloadStage 'OmniTune.exe') -Force
+    Copy-Item -LiteralPath $setupStub -Destination (Join-Path $payloadStage 'OmniTuneSetup.exe') -Force
+    Copy-NativeAssets (Join-Path $payloadStage 'assets')
+    Copy-LicenseFiles $payloadStage -UnderAssets
 
-$zip = Join-Path $dist "$stageName.zip"
-if (Test-Path $zip) { Remove-Item $zip -Force }
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory(
+        $payloadStage,
+        $payloadZip,
+        [System.IO.Compression.CompressionLevel]::Optimal,
+        $false
+    )
 
-$artifacts = @($zip)
+    if (Test-Path -LiteralPath $setupPath) { Remove-Item -LiteralPath $setupPath -Force }
+    [System.IO.File]::Copy($setupStub, $setupPath, $true)
 
-if (-not $SkipSetup) {
-    $stubExe = Join-Path $setupPubDir 'OmniTuneSetup.exe'
-    if (-not (Test-Path $stubExe)) { throw "Missing setup stub executable: $stubExe" }
-
-    $setupExe = Join-Path $dist "OmniTune-$version-setup.exe"
-    if (Test-Path $setupExe) { Remove-Item $setupExe -Force }
-
-    # Compute unpacked size & SHA-256 of zip payload and append trailer ("OTSETUP1")
-    $unpackedSize = (Get-ChildItem $stage -Recurse -File | Measure-Object -Property Length -Sum).Sum
-    $zipBytes = [System.IO.File]::ReadAllBytes($zip)
-    $shaAlg = [System.Security.Cryptography.SHA256]::Create()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $payloadStream = [System.IO.File]::OpenRead($payloadZip)
     try {
-        $zipHash = $shaAlg.ComputeHash($zipBytes)
+        $payloadHash = $sha.ComputeHash($payloadStream)
+        $payloadLength = $payloadStream.Length
     } finally {
-        $shaAlg.Dispose()
+        $payloadStream.Dispose()
+        $sha.Dispose()
     }
 
-    $metaObj = @{ version = $version; unpackedSize = [int64]$unpackedSize }
-    $metaJson = ($metaObj | ConvertTo-Json -Compress)
-    $metaBytes = [System.Text.Encoding]::UTF8.GetBytes($metaJson)
+    $unpackedSize = [int64](Get-ChildItem -LiteralPath $payloadStage -File -Recurse |
+        Measure-Object -Property Length -Sum).Sum
+    if ($unpackedSize -le 0) { throw 'Native setup payload has no files.' }
+    $metadata = [System.Text.UTF8Encoding]::new($false).GetBytes(
+        (@{ version = $version; unpackedSize = $unpackedSize } | ConvertTo-Json -Compress)
+    )
     $magic = [System.Text.Encoding]::ASCII.GetBytes('OTSETUP1')
-
-    [System.IO.File]::Copy($stubExe, $setupExe, $true)
-    $fs = [System.IO.File]::Open($setupExe, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write)
-    try {
-        $payloadOffset = [int64]$fs.Position
-        $payloadLen = [int64]$zipBytes.Length
-        $metaLen = [int64]$metaBytes.Length
-
-        $fs.Write($zipBytes, 0, $zipBytes.Length)
-        $fs.Write($metaBytes, 0, $metaBytes.Length)
-        $fs.Write([System.BitConverter]::GetBytes($payloadOffset), 0, 8)
-        $fs.Write([System.BitConverter]::GetBytes($payloadLen), 0, 8)
-        $fs.Write([System.BitConverter]::GetBytes($metaLen), 0, 8)
-        $fs.Write($zipHash, 0, 32)
-        $fs.Write($magic, 0, 8)
-    } finally {
-        $fs.Dispose()
+    if ($magic.Length -ne 8 -or -not [System.BitConverter]::IsLittleEndian) {
+        throw 'This packager requires the Windows little-endian OTSETUP1 format.'
     }
 
-    $artifacts += $setupExe
-}
+    $output = [System.IO.File]::Open($setupPath, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write)
+    $source = [System.IO.File]::OpenRead($payloadZip)
+    $writer = [System.IO.BinaryWriter]::new($output)
+    try {
+        $payloadOffset = [int64]$output.Position
+        $source.CopyTo($output)
+        $writer.Write($metadata)
+        $writer.Write([int64]$payloadOffset)
+        $writer.Write([int64]$payloadLength)
+        $writer.Write([int64]$metadata.Length)
+        $writer.Write([byte[]]$payloadHash)
+        $writer.Write([byte[]]$magic)
+        $writer.Flush()
+    } finally {
+        $source.Dispose()
+        $writer.Dispose()
+    }
 
-$lines = @()
-foreach ($f in $artifacts) {
-    $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLowerInvariant()
-    $leaf = Split-Path $f -Leaf
-    [System.IO.File]::WriteAllText("$f.sha256", "$hash  $leaf`n", (New-Object System.Text.ASCIIEncoding))
-    Write-Output ("{0}  ({1:N0} bytes)" -f $f, (Get-Item $f).Length)
-    Write-Output "$f.sha256"
-    $lines += "sha256: $hash  $leaf"
-}
+    Copy-Item -LiteralPath $appExe -Destination (Join-Path $portableStage 'OmniTune.exe') -Force
+    Copy-Item -LiteralPath $setupPath -Destination (Join-Path $portableStage 'OmniTuneSetup.exe') -Force
+    Copy-NativeAssets (Join-Path $portableStage 'assets')
+    Copy-LicenseFiles $portableStage
+    $readme = @"
+OmniTune $version (Windows x64)
+===============================
+- Portable: extract this archive and run OmniTune.exe.
+- Installer: run OmniTuneSetup.exe for a per-user install; no administrator rights are required.
+- Data directory: %LOCALAPPDATA%\OmniTune (credentials are protected with Windows DPAPI).
+- Updates: SHA-256 verified packages are downloaded from GitHub Releases when enabled in Settings.
+- Licenses: see LICENSE.txt, THIRD_PARTY_NOTICES.md, and OFL.txt when present.
+"@
+    [System.IO.File]::WriteAllText(
+        (Join-Path $portableStage 'README.txt'),
+        $readme,
+        [System.Text.UTF8Encoding]::new($true)
+    )
 
-$notesScript = Join-Path $PSScriptRoot 'generate-release-notes.ps1'
-if (Test-Path $notesScript) {
-    & $notesScript -Version $version
-}
+    if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+    [System.IO.Compression.ZipFile]::CreateFromDirectory(
+        $portableStage,
+        $zipPath,
+        [System.IO.Compression.CompressionLevel]::Optimal,
+        $false
+    )
 
-Write-Output ''
-Write-Output 'Release notes checksums:'
-$lines | ForEach-Object { Write-Output $_ }
+    $artifactPaths = @($zipPath, $setupPath)
+    foreach ($artifact in $artifactPaths) {
+        $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+        $leaf = Split-Path -Leaf $artifact
+        [System.IO.File]::WriteAllText(
+            "$artifact.sha256",
+            "$hash  $leaf`n",
+            [System.Text.ASCIIEncoding]::new()
+        )
+        Write-Output ("{0}  ({1:N0} bytes)" -f $artifact, (Get-Item -LiteralPath $artifact).Length)
+        Write-Output "$artifact.sha256"
+    }
+
+    $notesScript = Join-Path $PSScriptRoot 'generate-release-notes.ps1'
+    if (Test-Path -LiteralPath $notesScript -PathType Leaf) {
+        & $notesScript -Version $version -ArtifactDirectory $dist -OutPath (Join-Path $dist 'RELEASE_NOTES.md')
+    }
+
+    Write-Output ''
+    Write-Output 'Release checksums:'
+    foreach ($artifact in $artifactPaths) {
+        $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Output ("sha256: {0}  {1}" -f $hash, (Split-Path -Leaf $artifact))
+    }
+} finally {
+    if (Test-Path -LiteralPath $workRoot -PathType Container) {
+        $tempPrefix = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\') + '\'
+        $absoluteWork = [System.IO.Path]::GetFullPath($workRoot)
+        $rootItem = Get-Item -LiteralPath $absoluteWork
+        $reparse = [bool](($rootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+        if (-not $reparse) {
+            $reparse = [bool](Get-ChildItem -LiteralPath $absoluteWork -Force -Recurse -ErrorAction Stop |
+                Where-Object { ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 } |
+                Select-Object -First 1)
+        }
+        $safe = $absoluteWork.StartsWith($tempPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and
+                $rootItem.Name.StartsWith('OmniTunePackage-', [System.StringComparison]::Ordinal) -and
+                -not $reparse
+        if ($safe) {
+            Remove-Item -LiteralPath $absoluteWork -Recurse -Force
+        } else {
+            Write-Warning "Skipped unsafe package staging cleanup: $absoluteWork"
+        }
+    }
+}

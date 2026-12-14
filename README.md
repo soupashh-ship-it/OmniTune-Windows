@@ -5,12 +5,12 @@
 # OmniTune for Windows
 
 **Your Spotify library, played from YouTube - in a fast, native Windows desktop app.**<br/>
-No ads. No Premium. Built with .NET 10, WPF, SkiaSharp & Direct WASAPI.
+No ads. No Premium. Built with C++20, Win32, Direct2D 1.1, Direct3D 11 & WASAPI.
 
 [![Release](https://img.shields.io/github/v/release/soupashh-ship-it/OmniTune-Windows?style=flat-square&color=E8E8EB&labelColor=101013)](https://github.com/soupashh-ship-it/OmniTune-Windows/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/soupashh-ship-it/OmniTune-Windows/total?style=flat-square&color=E8E8EB&labelColor=101013)](https://github.com/soupashh-ship-it/OmniTune-Windows/releases)
 [![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64)-E8E8EB?style=flat-square&labelColor=101013)](#-download)
-[![.NET](https://img.shields.io/badge/.NET-10.0-E8E8EB?style=flat-square&labelColor=101013)](#-building-from-source)
+[![C++](https://img.shields.io/badge/C%2B%2B-20-E8E8EB?style=flat-square&labelColor=101013)](#-building-from-source)
 [![License](https://img.shields.io/badge/license-BSD--4--Clause-E8E8EB?style=flat-square&labelColor=101013)](LICENSE)
 
 [**Download**](https://github.com/soupashh-ship-it/OmniTune-Windows/releases/latest) ·
@@ -46,8 +46,8 @@ Download either edition from the [latest release](https://github.com/soupashh-sh
 
 | Edition | File | Notes |
 |---|---|---|
-| **Windows Installer** | `OmniTune-<version>-setup.exe` | Per-user install to `%LOCALAPPDATA%\Programs\OmniTune` (no admin required), Start Menu & optional Desktop shortcut, Windows Apps & Features uninstaller. Supports silent install (`/S`). |
-| **Portable Archive** | `OmniTune-<version>-win64.zip` | Extract anywhere and run `OmniTune.exe` directly. Self-contained — no separate .NET installation required. |
+| **Windows Installer** | `OmniTune-<version>-setup.exe` | Native per-user setup with Start Menu & optional Desktop shortcut, an Apps & Features uninstaller, and silent install (`/S`). |
+| **Portable Archive** | `OmniTune-<version>-win64.zip` | Extract anywhere and run `OmniTune.exe` directly, or run the included `OmniTuneSetup.exe`. The build is self-contained. |
 
 > **SmartScreen note:** Releases are currently unsigned, so Windows SmartScreen may show an *Unknown publisher* prompt on first launch — click **More info → Run anyway**.
 
@@ -64,38 +64,44 @@ Get-FileHash .\OmniTune-0.2.1-win64.zip -Algorithm SHA256
 
 ### Data & Uninstall
 - **User data & cache:** `%LOCALAPPDATA%\OmniTune` (create a `portable.txt` next to `OmniTune.exe` to store data in `.\data` instead).
-- **Uninstall:** Remove via **Windows Settings → Apps → Installed apps → OmniTune**, or delete the portable folder and `%LOCALAPPDATA%\OmniTune`.
+- **Uninstall:** Use **Windows Settings → Apps → Installed apps → OmniTune** or run the installed `OmniTuneSetup.exe /UNINSTALL`. Saved data remains unless you select **Also remove saved settings and data**. Portable users can remove the extracted folder and `%LOCALAPPDATA%\OmniTune` separately.
 
 ---
 
 ## 🛠 Building from Source
 
 ### Prerequisites
-- [.NET 10 SDK](https://dotnet.microsoft.com/download)
+- Visual Studio 2022 with the **Desktop development with C++** workload and the Windows 10/11 SDK
+- CMake 3.25 or later, Ninja, Python 3, and Git
+- WebView2 Runtime for Spotify sign-in
 
 ### Build & Package
 ```powershell
 git clone https://github.com/soupashh-ship-it/OmniTune-Windows.git
 cd OmniTune-Windows
 
-# Build solution
-dotnet build OmniTune.slnx -c Release
+# Build the native C++20 application and test targets
+.\native\build.bat Release
 
-# Package self-contained portable zip + custom OmniTune Setup + .sha256 files
+# Run all native tests
+ctest --test-dir native\build\Release --output-on-failure
+
+# Package native portable ZIP, OTSETUP1 installer, and .sha256 files
 powershell -ExecutionPolicy Bypass -File .\tools\package.ps1
 ```
 
 Outputs are written to `dist/`:
 - `dist\OmniTune-<version>-setup.exe` (+ `.sha256`)
-- `dist\OmniTune-<version>-win64.zip` (+ `.sha256`)
+- `dist\OmniTune-<version>-win64.zip` (+ `.sha256`), with the updater-ready SFX setup at its root
 - `dist\RELEASE_NOTES.md` (auto-generated patch notes from `CHANGELOG.md`, commits since the last tag, and SHA-256 checksums)
 
 ### Publishing a Release
 ```powershell
-# Update <Version> in OmniTune.App.csproj / OmniTune.Setup.csproj and add a ## [<version>] section to CHANGELOG.md, then:
-powershell -ExecutionPolicy Bypass -File .\tools\release.ps1
+# Update the VERSION in native/CMakeLists.txt and add a ## [<version>] section to CHANGELOG.md, then commit the native source.
+# Create or update a GitHub release from the current native commit:
+powershell -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version <version>
 ```
-Or push a version tag (`git tag v0.2.1 && git push origin v0.2.1`) to let GitHub Actions build and attach the patch notes and installers automatically.
+Or push a matching version tag from the native release commit to let GitHub Actions build, verify, package, and attach the artifacts. The tag must match the version in `native/CMakeLists.txt`.
 
 ---
 

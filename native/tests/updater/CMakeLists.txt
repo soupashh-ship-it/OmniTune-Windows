@@ -1,0 +1,5 @@
+add_executable(updater_test updater_test.cpp)
+target_link_libraries(updater_test PRIVATE ot_updater ot_setup ot_miniz bcrypt)
+target_include_directories(updater_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_dependencies(updater_test OmniTune OmniTuneSetup)
+add_test(NAME updater_test COMMAND updater_test "$<TARGET_FILE:OmniTune>" "$<TARGET_FILE:OmniTuneSetup>")
