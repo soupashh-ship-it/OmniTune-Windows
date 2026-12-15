@@ -79,7 +79,29 @@ DWORD estimatedSizeKb(const fs::path& root) {
 fs::path normalizedAbsolute(const fs::path& path) {
     std::error_code ec;
     const fs::path result = fs::absolute(path, ec).lexically_normal();
-    return ec ? fs::path{} : result;
+    if (ec) return {};
+    auto toLong = [](const fs::path& candidate) -> fs::path {
+        std::wstring buffer(32768, L'\0');
+        const DWORD len = ::GetLongPathNameW(candidate.c_str(), buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (len > 0 && len < buffer.size()) {
+            buffer.resize(len);
+            return fs::path(buffer).lexically_normal();
+        }
+        return {};
+    };
+    if (const fs::path fullLong = toLong(result); !fullLong.empty()) return fullLong;
+    fs::path probe = result;
+    std::vector<fs::path> suffix;
+    while (probe.has_parent_path() && probe != probe.parent_path()) {
+        suffix.push_back(probe.filename());
+        probe = probe.parent_path();
+        if (const fs::path baseLong = toLong(probe); !baseLong.empty()) {
+            fs::path resolved = baseLong;
+            for (auto it = suffix.rbegin(); it != suffix.rend(); ++it) resolved /= *it;
+            return resolved.lexically_normal();
+        }
+    }
+    return result;
 }
 
 bool equalPath(const fs::path& first, const fs::path& second) {
