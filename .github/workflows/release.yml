@@ -65,7 +65,7 @@ jobs:
           if ($tagVersion -ne $nativeVersion) { throw "Release tag $tag does not match native version $nativeVersion." }
 
           .\tools\package.ps1 -SkipBuild
-          if ($LASTEXITCODE -ne 0) { throw "Native package generation failed ($LASTEXITCODE)" }
+          if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Native package generation failed ($LASTEXITCODE)" }
 
       - name: Publish GitHub Release with Patch Notes
         shell: pwsh

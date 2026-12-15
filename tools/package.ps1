@@ -187,6 +187,7 @@ OmniTune $version (Windows x64)
         $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
         Write-Output ("sha256: {0}  {1}" -f $hash, (Split-Path -Leaf $artifact))
     }
+    $global:LASTEXITCODE = 0
 } finally {
     if (Test-Path -LiteralPath $workRoot -PathType Container) {
         $tempPrefix = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\') + '\'
