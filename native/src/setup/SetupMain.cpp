@@ -163,11 +163,21 @@ fs::path knownFolder(REFKNOWNFOLDERID folderId, std::string& error) {
 }
 
 bool sameDirectory(const fs::path& first, const fs::path& second) {
-    std::error_code ec;
-    const fs::path a = fs::absolute(first, ec).lexically_normal();
-    if (ec) return false;
-    const fs::path b = fs::absolute(second, ec).lexically_normal();
-    return !ec && _wcsicmp(a.c_str(), b.c_str()) == 0;
+    auto longNorm = [](const fs::path& path) -> fs::path {
+        std::error_code ec;
+        const fs::path absPath = fs::absolute(path, ec).lexically_normal();
+        if (ec) return {};
+        std::wstring buffer(32768, L'\0');
+        const DWORD len = ::GetLongPathNameW(absPath.c_str(), buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (len > 0 && len < buffer.size()) {
+            buffer.resize(len);
+            return fs::path(buffer).lexically_normal();
+        }
+        return absPath;
+    };
+    const fs::path a = longNorm(first);
+    const fs::path b = longNorm(second);
+    return !a.empty() && !b.empty() && _wcsicmp(a.c_str(), b.c_str()) == 0;
 }
 
 bool registerInstalledApp(const ot::core::SetupArgs& args, const fs::path& installDirectory,

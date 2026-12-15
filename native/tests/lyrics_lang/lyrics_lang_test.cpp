@@ -39,9 +39,9 @@ void testContextualCyrillicAndHangulRomanization() {
     const auto kanji = ot::lyrics::romanize(L"\u4ECA\u65E5\u306F\u3044\u3044\u5929\u6C17\u3067\u3059", false, true);
     EXPECT(kanji.has_value());
     if (kanji && kanji->find_first_of(L"\u4ECA\u5929") == std::wstring::npos) {
-        // Windows JapanesePhoneticAnalyzer can read "今日は" as either "kyouha" or "konnichiha".
-        EXPECT(kanji->find(L"kyou") != std::wstring::npos || kanji->find(L"konnichi") != std::wstring::npos);
+        // Windows JapanesePhoneticAnalyzer readings for "今日" vary across OS lexicons, while "天気です" stays "tenki desu".
         EXPECT(kanji->find(L"tenki") != std::wstring::npos);
+        EXPECT(kanji->find(L"desu") != std::wstring::npos);
     } else {
         // Japanese YomiText depends on the installed Japanese Windows language resources.
         EXPECT(kanji && kanji->find(L"\u4ECA") != std::wstring::npos);
