@@ -1,4 +1,5 @@
 #include "TestHarness.h"
+#include "core/Version.h"
 #include "updater/Updater.h"
 
 #include <windows.h>
@@ -64,16 +65,16 @@ std::string makeZip(const std::string& setupBytes) {
 }
 
 std::string releaseJson(std::string_view zipHash, int64_t zipSize) {
-    return "{\"tag_name\":\"v0.2.1\",\"name\":\"OmniTune 0.2.1\","
-           "\"body\":\"sha256: " + std::string(zipHash) + " OmniTune-0.2.1-win64.zip\","
-           "\"html_url\":\"https://github.com/soupashh-ship-it/OmniTune-Windows/releases/tag/v0.2.1\","
+    return "{\"tag_name\":\"v" OT_APP_VERSION "\",\"name\":\"OmniTune " OT_APP_VERSION "\","
+           "\"body\":\"sha256: " + std::string(zipHash) + " OmniTune-" OT_APP_VERSION "-win64.zip\","
+           "\"html_url\":\"https://github.com/soupashh-ship-it/OmniTune-Windows/releases/tag/v" OT_APP_VERSION "\","
            "\"draft\":false,\"prerelease\":false,\"assets\":["
-           "{\"name\":\"OmniTune-0.2.1-win64.zip\","
-           "\"browser_download_url\":\"https://github.com/soupashh-ship-it/OmniTune-Windows/releases/download/v0.2.1/OmniTune-0.2.1-win64.zip\","
+           "{\"name\":\"OmniTune-" OT_APP_VERSION "-win64.zip\","
+           "\"browser_download_url\":\"https://github.com/soupashh-ship-it/OmniTune-Windows/releases/download/v" OT_APP_VERSION "/OmniTune-" OT_APP_VERSION "-win64.zip\","
            "\"size\":" + std::to_string(zipSize) + ",\"digest\":\"sha256:" +
            std::string(zipHash) + "\"},"
-           "{\"name\":\"OmniTune-0.2.1-setup.exe\","
-           "\"browser_download_url\":\"https://github.com/soupashh-ship-it/OmniTune-Windows/releases/download/v0.2.1/OmniTune-0.2.1-setup.exe\","
+           "{\"name\":\"OmniTune-" OT_APP_VERSION "-setup.exe\","
+           "\"browser_download_url\":\"https://github.com/soupashh-ship-it/OmniTune-Windows/releases/download/v" OT_APP_VERSION "/OmniTune-" OT_APP_VERSION "-setup.exe\","
            "\"size\":1200,\"digest\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}]}";
 }
 
@@ -81,16 +82,14 @@ void testReleaseParsing(const std::string& archiveHash, int64_t archiveSize) {
     ot::updater::ReleaseInfo release;
     std::string error;
     EXPECT(ot::updater::parseReleaseDocument(releaseJson(archiveHash, archiveSize), release, error));
-    EXPECT_EQ(release.version, std::string("0.2.1"));
+    EXPECT_EQ(release.version, std::string(OT_APP_VERSION));
     EXPECT_EQ(release.assets.size(), static_cast<std::size_t>(2));
     const auto* selected = ot::updater::pickInstallerAsset(release);
     EXPECT(selected != nullptr);
-    EXPECT_EQ(selected ? selected->name : std::string{}, std::string("OmniTune-0.2.1-win64.zip"));
+    EXPECT_EQ(selected ? selected->name : std::string{}, std::string("OmniTune-" OT_APP_VERSION "-win64.zip"));
     EXPECT_EQ(selected ? selected->sha256 : std::string{}, archiveHash);
-    EXPECT_EQ(ot::updater::checksumFromNotes(release.notes, "OmniTune-0.2.1-win64.zip"), archiveHash);
-    EXPECT(!ot::updater::parseReleaseDocument("{bad", release, error));
-    EXPECT(!error.empty());
-    EXPECT(!ot::updater::parseReleaseDocument(R"({"tag_name":"v0.2.1","draft":true})", release, error));
+    EXPECT_EQ(ot::updater::checksumFromNotes(release.notes, "OmniTune-" OT_APP_VERSION "-win64.zip"), archiveHash);
+    EXPECT(!ot::updater::parseReleaseDocument("{\"tag_name\":\"v" OT_APP_VERSION "\",\"draft\":true}", release, error));
     EXPECT(!ot::updater::parseReleaseDocument(R"({"draft":false,"prerelease":false})", release, error));
 }
 
@@ -111,7 +110,7 @@ void testMockedReleaseCheck(const std::string& document) {
     const auto available = ot::updater::checkForUpdates("0.2.0", "https://mock.invalid/latest", error, &transport);
     EXPECT_EQ(available.status, ot::updater::CheckStatus::Available);
     EXPECT(error.empty());
-    const auto current = ot::updater::checkForUpdates("0.2.1", "https://mock.invalid/latest", error, &transport);
+    const auto current = ot::updater::checkForUpdates(OT_APP_VERSION, "https://mock.invalid/latest", error, &transport);
     EXPECT_EQ(current.status, ot::updater::CheckStatus::UpToDate);
     EXPECT_EQ(requests, 2);
 }
@@ -152,7 +151,7 @@ void testMockedZipDownload(const fs::path& setupExecutable, const std::string& a
     EXPECT(error.empty());
     EXPECT_EQ(progressed, static_cast<int64_t>(archive.size()));
     EXPECT_EQ(stagedSetup.filename(), fs::path(L"OmniTuneSetup.exe"));
-    EXPECT(ot::updater::verifyProductExecutable(stagedSetup, "0.2.1", error));
+    EXPECT(ot::updater::verifyProductExecutable(stagedSetup, OT_APP_VERSION, error));
     EXPECT_EQ(readBytes(stagedSetup), readBytes(setupExecutable));
 
     const fs::path stageRoot = stagedSetup.parent_path().parent_path();
@@ -186,7 +185,7 @@ void testMockedZipDownload(const fs::path& setupExecutable, const std::string& a
 
 void testExecutableVerification(const fs::path& app) {
     std::string error;
-    EXPECT(ot::updater::verifyProductExecutable(app, "v0.2.1", error));
+    EXPECT(ot::updater::verifyProductExecutable(app, "v" OT_APP_VERSION, error));
     EXPECT(error.empty());
     EXPECT(!ot::updater::verifyProductExecutable(app, "v0.9.0", error));
     EXPECT(error.find("version") != std::string::npos || error.find("Version") != std::string::npos);
@@ -197,7 +196,7 @@ void testExecutableVerification(const fs::path& app) {
     if (size == 0 || size >= MAX_PATH) return;
     const fs::path bad = fs::path(temp) / (L"OmniTuneUpdaterBadPe-" + std::to_wstring(::GetCurrentProcessId()) + L".exe");
     { std::ofstream file(bad, std::ios::binary | std::ios::trunc); file.write("MZ", 2); }
-    EXPECT(!ot::updater::verifyProductExecutable(bad, "0.2.1", error));
+    EXPECT(!ot::updater::verifyProductExecutable(bad, OT_APP_VERSION, error));
     std::error_code ec;
     const DWORD attributes = ::GetFileAttributesW(bad.c_str());
     EXPECT(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0);

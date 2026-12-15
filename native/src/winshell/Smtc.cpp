@@ -87,7 +87,7 @@ struct Smtc::Impl {
     }
 };
 
-Smtc::Smtc() : impl_(std::make_unique<Impl>()) {}
+Smtc::Smtc() : impl_(std::make_shared<Impl>()) {}
 
 Smtc::~Smtc() {
     if (!impl_) return;
@@ -145,13 +145,13 @@ bool Smtc::init(HWND window, UINT eventWakeMsg) {
         controls.IsRewindEnabled(false);
         controls.PlaybackStatus(wm::MediaPlaybackStatus::Closed);
 
-        auto aliveFlag = impl_->alive;
-        Impl* rawImpl = impl_.get();
+        std::weak_ptr<Impl> weakImpl = impl_;
         buttonToken = controls.ButtonPressed(
-            [aliveFlag, rawImpl, window, eventWakeMsg](
+            [weakImpl, window, eventWakeMsg](
                 const wm::SystemMediaTransportControls&,
                 const wm::SystemMediaTransportControlsButtonPressedEventArgs& args) {
-                if (!aliveFlag->load()) return;
+                auto self = weakImpl.lock();
+                if (!self || !self->alive->load()) return;
                 try {
                     Button b = Button::Play;
                     switch (args.Button()) {
@@ -163,9 +163,9 @@ bool Smtc::init(HWND window, UINT eventWakeMsg) {
                         default: return;
                     }
                     {
-                        std::lock_guard lock(rawImpl->eventMutex);
-                        if (!aliveFlag->load()) return;
-                        rawImpl->events.push_back({false, b, 0});
+                        std::lock_guard lock(self->eventMutex);
+                        if (!self->alive->load()) return;
+                        self->events.push_back({false, b, 0});
                     }
                     ::PostMessageW(window, eventWakeMsg, 0, 0);
                 } catch (...) {
@@ -173,18 +173,19 @@ bool Smtc::init(HWND window, UINT eventWakeMsg) {
             });
 
         seekToken = controls.PlaybackPositionChangeRequested(
-            [aliveFlag, rawImpl, window, eventWakeMsg](
+            [weakImpl, window, eventWakeMsg](
                 const wm::SystemMediaTransportControls&,
                 const wm::PlaybackPositionChangeRequestedEventArgs& args) {
-                if (!aliveFlag->load()) return;
+                auto self = weakImpl.lock();
+                if (!self || !self->alive->load()) return;
                 try {
                     const int64_t ms = (std::max<int64_t>)(
                         0, std::chrono::duration_cast<std::chrono::milliseconds>(args.RequestedPlaybackPosition())
                                .count());
                     {
-                        std::lock_guard lock(rawImpl->eventMutex);
-                        if (!aliveFlag->load()) return;
-                        rawImpl->events.push_back({true, Button::Play, ms});
+                        std::lock_guard lock(self->eventMutex);
+                        if (!self->alive->load()) return;
+                        self->events.push_back({true, Button::Play, ms});
                     }
                     ::PostMessageW(window, eventWakeMsg, 0, 0);
                 } catch (...) {

@@ -228,9 +228,13 @@ bool WebmOpusReader::open(const std::filesystem::path& file, std::string* error)
         return false;
     }
     _pos = 0;
+    _clusterEnd = 0;
+    _inCluster = false;
+    _trackNumber = 1;
     _queue.clear();
     _queueIndex = 0;
     _packets = 0;
+    _track = {};
     if (!parseTracks()) {
         if (error) *error = "no A_OPUS track found";
         return false;
@@ -273,6 +277,7 @@ bool WebmOpusReader::parseTracks() {
             size_t inner = probe;
             std::string codec;
             std::vector<uint8_t> privateData;
+            uint64_t trackNumber = 1;
             uint64_t channels = 0;
             while (inner + 2 <= trackEnd) {
                 Element field;
@@ -280,7 +285,10 @@ bool WebmOpusReader::parseTracks() {
                 if (!readElement(_data.data(), trackEnd, fieldPos, field)) break;
                 const size_t payloadEnd = field.size == ~0ull ? trackEnd
                                                               : std::min(trackEnd, fieldPos + static_cast<size_t>(field.size));
-                if (field.id == kCodecId) {
+                if (field.id == kTrackNumber) {
+                    const uint64_t num = readUnsigned(_data.data() + fieldPos, payloadEnd - fieldPos);
+                    if (num > 0) trackNumber = num;
+                } else if (field.id == kCodecId) {
                     codec.assign(reinterpret_cast<const char*>(_data.data() + fieldPos), payloadEnd - fieldPos);
                 } else if (field.id == kCodecPrivate) {
                     privateData.assign(_data.begin() + static_cast<std::ptrdiff_t>(fieldPos),
@@ -317,6 +325,7 @@ bool WebmOpusReader::parseTracks() {
                     _track.preSkip = static_cast<int16_t>(privateData[10] | (privateData[11] << 8));
                 }
                 _track.valid = true;
+                _trackNumber = trackNumber;
                 _pos = end;
                 return true;
             }
@@ -340,11 +349,12 @@ bool WebmOpusReader::readBlock(const uint8_t* payload, size_t size, int64_t clus
     size_t pos = 0;
     uint64_t trackNumber = 0;
     if (!readSize(payload, size, pos, trackNumber)) return true;
-    if (trackNumber != 1) return true;   // single Opus track in this file
+    if (trackNumber != _trackNumber) return true;   // skip non-selected tracks
     pos += 2;
     if (pos >= size) return true;
     const uint8_t flags = payload[pos++];
-    const int16_t relative = static_cast<int16_t>(payload[pos - 3] | (payload[pos - 2] << 8));
+    const int16_t relative = static_cast<int16_t>(
+        (static_cast<uint16_t>(payload[pos - 3]) << 8) | static_cast<uint16_t>(payload[pos - 2]));
     const int64_t timeMs = clusterTimeMs + relative;
     (void)flags;
 
@@ -413,7 +423,7 @@ bool WebmOpusReader::readBlock(const uint8_t* payload, size_t size, int64_t clus
     size_t used = pos;
     const uint8_t* cursor = payload + pos;
     for (const size_t frameSize : sizes) {
-        if (used + frameSize > size) return true;
+        if (used > size || frameSize > size - used) return true;
         emitFrame(cursor, frameSize, timeMs);
         cursor += frameSize;
         used += frameSize;
@@ -423,41 +433,44 @@ bool WebmOpusReader::readBlock(const uint8_t* payload, size_t size, int64_t clus
 }
 
 bool WebmOpusReader::parseCluster() {
-    // Called with _pos at the first child of a Cluster; fills the queue with this cluster's packets.
-    while (_pos < _data.size() && _queue.empty() && _queueIndex >= _queue.size()) {
+    // Parse elements within the current Cluster until at least one Opus frame is queued or the cluster ends.
+    const size_t limit = std::min(_data.size(), _clusterEnd);
+    while (_pos < limit && _queue.empty() && _queueIndex >= _queue.size()) {
         Element element;
-        if (!readElement(_data.data(), _data.size(), _pos, element)) return false;
+        const size_t elemStart = _pos;
+        if (!readElement(_data.data(), limit, _pos, element)) return false;
         if (element.id == kCluster || element.id == kSegment || element.id == kTracks) {
-            _pos -= element.headerSize;   // not ours: leave it for the outer loop
+            _pos = elemStart;   // belongs to outer container
             return false;
         }
         const size_t payload = _pos;
-        const size_t payloadEnd = element.size == ~0ull ? _data.size()
-                                                        : std::min(_data.size(), payload + static_cast<size_t>(element.size));
+        const size_t payloadEnd = (element.size == ~0ull || element.size > static_cast<uint64_t>(limit - payload))
+                                      ? limit
+                                      : payload + static_cast<size_t>(element.size);
         if (element.id == kTimestamp) {
             _clusterTimeMs = static_cast<int64_t>(readUnsigned(_data.data() + payload, payloadEnd - payload));
         } else if (element.id == kSimpleBlock) {
             readBlock(_data.data() + payload, payloadEnd - payload, _clusterTimeMs);
         } else if (element.id == kBlockGroup) {
             size_t inner = payload;
-            while (inner + 2 <= payloadEnd) {
+            while (payloadEnd - inner >= 2) {
                 Element child;
                 size_t childPos = inner;
                 if (!readElement(_data.data(), payloadEnd, childPos, child)) break;
-                const size_t childEnd = child.size == ~0ull
+                const size_t childEnd = (child.size == ~0ull || child.size > static_cast<uint64_t>(payloadEnd - childPos))
                                             ? payloadEnd
-                                            : std::min(payloadEnd, childPos + static_cast<size_t>(child.size));
+                                            : childPos + static_cast<size_t>(child.size);
                 if (child.id == kBlock) readBlock(_data.data() + childPos, childEnd - childPos, _clusterTimeMs);
                 inner = childEnd;
             }
         }
         _pos = payloadEnd;
     }
-    return true;
+    return _pos < limit || !_queue.empty();
 }
 
 bool WebmOpusReader::nextPacket(std::vector<uint8_t>& packet, int64_t& timestampMs) {
-    if (_queueIndex < _queue.size()) {
+    auto popQueued = [&] {
         packet = std::move(_queue[_queueIndex].data);
         timestampMs = _queue[_queueIndex].timeMs;
         ++_queueIndex;
@@ -467,13 +480,21 @@ bool WebmOpusReader::nextPacket(std::vector<uint8_t>& packet, int64_t& timestamp
         }
         ++_packets;
         return true;
-    }
-    if (_queueIndex >= _queue.size()) {
-        _queue.clear();
-        _queueIndex = 0;
-    }
+    };
+    if (_queueIndex < _queue.size()) return popQueued();
+    _queue.clear();
+    _queueIndex = 0;
 
     while (_pos < _data.size()) {
+        if (_inCluster) {
+            if (_pos >= _clusterEnd) {
+                _inCluster = false;
+                continue;
+            }
+            if (!parseCluster()) _inCluster = false;
+            if (_queueIndex < _queue.size()) return popQueued();
+            continue;
+        }
         Element element;
         const size_t start = _pos;
         if (!readElement(_data.data(), _data.size(), _pos, element)) {
@@ -482,21 +503,17 @@ bool WebmOpusReader::nextPacket(std::vector<uint8_t>& packet, int64_t& timestamp
         }
         if (element.id == kCluster) {
             _clusterTimeMs = 0;
-            parseCluster();
-            if (_queueIndex < _queue.size()) {
-                packet = std::move(_queue[_queueIndex].data);
-                timestampMs = _queue[_queueIndex].timeMs;
-                ++_queueIndex;
-                if (_queueIndex >= _queue.size()) {
-                    _queue.clear();
-                    _queueIndex = 0;
-                }
-                ++_packets;
-                return true;
-            }
+            _inCluster = true;
+            _clusterEnd = (element.size == ~0ull || element.size > static_cast<uint64_t>(_data.size() - _pos))
+                              ? _data.size()
+                              : _pos + static_cast<size_t>(element.size);
             continue;
         }
-        _pos = element.size == ~0ull ? _pos : std::min(_data.size(), _pos + static_cast<size_t>(element.size));
+        _pos = element.size == ~0ull
+                   ? _pos
+                   : (element.size > static_cast<uint64_t>(_data.size() - _pos)
+                          ? _data.size()
+                          : _pos + static_cast<size_t>(element.size));
     }
     return false;
 }

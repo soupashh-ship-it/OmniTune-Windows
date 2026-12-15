@@ -30,8 +30,8 @@ namespace {
 constexpr size_t kMaxDownloadBytes = 16u * 1024 * 1024;
 constexpr size_t kMaxLocalFileBytes = 32u * 1024 * 1024;
 constexpr uint64_t kMaxPixels = 64ull * 1024 * 1024;
-constexpr size_t kLruMaxEntries = 64;
-constexpr size_t kLruMaxBytes = 32u * 1024 * 1024;
+constexpr size_t kLruMaxEntries = 512;
+constexpr size_t kLruMaxBytes = 128u * 1024 * 1024;
 
 struct Hsl {
     float h = 0.0f;

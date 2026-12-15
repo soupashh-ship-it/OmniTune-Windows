@@ -90,6 +90,18 @@ int main() {
     EXPECT_EQ(online.entries().front().trackName, std::string("Everything In Its Right Place"));
     EXPECT_EQ(online.importListenBrainzJson(apiResponse), static_cast<std::size_t>(0));
 
+    const fs::path wrappedJson = dir / "wrapped-listenbrainz.json";
+    writeText(wrappedJson, apiResponse);
+    ot::core::HistoryStore wrappedStore;
+    EXPECT_EQ(wrappedStore.importListenBrainzExportFiles({wrappedJson}), static_cast<std::size_t>(1));
+
+    const fs::path floatHistory = dir / "float-history.json";
+    writeText(floatHistory, R"([{"trackName":"Float Play","startedAtUnix":1700003000.5,"playedMs":12000,"durationMs":180000}])");
+    ot::core::HistoryStore floatStore;
+    EXPECT(floatStore.load(floatHistory));
+    EXPECT_EQ(floatStore.size(), static_cast<std::size_t>(1));
+    EXPECT_EQ(floatStore.entries().front().startedAtUnix, static_cast<int64_t>(1700003000));
+
     std::error_code ec;
     fs::remove_all(dir, ec);
     EXPECT(!ec);

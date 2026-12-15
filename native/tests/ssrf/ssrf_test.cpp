@@ -208,9 +208,25 @@ int main() {
     EXPECT_EQ(HttpClient::proxyBypassList(true), std::wstring(L"<local>"));
     EXPECT(HttpClient::proxyBypassList(false).empty());
 
-    // A public literal address needs no DNS and must pass.
+    // Caller headers override matching default headers case-insensitively without duplicates.
+    constexpr std::pair<std::string_view, std::string_view> kHeaderDefaults[] = {
+        {"User-Agent", "DefaultAgent/1.0"},
+        {"Accept-Language", "en-US"},
+    };
+    const std::wstring mergedHeaders = HttpClient::buildRequestHeaders(
+        kHeaderDefaults, {{"user-agent", "CustomAgent/2.0"}, {"Accept", "application/json"}});
+    EXPECT(mergedHeaders.find(L"DefaultAgent/1.0") == std::wstring::npos);
+    EXPECT(mergedHeaders.find(L"User-Agent: CustomAgent/2.0\r\n") != std::wstring::npos);
+    EXPECT(mergedHeaders.find(L"Accept-Language: en-US\r\n") != std::wstring::npos);
+    EXPECT(mergedHeaders.find(L"Accept: application/json\r\n") != std::wstring::npos);
+
+    // A public literal address needs no DNS and must pass (case-insensitive scheme).
     const auto publicIp = PublicHostGuard::validateUrl("https://1.1.1.1/");
     EXPECT(publicIp.allowed);
+    EXPECT(PublicHostGuard::validateUrl("HTTPS://1.1.1.1/").allowed);
+    const auto blockedUpperLoopback = HttpClient::get().get("HTTPS://127.0.0.1/blocked");
+    EXPECT(!blockedUpperLoopback.ok());
+    EXPECT(blockedUpperLoopback.error.find("PublicHostGuard") != std::string::npos);
 
     testMockHttpProxyWithAuth();
 

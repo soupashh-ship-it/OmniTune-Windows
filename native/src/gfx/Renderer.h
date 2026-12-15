@@ -56,10 +56,24 @@ public:
     void endFrame(bool vsync = true);
 
     void fillRect(const Rect& rect, const Color& color, float radius = 0.0f);
+    void fillVerticalGradient(const Rect& rect, const Color& topColor, const Color& bottomColor, float radius = 0.0f);
+    void fillHorizontalGradient(const Rect& rect, const Color& leftColor, const Color& rightColor, float radius = 0.0f);
+    void fillElevationShadow(const Rect& rect, float radius, const Color& shadowColor, float spread = 10.0f,
+                             float offsetY = 3.0f);
     void strokeRect(const Rect& rect, const Color& color, float thickness = 1.0f, float radius = 0.0f);
+    void drawLine(float x1, float y1, float x2, float y2, const Color& color, float thickness = 1.5f);
+    void drawPolyline(const std::pair<float, float>* points, std::size_t count, const Color& color,
+                      float thickness = 2.0f);
+    float measureTextWidth(std::wstring_view text, float fontSize, bool bold = false,
+                           TextFont font = TextFont::Interface, bool light = false);
     void pushClip(const Rect& rect);
     void popClip();
+    void pushOpacityLayer(const Rect& bounds, float opacity);
+    void popOpacityLayer();
+    void pushTranslation(float x, float y);
+    void popTransform();
     bool drawEmbeddedImage(std::wstring_view resourceName, const Rect& rect, float opacity = 1.0f);
+    bool drawEmbeddedSvg(std::wstring_view resourceName, const Rect& rect, const Color& color, float opacity = 1.0f);
     bool drawEmbeddedTiledImage(std::wstring_view resourceName, const Rect& rect, float opacity = 1.0f);
     bool drawFileImage(std::wstring_view filePath, const Rect& rect, float opacity = 1.0f);
     bool drawCoverPixels(std::wstring_view cacheKey, const uint8_t* pbgra, int pixelWidth, int pixelHeight, int stride,
@@ -70,7 +84,7 @@ public:
     void strokeCircle(float cx, float cy, float radius, const Color& color, float thickness = 1.0f);
     void drawText(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
                   TextAlign align = TextAlign::Left, bool bold = false, bool wrap = false,
-                  TextFont font = TextFont::Interface);
+                  TextFont font = TextFont::Interface, bool light = false);
     bool drawKaraokeLine(std::wstring_view text, const Rect& rect, float fontSize, const Color& sungColor,
                          const Color& restColor, float sweepCharProgress, TextAlign align = TextAlign::Center,
                          bool bold = true, bool wrap = true, TextFont font = TextFont::Interface);
@@ -93,7 +107,8 @@ private:
     bool createDeviceResources();
     bool createSwapChain(HWND hwnd);
     void releaseTarget();
-    IDWriteTextFormat* textFormat(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font);
+    IDWriteTextFormat* textFormat(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font,
+                                  bool light = false);
     ID2D1Bitmap1* embeddedBitmap(std::wstring_view resourceName);
     ID2D1Bitmap1* fileBitmap(std::wstring_view filePath);
     bool drawBitmapFitted(ID2D1Bitmap1* bitmap, const Rect& rect, float opacity, float radius);
@@ -115,8 +130,16 @@ private:
     uint64_t _generation = 1;
 
     std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<IDWriteTextFormat>> _formats;
+    std::unordered_map<uint64_t, float> _widthCache;
+    std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush>> _gradientBrushes;
+    std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1BitmapBrush1>> _tiledBrushes;
+    Microsoft::WRL::ComPtr<ID2D1BitmapBrush1> _bitmapBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> _highlightBrush;
     std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> _embeddedBitmaps;
+    std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> _svgBitmaps;
     std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> _fileBitmaps;
+    std::vector<D2D1_MATRIX_3X2_F> _transformStack;
+    uint32_t _opacityLayerDepth = 0;
     std::wstring _interfaceFontOverride;
     HWND _hwnd = nullptr;
     int _width = 0;

@@ -1,5 +1,6 @@
 #include "TestHarness.h"
 #include "core/SetupLogic.h"
+#include "core/Version.h"
 #include "setup/SetupRegistration.h"
 
 #include <windows.h>
@@ -93,7 +94,7 @@ fs::path makePackage(const fs::path& folder, const fs::path& setupStub,
     if (ec) return {};
     const std::string stub = readBytes(setupStub);
     EXPECT(!stub.empty());
-    const std::string metadata = "{\"version\":\"0.2.1\",\"unpackedSize\":" +
+    const std::string metadata = "{\"version\":\"" OT_APP_VERSION "\",\"unpackedSize\":" +
                                  std::to_string(unpackedSize) + "}";
     const fs::path package = folder / L"OmniTuneSetup.exe";
     std::ofstream output(package, std::ios::binary | std::ios::trunc);

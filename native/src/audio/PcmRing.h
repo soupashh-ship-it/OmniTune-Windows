@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 namespace ot::audio {
@@ -26,15 +27,14 @@ public:
     void clear();
 
 private:
+    size_t availableFramesLocked() const;
+
+    mutable std::mutex _mutex;
     std::vector<float> _buffer;
     size_t _capacity = 0;
     size_t _channels = 2;
-    std::atomic<uint64_t> _written{0};   // frames ever written
-    std::atomic<uint64_t> _read{0};      // frames ever read
-    std::atomic<uint64_t> _reset{0};     // bumped by clear(); a side that sees a change restarts its index
-    uint64_t _writtenSeen = 0;
-    uint64_t _readSeen = 0;
-    uint64_t _resetSeen = 0;
+    uint64_t _written = 0;   // frames ever written
+    uint64_t _read = 0;      // frames ever read
 };
 
 } // namespace ot::audio

@@ -9,8 +9,10 @@
 #include <YoutubeExplode/Music/MusicClient.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -48,8 +50,12 @@ yte::YoutubeClient client() {
     std::lock_guard lock(g_clientMutex);
     if (!g_client) {
         yte::YoutubeClientOptions o;
+        yte::Http::HttpClientOptions httpOpts;
+        httpOpts.timeout = std::chrono::seconds(6);
+        o.httpClient = yte::Http::createDefaultHttpClient(httpOpts);
         const std::string lang = core::I18n::get().current();
-        const std::string reg = core::Settings::get().text("region");
+        std::string reg = core::Settings::get().text("region");
+        if (const auto nul = reg.find('\0'); nul != std::string::npos) reg.resize(nul);
         if (!lang.empty()) o.language = lang;
         if (!reg.empty()) o.region = reg;
         g_client.emplace(o);
@@ -480,64 +486,195 @@ SearchBatch searchMore(const std::string& query, SearchKind kind, int offset, in
     return b;
 }
 
-catalog::SearchResults search(const std::string& query, int limit, const CT& ct) {
+namespace {
+
+struct SearchCoord {
+    std::mutex mu;
+    std::mutex cbMu;
+    std::condition_variable cv;
+    std::shared_ptr<yte::CancellationTokenSource> cts = std::make_shared<yte::CancellationTokenSource>();
+    std::array<catalog::SearchResults, 4> kindResults{};
+    std::array<bool, 4> kindOk{{false, false, false, false}};
+    std::array<bool, 4> kindDone{{false, false, false, false}};
+    catalog::SearchResults overview;
+    bool overviewOk = false;
+    bool overviewDone = false;
+    int done = 0;
+    int succeeded = 0;
+    int failed = 0;
+    std::exception_ptr firstError;
+    std::atomic<bool> closed{false};
+};
+
+catalog::SearchResults assembleSearchResults(const SearchCoord& c, const std::array<SearchKind, 4>& kinds, bool finalizing) {
+    catalog::SearchResults out;
+    for (std::size_t i = 0; i < 4; ++i) {
+        if (c.kindOk[i]) {
+            catalog::SearchResults copy = c.kindResults[i];
+            appendKind(out, copy, kinds[i]);
+        } else if (c.overviewOk && (finalizing || c.kindDone[i])) {
+            catalog::SearchResults copy = c.overview;
+            appendKind(out, copy, kinds[i]);
+        }
+    }
+    if (c.overviewOk) {
+        out.topResult = c.overview.topResult;
+        if (!out.topResult.empty()) {
+            auto front = [&](auto& list, const auto& from) {
+                const auto it = std::find_if(from.begin(), from.end(), [&](const auto& v) { return v.id == out.topResult; });
+                if (it == from.end()) return false;
+                if (std::none_of(list.begin(), list.end(), [&](const auto& v) { return v.id == out.topResult; }))
+                    list.insert(list.begin(), *it);
+                return true;
+            };
+            if (!front(out.artists, c.overview.artists) && !front(out.albums, c.overview.albums) &&
+                !front(out.tracks, c.overview.tracks) && !front(out.playlists, c.overview.playlists))
+                out.topResult.clear();
+        }
+    }
+    return out;
+}
+
+bool hasAnyResults(const catalog::SearchResults& r) {
+    return !r.tracks.empty() || !r.albums.empty() || !r.artists.empty() || !r.playlists.empty();
+}
+
+} // namespace
+
+catalog::SearchResults search(const std::string& query, int limit, const CT& ct,
+                              std::chrono::milliseconds timeout, SearchProgressCallback onPartial) {
+    ct.throwIfCancellationRequested();
     const std::string key = std::to_string(limit) + "|" + query;
     if (auto hit = searches().get(key)) return std::move(*hit);
     const int n = limit > 0 ? limit : 20;
-    auto top =
-        std::async(std::launch::async, [query, ct] { return parseSearch(send("search", {{"query", query}}, ct)); });
-    const SearchKind kinds[] = {SearchKind::Songs, SearchKind::Albums, SearchKind::Artists, SearchKind::Playlists};
-    std::vector<std::future<SearchBatch>> parts;
-    for (const SearchKind k : kinds)
-        parts.push_back(std::async(std::launch::async, [query, k, n, ct] { return searchMore(query, k, 0, n, ct); }));
-    catalog::SearchResults out, overview;
-    std::exception_ptr firstError;
-    int failed = 0;
-    bool kindFailed[4] = {};
-    for (size_t i = 0; i < parts.size(); ++i) {
-        try {
-            SearchBatch b = parts[i].get();
-            appendKind(out, b.results, kinds[i]);
-        } catch (const yte::Exceptions::OperationCanceledException&) {
-            for (size_t k = i + 1; k < parts.size(); ++k) parts[k].wait();
-            top.wait();
-            throw;
-        } catch (const std::exception& e) {
-            ++failed;
-            kindFailed[i] = true;
-            if (!firstError) firstError = std::current_exception();
-            core::Log::warn("ytmusic", "search of kind " + std::to_string(i) + " failed: " + e.what());
+    constexpr std::array<SearchKind, 4> kinds{SearchKind::Songs, SearchKind::Albums, SearchKind::Artists,
+                                              SearchKind::Playlists};
+
+    auto coord = std::make_shared<SearchCoord>();
+    const CT workerCt = coord->cts->token();
+    auto progressCb = std::make_shared<SearchProgressCallback>(std::move(onPartial));
+
+    const auto closeCallbacks = [coord] {
+        std::lock_guard cbLock(coord->cbMu);
+        coord->closed.store(true, std::memory_order_release);
+    };
+
+    const auto maybeNotifyPartial = [coord, kinds, progressCb](bool emit) {
+        if (!emit || !*progressCb || coord->closed.load(std::memory_order_acquire)) return;
+        std::optional<catalog::SearchResults> snap;
+        {
+            std::lock_guard lock(coord->mu);
+            if (!coord->closed.load(std::memory_order_acquire) && coord->done < 5 && coord->succeeded > 0) {
+                auto assembled = assembleSearchResults(*coord, kinds, false);
+                if (hasAnyResults(assembled)) snap = std::move(assembled);
+            }
         }
-    }
+        if (!snap) return;
+        std::lock_guard cbLock(coord->cbMu);
+        if (!coord->closed.load(std::memory_order_acquire)) (*progressCb)(*snap);
+    };
+
     try {
-        overview = top.get();
-    } catch (const yte::Exceptions::OperationCanceledException&) {
-        throw;
-    } catch (const std::exception& e) {
-        ++failed;
-        if (!firstError) firstError = std::current_exception();
-        core::Log::warn("ytmusic", std::string("unfiltered search failed: ") + e.what());
-    }
-    if (failed == 5 && firstError) std::rethrow_exception(firstError);
-    for (size_t i = 0; i < 4; ++i)
-        if (kindFailed[i]) {
-            catalog::SearchResults copy = overview;
-            appendKind(out, copy, kinds[i]);
+        std::thread([coord, query, workerCt, maybeNotifyPartial] {
+            bool emit = false;
+            try {
+                auto ov = parseSearch(send("search", {{"query", query}}, workerCt));
+                std::lock_guard lock(coord->mu);
+                coord->overview = std::move(ov);
+                coord->overviewOk = true;
+                coord->overviewDone = true;
+                ++coord->succeeded;
+                ++coord->done;
+                emit = coord->done < 5;
+            } catch (const yte::Exceptions::OperationCanceledException&) {
+                std::lock_guard lock(coord->mu);
+                coord->overviewDone = true;
+                ++coord->done;
+            } catch (const std::exception& e) {
+                std::lock_guard lock(coord->mu);
+                coord->overviewDone = true;
+                ++coord->failed;
+                ++coord->done;
+                if (!coord->firstError) coord->firstError = std::current_exception();
+                core::Log::warn("ytmusic", std::string("unfiltered search failed: ") + e.what());
+            }
+            coord->cv.notify_all();
+            maybeNotifyPartial(emit);
+        }).detach();
+
+        for (std::size_t i = 0; i < kinds.size(); ++i) {
+            const SearchKind kind = kinds[i];
+            std::thread([coord, i, kind, query, n, workerCt, maybeNotifyPartial] {
+                bool emit = false;
+                try {
+                    SearchBatch b = searchMore(query, kind, 0, n, workerCt);
+                    std::lock_guard lock(coord->mu);
+                    coord->kindResults[i] = std::move(b.results);
+                    coord->kindOk[i] = true;
+                    coord->kindDone[i] = true;
+                    ++coord->succeeded;
+                    ++coord->done;
+                    emit = coord->done < 5;
+                } catch (const yte::Exceptions::OperationCanceledException&) {
+                    std::lock_guard lock(coord->mu);
+                    coord->kindDone[i] = true;
+                    ++coord->done;
+                } catch (const std::exception& e) {
+                    std::lock_guard lock(coord->mu);
+                    coord->kindDone[i] = true;
+                    ++coord->failed;
+                    ++coord->done;
+                    if (!coord->firstError) coord->firstError = std::current_exception();
+                    core::Log::warn("ytmusic", "search of kind " + std::to_string(i) + " failed: " + e.what());
+                }
+                coord->cv.notify_all();
+                maybeNotifyPartial(emit);
+            }).detach();
         }
-    out.topResult = overview.topResult;
-    if (!out.topResult.empty()) {
-        auto front = [&](auto& list, auto& from) {
-            const auto it = std::find_if(from.begin(), from.end(), [&](const auto& v) { return v.id == out.topResult; });
-            if (it == from.end()) return false;
-            if (std::none_of(list.begin(), list.end(), [&](const auto& v) { return v.id == out.topResult; }))
-                list.insert(list.begin(), *it);
-            return true;
-        };
-        if (!front(out.artists, overview.artists) && !front(out.albums, overview.albums) &&
-            !front(out.tracks, overview.tracks) && !front(out.playlists, overview.playlists))
-            out.topResult.clear();
+    } catch (...) {
+        closeCallbacks();
+        coord->cts->cancel();
+        throw;
     }
-    if (failed == 0) searches().put(key, out);
+
+    const bool hasDeadline = timeout.count() > 0;
+    const auto deadline = hasDeadline ? (Clock::now() + timeout) : Clock::time_point::max();
+    std::unique_lock lock(coord->mu);
+    while (coord->done < 5) {
+        if (ct.isCancellationRequested()) {
+            lock.unlock();
+            closeCallbacks();
+            coord->cts->cancel();
+            ct.throwIfCancellationRequested();
+        }
+        if (hasDeadline && Clock::now() >= deadline) break;
+        const auto step = hasDeadline
+            ? (std::min)(40ms, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()))
+            : 40ms;
+        if (step <= 0ms && hasDeadline) break;
+        coord->cv.wait_for(lock, step, [&] { return coord->done >= 5 || ct.isCancellationRequested(); });
+    }
+
+    if (ct.isCancellationRequested()) {
+        lock.unlock();
+        closeCallbacks();
+        coord->cts->cancel();
+        ct.throwIfCancellationRequested();
+    }
+
+    const bool timedOutEarly = coord->done < 5;
+    lock.unlock();
+    closeCallbacks();
+    if (timedOutEarly) coord->cts->cancel();
+    lock.lock();
+
+    if (coord->succeeded == 0) {
+        if (coord->firstError) std::rethrow_exception(coord->firstError);
+        throw ApiError(408, "YouTube Music search timed out. Check your connection and retry.");
+    }
+
+    catalog::SearchResults out = assembleSearchResults(*coord, kinds, true);
+    if (coord->failed == 0 && coord->done == 5) searches().put(key, out);
     return out;
 }
 

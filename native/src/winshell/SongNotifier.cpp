@@ -39,7 +39,7 @@ struct QueuedAction {
 
 } // namespace
 
-struct SongNotifier::Impl {
+struct SongNotifier::Impl : public std::enable_shared_from_this<SongNotifier::Impl> {
     HWND mainHwnd = nullptr;
     UINT callbackMsg = 0;
     bool enabled = false;
@@ -102,23 +102,23 @@ struct SongNotifier::Impl {
             n.Tag(L"song");
             n.Group(L"now-playing");
             n.ExpirationTime(winrt::clock::now() + std::chrono::seconds(leftSec));
-            auto aliveFlag = alive;
-            Impl* raw = this;
+            std::weak_ptr<Impl> weakSelf = weak_from_this();
             std::string tid = t.id;
             HWND hwnd = mainHwnd;
             UINT msg = callbackMsg;
-            n.Activated([aliveFlag, raw, tid, hwnd, msg](
+            n.Activated([weakSelf, tid, hwnd, msg](
                             const wun::ToastNotification&, const winrt::Windows::Foundation::IInspectable& args) {
-                if (!aliveFlag->load() || !hwnd || msg == 0) return;
+                auto self = weakSelf.lock();
+                if (!self || !self->alive->load() || !hwnd || msg == 0) return;
                 std::wstring argStr;
                 if (const auto ta = args.try_as<wun::ToastActivatedEventArgs>()) argStr = ta.Arguments().c_str();
                 Action act = Action::Open;
                 if (argStr == L"next") act = Action::Next;
                 else if (argStr == L"like") act = Action::Like;
                 {
-                    std::lock_guard lock(raw->actionMutex);
-                    if (!aliveFlag->load()) return;
-                    raw->actions.push_back({act, tid});
+                    std::lock_guard lock(self->actionMutex);
+                    if (!self->alive->load()) return;
+                    self->actions.push_back({act, tid});
                 }
                 ::PostMessageW(hwnd, msg, 0, 0);
             });
@@ -132,7 +132,7 @@ struct SongNotifier::Impl {
     }
 };
 
-SongNotifier::SongNotifier() : impl_(std::make_unique<Impl>()) {}
+SongNotifier::SongNotifier() : impl_(std::make_shared<Impl>()) {}
 
 SongNotifier::~SongNotifier() {
     if (!impl_) return;

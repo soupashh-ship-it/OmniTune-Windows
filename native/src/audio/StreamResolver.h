@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,6 +26,9 @@ struct ResolvedAudioStream {
     bool ok = false;
     std::string error;
 
+    std::string videoId;
+    std::string matchedTitle;
+    std::string matchedArtist;
     std::string url;
     std::string mimeType;
     std::string audioCodec;
@@ -36,6 +40,15 @@ struct ResolvedAudioStream {
     double loudnessDb = 0.0;
     bool hasLoudness = false;
     bool drc = false;
+};
+
+struct TrackResolveRequest {
+    std::string trackId;
+    std::string videoId;
+    std::string title;
+    std::string artist;
+    std::string album;
+    int64_t durationMs = 0;
 };
 
 struct ResolvedVideoInfo {
@@ -62,10 +75,14 @@ public:
 
     // Returns the cached file when it exists, has the recorded length and hash; touches usedMs on a hit.
     std::optional<fs::path> tryGet(std::string_view videoId, int itag);
+    std::optional<fs::path> tryGetAny(std::string_view videoId, bool allowWebm);
+    bool removeAny(std::string_view videoId);
     // Registers a file that is already on disk under the v0.2.1 name.
     bool put(std::string_view videoId, int itag, const fs::path& file, std::string* error = nullptr);
+    bool storeBytes(std::string_view videoId, int itag, std::string_view extension, const uint8_t* data,
+                    int64_t length, std::string* error = nullptr);
     const fs::path& directory() const { return _directory; }
-    const std::vector<CacheRecord>& records() const { return _records; }
+    std::vector<CacheRecord> records() const;
     static fs::path indexPathFor(const fs::path& directory);
 
 private:
@@ -74,6 +91,7 @@ private:
     const CacheRecord* find(std::string_view key) const;
     void upsert(CacheRecord record);
 
+    mutable std::mutex _mutex;
     fs::path _directory;
     std::vector<CacheRecord> _records;
 };
@@ -91,6 +109,12 @@ public:
                                                const std::atomic<bool>* cancellation = nullptr);
     ResolvedAudioStream resolve(std::string_view videoId, bool highQuality,
                                 const std::atomic<bool>* cancellation = nullptr);
+    ResolvedAudioStream resolveStream(std::string_view videoId, bool highQuality, bool allowWebm, bool bypassCache,
+                                      const std::atomic<bool>* cancellation = nullptr);
+    ResolvedAudioStream resolveTrack(const TrackResolveRequest& request, bool highQuality, bool allowWebm,
+                                     bool bypassCache, const std::atomic<bool>* cancellation = nullptr);
+    void forgetStream(std::string_view videoId);
+    void resetSession();
 
     // Resolve + download into the cache, reusing a verified cached file. Returns its path.
     std::optional<fs::path> fetchToCache(std::string_view videoId, bool highQuality, std::string* error = nullptr,

@@ -267,6 +267,17 @@ private:
                 self->finish({});
                 return 0;
             }
+            if (message == WM_DESTROY) {
+                self->hwnd_ = nullptr;
+                ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                if (!self->finished_) {
+                    self->finished_ = true;
+                    auto callback = std::move(self->onComplete_);
+                    if (callback) callback({});
+                }
+                ::PostQuitMessage(0);
+                return 0;
+            }
             if (message == kCloseAfterCapture) {
                 self->closeAndComplete(std::move(self->cookie_));
                 return 0;

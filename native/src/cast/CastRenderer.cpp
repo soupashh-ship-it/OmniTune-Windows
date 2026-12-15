@@ -64,14 +64,15 @@ public:
         if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
         _wsa = true;
 
-        _sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (_sock == INVALID_SOCKET) {
+        const SOCKET sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (sock == INVALID_SOCKET) {
             close();
             return false;
         }
+        _sock.store(sock, std::memory_order_release);
         DWORD tv = static_cast<DWORD>(timeoutMs);
-        ::setsockopt(_sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
-        ::setsockopt(_sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+        ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+        ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
 
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
@@ -80,7 +81,7 @@ public:
             close();
             return false;
         }
-        if (::connect(_sock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
+        if (::connect(sock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
             close();
             return false;
         }
@@ -153,11 +154,16 @@ public:
         return true;
     }
 
-    void close() {
-        if (_sock != INVALID_SOCKET) {
-            ::closesocket(_sock);
-            _sock = INVALID_SOCKET;
+    void shutdownIo() {
+        const SOCKET sock = _sock.exchange(INVALID_SOCKET, std::memory_order_acq_rel);
+        if (sock != INVALID_SOCKET) {
+            ::shutdown(sock, SD_BOTH);
+            ::closesocket(sock);
         }
+    }
+
+    void close() {
+        shutdownIo();
         if (_hasCtx) {
             ::DeleteSecurityContext(&_ctx);
             SecInvalidateHandle(&_ctx);
@@ -201,7 +207,8 @@ private:
         std::vector<uint8_t> inRaw;
         while (st == SEC_I_CONTINUE_NEEDED || st == SEC_E_INCOMPLETE_MESSAGE) {
             uint8_t chunk[8192];
-            const int n = ::recv(_sock, reinterpret_cast<char*>(chunk), sizeof(chunk), 0);
+            const SOCKET sock = _sock.load(std::memory_order_acquire);
+            const int n = sock == INVALID_SOCKET ? 0 : ::recv(sock, reinterpret_cast<char*>(chunk), sizeof(chunk), 0);
             if (n <= 0) return false;
             inRaw.insert(inRaw.end(), chunk, chunk + n);
 
@@ -270,7 +277,8 @@ private:
             }
 
             uint8_t chunk[8192];
-            const int n = ::recv(_sock, reinterpret_cast<char*>(chunk), sizeof(chunk), 0);
+            const SOCKET sock = _sock.load(std::memory_order_acquire);
+            const int n = sock == INVALID_SOCKET ? 0 : ::recv(sock, reinterpret_cast<char*>(chunk), sizeof(chunk), 0);
             if (n <= 0) return false;
             _encBuf.insert(_encBuf.end(), chunk, chunk + n);
         }
@@ -279,14 +287,17 @@ private:
     bool rawSendAll(const uint8_t* data, std::size_t size) {
         std::size_t off = 0;
         while (off < size) {
-            const int n = ::send(_sock, reinterpret_cast<const char*>(data + off), static_cast<int>(size - off), 0);
+            const SOCKET sock = _sock.load(std::memory_order_acquire);
+            const int n = sock == INVALID_SOCKET
+                              ? 0
+                              : ::send(sock, reinterpret_cast<const char*>(data + off), static_cast<int>(size - off), 0);
             if (n <= 0) return false;
             off += static_cast<std::size_t>(n);
         }
         return true;
     }
 
-    SOCKET _sock = INVALID_SOCKET;
+    std::atomic<SOCKET> _sock{INVALID_SOCKET};
     bool _wsa = false;
     CredHandle _cred{};
     CtxtHandle _ctx{};
@@ -752,13 +763,14 @@ void CastingService::disconnect(bool stopDevicePlayback) {
     }
     {
         std::scoped_lock lock(_impl->sendMu);
-        if (_impl->tls) _impl->tls->close();
+        if (_impl->tls) _impl->tls->shutdownIo();
     }
     if (_impl->heartbeatThread.joinable()) _impl->heartbeatThread.join();
     if (_impl->readerThread.joinable()) _impl->readerThread.join();
     if (_impl->pollThread.joinable()) _impl->pollThread.join();
     {
         std::scoped_lock lock(_impl->sendMu);
+        if (_impl->tls) _impl->tls->close();
         _impl->tls.reset();
     }
     {

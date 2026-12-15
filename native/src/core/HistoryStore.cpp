@@ -254,7 +254,7 @@ std::vector<HistoryEntry> parseListenBrainzText(std::string text, std::string_vi
     std::vector<HistoryEntry> result;
     if (extension == ".json") {
         const json parsed = json::parse(text, nullptr, false);
-        if (!parsed.is_discarded()) appendListenBrainzEntries(parsed, source, result);
+        if (!parsed.is_discarded()) appendListenBrainzResponse(parsed, source, result);
         return result;
     }
     for (std::size_t start = 0; start < text.size();) {
@@ -425,9 +425,22 @@ HistoryEntry fromJson(const json& value) {
         const auto it = value.find(key);
         return it != value.end() && it->is_string() ? it->get<std::string>() : std::string();
     };
-    auto number = [&](const char* key) {
+    auto number = [&](const char* key) -> int64_t {
         const auto it = value.find(key);
-        return it != value.end() && it->is_number() ? it->get<int64_t>() : 0;
+        if (it == value.end() || !it->is_number()) return 0;
+        if (it->is_number_integer()) return it->get<int64_t>();
+        if (it->is_number_unsigned()) {
+            const uint64_t u = it->get<uint64_t>();
+            return u <= static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())
+                       ? static_cast<int64_t>(u)
+                       : (std::numeric_limits<int64_t>::max)();
+        }
+        const double d = it->get<double>();
+        if (!std::isfinite(d) || d < static_cast<double>((std::numeric_limits<int64_t>::min)()) ||
+            d >= static_cast<double>((std::numeric_limits<int64_t>::max)())) {
+            return 0;
+        }
+        return static_cast<int64_t>(d);
     };
     entry.trackId = text("trackId");
     entry.trackName = text("trackName");

@@ -13,16 +13,16 @@
   "color": {
     "bg": {
       "base": "#000000",
-      "raised": "#0B0B0B",
-      "overlay": "#161616",
+      "raised": "#101216",
+      "overlay": "#181B22",
       "sunken": "#000000",
-      "elevated": "#1E1E1E"
+      "elevated": "#232730"
     },
     "fg": {
-      "primary": "#F4F4F4",
-      "secondary": "#A8A8A8",
-      "tertiary": "#767676",
-      "disabled": "#4A4A4A",
+      "primary": "#F5F6F8",
+      "secondary": "#B6BAC2",
+      "tertiary": "#9399A6",
+      "disabled": "#676D79",
       "inverse": "#000000"
     },
     "hairline": {

@@ -15,9 +15,13 @@ add_library(ot_audio STATIC
     Fft.cpp
     Fmp4Aac.cpp
     Fmp4Index.cpp
+    HttpMediaBuffer.cpp
+    HttpMediaBufferWin.cpp
     LiveRadioStream.cpp
     LiveAacDecoder.cpp
     Limiter.cpp
+    Matroska.cpp
+    MfByteStream.cpp
     MixGains.cpp
     Mp4Audio.cpp
     OggDecode.cpp
@@ -25,11 +29,14 @@ add_library(ot_audio STATIC
     ParametricEq.cpp
     PcmRing.cpp
     ProgressiveBuffer.cpp
+    QuickJsEngine.cpp
     RadioPlayback.cpp
     ReplayGain.cpp
+    Resampler.cpp
     SmartOrder.cpp
     Spectrum.cpp
     SpeechDsp.cpp
+    StreamDecoder.cpp
     StreamResolver.cpp
     Tempo.cpp
     TimeStretch.cpp
@@ -37,6 +44,8 @@ add_library(ot_audio STATIC
     Wasapi.cpp
     WasapiMath.cpp
     WebmOpus.cpp
+    XiphCodecs.cpp
+    XiphDecoder.cpp
     YouTubeCatalogSearch.cpp
 )
-target_link_libraries(ot_audio PUBLIC ot_options PRIVATE ot_core YoutubeExplode::YoutubeExplode xiph_opus xiph_opusfile xiph_ogg xiph_vorbis bcrypt ole32 mfplat mfreadwrite mfuuid winhttp)
+target_link_libraries(ot_audio PUBLIC ot_options PRIVATE ot_core YoutubeExplode::YoutubeExplode quickjs_ng xiph_opus xiph_opusfile xiph_ogg xiph_vorbis bcrypt ole32 mfplat mfreadwrite mfuuid winhttp)

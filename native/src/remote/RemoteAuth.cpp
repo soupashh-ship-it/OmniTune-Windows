@@ -316,6 +316,13 @@ void Throttle::failure(const std::string& peer, int64_t nowMs) {
             else
                 ++it;
         }
+        while (_peers.size() >= 2048) {
+            auto victim = _peers.begin();
+            for (auto it = _peers.begin(); it != _peers.end(); ++it) {
+                if (it->second.blockedUntil < victim->second.blockedUntil) victim = it;
+            }
+            _peers.erase(victim);
+        }
     }
     Entry& e = _peers[peer];
     if (nowMs - e.windowStart > _cfg.windowMs) {

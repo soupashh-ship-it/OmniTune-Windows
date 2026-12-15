@@ -35,6 +35,9 @@ private:
 
     std::vector<uint8_t> _data;
     size_t _pos = 0;
+    size_t _clusterEnd = 0;
+    bool _inCluster = false;
+    uint64_t _trackNumber = 1;
     OpusTrackInfo _track;
     int64_t _clusterTimeMs = 0;
     int _packets = 0;

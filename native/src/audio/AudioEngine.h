@@ -34,6 +34,9 @@ namespace ot::audio {
 namespace radio {
 class RadioByteStream;
 }
+class HttpMediaBuffer;
+
+enum class EngineErrorKind { None, Network, UnsupportedFormat, Device, Other };
 
 struct EngineStats {
     uint64_t framesDecoded = 0;
@@ -42,6 +45,9 @@ struct EngineStats {
     int seeks = 0;
     uint64_t speechFramesDropped = 0;
     bool eof = false;
+    bool ringEmpty = true;
+    bool failed = false;
+    EngineErrorKind errorKind = EngineErrorKind::None;
     bool crossfading = false;
     bool previewActive = false;
 };
@@ -55,6 +61,11 @@ public:
     AudioEngine& operator=(const AudioEngine&) = delete;
 
     bool open(const std::filesystem::path& webmOpus, std::string* error = nullptr);
+    // Opens a progressive HTTP stream (1 MB ranged buffer + Xiph / Media Foundation decoder). Blocking until
+    // content length and initial audio headers arrive (call from a playback worker thread).
+    bool openStream(std::shared_ptr<HttpMediaBuffer> buffer, const std::string& mimeType,
+                    EngineErrorKind* errorKind = nullptr, std::string* error = nullptr,
+                    uint32_t outputRate = 48000);
     // Opens a non-seekable Ogg/Opus byte source (after ICY metadata has been stripped) into the regular decode ring.
     bool openLiveOggOpus(std::shared_ptr<radio::RadioByteStream> stream, std::string* error = nullptr);
     // Opens a non-seekable Ogg/Vorbis byte source into the regular decode ring.
@@ -113,6 +124,8 @@ public:
     Spectrum& spectrum() { return _spectrum; }
     EngineStats stats() const;
     const std::string& lastError() const { return _error; }
+    std::string streamError() const;
+    EngineErrorKind lastErrorKind() const;
 
 private:
     struct Slot;

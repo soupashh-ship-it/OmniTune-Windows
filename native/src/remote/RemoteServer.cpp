@@ -49,6 +49,8 @@ struct Server::Shared {
     std::vector<std::string> streamDevices;
 
     void poke() {
+        std::scoped_lock lock(mu);
+        if (!alive || wake == INVALID_SOCKET) return;
         const char b = 1;
         ::sendto(wake, &b, 1, 0, reinterpret_cast<const sockaddr*>(&wakeAddr), sizeof(wakeAddr));
     }

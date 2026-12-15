@@ -250,6 +250,10 @@ Outcome Router::handle(const Request& req, const std::string& peer, int64_t nowM
 
     if (p == "/api/pair") {
         if (req.method != "POST") return respond(methodNotAllowed("POST"));
+        if (req.headerValue("content-type").rfind("application/json", 0) != 0)
+            return respond(Response::error(415));
+        const std::string secFetchSite = req.headerValue("sec-fetch-site");
+        if (secFetchSite == "cross-site") return respond(Response::error(403));
         const json body = json::parse(req.body, nullptr, false);
         const std::string secret = body.is_object() && body.contains("secret") && body["secret"].is_string()
                                        ? body["secret"].get<std::string>()

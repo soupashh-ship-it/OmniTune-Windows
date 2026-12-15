@@ -1,5 +1,6 @@
 // WebM/Matroska demuxing and the WASAPI output-stage maths, both headless: a hand-built EBML file exercises the track
 // and block readers without a network or a codec, and the maths is checked directly.
+#include "audio/QuickJsEngine.h"
 #include "audio/WasapiMath.h"
 #include "audio/WebmOpus.h"
 #include "audio/StreamResolver.h"
@@ -131,6 +132,59 @@ void testWebmDemux() {
         EXPECT(!reader.nextPacket(packet, timestamp));   // nothing left
     }
 
+    // Multiple SimpleBlocks within each Cluster + big-endian relative timestamps across multiple Clusters.
+    {
+        Bytes trackEntry;
+        uintElement(trackEntry, 0xD7, 1, 1);
+        element(trackEntry, 0x86, 1, Bytes{'A', '_', 'O', 'P', 'U', 'S'});
+        element(trackEntry, 0x63A2, 2, opusHead());
+        Bytes audio;
+        uintElement(audio, 0x9F, 1, 2);
+        element(trackEntry, 0xE1, 1, audio);
+        Bytes tracks;
+        element(tracks, 0xAE, 1, trackEntry);
+
+        Bytes cluster1;
+        uintElement(cluster1, 0xE7, 1, 0);
+        cluster1.insert(cluster1.end(), {0xA3, 0x87, 0x81, 0x00, 0x00, 0x80, 0x01, 0x02, 0x03});
+        cluster1.insert(cluster1.end(), {0xA3, 0x87, 0x81, 0x00, 0x14, 0x80, 0x04, 0x05, 0x06});
+        cluster1.insert(cluster1.end(), {0xA3, 0x87, 0x81, 0x00, 0x28, 0x80, 0x07, 0x08, 0x09});
+
+        Bytes cluster2;
+        uintElement(cluster2, 0xE7, 1, 1000);
+        cluster2.insert(cluster2.end(), {0xA3, 0x87, 0x81, 0x00, 0x00, 0x80, 0x10, 0x11, 0x12});
+        cluster2.insert(cluster2.end(), {0xA3, 0x87, 0x81, 0x00, 0x14, 0x80, 0x13, 0x14, 0x15});
+
+        Bytes segment;
+        element(segment, 0x1654AE6B, 4, tracks);
+        element(segment, 0x1F43B675, 4, cluster1);
+        element(segment, 0x1F43B675, 4, cluster2);
+        Bytes multiFile;
+        element(multiFile, 0x18538067, 4, segment);
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(multiFile.data()),
+                      static_cast<std::streamsize>(multiFile.size()));
+        }
+
+        ot::audio::WebmOpusReader multiReader;
+        std::string multiErr;
+        EXPECT(multiReader.open(path, &multiErr));
+        const int64_t expectedTs[] = {0, 20, 40, 1000, 1020};
+        const unsigned char expectedFirstByte[] = {0x01, 0x04, 0x07, 0x10, 0x13};
+        for (int idx = 0; idx < 5; ++idx) {
+            std::vector<unsigned char> pkt;
+            int64_t ts = -1;
+            EXPECT(multiReader.nextPacket(pkt, ts));
+            EXPECT_EQ(ts, expectedTs[idx]);
+            EXPECT(!pkt.empty() && pkt.front() == expectedFirstByte[idx]);
+        }
+        std::vector<unsigned char> eofPkt;
+        int64_t eofTs = -1;
+        EXPECT(!multiReader.nextPacket(eofPkt, eofTs));
+        EXPECT_EQ(multiReader.packetCount(), 5);
+    }
+
     // A file without an Opus track is reported, not crashed on.
     const auto other = std::filesystem::path(path).replace_filename("omnitune-not-opus.webm");
     {
@@ -212,11 +266,39 @@ void testWasapiMath() {
     EXPECT(std::string(ot::audio::exclusiveFailureHint(ot::audio::ExclusiveFailure::DeviceInUse)).size() > 0);
 }
 
+void testQuickJsEngine() {
+    ot::audio::QuickJsEngine js;
+    EXPECT_EQ(js.evaluate("6 * 7"), std::string("42"));
+    EXPECT_EQ(js.evaluate("function helper(x){return x + 5;}", "helper(10)"), std::string("15"));
+    EXPECT(js.holdsSetup());
+    EXPECT_EQ(js.evaluate("function helper(x){return x + 5;}", "helper(20)"), std::string("25"));
+
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("omnitune-cache-bytes-" + std::to_string(::GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    {
+        ot::audio::AudioCacheStore cache(dir);
+        const std::vector<uint8_t> bytes = {0x1A, 0x45, 0xDF, 0xA3, 1, 2, 3, 4};
+        std::string err;
+        EXPECT(cache.storeBytes("dQw4w9WgXcQ", 251, ".webm", bytes.data(),
+                                static_cast<int64_t>(bytes.size()), &err));
+        EXPECT(cache.tryGet("dQw4w9WgXcQ", 251).has_value());
+        EXPECT(cache.tryGetAny("dQw4w9WgXcQ", true).has_value());
+        EXPECT(!cache.tryGetAny("dQw4w9WgXcQ", false).has_value());
+        EXPECT(cache.removeAny("dQw4w9WgXcQ"));
+        EXPECT(!cache.tryGet("dQw4w9WgXcQ", 251).has_value());
+        EXPECT(!cache.tryGetAny("dQw4w9WgXcQ", true).has_value());
+    }
+    std::filesystem::remove_all(dir, ec);
+}
+
 } // namespace
 
 int main() {
     testYouTubeVideoIdNormalization();
     testWebmDemux();
     testWasapiMath();
+    testQuickJsEngine();
     return ottest::report("stream_test");
 }

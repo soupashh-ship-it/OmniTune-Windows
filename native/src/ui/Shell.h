@@ -26,11 +26,16 @@ enum class Route {
     Home,
     Search,
     Library,
+    Album,
+    LocalFiles,
+    Stats,
+    NewReleases,
     YearReview,
     Artist,
     TrackInfo,
     SmartLists,
     StationMix,
+    Radio,
     LikedSongs,
     Playlists,
     Downloads,
@@ -59,13 +64,18 @@ struct DownloadRowState {
     friend bool operator==(const DownloadRowState&, const DownloadRowState&) = default;
 };
 
-enum class SearchFilterMode { YouTubeSongs, YouTubeAlbums, YouTubeArtists, YouTubePlaylists, MusicBrainz, Lyrics };
+enum class SearchFilterMode {
+    YouTubeAll, YouTubeSongs, YouTubeAlbums, YouTubeArtists, YouTubePlaylists, SpotifyUsers, MusicBrainz, Lyrics
+};
 
-enum class LibraryTab { History, Tracks, Albums, Artists };
+enum class LibraryTab { Playlists, Albums, Artists, History, Tracks };
+enum class LocalFilesTab { Songs, Albums, Artists, Folders };
+enum class RadioTab { Discover, Favorites, Recent };
 
 enum class TrackSortColumn { None, Title, Album, Added, Year, Plays, Bpm, Key, Duration };
 
 enum class BpmPresetFilter { All, Calm, Walk, Upbeat, Run };
+enum class WindowAction { None, Minimize, MaximizeRestore, Close };
 
 struct HomeShelfCard {
     std::string id;
@@ -87,6 +97,48 @@ struct HomeShelfState {
     std::vector<HomeShelfCard> items;
 
     friend bool operator==(const HomeShelfState&, const HomeShelfState&) = default;
+};
+
+struct SearchMoodUiState {
+    std::wstring section;
+    std::wstring title;
+    std::string params;
+    uint32_t color = 0;
+};
+
+struct SearchRecentUiState {
+    std::string kind = "query";
+    std::string id;
+    std::wstring title;
+    std::wstring subtitle;
+    int64_t timestampUnix = 0;
+};
+
+struct NewReleaseCardState {
+    std::string id;
+    std::string kind = "album";
+    std::wstring title;
+    std::wstring subtitle;
+    std::wstring coverSource;
+    std::wstring searchQuery;
+
+    friend bool operator==(const NewReleaseCardState&, const NewReleaseCardState&) = default;
+};
+
+struct LocalFileTrackState {
+    std::string id;
+    std::wstring path;
+    std::wstring title;
+    std::wstring artist;
+    std::wstring album;
+    std::wstring coverSource;
+    int64_t durationMs = 0;
+    uint64_t sizeBytes = 0;
+    int64_t lastWriteTicks = 0;
+    uint32_t trackNumber = 0;
+    uint32_t year = 0;
+
+    friend bool operator==(const LocalFileTrackState&, const LocalFileTrackState&) = default;
 };
 
 struct QueueDrawerRowState {
@@ -152,7 +204,7 @@ enum class LibraryViewMode { List, Grid };
 
 struct LibraryPreferences {
     LibrarySortMode sort = LibrarySortMode::Recent;
-    LibraryViewMode view = LibraryViewMode::List;
+    LibraryViewMode view = LibraryViewMode::Grid;
 };
 
 LibraryPreferences loadLibraryPreferences(const nlohmann::json& viewMap, const nlohmann::json& sortMap);
@@ -208,6 +260,24 @@ struct YearReviewSlideState {
     std::wstring detail;
 };
 
+struct ListeningStatsRowState {
+    std::wstring title;
+    std::wstring detail;
+    int streams = 0;
+    int64_t listenedMs = 0;
+};
+
+struct ListeningStatsRangeState {
+    int64_t totalPlayedMs = 0;
+    int streams = 0;
+    int distinctTracks = 0;
+    int distinctArtists = 0;
+    std::array<int64_t, 7 * 24> heatmapMs{};
+    std::vector<ListeningStatsRowState> topTracks;
+    std::vector<ListeningStatsRowState> topArtists;
+    std::vector<ListeningStatsRowState> topAlbums;
+};
+
 struct ArtistTrackUiState {
     std::string id;
     std::string videoId;
@@ -217,9 +287,35 @@ struct ArtistTrackUiState {
 };
 
 struct ArtistReleaseUiState {
+    std::string id;
     std::wstring title;
     std::wstring year;
     std::wstring cover;
+};
+
+struct AlbumTrackUiState {
+    std::string id;
+    std::string videoId;
+    std::wstring localPath;
+    std::wstring title;
+    std::wstring artist;
+    int64_t durationMs = 0;
+    int trackNumber = 0;
+};
+
+struct RadioStationUiState {
+    std::string id;
+    std::string streamUrl;
+    std::string homepage;
+    std::string favicon;
+    std::string countryCode;
+    std::string codec;
+    std::wstring name;
+    std::wstring country;
+    std::wstring tags;
+    int bitrate = 0;
+    int votes = 0;
+    bool isHls = false;
 };
 
 struct ProfilePlaylistUiState {
@@ -250,6 +346,28 @@ struct StationMixRowUiState {
     std::wstring album;
     std::wstring year;
     int64_t durationMs = 0;
+    std::wstring coverUrl;
+};
+
+struct StationMixSeedUiState {
+    int kind = 0; // Mirrors StationSeedKind: Artist, Track, Tag, Mood.
+    std::string id;
+    std::string mbid;
+    std::wstring name;
+    std::wstring artistName;
+    std::wstring imageUrl;
+};
+
+struct SavedStationMixUiState {
+    std::string id;
+    std::wstring name;
+    std::vector<StationMixSeedUiState> seeds;
+    int discovery = 45;
+    int eraFrom = 0;
+    int eraTo = 0;
+    int64_t createdUnix = 0;
+    int64_t updatedUnix = 0;
+    std::vector<std::wstring> covers;
 };
 
 enum class CommandPaletteEntryKind { Route, LibraryTrack, Video };
@@ -290,6 +408,11 @@ struct ToastState {
 enum class ScrollSurface : std::size_t {
     Search,
     Library,
+    Album,
+    LocalFiles,
+    Stats,
+    NewReleases,
+    Radio,
     LikedSongs,
     Playlists,
     PlaylistTracks,
@@ -348,6 +471,18 @@ struct ShellState {
     int heartPopTick = 0;
     bool heartPopInPlayerBar = false;
     std::wstring playbackError;
+    struct PlayTrackRequest {
+        bool active = false;
+        std::string trackId;
+        std::string videoId;
+        std::wstring localPath;
+        std::wstring title;
+        std::wstring artist;
+        std::wstring album;
+        std::wstring coverSource;
+        int64_t durationMs = 0;
+    };
+    PlayTrackRequest requestPlayTrack;
     std::wstring requestPlaybackPath;
     std::wstring requestPlaybackTitle;
     std::wstring requestPlaybackArtist;
@@ -356,9 +491,75 @@ struct ShellState {
     std::wstring downloadInputError;
     std::vector<DownloadRowState> downloads;
     std::vector<SearchResultRowState> searchResults;
+    std::vector<SearchMoodUiState> searchMoods;
+    std::vector<SearchRecentUiState> recentSearches;
+    std::vector<HomeShelfState> searchMoodShelves;
+    std::wstring searchMoodTitle;
+    std::string searchMoodParams;
+    std::wstring searchMoodsError;
+    std::wstring searchMoodError;
     std::vector<LibraryHistoryRowState> libraryHistory;
+    std::vector<LocalFileTrackState> localFileTracks;
+    std::vector<AlbumTrackUiState> albumTracks;
+    std::string albumId;
+    std::wstring albumName;
+    std::wstring albumArtist;
+    std::wstring albumDate;
+    std::wstring albumLabel;
+    std::wstring albumCover;
+    std::wstring albumStatus;
+    Route albumBackRoute = Route::Search;
+    bool albumIsPlaylist = false;
+    bool albumLoading = false;
+    bool requestQueueAlbumAll = false;
+    int requestQueueAlbumTrackIndex = -1;
+    int requestPlayAlbumTrackIndex = -1;
+    std::string requestOpenSpotifyPlaylistId;
+    std::vector<RadioStationUiState> radioStations;
+    std::vector<RadioStationUiState> radioFavorites;
+    std::vector<RadioStationUiState> radioRecent;
+    std::wstring radioSearchQuery;
+    std::wstring radioSearchStatus;
+    std::wstring radioActiveTag;
+    std::string radioCountryCode;
+    RadioTab radioTab = RadioTab::Discover;
+    bool radioLoading = false;
+    bool radioHasMore = false;
+    bool radioCountryMenuOpen = false;
+    bool radioSearchFocused = false;
+    bool radioCustomNameFocused = false;
+    bool radioCustomUrlFocused = false;
+    bool requestRadioSearch = false;
+    bool requestRadioLoadMore = false;
+    bool requestRadioSaveCustomStation = false;
+    int requestToggleRadioFavoriteIndex = -1;
+    int requestPlayRadioIndex = -1;
+    int radioSearchOffset = 0;
+    std::wstring radioCustomName;
+    std::wstring radioCustomUrl;
+    bool radioCustomDialogOpen = false;
+    std::vector<std::wstring> localFilesFolders;
+    std::vector<std::wstring> localFilesMissingFolders;
+    std::wstring localFilesFilter;
+    std::wstring localFilesCurrentFolder;
+    std::wstring localFilesSelectedGroup;
+    std::wstring localFilesStatus;
+    LocalFilesTab localFilesTab = LocalFilesTab::Songs;
+    bool localFilesLoading = false;
+    bool localFilesLoaded = false;
+    bool localFilesFilterFocused = false;
+    bool requestChooseLocalFilesFolder = false;
+    bool requestRescanLocalFiles = false;
+    bool requestLocalFilesPreferencesChange = false;
+    std::wstring requestRemoveLocalFilesFolder;
+    int localFilesScanReused = 0;
+    int localFilesScanRead = 0;
+    int localFilesScanFailed = 0;
+    int localFilesScanCarried = 0;
     std::vector<YearReviewSlideState> yearReviewSlides;
     std::vector<PlaylistTrackRowState> yearReviewTracks;
+    std::array<ListeningStatsRangeState, 3> listeningStats;
+    int listeningStatsRange = 1;
     std::vector<ArtistTrackUiState> artistTopTracks;
     std::vector<ArtistReleaseUiState> artistAlbums;
     std::vector<ArtistReleaseUiState> artistSingles;
@@ -370,6 +571,9 @@ struct ShellState {
     std::vector<ot::core::SmartRuleList> smartRuleLists;
     std::vector<ot::core::RuleTrack> smartListResults;
     std::vector<StationMixRowUiState> stationMixRecordings;
+    std::vector<StationMixSeedUiState> stationMixSearchResults;
+    std::vector<SavedStationMixUiState> savedStationMixes;
+    SavedStationMixUiState stationMixDraft;
     std::vector<LikedTrackRowState> likedTracks;
     std::vector<LocalPlaylistRowState> localPlaylists;
     std::vector<CommandPaletteEntry> commandPaletteRecents;
@@ -398,7 +602,8 @@ struct ShellState {
     std::string activeSpotifyAccountId;
     std::string requestSpotifySwitchAccountId;
     LibrarySortMode librarySortMode = LibrarySortMode::Recent;
-    LibraryViewMode libraryViewMode = LibraryViewMode::List;
+    LibraryViewMode libraryViewMode = LibraryViewMode::Grid;
+    std::wstring libraryFilter;
     bool requestLibraryPreferencesChange = false;
     bool requestOpenYearReview = false;
     bool requestArtistQueueTopTracks = false;
@@ -412,7 +617,10 @@ struct ShellState {
     bool requestSmartListExport = false;
     bool requestSmartListSave = false;
     bool requestStationMixGenerate = false;
+    bool requestStationMixSearch = false;
     bool requestStationMixQueue = false;
+    bool requestSaveStationMix = false;
+    bool requestDeleteStationMix = false;
     bool requestAnalyseNow = false;
     int smartListSelectedIndex = -1;
     int smartListRemoveRuleIndex = -1;
@@ -420,6 +628,14 @@ struct ShellState {
     bool smartListValueFocused = false;
     bool stationMixArtistFocused = false;
     bool stationMixTagsFocused = false;
+    bool stationMixNameFocused = false;
+    bool stationMixEraFromFocused = false;
+    bool stationMixEraToFocused = false;
+    bool stationMixSearchLoading = false;
+    uint64_t stationMixSearchRequestId = 0;
+    uint64_t stationMixSearchScheduledAtMs = 0;
+    bool stationMixDraftSeedsDirty = false;
+    bool stationMixQueueOnComplete = false;
     bool smartListAnyGroup = false;
     std::wstring smartListNameInput;
     std::wstring smartListValueInput;
@@ -428,7 +644,12 @@ struct ShellState {
     std::wstring smartListStatus;
     std::wstring stationMixArtist;
     std::wstring stationMixTags;
+    std::wstring stationMixName;
+    std::wstring stationMixEraFrom;
+    std::wstring stationMixEraTo;
     int stationMixDiscovery = 50;
+    int stationMixCarouselPage = 0;
+    Route stationMixBackRoute = Route::Radio;
     bool stationMixLoading = false;
     std::wstring stationMixStatus;
     int analyseNowCompleted = 0;
@@ -436,8 +657,8 @@ struct ShellState {
     bool analyseNowBusy = false;
     bool analyseNowCancel = false;
     std::wstring analyseNowStatus;
-    std::string requestOpenProfilePlaylistId;
     std::string requestOpenArtistId;
+    std::string requestOpenAlbumId;
     std::wstring requestOpenArtistName;
     std::string artistId;
     std::wstring artistName;
@@ -448,6 +669,7 @@ struct ShellState {
     Route artistBackRoute = Route::Search;
     bool artistLoading = false;
     int64_t artistMonthlyListeners = 0;
+    std::string profileId;
     std::wstring profileName;
     std::wstring profileUsername;
     std::wstring profileImage;
@@ -485,6 +707,7 @@ struct ShellState {
     std::wstring listenBrainzUsername;
     std::wstring analyticsImportStatus;
     bool searchFocused = false;
+    bool libraryFilterFocused = false;
     bool commandPaletteOpen = false;
     CommandPaletteFocus commandPaletteFocus = CommandPaletteFocus::Query;
     bool searchInProgress = false;
@@ -502,6 +725,7 @@ struct ShellState {
     int64_t seekPreviewMs = 0;
     int downloadMp3Kbps = 320;
     int volumePercent = 70;
+    int volumeBeforeMute = 70;
     int themeMode = 0;
     int accentMode = 0;
     bool sponsorBlockEnabled = true;
@@ -535,6 +759,10 @@ struct ShellState {
     bool requestAutoEqSearch = false;
     bool playbackActive = false;
     bool playbackPlaying = false;
+    bool playbackConnecting = false;
+    bool playbackIsRadio = false;
+    bool radioCurrentFavorite = false;
+    bool requestToggleCurrentRadioFavorite = false;
     bool coverAccentAvailable = false;
     bool seekFocused = false;
     bool seekFocusedInPlayerBar = false;
@@ -543,19 +771,49 @@ struct ShellState {
     float seekHoverX = 0.0f;
     std::wstring seekHoverChapter;
     bool requestTogglePlayback = false;
+    bool requestNextTrack = false;
+    bool requestPreviousTrack = false;
+    bool requestShuffleToggle = false;
+    bool requestRepeatCycle = false;
     bool requestStopPlayback = false;
     uint64_t cancelDownloadId = 0;
     int windowWidth = 1280;
     int windowHeight = 800;
+    WindowAction requestWindowAction = WindowAction::None;
+    bool moreNavExpanded = false;
+    bool pointerInside = false;
+    float pointerX = 0.0f;
+    float pointerY = 0.0f;
+    uint64_t pointerHoverAnimationUntilMs = 0;
+    bool pointerPressActive = false;
+    float pointerPressX = 0.0f;
+    float pointerPressY = 0.0f;
+    Route pointerPressRoute = Route::Home;
+    uint64_t pointerPressReleasedAtMs = 0;
+    uint64_t pointerPressAnimationUntilMs = 0;
     int commandPaletteSelection = 0;
     int autoEqSelection = 0;
     int keyboardFocusIndex = -1;
     bool keyboardFocusActive = false;
     bool scrollThumbDragging = false;
+    bool volumeDragging = false;
+    std::vector<Route> routeBackStack;
+    std::vector<Route> routeForwardStack;
+    bool routeNavigatingFromHistory = false;
     ScrollSurface scrollDragSurface = ScrollSurface::Search;
     float scrollDragGrabOffset = 0.0f;
     uint64_t nextToastId = 1;
     uint64_t animationTimeMs = 0;
+    uint64_t routeTransitionStartedAtMs = 0;
+    int routeTransitionDirection = 1;
+    bool routeTransitionDirectionExplicit = false;
+    bool coverFlightArmed = false;
+    bool coverFlightReverse = false;
+    Route coverFlightTargetRoute = Route::Album;
+    ot::gfx::Rect coverFlightOriginRect{};
+    float coverFlightOriginRadius = 6.0f;
+    std::wstring coverFlightSource;
+    uint64_t coverFlightStartedAtMs = 0;
     uint64_t coverBackdropTimeMs = 0;
     bool miniPlayerVolumeHudVisible = false;
     std::string miniPlayerMode = "strip";
@@ -695,18 +953,32 @@ struct ShellState {
     bool requestVideoSettingsChange = false;
     bool homeShelvesLoading = false;
     std::vector<HomeShelfState> homeShelves;
+    bool newReleasesLoading = false;
+    bool newReleasesLoaded = false;
+    std::wstring newReleasesStatus;
+    std::vector<NewReleaseCardState> newReleases;
     std::string requestOpenShelfCardId;
     std::string requestOpenShelfCardBrowseId;
     std::string requestOpenShelfCardKind;
-    SearchFilterMode searchFilter = SearchFilterMode::YouTubeSongs;
+    SearchFilterMode searchFilter = SearchFilterMode::YouTubeAll;
     bool requestSearchRefresh = false;
     bool requestSearchMore = false;
     bool searchHasMore = false;
     bool searchLoadingMore = false;
+    bool searchMoodsLoading = false;
+    bool searchMoodsLoaded = false;
+    bool searchMoodPageActive = false;
+    bool searchMoodLoading = false;
+    bool requestLoadSearchMoods = false;
+    bool requestOpenSearchMood = false;
+    bool requestSaveRecentSearches = false;
+    std::string requestSearchMoodParams;
+    std::wstring requestSearchMoodTitle;
     std::string searchContinuation;
     std::string requestOpenSearchArtistId;
     std::string requestOpenSearchBrowseId;
-    LibraryTab libraryTab = LibraryTab::History;
+    std::string requestOpenSearchBrowseKind;
+    LibraryTab libraryTab = LibraryTab::Playlists;
     uint32_t trackColumnsMask = 1 | 2 | 8; // Album | Added | Plays (TrackColumn::Default)
     TrackSortColumn trackSortColumn = TrackSortColumn::None;
     bool trackSortAscending = true;
@@ -722,6 +994,8 @@ struct ShellState {
     bool requestBatchSnooze = false;
     bool requestBatchUnsnooze = false;
     bool queueDrawerOpen = false;
+    bool queueShuffle = false;
+    std::string queueRepeat = "Off";
     std::vector<std::string> queueNames;
     int activeQueueIndex = 0;
     std::vector<QueueDrawerRowState> queueRows;
@@ -959,6 +1233,7 @@ bool isSupportCardVisible(const ShellState& state);
 std::optional<int> parseProxyPort(std::wstring_view text);
 std::wstring formatSavedTimeLabel(int64_t savedMs);
 bool scrollSettingsToCard(ShellState& state, std::string_view card);
+bool hasFocusedTextInput(const ShellState& state);
 bool handleInput(ShellState& state, const ShellInput& input);
 void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs = 3'500);
 bool expireToasts(ShellState& state, int64_t nowMs);
@@ -968,11 +1243,12 @@ bool scrollAnimationActive(const ShellState& state);
 bool advanceScrollAnimations(ShellState& state, float deltaSeconds);
 std::array<CoverBackdropPoint, 48> coverBackdropPoints(const ot::gfx::Rect& bounds, uint64_t timeMs);
 
-void paint(ot::gfx::Renderer& renderer, const ShellState& state);
+void paint(ot::gfx::Renderer& renderer, const ShellState& state, const ShellState* transitionFrom = nullptr);
 void paintMiniPlayer(ot::gfx::Renderer& renderer, const ShellState& state);
 void paintVideoWindow(ot::gfx::Renderer& renderer, const ShellState& state);
 MiniPlayerSize miniPlayerSize(std::string_view mode);
-MiniPlayerAction miniPlayerActionAt(float x, float y, std::string_view mode = "strip");
+MiniPlayerAction miniPlayerActionAt(float x, float y, std::string_view mode = "strip",
+                                      float width = 288.0f, float height = 288.0f);
 bool adjustMiniPlayerVolume(ShellState& state, int wheelDelta);
 
 } // namespace ot::ui

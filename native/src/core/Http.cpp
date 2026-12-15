@@ -48,6 +48,8 @@ ParsedUrl parseUrl(std::string_view url) {
     if (!::WinHttpCrackUrl(wide.c_str(), static_cast<DWORD>(wide.size()), 0, &components)) return out;
 
     out.scheme.assign(components.lpszScheme, components.dwSchemeLength);
+    std::transform(out.scheme.begin(), out.scheme.end(), out.scheme.begin(),
+                   [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
     out.host.assign(components.lpszHostName, components.dwHostNameLength);
     out.path.assign(components.lpszUrlPath, components.dwUrlPathLength);
     if (components.dwExtraInfoLength > 0) out.path.append(components.lpszExtraInfo, components.dwExtraInfoLength);
@@ -502,20 +504,22 @@ UrlCheck PublicHostGuard::validateUrl(std::string_view url) {
 
 HttpClient& HttpClient::get() {
     static HttpClient instance;
-    static bool initialised = false;
-    if (!initialised) {
-        initialised = true;
+    static std::once_flag initOnce;
+    std::call_once(initOnce, [] {
         WSADATA data{};
         ::WSAStartup(MAKEWORD(2, 2), &data);
         instance.rebuild();
-    }
+    });
     return instance;
 }
 
 void HttpClient::rebuild() {
     std::string description = toUtf8(readProxyConfig().description);
-    std::lock_guard lock(_mutex);
-    _proxyDescription = std::move(description);
+    {
+        std::lock_guard lock(_mutex);
+        _proxyDescription = std::move(description);
+    }
+    _proxyGeneration.fetch_add(1, std::memory_order_release);
 }
 
 std::string HttpClient::proxyDescription() const {
@@ -523,8 +527,62 @@ std::string HttpClient::proxyDescription() const {
     return _proxyDescription;
 }
 
+void* HttpClient::openWinHttpSession(const wchar_t* userAgent, unsigned long flags, uint64_t* generationOut) const {
+    if (generationOut) *generationOut = proxyGeneration();
+    const ProxyConfig proxy = readProxyConfig();
+    const DWORD access = proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY;
+    HINTERNET session = ::WinHttpOpen(userAgent ? userAgent : L"OmniTune/0.2.1", access,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, flags);
+    if (!session) return nullptr;
+    applyProxyOptions(session, proxy);
+    return session;
+}
+
+void HttpClient::applyProxyCredentials(void* request) const {
+    if (!request) return;
+    const ProxyConfig proxy = readProxyConfig();
+    applyRequestProxyCredentials(static_cast<HINTERNET>(request), proxy);
+}
+
 std::wstring HttpClient::proxyBypassList(bool bypassLocal) {
     return bypassLocal ? L"<local>" : std::wstring{};
+}
+
+std::wstring HttpClient::buildRequestHeaders(
+    std::span<const std::pair<std::string_view, std::string_view>> defaults,
+    const std::vector<std::pair<std::string, std::string>>& overrides) {
+    const auto lowerName = [](std::string_view name) {
+        std::string out(name);
+        for (char& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return out;
+    };
+    const auto sanitizeValue = [](std::string_view value) {
+        std::string out;
+        out.reserve(value.size());
+        for (char ch : value) {
+            if (ch != '\r' && ch != '\n') out.push_back(ch);
+        }
+        return out;
+    };
+    std::vector<std::pair<std::string, std::string>> merged;
+    merged.reserve(defaults.size() + overrides.size());
+    const auto upsert = [&](std::string_view name, std::string_view value) {
+        if (name.empty()) return;
+        const std::string key = lowerName(name);
+        std::string clean = sanitizeValue(value);
+        for (auto& existing : merged) {
+            if (lowerName(existing.first) == key) {
+                existing.second = std::move(clean);
+                return;
+            }
+        }
+        merged.emplace_back(std::string(name), std::move(clean));
+    };
+    for (const auto& [name, value] : defaults) upsert(name, value);
+    for (const auto& [name, value] : overrides) upsert(name, value);
+    std::wstring block;
+    for (const auto& [name, value] : merged) block += toWide(name + ": " + value) + L"\r\n";
+    return block;
 }
 
 namespace {
@@ -569,11 +627,13 @@ HttpResponse HttpClient::request(std::string_view method, std::string_view url,
 
     applyProxyOptions(session.handle, proxy);
 
-    std::wstring headerBlock;
-    headerBlock += L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-                   L"OmniTune/0.2.1 Chrome/131.0.0.0 Safari/537.36\r\n";
-    headerBlock += L"Accept-Language: en-US,en;q=0.9\r\n";
-    for (const auto& [name, value] : headers) headerBlock += toWide(name + ": " + value) + L"\r\n";
+    constexpr std::pair<std::string_view, std::string_view> kDefaults[] = {
+        {"User-Agent",
+         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+         "OmniTune/0.2.1 Chrome/131.0.0.0 Safari/537.36"},
+        {"Accept-Language", "en-US,en;q=0.9"},
+    };
+    const std::wstring headerBlock = buildRequestHeaders(kDefaults, headers);
 
     OpenedRequest opened;
     if (!openSafeRequest(session.handle, proxy, method, toWide(url), headerBlock, body, opened, response.error))
@@ -618,12 +678,14 @@ bool HttpClient::stream(std::string_view url,
 
     applyProxyOptions(session.handle, proxy);
 
-    std::wstring headerBlock =
-        L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-        L"OmniTune/0.2.1 Chrome/131.0.0.0 Safari/537.36\r\n"
-        L"Accept: */*\r\n"
-        L"Accept-Language: en-US,en;q=0.9\r\n";
-    for (const auto& [name, value] : headers) headerBlock += toWide(name + ": " + value) + L"\r\n";
+    constexpr std::pair<std::string_view, std::string_view> kDefaults[] = {
+        {"User-Agent",
+         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+         "OmniTune/0.2.1 Chrome/131.0.0.0 Safari/537.36"},
+        {"Accept", "*/*"},
+        {"Accept-Language", "en-US,en;q=0.9"},
+    };
+    const std::wstring headerBlock = buildRequestHeaders(kDefaults, headers);
 
     OpenedRequest opened;
     std::string openError;
@@ -667,15 +729,20 @@ bool HttpClient::stream(std::string_view url,
     }
 
     std::array<uint8_t, 16 * 1024> buffer{};
+    int consecutiveTimeouts = 0;
     for (;;) {
         if (shouldStop && shouldStop()) return true;
         DWORD read = 0;
         if (!::WinHttpReadData(opened.request.handle, buffer.data(), static_cast<DWORD>(buffer.size()), &read)) {
             if (shouldStop && shouldStop()) return true;
             const DWORD code = ::GetLastError();
-            if (code == ERROR_WINHTTP_TIMEOUT) continue;
+            if (code == ERROR_WINHTTP_TIMEOUT) {
+                if (++consecutiveTimeouts < 30) continue;
+                return fail("stream timed out");
+            }
             return fail("stream read failed (error " + std::to_string(code) + ")");
         }
+        consecutiveTimeouts = 0;
         if (read == 0) return true;
         try {
             if (!onChunk(std::span<const uint8_t>(buffer.data(), read))) {

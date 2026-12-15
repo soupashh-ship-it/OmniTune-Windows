@@ -41,12 +41,16 @@ int main() {
     EXPECT_EQ(defaults["miniMode"].get<std::string>(), std::string("wide"));
     EXPECT_EQ(defaults["remotePort"].get<int>(), 48484);
     EXPECT(defaults["eqGains"].is_array() && defaults["eqGains"].size() == 10);
+    const std::string defaultRegion = defaults["region"].get<std::string>();
+    EXPECT(!defaultRegion.empty());
+    EXPECT(defaultRegion.find('\0') == std::string::npos);
     EXPECT(defaults["window"].is_object());
     EXPECT_EQ(defaults["window"]["width"].get<int>(), 1440);
 
     // Migration: missing keys filled, unknown keys dropped, eqGains repaired.
-    auto migrated = Settings::migrate(nlohmann::json::parse(R"({"volume": 0.25, "unknownKey": 1})"));
+    auto migrated = Settings::migrate(nlohmann::json::parse(R"({"volume": 0.25, "unknownKey": 1, "region": "US\u0000"})"));
     EXPECT_EQ(migrated["volume"].get<float>(), 0.25f);
+    EXPECT_EQ(migrated["region"].get<std::string>(), std::string("US"));
     EXPECT_EQ(migrated.count("unknownKey"), static_cast<size_t>(0));
     EXPECT_EQ(migrated.size(), defaults.size());
 

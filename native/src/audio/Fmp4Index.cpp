@@ -2,6 +2,7 @@
 #include "audio/Fmp4Index.h"
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 
 namespace ot::audio {
@@ -118,7 +119,12 @@ Fmp4Index parseFmp4Index(std::span<const uint8_t> head, int64_t fileLength) {
         const uint16_t count = static_cast<uint16_t>(p[2] << 8 | p[3]);
         p += 4;                         // reserved + reference_count
         if (end - p < static_cast<ptrdiff_t>(count) * 12) return {};
-        int64_t offset = static_cast<int64_t>(pos + size + firstOffset);
+        const uint64_t baseOffset = pos + size + firstOffset;
+        if (baseOffset > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()) ||
+            baseOffset > static_cast<uint64_t>(fileLength)) {
+            return {};
+        }
+        int64_t offset = static_cast<int64_t>(baseOffset);
         uint64_t t = earliest;
         for (uint16_t i = 0; i < count; ++i, p += 12) {
             const uint32_t ref = be32(p);
@@ -129,7 +135,7 @@ Fmp4Index parseFmp4Index(std::span<const uint8_t> head, int64_t fileLength) {
             segment.startUs = static_cast<int64_t>(t * 1'000'000 / timescale);
             const uint32_t dur = be32(p + 4);
             segment.durationUs = static_cast<int64_t>(uint64_t(dur) * 1'000'000 / timescale);
-            if (segment.offset + segment.size > fileLength) return {};
+            if (segment.size > fileLength || segment.offset > fileLength - segment.size) return {};
             index.segments.push_back(segment);
             offset += segment.size;
             t += dur;

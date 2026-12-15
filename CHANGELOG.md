@@ -2,6 +2,15 @@
 
 All notable changes to **OmniTune for Windows** are documented in this file.
 
+## [0.3.0] — 2026-12-15
+
+### What's New
+- **Complete Native C++20 Windows Rewrite** — Replaced the .NET/WPF runtime with a self-contained native C++20 application powered by Win32, Direct2D 1.1, Direct3D 11, WASAPI, and Media Foundation for faster startup (~85–115 ms to window), lower memory usage (~50–65 MB), and a ~10 MB footprint.
+- **Refined Visual System & Polished Motion** — Unified light/dark themes and contrast tokens across all 24 routes, overlays, Mini-Player modes, and Theme Studio; improved frameless title-bar dragging, resize synchronization, VSync-paced transitions, shared cover flights, and Reduce Motion support.
+- **Reliable YouTube Music Playback & Audio Pipeline** — Fixed stream resolution, progressive HTTP/Media Foundation buffering, and QuickJS cipher handling so tracks start reliably without skipping; preserved WASAPI Shared/Exclusive output, 10-band & AutoEq parametric EQ, AutoMix crossfading, WSOLA speed control, and offline MP3 downloads.
+- **Animated Native Installer (`OmniTuneSetup.exe`)** — Rebuilt the per-user setup and uninstall wizard in native Direct2D with the animated spinning Platinum vinyl dial, 72-tick radial gauge, wavy progress indicator, wavy step badges, toggle switches, Light/Dark & Reduce Motion toggles, and automatic single-source version syncing.
+- **Code Review, Hardening & Full Feature Parity** — Completed a full native security, UI, audio/video, and cast code review pass covering bounded search requests, SSRF/path safety, DPAPI credential storage, Lyrics/Sync Studio, Podcasts, Radio Browser, Station Mix, Phone Remote, Listen Together, Cast/DLNA/Sonos, and SHA-256 verified in-app updates.
+
 ## [0.2.1] — 2026-12-10
 
 ### What's New

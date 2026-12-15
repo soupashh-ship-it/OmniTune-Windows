@@ -434,11 +434,26 @@ bool verifyProductExecutable(const fs::path& executable, const std::string& expe
 
 bool launchSetup(const fs::path& setupExe, const fs::path& installDirectory, std::string& error) {
     error.clear();
-    if (!fs::exists(setupExe) || !fs::is_regular_file(setupExe)) {
-        error = "Verified update setup executable is missing.";
+    const DWORD attrs = ::GetFileAttributesW(setupExe.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+        error = "Verified update setup executable is missing or invalid.";
         return false;
     }
-    const std::wstring parameters = L"/S /LAUNCH /UPDATED /D=\"" + installDirectory.wstring() + L"\"";
+    const std::wstring installDir = installDirectory.wstring();
+    for (wchar_t ch : installDir) {
+        if (ch < 32 || ch == L'"') {
+            error = "Install directory contains unsafe characters.";
+            return false;
+        }
+    }
+    std::string company, product, version;
+    if (!readVersionIdentity(setupExe, company, product, version, error) ||
+        lower(company).find("omnitune") == std::string::npos ||
+        lower(product).find("omnitune") == std::string::npos) {
+        if (error.empty()) error = "Downloaded executable identity check failed before launch.";
+        return false;
+    }
+    const std::wstring parameters = L"/S /LAUNCH /UPDATED /D=\"" + installDir + L"\"";
     SHELLEXECUTEINFOW info{};
     info.cbSize = sizeof info;
     info.fMask = SEE_MASK_NOCLOSEPROCESS;

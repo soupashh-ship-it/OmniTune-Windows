@@ -362,15 +362,16 @@ uint32_t glyphColor(bool lightSurface) {
 
 std::vector<uint32_t> renderGlyph(std::string_view name, int px, uint32_t rgb) {
     if (px <= 0 || px > 256 || name.empty()) return {};
-    static constexpr int kSizes[] = {24, 20, 16, 12};
+    static constexpr int kSizesAsc[] = {12, 16, 20, 24};
     std::string_view svg;
-    for (int sz : kSizes) {
+    for (int sz : kSizesAsc) {
         if (sz < px && sz != 24) continue;
         svg = ot::core::resources::load(widenAscii("icons/" + std::to_string(sz) + "/" + std::string(name) + ".svg"));
         if (!svg.empty()) break;
     }
     if (svg.empty()) {
-        for (int sz : kSizes) {
+        static constexpr int kSizesDesc[] = {24, 20, 16, 12};
+        for (int sz : kSizesDesc) {
             svg = ot::core::resources::load(widenAscii("icons/" + std::to_string(sz) + "/" + std::string(name) + ".svg"));
             if (!svg.empty()) break;
         }

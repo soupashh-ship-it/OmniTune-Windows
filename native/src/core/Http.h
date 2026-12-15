@@ -2,6 +2,7 @@
 // private/reserved IPv4 + IPv6 rejection, DNS resolution of names before the request is made).
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -79,12 +80,19 @@ public:
 
     // Proxy actually in use, for diagnostics: "system", "off", "http://host:port", "socks5://host:port".
     std::string proxyDescription() const;
+    uint64_t proxyGeneration() const { return _proxyGeneration.load(std::memory_order_acquire); }
+    void* openWinHttpSession(const wchar_t* userAgent, unsigned long flags, uint64_t* generationOut = nullptr) const;
+    void applyProxyCredentials(void* request) const;
     static std::wstring proxyBypassList(bool bypassLocal);
+    static std::wstring buildRequestHeaders(
+        std::span<const std::pair<std::string_view, std::string_view>> defaults,
+        const std::vector<std::pair<std::string, std::string>>& overrides);
 
 private:
     HttpClient() = default;
     mutable std::mutex _mutex;
     std::string _proxyDescription = "system";
+    std::atomic<uint64_t> _proxyGeneration{1};
 };
 
 } // namespace ot::core

@@ -1,5 +1,6 @@
 #include "setup/SetupRegistration.h"
 #include "core/AppPaths.h"
+#include "core/Version.h"
 
 #include <windows.h>
 #include <shobjidl.h>
@@ -159,7 +160,7 @@ bool writeUninstallRegistration(HKEY root, std::wstring_view subKey, const fs::p
     }
 
     const std::wstring versionWide = [&] {
-        if (version.empty()) return std::wstring(L"0.2.1");
+        if (version.empty()) return std::wstring(OT_APP_VERSION_WIDE);
         const int count = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, version.data(),
                                                 static_cast<int>(version.size()), nullptr, 0);
         if (count <= 0) return std::wstring{};

@@ -1,6 +1,7 @@
 #include "core/I18n.h"
 #include "core/SetupLogic.h"
 #include "core/Util.h"
+#include "core/Version.h"
 #include "setup/SetupInstall.h"
 #include "setup/SetupPayload.h"
 #include "setup/SetupProcess.h"
@@ -398,7 +399,31 @@ bool uninstall(const ot::core::SetupArgs& args, std::string& error, fs::path& in
             return false;
         }
 #else
-        if (!::MoveFileExW(currentExecutable.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
+        bool scheduled = ::MoveFileExW(currentExecutable.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT) != FALSE;
+        if (!scheduled) {
+            wchar_t sysDir[MAX_PATH]{};
+            const UINT sysLen = ::GetSystemDirectoryW(sysDir, MAX_PATH);
+            if (sysLen > 0 && sysLen < MAX_PATH) {
+                const fs::path psExe = fs::path(sysDir) / L"WindowsPowerShell\\v1.0\\powershell.exe";
+                ::SetEnvironmentVariableW(L"OT_DELETE_HELPER", currentExecutable.c_str());
+                std::wstring cmd =
+                    L"\"" + psExe.wstring() +
+                    L"\" -NoProfile -NonInteractive -WindowStyle Hidden -Command "
+                    L"\"Start-Sleep -Milliseconds 1200; if ($env:OT_DELETE_HELPER -and (Test-Path -LiteralPath $env:OT_DELETE_HELPER)) "
+                    L"{ Remove-Item -LiteralPath $env:OT_DELETE_HELPER -Force -ErrorAction SilentlyContinue }\"";
+                STARTUPINFOW si{};
+                si.cb = sizeof si;
+                PROCESS_INFORMATION pi{};
+                if (::CreateProcessW(psExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                                     CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+                    ::CloseHandle(pi.hThread);
+                    ::CloseHandle(pi.hProcess);
+                    scheduled = true;
+                }
+                ::SetEnvironmentVariableW(L"OT_DELETE_HELPER", nullptr);
+            }
+        }
+        if (!scheduled) {
             error = "OmniTune was removed, but Windows could not schedule its running setup helper for deletion.";
             return false;
         }
@@ -445,9 +470,11 @@ int runSetup() {
     fs::path path;
 
     fs::path initialTarget;
+    fs::path existingInstall;
+    const bool hasExistingInstall =
+        ot::setup::readInstallDirectory(HKEY_CURRENT_USER, uninstallRegistryPath(), existingInstall);
     if (args.uninstall) {
-        if (!ot::setup::readInstallDirectory(HKEY_CURRENT_USER, uninstallRegistryPath(), initialTarget))
-            initialTarget = defaultInstallDirectory(error);
+        initialTarget = hasExistingInstall ? existingInstall : defaultInstallDirectory(error);
     } else if (!args.dir.empty()) {
         initialTarget = ot::core::toWide(args.dir);
     } else {
@@ -455,11 +482,19 @@ int runSetup() {
     }
     if (initialTarget.empty()) return reportFailure(args, ot::core::toWide(error));
 
+    ot::setup::PayloadInfo embeddedPayload;
+    {
+        std::string payloadIgnoreErr;
+        const fs::path selfExe(executablePath());
+        if (!selfExe.empty()) (void)ot::setup::readPayloadInfo(selfExe, embeddedPayload, payloadIgnoreErr);
+    }
+
     const auto performOperation = [&](ot::setup::SetupWizardResult& choice,
                                       const ot::setup::SetupProgressFn& progress,
                                       const ot::setup::SetupCancelFn& cancelled,
                                       std::string& operationError) {
-        if (args.uninstall) {
+        if (args.uninstall || choice.requestedUninstall) {
+            args.uninstall = true;
             args.removeData = choice.removeData;
             bool helperRemovalDeferred = false;
             if (!uninstall(args, operationError, path, helperRemovalDeferred, progress, cancelled)) return false;
@@ -485,7 +520,7 @@ int runSetup() {
                      progress, cancelled)) return false;
         if (!registerInstalledApp(args, path.parent_path(), version, previousInstall, hadPreviousInstall,
                                   operationError)) return false;
-        if (args.launch) {
+        if (args.launch || (!args.silent && choice.launchWhenDone)) {
             const wchar_t* launchArgs = args.updated ? L"--updated" : L"";
             ::ShellExecuteW(nullptr, L"open", path.c_str(), launchArgs, path.parent_path().c_str(), SW_SHOWNORMAL);
         }
@@ -498,7 +533,11 @@ int runSetup() {
     wizardOptions.startMenu = !args.noStartMenu;
     wizardOptions.desktop = args.desktop;
     wizardOptions.autostart = args.autostart;
+    wizardOptions.launchWhenDone = true;
     wizardOptions.removeData = args.removeData;
+    wizardOptions.alreadyInstalled = hasExistingInstall;
+    wizardOptions.packageVersion = embeddedPayload.version.empty() ? std::string(OT_APP_VERSION) : embeddedPayload.version;
+    wizardOptions.packageSizeBytes = embeddedPayload.unpackedSize;
     if (!args.screenshotDir.empty()) {
         wizardOptions.screenshotDirectory = ot::core::toWide(args.screenshotDir);
         const auto capture = ot::setup::runSetupWizard(wizardOptions);

@@ -47,12 +47,16 @@ struct OutputContext {
     const SetupIoProgressFn* progress = nullptr;
     uint64_t base = 0;
     uint64_t total = 0;
+    uint64_t expectedEntrySize = 0;
     bool cancelled = false;
 };
 
 size_t writeChunk(void* opaque, mz_uint64 offset, const void* bytes, size_t length) {
     auto& context = *static_cast<OutputContext*>(opaque);
-    if (offset > static_cast<mz_uint64>((std::numeric_limits<std::streamoff>::max)())) return 0;
+    if (offset > context.expectedEntrySize || length > context.expectedEntrySize - offset ||
+        offset > static_cast<mz_uint64>((std::numeric_limits<std::streamoff>::max)())) {
+        return 0;
+    }
     context.output.seekp(static_cast<std::streamoff>(offset), std::ios::beg);
     context.output.write(static_cast<const char*>(bytes), static_cast<std::streamsize>(length));
     if (!context.output.good()) return 0;
@@ -214,6 +218,7 @@ bool extractArchive(const std::filesystem::path& zipPath, uint64_t unpackedSize,
         output.progress = &progress;
         output.base = entryBase;
         output.total = unpackedSize == 0 ? kMaxExpandedSize : unpackedSize;
+        output.expectedEntrySize = stat.m_uncomp_size;
         output.output.open(temporary, std::ios::binary | std::ios::trunc);
         if (!output.output || !::mz_zip_reader_extract_to_callback(&holder.reader, index, &writeChunk, &output, 0)) {
             output.output.close();

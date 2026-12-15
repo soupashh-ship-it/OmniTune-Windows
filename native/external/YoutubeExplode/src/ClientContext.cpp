@@ -8,8 +8,11 @@
 
 #include <YoutubeExplode/Exceptions.hpp>
 
+#include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <regex>
+#include <thread>
 
 namespace YoutubeExplode::detail {
 
@@ -194,14 +197,49 @@ void ClientContext::handleResponse(const Http::HttpRequest& request, const Http:
         storeCookie(value, host);
 }
 
+namespace {
+
+void sleepWithCancellation(std::chrono::milliseconds delay, const CancellationToken& ct) {
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + delay;
+    while (Clock::now() < deadline) {
+        ct.throwIfCancellationRequested();
+        const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+        if (rem.count() <= 0) break;
+        std::this_thread::sleep_for((std::min)(rem, std::chrono::milliseconds(50)));
+    }
+    ct.throwIfCancellationRequested();
+}
+
+std::chrono::milliseconds backoffDelay(int attemptIndex, const Http::HttpResponse* response) {
+    int baseMs = 200 << (std::min)(attemptIndex, 3);
+    if (response) {
+        for (const auto& [name, val] : response->headers) {
+            if (iequals(name, "retry-after")) {
+                int sec = 0;
+                const auto trimmed = trim(val);
+                const auto [end, ec] = std::from_chars(trimmed.data(), trimmed.data() + trimmed.size(), sec);
+                if (ec == std::errc{} && end == trimmed.data() + trimmed.size() && sec > 0) {
+                    return std::chrono::milliseconds((std::min)(sec * 1000, 5000));
+                }
+            }
+        }
+    }
+    return std::chrono::milliseconds((std::min)(baseMs, 1500));
+}
+
+} // namespace
+
 Http::HttpResponse ClientContext::send(Http::HttpRequest request, const CancellationToken& cancellationToken) {
     prepare(request);
-    for (int retriesRemaining = 5;; --retriesRemaining) {
+    for (int attempt = 0;; ++attempt) {
         cancellationToken.throwIfCancellationRequested();
         auto response = http_->send(request, cancellationToken);
         handleResponse(request, response);
-        if (response.statusCode >= 500 && retriesRemaining > 0)
+        if (response.statusCode >= 500 && attempt < 3) {
+            sleepWithCancellation(backoffDelay(attempt, &response), cancellationToken);
             continue;
+        }
         return response;
     }
 }
@@ -290,6 +328,29 @@ std::optional<std::string> ClientContext::visitorData(const CancellationToken& c
     visitorData_ = value;
     visitorDataResolved_ = true;
     return value;
+}
+
+std::string ClientContext::postJsonPrivate(const std::string& url, const std::string& json,
+                                           const CancellationToken& cancellationToken, const Http::Headers& headers) {
+    Http::HttpRequest request;
+    request.method = "POST";
+    request.url = url;
+    request.headers = headers;
+    request.headers.emplace_back("Content-Type", "application/json");
+    request.body = json;
+    prepare(request);   // the caller's Cookie header stays: the jar is not added
+    for (int attempt = 0;; ++attempt) {
+        cancellationToken.throwIfCancellationRequested();
+        auto response = http_->send(request, cancellationToken);
+        if (response.statusCode == 429)
+            throw Exceptions::RequestLimitExceededException("Exceeded request rate limit (signed-in request).");
+        if (response.statusCode >= 500 && attempt < 3) {
+            sleepWithCancellation(backoffDelay(attempt, &response), cancellationToken);
+            continue;
+        }
+        ensureSuccess(response, url);
+        return std::move(response.body);
+    }
 }
 
 std::shared_ptr<const PlayerSource> ClientContext::playerSource(const CancellationToken& cancellationToken) {

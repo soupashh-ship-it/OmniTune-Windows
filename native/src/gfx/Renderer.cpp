@@ -4,6 +4,7 @@
 #include "gfx/CoverImageCache.h"
 
 #include <d2d1_1helper.h>
+#include <d2d1_3.h>
 #include <d3d10.h>
 #include <d3d11_1.h>
 #include <dxgi1_3.h>
@@ -19,10 +20,11 @@ namespace {
 
 D2D1_COLOR_F toD2D(const Color& color) { return D2D1::ColorF(color.r, color.g, color.b, color.a); }
 
-uint64_t formatKey(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font) {
+uint64_t formatKey(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font, bool light = false) {
     const auto size = static_cast<uint64_t>(std::lround(fontSize * 10.0f));
     return size | (static_cast<uint64_t>(align) << 16) | (static_cast<uint64_t>(bold) << 20) |
-           (static_cast<uint64_t>(wrap) << 21) | (static_cast<uint64_t>(font) << 22);
+           (static_cast<uint64_t>(wrap) << 21) | (static_cast<uint64_t>(font) << 22) |
+           (static_cast<uint64_t>(light) << 24);
 }
 
 } // namespace
@@ -167,6 +169,10 @@ bool Renderer::createSwapChain(HWND hwnd) {
 void Renderer::releaseTarget() {
     if (_d2d) _d2d->SetTarget(nullptr);
     _targetBitmap.Reset();
+    _gradientBrushes.clear();
+    _tiledBrushes.clear();
+    _bitmapBrush.Reset();
+    _highlightBrush.Reset();
 }
 
 void Renderer::resize(int width, int height) {
@@ -199,14 +205,21 @@ void Renderer::setInterfaceFont(std::wstring_view family) {
     if (accepted == _interfaceFontOverride) return;
     _interfaceFontOverride.assign(accepted);
     _formats.clear();
+    _widthCache.clear();
 }
 
 void Renderer::shutdown() {
     releaseTarget();
     _embeddedBitmaps.clear();
+    _svgBitmaps.clear();
     _fileBitmaps.clear();
+    _tiledBrushes.clear();
+    _gradientBrushes.clear();
+    _bitmapBrush.Reset();
+    _highlightBrush.Reset();
     _brush.Reset();
     _formats.clear();
+    _widthCache.clear();
     if (_d2d) _d2d->SetTarget(nullptr);
     _d2d.Reset();
     _swapChain.Reset();
@@ -233,6 +246,7 @@ void Renderer::shutdown() {
 bool Renderer::beginFrame() {
     if (!_d2d || !_targetBitmap) return false;
     _d2d->BeginDraw();
+    _transformStack.clear();
     // Work in DIPs: the transform maps them to physical pixels for the current monitor DPI.
     _d2d->SetTransform(D2D1::Matrix3x2F::Scale(_dpiScale, _dpiScale));
     _inFrame = true;
@@ -241,6 +255,7 @@ bool Renderer::beginFrame() {
 
 void Renderer::endFrame(bool vsync) {
     if (!_inFrame) return;
+    _transformStack.clear();
     const HRESULT hr = _d2d->EndDraw();
     _inFrame = false;
 
@@ -270,6 +285,118 @@ void Renderer::fillRect(const Rect& rect, const Color& color, float radius) {
     }
 }
 
+namespace {
+
+uint64_t packColorKey(const Color& c) {
+    const auto q = [](float v) -> uint64_t {
+        return static_cast<uint64_t>(std::clamp(static_cast<int>(std::lround(v * 255.0f)), 0, 255));
+    };
+    return q(c.r) | (q(c.g) << 8) | (q(c.b) << 16) | (q(c.a) << 24);
+}
+
+void fillGradientImpl(ID2D1DeviceContext* d2d,
+                      std::unordered_map<uint64_t, ComPtr<ID2D1LinearGradientBrush>>& cache,
+                      const Rect& rect, const Color& c0, const Color& c1, float radius, bool horizontal) {
+    if (!d2d || rect.width() <= 0.0f || rect.height() <= 0.0f) return;
+    const uint64_t key = packColorKey(c0) | (packColorKey(c1) << 32);
+    ID2D1LinearGradientBrush* brush = nullptr;
+    if (const auto found = cache.find(key); found != cache.end()) {
+        brush = found->second.Get();
+    } else {
+        if (cache.size() >= 96) cache.clear();
+        const D2D1_GRADIENT_STOP stops[2] = {
+            {0.0f, D2D1::ColorF(c0.r, c0.g, c0.b, c0.a)},
+            {1.0f, D2D1::ColorF(c1.r, c1.g, c1.b, c1.a)},
+        };
+        ComPtr<ID2D1GradientStopCollection> stopCollection;
+        if (SUCCEEDED(d2d->CreateGradientStopCollection(stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
+                                                        &stopCollection))) {
+            ComPtr<ID2D1LinearGradientBrush> created;
+            const D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES props = D2D1::LinearGradientBrushProperties(
+                D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(1.0f, 1.0f));
+            if (SUCCEEDED(d2d->CreateLinearGradientBrush(props, stopCollection.Get(), &created))) {
+                brush = cache.emplace(key, std::move(created)).first->second.Get();
+            }
+        }
+    }
+    if (!brush) return;
+    if (horizontal) {
+        brush->SetStartPoint(D2D1::Point2F(rect.left, rect.top));
+        brush->SetEndPoint(D2D1::Point2F(rect.right, rect.top));
+    } else {
+        brush->SetStartPoint(D2D1::Point2F(rect.left, rect.top));
+        brush->SetEndPoint(D2D1::Point2F(rect.left, rect.bottom));
+    }
+    const D2D1_RECT_F target = D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom);
+    if (radius > 0.5f) {
+        const float r = std::min(radius, std::min(rect.width(), rect.height()) * 0.5f);
+        d2d->FillRoundedRectangle(D2D1::RoundedRect(target, r, r), brush);
+    } else {
+        d2d->FillRectangle(target, brush);
+    }
+}
+
+} // namespace
+
+void Renderer::fillVerticalGradient(const Rect& rect, const Color& topColor, const Color& bottomColor,
+                                    float radius) {
+    fillGradientImpl(_d2d.Get(), _gradientBrushes, rect, topColor, bottomColor, radius, false);
+}
+
+void Renderer::fillHorizontalGradient(const Rect& rect, const Color& leftColor, const Color& rightColor,
+                                      float radius) {
+    fillGradientImpl(_d2d.Get(), _gradientBrushes, rect, leftColor, rightColor, radius, true);
+}
+
+void Renderer::fillElevationShadow(const Rect& rect, float radius, const Color& shadowColor, float spread,
+                                   float offsetY) {
+    if (!_d2d || shadowColor.a <= 0.001f || spread <= 0.1f) return;
+    struct Layer { float pad; float y; float alphaScale; };
+    const Layer layers[3] = {
+        {spread, offsetY, 0.34f},
+        {spread * 0.55f, offsetY * 0.6f, 0.44f},
+        {spread * 0.22f, offsetY * 0.3f, 0.52f},
+    };
+    for (const auto& layer : layers) {
+        const Rect shadowRect{rect.left - layer.pad, rect.top - layer.pad * 0.65f + layer.y,
+                              rect.right + layer.pad, rect.bottom + layer.pad * 0.85f + layer.y};
+        fillRect(shadowRect, shadowColor.withAlpha(shadowColor.a * layer.alphaScale),
+                 radius > 0.5f ? radius + layer.pad * 0.45f : layer.pad * 0.45f);
+    }
+}
+
+void Renderer::drawPolyline(const std::pair<float, float>* points, std::size_t count, const Color& color,
+                            float thickness) {
+    if (!_d2d || !points || count < 2 || thickness <= 0.0f) return;
+    _brush->SetColor(toD2D(color));
+    for (std::size_t i = 1; i < count; ++i) {
+        _d2d->DrawLine(D2D1::Point2F(points[i - 1].first, points[i - 1].second),
+                       D2D1::Point2F(points[i].first, points[i].second), _brush.Get(), thickness);
+    }
+}
+
+float Renderer::measureTextWidth(std::wstring_view text, float fontSize, bool bold, TextFont font, bool light) {
+    if (text.empty() || !_dwrite) return 0.0f;
+    uint64_t hash = formatKey(fontSize, TextAlign::Left, bold, false, font, light);
+    for (wchar_t ch : text) {
+        hash = (hash * 1099511628211ull) ^ static_cast<uint64_t>(ch);
+    }
+    if (const auto found = _widthCache.find(hash); found != _widthCache.end()) return found->second;
+    IDWriteTextFormat* format = textFormat(fontSize, TextAlign::Left, bold, false, font, light);
+    if (!format) return 0.0f;
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(_dwrite->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format,
+                                         8192.0f, 512.0f, &layout)) || !layout) {
+        return 0.0f;
+    }
+    DWRITE_TEXT_METRICS metrics{};
+    if (FAILED(layout->GetMetrics(&metrics))) return 0.0f;
+    if (_widthCache.size() >= 512) _widthCache.clear();
+    const float measured = metrics.widthIncludingTrailingWhitespace;
+    _widthCache.emplace(hash, measured);
+    return measured;
+}
+
 void Renderer::strokeRect(const Rect& rect, const Color& color, float thickness, float radius) {
     if (!_d2d) return;
     _brush->SetColor(toD2D(color));
@@ -283,6 +410,12 @@ void Renderer::strokeRect(const Rect& rect, const Color& color, float thickness,
     }
 }
 
+void Renderer::drawLine(float x1, float y1, float x2, float y2, const Color& color, float thickness) {
+    if (!_d2d || thickness <= 0.0f) return;
+    _brush->SetColor(toD2D(color));
+    _d2d->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), _brush.Get(), thickness);
+}
+
 void Renderer::pushClip(const Rect& rect) {
     if (!_d2d) return;
     _d2d->PushAxisAlignedClip(D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom),
@@ -291,6 +424,40 @@ void Renderer::pushClip(const Rect& rect) {
 
 void Renderer::popClip() {
     if (_d2d) _d2d->PopAxisAlignedClip();
+}
+
+void Renderer::pushOpacityLayer(const Rect& bounds, float opacity) {
+    if (!_d2d) return;
+    D2D1_LAYER_PARAMETERS1 parameters{};
+    parameters.contentBounds = D2D1::RectF(bounds.left, bounds.top, bounds.right, bounds.bottom);
+    parameters.geometricMask = nullptr;
+    parameters.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+    parameters.maskTransform = D2D1::Matrix3x2F::Identity();
+    parameters.opacity = std::clamp(opacity, 0.0f, 1.0f);
+    parameters.opacityBrush = nullptr;
+    parameters.layerOptions = D2D1_LAYER_OPTIONS1_NONE;
+    _d2d->PushLayer(parameters, nullptr);
+    ++_opacityLayerDepth;
+}
+
+void Renderer::popOpacityLayer() {
+    if (!_d2d || _opacityLayerDepth == 0) return;
+    _d2d->PopLayer();
+    --_opacityLayerDepth;
+}
+
+void Renderer::pushTranslation(float x, float y) {
+    if (!_d2d) return;
+    D2D1_MATRIX_3X2_F current{};
+    _d2d->GetTransform(&current);
+    _transformStack.push_back(current);
+    _d2d->SetTransform(D2D1::Matrix3x2F::Translation(x, y) * current);
+}
+
+void Renderer::popTransform() {
+    if (!_d2d || _transformStack.empty()) return;
+    _d2d->SetTransform(_transformStack.back());
+    _transformStack.pop_back();
 }
 
 ID2D1Bitmap1* Renderer::embeddedBitmap(std::wstring_view resourceName) {
@@ -349,6 +516,71 @@ bool Renderer::drawEmbeddedImage(std::wstring_view resourceName, const Rect& rec
     return true;
 }
 
+bool Renderer::drawEmbeddedSvg(std::wstring_view resourceName, const Rect& rect, const Color& color, float opacity) {
+    if (!_d2d || !_d2dFactory || !_wic || resourceName.empty() || rect.width() <= 0.0f || rect.height() <= 0.0f)
+        return false;
+    const int px = std::clamp(
+        static_cast<int>(std::lround(std::max(rect.width(), rect.height()) * _dpiScale)), 8, 256);
+    std::wstring key(resourceName);
+    key.push_back(L'@');
+    key += std::to_wstring(px);
+
+    ID2D1Bitmap1* mask = nullptr;
+    if (const auto found = _svgBitmaps.find(key); found != _svgBitmaps.end()) {
+        mask = found->second.Get();
+    } else {
+        const std::string_view bytes = ot::core::resources::load(resourceName);
+        if (bytes.empty() || bytes.size() > std::numeric_limits<DWORD>::max()) return false;
+
+        ComPtr<IWICStream> stream;
+        ComPtr<IWICBitmap> wicBitmap;
+        ComPtr<ID2D1RenderTarget> wicTarget;
+        ComPtr<ID2D1DeviceContext5> dc5;
+        const UINT size = static_cast<UINT>(px);
+        const float fpx = static_cast<float>(px);
+        const auto props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        if (FAILED(_wic->CreateStream(&stream)) ||
+            FAILED(stream->InitializeFromMemory(reinterpret_cast<BYTE*>(const_cast<char*>(bytes.data())),
+                                                static_cast<DWORD>(bytes.size()))) ||
+            FAILED(_wic->CreateBitmap(size, size, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &wicBitmap)) ||
+            FAILED(_d2dFactory->CreateWicBitmapRenderTarget(wicBitmap.Get(), props, &wicTarget)) ||
+            FAILED(wicTarget.As(&dc5))) {
+            return false;
+        }
+        ComPtr<ID2D1SvgDocument> svgDoc;
+        if (FAILED(dc5->CreateSvgDocument(stream.Get(), D2D1::SizeF(fpx, fpx), &svgDoc))) return false;
+        ComPtr<ID2D1SvgElement> root;
+        svgDoc->GetRoot(&root);
+        if (root) {
+            root->SetAttributeValue(L"width", fpx);
+            root->SetAttributeValue(L"height", fpx);
+        }
+        dc5->BeginDraw();
+        dc5->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        dc5->DrawSvgDocument(svgDoc.Get());
+        if (FAILED(dc5->EndDraw())) return false;
+
+        ComPtr<ID2D1Bitmap1> created;
+        if (FAILED(_d2d->CreateBitmapFromWicBitmap(wicBitmap.Get(), nullptr, &created))) return false;
+        if (_svgBitmaps.size() > 256) _svgBitmaps.clear();
+        mask = _svgBitmaps.emplace(std::move(key), std::move(created)).first->second.Get();
+    }
+    if (!mask) return false;
+
+    const float side = std::min(rect.width(), rect.height());
+    const float cx = (rect.left + rect.right) * 0.5f;
+    const float cy = (rect.top + rect.bottom) * 0.5f;
+    const D2D1_RECT_F dest = D2D1::RectF(cx - side * 0.5f, cy - side * 0.5f, cx + side * 0.5f, cy + side * 0.5f);
+    _brush->SetColor(toD2D(color.withAlpha(color.a * std::clamp(opacity, 0.0f, 1.0f))));
+    const D2D1_ANTIALIAS_MODE prevAa = _d2d->GetAntialiasMode();
+    _d2d->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    _d2d->FillOpacityMask(mask, _brush.Get(), D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &dest, nullptr);
+    _d2d->SetAntialiasMode(prevAa);
+    return true;
+}
+
 bool Renderer::drawBitmapRect(ID2D1Bitmap1* bitmap, const Rect& dest, const Rect& src, bool contain,
                               float opacity, float radius) {
     if (!_d2d || !bitmap || dest.width() <= 0.0f || dest.height() <= 0.0f) return false;
@@ -386,23 +618,24 @@ bool Renderer::drawBitmapRect(ID2D1Bitmap1* bitmap, const Rect& dest, const Rect
     }
 
     const float alpha = std::clamp(opacity, 0.0f, 1.0f);
-    if (radius > 0.5f && _d2dFactory) {
+    if (radius > 0.5f) {
         const float r = std::min(radius, std::min(target.right - target.left, target.bottom - target.top) * 0.5f);
-        ComPtr<ID2D1RoundedRectangleGeometry> geo;
-        const D2D1_ROUNDED_RECT rr{target, r, r};
-        if (SUCCEEDED(_d2dFactory->CreateRoundedRectangleGeometry(&rr, &geo))) {
-            ComPtr<ID2D1BitmapBrush1> brush;
+        if (!_bitmapBrush) {
             const D2D1_BITMAP_BRUSH_PROPERTIES1 props = D2D1::BitmapBrushProperties1(
                 D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_LINEAR);
+            const D2D1_BRUSH_PROPERTIES bp = D2D1::BrushProperties(1.0f, D2D1::Matrix3x2F::Identity());
+            _d2d->CreateBitmapBrush(bitmap, &props, &bp, &_bitmapBrush);
+        }
+        if (_bitmapBrush) {
             const float sx = (target.right - target.left) / std::max(1.0f, source.right - source.left);
             const float sy = (target.bottom - target.top) / std::max(1.0f, source.bottom - source.top);
-            const D2D1_BRUSH_PROPERTIES bp = D2D1::BrushProperties(
-                alpha, D2D1::Matrix3x2F::Translation(-source.left, -source.top) * D2D1::Matrix3x2F::Scale(sx, sy) *
-                           D2D1::Matrix3x2F::Translation(target.left, target.top));
-            if (SUCCEEDED(_d2d->CreateBitmapBrush(bitmap, &props, &bp, &brush))) {
-                _d2d->FillGeometry(geo.Get(), brush.Get());
-                return true;
-            }
+            _bitmapBrush->SetBitmap(bitmap);
+            _bitmapBrush->SetOpacity(alpha);
+            _bitmapBrush->SetTransform(D2D1::Matrix3x2F::Translation(-source.left, -source.top) *
+                                       D2D1::Matrix3x2F::Scale(sx, sy) *
+                                       D2D1::Matrix3x2F::Translation(target.left, target.top));
+            _d2d->FillRoundedRectangle(D2D1::RoundedRect(target, r, r), _bitmapBrush.Get());
+            return true;
         }
     }
     _d2d->DrawBitmap(bitmap, target, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
@@ -428,7 +661,12 @@ bool Renderer::drawCoverPixels(std::wstring_view cacheKey, const uint8_t* pbgra,
     if (const auto found = _fileBitmaps.find(key); found != _fileBitmaps.end()) {
         bmp = found->second.Get();
     } else {
-        if (_fileBitmaps.size() > 160) _fileBitmaps.clear();
+        if (_fileBitmaps.size() > 512) {
+            const auto victims = _fileBitmaps.size() - 384;
+            for (std::size_t n = 0; n < victims && !_fileBitmaps.empty(); ++n) {
+                _fileBitmaps.erase(_fileBitmaps.begin());
+            }
+        }
         const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
             D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
         ComPtr<ID2D1Bitmap1> created;
@@ -454,18 +692,22 @@ bool Renderer::drawEmbeddedTiledImage(std::wstring_view resourceName, const Rect
     if (!_d2d || rect.width() <= 0.0f || rect.height() <= 0.0f) return false;
     ID2D1Bitmap1* bitmap = embeddedBitmap(resourceName);
     if (!bitmap) return false;
-    const D2D1_SIZE_F tileSize = bitmap->GetSize();
-    if (tileSize.width <= 0.0f || tileSize.height <= 0.0f) return false;
-
-    const float alpha = std::clamp(opacity, 0.0f, 1.0f);
-    pushClip(rect);
-    for (float top = rect.top; top < rect.bottom; top += tileSize.height) {
-        for (float left = rect.left; left < rect.right; left += tileSize.width) {
-            _d2d->DrawBitmap(bitmap, D2D1::RectF(left, top, left + tileSize.width, top + tileSize.height),
-                             alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+    const std::wstring key(resourceName);
+    ID2D1BitmapBrush1* brush = nullptr;
+    if (const auto found = _tiledBrushes.find(key); found != _tiledBrushes.end()) {
+        brush = found->second.Get();
+    } else {
+        const D2D1_BITMAP_BRUSH_PROPERTIES1 props = D2D1::BitmapBrushProperties1(
+            D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP, D2D1_INTERPOLATION_MODE_LINEAR);
+        const D2D1_BRUSH_PROPERTIES bp = D2D1::BrushProperties(1.0f, D2D1::Matrix3x2F::Identity());
+        ComPtr<ID2D1BitmapBrush1> created;
+        if (SUCCEEDED(_d2d->CreateBitmapBrush(bitmap, &props, &bp, &created))) {
+            brush = _tiledBrushes.emplace(key, std::move(created)).first->second.Get();
         }
     }
-    popClip();
+    if (!brush) return false;
+    brush->SetOpacity(std::clamp(opacity, 0.0f, 1.0f));
+    _d2d->FillRectangle(D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom), brush);
     return true;
 }
 
@@ -481,8 +723,9 @@ void Renderer::strokeCircle(float cx, float cy, float radius, const Color& color
     _d2d->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius), _brush.Get(), thickness);
 }
 
-IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font) {
-    const uint64_t key = formatKey(fontSize, align, bold, wrap, font);
+IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, bool bold, bool wrap, TextFont font,
+                                        bool light) {
+    const uint64_t key = formatKey(fontSize, align, bold, wrap, font, light);
     if (const auto found = _formats.find(key); found != _formats.end()) return found->second.Get();
 
     ComPtr<IDWriteTextFormat> format;
@@ -497,7 +740,8 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, bool bo
         family = L"Consolas";
     }
     if (FAILED(_dwrite->CreateTextFormat(family, fonts.collection(),
-                                         bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+                                         light ? DWRITE_FONT_WEIGHT_LIGHT
+                                               : bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
                                          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"en-us",
                                          &format))) {
         return nullptr;
@@ -513,9 +757,9 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, bool bo
 }
 
 void Renderer::drawText(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
-                        TextAlign align, bool bold, bool wrap, TextFont font) {
+                        TextAlign align, bool bold, bool wrap, TextFont font, bool light) {
     if (!_d2d || text.empty()) return;
-    IDWriteTextFormat* format = textFormat(fontSize, align, bold, wrap, font);
+    IDWriteTextFormat* format = textFormat(fontSize, align, bold, wrap, font, light);
     if (!format) return;
     _brush->SetColor(toD2D(color));
     _d2d->DrawTextW(text.data(), static_cast<UINT32>(text.size()), format,
@@ -595,8 +839,8 @@ bool Renderer::drawHighlightedText(std::wstring_view text, const Rect& rect, flo
         return false;
 
     const UINT32 total = static_cast<UINT32>(text.size());
-    ComPtr<ID2D1SolidColorBrush> hiBrush;
-    _d2d->CreateSolidColorBrush(toD2D(highlightColor), &hiBrush);
+    if (!_highlightBrush) _d2d->CreateSolidColorBrush(toD2D(highlightColor), &_highlightBrush);
+    if (_highlightBrush) _highlightBrush->SetColor(toD2D(highlightColor));
     for (const auto& [start, end] : ranges) {
         if (start >= end || start >= total) continue;
         const UINT32 len = (std::min)(end, total) - start;
@@ -613,7 +857,7 @@ bool Renderer::drawHighlightedText(std::wstring_view text, const Rect& rect, flo
                 }
             }
         }
-        if (hiBrush) layout->SetDrawingEffect(hiBrush.Get(), DWRITE_TEXT_RANGE{start, len});
+        if (_highlightBrush) layout->SetDrawingEffect(_highlightBrush.Get(), DWRITE_TEXT_RANGE{start, len});
     }
     if (_brush) {
         _brush->SetColor(toD2D(baseColor));

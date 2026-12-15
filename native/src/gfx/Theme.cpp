@@ -70,13 +70,83 @@ std::string_view presetDocument(std::string_view preset, bool lightTheme) {
     return ot::core::resources::load(resource);
 }
 
+Color blendColors(Color a, Color b, float t) {
+    const float k = std::clamp(t, 0.0f, 1.0f);
+    return {a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k, a.a + (b.a - a.a) * k};
+}
+
+void seedThemeDefaults(Theme& theme, bool lightTheme) {
+    theme = Theme{};
+    theme.light = lightTheme;
+    theme.name = lightTheme ? "light" : "dark";
+    if (!lightTheme) return;
+
+    theme.bgBase = {0.933f, 0.941f, 0.961f, 1.0f};
+    theme.bgRaised = {0.973f, 0.976f, 0.988f, 1.0f};
+    theme.bgOverlay = {0.988f, 0.992f, 1.0f, 1.0f};
+    theme.bgSunken = {0.890f, 0.902f, 0.929f, 1.0f};
+    theme.bgElevated = {1.0f, 1.0f, 1.0f, 1.0f};
+
+    theme.fgPrimary = {0.067f, 0.075f, 0.094f, 1.0f};
+    theme.fgSecondary = {0.275f, 0.298f, 0.345f, 1.0f};
+    theme.fgTertiary = {0.380f, 0.404f, 0.459f, 1.0f};
+    theme.fgDisabled = {0.553f, 0.580f, 0.635f, 1.0f};
+    theme.fgInverse = {0.969f, 0.976f, 0.992f, 1.0f};
+
+    theme.skeletonBase = {0.078f, 0.067f, 0.055f, 0.06f};
+    theme.skeletonShine = {0.078f, 0.067f, 0.055f, 0.12f};
+
+    theme.hairlineSubtle = {0.067f, 0.075f, 0.094f, 0.07f};
+    theme.hairlineDefault = {0.067f, 0.075f, 0.094f, 0.12f};
+    theme.hairlineStrong = {0.067f, 0.075f, 0.094f, 0.18f};
+    theme.hairlineControl = {0.067f, 0.075f, 0.094f, 0.25f};
+
+    theme.overlayHover = {0.067f, 0.075f, 0.094f, 0.05f};
+    theme.overlayPressed = {0.067f, 0.075f, 0.094f, 0.09f};
+    theme.overlaySelected = {0.067f, 0.075f, 0.094f, 0.07f};
+    theme.scrim = {0.067f, 0.075f, 0.094f, 0.34f};
+    theme.scrimHeavy = {0.067f, 0.075f, 0.094f, 0.62f};
+
+    theme.accent = {0.149f, 0.286f, 0.522f, 1.0f};
+    theme.accentHover = {0.114f, 0.224f, 0.420f, 1.0f};
+    theme.accentPressed = {0.086f, 0.173f, 0.333f, 1.0f};
+    theme.accentMuted = {0.320f, 0.400f, 0.540f, 1.0f};
+    theme.accentSubtle = {0.149f, 0.286f, 0.522f, 0.12f};
+    theme.headerWash = {0.149f, 0.286f, 0.522f, 0.08f};
+    theme.onAccent = {0.973f, 0.980f, 0.996f, 1.0f};
+
+    theme.surfaceTopHighlight = {1.0f, 1.0f, 1.0f, 0.82f};
+    theme.surfaceShadow = {0.067f, 0.082f, 0.125f, 0.09f};
+    theme.focusRing = {0.149f, 0.286f, 0.522f, 0.90f};
+
+    theme.statusError = {0.784f, 0.196f, 0.122f, 1.0f};
+    theme.statusWarning = {0.710f, 0.451f, 0.039f, 1.0f};
+    theme.statusSuccess = {0.118f, 0.541f, 0.333f, 1.0f};
+    theme.statusInfo = {0.039f, 0.478f, 0.651f, 1.0f};
+}
+
+void ensureReadableTextOn(Color surface, Color targetTargetFg, Color& color, double minContrast) {
+    if (Theme::contrastRatio(surface, color) >= minContrast) return;
+    for (int step = 1; step <= 20; ++step) {
+        const Color candidate = blendColors(color, targetTargetFg, static_cast<float>(step) * 0.05f);
+        if (Theme::contrastRatio(surface, candidate) >= minContrast) {
+            color = candidate;
+            return;
+        }
+    }
+}
+
 Theme themeFromText(std::string_view text, bool lightTheme, std::string_view fixedAccent, std::string_view name) {
     Theme theme;
-    theme.light = lightTheme;
-    theme.name = name.empty() ? (lightTheme ? "light" : "dark") : std::string(name);
+    seedThemeDefaults(theme, lightTheme);
+    if (!name.empty()) theme.name = std::string(name);
 
     bool hasAccent = false;
     bool hasAccentHover = false;
+    bool hasAccentPressed = false;
+    bool hasAccentMuted = false;
+    bool hasAccentSubtle = false;
+    bool hasHeaderWash = false;
     bool hasOnAccent = false;
     if (!text.empty()) {
         const json document = json::parse(text.begin(), text.end(), nullptr, false);
@@ -95,13 +165,30 @@ Theme themeFromText(std::string_view text, bool lightTheme, std::string_view fix
             readColor(document, "fg", "primary", theme.fgPrimary);
             readColor(document, "fg", "secondary", theme.fgSecondary);
             readColor(document, "fg", "tertiary", theme.fgTertiary);
+            readColor(document, "fg", "disabled", theme.fgDisabled);
+            readColor(document, "fg", "inverse", theme.fgInverse);
             readColor(document, "skeleton", "base", theme.skeletonBase);
             readColor(document, "skeleton", "shine", theme.skeletonShine);
             readColor(document, "hairline", "subtle", theme.hairlineSubtle);
             readColor(document, "hairline", "default", theme.hairlineDefault);
+            readColor(document, "hairline", "strong", theme.hairlineStrong);
+            readColor(document, "hairline", "control", theme.hairlineControl);
+            readColor(document, "overlay", "hover", theme.overlayHover);
+            readColor(document, "overlay", "pressed", theme.overlayPressed);
+            readColor(document, "overlay", "selected", theme.overlaySelected);
+            readColor(document, "overlay", "scrim", theme.scrim);
+            readColor(document, "overlay", "scrimHeavy", theme.scrimHeavy);
             hasAccent = readColor(document, "accent", "base", theme.accent);
             hasAccentHover = readColor(document, "accent", "hover", theme.accentHover);
+            hasAccentPressed = readColor(document, "accent", "pressed", theme.accentPressed);
+            hasAccentMuted = readColor(document, "accent", "muted", theme.accentMuted);
+            hasAccentSubtle = readColor(document, "accent", "tint12", theme.accentSubtle);
+            hasHeaderWash = readColor(document, "accent", "headerWash", theme.headerWash);
             hasOnAccent = readColor(document, "accent", "onAccent", theme.onAccent);
+            readColor(document, "status", "error", theme.statusError);
+            readColor(document, "status", "warning", theme.statusWarning);
+            readColor(document, "status", "success", theme.statusSuccess);
+            readColor(document, "status", "info", theme.statusInfo);
         }
     }
 
@@ -115,11 +202,30 @@ Theme themeFromText(std::string_view text, bool lightTheme, std::string_view fix
     }
 
     if (derived || !hasAccentHover) {
-        theme.accentHover = {std::min(1.0f, theme.accent.r * 1.08f + 0.02f), std::min(1.0f, theme.accent.g * 1.08f + 0.02f),
-                             std::min(1.0f, theme.accent.b * 1.08f + 0.02f), 1.0f};
+        if (lightTheme) {
+            theme.accentHover = {std::max(0.0f, theme.accent.r * 0.85f), std::max(0.0f, theme.accent.g * 0.85f),
+                                 std::max(0.0f, theme.accent.b * 0.85f), 1.0f};
+        } else {
+            theme.accentHover = {std::min(1.0f, theme.accent.r * 1.08f + 0.02f),
+                                 std::min(1.0f, theme.accent.g * 1.08f + 0.02f),
+                                 std::min(1.0f, theme.accent.b * 1.08f + 0.02f), 1.0f};
+        }
     }
+    if (derived || !hasAccentPressed)
+        theme.accentPressed = blendColors(theme.accent, theme.bgBase, 0.22f);
+    if (derived || !hasAccentMuted)
+        theme.accentMuted = blendColors(theme.accent, theme.fgSecondary, 0.45f);
+    if (derived || !hasAccentSubtle)
+        theme.accentSubtle = theme.accent.withAlpha(lightTheme ? 0.12f : 0.15f);
+    if (derived || !hasHeaderWash)
+        theme.headerWash = theme.accent.withAlpha(lightTheme ? 0.07f : 0.09f);
     if (derived || !hasOnAccent || Theme::contrastRatio(theme.accent, theme.onAccent) < 4.5)
         theme.onAccent = bestContrastText(theme.accent);
+
+    theme.focusRing = theme.accent.withAlpha(0.92f);
+    ensureReadableTextOn(theme.bgRaised, theme.fgPrimary, theme.fgTertiary, 4.5);
+    ensureReadableTextOn(theme.bgBase, theme.fgPrimary, theme.fgTertiary, 4.5);
+    ensureReadableTextOn(theme.bgRaised, theme.fgPrimary, theme.fgSecondary, 6.0);
     return theme;
 }
 

@@ -198,6 +198,17 @@ void diskPut(const std::string& key, const std::string& body) {
     if (ec) {
         core::Log::warn("mb", "cache write failed: " + ec.message());
         fs::remove(tmp, ec);
+        return;
+    }
+    std::vector<std::pair<fs::file_time_type, fs::path>> cachedFiles;
+    for (const auto& entry : fs::directory_iterator(finalPath.parent_path(), ec)) {
+        if (!entry.is_regular_file(ec) || entry.path().extension() != L".json") continue;
+        cachedFiles.emplace_back(entry.last_write_time(ec), entry.path());
+    }
+    if (cachedFiles.size() > 512) {
+        std::sort(cachedFiles.begin(), cachedFiles.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (std::size_t idx = 0; idx + 512 < cachedFiles.size(); ++idx) fs::remove(cachedFiles[idx].second, ec);
     }
 }
 

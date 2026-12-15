@@ -61,8 +61,12 @@ std::optional<PlaylistDocument> fetchHttpPlaylist(std::string_view url, std::str
 RadioPlayback::~RadioPlayback() { stop(); }
 
 bool RadioPlayback::start(AudioEngine& engine, std::string stationUrl, IcyDemuxer::TitleCallback onTitle,
-                          std::string* error) {
+                          std::string* error, const std::atomic<bool>* cancel) {
     if (isStationPlaylistUrl(stationUrl)) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+            if (error) *error = "radio playback cancelled";
+            return false;
+        }
         std::string resolveError;
         const auto target = resolveStationPlaylist(stationUrl, &fetchHttpPlaylist, &resolveError);
         if (!target) {
@@ -71,7 +75,7 @@ bool RadioPlayback::start(AudioEngine& engine, std::string stationUrl, IcyDemuxe
         }
         stationUrl = target->url;
         if (target->hls)
-            return startHls(engine, std::move(stationUrl), &fetchHttpBytes, std::move(onTitle), error);
+            return startHls(engine, std::move(stationUrl), &fetchHttpBytes, std::move(onTitle), error, cancel);
     }
     std::string scheme = stationUrl.substr(0, stationUrl.find(':'));
     std::transform(scheme.begin(), scheme.end(), scheme.begin(), [](unsigned char c) {
@@ -100,7 +104,7 @@ bool RadioPlayback::start(AudioEngine& engine, std::string stationUrl, IcyDemuxe
                 &networkError);
             return completed || stop.load(std::memory_order_relaxed);
         };
-        return startWithFeed(engine, sourceUrl, std::move(onTitle), std::move(feed), error);
+        return startWithFeed(engine, sourceUrl, std::move(onTitle), std::move(feed), error, cancel);
     }
     if (scheme != "http") {
         if (error) *error = "raw Shoutcast playback currently requires HTTP";
@@ -126,11 +130,12 @@ bool RadioPlayback::start(AudioEngine& engine, std::string stationUrl, IcyDemuxe
             },
             &networkError);
     };
-    return startWithFeed(engine, sourceUrl, std::move(onTitle), std::move(feed), error);
+    return startWithFeed(engine, sourceUrl, std::move(onTitle), std::move(feed), error, cancel);
 }
 
 bool RadioPlayback::startHls(AudioEngine& engine, std::string playlistUrl, HlsSession::FetchBytes fetch,
-                             IcyDemuxer::TitleCallback onTitle, std::string* error) {
+                             IcyDemuxer::TitleCallback onTitle, std::string* error,
+                             const std::atomic<bool>* cancel) {
     if (!fetch) {
         if (error) *error = "HLS playback requires a fetch callback";
         return false;
@@ -186,11 +191,11 @@ bool RadioPlayback::startHls(AudioEngine& engine, std::string playlistUrl, HlsSe
         }
         return true;
     };
-    return startWithFeed(engine, sourceUrl, std::move(onTitle), std::move(feed), error);
+    return startWithFeed(engine, sourceUrl, std::move(onTitle), std::move(feed), error, cancel);
 }
 
 bool RadioPlayback::startWithFeed(AudioEngine& engine, std::string stationUrl, IcyDemuxer::TitleCallback onTitle,
-                                  FeedSource feed, std::string* error) {
+                                  FeedSource feed, std::string* error, const std::atomic<bool>* cancel) {
     std::string reason;
     if (!validateStationUrl(stationUrl, &reason)) {
         if (error) *error = "station URL blocked: " + reason;
@@ -217,7 +222,25 @@ bool RadioPlayback::startWithFeed(AudioEngine& engine, std::string stationUrl, I
         _active.store(false, std::memory_order_relaxed);
     });
 
-    const std::vector<uint8_t> prefix = stream->peek(512, std::chrono::seconds(10));
+    const auto wasCancelled = [cancel] { return cancel && cancel->load(std::memory_order_relaxed); };
+    const auto prefixDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    std::vector<uint8_t> prefix;
+    while (prefix.size() < 512 && !stream->finished() && std::chrono::steady_clock::now() < prefixDeadline) {
+        if (wasCancelled()) break;
+        prefix = stream->peek(512, std::chrono::milliseconds(50));
+    }
+    if (wasCancelled()) {
+        _stop.store(true, std::memory_order_relaxed);
+        stream->finish();
+        if (_networkThread.joinable()) _networkThread.join();
+        {
+            std::lock_guard lock(_mutex);
+            _stream.reset();
+            _engine = nullptr;
+        }
+        if (error) *error = "radio playback cancelled";
+        return false;
+    }
     const LiveAudioFormat format = detectAudioFormat(prefix);
     std::string decodeError;
     bool opened = false;
@@ -228,6 +251,19 @@ bool RadioPlayback::startWithFeed(AudioEngine& engine, std::string stationUrl, I
     case LiveAudioFormat::Mp3: opened = engine.openLiveMediaFoundation(stream, &decodeError); break;
     case LiveAudioFormat::AacAdts: opened = engine.openLiveAdtsAac(stream, &decodeError); break;
     case LiveAudioFormat::Unknown: break;
+    }
+    if (wasCancelled()) {
+        _stop.store(true, std::memory_order_relaxed);
+        stream->finish();
+        if (opened) engine.close();
+        if (_networkThread.joinable()) _networkThread.join();
+        {
+            std::lock_guard lock(_mutex);
+            _stream.reset();
+            _engine = nullptr;
+        }
+        if (error) *error = "radio playback cancelled";
+        return false;
     }
     if (!opened) {
         if (decodeError.empty()) {

@@ -13,6 +13,8 @@ namespace ot::gfx {
 struct WindowOptions {
     int dragRegionHeight = 34;
     int dragRegionWidth = -1;
+    int captionControlsWidth = 0;
+    std::function<bool(float xDip, float yDip)> isNonCaptionHit;
     bool resizable = true;
     bool postQuitOnDestroy = true;
     bool closeOnEscape = true;

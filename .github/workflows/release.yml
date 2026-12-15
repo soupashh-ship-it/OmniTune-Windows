@@ -49,6 +49,10 @@ jobs:
 
       - name: Package native portable ZIP and setup executable
         shell: pwsh
+        env:
+          OT_EVENT_NAME: ${{ github.event_name }}
+          OT_INPUT_TAG: ${{ inputs.tag }}
+          OT_REF_NAME: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
           $cmake = Get-Content native\CMakeLists.txt -Raw
@@ -56,7 +60,7 @@ jobs:
             throw 'Could not read the native OmniTune version from native/CMakeLists.txt.'
           }
           $nativeVersion = $Matches[1]
-          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          $tag = if ($env:OT_EVENT_NAME -eq 'workflow_dispatch') { $env:OT_INPUT_TAG } else { $env:OT_REF_NAME }
           $tagVersion = $tag.TrimStart('v', 'V')
           if ($tagVersion -ne $nativeVersion) { throw "Release tag $tag does not match native version $nativeVersion." }
 
@@ -67,9 +71,12 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          OT_EVENT_NAME: ${{ github.event_name }}
+          OT_INPUT_TAG: ${{ inputs.tag }}
+          OT_REF_NAME: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          $tag = if ($env:OT_EVENT_NAME -eq 'workflow_dispatch') { $env:OT_INPUT_TAG } else { $env:OT_REF_NAME }
           $ver = $tag.TrimStart('v', 'V')
           $notes = 'dist\RELEASE_NOTES.md'
           if (-not (Test-Path $notes)) { throw "Generated release notes missing: $notes" }

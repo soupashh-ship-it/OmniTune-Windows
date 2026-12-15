@@ -1,14 +1,17 @@
 #include "audio/AudioEngine.h"
 
 #include "audio/AutoMix.h"
+#include "audio/HttpMediaBuffer.h"
 #include "audio/LiveAacDecoder.h"
 #include "audio/LiveRadioStream.h"
 #include "audio/Mp4Audio.h"      // MP4 / M4A / AAC through Media Foundation
 #include "audio/OggDecode.h"      // looksLikeOgg: local .ogg files take the opusfile / vorbisfile path
+#include "audio/StreamDecoder.h"
 #include "audio/Tempo.h"
 #include "audio/WasapiMath.h"   // cubicVolume: the slider curve is shared with the device path
 #include "audio/WebmOpus.h"
 
+#include <mferror.h>
 #include <opus.h>
 #include <opusfile.h>
 #include <vorbis/vorbisfile.h>
@@ -41,11 +44,16 @@ size_t readRadioVorbis(void* destination, size_t size, size_t count, void* strea
 }
 
 struct AudioEngine::Slot {
-    enum class Container { Webm, OggOpus, OggVorbis, Mp4, LiveAac } container = Container::Webm;
+    enum class Container { Webm, OggOpus, OggVorbis, Mp4, LiveAac, BufferedStream } container = Container::Webm;
     std::filesystem::path file;
     WebmOpusReader reader;
     std::unique_ptr<Mp4AudioSource> mp4;
     std::unique_ptr<radio::LiveAacStream> liveAac;
+    std::shared_ptr<HttpMediaBuffer> buffered;
+    std::unique_ptr<StreamDecoder> streamDecoder;
+    std::atomic<bool> failed{false};
+    EngineErrorKind errorKind = EngineErrorKind::None;
+    std::string errorMessage;
     OggOpusFile* oggOpus = nullptr;
     std::shared_ptr<radio::RadioByteStream> radioBytes;
     OggVorbis_File* vorbis = nullptr;
@@ -92,6 +100,7 @@ struct AudioEngine::Slot {
     int64_t stretchInputFrames = 0;
 
     std::unique_ptr<SilenceTrimmer> trimmer;
+    std::atomic<bool> speechReset{false};
     VoiceBoost voice;
     SpeechDsp speechApplied{};
     std::atomic<uint64_t> dropped{0};
@@ -193,8 +202,10 @@ std::shared_ptr<AudioEngine::Slot> AudioEngine::openSlot(const std::filesystem::
 
 void AudioEngine::close() {
     const SlotSet current = slots();
-    for (const auto& slot : {current.main, current.fade, current.preview})
+    for (const auto& slot : {current.main, current.fade, current.preview}) {
         if (slot && slot->radioBytes) slot->radioBytes->finish();
+        if (slot && slot->buffered) slot->buffered->cancel();
+    }
     _stop.store(true);
     _playing.store(false);
     _cv.notify_all();
@@ -207,6 +218,83 @@ void AudioEngine::close() {
     _previewActive.store(false);
     _durationMs.store(-1);
     _stop.store(false);
+}
+
+bool AudioEngine::openStream(std::shared_ptr<HttpMediaBuffer> buffer, const std::string& mimeType,
+                             EngineErrorKind* errorKind, std::string* error, uint32_t outputRate) {
+    if (errorKind) *errorKind = EngineErrorKind::None;
+    if (!buffer) {
+        if (errorKind) *errorKind = EngineErrorKind::Other;
+        if (error) *error = "stream buffer is missing";
+        return false;
+    }
+    if (buffer->waitForLength() < 0) {
+        if (buffer->cancelled()) {
+            if (error) *error = "cancelled";
+            return false;
+        }
+        if (errorKind) *errorKind = EngineErrorKind::Network;
+        if (error) *error = buffer->errorMessage().empty() ? "stream download failed" : buffer->errorMessage();
+        return false;
+    }
+
+    auto decoder = std::make_unique<StreamDecoder>();
+    StreamRatePolicy rates;
+    rates.fixed = outputRate;
+    bool unsupported = false;
+    HRESULT hr = decoder->open(buffer, mimeType, unsupported, rates);
+    if (FAILED(hr)) {
+        if (buffer->cancelled()) {
+            if (error) *error = "cancelled";
+            return false;
+        }
+        EngineErrorKind kind = EngineErrorKind::Other;
+        if (buffer->failed() || hr == MF_E_NET_READ) kind = EngineErrorKind::Network;
+        else if (unsupported) kind = EngineErrorKind::UnsupportedFormat;
+        if (errorKind) *errorKind = kind;
+        if (error) {
+            *error = !buffer->errorMessage().empty()
+                         ? buffer->errorMessage()
+                         : (unsupported ? "unsupported audio stream codec" : "failed to open audio stream");
+        }
+        return false;
+    }
+
+    auto slot = std::make_shared<Slot>();
+    slot->container = Slot::Container::BufferedStream;
+    slot->buffered = std::move(buffer);
+    slot->streamDecoder = std::move(decoder);
+    slot->channels = slot->streamDecoder->channels() > 0 ? slot->streamDecoder->channels() : 2;
+    slot->rate = slot->streamDecoder->sampleRate() > 0 ? slot->streamDecoder->sampleRate() : 48000;
+    const int64_t hns = slot->streamDecoder->durationHns();
+    slot->durationMs = hns > 0 ? (hns / 10'000) : -1;
+    slot->ring.configure(kRingFrames, slot->channels);
+    slot->pcm.reserve(8192 * slot->channels);
+
+    _sampleRate = slot->rate;
+    _channels = slot->channels;
+    _spectrum.setSampleRate(_sampleRate);
+    {
+        std::lock_guard lock(_slotMutex);
+        _main = slot;
+        _fade.reset();
+    }
+    _durationMs.store(slot->durationMs);
+    _crossfading.store(false);
+    _previewActive.store(false);
+    if (!_thread.joinable()) {
+        _stop.store(false);
+        _thread = std::thread([this] { worker(); });
+    }
+    {
+        std::lock_guard lock(_dspMutex);
+        _eqDirty = true;
+        _peqDirty = true;
+    }
+    slot->playing.store(_playing.load());
+    _cv.notify_all();
+    if (error) error->clear();
+    return true;
 }
 
 bool AudioEngine::open(const std::filesystem::path& webmOpus, std::string* error) {
@@ -612,10 +700,9 @@ void AudioEngine::seekMs(int64_t ms) {
         _previewActive.store(false);
     }
     if (!main) return;
-    main->trimmer.reset();
-    main->speechApplied = SpeechDsp{};
-    main->pulledFrames = 0;
+    main->speechReset.store(true, std::memory_order_release);
     main->seekRequest.store(std::max<int64_t>(0, ms));
+    if (main->buffered && main->buffered->hasWaiters()) main->buffered->interruptWaiters();
     _cv.notify_all();
 }
 
@@ -698,6 +785,18 @@ bool AudioEngine::restartAt(Slot& slot, int64_t ms) {
         landed = targetFrames;
     } else if (slot.container == Slot::Container::LiveAac) {
         return false;
+    } else if (slot.container == Slot::Container::BufferedStream) {
+        if (!slot.streamDecoder) return false;
+        const HRESULT hr = slot.streamDecoder->seek(std::max<int64_t>(0, ms) * 10'000);
+        if (FAILED(hr)) {
+            if (slot.buffered && slot.buffered->failed()) {
+                slot.errorKind = EngineErrorKind::Network;
+                slot.errorMessage = slot.buffered->errorMessage();
+                slot.failed.store(true);
+            }
+            return false;
+        }
+        landed = targetFrames;
     } else {
         if (!slot.reader.open(slot.file, nullptr)) return false;
         std::vector<uint8_t> packet;
@@ -773,6 +872,38 @@ bool AudioEngine::decodeOnePacket(Slot& slot) {
             return false;
         }
         produced = frames;
+    } else if (slot.container == Slot::Container::BufferedStream) {
+        if (!slot.streamDecoder || slot.failed.load()) return false;
+        slot.pcm.clear();
+        int64_t timestampHns = -1;
+        bool formatChanged = false;
+        HRESULT hr = S_OK;
+        const auto status = slot.streamDecoder->read(slot.pcm, timestampHns, formatChanged, hr);
+        if (status == StreamDecoder::Status::Error) {
+            if (hr == E_ABORT) {
+                if (slot.buffered && slot.buffered->cancelled()) return false;
+                return true;
+            }
+            if (slot.buffered && (slot.buffered->failed() || hr == MF_E_NET_READ)) {
+                slot.errorKind = EngineErrorKind::Network;
+                slot.errorMessage =
+                    slot.buffered->errorMessage().empty() ? "stream read failed" : slot.buffered->errorMessage();
+            } else {
+                slot.errorKind = EngineErrorKind::Other;
+                slot.errorMessage = "stream decode failed";
+            }
+            slot.failed.store(true);
+            return false;
+        }
+        produced = slot.channels > 0 ? (slot.pcm.size() / slot.channels) : 0;
+        decoded = slot.pcm.data();
+        if (status == StreamDecoder::Status::EndOfStream) {
+            if (produced == 0) {
+                slot.eof.store(true);
+                return false;
+            }
+            // Deliver trailing samples now; next read/loop marks eof cleanly.
+        }
     } else {
         if (!slot.reader.nextPacket(slot.packet, slot.timestampMs)) {
             slot.eof.store(true);
@@ -818,7 +949,8 @@ void AudioEngine::worker() {
                 if (restartAt(*slot, requested)) slot->seeks.fetch_add(1);
             }
             int guard = 0;
-            while (guard++ < 64 && slot->ring.availableFrames() < kRingFrames / 2 && !slot->eof.load()) {
+            while (guard++ < 64 && slot->ring.availableFrames() < kRingFrames / 2 && !slot->eof.load() &&
+                   !slot->failed.load()) {
                 didWork = true;
                 if (!decodeOnePacket(*slot)) break;
             }
@@ -886,6 +1018,12 @@ size_t AudioEngine::readSlot(Slot& slot, float* out, size_t frames, bool allowSp
             }
         }
         return got;
+    }
+
+    if (slot.speechReset.exchange(false, std::memory_order_acq_rel)) {
+        slot.trimmer.reset();
+        slot.speechApplied = SpeechDsp{};
+        slot.pulledFrames = 0;
     }
 
     if (!allowSpeech || !speech.any()) {
@@ -1098,9 +1236,26 @@ EngineStats AudioEngine::stats() const {
         stats.speechFramesDropped += slot->dropped.load(std::memory_order_relaxed);
     }
     stats.eof = set.main ? set.main->eof.load() : true;
+    stats.ringEmpty = set.main
+                          ? (set.main->ring.availableFrames() == 0 && set.main->carryOffset >= set.main->carry.size())
+                          : true;
+    stats.failed = set.main ? set.main->failed.load() : false;
+    stats.errorKind = set.main ? set.main->errorKind : EngineErrorKind::None;
     stats.crossfading = _crossfading.load();
     stats.previewActive = _previewActive.load();
     return stats;
+}
+
+std::string AudioEngine::streamError() const {
+    const SlotSet set = slots();
+    if (set.main && set.main->failed.load() && !set.main->errorMessage.empty()) return set.main->errorMessage;
+    return _error;
+}
+
+EngineErrorKind AudioEngine::lastErrorKind() const {
+    const SlotSet set = slots();
+    if (set.main && set.main->failed.load()) return set.main->errorKind;
+    return EngineErrorKind::None;
 }
 
 } // namespace ot::audio

@@ -15,6 +15,8 @@
 
 #include "../Utils/StringUtils.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <memory>
 #include <string>
 #include <vector>
@@ -110,94 +112,169 @@ public:
     }
 
 private:
+    static bool hasControlChars(const std::string& s) {
+        for (unsigned char c : s) {
+            if (c == '\r' || c == '\n' || c == '\0')
+                return true;
+        }
+        return false;
+    }
+
+    static bool isRedirectStatus(DWORD status) {
+        return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    }
+
+    static std::string originKey(bool secure, const std::wstring& host, INTERNET_PORT port) {
+        std::string out = secure ? "https://" : "http://";
+        std::string h = toUtf8(host.data(), host.size());
+        for (char& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        out += h + ":" + std::to_string(port);
+        return out;
+    }
+
     HttpResponse perform(const HttpRequest& request, const CancellationToken& cancellationToken) {
         cancellationToken.throwIfCancellationRequested();
 
-        const std::wstring wideUrl = toWide(request.url);
-        URL_COMPONENTS parts{};
-        parts.dwStructSize = sizeof parts;
-        parts.dwHostNameLength = static_cast<DWORD>(-1);
-        parts.dwUrlPathLength = static_cast<DWORD>(-1);
-        parts.dwExtraInfoLength = static_cast<DWORD>(-1);
-        parts.dwSchemeLength = static_cast<DWORD>(-1);
-        if (!WinHttpCrackUrl(wideUrl.c_str(), 0, 0, &parts))
-            throwLastError("invalid URL", request.url);
+        std::string currentUrl = request.url;
+        std::string currentMethod = request.method;
+        std::string currentBody = request.body;
+        Http::Headers currentHeaders = request.headers;
+        std::string initialOrigin;
 
-        const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
-        std::wstring pathAndQuery(parts.lpszUrlPath, parts.dwUrlPathLength);
-        if (parts.lpszExtraInfo)
-            pathAndQuery.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
-        if (pathAndQuery.empty())
-            pathAndQuery = L"/";
-        const bool secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
+        for (int hop = 0; hop <= 5; ++hop) {
+            cancellationToken.throwIfCancellationRequested();
+            const std::wstring wideUrl = toWide(currentUrl);
+            URL_COMPONENTS parts{};
+            parts.dwStructSize = sizeof parts;
+            parts.dwHostNameLength = static_cast<DWORD>(-1);
+            parts.dwUrlPathLength = static_cast<DWORD>(-1);
+            parts.dwExtraInfoLength = static_cast<DWORD>(-1);
+            parts.dwSchemeLength = static_cast<DWORD>(-1);
+            if (!WinHttpCrackUrl(wideUrl.c_str(), 0, 0, &parts))
+                throwLastError("invalid URL", currentUrl);
 
-        Handle connection(WinHttpConnect(session_.get(), host.c_str(), parts.nPort, 0));
-        if (!connection)
-            throwLastError("WinHttpConnect", request.url);
+            const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
+            std::wstring pathAndQuery(parts.lpszUrlPath, parts.dwUrlPathLength);
+            if (parts.lpszExtraInfo)
+                pathAndQuery.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
+            if (pathAndQuery.empty())
+                pathAndQuery = L"/";
+            const bool secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
+            if (parts.nScheme != INTERNET_SCHEME_HTTP && parts.nScheme != INTERNET_SCHEME_HTTPS)
+                throw Exceptions::HttpRequestException("Unsupported URL scheme in '" + currentUrl + "'.");
+            const std::string origin = originKey(secure, host, parts.nPort);
+            if (hop == 0) {
+                initialOrigin = origin;
+            } else if (origin != initialOrigin) {
+                currentHeaders.erase(
+                    std::remove_if(currentHeaders.begin(), currentHeaders.end(), [](const auto& kv) {
+                        return YoutubeExplode::detail::iequals(kv.first, "cookie") ||
+                               YoutubeExplode::detail::iequals(kv.first, "authorization") ||
+                               YoutubeExplode::detail::iequals(kv.first, "proxy-authorization");
+                    }),
+                    currentHeaders.end());
+            }
 
-        const std::wstring method = toWide(request.method);
-        Handle req(WinHttpOpenRequest(connection.get(), method.c_str(), pathAndQuery.c_str(), nullptr,
-                                      WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                      secure ? WINHTTP_FLAG_SECURE : 0));
-        if (!req)
-            throwLastError("WinHttpOpenRequest", request.url);
+            Handle connection(WinHttpConnect(session_.get(), host.c_str(), parts.nPort, 0));
+            if (!connection)
+                throwLastError("WinHttpConnect", currentUrl);
 
-        // Cookies are managed by the library itself.
-        DWORD disable = WINHTTP_DISABLE_COOKIES;
-        WinHttpSetOption(req.get(), WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof disable);
+            const std::wstring method = toWide(currentMethod);
+            Handle req(WinHttpOpenRequest(connection.get(), method.c_str(), pathAndQuery.c_str(), nullptr,
+                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                          secure ? WINHTTP_FLAG_SECURE : 0));
+            if (!req)
+                throwLastError("WinHttpOpenRequest", currentUrl);
 
-        std::wstring headerBlock;
-        for (const auto& [name, value] : request.headers)
-            headerBlock += toWide(name) + L": " + toWide(value) + L"\r\n";
+            // Cookies and redirects are managed explicitly to prevent cross-origin credential forwarding.
+            DWORD disable = WINHTTP_DISABLE_COOKIES;
+            WinHttpSetOption(req.get(), WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof disable);
+            DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof redirectPolicy);
 
-        const BOOL sent = WinHttpSendRequest(
-            req.get(), headerBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headerBlock.c_str(),
-            headerBlock.empty() ? 0 : static_cast<DWORD>(-1L),
-            request.body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(request.body.data()),
-            static_cast<DWORD>(request.body.size()), static_cast<DWORD>(request.body.size()), 0);
-        if (!sent)
-            throwLastError("WinHttpSendRequest", request.url);
-        if (!WinHttpReceiveResponse(req.get(), nullptr))
-            throwLastError("WinHttpReceiveResponse", request.url);
+            std::wstring headerBlock;
+            for (const auto& [name, value] : currentHeaders) {
+                if (name.empty() || hasControlChars(name) || hasControlChars(value)) continue;
+                headerBlock += toWide(name) + L": " + toWide(value) + L"\r\n";
+            }
 
-        HttpResponse response;
+            const BOOL sent = WinHttpSendRequest(
+                req.get(), headerBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headerBlock.c_str(),
+                headerBlock.empty() ? 0 : static_cast<DWORD>(-1L),
+                currentBody.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(currentBody.data()),
+                static_cast<DWORD>(currentBody.size()), static_cast<DWORD>(currentBody.size()), 0);
+            if (!sent)
+                throwLastError("WinHttpSendRequest", currentUrl);
+            if (!WinHttpReceiveResponse(req.get(), nullptr))
+                throwLastError("WinHttpReceiveResponse", currentUrl);
 
-        DWORD status = 0;
-        DWORD statusSize = sizeof status;
-        WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
-        response.statusCode = static_cast<int>(status);
+            DWORD status = 0;
+            DWORD statusSize = sizeof status;
+            WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
 
-        DWORD headersSize = 0;
-        WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
-                            WINHTTP_NO_OUTPUT_BUFFER, &headersSize, WINHTTP_NO_HEADER_INDEX);
-        if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && headersSize > 0) {
-            std::vector<wchar_t> buffer(headersSize / sizeof(wchar_t) + 1);
-            if (WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
-                                    buffer.data(), &headersSize, WINHTTP_NO_HEADER_INDEX)) {
-                const auto raw = toUtf8(buffer.data(), headersSize / sizeof(wchar_t));
-                for (const auto& line : YoutubeExplode::detail::split(raw, '\n')) {
-                    auto colon = line.find(':');
-                    if (colon == std::string::npos || YoutubeExplode::detail::startsWith(line, "HTTP/"))
-                        continue;
-                    response.headers.emplace_back(YoutubeExplode::detail::trim(line.substr(0, colon)),
-                                                  YoutubeExplode::detail::trim(line.substr(colon + 1)));
+            if (isRedirectStatus(status) && hop < 5) {
+                DWORD locBytes = 0;
+                WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                                    WINHTTP_NO_OUTPUT_BUFFER, &locBytes, WINHTTP_NO_HEADER_INDEX);
+                if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && locBytes >= sizeof(wchar_t)) {
+                    std::wstring locW(locBytes / sizeof(wchar_t), L'\0');
+                    if (WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                                            locW.data(), &locBytes, WINHTTP_NO_HEADER_INDEX)) {
+                        while (!locW.empty() && locW.back() == L'\0') locW.pop_back();
+                        std::string loc = toUtf8(locW.data(), locW.size());
+                        if (!loc.empty()) {
+                            if (loc.rfind("//", 0) == 0) {
+                                loc = (secure ? "https:" : "http:") + loc;
+                            } else if (loc.find("://") == std::string::npos) {
+                                loc = origin + (loc.front() == '/' ? loc : "/" + loc);
+                            }
+                            if (status == 301 || status == 302 || status == 303) {
+                                currentMethod = "GET";
+                                currentBody.clear();
+                            }
+                            currentUrl = std::move(loc);
+                            continue;
+                        }
+                    }
                 }
             }
-        }
 
-        std::vector<char> buffer(64 * 1024);
-        while (true) {
-            if (cancellationToken.isCancellationRequested())
-                throw Exceptions::OperationCanceledException();
-            DWORD read = 0;
-            if (!WinHttpReadData(req.get(), buffer.data(), static_cast<DWORD>(buffer.size()), &read))
-                throwLastError("WinHttpReadData", request.url);
-            if (read == 0)
-                break;
-            response.body.append(buffer.data(), read);
+            HttpResponse response;
+            response.statusCode = static_cast<int>(status);
+
+            DWORD headersSize = 0;
+            WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
+                                WINHTTP_NO_OUTPUT_BUFFER, &headersSize, WINHTTP_NO_HEADER_INDEX);
+            if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && headersSize > 0) {
+                std::vector<wchar_t> buffer(headersSize / sizeof(wchar_t) + 1);
+                if (WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
+                                        buffer.data(), &headersSize, WINHTTP_NO_HEADER_INDEX)) {
+                    const auto raw = toUtf8(buffer.data(), headersSize / sizeof(wchar_t));
+                    for (const auto& line : YoutubeExplode::detail::split(raw, '\n')) {
+                        auto colon = line.find(':');
+                        if (colon == std::string::npos || YoutubeExplode::detail::startsWith(line, "HTTP/"))
+                            continue;
+                        response.headers.emplace_back(YoutubeExplode::detail::trim(line.substr(0, colon)),
+                                                      YoutubeExplode::detail::trim(line.substr(colon + 1)));
+                    }
+                }
+            }
+
+            std::vector<char> buffer(64 * 1024);
+            while (true) {
+                if (cancellationToken.isCancellationRequested())
+                    throw Exceptions::OperationCanceledException();
+                DWORD read = 0;
+                if (!WinHttpReadData(req.get(), buffer.data(), static_cast<DWORD>(buffer.size()), &read))
+                    throwLastError("WinHttpReadData", currentUrl);
+                if (read == 0)
+                    break;
+                response.body.append(buffer.data(), read);
+            }
+            return response;
         }
-        return response;
+        throw Exceptions::HttpRequestException("Too many HTTP redirects for '" + request.url + "'.");
     }
 
     HttpClientOptions options_;

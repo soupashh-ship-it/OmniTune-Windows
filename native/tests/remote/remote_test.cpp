@@ -426,14 +426,29 @@ void testRemoteApiRouterAndEmbeddedAssets() {
 
         Request badPair = makeGet("/api/pair");
         badPair.method = "POST";
+        badPair.headers.push_back({"content-type", "application/json"});
         badPair.body = "{\"secret\":\"wrong\"}";
         EXPECT_EQ(router.handle(badPair, "192.168.1.55", 1000, 1000, {}).response.status, 403);
         EXPECT_EQ(router.handle(badPair, "192.168.1.55", 1010, 1000, {}).response.status, 403);
         auto throttled = router.handle(badPair, "192.168.1.55", 1020, 1000, {});
         EXPECT_EQ(throttled.response.status, 429);
 
+        Request nonJsonPair = makeGet("/api/pair");
+        nonJsonPair.method = "POST";
+        nonJsonPair.headers.push_back({"content-type", "text/plain"});
+        nonJsonPair.body = json({{"secret", store.pairingSecret()}}).dump();
+        EXPECT_EQ(router.handle(nonJsonPair, "192.168.1.58", 1000, 1000, {}).response.status, 415);
+
+        Request crossSitePair = makeGet("/api/pair");
+        crossSitePair.method = "POST";
+        crossSitePair.headers.push_back({"content-type", "application/json"});
+        crossSitePair.headers.push_back({"sec-fetch-site", "cross-site"});
+        crossSitePair.body = json({{"secret", store.pairingSecret()}}).dump();
+        EXPECT_EQ(router.handle(crossSitePair, "192.168.1.59", 1000, 1000, {}).response.status, 403);
+
         Request goodPair = makeGet("/api/pair");
         goodPair.method = "POST";
+        goodPair.headers.push_back({"content-type", "application/json"});
         goodPair.headers.push_back({"user-agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4)"});
         goodPair.body = json({{"secret", store.pairingSecret()}}).dump();
         auto pairedResp = router.handle(goodPair, "192.168.1.60", 2000, 1001, {});

@@ -1,5 +1,8 @@
 #pragma once
 
+#include "core/Version.h"
+
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -13,7 +16,12 @@ struct SetupWizardOptions {
     bool startMenu = true;
     bool desktop = false;
     bool autostart = false;
+    bool launchWhenDone = true;
     bool removeData = false;
+    bool alreadyInstalled = false;
+    std::string packageVersion = OT_APP_VERSION;
+    std::string installedVersion;
+    uint64_t packageSizeBytes = 0;
     std::filesystem::path screenshotDirectory;
 };
 
@@ -26,7 +34,9 @@ struct SetupWizardResult {
     bool startMenu = true;
     bool desktop = false;
     bool autostart = false;
+    bool launchWhenDone = true;
     bool removeData = false;
+    bool requestedUninstall = false;
     bool darkTheme = true;
     bool reduceMotion = false;
     std::string error;

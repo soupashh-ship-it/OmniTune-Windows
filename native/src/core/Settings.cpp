@@ -6,6 +6,8 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cctype>
+#include <cwchar>
 #include <initializer_list>
 
 namespace ot::core {
@@ -147,10 +149,21 @@ const char* kDefaultJson = R"json({
 })json";
 
 // RegionInfo.CurrentRegion in v0.2.1: the OS region, not a constant.
+std::string sanitizeRegion(std::string value) {
+    if (const auto nul = value.find('\0'); nul != std::string::npos) value.resize(nul);
+    while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) value.pop_back();
+    while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front()))) value.erase(value.begin());
+    return value;
+}
+
 std::string currentRegion() {
     wchar_t buf[16]{};
     const int n = ::GetUserDefaultGeoName(buf, 16);
-    if (n > 0) return toUtf8(std::wstring(buf, static_cast<size_t>(std::min<int>(n, 15))));
+    if (n > 0) {
+        buf[15] = L'\0';
+        std::string reg = sanitizeRegion(toUtf8(std::wstring_view(buf, ::wcsnlen(buf, 15))));
+        if (!reg.empty()) return reg;
+    }
     return "US";
 }
 
@@ -180,7 +193,9 @@ json Settings::migrate(json loaded) {
     if (!goodGains) out["eqGains"] = json::array({0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
 
     // Region is machine-derived; an empty stored value means "ask the OS".
-    if (!out["region"].is_string() || out["region"].get<std::string>().empty()) out["region"] = currentRegion();
+    std::string region = out["region"].is_string() ? sanitizeRegion(out["region"].get<std::string>()) : std::string{};
+    if (region.empty()) region = currentRegion();
+    out["region"] = std::move(region);
 
     return out;
 }

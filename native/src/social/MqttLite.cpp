@@ -19,9 +19,10 @@ void pushU16(std::vector<uint8_t>& out, uint16_t v) {
 }
 
 void pushUtf8(std::vector<uint8_t>& out, std::string_view s) {
-    pushU16(out, static_cast<uint16_t>(s.size()));
+    const std::size_t n = (std::min<std::size_t>)(s.size(), 65535);
+    pushU16(out, static_cast<uint16_t>(n));
     out.insert(out.end(), reinterpret_cast<const uint8_t*>(s.data()),
-               reinterpret_cast<const uint8_t*>(s.data()) + s.size());
+               reinterpret_cast<const uint8_t*>(s.data()) + n);
 }
 
 bool recvExact(SOCKET s, uint8_t* dst, std::size_t len, const std::atomic<bool>& stopFlag) {

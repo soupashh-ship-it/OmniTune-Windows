@@ -1,5 +1,6 @@
 #include "social/ListenTogether.h"
 
+#include "core/Http.h"
 #include "core/Log.h"
 #include "core/Secret.h"
 #include "core/Util.h"
@@ -178,6 +179,8 @@ struct ListenTogetherService::Impl {
 
     std::atomic<bool> hbStop{false};
     std::thread hbThread;
+    std::mutex moveMu;
+    std::vector<std::thread> moveThreads;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 
     ListenTogetherService* owner = nullptr;
@@ -186,9 +189,17 @@ struct ListenTogetherService::Impl {
         : paths(std::move(p)), deviceId(loadOrCreateDeviceId(paths.jam)), owner(o) {}
 
     ~Impl() {
-        alive->store(false, std::memory_order_relaxed);
+        alive->store(false, std::memory_order_release);
         stopTimers();
         if (client) client->disconnect();
+        std::vector<std::thread> moves;
+        {
+            std::scoped_lock lock(moveMu);
+            moves.swap(moveThreads);
+        }
+        for (auto& t : moves) {
+            if (t.joinable()) t.join();
+        }
     }
 
     std::string defaultUserName() const {
@@ -201,17 +212,21 @@ struct ListenTogetherService::Impl {
 
     std::vector<std::string> brokerOrder(std::string_view preferred) const {
         std::vector<std::string> list;
-        auto add = [&](std::string_view b) {
+        auto add = [&](std::string_view b, bool checkPublic) {
             const std::string s = trimAscii(b);
             if (s.empty()) return;
+            if (checkPublic && _stricmp(s.c_str(), customBroker.c_str()) != 0 &&
+                !ot::core::PublicHostGuard::validateUrl("http://" + s).allowed) {
+                return;
+            }
             for (const auto& ex : list) {
                 if (_stricmp(ex.c_str(), s.c_str()) == 0) return;
             }
             list.push_back(s);
         };
-        add(preferred);
-        add(customBroker);
-        for (const char* b : kBuiltInBrokers) add(b);
+        add(preferred, true);
+        add(customBroker, false);
+        for (const char* b : kBuiltInBrokers) add(b, false);
         return list;
     }
 
@@ -458,9 +473,16 @@ struct ListenTogetherService::Impl {
                 if (owner->onToast) owner->onToast("Host ended the Listen Together session");
             } else if (type == "move" && body.contains("invite")) {
                 const std::string nextInv = body.value("invite", std::string{});
-                if (!nextInv.empty()) {
+                if (!nextInv.empty() && alive->load(std::memory_order_acquire)) {
                     const std::string nm = defaultUserName();
-                    std::thread([this, nextInv, nm] { owner->joinSession(nextInv, nm); }).detach();
+                    const auto aliveFlag = alive;
+                    std::scoped_lock lock(moveMu);
+                    if (aliveFlag->load(std::memory_order_acquire) && moveThreads.size() < 8) {
+                        moveThreads.emplace_back([this, aliveFlag, nextInv, nm] {
+                            if (!aliveFlag->load(std::memory_order_acquire)) return;
+                            owner->joinSession(nextInv, nm);
+                        });
+                    }
                 }
             } else if (type == "hb") {
                 std::scoped_lock lock(mu);
@@ -553,7 +575,9 @@ JamStoragePaths JamStoragePaths::defaults() {
 ListenTogetherService::ListenTogetherService(JamStoragePaths paths)
     : _impl(std::make_unique<Impl>(this, std::move(paths))) {}
 
-ListenTogetherService::~ListenTogetherService() = default;
+ListenTogetherService::~ListenTogetherService() {
+    if (_impl) _impl->alive->store(false, std::memory_order_release);
+}
 
 std::string ListenTogetherService::deviceId() const { return _impl->deviceId; }
 

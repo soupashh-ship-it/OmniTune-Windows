@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <filesystem>
 #include <cwctype>
 #include <iomanip>
 #include <limits>
@@ -17,6 +19,7 @@
 #include <sstream>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace ot::ui {
@@ -28,29 +31,54 @@ using ot::gfx::Rect;
 using ot::gfx::TextAlign;
 using ot::gfx::TextFont;
 
-constexpr float kSidebarWidth = 232.0f;
-constexpr float kTitleBarHeight = 34.0f;
+constexpr float kSidebarWidth = 240.0f;
+constexpr float kTitleBarHeight = 40.0f;
 constexpr float kPlayerHeight = 88.0f;
-constexpr float kContentLeft = kSidebarWidth + 32.0f;
+constexpr float kContentLeft = kSidebarWidth + 48.0f;
+constexpr float kContentRightInset = 48.0f;
 constexpr Color kErrorColor{0.94f, 0.35f, 0.35f, 1.0f};
+
+enum class ShellIcon {
+    Home, Search, Library, Downloads, NowPlaying, Equalizer, Theme, Sync, Podcasts, Social,
+    StationMix, Rules, Playlist, Settings, More, Add, Previous, Next, Shuffle, Repeat,
+    RepeatOne, Cast, Queue, Video, Lyrics, Visualizer, MiniPlayer, Volume, VolumeMute, VolumeLow,
+    VolumeMid, Close, Minimize, Maximize, Expand, Play, Pause, Heart, HeartFilled,
+    MusicNote, Radio, Sparkle, Stats, ChevronLeft, ChevronRight, ChevronDown, ChevronUp
+};
 
 struct NavItem {
     Route route;
     const wchar_t* label;
+    ShellIcon icon;
 };
 
-constexpr std::array<NavItem, 11> kNav{{
-    {Route::Home, L"Home"},
-    {Route::Search, L"Search"},
-    {Route::Library, L"Library"},
-    {Route::Downloads, L"Downloads"},
-    {Route::Settings, L"Settings"},
-    {Route::NowPlaying, L"Now Playing"},
-    {Route::Equalizer, L"Equalizer"},
-    {Route::ThemeStudio, L"Theme Studio"},
-    {Route::SyncStudio, L"Sync Studio"},
-    {Route::Podcasts, L"Podcasts"},
-    {Route::Social, L"Social"},
+constexpr std::array<NavItem, 3> kPrimaryNav{{
+    {Route::Home, L"Home", ShellIcon::Home},
+    {Route::Search, L"Search", ShellIcon::Search},
+    {Route::Library, L"Library", ShellIcon::Library},
+}};
+
+constexpr std::array<NavItem, 13> kMoreNav{{
+    {Route::Downloads, L"Downloads", ShellIcon::Downloads},
+    {Route::LocalFiles, L"Local Files", ShellIcon::MusicNote},
+    {Route::NowPlaying, L"Now Playing", ShellIcon::NowPlaying},
+    {Route::Equalizer, L"Equalizer", ShellIcon::Equalizer},
+    {Route::ThemeStudio, L"Theme Studio", ShellIcon::Theme},
+    {Route::SyncStudio, L"Sync Studio", ShellIcon::Sync},
+    {Route::Podcasts, L"Podcasts", ShellIcon::Podcasts},
+    {Route::Radio, L"Radio", ShellIcon::Radio},
+    {Route::NewReleases, L"New Releases", ShellIcon::Sparkle},
+    {Route::Stats, L"Stats", ShellIcon::Stats},
+    {Route::Social, L"Social", ShellIcon::Social},
+    {Route::StationMix, L"Station Mix", ShellIcon::StationMix},
+    {Route::SmartLists, L"Smart Lists", ShellIcon::Rules},
+}};
+
+constexpr std::array<NavItem, 16> kNav{{
+    kPrimaryNav[0], kPrimaryNav[1], kPrimaryNav[2],
+    kMoreNav[0], kMoreNav[1], kMoreNav[2], kMoreNav[3], kMoreNav[4],
+    kMoreNav[5], kMoreNav[6], kMoreNav[7], kMoreNav[8], kMoreNav[9], kMoreNav[10],
+    kMoreNav[11], kMoreNav[12],
 }};
 
 struct ThemePresetOption {
@@ -60,7 +88,7 @@ struct ThemePresetOption {
 };
 
 constexpr std::array<ThemePresetOption, 6> kDarkThemePresets{{
-    {"dark", L"Default", {0.910f, 0.910f, 0.922f, 1.0f}},
+    {"dark", L"Default", {0.863f, 0.894f, 0.949f, 1.0f}},
     {"amoled", L"AMOLED", {0.867f, 1.0f, 0.278f, 1.0f}},
     {"graphite", L"Graphite", {1.0f, 0.820f, 0.404f, 1.0f}},
     {"nocturne-volt", L"Nocturne Volt", {0.867f, 1.0f, 0.278f, 1.0f}},
@@ -69,9 +97,9 @@ constexpr std::array<ThemePresetOption, 6> kDarkThemePresets{{
 }};
 
 constexpr std::array<ThemePresetOption, 3> kLightThemePresets{{
-    {"light", L"Default", {0.118f, 0.125f, 0.141f, 1.0f}},
+    {"light", L"Default", {0.149f, 0.286f, 0.522f, 1.0f}},
     {"pastel", L"Pastel", {0.416f, 0.294f, 0.769f, 1.0f}},
-    {"snow", L"Snow", {0.275f, 0.412f, 0.604f, 1.0f}},
+    {"snow", L"Snow", {0.227f, 0.373f, 0.576f, 1.0f}},
 }};
 
 constexpr std::array<const wchar_t*, 10> kEqBandLabels{{L"31 Hz", L"62 Hz", L"125 Hz", L"250 Hz", L"500 Hz",
@@ -82,51 +110,828 @@ constexpr float kDownloadRowGap = 10.0f;
 constexpr float kDownloadRowsTop = 214.0f;
 constexpr float kSearchRowHeight = 56.0f;
 constexpr float kSearchRowGap = 8.0f;
-constexpr float kSearchRowsTop = 202.0f;
+constexpr float kSearchRowsTop = 142.0f;
+
+constexpr uint64_t kHoverAnimationDurationMs = 120;
+
+struct HoverAnimationState {
+    bool targetHovered = false;
+    float fromOpacity = 0.0f;
+    float opacity = 0.0f;
+    uint64_t startedAtMs = 0;
+    uint64_t lastSeenAtMs = 0;
+};
+
+struct HoverHitTracker {
+    bool hasFrame = false;
+    bool recording = false;
+    std::vector<Rect> rects;
+};
+
+HoverHitTracker g_hoverTracker;
+
+void recordHoverTarget(const Rect& bounds) {
+    if (g_hoverTracker.recording) g_hoverTracker.rects.push_back(bounds);
+}
+
+uint64_t hoverHitSignature(float x, float y) {
+    uint64_t hash = 0;
+    for (std::size_t i = 0; i < g_hoverTracker.rects.size(); ++i) {
+        if (g_hoverTracker.rects[i].contains(x, y)) {
+            hash ^= static_cast<uint64_t>(i + 1) * 0x9E3779B97F4A7C15ull;
+            hash = (hash << 7u) | (hash >> 57u);
+        }
+    }
+    return hash;
+}
+
+float pointerHoverOpacity(const ShellState& state, const Rect& bounds) {
+    recordHoverTarget(bounds);
+    const bool hovered = state.pointerInside && bounds.contains(state.pointerX, state.pointerY);
+    if (state.reduceMotion || state.animationTimeMs == 0) return hovered ? 1.0f : 0.0f;
+
+    static std::unordered_map<uint64_t, HoverAnimationState> animations;
+    uint64_t key = static_cast<uint64_t>(state.route) + 0x9E3779B97F4A7C15ull;
+    const auto combine = [&key](float value) {
+        const uint64_t bits = std::bit_cast<uint32_t>(value);
+        key ^= bits + 0x9E3779B97F4A7C15ull + (key << 6u) + (key >> 2u);
+    };
+    combine(bounds.left);
+    combine(bounds.top);
+    combine(bounds.right);
+    combine(bounds.bottom);
+
+    HoverAnimationState& animation = animations[key];
+    animation.lastSeenAtMs = state.animationTimeMs;
+    if (animation.targetHovered != hovered) {
+        animation.fromOpacity = animation.opacity;
+        animation.targetHovered = hovered;
+        animation.startedAtMs = state.animationTimeMs;
+    }
+
+    const float progress = animation.startedAtMs == 0 || state.animationTimeMs <= animation.startedAtMs
+                               ? 0.0f
+                               : std::clamp(static_cast<float>(state.animationTimeMs - animation.startedAtMs) /
+                                                static_cast<float>(kHoverAnimationDurationMs),
+                                            0.0f, 1.0f);
+    const float eased = 1.0f - std::pow(1.0f - progress, 3.0f);
+    const float target = animation.targetHovered ? 1.0f : 0.0f;
+    animation.opacity = animation.fromOpacity + (target - animation.fromOpacity) * eased;
+    if (progress >= 1.0f) animation.opacity = target;
+
+    // Scrollable cards can have a new rectangle key for every fractional scroll offset. Keep
+    // completed, inactive transitions from accumulating for the lifetime of the app.
+    constexpr std::size_t kMaxHoverAnimationEntries = 512;
+    constexpr uint64_t kHoverAnimationRetentionMs = 1'000;
+    if (animations.size() > kMaxHoverAnimationEntries) {
+        std::erase_if(animations, [&](const auto& entry) {
+            const auto& cached = entry.second;
+            return !cached.targetHovered && state.animationTimeMs >= cached.lastSeenAtMs &&
+                   state.animationTimeMs - cached.lastSeenAtMs > kHoverAnimationRetentionMs;
+        });
+        while (animations.size() > kMaxHoverAnimationEntries) {
+            auto oldest = animations.end();
+            for (auto it = animations.begin(); it != animations.end(); ++it) {
+                if (it->second.targetHovered) continue;
+                if (oldest == animations.end() || it->second.lastSeenAtMs < oldest->second.lastSeenAtMs)
+                    oldest = it;
+            }
+            if (oldest == animations.end()) break;
+            animations.erase(oldest);
+        }
+    }
+    return animation.opacity;
+}
+
+float pointerPressOpacity(const ShellState& state, const Rect& bounds) {
+    const bool pressOrigin = state.pointerPressRoute == state.route &&
+                             bounds.contains(state.pointerPressX, state.pointerPressY);
+    if (!pressOrigin) return 0.0f;
+
+    if (state.pointerPressActive) return 1.0f;
+    if (state.reduceMotion || state.pointerPressReleasedAtMs == 0 ||
+        state.animationTimeMs < state.pointerPressReleasedAtMs)
+        return 0.0f;
+    const float progress = std::clamp(
+        static_cast<float>(state.animationTimeMs - state.pointerPressReleasedAtMs) / 140.0f, 0.0f, 1.0f);
+    return std::pow(1.0f - progress, 3.0f);
+}
+
+void paintPressFill(ot::gfx::Renderer& renderer, const ShellState& state, const Rect& bounds, float radius) {
+    const float pressOpacity = pointerPressOpacity(state, bounds);
+    if (pressOpacity > 0.001f)
+        renderer.fillRect(bounds, state.theme.overlayPressed.withAlpha(state.theme.overlayPressed.a * 1.4f * pressOpacity),
+                          radius);
+}
+
+void paintHoverFill(ot::gfx::Renderer& renderer, const ShellState& state, const Rect& bounds,
+                    Color color, float maxOpacity, float radius) {
+    const float opacity = pointerHoverOpacity(state, bounds);
+    if (opacity > 0.001f) renderer.fillRect(bounds, color.withAlpha(maxOpacity * opacity), radius);
+    paintPressFill(renderer, state, bounds, radius);
+}
+
+Color mixColor(Color from, Color to, float amount) {
+    const float t = std::clamp(amount, 0.0f, 1.0f);
+    return {from.r + (to.r - from.r) * t, from.g + (to.g - from.g) * t,
+            from.b + (to.b - from.b) * t, from.a + (to.a - from.a) * t};
+}
+
+// Shared layered visual primitives so surfaces rely on tonal elevation, restrained top sheen,
+// and clear state contrast instead of heavy outlined boxes.
+void paintSurfaceCard(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 12.0f,
+                      bool interactive = false, bool highlighted = false) {
+    const Color topTone = highlighted
+                              ? mixColor(s.theme.bgRaised, s.theme.accent, s.theme.light ? 0.09f : 0.12f)
+                              : mixColor(s.theme.bgRaised, s.theme.bgOverlay, s.theme.light ? 0.35f : 0.42f);
+    const Color bottomTone = highlighted
+                                 ? mixColor(s.theme.bgRaised, s.theme.accent, 0.04f)
+                                 : s.theme.bgRaised;
+    if (s.theme.light) r.fillElevationShadow(bounds, radius, s.theme.surfaceShadow.withAlpha(0.055f), 5.0f, 2.0f);
+    r.fillVerticalGradient(bounds, topTone, bottomTone, radius);
+    if (interactive) paintHoverFill(r, s, bounds, s.theme.bgElevated, s.theme.light ? 0.52f : 0.65f, radius);
+    if (bounds.width() > radius * 2.0f + 8.0f && bounds.height() > 16.0f) {
+        const float sheenInset = (std::min)(radius * 0.72f, 10.0f);
+        r.fillRect({bounds.left + sheenInset, bounds.top, bounds.right - sheenInset, bounds.top + 1.0f},
+                   s.theme.surfaceTopHighlight);
+    }
+    if (highlighted) {
+        r.strokeRect(bounds, s.theme.accent.withAlpha(0.70f), 1.25f, radius);
+    } else if (s.theme.light) {
+        r.strokeRect(bounds, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * 0.85f), 0.75f, radius);
+    }
+}
+
+void paintElevatedPanel(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 14.0f) {
+    r.fillElevationShadow(bounds, radius, s.theme.surfaceShadow, 14.0f, 5.0f);
+    r.fillVerticalGradient(bounds, mixColor(s.theme.bgOverlay, s.theme.bgElevated, 0.28f), s.theme.bgOverlay, radius);
+    if (bounds.width() > radius * 2.0f + 10.0f) {
+        const float sheenInset = (std::min)(radius * 0.75f, 12.0f);
+        r.fillRect({bounds.left + sheenInset, bounds.top, bounds.right - sheenInset, bounds.top + 1.0f},
+                   s.theme.surfaceTopHighlight);
+    }
+    r.strokeRect(bounds, s.theme.hairlineDefault, 1.0f, radius);
+}
+
+void paintControlSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 8.0f,
+                         bool active = false, bool primary = false, bool disabled = false) {
+    if (disabled) {
+        r.fillRect(bounds, mixColor(s.theme.bgBase, s.theme.bgRaised, 0.55f), radius);
+        r.strokeRect(bounds, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * 0.65f), 0.75f, radius);
+        return;
+    }
+    const float hover = pointerHoverOpacity(s, bounds);
+    const float press = pointerPressOpacity(s, bounds);
+    if (primary) {
+        Color fill = mixColor(s.theme.accent, s.theme.accentHover, hover);
+        fill = mixColor(fill, s.theme.accentPressed, press);
+        r.fillRect(bounds, fill, radius);
+        if (bounds.width() > radius * 2.0f + 6.0f) {
+            r.fillRect({bounds.left + radius * 0.6f, bounds.top, bounds.right - radius * 0.6f, bounds.top + 1.0f},
+                       Color{1.0f, 1.0f, 1.0f, s.theme.light ? 0.24f : 0.28f});
+        }
+        return;
+    }
+    if (active) {
+        const Color base = mixColor(s.theme.bgOverlay, s.theme.accent, s.theme.light ? 0.14f : 0.17f);
+        const Color hovered = mixColor(s.theme.bgElevated, s.theme.accent, s.theme.light ? 0.20f : 0.24f);
+        r.fillRect(bounds, mixColor(base, hovered, hover), radius);
+        paintPressFill(r, s, bounds, radius);
+        r.strokeRect(bounds, s.theme.accent.withAlpha(0.62f), 1.0f, radius);
+        return;
+    }
+    const Color rest = s.theme.light ? s.theme.bgElevated : s.theme.bgOverlay;
+    const Color target = s.theme.light ? mixColor(s.theme.bgElevated, s.theme.bgSunken, 0.45f) : s.theme.bgElevated;
+    r.fillRect(bounds, mixColor(rest, target, hover), radius);
+    paintPressFill(r, s, bounds, radius);
+    r.strokeRect(bounds, mixColor(s.theme.hairlineSubtle, s.theme.hairlineDefault, hover), 0.85f, radius);
+}
+
+void paintInputSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, bool focused,
+                       float radius = 9.0f) {
+    const Color fill = s.theme.light ? s.theme.bgElevated : mixColor(s.theme.bgSunken, s.theme.bgBase, 0.45f);
+    r.fillRect(bounds, fill, radius);
+    const Color border = focused ? s.theme.focusRing
+                                 : mixColor(s.theme.hairlineDefault, s.theme.hairlineStrong,
+                                            pointerHoverOpacity(s, bounds));
+    r.strokeRect(bounds, border, focused ? 1.5f : 1.0f, radius);
+}
+
+void paintRowSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 8.0f,
+                     bool selected = false, bool interactive = true) {
+    const float hover = interactive ? pointerHoverOpacity(s, bounds) : 0.0f;
+    if (selected) {
+        const Color base = mixColor(s.theme.bgRaised, s.theme.accent, s.theme.light ? 0.11f : 0.14f);
+        r.fillRect(bounds, mixColor(base, s.theme.bgOverlay, hover * 0.45f), radius);
+        if (interactive) paintPressFill(r, s, bounds, radius);
+        r.fillRect({bounds.left + 2.0f, bounds.top + 8.0f, bounds.left + 5.0f, bounds.bottom - 8.0f},
+                   s.theme.accent, 1.5f);
+        return;
+    }
+    const Color rest = s.theme.bgRaised;
+    const Color hovered = s.theme.light ? s.theme.bgElevated : s.theme.bgOverlay;
+    r.fillRect(bounds, mixColor(rest, hovered, hover), radius);
+    if (interactive) paintPressFill(r, s, bounds, radius);
+    if (hover > 0.01f)
+        r.strokeRect(bounds, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * hover * 0.9f), 0.8f, radius);
+}
 
 std::wstring upper(std::wstring value) {
     for (auto& c : value) c = static_cast<wchar_t>(std::towupper(c));
     return value;
 }
 
+bool containsInsensitive(std::wstring_view text, std::wstring_view query) {
+    if (query.empty()) return true;
+    std::wstring foldedText(text);
+    std::wstring foldedQuery(query);
+    for (auto& c : foldedText) c = static_cast<wchar_t>(std::towlower(c));
+    for (auto& c : foldedQuery) c = static_cast<wchar_t>(std::towlower(c));
+    return foldedText.find(foldedQuery) != std::wstring::npos;
+}
+
+bool libraryFilterMatches(const ShellState& state, std::wstring_view first,
+                          std::wstring_view second = {}, std::wstring_view third = {}) {
+    return state.libraryFilter.empty() || containsInsensitive(first, state.libraryFilter) ||
+           containsInsensitive(second, state.libraryFilter) || containsInsensitive(third, state.libraryFilter);
+}
+
+std::wstring_view shellIconSvgPath(ShellIcon icon, float sizeDip) {
+    const int bucket = sizeDip <= 12.5f ? 12 : sizeDip <= 14.5f ? 14 : sizeDip <= 16.5f ? 16 : 18;
+    if (bucket == 12) {
+        switch (icon) {
+            case ShellIcon::Minimize: return L"icons/12/minimize.svg";
+            case ShellIcon::Maximize: return L"icons/12/maximize.svg";
+            case ShellIcon::Close: return L"icons/12/close.svg";
+            case ShellIcon::ChevronDown: return L"icons/12/chevron-down.svg";
+            case ShellIcon::ChevronUp: return L"icons/12/chevron-up.svg";
+            default: break;
+        }
+    }
+    if (bucket == 14) {
+        switch (icon) {
+            case ShellIcon::Add: return L"icons/14/plus.svg";
+            case ShellIcon::Maximize: return L"icons/14/maximize.svg";
+            case ShellIcon::Expand: return L"icons/14/expand.svg";
+            case ShellIcon::ChevronLeft: return L"icons/14/chevron-left.svg";
+            case ShellIcon::ChevronRight: return L"icons/14/chevron-right.svg";
+            default: break;
+        }
+    }
+    if (bucket == 18) {
+        switch (icon) {
+            case ShellIcon::Home: return L"icons/18/home.svg";
+            case ShellIcon::Search: return L"icons/18/search.svg";
+            case ShellIcon::Library: return L"icons/18/library.svg";
+            case ShellIcon::Settings: return L"icons/18/settings.svg";
+            case ShellIcon::Shuffle: return L"icons/18/shuffle.svg";
+            case ShellIcon::Previous: return L"icons/18/prev.svg";
+            case ShellIcon::Next: return L"icons/18/next.svg";
+            case ShellIcon::Repeat: return L"icons/18/repeat.svg";
+            case ShellIcon::RepeatOne: return L"icons/18/repeat-one.svg";
+            case ShellIcon::Play: return L"icons/18/play.svg";
+            case ShellIcon::Pause: return L"icons/18/pause.svg";
+            case ShellIcon::NowPlaying: return L"icons/18/play.svg";
+            default: break;
+        }
+    }
+    switch (icon) {
+        case ShellIcon::Home: return L"icons/16/home.svg";
+        case ShellIcon::Search: return L"icons/16/search.svg";
+        case ShellIcon::Library: return L"icons/16/library.svg";
+        case ShellIcon::Downloads: return L"icons/16/download.svg";
+        case ShellIcon::NowPlaying: return L"icons/16/play.svg";
+        case ShellIcon::Equalizer: return L"icons/16/equalizer.svg";
+        case ShellIcon::Theme: return L"icons/16/palette.svg";
+        case ShellIcon::Sync: return L"icons/16/refresh.svg";
+        case ShellIcon::Podcasts: return L"icons/16/podcast.svg";
+        case ShellIcon::Social: return L"icons/16/users.svg";
+        case ShellIcon::StationMix: return L"icons/16/clock.svg";
+        case ShellIcon::Rules: return L"icons/16/sliders.svg";
+        case ShellIcon::Playlist: return L"icons/16/playlist.svg";
+        case ShellIcon::Settings: return L"icons/16/settings.svg";
+        case ShellIcon::More: return L"icons/16/more.svg";
+        case ShellIcon::Add: return L"icons/16/plus.svg";
+        case ShellIcon::Previous: return L"icons/16/prev.svg";
+        case ShellIcon::Next: return L"icons/16/next.svg";
+        case ShellIcon::Shuffle: return L"icons/16/shuffle.svg";
+        case ShellIcon::Repeat: return L"icons/16/repeat.svg";
+        case ShellIcon::RepeatOne: return L"icons/16/repeat-one.svg";
+        case ShellIcon::Cast: return L"icons/16/cast.svg";
+        case ShellIcon::Queue: return L"icons/16/queue.svg";
+        case ShellIcon::Video: return L"icons/16/video.svg";
+        case ShellIcon::Lyrics: return L"icons/16/lyrics.svg";
+        case ShellIcon::Visualizer: return L"icons/16/visualizer.svg";
+        case ShellIcon::MiniPlayer: return L"icons/16/mini-player.svg";
+        case ShellIcon::Volume: return L"icons/16/volume-3.svg";
+        case ShellIcon::VolumeMute: return L"icons/16/mute.svg";
+        case ShellIcon::VolumeLow: return L"icons/16/volume-1.svg";
+        case ShellIcon::VolumeMid: return L"icons/16/volume-2.svg";
+        case ShellIcon::Close: return L"icons/16/close.svg";
+        case ShellIcon::Minimize: return L"icons/16/minimize.svg";
+        case ShellIcon::Maximize: return L"icons/16/maximize.svg";
+        case ShellIcon::Expand: return L"icons/16/expand.svg";
+        case ShellIcon::Play: return L"icons/16/play.svg";
+        case ShellIcon::Pause: return L"icons/16/pause.svg";
+        case ShellIcon::Heart: return L"icons/16/heart.svg";
+        case ShellIcon::HeartFilled: return L"icons/16/heart-filled.svg";
+        case ShellIcon::MusicNote: return L"icons/16/music-note.svg";
+        case ShellIcon::Radio: return L"icons/16/radio.svg";
+        case ShellIcon::Sparkle: return L"icons/16/sparkle.svg";
+        case ShellIcon::Stats: return L"icons/16/stats.svg";
+        case ShellIcon::ChevronLeft: return L"icons/16/chevron-left.svg";
+        case ShellIcon::ChevronRight: return L"icons/16/chevron-right.svg";
+        case ShellIcon::ChevronDown: return L"icons/16/chevron-down.svg";
+        case ShellIcon::ChevronUp: return L"icons/16/chevron-up.svg";
+    }
+    return {};
+}
+
+void paintIcon(ot::gfx::Renderer& r, ShellIcon icon, const Rect& bounds, const Color& color, float weight = 1.55f,
+               float svgSizeDip = 0.0f) {
+    const float targetDip = svgSizeDip > 0.0f ? svgSizeDip : (std::min)(bounds.width(), bounds.height()) * 0.72f;
+    const std::wstring_view svgPath = shellIconSvgPath(icon, targetDip);
+    if (!svgPath.empty()) {
+        const float cx = (bounds.left + bounds.right) * 0.5f;
+        const float cy = (bounds.top + bounds.bottom) * 0.5f;
+        const float half = targetDip * 0.5f;
+        if (r.drawEmbeddedSvg(svgPath, {cx - half, cy - half, cx + half, cy + half}, color)) return;
+    }
+    const float size = (std::min)(bounds.width(), bounds.height()) * 0.72f;
+    const float cx = (bounds.left + bounds.right) * 0.5f;
+    const float cy = (bounds.top + bounds.bottom) * 0.5f;
+    const float x = cx - size * 0.5f;
+    const float y = cy - size * 0.5f;
+    const auto line = [&](float x1, float y1, float x2, float y2) { r.drawLine(x1, y1, x2, y2, color, weight); };
+    const auto rect = [&](float left, float top, float right, float bottom, float radius = 0.0f) {
+        r.strokeRect({left, top, right, bottom}, color, weight, radius);
+    };
+    const auto circle = [&](float px, float py, float radius) { r.strokeCircle(px, py, radius, color, weight); };
+    switch (icon) {
+        case ShellIcon::Home:
+            line(cx, y + size * 0.08f, x + size * 0.08f, y + size * 0.44f);
+            line(cx, y + size * 0.08f, x + size * 0.92f, y + size * 0.44f);
+            line(x + size * 0.18f, y + size * 0.40f, x + size * 0.18f, y + size * 0.91f);
+            line(x + size * 0.82f, y + size * 0.40f, x + size * 0.82f, y + size * 0.91f);
+            line(x + size * 0.18f, y + size * 0.91f, x + size * 0.47f, y + size * 0.91f);
+            line(x + size * 0.56f, y + size * 0.91f, x + size * 0.82f, y + size * 0.91f);
+            line(x + size * 0.45f, y + size * 0.66f, x + size * 0.45f, y + size * 0.91f);
+            line(x + size * 0.58f, y + size * 0.66f, x + size * 0.58f, y + size * 0.91f);
+            line(x + size * 0.45f, y + size * 0.66f, x + size * 0.58f, y + size * 0.66f);
+            break;
+        case ShellIcon::Search:
+            circle(cx - size * 0.08f, cy - size * 0.08f, size * 0.29f);
+            line(cx + size * 0.13f, cy + size * 0.13f, cx + size * 0.42f, cy + size * 0.42f);
+            break;
+        case ShellIcon::Library:
+            line(x + size * 0.12f, y + size * 0.15f, x + size * 0.12f, y + size * 0.86f);
+            line(x + size * 0.32f, y + size * 0.22f, x + size * 0.32f, y + size * 0.82f);
+            rect(x + size * 0.46f, y + size * 0.17f, x + size * 0.86f, y + size * 0.84f, size * 0.035f);
+            line(x + size * 0.54f, y + size * 0.34f, x + size * 0.78f, y + size * 0.34f);
+            line(x + size * 0.54f, y + size * 0.50f, x + size * 0.78f, y + size * 0.50f);
+            break;
+        case ShellIcon::Downloads:
+            line(cx, y + size * 0.08f, cx, y + size * 0.66f);
+            line(cx, y + size * 0.66f, x + size * 0.72f, y + size * 0.43f);
+            line(cx, y + size * 0.66f, x + size * 0.28f, y + size * 0.43f);
+            line(x + size * 0.15f, y + size * 0.77f, x + size * 0.15f, y + size * 0.90f);
+            line(x + size * 0.15f, y + size * 0.90f, x + size * 0.85f, y + size * 0.90f);
+            line(x + size * 0.85f, y + size * 0.90f, x + size * 0.85f, y + size * 0.77f);
+            break;
+        case ShellIcon::NowPlaying:
+        case ShellIcon::Play:
+            circle(cx, cy, size * 0.42f);
+            line(cx - size * 0.10f, cy - size * 0.20f, cx + size * 0.20f, cy);
+            line(cx + size * 0.20f, cy, cx - size * 0.10f, cy + size * 0.20f);
+            line(cx - size * 0.10f, cy + size * 0.20f, cx - size * 0.10f, cy - size * 0.20f);
+            break;
+        case ShellIcon::Equalizer:
+        case ShellIcon::Visualizer:
+        case ShellIcon::Stats:
+            line(x + size * 0.18f, y + size * 0.88f, x + size * 0.18f, y + size * 0.54f);
+            line(x + size * 0.40f, y + size * 0.88f, x + size * 0.40f, y + size * 0.20f);
+            line(x + size * 0.62f, y + size * 0.88f, x + size * 0.62f, y + size * 0.38f);
+            line(x + size * 0.84f, y + size * 0.88f, x + size * 0.84f, y + size * 0.08f);
+            break;
+        case ShellIcon::Theme:
+            circle(cx, cy, size * 0.35f);
+            circle(cx - size * 0.10f, cy - size * 0.10f, size * 0.06f);
+            circle(cx + size * 0.12f, cy - size * 0.16f, size * 0.06f);
+            circle(cx + size * 0.17f, cy + size * 0.08f, size * 0.06f);
+            line(cx - size * 0.24f, cy + size * 0.25f, cx + size * 0.20f, cy + size * 0.25f);
+            break;
+        case ShellIcon::Sync:
+            line(x + size * 0.18f, y + size * 0.35f, x + size * 0.78f, y + size * 0.35f);
+            line(x + size * 0.78f, y + size * 0.35f, x + size * 0.63f, y + size * 0.20f);
+            line(x + size * 0.78f, y + size * 0.35f, x + size * 0.63f, y + size * 0.50f);
+            line(x + size * 0.82f, y + size * 0.68f, x + size * 0.22f, y + size * 0.68f);
+            line(x + size * 0.22f, y + size * 0.68f, x + size * 0.37f, y + size * 0.53f);
+            line(x + size * 0.22f, y + size * 0.68f, x + size * 0.37f, y + size * 0.83f);
+            break;
+        case ShellIcon::Podcasts:
+            r.fillCircle(cx, cy + size * 0.20f, size * 0.07f, color);
+            line(cx, cy + size * 0.28f, cx, cy + size * 0.50f);
+            circle(cx, cy, size * 0.25f);
+            line(x + size * 0.22f, y + size * 0.40f, x + size * 0.12f, y + size * 0.50f);
+            line(x + size * 0.78f, y + size * 0.40f, x + size * 0.88f, y + size * 0.50f);
+            break;
+        case ShellIcon::Social:
+            circle(cx, y + size * 0.32f, size * 0.14f);
+            circle(x + size * 0.27f, y + size * 0.42f, size * 0.10f);
+            circle(x + size * 0.73f, y + size * 0.42f, size * 0.10f);
+            line(x + size * 0.18f, y + size * 0.87f, x + size * 0.82f, y + size * 0.87f);
+            line(x + size * 0.18f, y + size * 0.87f, x + size * 0.24f, y + size * 0.67f);
+            line(x + size * 0.82f, y + size * 0.87f, x + size * 0.76f, y + size * 0.67f);
+            line(x + size * 0.24f, y + size * 0.67f, x + size * 0.38f, y + size * 0.58f);
+            line(x + size * 0.76f, y + size * 0.67f, x + size * 0.62f, y + size * 0.58f);
+            break;
+        case ShellIcon::StationMix:
+            circle(cx, cy, size * 0.39f);
+            line(cx, cy - size * 0.22f, cx, cy + size * 0.08f);
+            line(cx, cy + size * 0.08f, cx + size * 0.20f, cy + size * 0.19f);
+            circle(cx, cy, size * 0.05f);
+            break;
+        case ShellIcon::Rules:
+            for (int i = 0; i < 3; ++i) {
+                const float yy = y + size * (0.24f + i * 0.26f);
+                line(x + size * 0.14f, yy, x + size * 0.86f, yy);
+            }
+            circle(x + size * 0.38f, y + size * 0.24f, size * 0.07f);
+            circle(x + size * 0.65f, y + size * 0.50f, size * 0.07f);
+            circle(x + size * 0.31f, y + size * 0.76f, size * 0.07f);
+            break;
+        case ShellIcon::Playlist:
+        case ShellIcon::Queue:
+            line(x + size * 0.16f, y + size * 0.24f, x + size * 0.82f, y + size * 0.24f);
+            line(x + size * 0.16f, y + size * 0.50f, x + size * 0.82f, y + size * 0.50f);
+            line(x + size * 0.16f, y + size * 0.76f, x + size * 0.64f, y + size * 0.76f);
+            if (icon == ShellIcon::Playlist) {
+                line(x + size * 0.64f, y + size * 0.76f, x + size * 0.64f, y + size * 0.92f);
+                r.fillCircle(x + size * 0.52f, y + size * 0.92f, size * 0.07f, color);
+            }
+            break;
+        case ShellIcon::Heart:
+        case ShellIcon::HeartFilled:
+            line(cx, y + size * 0.82f, x + size * 0.15f, y + size * 0.40f);
+            line(x + size * 0.15f, y + size * 0.40f, x + size * 0.20f, y + size * 0.22f);
+            line(x + size * 0.20f, y + size * 0.22f, x + size * 0.38f, y + size * 0.16f);
+            line(x + size * 0.38f, y + size * 0.16f, cx, y + size * 0.34f);
+            line(cx, y + size * 0.34f, x + size * 0.62f, y + size * 0.16f);
+            line(x + size * 0.62f, y + size * 0.16f, x + size * 0.80f, y + size * 0.22f);
+            line(x + size * 0.80f, y + size * 0.22f, x + size * 0.85f, y + size * 0.40f);
+            line(x + size * 0.85f, y + size * 0.40f, cx, y + size * 0.82f);
+            break;
+        case ShellIcon::MusicNote:
+            line(x + size * 0.66f, y + size * 0.14f, x + size * 0.66f, y + size * 0.72f);
+            line(x + size * 0.66f, y + size * 0.14f, x + size * 0.88f, y + size * 0.20f);
+            line(x + size * 0.88f, y + size * 0.20f, x + size * 0.88f, y + size * 0.62f);
+            line(x + size * 0.66f, y + size * 0.34f, x + size * 0.88f, y + size * 0.40f);
+            r.fillCircle(x + size * 0.49f, y + size * 0.75f, size * 0.12f, color);
+            r.fillCircle(x + size * 0.76f, y + size * 0.67f, size * 0.12f, color);
+            break;
+        case ShellIcon::Radio:
+            line(x + size * 0.18f, y + size * 0.31f, x + size * 0.78f, y + size * 0.12f);
+            rect(x + size * 0.13f, y + size * 0.34f, x + size * 0.87f, y + size * 0.84f, size * 0.07f);
+            circle(x + size * 0.34f, y + size * 0.59f, size * 0.11f);
+            line(x + size * 0.56f, y + size * 0.50f, x + size * 0.77f, y + size * 0.50f);
+            line(x + size * 0.56f, y + size * 0.66f, x + size * 0.77f, y + size * 0.66f);
+            break;
+        case ShellIcon::Sparkle:
+            line(cx, y + size * 0.08f, cx, y + size * 0.92f);
+            line(x + size * 0.08f, cy, x + size * 0.92f, cy);
+            line(x + size * 0.20f, y + size * 0.20f, x + size * 0.80f, y + size * 0.80f);
+            line(x + size * 0.80f, y + size * 0.20f, x + size * 0.20f, y + size * 0.80f);
+            break;
+        case ShellIcon::Settings:
+            circle(cx, cy, size * 0.33f);
+            circle(cx, cy, size * 0.10f);
+            for (int i = 0; i < 4; ++i) {
+                const float angle = static_cast<float>(i) * 1.5707963f;
+                line(cx + std::cos(angle) * size * 0.34f, cy + std::sin(angle) * size * 0.34f,
+                     cx + std::cos(angle) * size * 0.47f, cy + std::sin(angle) * size * 0.47f);
+            }
+            break;
+        case ShellIcon::More:
+            r.fillCircle(cx - size * 0.28f, cy, size * 0.055f, color);
+            r.fillCircle(cx, cy, size * 0.055f, color);
+            r.fillCircle(cx + size * 0.28f, cy, size * 0.055f, color);
+            break;
+        case ShellIcon::Add:
+            line(cx - size * 0.30f, cy, cx + size * 0.30f, cy);
+            line(cx, cy - size * 0.30f, cx, cy + size * 0.30f);
+            break;
+        case ShellIcon::Previous:
+            line(x + size * 0.21f, y + size * 0.18f, x + size * 0.21f, y + size * 0.82f);
+            line(x + size * 0.78f, y + size * 0.18f, x + size * 0.40f, cy);
+            line(x + size * 0.40f, cy, x + size * 0.78f, y + size * 0.82f);
+            break;
+        case ShellIcon::Next:
+            line(x + size * 0.79f, y + size * 0.18f, x + size * 0.79f, y + size * 0.82f);
+            line(x + size * 0.22f, y + size * 0.18f, x + size * 0.60f, cy);
+            line(x + size * 0.60f, cy, x + size * 0.22f, y + size * 0.82f);
+            break;
+        case ShellIcon::Shuffle:
+            line(x + size * 0.16f, y + size * 0.25f, x + size * 0.40f, y + size * 0.25f);
+            line(x + size * 0.40f, y + size * 0.25f, x + size * 0.68f, y + size * 0.75f);
+            line(x + size * 0.16f, y + size * 0.75f, x + size * 0.40f, y + size * 0.75f);
+            line(x + size * 0.40f, y + size * 0.75f, x + size * 0.68f, y + size * 0.25f);
+            line(x + size * 0.68f, y + size * 0.25f, x + size * 0.86f, y + size * 0.25f);
+            line(x + size * 0.86f, y + size * 0.25f, x + size * 0.74f, y + size * 0.13f);
+            line(x + size * 0.86f, y + size * 0.25f, x + size * 0.74f, y + size * 0.37f);
+            line(x + size * 0.68f, y + size * 0.75f, x + size * 0.86f, y + size * 0.75f);
+            line(x + size * 0.86f, y + size * 0.75f, x + size * 0.74f, y + size * 0.63f);
+            line(x + size * 0.86f, y + size * 0.75f, x + size * 0.74f, y + size * 0.87f);
+            break;
+        case ShellIcon::Repeat:
+        case ShellIcon::RepeatOne:
+            line(x + size * 0.25f, y + size * 0.35f, x + size * 0.75f, y + size * 0.35f);
+            line(x + size * 0.75f, y + size * 0.35f, x + size * 0.63f, y + size * 0.23f);
+            line(x + size * 0.75f, y + size * 0.35f, x + size * 0.63f, y + size * 0.47f);
+            line(x + size * 0.75f, y + size * 0.65f, x + size * 0.25f, y + size * 0.65f);
+            line(x + size * 0.25f, y + size * 0.65f, x + size * 0.37f, y + size * 0.53f);
+            line(x + size * 0.25f, y + size * 0.65f, x + size * 0.37f, y + size * 0.77f);
+            break;
+        case ShellIcon::Cast:
+            rect(x + size * 0.18f, y + size * 0.12f, x + size * 0.88f, y + size * 0.73f, size * 0.04f);
+            line(x + size * 0.18f, y + size * 0.88f, x + size * 0.20f, y + size * 0.88f);
+            line(x + size * 0.18f, y + size * 0.75f, x + size * 0.42f, y + size * 0.95f);
+            line(x + size * 0.18f, y + size * 0.60f, x + size * 0.57f, y + size * 0.95f);
+            break;
+        case ShellIcon::Video:
+            rect(x + size * 0.10f, y + size * 0.22f, x + size * 0.70f, y + size * 0.78f, size * 0.08f);
+            line(x + size * 0.72f, y + size * 0.38f, x + size * 0.94f, y + size * 0.24f);
+            line(x + size * 0.94f, y + size * 0.24f, x + size * 0.94f, y + size * 0.76f);
+            line(x + size * 0.94f, y + size * 0.76f, x + size * 0.72f, y + size * 0.62f);
+            break;
+        case ShellIcon::Lyrics:
+            rect(x + size * 0.22f, y + size * 0.10f, x + size * 0.78f, y + size * 0.90f, size * 0.06f);
+            line(x + size * 0.34f, y + size * 0.35f, x + size * 0.66f, y + size * 0.35f);
+            line(x + size * 0.34f, y + size * 0.53f, x + size * 0.66f, y + size * 0.53f);
+            line(x + size * 0.34f, y + size * 0.71f, x + size * 0.58f, y + size * 0.71f);
+            break;
+        case ShellIcon::MiniPlayer:
+            rect(x + size * 0.11f, y + size * 0.16f, x + size * 0.89f, y + size * 0.84f, size * 0.07f);
+            line(x + size * 0.12f, y + size * 0.32f, x + size * 0.88f, y + size * 0.32f);
+            break;
+        case ShellIcon::Volume:
+        case ShellIcon::VolumeMute:
+        case ShellIcon::VolumeLow:
+        case ShellIcon::VolumeMid:
+            line(x + size * 0.12f, y + size * 0.40f, x + size * 0.33f, y + size * 0.40f);
+            line(x + size * 0.33f, y + size * 0.40f, x + size * 0.55f, y + size * 0.20f);
+            line(x + size * 0.55f, y + size * 0.20f, x + size * 0.55f, y + size * 0.80f);
+            line(x + size * 0.55f, y + size * 0.80f, x + size * 0.33f, y + size * 0.60f);
+            line(x + size * 0.33f, y + size * 0.60f, x + size * 0.12f, y + size * 0.60f);
+            line(x + size * 0.12f, y + size * 0.60f, x + size * 0.12f, y + size * 0.40f);
+            line(x + size * 0.68f, y + size * 0.34f, x + size * 0.82f, cy);
+            line(x + size * 0.82f, cy, x + size * 0.68f, y + size * 0.66f);
+            break;
+        case ShellIcon::Close:
+            line(x + size * 0.25f, y + size * 0.25f, x + size * 0.75f, y + size * 0.75f);
+            line(x + size * 0.75f, y + size * 0.25f, x + size * 0.25f, y + size * 0.75f);
+            break;
+        case ShellIcon::Minimize:
+            line(x + size * 0.20f, cy, x + size * 0.80f, cy);
+            break;
+        case ShellIcon::Maximize:
+        case ShellIcon::Expand:
+            rect(x + size * 0.21f, y + size * 0.20f, x + size * 0.79f, y + size * 0.80f, size * 0.025f);
+            break;
+        case ShellIcon::Pause:
+            r.fillRect({cx - size * 0.22f, cy - size * 0.30f, cx - size * 0.06f, cy + size * 0.30f}, color, 1.0f);
+            r.fillRect({cx + size * 0.06f, cy - size * 0.30f, cx + size * 0.22f, cy + size * 0.30f}, color, 1.0f);
+            break;
+        case ShellIcon::ChevronLeft:
+            line(cx + size * 0.16f, cy - size * 0.30f, cx - size * 0.16f, cy);
+            line(cx - size * 0.16f, cy, cx + size * 0.16f, cy + size * 0.30f);
+            break;
+        case ShellIcon::ChevronRight:
+            line(cx - size * 0.16f, cy - size * 0.30f, cx + size * 0.16f, cy);
+            line(cx + size * 0.16f, cy, cx - size * 0.16f, cy + size * 0.30f);
+            break;
+        case ShellIcon::ChevronDown:
+            line(cx - size * 0.28f, cy - size * 0.12f, cx, cy + size * 0.16f);
+            line(cx, cy + size * 0.16f, cx + size * 0.28f, cy - size * 0.12f);
+            break;
+        case ShellIcon::ChevronUp:
+            line(cx - size * 0.28f, cy + size * 0.12f, cx, cy - size * 0.16f);
+            line(cx, cy - size * 0.16f, cx + size * 0.28f, cy + size * 0.12f);
+            break;
+    }
+}
+
+Rect primaryNavRow(std::size_t index) {
+    const float top = kTitleBarHeight + 14.0f + static_cast<float>(index) * 38.0f;
+    return {12.0f, top, kSidebarWidth - 12.0f, top + 36.0f};
+}
+
+Rect moreToggleRow() {
+    const Rect last = primaryNavRow(kPrimaryNav.size() - 1);
+    return {12.0f, last.bottom + 8.0f, kSidebarWidth - 12.0f, last.bottom + 34.0f};
+}
+
+float moreNavStride(float playerTop) {
+    if (playerTop >= 680.0f) return 32.0f;
+    const float available = playerTop - 52.0f - (moreToggleRow().bottom + 3.0f);
+    return (std::min)(32.0f, (std::max)(17.5f, available / static_cast<float>(kMoreNav.size())));
+}
+
+Rect moreNavRow(std::size_t index, float playerTop = 712.0f) {
+    const float stride = moreNavStride(playerTop);
+    const float top = moreToggleRow().bottom + 3.0f + static_cast<float>(index) * stride;
+    return {12.0f, top, kSidebarWidth - 12.0f, top + stride};
+}
+
+bool moreNavActive(Route route) {
+    return std::any_of(kMoreNav.begin(), kMoreNav.end(), [route](const NavItem& item) { return item.route == route; });
+}
+
+Route navigationContextRoute(const ShellState& state) {
+    return state.route == Route::Album ? state.albumBackRoute : state.route;
+}
+
+bool navItemActive(const ShellState& state, Route route) {
+    if (route == state.route) return true;
+    if (state.route == Route::Album && state.albumBackRoute == route) return true;
+    if (route == Route::Library && (state.route == Route::LikedSongs || state.route == Route::Playlists)) return true;
+    return route == Route::Library && state.route == Route::Library;
+}
+
+Rect sidebarSettingsRow(float playerTop) {
+    return {12.0f, playerTop - 48.0f, kSidebarWidth - 12.0f, playerTop - 10.0f};
+}
+
+Rect sidebarPlaylistHeader(float top) { return {22.0f, top, kSidebarWidth - 20.0f, top + 28.0f}; }
+Rect sidebarLikedRow(float top) { return {12.0f, top, kSidebarWidth - 12.0f, top + 34.0f}; }
+Rect sidebarPlaylistRow(float top, std::size_t index) {
+    const float y = top + 35.0f + static_cast<float>(index) * 34.0f;
+    return {12.0f, y, kSidebarWidth - 12.0f, y + 32.0f};
+}
+
+void paintSidebarNavRow(ot::gfx::Renderer& r, const ShellState& s, const NavItem& item, const Rect& row) {
+    const bool active = navItemActive(s, item.route);
+    const bool compact = row.height() < 24.0f;
+    const float radius = compact ? 7.0f : 10.0f;
+    const float hover = pointerHoverOpacity(s, row);
+    if (active) {
+        const Color activeFill = mixColor(s.theme.bgOverlay, s.theme.accent, s.theme.light ? 0.10f : 0.08f);
+        r.fillRect(row, activeFill, radius);
+        r.fillRect({row.left + 2.0f, row.top + (compact ? 4.0f : 7.0f), row.left + 5.0f,
+                    row.bottom - (compact ? 4.0f : 7.0f)},
+                   s.theme.accent, 1.5f);
+        paintPressFill(r, s, row, radius);
+    } else {
+        if (hover > 0.001f) {
+            r.fillRect(row, s.theme.overlayHover.withAlpha(s.theme.overlayHover.a * 1.6f * hover), radius);
+        }
+        paintPressFill(r, s, row, radius);
+    }
+    const float iconSize = compact ? 13.0f : 18.0f;
+    const float iconBox = compact ? 15.0f : 20.0f;
+    const float iconTop = row.top + (row.height() - iconBox) * 0.5f;
+    paintIcon(r, item.icon, {row.left + 12.0f, iconTop, row.left + 12.0f + iconBox, iconTop + iconBox},
+              active ? s.theme.accent : mixColor(s.theme.fgSecondary, s.theme.fgPrimary, hover),
+              compact ? 1.35f : 1.5f, iconSize);
+    const float vpad = compact ? 1.5f : 7.0f;
+    r.drawText(item.label,
+               {row.left + (compact ? 36.0f : 42.0f), row.top + vpad, row.right - 10.0f,
+                row.bottom - (compact ? 1.5f : 6.0f)},
+               compact ? 11.5f : 13.5f,
+               active ? s.theme.fgPrimary : mixColor(s.theme.fgSecondary, s.theme.fgPrimary, hover),
+               TextAlign::Left, active);
+}
+
 void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
-    r.fillRect({0, 0, static_cast<float>(r.width()) / r.dpiScale(), kTitleBarHeight}, s.theme.bgSunken);
+    const float width = static_cast<float>(r.width()) / r.dpiScale();
+    const Color chromeTone = mixColor(s.theme.bgSunken, s.theme.bgBase, 0.45f);
+    r.fillVerticalGradient({0, 0, width, kTitleBarHeight}, mixColor(chromeTone, s.theme.bgRaised, 0.25f), chromeTone);
+    r.fillRect({0, kTitleBarHeight - 1.0f, width, kTitleBarHeight}, s.theme.hairlineSubtle);
+    r.drawEmbeddedImage(L"logo/omnitune-logo.png", {16.0f, 10.0f, 36.0f, 30.0f});
+    r.drawText(L"OmniTune", {45.0f, 8.0f, 128.0f, 33.0f}, 13.5f, s.theme.fgPrimary, TextAlign::Left, true);
 
-    r.fillCircle(22, kTitleBarHeight * 0.5f, 6.0f, s.theme.accent);
-    r.drawText(L"OmniTune", {38, 8, 200, kTitleBarHeight - 6}, 12.5f, s.theme.fgSecondary);
+    const Rect historyPrevious{142.0f, 7.0f, 168.0f, 33.0f};
+    const Rect historyNext{170.0f, 7.0f, 196.0f, 33.0f};
+    paintHoverFill(r, s, historyPrevious, s.theme.overlayHover, 1.5f, 7.0f);
+    paintHoverFill(r, s, historyNext, s.theme.overlayHover, 1.5f, 7.0f);
+    paintIcon(r, ShellIcon::ChevronLeft, historyPrevious,
+              s.routeBackStack.empty() ? s.theme.fgDisabled : s.theme.fgSecondary, 1.4f, 14.0f);
+    paintIcon(r, ShellIcon::ChevronRight, historyNext,
+              s.routeForwardStack.empty() ? s.theme.fgDisabled : s.theme.fgSecondary, 1.4f, 14.0f);
+    const Rect catalog{204.0f, 6.0f, 434.0f, 34.0f};
+    const float catalogHover = pointerHoverOpacity(s, catalog);
+    r.fillRect(catalog, mixColor(s.theme.bgRaised.withAlpha(0.65f), s.theme.bgOverlay, catalogHover), 8.0f);
+    paintPressFill(r, s, catalog, 8.0f);
+    const std::wstring account = s.spotifyAccountName.empty()
+                                     ? L"OPEN CATALOG \u00B7 YOUTUBE MUSIC \u25BE"
+                                     : L"SPOTIFY \u00B7 " + upper(s.spotifyAccountName) + L" \u25BE";
+    r.drawText(account, {catalog.left + 10.0f, catalog.top + 7.0f, catalog.right - 8.0f, catalog.bottom - 5.0f},
+               10.0f, mixColor(s.theme.fgTertiary, s.theme.fgPrimary, catalogHover),
+               TextAlign::Left, false, false, TextFont::Monospace);
 
-    const float right = static_cast<float>(r.width()) / r.dpiScale();
-    const float closeX = right - 22.0f;
-    r.fillCircle(closeX, kTitleBarHeight * 0.5f, 5.5f, s.theme.fgTertiary.withAlpha(0.5f));
+    const Rect minimize{width - 120.0f, 4.0f, width - 80.0f, 36.0f};
+    const Rect maximize{width - 80.0f, 4.0f, width - 40.0f, 36.0f};
+    const Rect close{width - 40.0f, 4.0f, width, 36.0f};
+    paintHoverFill(r, s, minimize, s.theme.overlayHover, 1.7f, 4.0f);
+    paintHoverFill(r, s, maximize, s.theme.overlayHover, 1.7f, 4.0f);
+    paintHoverFill(r, s, close, Color{0.78f, 0.14f, 0.11f, 1.0f}, 1.0f, 4.0f);
+    paintIcon(r, ShellIcon::Minimize, minimize, s.theme.fgSecondary, 1.25f, 12.0f);
+    paintIcon(r, ShellIcon::Maximize, maximize, s.theme.fgSecondary, 1.25f, 12.0f);
+    paintIcon(r, ShellIcon::Close, close,
+              mixColor(s.theme.fgSecondary, Color{1.0f, 1.0f, 1.0f, 1.0f}, pointerHoverOpacity(s, close)),
+              1.25f, 12.0f);
 }
 
 void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
     const float height = static_cast<float>(r.height()) / r.dpiScale();
-    r.fillRect({0, kTitleBarHeight, kSidebarWidth, height}, s.theme.bgSunken);
-    r.fillRect({kSidebarWidth - 1, kTitleBarHeight, kSidebarWidth, height}, s.theme.hairlineSubtle);
+    const float playerTop = height - kPlayerHeight;
+    const Color railTop = mixColor(s.theme.bgSunken, s.theme.bgBase, 0.40f);
+    r.fillVerticalGradient({0, kTitleBarHeight, kSidebarWidth, playerTop}, railTop, s.theme.bgSunken);
+    r.fillRect({kSidebarWidth - 1.0f, kTitleBarHeight, kSidebarWidth, playerTop}, s.theme.hairlineSubtle);
 
-    float y = kTitleBarHeight + 26.0f;
-    for (const auto& item : kNav) {
-        const bool active = item.route == s.route ||
-                            (item.route == Route::Library &&
-                             (s.route == Route::LikedSongs || s.route == Route::Playlists));
-        const Rect row{14, y, kSidebarWidth - 14, y + 40};
-        if (active) {
-            r.fillRect(row, s.theme.accent.withAlpha(0.10f), 10.0f);
-            r.fillRect({row.left, y + 10, row.left + 3, y + 30}, s.theme.accent, 2.0f);
-        }
-        r.fillCircle(row.left + 24, y + 20, 7.0f,
-                     active ? s.theme.accent : s.theme.fgTertiary.withAlpha(0.7f));
-        r.drawText(item.label, {row.left + 42, y + 9, row.right - 12, y + 32}, 14.0f,
-                   active ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Left, active);
-        y += 46.0f;
+    for (std::size_t i = 0; i < kPrimaryNav.size(); ++i)
+        paintSidebarNavRow(r, s, kPrimaryNav[i], primaryNavRow(i));
+
+    const Rect more = moreToggleRow();
+    const bool moreActive = moreNavActive(navigationContextRoute(s));
+    const bool showMore = s.moreNavExpanded || moreActive;
+    paintHoverFill(r, s, more, s.theme.overlayHover, 1.5f, 8.0f);
+    r.drawText(L"MORE", {more.left + 12.0f, more.top + 5.0f, more.left + 48.0f, more.bottom - 4.0f},
+               9.5f, moreActive ? s.theme.fgSecondary : s.theme.fgTertiary, TextAlign::Left, true, false,
+               TextFont::Monospace);
+    paintIcon(r, showMore ? ShellIcon::ChevronUp : ShellIcon::ChevronDown,
+              {more.left + 46.0f, more.top + 6.0f, more.left + 60.0f, more.top + 20.0f},
+              s.theme.fgTertiary, 1.3f, 12.0f);
+    r.fillCircle(more.left + 68.0f, more.top + 13.0f, 2.5f, s.theme.accent);
+
+    if (showMore) {
+        for (std::size_t i = 0; i < kMoreNav.size(); ++i)
+            paintSidebarNavRow(r, s, kMoreNav[i], moreNavRow(i, playerTop));
     }
 
-    const float playerTop = height - kPlayerHeight;
-    r.fillRect({14, playerTop - 44, kSidebarWidth - 14, playerTop - 8}, s.theme.bgRaised, 10.0f);
-    r.drawText(s.playbackActive && !s.nowPlayingTitle.empty() ? s.nowPlayingTitle : L"Nothing playing",
-               {28, playerTop - 36, kSidebarWidth - 20, playerTop - 12}, 12.0f,
-               s.playbackActive ? s.theme.fgPrimary : s.theme.fgTertiary, TextAlign::Left, s.playbackActive);
+    const Rect settings = sidebarSettingsRow(playerTop);
+    const float playlistTop = (showMore ? moreNavRow(kMoreNav.size() - 1, playerTop).bottom : more.bottom) + 12.0f;
+    if (playlistTop + 40.0f <= settings.top) {
+        const Rect header = sidebarPlaylistHeader(playlistTop);
+        r.drawText(L"PLAYLISTS", {header.left + 2.0f, header.top + 7.0f, header.right - 24.0f, header.bottom - 5.0f},
+                   9.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        const Rect add{header.right - 26.0f, header.top + 2.0f, header.right, header.bottom - 2.0f};
+        paintHoverFill(r, s, add, s.theme.overlayHover, 1.5f, 6.0f);
+        paintIcon(r, ShellIcon::Add, add, s.theme.fgSecondary, 1.25f, 13.0f);
+
+        const Rect listViewport{12.0f, header.bottom, kSidebarWidth - 12.0f, settings.top - 10.0f};
+        r.pushClip(listViewport);
+        const Rect liked = sidebarLikedRow(listViewport.top);
+        const bool likedActive = s.route == Route::LikedSongs;
+        if (likedActive) {
+            r.fillRect(liked, s.theme.bgOverlay, 9.0f);
+            r.fillRect({liked.left + 2.0f, liked.top + 7.0f, liked.left + 5.0f, liked.bottom - 7.0f},
+                       s.theme.accent, 1.5f);
+            paintPressFill(r, s, liked, 9.0f);
+        } else {
+            paintHoverFill(r, s, liked, s.theme.overlayHover, 1.5f, 9.0f);
+        }
+        r.drawText(L"Liked Songs", {liked.left + 12.0f, liked.top + 7.0f, liked.right - 34.0f, liked.bottom - 5.0f},
+                   13.0f, likedActive ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Left, likedActive);
+        r.drawText(std::to_wstring(s.likedTracks.size()), {liked.right - 30.0f, liked.top + 8.0f, liked.right - 8.0f,
+                                                            liked.bottom - 5.0f},
+                   10.5f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+        for (std::size_t i = 0; i < s.localPlaylists.size(); ++i) {
+            const auto& playlist = s.localPlaylists[i];
+            const Rect row = sidebarPlaylistRow(listViewport.top, i);
+            if (row.top >= listViewport.bottom) break;
+            const bool active = s.route == Route::Playlists && s.selectedPlaylistId == playlist.id;
+            if (active) {
+                r.fillRect(row, s.theme.bgOverlay, 9.0f);
+                r.fillRect({row.left + 2.0f, row.top + 7.0f, row.left + 5.0f, row.bottom - 7.0f},
+                           s.theme.accent, 1.5f);
+                paintPressFill(r, s, row, 9.0f);
+            } else {
+                paintHoverFill(r, s, row, s.theme.overlayHover, 1.5f, 9.0f);
+            }
+            r.drawText(playlist.name, {row.left + 12.0f, row.top + 7.0f, row.right - 34.0f, row.bottom - 5.0f},
+                       13.0f, active ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Left, active);
+            r.drawText(std::to_wstring(playlist.tracks.size()), {row.right - 30.0f, row.top + 8.0f, row.right - 8.0f,
+                                                                 row.bottom - 5.0f},
+                       10.5f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+        }
+        r.popClip();
+    }
+
+    const bool settingsActive = s.route == Route::Settings;
+    if (settingsActive) {
+        r.fillRect(settings, s.theme.bgOverlay, 10.0f);
+        r.fillRect({settings.left + 2.0f, settings.top + 7.0f, settings.left + 5.0f, settings.bottom - 7.0f},
+                   s.theme.accent, 1.5f);
+        paintPressFill(r, s, settings, 10.0f);
+    } else {
+        paintHoverFill(r, s, settings, s.theme.overlayHover, 1.5f, 10.0f);
+    }
+    paintIcon(r, ShellIcon::Settings, {settings.left + 12.0f, settings.top + 8.0f,
+                                       settings.left + 32.0f, settings.top + 28.0f},
+              settingsActive ? s.theme.accent : s.theme.fgSecondary, 1.5f, 18.0f);
+    r.drawText(L"Settings", {settings.left + 42.0f, settings.top + 7.0f,
+                              settings.right - 10.0f, settings.bottom - 6.0f},
+               13.5f, settingsActive ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Left, settingsActive);
 }
 
 void paintScrollBar(ot::gfx::Renderer& r, const ShellState& state, ScrollSurface surface);
@@ -143,15 +948,16 @@ void paintCoverArt(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds
     r.fillRect(bounds, s.theme.accent.withAlpha(0.16f * opacity), radius);
     if (!coverSource.empty() && r.drawCachedCover(coverSource, bounds, opacity, radius)) return;
     const float fontSize = (std::min)(22.0f, bounds.height() * 0.44f);
-    r.drawText(glyph, bounds, fontSize, s.theme.accent.withAlpha(opacity), TextAlign::Center, true);
+    const float vpad = (std::max)(0.0f, (bounds.height() - fontSize * 1.35f) * 0.5f);
+    r.drawText(glyph, {bounds.left, bounds.top + vpad, bounds.right, bounds.bottom - vpad * 0.4f},
+               fontSize, s.theme.accent.withAlpha(opacity), TextAlign::Center, true);
 }
 
 void paintCard(ot::gfx::Renderer& r, const ShellState& s, const Rect& card, const wchar_t* title,
                const wchar_t* subtitle, std::wstring_view coverSource = {}) {
-    r.fillRect(card, s.theme.bgRaised, 14.0f);
-    r.strokeRect(card, s.theme.hairlineSubtle, 1.0f, 14.0f);
+    paintSurfaceCard(r, s, card, 14.0f, true);
     const Rect art{card.left + 16, card.top + 16, card.right - 16, card.top + 16 + (card.width() - 32) * 0.52f};
-    r.fillRect(art, s.theme.bgElevated, 10.0f);
+    r.fillRect(art, s.theme.bgOverlay, 10.0f);
     if (!coverSource.empty()) r.drawCachedCover(coverSource, art, 1.0f, 10.0f);
     r.drawText(title, {card.left + 16, card.bottom - 48, card.right - 16, card.bottom - 28}, 14.0f, s.theme.fgPrimary,
                TextAlign::Left, true);
@@ -159,108 +965,405 @@ void paintCard(ot::gfx::Renderer& r, const ShellState& s, const Rect& card, cons
                s.theme.fgTertiary);
 }
 
-Rect homeLikedCardRect(const Rect& content, float scrollOffset = 0.0f) {
-    constexpr float gap = 16.0f;
-    const int columns = content.width() > 900.0f ? 4 : (content.width() > 600.0f ? 3 : 2);
-    const float cardWidth = (content.width() - gap * (columns - 1)) / columns;
-    const float cardHeight = cardWidth * 0.82f;
-    const int column = 1;
-    const float top = content.top + 164.0f - scrollOffset;
-    return {content.left + column * (cardWidth + gap), top,
-            content.left + column * (cardWidth + gap) + cardWidth,
-            top + cardHeight};
+Rect homeHeroRect(const Rect& content, float scrollOffset = 0.0f) {
+    return {content.left, content.top + 92.0f - scrollOffset, content.right, content.top + 246.0f - scrollOffset};
 }
 
-float homeJumpGridBottom(const Rect& content) {
-    constexpr float gap = 16.0f;
-    const int columns = content.width() > 900.0f ? 4 : (content.width() > 600.0f ? 3 : 2);
-    const float cardWidth = (content.width() - gap * (columns - 1)) / columns;
-    const float cardHeight = cardWidth * 0.82f;
-    const int rows = (4 + columns - 1) / columns;
-    return content.top + 164.0f + rows * cardHeight + (rows - 1) * gap;
+Rect homeHeroActionRect(const Rect& content, float scrollOffset = 0.0f) {
+    const Rect hero = homeHeroRect(content, scrollOffset);
+    return {hero.right - 82.0f, hero.top + 49.0f, hero.right - 30.0f, hero.top + 101.0f};
 }
 
-Rect homeSupportCardRect(const Rect& content, float scrollOffset = 0.0f) {
-    const float top = homeJumpGridBottom(content) + 20.0f - scrollOffset;
-    return {content.left, top, content.right, top + 92.0f};
+struct HomeShortcut {
+    std::wstring label;
+    ShellIcon icon = ShellIcon::Search;
+    Route route = Route::Search;
+    std::string playlistId;
+    std::wstring coverSource;
+};
+
+std::vector<HomeShortcut> homeShortcuts(const ShellState& state) {
+    std::vector<HomeShortcut> shortcuts;
+    shortcuts.push_back({L"Liked Songs", ShellIcon::Heart, Route::LikedSongs, {}, {}});
+
+    const std::size_t playlistCount = (std::min<std::size_t>)(state.localPlaylists.size(), 3);
+    for (std::size_t i = 0; i < playlistCount; ++i) {
+        const auto& playlist = state.localPlaylists[i];
+        std::wstring cover = playlist.coverPath;
+        if (cover.empty() && !playlist.tracks.empty()) cover = playlist.tracks.front().localPath;
+        shortcuts.push_back({playlist.name, ShellIcon::Playlist, Route::Playlists, playlist.id, std::move(cover)});
+    }
+
+    shortcuts.push_back({L"Local files", ShellIcon::MusicNote, Route::LocalFiles, {}, {}});
+    shortcuts.push_back({L"Radio", ShellIcon::Radio, Route::Radio, {}, {}});
+    shortcuts.push_back({L"Podcasts", ShellIcon::Podcasts, Route::Podcasts, {}, {}});
+    if (playlistCount < 3) shortcuts.push_back({L"Downloads", ShellIcon::Downloads, Route::Downloads, {}, {}});
+    if (playlistCount < 2) shortcuts.push_back({L"Listening Stats", ShellIcon::Equalizer, Route::Stats, {}, {}});
+    if (playlistCount < 1) shortcuts.push_back({L"Search", ShellIcon::Search, Route::Search, {}, {}});
+    return shortcuts;
 }
 
-Rect homeSupportGitHubRect(const Rect& content, float scrollOffset = 0.0f) {
-    const Rect card = homeSupportCardRect(content, scrollOffset);
-    return {card.right - 304.0f, card.top + 26.0f, card.right - 160.0f, card.top + 66.0f};
+int homeShortcutColumns(const Rect& content) {
+    return content.width() < 740.0f ? 3 : 4;
 }
 
-Rect homeSupportDismissRect(const Rect& content, float scrollOffset = 0.0f) {
-    const Rect card = homeSupportCardRect(content, scrollOffset);
-    return {card.right - 148.0f, card.top + 26.0f, card.right - 16.0f, card.top + 66.0f};
+Rect homeShortcutRect(const Rect& content, std::size_t index, float scrollOffset = 0.0f) {
+    constexpr float gap = 12.0f;
+    const int columns = homeShortcutColumns(content);
+    const float width = (content.width() - gap * (columns - 1)) / columns;
+    const int row = static_cast<int>(index / columns);
+    const int column = static_cast<int>(index % columns);
+    const float left = content.left + column * (width + gap);
+    const float top = content.top + 265.0f + row * 68.0f - scrollOffset;
+    return {left, top, left + width, top + 56.0f};
 }
 
 float homeShelvesTop(const ShellState& state, const Rect& content) {
-    float top = homeJumpGridBottom(content) + 24.0f;
-    if (isSupportCardVisible(state)) top += 112.0f;
-    return top;
+    const int columns = homeShortcutColumns(content);
+    const std::size_t count = homeShortcuts(state).size();
+    const int rows = static_cast<int>((count + static_cast<std::size_t>(columns) - 1) / static_cast<std::size_t>(columns));
+    return content.top + (rows > 2 ? 420.0f + static_cast<float>(rows - 2) * 68.0f : 420.0f);
+}
+
+constexpr float kHomeMediaCardWidth = 176.0f;
+constexpr float kHomeMediaCardHeight = 218.0f;
+constexpr float kHomeMediaCardGap = 14.0f;
+constexpr float kHomeShelfStride = 300.0f;
+
+float homeRecentTop(const ShellState& state, const Rect& content) {
+    return homeShelvesTop(state, content);
+}
+
+float homeMadeForYouTop(const ShellState& state, const Rect& content) {
+    return homeShelvesTop(state, content) + (state.libraryHistory.empty() ? 0.0f : kHomeShelfStride);
+}
+
+float homeYourPlaylistsTop(const ShellState& state, const Rect& content) {
+    return homeMadeForYouTop(state, content) + kHomeShelfStride;
+}
+
+float homeCatalogShelvesTop(const ShellState& state, const Rect& content) {
+    return homeYourPlaylistsTop(state, content) + kHomeShelfStride;
+}
+
+std::size_t homePlaylistCardCount(const ShellState& state) {
+    return ((!state.likedTracks.empty() || state.localPlaylists.empty()) ? 1u : 0u) + state.localPlaylists.size();
+}
+
+std::size_t homeVisibleCardCount(const Rect& content, std::size_t itemCount) {
+    const auto columns = static_cast<std::size_t>((std::max)(1.0f, std::floor(
+        (content.width() + kHomeMediaCardGap) / (kHomeMediaCardWidth + kHomeMediaCardGap))));
+    return (std::min)(itemCount, columns);
+}
+
+Rect homeMediaCardRect(const Rect& content, float sectionTop, std::size_t cardIndex, float scrollOffset = 0.0f) {
+    const float left = content.left + static_cast<float>(cardIndex) * (kHomeMediaCardWidth + kHomeMediaCardGap);
+    const float top = sectionTop + 41.0f - scrollOffset;
+    return {left, top, left + kHomeMediaCardWidth, top + kHomeMediaCardHeight};
+}
+
+Rect homeCardCoverRect(const Rect& card) {
+    return {card.left + 10.0f, card.top + 10.0f, card.left + 166.0f, card.top + 166.0f};
+}
+
+std::wstring playlistCoverSource(const LocalPlaylistRowState& playlist) {
+    if (!playlist.coverPath.empty()) return playlist.coverPath;
+    return playlist.tracks.empty() ? std::wstring{} : playlist.tracks.front().localPath;
+}
+
+Rect homeHistoryCardRect(const ShellState& state, const Rect& content, std::size_t cardIndex, float scrollOffset = 0.0f) {
+    return homeMediaCardRect(content, homeRecentTop(state, content), cardIndex, scrollOffset);
+}
+
+Rect homePlaylistCardRect(const ShellState& state, const Rect& content, std::size_t cardIndex,
+                          float scrollOffset = 0.0f) {
+    return homeMediaCardRect(content, homeYourPlaylistsTop(state, content), cardIndex, scrollOffset);
+}
+
+Rect homeCreateBlendCardRect(const ShellState& state, const Rect& content, float scrollOffset = 0.0f) {
+    const float top = homeMadeForYouTop(state, content) + 41.0f - scrollOffset;
+    return {content.left, top, content.left + kHomeMediaCardWidth, top + kHomeMediaCardHeight};
+}
+
+Rect homeSectionActionRect(const Rect& content, float top) {
+    return {content.right - 152.0f, top, content.right, top + 30.0f};
 }
 
 Rect homeShelfCardRect(const ShellState& state, const Rect& content, std::size_t shelfIndex,
                        std::size_t cardIndex, float scrollOffset = 0.0f) {
-    constexpr float gap = 16.0f;
-    constexpr float shelfStride = 224.0f;
-    const int columns = content.width() > 900.0f ? 4 : (content.width() > 600.0f ? 3 : 2);
-    const float cardWidth = (content.width() - gap * (columns - 1)) / columns;
-    const float shelfTop = homeShelvesTop(state, content) + static_cast<float>(shelfIndex) * shelfStride - scrollOffset;
-    const int col = static_cast<int>(cardIndex % static_cast<std::size_t>(columns));
-    const float left = content.left + static_cast<float>(col) * (cardWidth + gap);
-    return {left, shelfTop + 30.0f, left + cardWidth, shelfTop + 206.0f};
+    return homeMediaCardRect(content, homeCatalogShelvesTop(state, content) +
+                             static_cast<float>(shelfIndex) * kHomeShelfStride, cardIndex, scrollOffset);
+}
+
+float homeShelvesBottom(const ShellState& state, const Rect& content) {
+    float bottom = homeYourPlaylistsTop(state, content) + 41.0f + kHomeMediaCardHeight;
+    if (!state.homeShelves.empty()) {
+        bottom = (std::max)(bottom, homeCatalogShelvesTop(state, content) +
+            static_cast<float>(state.homeShelves.size() - 1) * kHomeShelfStride + 41.0f + kHomeMediaCardHeight);
+    }
+    if (!state.libraryHistory.empty())
+        bottom = (std::max)(bottom, homeRecentTop(state, content) + 41.0f + kHomeMediaCardHeight);
+    if (state.homeShelvesLoading) bottom = (std::max)(bottom, homeMadeForYouTop(state, content) + 80.0f);
+    return bottom;
+}
+
+Rect homeSupportCardRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const float top = homeShelvesBottom(state, content) + 12.0f - scrollOffset;
+    return {content.left, top, content.right, top + 92.0f};
+}
+
+Rect homeSupportGitHubRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const Rect card = homeSupportCardRect(content, state, scrollOffset);
+    return {card.right - 304.0f, card.top + 26.0f, card.right - 160.0f, card.top + 66.0f};
+}
+
+Rect homeSupportDismissRect(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    const Rect card = homeSupportCardRect(content, state, scrollOffset);
+    return {card.right - 148.0f, card.top + 26.0f, card.right - 16.0f, card.top + 66.0f};
 }
 
 float homeContentHeight(const ShellState& state, const Rect& content) {
-    float bottom = homeShelvesTop(state, content);
-    if (!state.homeShelves.empty()) {
-        bottom += static_cast<float>(state.homeShelves.size()) * 224.0f;
-    } else if (state.homeShelvesLoading) {
-        bottom += 56.0f;
-    }
-    return (std::max)(0.0f, bottom - (content.top + 126.0f));
+    float bottom = homeShelvesBottom(state, content) + 16.0f;
+    if (isSupportCardVisible(state)) bottom = homeSupportCardRect(content, state).bottom + 16.0f;
+    return (std::max)(0.0f, bottom - (content.top + 92.0f));
 }
 
 void paintHome(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
-    r.drawText(upper(s.greeting), {content.left, content.top + 26, content.right, content.top + 52}, 12.0f,
-               s.theme.accent, TextAlign::Left, true);
-    r.drawText(s.subtitle, {content.left, content.top + 56, content.right, content.top + 104}, 32.0f,
+    const bool compactGreeting = content.width() < 760.0f;
+    const float greetingSize = compactGreeting ? 24.0f : 42.0f;
+    const std::wstring greetingPrefix = s.greeting + L",";
+    const float measuredPrefix = r.measureTextWidth(greetingPrefix, greetingSize, true);
+    const float greetingWidth = (std::min)(content.width() - (compactGreeting ? 235.0f : 310.0f),
+        (measuredPrefix > 0.0f ? measuredPrefix : static_cast<float>(s.greeting.size()) * (compactGreeting ? 13.2f : 23.0f)) +
+            (compactGreeting ? 8.0f : 12.0f));
+    r.drawText(greetingPrefix, {content.left, content.top + (compactGreeting ? 22.0f : 18.0f),
+                                content.left + greetingWidth + 8.0f, content.top + 66.0f}, greetingSize,
                s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"what should we play?", {content.left + greetingWidth, content.top + (compactGreeting ? 22.0f : 18.0f),
+                                           content.right - (compactGreeting ? 185.0f : 250.0f),
+                                           content.top + 66.0f}, greetingSize,
+               s.theme.fgSecondary, TextAlign::Left, false, false, TextFont::Interface, true);
+
+    std::tm dateParts{};
+    const std::time_t now = static_cast<std::time_t>(s.nowUnixSeconds > 0 ? s.nowUnixSeconds : std::time(nullptr));
+    localtime_s(&dateParts, &now);
+    constexpr std::array<const wchar_t*, 7> weekdays{{L"SUNDAY", L"MONDAY", L"TUESDAY", L"WEDNESDAY",
+                                                       L"THURSDAY", L"FRIDAY", L"SATURDAY"}};
+    constexpr std::array<const wchar_t*, 12> months{{L"JAN", L"FEB", L"MAR", L"APR", L"MAY", L"JUN",
+                                                    L"JUL", L"AUG", L"SEP", L"OCT", L"NOV", L"DEC"}};
+    if (dateParts.tm_wday >= 0 && dateParts.tm_wday < static_cast<int>(weekdays.size()) &&
+        dateParts.tm_mon >= 0 && dateParts.tm_mon < static_cast<int>(months.size())) {
+        const std::wstring date = std::wstring(weekdays[static_cast<std::size_t>(dateParts.tm_wday)]) + L"   " +
+                                  months[static_cast<std::size_t>(dateParts.tm_mon)] + L" " +
+                                  std::to_wstring(dateParts.tm_mday);
+        r.drawText(date, {content.right - 238.0f, content.top + 18.0f, content.right, content.top + 37.0f},
+                   9.5f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+        r.drawText(std::to_wstring(s.localPlaylists.size()) + L" PLAYLISTS  ·  " +
+                       std::to_wstring(s.likedTracks.size()) + L" LIKED SONGS",
+                   {content.right - 290.0f, content.top + 39.0f, content.right, content.top + 56.0f},
+                   9.0f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+    }
 
     const float scrollOffset = s.scrolls[static_cast<std::size_t>(ScrollSurface::Home)].offset;
-    const Rect viewport{content.left, content.top + 126.0f, content.right, content.bottom};
+    const Rect viewport{content.left, content.top + 92.0f, content.right, content.bottom};
     r.pushClip(viewport);
 
-    r.drawText(L"JUMP BACK IN",
-               {content.left, content.top + 130.0f - scrollOffset, content.right, content.top + 150.0f - scrollOffset},
-               11.5f, s.theme.fgTertiary, TextAlign::Left, true, false, ot::gfx::TextFont::Monospace);
+    const Rect hero = homeHeroRect(content, scrollOffset);
+    const Color heroTint = (s.playbackActive && s.coverAccentAvailable) ? s.coverAccent : s.theme.accent;
+    if (s.theme.light) r.fillElevationShadow(hero, 14.0f, s.theme.surfaceShadow.withAlpha(0.06f), 8.0f, 3.0f);
+    r.fillVerticalGradient(hero, mixColor(s.theme.bgRaised, s.theme.bgOverlay, 0.45f), s.theme.bgRaised, 14.0f);
+    r.fillHorizontalGradient({hero.left, hero.top, hero.left + hero.width() * 0.55f, hero.bottom},
+                             heroTint.withAlpha(s.theme.light ? 0.06f : 0.08f), heroTint.withAlpha(0.0f), 14.0f);
+    r.fillRect({hero.left + 12.0f, hero.top, hero.right - 12.0f, hero.top + 1.0f}, s.theme.surfaceTopHighlight);
+    if (s.theme.light) r.strokeRect(hero, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * 0.85f), 0.75f, 14.0f);
+    const bool showCurrent = s.playbackActive && !s.nowPlayingTitle.empty();
+    const LibraryHistoryRowState* history = s.libraryHistory.empty() ? nullptr : &s.libraryHistory.front();
+    const LikedTrackRowState* liked = s.likedTracks.empty() ? nullptr : &s.likedTracks.front();
+    const QueueDrawerRowState* queued = nullptr;
+    if (!s.queueRows.empty()) {
+        queued = &s.queueRows.front();
+        for (const auto& q : s.queueRows) {
+            if (q.current) {
+                queued = &q;
+                break;
+            }
+        }
+    }
+    std::wstring title;
+    std::wstring byline;
+    std::wstring_view coverSource;
+    bool hasFeatured = false;
+    if (showCurrent) {
+        title = s.nowPlayingTitle;
+        byline = s.nowPlayingArtist;
+        coverSource = s.nowPlayingCoverSource;
+        hasFeatured = true;
+    } else if (history) {
+        title = history->track;
+        byline = history->artist;
+        coverSource = history->coverSource;
+        hasFeatured = true;
+    } else if (liked) {
+        title = liked->title;
+        byline = liked->artist;
+        coverSource = liked->coverSource;
+        hasFeatured = true;
+    } else if (queued && !queued->title.empty()) {
+        title = queued->title;
+        byline = queued->artist;
+        coverSource = queued->coverSource;
+        hasFeatured = true;
+    }
+    const Rect art{hero.left + 18.0f, hero.top + 19.0f, hero.left + 132.0f, hero.bottom - 19.0f};
+    r.fillElevationShadow(art, 10.0f, s.theme.surfaceShadow, 7.0f, 3.0f);
+    if (!coverSource.empty()) {
+        paintCoverArt(r, s, art, coverSource, 10.0f, L"\u266B");
+    } else {
+        r.fillVerticalGradient(art, mixColor(s.theme.bgOverlay, s.theme.bgElevated, 0.45f), s.theme.bgOverlay, 10.0f);
+        if (!r.drawEmbeddedSvg(L"icons/24/album.svg",
+                               {art.left + 37.0f, art.top + 37.0f, art.right - 37.0f, art.bottom - 37.0f},
+                               s.theme.accent)) {
+            paintCoverArt(r, s, art, {}, 10.0f, L"\u25C9");
+        }
+    }
+    const float copyLeft = hero.left + 156.0f;
+    r.drawText(showCurrent ? L"NOW PLAYING" : L"READY TO PLAY",
+               {copyLeft, hero.top + 27.0f, hero.right - 112.0f, hero.top + 46.0f}, 9.5f,
+               s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
+    r.drawText(hasFeatured ? title : L"Explore YouTube Music",
+               {copyLeft, hero.top + 51.0f, hero.right - 112.0f, hero.top + 88.0f}, 28.0f,
+               s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(hasFeatured ? byline : L"Discover trending releases, artists, radio & local lossless files.",
+               {copyLeft, hero.top + 92.0f, hero.right - 112.0f, hero.top + 118.0f}, 12.5f,
+               s.theme.fgSecondary);
+    const Rect heroAction = homeHeroActionRect(content, scrollOffset);
+    const float heroHover = pointerHoverOpacity(s, heroAction);
+    const float heroPress = pointerPressOpacity(s, heroAction);
+    const Color heroBtnFill = mixColor(mixColor(s.theme.accent, s.theme.accentHover, heroHover),
+                                       s.theme.accentPressed, heroPress);
+    r.fillCircle((heroAction.left + heroAction.right) * 0.5f, (heroAction.top + heroAction.bottom) * 0.5f,
+                 25.0f + 1.5f * heroHover - heroPress, heroBtnFill);
+    paintIcon(r, (showCurrent && s.playbackPlaying) ? ShellIcon::Pause : ShellIcon::Play,
+              heroAction, s.theme.onAccent, 1.6f, 18.0f);
 
-    const float gap = 16.0f;
-    const float available = content.width();
-    const int columns = available > 900 ? 4 : (available > 600 ? 3 : 2);
-    const float cardWidth = (available - gap * (columns - 1)) / columns;
-    const float cardHeight = cardWidth * 0.82f;
-    const std::array<const wchar_t*, 4> titles{{L"Daily Mix 1", L"Liked Songs", L"Discover Weekly", L"Focus Flow"}};
-    const std::array<const wchar_t*, 4> subtitles{{L"Made for you", L"128 tracks", L"Updated Monday", L"Deep work"}};
-    for (int i = 0; i < 4; ++i) {
-        const int column = i % columns;
-        const int row = i / columns;
-        const float cardTop = content.top + 164.0f + row * (cardHeight + gap) - scrollOffset;
-        const Rect card{content.left + column * (cardWidth + gap), cardTop,
-                        content.left + column * (cardWidth + gap) + cardWidth, cardTop + cardHeight};
-        if (i == 1) {
-            const std::wstring likedSubtitle = std::to_wstring(s.likedTracks.size()) + L" tracks";
-            const std::wstring_view cover = (!s.likedTracks.empty() ? std::wstring_view(s.likedTracks.front().coverSource)
-                                                                    : std::wstring_view{});
-            paintCard(r, s, card, titles[static_cast<std::size_t>(i)], likedSubtitle.c_str(), cover);
+    const auto shortcuts = homeShortcuts(s);
+    for (std::size_t i = 0; i < shortcuts.size(); ++i) {
+        const Rect card = homeShortcutRect(content, i, scrollOffset);
+        paintSurfaceCard(r, s, card, 8.0f, true);
+        const Rect iconTile{card.left + 6.0f, card.top + 6.0f, card.left + 50.0f, card.bottom - 6.0f};
+        const bool hasCover = !shortcuts[i].coverSource.empty();
+        if (i == 0) {
+            r.fillVerticalGradient(iconTile, s.theme.accent.withAlpha(s.theme.light ? 0.20f : 0.24f),
+                                   s.theme.accent.withAlpha(s.theme.light ? 0.09f : 0.11f), 6.0f);
         } else {
-            paintCard(r, s, card, titles[static_cast<std::size_t>(i)], subtitles[static_cast<std::size_t>(i)]);
+            r.fillRect(iconTile, s.theme.bgOverlay, 6.0f);
+        }
+        if (hasCover && r.drawCachedCover(shortcuts[i].coverSource, iconTile, 1.0f, 6.0f)) {
+        } else if (shortcuts[i].icon == ShellIcon::Heart) {
+            paintIcon(r, ShellIcon::HeartFilled, iconTile, s.theme.accent, 1.55f, 17.0f);
+        } else {
+            paintIcon(r, shortcuts[i].icon, {iconTile.left + 12.0f, iconTile.top + 12.0f,
+                                             iconTile.right - 12.0f, iconTile.bottom - 12.0f},
+                      s.theme.fgSecondary, 1.5f, 17.0f);
+        }
+        r.drawText(shortcuts[i].label, {card.left + 62.0f, card.top + 16.0f, card.right - 14.0f,
+                                        card.bottom - 12.0f}, 13.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    }
+
+    const auto paintSectionHeader = [&](float sectionTop, std::wstring_view title, std::wstring_view meta,
+                                        std::wstring_view action) {
+        const float top = sectionTop - scrollOffset;
+        r.drawText(title, {content.left, top, content.right - 164.0f, top + 28.0f}, 20.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        if (!meta.empty()) {
+            const float titleWidth = title == L"Made for you" ? 128.0f
+                : title == L"Your playlists" ? 124.0f
+                : title == L"Recently played" ? 152.0f
+                : static_cast<float>(title.size()) * 10.0f;
+            r.drawText(upper(std::wstring(meta)), {content.left + titleWidth + 12.0f, top + 6.0f,
+                                                    content.left + titleWidth + 252.0f, top + 26.0f},
+                       9.5f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
+        }
+        const Rect actionRect = homeSectionActionRect(content, top);
+        const Color actionColor = mixColor(s.theme.fgSecondary, s.theme.fgPrimary,
+                                           pointerHoverOpacity(s, actionRect));
+        if (!action.empty())
+            r.drawText(action, {actionRect.left, actionRect.top + 4.0f, actionRect.right, actionRect.bottom - 2.0f},
+                       11.0f, actionColor, TextAlign::Right);
+        r.fillRect({content.left, top + 34.0f, content.right, top + 35.0f}, s.theme.hairlineSubtle);
+    };
+    const auto paintHomeCard = [&](const Rect& card, std::wstring_view title, std::wstring_view subtitle,
+                                   std::wstring_view cover, bool isSpecial = false) {
+        if (card.bottom <= viewport.top || card.top >= viewport.bottom) return;
+        paintHoverFill(r, s, card, s.theme.bgRaised, 0.85f, 10.0f);
+        const Rect art = homeCardCoverRect(card);
+        r.fillElevationShadow(art, 8.0f, s.theme.surfaceShadow.withAlpha(0.18f), 5.0f, 2.0f);
+        r.fillVerticalGradient(art, mixColor(s.theme.bgRaised, s.theme.bgOverlay, 0.45f), s.theme.bgRaised, 8.0f);
+        if (isSpecial) {
+            const float cx = (art.left + art.right) * 0.5f;
+            const float cy = (art.top + art.bottom) * 0.5f;
+            paintIcon(r, ShellIcon::Add, {cx - 20.0f, cy - 20.0f, cx + 20.0f, cy + 20.0f},
+                      s.theme.fgTertiary, 1.4f);
+        } else {
+            paintCoverArt(r, s, art, cover, 8.0f, L"♫");
+        }
+        r.drawText(title, {card.left + 10.0f, card.top + 176.0f, card.right - 4.0f, card.top + 196.0f},
+                   13.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(subtitle, {card.left + 10.0f, card.top + 198.0f, card.right - 4.0f, card.top + 216.0f},
+                   11.0f, s.theme.fgSecondary);
+    };
+
+    if (!s.libraryHistory.empty()) {
+        paintSectionHeader(homeRecentTop(s, content), L"Recently played",
+                           std::to_wstring(s.libraryHistory.size()), L"Show all →");
+        const std::size_t count = homeVisibleCardCount(content, s.libraryHistory.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& item = s.libraryHistory[i];
+            paintHomeCard(homeHistoryCardRect(s, content, i, scrollOffset), item.track, item.artist, item.coverSource);
+        }
+    }
+
+    paintSectionHeader(homeMadeForYouTop(s, content), L"Made for you", L"REFRESHED DAILY", L"Show all →");
+    paintHomeCard(homeCreateBlendCardRect(s, content, scrollOffset), L"Create a Blend",
+                  L"A shared list with a friend", {}, true);
+    if (s.homeShelvesLoading && s.homeShelves.empty()) {
+        const float loadingTop = homeMadeForYouTop(s, content) + 42.0f - scrollOffset;
+        r.drawText(L"Loading recommendations…", {content.left + kHomeMediaCardWidth + 28.0f, loadingTop + 20.0f,
+                                                  content.right, loadingTop + 44.0f},
+                   11.0f, s.theme.fgTertiary);
+    }
+
+    const std::size_t playlistCards = homePlaylistCardCount(s);
+    paintSectionHeader(homeYourPlaylistsTop(s, content), L"Your playlists",
+                       std::to_wstring(s.localPlaylists.size()), L"Show all →");
+    for (std::size_t i = 0; i < homeVisibleCardCount(content, playlistCards); ++i) {
+        const bool likedCard = (!s.likedTracks.empty() || s.localPlaylists.empty()) && i == 0;
+        if (likedCard) {
+            const std::wstring likedCoverSource = s.likedTracks.empty() ? std::wstring{} : s.likedTracks.front().coverSource;
+            paintHomeCard(homePlaylistCardRect(s, content, i, scrollOffset), L"Liked Songs",
+                          std::to_wstring(s.likedTracks.size()) + L" songs", likedCoverSource);
+        } else {
+            const std::size_t playlistIndex = i - ((!s.likedTracks.empty() || s.localPlaylists.empty()) ? 1u : 0u);
+            const auto& playlist = s.localPlaylists[playlistIndex];
+            const std::wstring playlistCoverSource = ot::ui::playlistCoverSource(playlist);
+            paintHomeCard(homePlaylistCardRect(s, content, i, scrollOffset), playlist.name,
+                          std::to_wstring(playlist.tracks.size()) + L" songs", playlistCoverSource);
+        }
+    }
+
+    for (std::size_t si = 0; si < s.homeShelves.size(); ++si) {
+        const auto& shelf = s.homeShelves[si];
+        const float sectionTop = homeCatalogShelvesTop(s, content) + static_cast<float>(si) * kHomeShelfStride;
+        paintSectionHeader(sectionTop, shelf.title, {}, {});
+        const std::size_t count = homeVisibleCardCount(content, shelf.items.size());
+        for (std::size_t ci = 0; ci < count; ++ci) {
+            const Rect card = homeShelfCardRect(s, content, si, ci, scrollOffset);
+            const auto& item = shelf.items[ci];
+            paintHomeCard(card, item.title, item.subtitle, item.coverSource);
         }
     }
     if (isSupportCardVisible(s)) {
-        const Rect card = homeSupportCardRect(content, scrollOffset);
+        const Rect card = homeSupportCardRect(content, s, scrollOffset);
         r.fillRect(card, s.theme.bgRaised, 14.0f);
         r.strokeRect(card, s.theme.accent.withAlpha(0.35f), 1.0f, 14.0f);
         r.drawText(L"OmniTune is free & open source",
@@ -269,40 +1372,15 @@ void paintHome(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
         r.drawText(L"Enjoying native playback? Star the project on GitHub or dismiss this reminder for 30 days.",
                    {card.left + 18.0f, card.top + 46.0f, card.right - 320.0f, card.bottom - 14.0f}, 11.5f,
                    s.theme.fgSecondary, TextAlign::Left, false, true);
-        const Rect gh = homeSupportGitHubRect(content, scrollOffset);
+        const Rect gh = homeSupportGitHubRect(content, s, scrollOffset);
         r.fillRect(gh, s.theme.accent, 8.0f);
         paintButtonLabel(r, L"View on GitHub", gh, 11.5f, s.theme.bgBase, true);
-        const Rect dismiss = homeSupportDismissRect(content, scrollOffset);
+        const Rect dismiss = homeSupportDismissRect(content, s, scrollOffset);
         r.fillRect(dismiss, s.theme.bgElevated, 8.0f);
         r.strokeRect(dismiss, s.theme.hairlineDefault, 1.0f, 8.0f);
         paintButtonLabel(r, L"Remind me later", dismiss, 11.5f, s.theme.fgSecondary, true);
     }
 
-    if (s.homeShelvesLoading && s.homeShelves.empty()) {
-        const float top = homeShelvesTop(s, content) - scrollOffset;
-        r.drawText(L"Loading YouTube Music shelves...", {content.left, top, content.right, top + 28.0f}, 12.0f,
-                   s.theme.fgTertiary);
-    }
-    for (std::size_t si = 0; si < s.homeShelves.size(); ++si) {
-        const auto& shelf = s.homeShelves[si];
-        const float shelfTop = homeShelvesTop(s, content) + static_cast<float>(si) * 224.0f - scrollOffset;
-        r.drawText(upper(shelf.title), {content.left, shelfTop, content.right, shelfTop + 22.0f}, 11.5f,
-                   s.theme.fgTertiary, TextAlign::Left, true, false, ot::gfx::TextFont::Monospace);
-        const std::size_t maxCards = (std::min<std::size_t>)(shelf.items.size(), static_cast<std::size_t>(columns));
-        for (std::size_t ci = 0; ci < maxCards; ++ci) {
-            const auto& cardItem = shelf.items[ci];
-            const Rect card = homeShelfCardRect(s, content, si, ci, scrollOffset);
-            r.fillRect(card, s.theme.bgRaised, 12.0f);
-            r.strokeRect(card, s.theme.hairlineSubtle, 1.0f, 12.0f);
-            const Rect art{card.left + 12.0f, card.top + 12.0f, card.right - 12.0f, card.bottom - 56.0f};
-            paintCoverArt(r, s, art, cardItem.coverSource, 8.0f);
-            r.drawText(cardItem.title, {card.left + 12.0f, card.bottom - 48.0f, card.right - 12.0f, card.bottom - 28.0f},
-                       13.0f, s.theme.fgPrimary, TextAlign::Left, true);
-            r.drawText(cardItem.subtitle,
-                       {card.left + 12.0f, card.bottom - 26.0f, card.right - 12.0f, card.bottom - 10.0f},
-                       11.0f, s.theme.fgTertiary);
-        }
-    }
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::Home);
 }
@@ -316,119 +1394,622 @@ void paintPlaceholder(ot::gfx::Renderer& r, const ShellState& s, const Rect& con
 }
 
 Rect searchBoxRect(const Rect& content) {
-    return {content.left, content.top + 136.0f, (std::min)(content.right, content.left + 620.0f), content.top + 184.0f};
+    return {content.left, content.top + 20.0f, content.right - 28.0f, content.top + 68.0f};
 }
 
-constexpr std::array<std::pair<SearchFilterMode, const wchar_t*>, 6> kSearchFilterModes{{
+constexpr std::array<std::pair<SearchFilterMode, const wchar_t*>, 8> kSearchFilterModes{{
+    {SearchFilterMode::YouTubeAll, L"All"},
     {SearchFilterMode::YouTubeSongs, L"Songs"},
-    {SearchFilterMode::YouTubeAlbums, L"Albums"},
     {SearchFilterMode::YouTubeArtists, L"Artists"},
-    {SearchFilterMode::YouTubePlaylists, L"Lists"},
-    {SearchFilterMode::MusicBrainz, L"MB"},
-    {SearchFilterMode::Lyrics, L"Lyrics"},
+    {SearchFilterMode::YouTubeAlbums, L"Albums"},
+    {SearchFilterMode::YouTubePlaylists, L"Playlists"},
+    {SearchFilterMode::SpotifyUsers, L"Users"},
+    {SearchFilterMode::MusicBrainz, L"Catalog"},
+    {SearchFilterMode::Lyrics, L"Find by Lyric Line"},
 }};
 
 Rect searchFilterPillRect(const Rect& content, std::size_t index) {
     const Rect box = searchBoxRect(content);
-    const float leftStart = box.right + 12.0f;
-    const float available = (std::max)(180.0f, content.right - leftStart);
-    constexpr float gap = 4.0f;
-    const float pillW = (available - gap * 5.0f) / 6.0f;
-    const float left = leftStart + static_cast<float>(index) * (pillW + gap);
-    return {left, box.top + 4.0f, left + pillW, box.bottom - 4.0f};
+    constexpr std::array<float, 8> widths{{54.0f, 66.0f, 68.0f, 68.0f, 88.0f, 66.0f, 76.0f, 136.0f}};
+    constexpr float gap = 8.0f;
+    float left = box.left;
+    float top = box.bottom + 16.0f;
+    for (std::size_t i = 0; i <= index && i < widths.size(); ++i) {
+        const float w = widths[i];
+        if (left > box.left && left + w > content.right) {
+            left = box.left;
+            top += 38.0f;
+        }
+        if (i == index) return {left, top, (std::min)(content.right, left + w), top + 32.0f};
+        left += w + gap;
+    }
+    return {left, top, left + 78.0f, top + 32.0f};
+}
+
+float searchRowsTop(const Rect& content) {
+    const Rect box = searchBoxRect(content);
+    const Rect last = searchFilterPillRect(content, kSearchFilterModes.size() - 1);
+    return (last.top > box.bottom + 20.0f) ? 180.0f : kSearchRowsTop;
+}
+
+float searchRecentChipWidth(std::wstring_view title) {
+    return std::clamp(54.0f + static_cast<float>(title.size()) * 7.2f, 110.0f, 248.0f);
+}
+
+std::vector<Rect> searchRecentChipRects(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    std::vector<Rect> rects;
+    const float left = content.left;
+    const float right = content.right - 28.0f;
+    float x = left;
+    float y = content.top + searchRowsTop(content) + 36.0f - scrollOffset;
+    for (std::size_t i = 0; i < state.recentSearches.size() && i < 8; ++i) {
+        const float width = searchRecentChipWidth(state.recentSearches[i].title);
+        if (x > left && x + width > right) {
+            x = left;
+            y += 42.0f;
+        }
+        rects.push_back({x, y, x + width, y + 32.0f});
+        x += width + 8.0f;
+    }
+    return rects;
+}
+
+Rect searchRecentClearRect(const Rect& content) {
+    const float top = content.top + searchRowsTop(content);
+    return {content.right - 154.0f, top + 2.0f, content.right - 28.0f, top + 30.0f};
+}
+
+Rect searchRecentRemoveRect(const Rect& chip) {
+    return {chip.right - 28.0f, chip.top, chip.right, chip.bottom};
+}
+
+Rect searchRecentBodyRect(const Rect& chip) {
+    return {chip.left, chip.top, chip.right - 28.0f, chip.bottom};
+}
+
+float searchMoodsHeadingTop(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    float top = content.top + searchRowsTop(content) - scrollOffset;
+    if (state.recentSearches.empty()) return top;
+    const auto chips = searchRecentChipRects(content, state, scrollOffset);
+    return (chips.empty() ? top + 36.0f : chips.back().bottom) + 26.0f;
+}
+
+float searchMoodTilesTop(const Rect& content, const ShellState& state, float scrollOffset = 0.0f) {
+    return searchMoodsHeadingTop(content, state, scrollOffset) + 44.0f;
+}
+
+int searchMoodColumnCount(const Rect& content) {
+    constexpr float width = 196.0f;
+    constexpr float gap = 12.0f;
+    const float available = (std::max)(1.0f, content.width() - 28.0f);
+    return (std::max)(1, static_cast<int>(std::floor((available + gap) / (width + gap))));
+}
+
+Rect searchMoodTileRect(const Rect& content, const ShellState& state, std::size_t index,
+                        float scrollOffset = 0.0f) {
+    constexpr float width = 196.0f;
+    constexpr float height = 56.0f;
+    constexpr float gap = 12.0f;
+    const int columns = searchMoodColumnCount(content);
+    const float itemWidth = (std::min)(width, (content.width() - 28.0f - gap * (columns - 1)) / columns);
+    const int row = static_cast<int>(index) / columns;
+    const int column = static_cast<int>(index) % columns;
+    const float x = content.left + static_cast<float>(column) * (itemWidth + gap);
+    const float y = searchMoodTilesTop(content, state, scrollOffset) + static_cast<float>(row) * 68.0f;
+    return {x, y, x + itemWidth, y + height};
+}
+
+Rect searchMoodBackRect(const Rect& content) {
+    const float top = content.top + searchRowsTop(content);
+    return {content.left, top, content.left + 168.0f, top + 32.0f};
+}
+
+Rect searchMoodRetryRect(const Rect& content, const ShellState& state) {
+    const float top = state.searchMoodPageActive
+                          ? content.top + searchRowsTop(content) + 144.0f
+                          : searchMoodsHeadingTop(content, state) + 72.0f;
+    return {content.left, top, content.left + 140.0f, top + 32.0f};
+}
+
+Rect searchErrorCardRect(const Rect& content) {
+    const float top = content.top + searchRowsTop(content) + 12.0f;
+    return {content.left, top, (std::max)(content.left + 260.0f, content.right - 28.0f), top + 132.0f};
+}
+
+Rect searchErrorRetryRect(const Rect& content) {
+    const Rect card = searchErrorCardRect(content);
+    return {card.left + 16.0f, card.bottom - 44.0f, card.left + 148.0f, card.bottom - 12.0f};
+}
+
+float searchMoodShelfTitleTop(const Rect& content, std::size_t index) {
+    return content.top + searchRowsTop(content) + 92.0f + static_cast<float>(index) * kHomeShelfStride;
+}
+
+Rect searchMoodShelfCardRect(const Rect& content, std::size_t shelfIndex, std::size_t cardIndex,
+                             float scrollOffset = 0.0f) {
+    return homeMediaCardRect(content, searchMoodShelfTitleTop(content, shelfIndex), cardIndex, scrollOffset);
 }
 
 Rect searchResultRowRect(const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
-    const float top = content.top + kSearchRowsTop + rowIndex * (kSearchRowHeight + kSearchRowGap) - scrollOffset;
+    const float top = content.top + searchRowsTop(content) + rowIndex * (kSearchRowHeight + kSearchRowGap) - scrollOffset;
     return {content.left, top, content.right, top + kSearchRowHeight};
+}
+
+Rect searchResultArtRect(const Rect& row) {
+    return {row.left + 10.0f, row.top + 9.0f, row.left + 48.0f, row.top + 47.0f};
 }
 
 Rect searchResultQueueRect(const Rect& row) {
     return {row.right - 108.0f, row.top + 11.0f, row.right - 14.0f, row.bottom - 11.0f};
 }
 
-constexpr std::array<std::pair<LibraryTab, const wchar_t*>, 4> kLibraryTabs{{
-    {LibraryTab::History, L"History"},
-    {LibraryTab::Tracks, L"Tracks"},
+constexpr std::array<std::pair<LibraryTab, const wchar_t*>, 5> kLibraryTabs{{
+    {LibraryTab::Playlists, L"Playlists"},
     {LibraryTab::Albums, L"Albums"},
     {LibraryTab::Artists, L"Artists"},
+    {LibraryTab::History, L"History"},
+    {LibraryTab::Tracks, L"Tracks"},
 }};
 
 Rect libraryTabButtonRect(const Rect& content, std::size_t index) {
-    const float left = content.left + static_cast<float>(index) * 80.0f;
-    return {left, content.top + 132.0f, left + 74.0f, content.top + 166.0f};
+    const float left = content.left + static_cast<float>(index) * 78.0f;
+    return {left, content.top + 82.0f, left + 70.0f, content.top + 120.0f};
+}
+
+Rect libraryImportPlaylistRect(const Rect& content) {
+    return {content.right - 260.0f, content.top + 24.0f, content.right - 132.0f, content.top + 64.0f};
+}
+
+Rect libraryNewPlaylistRect(const Rect& content) {
+    return {content.right - 122.0f, content.top + 22.0f, content.right, content.top + 66.0f};
 }
 
 Rect librarySortButtonRect(const Rect& content) {
-    return {content.right - 166.0f, content.top + 128.0f, content.right - 14.0f, content.top + 170.0f};
+    return {content.right - 246.0f, content.top + 136.0f, content.right - 124.0f, content.top + 174.0f};
+}
+
+Rect libraryFilterRect(const Rect& content) {
+    return {content.left, content.top + 136.0f, content.left + 260.0f, content.top + 172.0f};
 }
 
 Rect libraryViewButtonRect(const Rect& content) {
-    return {content.right - 626.0f, content.top + 128.0f, content.right - 506.0f, content.top + 170.0f};
+    return {content.right - 112.0f, content.top + 136.0f, content.right, content.top + 174.0f};
 }
 
-Rect libraryLikedButtonRect(const Rect& content) {
-    return {content.right - 330.0f, content.top + 128.0f, content.right - 178.0f, content.top + 170.0f};
+Rect localFilesAddFolderRect(const Rect& content) {
+    return {content.right - 286.0f, content.top + 24.0f, content.right - 148.0f, content.top + 64.0f};
 }
 
-Rect libraryPlaylistsButtonRect(const Rect& content) {
-    return {content.right - 494.0f, content.top + 128.0f, content.right - 342.0f, content.top + 170.0f};
+Rect localFilesRescanRect(const Rect& content) {
+    return {content.right - 136.0f, content.top + 24.0f, content.right, content.top + 64.0f};
+}
+
+Rect localFilesTabRect(const Rect& content, std::size_t index) {
+    const float left = content.left + static_cast<float>(index) * 92.0f;
+    return {left, content.top + 82.0f, left + 84.0f, content.top + 120.0f};
+}
+
+Rect localFilesFilterRect(const Rect& content) {
+    return {content.left, content.top + 136.0f, content.left + 280.0f, content.top + 174.0f};
+}
+
+Rect localFilesFolderChipRect(const Rect& content, std::size_t index) {
+    constexpr float gap = 8.0f;
+    const float width = (std::min)(226.0f, (content.width() - gap * 2.0f) / 3.0f);
+    const float left = content.left + static_cast<float>(index) * (width + gap);
+    return {left, content.top + 184.0f, left + width, content.top + 216.0f};
+}
+
+Rect localFilesRowRect(const Rect& content, int index, float scrollOffset) {
+    const float top = content.top + 250.0f + static_cast<float>(index) * 62.0f - scrollOffset;
+    return {content.left, top, content.right, top + 54.0f};
+}
+
+Rect localFilesCardRect(const Rect& content, int index, float scrollOffset) {
+    constexpr int columns = 3;
+    constexpr float gap = 14.0f;
+    const float slotWidth = (content.width() - gap * (columns - 1)) / columns;
+    const int row = index / columns;
+    const int column = index % columns;
+    const float left = content.left + static_cast<float>(column) * (slotWidth + gap);
+    const float top = content.top + 250.0f + static_cast<float>(row) * 148.0f - scrollOffset;
+    return {left, top, left + slotWidth, top + 136.0f};
 }
 
 Rect libraryLastfmImportRect(const Rect& content) {
+    if (content.width() < 860.0f) return {content.left, content.top + 176.0f, content.left + 106.0f, content.top + 212.0f};
     return {content.left, content.top + 176.0f, content.left + 150.0f, content.top + 212.0f};
 }
 
 Rect libraryLastfmClearRect(const Rect& content) {
+    if (content.width() < 860.0f) return {content.left + 112.0f, content.top + 176.0f, content.left + 220.0f, content.top + 212.0f};
     return {content.left + 158.0f, content.top + 176.0f, content.left + 290.0f, content.top + 212.0f};
 }
 
 Rect libraryListenBrainzImportRect(const Rect& content) {
+    if (content.width() < 860.0f) return {content.left + 226.0f, content.top + 176.0f, content.left + 344.0f, content.top + 212.0f};
     return {content.left + 298.0f, content.top + 176.0f, content.left + 486.0f, content.top + 212.0f};
 }
 
 Rect libraryListenBrainzClearRect(const Rect& content) {
+    if (content.width() < 860.0f) return {content.left + 350.0f, content.top + 176.0f, content.left + 462.0f, content.top + 212.0f};
     return {content.left + 494.0f, content.top + 176.0f, content.left + 652.0f, content.top + 212.0f};
 }
 
 Rect libraryListenBrainzUsernameRect(const Rect& content) {
+    if (content.width() < 860.0f) return {content.left, content.top + 220.0f, content.left + 164.0f, content.top + 256.0f};
     return {content.left, content.top + 220.0f, content.left + 270.0f, content.top + 256.0f};
 }
 
 Rect libraryListenBrainzUsernameImportRect(const Rect& content) {
+    if (content.width() < 860.0f) return {content.left + 170.0f, content.top + 220.0f, content.left + 308.0f, content.top + 256.0f};
     return {content.left + 278.0f, content.top + 220.0f, content.left + 464.0f, content.top + 256.0f};
 }
 
 Rect libraryYearReviewRect(const Rect& content) {
-    return {content.right - 170.0f, content.top + 176.0f, content.right, content.top + 212.0f};
+    const float width = content.width() < 860.0f ? 154.0f : 170.0f;
+    return {content.right - width, content.top + 176.0f, content.right, content.top + 212.0f};
 }
 
 Rect librarySmartListsRect(const Rect& content) {
-    return {content.right - 170.0f, content.top + 220.0f, content.right, content.top + 256.0f};
+    const float width = content.width() < 860.0f ? 154.0f : 170.0f;
+    return {content.right - width, content.top + 220.0f, content.right, content.top + 256.0f};
+}
+
+Rect librarySmartMixesRect(const Rect& content) {
+    return {content.right - 174.0f, content.top + 188.0f, content.right, content.top + 216.0f};
 }
 
 Rect libraryAnalyseNowRect(const Rect& content) {
+    if (content.width() < 860.0f) return {content.right - 304.0f, content.top + 220.0f, content.right - 160.0f, content.top + 256.0f};
     return {content.right - 340.0f, content.top + 220.0f, content.right - 180.0f, content.top + 256.0f};
 }
 
+float libraryItemsTop(LibraryTab tab) { return tab == LibraryTab::History ? 274.0f : 208.0f; }
+
+constexpr float kLibraryPlaylistCardWidth = 176.0f;
+constexpr float kLibraryPlaylistCardHeight = 220.0f;
+constexpr float kLibraryPlaylistRowGap = 18.0f;
+
+int libraryPlaylistColumns(const Rect& content) {
+    constexpr float gap = 14.0f;
+    return (std::clamp)(static_cast<int>((content.width() + gap) / (kLibraryPlaylistCardWidth + gap)), 1, 5);
+}
+
+Rect libraryPlaylistCardRect(const Rect& content, int itemIndex, float scrollOffset, std::size_t ruleCount,
+                             bool compact = false) {
+    constexpr float gap = 14.0f;
+    const int columns = libraryPlaylistColumns(content);
+    const float slotWidth = (content.width() - gap * (columns - 1)) / columns;
+    const float cardWidth = (std::min)(kLibraryPlaylistCardWidth, slotWidth);
+    const int row = itemIndex / columns;
+    const int column = itemIndex % columns;
+    const float left = content.left + static_cast<float>(column) * (cardWidth + gap);
+    const float collectionTop = content.top + 258.0f + (compact ? 0.0f : 30.0f +
+        static_cast<float>((std::max)(1u, static_cast<unsigned>((ruleCount + 3) / 4))) * 64.0f + 15.0f);
+    const float top = collectionTop + static_cast<float>(row) *
+                      (kLibraryPlaylistCardHeight + kLibraryPlaylistRowGap) - scrollOffset;
+    return {left, top, left + cardWidth, top + kLibraryPlaylistCardHeight};
+}
+
+Rect libraryPlaylistCoverRect(const Rect& card) {
+    return {card.left + 10.0f, card.top + 12.0f, card.left + 166.0f, card.top + 168.0f};
+}
+
+float libraryRulePlaylistsTop(const Rect& content, std::size_t, float scrollOffset = 0.0f) {
+    return content.top + 258.0f - scrollOffset;
+}
+
+Rect libraryRulePlaylistRect(const Rect& content, std::size_t index, float sectionTop) {
+    constexpr int columns = 4;
+    constexpr float gap = 12.0f;
+    const float width = (std::min)(220.0f, (content.width() - gap * (columns - 1)) / columns);
+    const int row = static_cast<int>(index / columns);
+    const int column = static_cast<int>(index % columns);
+    const float left = content.left + static_cast<float>(column) * (width + gap);
+    const float top = sectionTop + 30.0f + static_cast<float>(row) * 64.0f;
+    return {left, top, left + width, top + 54.0f};
+}
+
+float smartListPaneWidth(const Rect& content) {
+    return content.width() < 900.0f ? (std::max)(170.0f, content.width() * 0.28f) : 270.0f;
+}
+float smartListEditorLeft(const Rect& content) {
+    return content.left + smartListPaneWidth(content) + 30.0f;
+}
 Rect smartListsBackRect(const Rect& content) { return {content.left, content.top + 14.0f, content.left + 126.0f, content.top + 52.0f}; }
 Rect smartListsStationMixRect(const Rect& content) { return {content.right - 160.0f, content.top + 14.0f, content.right, content.top + 52.0f}; }
-Rect smartListsCreateRect(const Rect& content) { return {content.left, content.top + 68.0f, content.left + 270.0f, content.top + 108.0f}; }
-Rect smartListsNameRect(const Rect& content) { return {content.left + 300.0f, content.top + 68.0f, content.left + 545.0f, content.top + 108.0f}; }
-Rect smartListsImportRect(const Rect& content) { return {content.left + 556.0f, content.top + 68.0f, content.left + 652.0f, content.top + 108.0f}; }
-Rect smartListsExportRect(const Rect& content) { return {content.left + 660.0f, content.top + 68.0f, content.left + 756.0f, content.top + 108.0f}; }
-Rect smartListsAddGroupRect(const Rect& content) { return {content.left + 764.0f, content.top + 68.0f, content.left + 862.0f, content.top + 108.0f}; }
-Rect smartListsAddRuleRect(const Rect& content) { return {content.left + 870.0f, content.top + 68.0f, content.right, content.top + 108.0f}; }
-Rect smartListsFieldRect(const Rect& content) { return {content.left + 300.0f, content.top + 122.0f, content.left + 456.0f, content.top + 160.0f}; }
-Rect smartListsOperatorRect(const Rect& content) { return {content.left + 468.0f, content.top + 122.0f, content.left + 624.0f, content.top + 160.0f}; }
-Rect smartListsValueRect(const Rect& content) { return {content.left + 636.0f, content.top + 122.0f, content.right - 164.0f, content.top + 160.0f}; }
-Rect smartListsDeleteRect(const Rect& content) { return {content.right - 154.0f, content.top + 122.0f, content.right, content.top + 160.0f}; }
+Rect smartListsCreateRect(const Rect& content) {
+    const float w = smartListPaneWidth(content);
+    return {content.left, content.top + 68.0f, content.left + w, content.top + 108.0f};
+}
+Rect smartListsNameRect(const Rect& content) {
+    const float ed = smartListEditorLeft(content);
+    if (content.width() < 900.0f) return {ed, content.top + 68.0f, content.right - 196.0f, content.top + 106.0f};
+    return {content.left + 300.0f, content.top + 68.0f, content.left + 545.0f, content.top + 108.0f};
+}
+Rect smartListsImportRect(const Rect& content) {
+    const float ed = smartListEditorLeft(content);
+    if (content.width() < 900.0f) return {ed, content.top + 112.0f, ed + 94.0f, content.top + 148.0f};
+    return {content.left + 556.0f, content.top + 68.0f, content.left + 652.0f, content.top + 108.0f};
+}
+Rect smartListsExportRect(const Rect& content) {
+    const float ed = smartListEditorLeft(content);
+    if (content.width() < 900.0f) return {ed + 100.0f, content.top + 112.0f, ed + 194.0f, content.top + 148.0f};
+    return {content.left + 660.0f, content.top + 68.0f, content.left + 756.0f, content.top + 108.0f};
+}
+Rect smartListsAddGroupRect(const Rect& content) {
+    if (content.width() < 900.0f) return {content.right - 190.0f, content.top + 68.0f, content.right - 92.0f, content.top + 106.0f};
+    return {content.left + 764.0f, content.top + 68.0f, content.left + 862.0f, content.top + 108.0f};
+}
+Rect smartListsAddRuleRect(const Rect& content) {
+    if (content.width() < 900.0f) return {content.right - 86.0f, content.top + 68.0f, content.right, content.top + 106.0f};
+    return {content.left + 870.0f, content.top + 68.0f, content.right, content.top + 108.0f};
+}
+Rect smartListsFieldRect(const Rect& content) {
+    const float ed = smartListEditorLeft(content);
+    if (content.width() < 900.0f) return {ed, content.top + 154.0f, ed + 116.0f, content.top + 190.0f};
+    return {content.left + 300.0f, content.top + 122.0f, content.left + 456.0f, content.top + 160.0f};
+}
+Rect smartListsOperatorRect(const Rect& content) {
+    const float ed = smartListEditorLeft(content);
+    if (content.width() < 900.0f) return {ed + 122.0f, content.top + 154.0f, ed + 238.0f, content.top + 190.0f};
+    return {content.left + 468.0f, content.top + 122.0f, content.left + 624.0f, content.top + 160.0f};
+}
+Rect smartListsValueRect(const Rect& content) {
+    const float ed = smartListEditorLeft(content);
+    if (content.width() < 900.0f) return {ed + 244.0f, content.top + 154.0f, content.right, content.top + 190.0f};
+    return {content.left + 636.0f, content.top + 122.0f, content.right - 164.0f, content.top + 160.0f};
+}
+Rect smartListsDeleteRect(const Rect& content) {
+    if (content.width() < 900.0f) return {content.right - 108.0f, content.top + 112.0f, content.right, content.top + 148.0f};
+    return {content.right - 154.0f, content.top + 122.0f, content.right, content.top + 160.0f};
+}
+bool stationMixCompact(const Rect& content) { return content.height() < 550.0f; }
 Rect stationMixBackRect(const Rect& content) { return {content.left, content.top + 14.0f, content.left + 126.0f, content.top + 52.0f}; }
-Rect stationMixArtistRect(const Rect& content) { return {content.left, content.top + 112.0f, content.left + 380.0f, content.top + 152.0f}; }
-Rect stationMixTagsRect(const Rect& content) { return {content.left + 398.0f, content.top + 112.0f, content.left + 758.0f, content.top + 152.0f}; }
-Rect stationMixDiscoveryRect(const Rect& content) { return {content.left, content.top + 178.0f, content.left + 500.0f, content.top + 202.0f}; }
-Rect stationMixGenerateRect(const Rect& content) { return {content.right - 180.0f, content.top + 164.0f, content.right, content.top + 208.0f}; }
-Rect stationMixQueueRect(const Rect& content) { return {content.right - 180.0f, content.top + 214.0f, content.right, content.top + 258.0f}; }
+Rect stationMixNameRect(const Rect& content) {
+    const float top = stationMixCompact(content) ? 92.0f : 102.0f;
+    return {content.left, content.top + top, (std::min)(content.left + 380.0f, content.right), content.top + top + 32.0f};
+}
+Rect stationMixArtistRect(const Rect& content) {
+    const float top = stationMixCompact(content) ? 142.0f : 158.0f;
+    return {content.left, content.top + top, content.left + 308.0f, content.top + top + 32.0f};
+}
+Rect stationMixSearchButtonRect(const Rect& content) {
+    const float top = stationMixCompact(content) ? 142.0f : 158.0f;
+    return {content.left + 316.0f, content.top + top, content.left + 380.0f, content.top + top + 32.0f};
+}
+Rect stationMixTagsRect(const Rect& content) {
+    const float top = stationMixCompact(content) ? 142.0f : 158.0f;
+    return {content.left + 398.0f, content.top + top, (std::min)(content.left + 758.0f, content.right), content.top + top + 32.0f};
+}
+std::size_t stationMixSearchResultLimit(const Rect& content) { return content.width() >= 900.0f ? 8 : 4; }
+Rect stationMixSearchResultRect(const Rect& content, std::size_t index) {
+    const std::size_t columns = stationMixSearchResultLimit(content) == 8 ? 2 : 1;
+    const float panelWidth = columns == 2 ? (std::min)(758.0f, content.width() - 398.0f) : content.width();
+    const float slot = panelWidth / static_cast<float>(columns);
+    const float left = content.left + static_cast<float>(index % columns) * slot + 3.0f;
+    const float baseTop = stationMixCompact(content) ? 178.0f : 196.0f;
+    const float top = content.top + baseTop + static_cast<float>(index / columns) * 30.0f;
+    return {left, top, left + slot - 6.0f, top + 27.0f};
+}
+Rect stationMixSeedChipRect(const Rect& content, std::size_t index, std::size_t count) {
+    const float leftInset = 154.0f;
+    const float width = (std::max)(80.0f, content.width() - leftInset);
+    const float slot = width / static_cast<float>((std::max<std::size_t>)(1, count));
+    const float left = content.left + leftInset + static_cast<float>(index) * slot + 3.0f;
+    const float top = stationMixCompact(content) ? 202.0f : 212.0f;
+    return {left, content.top + top, left + slot - 6.0f, content.top + top + 20.0f};
+}
+Rect stationMixGenreRect(const Rect& content, std::size_t index) {
+    constexpr std::size_t columns = 9;
+    const float slot = content.width() / static_cast<float>(columns);
+    const float left = content.left + static_cast<float>(index % columns) * slot + 3.0f;
+    const float baseTop = stationMixCompact(content) ? 240.0f : 252.0f;
+    const float stride = stationMixCompact(content) ? 25.0f : 27.0f;
+    const float height = stationMixCompact(content) ? 22.0f : 24.0f;
+    const float top = content.top + baseTop + static_cast<float>(index / columns) * stride;
+    return {left, top, left + slot - 6.0f, top + height};
+}
+Rect stationMixMoodRect(const Rect& content, std::size_t index) {
+    const float slot = content.width() / 9.0f;
+    const float left = content.left + static_cast<float>(index) * slot + 3.0f;
+    const float top = stationMixCompact(content) ? 300.0f : 323.0f;
+    return {left, content.top + top, left + slot - 6.0f, content.top + top + (stationMixCompact(content) ? 26.0f : 28.0f)};
+}
+Rect stationMixDiscoveryRect(const Rect& content) {
+    const float top = stationMixCompact(content) ? 346.0f : 373.0f;
+    return {content.left, content.top + top, (std::min)(content.left + 500.0f, content.right), content.top + top + 22.0f};
+}
+Rect stationMixEraFromRect(const Rect& content) {
+    const float top = stationMixCompact(content) ? 388.0f : 420.0f;
+    return {content.left, content.top + top, content.left + 96.0f, content.top + top + 32.0f};
+}
+Rect stationMixEraToRect(const Rect& content) {
+    const float top = stationMixCompact(content) ? 388.0f : 420.0f;
+    return {content.left + 112.0f, content.top + top, content.left + 208.0f, content.top + top + 32.0f};
+}
+Rect stationMixSaveRect(const Rect& content) {
+    const float top = stationMixCompact(content) ? 372.0f : 420.0f;
+    return {content.right - 378.0f, content.top + top, content.right - 194.0f, content.top + top + 34.0f};
+}
+Rect stationMixGenerateRect(const Rect& content) {
+    const float top = stationMixCompact(content) ? 372.0f : 420.0f;
+    return {content.right - 180.0f, content.top + top, content.right, content.top + top + 34.0f};
+}
+Rect stationMixDeleteRect(const Rect& content) {
+    const float top = stationMixCompact(content) ? 412.0f : 464.0f;
+    return {content.right - 378.0f, content.top + top, content.right - 194.0f, content.top + top + 34.0f};
+}
+Rect stationMixQueueRect(const Rect& content) {
+    const float top = stationMixCompact(content) ? 412.0f : 464.0f;
+    return {content.right - 180.0f, content.top + top, content.right, content.top + top + 34.0f};
+}
+
+constexpr std::array<std::wstring_view, 9> kStationMixMoods{
+    L"chill", L"happy", L"energetic", L"melancholic", L"romantic", L"dark", L"uplifting", L"dreamy", L"party"
+};
+constexpr std::array<std::wstring_view, 18> kStationMixGenres{
+    L"pop", L"rock", L"indie", L"electronic", L"hip hop", L"jazz",
+    L"soul", L"house", L"ambient", L"metal", L"folk", L"classical",
+    L"r&b", L"techno", L"trip hop", L"punk", L"reggae", L"blues"
+};
+
+bool stationMixSameSeedName(std::wstring_view left, std::wstring_view right) {
+    if (left.size() != right.size()) return false;
+    for (std::size_t i = 0; i < left.size(); ++i)
+        if (std::towlower(left[i]) != std::towlower(right[i])) return false;
+    return true;
+}
+
+bool stationMixSameSeed(const StationMixSeedUiState& left, const StationMixSeedUiState& right) {
+    if (left.kind != right.kind) return false;
+    if (!left.id.empty() && !right.id.empty()) return left.id == right.id;
+    if (left.kind == 1 && !left.artistName.empty() && !right.artistName.empty())
+        return stationMixSameSeedName(left.name, right.name) &&
+               stationMixSameSeedName(left.artistName, right.artistName);
+    return stationMixSameSeedName(left.name, right.name);
+}
+
+std::vector<StationMixSeedUiState> stationMixEffectiveSeeds(const ShellState& state) {
+    if (!state.stationMixDraftSeedsDirty && !state.stationMixDraft.seeds.empty())
+        return state.stationMixDraft.seeds;
+    std::vector<StationMixSeedUiState> selected;
+    const auto add = [&](StationMixSeedUiState seed) {
+        if (seed.name.empty() || selected.size() >= 5) return;
+        if (std::any_of(selected.begin(), selected.end(), [&](const auto& item) {
+                return stationMixSameSeed(item, seed);
+            })) return;
+        const auto original = std::find_if(state.stationMixDraft.seeds.begin(), state.stationMixDraft.seeds.end(),
+            [&](const auto& item) { return stationMixSameSeed(item, seed); });
+        if (original != state.stationMixDraft.seeds.end()) {
+            selected.push_back(*original);
+        } else {
+            selected.push_back(std::move(seed));
+        }
+    };
+    for (const auto& seed : state.stationMixDraft.seeds)
+        if (seed.kind == 0 || seed.kind == 1 || seed.kind == 3) add(seed);
+    std::size_t begin = 0;
+    while (begin <= state.stationMixTags.size()) {
+        const std::size_t end = state.stationMixTags.find(L',', begin);
+        const std::size_t first = state.stationMixTags.find_first_not_of(L" \t\r\n", begin);
+        if (first != std::wstring::npos && (end == std::wstring::npos || first < end)) {
+            const std::size_t last = state.stationMixTags.find_last_not_of(L" \t\r\n",
+                end == std::wstring::npos ? state.stationMixTags.size() - 1 : end - 1);
+            if (last != std::wstring::npos && last >= first) {
+                const std::wstring_view name(state.stationMixTags.data() + first, last - first + 1);
+                const bool mood = std::any_of(kStationMixMoods.begin(), kStationMixMoods.end(), [&](auto candidate) {
+                    return stationMixSameSeedName(candidate, name);
+                });
+                StationMixSeedUiState seed;
+                seed.kind = mood ? 3 : 2;
+                seed.name = name;
+                add(std::move(seed));
+            }
+        }
+        if (end == std::wstring::npos) break;
+        begin = end + 1;
+    }
+    return selected;
+}
+
+void removeStationMixSeed(ShellState& state, std::size_t previewIndex) {
+    const auto selected = stationMixEffectiveSeeds(state);
+    if (previewIndex >= selected.size()) return;
+    const auto seed = selected[previewIndex];
+    const auto original = std::find_if(state.stationMixDraft.seeds.begin(), state.stationMixDraft.seeds.end(),
+        [&](const auto& item) { return stationMixSameSeed(item, seed); });
+    if (original != state.stationMixDraft.seeds.end()) state.stationMixDraft.seeds.erase(original);
+    if (seed.kind == 0 && stationMixSameSeedName(state.stationMixArtist, seed.name))
+        state.stationMixArtist.clear();
+    if ((seed.kind == 2 || seed.kind == 3) && !state.stationMixTags.empty()) {
+        std::vector<std::wstring> remaining;
+        std::size_t begin = 0;
+        while (begin <= state.stationMixTags.size()) {
+            const std::size_t end = state.stationMixTags.find(L',', begin);
+            const std::size_t first = state.stationMixTags.find_first_not_of(L" \t\r\n", begin);
+            if (first != std::wstring::npos && (end == std::wstring::npos || first < end)) {
+                const std::size_t last = state.stationMixTags.find_last_not_of(L" \t\r\n",
+                    end == std::wstring::npos ? state.stationMixTags.size() - 1 : end - 1);
+                if (last != std::wstring::npos && last >= first) {
+                    std::wstring name = state.stationMixTags.substr(first, last - first + 1);
+                    if (!stationMixSameSeedName(name, seed.name)) remaining.push_back(std::move(name));
+                }
+            }
+            if (end == std::wstring::npos) break;
+            begin = end + 1;
+        }
+        state.stationMixTags.clear();
+        for (const auto& name : remaining) {
+            if (!state.stationMixTags.empty()) state.stationMixTags += L", ";
+            state.stationMixTags += name;
+        }
+    }
+    state.stationMixDraftSeedsDirty = true;
+    state.stationMixSearchResults.clear();
+}
+
+void addStationMixSearchResult(ShellState& state, std::size_t resultIndex) {
+    if (resultIndex >= state.stationMixSearchResults.size()) return;
+    const auto seed = state.stationMixSearchResults[resultIndex];
+    const auto selected = stationMixEffectiveSeeds(state);
+    if (std::any_of(selected.begin(), selected.end(), [&](const auto& item) {
+            return stationMixSameSeed(item, seed);
+        })) {
+        state.stationMixSearchResults.clear();
+        state.stationMixStatus.clear();
+        return;
+    }
+    if (selected.size() >= 5) {
+        state.stationMixStatus = L"Maximum five seeds allowed.";
+        return;
+    }
+    state.stationMixDraft.seeds.push_back(seed);
+    state.stationMixDraftSeedsDirty = true;
+    state.stationMixArtist = seed.kind == 0 ? seed.name : L"";
+    state.stationMixSearchResults.clear();
+    state.stationMixStatus.clear();
+}
+
+std::size_t stationMixSearchResultCount(const ShellState& state, const Rect& content) {
+    return (std::min)(state.stationMixSearchResults.size(), stationMixSearchResultLimit(content));
+}
+
+void openStationMixDraft(ShellState& state, const SavedStationMixUiState& station, Route backRoute, bool play) {
+    state.stationMixDraft = station;
+    state.stationMixName = station.name;
+    state.stationMixArtist.clear();
+    state.stationMixTags.clear();
+    for (const auto& seed : station.seeds) {
+        if (seed.kind == 0 && state.stationMixArtist.empty()) state.stationMixArtist = seed.name;
+        else if (seed.kind == 2) {
+            if (!state.stationMixTags.empty()) state.stationMixTags += L", ";
+            state.stationMixTags += seed.name;
+        }
+    }
+    state.stationMixDiscovery = station.discovery;
+    state.stationMixEraFrom = station.eraFrom > 0 ? std::to_wstring(station.eraFrom) : L"";
+    state.stationMixEraTo = station.eraTo > 0 ? std::to_wstring(station.eraTo) : L"";
+    state.stationMixDraftSeedsDirty = false;
+    state.stationMixBackRoute = backRoute;
+    state.stationMixRecordings.clear();
+    state.stationMixSearchResults.clear();
+    state.stationMixSearchLoading = false;
+    state.stationMixSearchScheduledAtMs = 0;
+    ++state.stationMixSearchRequestId;
+    state.stationMixStatus.clear();
+    state.stationMixNameFocused = false;
+    state.stationMixArtistFocused = false;
+    state.stationMixTagsFocused = false;
+    state.stationMixEraFromFocused = false;
+    state.stationMixEraToFocused = false;
+    state.stationMixQueueOnComplete = play;
+    state.requestStationMixGenerate = play;
+    state.route = Route::StationMix;
+    state.keyboardFocusActive = false;
+    state.keyboardFocusIndex = -1;
+}
 
 Rect yearReviewBackRect(const Rect& content) {
     return {content.left, content.bottom - 52.0f, content.left + 154.0f, content.bottom - 12.0f};
@@ -450,12 +2031,260 @@ Rect yearReviewSpotifyExportRect(const Rect& content) {
     return {content.right - 92.0f, content.bottom - 52.0f, content.right, content.bottom - 12.0f};
 }
 
+Rect listeningStatsRangeRect(const Rect& content, std::size_t index) {
+    constexpr float width = 126.0f;
+    constexpr float gap = 8.0f;
+    const float left = content.left + static_cast<float>(index) * (width + gap);
+    return {left, content.top + 72.0f, left + width, content.top + 108.0f};
+}
+
+Rect listeningStatsYearReviewRect(const Rect& content) {
+    return {content.right - 170.0f, content.top + 72.0f, content.right, content.top + 108.0f};
+}
+
+Rect listeningStatsLastfmImportRect(const Rect& content) {
+    return {content.left, content.top + 118.0f, content.left + 144.0f, content.top + 152.0f};
+}
+
+Rect listeningStatsLastfmClearRect(const Rect& content) {
+    return {content.left + 152.0f, content.top + 118.0f, content.left + 284.0f, content.top + 152.0f};
+}
+
+Rect listeningStatsListenBrainzImportRect(const Rect& content) {
+    return {content.left + 292.0f, content.top + 118.0f, content.left + 456.0f, content.top + 152.0f};
+}
+
+Rect listeningStatsListenBrainzClearRect(const Rect& content) {
+    return {content.left + 464.0f, content.top + 118.0f, content.left + 620.0f, content.top + 152.0f};
+}
+
+int newReleaseColumnCount(const Rect& content) {
+    constexpr float minCardWidth = 176.0f;
+    constexpr float gap = 18.0f;
+    return std::clamp(static_cast<int>((content.width() + gap) / (minCardWidth + gap)), 1, 6);
+}
+
+float newReleaseCardWidth(const Rect& content) {
+    constexpr float gap = 18.0f;
+    const int columns = newReleaseColumnCount(content);
+    return (content.width() - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns);
+}
+
+Rect newReleaseCardRect(const Rect& content, std::size_t index, float scrollOffset = 0.0f) {
+    constexpr float gap = 18.0f;
+    constexpr float rowHeight = 276.0f;
+    const int columns = newReleaseColumnCount(content);
+    const float width = newReleaseCardWidth(content);
+    const std::size_t row = index / static_cast<std::size_t>(columns);
+    const std::size_t column = index % static_cast<std::size_t>(columns);
+    const float left = content.left + static_cast<float>(column) * (width + gap);
+    const float top = content.top + 122.0f + static_cast<float>(row) * (rowHeight + gap) - scrollOffset;
+    return {left, top, left + width, top + rowHeight};
+}
+
+Rect newReleaseArtRect(const Rect& content, std::size_t index, float scrollOffset = 0.0f) {
+    const Rect card = newReleaseCardRect(content, index, scrollOffset);
+    const float artSide = (std::min)(190.0f, newReleaseCardWidth(content) - 28.0f);
+    const float artLeft = card.left + (card.width() - artSide) * 0.5f;
+    return {artLeft, card.top + 14.0f, artLeft + artSide, card.top + 14.0f + artSide};
+}
+
+constexpr std::array<std::pair<std::string_view, std::wstring_view>, 8> kRadioCountries{{
+    {"", L"All Countries"}, {"US", L"United States"}, {"GB", L"United Kingdom"}, {"DE", L"Germany"},
+    {"TR", L"Turkey"}, {"FR", L"France"}, {"JP", L"Japan"}, {"IN", L"India"}
+}};
+
+constexpr std::array<std::pair<std::wstring_view, std::wstring_view>, 12> kRadioGenres{{
+    {L"pop", L"Pop"}, {L"rock", L"Rock"}, {L"jazz", L"Jazz"}, {L"classical", L"Classical"},
+    {L"electronic", L"Electronic"}, {L"hiphop", L"Hip-Hop"}, {L"lofi", L"Lo-Fi"},
+    {L"chillout", L"Chill"}, {L"news", L"News"}, {L"80s", L"80s"}, {L"90s", L"90s"},
+    {L"indie", L"Indie"}
+}};
+
+int radioColumnCount(const Rect& content) {
+    return (std::max)(1, static_cast<int>((content.width() + 12.0f) / 272.0f));
+}
+
+int radioGenreColumnCount(const Rect& content) {
+    return std::clamp(static_cast<int>((content.width() + 6.0f) / 84.0f), 1, 12);
+}
+
+Rect radioStationMixButtonRect(const Rect& content) {
+    return {content.right - 184.0f, content.top, content.right, content.top + 32.0f};
+}
+
+float radioStationMixSectionHeight(const ShellState& state) {
+    return state.savedStationMixes.empty() ? 128.0f : 282.0f;
+}
+
+int radioStationMixColumnCount(const Rect& content) {
+    return (std::max)(1, static_cast<int>((content.width() + 8.0f) / 192.0f));
+}
+
+Rect radioStationMixCardRect(const Rect& content, std::size_t visibleIndex) {
+    constexpr float width = 184.0f;
+    constexpr float stride = 192.0f;
+    const float left = content.left + static_cast<float>(visibleIndex) * stride;
+    return {left, content.top + 42.0f, left + width, content.top + 250.0f};
+}
+
+Rect radioStationMixEditRect(const Rect& card) {
+    return {card.right - 31.0f, card.top + 10.0f, card.right - 7.0f, card.top + 34.0f};
+}
+
+Rect radioStationMixPreviousRect(const Rect& content) {
+    return {content.right - 58.0f, content.top + 254.0f, content.right - 34.0f, content.top + 276.0f};
+}
+
+Rect radioStationMixNextRect(const Rect& content) {
+    return {content.right - 30.0f, content.top + 254.0f, content.right - 6.0f, content.top + 276.0f};
+}
+
+float radioGridTop(const ShellState& state, const Rect& content) {
+    const int columns = radioGenreColumnCount(content);
+    const int rows = (static_cast<int>(kRadioGenres.size()) + columns - 1) / columns;
+    return content.top + radioStationMixSectionHeight(state) + 193.0f + static_cast<float>(rows - 1) * 36.0f + 53.0f;
+}
+
+const std::vector<RadioStationUiState>& visibleRadioStations(const ShellState& state) {
+    if (state.radioTab == RadioTab::Favorites) return state.radioFavorites;
+    if (state.radioTab == RadioTab::Recent) return state.radioRecent;
+    return state.radioStations;
+}
+
+Rect radioSearchRect(const ShellState& state, const Rect& content) {
+    const float width = (std::min)(440.0f, (std::max)(220.0f, content.width() - 192.0f - 88.0f - 26.0f));
+    return {content.left, content.top + radioStationMixSectionHeight(state) + 94.0f,
+            content.left + width, content.top + radioStationMixSectionHeight(state) + 134.0f};
+}
+
+Rect radioSearchButtonRect(const ShellState& state, const Rect& content) {
+    const Rect search = radioSearchRect(state, content);
+    return {search.right + 10.0f, search.top, search.right + 98.0f, search.bottom};
+}
+
+Rect radioCountryRect(const ShellState& state, const Rect& content) {
+    return {content.right - 192.0f, content.top + radioStationMixSectionHeight(state) + 94.0f,
+            content.right, content.top + radioStationMixSectionHeight(state) + 134.0f};
+}
+
+Rect radioCountryOptionRect(const ShellState& state, const Rect& content, std::size_t index) {
+    const Rect combo = radioCountryRect(state, content);
+    const float top = combo.bottom + static_cast<float>(index) * 30.0f;
+    return {combo.left, top, combo.right, top + 30.0f};
+}
+
+Rect radioCustomButtonRect(const ShellState& state, const Rect& content) {
+    return {content.right - 218.0f, content.top + radioStationMixSectionHeight(state) + 15.0f,
+            content.right, content.top + radioStationMixSectionHeight(state) + 55.0f};
+}
+
+Rect radioTabRect(const ShellState& state, const Rect& content, std::size_t index) {
+    const float left = content.left + static_cast<float>(index) * 138.0f;
+    return {left, content.top + radioStationMixSectionHeight(state) + 145.0f,
+            left + 130.0f, content.top + radioStationMixSectionHeight(state) + 181.0f};
+}
+
+Rect radioGenreRect(const ShellState& state, const Rect& content, std::size_t index) {
+    constexpr float width = 78.0f;
+    constexpr float gap = 6.0f;
+    const int columns = radioGenreColumnCount(content);
+    const std::size_t row = index / static_cast<std::size_t>(columns);
+    const std::size_t column = index % static_cast<std::size_t>(columns);
+    const float left = content.left + static_cast<float>(column) * (width + gap);
+    const float top = content.top + radioStationMixSectionHeight(state) + 193.0f + static_cast<float>(row) * 36.0f;
+    return {left, top, left + width, top + 30.0f};
+}
+
+Rect radioStationCardRect(const ShellState& state, const Rect& content, std::size_t index, float scrollOffset = 0.0f) {
+    constexpr float width = 260.0f;
+    constexpr float gapX = 12.0f;
+    constexpr float strideY = 170.0f;
+    const int columns = radioColumnCount(content);
+    const std::size_t row = index / static_cast<std::size_t>(columns);
+    const std::size_t column = index % static_cast<std::size_t>(columns);
+    const float left = content.left + static_cast<float>(column) * (width + gapX);
+    const float y = radioGridTop(state, content) + static_cast<float>(row) * strideY - scrollOffset;
+    return {left, y, left + width, y + 158.0f};
+}
+
+Rect radioStationFavoriteRect(const Rect& card) {
+    return {card.right - 38.0f, card.top + 10.0f, card.right - 10.0f, card.top + 38.0f};
+}
+
+Rect radioLoadMoreRect(const ShellState& state, const Rect& content, std::size_t row, float scrollOffset = 0.0f) {
+    const float y = radioGridTop(state, content) + static_cast<float>(row) * 170.0f - scrollOffset;
+    return {content.left, y + 46.0f, content.left + 222.0f, y + 90.0f};
+}
+
+Rect radioCustomPanelRect(const Rect& content) {
+    const float width = (std::min)(560.0f, content.width() - 48.0f);
+    const float left = content.left + (content.width() - width) * 0.5f;
+    return {left, content.top + 102.0f, left + width, content.top + 392.0f};
+}
+
+Rect radioCustomNameRect(const Rect& panel) {
+    return {panel.left + 24.0f, panel.top + 84.0f, panel.right - 24.0f, panel.top + 126.0f};
+}
+
+Rect radioCustomUrlRect(const Rect& panel) {
+    return {panel.left + 24.0f, panel.top + 154.0f, panel.right - 24.0f, panel.top + 196.0f};
+}
+
+Rect radioCustomSaveRect(const Rect& panel) {
+    return {panel.right - 220.0f, panel.bottom - 62.0f, panel.right - 24.0f, panel.bottom - 20.0f};
+}
+
+Rect radioCustomCancelRect(const Rect& panel) {
+    return {panel.right - 328.0f, panel.bottom - 62.0f, panel.right - 232.0f, panel.bottom - 20.0f};
+}
+
 Rect artistBackRect(const Rect& content) {
     return {content.left, content.top + 20.0f, content.left + 142.0f, content.top + 58.0f};
 }
 
 Rect artistQueueTopTracksRect(const Rect& content) {
     return {content.right - 190.0f, content.top + 20.0f, content.right, content.top + 58.0f};
+}
+
+Rect artistReleaseRect(const Rect& content, std::size_t index, bool singles, std::size_t albumCount) {
+    const float mid = content.left + (content.width() - 18.0f) * 0.52f;
+    const Rect releases{mid + 18.0f, content.top + 260.0f, content.right, content.bottom - 108.0f};
+    const std::size_t albums = std::min<std::size_t>(albumCount, 3);
+    const float albumBase = releases.top + 132.0f;
+    const float rowsY = singles ? albumBase + (albums > 0 ? 44.0f + albums * 22.0f : 0.0f)
+                                : albumBase + 22.0f;
+    const float top = rowsY + static_cast<float>(index) * 22.0f;
+    return {releases.left + 12.0f, top, releases.right - 12.0f, top + 21.0f};
+}
+
+Rect artistReleaseCoverRect(const Rect& row) {
+    return {row.left + 2.0f, row.top + 2.0f, row.left + 20.0f, row.bottom - 2.0f};
+}
+
+Rect albumBackRect(const Rect& content) {
+    return {content.left, content.top + 14.0f, content.left + 142.0f, content.top + 52.0f};
+}
+
+Rect albumCoverRect(const Rect& content) {
+    const Rect hero{content.left, content.top + 68.0f, content.right, content.top + 284.0f};
+    return {hero.left + 20.0f, hero.top + 20.0f, hero.left + 196.0f, hero.top + 196.0f};
+}
+
+Rect albumQueueRect(const Rect& content, bool isPlaylist = false) {
+    return isPlaylist
+               ? Rect{content.right - 320.0f, content.top + 14.0f,
+                      content.right - 164.0f, content.top + 52.0f}
+               : Rect{content.right - 176.0f, content.top + 14.0f, content.right, content.top + 52.0f};
+}
+
+Rect albumSpotifyOpenRect(const Rect& content) {
+    return {content.right - 152.0f, content.top + 14.0f, content.right, content.top + 52.0f};
+}
+
+Rect albumTrackRowRect(const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
+    const float top = content.top + 310.0f + static_cast<float>(rowIndex) * 56.0f - scrollOffset;
+    return {content.left, top, content.right, top + 52.0f};
 }
 
 Rect artistSimilarRect(const Rect& content, std::size_t index) {
@@ -474,7 +2303,12 @@ Rect profilePlaylistRect(const Rect& content, std::size_t index) {
     return {content.left, top, content.right, top + 56.0f};
 }
 
-Rect libraryTrackRect(const Rect& content, int itemIndex, float scrollOffset, LibraryViewMode viewMode) {
+Rect profilePlaylistCoverRect(const Rect& row) {
+    return {row.left + 8.0f, row.top + 7.0f, row.left + 49.0f, row.bottom - 7.0f};
+}
+
+Rect libraryTrackRect(const Rect& content, int itemIndex, float scrollOffset, LibraryViewMode viewMode,
+                      float topOffset = 274.0f) {
     if (viewMode == LibraryViewMode::Grid) {
         constexpr int columns = 3;
         constexpr float gap = 12.0f;
@@ -483,15 +2317,15 @@ Rect libraryTrackRect(const Rect& content, int itemIndex, float scrollOffset, Li
         const int row = itemIndex / columns;
         const int column = itemIndex % columns;
         const float left = content.left + column * (tileWidth + gap);
-        const float top = content.top + 274.0f + row * (rowHeight + gap) - scrollOffset;
+        const float top = content.top + topOffset + row * (rowHeight + gap) - scrollOffset;
         return {left, top, left + tileWidth, top + rowHeight};
     }
-    const float top = content.top + 274.0f + static_cast<float>(itemIndex) * 62.0f - scrollOffset;
+    const float top = content.top + topOffset + static_cast<float>(itemIndex) * 62.0f - scrollOffset;
     return {content.left, top, content.right, top + 54.0f};
 }
 
 Rect likedSongsBackRect(const Rect& content) {
-    return {content.right - 166.0f, content.top + 80.0f, content.right - 14.0f, content.top + 118.0f};
+    return {content.right - 140.0f, content.top + 24.0f, content.right, content.top + 58.0f};
 }
 
 Rect likedToolbarColsRect(const Rect& content) {
@@ -582,6 +2416,45 @@ Rect playlistListRowRect(const Rect& content, int rowIndex, float scrollOffset =
     return {content.left, top, content.right, top + 66.0f};
 }
 
+Rect playlistListCoverRect(const Rect& row) {
+    return {row.left + 8.0f, row.top + 7.0f, row.left + 60.0f, row.bottom - 7.0f};
+}
+
+Rect playlistDetailCoverRect(const Rect& content) {
+    return {content.left, content.top + 23.0f, content.left + 50.0f, content.top + 73.0f};
+}
+
+float coverFlightProgress(const ShellState& state) {
+    if (!state.coverFlightArmed || state.coverFlightStartedAtMs == 0 ||
+        state.animationTimeMs < state.coverFlightStartedAtMs)
+        return 0.0f;
+    return std::clamp(static_cast<float>(state.animationTimeMs - state.coverFlightStartedAtMs) / 240.0f,
+                      0.0f, 1.0f);
+}
+
+float coverFlightTargetOpacity(const ShellState& state, Route targetRoute) {
+    if (!state.coverFlightArmed || state.coverFlightTargetRoute != targetRoute ||
+        state.coverFlightStartedAtMs == 0)
+        return 1.0f;
+    const float progress = coverFlightProgress(state);
+    if (state.coverFlightReverse) return 1.0f - std::clamp(progress / 0.12f, 0.0f, 1.0f);
+    return std::clamp((progress - 0.68f) / 0.32f, 0.0f, 1.0f);
+}
+
+float coverFlightOriginOpacity(const ShellState& state, Route targetRoute, const Rect& originRect) {
+    if (!state.coverFlightArmed || !state.coverFlightReverse ||
+        state.coverFlightTargetRoute != targetRoute || state.coverFlightStartedAtMs == 0)
+        return 1.0f;
+    const Rect& expected = state.coverFlightOriginRect;
+    constexpr float tolerance = 1.5f;
+    if (std::abs(expected.left - originRect.left) > tolerance ||
+        std::abs(expected.top - originRect.top) > tolerance ||
+        std::abs(expected.right - originRect.right) > tolerance ||
+        std::abs(expected.bottom - originRect.bottom) > tolerance)
+        return 1.0f;
+    return std::clamp((coverFlightProgress(state) - 0.68f) / 0.32f, 0.0f, 1.0f);
+}
+
 Rect playlistNameRect(const Rect& content) {
     return {content.left, content.top + 80.0f, content.right - 178.0f, content.top + 122.0f};
 }
@@ -594,25 +2467,19 @@ Rect playlistDescriptionRect(const Rect& content) {
     return {content.left, content.top + 132.0f, content.right, content.top + 178.0f};
 }
 
-Rect playlistDeleteRect(const Rect& content) {
-    return {content.left, content.top + 190.0f, content.left + 132.0f, content.top + 230.0f};
+Rect playlistToolbarRect(const Rect& content, std::size_t index, float wideLeft, float wideRight) {
+    if (content.width() >= 780.0f) return {content.left + wideLeft, content.top + 190.0f, content.left + wideRight, content.top + 230.0f};
+    constexpr float gap = 8.0f;
+    const float w = (content.width() - gap * 4.0f) / 5.0f;
+    const float left = content.left + static_cast<float>(index) * (w + gap);
+    return {left, content.top + 190.0f, left + w, content.top + 230.0f};
 }
 
-Rect playlistAddCurrentRect(const Rect& content) {
-    return {content.left + 144.0f, content.top + 190.0f, content.left + 310.0f, content.top + 230.0f};
-}
-
-Rect playlistUndoRect(const Rect& content) {
-    return {content.left + 322.0f, content.top + 190.0f, content.left + 458.0f, content.top + 230.0f};
-}
-
-Rect playlistChooseCoverRect(const Rect& content) {
-    return {content.left + 470.0f, content.top + 190.0f, content.left + 610.0f, content.top + 230.0f};
-}
-
-Rect playlistRemoveCoverRect(const Rect& content) {
-    return {content.left + 622.0f, content.top + 190.0f, content.left + 762.0f, content.top + 230.0f};
-}
+Rect playlistDeleteRect(const Rect& content) { return playlistToolbarRect(content, 0, 0.0f, 132.0f); }
+Rect playlistAddCurrentRect(const Rect& content) { return playlistToolbarRect(content, 1, 144.0f, 310.0f); }
+Rect playlistUndoRect(const Rect& content) { return playlistToolbarRect(content, 2, 322.0f, 458.0f); }
+Rect playlistChooseCoverRect(const Rect& content) { return playlistToolbarRect(content, 3, 470.0f, 610.0f); }
+Rect playlistRemoveCoverRect(const Rect& content) { return playlistToolbarRect(content, 4, 622.0f, 762.0f); }
 
 Rect playlistTrackRowRect(const Rect& content, int rowIndex, float scrollOffset = 0.0f) {
     const float top = content.top + 270.0f + static_cast<float>(rowIndex) * 62.0f - scrollOffset;
@@ -634,11 +2501,22 @@ Rect playlistTrackRemoveRect(const Rect& row) {
 void requestLikedPlayback(ShellState& state, std::size_t index) {
     if (index >= state.likedTracks.size()) return;
     const auto& track = state.likedTracks[index];
-    if (track.localPath.empty()) return;
-    state.requestPlaybackPath = track.localPath;
-    state.requestPlaybackTitle = track.title;
-    state.requestPlaybackArtist = track.artist;
-    state.requestPlaybackDurationMs = track.durationMs;
+    if (!track.localPath.empty()) {
+        state.requestPlaybackPath = track.localPath;
+        state.requestPlaybackTitle = track.title;
+        state.requestPlaybackArtist = track.artist;
+        state.requestPlaybackDurationMs = track.durationMs;
+        return;
+    }
+    if (track.title.empty() && track.id.empty()) return;
+    state.requestPlayTrack = {};
+    state.requestPlayTrack.active = true;
+    state.requestPlayTrack.trackId = track.id;
+    state.requestPlayTrack.title = track.title;
+    state.requestPlayTrack.artist = track.artist;
+    state.requestPlayTrack.album = track.album;
+    state.requestPlayTrack.coverSource = track.coverSource;
+    state.requestPlayTrack.durationMs = track.durationMs;
 }
 
 Rect settingsBitrateButtonRect(const Rect& content, float scrollOffset = 0.0f) {
@@ -885,88 +2763,136 @@ void clearProxyInputFocus(ShellState& state, bool commitIfDirty = true) {
     if (commitIfDirty) commitProxyEditsIfDirty(state);
 }
 
+bool settingsCompactHeader(const Rect& content) { return content.width() < 940.0f; }
+
 Rect settingsEqualizerButtonRect(const Rect& content) {
-    return {content.right - 174.0f, content.top + 26.0f, content.right - 24.0f, content.top + 72.0f};
+    if (settingsCompactHeader(content))
+        return {content.right - 118.0f, content.top + 24.0f, content.right, content.top + 64.0f};
+    return {content.right - 116.0f, content.top + 28.0f, content.right, content.top + 68.0f};
 }
 
 Rect settingsThemeButtonRect(const Rect& content) {
-    return {content.right - 334.0f, content.top + 26.0f, content.right - 184.0f, content.top + 72.0f};
-}
-
-Rect settingsSpotifyButtonRect(const Rect& content) {
-    return {content.right - 654.0f, content.top + 26.0f, content.right - 504.0f, content.top + 72.0f};
-}
-
-Rect settingsSpotifySwitchButtonRect(const Rect& content) {
-    return {content.right - 494.0f, content.top + 26.0f, content.right - 344.0f, content.top + 72.0f};
-}
-
-Rect settingsMiniPlayerButtonRect(const Rect& content) {
-    return {content.right - 814.0f, content.top + 26.0f, content.right - 664.0f, content.top + 72.0f};
+    if (settingsCompactHeader(content))
+        return {content.right - 242.0f, content.top + 24.0f, content.right - 124.0f, content.top + 64.0f};
+    return {content.right - 240.0f, content.top + 28.0f, content.right - 124.0f, content.top + 68.0f};
 }
 
 Rect settingsProfileButtonRect(const Rect& content) {
-    return {content.right - 150.0f, content.top + 84.0f, content.right, content.top + 124.0f};
+    if (settingsCompactHeader(content))
+        return {content.right - 118.0f, content.top + 72.0f, content.right, content.top + 110.0f};
+    return {content.right - 364.0f, content.top + 28.0f, content.right - 248.0f, content.top + 68.0f};
+}
+
+Rect settingsSpotifySwitchButtonRect(const Rect& content) {
+    if (settingsCompactHeader(content))
+        return {content.right - 242.0f, content.top + 72.0f, content.right - 124.0f, content.top + 110.0f};
+    return {content.right - 494.0f, content.top + 28.0f, content.right - 372.0f, content.top + 68.0f};
+}
+
+Rect settingsSpotifyButtonRect(const Rect& content) {
+    if (settingsCompactHeader(content))
+        return {content.right - 368.0f, content.top + 24.0f, content.right - 248.0f, content.top + 64.0f};
+    return {content.right - 630.0f, content.top + 28.0f, content.right - 502.0f, content.top + 68.0f};
+}
+
+Rect settingsMiniPlayerButtonRect(const Rect& content) {
+    if (settingsCompactHeader(content))
+        return {content.right - 368.0f, content.top + 72.0f, content.right - 248.0f, content.top + 110.0f};
+    return {content.right - 754.0f, content.top + 28.0f, content.right - 638.0f, content.top + 68.0f};
 }
 
 Rect miniPlayerPlayRect() { return {264.0f, 7.0f, 302.0f, 49.0f}; }
 Rect miniPlayerLikeRect() { return {307.0f, 7.0f, 341.0f, 49.0f}; }
 Rect miniPlayerCloseRect() { return {346.0f, 7.0f, 374.0f, 49.0f}; }
-Rect miniPlayerPlayRect(std::string_view mode) {
-    if (mode == "square") return {110.0f, 238.0f, 178.0f, 282.0f};
+Rect miniPlayerPlayRect(std::string_view mode, float width = 288.0f, float height = 288.0f) {
+    if (mode == "square") {
+        const float cx = width * 0.5f;
+        const float halfW = width < 210.0f ? 26.0f : 34.0f;
+        const float top = (std::max)(80.0f, height - (width < 210.0f ? 42.0f : 50.0f));
+        return {cx - halfW, top, cx + halfW, top + (width < 210.0f ? 34.0f : 44.0f)};
+    }
     if (mode == "wide") return {406.0f, 34.0f, 452.0f, 78.0f};
     return miniPlayerPlayRect();
 }
-Rect miniPlayerLikeRect(std::string_view mode) {
-    if (mode == "square") return {44.0f, 244.0f, 92.0f, 282.0f};
+Rect miniPlayerLikeRect(std::string_view mode, float width = 288.0f, float height = 288.0f) {
+    if (mode == "square") {
+        const Rect play = miniPlayerPlayRect("square", width, height);
+        const float w = width < 210.0f ? 32.0f : 44.0f;
+        const float gap = width < 210.0f ? 10.0f : 16.0f;
+        const float left = (std::max)(8.0f, play.left - gap - w);
+        return {left, play.top + 3.0f, left + w, play.bottom};
+    }
     if (mode == "wide") return {460.0f, 34.0f, 506.0f, 78.0f};
     return miniPlayerLikeRect();
 }
-Rect miniPlayerCloseRect(std::string_view mode) {
-    if (mode == "square") return {248.0f, 8.0f, 280.0f, 40.0f};
+Rect miniPlayerCloseRect(std::string_view mode, float width = 288.0f, float /*height*/ = 288.0f) {
+    if (mode == "square") return {(std::max)(8.0f, width - 40.0f), 8.0f, (std::max)(36.0f, width - 8.0f), 40.0f};
     if (mode == "wide") return {488.0f, 4.0f, 516.0f, 32.0f};
     return miniPlayerCloseRect();
 }
 
 Rect themeStudioPresetPanelRect(const Rect& content) {
-    return {content.left, content.top + 116.0f, content.left + 420.0f, content.bottom - 8.0f};
+    const float width = content.width() < 860.0f ? (std::max)(260.0f, content.width() * 0.46f) : 420.0f;
+    return {content.left, content.top + 116.0f, content.left + width, content.bottom - 8.0f};
 }
 
 Rect themeStudioPresetRect(const Rect& content, std::size_t index) {
     const Rect panel = themeStudioPresetPanelRect(content);
-    const float left = panel.left + 16.0f + static_cast<float>(index % 2) * 196.0f;
-    const float top = panel.top + 76.0f + static_cast<float>(index / 2) * 82.0f;
-    return {left, top, left + 188.0f, top + 70.0f};
+    const bool compact = panel.height() < 510.0f;
+    const float cardW = (panel.width() - 40.0f) * 0.5f;
+    const float cardH = compact ? 40.0f : 70.0f;
+    const float strideY = compact ? 44.0f : 82.0f;
+    const float topBase = compact ? 54.0f : 76.0f;
+    const float left = panel.left + 16.0f + static_cast<float>(index % 2) * (cardW + 8.0f);
+    const float top = panel.top + topBase + static_cast<float>(index / 2) * strideY;
+    return {left, top, left + cardW, top + cardH};
 }
 
 Rect themeStudioPickerPanelRect(const Rect& content) {
-    return {content.left + 436.0f, content.top + 116.0f, content.right, content.bottom - 8.0f};
+    const Rect leftPanel = themeStudioPresetPanelRect(content);
+    return {leftPanel.right + 16.0f, content.top + 116.0f, content.right, content.bottom - 8.0f};
 }
 
 Rect themeStudioSvRect(const Rect& content) {
     const Rect panel = themeStudioPickerPanelRect(content);
-    return {panel.left + 18.0f, panel.top + 76.0f, panel.left + 348.0f, panel.top + 320.0f};
+    const bool compact = panel.height() < 510.0f;
+    const float right = (content.width() < 860.0f) ? panel.right - 56.0f : (std::min)(panel.left + 348.0f, panel.right - 56.0f);
+    const float top = compact ? panel.top + 56.0f : panel.top + 76.0f;
+    const float bottom = compact ? (std::max)(top + 80.0f, panel.bottom - 110.0f) : panel.top + 320.0f;
+    return {panel.left + 18.0f, top, right, bottom};
 }
 
 Rect themeStudioHueRect(const Rect& content) {
     const Rect panel = themeStudioPickerPanelRect(content);
-    return {panel.left + 364.0f, panel.top + 76.0f, panel.left + 390.0f, panel.top + 320.0f};
+    const Rect sv = themeStudioSvRect(content);
+    if (content.width() < 860.0f)
+        return {panel.right - 40.0f, sv.top, panel.right - 14.0f, sv.bottom};
+    return {panel.left + 364.0f, sv.top, (std::min)(panel.left + 390.0f, panel.right - 14.0f), sv.bottom};
 }
 
 Rect themeStudioFontRect(const Rect& content, std::size_t index) {
     const Rect panel = themeStudioPresetPanelRect(content);
-    const float top = panel.top + 340.0f + static_cast<float>(index) * 52.0f;
-    return {panel.left + 16.0f, top, panel.right - 16.0f, top + 50.0f};
+    const bool compact = panel.height() < 510.0f;
+    if (compact) {
+        const float top = panel.top + 206.0f + static_cast<float>(index) * 30.0f;
+        return {panel.left + 16.0f, top, panel.right - 16.0f, top + 27.0f};
+    }
+    const float top = panel.top + 334.0f + static_cast<float>(index) * 48.0f;
+    return {panel.left + 16.0f, top, panel.right - 16.0f, top + 45.0f};
 }
 
 Rect themeStudioGrainRect(const Rect& content) {
     const Rect panel = themeStudioPresetPanelRect(content);
-    return {panel.left + 16.0f, panel.top + 444.0f, panel.right - 16.0f, panel.top + 486.0f};
+    if (panel.height() < 510.0f)
+        return {panel.left + 16.0f, panel.top + 268.0f, panel.right - 16.0f, panel.top + 294.0f};
+    return {panel.left + 16.0f, panel.top + 434.0f, panel.right - 16.0f, panel.top + 474.0f};
 }
 
 Rect themeStudioReduceMotionRect(const Rect& content) {
     const Rect panel = themeStudioPresetPanelRect(content);
-    return {panel.left + 16.0f, panel.top + 488.0f, panel.right - 16.0f, panel.top + 530.0f};
+    if (panel.height() < 510.0f)
+        return {panel.left + 16.0f, panel.top + 296.0f, panel.right - 16.0f, panel.top + 322.0f};
+    return {panel.left + 16.0f, panel.top + 478.0f, panel.right - 16.0f, panel.top + 518.0f};
 }
 
 constexpr std::array<std::wstring_view, 2> kThemeStudioFonts{{L"Bricolage Grotesque", L"JetBrains Mono"}};
@@ -1029,36 +2955,50 @@ void applyAccentColor(ShellState& state, HsvColor hsv) {
     state.requestThemeChange = true;
 }
 
-Rect equalizerEnabledButtonRect(const Rect& content) {
-    return {content.right - 170.0f, content.top + 102.0f, content.right - 24.0f, content.top + 144.0f};
-}
+bool equalizerCompactHeight(const Rect& content) { return content.height() < 630.0f; }
 
-Rect equalizerPresetButtonRect(const Rect& content) {
-    return {content.right - 422.0f, content.top + 102.0f, content.right - 252.0f, content.top + 144.0f};
+Rect equalizerEnabledButtonRect(const Rect& content) {
+    const float top = equalizerCompactHeight(content) ? content.top + 90.0f : content.top + 102.0f;
+    const float bottom = equalizerCompactHeight(content) ? content.top + 128.0f : content.top + 144.0f;
+    const float width = content.width() < 760.0f ? 84.0f : 146.0f;
+    return {content.right - 24.0f - width, top, content.right - 24.0f, bottom};
 }
 
 Rect equalizerResetButtonRect(const Rect& content) {
-    return {content.right - 244.0f, content.top + 102.0f, content.right - 178.0f, content.top + 144.0f};
+    const Rect en = equalizerEnabledButtonRect(content);
+    const float width = content.width() < 760.0f ? 58.0f : 66.0f;
+    return {en.left - 8.0f - width, en.top, en.left - 8.0f, en.bottom};
+}
+
+Rect equalizerPresetButtonRect(const Rect& content) {
+    const Rect rs = equalizerResetButtonRect(content);
+    const float width = content.width() < 760.0f ? 124.0f : 170.0f;
+    return {rs.left - 8.0f - width, rs.top, rs.left - 8.0f, rs.bottom};
 }
 
 Rect equalizerPreampSliderRect(const Rect& content) {
-    return {content.left + 190.0f, content.top + 230.0f, content.right - 24.0f, content.top + 242.0f};
+    const float top = equalizerCompactHeight(content) ? content.top + 196.0f : content.top + 230.0f;
+    return {content.left + 190.0f, top, content.right - 24.0f, top + 12.0f};
 }
 
 Rect autoEqSearchRect(const Rect& content) {
-    return {content.left, content.top + 157.0f, content.left + content.width() * 0.48f, content.top + 195.0f};
+    const float top = equalizerCompactHeight(content) ? content.top + 142.0f : content.top + 157.0f;
+    return {content.left, top, content.left + content.width() * 0.48f, top + 34.0f};
 }
 
 Rect autoEqImportButtonRect(const Rect& content) {
-    return {content.right - 182.0f, content.top + 157.0f, content.right - 88.0f, content.top + 195.0f};
+    const float top = equalizerCompactHeight(content) ? content.top + 142.0f : content.top + 157.0f;
+    return {content.right - 182.0f, top, content.right - 88.0f, top + 34.0f};
 }
 
 Rect autoEqClearButtonRect(const Rect& content) {
-    return {content.right - 80.0f, content.top + 157.0f, content.right, content.top + 195.0f};
+    const float top = equalizerCompactHeight(content) ? content.top + 142.0f : content.top + 157.0f;
+    return {content.right - 80.0f, top, content.right, top + 34.0f};
 }
 
 Rect autoEqResultsPanelRect(const Rect& content) {
-    return {content.left, content.top + 196.0f, content.right, content.top + 300.0f};
+    const Rect search = autoEqSearchRect(content);
+    return {content.left, search.bottom + 2.0f, content.right, search.bottom + 106.0f};
 }
 
 Rect autoEqResultRect(const Rect& content, std::size_t index) {
@@ -1068,21 +3008,27 @@ Rect autoEqResultRect(const Rect& content, std::size_t index) {
 }
 
 Rect equalizerPlotRect(const Rect& content) {
+    if (equalizerCompactHeight(content))
+        return {content.left, content.top + 230.0f, content.right, content.top + 292.0f};
     return {content.left, content.top + 278.0f, content.right, content.top + 386.0f};
 }
 
 Rect equalizerBandCardRect(const Rect& content, std::size_t index) {
     const float gap = 10.0f;
     const float cardWidth = (content.width() - gap * 4.0f) / 5.0f;
-    const float rowTop = content.top + 400.0f + (index / 5) * 116.0f;
+    const bool compact = equalizerCompactHeight(content);
+    const float baseTop = compact ? 302.0f : 400.0f;
+    const float stride = compact ? 74.0f : 116.0f;
+    const float height = compact ? 68.0f : 106.0f;
+    const float rowTop = content.top + baseTop + (index / 5) * stride;
     const float left = content.left + (index % 5) * (cardWidth + gap);
-    return {left, rowTop, left + cardWidth, rowTop + 106.0f};
+    return {left, rowTop, left + cardWidth, rowTop + height};
 }
 
 Rect equalizerBandSliderRect(const Rect& content, std::size_t index) {
     const Rect card = equalizerBandCardRect(content, index);
-    return {card.left + card.width() * 0.5f - 16.0f, card.top + 28.0f,
-            card.left + card.width() * 0.5f + 16.0f, card.top + 78.0f};
+    return {card.left + card.width() * 0.5f - 16.0f, card.top + (equalizerCompactHeight(content) ? 20.0f : 28.0f),
+            card.left + card.width() * 0.5f + 16.0f, card.bottom - (equalizerCompactHeight(content) ? 18.0f : 28.0f)};
 }
 
 std::wstring selectedOutputDeviceName(const ShellState& s) {
@@ -1128,6 +3074,40 @@ void queueSearchResult(ShellState& state, std::size_t index) {
     state.requestQueueVideoArtist = item.artist;
     state.requestQueueVideoDurationMs = item.durationMs;
     state.searchFocused = false;
+}
+
+void armSharedCoverFlight(ShellState& state, Route targetRoute, Rect coverOrigin,
+                          std::wstring coverSource, float originRadius = 6.0f,
+                          bool reverse = false) {
+    state.coverFlightArmed = coverOrigin.width() >= 8.0f && coverOrigin.height() >= 8.0f && !coverSource.empty();
+    state.coverFlightReverse = reverse;
+    state.coverFlightTargetRoute = targetRoute;
+    state.coverFlightOriginRect = coverOrigin;
+    state.coverFlightOriginRadius = originRadius;
+    state.coverFlightSource = std::move(coverSource);
+    state.coverFlightStartedAtMs = 0;
+}
+
+void openAlbumRoute(ShellState& state, std::string id, Route backRoute, Rect coverOrigin = {},
+                    std::wstring coverSource = {}, float originRadius = 6.0f) {
+    if (id.empty()) return;
+    if (id.find(':') == std::string::npos && id.size() == 22)
+        id = "spotify:album:" + id;
+    state.albumIsPlaylist = id.rfind("spotify:playlist:", 0) == 0;
+    armSharedCoverFlight(state, Route::Album, coverOrigin, std::move(coverSource), originRadius);
+    state.requestOpenAlbumId = id;
+    state.albumId = id;
+    state.albumBackRoute = backRoute;
+    state.albumName.clear();
+    state.albumArtist.clear();
+    state.albumDate.clear();
+    state.albumLabel.clear();
+    state.albumCover.clear();
+    state.albumTracks.clear();
+    state.albumLoading = true;
+    state.albumStatus = state.albumIsPlaylist ? L"Loading playlist tracks…" : L"Loading album details…";
+    state.scrolls[static_cast<std::size_t>(ScrollSurface::Album)] = {};
+    state.route = Route::Album;
 }
 
 void requestAutoEqProfile(ShellState& state, std::size_t index) {
@@ -1333,6 +3313,7 @@ void choosePaletteEntry(ShellState& state, const CommandPaletteEntry& entry) {
         state.searchFocused = false;
     } else {
         state.route = entry.route;
+        if (entry.route == Route::StationMix) state.stationMixBackRoute = Route::Radio;
         state.searchFocused = entry.route == Route::Search;
         if (entry.route == Route::Profile && state.profileName.empty() && !state.profileLoading)
             state.requestLoadProfile = true;
@@ -1397,23 +3378,38 @@ Rect downloadCancelRect(const Rect& row) {
 Rect downloadActionRect(const Rect& row) { return downloadCancelRect(row); }
 
 Rect nowPlayingToggleRect(const Rect& content) {
-    return {content.left, content.top + 176.0f, content.left + 126.0f, content.top + 224.0f};
+    const float w = content.width() < 800.0f ? 92.0f : 126.0f;
+    return {content.left, content.top + 176.0f, content.left + w, content.top + 224.0f};
 }
 
 Rect nowPlayingStopRect(const Rect& content) {
-    return {content.left + 140.0f, content.top + 176.0f, content.left + 254.0f, content.top + 224.0f};
+    const Rect prev = nowPlayingToggleRect(content);
+    const float gap = content.width() < 800.0f ? 8.0f : 14.0f;
+    const float w = content.width() < 800.0f ? 80.0f : 114.0f;
+    return {prev.right + gap, content.top + 176.0f, prev.right + gap + w, content.top + 224.0f};
 }
 
 Rect nowPlayingLikeRect(const Rect& content) {
-    return {content.left + 276.0f, content.top + 176.0f, content.left + 330.0f, content.top + 224.0f};
+    const Rect prev = nowPlayingStopRect(content);
+    const float gap = content.width() < 800.0f ? 8.0f : 22.0f;
+    const float w = content.width() < 800.0f ? 40.0f : 54.0f;
+    return {prev.right + gap, content.top + 176.0f, prev.right + gap + w, content.top + 224.0f};
 }
 
 Rect nowPlayingQueueRect(const Rect& content) {
-    return {content.left + 344.0f, content.top + 176.0f, content.left + 462.0f, content.top + 224.0f};
+    const Rect prev = nowPlayingLikeRect(content);
+    const float gap = content.width() < 800.0f ? 8.0f : 14.0f;
+    const float w = content.width() < 800.0f ? 102.0f : 118.0f;
+    return {prev.right + gap, content.top + 176.0f, prev.right + gap + w, content.top + 224.0f};
 }
 
 Rect nowPlayingCreditsRect(const Rect& content) {
-    return {content.left + 474.0f, content.top + 176.0f, content.left + 634.0f, content.top + 224.0f};
+    const Rect prev = nowPlayingQueueRect(content);
+    const float gap = content.width() < 800.0f ? 8.0f : 12.0f;
+    const float maxRight = content.width() < 800.0f ? (content.right - 172.0f) : content.right;
+    const float right = (std::min)(maxRight, prev.right + gap + (content.width() < 800.0f ? 112.0f : 160.0f));
+    return {prev.right + gap, content.top + 176.0f, (std::max)(prev.right + gap + 84.0f, right),
+            content.top + 224.0f};
 }
 
 Rect nowPlayingArtistRect(const Rect& content) {
@@ -1445,31 +3441,40 @@ Rect nowPlayingVideoPickerRect(const Rect& content) {
 }
 
 Rect nowPlayingLyricsFullscreenRect(const Rect& content) {
+    if (content.width() < 860.0f)
+        return {content.left, content.top + 358.0f, content.left + 90.0f, content.top + 392.0f};
     return {content.left + 374.0f, content.top + 316.0f, content.left + 468.0f, content.top + 352.0f};
 }
 
 Rect nowPlayingLyricsPickerRect(const Rect& content) {
+    if (content.width() < 860.0f)
+        return {content.left + 98.0f, content.top + 358.0f, content.left + 200.0f, content.top + 392.0f};
     return {content.left + 476.0f, content.top + 316.0f, content.left + 574.0f, content.top + 352.0f};
 }
 
 Rect nowPlayingLyricsRomanizeRect(const Rect& content) {
+    if (content.width() < 860.0f)
+        return {content.left + 208.0f, content.top + 358.0f, content.left + 276.0f, content.top + 392.0f};
     return {content.left + 582.0f, content.top + 316.0f, content.left + 654.0f, content.top + 352.0f};
 }
 
 Rect nowPlayingLyricsMinusRect(const Rect& content) {
-    return {content.right - 134.0f, content.top + 316.0f, content.right - 92.0f, content.top + 352.0f};
+    const float top = content.width() < 860.0f ? content.top + 358.0f : content.top + 316.0f;
+    return {content.right - 134.0f, top, content.right - 92.0f, top + (content.width() < 860.0f ? 34.0f : 36.0f)};
 }
 
 Rect nowPlayingLyricsOffsetRect(const Rect& content) {
-    return {content.right - 90.0f, content.top + 316.0f, content.right - 44.0f, content.top + 352.0f};
+    const float top = content.width() < 860.0f ? content.top + 358.0f : content.top + 316.0f;
+    return {content.right - 90.0f, top, content.right - 44.0f, top + (content.width() < 860.0f ? 34.0f : 36.0f)};
 }
 
 Rect nowPlayingLyricsPlusRect(const Rect& content) {
-    return {content.right - 42.0f, content.top + 316.0f, content.right, content.top + 352.0f};
+    const float top = content.width() < 860.0f ? content.top + 358.0f : content.top + 316.0f;
+    return {content.right - 42.0f, top, content.right, top + (content.width() < 860.0f ? 34.0f : 36.0f)};
 }
 
 Rect nowPlayingVideoStageRect(const Rect& content) {
-    const float top = content.top + 366.0f;
+    const float top = content.top + (content.width() < 860.0f ? 404.0f : 366.0f);
     const float maxBottom = (std::max)(top + 140.0f, (std::min)(content.bottom - 8.0f, top + 340.0f));
     return {content.left, top, content.right, maxBottom};
 }
@@ -1685,25 +3690,26 @@ Rect lyricsAddRect(const Rect& content) {
     return {content.right - 100.0f, content.top + 178.0f, content.right, content.top + 220.0f};
 }
 
-Rect lyricsActionRect(const Rect& content) {
-    return {content.left, content.top + 232.0f, content.left + 180.0f, content.top + 270.0f};
+Rect lyricsToolbarButtonRect(const Rect& content, std::size_t index, float wideLeft, float wideRight) {
+    if (content.width() >= 760.0f)
+        return {wideLeft < 0.0f ? content.right + wideLeft : content.left + wideLeft, content.top + 232.0f,
+                wideRight <= 0.0f ? content.right + wideRight : content.left + wideRight, content.top + 270.0f};
+    constexpr std::array<float, 5> weights{{148.0f, 134.0f, 114.0f, 72.0f, 72.0f}};
+    constexpr float gap = 6.0f;
+    float sum = 0.0f;
+    for (float w : weights) sum += w;
+    const float scale = (content.width() - gap * 4.0f) / sum;
+    float left = content.left;
+    for (std::size_t i = 0; i < index; ++i) left += weights[i] * scale + gap;
+    const float right = (index == 4) ? content.right : (left + weights[index] * scale);
+    return {left, content.top + 232.0f, right, content.top + 270.0f};
 }
 
-Rect lyricsAlignClipboardRect(const Rect& content) {
-    return {content.left + 190.0f, content.top + 232.0f, content.left + 356.0f, content.top + 270.0f};
-}
-
-Rect lyricsFetchOnlineRect(const Rect& content) {
-    return {content.left + 366.0f, content.top + 232.0f, content.left + 518.0f, content.top + 270.0f};
-}
-
-Rect lyricsUndoRect(const Rect& content) {
-    return {content.right - 218.0f, content.top + 232.0f, content.right - 108.0f, content.top + 270.0f};
-}
-
-Rect lyricsSaveRect(const Rect& content) {
-    return {content.right - 100.0f, content.top + 232.0f, content.right, content.top + 270.0f};
-}
+Rect lyricsActionRect(const Rect& content) { return lyricsToolbarButtonRect(content, 0, 0.0f, 180.0f); }
+Rect lyricsAlignClipboardRect(const Rect& content) { return lyricsToolbarButtonRect(content, 1, 190.0f, 356.0f); }
+Rect lyricsFetchOnlineRect(const Rect& content) { return lyricsToolbarButtonRect(content, 2, 366.0f, 518.0f); }
+Rect lyricsUndoRect(const Rect& content) { return lyricsToolbarButtonRect(content, 3, -218.0f, -108.0f); }
+Rect lyricsSaveRect(const Rect& content) { return lyricsToolbarButtonRect(content, 4, -100.0f, 0.0f); }
 
 constexpr std::size_t kLyricsVisibleLines = 6;
 constexpr float kLyricsLineTop = 280.0f;
@@ -1816,34 +3822,136 @@ void selectLyricsLine(ShellState& state, std::size_t index, bool shiftPressed) {
     }
 }
 
+bool playerBarVideoVisible(const ShellState& state) {
+    return state.playbackActive || state.videoModeActive;
+}
+
+float playerBarRightClusterWidth(const ShellState& state) {
+    return playerBarVideoVisible(state) ? 403.0f : 373.0f;
+}
+
+float playerBarCenterX(const ShellState& state) {
+    const float width = static_cast<float>(state.windowWidth);
+    const float flexibleWidth = (std::max)(0.0f, width - 40.0f - playerBarRightClusterWidth(state));
+    return 20.0f + flexibleWidth * (13.0f / 18.0f);
+}
+
+float playerBarSeekHalfWidth(const ShellState& state) {
+    const float flexibleWidth = (std::max)(0.0f, static_cast<float>(state.windowWidth) - 40.0f - playerBarRightClusterWidth(state));
+    const float centerColumnWidth = flexibleWidth * (5.0f / 9.0f);
+    const float seekGridWidth = (std::min)(540.0f, centerColumnWidth);
+    return (std::max)(0.0f, (seekGridWidth - 92.0f) * 0.5f);
+}
+
 Rect playerBarSeekRect(const ShellState& state) {
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
-    const float centerX = (kSidebarWidth + static_cast<float>(state.windowWidth)) * 0.5f;
-    return {centerX - 170.0f, top + 62.0f, centerX + 170.0f, top + 79.0f};
+    const float centerX = playerBarCenterX(state);
+    const float halfWidth = playerBarSeekHalfWidth(state);
+    return {centerX - halfWidth, top + 61.0f, centerX + halfWidth, top + 77.0f};
 }
 
 Rect playerBarToggleRect(const ShellState& state) {
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
-    const float centerX = (kSidebarWidth + static_cast<float>(state.windowWidth)) * 0.5f;
-    return {centerX - 22.0f, top + 26.0f, centerX + 22.0f, top + 60.0f};
+    const float centerX = playerBarCenterX(state);
+    return {centerX - 22.0f, top + 11.0f, centerX + 22.0f, top + 55.0f};
+}
+
+Rect playerBarShuffleRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float centerX = playerBarCenterX(state);
+    return {centerX - 114.0f, top + 16.0f, centerX - 80.0f, top + 50.0f};
+}
+
+Rect playerBarPreviousRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float centerX = playerBarCenterX(state);
+    return {centerX - 66.0f, top + 16.0f, centerX - 32.0f, top + 50.0f};
+}
+
+Rect playerBarNextRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float centerX = playerBarCenterX(state);
+    return {centerX + 32.0f, top + 16.0f, centerX + 66.0f, top + 50.0f};
+}
+
+Rect playerBarRepeatRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float centerX = playerBarCenterX(state);
+    return {centerX + 80.0f, top + 16.0f, centerX + 114.0f, top + 50.0f};
+}
+
+float playerBarLeftClusterLimit(const ShellState& state) {
+    const float flexibleWidth =
+        (std::max)(0.0f, static_cast<float>(state.windowWidth) - 40.0f - playerBarRightClusterWidth(state));
+    return (std::min)(352.0f, (std::max)(150.0f, 20.0f + flexibleWidth * (4.0f / 9.0f) - 10.0f));
 }
 
 Rect playerBarLikeRect(const ShellState& state) {
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
-    const float centerX = (kSidebarWidth + static_cast<float>(state.windowWidth)) * 0.5f;
-    return {centerX + 40.0f, top + 26.0f, centerX + 76.0f, top + 62.0f};
+    const float limit = playerBarLeftClusterLimit(state);
+    return {limit - 32.0f, top + 28.0f, limit, top + 60.0f};
 }
 
-Rect playerBarCastRect(const ShellState& state) {
+Rect playerBarTrackRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float limit = playerBarLeftClusterLimit(state);
+    return {20.0f, top + 16.0f, (std::max)(92.0f, limit - 40.0f), top + 72.0f};
+}
+
+Rect playerBarExpandRect(const ShellState& state) {
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
-    return {w - 322.0f, top + 24.0f, w - 254.0f, top + 54.0f};
+    return {w - 48.0f, top + 30.0f, w - 20.0f, top + 58.0f};
+}
+
+Rect playerBarMiniPlayerRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float w = static_cast<float>(state.windowWidth);
+    return {w - 77.0f, top + 30.0f, w - 49.0f, top + 58.0f};
+}
+
+Rect playerBarVolumeRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float w = static_cast<float>(state.windowWidth);
+    return {w - 227.0f, top + 28.0f, w - 83.0f, top + 60.0f};
+}
+
+Rect playerBarVisualizerRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float w = static_cast<float>(state.windowWidth);
+    return {w - 261.0f, top + 30.0f, w - 233.0f, top + 58.0f};
 }
 
 Rect playerBarQueueRect(const ShellState& state) {
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
-    return {w - 246.0f, top + 24.0f, w - 166.0f, top + 54.0f};
+    return {w - 291.0f, top + 30.0f, w - 263.0f, top + 58.0f};
+}
+
+Rect playerBarLyricsRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float w = static_cast<float>(state.windowWidth);
+    return {w - 321.0f, top + 30.0f, w - 293.0f, top + 58.0f};
+}
+
+Rect playerBarVideoRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float w = static_cast<float>(state.windowWidth);
+    return {w - 351.0f, top + 30.0f, w - 323.0f, top + 58.0f};
+}
+
+Rect playerBarCastRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float w = static_cast<float>(state.windowWidth);
+    const float shift = playerBarVideoVisible(state) ? 30.0f : 0.0f;
+    return {w - 351.0f - shift, top + 30.0f, w - 323.0f - shift, top + 58.0f};
+}
+
+Rect playerBarSocialRect(const ShellState& state) {
+    const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    const float w = static_cast<float>(state.windowWidth);
+    const float shift = playerBarVideoVisible(state) ? 30.0f : 0.0f;
+    return {w - 381.0f - shift, top + 30.0f, w - 353.0f - shift, top + 58.0f};
 }
 
 Rect castPickerPanelRect(int windowWidth, int windowHeight) {
@@ -2012,38 +4120,51 @@ Rect jamMemberKickRect(const Rect& row) {
     return {row.right - 64.0f, row.top + 6.0f, row.right - 8.0f, row.bottom - 6.0f};
 }
 
+bool socialCompactRightPanel(const Rect& rightPanel) { return rightPanel.width() < 440.0f; }
+
 Rect blendInviteInputRect(const Rect& rightPanel) {
+    if (socialCompactRightPanel(rightPanel))
+        return {rightPanel.left + 16.0f, rightPanel.top + 102.0f, rightPanel.right - 116.0f, rightPanel.top + 140.0f};
     return {rightPanel.left + 16.0f, rightPanel.top + 56.0f, rightPanel.right - 224.0f, rightPanel.top + 94.0f};
 }
 
 Rect blendCreateBtnRect(const Rect& rightPanel) {
+    if (socialCompactRightPanel(rightPanel))
+        return {rightPanel.left + 16.0f, rightPanel.top + 56.0f, rightPanel.left + 150.0f, rightPanel.top + 90.0f};
     return {rightPanel.right - 216.0f, rightPanel.top + 56.0f, rightPanel.right - 114.0f, rightPanel.top + 94.0f};
 }
 
 Rect blendJoinBtnRect(const Rect& rightPanel) {
+    if (socialCompactRightPanel(rightPanel))
+        return {rightPanel.right - 108.0f, rightPanel.top + 102.0f, rightPanel.right - 16.0f, rightPanel.top + 140.0f};
     return {rightPanel.right - 106.0f, rightPanel.top + 56.0f, rightPanel.right - 16.0f, rightPanel.top + 94.0f};
 }
 
 Rect blendRecordPillRect(const Rect& rightPanel, std::size_t idx) {
+    const float yShift = socialCompactRightPanel(rightPanel) ? 44.0f : 0.0f;
     const float left = rightPanel.left + 16.0f + static_cast<float>(idx) * 116.0f;
-    return {left, rightPanel.top + 104.0f, (std::min)(rightPanel.right - 16.0f, left + 110.0f),
-            rightPanel.top + 132.0f};
+    return {left, rightPanel.top + 104.0f + yShift, (std::min)(rightPanel.right - 16.0f, left + 110.0f),
+            rightPanel.top + 132.0f + yShift};
 }
 
 Rect blendPlayMixBtnRect(const Rect& rightPanel) {
-    return {rightPanel.right - 248.0f, rightPanel.top + 144.0f, rightPanel.right - 162.0f, rightPanel.top + 174.0f};
+    const float yShift = socialCompactRightPanel(rightPanel) ? 44.0f : 0.0f;
+    return {rightPanel.right - 248.0f, rightPanel.top + 144.0f + yShift, rightPanel.right - 162.0f, rightPanel.top + 174.0f + yShift};
 }
 
 Rect blendRefreshBtnRect(const Rect& rightPanel) {
-    return {rightPanel.right - 156.0f, rightPanel.top + 144.0f, rightPanel.right - 84.0f, rightPanel.top + 174.0f};
+    const float yShift = socialCompactRightPanel(rightPanel) ? 44.0f : 0.0f;
+    return {rightPanel.right - 156.0f, rightPanel.top + 144.0f + yShift, rightPanel.right - 84.0f, rightPanel.top + 174.0f + yShift};
 }
 
 Rect blendLeaveBtnRect(const Rect& rightPanel) {
-    return {rightPanel.right - 78.0f, rightPanel.top + 144.0f, rightPanel.right - 16.0f, rightPanel.top + 174.0f};
+    const float yShift = socialCompactRightPanel(rightPanel) ? 44.0f : 0.0f;
+    return {rightPanel.right - 78.0f, rightPanel.top + 144.0f + yShift, rightPanel.right - 16.0f, rightPanel.top + 174.0f + yShift};
 }
 
 Rect blendTracksViewport(const Rect& rightPanel) {
-    return {rightPanel.left + 16.0f, rightPanel.top + 190.0f, rightPanel.right - 10.0f, rightPanel.bottom - 14.0f};
+    const float yShift = socialCompactRightPanel(rightPanel) ? 44.0f : 0.0f;
+    return {rightPanel.left + 16.0f, rightPanel.top + 190.0f + yShift, rightPanel.right - 10.0f, rightPanel.bottom - 14.0f};
 }
 
 Rect blendTrackRowRect(const Rect& rightPanel, int rowIndex, float scrollOffset = 0.0f) {
@@ -2119,13 +4240,23 @@ void paintLikeButton(ot::gfx::Renderer& r, const ShellState& s, const Rect& boun
             r.strokeCircle(cx, cy, radius, s.theme.accent.withAlpha(opacity), 1.4f);
         }
     }
-    r.drawText(s.currentTrackLiked ? L"\u2665" : L"\u2661", bounds, inPlayerBar ? 21.0f : 24.0f,
-               s.currentTrackLiked ? s.theme.accent : s.theme.fgTertiary, TextAlign::Center, true);
+    const bool saved = s.playbackIsRadio ? s.radioCurrentFavorite : s.currentTrackLiked;
+    paintIcon(r, saved ? ShellIcon::HeartFilled : ShellIcon::Heart, bounds,
+              saved ? s.theme.accent : s.theme.fgSecondary, 1.5f, inPlayerBar ? 15.0f : 18.0f);
 }
 
 enum class FocusTargetKind {
     Button,
     SearchInput,
+    LibraryFilterInput,
+    LocalFilesFilterInput,
+    LocalFileGroup,
+    LocalFileFolder,
+    LocalFileTrack,
+    RadioSearchInput,
+    RadioCustomNameInput,
+    RadioCustomUrlInput,
+    RadioStation,
     DownloadInput,
     VolumeSlider,
     EqPreamp,
@@ -2135,6 +4266,7 @@ enum class FocusTargetKind {
     NowPlayingSeek,
     PlayerSeek,
     SearchResult,
+    NewReleaseCard,
     LibraryTrack,
     LikedTrack,
     PlaylistNameInput,
@@ -2143,6 +4275,7 @@ enum class FocusTargetKind {
     PlaylistRow,
     PlaylistTrackRow,
     DownloadAction,
+    AlbumTrack,
     ProxyHostInput,
     ProxyPortInput,
     ProxyUserInput,
@@ -2160,8 +4293,11 @@ enum class FocusTargetKind {
     BlendInviteInput,
     SmartListNameInput,
     SmartListValueInput,
+    StationNameInput,
     StationArtistInput,
-    StationTagsInput
+    StationTagsInput,
+    StationEraFromInput,
+    StationEraToInput
 };
 
 struct FocusTarget {
@@ -2172,7 +4308,8 @@ struct FocusTarget {
 };
 
 Rect shellContentRect(const ShellState& state) {
-    return {kContentLeft, kTitleBarHeight + 8.0f, static_cast<float>(state.windowWidth) - 32.0f,
+    return {kContentLeft, kTitleBarHeight + 8.0f,
+            static_cast<float>(state.windowWidth) - kContentRightInset,
             static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
 }
 
@@ -2225,10 +4362,12 @@ std::vector<LibraryUnifiedTrack> buildLibraryTracks(const ShellState& state) {
     std::vector<LibraryUnifiedTrack> rows;
     rows.reserve(state.likedTracks.size() + state.libraryHistory.size());
     for (const auto& t : state.likedTracks) {
+        if (!libraryFilterMatches(state, t.title, t.artist, t.album)) continue;
         rows.push_back({t.id, t.title, t.artist, t.album, t.coverSource, t.localPath, t.durationMs,
                         t.bpm, t.camelotKey, t.musicalKey, t.playCount});
     }
     for (const auto& h : state.libraryHistory) {
+        if (!libraryFilterMatches(state, h.track, h.artist, h.album)) continue;
         const bool exists = std::any_of(rows.begin(), rows.end(), [&](const LibraryUnifiedTrack& existing) {
             return existing.title == h.track && existing.artist == h.artist;
         });
@@ -2242,6 +4381,7 @@ std::vector<LibraryUnifiedTrack> buildLibraryTracks(const ShellState& state) {
 std::vector<LibraryGroupSummary> buildLibraryGroups(const ShellState& state, bool byAlbum) {
     std::vector<LibraryGroupSummary> groups;
     auto pushTrack = [&](const std::wstring& key, const std::wstring& secondary, const std::wstring& cover) {
+        if (!libraryFilterMatches(state, key, secondary)) return;
         const std::wstring groupName = key.empty() ? (byAlbum ? L"Unknown Album" : L"Unknown Artist") : key;
         auto found = std::find_if(groups.begin(), groups.end(), [&](const auto& g) { return g.name == groupName; });
         if (found == groups.end()) {
@@ -2264,27 +4404,195 @@ std::vector<LibraryGroupSummary> buildLibraryGroups(const ShellState& state, boo
     return groups;
 }
 
+constexpr std::size_t kLikedPlaylistEntry = (std::numeric_limits<std::size_t>::max)();
+
+std::vector<std::size_t> libraryPlaylistEntries(const ShellState& state) {
+    std::vector<std::size_t> entries;
+    if (libraryFilterMatches(state, L"Liked Songs", L"Liked Songs · Local"))
+        entries.push_back(kLikedPlaylistEntry);
+    for (std::size_t i = 0; i < state.localPlaylists.size(); ++i) {
+        const auto& playlist = state.localPlaylists[i];
+        if (libraryFilterMatches(state, playlist.name, playlist.description)) entries.push_back(i);
+    }
+    return entries;
+}
+
+struct LocalFileGroupSummary {
+    std::wstring name;
+    std::wstring subtitle;
+    std::wstring coverSource;
+    int trackCount = 0;
+};
+
+bool localFilesFilterMatches(const ShellState& state, std::wstring_view first,
+                             std::wstring_view second = {}, std::wstring_view third = {}) {
+    return state.localFilesFilter.empty() || containsInsensitive(first, state.localFilesFilter) ||
+           containsInsensitive(second, state.localFilesFilter) || containsInsensitive(third, state.localFilesFilter);
+}
+
+bool equalInsensitive(std::wstring_view left, std::wstring_view right) {
+    if (left.size() != right.size()) return false;
+    for (std::size_t i = 0; i < left.size(); ++i)
+        if (std::towlower(left[i]) != std::towlower(right[i])) return false;
+    return true;
+}
+
+std::wstring localPathKey(std::wstring path) {
+    for (wchar_t& ch : path) {
+        if (ch == L'/') ch = L'\\';
+        ch = static_cast<wchar_t>(std::towlower(ch));
+    }
+    while (path.size() > 3 && !path.empty() && path.back() == L'\\') path.pop_back();
+    return path;
+}
+
+std::wstring localTrackParent(const LocalFileTrackState& track) {
+    return std::filesystem::path(track.path).parent_path().wstring();
+}
+
+std::vector<LocalFileGroupSummary> buildLocalFileGroups(const ShellState& state, bool byAlbum) {
+    std::vector<LocalFileGroupSummary> groups;
+    for (const auto& track : state.localFileTracks) {
+        if (!localFilesFilterMatches(state, track.title, track.artist, track.album)) continue;
+        const std::wstring name = (byAlbum ? track.album : track.artist).empty()
+                                      ? (byAlbum ? L"Unknown Album" : L"Unknown Artist")
+                                      : (byAlbum ? track.album : track.artist);
+        auto found = std::find_if(groups.begin(), groups.end(), [&](const auto& item) {
+            return equalInsensitive(item.name, name);
+        });
+        if (found == groups.end()) {
+            groups.push_back({name, byAlbum ? track.artist : track.album, track.coverSource, 1});
+        } else {
+            ++found->trackCount;
+            if (found->coverSource.empty() && !track.coverSource.empty()) found->coverSource = track.coverSource;
+        }
+    }
+    std::stable_sort(groups.begin(), groups.end(), [](const auto& left, const auto& right) {
+        return std::lexicographical_compare(left.name.begin(), left.name.end(), right.name.begin(), right.name.end(),
+            [](wchar_t a, wchar_t b) { return std::towlower(a) < std::towlower(b); });
+    });
+    return groups;
+}
+
+std::vector<std::wstring> localFileChildFolders(const ShellState& state) {
+    if (state.localFilesCurrentFolder.empty()) return state.localFilesFolders;
+    const std::wstring parent = localPathKey(state.localFilesCurrentFolder);
+    std::vector<std::wstring> children;
+    for (const auto& track : state.localFileTracks) {
+        const std::wstring trackParent = localPathKey(localTrackParent(track));
+        if (trackParent.size() <= parent.size() || trackParent.compare(0, parent.size(), parent) != 0 ||
+            trackParent[parent.size()] != L'\\') continue;
+        const std::wstring relative = trackParent.substr(parent.size() + 1);
+        const std::size_t slash = relative.find(L'\\');
+        const std::wstring name = relative.substr(0, slash);
+        if (name.empty()) continue;
+        const std::wstring path = (std::filesystem::path(state.localFilesCurrentFolder) / name).wstring();
+        if (std::none_of(children.begin(), children.end(), [&](const auto& item) {
+                return localPathKey(item) == localPathKey(path);
+            })) children.push_back(path);
+    }
+    std::stable_sort(children.begin(), children.end(), [](const auto& left, const auto& right) {
+        return std::lexicographical_compare(left.begin(), left.end(), right.begin(), right.end(),
+            [](wchar_t a, wchar_t b) { return std::towlower(a) < std::towlower(b); });
+    });
+    return children;
+}
+
+std::vector<std::size_t> visibleLocalFileTrackIndices(const ShellState& state) {
+    std::vector<std::size_t> result;
+    const std::wstring folder = localPathKey(state.localFilesCurrentFolder);
+    for (std::size_t index = 0; index < state.localFileTracks.size(); ++index) {
+        const auto& track = state.localFileTracks[index];
+        if (!localFilesFilterMatches(state, track.title, track.artist, track.album)) continue;
+        if (state.localFilesTab == LocalFilesTab::Folders) {
+            if (folder.empty() || localPathKey(localTrackParent(track)) != folder) continue;
+        }
+        if (!state.localFilesSelectedGroup.empty()) {
+            const std::wstring_view value = state.localFilesTab == LocalFilesTab::Albums
+                                                ? std::wstring_view(track.album)
+                                                : std::wstring_view(track.artist);
+            if (!equalInsensitive(value, state.localFilesSelectedGroup)) continue;
+        }
+        result.push_back(index);
+    }
+    return result;
+}
+
 ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
     const Rect content = shellContentRect(state);
     ScrollMetrics metrics;
     switch (surface) {
         case ScrollSurface::Home:
-            metrics.viewport = {content.left, content.top + 126.0f, content.right, content.bottom};
+            metrics.viewport = {content.left, content.top + 92.0f, content.right, content.bottom};
             metrics.contentHeight = homeContentHeight(state, content);
             break;
         case ScrollSurface::Search: {
-            metrics.viewport = {content.left, content.top + kSearchRowsTop, content.right, content.bottom};
-            metrics.rowHeight = kSearchRowHeight;
-            metrics.rowGap = kSearchRowGap;
-            const auto vis = visibleSearchIndices(state);
-            metrics.itemCount = state.searchInProgress
-                                    ? 0
-                                    : static_cast<int>(vis.size() + (state.searchHasMore ? 1 : 0));
+            metrics.viewport = {content.left, content.top + searchRowsTop(content), content.right, content.bottom};
+            if (state.searchMoodPageActive) {
+                if (state.searchMoodLoading && state.searchMoodShelves.empty()) {
+                    metrics.contentHeight = 370.0f;
+                } else if (!state.searchMoodShelves.empty()) {
+                    const float lastShelfEnd = searchMoodShelfTitleTop(content, state.searchMoodShelves.size() - 1) +
+                                               41.0f + kHomeMediaCardHeight;
+                    metrics.contentHeight = (std::max)(0.0f, lastShelfEnd - metrics.viewport.top + 24.0f);
+                } else if (!state.searchMoodError.empty()) {
+                    metrics.contentHeight = 190.0f;
+                } else {
+                    metrics.contentHeight = 170.0f;
+                }
+            } else if (state.query.empty()) {
+                const int columns = searchMoodColumnCount(content);
+                const std::size_t moodCount = (!state.searchMoodsLoaded || state.searchMoodsLoading) &&
+                                                      state.searchMoods.empty()
+                                                  ? 8u : state.searchMoods.size();
+                const std::size_t rows = (moodCount + static_cast<std::size_t>(columns) - 1) /
+                                         static_cast<std::size_t>(columns);
+                float end = state.recentSearches.empty()
+                                ? searchMoodsHeadingTop(content, state) + 24.0f
+                                : searchMoodsHeadingTop(content, state) + 24.0f;
+                if (moodCount > 0) end = searchMoodTilesTop(content, state) + static_cast<float>(rows) * 68.0f;
+                if (!state.searchMoodsError.empty()) end = searchMoodRetryRect(content, state).bottom + 8.0f;
+                metrics.contentHeight = (std::max)(0.0f, end - metrics.viewport.top + 24.0f);
+            } else {
+                metrics.rowHeight = kSearchRowHeight;
+                metrics.rowGap = kSearchRowGap;
+                const auto vis = visibleSearchIndices(state);
+                metrics.itemCount = state.searchInProgress
+                                        ? 0
+                                        : static_cast<int>(vis.size() + (state.searchHasMore ? 1 : 0));
+            }
             break;
         }
         case ScrollSurface::Library: {
-            metrics.viewport = {content.left, content.top + 274.0f, content.right, content.bottom};
-            int count = static_cast<int>(state.libraryHistory.size());
+            const float itemsTop = libraryItemsTop(state.libraryTab);
+            metrics.viewport = {content.left, content.top + itemsTop, content.right, content.bottom};
+            if (state.libraryTab == LibraryTab::Playlists) {
+                const auto playlistEntries = libraryPlaylistEntries(state);
+                const int collectionCount = static_cast<int>(playlistEntries.size());
+                const float ruleTop = libraryRulePlaylistsTop(content, static_cast<std::size_t>(collectionCount));
+                const std::size_t ruleRows = (std::max)(1u, static_cast<unsigned>((state.smartRuleLists.size() + 3) / 4));
+                const int columns = libraryPlaylistColumns(content);
+                const std::size_t collectionRows = (static_cast<std::size_t>(collectionCount) +
+                    static_cast<std::size_t>(columns) - 1) / static_cast<std::size_t>(columns);
+                const bool compact = !state.libraryFilter.empty();
+                const float collectionTop = content.top + 258.0f + (compact ? 0.0f : 30.0f +
+                    static_cast<float>(ruleRows) * 64.0f + 15.0f);
+                const float ruleEnd = ruleTop + 34.0f + static_cast<float>(ruleRows) * 64.0f;
+                const float collectionEnd = collectionTop + static_cast<float>(collectionRows) *
+                    (kLibraryPlaylistCardHeight + kLibraryPlaylistRowGap);
+                const float contentHeight = (std::max)(0.0f,
+                    ((compact ? collectionEnd : (std::max)(ruleEnd, collectionEnd)) - metrics.viewport.top));
+                metrics.rowHeight = kLibraryPlaylistCardHeight;
+                metrics.rowGap = kLibraryPlaylistRowGap;
+                metrics.itemCount = collectionCount > 0 || !compact
+                    ? (std::max)(1, static_cast<int>(std::ceil(contentHeight / (metrics.rowHeight + metrics.rowGap))))
+                    : 0;
+                break;
+            }
+            int count = static_cast<int>(libraryHistoryOrder(state).size());
+            if (state.libraryTab == LibraryTab::History) {
+                count = static_cast<int>(libraryHistoryOrder(state).size());
+            }
             if (state.libraryTab == LibraryTab::Tracks) {
                 count = static_cast<int>(buildLibraryTracks(state).size());
             } else if (state.libraryTab == LibraryTab::Albums) {
@@ -2301,6 +4609,54 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
                 metrics.rowGap = 8.0f;
                 metrics.itemCount = count;
             }
+            break;
+        }
+        case ScrollSurface::Album:
+            metrics.viewport = {content.left, content.top + 310.0f, content.right, content.bottom};
+            metrics.rowHeight = 52.0f;
+            metrics.rowGap = 4.0f;
+            metrics.itemCount = static_cast<int>(state.albumTracks.size());
+            break;
+        case ScrollSurface::LocalFiles: {
+            metrics.viewport = {content.left, content.top + 250.0f, content.right, content.bottom};
+            if (state.localFilesTab == LocalFilesTab::Albums || state.localFilesTab == LocalFilesTab::Artists) {
+                const int count = state.localFilesSelectedGroup.empty()
+                    ? static_cast<int>(buildLocalFileGroups(state, state.localFilesTab == LocalFilesTab::Albums).size())
+                    : static_cast<int>(visibleLocalFileTrackIndices(state).size());
+                metrics.rowHeight = state.localFilesSelectedGroup.empty() ? 136.0f : 54.0f;
+                metrics.rowGap = state.localFilesSelectedGroup.empty() ? 12.0f : 8.0f;
+                metrics.itemCount = state.localFilesSelectedGroup.empty() ? (count + 2) / 3 : count;
+            } else {
+                metrics.rowHeight = 54.0f;
+                metrics.rowGap = 8.0f;
+                metrics.itemCount = static_cast<int>(visibleLocalFileTrackIndices(state).size());
+                if (state.localFilesTab == LocalFilesTab::Folders)
+                    metrics.itemCount += static_cast<int>(localFileChildFolders(state).size());
+            }
+            break;
+        }
+        case ScrollSurface::Stats:
+            metrics.viewport = {content.left, content.top + 162.0f, content.right, content.bottom};
+            metrics.contentHeight = 540.0f;
+            break;
+        case ScrollSurface::NewReleases: {
+            metrics.viewport = {content.left, content.top + 122.0f, content.right, content.bottom};
+            metrics.rowHeight = 276.0f;
+            metrics.rowGap = 18.0f;
+            const int columns = newReleaseColumnCount(content);
+            metrics.itemCount = static_cast<int>((state.newReleases.size() + static_cast<std::size_t>(columns) - 1) /
+                                                 static_cast<std::size_t>(columns));
+            break;
+        }
+        case ScrollSurface::Radio: {
+            metrics.viewport = {content.left, radioGridTop(state, content), content.right, content.bottom};
+            const auto& stations = state.radioTab == RadioTab::Favorites ? state.radioFavorites
+                                   : state.radioTab == RadioTab::Recent ? state.radioRecent : state.radioStations;
+            const int columns = (std::max)(1, static_cast<int>((content.width() + 12.0f) / 272.0f));
+            metrics.rowHeight = 158.0f;
+            metrics.rowGap = 12.0f;
+            metrics.itemCount = static_cast<int>((stations.size() + static_cast<std::size_t>(columns) - 1) /
+                                                 static_cast<std::size_t>(columns));
             break;
         }
         case ScrollSurface::LikedSongs:
@@ -2374,8 +4730,11 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
     }
     metrics.maxOffset = (std::max)(0.0f, metrics.contentHeight - (std::max)(0.0f, metrics.viewport.height()));
     if (metrics.scrollable()) {
-        metrics.track = {metrics.viewport.right - 6.0f, metrics.viewport.top,
-                         metrics.viewport.right - 2.0f, metrics.viewport.bottom};
+        const float gutterLeft = (surface == ScrollSurface::Queue || surface == ScrollSurface::Social)
+                                     ? metrics.viewport.right - 6.0f
+                                     : metrics.viewport.right + 14.0f;
+        metrics.track = {gutterLeft, metrics.viewport.top,
+                         gutterLeft + 4.0f, metrics.viewport.bottom};
         const float thumbHeight = (std::min)(metrics.track.height(),
             (std::max)(26.0f, metrics.track.height() * metrics.track.height() / metrics.contentHeight));
         const float offset = std::clamp(state.scrolls[scrollIndex(surface)].offset, 0.0f, metrics.maxOffset);
@@ -2421,6 +4780,11 @@ ScrollSurface scrollSurfaceForRoute(const ShellState& state, Route route) {
         case Route::Home: return ScrollSurface::Home;
         case Route::Search: return ScrollSurface::Search;
         case Route::Library: return ScrollSurface::Library;
+        case Route::Album: return ScrollSurface::Album;
+        case Route::LocalFiles: return ScrollSurface::LocalFiles;
+        case Route::Stats: return ScrollSurface::Stats;
+        case Route::NewReleases: return ScrollSurface::NewReleases;
+        case Route::Radio: return ScrollSurface::Radio;
         case Route::YearReview: return ScrollSurface::Count;
         case Route::Artist: return ScrollSurface::Count;
         case Route::TrackInfo: return ScrollSurface::Count;
@@ -2479,44 +4843,196 @@ void paintScrollBar(ot::gfx::Renderer& r, const ShellState& state, ScrollSurface
 std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
     std::vector<FocusTarget> targets;
     targets.reserve(32 + state.searchResults.size() + state.downloads.size());
-    const float navTop = kTitleBarHeight + 26.0f;
-    for (std::size_t i = 0; i < kNav.size(); ++i) {
-        const float top = navTop + static_cast<float>(i) * 46.0f;
-        targets.push_back({{14.0f, top, kSidebarWidth - 14.0f, top + 40.0f}, FocusTargetKind::Button});
+    for (std::size_t i = 0; i < kPrimaryNav.size(); ++i)
+        targets.push_back({primaryNavRow(i), FocusTargetKind::Button});
+    targets.push_back({moreToggleRow(), FocusTargetKind::Button});
+    const float playerTop = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    if (state.moreNavExpanded || moreNavActive(navigationContextRoute(state)))
+        for (std::size_t i = 0; i < kMoreNav.size(); ++i)
+            targets.push_back({moreNavRow(i, playerTop), FocusTargetKind::Button});
+    targets.push_back({sidebarSettingsRow(playerTop), FocusTargetKind::Button});
+    const float playlistTop = ((state.moreNavExpanded || moreNavActive(navigationContextRoute(state)))
+                                   ? moreNavRow(kMoreNav.size() - 1, playerTop).bottom
+                                   : moreToggleRow().bottom) + 12.0f;
+    const Rect sidebarList{12.0f, sidebarPlaylistHeader(playlistTop).bottom,
+                           kSidebarWidth - 12.0f, sidebarSettingsRow(playerTop).top - 10.0f};
+    if (playlistTop + 40.0f <= sidebarSettingsRow(playerTop).top && sidebarList.height() > 0.0f) {
+        targets.push_back({sidebarLikedRow(sidebarList.top), FocusTargetKind::Button});
+        for (std::size_t i = 0; i < state.localPlaylists.size(); ++i) {
+            const Rect row = sidebarPlaylistRow(sidebarList.top, i);
+            if (row.top >= sidebarList.bottom) break;
+            targets.push_back({row, FocusTargetKind::Button});
+        }
     }
 
     const Rect content = shellContentRect(state);
     switch (state.route) {
         case Route::Search: {
             targets.push_back({searchBoxRect(content), FocusTargetKind::SearchInput});
-            const auto vis = visibleSearchIndices(state);
-            const int visCount = state.searchInProgress ? 0 : static_cast<int>(vis.size());
-            for (int rowIndex = 0; rowIndex < visCount; ++rowIndex) {
-                targets.push_back({searchResultQueueRect(searchResultRowRect(
-                                       content, rowIndex, state.scrolls[scrollIndex(ScrollSurface::Search)].offset)),
-                                   FocusTargetKind::SearchResult, static_cast<std::size_t>(rowIndex)});
-            }
-            if (!state.searchInProgress && state.searchHasMore) {
-                targets.push_back({searchResultRowRect(
-                                       content, visCount, state.scrolls[scrollIndex(ScrollSurface::Search)].offset),
-                                   FocusTargetKind::SearchResult, static_cast<std::size_t>(visCount)});
+            for (std::size_t p = 0; p < kSearchFilterModes.size(); ++p)
+                targets.push_back({searchFilterPillRect(content, p), FocusTargetKind::Button});
+            const float offset = state.scrolls[scrollIndex(ScrollSurface::Search)].offset;
+            if (state.searchMoodPageActive) {
+                targets.push_back({searchMoodBackRect(content), FocusTargetKind::Button});
+                if (!state.searchMoodError.empty()) {
+                    targets.push_back({searchMoodRetryRect(content, state), FocusTargetKind::Button});
+                } else if (!state.searchMoodLoading) {
+                    for (std::size_t si = 0; si < state.searchMoodShelves.size(); ++si) {
+                        const auto& shelf = state.searchMoodShelves[si];
+                        const std::size_t count = homeVisibleCardCount(content, shelf.items.size());
+                        for (std::size_t ci = 0; ci < count; ++ci)
+                            targets.push_back({searchMoodShelfCardRect(content, si, ci, offset),
+                                               FocusTargetKind::Button});
+                    }
+                }
+            } else if (state.query.empty()) {
+                if (!state.recentSearches.empty()) {
+                    const Rect clear = searchRecentClearRect(content);
+                    targets.push_back({{clear.left, clear.top - offset, clear.right, clear.bottom - offset},
+                                       FocusTargetKind::Button});
+                    const auto chips = searchRecentChipRects(content, state, offset);
+                    const std::size_t count = (std::min)(chips.size(), state.recentSearches.size());
+                    for (std::size_t i = 0; i < count; ++i) {
+                        targets.push_back({searchRecentBodyRect(chips[i]), FocusTargetKind::Button});
+                        targets.push_back({searchRecentRemoveRect(chips[i]), FocusTargetKind::Button});
+                    }
+                }
+                if (!state.searchMoodsError.empty()) {
+                    const Rect retry = searchMoodRetryRect(content, state);
+                    targets.push_back({{retry.left, retry.top - offset, retry.right, retry.bottom - offset},
+                                       FocusTargetKind::Button});
+                } else if (!state.searchMoodsLoading) {
+                    for (std::size_t i = 0; i < state.searchMoods.size(); ++i)
+                        targets.push_back({searchMoodTileRect(content, state, i, offset), FocusTargetKind::Button});
+                }
+            } else if (!state.searchInProgress && !state.searchError.empty()) {
+                targets.push_back({searchErrorRetryRect(content), FocusTargetKind::Button});
+            } else {
+                const auto vis = visibleSearchIndices(state);
+                const int visCount = state.searchInProgress ? 0 : static_cast<int>(vis.size());
+                for (int rowIndex = 0; rowIndex < visCount; ++rowIndex) {
+                    const Rect row = searchResultRowRect(content, rowIndex, offset);
+                    if (state.searchResults[vis[static_cast<std::size_t>(rowIndex)]].kind == "album")
+                        targets.push_back({row, FocusTargetKind::Button});
+                    targets.push_back({searchResultQueueRect(row),
+                                       FocusTargetKind::SearchResult, static_cast<std::size_t>(rowIndex)});
+                }
+                if (!state.searchInProgress && state.searchHasMore) {
+                    targets.push_back({searchResultRowRect(content, visCount, offset),
+                                       FocusTargetKind::SearchResult, static_cast<std::size_t>(visCount)});
+                }
             }
             break;
         }
+        case Route::Radio: {
+            if (state.radioCustomDialogOpen) {
+                const Rect panel = radioCustomPanelRect(content);
+                targets.push_back({radioCustomNameRect(panel), FocusTargetKind::RadioCustomNameInput});
+                targets.push_back({radioCustomUrlRect(panel), FocusTargetKind::RadioCustomUrlInput});
+                targets.push_back({radioCustomCancelRect(panel), FocusTargetKind::Button});
+                targets.push_back({radioCustomSaveRect(panel), FocusTargetKind::Button});
+            } else {
+                targets.push_back({radioStationMixButtonRect(content), FocusTargetKind::Button});
+                if (!state.savedStationMixes.empty()) {
+                    const int columns = radioStationMixColumnCount(content);
+                    const std::size_t pageCount = (state.savedStationMixes.size() + static_cast<std::size_t>(columns) - 1) /
+                                                  static_cast<std::size_t>(columns);
+                    const std::size_t page = std::min(static_cast<std::size_t>((std::max)(0, state.stationMixCarouselPage)),
+                                                      pageCount - 1);
+                    const std::size_t start = page * static_cast<std::size_t>(columns);
+                    const std::size_t end = (std::min)(state.savedStationMixes.size(), start + static_cast<std::size_t>(columns));
+                    for (std::size_t i = start; i < end; ++i) {
+                        const Rect card = radioStationMixCardRect(content, i - start);
+                        targets.push_back({card, FocusTargetKind::Button});
+                        targets.push_back({radioStationMixEditRect(card), FocusTargetKind::Button});
+                    }
+                    if (pageCount > 1) {
+                        targets.push_back({radioStationMixPreviousRect(content), FocusTargetKind::Button});
+                        targets.push_back({radioStationMixNextRect(content), FocusTargetKind::Button});
+                    }
+                }
+                targets.push_back({radioSearchRect(state, content), FocusTargetKind::RadioSearchInput});
+                targets.push_back({radioSearchButtonRect(state, content), FocusTargetKind::Button});
+                targets.push_back({radioCountryRect(state, content), FocusTargetKind::Button});
+                targets.push_back({radioCustomButtonRect(state, content), FocusTargetKind::Button});
+                if (state.radioCountryMenuOpen) {
+                    for (std::size_t i = 0; i < kRadioCountries.size(); ++i)
+                        targets.push_back({radioCountryOptionRect(state, content, i), FocusTargetKind::Button, 0, true});
+                }
+                for (std::size_t i = 0; i < 3; ++i)
+                    targets.push_back({radioTabRect(state, content, i), FocusTargetKind::Button});
+                for (std::size_t i = 0; i < kRadioGenres.size(); ++i)
+                    targets.push_back({radioGenreRect(state, content, i), FocusTargetKind::Button});
+                const auto& stations = visibleRadioStations(state);
+                const float offset = state.scrolls[scrollIndex(ScrollSurface::Radio)].offset;
+                const VisibleRows range = visibleRows(state, ScrollSurface::Radio);
+                const int columns = radioColumnCount(content);
+                const int firstItem = range.first * columns;
+                const int endItem = (std::min)(static_cast<int>(stations.size()), (range.first + range.count) * columns);
+                for (int i = firstItem; i < endItem; ++i) {
+                    const Rect card = radioStationCardRect(state, content, static_cast<std::size_t>(i), offset);
+                    targets.push_back({card, FocusTargetKind::RadioStation, static_cast<std::size_t>(i), true});
+                    targets.push_back({radioStationFavoriteRect(card), FocusTargetKind::Button, 0, true});
+                }
+                if (state.radioTab == RadioTab::Discover && state.radioHasMore && !stations.empty()) {
+                    const std::size_t rows = (stations.size() + static_cast<std::size_t>(radioColumnCount(content)) - 1) /
+                                             static_cast<std::size_t>(radioColumnCount(content));
+                    targets.push_back({radioLoadMoreRect(state, content, rows, offset), FocusTargetKind::Button, 0, true});
+                }
+            }
+            break;
+        }
+        case Route::Album: {
+            targets.push_back({albumBackRect(content), FocusTargetKind::Button});
+            targets.push_back({albumQueueRect(content, state.albumIsPlaylist), FocusTargetKind::Button});
+            if (state.albumIsPlaylist)
+                targets.push_back({albumSpotifyOpenRect(content), FocusTargetKind::Button});
+            const float offset = state.scrolls[scrollIndex(ScrollSurface::Album)].offset;
+            for (std::size_t i = 0; i < state.albumTracks.size(); ++i)
+                targets.push_back({albumTrackRowRect(content, static_cast<int>(i), offset),
+                                   FocusTargetKind::AlbumTrack, i});
+            break;
+        }
         case Route::Library: {
+            targets.push_back({libraryImportPlaylistRect(content), FocusTargetKind::Button});
+            targets.push_back({libraryNewPlaylistRect(content), FocusTargetKind::Button});
+            targets.push_back({libraryFilterRect(content), FocusTargetKind::LibraryFilterInput});
+            for (std::size_t tab = 0; tab < kLibraryTabs.size(); ++tab)
+                targets.push_back({libraryTabButtonRect(content, tab), FocusTargetKind::Button});
             targets.push_back({libraryViewButtonRect(content), FocusTargetKind::Button});
             targets.push_back({librarySortButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({libraryLikedButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({libraryLastfmImportRect(content), FocusTargetKind::Button});
-            targets.push_back({libraryLastfmClearRect(content), FocusTargetKind::Button});
-            targets.push_back({libraryListenBrainzImportRect(content), FocusTargetKind::Button});
-            targets.push_back({libraryListenBrainzClearRect(content), FocusTargetKind::Button});
-            targets.push_back({libraryListenBrainzUsernameRect(content), FocusTargetKind::Button});
-            targets.push_back({libraryListenBrainzUsernameImportRect(content), FocusTargetKind::Button});
-            targets.push_back({libraryYearReviewRect(content), FocusTargetKind::Button});
-            targets.push_back({librarySmartListsRect(content), FocusTargetKind::Button});
-            targets.push_back({libraryAnalyseNowRect(content), FocusTargetKind::Button});
-            int itemCount = static_cast<int>(state.libraryHistory.size());
+            if (state.libraryTab == LibraryTab::History) {
+                targets.push_back({libraryLastfmImportRect(content), FocusTargetKind::Button});
+                targets.push_back({libraryLastfmClearRect(content), FocusTargetKind::Button});
+                targets.push_back({libraryListenBrainzImportRect(content), FocusTargetKind::Button});
+                targets.push_back({libraryListenBrainzClearRect(content), FocusTargetKind::Button});
+                targets.push_back({libraryListenBrainzUsernameRect(content), FocusTargetKind::Button});
+                targets.push_back({libraryListenBrainzUsernameImportRect(content), FocusTargetKind::Button});
+                targets.push_back({libraryYearReviewRect(content), FocusTargetKind::Button});
+                targets.push_back({librarySmartListsRect(content), FocusTargetKind::Button});
+                targets.push_back({libraryAnalyseNowRect(content), FocusTargetKind::Button});
+            }
+            if (state.libraryTab == LibraryTab::Playlists) {
+                const auto playlistEntries = libraryPlaylistEntries(state);
+                const std::size_t collectionCount = playlistEntries.size();
+                const float offset = state.scrolls[scrollIndex(ScrollSurface::Library)].offset;
+                if (state.libraryFilter.empty())
+                    targets.push_back({librarySmartMixesRect(content), FocusTargetKind::Button});
+                for (std::size_t i = 0; i < collectionCount; ++i)
+                    targets.push_back({libraryPlaylistCardRect(content, static_cast<int>(i), offset,
+                                                               state.smartRuleLists.size(),
+                                                               !state.libraryFilter.empty()),
+                                       FocusTargetKind::Button});
+                if (state.libraryFilter.empty()) {
+                    const float ruleTop = libraryRulePlaylistsTop(content, collectionCount, offset);
+                    targets.push_back({{content.right - 190.0f, ruleTop, content.right, ruleTop + 24.0f},
+                                        FocusTargetKind::Button});
+                    for (std::size_t i = 0; i < state.smartRuleLists.size(); ++i)
+                        targets.push_back({libraryRulePlaylistRect(content, i, ruleTop), FocusTargetKind::Button});
+                }
+                break;
+            }
+            int itemCount = static_cast<int>(libraryHistoryOrder(state).size());
             if (state.libraryTab == LibraryTab::Tracks) {
                 itemCount = static_cast<int>(buildLibraryTracks(state).size());
             } else if (state.libraryTab == LibraryTab::Albums) {
@@ -2527,10 +5043,52 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             for (int rowIndex = 0; rowIndex < itemCount; ++rowIndex) {
                 targets.push_back({libraryTrackRect(
                                        content, rowIndex, state.scrolls[scrollIndex(ScrollSurface::Library)].offset,
-                                       state.libraryViewMode),
+                                       state.libraryViewMode, libraryItemsTop(state.libraryTab)),
                                    FocusTargetKind::LibraryTrack, static_cast<std::size_t>(rowIndex)});
             }
-            targets.push_back({libraryPlaylistsButtonRect(content), FocusTargetKind::Button});
+            break;
+        }
+        case Route::LocalFiles: {
+            targets.push_back({localFilesAddFolderRect(content), FocusTargetKind::Button});
+            targets.push_back({localFilesRescanRect(content), FocusTargetKind::Button});
+            targets.push_back({localFilesFilterRect(content), FocusTargetKind::LocalFilesFilterInput});
+            for (std::size_t tab = 0; tab < 4; ++tab)
+                targets.push_back({localFilesTabRect(content, tab), FocusTargetKind::Button});
+            for (std::size_t i = 0; i < state.localFilesFolders.size() && i < 3; ++i)
+                targets.push_back({localFilesFolderChipRect(content, i), FocusTargetKind::Button, i});
+            const auto groups = (state.localFilesTab == LocalFilesTab::Albums ||
+                                 state.localFilesTab == LocalFilesTab::Artists)
+                ? buildLocalFileGroups(state, state.localFilesTab == LocalFilesTab::Albums)
+                : std::vector<LocalFileGroupSummary>{};
+            const float offset = state.scrolls[scrollIndex(ScrollSurface::LocalFiles)].offset;
+            if (!state.localFilesSelectedGroup.empty())
+                targets.push_back({{content.left, content.top + 218.0f, content.left + 220.0f,
+                                    content.top + 244.0f}, FocusTargetKind::Button});
+            else if (!groups.empty()) {
+                for (std::size_t i = 0; i < groups.size(); ++i)
+                    targets.push_back({localFilesCardRect(content, static_cast<int>(i), offset),
+                                       FocusTargetKind::LocalFileGroup, i});
+            }
+            if (state.localFilesTab == LocalFilesTab::Folders) {
+                const auto folders = localFileChildFolders(state);
+                for (std::size_t i = 0; i < folders.size(); ++i)
+                    targets.push_back({localFilesRowRect(content, static_cast<int>(i), offset),
+                                       FocusTargetKind::LocalFileFolder, i});
+            }
+            const bool showingGroups = (state.localFilesTab == LocalFilesTab::Albums ||
+                                         state.localFilesTab == LocalFilesTab::Artists) &&
+                                        state.localFilesSelectedGroup.empty();
+            const auto tracks = showingGroups ? std::vector<std::size_t>{}
+                                               : visibleLocalFileTrackIndices(state);
+            const int folderOffset = state.localFilesTab == LocalFilesTab::Folders
+                                         ? static_cast<int>(localFileChildFolders(state).size()) : 0;
+            for (std::size_t i = 0; i < tracks.size(); ++i) {
+                const Rect row = (state.localFilesSelectedGroup.empty() &&
+                                  state.localFilesTab != LocalFilesTab::Folders)
+                                     ? localFilesCardRect(content, static_cast<int>(i), offset)
+                                     : localFilesRowRect(content, folderOffset + static_cast<int>(i), offset);
+                targets.push_back({row, FocusTargetKind::LocalFileTrack, folderOffset + i});
+            }
             break;
         }
         case Route::YearReview:
@@ -2540,9 +5098,32 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             targets.push_back({yearReviewLocalExportRect(content), FocusTargetKind::Button});
             targets.push_back({yearReviewSpotifyExportRect(content), FocusTargetKind::Button});
             break;
+        case Route::Stats:
+            for (std::size_t i = 0; i < 3; ++i)
+                targets.push_back({listeningStatsRangeRect(content, i), FocusTargetKind::Button, i});
+            targets.push_back({listeningStatsYearReviewRect(content), FocusTargetKind::Button});
+            targets.push_back({listeningStatsLastfmImportRect(content), FocusTargetKind::Button});
+            targets.push_back({listeningStatsLastfmClearRect(content), FocusTargetKind::Button});
+            targets.push_back({listeningStatsListenBrainzImportRect(content), FocusTargetKind::Button});
+            targets.push_back({listeningStatsListenBrainzClearRect(content), FocusTargetKind::Button});
+            break;
+        case Route::NewReleases: {
+            const float offset = state.scrolls[scrollIndex(ScrollSurface::NewReleases)].offset;
+            for (std::size_t i = 0; i < state.newReleases.size(); ++i)
+                targets.push_back({newReleaseCardRect(content, i, offset), FocusTargetKind::NewReleaseCard, i});
+            break;
+        }
         case Route::Artist:
             targets.push_back({artistBackRect(content), FocusTargetKind::Button});
             targets.push_back({artistQueueTopTracksRect(content), FocusTargetKind::Button});
+            for (std::size_t index = 0; index < state.artistAlbums.size() && index < 3; ++index)
+                if (!state.artistAlbums[index].id.empty())
+                    targets.push_back({artistReleaseRect(content, index, false, state.artistAlbums.size()),
+                                       FocusTargetKind::Button});
+            for (std::size_t index = 0; index < state.artistSingles.size() && index < 3; ++index)
+                if (!state.artistSingles[index].id.empty())
+                    targets.push_back({artistReleaseRect(content, index, true, state.artistAlbums.size()),
+                                       FocusTargetKind::Button});
             for (std::size_t index = 0; index < state.artistSimilar.size() && index < 4; ++index)
                 targets.push_back({artistSimilarRect(content, index), FocusTargetKind::Button});
             break;
@@ -2567,13 +5148,30 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             targets.push_back({smartListsValueRect(content), FocusTargetKind::SmartListValueInput});
             targets.push_back({smartListsDeleteRect(content), FocusTargetKind::Button});
             break;
-        case Route::StationMix:
+        case Route::StationMix: {
             targets.push_back({stationMixBackRect(content), FocusTargetKind::Button});
+            targets.push_back({stationMixNameRect(content), FocusTargetKind::StationNameInput});
             targets.push_back({stationMixArtistRect(content), FocusTargetKind::StationArtistInput});
+            targets.push_back({stationMixSearchButtonRect(content), FocusTargetKind::Button});
             targets.push_back({stationMixTagsRect(content), FocusTargetKind::StationTagsInput});
+            const auto stationSeeds = stationMixEffectiveSeeds(state);
+            for (std::size_t i = 0; i < stationSeeds.size(); ++i)
+                targets.push_back({stationMixSeedChipRect(content, i, stationSeeds.size()), FocusTargetKind::Button, i});
+            for (std::size_t i = 0; i < stationMixSearchResultCount(state, content); ++i)
+                targets.push_back({stationMixSearchResultRect(content, i), FocusTargetKind::Button, i});
+            for (std::size_t i = 0; i < kStationMixGenres.size(); ++i)
+                targets.push_back({stationMixGenreRect(content, i), FocusTargetKind::Button, i});
+            for (std::size_t i = 0; i < kStationMixMoods.size(); ++i)
+                targets.push_back({stationMixMoodRect(content, i), FocusTargetKind::Button, i});
+            targets.push_back({stationMixEraFromRect(content), FocusTargetKind::StationEraFromInput});
+            targets.push_back({stationMixEraToRect(content), FocusTargetKind::StationEraToInput});
+            targets.push_back({stationMixSaveRect(content), FocusTargetKind::Button});
+            if (!state.stationMixDraft.id.empty())
+                targets.push_back({stationMixDeleteRect(content), FocusTargetKind::Button});
             targets.push_back({stationMixGenerateRect(content), FocusTargetKind::Button});
             targets.push_back({stationMixQueueRect(content), FocusTargetKind::Button});
             break;
+        }
         case Route::LikedSongs: {
             targets.push_back({likedSongsBackRect(content), FocusTargetKind::Button});
             const auto vis = visibleLikedTrackIndices(state);
@@ -2710,18 +5308,22 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
         }
         case Route::NowPlaying:
             if (state.playbackActive) {
-                if (!state.nowPlayingArtist.empty())
+                if (!state.playbackIsRadio && !state.nowPlayingArtist.empty())
                     targets.push_back({nowPlayingArtistRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingToggleRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingStopRect(content), FocusTargetKind::Button});
                 targets.push_back({nowPlayingLikeRect(content), FocusTargetKind::Button});
-                targets.push_back({nowPlayingCreditsRect(content), FocusTargetKind::Button});
-                targets.push_back({nowPlayingVideoToggleRect(content), FocusTargetKind::Button});
-                targets.push_back({nowPlayingVideoWindowRect(content), FocusTargetKind::Button});
-                targets.push_back({nowPlayingVideoPickerRect(content), FocusTargetKind::Button});
-                targets.push_back({nowPlayingLyricsFullscreenRect(content), FocusTargetKind::Button});
-                targets.push_back({nowPlayingLyricsPickerRect(content), FocusTargetKind::Button});
-                targets.push_back({nowPlayingLyricsRomanizeRect(content), FocusTargetKind::Button});
+                if (!state.playbackIsRadio) {
+                    targets.push_back({nowPlayingCreditsRect(content), FocusTargetKind::Button});
+                    targets.push_back({nowPlayingVideoToggleRect(content), FocusTargetKind::Button});
+                    targets.push_back({nowPlayingVideoWindowRect(content), FocusTargetKind::Button});
+                    targets.push_back({nowPlayingVideoPickerRect(content), FocusTargetKind::Button});
+                    targets.push_back({nowPlayingLyricsFullscreenRect(content), FocusTargetKind::Button});
+                    targets.push_back({nowPlayingLyricsPickerRect(content), FocusTargetKind::Button});
+                    targets.push_back({nowPlayingLyricsRomanizeRect(content), FocusTargetKind::Button});
+                }
+            } else if (state.playbackConnecting) {
+                targets.push_back({nowPlayingStopRect(content), FocusTargetKind::Button});
             }
             if (state.playbackActive && state.playbackDurationMs > 0)
                 targets.push_back({nowPlayingSeekRect(content), FocusTargetKind::NowPlayingSeek});
@@ -2774,9 +5376,36 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
                 targets.push_back({lyricsLineRect(content, line - first), FocusTargetKind::LyricsLine, line});
             break;
         }
-        case Route::Home:
-            targets.push_back({homeLikedCardRect(content, state.scrolls[scrollIndex(ScrollSurface::Home)].offset),
-                               FocusTargetKind::Button});
+        case Route::Home: {
+            const float offset = state.scrolls[scrollIndex(ScrollSurface::Home)].offset;
+            targets.push_back({homeHeroActionRect(content, offset), FocusTargetKind::Button});
+            const auto shortcuts = homeShortcuts(state);
+            for (std::size_t i = 0; i < shortcuts.size(); ++i)
+                targets.push_back({homeShortcutRect(content, i, offset), FocusTargetKind::Button});
+            if (!state.libraryHistory.empty()) {
+                targets.push_back({homeSectionActionRect(content, homeRecentTop(state, content) - offset), FocusTargetKind::Button});
+                for (std::size_t i = 0; i < homeVisibleCardCount(content, state.libraryHistory.size()); ++i)
+                    targets.push_back({homeHistoryCardRect(state, content, i, offset), FocusTargetKind::Button});
+            }
+            targets.push_back({homeSectionActionRect(content, homeMadeForYouTop(state, content) - offset), FocusTargetKind::Button});
+            targets.push_back({homeCreateBlendCardRect(state, content, offset), FocusTargetKind::Button});
+            const std::size_t playlistCards = homePlaylistCardCount(state);
+            if (playlistCards > 0) {
+                targets.push_back({homeSectionActionRect(content, homeYourPlaylistsTop(state, content) - offset), FocusTargetKind::Button});
+                for (std::size_t i = 0; i < homeVisibleCardCount(content, playlistCards); ++i)
+                    targets.push_back({homePlaylistCardRect(state, content, i, offset), FocusTargetKind::Button});
+            }
+            for (std::size_t si = 0; si < state.homeShelves.size(); ++si) {
+                const auto& shelf = state.homeShelves[si];
+                for (std::size_t ci = 0; ci < homeVisibleCardCount(content, shelf.items.size()); ++ci)
+                    targets.push_back({homeShelfCardRect(state, content, si, ci, offset), FocusTargetKind::Button});
+            }
+            if (isSupportCardVisible(state)) {
+                targets.push_back({homeSupportGitHubRect(content, state, offset), FocusTargetKind::Button});
+                targets.push_back({homeSupportDismissRect(content, state, offset), FocusTargetKind::Button});
+            }
+            break;
+        }
             break;
         case Route::Podcasts: {
             for (std::size_t t = 0; t < 3; ++t) targets.push_back({podcastTabRect(content, t), FocusTargetKind::Button});
@@ -2808,8 +5437,21 @@ std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
             break;
         }
     }
+    targets.push_back({playerBarShuffleRect(state), FocusTargetKind::Button});
+    targets.push_back({playerBarPreviousRect(state), FocusTargetKind::Button});
+    targets.push_back({playerBarToggleRect(state), FocusTargetKind::Button});
+    targets.push_back({playerBarNextRect(state), FocusTargetKind::Button});
+    targets.push_back({playerBarRepeatRect(state), FocusTargetKind::Button});
+    targets.push_back({playerBarSocialRect(state), FocusTargetKind::Button});
+    targets.push_back({playerBarCastRect(state), FocusTargetKind::Button});
+    if (playerBarVideoVisible(state)) targets.push_back({playerBarVideoRect(state), FocusTargetKind::Button});
+    targets.push_back({playerBarLyricsRect(state), FocusTargetKind::Button});
+    targets.push_back({playerBarQueueRect(state), FocusTargetKind::Button});
+    targets.push_back({playerBarVisualizerRect(state), FocusTargetKind::Button});
+    targets.push_back({playerBarVolumeRect(state), FocusTargetKind::Button});
+    targets.push_back({playerBarMiniPlayerRect(state), FocusTargetKind::Button});
+    targets.push_back({playerBarExpandRect(state), FocusTargetKind::Button});
     if (state.playbackActive) {
-        targets.push_back({playerBarToggleRect(state), FocusTargetKind::Button});
         targets.push_back({playerBarLikeRect(state), FocusTargetKind::Button});
     }
     if (state.playbackActive && state.playbackDurationMs > 0)
@@ -2838,7 +5480,13 @@ void revealFocusedScrollRow(ShellState& state, const FocusTarget& target) {
     ScrollSurface surface = ScrollSurface::Count;
     switch (target.kind) {
         case FocusTargetKind::SearchResult: surface = ScrollSurface::Search; break;
+        case FocusTargetKind::NewReleaseCard: surface = ScrollSurface::NewReleases; break;
+        case FocusTargetKind::AlbumTrack: surface = ScrollSurface::Album; break;
         case FocusTargetKind::LibraryTrack: surface = ScrollSurface::Library; break;
+        case FocusTargetKind::LocalFileGroup:
+        case FocusTargetKind::LocalFileFolder:
+        case FocusTargetKind::LocalFileTrack: surface = ScrollSurface::LocalFiles; break;
+        case FocusTargetKind::RadioStation: surface = ScrollSurface::Radio; break;
         case FocusTargetKind::LikedTrack: surface = ScrollSurface::LikedSongs; break;
         case FocusTargetKind::PlaylistRow: surface = ScrollSurface::Playlists; break;
         case FocusTargetKind::PlaylistTrackRow: surface = ScrollSurface::PlaylistTracks; break;
@@ -2849,6 +5497,13 @@ void revealFocusedScrollRow(ShellState& state, const FocusTarget& target) {
     const float stride = metrics.rowHeight + metrics.rowGap;
     const std::size_t rowIndex = surface == ScrollSurface::Library && state.libraryViewMode == LibraryViewMode::Grid
                                      ? target.index / 3
+                                 : surface == ScrollSurface::LocalFiles &&
+                                           target.kind == FocusTargetKind::LocalFileGroup
+                                     ? target.index / 3
+                                 : surface == ScrollSurface::NewReleases
+                                     ? target.index / static_cast<std::size_t>(newReleaseColumnCount(shellContentRect(state)))
+                                 : surface == ScrollSurface::Radio
+                                     ? target.index / static_cast<std::size_t>(radioColumnCount(shellContentRect(state)))
                                      : target.index;
     const float rowTopInContent = static_cast<float>(rowIndex) * stride;
     const auto& scroll = state.scrolls[scrollIndex(surface)];
@@ -2866,6 +5521,11 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
         state.keyboardFocusActive = false;
         state.keyboardFocusIndex = -1;
         state.searchFocused = false;
+        state.libraryFilterFocused = false;
+        state.localFilesFilterFocused = false;
+        state.radioSearchFocused = false;
+        state.radioCustomNameFocused = false;
+        state.radioCustomUrlFocused = false;
         state.youtubeUrlFocused = false;
         state.autoEqSearchFocused = false;
         state.playlistNameFocused = false;
@@ -2876,8 +5536,11 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
         state.blendInviteFocused = false;
         state.smartListNameFocused = false;
         state.smartListValueFocused = false;
+        state.stationMixNameFocused = false;
         state.stationMixArtistFocused = false;
         state.stationMixTagsFocused = false;
+        state.stationMixEraFromFocused = false;
+        state.stationMixEraToFocused = false;
         clearProxyInputFocus(state, true);
         return;
     }
@@ -2887,6 +5550,11 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
     revealFocusedScrollRow(state, target);
     const FocusTargetKind kind = target.kind;
     state.searchFocused = kind == FocusTargetKind::SearchInput;
+    state.libraryFilterFocused = kind == FocusTargetKind::LibraryFilterInput;
+    state.localFilesFilterFocused = kind == FocusTargetKind::LocalFilesFilterInput;
+    state.radioSearchFocused = kind == FocusTargetKind::RadioSearchInput;
+    state.radioCustomNameFocused = kind == FocusTargetKind::RadioCustomNameInput;
+    state.radioCustomUrlFocused = kind == FocusTargetKind::RadioCustomUrlInput;
     state.youtubeUrlFocused = kind == FocusTargetKind::DownloadInput;
     state.autoEqSearchFocused = kind == FocusTargetKind::AutoEqSearchInput || kind == FocusTargetKind::AutoEqResult;
     state.playlistNameFocused = kind == FocusTargetKind::PlaylistNameInput;
@@ -2898,8 +5566,11 @@ void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targe
     state.blendInviteFocused = kind == FocusTargetKind::BlendInviteInput;
     state.smartListNameFocused = kind == FocusTargetKind::SmartListNameInput;
     state.smartListValueFocused = kind == FocusTargetKind::SmartListValueInput;
+    state.stationMixNameFocused = kind == FocusTargetKind::StationNameInput;
     state.stationMixArtistFocused = kind == FocusTargetKind::StationArtistInput;
     state.stationMixTagsFocused = kind == FocusTargetKind::StationTagsInput;
+    state.stationMixEraFromFocused = kind == FocusTargetKind::StationEraFromInput;
+    state.stationMixEraToFocused = kind == FocusTargetKind::StationEraToInput;
     const bool isProxyInput = kind == FocusTargetKind::ProxyHostInput || kind == FocusTargetKind::ProxyPortInput ||
                               kind == FocusTargetKind::ProxyUserInput || kind == FocusTargetKind::ProxyPasswordInput;
     if (!isProxyInput) {
@@ -2992,34 +5663,64 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
 
     if (!s.playbackError.empty())
         r.drawText(s.playbackError, {content.left, content.top + 82.0f, content.right, content.top + 116.0f},
-                   12.0f, kErrorColor, TextAlign::Left, false, true);
+                   12.0f, s.theme.statusError, TextAlign::Left, false, true);
 
-    if (!s.playbackActive) {
+    if (!s.playbackActive && !s.playbackConnecting) {
         const Rect empty{content.left, content.top + 142.0f, content.right, content.top + 280.0f};
-        r.fillRect(empty, s.theme.bgRaised, 12.0f);
-        r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        paintSurfaceCard(r, s, empty, 12.0f);
         r.drawText(L"Nothing playing", {empty.left + 20.0f, empty.top + 28.0f, empty.right - 20.0f,
                                            empty.top + 58.0f},
                    17.0f, s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(L"Play a completed item from Downloads to start listening.",
+        r.drawText(L"Play a track from Library, Local Files, or Downloads to start listening.",
                    {empty.left + 20.0f, empty.top + 66.0f, empty.right - 20.0f, empty.top + 94.0f}, 13.0f,
                    s.theme.fgSecondary);
         return;
     }
+    if (s.playbackConnecting) {
+        const Rect card{content.left, content.top + 142.0f, content.right, content.top + 280.0f};
+        paintSurfaceCard(r, s, card, 12.0f);
+        r.drawText(s.playbackIsRadio ? L"CONNECTING TO LIVE RADIO" : L"LOADING AUDIO STREAM",
+                   {card.left + 20.0f, card.top + 23.0f, card.right - 20.0f, card.top + 43.0f}, 9.5f,
+                   s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
+        r.drawText(s.nowPlayingTitle.empty() ? (s.playbackIsRadio ? L"Opening station\u2026" : L"Preparing track\u2026")
+                                             : s.nowPlayingTitle,
+                   {card.left + 20.0f, card.top + 51.0f, card.right - 274.0f, card.top + 81.0f}, 18.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(s.playbackIsRadio
+                       ? L"The stream is opening. You can cancel the connection at any time."
+                       : L"Resolving and buffering the track stream. You can cancel at any time.",
+                   {card.left + 20.0f, card.top + 88.0f, card.right - 274.0f, card.top + 112.0f}, 12.0f,
+                   s.theme.fgSecondary);
+        const float phase = s.reduceMotion ? 0.5f
+                                           : 0.5f + 0.5f * std::sin(static_cast<float>(s.animationTimeMs) * 0.006f);
+        const float cx = card.right - 220.0f;
+        const float cy = card.top + 69.0f;
+        r.strokeCircle(cx, cy, 16.0f + phase * 4.0f, s.theme.accent.withAlpha(0.18f + phase * 0.18f), 2.0f);
+        r.fillCircle(cx, cy, 5.0f + phase * 1.5f, s.theme.accent);
+        const Rect cancel = nowPlayingStopRect(content);
+        paintControlSurface(r, s, cancel, 8.0f, false, false, false);
+        paintButtonLabel(r, L"Cancel", cancel, 12.0f, s.theme.fgSecondary, true);
+        return;
+    }
 
     const Rect backdrop{content.left, content.top + 78.0f, content.right, content.top + 250.0f};
-    r.fillRect(backdrop, s.theme.bgSunken.withAlpha(0.74f), 14.0f);
+    r.fillVerticalGradient(backdrop, mixColor(s.theme.bgRaised, s.theme.bgSunken, 0.55f), s.theme.bgSunken, 14.0f);
     const Color accent = s.coverAccentAvailable ? s.coverAccent : s.theme.accent;
     r.pushClip(backdrop);
     for (const CoverBackdropPoint& point : coverBackdropPoints(backdrop, s.reduceMotion ? 0 : s.coverBackdropTimeMs))
         r.fillCircle(point.x, point.y, point.radius, accent.withAlpha(point.opacity));
-    r.drawEmbeddedImage(L"textures/noise-tile.png", backdrop, 0.04f);
+    r.drawEmbeddedTiledImage(L"textures/noise-tile.png", backdrop, 0.035f);
     r.popClip();
-    r.strokeRect(backdrop, s.theme.hairlineSubtle, 1.0f, 14.0f);
+    r.fillRect({backdrop.left + 12.0f, backdrop.top, backdrop.right - 12.0f, backdrop.top + 1.0f},
+               s.theme.surfaceTopHighlight);
 
     r.drawText(s.nowPlayingTitle.empty() ? L"Unknown track" : s.nowPlayingTitle,
                {content.left + 16.0f, content.top + 96.0f, content.right - 178.0f, content.top + 132.0f},
                20.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    if (s.playbackIsRadio)
+        r.drawText(L"LIVE RADIO",
+                   {content.left + 16.0f, content.top + 80.0f, content.right - 178.0f, content.top + 94.0f},
+                   9.0f, s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
     if (!s.nowPlayingArtist.empty())
         r.drawText(s.nowPlayingArtist, nowPlayingArtistRect(content), 13.0f, s.theme.accent);
     if (!s.nowPlayingAlbum.empty())
@@ -3029,26 +5730,40 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     paintCoverArt(r, s, nowPlayingCoverRect(content), s.nowPlayingCoverSource, 12.0f);
 
     const Rect toggle = nowPlayingToggleRect(content);
-    r.fillRect(toggle, s.theme.accent, 8.0f);
+    paintControlSurface(r, s, toggle, 8.0f, false, true, false);
     r.drawText(s.playbackPlaying ? L"Pause" : L"Play",
                {toggle.left + 6.0f, toggle.top + 14.0f, toggle.right - 6.0f, toggle.bottom - 8.0f}, 13.0f,
-               s.theme.bgBase, TextAlign::Center, true);
+               s.theme.onAccent, TextAlign::Center, true);
     const Rect stop = nowPlayingStopRect(content);
-    r.fillRect(stop, s.theme.bgRaised, 8.0f);
-    r.strokeRect(stop, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, stop, 8.0f, false, false, false);
     r.drawText(L"Stop", {stop.left + 6.0f, stop.top + 14.0f, stop.right - 6.0f, stop.bottom - 8.0f}, 13.0f,
                s.theme.fgSecondary, TextAlign::Center, true);
     paintLikeButton(r, s, nowPlayingLikeRect(content), false);
+    if (s.playbackIsRadio) {
+        const Rect live = nowPlayingSeekRect(content);
+        r.fillRect({live.left, live.top + 7.0f, live.right, live.bottom - 7.0f}, s.theme.hairlineDefault, 2.0f);
+        const float phase = s.reduceMotion ? 0.5f
+                                           : 0.5f + 0.5f * std::sin(static_cast<float>(s.animationTimeMs) * 0.004f);
+        const float liveX = live.left + 12.0f + std::fmod(static_cast<float>(s.animationTimeMs) * 0.08f,
+                                                          (std::max)(1.0f, live.width() - 24.0f));
+        r.fillCircle(liveX, (live.top + live.bottom) * 0.5f, 4.0f + phase * 1.5f,
+                     s.theme.accent.withAlpha(0.56f + phase * 0.40f));
+        r.drawText(L"LIVE", {live.left, live.bottom + 8.0f, live.left + 100.0f, live.bottom + 30.0f}, 10.0f,
+                   s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
+        r.drawText(s.radioCurrentFavorite ? L"SAVED TO RADIO FAVORITES" : L"SAVE TO RADIO FAVORITES",
+                   {content.left + 344.0f, content.top + 186.0f, content.left + 634.0f, content.top + 208.0f},
+                   9.0f, s.radioCurrentFavorite ? s.theme.accent : s.theme.fgTertiary,
+                   TextAlign::Center, true, false, TextFont::Monospace);
+        return;
+    }
     const Rect queueBtn = nowPlayingQueueRect(content);
-    r.fillRect(queueBtn, s.queueDrawerOpen ? s.theme.accent.withAlpha(0.16f) : s.theme.bgRaised, 8.0f);
-    r.strokeRect(queueBtn, s.queueDrawerOpen ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, queueBtn, 8.0f, s.queueDrawerOpen, false, false);
     r.drawText(L"Queue \u00B7 " + std::to_wstring(s.queueRows.size()),
                {queueBtn.left + 4.0f, queueBtn.top + 14.0f, queueBtn.right - 4.0f, queueBtn.bottom - 8.0f}, 12.5f,
                s.queueDrawerOpen ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
 
     const Rect creditsBtn = nowPlayingCreditsRect(content);
-    r.fillRect(creditsBtn, s.theme.bgRaised, 8.0f);
-    r.strokeRect(creditsBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, creditsBtn, 8.0f, false, false, false);
     paintButtonLabel(r, L"Credits & facts", creditsBtn, 11.5f, s.theme.fgSecondary, true);
 
     const Rect seek = nowPlayingSeekRect(content);
@@ -3061,61 +5776,53 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                s.theme.fgTertiary, TextAlign::Right);
 
     const Rect vBtn = nowPlayingVideoToggleRect(content);
-    r.fillRect(vBtn, s.videoModeActive ? s.theme.accent : s.theme.bgRaised, 8.0f);
-    r.strokeRect(vBtn, s.videoModeActive ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, vBtn, 8.0f, false, s.videoModeActive, false);
     r.drawText(s.videoModeActive ? L"Video: On" : L"Video mode",
                {vBtn.left + 4.0f, vBtn.top + 9.0f, vBtn.right - 4.0f, vBtn.bottom - 6.0f}, 12.0f,
-               s.videoModeActive ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+               s.videoModeActive ? s.theme.onAccent : s.theme.fgSecondary, TextAlign::Center, true);
 
     const Rect popBtn = nowPlayingVideoWindowRect(content);
-    r.fillRect(popBtn, s.videoWindowOpen ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
-    r.strokeRect(popBtn, s.videoWindowOpen ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, popBtn, 8.0f, s.videoWindowOpen, false, false);
     r.drawText(s.videoWindowOpen ? L"Close window" : L"Pop-out video",
                {popBtn.left + 4.0f, popBtn.top + 9.0f, popBtn.right - 4.0f, popBtn.bottom - 6.0f}, 12.0f,
                s.videoWindowOpen ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
 
     const Rect pickBtn = nowPlayingVideoPickerRect(content);
-    r.fillRect(pickBtn, s.theme.bgRaised, 8.0f);
-    r.strokeRect(pickBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, pickBtn, 8.0f, false, false, false);
     r.drawText(L"Video match...",
                {pickBtn.left + 4.0f, pickBtn.top + 9.0f, pickBtn.right - 4.0f, pickBtn.bottom - 6.0f}, 12.0f,
                s.theme.fgSecondary, TextAlign::Center, true);
 
     const Rect fsBtn = nowPlayingLyricsFullscreenRect(content);
-    r.fillRect(fsBtn, s.lyricsFullscreenOpen ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
-    r.strokeRect(fsBtn, s.lyricsFullscreenOpen ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, fsBtn, 8.0f, s.lyricsFullscreenOpen, false, false);
     r.drawText(L"Lyrics", {fsBtn.left + 4.0f, fsBtn.top + 9.0f, fsBtn.right - 4.0f, fsBtn.bottom - 6.0f},
                12.0f, s.lyricsFullscreenOpen ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
 
     const Rect lPickBtn = nowPlayingLyricsPickerRect(content);
-    r.fillRect(lPickBtn, s.theme.bgRaised, 8.0f);
-    r.strokeRect(lPickBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, lPickBtn, 8.0f, false, false, false);
     r.drawText(L"Wrong lyrics?", {lPickBtn.left + 4.0f, lPickBtn.top + 9.0f, lPickBtn.right - 4.0f, lPickBtn.bottom - 6.0f},
                11.0f, s.theme.fgSecondary, TextAlign::Center, true);
 
     const Rect romBtn = nowPlayingLyricsRomanizeRect(content);
-    r.fillRect(romBtn, s.lyricsRomanize ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
-    r.strokeRect(romBtn, s.lyricsRomanize ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, romBtn, 8.0f, s.lyricsRomanize, false, false);
     r.drawText(L"Rom", {romBtn.left + 4.0f, romBtn.top + 9.0f, romBtn.right - 4.0f, romBtn.bottom - 6.0f},
                11.5f, s.lyricsRomanize ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
 
-    if (content.width() >= 790.0f) {
+    if (content.width() >= 440.0f) {
         const Rect minusBtn = nowPlayingLyricsMinusRect(content);
-        r.fillRect(minusBtn, s.theme.bgRaised, 7.0f);
-        r.strokeRect(minusBtn, s.theme.hairlineSubtle, 1.0f, 7.0f);
+        paintControlSurface(r, s, minusBtn, 7.0f, false, false, false);
         r.drawText(L"-0.25", {minusBtn.left + 2.0f, minusBtn.top + 9.0f, minusBtn.right - 2.0f, minusBtn.bottom - 6.0f},
                    10.5f, s.theme.fgSecondary, TextAlign::Center, true, false, TextFont::Monospace);
 
         const Rect offBtn = nowPlayingLyricsOffsetRect(content);
-        r.fillRect(offBtn, s.lyricsOffsetMs != 0 ? s.theme.accent.withAlpha(0.14f) : s.theme.bgElevated, 7.0f);
+        r.fillRect(offBtn, s.lyricsOffsetMs != 0 ? s.theme.accentSubtle : s.theme.bgOverlay, 7.0f);
         r.drawText(formatLyricsOffsetShort(s.lyricsOffsetMs),
                    {offBtn.left + 2.0f, offBtn.top + 9.0f, offBtn.right - 2.0f, offBtn.bottom - 6.0f},
                    10.0f, s.lyricsOffsetMs != 0 ? s.theme.accent : s.theme.fgTertiary, TextAlign::Center, true, false,
                    TextFont::Monospace);
 
         const Rect plusBtn = nowPlayingLyricsPlusRect(content);
-        r.fillRect(plusBtn, s.theme.bgRaised, 7.0f);
-        r.strokeRect(plusBtn, s.theme.hairlineSubtle, 1.0f, 7.0f);
+        paintControlSurface(r, s, plusBtn, 7.0f, false, false, false);
         r.drawText(L"+0.25", {plusBtn.left + 2.0f, plusBtn.top + 9.0f, plusBtn.right - 2.0f, plusBtn.bottom - 6.0f},
                    10.5f, s.theme.fgSecondary, TextAlign::Center, true, false, TextFont::Monospace);
     }
@@ -3158,8 +5865,7 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     } else if (s.lyricsEnabled) {
         const Rect stage = nowPlayingVideoStageRect(content);
         if (stage.height() >= 100.0f) {
-            r.fillRect(stage, s.theme.bgRaised.withAlpha(0.84f), 12.0f);
-            r.strokeRect(stage, s.theme.hairlineSubtle, 1.0f, 12.0f);
+            paintSurfaceCard(r, s, stage, 12.0f);
             const std::wstring srcBadge = lyricsSourceUpperBadge(s.activeRichLyrics.source);
             const Rect pill{stage.left + 16.0f, stage.top + 12.0f, stage.left + 148.0f, stage.top + 32.0f};
             r.fillRect(pill, s.theme.bgElevated, 6.0f);
@@ -3231,16 +5937,14 @@ void paintSyncStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     for (std::size_t index = 0; index < labels.size(); ++index) {
         const Rect step = lyricsStepRect(content, index);
         const bool active = index == activeStep;
-        r.fillRect(step, active ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
-        r.strokeRect(step, active ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 8.0f);
+        paintControlSurface(r, s, step, 8.0f, active, false, false);
         r.drawText(labels[index], {step.left + 6.0f, step.top + 10.0f, step.right - 6.0f, step.bottom - 6.0f}, 12.0f,
                    active ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, active);
     }
 
     if (s.lyricsEditor.step() == ot::lyrics::SyncStep::Preview) {
         const Rect previewCard{content.left, content.top + 178.0f, content.right, content.top + 220.0f};
-        r.fillRect(previewCard, s.theme.bgRaised, 8.0f);
-        r.strokeRect(previewCard, s.theme.accent.withAlpha(0.55f), 1.0f, 8.0f);
+        paintSurfaceCard(r, s, previewCard, 8.0f, false, true);
         const ot::lyrics::RichLyrics previewRich =
             ot::lyrics::fromSyncLines(s.lyricsEditor.lines(), ot::lyrics::kSourceFile);
         const int64_t adjPos = s.playbackPositionMs - static_cast<int64_t>(s.lyricsOffsetMs);
@@ -3261,33 +5965,28 @@ void paintSyncStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
         }
     } else {
         const Rect text = lyricsTextRect(content);
-        r.fillRect(text, s.theme.bgRaised, 8.0f);
-        r.strokeRect(text, s.lyricsTextFocused ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintInputSurface(r, s, text, s.lyricsTextFocused, 8.0f);
         r.drawText(s.lyricsTextEntry.empty() ? L"Type or edit one lyric line" : s.lyricsTextEntry,
                    {text.left + 14.0f, text.top + 10.0f, text.right - 12.0f, text.bottom - 8.0f}, 13.0f,
                    s.lyricsTextEntry.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
         const Rect apply = lyricsApplyRect(content);
-        r.fillRect(apply, s.theme.bgRaised, 8.0f);
-        r.strokeRect(apply, s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintControlSurface(r, s, apply, 8.0f, false, false, false);
         r.drawText(L"Apply text", {apply.left + 4.0f, apply.top + 11.0f, apply.right - 4.0f, apply.bottom - 6.0f},
                    12.0f, s.theme.fgSecondary, TextAlign::Center, true);
         const Rect add = lyricsAddRect(content);
-        r.fillRect(add, s.theme.bgRaised, 8.0f);
-        r.strokeRect(add, s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintControlSurface(r, s, add, 8.0f, false, false, false);
         r.drawText(L"Add line", {add.left + 4.0f, add.top + 11.0f, add.right - 4.0f, add.bottom - 6.0f}, 12.0f,
                    s.theme.fgSecondary, TextAlign::Center, true);
     }
 
     const Rect alignClip = lyricsAlignClipboardRect(content);
-    r.fillRect(alignClip, s.theme.bgRaised, 8.0f);
-    r.strokeRect(alignClip, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, alignClip, 8.0f, false, false, false);
     r.drawText(L"Align clipboard",
                {alignClip.left + 6.0f, alignClip.top + 10.0f, alignClip.right - 6.0f, alignClip.bottom - 6.0f}, 11.5f,
                s.theme.fgSecondary, TextAlign::Center, true);
 
     const Rect fetchOnline = lyricsFetchOnlineRect(content);
-    r.fillRect(fetchOnline, s.theme.bgRaised, 8.0f);
-    r.strokeRect(fetchOnline, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, fetchOnline, 8.0f, false, false, false);
     r.drawText(L"Fetch online",
                {fetchOnline.left + 6.0f, fetchOnline.top + 10.0f, fetchOnline.right - 6.0f, fetchOnline.bottom - 6.0f},
                11.5f, s.theme.fgSecondary, TextAlign::Center, true);
@@ -3295,35 +5994,33 @@ void paintSyncStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     const Rect action = lyricsActionRect(content);
     const bool hasLines = !s.lyricsEditor.lines().empty();
     if (s.lyricsEditor.step() == ot::lyrics::SyncStep::Timestamp) {
-        r.fillRect(action, hasLines && s.playbackActive ? s.theme.accent : s.theme.bgRaised, 8.0f);
+        paintControlSurface(r, s, action, 8.0f, false, hasLines && s.playbackActive, !(hasLines && s.playbackActive));
         r.drawText(L"Stamp at playhead",
                    {action.left + 6.0f, action.top + 10.0f, action.right - 6.0f, action.bottom - 6.0f}, 12.0f,
-                   hasLines && s.playbackActive ? s.theme.bgBase : s.theme.fgTertiary, TextAlign::Center, true);
+                   hasLines && s.playbackActive ? s.theme.onAccent : s.theme.fgTertiary, TextAlign::Center, true);
     } else if (s.lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate) {
         const bool anchors = s.lyricsHasFirstAnchor && s.lyricsHasSecondAnchor;
-        r.fillRect(action, anchors ? s.theme.accent : s.theme.bgRaised, 8.0f);
+        paintControlSurface(r, s, action, 8.0f, false, anchors, !anchors);
         r.drawText(anchors ? L"Interpolate anchors" : L"Shift-click two anchors",
                    {action.left + 6.0f, action.top + 10.0f, action.right - 6.0f, action.bottom - 6.0f}, 11.5f,
-                   anchors ? s.theme.bgBase : s.theme.fgTertiary, TextAlign::Center, true);
+                   anchors ? s.theme.onAccent : s.theme.fgTertiary, TextAlign::Center, true);
     }
     const Rect undo = lyricsUndoRect(content);
-    r.fillRect(undo, s.theme.bgRaised, 8.0f);
-    r.strokeRect(undo, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, undo, 8.0f, false, false, s.lyricsEditor.undoCount() == 0);
     r.drawText(L"Undo", {undo.left + 4.0f, undo.top + 10.0f, undo.right - 4.0f, undo.bottom - 6.0f}, 12.0f,
                s.lyricsEditor.undoCount() > 0 ? s.theme.fgSecondary : s.theme.fgTertiary,
                TextAlign::Center, true);
     const Rect save = lyricsSaveRect(content);
     const bool canSave = !s.currentTrackPath.empty();
-    r.fillRect(save, canSave && s.lyricsDirty ? s.theme.accent : s.theme.bgRaised, 8.0f);
-    r.strokeRect(save, canSave && s.lyricsDirty ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, save, 8.0f, false, canSave && s.lyricsDirty, !canSave);
     r.drawText(L"Save", {save.left + 4.0f, save.top + 10.0f, save.right - 4.0f, save.bottom - 6.0f}, 12.0f,
-               !canSave ? s.theme.fgTertiary : s.lyricsDirty ? s.theme.bgBase : s.theme.fgSecondary,
+               !canSave ? s.theme.fgTertiary : s.lyricsDirty ? s.theme.onAccent : s.theme.fgSecondary,
                TextAlign::Center, true);
 
     const auto& lines = s.lyricsEditor.lines();
     if (lines.empty()) {
         const Rect empty = lyricsLineRect(content, 0);
-        r.fillRect(empty, s.theme.bgRaised, 8.0f);
+        paintSurfaceCard(r, s, empty, 8.0f);
         r.drawText(L"Add a line above. Select it, then stamp it while the track plays.",
                    {empty.left + 14.0f, empty.top + 11.0f, empty.right - 12.0f, empty.bottom - 8.0f}, 12.5f,
                    s.theme.fgTertiary);
@@ -3337,10 +6034,7 @@ void paintSyncStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
         const Rect row = lyricsLineRect(content, visible);
         const bool selected = line == s.lyricsSelectedLine;
         const bool current = line == s.lyricsCurrentLine;
-        r.fillRect(row, selected ? s.theme.accent.withAlpha(0.14f) : s.theme.bgRaised, 8.0f);
-        r.strokeRect(row, selected ? s.theme.accent : current ? s.theme.accent.withAlpha(0.55f)
-                                                              : s.theme.hairlineSubtle,
-                     1.0f, 8.0f);
+        paintRowSurface(r, s, row, 8.0f, selected || current, true);
         r.drawText(formatLyricsTime(lines[line].timestampMs),
                    {row.left + 12.0f, row.top + 12.0f, row.left + 98.0f, row.bottom - 8.0f},
                    11.0f, s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
@@ -3350,35 +6044,178 @@ void paintSyncStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
 }
 
 void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
-    r.drawText(L"Search", {content.left, content.top + 26, content.right, content.top + 72}, 30.0f,
-               s.theme.fgPrimary, TextAlign::Left, true);
-    r.drawText(L"Find videos by song or artist, then add them to your queue.",
-               {content.left, content.top + 84, content.right, content.top + 112}, 14.0f, s.theme.fgSecondary);
-
     const Rect box = searchBoxRect(content);
-    r.fillRect(box, s.theme.bgRaised, 8.0f);
-    r.strokeRect(box, s.searchFocused ? s.theme.accent.withAlpha(0.75f) : s.theme.hairlineDefault,
-                 s.searchFocused ? 1.5f : 1.0f, 8.0f);
-    const std::wstring_view text = s.query.empty() ? std::wstring_view(L"Search YouTube Music & MusicBrainz")
+    paintInputSurface(r, s, box, s.searchFocused, 24.0f);
+    paintIcon(r, ShellIcon::Search, {box.left + 14.0f, box.top + 14.0f, box.left + 34.0f, box.top + 34.0f},
+              s.query.empty() ? s.theme.fgTertiary : s.theme.accent, 1.55f);
+    const std::wstring_view text = s.query.empty() ? std::wstring_view(L"Search songs, artists, albums and more")
                                                    : std::wstring_view(s.query);
-    r.drawText(text, {box.left + 16, box.top + 12, box.right - 16, box.bottom - 10}, 14.0f,
+    r.drawText(text, {box.left + 46, box.top + 12, box.right - 16, box.bottom - 10}, 14.0f,
                s.query.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
 
     for (std::size_t p = 0; p < kSearchFilterModes.size(); ++p) {
         const Rect pill = searchFilterPillRect(content, p);
         const bool active = s.searchFilter == kSearchFilterModes[p].first;
-        r.fillRect(pill, active ? s.theme.accent.withAlpha(0.16f) : s.theme.bgRaised, 8.0f);
-        r.strokeRect(pill, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
-        paintButtonLabel(r, kSearchFilterModes[p].second, pill, 10.5f,
-                         active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
+        paintControlSurface(r, s, pill, 16.0f, false, active, false);
+        paintButtonLabel(r, kSearchFilterModes[p].second, pill, 11.0f,
+                         active ? s.theme.onAccent : s.theme.fgPrimary, active);
+    }
+
+    {
+        const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Search);
+        const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::Search)].offset;
+
+    if (s.searchMoodPageActive) {
+        const Rect back = searchMoodBackRect(content);
+        paintHoverFill(r, s, back, s.theme.bgRaised, 0.7f, 16.0f);
+        r.drawText(L"\u2190  All moods & genres", {back.left + 8.0f, back.top + 6.0f, back.right - 6.0f,
+                                                  back.bottom - 4.0f}, 12.0f, s.theme.fgSecondary,
+                   TextAlign::Left, true);
+        r.drawText(s.searchMoodTitle, {content.left, content.top + searchRowsTop(content) + 38.0f,
+                                       content.right, content.top + searchRowsTop(content) + 76.0f},
+                   27.0f, s.theme.fgPrimary, TextAlign::Left, true);
+
+        r.pushClip(metrics.viewport);
+        if (s.searchMoodLoading && s.searchMoodShelves.empty()) {
+            const float sectionTop = searchMoodShelfTitleTop(content, 0);
+            r.drawText(L"Finding music for this mood…", {content.left, sectionTop, content.right, sectionTop + 26.0f},
+                       18.0f, s.theme.fgPrimary, TextAlign::Left, true);
+            const float phase = s.reduceMotion ? 0.5f : searchShimmerPhase(s.animationTimeMs);
+            for (std::size_t i = 0; i < 4; ++i) {
+                const Rect card = searchMoodShelfCardRect(content, 0, i, scrollOffset);
+                paintSurfaceCard(r, s, card, 10.0f);
+                const Rect art = homeCardCoverRect(card);
+                r.fillRect(art, s.theme.skeletonBase, 8.0f);
+                const float sweep = art.left - 38.0f + phase * (art.width() + 76.0f);
+                const Rect shimmer{(std::max)(art.left + 1.0f, sweep - 20.0f), art.top + 1.0f,
+                                   (std::min)(art.right - 1.0f, sweep + 20.0f), art.bottom - 1.0f};
+                if (shimmer.left < shimmer.right) r.fillRect(shimmer, s.theme.skeletonShine, 5.0f);
+                r.fillRect({card.left + 10.0f, card.top + 176.0f, card.left + 132.0f, card.top + 186.0f},
+                           s.theme.skeletonBase, 4.0f);
+                r.fillRect({card.left + 10.0f, card.top + 196.0f, card.left + 112.0f, card.top + 204.0f},
+                           s.theme.skeletonBase, 4.0f);
+            }
+        } else if (!s.searchMoodError.empty()) {
+            const float errorTop = content.top + searchRowsTop(content) + 88.0f;
+            r.drawText(s.searchMoodError, {content.left, errorTop, content.right, errorTop + 40.0f},
+                       12.5f, s.theme.statusError, TextAlign::Left, false, true);
+            const Rect retry = searchMoodRetryRect(content, s);
+            paintControlSurface(r, s, retry, 16.0f, false, false, false);
+            paintButtonLabel(r, L"Try again", retry, 11.5f, s.theme.fgPrimary, true);
+        } else if (s.searchMoodShelves.empty()) {
+            r.drawText(L"No music was returned for this mood.",
+                       {content.left, content.top + searchRowsTop(content) + 96.0f, content.right,
+                        content.top + searchRowsTop(content) + 124.0f}, 12.5f, s.theme.fgTertiary);
+        } else {
+            for (std::size_t si = 0; si < s.searchMoodShelves.size(); ++si) {
+                const auto& shelf = s.searchMoodShelves[si];
+                const float top = searchMoodShelfTitleTop(content, si) - scrollOffset;
+                r.drawText(shelf.title, {content.left, top, content.right - 150.0f, top + 28.0f},
+                           19.0f, s.theme.fgPrimary, TextAlign::Left, true);
+                r.fillRect({content.left, top + 34.0f, content.right, top + 35.0f}, s.theme.hairlineSubtle);
+                const std::size_t count = homeVisibleCardCount(content, shelf.items.size());
+                for (std::size_t ci = 0; ci < count; ++ci) {
+                    const Rect card = searchMoodShelfCardRect(content, si, ci, scrollOffset);
+                    const auto& item = shelf.items[ci];
+                    paintHoverFill(r, s, card, s.theme.bgRaised, 0.85f, 10.0f);
+                    const Rect art = homeCardCoverRect(card);
+                    r.fillElevationShadow(art, 8.0f, s.theme.surfaceShadow.withAlpha(0.18f), 5.0f, 2.0f);
+                    r.fillVerticalGradient(art, mixColor(s.theme.bgRaised, s.theme.bgOverlay, 0.45f), s.theme.bgRaised, 8.0f);
+                    paintCoverArt(r, s, art, item.coverSource, 8.0f, L"\u266B");
+                    r.drawText(item.title, {card.left + 10.0f, card.top + 176.0f, card.right - 4.0f,
+                                            card.top + 196.0f}, 13.0f, s.theme.fgPrimary,
+                               TextAlign::Left, true);
+                    r.drawText(item.subtitle, {card.left + 10.0f, card.top + 198.0f, card.right - 4.0f,
+                                               card.top + 216.0f}, 11.0f, s.theme.fgSecondary);
+                }
+            }
+        }
+        r.popClip();
+        paintScrollBar(r, s, ScrollSurface::Search);
+        return;
+    }
+
+    if (s.query.empty()) {
+        r.pushClip(metrics.viewport);
+        if (!s.recentSearches.empty()) {
+            const float top = content.top + searchRowsTop(content) - scrollOffset;
+            r.drawText(L"Recent searches", {content.left, top, content.right - 164.0f, top + 28.0f},
+                       19.0f, s.theme.fgPrimary, TextAlign::Left, true);
+            const Rect clear = searchRecentClearRect(content);
+            const Rect shiftedClear{clear.left, clear.top - scrollOffset, clear.right, clear.bottom - scrollOffset};
+            r.drawText(L"Clear recent", shiftedClear, 11.0f,
+                       mixColor(s.theme.fgSecondary, s.theme.fgPrimary, pointerHoverOpacity(s, shiftedClear)),
+                       TextAlign::Right, false);
+            const auto chips = searchRecentChipRects(content, s, scrollOffset);
+            const std::size_t count = (std::min)(chips.size(), s.recentSearches.size());
+            for (std::size_t i = 0; i < count; ++i) {
+                const Rect chip = chips[i];
+                paintControlSurface(r, s, chip, 18.0f, false, false, false);
+                r.drawText(s.recentSearches[i].title,
+                           {chip.left + 14.0f, chip.top + 5.0f, chip.right - 34.0f, chip.bottom - 4.0f},
+                           12.5f, s.theme.fgPrimary, TextAlign::Left, false, false);
+                const Rect remove = searchRecentRemoveRect(chip);
+                r.drawText(L"\u00D7", remove, 14.0f,
+                           mixColor(s.theme.fgTertiary, s.theme.fgPrimary, pointerHoverOpacity(s, remove)),
+                           TextAlign::Center);
+            }
+        }
+
+        const float moodTop = searchMoodsHeadingTop(content, s, scrollOffset);
+        r.drawText(L"Moods & genres", {content.left, moodTop, content.right, moodTop + 28.0f},
+                   19.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        if (!s.searchMoodsError.empty()) {
+            r.drawText(s.searchMoodsError, {content.left, moodTop + 38.0f, content.right, moodTop + 64.0f},
+                       12.5f, s.theme.statusError);
+            const Rect retry = searchMoodRetryRect(content, s);
+            const Rect shiftedRetry{retry.left, retry.top - scrollOffset, retry.right, retry.bottom - scrollOffset};
+            paintControlSurface(r, s, shiftedRetry, 16.0f, false, false, false);
+            paintButtonLabel(r, L"Try again", shiftedRetry, 11.5f, s.theme.fgPrimary, true);
+        } else if ((!s.searchMoodsLoaded || s.searchMoodsLoading) && s.searchMoods.empty()) {
+            const float phase = s.reduceMotion ? 0.5f : searchShimmerPhase(s.animationTimeMs);
+            for (std::size_t i = 0; i < 8; ++i) {
+                const Rect tile = searchMoodTileRect(content, s, i, scrollOffset);
+                paintSurfaceCard(r, s, tile, 8.0f);
+                r.fillRect({tile.left + 2.0f, tile.top + 6.0f, tile.left + 6.0f, tile.bottom - 6.0f},
+                           s.theme.skeletonBase, 2.0f);
+                const float sweep = tile.left - 44.0f + phase * (tile.width() + 88.0f);
+                const Rect shimmer{(std::max)(tile.left + 8.0f, sweep - 18.0f), tile.top + 2.0f,
+                                   (std::min)(tile.right - 2.0f, sweep + 18.0f), tile.bottom - 2.0f};
+                if (shimmer.left < shimmer.right) r.fillRect(shimmer, s.theme.skeletonShine, 5.0f);
+            }
+        } else if (s.searchMoods.empty()) {
+            r.drawText(L"No moods or genres are available right now.",
+                       {content.left, moodTop + 40.0f, content.right, moodTop + 66.0f},
+                       12.5f, s.theme.fgTertiary);
+        } else {
+            for (std::size_t i = 0; i < s.searchMoods.size(); ++i) {
+                const Rect tile = searchMoodTileRect(content, s, i, scrollOffset);
+                const uint32_t color = s.searchMoods[i].color;
+                const Color stripe = color == 0
+                    ? s.theme.accent
+                    : Color{static_cast<float>((color >> 16) & 0xFFu) / 255.0f,
+                            static_cast<float>((color >> 8) & 0xFFu) / 255.0f,
+                            static_cast<float>(color & 0xFFu) / 255.0f, 1.0f};
+                r.fillVerticalGradient(tile, mixColor(s.theme.bgRaised, stripe, s.theme.light ? 0.14f : 0.16f),
+                                       mixColor(s.theme.bgRaised, stripe, 0.04f), 8.0f);
+                paintHoverFill(r, s, tile, s.theme.bgElevated, 0.65f, 8.0f);
+                r.fillRect({tile.left + 2.0f, tile.top + 6.0f, tile.left + 6.0f, tile.bottom - 6.0f}, stripe, 2.0f);
+                r.drawText(s.searchMoods[i].title,
+                           {tile.left + 16.0f, tile.top + 9.0f, tile.right - 10.0f, tile.bottom - 7.0f},
+                           13.5f, s.theme.fgPrimary, TextAlign::Left, true, true);
+            }
+        }
+        r.popClip();
+        paintScrollBar(r, s, ScrollSurface::Search);
+        return;
+    }
     }
 
     if (s.searchInProgress) {
         const float phase = s.reduceMotion ? 0.5f : searchShimmerPhase(s.animationTimeMs);
         for (int i = 0; i < 3; ++i) {
             const Rect row = searchResultRowRect(content, i);
-            r.fillRect(row, s.theme.bgRaised, 10.0f);
-            r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 10.0f);
+            paintSurfaceCard(r, s, row, 10.0f);
             const Rect title{row.left + 16.0f, row.top + 11.0f, row.right - 156.0f - i * 22.0f, row.top + 22.0f};
             const Rect byline{row.left + 16.0f, row.top + 34.0f, row.left + 220.0f + i * 28.0f, row.top + 42.0f};
             r.fillRect(title, s.theme.skeletonBase, 4.0f);
@@ -3393,8 +6230,13 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
         return;
     }
     if (!s.searchError.empty()) {
-        r.drawText(s.searchError, {content.left, content.top + 198.0f, content.right, content.top + 224.0f},
-                   12.5f, kErrorColor);
+        const Rect card = searchErrorCardRect(content);
+        paintSurfaceCard(r, s, card, 12.0f);
+        r.drawText(s.searchError, {card.left + 16.0f, card.top + 14.0f, card.right - 16.0f, card.bottom - 52.0f},
+                   12.0f, s.theme.statusError, TextAlign::Left, false, true);
+        const Rect retry = searchErrorRetryRect(content);
+        paintControlSurface(r, s, retry, 8.0f, false, false, false);
+        paintButtonLabel(r, L"Retry search", retry, 11.5f, s.theme.fgPrimary, true);
         return;
     }
     const auto vis = visibleSearchIndices(s);
@@ -3404,7 +6246,8 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
                                  : (!s.searchResults.empty() && s.aiFilter == "hide")
                                      ? L"All matching results were hidden by the AI artist filter."
                                      : L"No matching results found.";
-        r.drawText(message, {content.left, content.top + 198.0f, content.right, content.top + 224.0f}, 12.5f,
+        r.drawText(message, {content.left, content.top + searchRowsTop(content) + 24.0f, content.right,
+                             content.top + searchRowsTop(content) + 50.0f}, 12.5f,
                    s.theme.fgTertiary);
         return;
     }
@@ -3416,17 +6259,16 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
     for (int i = range.first; i < range.first + range.count; ++i) {
         const Rect row = searchResultRowRect(content, i, scrollOffset);
         if (i == static_cast<int>(vis.size())) {
-            r.fillRect(row, s.theme.bgRaised, 10.0f);
-            r.strokeRect(row, s.theme.hairlineDefault, 1.0f, 10.0f);
+            paintControlSurface(r, s, row, 10.0f, false, false, false);
             r.drawText(s.searchLoadingMore ? L"Loading more results..." : L"Load more results",
                        row, 12.5f, s.theme.accent, TextAlign::Center, true);
             continue;
         }
         const auto& item = s.searchResults[vis[static_cast<size_t>(i)]];
-        r.fillRect(row, s.theme.bgRaised, 10.0f);
-        r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 10.0f);
-        const Rect art{row.left + 10.0f, row.top + 9.0f, row.left + 48.0f, row.top + 47.0f};
-        paintCoverArt(r, s, art, item.coverSource, 6.0f);
+        paintRowSurface(r, s, row, 10.0f, false, true);
+        const Rect art = searchResultArtRect(row);
+        paintCoverArt(r, s, art, item.coverSource, 6.0f, L"\u266A",
+                      coverFlightOriginOpacity(s, Route::Album, art));
 
         const Rect queue = searchResultQueueRect(row);
         const float badgesRight = queue.left - 10.0f;
@@ -3438,7 +6280,9 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
             textRight -= 42.0f;
         }
         if (!item.isLocal()) {
-            const wchar_t* tag = item.kind == "lyrics"
+            const wchar_t* tag = item.kind == "user"
+                                     ? L"PROFILE"
+                                     : item.kind == "lyrics"
                                      ? (item.snippetSource == "lrclib" ? L"LRCLIB" : L"LYRICS")
                                      : (item.kind == "musicbrainz" ? L"CATALOG" : L"CLOUD");
             const Rect provBadge{textRight - 58.0f, row.top + 16.0f, textRight, row.top + 38.0f};
@@ -3470,8 +6314,9 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
                        s.theme.fgTertiary);
         }
         r.fillRect(queue, s.theme.bgElevated, 7.0f);
+        paintHoverFill(r, s, queue, s.theme.accent, 0.14f, 7.0f);
         const wchar_t* actionLabel = L"Queue";
-        if (item.kind == "album" || item.kind == "artist" || item.kind == "playlist") actionLabel = L"Open";
+        if (item.kind == "artist" || item.kind == "user") actionLabel = L"Open";
         else if (item.kind == "musicbrainz" || item.kind == "lyrics") actionLabel = L"Find";
         r.drawText(actionLabel, {queue.left + 2.0f, queue.top + 5.0f, queue.right - 2.0f, queue.bottom - 4.0f},
                    11.0f, s.theme.fgSecondary, TextAlign::Center, true);
@@ -3483,19 +6328,15 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
 void paintCommandPalette(ot::gfx::Renderer& r, const ShellState& s) {
     const float width = static_cast<float>(r.width()) / r.dpiScale();
     const float height = static_cast<float>(r.height()) / r.dpiScale();
-    r.fillRect({0, 0, width, height}, Color{0.015f, 0.02f, 0.03f, 0.76f});
+    r.fillRect({0, 0, width, height}, s.theme.scrim);
 
     const Rect panel = commandPalettePanelRect(static_cast<int>(width), static_cast<int>(height));
-    r.fillRect(panel, s.theme.bgRaised, 16.0f);
-    r.strokeRect(panel, s.theme.hairlineDefault, 1.0f, 16.0f);
+    paintElevatedPanel(r, s, panel, 16.0f);
     r.drawText(L"COMMAND PALETTE", {panel.left + 24.0f, panel.top + 20.0f, panel.right - 24.0f, panel.top + 42.0f},
                11.0f, s.theme.accent, TextAlign::Left, true, false, ot::gfx::TextFont::Monospace);
 
     const Rect query = commandPaletteQueryRect(panel);
-    r.fillRect(query, s.theme.bgElevated, 9.0f);
-    r.strokeRect(query, s.commandPaletteFocus == CommandPaletteFocus::Query ? s.theme.accent
-                                                                            : s.theme.hairlineDefault,
-                 s.commandPaletteFocus == CommandPaletteFocus::Query ? 1.75f : 1.0f, 9.0f);
+    paintInputSurface(r, s, query, s.commandPaletteFocus == CommandPaletteFocus::Query, 9.0f);
     const std::wstring_view queryText = s.commandPaletteQuery.empty()
                                             ? std::wstring_view(L"Search pages, your library, or YouTube")
                                             : std::wstring_view(s.commandPaletteQuery);
@@ -3535,55 +6376,54 @@ void paintCommandPalette(ot::gfx::Renderer& r, const ShellState& s) {
 }
 
 void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
-    r.drawText(L"Library", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
+    r.drawText(L"Library", {content.left, content.top + 20.0f, content.right - 280.0f, content.top + 66.0f}, 39.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
-    r.drawText(L"Recently played tracks from your local listening history.",
-               {content.left, content.top + 84.0f, content.right, content.top + 112.0f}, 14.0f,
-               s.theme.fgSecondary);
+
+    const Rect importPlaylist = libraryImportPlaylistRect(content);
+    paintHoverFill(r, s, importPlaylist, s.theme.bgRaised, 1.0f, 18.0f);
+    paintButtonLabel(r, L"Import Playlist…", importPlaylist, 11.5f, s.theme.fgSecondary);
+    const Rect newPlaylist = libraryNewPlaylistRect(content);
+    paintControlSurface(r, s, newPlaylist, 22.0f, false, true, false);
+    paintButtonLabel(r, L"+  New Playlist", newPlaylist, 11.5f, s.theme.onAccent, true);
 
     for (std::size_t t = 0; t < kLibraryTabs.size(); ++t) {
         const Rect tab = libraryTabButtonRect(content, t);
         const bool active = s.libraryTab == kLibraryTabs[t].first;
-        r.fillRect(tab, active ? s.theme.accent.withAlpha(0.16f) : s.theme.bgRaised, 8.0f);
-        r.strokeRect(tab, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
-        paintButtonLabel(r, kLibraryTabs[t].second, tab, 11.0f,
-                         active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
+        const Rect hoverArea{tab.left, tab.top + 4.0f, tab.right, tab.bottom - 2.0f};
+        paintHoverFill(r, s, hoverArea, s.theme.bgRaised, 1.0f, 6.0f);
+        r.drawText(kLibraryTabs[t].second, {tab.left + 2.0f, tab.top + 8.0f, tab.right - 2.0f, tab.bottom - 7.0f},
+                   12.0f, active ? s.theme.fgPrimary : s.theme.fgTertiary, TextAlign::Center, active);
+        if (active) r.fillRect({tab.left + 1.0f, tab.bottom - 1.5f, tab.right - 1.0f, tab.bottom},
+                               s.theme.accent, 1.0f);
     }
+    r.fillRect({content.left, content.top + 120.0f, content.right, content.top + 121.0f}, s.theme.hairlineSubtle);
+
+    const Rect filter = libraryFilterRect(content);
+    paintInputSurface(r, s, filter, s.libraryFilterFocused, 18.0f);
+    const bool filterPlaceholder = s.libraryFilter.empty() && !s.libraryFilterFocused;
+    r.drawText(filterPlaceholder ? L"Filter..." : s.libraryFilter,
+               {filter.left + 16.0f, filter.top + 8.0f, filter.right - 14.0f, filter.bottom - 6.0f},
+               12.0f, filterPlaceholder ? s.theme.fgTertiary : s.theme.fgPrimary);
 
     const Rect view = libraryViewButtonRect(content);
-    r.fillRect(view, s.theme.bgRaised, 8.0f);
-    r.strokeRect(view, s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(s.libraryViewMode == LibraryViewMode::Grid ? L"View: Grid" : L"View: List",
-               {view.left + 4.0f, view.top + 10.0f, view.right - 4.0f, view.bottom - 7.0f}, 11.5f,
-               s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, view, 8.0f, false, false, false);
+    paintButtonLabel(r, s.libraryViewMode == LibraryViewMode::Grid ? L"Grid View" : L"List View",
+                     view, 10.5f, s.theme.fgSecondary);
 
-    const Rect playlists = libraryPlaylistsButtonRect(content);
-    r.fillRect(playlists, s.theme.bgRaised, 8.0f);
-    r.strokeRect(playlists, s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(L"Playlists · " + std::to_wstring(s.localPlaylists.size()),
-               {playlists.left + 4.0f, playlists.top + 10.0f, playlists.right - 4.0f, playlists.bottom - 7.0f},
-               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
     const Rect sort = librarySortButtonRect(content);
-    r.fillRect(sort, s.theme.bgRaised, 8.0f);
-    r.strokeRect(sort, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, sort, 8.0f, false, false, false);
     const wchar_t* sortLabel = L"Sort: Recent";
     if (s.librarySortMode == LibrarySortMode::Track) sortLabel = L"Sort: Track A-Z";
     else if (s.librarySortMode == LibrarySortMode::Artist) sortLabel = L"Sort: Artist A-Z";
-    r.drawText(sortLabel,
-               {sort.left + 4.0f, sort.top + 10.0f, sort.right - 4.0f, sort.bottom - 7.0f}, 12.0f,
-               s.theme.fgSecondary, TextAlign::Center, true);
-    const Rect liked = libraryLikedButtonRect(content);
-    r.fillRect(liked, s.theme.bgRaised, 8.0f);
-    r.strokeRect(liked, s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(L"Liked Songs \u00B7 " + std::to_wstring(s.likedTracks.size()),
-               {liked.left + 4.0f, liked.top + 10.0f, liked.right - 4.0f, liked.bottom - 7.0f}, 11.5f,
-               s.theme.fgSecondary, TextAlign::Center, true);
-
+    r.drawText(sortLabel, {sort.left + 12.0f, sort.top + 8.0f, sort.right - 24.0f, sort.bottom - 6.0f},
+               10.5f, s.theme.fgSecondary, TextAlign::Left);
+    paintIcon(r, ShellIcon::ChevronDown, {sort.right - 22.0f, sort.top + 6.0f, sort.right - 8.0f, sort.bottom - 6.0f},
+              s.theme.fgTertiary, 1.3f, 12.0f);
     const auto paintAnalyticsButton = [&](const Rect& bounds, const std::wstring& label, bool enabled = true) {
-        r.fillRect(bounds, s.theme.bgRaised, 8.0f);
-        r.strokeRect(bounds, enabled ? s.theme.hairlineDefault : s.theme.hairlineSubtle, 1.0f, 8.0f);
-        paintButtonLabel(r, label, bounds, 10.5f, enabled ? s.theme.fgSecondary : s.theme.fgTertiary, enabled);
+        paintControlSurface(r, s, bounds, 8.0f, false, false, !enabled);
+        paintButtonLabel(r, label, bounds, 10.5f, enabled ? s.theme.fgSecondary : s.theme.fgDisabled, enabled);
     };
+    if (s.libraryTab == LibraryTab::History) {
     paintAnalyticsButton(libraryLastfmImportRect(content), L"Import Last.fm files");
     paintAnalyticsButton(libraryLastfmClearRect(content), L"Clear Last.fm \u00B7 " +
                          std::to_wstring(s.lastfmImportedCount), s.lastfmImportedCount > 0);
@@ -3619,15 +6459,96 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
                    {content.left + 478.0f, content.top + 220.0f, content.right - 180.0f, content.top + 256.0f},
                    10.5f, s.theme.fgTertiary, TextAlign::Left, false);
     }
+    }
 
     const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Library);
+    if (s.libraryTab == LibraryTab::Playlists) {
+        const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::Library)].offset;
+        const auto playlistEntries = libraryPlaylistEntries(s);
+        const bool compact = !s.libraryFilter.empty();
+        const std::size_t collectionCount = playlistEntries.size();
+        if (!compact) {
+            r.drawText(L"Made for you", {content.left, content.top + 190.0f, content.right - 180.0f,
+                                         content.top + 220.0f},
+                       20.0f, s.theme.fgPrimary, TextAlign::Left, true);
+            const Rect allMixes = librarySmartMixesRect(content);
+            r.drawText(L"All Smart Mixes →", {allMixes.left, allMixes.top + 4.0f, allMixes.right,
+                                              allMixes.bottom - 2.0f},
+                       11.0f, mixColor(s.theme.fgSecondary, s.theme.fgPrimary,
+                                       pointerHoverOpacity(s, allMixes)), TextAlign::Right);
+        }
+        r.pushClip(metrics.viewport);
+        for (std::size_t i = 0; i < collectionCount; ++i) {
+            const Rect card = libraryPlaylistCardRect(content, static_cast<int>(i), scrollOffset,
+                                                       s.smartRuleLists.size(), compact);
+            paintHoverFill(r, s, card, s.theme.bgElevated, 0.22f, 8.0f);
+            const Rect art = libraryPlaylistCoverRect(card);
+            std::wstring_view cover;
+            std::wstring title;
+            std::wstring subtitle;
+            const std::size_t entry = playlistEntries[i];
+            if (entry == kLikedPlaylistEntry) {
+                if (!s.likedTracks.empty()) cover = s.likedTracks.front().coverSource;
+                title = L"Liked Songs · Local";
+                subtitle = std::to_wstring(s.likedTracks.size()) + L" songs";
+            } else {
+                const auto& playlist = s.localPlaylists[entry];
+                cover = playlist.coverPath;
+                if (cover.empty() && !playlist.tracks.empty()) cover = playlist.tracks.front().localPath;
+                title = playlist.name;
+                subtitle = std::to_wstring(playlist.tracks.size()) + L" songs";
+            }
+            paintCoverArt(r, s, art, cover, 6.0f);
+            r.drawText(title, {card.left + 10.0f, card.top + 178.0f, card.right - 10.0f, card.top + 196.0f},
+                       14.0f, s.theme.fgPrimary, TextAlign::Left, true);
+            r.drawText(subtitle, {card.left + 10.0f, card.top + 196.0f, card.right - 10.0f, card.bottom - 2.0f},
+                       12.0f, s.theme.fgSecondary);
+        }
+        if (compact && playlistEntries.empty()) {
+            r.drawText(L"No playlists match this filter.", {content.left + 16.0f, content.top + 280.0f,
+                                                            content.right - 16.0f, content.top + 312.0f},
+                       13.0f, s.theme.fgSecondary);
+        }
+        if (!compact) {
+            const float ruleTop = libraryRulePlaylistsTop(content, collectionCount, scrollOffset);
+            r.drawText(L"Rule Playlists", {content.left, ruleTop, content.right - 190.0f, ruleTop + 28.0f},
+                       20.0f, s.theme.fgPrimary, TextAlign::Left, true);
+            r.drawText(L"Open Rule Builder →", {content.right - 190.0f, ruleTop + 2.0f, content.right,
+                                                ruleTop + 27.0f}, 11.0f, s.theme.fgSecondary, TextAlign::Right);
+            if (s.smartRuleLists.empty())
+                r.drawText(L"Create a rule playlist from your listening history.",
+                           {content.left, ruleTop + 31.0f, content.right, ruleTop + 58.0f},
+                           12.0f, s.theme.fgSecondary);
+            for (std::size_t i = 0; i < s.smartRuleLists.size(); ++i) {
+                const Rect row = libraryRulePlaylistRect(content, i, ruleTop);
+                const auto& rule = s.smartRuleLists[i];
+                r.fillRect(row, s.theme.bgRaised, 5.0f);
+                paintHoverFill(r, s, row, s.theme.bgElevated, 1.0f, 5.0f);
+                r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 5.0f);
+                r.drawText(ot::core::toWide(rule.name), {row.left + 12.0f, row.top + 8.0f,
+                                                          row.right - 12.0f, row.top + 30.0f},
+                           12.0f, s.theme.fgPrimary, TextAlign::Left, true);
+                r.drawText(L"SORT: " + upper(ot::core::toWide(rule.sortBy)),
+                           {row.left + 12.0f, row.top + 32.0f, row.right - 12.0f, row.bottom - 7.0f},
+                           8.5f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
+            }
+        }
+        r.popClip();
+        paintScrollBar(r, s, ScrollSurface::Library);
+        return;
+    }
     if (metrics.itemCount <= 0) {
-        const Rect empty{content.left, content.top + 274.0f, content.right, content.top + 400.0f};
-        r.fillRect(empty, s.theme.bgRaised, 12.0f);
-        r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
-        r.drawText(L"No listening history yet", {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f,
-                                                      empty.top + 52.0f}, 16.0f, s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(L"Play music or import a history file to see recent tracks here.",
+        const float emptyTop = content.top + libraryItemsTop(s.libraryTab);
+        const Rect empty{content.left, emptyTop, content.right, emptyTop + 126.0f};
+        paintSurfaceCard(r, s, empty, 12.0f);
+        const wchar_t* emptyTitle = s.libraryTab == LibraryTab::History ? L"No listening history yet" :
+                                    s.libraryTab == LibraryTab::Tracks ? L"No tracks to show yet" :
+                                    s.libraryTab == LibraryTab::Albums ? L"No albums to show yet" : L"No artists to show yet";
+        r.drawText(emptyTitle, {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f,
+                                empty.top + 52.0f}, 16.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(s.libraryTab == LibraryTab::History
+                       ? L"Play music or import a history file to see recent tracks here."
+                       : L"Play music or add local files to build your library.",
                    {empty.left + 20.0f, empty.top + 58.0f, empty.right - 20.0f, empty.top + 88.0f}, 13.0f,
                    s.theme.fgSecondary);
         return;
@@ -3645,11 +6566,10 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
                     const int itemIndex = gridRow * columns + column;
                     if (itemIndex >= static_cast<int>(order.size())) break;
                     const auto& item = s.libraryHistory[order[static_cast<std::size_t>(itemIndex)]];
-                    const Rect tile = libraryTrackRect(content, itemIndex, scrollOffset, s.libraryViewMode);
-                    r.fillRect(tile, s.theme.bgRaised, 10.0f);
+                    const Rect tile = libraryTrackRect(content, itemIndex, scrollOffset, s.libraryViewMode,
+                                                       libraryItemsTop(s.libraryTab));
                     const bool highlighted = item.track == s.libraryHighlightTrack;
-                    r.strokeRect(tile, highlighted ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
-                                 highlighted ? 1.5f : 1.0f, 10.0f);
+                    paintSurfaceCard(r, s, tile, 10.0f, true, highlighted);
                     const Rect art{tile.left + 14.0f, tile.top + 14.0f, tile.left + 66.0f, tile.top + 66.0f};
                     paintCoverArt(r, s, art, item.coverSource, 8.0f);
                     r.drawText(item.track, {tile.left + 78.0f, tile.top + 15.0f, tile.right - 14.0f, tile.top + 42.0f},
@@ -3663,11 +6583,10 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
         } else {
             for (int i = range.first; i < range.first + range.count; ++i) {
                 const auto& item = s.libraryHistory[order[static_cast<std::size_t>(i)]];
-                const Rect row = libraryTrackRect(content, i, scrollOffset, s.libraryViewMode);
-                r.fillRect(row, s.theme.bgRaised, 9.0f);
+                const Rect row = libraryTrackRect(content, i, scrollOffset, s.libraryViewMode,
+                                                   libraryItemsTop(s.libraryTab));
                 const bool highlighted = item.track == s.libraryHighlightTrack;
-                r.strokeRect(row, highlighted ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
-                             highlighted ? 1.5f : 1.0f, 9.0f);
+                paintRowSurface(r, s, row, 9.0f, highlighted, true);
                 const Rect art{row.left + 10.0f, row.top + 8.0f, row.left + 48.0f, row.top + 46.0f};
                 paintCoverArt(r, s, art, item.coverSource, 6.0f);
                 r.drawText(item.track, {row.left + 58.0f, row.top + 8.0f, row.right - 16.0f, row.top + 29.0f}, 13.0f,
@@ -3687,9 +6606,9 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
                     const int itemIndex = gridRow * columns + column;
                     if (itemIndex >= static_cast<int>(tracks.size())) break;
                     const auto& item = tracks[static_cast<std::size_t>(itemIndex)];
-                    const Rect tile = libraryTrackRect(content, itemIndex, scrollOffset, s.libraryViewMode);
-                    r.fillRect(tile, s.theme.bgRaised, 10.0f);
-                    r.strokeRect(tile, s.theme.hairlineSubtle, 1.0f, 10.0f);
+                    const Rect tile = libraryTrackRect(content, itemIndex, scrollOffset, s.libraryViewMode,
+                                                       libraryItemsTop(s.libraryTab));
+                    paintSurfaceCard(r, s, tile, 10.0f, true);
                     paintCoverArt(r, s, {tile.left + 14.0f, tile.top + 14.0f, tile.left + 66.0f, tile.top + 66.0f},
                                   item.coverSource, 8.0f);
                     r.drawText(item.title, {tile.left + 78.0f, tile.top + 15.0f, tile.right - 14.0f, tile.top + 42.0f},
@@ -3704,9 +6623,9 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
         } else {
             for (int i = range.first; i < range.first + range.count; ++i) {
                 const auto& item = tracks[static_cast<std::size_t>(i)];
-                const Rect row = libraryTrackRect(content, i, scrollOffset, s.libraryViewMode);
-                r.fillRect(row, s.theme.bgRaised, 9.0f);
-                r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 9.0f);
+                const Rect row = libraryTrackRect(content, i, scrollOffset, s.libraryViewMode,
+                                                   libraryItemsTop(s.libraryTab));
+                paintRowSurface(r, s, row, 9.0f, false, true);
                 paintCoverArt(r, s, {row.left + 10.0f, row.top + 8.0f, row.left + 48.0f, row.top + 46.0f},
                               item.coverSource, 6.0f);
                 r.drawText(item.title, {row.left + 58.0f, row.top + 8.0f, row.right - 130.0f, row.top + 29.0f}, 13.0f,
@@ -3730,9 +6649,9 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
                     const int itemIndex = gridRow * columns + column;
                     if (itemIndex >= static_cast<int>(groups.size())) break;
                     const auto& item = groups[static_cast<std::size_t>(itemIndex)];
-                    const Rect tile = libraryTrackRect(content, itemIndex, scrollOffset, s.libraryViewMode);
-                    r.fillRect(tile, s.theme.bgRaised, 10.0f);
-                    r.strokeRect(tile, s.theme.hairlineSubtle, 1.0f, 10.0f);
+                    const Rect tile = libraryTrackRect(content, itemIndex, scrollOffset, s.libraryViewMode,
+                                                       libraryItemsTop(s.libraryTab));
+                    paintSurfaceCard(r, s, tile, 10.0f, true);
                     paintCoverArt(r, s, {tile.left + 14.0f, tile.top + 14.0f, tile.left + 66.0f, tile.top + 66.0f},
                                   item.coverSource, 8.0f);
                     r.drawText(item.name, {tile.left + 78.0f, tile.top + 15.0f, tile.right - 14.0f, tile.top + 42.0f},
@@ -3747,9 +6666,9 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
         } else {
             for (int i = range.first; i < range.first + range.count; ++i) {
                 const auto& item = groups[static_cast<std::size_t>(i)];
-                const Rect row = libraryTrackRect(content, i, scrollOffset, s.libraryViewMode);
-                r.fillRect(row, s.theme.bgRaised, 9.0f);
-                r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 9.0f);
+                const Rect row = libraryTrackRect(content, i, scrollOffset, s.libraryViewMode,
+                                                   libraryItemsTop(s.libraryTab));
+                paintRowSurface(r, s, row, 9.0f, false, true);
                 paintCoverArt(r, s, {row.left + 10.0f, row.top + 8.0f, row.left + 48.0f, row.top + 46.0f},
                               item.coverSource, 6.0f);
                 r.drawText(item.name, {row.left + 58.0f, row.top + 8.0f, row.right - 110.0f, row.top + 29.0f}, 13.0f,
@@ -3766,6 +6685,374 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
     paintScrollBar(r, s, ScrollSurface::Library);
 }
 
+void paintLocalFiles(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"LOCAL FILES · INCREMENTAL INDEX · FOLDER TREE",
+               {content.left, content.top + 1.0f, content.right, content.top + 18.0f},
+               9.5f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
+    r.drawText(L"Local Files", {content.left, content.top + 20.0f, content.right - 300.0f, content.top + 66.0f},
+               39.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    const std::wstring summary = std::to_wstring(s.localFileTracks.size()) + L" tracks indexed  ·  " +
+                                 std::to_wstring(s.localFilesFolders.size()) + L" folders" +
+                                 (s.localFilesScanReused > 0 ? L"  ·  " + std::to_wstring(s.localFilesScanReused) +
+                                                                    L" reused" : L"");
+    r.drawText(summary, {content.left, content.top + 62.0f, content.right - 300.0f, content.top + 80.0f},
+               11.5f, s.theme.fgSecondary);
+
+    const auto button = [&](const Rect& bounds, std::wstring_view label, bool primary = false) {
+        r.fillRect(bounds, primary ? s.theme.accent : s.theme.bgRaised, 9.0f);
+        paintHoverFill(r, s, bounds, primary ? s.theme.accent.withAlpha(0.82f) : s.theme.bgElevated,
+                       0.9f, 9.0f);
+        r.strokeRect(bounds, primary ? s.theme.accent.withAlpha(0.8f) : s.theme.hairlineDefault, 1.0f, 9.0f);
+        paintButtonLabel(r, label, bounds, 11.0f, primary ? s.theme.onAccent : s.theme.fgSecondary, primary);
+    };
+    button(localFilesAddFolderRect(content), L"+  Add Music Folder", true);
+    button(localFilesRescanRect(content), s.localFilesLoading ? L"Scanning…" : L"Rescan");
+
+    constexpr std::array<std::pair<LocalFilesTab, const wchar_t*>, 4> tabs{{
+        {LocalFilesTab::Songs, L"Songs"}, {LocalFilesTab::Albums, L"Albums"},
+        {LocalFilesTab::Artists, L"Artists"}, {LocalFilesTab::Folders, L"Folders"},
+    }};
+    for (std::size_t i = 0; i < tabs.size(); ++i) {
+        const Rect tab = localFilesTabRect(content, i);
+        const bool active = s.localFilesTab == tabs[i].first;
+        paintHoverFill(r, s, {tab.left, tab.top + 4.0f, tab.right, tab.bottom - 2.0f}, s.theme.bgRaised, 1.0f, 4.0f);
+        r.drawText(tabs[i].second, {tab.left + 2.0f, tab.top + 8.0f, tab.right - 2.0f, tab.bottom - 7.0f},
+                   12.0f, active ? s.theme.fgPrimary : s.theme.fgTertiary, TextAlign::Center, active);
+        if (active) r.fillRect({tab.left + 5.0f, tab.bottom - 1.5f, tab.right - 5.0f, tab.bottom},
+                               s.theme.accent, 1.0f);
+    }
+    r.fillRect({content.left, content.top + 120.0f, content.right, content.top + 121.0f}, s.theme.hairlineSubtle);
+
+    const Rect filter = localFilesFilterRect(content);
+    r.fillRect(filter, s.theme.bgRaised, 9.0f);
+    r.strokeRect(filter, s.localFilesFilterFocused ? s.theme.accent.withAlpha(0.86f) : s.theme.hairlineSubtle,
+                 s.localFilesFilterFocused ? 1.5f : 1.0f, 9.0f);
+    const bool filterPlaceholder = s.localFilesFilter.empty() && !s.localFilesFilterFocused;
+    r.drawText(filterPlaceholder ? L"Filter songs, albums, artists…" : s.localFilesFilter,
+               {filter.left + 14.0f, filter.top + 9.0f, filter.right - 12.0f, filter.bottom - 6.0f}, 11.5f,
+               filterPlaceholder ? s.theme.fgTertiary : s.theme.fgPrimary);
+    std::wstring status = s.localFilesLoading ? L"Scanning folders…" :
+                          !s.localFilesStatus.empty() ? s.localFilesStatus :
+                          s.localFilesLoaded ? L"Index is up to date" : L"Add a music folder to build your index";
+    r.drawText(status, {filter.right + 14.0f, filter.top + 9.0f, content.right, filter.bottom - 6.0f},
+               10.5f, s.localFilesLoading ? s.theme.accent : s.theme.fgTertiary, TextAlign::Left, false, true);
+
+    r.drawText(L"WATCHED FOLDERS", {content.left, content.top + 184.0f, content.left + 152.0f, content.top + 200.0f},
+               8.8f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    constexpr std::size_t visibleRoots = 3;
+    for (std::size_t i = 0; i < s.localFilesFolders.size() && i < visibleRoots; ++i) {
+        const Rect chip = localFilesFolderChipRect(content, i);
+        paintControlSurface(r, s, chip, 7.0f, false, false, false);
+        r.drawText(s.localFilesFolders[i], {chip.left + 10.0f, chip.top + 8.0f, chip.right - 34.0f, chip.bottom - 6.0f},
+                   10.0f, s.theme.fgSecondary, TextAlign::Left, false, true);
+        r.drawText(L"×", {chip.right - 28.0f, chip.top + 5.0f, chip.right - 7.0f, chip.bottom - 3.0f},
+                   15.0f, s.theme.fgTertiary, TextAlign::Center);
+    }
+    if (s.localFilesFolders.size() > visibleRoots) {
+        const std::wstring more = L"+ " + std::to_wstring(s.localFilesFolders.size() - visibleRoots) + L" more";
+        r.drawText(more, {content.left + static_cast<float>(visibleRoots) * 234.0f,
+                          content.top + 191.0f, content.right, content.top + 210.0f},
+                   10.0f, s.theme.fgTertiary);
+    }
+    if (!s.localFilesMissingFolders.empty())
+        r.drawText(std::to_wstring(s.localFilesMissingFolders.size()) + L" folder(s) are offline; cached tracks are retained.",
+                   {content.left, content.top + 218.0f, content.right, content.top + 238.0f},
+                   10.0f, s.theme.accent);
+    else if (s.localFilesTab == LocalFilesTab::Folders) {
+        const std::wstring crumb = s.localFilesCurrentFolder.empty()
+            ? L"FOLDER TREE  ·  Choose a watched folder to browse"
+            : L"‹  All folders   /   " + std::filesystem::path(s.localFilesCurrentFolder).filename().wstring();
+        r.drawText(crumb, {content.left, content.top + 218.0f, content.right, content.top + 240.0f},
+                   10.5f, s.theme.fgSecondary, TextAlign::Left, true);
+    } else if (!s.localFilesSelectedGroup.empty()) {
+        const std::wstring label = L"‹  All " +
+            std::wstring(s.localFilesTab == LocalFilesTab::Albums ? L"albums" : L"artists") + L"   /   " +
+            s.localFilesSelectedGroup;
+        r.drawText(label, {content.left, content.top + 218.0f, content.left + 420.0f, content.top + 242.0f},
+                   10.5f, s.theme.accent, TextAlign::Left, true);
+    } else {
+        r.drawText(L"INCREMENTAL INDEX  ·  ADDED " + std::to_wstring(s.localFilesScanRead) +
+                       L"  ·  REUSED " + std::to_wstring(s.localFilesScanReused) +
+                       L"  ·  FAILED " + std::to_wstring(s.localFilesScanFailed),
+                   {content.left, content.top + 218.0f, content.right, content.top + 238.0f},
+                   8.8f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
+    }
+
+    const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::LocalFiles);
+    const float offset = s.scrolls[scrollIndex(ScrollSurface::LocalFiles)].offset;
+    const auto groups = (s.localFilesTab == LocalFilesTab::Albums || s.localFilesTab == LocalFilesTab::Artists) &&
+                        s.localFilesSelectedGroup.empty()
+        ? buildLocalFileGroups(s, s.localFilesTab == LocalFilesTab::Albums)
+        : std::vector<LocalFileGroupSummary>{};
+    const auto tracks = visibleLocalFileTrackIndices(s);
+    const auto folders = s.localFilesTab == LocalFilesTab::Folders ? localFileChildFolders(s)
+                                                                    : std::vector<std::wstring>{};
+    const bool groupPage = !groups.empty() ||
+        ((s.localFilesTab == LocalFilesTab::Albums || s.localFilesTab == LocalFilesTab::Artists) &&
+         s.localFilesSelectedGroup.empty());
+    if (metrics.itemCount <= 0) {
+        const Rect empty{content.left, content.top + 250.0f, content.right, content.top + 366.0f};
+        paintSurfaceCard(r, s, empty, 12.0f);
+        const std::wstring title = s.localFilesLoading ? L"Indexing your music folders…" :
+                                   s.localFilesFolders.empty() ? L"Add a music folder to get started" :
+                                   L"No local tracks match this view";
+        r.drawText(title, {empty.left + 20.0f, empty.top + 22.0f, empty.right - 20.0f, empty.top + 48.0f},
+                   15.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(s.localFilesFolders.empty()
+                       ? L"Choose a folder with MP3, FLAC, M4A, AAC, WAV, WMA, OGG, or Opus files."
+                       : L"Try another tab or clear the filter to see more of your collection.",
+                   {empty.left + 20.0f, empty.top + 54.0f, empty.right - 20.0f, empty.top + 86.0f},
+                   11.5f, s.theme.fgSecondary, TextAlign::Left, false, true);
+        paintScrollBar(r, s, ScrollSurface::LocalFiles);
+        return;
+    }
+
+    const VisibleRows range = visibleRows(s, ScrollSurface::LocalFiles);
+    r.pushClip(metrics.viewport);
+    if (groupPage) {
+        constexpr int columns = 3;
+        for (int gridRow = range.first; gridRow < range.first + range.count; ++gridRow) {
+            for (int column = 0; column < columns; ++column) {
+                const int index = gridRow * columns + column;
+                if (index >= static_cast<int>(groups.size())) break;
+                const auto& group = groups[static_cast<std::size_t>(index)];
+                const Rect card = localFilesCardRect(content, index, offset);
+                paintSurfaceCard(r, s, card, 10.0f, true);
+                const float artSide = (std::min)(86.0f, card.height() - 40.0f);
+                const Rect art{card.left + 13.0f, card.top + 13.0f, card.left + 13.0f + artSide,
+                               card.top + 13.0f + artSide};
+                paintCoverArt(r, s, art, group.coverSource, 8.0f, L"♫");
+                r.drawText(group.name, {art.right + 12.0f, card.top + 18.0f, card.right - 12.0f, card.top + 44.0f},
+                           12.0f, s.theme.fgPrimary, TextAlign::Left, true, true);
+                r.drawText(group.subtitle.empty() ? L"Local Files" : group.subtitle,
+                           {art.right + 12.0f, card.top + 46.0f, card.right - 12.0f, card.top + 69.0f},
+                           10.0f, s.theme.fgTertiary, TextAlign::Left, false, true);
+                r.drawText(std::to_wstring(group.trackCount) + L" tracks",
+                           {card.left + 13.0f, card.bottom - 26.0f, card.right - 12.0f, card.bottom - 8.0f},
+                           9.5f, s.theme.fgSecondary);
+            }
+        }
+    } else {
+        const int dirCount = static_cast<int>(folders.size());
+        for (int rowIndex = range.first; rowIndex < range.first + range.count; ++rowIndex) {
+            const Rect row = localFilesRowRect(content, rowIndex, offset);
+            if (s.localFilesTab == LocalFilesTab::Folders && rowIndex < dirCount) {
+                const auto& folder = folders[static_cast<std::size_t>(rowIndex)];
+                paintRowSurface(r, s, row, 8.0f, false, true);
+                r.drawText(L"▸", {row.left + 14.0f, row.top + 14.0f, row.left + 38.0f, row.bottom - 10.0f},
+                           14.0f, s.theme.accent, TextAlign::Center, true);
+                r.drawText(std::filesystem::path(folder).filename().wstring(),
+                           {row.left + 50.0f, row.top + 7.0f, row.right - 40.0f, row.top + 28.0f},
+                           12.0f, s.theme.fgPrimary, TextAlign::Left, true, true);
+                r.drawText(folder, {row.left + 50.0f, row.top + 30.0f, row.right - 40.0f, row.bottom - 6.0f},
+                           10.0f, s.theme.fgTertiary, TextAlign::Left, false, true);
+                r.drawText(L"›", {row.right - 34.0f, row.top + 13.0f, row.right - 12.0f, row.bottom - 8.0f},
+                           16.0f, s.theme.fgTertiary, TextAlign::Center);
+                continue;
+            }
+            const std::size_t trackIndex = static_cast<std::size_t>(rowIndex - dirCount);
+            if (trackIndex >= tracks.size()) continue;
+            const auto& track = s.localFileTracks[tracks[trackIndex]];
+            paintRowSurface(r, s, row, 8.0f, false, true);
+            paintCoverArt(r, s, {row.left + 8.0f, row.top + 7.0f, row.left + 47.0f, row.top + 46.0f},
+                          track.coverSource, 6.0f, L"♫");
+            r.drawText(track.title, {row.left + 58.0f, row.top + 7.0f, row.right - 132.0f, row.top + 27.0f},
+                       12.2f, s.theme.fgPrimary, TextAlign::Left, true, true);
+            r.drawText(track.artist + (track.album.empty() ? L"" : L"  ·  " + track.album),
+                       {row.left + 58.0f, row.top + 29.0f, row.right - 132.0f, row.bottom - 7.0f},
+                       10.3f, s.theme.fgTertiary, TextAlign::Left, false, true);
+            r.drawText(formatPlaybackTime(track.durationMs),
+                       {row.right - 112.0f, row.top + 16.0f, row.right - 12.0f, row.bottom - 13.0f},
+                       10.0f, s.theme.fgTertiary, TextAlign::Right);
+        }
+    }
+    r.popClip();
+    paintScrollBar(r, s, ScrollSurface::LocalFiles);
+}
+
+void paintListeningStats(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"LISTENING STATS · YEAR IN REVIEW · HEATMAP · IMPORTS",
+               {content.left, content.top + 1.0f, content.right, content.top + 18.0f},
+               9.5f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
+    r.drawText(L"Listening Stats", {content.left, content.top + 23.0f, content.right - 190.0f, content.top + 66.0f},
+               36.0f, s.theme.fgPrimary, TextAlign::Left, true);
+
+    constexpr std::array<std::wstring_view, 3> rangeLabels{L"Last 7 Days", L"Last 30 Days", L"All Time"};
+    for (std::size_t i = 0; i < rangeLabels.size(); ++i) {
+        const Rect button = listeningStatsRangeRect(content, i);
+        const bool active = static_cast<int>(i) == s.listeningStatsRange;
+        paintControlSurface(r, s, button, 8.0f, active, false, false);
+        paintButtonLabel(r, rangeLabels[i], button, 11.0f, active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
+    }
+
+    const Rect yearButton = listeningStatsYearReviewRect(content);
+    paintControlSurface(r, s, yearButton, 8.0f, true, false, false);
+    paintButtonLabel(r, L"Open Year Review →", yearButton, 11.0f, s.theme.fgPrimary, true);
+
+    const auto paintImportButton = [&](const Rect& bounds, std::wstring label, bool enabled = true) {
+        paintControlSurface(r, s, bounds, 8.0f, false, false, !enabled);
+        paintButtonLabel(r, label, bounds, 10.5f,
+                         enabled ? s.theme.fgSecondary : s.theme.fgDisabled, enabled);
+    };
+    paintImportButton(listeningStatsLastfmImportRect(content), L"Import Last.fm files");
+    paintImportButton(listeningStatsLastfmClearRect(content),
+                      L"Clear Last.fm · " + std::to_wstring(s.lastfmImportedCount), s.lastfmImportedCount > 0);
+    paintImportButton(listeningStatsListenBrainzImportRect(content), L"Import ListenBrainz files");
+    paintImportButton(listeningStatsListenBrainzClearRect(content),
+                      L"Clear ListenBrainz · " + std::to_wstring(s.listenBrainzImportedCount),
+                      s.listenBrainzImportedCount > 0);
+    if (!s.analyticsImportStatus.empty()) {
+        r.drawText(s.analyticsImportStatus,
+                   {content.left + 634.0f, content.top + 119.0f, content.right, content.top + 151.0f},
+                   10.0f, s.theme.fgTertiary, TextAlign::Left, false, true);
+    }
+
+    const int period = std::clamp(s.listeningStatsRange, 0, 2);
+    const ListeningStatsRangeState& stats = s.listeningStats[static_cast<std::size_t>(period)];
+    const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::Stats)].offset;
+    const Rect viewport = scrollMetrics(s, ScrollSurface::Stats).viewport;
+    r.pushClip(viewport);
+
+    const float kpiTop = content.top + 166.0f - scrollOffset;
+    const float gap = 12.0f;
+    const float kpiWidth = (content.width() - gap * 3.0f) / 4.0f;
+    std::wostringstream hours;
+    hours << std::fixed << std::setprecision(1) <<
+        (static_cast<double>(stats.totalPlayedMs) / 3'600'000.0) << L" hrs";
+    const std::array<std::pair<std::wstring_view, std::wstring>, 4> kpis{{
+        {L"LISTENING TIME", hours.str()},
+        {L"STREAMS", std::to_wstring(stats.streams)},
+        {L"DISTINCT SONGS", std::to_wstring(stats.distinctTracks)},
+        {L"DISTINCT ARTISTS", std::to_wstring(stats.distinctArtists)},
+    }};
+    for (std::size_t i = 0; i < kpis.size(); ++i) {
+        const float left = content.left + static_cast<float>(i) * (kpiWidth + gap);
+        const Rect card{left, kpiTop, left + kpiWidth, kpiTop + 82.0f};
+        paintSurfaceCard(r, s, card, 12.0f);
+        r.drawText(kpis[i].first, {card.left + 14.0f, card.top + 12.0f, card.right - 12.0f, card.top + 28.0f},
+                   9.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        r.drawText(kpis[i].second, {card.left + 14.0f, card.top + 34.0f, card.right - 12.0f, card.bottom - 8.0f},
+                   25.0f, s.theme.accent, TextAlign::Left, true, true, TextFont::Monospace);
+    }
+
+    const Rect heat{content.left, content.top + 262.0f - scrollOffset, content.right,
+                    content.top + 450.0f - scrollOffset};
+    paintSurfaceCard(r, s, heat, 12.0f);
+    r.drawText(L"Listening Hours Heatmap", {heat.left + 16.0f, heat.top + 13.0f, heat.right - 16.0f, heat.top + 35.0f},
+               14.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Local time · Monday to Sunday", {heat.left + 16.0f, heat.top + 34.0f,
+                                                   heat.right - 16.0f, heat.top + 49.0f},
+               9.5f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
+
+    const int64_t maxCell = *std::max_element(stats.heatmapMs.begin(), stats.heatmapMs.end());
+    constexpr std::array<const wchar_t*, 7> dayLabels{L"MON", L"TUE", L"WED", L"THU", L"FRI", L"SAT", L"SUN"};
+    constexpr float cellSize = 14.0f;
+    constexpr float cellGap = 3.0f;
+    const float gridLeft = heat.left + 52.0f;
+    const float gridTop = heat.top + 69.0f;
+    for (const auto [hour, label] : std::array<std::pair<int, const wchar_t*>, 5>{{
+             {0, L"00"}, {6, L"06"}, {12, L"12"}, {18, L"18"}, {23, L"23"}}}) {
+        const float x = gridLeft + static_cast<float>(hour) * (cellSize + cellGap);
+        r.drawText(label, {x, heat.top + 52.0f, x + 24.0f, heat.top + 66.0f},
+                   8.0f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
+    }
+    for (std::size_t day = 0; day < dayLabels.size(); ++day) {
+        const float y = gridTop + static_cast<float>(day) * (cellSize + cellGap);
+        r.drawText(dayLabels[day], {heat.left + 14.0f, y, heat.left + 44.0f, y + cellSize},
+                   8.0f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
+        for (int hour = 0; hour < 24; ++hour) {
+            const int64_t value = stats.heatmapMs[day * 24 + static_cast<std::size_t>(hour)];
+            const float strength = maxCell > 0 ? std::sqrt(static_cast<float>(value) / static_cast<float>(maxCell)) : 0.0f;
+            const Color color = value > 0 ? s.theme.accent.withAlpha(0.12f + 0.78f * strength)
+                                          : s.theme.bgElevated;
+            const float x = gridLeft + static_cast<float>(hour) * (cellSize + cellGap);
+            r.fillRect({x, y, x + cellSize, y + cellSize}, color, 3.0f);
+        }
+    }
+
+    const float rankingTop = content.top + 464.0f - scrollOffset;
+    const float rankingWidth = (content.width() - gap * 2.0f) / 3.0f;
+    const auto paintRanking = [&](const Rect& panel, std::wstring_view title,
+                                  const std::vector<ListeningStatsRowState>& rows) {
+        paintSurfaceCard(r, s, panel, 12.0f);
+        r.drawText(title, {panel.left + 15.0f, panel.top + 13.0f, panel.right - 15.0f, panel.top + 37.0f},
+                   14.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        if (rows.empty()) {
+            r.drawText(L"No plays in this period.", {panel.left + 15.0f, panel.top + 48.0f,
+                                                       panel.right - 15.0f, panel.top + 72.0f},
+                       11.0f, s.theme.fgTertiary);
+            return;
+        }
+        for (std::size_t i = 0; i < rows.size() && i < 5; ++i) {
+            const float rowTop = panel.top + 44.0f + static_cast<float>(i) * 34.0f;
+            r.drawText(std::to_wstring(i + 1), {panel.left + 14.0f, rowTop + 1.0f,
+                                                panel.left + 36.0f, rowTop + 19.0f},
+                       9.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+            r.drawText(rows[i].title, {panel.left + 40.0f, rowTop, panel.right - 12.0f, rowTop + 18.0f},
+                       11.0f, s.theme.fgPrimary, TextAlign::Left, true, true);
+            r.drawText(rows[i].detail, {panel.left + 40.0f, rowTop + 17.0f, panel.right - 12.0f, rowTop + 31.0f},
+                       9.0f, s.theme.fgTertiary, TextAlign::Left, false, true);
+        }
+    };
+    paintRanking({content.left, rankingTop, content.left + rankingWidth, rankingTop + 222.0f},
+                 L"Top Artists", stats.topArtists);
+    paintRanking({content.left + rankingWidth + gap, rankingTop, content.left + rankingWidth * 2.0f + gap,
+                  rankingTop + 222.0f}, L"Top Songs", stats.topTracks);
+    paintRanking({content.left + (rankingWidth + gap) * 2.0f, rankingTop, content.right,
+                  rankingTop + 222.0f}, L"Top Albums", stats.topAlbums);
+
+    r.popClip();
+    paintScrollBar(r, s, ScrollSurface::Stats);
+}
+
+void paintNewReleases(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    r.drawText(L"NEW RELEASES \u00B7 SPOTIFY & OPEN CATALOG",
+               {content.left, content.top + 1.0f, content.right, content.top + 18.0f},
+               9.5f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
+    r.drawText(L"New Releases", {content.left, content.top + 20.0f, content.right, content.top + 68.0f},
+               40.0f, s.theme.fgPrimary, TextAlign::Left, true);
+
+    const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::NewReleases)].offset;
+    const Rect viewport = scrollMetrics(s, ScrollSurface::NewReleases).viewport;
+    r.pushClip(viewport);
+    if (s.newReleases.empty()) {
+        const std::wstring message = s.newReleasesLoading
+            ? L"Finding new releases…"
+            : !s.newReleasesStatus.empty() ? s.newReleasesStatus
+                                           : L"No new releases are available right now.";
+        r.drawText(message, {content.left + 10.0f, content.top + 146.0f,
+                             content.right - 10.0f, content.top + 184.0f},
+                   14.0f, s.newReleasesLoading ? s.theme.fgTertiary : s.theme.fgSecondary,
+                   TextAlign::Left, false, true);
+    } else {
+        const int columns = newReleaseColumnCount(content);
+        const VisibleRows rows = visibleRows(s, ScrollSurface::NewReleases);
+        const std::size_t end = (std::min)(static_cast<std::size_t>(rows.first + rows.count),
+            (s.newReleases.size() + static_cast<std::size_t>(columns) - 1) / static_cast<std::size_t>(columns));
+        for (std::size_t row = static_cast<std::size_t>(rows.first); row < end; ++row) {
+            for (int column = 0; column < columns; ++column) {
+                const std::size_t index = row * static_cast<std::size_t>(columns) + static_cast<std::size_t>(column);
+                if (index >= s.newReleases.size()) break;
+                const Rect card = newReleaseCardRect(content, index, scrollOffset);
+                paintSurfaceCard(r, s, card, 12.0f, true);
+                const Rect art = newReleaseArtRect(content, index, scrollOffset);
+                r.fillElevationShadow(art, 8.0f, s.theme.surfaceShadow.withAlpha(0.18f), 5.0f, 2.0f);
+                r.fillRect(art, s.theme.bgOverlay, 8.0f);
+                paintCoverArt(r, s, art, s.newReleases[index].coverSource, 8.0f, L"\u266B",
+                              coverFlightOriginOpacity(s, Route::Album, art));
+                r.drawText(s.newReleases[index].title,
+                           {card.left + 12.0f, art.bottom + 10.0f, card.right - 12.0f, art.bottom + 30.0f},
+                           13.0f, s.theme.fgPrimary, TextAlign::Left, true, false);
+                r.drawText(s.newReleases[index].subtitle,
+                           {card.left + 12.0f, art.bottom + 32.0f, card.right - 12.0f, card.bottom - 10.0f},
+                           10.5f, s.theme.fgSecondary, TextAlign::Left, false, true);
+            }
+        }
+    }
+    r.popClip();
+    paintScrollBar(r, s, ScrollSurface::NewReleases);
+}
+
 void paintYearReview(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Your Year in Music", {content.left, content.top + 20.0f, content.right, content.top + 58.0f},
                28.0f, s.theme.fgPrimary, TextAlign::Left, true);
@@ -3775,8 +7062,7 @@ void paintYearReview(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                s.theme.fgSecondary);
 
     const Rect card{content.left, content.top + 106.0f, content.right, content.bottom - 82.0f};
-    r.fillRect(card, s.theme.bgRaised, 18.0f);
-    r.strokeRect(card, s.theme.hairlineSubtle, 1.0f, 18.0f);
+    paintSurfaceCard(r, s, card, 18.0f);
     if (s.yearReviewSlides.empty()) {
         r.drawText(L"No listening history for a Year Review yet.",
                    {card.left + 32.0f, card.top + 78.0f, card.right - 32.0f, card.top + 118.0f},
@@ -3793,26 +7079,33 @@ void paintYearReview(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
         const float fade = (s.reduceMotion || s.yearReviewSlideStartedAtMs == 0)
                                ? 1.0f
                                : std::clamp(static_cast<float>(elapsed) / 300.0f, 0.0f, 1.0f);
-        const float inset = 36.0f;
-        const Rect cover{card.left + inset, card.top + inset, card.left + 232.0f, card.bottom - inset};
+        const float inset = card.width() < 700.0f ? 22.0f : 36.0f;
+        const bool compactYear = card.height() < 340.0f;
+        const float coverRight = card.width() < 700.0f ? card.left + 178.0f : card.left + 232.0f;
+        const Rect cover{card.left + inset, card.top + inset, coverRight, card.bottom - inset};
         r.fillRect(cover, s.theme.accent.withAlpha(0.22f), 14.0f);
         r.strokeRect(cover, s.theme.accent.withAlpha(0.48f), 1.0f, 14.0f);
-        r.drawText(L"OT", {cover.left + 8.0f, cover.top + 20.0f, cover.right - 8.0f, cover.top + 82.0f},
-                   50.0f, s.theme.accent.withAlpha(fade), TextAlign::Center, true, false,
+        r.drawText(L"OT", {cover.left + 8.0f, cover.top + (compactYear ? 14.0f : 20.0f), cover.right - 8.0f, cover.top + 82.0f},
+                   compactYear ? 40.0f : 50.0f, s.theme.accent.withAlpha(fade), TextAlign::Center, true, false,
                    ot::gfx::TextFont::Monospace);
         r.drawText(std::to_wstring(index + 1) + L" / " + std::to_wstring(s.yearReviewSlides.size()),
-                   {cover.left + 8.0f, cover.bottom - 48.0f, cover.right - 8.0f, cover.bottom - 20.0f},
+                   {cover.left + 8.0f, cover.bottom - 40.0f, cover.right - 8.0f, cover.bottom - 14.0f},
                    11.0f, s.theme.fgSecondary, TextAlign::Center, true, false,
                    ot::gfx::TextFont::Monospace);
-        const float textLeft = cover.right + 48.0f;
+        const float textLeft = cover.right + (card.width() < 700.0f ? 28.0f : 48.0f);
         const float textRight = card.right - inset;
-        r.drawText(slide.eyebrow, {textLeft, card.top + 72.0f, textRight, card.top + 98.0f},
+        const float eyebrowTop = card.top + (compactYear ? 26.0f : 72.0f);
+        const float headlineTop = card.top + (compactYear ? 52.0f : 112.0f);
+        const float headlineBottom = card.top + (compactYear ? 140.0f : 236.0f);
+        const float detailTop = card.top + (compactYear ? 146.0f : 246.0f);
+        r.drawText(slide.eyebrow, {textLeft, eyebrowTop, textRight, eyebrowTop + 24.0f},
                    12.0f, s.theme.accent.withAlpha(fade), TextAlign::Left, true, false,
                    ot::gfx::TextFont::Monospace);
-        r.drawText(slide.headline, {textLeft, card.top + 112.0f, textRight, card.top + 236.0f},
-                   36.0f, s.theme.fgPrimary.withAlpha(fade), TextAlign::Left, true);
-        r.drawText(slide.detail, {textLeft, card.top + 246.0f, textRight, card.top + 312.0f},
-                   16.0f, s.theme.fgSecondary.withAlpha(fade));
+        r.drawText(slide.headline, {textLeft, headlineTop, textRight, headlineBottom},
+                   compactYear ? 26.0f : 36.0f, s.theme.fgPrimary.withAlpha(fade), TextAlign::Left, true);
+        r.drawText(slide.detail, {textLeft, detailTop, textRight, card.bottom - 40.0f},
+                   compactYear ? 13.5f : 16.0f, s.theme.fgSecondary.withAlpha(fade),
+                   TextAlign::Left, false, true);
         const float dotGap = 14.0f;
         const float dotStart = (card.left + card.right - static_cast<float>(s.yearReviewSlides.size() - 1) * dotGap) * 0.5f;
         for (std::size_t i = 0; i < s.yearReviewSlides.size(); ++i) {
@@ -3823,9 +7116,8 @@ void paintYearReview(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     }
 
     const auto paintButton = [&](const Rect& bounds, std::wstring_view text, bool primary = false) {
-        r.fillRect(bounds, primary ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
-        r.strokeRect(bounds, primary ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
-        paintButtonLabel(r, text, bounds, 11.0f, primary ? s.theme.fgPrimary : s.theme.fgSecondary, primary);
+        paintControlSurface(r, s, bounds, 8.0f, false, primary, false);
+        paintButtonLabel(r, text, bounds, 11.0f, primary ? s.theme.onAccent : s.theme.fgSecondary, primary);
     };
     paintButton(yearReviewBackRect(content), L"Back to Library");
     paintButton(yearReviewPreviousRect(content), L"Previous");
@@ -3837,6 +7129,119 @@ void paintYearReview(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                    {content.left + 168.0f, content.bottom - 44.0f, content.right - 410.0f, content.bottom - 18.0f},
                    10.5f, s.theme.fgTertiary);
     }
+}
+
+void paintAlbumPage(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    const Rect back = albumBackRect(content);
+    paintControlSurface(r, s, back, 8.0f, false, false, false);
+    paintButtonLabel(r, L"Back", back, 12.0f, s.theme.fgSecondary, true);
+
+    const Rect queue = albumQueueRect(content, s.albumIsPlaylist);
+    paintControlSurface(r, s, queue, 8.0f, !s.albumTracks.empty(), false, s.albumTracks.empty());
+    paintButtonLabel(r, s.albumIsPlaylist ? L"Add playlist to queue" : L"Add album to queue", queue, 11.0f,
+                     s.albumTracks.empty() ? s.theme.fgTertiary : s.theme.fgPrimary,
+                     !s.albumTracks.empty());
+    if (s.albumIsPlaylist) {
+        const Rect openSpotify = albumSpotifyOpenRect(content);
+        paintControlSurface(r, s, openSpotify, 8.0f, false, false, false);
+        paintButtonLabel(r, L"Open in Spotify", openSpotify, 10.5f, s.theme.fgSecondary, true);
+    }
+
+    const Rect hero{content.left, content.top + 68.0f, content.right, content.top + 284.0f};
+    r.fillVerticalGradient(hero, s.theme.headerWash, s.theme.bgRaised, 14.0f);
+    if (!s.albumCover.empty()) r.drawCachedCover(s.albumCover, hero, 0.16f, 14.0f);
+    r.fillRect(hero, s.theme.bgRaised.withAlpha(0.76f), 14.0f);
+    r.fillRect({hero.left + 12.0f, hero.top, hero.right - 12.0f, hero.top + 1.0f}, s.theme.surfaceTopHighlight);
+    const Rect cover = albumCoverRect(content);
+    const float coverOpacity = coverFlightTargetOpacity(s, Route::Album);
+    r.fillElevationShadow(cover, 10.0f, s.theme.surfaceShadow, 8.0f, 3.0f);
+    paintCoverArt(r, s, cover, s.albumCover, 10.0f, L"\u266B", coverOpacity);
+    r.drawText(s.albumIsPlaylist ? L"SPOTIFY PLAYLIST" : L"ALBUM",
+               {hero.left + 218.0f, hero.top + 22.0f, hero.right - 22.0f, hero.top + 42.0f},
+               10.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    r.drawText(s.albumName.empty() ? (s.albumIsPlaylist ? L"Spotify Playlist" : L"Album") : s.albumName,
+               {hero.left + 216.0f, hero.top + 47.0f, hero.right - 24.0f, hero.top + 99.0f},
+               31.0f, s.theme.fgPrimary, TextAlign::Left, true, true);
+    r.drawText(s.albumArtist,
+               {hero.left + 218.0f, hero.top + 107.0f, hero.right - 24.0f, hero.top + 131.0f},
+               14.0f, s.theme.fgSecondary, TextAlign::Left, true, true);
+    std::wstring facts;
+    if (!s.albumDate.empty()) facts = s.albumDate;
+    if (!s.albumLabel.empty()) {
+        if (!facts.empty()) facts += L"  ·  ";
+        facts += s.albumLabel;
+    }
+    if (!s.albumTracks.empty()) {
+        if (!facts.empty()) facts += L"  ·  ";
+        facts += std::to_wstring(s.albumTracks.size()) + L" tracks";
+    }
+    r.drawText(facts, {hero.left + 218.0f, hero.top + 137.0f, hero.right - 24.0f, hero.top + 159.0f},
+               11.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
+    r.drawText(s.albumIsPlaylist ? L"Choose a track to add it to your queue."
+                                 : L"Downloaded audio plays locally; cloud tracks are added to the queue.",
+               {hero.left + 218.0f, hero.top + 170.0f, hero.right - 24.0f, hero.top + 195.0f},
+               10.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
+
+    if (s.albumLoading) {
+        if (!s.albumStatus.empty())
+            r.drawText(s.albumStatus, {content.left + 2.0f, content.top + 290.0f,
+                                       content.right - 12.0f, content.top + 308.0f},
+                       10.5f, s.theme.fgTertiary);
+        const float offset = s.scrolls[scrollIndex(ScrollSurface::Album)].offset;
+        const int skeletonRows = s.albumIsPlaylist ? 8 : 5;
+        for (int i = 0; i < skeletonRows; ++i) {
+            const Rect row = albumTrackRowRect(content, i, offset);
+            r.fillRect(row, s.theme.bgRaised, 8.0f);
+            r.fillRect({row.left + 14.0f, row.top + 19.0f, row.left + 36.0f, row.top + 31.0f},
+                       s.theme.skeletonBase, 4.0f);
+            r.fillRect({row.left + 52.0f, row.top + 13.0f, row.left + 300.0f, row.top + 25.0f},
+                       s.theme.skeletonBase, 4.0f);
+            r.fillRect({row.left + 52.0f, row.top + 31.0f, row.left + 220.0f, row.top + 39.0f},
+                       s.theme.skeletonBase, 4.0f);
+        }
+        return;
+    }
+    if (!s.albumStatus.empty())
+        r.drawText(s.albumStatus, {content.left + 2.0f, content.top + 290.0f,
+                                   content.right - 12.0f, content.top + 308.0f},
+                   10.5f, s.theme.fgTertiary);
+    if (s.albumTracks.empty()) {
+        const Rect empty{content.left, content.top + 310.0f, content.right, content.top + 390.0f};
+        paintSurfaceCard(r, s, empty, 10.0f);
+        r.drawText(s.albumStatus.empty() ? L"No playable tracks listed" : s.albumStatus,
+                   {empty.left + 20.0f, empty.top + 23.0f, empty.right - 20.0f, empty.top + 51.0f},
+                   14.0f, s.theme.fgSecondary, TextAlign::Center, true, true);
+        return;
+    }
+
+    const auto range = visibleRows(s, ScrollSurface::Album);
+    const auto& scroll = s.scrolls[scrollIndex(ScrollSurface::Album)];
+    const auto metrics = scrollMetrics(s, ScrollSurface::Album);
+    r.pushClip(metrics.viewport);
+    for (int i = range.first; i < range.first + range.count; ++i) {
+        const auto& track = s.albumTracks[static_cast<std::size_t>(i)];
+        const Rect row = albumTrackRowRect(content, i, scroll.offset);
+        paintRowSurface(r, s, row, 8.0f, false, true);
+        const std::wstring number = track.trackNumber > 0 ? std::to_wstring(track.trackNumber)
+                                                           : std::to_wstring(i + 1);
+        r.drawText(number, {row.left + 8.0f, row.top + 14.0f, row.left + 40.0f, row.bottom - 8.0f},
+                   11.0f, s.theme.fgTertiary, TextAlign::Center);
+        r.drawText(track.title.empty() ? L"Untitled track" : track.title,
+                   {row.left + 46.0f, row.top + 7.0f, row.right - 160.0f, row.top + 29.0f},
+                   12.5f, s.theme.fgPrimary, TextAlign::Left, true, true);
+        r.drawText(track.artist,
+                   {row.left + 46.0f, row.top + 29.0f, row.right - 160.0f, row.bottom - 5.0f},
+                   10.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
+        r.drawText(track.localPath.empty() ? L"Queue" : L"Play",
+                   {row.right - 126.0f, row.top + 15.0f, row.right - 72.0f, row.bottom - 13.0f},
+                   10.0f, track.localPath.empty() ? s.theme.fgTertiary : s.theme.accent,
+                   TextAlign::Center, true);
+        r.drawText(formatPlaybackTime(track.durationMs),
+                   {row.right - 68.0f, row.top + 14.0f, row.right - 12.0f, row.bottom - 8.0f},
+                   10.0f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+    }
+    r.popClip();
+    paintScrollBar(r, s, ScrollSurface::Album);
 }
 
 void paintArtistPage(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -3894,28 +7299,38 @@ void paintArtistPage(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                {releases.left + 16.0f, releases.top + 48.0f, releases.right - 16.0f, releases.top + 122.0f},
                11.0f, s.theme.fgSecondary, TextAlign::Left, false, true);
     float releaseY = releases.top + 132.0f;
-    const auto paintReleases = [&](const std::vector<ArtistReleaseUiState>& list, std::wstring_view label) {
+    const auto paintReleases = [&](const std::vector<ArtistReleaseUiState>& list, std::wstring_view label,
+                                   bool singles) {
         if (list.empty()) return;
         r.drawText(label, {releases.left + 16.0f, releaseY, releases.right - 16.0f, releaseY + 20.0f},
                    10.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
         releaseY += 22.0f;
         for (std::size_t i = 0; i < list.size() && i < 3; ++i) {
             const std::wstring text = list[i].title + (list[i].year.empty() ? L"" : L"  •  " + list[i].year);
-            r.drawText(text, {releases.left + 16.0f, releaseY, releases.right - 16.0f, releaseY + 20.0f},
-                       10.5f, s.theme.fgPrimary, TextAlign::Left, true);
+            const Rect row = artistReleaseRect(content, i, singles, s.artistAlbums.size());
+            if (!list[i].id.empty()) {
+                r.fillRect(row, s.theme.bgElevated.withAlpha(0.72f), 5.0f);
+                const Rect cover = artistReleaseCoverRect(row);
+                paintCoverArt(r, s, cover, list[i].cover, 3.0f, L"\u266B",
+                              coverFlightOriginOpacity(s, Route::Album, cover));
+                r.drawText(text + L"  ›", {cover.right + 6.0f, row.top + 2.0f, row.right - 5.0f, row.bottom - 2.0f},
+                           10.0f, s.theme.fgPrimary, TextAlign::Left, true, true);
+            } else {
+                r.drawText(text, {row.left, row.top + 2.0f, row.right, row.bottom - 2.0f},
+                           10.0f, s.theme.fgPrimary, TextAlign::Left, true, true);
+            }
             releaseY += 22.0f;
         }
     };
-    paintReleases(s.artistAlbums, L"ALBUMS");
-    paintReleases(s.artistSingles, L"SINGLES & EPS");
+    paintReleases(s.artistAlbums, L"ALBUMS", false);
+    paintReleases(s.artistSingles, L"SINGLES & EPS", true);
     if (!s.artistSimilar.empty()) {
         r.drawText(L"SIMILAR ARTISTS", {releases.left + 16.0f, releases.bottom - 51.0f,
                                         releases.right - 16.0f, releases.bottom - 33.0f},
                    9.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
         for (std::size_t i = 0; i < s.artistSimilar.size() && i < 4; ++i) {
             const Rect item = artistSimilarRect(content, i);
-            r.fillRect(item, s.theme.bgElevated, 6.0f);
-            r.strokeRect(item, s.theme.hairlineDefault, 1.0f, 6.0f);
+            paintControlSurface(r, s, item, 6.0f, false, false, false);
             r.drawText(s.artistSimilar[i], {item.left + 3.0f, item.top + 5.0f, item.right - 3.0f,
                                             item.bottom - 3.0f},
                        8.5f, s.theme.accent, TextAlign::Center, true);
@@ -3977,8 +7392,9 @@ void paintProfilePage(ot::gfx::Renderer& r, const ShellState& s, const Rect& con
         const auto& item = s.profilePlaylists[i];
         const Rect row = profilePlaylistRect(content, i);
         r.fillRect(row, s.theme.bgRaised, 9.0f);
-        paintCoverArt(r, s, {row.left + 8.0f, row.top + 7.0f, row.left + 49.0f, row.bottom - 7.0f},
-                      item.cover, 6.0f);
+        const Rect cover = profilePlaylistCoverRect(row);
+        paintCoverArt(r, s, cover, item.cover, 6.0f,
+                      L"\u266B", coverFlightOriginOpacity(s, Route::Album, cover));
         r.drawText(item.title, {row.left + 62.0f, row.top + 8.0f, row.right - 220.0f, row.top + 29.0f},
                    12.0f, s.theme.fgPrimary, TextAlign::Left, true);
         r.drawText(item.owner + L"  \u2022  " + std::to_wstring(item.trackCount) + L" tracks",
@@ -3993,8 +7409,7 @@ void paintProfilePage(ot::gfx::Renderer& r, const ShellState& s, const Rect& con
 }
 
 void paintTrackInfo(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
-    r.fillRect(trackInfoBackRect(content), s.theme.bgRaised, 8.0f);
-    r.strokeRect(trackInfoBackRect(content), s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, trackInfoBackRect(content), 8.0f, false, false, false);
     paintButtonLabel(r, L"Back", trackInfoBackRect(content), 11.5f, s.theme.fgSecondary, true);
     r.drawText(L"Credits & facts", {content.left, content.top + 64.0f, content.right, content.top + 102.0f},
                28.0f, s.theme.fgPrimary, TextAlign::Left, true);
@@ -4012,8 +7427,8 @@ void paintTrackInfo(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
     const float mid = content.left + (content.width() - gap) * 0.52f;
     const Rect left{content.left, content.top + 142.0f, mid, content.bottom - 18.0f};
     const Rect right{mid + gap, content.top + 142.0f, content.right, content.bottom - 18.0f};
-    r.fillRect(left, s.theme.bgRaised, 12.0f);
-    r.fillRect(right, s.theme.bgRaised, 12.0f);
+    paintSurfaceCard(r, s, left, 12.0f);
+    paintSurfaceCard(r, s, right, 12.0f);
     r.drawText(L"RECORDING CREDITS", {left.left + 16.0f, left.top + 14.0f, left.right - 16.0f, left.top + 34.0f},
                10.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
     r.drawText(s.trackInfoProvider.empty() ? L"MusicBrainz" : s.trackInfoProvider,
@@ -4059,8 +7474,7 @@ void paintTrackInfo(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
 
 void paintSmartLists(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     const auto button = [&](const Rect& rect, std::wstring_view label, bool active = false) {
-        r.fillRect(rect, active ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
-        r.strokeRect(rect, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintControlSurface(r, s, rect, 8.0f, active, false, false);
         paintButtonLabel(r, label, rect, 10.5f, active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
     };
     button(smartListsBackRect(content), L"Back to Library");
@@ -4068,15 +7482,14 @@ void paintSmartLists(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                content.right - 180.0f, content.top + 48.0f}, 22.0f, s.theme.fgPrimary, TextAlign::Left, true);
     button(smartListsStationMixRect(content), L"StationMix");
 
-    const Rect listPane{content.left, content.top + 66.0f, content.left + 282.0f, content.bottom - 14.0f};
-    const Rect editorPane{content.left + 298.0f, content.top + 66.0f, content.right, content.bottom - 14.0f};
-    r.fillRect(listPane, s.theme.bgRaised, 12.0f);
-    r.fillRect(editorPane, s.theme.bgRaised, 12.0f);
+    const float paneW = smartListPaneWidth(content) + 12.0f;
+    const Rect listPane{content.left, content.top + 66.0f, content.left + paneW, content.bottom - 14.0f};
+    const Rect editorPane{content.left + paneW + 16.0f, content.top + 66.0f, content.right, content.bottom - 14.0f};
+    paintSurfaceCard(r, s, listPane, 12.0f);
+    paintSurfaceCard(r, s, editorPane, 12.0f);
     button(smartListsCreateRect(content), L"+ Create smart list");
     const Rect name = smartListsNameRect(content);
-    r.fillRect(name, s.theme.bgSunken, 8.0f);
-    r.strokeRect(name, s.smartListNameFocused ? s.theme.accent : s.theme.hairlineDefault,
-                 s.smartListNameFocused ? 1.5f : 1.0f, 8.0f);
+    paintInputSurface(r, s, name, s.smartListNameFocused, 8.0f);
     r.drawText(s.smartListNameInput.empty() && !s.smartListNameFocused ? L"List name" : s.smartListNameInput,
                {name.left + 10.0f, name.top + 10.0f, name.right - 8.0f, name.bottom - 6.0f},
                11.0f, s.smartListNameInput.empty() && !s.smartListNameFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
@@ -4117,7 +7530,7 @@ void paintSmartLists(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                    {value.left + 10.0f, value.top + 9.0f, value.right - 8.0f, value.bottom - 6.0f},
                    10.5f, s.smartListValueInput.empty() && !s.smartListValueFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
         button(smartListsDeleteRect(content), L"Delete list");
-        float y = editorPane.top + 104.0f;
+        float y = editorPane.top + (content.width() < 900.0f ? 132.0f : 104.0f);
         for (std::size_t groupIndex = 0; groupIndex < list.groups.size() && groupIndex < 5; ++groupIndex) {
             const auto& group = list.groups[groupIndex];
             r.drawText(group.matchAny ? L"ANY OF THESE" : L"ALL OF THESE",
@@ -4160,59 +7573,447 @@ void paintSmartLists(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                    9.5f, s.theme.fgTertiary);
 }
 
+void paintRadio(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
+    const auto button = [&](const Rect& rect, std::wstring_view label, bool active = false) {
+        paintControlSurface(r, s, rect, 8.0f, active, false, false);
+        paintButtonLabel(r, label, rect, 10.5f, active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
+    };
+
+    r.drawText(L"Your Stations (StationMix · ListenBrainz)",
+               {content.left, content.top + 2.0f, content.right - 198.0f, content.top + 29.0f},
+               18.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect stationMixButton = radioStationMixButtonRect(content);
+    paintControlSurface(r, s, stationMixButton, 16.0f, false, true, false);
+    paintButtonLabel(r, L"+  Create Custom Station", stationMixButton, 10.0f, s.theme.onAccent, true);
+    if (s.savedStationMixes.empty()) {
+        const Rect stationMixEmpty{content.left, content.top + 42.0f, content.right, content.top + 100.0f};
+        paintSurfaceCard(r, s, stationMixEmpty, 10.0f);
+        r.drawText(L"Create a ListenBrainz station from an artist or up to five tags, then tune familiar tracks against deeper discoveries.",
+                   {stationMixEmpty.left + 18.0f, stationMixEmpty.top + 12.0f,
+                    stationMixEmpty.right - 18.0f, stationMixEmpty.bottom - 8.0f},
+                   11.0f, s.theme.fgSecondary);
+    } else {
+        const int columns = radioStationMixColumnCount(content);
+        const std::size_t pageCount = (s.savedStationMixes.size() + static_cast<std::size_t>(columns) - 1) /
+                                      static_cast<std::size_t>(columns);
+        const std::size_t page = std::min(static_cast<std::size_t>((std::max)(0, s.stationMixCarouselPage)),
+                                          pageCount - 1);
+        const std::size_t start = page * static_cast<std::size_t>(columns);
+        const std::size_t end = (std::min)(s.savedStationMixes.size(), start + static_cast<std::size_t>(columns));
+        for (std::size_t i = start; i < end; ++i) {
+            const std::size_t visibleIndex = i - start;
+            const auto& station = s.savedStationMixes[i];
+            const Rect card = radioStationMixCardRect(content, visibleIndex);
+            paintHoverFill(r, s, card, s.theme.accent, 0.055f, 9.0f);
+            r.fillRect(card, s.theme.bgRaised, 9.0f);
+            r.strokeRect(card, s.theme.hairlineSubtle, 1.0f, 9.0f);
+            const Rect art{card.left + 10.0f, card.top + 8.0f, card.left + 166.0f, card.top + 164.0f};
+            if (station.covers.size() >= 4) {
+                const float midX = (art.left + art.right) * 0.5f;
+                const float midY = (art.top + art.bottom) * 0.5f;
+                const std::array<Rect, 4> tiles{{
+                    {art.left, art.top, midX, midY}, {midX, art.top, art.right, midY},
+                    {art.left, midY, midX, art.bottom}, {midX, midY, art.right, art.bottom}
+                }};
+                for (std::size_t cover = 0; cover < tiles.size(); ++cover)
+                    r.drawCachedCover(station.covers[cover], tiles[cover], 1.0f, 2.0f);
+            } else if (station.covers.size() > 1) {
+                const float midX = (art.left + art.right) * 0.5f;
+                const std::array<Rect, 4> tiles{{
+                    {art.left, art.top, midX, art.bottom}, {midX, art.top, art.right, art.bottom},
+                    {art.left, art.top, midX, art.bottom}, {midX, art.top, art.right, art.bottom}
+                }};
+                for (std::size_t cover = 0; cover < station.covers.size() && cover < 4; ++cover)
+                    r.drawCachedCover(station.covers[cover], tiles[cover], 1.0f, 2.0f);
+            } else if (!station.covers.empty()) {
+                r.drawCachedCover(station.covers.front(), art, 1.0f, 5.0f);
+            } else {
+                const float midX = (art.left + art.right) * 0.5f;
+                const float midY = (art.top + art.bottom) * 0.5f;
+                const std::array<Rect, 4> tiles{{
+                    {art.left, art.top, midX - 1.0f, midY - 1.0f},
+                    {midX + 1.0f, art.top, art.right, midY - 1.0f},
+                    {art.left, midY + 1.0f, midX - 1.0f, art.bottom},
+                    {midX + 1.0f, midY + 1.0f, art.right, art.bottom}
+                }};
+                constexpr std::array<float, 4> alpha{{0.34f, 0.20f, 0.16f, 0.28f}};
+                for (std::size_t tile = 0; tile < tiles.size(); ++tile)
+                    r.fillRect(tiles[tile], s.theme.accent.withAlpha(alpha[tile]), 2.0f);
+            }
+            const Rect band{art.left, art.bottom - 38.0f, art.right, art.bottom};
+            r.fillRect(band, s.theme.bgBase.withAlpha(0.88f));
+            r.fillRect({band.left, band.top, band.right, band.top + 2.0f}, s.theme.accent);
+            r.drawText(L"STATION MIX", {band.left + 7.0f, band.top + 5.0f, band.right - 6.0f, band.top + 16.0f},
+                       7.0f, s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
+            r.drawText(station.name, {band.left + 7.0f, band.top + 17.0f, band.right - 6.0f, band.bottom - 4.0f},
+                       9.5f, s.theme.fgPrimary, TextAlign::Left, true);
+            const Rect edit = radioStationMixEditRect(card);
+            r.fillRect(edit, s.theme.bgBase.withAlpha(0.72f), 6.0f);
+            r.drawText(L"Edit", edit, 8.0f, s.theme.fgPrimary, TextAlign::Center, true);
+            r.drawText(L"▶ Queue  ·  " + std::to_wstring(station.discovery) + L"% discovery",
+                       {card.left + 10.0f, card.top + 169.0f, card.right - 10.0f, card.top + 185.0f},
+                       8.8f, s.theme.accent, TextAlign::Left, true);
+            std::wstring seeds;
+            for (const auto& seed : station.seeds) {
+                if (seed.name.empty()) continue;
+                if (!seeds.empty()) seeds += L" · ";
+                seeds += seed.name;
+                if (seeds.size() > 30) { seeds += L"…"; break; }
+            }
+            r.drawText(seeds.empty() ? L"Choose a seed to edit" : seeds,
+                       {card.left + 10.0f, card.top + 185.0f, card.right - 10.0f, card.bottom - 7.0f},
+                       8.5f, s.theme.fgTertiary);
+        }
+        if (pageCount > 1) {
+            r.drawText(std::to_wstring(start + 1) + L"–" + std::to_wstring(end) + L" of " +
+                       std::to_wstring(s.savedStationMixes.size()),
+                       {content.right - 120.0f, content.top + 256.0f, content.right - 64.0f, content.top + 274.0f},
+                       8.0f, s.theme.fgTertiary, TextAlign::Right);
+            paintButtonLabel(r, L"‹", radioStationMixPreviousRect(content), 13.0f,
+                             page > 0 ? s.theme.fgSecondary : s.theme.fgTertiary, page > 0);
+            paintButtonLabel(r, L"›", radioStationMixNextRect(content), 13.0f,
+                             page + 1 < pageCount ? s.theme.fgSecondary : s.theme.fgTertiary, page + 1 < pageCount);
+        }
+    }
+
+    const float sectionTop = content.top + radioStationMixSectionHeight(s);
+    const Rect custom = radioCustomButtonRect(s, content);
+    r.drawText(L"LIVE AUDIO", {content.left, sectionTop + 5.0f, content.left + 130.0f, sectionTop + 20.0f},
+               9.0f, s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
+    if (!s.radioSearchStatus.empty()) {
+        r.drawText(s.radioSearchStatus, {content.left + 110.0f, sectionTop + 4.0f, content.right, sectionTop + 21.0f},
+                   9.5f, s.theme.fgTertiary, TextAlign::Right, false, false);
+    }
+    r.drawText(L"Radio", {content.left, sectionTop + 22.0f, custom.left - 12.0f, sectionTop + 60.0f},
+               29.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Discover stations from around the world or add a stream you already know.",
+               {content.left, sectionTop + 60.0f, content.right, sectionTop + 86.0f},
+               11.5f, s.theme.fgSecondary);
+    button(custom, L"+  Custom Stream URL");
+
+    const Rect search = radioSearchRect(s, content);
+    r.fillRect(search, s.theme.bgRaised, 9.0f);
+    r.strokeRect(search, s.radioSearchFocused ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 9.0f);
+    paintIcon(r, ShellIcon::Search, {search.left + 10.0f, search.top + 6.0f, search.left + 34.0f, search.bottom - 6.0f},
+              s.theme.fgTertiary, 1.4f, 15.0f);
+    r.drawText(s.radioSearchQuery.empty() && !s.radioSearchFocused ? L"Search stations by name"
+                                                                  : s.radioSearchQuery,
+               {search.left + 42.0f, search.top + 9.0f, search.right - 10.0f, search.bottom - 6.0f},
+               11.0f, s.radioSearchQuery.empty() && !s.radioSearchFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
+    button(radioSearchButtonRect(s, content), s.radioLoading ? L"Searching…" : L"Search", true);
+
+    const Rect country = radioCountryRect(s, content);
+    std::wstring countryLabel = L"All Countries";
+    for (const auto& option : kRadioCountries) {
+        if (option.first == s.radioCountryCode) {
+            countryLabel = option.second;
+            break;
+        }
+    }
+    const bool countryActive = !s.radioCountryCode.empty();
+    r.fillRect(country, countryActive ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
+    paintHoverFill(r, s, country, s.theme.bgElevated, 0.85f, 8.0f);
+    r.strokeRect(country, countryActive ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+    r.drawText(countryLabel, {country.left + 12.0f, country.top + 10.0f, country.right - 26.0f, country.bottom - 6.0f},
+               10.5f, countryActive ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, countryActive);
+    paintIcon(r, ShellIcon::ChevronDown,
+              {country.right - 24.0f, country.top + 8.0f, country.right - 8.0f, country.bottom - 8.0f},
+              countryActive ? s.theme.fgPrimary : s.theme.fgTertiary, 1.3f, 12.0f);
+
+    constexpr std::array<std::pair<RadioTab, std::wstring_view>, 3> tabs{{
+        {RadioTab::Discover, L"Discover"}, {RadioTab::Favorites, L"Favorites"}, {RadioTab::Recent, L"Recently Played"}
+    }};
+    for (std::size_t i = 0; i < tabs.size(); ++i) {
+        const bool active = s.radioTab == tabs[i].first;
+        std::wstring label(tabs[i].second);
+        const std::size_t count = tabs[i].first == RadioTab::Favorites ? s.radioFavorites.size()
+                                 : tabs[i].first == RadioTab::Recent ? s.radioRecent.size() : 0;
+        if (tabs[i].first != RadioTab::Discover) label += L"  " + std::to_wstring(count);
+        button(radioTabRect(s, content, i), label, active);
+    }
+
+    for (std::size_t i = 0; i < kRadioGenres.size(); ++i)
+        button(radioGenreRect(s, content, i), kRadioGenres[i].second, s.radioActiveTag == kRadioGenres[i].first);
+
+    const auto& stations = visibleRadioStations(s);
+    const float offset = s.scrolls[scrollIndex(ScrollSurface::Radio)].offset;
+    const VisibleRows visible = visibleRows(s, ScrollSurface::Radio);
+    const int stationColumns = radioColumnCount(content);
+    const int firstStation = visible.first * stationColumns;
+    const int endStation = (std::min)(static_cast<int>(stations.size()),
+                                      (visible.first + visible.count) * stationColumns);
+    for (int index = firstStation; index < endStation; ++index) {
+        const auto& station = stations[static_cast<std::size_t>(index)];
+        const Rect card = radioStationCardRect(s, content, static_cast<std::size_t>(index), offset);
+        paintSurfaceCard(r, s, card, 11.0f);
+        paintHoverFill(r, s, card, s.theme.overlayHover, 1.0f, 11.0f);
+        paintPressFill(r, s, card, 11.0f);
+        const Rect badge{card.left + 12.0f, card.top + 12.0f, card.left + 60.0f, card.top + 31.0f};
+        r.fillRect(badge, s.theme.accent.withAlpha(0.14f), 5.0f);
+        r.drawText(L"LIVE", badge, 8.5f, s.theme.accent, TextAlign::Center, true, false, TextFont::Monospace);
+        const Rect favorite = radioStationFavoriteRect(card);
+        paintHoverFill(r, s, favorite, s.theme.overlayHover, 1.0f, 8.0f);
+        paintPressFill(r, s, favorite, 8.0f);
+        const bool isFavorite = std::any_of(s.radioFavorites.begin(), s.radioFavorites.end(), [&](const auto& item) {
+            return item.id == station.id;
+        });
+        r.drawText(isFavorite ? L"♥" : L"♡", favorite, 18.0f,
+                   isFavorite ? s.theme.accent : s.theme.fgTertiary, TextAlign::Center, true);
+        r.drawText(station.name.empty() ? L"Untitled station" : station.name,
+                   {card.left + 12.0f, card.top + 42.0f, card.right - 12.0f, card.top + 68.0f},
+                   12.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        std::wstring format = station.codec.empty() ? L"STREAM" : ot::core::toWide(station.codec);
+        std::transform(format.begin(), format.end(), format.begin(), [](wchar_t ch) { return std::towupper(ch); });
+        if (station.bitrate > 0) format += L"  ·  " + std::to_wstring(station.bitrate) + L" kbps";
+        if (!station.country.empty()) format += L"  ·  " + station.country;
+        r.drawText(format, {card.left + 12.0f, card.top + 72.0f, card.right - 12.0f, card.top + 91.0f},
+                   9.0f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
+        r.drawText(station.tags.empty() ? L"Internet radio" : station.tags,
+                   {card.left + 12.0f, card.top + 96.0f, card.right - 12.0f, card.top + 119.0f},
+                   9.0f, s.theme.fgSecondary);
+        r.fillRect({card.left + 12.0f, card.bottom - 30.0f, card.right - 12.0f, card.bottom - 12.0f},
+                   s.theme.bgElevated, 6.0f);
+        r.drawText(L"▶  Listen", {card.left + 14.0f, card.bottom - 29.0f, card.right - 14.0f, card.bottom - 12.0f},
+                   9.5f, s.theme.fgSecondary, TextAlign::Center, true);
+    }
+
+    if (stations.empty()) {
+        const float emptyTop = radioGridTop(s, content);
+        const Rect empty{content.left, emptyTop, content.right, emptyTop + 136.0f};
+        paintSurfaceCard(r, s, empty, 12.0f);
+        std::wstring title = s.radioLoading ? L"Finding stations…"
+                             : s.radioTab == RadioTab::Favorites ? L"No favorite stations yet"
+                             : s.radioTab == RadioTab::Recent ? L"No recently played stations"
+                             : L"Find your next station";
+        std::wstring detail = s.radioLoading ? L"Searching the public Radio Browser catalog."
+                              : s.radioTab == RadioTab::Favorites ? L"Save a station with the heart button and it will appear here."
+                              : s.radioTab == RadioTab::Recent ? L"Stations you listen to will appear here."
+                              : L"Choose a genre or country, or search by station name.";
+        r.drawText(title, {empty.left + 18.0f, empty.top + 30.0f, empty.right - 18.0f, empty.top + 60.0f},
+                   16.0f, s.theme.fgPrimary, TextAlign::Center, true);
+        r.drawText(detail, {empty.left + 18.0f, empty.top + 65.0f, empty.right - 18.0f, empty.top + 94.0f},
+                   10.5f, s.theme.fgSecondary, TextAlign::Center);
+    }
+
+    if (s.radioTab == RadioTab::Discover && s.radioHasMore && !stations.empty()) {
+        const int columns = radioColumnCount(content);
+        const std::size_t rows = (stations.size() + static_cast<std::size_t>(columns) - 1) /
+                                 static_cast<std::size_t>(columns);
+        button(radioLoadMoreRect(s, content, rows, offset), s.radioLoading ? L"Loading…" : L"Load more stations");
+    }
+
+    if (s.radioCountryMenuOpen) {
+        for (std::size_t i = 0; i < kRadioCountries.size(); ++i) {
+            const Rect option = radioCountryOptionRect(s, content, i);
+            const bool selected = kRadioCountries[i].first == s.radioCountryCode;
+            r.fillRect(option, selected ? s.theme.accent.withAlpha(0.18f) : s.theme.bgOverlay, 4.0f);
+            r.drawText(kRadioCountries[i].second,
+                       {option.left + 10.0f, option.top + 5.0f, option.right - 8.0f, option.bottom - 4.0f},
+                       10.0f, selected ? s.theme.accent : s.theme.fgSecondary, TextAlign::Left, selected);
+            r.strokeRect(option, s.theme.hairlineSubtle, 0.5f, 4.0f);
+        }
+    }
+
+    if (s.radioCustomDialogOpen) {
+        r.fillRect(content, s.theme.scrim);
+        const Rect panel = radioCustomPanelRect(content);
+        paintElevatedPanel(r, s, panel, 14.0f);
+        r.drawText(L"Add a custom stream", {panel.left + 24.0f, panel.top + 20.0f,
+                   panel.right - 24.0f, panel.top + 52.0f}, 21.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"Use a public HTTP or HTTPS radio stream URL.",
+                   {panel.left + 24.0f, panel.top + 54.0f, panel.right - 24.0f, panel.top + 74.0f},
+                   10.0f, s.theme.fgSecondary);
+        const Rect name = radioCustomNameRect(panel);
+        const Rect url = radioCustomUrlRect(panel);
+        r.drawText(L"STATION NAME", {name.left, name.top - 18.0f, name.right, name.top - 2.0f},
+                   8.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        paintInputSurface(r, s, name, s.radioCustomNameFocused, 7.0f);
+        r.drawText(s.radioCustomName.empty() && !s.radioCustomNameFocused ? L"Station name" : s.radioCustomName,
+                   {name.left + 10.0f, name.top + 10.0f, name.right - 8.0f, name.bottom - 6.0f},
+                   10.5f, s.radioCustomName.empty() && !s.radioCustomNameFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
+        r.drawText(L"STREAM URL", {url.left, url.top - 18.0f, url.right, url.top - 2.0f},
+                   8.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        paintInputSurface(r, s, url, s.radioCustomUrlFocused, 7.0f);
+        r.drawText(s.radioCustomUrl.empty() && !s.radioCustomUrlFocused ? L"https://example.com/stream.mp3"
+                                                                       : s.radioCustomUrl,
+                   {url.left + 10.0f, url.top + 10.0f, url.right - 8.0f, url.bottom - 6.0f},
+                   10.0f, s.radioCustomUrl.empty() && !s.radioCustomUrlFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
+        button(radioCustomCancelRect(panel), L"Cancel");
+        button(radioCustomSaveRect(panel), L"Save Station", true);
+    }
+}
+
 void paintStationMix(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     const auto button = [&](const Rect& rect, std::wstring_view label, bool active = false) {
-        r.fillRect(rect, active ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 8.0f);
-        r.strokeRect(rect, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintControlSurface(r, s, rect, 8.0f, active, false, false);
         paintButtonLabel(r, label, rect, 11.0f, active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
     };
-    button(stationMixBackRect(content), L"Back to Smart Lists");
-    r.drawText(L"ListenBrainz StationMix", {content.left + 142.0f, content.top + 12.0f,
+    button(stationMixBackRect(content), s.stationMixBackRoute == Route::SmartLists ? L"Back to Smart Lists" : L"Back to Radio");
+    r.drawText(s.stationMixDraft.id.empty() ? L"ListenBrainz StationMix" : L"Edit station",
+               {content.left + 142.0f, content.top + 12.0f,
                content.right, content.top + 48.0f}, 24.0f, s.theme.fgPrimary, TextAlign::Left, true);
-    r.drawText(L"Build a discovery radio from an artist seed or comma separated tags.",
-               {content.left, content.top + 62.0f, content.right, content.top + 88.0f}, 12.0f, s.theme.fgSecondary);
+    r.drawText(L"Combine up to five artists, songs, genres, and moods, then tune familiarity and era.",
+               {content.left, content.top + (stationMixCompact(content) ? 55.0f : 62.0f), content.right,
+                content.top + (stationMixCompact(content) ? 74.0f : 86.0f)},
+               stationMixCompact(content) ? 10.5f : 11.5f, s.theme.fgSecondary);
+    const Rect name = stationMixNameRect(content);
+    r.drawText(L"STATION NAME", {name.left, name.top - 17.0f, name.right, name.top - 3.0f},
+               8.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    paintInputSurface(r, s, name, s.stationMixNameFocused, 8.0f);
+    r.drawText(s.stationMixName.empty() && !s.stationMixNameFocused ? L"Name this station" : s.stationMixName,
+               {name.left + 10.0f, name.top + 7.0f, name.right - 8.0f, name.bottom - 5.0f},
+               10.5f, s.stationMixName.empty() && !s.stationMixNameFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
     const Rect artist = stationMixArtistRect(content);
-    r.fillRect(artist, s.theme.bgRaised, 8.0f);
-    r.strokeRect(artist, s.stationMixArtistFocused ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(s.stationMixArtist.empty() && !s.stationMixArtistFocused ? L"Artist name or MBID seed" : s.stationMixArtist,
-               {artist.left + 10.0f, artist.top + 10.0f, artist.right - 8.0f, artist.bottom - 6.0f},
-               11.0f, s.stationMixArtist.empty() && !s.stationMixArtistFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
+    r.drawText(L"SEARCH ARTISTS OR SONGS", {artist.left, artist.top - 17.0f, artist.right + 72.0f, artist.top - 3.0f},
+               8.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    paintInputSurface(r, s, artist, s.stationMixArtistFocused, 8.0f);
+    r.drawText(s.stationMixArtist.empty() && !s.stationMixArtistFocused ? L"Artist or song name" : s.stationMixArtist,
+               {artist.left + 10.0f, artist.top + 7.0f, artist.right - 8.0f, artist.bottom - 5.0f},
+               10.5f, s.stationMixArtist.empty() && !s.stationMixArtistFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
+    button(stationMixSearchButtonRect(content), s.stationMixSearchLoading ? L"…" : L"Find",
+           !s.stationMixArtist.empty() && !s.stationMixSearchLoading);
     const Rect tags = stationMixTagsRect(content);
-    r.fillRect(tags, s.theme.bgRaised, 8.0f);
-    r.strokeRect(tags, s.stationMixTagsFocused ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(s.stationMixTags.empty() && !s.stationMixTagsFocused ? L"Tags, e.g. dream pop, shoegaze" : s.stationMixTags,
-               {tags.left + 10.0f, tags.top + 10.0f, tags.right - 8.0f, tags.bottom - 6.0f},
-               11.0f, s.stationMixTags.empty() && !s.stationMixTagsFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
-    r.drawText(L"Familiar", {content.left, content.top + 156.0f, content.left + 88.0f, content.top + 174.0f},
-               10.0f, s.theme.fgTertiary);
-    r.drawText(L"More discovery", {content.left + 408.0f, content.top + 156.0f, content.left + 520.0f, content.top + 174.0f},
-               10.0f, s.theme.fgTertiary, TextAlign::Right);
+    r.drawText(L"GENRE / TAG SEEDS", {tags.left, tags.top - 17.0f, tags.right, tags.top - 3.0f},
+               8.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    paintInputSurface(r, s, tags, s.stationMixTagsFocused, 8.0f);
+    r.drawText(s.stationMixTags.empty() && !s.stationMixTagsFocused ? L"Tags separated by commas" : s.stationMixTags,
+               {tags.left + 10.0f, tags.top + 7.0f, tags.right - 8.0f, tags.bottom - 5.0f},
+               10.5f, s.stationMixTags.empty() && !s.stationMixTagsFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
+    const auto selectedSeeds = stationMixEffectiveSeeds(s);
+    const Rect selectedRow{content.left, (stationMixCompact(content) ? 181.0f : 197.0f) + content.top,
+                           content.left + 148.0f, (stationMixCompact(content) ? 194.0f : 210.0f) + content.top};
+    r.drawText(L"SELECTED SEEDS  ·  " + std::to_wstring(selectedSeeds.size()) + L" / 5",
+               selectedRow,
+               8.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    if (selectedSeeds.empty() && s.stationMixSearchResults.empty()) {
+        const float hintTop = content.top + (stationMixCompact(content) ? 198.0f : 211.0f);
+        r.drawText(s.stationMixSearchLoading ? L"Searching for artists and songs…"
+                                             : L"Pick an artist or song above, or choose a genre or mood below.",
+                   {content.left + 154.0f, hintTop, content.right, hintTop + 20.0f},
+                   9.0f, s.theme.fgTertiary);
+    }
+    for (std::size_t i = 0; i < selectedSeeds.size(); ++i) {
+        const auto& seed = selectedSeeds[i];
+        const Rect chip = stationMixSeedChipRect(content, i, selectedSeeds.size());
+        paintControlSurface(r, s, chip, 6.0f, true, false, false);
+        const std::wstring_view kind = seed.kind == 0 ? L"ARTIST" : seed.kind == 1 ? L"SONG"
+                                         : seed.kind == 2 ? L"TAG" : L"MOOD";
+        const std::wstring label = std::wstring(kind) + L"  ·  " + seed.name;
+        r.drawText(label, {chip.left + 7.0f, chip.top + 3.0f, chip.right - 20.0f, chip.bottom - 3.0f},
+                   8.5f, s.theme.fgPrimary, TextAlign::Left, true, true);
+        r.drawText(L"×", {chip.right - 18.0f, chip.top + 2.0f, chip.right - 4.0f, chip.bottom - 2.0f},
+                   10.0f, s.theme.fgSecondary, TextAlign::Center, true);
+    }
+    const float genreLabelTop = content.top + (stationMixCompact(content) ? 225.0f : 236.0f);
+    r.drawText(L"GENRE SEEDS", {content.left, genreLabelTop, content.left + 140.0f, genreLabelTop + 12.0f},
+               8.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    for (std::size_t i = 0; i < kStationMixGenres.size(); ++i) {
+        const std::wstring_view genre = kStationMixGenres[i];
+        const bool selected = std::any_of(selectedSeeds.begin(), selectedSeeds.end(),
+            [&](const StationMixSeedUiState& seed) {
+                return seed.kind == 2 && stationMixSameSeedName(seed.name, genre);
+            });
+        const Rect chip = stationMixGenreRect(content, i);
+        paintControlSurface(r, s, chip, 6.0f, selected, false, false);
+        paintButtonLabel(r, genre, chip, 8.5f, selected ? s.theme.fgPrimary : s.theme.fgSecondary, selected);
+    }
+    const float moodLabelTop = content.top + (stationMixCompact(content) ? 290.0f : 307.0f);
+    r.drawText(L"MOOD SEEDS", {content.left, moodLabelTop, content.left + 140.0f, moodLabelTop + 12.0f},
+               8.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    for (std::size_t i = 0; i < kStationMixMoods.size(); ++i) {
+        const std::wstring_view mood = kStationMixMoods[i];
+        const bool selected = std::any_of(selectedSeeds.begin(), selectedSeeds.end(),
+            [&](const StationMixSeedUiState& seed) {
+                return seed.kind == 3 && stationMixSameSeedName(seed.name, mood);
+            });
+        const Rect chip = stationMixMoodRect(content, i);
+        paintControlSurface(r, s, chip, 7.0f, selected, false, false);
+        paintButtonLabel(r, mood, chip, 9.5f, selected ? s.theme.fgPrimary : s.theme.fgSecondary, selected);
+    }
+    const int discoveryPercent = std::clamp(s.stationMixDiscovery, 0, 100);
+    const int familiarPercent = static_cast<int>(std::lround(75.0 * (100 - discoveryPercent) / 100.0));
+    const float discLabelTop = content.top + (stationMixCompact(content) ? 330.0f : 355.0f);
+    r.drawText(std::to_wstring(discoveryPercent) + L"% discovery",
+               {content.left, discLabelTop, content.left + 120.0f, discLabelTop + 14.0f},
+               9.5f, s.theme.fgTertiary);
+    r.drawText(std::to_wstring(familiarPercent) + L"% familiar",
+               {content.left + 388.0f, discLabelTop, (std::min)(content.left + 500.0f, content.right), discLabelTop + 14.0f},
+               9.5f, s.theme.fgTertiary, TextAlign::Right);
     const Rect slider = stationMixDiscoveryRect(content);
-    r.fillRect(slider, s.theme.hairlineDefault, 4.0f);
-    r.fillRect({slider.left, slider.top + 3.0f, slider.left + slider.width() * s.stationMixDiscovery / 100.0f,
-                slider.bottom - 3.0f}, s.theme.accent, 3.0f);
-    r.fillCircle(slider.left + slider.width() * s.stationMixDiscovery / 100.0f,
-                 (slider.top + slider.bottom) * 0.5f, 7.0f, s.theme.accent);
+    const float sliderCy = (slider.top + slider.bottom) * 0.5f;
+    const float fillEnd = slider.left + slider.width() * static_cast<float>(discoveryPercent) / 100.0f;
+    r.fillRect({slider.left, sliderCy - 2.0f, slider.right, sliderCy + 2.0f}, s.theme.hairlineDefault, 2.0f);
+    r.fillRect({slider.left, sliderCy - 2.0f, fillEnd, sliderCy + 2.0f}, s.theme.accent, 2.0f);
+    r.fillCircle(fillEnd, sliderCy, 7.0f, s.theme.accent);
+    const float eraLabelTop = content.top + (stationMixCompact(content) ? 373.0f : 402.0f);
+    r.drawText(L"ERA RANGE  ·  OPTIONAL", {content.left, eraLabelTop,
+               content.left + 220.0f, eraLabelTop + 14.0f},
+               8.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    const auto drawEraInput = [&](const Rect& field, const std::wstring& value, bool focused,
+                                  std::wstring_view placeholder) {
+        r.fillRect(field, s.theme.bgRaised, 7.0f);
+        r.strokeRect(field, focused ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
+        const std::wstring_view text = value.empty() && !focused ? placeholder : std::wstring_view(value);
+        r.drawText(text, {field.left + 9.0f, field.top + 8.0f, field.right - 7.0f, field.bottom - 5.0f},
+                   10.0f, value.empty() && !focused ? s.theme.fgTertiary : s.theme.fgPrimary);
+    };
+    drawEraInput(stationMixEraFromRect(content), s.stationMixEraFrom, s.stationMixEraFromFocused, L"From year");
+    drawEraInput(stationMixEraToRect(content), s.stationMixEraTo, s.stationMixEraToFocused, L"To year");
+    const bool hasSeed = !selectedSeeds.empty();
+    button(stationMixSaveRect(content), L"Save station", !s.stationMixName.empty() && hasSeed);
+    if (!s.stationMixDraft.id.empty()) button(stationMixDeleteRect(content), L"Delete station");
     button(stationMixGenerateRect(content), s.stationMixLoading ? L"Building radio…" : L"Generate station", true);
     button(stationMixQueueRect(content), L"Queue station", !s.stationMixRecordings.empty());
-    const Rect list{content.left, content.top + 226.0f, content.right - 196.0f, content.bottom - 8.0f};
-    r.fillRect(list, s.theme.bgRaised, 12.0f);
-    if (s.stationMixRecordings.empty())
-        r.drawText(L"Your generated recordings will appear here.",
-                   {list.left + 18.0f, list.top + 18.0f, list.right - 18.0f, list.top + 44.0f},
-                   11.0f, s.theme.fgTertiary);
-    for (std::size_t i = 0; i < s.stationMixRecordings.size() && i < 9; ++i) {
-        const auto& row = s.stationMixRecordings[i];
-        const float y = list.top + 8.0f + static_cast<float>(i) * 48.0f;
-        r.drawText(row.title, {list.left + 14.0f, y, list.right - 12.0f, y + 21.0f},
-                   11.0f, s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(row.artist + (row.year.empty() ? L"" : L"  ·  " + row.year),
-                   {list.left + 14.0f, y + 21.0f, list.right - 12.0f, y + 39.0f},
-                   9.5f, s.theme.fgTertiary);
+    const std::size_t searchCount = stationMixSearchResultCount(s, content);
+    if (!s.stationMixSearchResults.empty() && searchCount > 0) {
+        const std::size_t columns = stationMixSearchResultLimit(content) == 8 ? 2 : 1;
+        const float panelWidth = columns == 2 ? (std::min)(758.0f, content.width() - 398.0f) : content.width();
+        const float panelTop = content.top + 193.0f;
+        const float panelBottom = stationMixSearchResultRect(content, searchCount - 1).bottom + 4.0f;
+        const Rect panel{content.left, panelTop, content.left + panelWidth, panelBottom};
+        r.fillRect(panel, s.theme.bgElevated, 9.0f);
+        r.strokeRect(panel, s.theme.hairlineDefault, 1.0f, 9.0f);
+        for (std::size_t i = 0; i < searchCount; ++i) {
+            const Rect result = stationMixSearchResultRect(content, i);
+            r.fillRect(result, s.theme.bgRaised, 6.0f);
+            paintHoverFill(r, s, result, s.theme.accent, 0.10f, 6.0f);
+            const auto& seed = s.stationMixSearchResults[i];
+            const std::wstring_view type = seed.kind == 0 ? L"ARTIST" : L"SONG";
+            r.drawText(type, {result.left + 7.0f, result.top + 3.0f, result.left + 50.0f, result.bottom - 3.0f},
+                       7.5f, s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
+            const std::wstring detail = seed.kind == 1 && !seed.artistName.empty()
+                ? seed.name + L"  ·  " + seed.artistName : seed.name;
+            r.drawText(detail, {result.left + 52.0f, result.top + 3.0f, result.right - 7.0f, result.bottom - 3.0f},
+                       9.0f, s.theme.fgPrimary, TextAlign::Left, true, true);
+        }
     }
-    if (!s.stationMixStatus.empty())
-        r.drawText(s.stationMixStatus, {content.right - 184.0f, content.top + 274.0f, content.right, content.bottom - 8.0f},
-                   10.0f, s.theme.fgTertiary, TextAlign::Left, false, true);
+    if (!stationMixCompact(content)) {
+        const Rect list{content.left, content.top + 516.0f, content.right - 196.0f, content.bottom - 8.0f};
+        r.fillRect(list, s.theme.bgRaised, 12.0f);
+        r.strokeRect(list, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        if (s.stationMixRecordings.empty()) {
+            r.drawText(s.stationMixLoading ? L"Building your station…" : L"Generated recordings will appear here.",
+                       {list.left + 18.0f, list.top + 18.0f, list.right - 18.0f, list.top + 44.0f},
+                       11.0f, s.theme.fgTertiary);
+        }
+        for (std::size_t i = 0; i < s.stationMixRecordings.size() && i < 9; ++i) {
+            const auto& row = s.stationMixRecordings[i];
+            const float y = list.top + 8.0f + static_cast<float>(i) * 48.0f;
+            if (!row.coverUrl.empty())
+                r.drawCachedCover(row.coverUrl, {list.left + 10.0f, y + 3.0f, list.left + 42.0f, y + 35.0f}, 1.0f, 4.0f);
+            r.drawText(row.title, {list.left + 52.0f, y, list.right - 12.0f, y + 21.0f},
+                       10.5f, s.theme.fgPrimary, TextAlign::Left, true);
+            r.drawText(row.artist + (row.year.empty() ? L"" : L"  ·  " + row.year),
+                       {list.left + 52.0f, y + 21.0f, list.right - 12.0f, y + 39.0f},
+                       9.0f, s.theme.fgTertiary);
+        }
+        if (!s.stationMixStatus.empty())
+            r.drawText(s.stationMixStatus, {content.right - 184.0f, content.top + 508.0f, content.right, content.bottom - 8.0f},
+                       9.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
+    } else if (!s.stationMixStatus.empty()) {
+        r.drawText(s.stationMixStatus, {content.left, content.top + 424.0f, content.right - 388.0f, content.bottom - 4.0f},
+                   9.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
+    }
 }
 
 std::wstring bpmFilterLabel(BpmPresetFilter filter) {
@@ -4248,26 +8049,21 @@ void paintLikedSongs(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     r.drawText(subtitle, {content.left, content.top + 58.0f, content.right - 180.0f, content.top + 78.0f}, 12.5f,
                s.theme.fgSecondary);
     const Rect back = likedSongsBackRect(content);
-    r.fillRect(back, s.theme.bgRaised, 8.0f);
-    r.strokeRect(back, s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(L"Back to Library", {back.left + 4.0f, back.top + 10.0f, back.right - 4.0f, back.bottom - 6.0f},
-               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, back, 8.0f, false, false, false);
+    paintButtonLabel(r, L"Back to Library", back, 11.0f, s.theme.fgSecondary, true);
 
     const Rect colsBtn = likedToolbarColsRect(content);
-    r.fillRect(colsBtn, s.theme.bgRaised, 6.0f);
-    r.strokeRect(colsBtn, s.theme.hairlineDefault, 1.0f, 6.0f);
+    paintControlSurface(r, s, colsBtn, 6.0f, false, false, false);
     paintButtonLabel(r, L"Cols", colsBtn, 10.5f, s.theme.fgSecondary, true);
 
     const Rect bpmBtn = likedToolbarBpmRect(content);
     const bool bpmActive = s.bpmPresetFilter != BpmPresetFilter::All;
-    r.fillRect(bpmBtn, bpmActive ? s.theme.accent.withAlpha(0.16f) : s.theme.bgRaised, 6.0f);
-    r.strokeRect(bpmBtn, bpmActive ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 6.0f);
+    paintControlSurface(r, s, bpmBtn, 6.0f, bpmActive, false, false);
     paintButtonLabel(r, bpmFilterLabel(s.bpmPresetFilter), bpmBtn, 10.0f,
                      bpmActive ? s.theme.fgPrimary : s.theme.fgSecondary, bpmActive);
 
     const Rect keyBtn = likedToolbarKeyRect(content);
-    r.fillRect(keyBtn, s.theme.bgRaised, 6.0f);
-    r.strokeRect(keyBtn, s.theme.hairlineDefault, 1.0f, 6.0f);
+    paintControlSurface(r, s, keyBtn, 6.0f, false, false, false);
     paintButtonLabel(r, keyNotationLabel(s.keyNotation), keyBtn, 10.0f, s.theme.fgSecondary, false);
 
     if (!s.selectedTrackIds.empty()) {
@@ -4275,27 +8071,27 @@ void paintLikedSongs(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
         for (std::size_t b = 0; b < kBatchLabels.size(); ++b) {
             const Rect btn = likedBatchButtonRect(content, b);
             if (btn.width() < 28.0f) continue;
-            r.fillRect(btn, b == 0 ? s.theme.accent : s.theme.bgRaised, 6.0f);
-            r.strokeRect(btn, b == 0 ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 6.0f);
-            paintButtonLabel(r, kBatchLabels[b], btn, 9.5f, b == 0 ? s.theme.bgBase : s.theme.fgPrimary, true);
+            paintControlSurface(r, s, btn, 6.0f, false, b == 0, false);
+            paintButtonLabel(r, kBatchLabels[b], btn, 9.5f, b == 0 ? s.theme.onAccent : s.theme.fgPrimary, true);
         }
     }
 
+    const auto vis = visibleLikedTrackIndices(s);
     const auto headers = richTrackColumnHeaders(content, s.trackColumnsMask);
-    for (const auto& h : headers) {
-        const bool sorted = s.trackSortColumn == h.sortKey;
-        std::wstring label = h.label;
-        if (sorted) label += s.trackSortAscending ? L" \u2191" : L" \u2193";
-        r.drawText(label, h.bounds, 10.0f, sorted ? s.theme.accent : s.theme.fgTertiary,
-                   h.rightAligned ? TextAlign::Right : TextAlign::Left, sorted, false,
-                   ot::gfx::TextFont::Monospace);
+    if (!vis.empty()) {
+        for (const auto& h : headers) {
+            const bool sorted = s.trackSortColumn == h.sortKey;
+            std::wstring label = h.label;
+            if (sorted) label += s.trackSortAscending ? L" \u2191" : L" \u2193";
+            r.drawText(label, h.bounds, 10.0f, sorted ? s.theme.accent : s.theme.fgTertiary,
+                       h.rightAligned ? TextAlign::Right : TextAlign::Left, sorted, false,
+                       ot::gfx::TextFont::Monospace);
+        }
     }
 
-    const auto vis = visibleLikedTrackIndices(s);
     if (vis.empty()) {
-        const Rect empty{content.left, content.top + 154.0f, content.right, content.top + 280.0f};
-        r.fillRect(empty, s.theme.bgRaised, 12.0f);
-        r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        const Rect empty{content.left, content.top + 124.0f, content.right, content.top + 248.0f};
+        paintSurfaceCard(r, s, empty, 12.0f);
         const bool filteredOut = !s.likedTracks.empty() && s.bpmPresetFilter != BpmPresetFilter::All;
         r.drawText(filteredOut ? L"No liked tracks match this BPM filter" : L"No liked tracks yet",
                    {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f, empty.top + 52.0f},
@@ -4320,15 +8116,13 @@ void paintLikedSongs(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
         const bool snoozed = isTrackSnoozed(s, item.id);
         const float rowAlpha = snoozed ? 0.48f : 1.0f;
 
-        r.fillRect(row, selected ? s.theme.accent.withAlpha(0.14f) : s.theme.bgRaised, 9.0f);
         const bool highlighted = item.title == s.libraryHighlightTrack;
-        r.strokeRect(row, (selected || highlighted) ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
-                     (selected || highlighted) ? 1.5f : 1.0f, 9.0f);
+        paintRowSurface(r, s, row, 9.0f, selected || highlighted, true);
 
         const Rect chk = likedTrackSelectRect(row);
-        r.fillRect(chk, selected ? s.theme.accent : s.theme.bgBase, 4.0f);
+        r.fillRect(chk, selected ? s.theme.accent : s.theme.bgSunken, 4.0f);
         r.strokeRect(chk, selected ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 4.0f);
-        if (selected) r.drawText(L"\u2713", chk, 10.0f, s.theme.bgBase, TextAlign::Center, true);
+        if (selected) r.drawText(L"\u2713", chk, 10.0f, s.theme.onAccent, TextAlign::Center, true);
 
         paintCoverArt(r, s, {row.left + 28.0f, row.top + 9.0f, row.left + 68.0f, row.top + 49.0f},
                       item.coverSource, 6.0f, L"\u266A", rowAlpha);
@@ -4401,36 +8195,28 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                    {content.left, content.top + 84.0f, content.right, content.top + 112.0f}, 14.0f,
                    s.playlistStoreReady ? s.theme.fgSecondary : kErrorColor);
         const Rect back = playlistsBackRect(content);
-        r.fillRect(back, s.theme.bgRaised, 8.0f);
-        r.strokeRect(back, s.theme.hairlineDefault, 1.0f, 8.0f);
-        r.drawText(L"Back to Library", {back.left + 4.0f, back.top + 10.0f, back.right - 4.0f, back.bottom - 6.0f},
-                   11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+        paintControlSurface(r, s, back, 8.0f, false, false, false);
+        paintButtonLabel(r, L"Back to Library", back, 11.5f, s.theme.fgSecondary, true);
         const Rect importUrl = playlistImportUrlRect(content);
-        r.fillRect(importUrl, s.theme.bgSunken, 8.0f);
-        r.strokeRect(importUrl, s.playlistImportUrlFocused ? s.theme.accent : s.theme.hairlineDefault,
-                     s.playlistImportUrlFocused ? 1.5f : 1.0f, 8.0f);
+        paintInputSurface(r, s, importUrl, s.playlistImportUrlFocused, 8.0f);
         const std::wstring importText = s.playlistImportUrl.empty() && !s.playlistImportUrlFocused
-            ? L"Paste YouTube Music, Deezer, Apple Music, or TIDAL link"
+            ? (importUrl.width() < 360.0f ? L"Paste playlist URL (YTM / Apple / TIDAL)"
+                                           : L"Paste YouTube Music, Deezer, Apple Music, or TIDAL link")
             : s.playlistImportUrl;
         r.drawText(importText, {importUrl.left + 12.0f, importUrl.top + 11.0f, importUrl.right - 10.0f,
                                 importUrl.bottom - 7.0f}, 11.0f,
                    s.playlistImportUrl.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
         const Rect importButton = playlistImportLinkRect(content);
-        r.fillRect(importButton, s.theme.bgRaised, 8.0f);
-        r.strokeRect(importButton, s.theme.hairlineDefault, 1.0f, 8.0f);
-        r.drawText(s.playlistImportBusy ? L"Fetching…" : L"Fetch & Import",
-                   {importButton.left + 4.0f, importButton.top + 11.0f,
-                    importButton.right - 4.0f, importButton.bottom - 6.0f},
-                   11.0f, s.theme.accent, TextAlign::Center, true);
+        paintControlSurface(r, s, importButton, 8.0f, false, false, false);
+        paintButtonLabel(r, s.playlistImportBusy ? L"Fetching…" : L"Fetch & Import",
+                         importButton, 11.0f, s.theme.accent, true);
         const Rect create = playlistCreateRect(content);
-        r.fillRect(create, s.playlistStoreReady ? s.theme.accent : s.theme.bgBase, 8.0f);
-        r.drawText(L"Create Playlist", {create.left + 4.0f, create.top + 10.0f, create.right - 4.0f,
-                                            create.bottom - 6.0f},
-                   11.5f, s.playlistStoreReady ? s.theme.bgBase : s.theme.fgTertiary, TextAlign::Center, true);
+        paintControlSurface(r, s, create, 8.0f, false, s.playlistStoreReady, !s.playlistStoreReady);
+        paintButtonLabel(r, L"Create Playlist", create, 11.5f,
+                         s.playlistStoreReady ? s.theme.onAccent : s.theme.fgDisabled, true);
         if (s.localPlaylists.empty()) {
             const Rect empty{content.left, content.top + 190.0f, content.right, content.top + 316.0f};
-            r.fillRect(empty, s.theme.bgRaised, 12.0f);
-            r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
+            paintSurfaceCard(r, s, empty, 12.0f);
             r.drawText(L"No local playlists yet", {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f,
                                                         empty.top + 52.0f}, 16.0f, s.theme.fgPrimary,
                        TextAlign::Left, true);
@@ -4445,11 +8231,13 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
             for (int i = range.first; i < range.first + range.count; ++i) {
                 const Rect row = playlistListRowRect(content, i, offset);
                 const auto& playlist = s.localPlaylists[static_cast<std::size_t>(i)];
-                r.fillRect(row, s.theme.bgRaised, 9.0f);
-                r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 9.0f);
-                const Rect cover{row.left + 8.0f, row.top + 7.0f, row.left + 60.0f, row.bottom - 7.0f};
+                paintRowSurface(r, s, row, 9.0f, false, true);
+                const Rect cover = playlistListCoverRect(row);
                 r.fillRect(cover, s.theme.accent.withAlpha(0.20f), 6.0f);
-                if (!playlist.coverPath.empty()) r.drawFileImage(playlist.coverPath, cover);
+                const std::wstring coverSource = playlistCoverSource(playlist);
+                if (!coverSource.empty())
+                    paintCoverArt(r, s, cover, coverSource, 6.0f, L"\u266B",
+                                  coverFlightOriginOpacity(s, Route::Playlists, cover));
                 r.drawText(playlist.name, {row.left + 72.0f, row.top + 9.0f, row.right - 20.0f, row.top + 32.0f},
                            14.0f, s.theme.fgPrimary, TextAlign::Left, true);
                 const std::wstring detail = playlist.description.empty()
@@ -4469,16 +8257,20 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
         return;
     }
 
-    const Rect editorCover{content.left, content.top + 23.0f, content.left + 50.0f, content.top + 73.0f};
+    const Rect editorCover = playlistDetailCoverRect(content);
     r.fillRect(editorCover, s.theme.accent.withAlpha(0.20f), 8.0f);
-    if (!selected->coverPath.empty()) r.drawFileImage(selected->coverPath, editorCover);
+    const std::wstring editorCoverSource = playlistCoverSource(*selected);
+    if (!editorCoverSource.empty())
+        paintCoverArt(r, s, editorCover, editorCoverSource, 8.0f, L"\u266B",
+                      coverFlightTargetOpacity(s, Route::Playlists));
     r.drawText(L"Playlist", {content.left + 62.0f, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
     const Rect back = playlistsBackRect(content);
     r.fillRect(back, s.theme.bgRaised, 8.0f);
+    paintHoverFill(r, s, back, s.theme.bgElevated, 0.85f, 8.0f);
+    paintPressFill(r, s, back, 8.0f);
     r.strokeRect(back, s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(L"All Playlists", {back.left + 4.0f, back.top + 10.0f, back.right - 4.0f, back.bottom - 6.0f},
-               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+    paintButtonLabel(r, L"All Playlists", back, 11.5f, s.theme.fgSecondary, true);
 
     const Rect name = playlistNameRect(content);
     r.fillRect(name, s.theme.bgRaised, 8.0f);
@@ -4490,8 +8282,12 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                TextAlign::Left, !s.playlistNameInput.empty());
     const Rect save = playlistSaveRect(content);
     r.fillRect(save, s.playlistStoreReady ? s.theme.accent : s.theme.bgBase, 8.0f);
-    r.drawText(L"Save Details", {save.left + 4.0f, save.top + 10.0f, save.right - 4.0f, save.bottom - 6.0f},
-               11.5f, s.playlistStoreReady ? s.theme.bgBase : s.theme.fgTertiary, TextAlign::Center, true);
+    if (s.playlistStoreReady) {
+        paintHoverFill(r, s, save, s.theme.accentHover, 0.85f, 8.0f);
+        paintPressFill(r, s, save, 8.0f);
+    }
+    paintButtonLabel(r, L"Save Details", save, 11.5f,
+                     s.playlistStoreReady ? s.theme.bgBase : s.theme.fgTertiary, true);
 
     const Rect description = playlistDescriptionRect(content);
     r.fillRect(description, s.theme.bgRaised, 8.0f);
@@ -4504,29 +8300,41 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
 
     const Rect remove = playlistDeleteRect(content);
     r.fillRect(remove, s.theme.bgRaised, 8.0f);
-    r.drawText(L"Delete Playlist", {remove.left + 4.0f, remove.top + 10.0f, remove.right - 4.0f,
-                                    remove.bottom - 6.0f}, 11.0f, kErrorColor, TextAlign::Center, true);
+    paintHoverFill(r, s, remove, s.theme.bgElevated, 0.85f, 8.0f);
+    paintPressFill(r, s, remove, 8.0f);
+    paintButtonLabel(r, L"Delete Playlist", remove, 11.0f, kErrorColor, true);
     const Rect add = playlistAddCurrentRect(content);
     r.fillRect(add, s.playbackActive && s.playlistStoreReady ? s.theme.accent : s.theme.bgRaised, 8.0f);
-    r.drawText(L"Add Current Track", {add.left + 4.0f, add.top + 10.0f, add.right - 4.0f, add.bottom - 6.0f},
-               11.0f, s.playbackActive && s.playlistStoreReady ? s.theme.bgBase : s.theme.fgTertiary,
-               TextAlign::Center, true);
+    if (s.playbackActive && s.playlistStoreReady) {
+        paintHoverFill(r, s, add, s.theme.accentHover, 0.85f, 8.0f);
+        paintPressFill(r, s, add, 8.0f);
+    }
+    paintButtonLabel(r, L"Add Current Track", add, 11.0f,
+                     s.playbackActive && s.playlistStoreReady ? s.theme.bgBase : s.theme.fgTertiary, true);
     const Rect undo = playlistUndoRect(content);
     r.fillRect(undo, s.playlistUndoAvailable ? s.theme.bgRaised : s.theme.bgBase, 8.0f);
-    r.drawText(L"Undo", {undo.left + 4.0f, undo.top + 10.0f, undo.right - 4.0f, undo.bottom - 6.0f},
-               11.0f, s.playlistUndoAvailable ? s.theme.fgSecondary : s.theme.fgTertiary,
-               TextAlign::Center, true);
+    if (s.playlistUndoAvailable) {
+        paintHoverFill(r, s, undo, s.theme.bgElevated, 0.85f, 8.0f);
+        paintPressFill(r, s, undo, 8.0f);
+    }
+    paintButtonLabel(r, L"Undo", undo, 11.0f,
+                     s.playlistUndoAvailable ? s.theme.fgSecondary : s.theme.fgTertiary, true);
     const Rect chooseCover = playlistChooseCoverRect(content);
     r.fillRect(chooseCover, s.playlistStoreReady ? s.theme.bgRaised : s.theme.bgBase, 8.0f);
-    r.drawText(L"Choose JPEG", {chooseCover.left + 4.0f, chooseCover.top + 10.0f,
-                                chooseCover.right - 4.0f, chooseCover.bottom - 6.0f},
-               10.5f, s.playlistStoreReady ? s.theme.fgSecondary : s.theme.fgTertiary, TextAlign::Center, true);
+    if (s.playlistStoreReady) {
+        paintHoverFill(r, s, chooseCover, s.theme.bgElevated, 0.85f, 8.0f);
+        paintPressFill(r, s, chooseCover, 8.0f);
+    }
+    paintButtonLabel(r, L"Choose JPEG", chooseCover, 10.5f,
+                     s.playlistStoreReady ? s.theme.fgSecondary : s.theme.fgTertiary, true);
     const Rect removeCover = playlistRemoveCoverRect(content);
     r.fillRect(removeCover, selected->coverPath.empty() ? s.theme.bgBase : s.theme.bgRaised, 8.0f);
-    r.drawText(L"Remove Cover", {removeCover.left + 4.0f, removeCover.top + 10.0f,
-                                 removeCover.right - 4.0f, removeCover.bottom - 6.0f},
-               10.5f, selected->coverPath.empty() ? s.theme.fgTertiary : s.theme.fgSecondary,
-               TextAlign::Center, true);
+    if (!selected->coverPath.empty()) {
+        paintHoverFill(r, s, removeCover, s.theme.bgElevated, 0.85f, 8.0f);
+        paintPressFill(r, s, removeCover, 8.0f);
+    }
+    paintButtonLabel(r, L"Remove Cover", removeCover, 10.5f,
+                     selected->coverPath.empty() ? s.theme.fgTertiary : s.theme.fgSecondary, true);
 
     r.drawText(std::to_wstring(selected->tracks.size()) + L" tracks",
                {content.left, content.top + 238.0f, content.right, content.top + 262.0f}, 12.0f,
@@ -4543,10 +8351,8 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
         for (int i = range.first; i < range.first + range.count; ++i) {
             const Rect row = playlistTrackRowRect(content, i, offset);
             const auto& track = selected->tracks[static_cast<std::size_t>(i)];
-            r.fillRect(row, s.theme.bgRaised, 9.0f);
             const bool active = s.selectedPlaylistTrack == static_cast<std::size_t>(i);
-            r.strokeRect(row, active ? s.theme.accent.withAlpha(0.82f) : s.theme.hairlineSubtle,
-                         active ? 1.5f : 1.0f, 9.0f);
+            paintRowSurface(r, s, row, 9.0f, active, true);
             r.drawText(track.title, {row.left + 14.0f, row.top + 6.0f, row.right - 188.0f, row.top + 27.0f},
                        12.5f, s.theme.fgPrimary, TextAlign::Left, true);
             r.drawText(track.artist + (track.album.empty() ? L"" : L"  ·  " + track.album),
@@ -4556,8 +8362,9 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                      {playlistTrackUpRect(row), L"↑"}, {playlistTrackDownRect(row), L"↓"},
                      {playlistTrackRemoveRect(row), L"Remove"}}}) {
                 r.fillRect(rect, s.theme.bgElevated, 6.0f);
-                r.drawText(label, {rect.left + 2.0f, rect.top + 4.0f, rect.right - 2.0f, rect.bottom - 3.0f},
-                           10.5f, label[0] == L'R' ? kErrorColor : s.theme.fgSecondary, TextAlign::Center, true);
+                paintHoverFill(r, s, rect, s.theme.bgOverlay, 0.9f, 6.0f);
+                paintPressFill(r, s, rect, 6.0f);
+                paintButtonLabel(r, label, rect, 10.5f, label[0] == L'R' ? kErrorColor : s.theme.fgSecondary, true);
             }
         }
         r.popClip();
@@ -4589,46 +8396,38 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     r.drawText(L"Settings", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
     const Rect profileButton = settingsProfileButtonRect(content);
-    r.fillRect(profileButton, s.theme.bgRaised, 8.0f);
-    r.strokeRect(profileButton, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, profileButton, 8.0f, false, false, false);
     paintButtonLabel(r, L"My Profile", profileButton, 11.5f, s.theme.fgSecondary, true);
     const Rect miniPlayerButton = settingsMiniPlayerButtonRect(content);
-    r.fillRect(miniPlayerButton, s.theme.bgRaised, 8.0f);
-    r.drawText(L"Mini player", {miniPlayerButton.left + 4.0f, miniPlayerButton.top + 12.0f,
-                                    miniPlayerButton.right - 4.0f, miniPlayerButton.bottom - 8.0f},
-               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, miniPlayerButton, 8.0f, false, false, false);
+    paintButtonLabel(r, L"Mini player", miniPlayerButton, 11.5f, s.theme.fgSecondary, true);
     const Rect spotifyButton = settingsSpotifyButtonRect(content);
     const bool spotifyBusy = s.spotifyLoginBusy || s.spotifySwitchBusy;
-    r.fillRect(spotifyButton, spotifyBusy ? s.theme.accent : s.theme.bgRaised, 8.0f);
+    paintControlSurface(r, s, spotifyButton, 8.0f, false, spotifyBusy, false);
     const std::wstring spotifyLabel = s.spotifyLoginBusy ? L"Signing in..."
                                          : s.spotifySwitchBusy ? L"Verifying..."
                                          : s.spotifyAccountName.empty() ? L"Connect Spotify"
                                                                         : L"Add account";
-    r.drawText(spotifyLabel, {spotifyButton.left + 4.0f, spotifyButton.top + 12.0f,
-                                  spotifyButton.right - 4.0f, spotifyButton.bottom - 8.0f},
-               11.5f, spotifyBusy ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    paintButtonLabel(r, spotifyLabel, spotifyButton, 11.5f, spotifyBusy ? s.theme.onAccent : s.theme.fgSecondary, true);
     const Rect spotifySwitchButton = settingsSpotifySwitchButtonRect(content);
     const bool canSwitchSpotifyAccount = s.spotifyAccounts.size() > 1;
-    r.fillRect(spotifySwitchButton,
-               spotifyBusy ? s.theme.accent : (canSwitchSpotifyAccount ? s.theme.bgRaised : s.theme.bgBase), 8.0f);
-    r.drawText(s.spotifySwitchBusy ? L"Verifying..." : s.spotifyLoginBusy ? L"Signing in..." : L"Switch account",
-               {spotifySwitchButton.left + 4.0f, spotifySwitchButton.top + 12.0f,
-                spotifySwitchButton.right - 4.0f, spotifySwitchButton.bottom - 8.0f},
-               11.5f, spotifyBusy ? s.theme.bgBase : (canSwitchSpotifyAccount ? s.theme.fgSecondary : s.theme.fgTertiary),
-               TextAlign::Center, true);
+    paintControlSurface(r, s, spotifySwitchButton, 8.0f, false, spotifyBusy, !canSwitchSpotifyAccount && !spotifyBusy);
+    paintButtonLabel(r, s.spotifySwitchBusy ? L"Verifying..." : s.spotifyLoginBusy ? L"Signing in..." : L"Switch account",
+                     spotifySwitchButton, 11.5f,
+                     spotifyBusy ? s.theme.onAccent : (canSwitchSpotifyAccount ? s.theme.fgSecondary : s.theme.fgDisabled),
+                     true);
     const Rect themeButton = settingsThemeButtonRect(content);
-    r.fillRect(themeButton, s.theme.bgRaised, 8.0f);
-    r.drawText(themeModeLabel(s.themeMode), {themeButton.left + 4.0f, themeButton.top + 12.0f,
-                                                themeButton.right - 4.0f, themeButton.bottom - 8.0f},
-               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, themeButton, 8.0f, false, false, false);
+    paintButtonLabel(r, themeModeLabel(s.themeMode), themeButton, 11.5f, s.theme.fgSecondary, true);
     const Rect equalizerButton = settingsEqualizerButtonRect(content);
-    r.fillRect(equalizerButton, s.theme.bgRaised, 8.0f);
-    r.drawText(L"Equalizer", {equalizerButton.left + 4.0f, equalizerButton.top + 12.0f,
-                                  equalizerButton.right - 4.0f, equalizerButton.bottom - 8.0f}, 12.0f,
-               s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, equalizerButton, 8.0f, false, false, false);
+    paintButtonLabel(r, L"Equalizer", equalizerButton, 11.5f, s.theme.fgSecondary, true);
     r.drawText(L"Manage playback, output and download options.",
-               {content.left, content.top + 84.0f, content.right, content.top + 108.0f}, 14.0f,
-               s.theme.fgSecondary);
+               {content.left, content.top + (settingsCompactHeader(content) ? 72.0f : 84.0f),
+                settingsCompactHeader(content) ? content.right - 380.0f : content.right,
+                content.top + (settingsCompactHeader(content) ? 114.0f : 108.0f)},
+               settingsCompactHeader(content) ? 12.5f : 14.0f,
+               s.theme.fgSecondary, TextAlign::Left, false, true);
     const std::wstring spotifyStatus = !s.spotifyLoginError.empty()
                                            ? s.spotifyLoginError
                                            : (s.spotifySwitchBusy ? L"Verifying the saved Spotify account..."
@@ -4637,7 +8436,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                                                   : (s.spotifyLoginBusy ? L"Complete sign-in in the Spotify window." : L"")));
     if (!spotifyStatus.empty())
         r.drawText(spotifyStatus, {content.left, content.top + 108.0f, content.right - 160.0f, content.top + 130.0f}, 11.0f,
-                   s.spotifyLoginError.empty() ? s.theme.accent : ot::gfx::Color{0.85f, 0.28f, 0.28f, 1.0f});
+                   s.spotifyLoginError.empty() ? s.theme.accent : s.theme.statusError);
 
     const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Settings);
     const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::Settings)].offset;
@@ -4645,8 +8444,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
 
     const Rect bitrateRow{content.left, content.top + 132.0f - scrollOffset,
                           content.right, content.top + 218.0f - scrollOffset};
-    r.fillRect(bitrateRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(bitrateRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, bitrateRow, 10.0f);
     r.drawText(L"MP3 output quality", {bitrateRow.left + 18.0f, bitrateRow.top + 15.0f,
                                           bitrateRow.right - 254.0f, bitrateRow.top + 39.0f}, 14.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
@@ -4654,17 +8452,15 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                                                      bitrateRow.right - 254.0f, bitrateRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
     const Rect bitrate = settingsBitrateButtonRect(content, scrollOffset);
-    r.fillRect(bitrate, s.theme.bgElevated, 8.0f);
+    paintControlSurface(r, s, bitrate, 8.0f, false, false, false);
     const std::wstring bitrateLabel = s.downloadMp3Kbps > 0
                                           ? std::to_wstring(s.downloadMp3Kbps) + L" kbps"
                                           : L"Original audio";
-    r.drawText(bitrateLabel, {bitrate.left + 6.0f, bitrate.top + 13.0f, bitrate.right - 6.0f,
-                                  bitrate.bottom - 8.0f}, 12.0f, s.theme.fgSecondary, TextAlign::Center, true);
+    paintButtonLabel(r, bitrateLabel, bitrate, 12.0f, s.theme.fgSecondary, true);
 
     const Rect sponsorRow{content.left, content.top + 224.0f - scrollOffset,
                           content.right, content.top + 310.0f - scrollOffset};
-    r.fillRect(sponsorRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(sponsorRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, sponsorRow, 10.0f);
     r.drawText(L"Skip SponsorBlock segments", {sponsorRow.left + 18.0f, sponsorRow.top + 15.0f,
                                                   sponsorRow.right - 254.0f, sponsorRow.top + 39.0f}, 14.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
@@ -4672,31 +8468,26 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                                                              sponsorRow.right - 254.0f, sponsorRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
     const Rect sponsor = settingsSponsorButtonRect(content, scrollOffset);
-    r.fillRect(sponsor, s.sponsorBlockEnabled ? s.theme.accent : s.theme.bgElevated, 8.0f);
-    r.drawText(s.sponsorBlockEnabled ? L"On" : L"Off", {sponsor.left + 6.0f, sponsor.top + 13.0f,
-                                                            sponsor.right - 6.0f, sponsor.bottom - 8.0f}, 12.0f,
-               s.sponsorBlockEnabled ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, sponsor, 8.0f, false, s.sponsorBlockEnabled, false);
+    paintButtonLabel(r, s.sponsorBlockEnabled ? L"On" : L"Off", sponsor, 12.0f,
+                     s.sponsorBlockEnabled ? s.theme.onAccent : s.theme.fgSecondary, true);
     const Rect downloadsFolderRow{content.left, content.top + 314.0f - scrollOffset,
                                   content.right, content.top + 356.0f - scrollOffset};
-    r.fillRect(downloadsFolderRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(downloadsFolderRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, downloadsFolderRow, 10.0f);
     r.drawText(L"Download folder", {downloadsFolderRow.left + 18.0f, downloadsFolderRow.top + 10.0f,
                                          downloadsFolderRow.right - 446.0f, downloadsFolderRow.bottom - 8.0f},
                13.0f, s.theme.fgPrimary, TextAlign::Left, true);
     const Rect downloadsFolder = settingsDownloadsDirectoryButtonRect(content, scrollOffset);
-    r.fillRect(downloadsFolder, s.theme.bgElevated, 8.0f);
+    paintControlSurface(r, s, downloadsFolder, 8.0f, false, false, false);
     std::wstring folderLabel = s.downloadsDirectory;
     constexpr std::size_t kMaxFolderLabel = 46;
     if (folderLabel.size() > kMaxFolderLabel)
         folderLabel = L"…" + folderLabel.substr(folderLabel.size() - (kMaxFolderLabel - 1));
-    r.drawText(folderLabel.empty() ? L"Choose folder" : folderLabel,
-               {downloadsFolder.left + 10.0f, downloadsFolder.top + 11.0f,
-                downloadsFolder.right - 10.0f, downloadsFolder.bottom - 7.0f},
-               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+    paintButtonLabel(r, folderLabel.empty() ? L"Choose folder" : folderLabel, downloadsFolder, 11.5f,
+                     s.theme.fgSecondary, true);
     const Rect outputRow{content.left, content.top + 360.0f - scrollOffset,
                          content.right, content.top + 446.0f - scrollOffset};
-    r.fillRect(outputRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(outputRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, outputRow, 10.0f);
     r.drawText(L"Output device", {outputRow.left + 18.0f, outputRow.top + 16.0f,
                                       outputRow.right - 360.0f, outputRow.top + 40.0f}, 14.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
@@ -4706,15 +8497,12 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                 outputRow.right - 360.0f, outputRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
     const Rect outputButton = settingsOutputDeviceButtonRect(content, scrollOffset);
-    r.fillRect(outputButton, s.theme.bgElevated, 8.0f);
-    r.drawText(selectedOutputDeviceName(s), {outputButton.left + 8.0f, outputButton.top + 12.0f,
-                                                outputButton.right - 8.0f, outputButton.bottom - 8.0f}, 12.0f,
-               s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, outputButton, 8.0f, false, false, false);
+    paintButtonLabel(r, selectedOutputDeviceName(s), outputButton, 12.0f, s.theme.fgSecondary, true);
 
     const Rect volumeRow{content.left, content.top + 450.0f - scrollOffset,
                          content.right, content.top + 536.0f - scrollOffset};
-    r.fillRect(volumeRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(volumeRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, volumeRow, 10.0f);
     r.drawText(L"Playback volume", {volumeRow.left + 18.0f, volumeRow.top + 16.0f,
                                         volumeRow.left + 172.0f, volumeRow.top + 40.0f}, 14.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
@@ -4722,15 +8510,16 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                                                              volumeRow.left + 172.0f, volumeRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
     const Rect volume = settingsVolumeSliderRect(content, scrollOffset);
-    r.fillRect(volume, s.theme.hairlineDefault, 3.0f);
+    const float volCy = (volume.top + volume.bottom) * 0.5f;
     const float volumeFraction = std::clamp(static_cast<float>(s.volumePercent) / 100.0f, 0.0f, 1.0f);
-    r.fillRect({volume.left, volume.top, volume.left + volume.width() * volumeFraction, volume.bottom}, s.theme.accent,
-               3.0f);
+    const float volThumbX = volume.left + volume.width() * volumeFraction;
+    r.fillRect({volume.left, volCy - 2.0f, volume.right, volCy + 2.0f}, s.theme.hairlineStrong, 2.0f);
+    r.fillRect({volume.left, volCy - 2.0f, volThumbX, volCy + 2.0f}, s.theme.accent, 2.0f);
+    r.fillCircle(volThumbX, volCy, 6.5f, s.theme.fgPrimary);
 
     const Rect exclusiveRow{content.left, content.top + 540.0f - scrollOffset,
                             content.right, content.top + 626.0f - scrollOffset};
-    r.fillRect(exclusiveRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(exclusiveRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, exclusiveRow, 10.0f);
     r.drawText(L"WASAPI exclusive mode", {exclusiveRow.left + 18.0f, exclusiveRow.top + 16.0f,
                                               exclusiveRow.right - 220.0f, exclusiveRow.top + 40.0f}, 14.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
@@ -4738,10 +8527,9 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                                                             exclusiveRow.right - 220.0f, exclusiveRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
     const Rect exclusive = settingsExclusiveButtonRect(content, scrollOffset);
-    r.fillRect(exclusive, s.exclusiveAudio ? s.theme.accent : s.theme.bgElevated, 8.0f);
-    r.drawText(s.exclusiveAudio ? L"On" : L"Off", {exclusive.left + 6.0f, exclusive.top + 13.0f,
-                                                       exclusive.right - 6.0f, exclusive.bottom - 8.0f}, 12.0f,
-               s.exclusiveAudio ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, exclusive, 8.0f, false, s.exclusiveAudio, false);
+    paintButtonLabel(r, s.exclusiveAudio ? L"On" : L"Off", exclusive, 12.0f,
+                     s.exclusiveAudio ? s.theme.onAccent : s.theme.fgSecondary, true);
 
     r.drawText(L"NETWORK & PROXY", {content.left, content.top + 640.0f - scrollOffset,
                                     content.right - 24.0f, content.top + 664.0f - scrollOffset},
@@ -4749,8 +8537,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
 
     const Rect proxyModeRow{content.left, content.top + 672.0f - scrollOffset,
                             content.right, content.top + 758.0f - scrollOffset};
-    r.fillRect(proxyModeRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(proxyModeRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, proxyModeRow, 10.0f);
     r.drawText(L"Connect via", {proxyModeRow.left + 18.0f, proxyModeRow.top + 15.0f,
                                 proxyModeRow.right - 386.0f, proxyModeRow.top + 39.0f}, 14.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
@@ -4765,16 +8552,14 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     for (std::size_t modeIndex = 0; modeIndex < kProxyModes.size(); ++modeIndex) {
         const Rect button = settingsProxyModeButtonRect(content, modeIndex, scrollOffset);
         const bool selected = activeProxyMode == kProxyModes[modeIndex].first;
-        r.fillRect(button, selected ? s.theme.accent : s.theme.bgElevated, 8.0f);
-        r.drawText(kProxyModes[modeIndex].second,
-                   {button.left + 4.0f, button.top + 13.0f, button.right - 4.0f, button.bottom - 8.0f}, 11.5f,
-                   selected ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+        paintControlSurface(r, s, button, 8.0f, false, selected, false);
+        paintButtonLabel(r, kProxyModes[modeIndex].second, button, 11.5f,
+                         selected ? s.theme.onAccent : s.theme.fgSecondary, true);
     }
 
     const auto paintProxyTextBox = [&](const Rect& box, bool focused, const std::wstring& value,
                                        const std::wstring& placeholder) {
-        r.fillRect(box, s.theme.bgElevated, 8.0f);
-        r.strokeRect(box, focused ? s.theme.accent : s.theme.hairlineDefault, focused ? 1.5f : 1.0f, 8.0f);
+        paintInputSurface(r, s, box, focused, 8.0f);
         r.pushClip({box.left + 8.0f, box.top + 4.0f, box.right - 8.0f, box.bottom - 4.0f});
         r.drawText(value.empty() ? placeholder : value,
                    {box.left + 12.0f, box.top + 13.0f, box.right - 12.0f, box.bottom - 8.0f}, 12.0f,
@@ -4785,8 +8570,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     if (isCustomProxyMode(activeProxyMode)) {
         const Rect serverRow{content.left, content.top + 764.0f - scrollOffset,
                              content.right, content.top + 850.0f - scrollOffset};
-        r.fillRect(serverRow, s.theme.bgRaised, 10.0f);
-        r.strokeRect(serverRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+        paintSurfaceCard(r, s, serverRow, 10.0f);
         r.drawText(L"Proxy server", {serverRow.left + 18.0f, serverRow.top + 15.0f,
                                      serverRow.right - 434.0f, serverRow.top + 39.0f}, 14.0f,
                    s.theme.fgPrimary, TextAlign::Left, true);
@@ -4799,8 +8583,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
 
         const Rect credsRow{content.left, content.top + 856.0f - scrollOffset,
                             content.right, content.top + 942.0f - scrollOffset};
-        r.fillRect(credsRow, s.theme.bgRaised, 10.0f);
-        r.strokeRect(credsRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+        paintSurfaceCard(r, s, credsRow, 10.0f);
         r.drawText(L"Proxy credentials", {credsRow.left + 18.0f, credsRow.top + 15.0f,
                                           credsRow.right - 514.0f, credsRow.top + 39.0f}, 14.0f,
                    s.theme.fgPrimary, TextAlign::Left, true);
@@ -4816,15 +8599,13 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                                                : L"Password (optional)");
         const Rect clearPassword = settingsProxyClearPasswordRect(content, scrollOffset);
         const bool canClearPassword = s.proxyPasswordSaved || !s.proxyPassword.empty();
-        r.fillRect(clearPassword, canClearPassword ? s.theme.bgElevated : s.theme.bgBase, 8.0f);
-        r.drawText(L"Clear", {clearPassword.left + 4.0f, clearPassword.top + 13.0f,
-                              clearPassword.right - 4.0f, clearPassword.bottom - 8.0f},
-                   11.5f, canClearPassword ? s.theme.fgSecondary : s.theme.fgTertiary, TextAlign::Center, true);
+        paintControlSurface(r, s, clearPassword, 8.0f, false, false, !canClearPassword);
+        paintButtonLabel(r, L"Clear", clearPassword, 11.5f,
+                         canClearPassword ? s.theme.fgSecondary : s.theme.fgDisabled, true);
 
         const Rect bypassRow{content.left, content.top + 948.0f - scrollOffset,
                              content.right, content.top + 1034.0f - scrollOffset};
-        r.fillRect(bypassRow, s.theme.bgRaised, 10.0f);
-        r.strokeRect(bypassRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+        paintSurfaceCard(r, s, bypassRow, 10.0f);
         r.drawText(L"Bypass proxy for local addresses", {bypassRow.left + 18.0f, bypassRow.top + 15.0f,
                                                          bypassRow.right - 232.0f, bypassRow.top + 39.0f}, 14.0f,
                    s.theme.fgPrimary, TextAlign::Left, true);
@@ -4833,40 +8614,37 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                     bypassRow.right - 232.0f, bypassRow.bottom - 12.0f},
                    11.5f, s.theme.fgTertiary);
         const Rect apply = settingsProxyApplyButtonRect(content, scrollOffset);
-        r.fillRect(apply, s.proxyInputsDirty ? s.theme.accent : s.theme.bgElevated, 8.0f);
-        r.drawText(L"Apply", {apply.left + 4.0f, apply.top + 13.0f, apply.right - 4.0f, apply.bottom - 8.0f},
-                   11.5f, s.proxyInputsDirty ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+        paintControlSurface(r, s, apply, 8.0f, false, s.proxyInputsDirty, false);
+        paintButtonLabel(r, L"Apply", apply, 11.5f,
+                         s.proxyInputsDirty ? s.theme.onAccent : s.theme.fgSecondary, true);
         const Rect bypass = settingsProxyBypassButtonRect(content, scrollOffset);
-        r.fillRect(bypass, s.proxyBypassLocal ? s.theme.accent : s.theme.bgElevated, 8.0f);
-        r.drawText(s.proxyBypassLocal ? L"On" : L"Off",
-                   {bypass.left + 4.0f, bypass.top + 13.0f, bypass.right - 4.0f, bypass.bottom - 8.0f}, 11.5f,
-                   s.proxyBypassLocal ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+        paintControlSurface(r, s, bypass, 8.0f, false, s.proxyBypassLocal, false);
+        paintButtonLabel(r, s.proxyBypassLocal ? L"On" : L"Off", bypass, 11.5f,
+                         s.proxyBypassLocal ? s.theme.onAccent : s.theme.fgSecondary, true);
     }
 
     const float testTop = settingsProxyTestTop(s);
     const Rect testRow{content.left, content.top + testTop - scrollOffset,
                        content.right, content.top + testTop + 86.0f - scrollOffset};
-    r.fillRect(testRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(testRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, testRow, 10.0f);
     r.drawText(L"Connection test", {testRow.left + 18.0f, testRow.top + 15.0f,
                                     testRow.right - 200.0f, testRow.top + 39.0f}, 14.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
     const std::wstring testDetail = !s.proxyError.empty() ? s.proxyError
                                     : (!s.proxyTestStatus.empty() ? s.proxyTestStatus
                                                                   : L"Sends a request to YouTube with this setting.");
-    const Color testDetailColor = !s.proxyError.empty() ? kErrorColor
+    const Color testDetailColor = !s.proxyError.empty() ? s.theme.statusError
                                   : (!s.proxyTestStatus.empty()
                                          ? (s.proxyTestBusy ? s.theme.fgSecondary
-                                                            : (s.proxyTestOk ? s.theme.accent : kErrorColor))
+                                                            : (s.proxyTestOk ? s.theme.statusSuccess : s.theme.statusError))
                                          : s.theme.fgTertiary);
     r.drawText(testDetail, {testRow.left + 18.0f, testRow.top + 44.0f,
                             testRow.right - 200.0f, testRow.bottom - 12.0f},
                11.5f, testDetailColor);
     const Rect testBtn = settingsProxyTestButtonRect(content, s, scrollOffset);
-    r.fillRect(testBtn, s.proxyTestBusy ? s.theme.accent : s.theme.bgElevated, 8.0f);
-    r.drawText(s.proxyTestBusy ? L"Testing..." : L"Test connection",
-               {testBtn.left + 6.0f, testBtn.top + 13.0f, testBtn.right - 6.0f, testBtn.bottom - 8.0f}, 11.5f,
-               s.proxyTestBusy ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, testBtn, 8.0f, false, s.proxyTestBusy, false);
+    paintButtonLabel(r, s.proxyTestBusy ? L"Testing..." : L"Test connection", testBtn, 11.5f,
+                     s.proxyTestBusy ? s.theme.onAccent : s.theme.fgSecondary, true);
 
     const float afterProxy = settingsAfterProxyTop(s);
     const auto paintSectionTitle = [&](float topOffset, const wchar_t* title) {
@@ -4877,17 +8655,15 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     const auto paintToggleRow = [&](float topOffset, const wchar_t* title, std::wstring_view detail, bool enabled) {
         const Rect row{content.left, content.top + topOffset - scrollOffset,
                        content.right, content.top + topOffset + 86.0f - scrollOffset};
-        r.fillRect(row, s.theme.bgRaised, 10.0f);
-        r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 10.0f);
+        paintSurfaceCard(r, s, row, 10.0f);
         r.drawText(title, {row.left + 18.0f, row.top + 15.0f, row.right - 220.0f, row.top + 39.0f}, 14.0f,
                    s.theme.fgPrimary, TextAlign::Left, true);
         r.drawText(detail, {row.left + 18.0f, row.top + 44.0f, row.right - 220.0f, row.bottom - 12.0f}, 11.5f,
                    s.theme.fgTertiary);
         const Rect toggle = settingsRightToggleRect(content, topOffset, scrollOffset);
-        r.fillRect(toggle, enabled ? s.theme.accent : s.theme.bgElevated, 8.0f);
-        r.drawText(enabled ? L"On" : L"Off", {toggle.left + 6.0f, toggle.top + 13.0f,
-                                              toggle.right - 6.0f, toggle.bottom - 8.0f},
-                   12.0f, enabled ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+        paintControlSurface(r, s, toggle, 8.0f, false, enabled, false);
+        paintButtonLabel(r, enabled ? L"On" : L"Off", toggle, 12.0f,
+                         enabled ? s.theme.onAccent : s.theme.fgSecondary, true);
     };
 
     paintSectionTitle(afterProxy, L"PODCASTS");
@@ -4947,8 +8723,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
 
     const Rect aiListRow{content.left, content.top + settingsAiListTop(s) - scrollOffset,
                          content.right, content.top + settingsAiListTop(s) + 86.0f - scrollOffset};
-    r.fillRect(aiListRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(aiListRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, aiListRow, 10.0f);
     r.drawText(L"Community AI blocklist", {aiListRow.left + 18.0f, aiListRow.top + 15.0f,
                                             aiListRow.right - 200.0f, aiListRow.top + 39.0f},
                14.0f, s.theme.fgPrimary, TextAlign::Left, true);
@@ -4958,17 +8733,16 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                           aiListRow.right - 200.0f, aiListRow.bottom - 12.0f},
                11.5f, s.aiBlocklistBusy ? s.theme.fgSecondary : s.theme.fgTertiary);
     const Rect aiRefreshBtn = settingsAiListRefreshButtonRect(content, s, scrollOffset);
-    r.fillRect(aiRefreshBtn, s.aiBlocklistBusy ? s.theme.accent : s.theme.bgElevated, 8.0f);
+    paintControlSurface(r, s, aiRefreshBtn, 8.0f, false, s.aiBlocklistBusy, false);
     r.drawText(s.aiBlocklistBusy ? L"Updating..." : L"Update now",
                {aiRefreshBtn.left + 6.0f, aiRefreshBtn.top + 13.0f,
                 aiRefreshBtn.right - 6.0f, aiRefreshBtn.bottom - 8.0f},
-               11.5f, s.aiBlocklistBusy ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+               11.5f, s.aiBlocklistBusy ? s.theme.onAccent : s.theme.fgSecondary, TextAlign::Center, true);
 
     paintSectionTitle(afterProxy + 902.0f, L"VIDEO PLAYBACK");
     const Rect vQualRow{content.left, content.top + settingsVideoQualityTop(s) - scrollOffset,
                         content.right, content.top + settingsVideoQualityTop(s) + 86.0f - scrollOffset};
-    r.fillRect(vQualRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(vQualRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, vQualRow, 10.0f);
     r.drawText(L"Video quality ceiling", {vQualRow.left + 18.0f, vQualRow.top + 15.0f,
                                           vQualRow.right - 220.0f, vQualRow.top + 39.0f},
                14.0f, s.theme.fgPrimary, TextAlign::Left, true);
@@ -4977,7 +8751,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                 vQualRow.right - 220.0f, vQualRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
     const Rect vQualBtn = settingsVideoQualityButtonRect(content, s, scrollOffset);
-    r.fillRect(vQualBtn, s.theme.bgElevated, 8.0f);
+    paintControlSurface(r, s, vQualBtn, 8.0f, false, false, false);
     r.drawText(std::to_wstring(s.videoQuality) + L"p",
                {vQualBtn.left + 6.0f, vQualBtn.top + 13.0f, vQualBtn.right - 6.0f, vQualBtn.bottom - 8.0f},
                12.0f, s.theme.fgSecondary, TextAlign::Center, true);
@@ -4999,8 +8773,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
 
     const Rect srcRow{content.left, content.top + settingsLyricsSourcesTop(s) - scrollOffset,
                       content.right, content.top + settingsLyricsSourcesTop(s) + 86.0f - scrollOffset};
-    r.fillRect(srcRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(srcRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, srcRow, 10.0f);
     r.drawText(L"Lyrics source priority", {srcRow.left + 18.0f, srcRow.top + 15.0f,
                                            srcRow.right - 240.0f, srcRow.top + 39.0f},
                14.0f, s.theme.fgPrimary, TextAlign::Left, true);
@@ -5009,7 +8782,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                 srcRow.right - 240.0f, srcRow.bottom - 12.0f},
                11.5f, s.theme.fgTertiary);
     const Rect srcBtn = settingsLyricsSourcesButtonRect(content, s, scrollOffset);
-    r.fillRect(srcBtn, s.theme.bgElevated, 8.0f);
+    paintControlSurface(r, s, srcBtn, 8.0f, false, false, false);
     r.drawText(lyricsSourcesLabel(s.lyricsSources),
                {srcBtn.left + 6.0f, srcBtn.top + 13.0f, srcBtn.right - 6.0f, srcBtn.bottom - 8.0f},
                12.0f, s.theme.fgSecondary, TextAlign::Center, true);
@@ -5020,8 +8793,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
 
     const Rect pairRow{content.left, content.top + settingsRemotePairingTop(s) - scrollOffset,
                        content.right, content.top + settingsRemotePairingTop(s) + 86.0f - scrollOffset};
-    r.fillRect(pairRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(pairRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, pairRow, 10.0f);
     r.drawText(L"QR code & pairing link",
                {pairRow.left + 18.0f, pairRow.top + 15.0f, pairRow.right - 280.0f, pairRow.top + 39.0f},
                14.0f, s.theme.fgPrimary, TextAlign::Left, true);
@@ -5036,16 +8808,16 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     }
     r.drawText(pairSub, {pairRow.left + 18.0f, pairRow.top + 44.0f, pairRow.right - 280.0f, pairRow.bottom - 12.0f},
                11.5f,
-               !s.remoteError.empty() ? Color{0.94f, 0.38f, 0.38f, 1.0f}
+               !s.remoteError.empty() ? s.theme.statusError
                                       : (s.remoteRunning ? s.theme.accent : s.theme.fgTertiary),
                TextAlign::Left, false, false, s.remoteRunning ? TextFont::Monospace : TextFont::Interface);
     const Rect qrBtn = settingsRemoteShowQrButtonRect(content, s, scrollOffset);
-    r.fillRect(qrBtn, s.remoteRunning ? s.theme.accent : s.theme.bgElevated, 8.0f);
+    paintControlSurface(r, s, qrBtn, 8.0f, false, s.remoteRunning, false);
     r.drawText(L"Show QR code",
                {qrBtn.left + 6.0f, qrBtn.top + 13.0f, qrBtn.right - 6.0f, qrBtn.bottom - 8.0f},
-               12.0f, s.remoteRunning ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+               12.0f, s.remoteRunning ? s.theme.onAccent : s.theme.fgSecondary, TextAlign::Center, true);
     const Rect rotBtn = settingsRemoteNewCodeButtonRect(content, s, scrollOffset);
-    r.fillRect(rotBtn, s.theme.bgElevated, 8.0f);
+    paintControlSurface(r, s, rotBtn, 8.0f, false, false, false);
     r.drawText(L"New code",
                {rotBtn.left + 6.0f, rotBtn.top + 13.0f, rotBtn.right - 6.0f, rotBtn.bottom - 8.0f},
                12.0f, s.theme.fgSecondary, TextAlign::Center, true);
@@ -5055,8 +8827,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
         const float top = settingsRemoteDeviceRowTop(s, idx);
         const Rect devRow{content.left, content.top + top - scrollOffset,
                           content.right, content.top + top + 70.0f - scrollOffset};
-        r.fillRect(devRow, s.theme.bgRaised, 10.0f);
-        r.strokeRect(devRow, dev.connected ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 10.0f);
+        paintSurfaceCard(r, s, devRow, 10.0f, false, dev.connected);
         r.drawText(dev.name.empty() ? L"Paired phone" : dev.name,
                    {devRow.left + 18.0f, devRow.top + 12.0f, devRow.right - 140.0f, devRow.top + 36.0f},
                    13.5f, s.theme.fgPrimary, TextAlign::Left, true);
@@ -5064,7 +8835,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
         r.drawText(sub, {devRow.left + 18.0f, devRow.top + 38.0f, devRow.right - 140.0f, devRow.bottom - 10.0f},
                    11.0f, dev.connected ? s.theme.accent : s.theme.fgTertiary);
         const Rect revBtn = settingsRemoteDeviceRevokeRect(content, s, idx, scrollOffset);
-        r.fillRect(revBtn, s.theme.bgElevated, 8.0f);
+        paintControlSurface(r, s, revBtn, 8.0f, false, false, false);
         r.drawText(L"Revoke", {revBtn.left + 6.0f, revBtn.top + 11.0f, revBtn.right - 6.0f, revBtn.bottom - 6.0f},
                    12.0f, s.theme.fgSecondary, TextAlign::Center, true);
     }
@@ -5081,8 +8852,7 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                11.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
     const Rect updateRow{content.left, content.top + updateTop + 30.0f - scrollOffset,
                          content.right, content.top + updateTop + 204.0f - scrollOffset};
-    r.fillRect(updateRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(updateRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, updateRow, 10.0f);
     r.drawText(L"OmniTune updates", {updateRow.left + 18.0f, updateRow.top + 14.0f,
                                      updateRow.right - 210.0f, updateRow.top + 37.0f},
                14.0f, s.theme.fgPrimary, TextAlign::Left, true);
@@ -5098,21 +8868,21 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                                    updateRow.right - 210.0f, updateRow.bottom - 14.0f},
                    10.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
     const Rect updateToggle = settingsUpdateToggleRect(content, s, scrollOffset);
-    r.fillRect(updateToggle, s.updateCheckEnabled ? s.theme.accent : s.theme.bgElevated, 8.0f);
+    paintControlSurface(r, s, updateToggle, 8.0f, false, s.updateCheckEnabled, false);
     r.drawText(s.updateCheckEnabled ? L"Auto-check: On" : L"Auto-check: Off",
                {updateToggle.left + 4.0f, updateToggle.top + 11.0f, updateToggle.right - 4.0f,
                 updateToggle.bottom - 7.0f}, 11.0f,
-               s.updateCheckEnabled ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+               s.updateCheckEnabled ? s.theme.onAccent : s.theme.fgSecondary, TextAlign::Center, true);
     const Rect updateAction = settingsUpdateActionRect(content, s, scrollOffset);
-    r.fillRect(updateAction, s.updateBusy ? s.theme.bgElevated : s.theme.accent, 8.0f);
+    paintControlSurface(r, s, updateAction, 8.0f, false, !s.updateBusy, false);
     r.drawText(s.updateBusy ? (s.updateDownloading ? L"Cancel download" : L"Checking…")
                             : (s.updateAvailable ? L"Download and install" : L"Check now"),
                {updateAction.left + 4.0f, updateAction.top + 11.0f,
                 updateAction.right - 4.0f, updateAction.bottom - 7.0f}, 11.0f,
-               s.updateBusy ? s.theme.fgSecondary : s.theme.bgBase, TextAlign::Center, true);
+               s.updateBusy ? s.theme.fgSecondary : s.theme.onAccent, TextAlign::Center, true);
     if (s.updateAvailable) {
         const Rect skip = settingsUpdateSkipRect(content, s, scrollOffset);
-        r.fillRect(skip, s.theme.bgElevated, 8.0f);
+        paintControlSurface(r, s, skip, 8.0f, false, false, false);
         r.drawText(L"Skip this version", {skip.left + 4.0f, skip.top + 11.0f,
                                           skip.right - 4.0f, skip.bottom - 7.0f}, 11.0f,
                    s.theme.fgSecondary, TextAlign::Center, true);
@@ -5128,14 +8898,14 @@ void paintThemeStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& con
                {content.left, content.top + 66.0f, content.right, content.top + 92.0f}, 13.0f, s.theme.fgSecondary);
 
     const Rect presetPanel = themeStudioPresetPanelRect(content);
-    r.fillRect(presetPanel, s.theme.bgRaised, 12.0f);
-    r.strokeRect(presetPanel, s.theme.hairlineSubtle, 1.0f, 12.0f);
+    const bool compactTheme = presetPanel.height() < 510.0f;
+    paintSurfaceCard(r, s, presetPanel, 12.0f);
     r.drawText(s.theme.light ? L"Light palettes" : L"Dark palettes",
-               {presetPanel.left + 16.0f, presetPanel.top + 18.0f, presetPanel.right - 16.0f,
-                presetPanel.top + 42.0f}, 15.0f, s.theme.fgPrimary, TextAlign::Left, true);
+               {presetPanel.left + 16.0f, presetPanel.top + (compactTheme ? 10.0f : 17.0f), presetPanel.right - 16.0f,
+                presetPanel.top + 40.0f}, compactTheme ? 13.5f : 15.0f, s.theme.fgPrimary, TextAlign::Left, true);
     r.drawText(L"Saved separately for light and dark mode",
-               {presetPanel.left + 16.0f, presetPanel.top + 44.0f, presetPanel.right - 16.0f,
-                presetPanel.top + 64.0f}, 11.0f, s.theme.fgTertiary);
+               {presetPanel.left + 16.0f, presetPanel.top + (compactTheme ? 31.0f : 42.0f), presetPanel.right - 16.0f,
+                presetPanel.top + (compactTheme ? 50.0f : 63.0f)}, compactTheme ? 9.5f : 11.0f, s.theme.fgTertiary);
 
     const auto options = themePresets(s.theme.light);
     const std::string& selectedPreset = s.theme.light ? s.themeLight : s.themeDark;
@@ -5143,182 +8913,215 @@ void paintThemeStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& con
         const auto& option = options[index];
         const Rect card = themeStudioPresetRect(content, index);
         const bool selected = option.key == selectedPreset;
-        r.fillRect(card, selected ? s.theme.bgElevated : s.theme.bgOverlay, 9.0f);
-        r.strokeRect(card, selected ? s.theme.accent : s.theme.hairlineSubtle, selected ? 1.6f : 1.0f, 9.0f);
-        r.fillCircle(card.left + 22.0f, card.top + 24.0f, 8.0f, option.accent);
-        r.drawText(option.label, {card.left + 40.0f, card.top + 12.0f, card.right - 8.0f, card.top + 36.0f},
-                   12.0f, s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(selected ? L"Selected" : L"Select palette",
-                   {card.left + 40.0f, card.top + 38.0f, card.right - 8.0f, card.top + 59.0f},
-                   10.0f, selected ? s.theme.accent : s.theme.fgTertiary);
+        paintControlSurface(r, s, card, 9.0f, selected, false, false);
+        r.fillCircle(card.left + (compactTheme ? 18.0f : 22.0f), card.top + (compactTheme ? 20.0f : 24.0f),
+                     compactTheme ? 6.5f : 8.0f, option.accent);
+        r.drawText(option.label,
+                   {card.left + (compactTheme ? 32.0f : 40.0f), card.top + (compactTheme ? 4.0f : 12.0f),
+                    card.right - 6.0f, card.top + (compactTheme ? 21.0f : 36.0f)},
+                   compactTheme ? 11.0f : 12.0f, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(selected ? L"Selected" : (compactTheme ? L"Palette" : L"Select palette"),
+                   {card.left + (compactTheme ? 32.0f : 40.0f), card.top + (compactTheme ? 21.0f : 38.0f),
+                    card.right - 6.0f, card.bottom - (compactTheme ? 2.0f : 11.0f)},
+                   compactTheme ? 9.0f : 10.0f, selected ? s.theme.accent : s.theme.fgTertiary);
     }
 
+    const Rect font0 = themeStudioFontRect(content, 0);
     r.drawText(L"Interface fonts",
-               {presetPanel.left + 16.0f, presetPanel.top + 312.0f, presetPanel.right - 16.0f,
-                presetPanel.top + 336.0f}, 13.0f, s.theme.fgPrimary, TextAlign::Left, true);
+               {presetPanel.left + 16.0f, font0.top - (compactTheme ? 18.0f : 24.0f), presetPanel.right - 16.0f,
+                font0.top - 2.0f}, compactTheme ? 11.5f : 13.0f, s.theme.fgPrimary, TextAlign::Left, true);
     for (std::size_t index = 0; index < kThemeStudioFonts.size(); ++index) {
         const Rect card = themeStudioFontRect(content, index);
         const bool selected = s.uiFont == kThemeStudioFonts[index] || (index == 0 && s.uiFont.empty());
-        r.fillRect(card, selected ? s.theme.bgElevated : s.theme.bgOverlay, 8.0f);
-        r.strokeRect(card, selected ? s.theme.accent : s.theme.hairlineSubtle, selected ? 1.5f : 1.0f, 8.0f);
-        r.drawText(kThemeStudioFonts[index], {card.left + 14.0f, card.top + 13.0f,
-                                                  card.right - 96.0f, card.bottom - 8.0f},
-                   12.0f, s.theme.fgPrimary, TextAlign::Left, true,
+        paintControlSurface(r, s, card, 8.0f, selected, false, false);
+        const float textTop = compactTheme ? card.top + 5.0f : card.top + 12.0f;
+        r.drawText(kThemeStudioFonts[index], {card.left + 14.0f, textTop,
+                                                  card.right - 80.0f, card.bottom - 4.0f},
+                   compactTheme ? 11.0f : 12.0f, s.theme.fgPrimary, TextAlign::Left, true,
                    false, index == 1 ? TextFont::Monospace : TextFont::EmbeddedDisplay);
         r.drawText(selected ? L"Selected" : L"Use",
-                   {card.right - 92.0f, card.top + 14.0f, card.right - 12.0f, card.bottom - 8.0f},
-                   10.5f, selected ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right);
+                   {card.right - 84.0f, textTop + 1.0f, card.right - 12.0f, card.bottom - 4.0f},
+                   compactTheme ? 9.5f : 10.5f, selected ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right);
     }
     const Rect grain = themeStudioGrainRect(content);
-    r.fillRect(grain, s.theme.bgOverlay, 8.0f);
-    r.strokeRect(grain, s.theme.hairlineSubtle, 1.0f, 8.0f);
-    r.drawText(L"Film grain  |  4% texture", {grain.left + 12.0f, grain.top + 12.0f,
-                                                   grain.right - 96.0f, grain.bottom - 8.0f},
-               11.0f, s.theme.fgSecondary, TextAlign::Left, true);
-    r.drawText(s.grainEnabled ? L"On" : L"Off", {grain.right - 84.0f, grain.top + 12.0f,
-                                                        grain.right - 12.0f, grain.bottom - 8.0f},
-               11.0f, s.grainEnabled ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right, true);
+    paintControlSurface(r, s, grain, 8.0f, s.grainEnabled, false, false);
+    const float togglePad = compactTheme ? 5.0f : 11.0f;
+    r.drawText(L"Film grain  |  4% texture", {grain.left + 12.0f, grain.top + togglePad,
+                                                   grain.right - 56.0f, grain.bottom - 4.0f},
+               compactTheme ? 10.0f : 11.0f, s.theme.fgSecondary, TextAlign::Left, true);
+    r.drawText(s.grainEnabled ? L"On" : L"Off", {grain.right - 56.0f, grain.top + togglePad,
+                                                        grain.right - 12.0f, grain.bottom - 4.0f},
+               compactTheme ? 10.0f : 11.0f, s.grainEnabled ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right, true);
 
     const Rect reduceMotion = themeStudioReduceMotionRect(content);
-    r.fillRect(reduceMotion, s.theme.bgOverlay, 8.0f);
-    r.strokeRect(reduceMotion, s.theme.hairlineSubtle, 1.0f, 8.0f);
-    r.drawText(L"Reduce motion  |  Disable moving UI effects", {reduceMotion.left + 12.0f, reduceMotion.top + 12.0f,
-                                                                    reduceMotion.right - 96.0f, reduceMotion.bottom - 8.0f},
-               11.0f, s.theme.fgSecondary, TextAlign::Left, true);
-    r.drawText(s.reduceMotion ? L"On" : L"Off", {reduceMotion.right - 84.0f, reduceMotion.top + 12.0f,
-                                                     reduceMotion.right - 12.0f, reduceMotion.bottom - 8.0f},
-               11.0f, s.reduceMotion ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right, true);
+    paintControlSurface(r, s, reduceMotion, 8.0f, s.reduceMotion, false, false);
+    r.drawText(compactTheme ? L"Reduce motion  |  Disable effects"
+                            : L"Reduce motion  |  Disable moving UI effects",
+               {reduceMotion.left + 12.0f, reduceMotion.top + togglePad,
+                reduceMotion.right - 46.0f, reduceMotion.bottom - 4.0f},
+               compactTheme ? 10.0f : 11.0f, s.theme.fgSecondary, TextAlign::Left, true);
+    r.drawText(s.reduceMotion ? L"On" : L"Off", {reduceMotion.right - 56.0f, reduceMotion.top + togglePad,
+                                                     reduceMotion.right - 12.0f, reduceMotion.bottom - 4.0f},
+               compactTheme ? 10.0f : 11.0f, s.reduceMotion ? s.theme.accent : s.theme.fgTertiary, TextAlign::Right, true);
 
     const Rect pickerPanel = themeStudioPickerPanelRect(content);
-    r.fillRect(pickerPanel, s.theme.bgRaised, 12.0f);
-    r.strokeRect(pickerPanel, s.theme.hairlineSubtle, 1.0f, 12.0f);
-    r.drawText(L"Custom accent", {pickerPanel.left + 18.0f, pickerPanel.top + 18.0f,
+    const Rect hue = themeStudioHueRect(content);
+    paintSurfaceCard(r, s, pickerPanel, 12.0f);
+    r.drawText(L"Custom accent", {pickerPanel.left + 18.0f, pickerPanel.top + (compactTheme ? 12.0f : 18.0f),
                                        pickerPanel.right - 18.0f, pickerPanel.top + 42.0f},
-               15.0f, s.theme.fgPrimary, TextAlign::Left, true);
-    r.drawText(L"Saturation and value", {pickerPanel.left + 18.0f, pickerPanel.top + 50.0f,
-                                              pickerPanel.left + 240.0f, pickerPanel.top + 68.0f},
+               compactTheme ? 13.5f : 15.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(L"Saturation and value", {pickerPanel.left + 18.0f, hue.top - 22.0f,
+                                              hue.left - 12.0f, hue.top - 4.0f},
                10.5f, s.theme.fgTertiary);
-    r.drawText(L"Hue", {pickerPanel.left + 364.0f, pickerPanel.top + 50.0f,
-                             pickerPanel.left + 410.0f, pickerPanel.top + 68.0f},
+    r.drawText(L"Hue", {hue.left - 8.0f, hue.top - 22.0f,
+                             hue.right + 8.0f, hue.top - 4.0f},
                10.5f, s.theme.fgTertiary, TextAlign::Center);
 
     const HsvColor hsv = toHsv(s.theme.accent);
     const Rect sv = themeStudioSvRect(content);
-    constexpr int kSvColumns = 14;
-    constexpr int kSvRows = 12;
-    for (int row = 0; row < kSvRows; ++row) {
-        for (int column = 0; column < kSvColumns; ++column) {
-            const float sat = static_cast<float>(column) / static_cast<float>(kSvColumns - 1);
-            const float value = 1.0f - static_cast<float>(row) / static_cast<float>(kSvRows - 1);
-            const float left = sv.left + sv.width() * column / kSvColumns;
-            const float top = sv.top + sv.height() * row / kSvRows;
-            r.fillRect({left, top, sv.left + sv.width() * (column + 1) / kSvColumns + 0.25f,
-                        sv.top + sv.height() * (row + 1) / kSvRows + 0.25f},
-                       fromHsv({hsv.h, sat, value}));
+    {
+        constexpr int kSvDim = 128;
+        static float cachedHue = -999.0f;
+        static int cachedHueBucket = -1;
+        static std::vector<uint8_t> svPixels(static_cast<std::size_t>(kSvDim) * kSvDim * 4u);
+        const int hueBucket = static_cast<int>(std::lround(hsv.h * 2.0f));
+        if (hueBucket != cachedHueBucket || std::abs(hsv.h - cachedHue) > 0.25f) {
+            cachedHue = hsv.h;
+            cachedHueBucket = hueBucket;
+            for (int y = 0; y < kSvDim; ++y) {
+                const float v = 1.0f - static_cast<float>(y) / static_cast<float>(kSvDim - 1);
+                for (int x = 0; x < kSvDim; ++x) {
+                    const float sat = static_cast<float>(x) / static_cast<float>(kSvDim - 1);
+                    const Color c = fromHsv({hsv.h, sat, v});
+                    const std::size_t off = (static_cast<std::size_t>(y) * kSvDim + static_cast<std::size_t>(x)) * 4u;
+                    svPixels[off + 0] = static_cast<uint8_t>(std::clamp(std::lround(c.b * 255.0f), 0l, 255l));
+                    svPixels[off + 1] = static_cast<uint8_t>(std::clamp(std::lround(c.g * 255.0f), 0l, 255l));
+                    svPixels[off + 2] = static_cast<uint8_t>(std::clamp(std::lround(c.r * 255.0f), 0l, 255l));
+                    svPixels[off + 3] = 255;
+                }
+            }
         }
+        const std::wstring svKey = L"theme-studio-sv-" + std::to_wstring(hueBucket);
+        r.drawCoverPixels(svKey, svPixels.data(), kSvDim, kSvDim, kSvDim * 4, sv, 1.0f, 8.0f);
     }
-    r.strokeRect(sv, s.theme.fgPrimary.withAlpha(0.72f), 1.0f, 2.0f);
+    r.strokeRect(sv, s.theme.hairlineDefault, 1.0f, 8.0f);
     const float markerX = sv.left + hsv.s * sv.width();
     const float markerY = sv.top + (1.0f - hsv.v) * sv.height();
-    r.fillCircle(markerX, markerY, 7.0f, {0.0f, 0.0f, 0.0f, 0.82f});
-    r.fillCircle(markerX, markerY, 4.5f, {1.0f, 1.0f, 1.0f, 1.0f});
+    r.fillCircle(markerX, markerY, 7.5f, {0.0f, 0.0f, 0.0f, 0.85f});
+    r.fillCircle(markerX, markerY, 5.2f, {1.0f, 1.0f, 1.0f, 1.0f});
+    r.fillCircle(markerX, markerY, 3.0f, s.theme.accent);
 
-    const Rect hue = themeStudioHueRect(content);
-    constexpr int kHueSegments = 36;
-    for (int segment = 0; segment < kHueSegments; ++segment) {
-        const float top = hue.top + hue.height() * segment / kHueSegments;
-        const float bottom = hue.top + hue.height() * (segment + 1) / kHueSegments + 0.3f;
-        r.fillRect({hue.left, top, hue.right, bottom}, fromHsv({360.0f * segment / kHueSegments, 1.0f, 1.0f}), 1.0f);
+    {
+        constexpr int kHueW = 8;
+        constexpr int kHueH = 180;
+        static std::vector<uint8_t> huePixels;
+        if (huePixels.empty()) {
+            huePixels.resize(static_cast<std::size_t>(kHueW) * kHueH * 4u);
+            for (int y = 0; y < kHueH; ++y) {
+                const float hDeg = 360.0f * static_cast<float>(y) / static_cast<float>(kHueH - 1);
+                const Color c = fromHsv({hDeg, 1.0f, 1.0f});
+                const uint8_t b = static_cast<uint8_t>(std::clamp(std::lround(c.b * 255.0f), 0l, 255l));
+                const uint8_t g = static_cast<uint8_t>(std::clamp(std::lround(c.g * 255.0f), 0l, 255l));
+                const uint8_t rCh = static_cast<uint8_t>(std::clamp(std::lround(c.r * 255.0f), 0l, 255l));
+                for (int x = 0; x < kHueW; ++x) {
+                    const std::size_t off = (static_cast<std::size_t>(y) * kHueW + static_cast<std::size_t>(x)) * 4u;
+                    huePixels[off + 0] = b;
+                    huePixels[off + 1] = g;
+                    huePixels[off + 2] = rCh;
+                    huePixels[off + 3] = 255;
+                }
+            }
+        }
+        r.drawCoverPixels(L"theme-studio-hue-v1", huePixels.data(), kHueW, kHueH, kHueW * 4, hue, 1.0f, 6.0f);
     }
-    r.strokeRect(hue, s.theme.fgPrimary.withAlpha(0.72f), 1.0f, 2.0f);
+    r.strokeRect(hue, s.theme.hairlineDefault, 1.0f, 6.0f);
     const float hueY = hue.top + std::clamp(hsv.h / 360.0f, 0.0f, 1.0f) * hue.height();
-    r.strokeRect({hue.left - 3.0f, hueY - 3.0f, hue.right + 3.0f, hueY + 3.0f},
-                 s.theme.fgPrimary, 2.0f, 3.0f);
+    r.fillRect({hue.left - 3.0f, hueY - 3.5f, hue.right + 3.0f, hueY + 3.5f},
+               Color{1.0f, 1.0f, 1.0f, 0.92f}, 3.5f);
+    r.strokeRect({hue.left - 3.0f, hueY - 3.5f, hue.right + 3.0f, hueY + 3.5f},
+                 Color{0.0f, 0.0f, 0.0f, 0.55f}, 1.0f, 3.5f);
 
-    const Rect preview{pickerPanel.left + 18.0f, pickerPanel.top + 342.0f,
-                       pickerPanel.right - 18.0f, pickerPanel.top + 400.0f};
+    const float previewTop = sv.bottom + (compactTheme ? 10.0f : 22.0f);
+    const float previewH = compactTheme ? 32.0f : 58.0f;
+    const Rect preview{pickerPanel.left + 18.0f, previewTop,
+                       pickerPanel.right - 18.0f, previewTop + previewH};
     r.fillRect(preview, s.theme.accent, 9.0f);
-    r.drawText(L"Readable accent text", {preview.left + 14.0f, preview.top + 18.0f,
-                                               preview.right - 14.0f, preview.bottom - 12.0f},
-               14.0f, s.theme.onAccent, TextAlign::Left, true);
+    r.drawText(L"Readable accent text", {preview.left + 14.0f, preview.top + (compactTheme ? 7.0f : 18.0f),
+                                               preview.right - 14.0f, preview.bottom - 6.0f},
+               compactTheme ? 12.0f : 14.0f, s.theme.onAccent, TextAlign::Left, true);
     const std::string hex = colorHex(s.theme.accent);
     const std::wstring hexLabel(hex.begin(), hex.end());
     const double contrast = ot::gfx::Theme::contrastRatio(s.theme.accent, s.theme.onAccent);
+    const float contrastTop = preview.bottom + (compactTheme ? 6.0f : 14.0f);
     r.drawText(hexLabel + L"   |   contrast " + std::to_wstring(contrast).substr(0, 4) + L":1",
-               {pickerPanel.left + 18.0f, pickerPanel.top + 414.0f,
-                pickerPanel.right - 18.0f, pickerPanel.top + 440.0f},
+               {pickerPanel.left + 18.0f, contrastTop,
+                pickerPanel.right - 18.0f, contrastTop + 22.0f},
                11.5f, contrast >= 4.5 ? s.theme.fgSecondary : kErrorColor);
-    r.drawText(L"Use Tab to reach the palette and picker; arrow keys adjust the focused control.",
-               {pickerPanel.left + 18.0f, pickerPanel.top + 456.0f,
-                pickerPanel.right - 18.0f, pickerPanel.bottom - 14.0f},
-               10.5f, s.theme.fgTertiary, TextAlign::Left, true, true);
+    if (pickerPanel.bottom - (contrastTop + 26.0f) >= 18.0f) {
+        r.drawText(L"Use Tab to reach the palette and picker; arrow keys adjust the focused control.",
+                   {pickerPanel.left + 18.0f, contrastTop + 26.0f,
+                    pickerPanel.right - 18.0f, pickerPanel.bottom - 8.0f},
+                   10.0f, s.theme.fgTertiary, TextAlign::Left, true, true);
+    }
 }
 
 void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
-    r.drawText(L"Equalizer", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
+    const bool compactEq = equalizerCompactHeight(content);
+    r.drawText(L"Equalizer", {content.left, content.top + (compactEq ? 18.0f : 26.0f), content.right, content.top + 72.0f}, 30.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
     const Rect back = settingsEqualizerButtonRect(content);
-    r.fillRect(back, s.theme.bgRaised, 8.0f);
-    r.drawText(L"Back to Settings", {back.left + 4.0f, back.top + 12.0f, back.right - 4.0f,
-                                        back.bottom - 8.0f}, 11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, back, 8.0f, false, false, false);
+    paintButtonLabel(r, L"Back to Settings", back, 11.5f, s.theme.fgSecondary, true);
 
-    const Rect enabledRow{content.left, content.top + 88.0f, content.right, content.top + 152.0f};
-    r.fillRect(enabledRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(enabledRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
-    r.drawText(L"10-band equalizer", {enabledRow.left + 18.0f, enabledRow.top + 13.0f,
-                                          enabledRow.right - 434.0f, enabledRow.top + 36.0f}, 14.0f,
+    const Rect enabledRow{content.left, content.top + (compactEq ? 82.0f : 88.0f),
+                          content.right, content.top + (compactEq ? 136.0f : 152.0f)};
+    const Rect presetBtn = equalizerPresetButtonRect(content);
+    paintSurfaceCard(r, s, enabledRow, 10.0f);
+    r.drawText(L"10-band equalizer", {enabledRow.left + 18.0f, enabledRow.top + (compactEq ? 9.0f : 13.0f),
+                                          presetBtn.left - 12.0f, enabledRow.top + 34.0f}, 14.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
     r.drawText(L"For " + selectedOutputDeviceName(s),
-               {enabledRow.left + 18.0f, enabledRow.top + 38.0f, enabledRow.right - 434.0f,
-                enabledRow.bottom - 8.0f}, 11.5f, s.theme.fgTertiary);
-    const Rect presetBtn = equalizerPresetButtonRect(content);
-    r.fillRect(presetBtn, s.theme.bgElevated, 8.0f);
-    r.drawText(L"Preset: " + eqPresetDisplayLabel(s.eqPreset),
-               {presetBtn.left + 6.0f, presetBtn.top + 12.0f, presetBtn.right - 6.0f, presetBtn.bottom - 8.0f},
-               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+               {enabledRow.left + 18.0f, enabledRow.top + (compactEq ? 31.0f : 38.0f), presetBtn.left - 12.0f,
+                enabledRow.bottom - 6.0f}, 11.5f, s.theme.fgTertiary);
+    paintControlSurface(r, s, presetBtn, 8.0f, false, false, false);
+    paintButtonLabel(r, L"Preset: " + eqPresetDisplayLabel(s.eqPreset), presetBtn, 11.0f, s.theme.fgSecondary, true);
     const Rect resetBtn = equalizerResetButtonRect(content);
-    r.fillRect(resetBtn, s.theme.bgElevated, 8.0f);
-    r.drawText(L"Reset", {resetBtn.left + 4.0f, resetBtn.top + 12.0f, resetBtn.right - 4.0f, resetBtn.bottom - 8.0f},
-               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, resetBtn, 8.0f, false, false, false);
+    paintButtonLabel(r, L"Reset", resetBtn, 11.0f, s.theme.fgSecondary, true);
     const Rect enabled = equalizerEnabledButtonRect(content);
-    r.fillRect(enabled, s.eqEnabled ? s.theme.accent : s.theme.bgElevated, 8.0f);
-    r.drawText(s.eqEnabled ? L"On" : L"Off", {enabled.left + 6.0f, enabled.top + 12.0f,
-                                                  enabled.right - 6.0f, enabled.bottom - 8.0f}, 12.0f,
-               s.eqEnabled ? s.theme.bgBase : s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, enabled, 8.0f, false, s.eqEnabled, false);
+    paintButtonLabel(r, s.eqEnabled ? L"On" : L"Off", enabled, 11.5f,
+                     s.eqEnabled ? s.theme.onAccent : s.theme.fgSecondary, true);
 
     const Rect search = autoEqSearchRect(content);
-    r.fillRect(search, s.theme.bgRaised, 8.0f);
-    r.strokeRect(search, s.autoEqSearchFocused ? s.theme.accent.withAlpha(0.8f) : s.theme.hairlineDefault,
-                 s.autoEqSearchFocused ? 1.5f : 1.0f, 8.0f);
+    paintInputSurface(r, s, search, s.autoEqSearchFocused, 8.0f);
     const std::wstring_view query = s.autoEqSearchQuery.empty()
                                         ? std::wstring_view(L"Search 8,800+ AutoEq profiles")
                                         : std::wstring_view(s.autoEqSearchQuery);
-    r.drawText(query, {search.left + 14.0f, search.top + 9.0f, search.right - 12.0f, search.bottom - 7.0f},
+    r.drawText(query, {search.left + 14.0f, search.top + 8.0f, search.right - 12.0f, search.bottom - 6.0f},
                12.0f, s.autoEqSearchQuery.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
     const Rect applied{search.right + 12.0f, search.top, content.right - 190.0f, search.bottom};
     const std::wstring appliedLabel = s.autoEqActiveProfile.empty()
-                                          ? L"No correction profile selected"
+                                          ? (applied.width() < 180.0f ? L"No AutoEq profile" : L"No correction profile selected")
                                           : L"Applied: " + s.autoEqActiveProfile;
-    r.drawText(appliedLabel, {applied.left + 6.0f, applied.top + 9.0f, applied.right - 6.0f, applied.bottom - 7.0f},
-               11.0f, s.autoEqActiveProfile.empty() ? s.theme.fgTertiary : s.theme.accent);
+    r.drawText(appliedLabel, {applied.left + 6.0f, applied.top + 8.0f, applied.right - 6.0f, applied.bottom - 6.0f},
+               applied.width() < 180.0f ? 10.0f : 11.0f, s.autoEqActiveProfile.empty() ? s.theme.fgTertiary : s.theme.accent);
     const Rect importBtn = autoEqImportButtonRect(content);
-    r.fillRect(importBtn, s.theme.bgElevated, 8.0f);
-    r.drawText(L"Import .txt", {importBtn.left + 4.0f, importBtn.top + 10.0f, importBtn.right - 4.0f,
-                                 importBtn.bottom - 7.0f}, 11.0f, s.theme.fgSecondary, TextAlign::Center, true);
+    paintControlSurface(r, s, importBtn, 8.0f, false, false, false);
+    paintButtonLabel(r, L"Import .txt", importBtn, 11.0f, s.theme.fgSecondary, true);
     const Rect clearBtn = autoEqClearButtonRect(content);
     const bool hasAutoEq = !s.autoEqActiveProfile.empty();
-    r.fillRect(clearBtn, hasAutoEq ? s.theme.bgElevated : s.theme.bgBase, 8.0f);
-    r.drawText(L"Clear", {clearBtn.left + 4.0f, clearBtn.top + 10.0f, clearBtn.right - 4.0f, clearBtn.bottom - 7.0f},
-               11.0f, hasAutoEq ? s.theme.fgSecondary : s.theme.fgTertiary, TextAlign::Center, true);
+    paintControlSurface(r, s, clearBtn, 8.0f, false, false, !hasAutoEq);
+    paintButtonLabel(r, L"Clear", clearBtn, 11.0f, hasAutoEq ? s.theme.fgSecondary : s.theme.fgDisabled, true);
 
-    const Rect preampRow{content.left, content.top + 204.0f, content.right, content.top + 266.0f};
-    r.fillRect(preampRow, s.theme.bgRaised, 10.0f);
-    r.strokeRect(preampRow, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    const Rect preampRow{content.left, content.top + (compactEq ? 182.0f : 204.0f),
+                         content.right, content.top + (compactEq ? 222.0f : 266.0f)};
+    paintSurfaceCard(r, s, preampRow, 10.0f);
     const std::wstring preampLabel = L"Preamp  " + formatDb(s.eqPreampDb);
     r.drawText(preampLabel, {preampRow.left + 18.0f,
-                             s.eqAutoHeadroomDb > 0.05f ? preampRow.top + 10.0f : preampRow.top + 18.0f,
+                             (s.eqAutoHeadroomDb > 0.05f && !compactEq) ? preampRow.top + 10.0f : preampRow.top + (compactEq ? 10.0f : 18.0f),
                              preampRow.left + 178.0f,
-                             s.eqAutoHeadroomDb > 0.05f ? preampRow.top + 34.0f : preampRow.bottom - 12.0f},
+                             (s.eqAutoHeadroomDb > 0.05f && !compactEq) ? preampRow.top + 34.0f : preampRow.bottom - 8.0f},
                13.0f, s.theme.fgPrimary, TextAlign::Left, true);
     if (s.eqAutoHeadroomDb > 0.05f) {
         r.drawText(L"Auto cut " + formatDb(-s.eqAutoHeadroomDb),
@@ -5326,85 +9129,94 @@ void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                    10.5f, s.theme.fgTertiary, TextAlign::Left);
     }
     const Rect preamp = equalizerPreampSliderRect(content);
-    r.fillRect(preamp, s.theme.hairlineDefault, 3.0f);
+    const float preampCy = (preamp.top + preamp.bottom) * 0.5f;
+    r.fillRect({preamp.left, preampCy - 2.0f, preamp.right, preampCy + 2.0f}, s.theme.hairlineStrong, 2.0f);
     const float preampFraction = std::clamp((s.eqPreampDb + 12.0f) / 24.0f, 0.0f, 1.0f);
     const float preampCenter = preamp.left + preamp.width() * 0.5f;
     const float preampX = preamp.left + preamp.width() * preampFraction;
-    r.fillRect({(std::min)(preampCenter, preampX), preamp.top,
-                (std::max)(preampCenter, preampX), preamp.bottom}, s.theme.accent, 3.0f);
+    r.fillRect({(std::min)(preampCenter, preampX), preampCy - 2.0f,
+                (std::max)(preampCenter, preampX), preampCy + 2.0f}, s.theme.accent, 2.0f);
+    r.fillCircle(preampX, preampCy, 6.5f, s.theme.fgPrimary);
 
     const Rect plot = equalizerPlotRect(content);
-    r.fillRect(plot, s.theme.bgRaised, 10.0f);
-    r.strokeRect(plot, s.theme.hairlineSubtle, 1.0f, 10.0f);
+    paintSurfaceCard(r, s, plot, 12.0f);
     const float zeroY = plot.top + plot.height() * 0.5f;
-    r.fillRect({plot.left + 12.0f, zeroY, plot.right - 12.0f, zeroY + 1.0f}, s.theme.hairlineDefault);
-    const auto drawCurve = [&](const std::vector<float>& curve) {
+    r.fillRect({plot.left + 14.0f, zeroY - 0.5f, plot.right - 14.0f, zeroY + 0.5f}, s.theme.hairlineDefault);
+    std::vector<std::pair<float, float>> curvePoints;
+    const auto buildAndDrawCurve = [&](const std::vector<float>& curve) {
+        curvePoints.clear();
+        curvePoints.reserve(curve.size());
         const std::size_t segments = curve.size() - 1;
-        for (std::size_t i = 0; i < segments; ++i) {
-            const float x1 = plot.left + 20.0f + (plot.width() - 40.0f) * static_cast<float>(i) /
-                                                   static_cast<float>(segments);
-            const float x2 = plot.left + 20.0f + (plot.width() - 40.0f) * static_cast<float>(i + 1) /
-                                                   static_cast<float>(segments);
-            const float y1 = zeroY - std::clamp(curve[i] / 12.0f, -1.0f, 1.0f) * (plot.height() * 0.42f);
-            const float y2 = zeroY - std::clamp(curve[i + 1] / 12.0f, -1.0f, 1.0f) * (plot.height() * 0.42f);
-            const int steps = (std::max)(1, static_cast<int>((x2 - x1) / 2.5f));
-            for (int step = 0; step <= steps; ++step) {
-                const float t = static_cast<float>(step) / steps;
-                const float x = x1 + (x2 - x1) * t;
-                const float y = y1 + (y2 - y1) * t;
-                r.fillRect({x, y, x + 3.0f, y + 3.0f}, s.theme.accent);
-            }
+        for (std::size_t i = 0; i < curve.size(); ++i) {
+            const float x = plot.left + 20.0f + (plot.width() - 40.0f) * static_cast<float>(i) /
+                                                  static_cast<float>(segments);
+            const float y = zeroY - std::clamp(curve[i] / 12.0f, -1.0f, 1.0f) * (plot.height() * 0.42f);
+            curvePoints.emplace_back(x, y);
         }
+        r.drawPolyline(curvePoints.data(), curvePoints.size(), s.theme.accent, 2.4f);
     };
     if (s.autoEqResponseDb.size() >= 2) {
-        drawCurve(s.autoEqResponseDb);
+        buildAndDrawCurve(s.autoEqResponseDb);
     } else if (s.eqResponseDb.size() >= 2) {
-        drawCurve(s.eqResponseDb);
+        buildAndDrawCurve(s.eqResponseDb);
     } else {
-        for (int step = 0; step < 9; ++step) {
-            const float x1 = plot.left + 20.0f + (plot.width() - 40.0f) * step / 9.0f;
-            const float x2 = plot.left + 20.0f + (plot.width() - 40.0f) * (step + 1) / 9.0f;
-            const float y1 = zeroY - std::clamp(s.eqGainsDb[static_cast<std::size_t>(step)] / 12.0f, -1.0f, 1.0f) *
+        curvePoints.reserve(10);
+        for (int step = 0; step < 10; ++step) {
+            const float x = plot.left + 20.0f + (plot.width() - 40.0f) * static_cast<float>(step) / 9.0f;
+            const float y = zeroY - std::clamp(s.eqGainsDb[static_cast<std::size_t>(step)] / 12.0f, -1.0f, 1.0f) *
                                           (plot.height() * 0.42f);
-            const float y2 = zeroY - std::clamp(s.eqGainsDb[static_cast<std::size_t>(step + 1)] / 12.0f, -1.0f, 1.0f) *
-                                          (plot.height() * 0.42f);
-            const int segments = (std::max)(1, static_cast<int>((x2 - x1) / 3.0f));
-            for (int segment = 0; segment <= segments; ++segment) {
-                const float t = static_cast<float>(segment) / segments;
-                const float x = x1 + (x2 - x1) * t;
-                const float y = y1 + (y2 - y1) * t;
-                r.fillRect({x, y, x + 4.0f, y + 3.0f}, s.theme.accent);
-            }
+            curvePoints.emplace_back(x, y);
         }
+        r.drawPolyline(curvePoints.data(), curvePoints.size(), s.theme.accent, 2.4f);
     }
-    r.drawText(L"+12 dB", {plot.left + 12.0f, plot.top + 3.0f, plot.left + 70.0f, plot.top + 19.0f},
+    r.drawText(L"+12 dB", {plot.left + 14.0f, plot.top + 4.0f, plot.left + 72.0f, plot.top + 19.0f},
                9.5f, s.theme.fgTertiary);
-    r.drawText(L"-12 dB", {plot.left + 12.0f, plot.bottom - 18.0f, plot.left + 70.0f, plot.bottom - 3.0f},
+    r.drawText(L"-12 dB", {plot.left + 14.0f, plot.bottom - 18.0f, plot.left + 72.0f, plot.bottom - 3.0f},
                9.5f, s.theme.fgTertiary);
 
+    const Rect firstCard = equalizerBandCardRect(content, 0);
+    const Rect lastCard = equalizerBandCardRect(content, 9);
+    const Rect bankRect{firstCard.left, firstCard.top, lastCard.right, lastCard.bottom};
+    paintSurfaceCard(r, s, bankRect, 12.0f);
+    if (compactEq) {
+        const Rect row0End = equalizerBandCardRect(content, 4);
+        const Rect row1Start = equalizerBandCardRect(content, 5);
+        const float splitY = (row0End.bottom + row1Start.top) * 0.5f;
+        r.fillRect({bankRect.left + 12.0f, splitY, bankRect.right - 12.0f, splitY + 1.0f}, s.theme.hairlineSubtle);
+    }
     for (std::size_t index = 0; index < kEqBandLabels.size(); ++index) {
         const Rect card = equalizerBandCardRect(content, index);
-        r.fillRect(card, s.theme.bgRaised, 9.0f);
-        r.strokeRect(card, s.theme.hairlineSubtle, 1.0f, 9.0f);
-        r.drawText(kEqBandLabels[index], {card.left + 5.0f, card.top + 7.0f, card.right - 5.0f, card.top + 24.0f},
-                   10.0f, s.theme.fgSecondary, TextAlign::Center, true);
+        const float hover = pointerHoverOpacity(s, card);
+        if (hover > 0.001f) {
+            r.fillRect(card, s.theme.overlayHover.withAlpha(s.theme.overlayHover.a * 1.4f * hover), 8.0f);
+        }
+        r.drawText(kEqBandLabels[index],
+                   {card.left + 5.0f, card.top + (compactEq ? 4.0f : 9.0f), card.right - 5.0f,
+                    card.top + (compactEq ? 19.0f : 26.0f)},
+                   compactEq ? 9.5f : 10.5f, s.theme.fgSecondary, TextAlign::Center, true);
         const Rect slider = equalizerBandSliderRect(content, index);
         const float middle = slider.top + slider.height() * 0.5f;
-        r.fillRect({slider.left + 13.0f, slider.top, slider.right - 13.0f, slider.bottom},
-                   s.theme.hairlineDefault, 2.0f);
-        r.fillRect({slider.left, middle - 1.0f, slider.right, middle + 1.0f}, s.theme.fgTertiary);
+        const float cx = (slider.left + slider.right) * 0.5f;
+        r.fillRect({cx - 2.0f, slider.top, cx + 2.0f, slider.bottom}, s.theme.hairlineDefault, 2.0f);
+        r.fillRect({cx - 8.0f, middle - 0.5f, cx + 8.0f, middle + 0.5f}, s.theme.hairlineStrong);
         const float value = std::clamp(s.eqGainsDb[index], -12.0f, 12.0f);
         const float markerY = middle - value / 12.0f * (slider.height() * 0.5f);
-        r.fillCircle((slider.left + slider.right) * 0.5f, markerY, 6.0f, s.theme.accent);
+        if (std::abs(markerY - middle) > 0.5f) {
+            r.fillRect({cx - 2.0f, (std::min)(middle, markerY), cx + 2.0f, (std::max)(middle, markerY)},
+                       s.theme.accent, 2.0f);
+        }
+        if (hover > 0.01f) r.fillCircle(cx, markerY, 9.5f, s.theme.accent.withAlpha(0.18f * hover));
+        r.fillCircle(cx, markerY, 6.0f, s.theme.accent);
         const std::wstring valueLabel = formatDb(value);
-        r.drawText(valueLabel, {card.left + 5.0f, card.bottom - 24.0f, card.right - 5.0f, card.bottom - 5.0f},
-                   10.0f, s.theme.fgTertiary, TextAlign::Center);
+        r.drawText(valueLabel,
+                   {card.left + 5.0f, card.bottom - (compactEq ? 18.0f : 24.0f), card.right - 5.0f,
+                    card.bottom - (compactEq ? 2.0f : 5.0f)},
+                   compactEq ? 9.5f : 10.0f, s.theme.fgTertiary, TextAlign::Center);
     }
 
     if (s.autoEqSearchFocused) {
         const Rect panel = autoEqResultsPanelRect(content);
-        r.fillRect(panel, s.theme.bgElevated, 10.0f);
-        r.strokeRect(panel, s.theme.hairlineDefault, 1.0f, 10.0f);
+        paintElevatedPanel(r, s, panel, 10.0f);
         if (s.autoEqSearching || s.autoEqProfileLoading) {
             r.drawText(s.autoEqProfileLoading ? L"Loading and applying profile…" : L"Searching AutoEq…",
                        {panel.left + 16.0f, panel.top + 38.0f, panel.right - 16.0f, panel.top + 66.0f},
@@ -5437,34 +9249,30 @@ void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                {content.left, content.top + 84, content.right, content.top + 112}, 14.0f, s.theme.fgSecondary);
 
     const Rect urlBox = youtubeUrlRect(content);
-    r.fillRect(urlBox, s.theme.bgRaised, 8.0f);
-    r.strokeRect(urlBox, s.youtubeUrlFocused ? s.theme.accent.withAlpha(0.75f) : s.theme.hairlineDefault,
-                 s.youtubeUrlFocused ? 1.5f : 1.0f, 8.0f);
+    paintInputSurface(r, s, urlBox, s.youtubeUrlFocused, 8.0f);
     const std::wstring_view urlText = s.youtubeUrl.empty() ? std::wstring_view(L"YouTube URL or video ID")
                                                            : std::wstring_view(s.youtubeUrl);
     r.drawText(urlText, {urlBox.left + 14.0f, urlBox.top + 11.0f, urlBox.right - 12.0f, urlBox.bottom - 8.0f},
                12.5f, s.youtubeUrl.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
 
     const Rect queueVideo = queueVideoButtonRect(content);
-    r.fillRect(queueVideo, s.theme.accent, 8.0f);
+    paintControlSurface(r, s, queueVideo, 8.0f, false, true, false);
     r.drawText(L"Queue link", {queueVideo.left + 4.0f, queueVideo.top + 11.0f, queueVideo.right - 4.0f,
                                   queueVideo.bottom - 8.0f},
-               12.0f, s.theme.bgBase, TextAlign::Center, true);
+               12.0f, s.theme.onAccent, TextAlign::Center, true);
 
     const Rect add = addDownloadButtonRect(content);
-    r.fillRect(add, s.theme.bgRaised, 8.0f);
-    r.strokeRect(add, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, add, 8.0f, false, false, false);
     r.drawText(L"Add local file", {add.left + 5.0f, add.top + 11.0f, add.right - 5.0f, add.bottom - 8.0f},
                11.5f, s.theme.fgSecondary, TextAlign::Center, true);
 
     if (!s.downloadInputError.empty())
         r.drawText(s.downloadInputError, {content.left, content.top + 181.0f, content.right, content.top + 201.0f},
-                   11.0f, kErrorColor);
+                   11.0f, s.theme.statusError);
 
     if (s.downloads.empty()) {
         const Rect empty{content.left, content.top + 208.0f, content.right, content.top + 326.0f};
-        r.fillRect(empty, s.theme.bgRaised, 12.0f);
-        r.strokeRect(empty, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        paintSurfaceCard(r, s, empty, 12.0f);
         r.drawText(L"Your queue is clear", {empty.left + 20.0f, empty.top + 24.0f, empty.right - 20.0f,
                                                empty.top + 52.0f}, 16.0f, s.theme.fgPrimary, TextAlign::Left, true);
         r.drawText(L"Queue a YouTube link or add a local audio file to transcode it.",
@@ -5480,8 +9288,7 @@ void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
     for (int i = range.first; i < range.first + range.count; ++i) {
         const DownloadRowState& item = s.downloads[static_cast<size_t>(i)];
         const Rect row = downloadRowRect(content, i, scrollOffset);
-        r.fillRect(row, s.theme.bgRaised, 10.0f);
-        r.strokeRect(row, s.theme.hairlineSubtle, 1.0f, 10.0f);
+        paintRowSurface(r, s, row, 10.0f, false, false);
         const bool hasAction = item.canCancel || item.canPlay;
         const float textRight = hasAction ? row.right - 124.0f : row.right - 18.0f;
         r.drawText(item.title, {row.left + 16.0f, row.top + 10.0f, textRight, row.top + 31.0f}, 13.5f,
@@ -5519,71 +9326,164 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
     const float w = static_cast<float>(r.width()) / r.dpiScale();
     const float h = static_cast<float>(r.height()) / r.dpiScale();
     const float top = h - kPlayerHeight;
-    const float centerX = (kSidebarWidth + w) * 0.5f;
-    r.fillRect({kSidebarWidth, top, w, h}, s.theme.bgRaised);
-    r.fillRect({kSidebarWidth, top, w, top + 1}, s.theme.hairlineDefault);
+    const float centerX = playerBarCenterX(s);
+    const Color barTop = s.theme.light ? mixColor(s.theme.bgRaised, s.theme.bgOverlay, 0.55f)
+                                       : mixColor(s.theme.bgRaised, s.theme.bgBase, 0.35f);
+    const Color barBottom = s.theme.light ? s.theme.bgSunken : s.theme.bgSunken;
+    r.fillVerticalGradient({0.0f, top, w, h}, barTop, barBottom);
+    r.fillRect({0.0f, top, w, top + 1.0f}, s.theme.surfaceTopHighlight);
 
-    paintCoverArt(r, s, {kSidebarWidth + 20, top + 20, kSidebarWidth + 68, top + 68}, s.nowPlayingCoverSource,
-                  8.0f);
-    r.drawText(s.playbackActive && !s.nowPlayingTitle.empty() ? s.nowPlayingTitle : L"Nothing playing",
-               {kSidebarWidth + 80, top + 21, centerX - 190, top + 43}, 11.0f,
-               s.playbackActive ? s.theme.fgPrimary : s.theme.fgTertiary, TextAlign::Left, true);
-    r.drawText(s.playbackActive ? s.nowPlayingArtist : L"",
-               {kSidebarWidth + 80, top + 45, centerX - 190, top + 63}, 10.0f, s.theme.fgTertiary);
+    if (s.playbackActive || s.playbackConnecting) {
+        const Rect trackBox = playerBarTrackRect(s);
+        const Rect coverRect{20.0f, top + 16.0f, 76.0f, top + 72.0f};
+        r.fillElevationShadow(coverRect, 8.0f, s.theme.surfaceShadow, 6.0f, 2.0f);
+        paintCoverArt(r, s, coverRect, s.nowPlayingCoverSource, 8.0f);
+        const std::wstring playerTitle = s.playbackConnecting
+            ? (s.playbackIsRadio ? L"Connecting to radio\u2026"
+                                 : (s.nowPlayingTitle.empty() ? L"Loading track\u2026" : s.nowPlayingTitle))
+            : (s.nowPlayingTitle.empty() ? L"Unknown track" : s.nowPlayingTitle);
+        const std::wstring playerArtist = s.playbackConnecting
+            ? (s.playbackIsRadio ? s.nowPlayingTitle
+                                 : (s.nowPlayingArtist.empty() ? L"Loading stream\u2026" : s.nowPlayingArtist))
+            : s.nowPlayingArtist;
+        const float textRight = (std::max)(96.0f, trackBox.right - 2.0f);
+        r.drawText(playerTitle, {90.0f, top + 20.0f, textRight, top + 43.0f}, 14.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(playerArtist, {90.0f, top + 44.0f, textRight, top + 64.0f}, 12.0f, s.theme.fgSecondary);
+        paintLikeButton(r, s, playerBarLikeRect(s), true);
+    }
 
-    r.fillCircle(centerX, top + 44, 15.0f, s.theme.accent);
-    r.drawText(s.playbackPlaying ? L"||" : L">", {centerX - 12, top + 30, centerX + 12, top + 58}, 15.0f,
-               s.theme.bgBase, TextAlign::Center, true);
-    paintLikeButton(r, s, playerBarLikeRect(s), true);
+    const auto paintPlayerControl = [&](const Rect& bounds, ShellIcon icon, bool active = false) {
+        paintHoverFill(r, s, bounds, s.theme.bgElevated, 1.0f, 17.0f);
+        paintPressFill(r, s, bounds, 17.0f);
+        const float hover = pointerHoverOpacity(s, bounds);
+        const Color color = active ? s.theme.accent : mixColor(s.theme.fgSecondary, s.theme.fgPrimary, hover);
+        paintIcon(r, icon, bounds, color, 1.5f, 16.0f);
+    };
+    paintPlayerControl(playerBarShuffleRect(s), ShellIcon::Shuffle, s.queueShuffle);
+    paintPlayerControl(playerBarPreviousRect(s), ShellIcon::Previous);
+    paintPlayerControl(playerBarNextRect(s), ShellIcon::Next);
+    paintPlayerControl(playerBarRepeatRect(s),
+                       s.queueRepeat == "One" ? ShellIcon::RepeatOne : ShellIcon::Repeat,
+                       s.queueRepeat != "Off");
 
-    paintWaveSeekBar(r, s, {centerX - 170, top + 62, centerX + 170, top + 79}, true);
+    const Rect playBounds = playerBarToggleRect(s);
+    const float playHover = pointerHoverOpacity(s, playBounds);
+    const float playCy = top + 33.0f;
+    if (playHover > 0.001f) {
+        r.fillCircle(centerX, playCy, 21.5f, s.theme.accent.withAlpha(0.12f * playHover));
+    }
+    if (s.playbackConnecting) {
+        r.strokeCircle(centerX, playCy, 21.25f, s.theme.accent, 1.5f);
+    } else {
+        r.strokeCircle(centerX, playCy, 21.25f, mixColor(s.theme.fgPrimary, s.theme.accent, playHover), 1.5f);
+    }
+    paintIcon(r, s.playbackPlaying ? ShellIcon::Pause : ShellIcon::Play, playBounds, s.theme.fgPrimary, 1.6f, 16.0f);
 
-    const Rect castBtn = playerBarCastRect(s);
-    r.fillRect(castBtn, s.castConnected ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 7.0f);
-    r.strokeRect(castBtn, s.castConnected ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
-    paintButtonLabel(r, s.castConnected ? L"Casting" : L"Cast", castBtn, 10.5f,
-                     s.castConnected ? s.theme.fgPrimary : s.theme.fgSecondary, true);
+    const Rect seek = playerBarSeekRect(s);
+    if (s.playbackIsRadio) {
+        r.drawText(L"LIVE", {seek.left - 46.0f, top + 60.0f, seek.left - 10.0f, top + 78.0f},
+                   10.5f, s.theme.accent, TextAlign::Right, true, false, TextFont::Monospace);
+        r.drawText(L"RADIO", {seek.right + 10.0f, top + 60.0f, seek.right + 48.0f, top + 78.0f},
+                   10.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        r.fillRect({seek.left, (seek.top + seek.bottom) * 0.5f - 1.0f, seek.right,
+                    (seek.top + seek.bottom) * 0.5f + 1.0f}, s.theme.hairlineDefault, 2.0f);
+        const float liveX = seek.left + 4.0f + std::fmod(static_cast<float>(s.animationTimeMs) * 0.08f,
+                                                        (std::max)(1.0f, seek.width() - 8.0f));
+        r.fillCircle(liveX, (seek.top + seek.bottom) * 0.5f, 3.0f,
+                     s.theme.accent.withAlpha(s.reduceMotion ? 0.85f
+                                                             : 0.60f + 0.35f * std::sin(
+                                                                   static_cast<float>(s.animationTimeMs) * 0.004f)));
+    } else {
+        r.drawText(formatPlaybackTime(s.playbackPositionMs),
+                   {seek.left - 50.0f, top + 60.0f, seek.left - 10.0f, top + 78.0f},
+                   10.5f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+        r.drawText(s.playbackDurationMs > 0 ? formatPlaybackTime(s.playbackDurationMs) : L"00:00",
+                   {seek.right + 10.0f, top + 60.0f, seek.right + 50.0f, top + 78.0f},
+                   10.5f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
+        paintWaveSeekBar(r, s, seek, true);
+    }
 
+    const auto paintTool = [&](const Rect& bounds, ShellIcon icon, bool active = false, float iconDip = 15.0f) {
+        if (active) {
+            r.fillRect(bounds, s.theme.accent.withAlpha(0.14f), 14.0f);
+            paintPressFill(r, s, bounds, 14.0f);
+        } else {
+            paintHoverFill(r, s, bounds, s.theme.bgElevated, 1.0f, 14.0f);
+        }
+        const float hover = pointerHoverOpacity(s, bounds);
+        const Color color = active ? s.theme.accent : mixColor(s.theme.fgSecondary, s.theme.fgPrimary, hover);
+        paintIcon(r, icon, bounds, color, 1.45f, iconDip);
+    };
+    paintTool(playerBarSocialRect(s), ShellIcon::Social, s.route == Route::Social || s.jamActive);
+    paintTool(playerBarCastRect(s), ShellIcon::Cast, s.castConnected || s.castPickerOpen);
+    if (playerBarVideoVisible(s)) paintTool(playerBarVideoRect(s), ShellIcon::Video, s.videoModeActive);
+    paintTool(playerBarLyricsRect(s), ShellIcon::Lyrics, s.lyricsFullscreenOpen);
     const Rect queueBtn = playerBarQueueRect(s);
-    r.fillRect(queueBtn, s.queueDrawerOpen ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 7.0f);
-    r.strokeRect(queueBtn, s.queueDrawerOpen ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
-    paintButtonLabel(r, L"Queue (" + std::to_wstring(s.queueRows.size()) + L")", queueBtn, 10.5f,
-                     s.queueDrawerOpen ? s.theme.fgPrimary : s.theme.fgSecondary, true);
+    paintTool(queueBtn, ShellIcon::Queue, s.queueDrawerOpen);
+    if (!s.queueRows.empty()) {
+        const std::wstring countLabel =
+            s.queueRows.size() > 99 ? L"99+" : std::to_wstring(s.queueRows.size());
+        const float badgeW = countLabel.size() >= 3 ? 20.0f : (countLabel.size() == 2 ? 16.0f : 13.0f);
+        const Rect badge{queueBtn.right - badgeW + 2.0f, queueBtn.top - 1.0f, queueBtn.right + 2.0f, queueBtn.top + 11.0f};
+        r.fillRect(badge, s.theme.accent, 5.5f);
+        r.drawText(countLabel, badge, 7.5f, s.theme.onAccent, TextAlign::Center, true, false, TextFont::Monospace);
+    }
+    paintTool(playerBarVisualizerRect(s), ShellIcon::Visualizer, s.route == Route::NowPlaying);
 
-    r.fillRect({w - 150, top + 36, w - 30, top + 40}, s.theme.hairlineDefault, 2.0f);
-    r.fillCircle(w - 150, top + 38, 5.0f, s.theme.fgSecondary);
+    const Rect volume = playerBarVolumeRect(s);
+    recordHoverTarget(volume);
+    const Rect volumeIcon{volume.left, volume.top + 2.0f, volume.left + 28.0f, volume.bottom - 2.0f};
+    const ShellIcon volIcon = s.volumePercent <= 0 ? ShellIcon::VolumeMute
+                            : s.volumePercent < 34 ? ShellIcon::VolumeLow
+                            : s.volumePercent < 67 ? ShellIcon::VolumeMid
+                                                   : ShellIcon::Volume;
+    paintHoverFill(r, s, volumeIcon, s.theme.bgElevated, 1.0f, 14.0f);
+    paintIcon(r, volIcon, volumeIcon, s.volumePercent == 0 ? s.theme.fgTertiary : s.theme.fgPrimary, 1.4f, 15.0f);
+    const float sliderLeft = volume.left + 30.0f;
+    const float sliderRight = volume.left + 108.0f;
+    const float sliderY = top + 44.0f;
+    const bool volHovered = volume.contains(s.pointerX, s.pointerY) || s.volumeDragging;
+    r.fillRect({sliderLeft, sliderY - 1.5f, sliderRight, sliderY + 1.5f}, s.theme.hairlineDefault, 1.5f);
+    const float volumeRatio = std::clamp(static_cast<float>(s.volumePercent) / 100.0f, 0.0f, 1.0f);
+    const float thumbX = sliderLeft + (sliderRight - sliderLeft) * volumeRatio;
+    r.fillRect({sliderLeft, sliderY - 1.5f, thumbX, sliderY + 1.5f},
+               volHovered ? s.theme.accent : s.theme.fgSecondary, 1.5f);
+    r.fillCircle(thumbX, sliderY, volHovered ? 4.5f : 3.5f, s.theme.fgPrimary);
+    r.drawText(std::to_wstring(s.volumePercent) + L"%",
+               {sliderRight + 4.0f, top + 35.0f, volume.right, top + 53.0f}, 10.5f,
+               volHovered ? s.theme.fgPrimary : s.theme.fgTertiary, TextAlign::Right, false, false,
+               TextFont::Monospace);
+
+    paintTool(playerBarMiniPlayerRect(s), ShellIcon::MiniPlayer);
+    paintTool(playerBarExpandRect(s), ShellIcon::Maximize, s.route == Route::NowPlaying, 14.0f);
 }
 
 void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     const Rect panel = queueDrawerPanelRect(s);
-    r.fillRect(panel, s.theme.bgSunken, 14.0f);
-    r.strokeRect(panel, s.theme.hairlineDefault, 1.2f, 14.0f);
+    paintElevatedPanel(r, s, panel, 14.0f);
 
     r.drawText(L"Queues", {panel.left + 16.0f, panel.top + 14.0f, panel.right - 90.0f, panel.top + 42.0f},
                18.0f, s.theme.fgPrimary, TextAlign::Left, true);
     const Rect closeBtn = queueDrawerCloseRect(panel);
-    r.fillRect(closeBtn, s.theme.bgRaised, 7.0f);
-    r.strokeRect(closeBtn, s.theme.hairlineDefault, 1.0f, 7.0f);
+    paintControlSurface(r, s, closeBtn, 7.0f, false, false, false);
     paintButtonLabel(r, L"Close", closeBtn, 10.5f, s.theme.fgSecondary, true);
 
     const std::size_t tabCount = (std::min<std::size_t>)(3, s.queueNames.size());
     for (std::size_t q = 0; q < tabCount; ++q) {
         const Rect tab = queueDrawerTabRect(panel, q);
         const bool active = static_cast<int>(q) == s.activeQueueIndex;
-        r.fillRect(tab, active ? s.theme.accent.withAlpha(0.18f) : s.theme.bgRaised, 7.0f);
-        r.strokeRect(tab, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
+        paintControlSurface(r, s, tab, 7.0f, active, false, false);
         const std::string& raw = s.queueNames[q];
         const std::wstring wide(raw.begin(), raw.end());
         paintButtonLabel(r, wide, tab, 10.5f, active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
     }
     const Rect addQ = queueDrawerAddButtonRect(panel);
-    r.fillRect(addQ, s.theme.bgRaised, 7.0f);
-    r.strokeRect(addQ, s.theme.hairlineDefault, 1.0f, 7.0f);
+    paintControlSurface(r, s, addQ, 7.0f, false, false, false);
     paintButtonLabel(r, L"+ Queue", addQ, 10.5f, s.theme.accent, true);
 
     const Rect smartBtn = queueDrawerSmartOrderRect(panel);
-    r.fillRect(smartBtn, s.theme.bgRaised, 7.0f);
-    r.strokeRect(smartBtn, s.theme.hairlineDefault, 1.0f, 7.0f);
+    paintControlSurface(r, s, smartBtn, 7.0f, false, false, false);
     paintButtonLabel(r, L"Smart Order", smartBtn, 10.5f, s.theme.fgPrimary, true);
     const float arcLeft = panel.left + 248.0f;
     const float arcRight = panel.right - 18.0f;
@@ -5604,8 +9504,7 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     }
 
     const Rect clearBtn = queueDrawerClearRect(panel);
-    r.fillRect(clearBtn, s.theme.bgRaised, 7.0f);
-    r.strokeRect(clearBtn, s.theme.hairlineDefault, 1.0f, 7.0f);
+    paintControlSurface(r, s, clearBtn, 7.0f, false, false, false);
     paintButtonLabel(r, L"Clear", clearBtn, 10.5f, s.theme.fgSecondary, false);
 
     if (s.queueRows.empty()) {
@@ -5622,8 +9521,7 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     for (int i = range.first; i < range.first + range.count; ++i) {
         const auto& rowItem = s.queueRows[static_cast<std::size_t>(i)];
         const Rect row = queueDrawerRowRect(panel, i, offset);
-        r.fillRect(row, rowItem.current ? s.theme.accent.withAlpha(0.14f) : s.theme.bgRaised, 8.0f);
-        r.strokeRect(row, rowItem.current ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 8.0f);
+        paintRowSurface(r, s, row, 8.0f, rowItem.current, true);
         paintCoverArt(r, s, {row.left + 8.0f, row.top + 8.0f, row.left + 44.0f, row.top + 44.0f},
                       rowItem.coverSource, 6.0f);
 
@@ -5664,11 +9562,10 @@ void paintToastHost(ot::gfx::Renderer& r, const ShellState& s) {
         const float top = bottom - kToastHeight - static_cast<float>(visible) * (kToastHeight + kToastGap);
         const Rect card{right - kToastWidth, top, right, top + kToastHeight};
         const Color accent = toast.kind == ToastKind::Error
-                                 ? kErrorColor
-                                 : toast.kind == ToastKind::Success ? Color{0.32f, 0.78f, 0.56f, 1.0f}
+                                 ? s.theme.statusError
+                                 : toast.kind == ToastKind::Success ? s.theme.statusSuccess
                                                                     : s.theme.accent;
-        r.fillRect(card, s.theme.bgElevated, 9.0f);
-        r.strokeRect(card, s.theme.hairlineDefault, 1.0f, 9.0f);
+        paintElevatedPanel(r, s, card, 10.0f);
         r.fillRect({card.left + 1.0f, card.top + 11.0f, card.left + 4.0f, card.bottom - 11.0f}, accent, 1.5f);
         r.drawText(toast.message, {card.left + 16.0f, card.top + 13.0f, card.right - 14.0f, card.bottom - 10.0f},
                    12.5f, s.theme.fgPrimary, TextAlign::Left, true, true);
@@ -5683,6 +9580,8 @@ void paintKeyboardFocusRing(ot::gfx::Renderer& r, const ShellState& s) {
     ScrollSurface surface = ScrollSurface::Count;
     switch (target.kind) {
         case FocusTargetKind::SearchResult: surface = ScrollSurface::Search; break;
+        case FocusTargetKind::NewReleaseCard: surface = ScrollSurface::NewReleases; break;
+        case FocusTargetKind::AlbumTrack: surface = ScrollSurface::Album; break;
         case FocusTargetKind::LibraryTrack: surface = ScrollSurface::Library; break;
         case FocusTargetKind::LikedTrack: surface = ScrollSurface::LikedSongs; break;
         case FocusTargetKind::DownloadAction: surface = ScrollSurface::Downloads; break;
@@ -5867,8 +9766,12 @@ std::array<CoverBackdropPoint, 48> coverBackdropPoints(const ot::gfx::Rect& boun
 }
 
 std::vector<std::size_t> libraryHistoryOrder(const ShellState& state) {
-    std::vector<std::size_t> order(state.libraryHistory.size());
-    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::vector<std::size_t> order;
+    order.reserve(state.libraryHistory.size());
+    for (std::size_t i = 0; i < state.libraryHistory.size(); ++i) {
+        const auto& item = state.libraryHistory[i];
+        if (libraryFilterMatches(state, item.track, item.artist, item.album)) order.push_back(i);
+    }
     if (state.librarySortMode == LibrarySortMode::Recent) {
         std::reverse(order.begin(), order.end());
         return order;
@@ -5895,7 +9798,8 @@ LibraryPreferences loadLibraryPreferences(const nlohmann::json& viewMap, const n
         const auto found = viewMap.find(kNativeHistoryKey);
         if (found != viewMap.end() && found->is_string()) {
             const std::string value = found->get<std::string>();
-            if (value == "grid") result.view = LibraryViewMode::Grid;
+            if (value == "list") result.view = LibraryViewMode::List;
+            else if (value == "grid") result.view = LibraryViewMode::Grid;
         }
     }
     if (sortMap.is_object()) {
@@ -5976,16 +9880,18 @@ Route routeFromName(std::string_view name, bool* recognized) {
     if (name == "home") return Route::Home;
     if (name == "search") return Route::Search;
     if (name == "library") return Route::Library;
-    if (name == "album" || name == "localfiles" || name == "local-files" || name == "newreleases" ||
-        name == "new-releases") return Route::Library;
-    if (name == "stats") return Route::YearReview;
+    if (name == "album") return Route::Album;
+    if (name == "newreleases" || name == "new-releases" || name == "releases") return Route::NewReleases;
+    if (name == "localfiles" || name == "local-files") return Route::LocalFiles;
+    if (name == "stats" || name == "listening-stats") return Route::Stats;
     if (name == "year-review" || name == "yearreview" || name == "wrapped") return Route::YearReview;
     if (name == "artist") return Route::Artist;
     if (name == "credits" || name == "track-info" || name == "facts") return Route::TrackInfo;
     if (name == "profile" || name == "my-profile") return Route::Profile;
     if (name == "smart-lists" || name == "smartlists" || name == "rule-lists" || name == "rulelists")
         return Route::SmartLists;
-    if (name == "station-mix" || name == "listenbrainz-radio" || name == "lb-radio" || name == "radio")
+    if (name == "radio") return Route::Radio;
+    if (name == "station-mix" || name == "listenbrainz-radio" || name == "lb-radio")
         return Route::StationMix;
     if (name == "liked" || name == "liked-songs") return Route::LikedSongs;
     if (name == "blend") return Route::Social;
@@ -6006,12 +9912,17 @@ std::string_view routeName(Route route) {
     switch (route) {
         case Route::Search: return "search";
         case Route::Library: return "library";
+        case Route::Album: return "album";
+        case Route::LocalFiles: return "local-files";
+        case Route::Stats: return "stats";
+        case Route::NewReleases: return "new-releases";
         case Route::YearReview: return "year-review";
         case Route::Artist: return "artist";
         case Route::TrackInfo: return "track-info";
         case Route::Profile: return "profile";
         case Route::SmartLists: return "smart-lists";
         case Route::StationMix: return "station-mix";
+        case Route::Radio: return "radio";
         case Route::LikedSongs: return "liked-songs";
         case Route::Playlists: return "playlists";
         case Route::Downloads: return "downloads";
@@ -6056,8 +9967,112 @@ bool advanceHeartPop(ShellState& state) {
     return true;
 }
 
+void markRouteBackNavigation(ShellState& state) {
+    state.routeTransitionDirection = -1;
+    state.routeTransitionDirectionExplicit = true;
+}
+
 bool handleInput(ShellState& state, const ShellInput& input) {
+    bool pointerStateChanged = false;
+    if (input.kind == ShellInputKind::PointerMove) {
+        if (g_hoverTracker.hasFrame) {
+            const uint64_t prevSig = state.pointerInside ? hoverHitSignature(state.pointerX, state.pointerY) : 0;
+            const uint64_t nextSig = hoverHitSignature(input.x, input.y);
+            pointerStateChanged = prevSig != nextSig;
+        } else {
+            pointerStateChanged = !state.pointerInside || state.pointerX != input.x || state.pointerY != input.y;
+        }
+        state.pointerInside = true;
+        state.pointerX = input.x;
+        state.pointerY = input.y;
+    } else if (input.kind == ShellInputKind::PointerLeave) {
+        if (g_hoverTracker.hasFrame) {
+            pointerStateChanged = state.pointerInside && hoverHitSignature(state.pointerX, state.pointerY) != 0;
+        } else {
+            pointerStateChanged = state.pointerInside;
+        }
+        state.pointerInside = false;
+    }
+    if (pointerStateChanged && !state.reduceMotion)
+        state.pointerHoverAnimationUntilMs = state.animationTimeMs + kHoverAnimationDurationMs;
+    if (input.kind == ShellInputKind::PointerDown) {
+        state.pointerPressActive = true;
+        state.pointerPressX = input.x;
+        state.pointerPressY = input.y;
+        state.pointerPressRoute = state.route;
+        state.pointerPressReleasedAtMs = 0;
+        state.pointerPressAnimationUntilMs = 0;
+    } else if (input.kind == ShellInputKind::PointerUp && state.pointerPressActive) {
+        state.pointerPressActive = false;
+        state.pointerPressReleasedAtMs = state.animationTimeMs;
+        state.pointerPressAnimationUntilMs = state.reduceMotion ? 0 : state.animationTimeMs + 140;
+    }
     if (input.kind == ShellInputKind::Key) {
+        if (state.route == Route::LocalFiles && state.localFilesFilterFocused && input.key == ShellKey::Escape) {
+            state.localFilesFilterFocused = false;
+            return true;
+        }
+        if (state.route == Route::StationMix && input.key == ShellKey::Escape) {
+            if (!state.stationMixSearchResults.empty()) {
+                state.stationMixSearchResults.clear();
+                state.stationMixStatus.clear();
+                return true;
+            }
+            if (state.stationMixNameFocused || state.stationMixArtistFocused || state.stationMixTagsFocused ||
+                state.stationMixEraFromFocused || state.stationMixEraToFocused) {
+                state.stationMixNameFocused = false;
+                state.stationMixArtistFocused = false;
+                state.stationMixTagsFocused = false;
+                state.stationMixEraFromFocused = false;
+                state.stationMixEraToFocused = false;
+                return true;
+            }
+        }
+        if (state.route == Route::Radio && input.key == ShellKey::Escape) {
+            if (state.radioCustomDialogOpen) {
+                state.radioCustomDialogOpen = false;
+                state.radioCustomNameFocused = false;
+                state.radioCustomUrlFocused = false;
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
+                return true;
+            }
+            if (state.radioSearchFocused) {
+                state.radioSearchFocused = false;
+                return true;
+            }
+        }
+        if (state.route == Route::Radio && state.radioCustomDialogOpen && input.key == ShellKey::Tab) {
+            const bool focusName = !state.radioCustomNameFocused;
+            state.radioCustomNameFocused = focusName;
+            state.radioCustomUrlFocused = !focusName;
+            state.keyboardFocusActive = false;
+            state.keyboardFocusIndex = -1;
+            return true;
+        }
+        if (state.route == Route::Radio && input.key == ShellKey::Enter) {
+            if (state.radioSearchFocused) {
+                state.radioSearchFocused = false;
+                if (!state.radioLoading) {
+                    state.radioSearchOffset = 0;
+                    state.scrolls[scrollIndex(ScrollSurface::Radio)] = {};
+                    state.requestRadioSearch = true;
+                }
+                return true;
+            }
+            if (state.radioCustomNameFocused) {
+                state.radioCustomNameFocused = false;
+                state.radioCustomUrlFocused = true;
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
+                return true;
+            }
+            if (state.radioCustomUrlFocused) {
+                state.radioCustomUrlFocused = false;
+                if (!state.radioLoading) state.requestRadioSaveCustomStation = true;
+                return true;
+            }
+        }
         if (state.commandPaletteOpen) {
             if (input.key == ShellKey::Search || input.key == ShellKey::Escape) {
                 state.commandPaletteOpen = false;
@@ -6137,11 +10152,35 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.smartListValueFocused = false;
             return true;
         }
-        if (state.route == Route::StationMix && (state.stationMixArtistFocused || state.stationMixTagsFocused) &&
-            input.key == ShellKey::Enter) {
+        if (state.route == Route::StationMix && state.stationMixNameFocused && input.key == ShellKey::Enter) {
+            state.stationMixNameFocused = false;
+            state.stationMixArtistFocused = true;
+            return true;
+        }
+        if (state.route == Route::StationMix && state.stationMixArtistFocused && input.key == ShellKey::Enter) {
             state.stationMixArtistFocused = false;
+            state.requestStationMixSearch = true;
+            return true;
+        }
+        if (state.route == Route::StationMix && state.stationMixTagsFocused && input.key == ShellKey::Enter) {
             state.stationMixTagsFocused = false;
             state.requestStationMixGenerate = true;
+            return true;
+        }
+        if (state.route == Route::StationMix && state.stationMixEraFromFocused && input.key == ShellKey::Enter) {
+            state.stationMixEraFromFocused = false;
+            state.stationMixEraToFocused = true;
+            return true;
+        }
+        if (state.route == Route::StationMix && state.stationMixEraToFocused && input.key == ShellKey::Enter) {
+            state.stationMixEraToFocused = false;
+            state.requestStationMixGenerate = true;
+            return true;
+        }
+        if (state.route == Route::Stats && !state.keyboardFocusActive &&
+            (input.key == ShellKey::Left || input.key == ShellKey::Right)) {
+            state.listeningStatsRange = std::clamp(
+                state.listeningStatsRange + (input.key == ShellKey::Right ? 1 : -1), 0, 2);
             return true;
         }
         if (state.route == Route::YearReview && !state.keyboardFocusActive &&
@@ -6155,7 +10194,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             return true;
         }
         if (state.route == Route::Playlists) {
-            if (input.key == ShellKey::Tab && state.playlistImportUrlFocused) {
+            if (input.key == ShellKey::Tab && state.playlistImportUrlFocused && state.selectedPlaylistId.empty()) {
                 state.playlistImportUrlFocused = false;
                 const auto targets = keyboardFocusTargets(state);
                 const auto found = std::find_if(targets.begin(), targets.end(), [](const FocusTarget& target) {
@@ -6313,6 +10352,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                         return true;
                     }
                 }
+                if (target.kind == FocusTargetKind::LibraryFilterInput && input.key == ShellKey::Enter) {
+                    state.libraryFilterFocused = true;
+                    return true;
+                }
                 if (target.kind == FocusTargetKind::AutoEqSearchInput) {
                     if (input.key == ShellKey::Enter) {
                         state.autoEqSearchFocused = true;
@@ -6405,11 +10448,54 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                         applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
                     return true;
                 }
+                if ((target.kind == FocusTargetKind::LocalFileTrack || target.kind == FocusTargetKind::LocalFileFolder) &&
+                    (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
+                    const int desired = static_cast<int>(target.index) + (input.key == ShellKey::Up ? -1 : 1);
+                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
+                        return (item.kind == FocusTargetKind::LocalFileTrack ||
+                                item.kind == FocusTargetKind::LocalFileFolder) &&
+                               static_cast<int>(item.index) == desired;
+                    });
+                    if (adjacent != targets.end())
+                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
+                    return true;
+                }
+                if (target.kind == FocusTargetKind::LocalFileGroup &&
+                    (input.key == ShellKey::Up || input.key == ShellKey::Down ||
+                     input.key == ShellKey::Left || input.key == ShellKey::Right)) {
+                    int delta = input.key == ShellKey::Up ? -3 : input.key == ShellKey::Down ? 3 :
+                                input.key == ShellKey::Left ? -1 : 1;
+                    if (input.key == ShellKey::Left && target.index % 3 == 0) delta = 0;
+                    if (input.key == ShellKey::Right && target.index % 3 == 2) delta = 0;
+                    const int desired = static_cast<int>(target.index) + delta;
+                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
+                        return item.kind == FocusTargetKind::LocalFileGroup && static_cast<int>(item.index) == desired;
+                    });
+                    if (adjacent != targets.end())
+                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
+                    return true;
+                }
                 if (target.kind == FocusTargetKind::LikedTrack &&
                     (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
                     const int desired = static_cast<int>(target.index) + (input.key == ShellKey::Up ? -1 : 1);
                     const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
                         return item.kind == FocusTargetKind::LikedTrack && static_cast<int>(item.index) == desired;
+                    });
+                    if (adjacent != targets.end())
+                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
+                    return true;
+                }
+                if (target.kind == FocusTargetKind::RadioStation &&
+                    (input.key == ShellKey::Up || input.key == ShellKey::Down ||
+                     input.key == ShellKey::Left || input.key == ShellKey::Right)) {
+                    const int columns = radioColumnCount(shellContentRect(state));
+                    int desired = static_cast<int>(target.index);
+                    if (input.key == ShellKey::Left && target.index % static_cast<std::size_t>(columns) > 0) --desired;
+                    else if (input.key == ShellKey::Right) ++desired;
+                    else if (input.key == ShellKey::Up) desired -= columns;
+                    else if (input.key == ShellKey::Down) desired += columns;
+                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
+                        return item.kind == FocusTargetKind::RadioStation && static_cast<int>(item.index) == desired;
                     });
                     if (adjacent != targets.end())
                         applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
@@ -6529,6 +10615,54 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     state.autoEqSearchFocused = true;
                     state.requestAutoEqSearch = true;
                     return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::LocalFilesFilterInput) {
+                    state.localFilesFilterFocused = true;
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::RadioSearchInput) {
+                    state.radioSearchFocused = false;
+                    if (!state.radioLoading) {
+                        state.radioSearchOffset = 0;
+                        state.scrolls[scrollIndex(ScrollSurface::Radio)] = {};
+                        state.requestRadioSearch = true;
+                    }
+                    return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::RadioCustomNameInput) {
+                    state.radioCustomNameFocused = false;
+                    state.radioCustomUrlFocused = true;
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::RadioCustomUrlInput) {
+                    state.radioCustomUrlFocused = false;
+                    if (!state.radioLoading) state.requestRadioSaveCustomStation = true;
+                    return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::StationNameInput) {
+                    state.stationMixNameFocused = true;
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::StationArtistInput) {
+                    state.stationMixArtistFocused = true;
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::StationTagsInput) {
+                    state.stationMixTagsFocused = true;
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::StationEraFromInput) {
+                    state.stationMixEraFromFocused = true;
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    return true;
+                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::StationEraToInput) {
+                    state.stationMixEraToFocused = true;
+                    state.keyboardFocusActive = false;
+                    state.keyboardFocusIndex = -1;
+                    return true;
                 } else if (input.key == ShellKey::Enter &&
                            target.kind == FocusTargetKind::LyricsText) {
                     state.keyboardFocusActive = false;
@@ -6560,8 +10694,14 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     return true;
                 } else if (input.key == ShellKey::Enter &&
                            (target.kind == FocusTargetKind::Button || target.kind == FocusTargetKind::SearchResult ||
+                            target.kind == FocusTargetKind::RadioStation ||
+                            target.kind == FocusTargetKind::NewReleaseCard ||
                             target.kind == FocusTargetKind::DownloadAction || target.kind == FocusTargetKind::LikedTrack ||
                             target.kind == FocusTargetKind::LibraryTrack ||
+                            target.kind == FocusTargetKind::AlbumTrack ||
+                            target.kind == FocusTargetKind::LocalFileGroup ||
+                            target.kind == FocusTargetKind::LocalFileFolder ||
+                            target.kind == FocusTargetKind::LocalFileTrack ||
                             target.kind == FocusTargetKind::PlaylistRow ||
                             target.kind == FocusTargetKind::PlaylistTrackRow ||
                             target.kind == FocusTargetKind::PlaylistImportInput ||
@@ -6609,6 +10749,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.keyboardFocusActive = false;
                 state.keyboardFocusIndex = -1;
                 state.searchFocused = false;
+                state.libraryFilterFocused = false;
                 state.listenBrainzUsernameFocused = false;
                 state.youtubeUrlFocused = false;
                 state.podcastQueryFocused = false;
@@ -6622,6 +10763,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.searchInProgress = false;
                 return true;
             case ShellKey::Enter:
+                if (state.route == Route::Library && state.libraryFilterFocused) {
+                    state.libraryFilterFocused = false;
+                    return true;
+                }
                 if (state.route == Route::Settings && anyProxyInputFocused(state)) {
                     clearProxyInputFocus(state, false);
                     state.proxyInputsDirty = false;
@@ -6668,6 +10813,10 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 }
                 return false;
             case ShellKey::Escape:
+                if (state.route == Route::Library && state.libraryFilterFocused) {
+                    state.libraryFilterFocused = false;
+                    return true;
+                }
                 if (state.route == Route::Settings && anyProxyInputFocused(state)) {
                     clearProxyInputFocus(state, true);
                     state.keyboardFocusActive = false;
@@ -6746,7 +10895,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         const bool changed = state.seekHoverActive;
         state.seekHoverActive = false;
         state.seekHoverChapter.clear();
-        return changed;
+        return changed || pointerStateChanged;
     }
 
     if (input.kind == ShellInputKind::PointerMove) {
@@ -6774,6 +10923,16 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             applyAccentColor(state, hsv);
             return true;
         }
+        if (state.volumeDragging) {
+            const Rect volume = playerBarVolumeRect(state);
+            const float sliderLeft = volume.left + 30.0f;
+            const float sliderRight = volume.left + 108.0f;
+            state.volumePercent = std::clamp(static_cast<int>(std::lround(
+                ((input.x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
+            if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
+            state.requestAudioSettingsChange = true;
+            return true;
+        }
         if (state.scrollThumbDragging) {
             moveScrollThumb(state, input.y);
             state.seekHoverActive = false;
@@ -6788,7 +10947,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.seekHoverActive = false;
         state.seekHoverChapter.clear();
         if (!state.commandPaletteOpen && state.playbackActive && state.playbackDurationMs > 0) {
-            const Rect content{kContentLeft, kTitleBarHeight + 8.0f, static_cast<float>(state.windowWidth) - 32.0f,
+            const Rect content{kContentLeft, kTitleBarHeight + 8.0f,
+                               static_cast<float>(state.windowWidth) - kContentRightInset,
                                static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
             const Rect nowPlayingSeek = nowPlayingSeekRect(content);
             const Rect playerSeek = playerBarSeekRect(state);
@@ -6809,7 +10969,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 state.seekHoverChapter = chapterTitleAt(state, state.seekPreviewMs);
             }
         }
-        return wasActive != state.seekHoverActive || wasPlayerBar != state.seekHoverInPlayerBar ||
+        return pointerStateChanged || wasActive != state.seekHoverActive || wasPlayerBar != state.seekHoverInPlayerBar ||
                (state.seekHoverActive && (oldX != state.seekHoverX || oldPreview != state.seekPreviewMs ||
                                            oldChapter != state.seekHoverChapter));
     }
@@ -6829,6 +10989,31 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             return false;
         }
+        if (state.route == Route::Radio && state.radioCustomDialogOpen &&
+            (state.radioCustomNameFocused || state.radioCustomUrlFocused)) {
+            std::wstring& text = state.radioCustomNameFocused ? state.radioCustomName : state.radioCustomUrl;
+            const std::size_t limit = state.radioCustomNameFocused ? 160 : 2048;
+            if (input.character == L'\b') {
+                if (!text.empty()) text.pop_back();
+                return true;
+            }
+            if (input.character >= L' ' && input.character != 0x7f && text.size() < limit) {
+                text.push_back(input.character);
+                return true;
+            }
+            return false;
+        }
+        if (state.route == Route::Radio && state.radioSearchFocused) {
+            if (input.character == L'\b') {
+                if (!state.radioSearchQuery.empty()) state.radioSearchQuery.pop_back();
+                return true;
+            }
+            if (input.character >= L' ' && input.character != 0x7f && state.radioSearchQuery.size() < 128) {
+                state.radioSearchQuery.push_back(input.character);
+                return true;
+            }
+            return false;
+        }
         if (state.route == Route::SyncStudio && state.lyricsTextFocused) {
             if (input.character == L'\b') {
                 if (!state.lyricsTextEntry.empty()) state.lyricsTextEntry.pop_back();
@@ -6836,6 +11021,32 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             if (input.character >= L' ' && input.character != 0x7f && state.lyricsTextEntry.size() < 512) {
                 state.lyricsTextEntry.push_back(input.character);
+                return true;
+            }
+            return false;
+        }
+        if (state.route == Route::Library && state.libraryFilterFocused) {
+            if (input.character == L'\b') {
+                if (!state.libraryFilter.empty()) state.libraryFilter.pop_back();
+                state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
+                return true;
+            }
+            if (input.character >= L' ' && input.character != 0x7f && state.libraryFilter.size() < 128) {
+                state.libraryFilter.push_back(input.character);
+                state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
+                return true;
+            }
+            return false;
+        }
+        if (state.route == Route::LocalFiles && state.localFilesFilterFocused) {
+            if (input.character == L'\b') {
+                if (!state.localFilesFilter.empty()) state.localFilesFilter.pop_back();
+                state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
+                return true;
+            }
+            if (input.character >= L' ' && input.character != 0x7f && state.localFilesFilter.size() < 128) {
+                state.localFilesFilter.push_back(input.character);
+                state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
                 return true;
             }
             return false;
@@ -6861,11 +11072,26 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             return false;
         }
-        if (state.route == Route::StationMix && (state.stationMixArtistFocused || state.stationMixTagsFocused)) {
-            std::wstring& text = state.stationMixArtistFocused ? state.stationMixArtist : state.stationMixTags;
-            if (input.character == L'\b') { if (!text.empty()) text.pop_back(); return true; }
-            if (input.character >= L' ' && input.character != 0x7f && text.size() < 180) {
+        if (state.route == Route::StationMix &&
+            (state.stationMixNameFocused || state.stationMixArtistFocused || state.stationMixTagsFocused ||
+             state.stationMixEraFromFocused || state.stationMixEraToFocused)) {
+            std::wstring& text = state.stationMixNameFocused ? state.stationMixName
+                                   : state.stationMixArtistFocused ? state.stationMixArtist
+                                   : state.stationMixTagsFocused ? state.stationMixTags
+                                   : state.stationMixEraFromFocused ? state.stationMixEraFrom : state.stationMixEraTo;
+            const bool eraField = state.stationMixEraFromFocused || state.stationMixEraToFocused;
+            const std::size_t limit = state.stationMixNameFocused ? 80 : eraField ? 4 : 180;
+            if (input.character == L'\b') {
+                if (!text.empty()) text.pop_back();
+                if (!state.stationMixNameFocused && !eraField) state.stationMixDraftSeedsDirty = true;
+                if (state.stationMixArtistFocused) state.stationMixSearchResults.clear();
+                return true;
+            }
+            if (input.character >= L' ' && input.character != 0x7f && text.size() < limit &&
+                (!eraField || (input.character >= L'0' && input.character <= L'9'))) {
                 text.push_back(input.character);
+                if (!state.stationMixNameFocused && !eraField) state.stationMixDraftSeedsDirty = true;
+                if (state.stationMixArtistFocused) state.stationMixSearchResults.clear();
                 return true;
             }
             return false;
@@ -6978,6 +11204,9 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             if (state.searchFocused && !state.query.empty()) {
                 state.query.pop_back();
                 state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+                state.searchMoodPageActive = false;
+                state.searchMoodShelves.clear();
+                state.searchMoodError.clear();
             }
             if (state.youtubeUrlFocused && !state.youtubeUrl.empty()) state.youtubeUrl.pop_back();
             state.downloadInputError.clear();
@@ -6987,6 +11216,9 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             if (state.searchFocused && state.query.size() < 256) {
                 state.query.push_back(input.character);
                 state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+                state.searchMoodPageActive = false;
+                state.searchMoodShelves.clear();
+                state.searchMoodError.clear();
             }
             if (state.youtubeUrlFocused && state.youtubeUrl.size() < 2048) state.youtubeUrl.push_back(input.character);
             state.downloadInputError.clear();
@@ -7220,6 +11452,19 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             setScrollTarget(state, ScrollSurface::Queue, scroll.targetOffset - notches * stride);
             return true;
         }
+        const Rect volume = playerBarVolumeRect(state);
+        if (volume.contains(input.x, input.y) && input.x >= volume.left + 30.0f) {
+            const float sliderLeft = volume.left + 30.0f;
+            const float sliderRight = volume.left + 108.0f;
+            state.keyboardFocusActive = false;
+            state.keyboardFocusIndex = -1;
+            state.volumeDragging = true;
+            state.volumePercent = std::clamp(static_cast<int>(std::lround(
+                ((input.x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
+            if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
+            state.requestAudioSettingsChange = true;
+            return true;
+        }
         const ScrollSurface surface = scrollSurfaceForRoute(state, state.route);
         if (surface == ScrollSurface::Count) return false;
         const ScrollMetrics metrics = scrollMetrics(state, surface);
@@ -7324,6 +11569,19 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             return true;
         }
+        const Rect volume = playerBarVolumeRect(state);
+        if (volume.contains(input.x, input.y) && input.x >= volume.left + 30.0f) {
+            const float sliderLeft = volume.left + 30.0f;
+            const float sliderRight = volume.left + 108.0f;
+            state.keyboardFocusActive = false;
+            state.keyboardFocusIndex = -1;
+            state.volumeDragging = true;
+            state.volumePercent = std::clamp(static_cast<int>(std::lround(
+                ((input.x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
+            if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
+            state.requestAudioSettingsChange = true;
+            return true;
+        }
         const ScrollSurface surface = scrollSurfaceForRoute(state, state.route);
         if (surface == ScrollSurface::Count) return false;
         const ScrollMetrics metrics = scrollMetrics(state, surface);
@@ -7342,6 +11600,18 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             const float direction = input.y < metrics.thumb.top ? -1.0f : 1.0f;
             setScrollTarget(state, surface, scroll.targetOffset + direction * metrics.viewport.height());
         }
+        return true;
+    }
+
+    if (input.kind == ShellInputKind::PointerUp && state.volumeDragging) {
+        const Rect volume = playerBarVolumeRect(state);
+        const float sliderLeft = volume.left + 30.0f;
+        const float sliderRight = volume.left + 108.0f;
+        state.volumeDragging = false;
+        state.volumePercent = std::clamp(static_cast<int>(std::lround(
+            ((input.x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
+        if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
+        state.requestAudioSettingsChange = true;
         return true;
     }
 
@@ -7381,7 +11651,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     state.keyboardFocusIndex = -1;
     state.playlistNameFocused = false;
     state.playlistDescriptionFocused = false;
-    const Rect content{kContentLeft, kTitleBarHeight + 8.0f, static_cast<float>(state.windowWidth) - 32.0f,
+    const Rect content{kContentLeft, kTitleBarHeight + 8.0f,
+                       static_cast<float>(state.windowWidth) - kContentRightInset,
                        static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
     const bool nowPlayingSeekHit = state.route == Route::NowPlaying && state.playbackActive &&
                                    state.playbackDurationMs > 0 &&
@@ -7447,15 +11718,57 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
 
-    const float navTop = kTitleBarHeight + 26.0f;
-    for (std::size_t i = 0; i < kNav.size(); ++i) {
-        const float top = navTop + static_cast<float>(i) * 46.0f;
-        const Rect row{14.0f, top, kSidebarWidth - 14.0f, top + 40.0f};
-        if (!row.contains(input.x, input.y)) continue;
-        state.route = kNav[i].route;
+    const float windowWidth = static_cast<float>(state.windowWidth);
+    if (input.y < kTitleBarHeight) {
+        const Rect historyPrevious{142.0f, 7.0f, 168.0f, 33.0f};
+        const Rect historyNext{170.0f, 7.0f, 196.0f, 33.0f};
+        if (historyPrevious.contains(input.x, input.y)) {
+            if (!state.routeBackStack.empty()) {
+                state.routeForwardStack.push_back(state.route);
+                state.route = state.routeBackStack.back();
+                state.routeBackStack.pop_back();
+                state.routeNavigatingFromHistory = true;
+                markRouteBackNavigation(state);
+            }
+            return true;
+        }
+        if (historyNext.contains(input.x, input.y)) {
+            if (!state.routeForwardStack.empty()) {
+                state.routeBackStack.push_back(state.route);
+                state.route = state.routeForwardStack.back();
+                state.routeForwardStack.pop_back();
+                state.routeNavigatingFromHistory = true;
+            }
+            return true;
+        }
+        const Rect catalog{204.0f, 5.0f, 434.0f, 35.0f};
+        if (catalog.contains(input.x, input.y)) {
+            state.route = Route::Search;
+            state.searchFocused = true;
+            return true;
+        }
+        if (Rect{windowWidth - 120.0f, 4.0f, windowWidth - 80.0f, 36.0f}.contains(input.x, input.y)) {
+            state.requestWindowAction = WindowAction::Minimize;
+            return true;
+        }
+        if (Rect{windowWidth - 80.0f, 4.0f, windowWidth - 40.0f, 36.0f}.contains(input.x, input.y)) {
+            state.requestWindowAction = WindowAction::MaximizeRestore;
+            return true;
+        }
+        if (Rect{windowWidth - 40.0f, 4.0f, windowWidth, 36.0f}.contains(input.x, input.y)) {
+            state.requestWindowAction = WindowAction::Close;
+            return true;
+        }
+    }
+
+    const auto activateRoute = [&](Route route) {
+        state.route = route;
+        if (route == Route::StationMix) state.stationMixBackRoute = Route::Radio;
         if (state.route == Route::Profile && state.profileName.empty() && !state.profileLoading)
             state.requestLoadProfile = true;
         state.searchFocused = state.route == Route::Search;
+        state.libraryFilterFocused = false;
+        state.localFilesFilterFocused = false;
         state.youtubeUrlFocused = false;
         state.lyricsTextFocused = false;
         state.autoEqSearchFocused = false;
@@ -7463,7 +11776,184 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.jamInviteFocused = false;
         state.blendInviteFocused = false;
         clearProxyInputFocus(state, true);
+    };
+    for (std::size_t i = 0; i < kPrimaryNav.size(); ++i) {
+        if (!primaryNavRow(i).contains(input.x, input.y)) continue;
+        activateRoute(kPrimaryNav[i].route);
         return true;
+    }
+    if (moreToggleRow().contains(input.x, input.y)) {
+        state.moreNavExpanded = !state.moreNavExpanded;
+        return true;
+    }
+    const float playerTop = static_cast<float>(state.windowHeight) - kPlayerHeight;
+    if (state.moreNavExpanded || moreNavActive(navigationContextRoute(state))) {
+        for (std::size_t i = 0; i < kMoreNav.size(); ++i) {
+            if (!moreNavRow(i, playerTop).contains(input.x, input.y)) continue;
+            activateRoute(kMoreNav[i].route);
+            return true;
+        }
+    }
+    if (sidebarSettingsRow(playerTop).contains(input.x, input.y)) {
+        activateRoute(Route::Settings);
+        return true;
+    }
+    const bool showMore = state.moreNavExpanded || moreNavActive(navigationContextRoute(state));
+    const float playlistTop = (showMore ? moreNavRow(kMoreNav.size() - 1, playerTop).bottom : moreToggleRow().bottom) + 12.0f;
+    if (playlistTop + 40.0f <= sidebarSettingsRow(playerTop).top) {
+        const Rect playlistHeader = sidebarPlaylistHeader(playlistTop);
+        const Rect playlistAdd{playlistHeader.right - 26.0f, playlistHeader.top + 2.0f,
+                               playlistHeader.right, playlistHeader.bottom - 2.0f};
+        if (playlistAdd.contains(input.x, input.y)) {
+            if (!state.playlistStoreReady) {
+                state.playlistStatus = L"Playlist storage is read-only.";
+            } else {
+                state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
+                state.playlistDescriptionInput.clear();
+                state.requestCreatePlaylist = true;
+                state.route = Route::Playlists;
+            }
+            return true;
+        }
+        const Rect sidebarList{12.0f, playlistHeader.bottom, kSidebarWidth - 12.0f, sidebarSettingsRow(playerTop).top - 10.0f};
+        if (sidebarLikedRow(sidebarList.top).contains(input.x, input.y)) {
+            activateRoute(Route::LikedSongs);
+            return true;
+        }
+        for (std::size_t i = 0; i < state.localPlaylists.size(); ++i) {
+            if (!sidebarPlaylistRow(sidebarList.top, i).contains(input.x, input.y)) continue;
+            state.selectedPlaylistId = state.localPlaylists[i].id;
+            state.playlistNameInput = state.localPlaylists[i].name;
+            state.playlistDescriptionInput = state.localPlaylists[i].description;
+            state.selectedPlaylistTrack = 0;
+            state.playlistStatus.clear();
+            state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)] = {};
+            activateRoute(Route::Playlists);
+            return true;
+        }
+    }
+
+    if (input.y >= playerTop) {
+        if (playerBarTrackRect(state).contains(input.x, input.y)) {
+            state.route = Route::NowPlaying;
+            return true;
+        }
+        if (playerBarShuffleRect(state).contains(input.x, input.y)) {
+            state.requestShuffleToggle = true;
+            return true;
+        }
+        if (playerBarPreviousRect(state).contains(input.x, input.y)) {
+            state.requestPreviousTrack = true;
+            return true;
+        }
+        if (playerBarNextRect(state).contains(input.x, input.y)) {
+            state.requestNextTrack = true;
+            return true;
+        }
+        if (playerBarRepeatRect(state).contains(input.x, input.y)) {
+            state.requestRepeatCycle = true;
+            return true;
+        }
+        if (playerBarSocialRect(state).contains(input.x, input.y)) {
+            state.route = Route::Social;
+            return true;
+        }
+        if (playerBarVideoVisible(state) && playerBarVideoRect(state).contains(input.x, input.y)) {
+            state.requestToggleVideoMode = true;
+            return true;
+        }
+        if (playerBarLyricsRect(state).contains(input.x, input.y)) {
+            state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
+            state.lyricsFullscreenScrollOffset = 0;
+            state.requestToggleLyricsFullscreen = true;
+            return true;
+        }
+        if (playerBarVisualizerRect(state).contains(input.x, input.y)) {
+            state.route = Route::NowPlaying;
+            return true;
+        }
+        if (playerBarExpandRect(state).contains(input.x, input.y)) {
+            if (state.route == Route::NowPlaying) {
+                if (!state.routeBackStack.empty()) {
+                    state.routeForwardStack.push_back(state.route);
+                    state.route = state.routeBackStack.back();
+                    state.routeBackStack.pop_back();
+                    state.routeNavigatingFromHistory = true;
+                    markRouteBackNavigation(state);
+                } else {
+                    markRouteBackNavigation(state);
+                    state.route = Route::Home;
+                }
+            } else {
+                state.route = Route::NowPlaying;
+            }
+            return true;
+        }
+        if (playerBarMiniPlayerRect(state).contains(input.x, input.y)) {
+            state.requestMiniPlayer = true;
+            return true;
+        }
+        if (playerBarVolumeRect(state).contains(input.x, input.y)) {
+            const Rect volume = playerBarVolumeRect(state);
+            const float sliderLeft = volume.left + 30.0f;
+            const float sliderRight = volume.left + 108.0f;
+            if (input.x < sliderLeft) {
+                if (state.volumePercent > 0) {
+                    state.volumeBeforeMute = state.volumePercent;
+                    state.volumePercent = 0;
+                } else {
+                    state.volumePercent = (std::max)(1, state.volumeBeforeMute);
+                }
+            } else {
+                state.volumePercent = std::clamp(static_cast<int>(std::lround(
+                    ((input.x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
+                if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
+            }
+            state.requestAudioSettingsChange = true;
+            return true;
+        }
+        if (playerBarCastRect(state).contains(input.x, input.y)) {
+            state.castPickerOpen = true;
+            state.requestCastDiscover = true;
+            return true;
+        }
+        if (playerBarQueueRect(state).contains(input.x, input.y)) {
+            state.queueDrawerOpen = !state.queueDrawerOpen;
+            return true;
+        }
+        if (playerBarLikeRect(state).contains(input.x, input.y) && state.playbackActive) {
+            state.requestToggleLike = true;
+            state.requestLikeFromPlayerBar = true;
+            return true;
+        }
+        if (playerBarToggleRect(state).contains(input.x, input.y)) {
+            if (state.playbackActive || state.playbackConnecting || !state.queueRows.empty() ||
+                !state.libraryHistory.empty() || !state.likedTracks.empty()) {
+                state.requestTogglePlayback = true;
+                return true;
+            }
+            for (const auto& shelf : state.homeShelves) {
+                for (const auto& card : shelf.items) {
+                    if (card.isLocal() || card.kind == "song" || card.kind == "video") {
+                        state.requestTogglePlayback = true;
+                        return true;
+                    }
+                }
+            }
+        }
+        const Rect playerSeek = playerBarSeekRect(state);
+        if (playerSeek.contains(input.x, input.y) && state.playbackDurationMs > 0) {
+            const float ratio = std::clamp((input.x - playerSeek.left) / playerSeek.width(), 0.0f, 1.0f);
+            state.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
+            state.seekFocused = true;
+            state.seekFocusedInPlayerBar = true;
+            return true;
+        }
+        if (state.searchFocused) {
+            state.searchFocused = false;
+            return true;
+        }
+        return false;
     }
 
     if (state.route == Route::SyncStudio) {
@@ -7586,13 +12076,153 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.searchFocused = false;
             if (state.searchFilter != kSearchFilterModes[p].first) {
                 state.searchFilter = kSearchFilterModes[p].first;
+                state.searchResults.clear();
+                state.searchError.clear();
+                state.searchInProgress = false;
+                state.searchLoadingMore = false;
                 state.searchContinuation.clear();
                 state.searchHasMore = false;
                 state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
-                state.requestSearchRefresh = true;
+                if (!state.query.empty()) state.requestSearchRefresh = true;
             }
             return true;
         }
+        const ScrollMetrics searchMetrics = scrollMetrics(state, ScrollSurface::Search);
+        const float searchScrollOffset = state.scrolls[scrollIndex(ScrollSurface::Search)].offset;
+        if (state.searchMoodPageActive) {
+            if (searchMoodBackRect(content).contains(input.x, input.y)) {
+                state.searchFocused = false;
+                state.searchMoodPageActive = false;
+                state.searchMoodLoading = false;
+                state.searchMoodShelves.clear();
+                state.searchMoodError.clear();
+                state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+                return true;
+            }
+            if (!state.searchMoodError.empty() && searchMoodRetryRect(content, state).contains(input.x, input.y)) {
+                state.searchFocused = false;
+                state.requestSearchMoodParams = state.searchMoodParams;
+                state.requestSearchMoodTitle = state.searchMoodTitle;
+                state.requestOpenSearchMood = true;
+                return true;
+            }
+            if (searchMetrics.viewport.contains(input.x, input.y) && !state.searchMoodLoading) {
+                for (std::size_t si = 0; si < state.searchMoodShelves.size(); ++si) {
+                    const auto& shelf = state.searchMoodShelves[si];
+                    const std::size_t count = homeVisibleCardCount(content, shelf.items.size());
+                    for (std::size_t ci = 0; ci < count; ++ci) {
+                        if (!searchMoodShelfCardRect(content, si, ci, searchScrollOffset).contains(input.x, input.y))
+                            continue;
+                        const auto& cardItem = shelf.items[ci];
+                        state.searchFocused = false;
+                        if (cardItem.isLocal()) {
+                            state.requestPlaybackPath = cardItem.localPath;
+                            state.requestPlaybackTitle = cardItem.title;
+                            state.requestPlaybackArtist = cardItem.subtitle;
+                            state.requestPlaybackDurationMs = cardItem.durationMs;
+                        } else if (cardItem.kind == "song" || cardItem.kind == "video") {
+                            const std::string vid = !cardItem.id.empty() ? cardItem.id : cardItem.browseId;
+                            state.requestPlayTrack = {};
+                            state.requestPlayTrack.active = true;
+                            state.requestPlayTrack.videoId = vid;
+                            state.requestPlayTrack.trackId = !vid.empty() ? ("yt:" + vid) : std::string();
+                            state.requestPlayTrack.title = cardItem.title;
+                            state.requestPlayTrack.artist = cardItem.subtitle;
+                            state.requestPlayTrack.coverSource = cardItem.coverSource;
+                            state.requestPlayTrack.durationMs = cardItem.durationMs;
+                        } else if (cardItem.kind == "artist") {
+                            state.requestOpenArtistId = !cardItem.browseId.empty() ? cardItem.browseId : cardItem.id;
+                            state.artistBackRoute = Route::Search;
+                            state.artistLoading = true;
+                            state.artistStatus = L"Loading artist details…";
+                            state.route = Route::Artist;
+                        } else {
+                            state.requestOpenShelfCardId = cardItem.id;
+                            state.requestOpenShelfCardBrowseId = cardItem.browseId;
+                            state.requestOpenShelfCardKind = cardItem.kind;
+                        }
+                        return true;
+                    }
+                }
+            }
+        } else if (state.query.empty() && searchMetrics.viewport.contains(input.x, input.y)) {
+            if (!state.recentSearches.empty()) {
+                const Rect clear = searchRecentClearRect(content);
+                const Rect shiftedClear{clear.left, clear.top - searchScrollOffset, clear.right, clear.bottom - searchScrollOffset};
+                if (shiftedClear.contains(input.x, input.y)) {
+                    state.searchFocused = false;
+                    state.recentSearches.clear();
+                    state.requestSaveRecentSearches = true;
+                    state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+                    return true;
+                }
+                const auto chips = searchRecentChipRects(content, state, searchScrollOffset);
+                const std::size_t count = (std::min)(chips.size(), state.recentSearches.size());
+                for (std::size_t i = 0; i < count; ++i) {
+                    if (searchRecentRemoveRect(chips[i]).contains(input.x, input.y)) {
+                        state.searchFocused = false;
+                        state.recentSearches.erase(state.recentSearches.begin() + static_cast<std::ptrdiff_t>(i));
+                        state.requestSaveRecentSearches = true;
+                        state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+                        return true;
+                    }
+                    if (!searchRecentBodyRect(chips[i]).contains(input.x, input.y)) continue;
+                    state.query = state.recentSearches[i].title;
+                    state.searchMoodPageActive = false;
+                    state.searchMoodShelves.clear();
+                    state.searchMoodError.clear();
+                    state.searchFilter = SearchFilterMode::YouTubeSongs;
+                    state.searchResults.clear();
+                    state.searchError.clear();
+                    state.searchContinuation.clear();
+                    state.searchHasMore = false;
+                    state.searchFocused = true;
+                    state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+                    state.requestSearchRefresh = true;
+                    return true;
+                }
+            }
+            if (!state.searchMoodsError.empty()) {
+                const Rect retry = searchMoodRetryRect(content, state);
+                const Rect shiftedRetry{retry.left, retry.top - searchScrollOffset, retry.right, retry.bottom - searchScrollOffset};
+                if (shiftedRetry.contains(input.x, input.y)) {
+                    state.searchFocused = false;
+                    state.searchMoodsLoaded = false;
+                    state.requestLoadSearchMoods = true;
+                    return true;
+                }
+            } else if (!state.searchMoodsLoading) {
+                for (std::size_t i = 0; i < state.searchMoods.size(); ++i) {
+                    if (!searchMoodTileRect(content, state, i, searchScrollOffset).contains(input.x, input.y)) continue;
+                    state.searchFocused = false;
+                    state.searchMoodPageActive = true;
+                    state.searchMoodTitle = state.searchMoods[i].title;
+                    state.searchMoodParams = state.searchMoods[i].params;
+                    state.requestSearchMoodTitle = state.searchMoodTitle;
+                    state.requestSearchMoodParams = state.searchMoodParams;
+                    state.searchMoodLoading = true;
+                    state.searchMoodShelves.clear();
+                    state.searchMoodError.clear();
+                    state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+                    state.requestOpenSearchMood = true;
+                    return true;
+                }
+            }
+        }
+        if (state.searchMoodPageActive || state.query.empty()) {
+            if (searchMetrics.viewport.contains(input.x, input.y)) {
+                state.searchFocused = false;
+                return true;
+            }
+        } else if (!state.searchInProgress && !state.searchError.empty() &&
+                   searchErrorRetryRect(content).contains(input.x, input.y)) {
+            state.searchFocused = false;
+            state.searchError.clear();
+            state.searchResults.clear();
+            state.searchHasMore = false;
+            state.requestSearchRefresh = true;
+            return true;
+        } else {
         const auto vis = visibleSearchIndices(state);
         const int visible = visibleSearchResultCount(content, state);
         const int first = firstVisibleSearchResult(state);
@@ -7608,22 +12238,80 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 continue;
             }
             if (rowIndex < 0 || rowIndex >= static_cast<int>(vis.size())) continue;
-            if (!searchResultQueueRect(row).contains(input.x, input.y)) continue;
             const std::size_t originalIndex = vis[static_cast<std::size_t>(rowIndex)];
             const auto& item = state.searchResults[originalIndex];
+            if (!row.contains(input.x, input.y)) continue;
+            const bool queueAction = searchResultQueueRect(row).contains(input.x, input.y);
+            if (!queueAction && item.kind == "album") {
+                openAlbumRoute(state, item.browseId, Route::Search, searchResultArtRect(row), item.coverSource);
+                return true;
+            }
+            if (!queueAction && item.kind == "artist") {
+                state.requestOpenArtistId = item.artistId.empty() ? item.browseId : item.artistId;
+                state.artistBackRoute = Route::Search;
+                state.artistLoading = true;
+                state.artistStatus = L"Loading artist details…";
+                state.route = Route::Artist;
+                return true;
+            }
+            if (!queueAction && item.kind == "user") {
+                state.profileId = item.browseId;
+                state.profileName.clear();
+                state.profileUsername.clear();
+                state.profileImage.clear();
+                state.profilePlaylists.clear();
+                state.profileLoading = true;
+                state.profileStatus = L"Loading Spotify profile…";
+                state.requestLoadProfile = true;
+                state.route = Route::Profile;
+                return true;
+            }
+            if (!queueAction && item.kind == "playlist") {
+                state.requestOpenSearchBrowseId = item.browseId;
+                state.requestOpenSearchBrowseKind = item.kind;
+                state.searchFocused = false;
+                return true;
+            }
+            if (!queueAction) {
+                if (!item.videoId.empty()) {
+                    state.searchFocused = false;
+                    state.requestPlayTrack = {};
+                    state.requestPlayTrack.active = true;
+                    state.requestPlayTrack.videoId = item.videoId;
+                    state.requestPlayTrack.trackId = "yt:" + item.videoId;
+                    state.requestPlayTrack.title = item.title;
+                    state.requestPlayTrack.artist = item.artist;
+                    state.requestPlayTrack.album = item.album;
+                    state.requestPlayTrack.coverSource = item.coverSource;
+                    state.requestPlayTrack.durationMs = item.durationMs;
+                    return true;
+                }
+                continue;
+            }
             if (item.kind == "album" || item.kind == "playlist") {
                 state.requestOpenSearchBrowseId = item.browseId;
+                state.requestOpenSearchBrowseKind = item.kind;
             } else if (item.kind == "artist") {
                 state.requestOpenArtistId = item.artistId.empty() ? item.browseId : item.artistId;
                 state.artistBackRoute = Route::Search;
                 state.artistLoading = true;
                 state.artistStatus = L"Loading artist details…";
                 state.route = Route::Artist;
+            } else if (item.kind == "user") {
+                state.profileId = item.browseId;
+                state.profileName.clear();
+                state.profileUsername.clear();
+                state.profileImage.clear();
+                state.profilePlaylists.clear();
+                state.profileLoading = true;
+                state.profileStatus = L"Loading Spotify profile…";
+                state.requestLoadProfile = true;
+                state.route = Route::Profile;
             } else if (item.kind == "musicbrainz" || item.kind == "lyrics") {
                 state.query = item.kind == "lyrics" && !item.artist.empty()
                                   ? (item.title + L" " + item.artist)
                                   : item.title;
-                state.searchFilter = SearchFilterMode::YouTubeSongs;
+                state.searchFilter = SearchFilterMode::YouTubeAll;
                 state.searchContinuation.clear();
                 state.searchHasMore = false;
                 state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
@@ -7633,29 +12321,169 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             }
             return true;
         }
+        }
     }
     if (state.route == Route::Home) {
         const float homeScroll = state.scrolls[scrollIndex(ScrollSurface::Home)].offset;
-        if (homeLikedCardRect(content, homeScroll).contains(input.x, input.y)) {
-            state.route = Route::LikedSongs;
-            state.libraryHighlightTrack.clear();
+        if (homeHeroActionRect(content, homeScroll).contains(input.x, input.y)) {
+            auto playHeroRow = [&](const std::string& id, std::wstring_view title, std::wstring_view artist,
+                                   std::wstring_view album, std::wstring_view localPath, std::wstring_view cover,
+                                   int64_t durationMs) {
+                if (!localPath.empty()) {
+                    state.requestPlaybackPath = std::wstring(localPath);
+                    state.requestPlaybackTitle = std::wstring(title);
+                    state.requestPlaybackArtist = std::wstring(artist);
+                    state.requestPlaybackDurationMs = durationMs;
+                } else {
+                    state.requestPlayTrack = {};
+                    state.requestPlayTrack.active = true;
+                    state.requestPlayTrack.trackId = id;
+                    if (id.rfind("yt:", 0) == 0) state.requestPlayTrack.videoId = id.substr(3);
+                    state.requestPlayTrack.title = std::wstring(title);
+                    state.requestPlayTrack.artist = std::wstring(artist);
+                    state.requestPlayTrack.album = std::wstring(album);
+                    state.requestPlayTrack.coverSource = std::wstring(cover);
+                    state.requestPlayTrack.durationMs = durationMs;
+                }
+            };
+            if (state.playbackActive) {
+                state.requestTogglePlayback = true;
+            } else if (!state.libraryHistory.empty()) {
+                const auto& item = state.libraryHistory.front();
+                playHeroRow(item.id, item.track, item.artist, item.album, item.localPath, item.coverSource,
+                            item.durationMs);
+            } else if (!state.likedTracks.empty()) {
+                const auto& item = state.likedTracks.front();
+                playHeroRow(item.id, item.title, item.artist, item.album, item.localPath, item.coverSource,
+                            item.durationMs);
+            } else if (!state.queueRows.empty()) {
+                state.requestTogglePlayback = true;
+            } else {
+                bool foundPlayable = false;
+                for (const auto& shelf : state.homeShelves) {
+                    for (const auto& card : shelf.items) {
+                        if (card.isLocal() || card.kind == "song" || card.kind == "video") {
+                            state.requestTogglePlayback = true;
+                            foundPlayable = true;
+                            break;
+                        }
+                    }
+                    if (foundPlayable) break;
+                }
+                if (!foundPlayable) {
+                    state.route = Route::Search;
+                    state.searchFocused = true;
+                }
+            }
+            return true;
+        }
+        const auto shortcuts = homeShortcuts(state);
+        for (std::size_t i = 0; i < shortcuts.size(); ++i) {
+            if (!homeShortcutRect(content, i, homeScroll).contains(input.x, input.y)) continue;
+            const auto& shortcut = shortcuts[i];
+            state.route = shortcut.route;
+            if (!shortcut.playlistId.empty()) {
+                const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                    [&](const LocalPlaylistRowState& item) { return item.id == shortcut.playlistId; });
+                if (playlist != state.localPlaylists.end()) {
+                    state.selectedPlaylistId = playlist->id;
+                    state.playlistNameInput = playlist->name;
+                    state.playlistDescriptionInput = playlist->description;
+                    state.selectedPlaylistTrack = 0;
+                    state.playlistStatus.clear();
+                    state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)] = {};
+                }
+            } else if (shortcut.route == Route::Library) {
+                state.libraryTab = LibraryTab::Tracks;
+                state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
+            } else if (shortcut.route == Route::Search) {
+                state.searchFocused = true;
+            }
+            return true;
+        }
+        if (!state.libraryHistory.empty() &&
+            homeSectionActionRect(content, homeRecentTop(state, content) - homeScroll).contains(input.x, input.y)) {
+            state.route = Route::Library;
+            state.libraryTab = LibraryTab::History;
+            state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
+            return true;
+        }
+        if (homeSectionActionRect(content, homeMadeForYouTop(state, content) - homeScroll).contains(input.x, input.y)) {
+            state.route = Route::SmartLists;
+            return true;
+        }
+        if (homeCreateBlendCardRect(state, content, homeScroll).contains(input.x, input.y)) {
+            state.route = Route::Social;
+            return true;
+        }
+        const std::size_t playlistCards = homePlaylistCardCount(state);
+        if (playlistCards > 0 &&
+            homeSectionActionRect(content, homeYourPlaylistsTop(state, content) - homeScroll).contains(input.x, input.y)) {
+            state.route = Route::Library;
+            state.libraryTab = LibraryTab::Playlists;
+            state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
             return true;
         }
         if (isSupportCardVisible(state)) {
-            if (homeSupportGitHubRect(content, homeScroll).contains(input.x, input.y)) {
+            if (homeSupportGitHubRect(content, state, homeScroll).contains(input.x, input.y)) {
                 state.requestOpenGitHub = true;
                 return true;
             }
-            if (homeSupportDismissRect(content, homeScroll).contains(input.x, input.y)) {
+            if (homeSupportDismissRect(content, state, homeScroll).contains(input.x, input.y)) {
                 state.requestDismissSupportCard = true;
                 state.supportCardHiddenAt = state.nowUnixSeconds > 0 ? state.nowUnixSeconds : 1;
                 return true;
             }
         }
-        const int columns = content.width() > 900.0f ? 4 : (content.width() > 600.0f ? 3 : 2);
+        if (!state.libraryHistory.empty()) {
+            const std::size_t count = homeVisibleCardCount(content, state.libraryHistory.size());
+            for (std::size_t i = 0; i < count; ++i) {
+                if (!homeHistoryCardRect(state, content, i, homeScroll).contains(input.x, input.y)) continue;
+                const auto& item = state.libraryHistory[i];
+                if (item.isLocal()) {
+                    state.requestPlaybackPath = item.localPath;
+                    state.requestPlaybackTitle = item.track;
+                    state.requestPlaybackArtist = item.artist;
+                    state.requestPlaybackDurationMs = item.durationMs;
+                } else {
+                    state.requestPlayTrack = {};
+                    state.requestPlayTrack.active = true;
+                    state.requestPlayTrack.trackId = item.id;
+                    state.requestPlayTrack.title = item.track;
+                    state.requestPlayTrack.artist = item.artist;
+                    state.requestPlayTrack.album = item.album;
+                    state.requestPlayTrack.coverSource = item.coverSource;
+                    state.requestPlayTrack.durationMs = item.durationMs;
+                }
+                return true;
+            }
+        }
+        for (std::size_t i = 0; i < homeVisibleCardCount(content, playlistCards); ++i) {
+            if (!homePlaylistCardRect(state, content, i, homeScroll).contains(input.x, input.y)) continue;
+            const bool hasLikedCard = (!state.likedTracks.empty() || state.localPlaylists.empty());
+            if (hasLikedCard && i == 0) {
+                state.route = Route::LikedSongs;
+                return true;
+            }
+            const std::size_t playlistIndex = i - (hasLikedCard ? 1u : 0u);
+            if (playlistIndex < state.localPlaylists.size()) {
+                const auto& playlist = state.localPlaylists[playlistIndex];
+                const Rect card = homePlaylistCardRect(state, content, i, homeScroll);
+                armSharedCoverFlight(state, Route::Playlists, homeCardCoverRect(card),
+                                     playlistCoverSource(playlist));
+                state.route = Route::Playlists;
+                state.selectedPlaylistId = playlist.id;
+                state.playlistNameInput = playlist.name;
+                state.playlistDescriptionInput = playlist.description;
+                state.selectedPlaylistTrack = 0;
+                state.playlistStatus.clear();
+                state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)] = {};
+            }
+            return true;
+        }
         for (std::size_t si = 0; si < state.homeShelves.size(); ++si) {
             const auto& shelf = state.homeShelves[si];
-            const std::size_t maxCards = (std::min<std::size_t>)(shelf.items.size(), static_cast<std::size_t>(columns));
+            const std::size_t maxCards = homeVisibleCardCount(content, shelf.items.size());
             for (std::size_t ci = 0; ci < maxCards; ++ci) {
                 if (!homeShelfCardRect(state, content, si, ci, homeScroll).contains(input.x, input.y)) continue;
                 const auto& cardItem = shelf.items[ci];
@@ -7664,6 +12492,16 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     state.requestPlaybackTitle = cardItem.title;
                     state.requestPlaybackArtist = cardItem.subtitle;
                     state.requestPlaybackDurationMs = cardItem.durationMs;
+                } else if (cardItem.kind == "song" || cardItem.kind == "video") {
+                    const std::string vid = !cardItem.id.empty() ? cardItem.id : cardItem.browseId;
+                    state.requestPlayTrack = {};
+                    state.requestPlayTrack.active = true;
+                    state.requestPlayTrack.videoId = vid;
+                    state.requestPlayTrack.trackId = !vid.empty() ? ("yt:" + vid) : std::string();
+                    state.requestPlayTrack.title = cardItem.title;
+                    state.requestPlayTrack.artist = cardItem.subtitle;
+                    state.requestPlayTrack.coverSource = cardItem.coverSource;
+                    state.requestPlayTrack.durationMs = cardItem.durationMs;
                 } else {
                     if (cardItem.kind == "artist") {
                         state.requestOpenArtistId = !cardItem.browseId.empty() ? cardItem.browseId : cardItem.id;
@@ -7683,11 +12521,34 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
     if (state.route == Route::Artist) {
         if (artistBackRect(content).contains(input.x, input.y)) {
+            markRouteBackNavigation(state);
             state.route = state.artistBackRoute;
             return true;
         }
         if (artistQueueTopTracksRect(content).contains(input.x, input.y)) {
             if (!state.artistTopTracks.empty()) state.requestArtistQueueTopTracks = true;
+            return true;
+        }
+        for (std::size_t index = 0; index < state.artistAlbums.size() && index < 3; ++index) {
+            if (state.artistAlbums[index].id.empty() ||
+                !artistReleaseRect(content, index, false, state.artistAlbums.size()).contains(input.x, input.y))
+                continue;
+            const auto& release = state.artistAlbums[index];
+            openAlbumRoute(state, release.id, Route::Artist,
+                           artistReleaseCoverRect(artistReleaseRect(content, index, false,
+                                                                    state.artistAlbums.size())),
+                           release.cover, 3.0f);
+            return true;
+        }
+        for (std::size_t index = 0; index < state.artistSingles.size() && index < 3; ++index) {
+            if (state.artistSingles[index].id.empty() ||
+                !artistReleaseRect(content, index, true, state.artistAlbums.size()).contains(input.x, input.y))
+                continue;
+            const auto& release = state.artistSingles[index];
+            openAlbumRoute(state, release.id, Route::Artist,
+                           artistReleaseCoverRect(artistReleaseRect(content, index, true,
+                                                                    state.artistAlbums.size())),
+                           release.cover, 3.0f);
             return true;
         }
         for (std::size_t index = 0; index < state.artistSimilar.size() && index < 4; ++index) {
@@ -7704,13 +12565,399 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     if (state.route == Route::Profile) {
         for (std::size_t i = 0; i < state.profilePlaylists.size() && i < 6; ++i) {
             if (!profilePlaylistRect(content, i).contains(input.x, input.y)) continue;
-            state.requestOpenProfilePlaylistId = state.profilePlaylists[i].id;
+            const auto& playlist = state.profilePlaylists[i];
+            openAlbumRoute(state, playlist.id, Route::Profile,
+                           profilePlaylistCoverRect(profilePlaylistRect(content, i)), playlist.cover);
+            return true;
+        }
+        return true;
+    }
+    if (state.route == Route::Stats) {
+        for (std::size_t index = 0; index < 3; ++index) {
+            if (!listeningStatsRangeRect(content, index).contains(input.x, input.y)) continue;
+            state.listeningStatsRange = static_cast<int>(index);
+            return true;
+        }
+        if (listeningStatsYearReviewRect(content).contains(input.x, input.y)) {
+            state.requestOpenYearReview = true;
+            return true;
+        }
+        if (listeningStatsLastfmImportRect(content).contains(input.x, input.y)) {
+            state.requestImportLastfmHistory = true;
+            return true;
+        }
+        if (listeningStatsLastfmClearRect(content).contains(input.x, input.y)) {
+            if (state.lastfmImportedCount > 0) state.requestClearLastfmHistory = true;
+            return true;
+        }
+        if (listeningStatsListenBrainzImportRect(content).contains(input.x, input.y)) {
+            state.requestImportListenBrainzHistory = true;
+            return true;
+        }
+        if (listeningStatsListenBrainzClearRect(content).contains(input.x, input.y)) {
+            if (state.listenBrainzImportedCount > 0) state.requestClearListenBrainzHistory = true;
+            return true;
+        }
+        return true;
+    }
+    if (state.route == Route::LocalFiles) {
+        const float offset = state.scrolls[scrollIndex(ScrollSurface::LocalFiles)].offset;
+        if (localFilesAddFolderRect(content).contains(input.x, input.y)) {
+            state.requestChooseLocalFilesFolder = true;
+            return true;
+        }
+        if (localFilesRescanRect(content).contains(input.x, input.y)) {
+            state.requestRescanLocalFiles = true;
+            return true;
+        }
+        if (localFilesFilterRect(content).contains(input.x, input.y)) {
+            state.localFilesFilterFocused = true;
+            state.keyboardFocusActive = false;
+            state.keyboardFocusIndex = -1;
+            return true;
+        }
+        state.localFilesFilterFocused = false;
+        constexpr std::array<LocalFilesTab, 4> tabs{{LocalFilesTab::Songs, LocalFilesTab::Albums,
+                                                     LocalFilesTab::Artists, LocalFilesTab::Folders}};
+        for (std::size_t tab = 0; tab < tabs.size(); ++tab) {
+            if (!localFilesTabRect(content, tab).contains(input.x, input.y)) continue;
+            if (state.localFilesTab != tabs[tab]) {
+                state.localFilesTab = tabs[tab];
+                state.localFilesSelectedGroup.clear();
+                state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
+                state.requestLocalFilesPreferencesChange = true;
+            }
+            return true;
+        }
+        for (std::size_t i = 0; i < state.localFilesFolders.size() && i < 3; ++i) {
+            const Rect chip = localFilesFolderChipRect(content, i);
+            if (!chip.contains(input.x, input.y)) continue;
+            if (input.x >= chip.right - 30.0f) {
+                state.requestRemoveLocalFilesFolder = state.localFilesFolders[i];
+            } else {
+                state.localFilesTab = LocalFilesTab::Folders;
+                state.localFilesCurrentFolder = state.localFilesFolders[i];
+                state.localFilesSelectedGroup.clear();
+                state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
+                state.requestLocalFilesPreferencesChange = true;
+            }
+            return true;
+        }
+        if (!state.localFilesSelectedGroup.empty() &&
+            Rect{content.left, content.top + 218.0f, content.left + 220.0f, content.top + 244.0f}
+                .contains(input.x, input.y)) {
+            state.localFilesSelectedGroup.clear();
+            state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
+            return true;
+        }
+        const bool groupPage = (state.localFilesTab == LocalFilesTab::Albums ||
+                                state.localFilesTab == LocalFilesTab::Artists) &&
+                               state.localFilesSelectedGroup.empty();
+        const auto groups = groupPage
+            ? buildLocalFileGroups(state, state.localFilesTab == LocalFilesTab::Albums)
+            : std::vector<LocalFileGroupSummary>{};
+        if (groupPage) {
+            for (std::size_t i = 0; i < groups.size(); ++i) {
+                if (!localFilesCardRect(content, static_cast<int>(i), offset).contains(input.x, input.y)) continue;
+                state.localFilesSelectedGroup = groups[i].name;
+                state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
+                return true;
+            }
+        }
+
+        int rowOffset = 0;
+        if (state.localFilesTab == LocalFilesTab::Folders) {
+            const auto folders = localFileChildFolders(state);
+            for (std::size_t i = 0; i < folders.size(); ++i) {
+                if (!localFilesRowRect(content, static_cast<int>(i), offset).contains(input.x, input.y)) continue;
+                state.localFilesCurrentFolder = folders[i];
+                state.localFilesSelectedGroup.clear();
+                state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
+                state.requestLocalFilesPreferencesChange = true;
+                return true;
+            }
+            rowOffset = static_cast<int>(folders.size());
+        }
+        const auto tracks = visibleLocalFileTrackIndices(state);
+        for (std::size_t i = 0; i < tracks.size(); ++i) {
+            const Rect row = groupPage ? localFilesCardRect(content, static_cast<int>(i), offset)
+                                       : localFilesRowRect(content, rowOffset + static_cast<int>(i), offset);
+            if (!row.contains(input.x, input.y)) continue;
+            const auto& track = state.localFileTracks[tracks[i]];
+            state.requestPlaybackPath = track.path;
+            state.requestPlaybackTitle = track.title;
+            state.requestPlaybackArtist = track.artist;
+            state.requestPlaybackDurationMs = track.durationMs;
+            return true;
+        }
+        if (state.localFilesTab == LocalFilesTab::Folders &&
+            Rect{content.left, content.top + 218.0f, content.left + 220.0f, content.top + 244.0f}
+                .contains(input.x, input.y)) {
+            state.localFilesCurrentFolder.clear();
+            state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
+            state.requestLocalFilesPreferencesChange = true;
+            return true;
+        }
+        return true;
+    }
+    if (state.route == Route::Radio) {
+        if (state.radioCustomDialogOpen) {
+            const Rect panel = radioCustomPanelRect(content);
+            if (radioCustomNameRect(panel).contains(input.x, input.y)) {
+                state.radioCustomNameFocused = true;
+                state.radioCustomUrlFocused = false;
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
+                return true;
+            }
+            if (radioCustomUrlRect(panel).contains(input.x, input.y)) {
+                state.radioCustomNameFocused = false;
+                state.radioCustomUrlFocused = true;
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
+                return true;
+            }
+            if (radioCustomCancelRect(panel).contains(input.x, input.y) || !panel.contains(input.x, input.y)) {
+                state.radioCustomDialogOpen = false;
+                state.radioCustomNameFocused = false;
+                state.radioCustomUrlFocused = false;
+                state.keyboardFocusActive = false;
+                state.keyboardFocusIndex = -1;
+                return true;
+            }
+            if (radioCustomSaveRect(panel).contains(input.x, input.y)) {
+                std::wstring url = state.radioCustomUrl;
+                std::transform(url.begin(), url.end(), url.begin(), [](wchar_t ch) { return std::towlower(ch); });
+                if (state.radioCustomName.empty()) state.radioSearchStatus = L"Enter a name for this station.";
+                else if (!(url.starts_with(L"http://") || url.starts_with(L"https://")))
+                    state.radioSearchStatus = L"Use a valid HTTP or HTTPS stream URL.";
+                else {
+                    state.radioCustomDialogOpen = false;
+                    state.radioCustomNameFocused = false;
+                    state.radioCustomUrlFocused = false;
+                    state.requestRadioSaveCustomStation = true;
+                }
+                return true;
+            }
+            return true;
+        }
+        if (state.radioCountryMenuOpen) {
+            bool selected = false;
+            for (std::size_t i = 0; i < kRadioCountries.size(); ++i) {
+                if (!radioCountryOptionRect(state, content, i).contains(input.x, input.y)) continue;
+                state.radioCountryCode = std::string(kRadioCountries[i].first);
+                state.radioCountryMenuOpen = false;
+                state.radioTab = RadioTab::Discover;
+                state.radioSearchOffset = 0;
+                state.scrolls[scrollIndex(ScrollSurface::Radio)] = {};
+                if (!state.radioLoading) state.requestRadioSearch = true;
+                selected = true;
+                break;
+            }
+            if (!selected && !radioCountryRect(state, content).contains(input.x, input.y))
+                state.radioCountryMenuOpen = false;
+            if (selected) return true;
+        }
+        if (!state.savedStationMixes.empty()) {
+            const int columns = radioStationMixColumnCount(content);
+            const std::size_t pageCount = (state.savedStationMixes.size() + static_cast<std::size_t>(columns) - 1) /
+                                          static_cast<std::size_t>(columns);
+            const std::size_t page = std::min(static_cast<std::size_t>((std::max)(0, state.stationMixCarouselPage)),
+                                              pageCount - 1);
+            const std::size_t start = page * static_cast<std::size_t>(columns);
+            const std::size_t end = (std::min)(state.savedStationMixes.size(), start + static_cast<std::size_t>(columns));
+            if (pageCount > 1 && radioStationMixPreviousRect(content).contains(input.x, input.y)) {
+                state.stationMixCarouselPage = static_cast<int>(page > 0 ? page - 1 : page);
+                return true;
+            }
+            if (pageCount > 1 && radioStationMixNextRect(content).contains(input.x, input.y)) {
+                state.stationMixCarouselPage = static_cast<int>((std::min)(page + 1, pageCount - 1));
+                return true;
+            }
+            for (std::size_t i = start; i < end; ++i) {
+                const Rect card = radioStationMixCardRect(content, i - start);
+                if (radioStationMixEditRect(card).contains(input.x, input.y)) {
+                    openStationMixDraft(state, state.savedStationMixes[i], Route::Radio, false);
+                    return true;
+                }
+                if (card.contains(input.x, input.y)) {
+                    openStationMixDraft(state, state.savedStationMixes[i], Route::Radio, true);
+                    return true;
+                }
+            }
+        }
+        if (radioStationMixButtonRect(content).contains(input.x, input.y)) {
+            state.radioSearchFocused = false;
+            state.radioCountryMenuOpen = false;
+            state.stationMixDraft = {};
+            state.stationMixDraftSeedsDirty = false;
+            state.stationMixSearchResults.clear();
+            state.stationMixSearchLoading = false;
+            state.stationMixSearchScheduledAtMs = 0;
+            ++state.stationMixSearchRequestId;
+            state.stationMixName.clear();
+            state.stationMixArtist.clear();
+            state.stationMixTags.clear();
+            state.stationMixEraFrom.clear();
+            state.stationMixEraTo.clear();
+            state.stationMixDiscovery = 45;
+            state.stationMixCarouselPage = 0;
+            state.stationMixRecordings.clear();
+            state.stationMixStatus.clear();
+            state.stationMixQueueOnComplete = false;
+            state.stationMixBackRoute = Route::Radio;
+            state.route = Route::StationMix;
+            state.keyboardFocusActive = false;
+            state.keyboardFocusIndex = -1;
+            return true;
+        }
+        if (radioCustomButtonRect(state, content).contains(input.x, input.y)) {
+            state.radioSearchFocused = false;
+            state.radioCustomNameFocused = true;
+            state.radioCustomUrlFocused = false;
+            state.radioCustomDialogOpen = true;
+            state.radioCustomName.clear();
+            state.radioCustomUrl.clear();
+            state.radioSearchStatus.clear();
+            state.keyboardFocusActive = false;
+            state.keyboardFocusIndex = -1;
+            return true;
+        }
+        if (radioSearchRect(state, content).contains(input.x, input.y)) {
+            state.radioSearchFocused = true;
+            state.radioCountryMenuOpen = false;
+            state.keyboardFocusActive = false;
+            state.keyboardFocusIndex = -1;
+            return true;
+        }
+        if (radioSearchButtonRect(state, content).contains(input.x, input.y)) {
+            state.radioSearchFocused = false;
+            state.radioCountryMenuOpen = false;
+            if (!state.radioLoading) {
+                state.radioSearchOffset = 0;
+                state.scrolls[scrollIndex(ScrollSurface::Radio)] = {};
+                state.requestRadioSearch = true;
+            }
+            return true;
+        }
+        if (radioCountryRect(state, content).contains(input.x, input.y)) {
+            state.radioSearchFocused = false;
+            state.radioCountryMenuOpen = !state.radioCountryMenuOpen;
+            state.keyboardFocusActive = false;
+            state.keyboardFocusIndex = -1;
+            return true;
+        }
+        constexpr std::array<RadioTab, 3> tabs{{RadioTab::Discover, RadioTab::Favorites, RadioTab::Recent}};
+        for (std::size_t i = 0; i < tabs.size(); ++i) {
+            if (!radioTabRect(state, content, i).contains(input.x, input.y)) continue;
+            state.radioSearchFocused = false;
+            state.radioCountryMenuOpen = false;
+            state.radioTab = tabs[i];
+            state.scrolls[scrollIndex(ScrollSurface::Radio)] = {};
+            if (state.radioTab == RadioTab::Discover && state.radioStations.empty() && !state.radioLoading &&
+                state.radioSearchStatus.empty()) state.requestRadioSearch = true;
+            return true;
+        }
+        for (std::size_t i = 0; i < kRadioGenres.size(); ++i) {
+            if (!radioGenreRect(state, content, i).contains(input.x, input.y)) continue;
+            state.radioActiveTag = state.radioActiveTag == kRadioGenres[i].first ? L"" : kRadioGenres[i].first;
+            state.radioTab = RadioTab::Discover;
+            state.radioSearchOffset = 0;
+            state.scrolls[scrollIndex(ScrollSurface::Radio)] = {};
+            if (!state.radioLoading) state.requestRadioSearch = true;
+            return true;
+        }
+        const auto& stations = visibleRadioStations(state);
+        const float offset = state.scrolls[scrollIndex(ScrollSurface::Radio)].offset;
+        const VisibleRows range = visibleRows(state, ScrollSurface::Radio);
+        const int stationColumns = radioColumnCount(content);
+        const int firstStation = range.first * stationColumns;
+        const int endStation = (std::min)(static_cast<int>(stations.size()),
+                                          (range.first + range.count) * stationColumns);
+        for (int i = firstStation; i < endStation; ++i) {
+            const Rect card = radioStationCardRect(state, content, static_cast<std::size_t>(i), offset);
+            if (radioStationFavoriteRect(card).contains(input.x, input.y)) {
+                state.requestToggleRadioFavoriteIndex = i;
+                return true;
+            }
+            if (card.contains(input.x, input.y)) {
+                state.requestPlayRadioIndex = i;
+                return true;
+            }
+        }
+        if (state.radioTab == RadioTab::Discover && state.radioHasMore && !stations.empty()) {
+            const int columns = radioColumnCount(content);
+            const std::size_t rows = (stations.size() + static_cast<std::size_t>(columns) - 1) /
+                                     static_cast<std::size_t>(columns);
+            if (radioLoadMoreRect(state, content, rows, offset).contains(input.x, input.y)) {
+                if (!state.radioLoading) state.requestRadioLoadMore = true;
+                return true;
+            }
+        }
+        return true;
+    }
+    if (state.route == Route::Album) {
+        if (albumBackRect(content).contains(input.x, input.y)) {
+            if (state.coverFlightArmed && !state.coverFlightSource.empty()) {
+                state.coverFlightReverse = true;
+                if (!state.albumCover.empty()) state.coverFlightSource = state.albumCover;
+                state.coverFlightStartedAtMs = 0;
+            }
+            markRouteBackNavigation(state);
+            state.route = state.albumBackRoute;
+            return true;
+        }
+        if (albumQueueRect(content, state.albumIsPlaylist).contains(input.x, input.y)) {
+            if (!state.albumLoading && !state.albumTracks.empty()) state.requestQueueAlbumAll = true;
+            return true;
+        }
+        if (state.albumIsPlaylist && albumSpotifyOpenRect(content).contains(input.x, input.y)) {
+            state.requestOpenSpotifyPlaylistId = state.albumId;
+            return true;
+        }
+        const float offset = state.scrolls[scrollIndex(ScrollSurface::Album)].offset;
+        const VisibleRows range = visibleRows(state, ScrollSurface::Album);
+        for (int i = range.first; i < range.first + range.count; ++i) {
+            const Rect row = albumTrackRowRect(content, i, offset);
+            if (!row.contains(input.x, input.y)) continue;
+            const auto& track = state.albumTracks[static_cast<std::size_t>(i)];
+            if (!track.localPath.empty()) {
+                state.requestPlaybackPath = track.localPath;
+                state.requestPlaybackTitle = track.title;
+                state.requestPlaybackArtist = track.artist;
+                state.requestPlaybackDurationMs = track.durationMs;
+            } else {
+                state.requestPlayAlbumTrackIndex = i;
+            }
+            return true;
+        }
+        return true;
+    }
+    if (state.route == Route::NewReleases) {
+        const float offset = state.scrolls[scrollIndex(ScrollSurface::NewReleases)].offset;
+        for (std::size_t i = 0; i < state.newReleases.size(); ++i) {
+            if (!newReleaseCardRect(content, i, offset).contains(input.x, input.y)) continue;
+            const auto& release = state.newReleases[i];
+            if (release.kind == "album") {
+                openAlbumRoute(state, release.id, Route::NewReleases,
+                               newReleaseArtRect(content, i, offset), release.coverSource);
+            } else {
+                state.query = release.searchQuery.empty() ? release.title : release.searchQuery;
+                state.searchFilter = release.kind == "artist" ? SearchFilterMode::YouTubeArtists
+                                   : release.kind == "playlist" ? SearchFilterMode::YouTubePlaylists
+                                                                  : SearchFilterMode::YouTubeSongs;
+                state.searchResults.clear();
+                state.searchError.clear();
+                state.searchHasMore = false;
+                state.route = Route::Search;
+            }
             return true;
         }
         return true;
     }
     if (state.route == Route::YearReview) {
         if (yearReviewBackRect(content).contains(input.x, input.y)) {
+            markRouteBackNavigation(state);
             state.route = Route::Library;
             return true;
         }
@@ -7743,12 +12990,30 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
     if (state.route == Route::SmartLists) {
         if (smartListsBackRect(content).contains(input.x, input.y)) {
+            markRouteBackNavigation(state);
             state.route = Route::Library;
             state.smartListNameFocused = false;
             state.smartListValueFocused = false;
             return true;
         }
         if (smartListsStationMixRect(content).contains(input.x, input.y)) {
+            state.stationMixDraft = {};
+            state.stationMixDraftSeedsDirty = false;
+            state.stationMixSearchResults.clear();
+            state.stationMixSearchLoading = false;
+            state.stationMixSearchScheduledAtMs = 0;
+            ++state.stationMixSearchRequestId;
+            state.stationMixName.clear();
+            state.stationMixArtist.clear();
+            state.stationMixTags.clear();
+            state.stationMixEraFrom.clear();
+            state.stationMixEraTo.clear();
+            state.stationMixDiscovery = 45;
+            state.stationMixCarouselPage = 0;
+            state.stationMixRecordings.clear();
+            state.stationMixStatus.clear();
+            state.stationMixQueueOnComplete = false;
+            state.stationMixBackRoute = Route::SmartLists;
             state.route = Route::StationMix;
             return true;
         }
@@ -7802,7 +13067,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.requestSmartListDelete = true;
             return true;
         }
-        const Rect listPane{content.left, content.top + 66.0f, content.left + 282.0f, content.bottom - 14.0f};
+        const Rect listPane{content.left, content.top + 66.0f, content.left + smartListPaneWidth(content) + 12.0f, content.bottom - 14.0f};
         if (listPane.contains(input.x, input.y)) {
             const int index = static_cast<int>((input.y - (listPane.top + 52.0f)) / 48.0f);
             if (index >= 0 && index < static_cast<int>(state.smartRuleLists.size())) {
@@ -7814,10 +13079,18 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
     if (state.route == Route::StationMix) {
+        state.stationMixNameFocused = false;
         state.stationMixArtistFocused = false;
         state.stationMixTagsFocused = false;
+        state.stationMixEraFromFocused = false;
+        state.stationMixEraToFocused = false;
         if (stationMixBackRect(content).contains(input.x, input.y)) {
-            state.route = Route::SmartLists;
+            markRouteBackNavigation(state);
+            state.route = state.stationMixBackRoute;
+            return true;
+        }
+        if (stationMixNameRect(content).contains(input.x, input.y)) {
+            state.stationMixNameFocused = true;
             return true;
         }
         if (stationMixArtistRect(content).contains(input.x, input.y)) {
@@ -7828,13 +13101,89 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.stationMixTagsFocused = true;
             return true;
         }
+        if (stationMixSearchButtonRect(content).contains(input.x, input.y)) {
+            if (!state.stationMixArtist.empty() && !state.stationMixSearchLoading) {
+                state.stationMixSearchResults.clear();
+                state.requestStationMixSearch = true;
+            }
+            return true;
+        }
+        for (std::size_t i = 0; i < stationMixSearchResultCount(state, content); ++i) {
+            if (!stationMixSearchResultRect(content, i).contains(input.x, input.y)) continue;
+            addStationMixSearchResult(state, i);
+            return true;
+        }
+        const auto visibleSeeds = stationMixEffectiveSeeds(state);
+        for (std::size_t i = 0; i < visibleSeeds.size(); ++i) {
+            if (!stationMixSeedChipRect(content, i, visibleSeeds.size()).contains(input.x, input.y)) continue;
+            removeStationMixSeed(state, i);
+            return true;
+        }
+        for (std::size_t i = 0; i < kStationMixGenres.size(); ++i) {
+            if (!stationMixGenreRect(content, i).contains(input.x, input.y)) continue;
+            const auto currentSeeds = stationMixEffectiveSeeds(state);
+            const auto existing = std::find_if(currentSeeds.begin(), currentSeeds.end(),
+                [&](const StationMixSeedUiState& seed) {
+                    return seed.kind == 2 && stationMixSameSeedName(seed.name, kStationMixGenres[i]);
+                });
+            if (existing != currentSeeds.end()) {
+                removeStationMixSeed(state, static_cast<std::size_t>(existing - currentSeeds.begin()));
+            } else if (currentSeeds.size() >= 5) {
+                state.stationMixStatus = L"Maximum five seeds allowed.";
+            } else {
+                if (!state.stationMixTags.empty()) state.stationMixTags += L", ";
+                state.stationMixTags += kStationMixGenres[i];
+                state.stationMixDraftSeedsDirty = true;
+                state.stationMixStatus.clear();
+            }
+            return true;
+        }
+        for (std::size_t i = 0; i < kStationMixMoods.size(); ++i) {
+            if (!stationMixMoodRect(content, i).contains(input.x, input.y)) continue;
+            const auto currentSeeds = stationMixEffectiveSeeds(state);
+            const auto existing = std::find_if(currentSeeds.begin(), currentSeeds.end(),
+                [&](const StationMixSeedUiState& seed) {
+                    return seed.kind == 3 && stationMixSameSeedName(seed.name, kStationMixMoods[i]);
+                });
+            if (existing != currentSeeds.end()) {
+                removeStationMixSeed(state, static_cast<std::size_t>(existing - currentSeeds.begin()));
+            } else {
+                if (currentSeeds.size() >= 5) {
+                    state.stationMixStatus = L"Maximum five seeds allowed.";
+                    return true;
+                }
+                StationMixSeedUiState mood;
+                mood.kind = 3;
+                mood.name = std::wstring(kStationMixMoods[i]);
+                state.stationMixDraft.seeds.push_back(std::move(mood));
+                state.stationMixDraftSeedsDirty = true;
+                state.stationMixStatus.clear();
+            }
+            return true;
+        }
         if (stationMixDiscoveryRect(content).contains(input.x, input.y)) {
             const Rect slider = stationMixDiscoveryRect(content);
             state.stationMixDiscovery = std::clamp(static_cast<int>(std::lround((input.x - slider.left) / slider.width() * 100.0f)), 0, 100);
             return true;
         }
+        if (stationMixEraFromRect(content).contains(input.x, input.y)) {
+            state.stationMixEraFromFocused = true;
+            return true;
+        }
+        if (stationMixEraToRect(content).contains(input.x, input.y)) {
+            state.stationMixEraToFocused = true;
+            return true;
+        }
         if (stationMixGenerateRect(content).contains(input.x, input.y)) {
             if (!state.stationMixLoading) state.requestStationMixGenerate = true;
+            return true;
+        }
+        if (stationMixSaveRect(content).contains(input.x, input.y)) {
+            state.requestSaveStationMix = true;
+            return true;
+        }
+        if (!state.stationMixDraft.id.empty() && stationMixDeleteRect(content).contains(input.x, input.y)) {
+            state.requestDeleteStationMix = true;
             return true;
         }
         if (stationMixQueueRect(content).contains(input.x, input.y)) {
@@ -7844,6 +13193,37 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         return true;
     }
     if (state.route == Route::Library) {
+        state.libraryFilterFocused = false;
+        if (libraryImportPlaylistRect(content).contains(input.x, input.y)) {
+            state.route = Route::Playlists;
+            state.selectedPlaylistId.clear();
+            state.playlistImportUrlFocused = true;
+            state.playlistNameFocused = false;
+            state.playlistDescriptionFocused = false;
+            state.scrolls[scrollIndex(ScrollSurface::Playlists)] = {};
+            return true;
+        }
+        if (libraryNewPlaylistRect(content).contains(input.x, input.y)) {
+            if (!state.playlistStoreReady) {
+                state.playlistStatus = L"Playlist storage is read-only.";
+            } else {
+                state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
+                state.playlistDescriptionInput.clear();
+                state.requestCreatePlaylist = true;
+                state.playlistImportUrlFocused = false;
+            }
+            return true;
+        }
+        if (libraryFilterRect(content).contains(input.x, input.y)) {
+            state.libraryFilterFocused = true;
+            return true;
+        }
+        if (state.libraryTab == LibraryTab::Playlists && state.libraryFilter.empty() &&
+            librarySmartMixesRect(content).contains(input.x, input.y)) {
+            state.route = Route::SmartLists;
+            return true;
+        }
+        if (state.libraryTab == LibraryTab::History) {
         state.listenBrainzUsernameFocused = false;
         if (libraryLastfmImportRect(content).contains(input.x, input.y)) {
             state.requestImportLastfmHistory = true;
@@ -7883,6 +13263,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             if (!state.analyseNowBusy) state.requestAnalyseNow = true;
             return true;
         }
+        }
         for (std::size_t t = 0; t < kLibraryTabs.size(); ++t) {
             if (!libraryTabButtonRect(content, t).contains(input.x, input.y)) continue;
             if (state.libraryTab != kLibraryTabs[t].first) {
@@ -7898,18 +13279,6 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.requestLibraryPreferencesChange = true;
             return true;
         }
-        if (libraryPlaylistsButtonRect(content).contains(input.x, input.y)) {
-            state.route = Route::Playlists;
-            state.selectedPlaylistId.clear();
-            state.playlistStatus.clear();
-            state.scrolls[scrollIndex(ScrollSurface::Playlists)] = {};
-            return true;
-        }
-        if (libraryLikedButtonRect(content).contains(input.x, input.y)) {
-            state.route = Route::LikedSongs;
-            state.libraryHighlightTrack.clear();
-            return true;
-        }
         if (librarySortButtonRect(content).contains(input.x, input.y)) {
             switch (state.librarySortMode) {
                 case LibrarySortMode::Recent: state.librarySortMode = LibrarySortMode::Track; break;
@@ -7917,6 +13286,48 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 case LibrarySortMode::Artist: state.librarySortMode = LibrarySortMode::Recent; break;
             }
             state.requestLibraryPreferencesChange = true;
+            return true;
+        }
+        if (state.libraryTab == LibraryTab::Playlists) {
+            const float offset = state.scrolls[scrollIndex(ScrollSurface::Library)].offset;
+            const auto playlistEntries = libraryPlaylistEntries(state);
+            const std::size_t collectionCount = playlistEntries.size();
+            for (std::size_t i = 0; i < collectionCount; ++i) {
+                const Rect card = libraryPlaylistCardRect(content, static_cast<int>(i), offset,
+                                                          state.smartRuleLists.size(),
+                                                          !state.libraryFilter.empty());
+                if (!card.contains(input.x, input.y)) continue;
+                const std::size_t entry = playlistEntries[i];
+                if (entry == kLikedPlaylistEntry) {
+                    state.route = Route::LikedSongs;
+                    state.libraryHighlightTrack.clear();
+                } else {
+                    const auto& playlist = state.localPlaylists[entry];
+                    armSharedCoverFlight(state, Route::Playlists, libraryPlaylistCoverRect(card),
+                                         playlistCoverSource(playlist));
+                    state.selectedPlaylistId = playlist.id;
+                    state.playlistNameInput = playlist.name;
+                    state.playlistDescriptionInput = playlist.description;
+                    state.selectedPlaylistTrack = 0;
+                    state.playlistStatus.clear();
+                    state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)] = {};
+                    state.route = Route::Playlists;
+                }
+                return true;
+            }
+            if (!state.libraryFilter.empty()) return true;
+            const float ruleTop = libraryRulePlaylistsTop(content, collectionCount, offset);
+            const Rect builder{content.right - 190.0f, ruleTop, content.right, ruleTop + 24.0f};
+            if (builder.contains(input.x, input.y)) {
+                state.route = Route::SmartLists;
+                return true;
+            }
+            for (std::size_t i = 0; i < state.smartRuleLists.size(); ++i) {
+                if (!libraryRulePlaylistRect(content, i, ruleTop).contains(input.x, input.y)) continue;
+                state.smartListSelectedIndex = static_cast<int>(i);
+                state.route = Route::SmartLists;
+                return true;
+            }
             return true;
         }
         const VisibleRows range = visibleRows(state, ScrollSurface::Library);
@@ -7928,7 +13339,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                     for (int column = 0; column < 3; ++column) {
                         const int itemIndex = gridRow * 3 + column;
                         if (itemIndex >= static_cast<int>(order.size())) break;
-                        if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode)
+                        if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode,
+                                              libraryItemsTop(state.libraryTab))
                                  .contains(input.x, input.y)) continue;
                         state.libraryHighlightTrack =
                             state.libraryHistory[order[static_cast<std::size_t>(itemIndex)]].track;
@@ -7937,7 +13349,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 }
             } else {
                 for (int row = range.first; row < range.first + range.count; ++row) {
-                    if (!libraryTrackRect(content, row, scrollOffset, state.libraryViewMode).contains(input.x, input.y))
+                    if (!libraryTrackRect(content, row, scrollOffset, state.libraryViewMode,
+                                          libraryItemsTop(state.libraryTab)).contains(input.x, input.y))
                         continue;
                     state.libraryHighlightTrack = state.libraryHistory[order[static_cast<std::size_t>(row)]].track;
                     return true;
@@ -7950,7 +13363,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 for (int c = 0; c < cols; ++c) {
                     const int itemIndex = r * cols + c;
                     if (itemIndex >= static_cast<int>(tracks.size())) break;
-                    if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode)
+                    if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode,
+                                          libraryItemsTop(state.libraryTab))
                              .contains(input.x, input.y)) continue;
                     const auto& item = tracks[static_cast<std::size_t>(itemIndex)];
                     state.libraryHighlightTrack = item.title;
@@ -7959,6 +13373,15 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                         state.requestPlaybackTitle = item.title;
                         state.requestPlaybackArtist = item.artist;
                         state.requestPlaybackDurationMs = item.durationMs;
+                    } else {
+                        state.requestPlayTrack = {};
+                        state.requestPlayTrack.active = true;
+                        state.requestPlayTrack.trackId = item.id;
+                        state.requestPlayTrack.title = item.title;
+                        state.requestPlayTrack.artist = item.artist;
+                        state.requestPlayTrack.album = item.album;
+                        state.requestPlayTrack.coverSource = item.coverSource;
+                        state.requestPlayTrack.durationMs = item.durationMs;
                     }
                     return true;
                 }
@@ -7970,7 +13393,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 for (int c = 0; c < cols; ++c) {
                     const int itemIndex = r * cols + c;
                     if (itemIndex >= static_cast<int>(groups.size())) break;
-                    if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode)
+                    if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode,
+                                          libraryItemsTop(state.libraryTab))
                              .contains(input.x, input.y)) continue;
                     state.libraryHighlightTrack = groups[static_cast<std::size_t>(itemIndex)].name;
                     if (state.libraryTab == LibraryTab::Artists) {
@@ -7993,6 +13417,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     if (state.route == Route::LikedSongs) {
         if (likedSongsBackRect(content).contains(input.x, input.y)) {
             state.selectedTrackIds.clear();
+            markRouteBackNavigation(state);
             state.route = Route::Library;
             return true;
         }
@@ -8103,9 +13528,21 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.playlistDescriptionFocused = false;
             state.playlistImportUrlFocused = false;
             if (!state.selectedPlaylistId.empty()) {
+                const auto selected = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                                   [&](const auto& item) {
+                                                       return item.id == state.selectedPlaylistId;
+                                                   });
+                if (selected != state.localPlaylists.end()) {
+                    const auto index = static_cast<int>(std::distance(state.localPlaylists.begin(), selected));
+                    const Rect row = playlistListRowRect(content, index, 0.0f);
+                    const Rect cover = playlistListCoverRect(row);
+                    armSharedCoverFlight(state, Route::Playlists, cover,
+                                         playlistCoverSource(*selected), 6.0f, true);
+                }
                 state.selectedPlaylistId.clear();
                 state.scrolls[scrollIndex(ScrollSurface::Playlists)] = {};
             } else {
+                markRouteBackNavigation(state);
                 state.route = Route::Library;
             }
             return true;
@@ -8141,6 +13578,9 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             for (int i = range.first; i < range.first + range.count; ++i) {
                 if (!playlistListRowRect(content, i, offset).contains(input.x, input.y)) continue;
                 const auto& playlist = state.localPlaylists[static_cast<std::size_t>(i)];
+                const Rect row = playlistListRowRect(content, i, offset);
+                armSharedCoverFlight(state, Route::Playlists, playlistListCoverRect(row),
+                                     playlistCoverSource(playlist));
                 state.selectedPlaylistId = playlist.id;
                 state.playlistNameInput = playlist.name;
                 state.playlistDescriptionInput = playlist.description;
@@ -8153,16 +13593,19 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             if (playlistNameRect(content).contains(input.x, input.y)) {
                 state.playlistNameFocused = true;
                 state.playlistDescriptionFocused = false;
+                state.playlistImportUrlFocused = false;
                 return true;
             }
             if (playlistDescriptionRect(content).contains(input.x, input.y)) {
                 state.playlistNameFocused = false;
                 state.playlistDescriptionFocused = true;
+                state.playlistImportUrlFocused = false;
                 return true;
             }
             if (playlistSaveRect(content).contains(input.x, input.y)) {
                 state.playlistNameFocused = false;
                 state.playlistDescriptionFocused = false;
+                state.playlistImportUrlFocused = false;
                 if (state.playlistStoreReady) state.requestSavePlaylistDetails = true;
                 else state.playlistStatus = L"Playlist storage is read-only.";
                 return true;
@@ -8211,12 +13654,21 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                         if (state.playlistStoreReady) state.requestRemovePlaylistTrack = true;
                     } else {
                         const auto& track = playlist->tracks[index];
-                        if (track.localPath.empty()) state.playlistStatus = L"This playlist entry has no local audio file.";
-                        else {
+                        if (!track.localPath.empty()) {
                             state.requestPlaybackPath = track.localPath;
                             state.requestPlaybackTitle = track.title;
                             state.requestPlaybackArtist = track.artist;
                             state.requestPlaybackDurationMs = track.durationMs;
+                        } else if (!track.title.empty() || !track.id.empty()) {
+                            state.requestPlayTrack = {};
+                            state.requestPlayTrack.active = true;
+                            state.requestPlayTrack.trackId = track.id;
+                            state.requestPlayTrack.title = track.title;
+                            state.requestPlayTrack.artist = track.artist;
+                            state.requestPlayTrack.album = track.album;
+                            state.requestPlayTrack.durationMs = track.durationMs;
+                        } else {
+                            state.playlistStatus = L"This playlist entry cannot be played.";
                         }
                     }
                     return true;
@@ -8254,7 +13706,14 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         if (settingsProfileButtonRect(content).contains(input.x, input.y)) {
             clearProxyInputFocus(state, true);
             state.route = Route::Profile;
-            if (state.profileName.empty() && !state.profileLoading) state.requestLoadProfile = true;
+            state.profileId.clear();
+            state.profileName.clear();
+            state.profileUsername.clear();
+            state.profileImage.clear();
+            state.profilePlaylists.clear();
+            state.profileLoading = true;
+            state.profileStatus = L"Loading Spotify profile…";
+            state.requestLoadProfile = true;
             return true;
         }
         if (settingsMiniPlayerButtonRect(content).contains(input.x, input.y)) {
@@ -8568,6 +14027,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     if (state.route == Route::Equalizer) {
         if (settingsEqualizerButtonRect(content).contains(input.x, input.y)) {
             state.autoEqSearchFocused = false;
+            markRouteBackNavigation(state);
             state.route = Route::Settings;
             return true;
         }
@@ -8679,7 +14139,11 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
     }
     if (state.route == Route::NowPlaying) {
-        if (state.playbackActive && !state.nowPlayingArtist.empty() &&
+        if (state.playbackConnecting && nowPlayingStopRect(content).contains(input.x, input.y)) {
+            state.requestStopPlayback = true;
+            return true;
+        }
+        if (state.playbackActive && !state.playbackIsRadio && !state.nowPlayingArtist.empty() &&
             nowPlayingArtistRect(content).contains(input.x, input.y)) {
             state.requestOpenArtistName = state.nowPlayingArtist;
             state.artistBackRoute = Route::NowPlaying;
@@ -8690,7 +14154,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.route = Route::Artist;
             return true;
         }
-        if (nowPlayingCreditsRect(content).contains(input.x, input.y) && state.playbackActive) {
+        if (nowPlayingCreditsRect(content).contains(input.x, input.y) && state.playbackActive &&
+            !state.playbackIsRadio) {
             state.trackInfoBackRoute = Route::NowPlaying;
             state.trackInfoTitle = state.nowPlayingTitle;
             state.trackInfoArtist = state.nowPlayingArtist;
@@ -8703,7 +14168,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.route = Route::TrackInfo;
             return true;
         }
-        if (nowPlayingQueueRect(content).contains(input.x, input.y) && state.playbackActive) {
+        if (nowPlayingQueueRect(content).contains(input.x, input.y) && state.playbackActive &&
+            !state.playbackIsRadio) {
             state.queueDrawerOpen = !state.queueDrawerOpen;
             return true;
         }
@@ -8720,35 +14186,41 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             state.requestStopPlayback = true;
             return true;
         }
-        if (nowPlayingVideoToggleRect(content).contains(input.x, input.y) && state.playbackActive) {
+        if (nowPlayingVideoToggleRect(content).contains(input.x, input.y) && state.playbackActive &&
+            !state.playbackIsRadio) {
             state.requestToggleVideoMode = true;
             return true;
         }
-        if (nowPlayingVideoWindowRect(content).contains(input.x, input.y) && state.playbackActive) {
+        if (nowPlayingVideoWindowRect(content).contains(input.x, input.y) && state.playbackActive &&
+            !state.playbackIsRadio) {
             state.requestToggleVideoWindow = true;
             return true;
         }
-        if (nowPlayingVideoPickerRect(content).contains(input.x, input.y) && state.playbackActive) {
+        if (nowPlayingVideoPickerRect(content).contains(input.x, input.y) && state.playbackActive &&
+            !state.playbackIsRadio) {
             state.requestOpenVideoPicker = true;
             return true;
         }
-        if (nowPlayingLyricsFullscreenRect(content).contains(input.x, input.y) && state.playbackActive) {
+        if (nowPlayingLyricsFullscreenRect(content).contains(input.x, input.y) && state.playbackActive &&
+            !state.playbackIsRadio) {
             state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
             state.lyricsFullscreenScrollOffset = 0;
             state.requestToggleLyricsFullscreen = true;
             return true;
         }
-        if (nowPlayingLyricsPickerRect(content).contains(input.x, input.y) && state.playbackActive) {
+        if (nowPlayingLyricsPickerRect(content).contains(input.x, input.y) && state.playbackActive &&
+            !state.playbackIsRadio) {
             state.requestOpenLyricsPicker = true;
             return true;
         }
-        if (nowPlayingLyricsRomanizeRect(content).contains(input.x, input.y) && state.playbackActive) {
+        if (nowPlayingLyricsRomanizeRect(content).contains(input.x, input.y) && state.playbackActive &&
+            !state.playbackIsRadio) {
             state.lyricsRomanize = !state.lyricsRomanize;
             state.requestToggleLyricsRomanize = true;
             state.requestLyricsSettingsChange = true;
             return true;
         }
-        if (content.width() >= 790.0f && state.playbackActive) {
+        if (content.width() >= 440.0f && state.playbackActive) {
             if (nowPlayingLyricsMinusRect(content).contains(input.x, input.y)) {
                 state.requestLyricsOffsetDeltaMs -= 250;
                 return true;
@@ -8796,6 +14268,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
     }
     if (state.route == Route::TrackInfo && trackInfoBackRect(content).contains(input.x, input.y)) {
+        markRouteBackNavigation(state);
         state.route = state.trackInfoBackRoute;
         return true;
     }
@@ -8984,33 +14457,6 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
     }
 
-    if (playerBarCastRect(state).contains(input.x, input.y)) {
-        state.castPickerOpen = true;
-        state.requestCastDiscover = true;
-        return true;
-    }
-    if (playerBarQueueRect(state).contains(input.x, input.y)) {
-        state.queueDrawerOpen = !state.queueDrawerOpen;
-        return true;
-    }
-    if (playerBarLikeRect(state).contains(input.x, input.y) && state.playbackActive) {
-        state.requestToggleLike = true;
-        state.requestLikeFromPlayerBar = true;
-        return true;
-    }
-    if (playerBarToggleRect(state).contains(input.x, input.y) &&
-        state.playbackActive) {
-        state.requestTogglePlayback = true;
-        return true;
-    }
-    const Rect playerSeek = playerBarSeekRect(state);
-    if (playerSeek.contains(input.x, input.y) && state.playbackDurationMs > 0) {
-        const float ratio = std::clamp((input.x - playerSeek.left) / playerSeek.width(), 0.0f, 1.0f);
-        state.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
-        state.seekFocused = true;
-        state.seekFocusedInPlayerBar = true;
-        return true;
-    }
     if (state.searchFocused) {
         state.searchFocused = false;
         return true;
@@ -9038,7 +14484,9 @@ void paintLyricsFullscreenOverlay(ot::gfx::Renderer& r, const ShellState& s) {
         r.fillRect(coverBox, s.theme.bgRaised, 8.0f);
         r.strokeRect(coverBox, s.theme.hairlineSubtle, 1.0f, 8.0f);
     }
-    r.drawText(s.nowPlayingTitle.empty() ? L"No track playing" : s.nowPlayingTitle,
+    r.drawText(s.playbackActive
+                   ? (s.nowPlayingTitle.empty() ? L"Unknown track" : s.nowPlayingTitle)
+                   : L"No track playing",
                {88.0f, 28.0f, (std::max)(160.0f, w - 586.0f), 54.0f}, 17.0f, s.theme.fgPrimary, TextAlign::Left,
                true);
     std::wstring sub = s.nowPlayingArtist;
@@ -9138,41 +14586,35 @@ void paintPodcasts(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     for (std::size_t t = 0; t < kTabs.size(); ++t) {
         const Rect btn = podcastTabRect(content, t);
         const bool active = s.podcastTab == static_cast<int>(t);
-        r.fillRect(btn, active ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 8.0f);
-        r.strokeRect(btn, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
+        paintControlSurface(r, s, btn, 8.0f, active, false, false);
         paintButtonLabel(r, kTabs[t], btn, 11.5f, active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
     }
     const Rect impBtn = podcastImportOpmlRect(content);
-    r.fillRect(impBtn, s.theme.bgElevated, 8.0f);
-    r.strokeRect(impBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, impBtn, 8.0f, false, false, false);
     paintButtonLabel(r, L"Import OPML", impBtn, 11.0f, s.theme.fgSecondary, true);
     const Rect expBtn = podcastExportOpmlRect(content);
-    r.fillRect(expBtn, s.theme.bgElevated, 8.0f);
-    r.strokeRect(expBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, expBtn, 8.0f, false, false, false);
     paintButtonLabel(r, L"Export OPML", expBtn, 11.0f, s.theme.fgSecondary, true);
 
     const Rect qBox = podcastQueryRect(content);
-    r.fillRect(qBox, s.theme.bgRaised, 10.0f);
-    r.strokeRect(qBox, s.podcastQueryFocused ? s.theme.accent : s.theme.hairlineDefault, 1.2f, 10.0f);
+    paintInputSurface(r, s, qBox, s.podcastQueryFocused, 10.0f);
     const std::wstring qDisplay = s.podcastQuery.empty() ? L"Search podcasts or paste an RSS feed URL..."
                                                        : s.podcastQuery;
     r.drawText(qDisplay, {qBox.left + 12.0f, qBox.top + 9.0f, qBox.right - 12.0f, qBox.bottom - 8.0f}, 12.5f,
                s.podcastQuery.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
 
     const Rect searchBtn = podcastSearchBtnRect(content);
-    r.fillRect(searchBtn, s.theme.accent, 9.0f);
-    paintButtonLabel(r, s.podcastLoading ? L"..." : L"Search", searchBtn, 12.0f, s.theme.bgBase, true);
+    paintControlSurface(r, s, searchBtn, 9.0f, false, true, false);
+    paintButtonLabel(r, s.podcastLoading ? L"..." : L"Search", searchBtn, 12.0f, s.theme.onAccent, true);
 
     const Rect chartsBtn = podcastChartsBtnRect(content);
-    r.fillRect(chartsBtn, s.theme.bgElevated, 9.0f);
-    r.strokeRect(chartsBtn, s.theme.hairlineDefault, 1.0f, 9.0f);
+    paintControlSurface(r, s, chartsBtn, 9.0f, false, false, false);
     paintButtonLabel(r, L"Top Charts", chartsBtn, 11.5f, s.theme.fgPrimary, true);
 
     const auto& shows = visiblePodcastShows(s);
     if (shows.empty()) {
         const Rect emptyLeft{content.left, content.top + 158.0f, content.left + 278.0f, content.top + 240.0f};
-        r.fillRect(emptyLeft, s.theme.bgRaised, 12.0f);
-        r.strokeRect(emptyLeft, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        paintSurfaceCard(r, s, emptyLeft, 12.0f);
         r.drawText(s.podcastTab == 1 ? L"Search shows or open Top Charts." : L"No podcast subscriptions yet.",
                    {emptyLeft.left + 14.0f, emptyLeft.top + 24.0f, emptyLeft.right - 14.0f, emptyLeft.bottom - 14.0f},
                    12.0f, s.theme.fgTertiary, TextAlign::Center);
@@ -9182,16 +14624,14 @@ void paintPodcasts(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
             const auto& show = shows[i];
             const Rect row = podcastShowRowRect(content, static_cast<int>(i));
             const bool selected = !s.selectedPodcastFeedUrl.empty() && s.selectedPodcastFeedUrl == show.feedUrl;
-            r.fillRect(row, selected ? s.theme.accent.withAlpha(0.14f) : s.theme.bgRaised, 10.0f);
-            r.strokeRect(row, selected ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 10.0f);
+            paintRowSurface(r, s, row, 10.0f, selected, true);
             r.drawText(show.name, {row.left + 12.0f, row.top + 12.0f, row.right - 92.0f, row.top + 34.0f}, 13.0f,
                        s.theme.fgPrimary, TextAlign::Left, true);
             r.drawText(show.publisher.empty() ? L"Podcast" : show.publisher,
                        {row.left + 12.0f, row.top + 36.0f, row.right - 92.0f, row.bottom - 10.0f}, 11.0f,
                        s.theme.fgTertiary);
             const Rect subBtn = podcastShowSubRect(row);
-            r.fillRect(subBtn, show.subscribed ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 7.0f);
-            r.strokeRect(subBtn, show.subscribed ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
+            paintControlSurface(r, s, subBtn, 7.0f, show.subscribed, false, false);
             paintButtonLabel(r, show.subscribed ? L"Subbed" : L"+ Sub", subBtn, 10.5f,
                              show.subscribed ? s.theme.accent : s.theme.fgSecondary, true);
         }
@@ -9199,11 +14639,10 @@ void paintPodcasts(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
 
     const Rect epVp = podcastEpisodesViewport(s, content);
     if (s.podcastEpisodes.empty()) {
-        r.fillRect(epVp, s.theme.bgRaised, 12.0f);
-        r.strokeRect(epVp, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        paintSurfaceCard(r, s, epVp, 12.0f);
         r.drawText(L"Select a podcast show to inspect or download episodes.",
-                   {epVp.left + 20.0f, epVp.top + 60.0f, epVp.right - 20.0f, epVp.top + 96.0f}, 13.0f,
-                   s.theme.fgTertiary, TextAlign::Center);
+                   {epVp.left + 20.0f, epVp.top + 56.0f, epVp.right - 20.0f, epVp.top + 118.0f}, 13.0f,
+                   s.theme.fgTertiary, TextAlign::Center, false, true);
     } else {
         const VisibleRows range = visibleRows(s, ScrollSurface::Podcasts);
         const float offset = s.scrolls[scrollIndex(ScrollSurface::Podcasts)].offset;
@@ -9211,9 +14650,7 @@ void paintPodcasts(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
         for (int i = range.first; i < range.first + range.count; ++i) {
             const auto& ep = s.podcastEpisodes[static_cast<std::size_t>(i)];
             const Rect row = podcastEpisodeRowRect(s, content, i, offset);
-            r.fillRect(row, s.theme.bgRaised, 11.0f);
-            r.strokeRect(row, s.expandedChaptersEpisodeId == ep.id ? s.theme.accent : s.theme.hairlineSubtle, 1.0f,
-                         11.0f);
+            paintRowSurface(r, s, row, 11.0f, s.expandedChaptersEpisodeId == ep.id, false);
             r.drawText(ep.title, {row.left + 14.0f, row.top + 10.0f, row.right - 112.0f, row.top + 32.0f}, 13.5f,
                        ep.completed ? s.theme.fgTertiary : s.theme.fgPrimary, TextAlign::Left, true);
             std::wstring meta = ep.showName;
@@ -9298,8 +14735,7 @@ void paintSocial(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
                {content.left, content.top + 36.0f, content.right, content.top + 56.0f}, 12.0f, s.theme.fgSecondary);
 
     const Rect leftPanel = socialLeftPanelRect(content);
-    r.fillRect(leftPanel, s.theme.bgRaised, 14.0f);
-    r.strokeRect(leftPanel, s.jamActive ? s.theme.accent.withAlpha(0.5f) : s.theme.hairlineSubtle, 1.0f, 14.0f);
+    paintSurfaceCard(r, s, leftPanel, 14.0f, false, s.jamActive);
     r.drawText(L"Listen Together",
                {leftPanel.left + 16.0f, leftPanel.top + 14.0f, leftPanel.right - 130.0f, leftPanel.top + 42.0f}, 16.5f,
                s.theme.fgPrimary, TextAlign::Left, true);
@@ -9312,19 +14748,19 @@ void paintSocial(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
 
     if (!s.jamActive) {
         const Rect hostBtn = jamStartHostBtnRect(leftPanel);
-        r.fillRect(hostBtn, s.theme.accent, 9.0f);
-        paintButtonLabel(r, L"Start Jam", hostBtn, 12.0f, s.theme.bgBase, true);
+        paintControlSurface(r, s, hostBtn, 9.0f, false, true, false);
+        paintButtonLabel(r, L"Start Jam", hostBtn, 12.0f, s.theme.onAccent, true);
 
         const Rect invBox = jamInviteInputRect(leftPanel);
-        r.fillRect(invBox, s.theme.bgSunken, 9.0f);
-        r.strokeRect(invBox, s.jamInviteFocused ? s.theme.accent : s.theme.hairlineDefault, 1.2f, 9.0f);
-        const std::wstring disp = s.jamInviteInput.empty() ? L"Paste omnitune://jam/... invite link" : s.jamInviteInput;
+        paintInputSurface(r, s, invBox, s.jamInviteFocused, 9.0f);
+        const std::wstring disp = s.jamInviteInput.empty()
+            ? (invBox.width() < 210.0f ? L"Paste jam invite link\u2026" : L"Paste omnitune://jam/... invite link")
+            : s.jamInviteInput;
         r.drawText(disp, {invBox.left + 10.0f, invBox.top + 9.0f, invBox.right - 10.0f, invBox.bottom - 8.0f}, 11.5f,
                    s.jamInviteInput.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
 
         const Rect joinBtn = jamJoinBtnRect(leftPanel);
-        r.fillRect(joinBtn, s.theme.bgElevated, 9.0f);
-        r.strokeRect(joinBtn, s.theme.hairlineDefault, 1.0f, 9.0f);
+        paintControlSurface(r, s, joinBtn, 9.0f, false, false, false);
         paintButtonLabel(r, L"Join Jam", joinBtn, 11.5f, s.theme.fgPrimary, true);
     } else {
         const std::wstring roomLine = L"Room " + (s.jamRoomCode.empty() ? L"\u2014" : s.jamRoomCode) + L"  \u2022  " +
@@ -9381,26 +14817,25 @@ void paintSocial(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
     }
 
     const Rect rightPanel = socialRightPanelRect(content);
-    r.fillRect(rightPanel, s.theme.bgRaised, 14.0f);
-    r.strokeRect(rightPanel, s.theme.hairlineSubtle, 1.0f, 14.0f);
+    paintSurfaceCard(r, s, rightPanel, 14.0f);
     r.drawText(L"Taste Blend",
                {rightPanel.left + 16.0f, rightPanel.top + 14.0f, rightPanel.right - 16.0f, rightPanel.top + 42.0f}, 16.5f,
                s.theme.fgPrimary, TextAlign::Left, true);
 
     const Rect bBox = blendInviteInputRect(rightPanel);
-    r.fillRect(bBox, s.theme.bgSunken, 9.0f);
-    r.strokeRect(bBox, s.blendInviteFocused ? s.theme.accent : s.theme.hairlineDefault, 1.2f, 9.0f);
-    const std::wstring bDisp = s.blendInviteInput.empty() ? L"Paste omnitune://blend/... invite" : s.blendInviteInput;
+    paintInputSurface(r, s, bBox, s.blendInviteFocused, 9.0f);
+    const std::wstring bDisp = s.blendInviteInput.empty()
+        ? (bBox.width() < 210.0f ? L"Paste blend invite link\u2026" : L"Paste omnitune://blend/... invite")
+        : s.blendInviteInput;
     r.drawText(bDisp, {bBox.left + 10.0f, bBox.top + 9.0f, bBox.right - 10.0f, bBox.bottom - 8.0f}, 11.5f,
                s.blendInviteInput.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
 
     const Rect createBtn = blendCreateBtnRect(rightPanel);
-    r.fillRect(createBtn, s.theme.accent, 9.0f);
-    paintButtonLabel(r, s.blendBusy ? L"..." : L"New Blend", createBtn, 11.5f, s.theme.bgBase, true);
+    paintControlSurface(r, s, createBtn, 9.0f, false, true, false);
+    paintButtonLabel(r, s.blendBusy ? L"..." : L"New Blend", createBtn, 11.5f, s.theme.onAccent, true);
 
     const Rect bJoinBtn = blendJoinBtnRect(rightPanel);
-    r.fillRect(bJoinBtn, s.theme.bgElevated, 9.0f);
-    r.strokeRect(bJoinBtn, s.theme.hairlineDefault, 1.0f, 9.0f);
+    paintControlSurface(r, s, bJoinBtn, 9.0f, false, false, false);
     paintButtonLabel(r, L"Join Blend", bJoinBtn, 11.5f, s.theme.fgPrimary, true);
 
     const auto* active = activeBlendRecord(s);
@@ -9408,8 +14843,7 @@ void paintSocial(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
     for (std::size_t b = 0; b < pillMax; ++b) {
         const Rect pill = blendRecordPillRect(rightPanel, b);
         const bool sel = active && active->id == s.blendRecords[b].id;
-        r.fillRect(pill, sel ? s.theme.accent.withAlpha(0.18f) : s.theme.bgElevated, 7.0f);
-        r.strokeRect(pill, sel ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
+        paintControlSurface(r, s, pill, 7.0f, sel, false, false);
         paintButtonLabel(r, s.blendRecords[b].membersLabel.empty() ? L"Blend" : s.blendRecords[b].membersLabel, pill,
                          10.5f, sel ? s.theme.fgPrimary : s.theme.fgSecondary, sel);
     }
@@ -9421,7 +14855,10 @@ void paintSocial(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
                       std::to_wstring(active->sharedCount) + L" shared"
                 : L"Waiting for friend profile sync...";
         r.drawText(matchText,
-                   {rightPanel.left + 16.0f, rightPanel.top + 148.0f, rightPanel.right - 256.0f, rightPanel.top + 172.0f},
+                   {rightPanel.left + 16.0f,
+                    rightPanel.top + (socialCompactRightPanel(rightPanel) ? 192.0f : 148.0f),
+                    rightPanel.right - 256.0f,
+                    rightPanel.top + (socialCompactRightPanel(rightPanel) ? 216.0f : 172.0f)},
                    12.5f, active->matchPercent >= 0 ? s.theme.accent : s.theme.fgSecondary, TextAlign::Left, true);
 
         const Rect playMixBtn = blendPlayMixBtnRect(rightPanel);
@@ -9441,8 +14878,8 @@ void paintSocial(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
         const Rect vp = blendTracksViewport(rightPanel);
         if (active->rows.empty()) {
             r.drawText(L"Share your blend invite or click Refresh to compute the blended playlist.",
-                       {vp.left + 16.0f, vp.top + 40.0f, vp.right - 16.0f, vp.top + 80.0f}, 12.0f, s.theme.fgTertiary,
-                       TextAlign::Center);
+                       {vp.left + 16.0f, vp.top + 40.0f, vp.right - 16.0f, vp.top + 96.0f}, 12.0f, s.theme.fgTertiary,
+                       TextAlign::Center, false, true);
         } else {
             const VisibleRows range = visibleRows(s, ScrollSurface::Social);
             const float offset = s.scrolls[scrollIndex(ScrollSurface::Social)].offset;
@@ -9467,27 +14904,26 @@ void paintSocial(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
         }
     } else {
         r.drawText(L"Create a Taste Blend and swap the encrypted invite link with a friend.",
-                   {rightPanel.left + 20.0f, rightPanel.top + 160.0f, rightPanel.right - 20.0f, rightPanel.top + 210.0f},
-                   12.5f, s.theme.fgTertiary, TextAlign::Center);
+                   {rightPanel.left + 20.0f, rightPanel.top + (socialCompactRightPanel(rightPanel) ? 190.0f : 160.0f),
+                    rightPanel.right - 20.0f, rightPanel.top + 260.0f},
+                   12.5f, s.theme.fgTertiary, TextAlign::Center, false, true);
     }
 }
 
 void paintCastPickerModal(ot::gfx::Renderer& r, const ShellState& s, float w, float h) {
-    r.fillRect({0.0f, 0.0f, w, h}, Color{0.0f, 0.0f, 0.0f, 0.58f}, 0.0f);
+    r.fillRect({0.0f, 0.0f, w, h}, s.theme.scrim, 0.0f);
     const Rect panel = castPickerPanelRect(s.windowWidth, s.windowHeight);
-    r.fillRect(panel, s.theme.bgOverlay, 14.0f);
-    r.strokeRect(panel, s.theme.hairlineDefault, 1.0f, 14.0f);
+    paintElevatedPanel(r, s, panel, 14.0f);
 
     r.drawText(L"Cast to device", {panel.left + 20.0f, panel.top + 18.0f, panel.right - 210.0f, panel.top + 46.0f},
                18.0f, s.theme.fgPrimary, TextAlign::Left, true);
     const Rect scanBtn = castPickerScanRect(panel);
-    r.fillRect(scanBtn, s.theme.bgElevated, 8.0f);
-    r.strokeRect(scanBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
+    paintControlSurface(r, s, scanBtn, 8.0f, false, false, false);
     paintButtonLabel(r, s.castDiscovering ? L"Scanning..." : L"Scan LAN", scanBtn, 11.0f, s.theme.fgPrimary, true);
 
     const Rect closeBtn = castPickerCloseRect(panel);
-    r.fillRect(closeBtn, s.theme.accent, 8.0f);
-    paintButtonLabel(r, L"Close", closeBtn, 11.0f, s.theme.bgBase, true);
+    paintControlSurface(r, s, closeBtn, 8.0f, false, true, false);
+    paintButtonLabel(r, L"Close", closeBtn, 11.0f, s.theme.onAccent, true);
 
     const std::wstring sub = s.castConnected
                                  ? (L"Active: " + s.castActiveDeviceName + L" (" + s.castActiveKind + L")")
@@ -9546,10 +14982,9 @@ void paintCastPickerModal(ot::gfx::Renderer& r, const ShellState& s, float w, fl
 
 void paintLyricsPickerModal(ot::gfx::Renderer& r, const ShellState& s, float w, float h) {
     const Rect scrim{0.0f, 0.0f, w, h};
-    r.fillRect(scrim, Color{0.0f, 0.0f, 0.0f, 0.58f}, 0.0f);
+    r.fillRect(scrim, s.theme.scrim, 0.0f);
     const Rect panel = lyricsPickerPanelRect(s.windowWidth, s.windowHeight);
-    r.fillRect(panel, s.theme.bgOverlay, 14.0f);
-    r.strokeRect(panel, s.theme.hairlineDefault, 1.0f, 14.0f);
+    paintElevatedPanel(r, s, panel, 14.0f);
     r.drawText(L"Wrong lyrics?", {panel.left + 20.0f, panel.top + 18.0f, panel.right - 20.0f, panel.top + 46.0f},
                18.0f, s.theme.fgPrimary, TextAlign::Left, true);
     const std::wstring sub = s.lyricsPickerSearching
@@ -9603,10 +15038,9 @@ void paintLyricsPickerModal(ot::gfx::Renderer& r, const ShellState& s, float w, 
 
 void paintRemoteQrModal(ot::gfx::Renderer& r, const ShellState& s, float w, float h) {
     const Rect scrim{0.0f, 0.0f, w, h};
-    r.fillRect(scrim, Color{0.0f, 0.0f, 0.0f, 0.62f}, 0.0f);
+    r.fillRect(scrim, s.theme.scrim, 0.0f);
     const Rect panel = remoteQrPanelRect(s.windowWidth, s.windowHeight);
-    r.fillRect(panel, s.theme.bgOverlay, 14.0f);
-    r.strokeRect(panel, s.theme.hairlineDefault, 1.0f, 14.0f);
+    paintElevatedPanel(r, s, panel, 14.0f);
     r.drawText(L"Pair your phone", {panel.left + 20.0f, panel.top + 18.0f, panel.right - 20.0f, panel.top + 46.0f},
                18.0f, s.theme.fgPrimary, TextAlign::Left, true);
     r.drawText(L"Scan with your phone's camera on the same Wi-Fi, or enter the code below.",
@@ -9671,31 +15105,28 @@ void paintRemoteQrModal(ot::gfx::Renderer& r, const ShellState& s, float w, floa
                12.0f, s.theme.bgBase, TextAlign::Center, true);
 }
 
-void paint(ot::gfx::Renderer& r, const ShellState& state) {
-    r.setInterfaceFont(state.uiFont);
-    const float w = static_cast<float>(r.width()) / r.dpiScale();
-    const float h = static_cast<float>(r.height()) / r.dpiScale();
+namespace {
 
-    r.fillRect({0, 0, w, h}, state.theme.bgBase);
-    paintSidebar(r, state);
-
-    const Rect content{kSidebarWidth + 32, kTitleBarHeight + 8, w - 32, h - kPlayerHeight - 16};
+void paintRouteContent(ot::gfx::Renderer& r, const ShellState& state, const Rect& content) {
     switch (state.route) {
         case Route::Home: paintHome(r, state, content); break;
         case Route::Search: paintSearch(r, state, content); break;
         case Route::Library: paintLibrary(r, state, content); break;
+        case Route::Album: paintAlbumPage(r, state, content); break;
+        case Route::LocalFiles: paintLocalFiles(r, state, content); break;
+        case Route::Stats: paintListeningStats(r, state, content); break;
+        case Route::NewReleases: paintNewReleases(r, state, content); break;
         case Route::YearReview: paintYearReview(r, state, content); break;
         case Route::Artist: paintArtistPage(r, state, content); break;
         case Route::TrackInfo: paintTrackInfo(r, state, content); break;
         case Route::Profile: paintProfilePage(r, state, content); break;
         case Route::SmartLists: paintSmartLists(r, state, content); break;
+        case Route::Radio: paintRadio(r, state, content); break;
         case Route::StationMix: paintStationMix(r, state, content); break;
         case Route::LikedSongs: paintLikedSongs(r, state, content); break;
         case Route::Playlists: paintPlaylists(r, state, content); break;
         case Route::Downloads: paintDownloads(r, state, content); break;
-        case Route::Settings:
-            paintSettings(r, state, content);
-            break;
+        case Route::Settings: paintSettings(r, state, content); break;
         case Route::NowPlaying: paintNowPlaying(r, state, content); break;
         case Route::Equalizer: paintEqualizer(r, state, content); break;
         case Route::ThemeStudio: paintThemeStudio(r, state, content); break;
@@ -9703,7 +15134,180 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
         case Route::Podcasts: paintPodcasts(r, state, content); break;
         case Route::Social: paintSocial(r, state, content); break;
     }
+}
 
+void paintRouteInteractionFeedback(ot::gfx::Renderer& r, const ShellState& state, const Rect& content) {
+    const bool hoverAnimating = state.pointerHoverAnimationUntilMs != 0 &&
+                                state.animationTimeMs < state.pointerHoverAnimationUntilMs;
+    const bool pressAnimating = state.pointerPressAnimationUntilMs != 0 &&
+                                state.animationTimeMs < state.pointerPressAnimationUntilMs;
+    if ((!state.pointerInside && !state.pointerPressActive && !hoverAnimating && !pressAnimating) ||
+        state.commandPaletteOpen || state.lyricsFullscreenOpen || state.videoPickerOpen ||
+        state.lyricsPickerOpen || state.remoteQrModalOpen || state.castPickerOpen)
+        return;
+
+    r.pushClip(content);
+    for (const FocusTarget& target : keyboardFocusTargets(state)) {
+        const Rect& bounds = target.bounds;
+        if (bounds.right <= content.left || bounds.left >= content.right ||
+            bounds.bottom <= content.top || bounds.top >= content.bottom)
+            continue;
+
+        const float hover = pointerHoverOpacity(state, bounds);
+        const float press = pointerPressOpacity(state, bounds);
+        if (hover <= 0.001f && press <= 0.001f) continue;
+
+        const float radius = std::clamp(bounds.height() * 0.14f, 6.0f, 10.0f);
+        if (press > 0.001f)
+            r.fillRect(bounds, state.theme.overlayPressed.withAlpha(state.theme.overlayPressed.a * 1.2f * press),
+                       radius);
+        if (hover > 0.001f)
+            r.fillRect(bounds, state.theme.overlayHover.withAlpha(state.theme.overlayHover.a * 0.85f * hover),
+                       radius);
+    }
+    r.popClip();
+}
+
+void paintSharedCoverFlight(ot::gfx::Renderer& r, const ShellState& state, const Rect& content) {
+    if (!state.coverFlightArmed || state.reduceMotion || state.coverFlightSource.empty() ||
+        state.coverFlightStartedAtMs == 0)
+        return;
+    const bool enteringTarget = state.route == state.coverFlightTargetRoute && !state.coverFlightReverse;
+    const bool returningFromTarget = state.coverFlightReverse &&
+                                     (state.route == state.coverFlightTargetRoute ||
+                                      state.coverFlightTargetRoute == Route::Album);
+    if (!enteringTarget && !returningFromTarget) return;
+
+    const uint64_t elapsed = state.animationTimeMs >= state.coverFlightStartedAtMs
+                                 ? state.animationTimeMs - state.coverFlightStartedAtMs : 0;
+    const float linear = std::clamp(static_cast<float>(elapsed) / 240.0f, 0.0f, 1.0f);
+    if (linear >= 1.0f) return;
+    const float eased = 1.0f - std::pow(1.0f - linear, 3.0f);
+    const Rect targetCover = state.coverFlightTargetRoute == Route::Album
+                                 ? albumCoverRect(content)
+                                 : playlistDetailCoverRect(content);
+    const Rect from = state.coverFlightReverse ? targetCover : state.coverFlightOriginRect;
+    const Rect to = state.coverFlightReverse ? state.coverFlightOriginRect : targetCover;
+    const auto mix = [eased](float a, float b) { return a + (b - a) * eased; };
+    const Rect current{mix(from.left, to.left), mix(from.top, to.top),
+                       mix(from.right, to.right), mix(from.bottom, to.bottom)};
+    const float targetRadius = state.coverFlightTargetRoute == Route::Album ? 10.0f : 8.0f;
+    const float radius = mix(state.coverFlightReverse ? targetRadius : state.coverFlightOriginRadius,
+                             state.coverFlightReverse ? state.coverFlightOriginRadius : targetRadius);
+    const float edgeAlpha = 0.18f * (1.0f - eased);
+
+    r.pushClip(content);
+    r.fillRect({current.left - 3.0f, current.top - 3.0f, current.right + 3.0f, current.bottom + 3.0f},
+               state.theme.bgBase.withAlpha(0.30f * (1.0f - eased)), radius + 3.0f);
+    paintCoverArt(r, state, current, state.coverFlightSource, radius, L"\u266B");
+    if (edgeAlpha > 0.001f) r.strokeRect(current, state.theme.accent.withAlpha(edgeAlpha), 1.0f, radius);
+    r.popClip();
+}
+
+} // namespace
+
+bool hasFocusedTextInput(const ShellState& state) {
+    if (state.commandPaletteOpen || state.searchFocused || state.libraryFilterFocused) return true;
+    switch (state.route) {
+        case Route::Radio:
+            return state.radioSearchFocused || state.radioCustomNameFocused || state.radioCustomUrlFocused;
+        case Route::LocalFiles:
+            return state.localFilesFilterFocused;
+        case Route::SmartLists:
+            return state.smartListNameFocused || state.smartListValueFocused;
+        case Route::StationMix:
+            return state.stationMixArtistFocused || state.stationMixTagsFocused || state.stationMixNameFocused ||
+                   state.stationMixEraFromFocused || state.stationMixEraToFocused;
+        case Route::Stats:
+            return state.listenBrainzUsernameFocused;
+        case Route::Downloads:
+            return state.youtubeUrlFocused;
+        case Route::Equalizer:
+            return state.autoEqSearchFocused;
+        case Route::SyncStudio:
+            return state.lyricsTextFocused;
+        case Route::Playlists:
+            return state.playlistNameFocused || state.playlistDescriptionFocused || state.playlistImportUrlFocused;
+        case Route::Settings:
+            return state.proxyHostFocused || state.proxyPortFocused || state.proxyUserFocused ||
+                   state.proxyPasswordFocused;
+        case Route::Podcasts:
+            return state.podcastQueryFocused;
+        case Route::Social:
+            return state.jamInviteFocused || state.blendInviteFocused;
+        default:
+            return false;
+    }
+}
+
+void paint(ot::gfx::Renderer& r, const ShellState& state, const ShellState* transitionFrom) {
+    r.setInterfaceFont(state.uiFont);
+    const float w = static_cast<float>(r.width()) / r.dpiScale();
+    const float h = static_cast<float>(r.height()) / r.dpiScale();
+
+    g_hoverTracker.rects.clear();
+    g_hoverTracker.hasFrame = true;
+    g_hoverTracker.recording = true;
+    r.fillRect({0, 0, w, h}, state.theme.bgBase);
+    paintSidebar(r, state);
+
+    const Rect content{kContentLeft, kTitleBarHeight + 8, w - kContentRightInset,
+                       h - kPlayerHeight - 16};
+    constexpr uint64_t kPageTransitionDurationMs = 220;
+    float transitionProgress = 1.0f;
+    if (!state.reduceMotion && state.routeTransitionStartedAtMs != 0 &&
+        state.animationTimeMs >= state.routeTransitionStartedAtMs) {
+        transitionProgress = std::clamp(
+            static_cast<float>(state.animationTimeMs - state.routeTransitionStartedAtMs) /
+                static_cast<float>(kPageTransitionDurationMs),
+            0.0f, 1.0f);
+    }
+    const float easedProgress = 1.0f - std::pow(1.0f - transitionProgress, 3.0f);
+    const bool pageTransitionActive = transitionProgress < 1.0f;
+    const bool hasOutgoingPage = pageTransitionActive && transitionFrom &&
+                                 transitionFrom->route != state.route && !state.reduceMotion;
+    const float direction = static_cast<float>(state.routeTransitionDirection >= 0 ? 1 : -1);
+    if (hasOutgoingPage) {
+        g_hoverTracker.recording = false;
+        const float outgoingProgress = std::clamp(transitionProgress / 0.40f, 0.0f, 1.0f);
+        const float outgoingEase = outgoingProgress * outgoingProgress;
+        const float outgoingOffset = -direction * outgoingEase * 12.0f;
+        r.pushClip(content);
+        r.pushTranslation(outgoingOffset, 0.0f);
+        r.pushOpacityLayer(content, 1.0f - outgoingEase);
+        paintRouteContent(r, *transitionFrom, content);
+        r.popOpacityLayer();
+        r.popTransform();
+        r.popClip();
+        g_hoverTracker.recording = true;
+    }
+    if (pageTransitionActive) {
+        const float offset = (1.0f - easedProgress) * 24.0f * direction;
+        r.pushClip(content);
+        r.pushTranslation(offset, 0.0f);
+        if (hasOutgoingPage) {
+            constexpr float kIncomingFadeDelay = 0.28f;
+            const float fadeProgress = std::clamp((transitionProgress - kIncomingFadeDelay) /
+                                                       (1.0f - kIncomingFadeDelay),
+                                                   0.0f, 1.0f);
+            const float incomingOpacity = 1.0f - std::pow(1.0f - fadeProgress, 3.0f);
+            r.pushOpacityLayer(content, incomingOpacity);
+            paintRouteContent(r, state, content);
+            paintRouteInteractionFeedback(r, state, content);
+            r.popOpacityLayer();
+        } else {
+            paintRouteContent(r, state, content);
+            r.fillRect(content, state.theme.bgBase.withAlpha((1.0f - easedProgress) * 0.34f));
+            paintRouteInteractionFeedback(r, state, content);
+        }
+        r.popTransform();
+        r.popClip();
+    } else {
+        paintRouteContent(r, state, content);
+        paintRouteInteractionFeedback(r, state, content);
+    }
+
+    paintSharedCoverFlight(r, state, content);
     paintPlayerBar(r, state);
     if (state.queueDrawerOpen) paintQueueDrawer(r, state);
     paintTitleBar(r, state);
@@ -9711,10 +15315,9 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
     if (state.lyricsFullscreenOpen) paintLyricsFullscreenOverlay(r, state);
     if (state.videoPickerOpen) {
         const Rect scrim{0.0f, 0.0f, w, h};
-        r.fillRect(scrim, Color{0.0f, 0.0f, 0.0f, 0.56f}, 0.0f);
+        r.fillRect(scrim, state.theme.scrim, 0.0f);
         const Rect panel = videoPickerPanelRect(state.windowWidth, state.windowHeight);
-        r.fillRect(panel, state.theme.bgOverlay, 14.0f);
-        r.strokeRect(panel, state.theme.hairlineDefault, 1.0f, 14.0f);
+        paintElevatedPanel(r, state, panel, 14.0f);
         r.drawText(L"Music video match", {panel.left + 20.0f, panel.top + 18.0f, panel.right - 20.0f, panel.top + 46.0f},
                    18.0f, state.theme.fgPrimary, TextAlign::Left, true);
         const std::wstring sub = state.videoPickerSearching
@@ -9770,6 +15373,7 @@ void paint(ot::gfx::Renderer& r, const ShellState& state) {
     if (state.castPickerOpen) paintCastPickerModal(r, state, w, h);
     if (state.commandPaletteOpen) paintCommandPalette(r, state);
     paintToastHost(r, state);
+    g_hoverTracker.recording = false;
     if (state.grainEnabled) r.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0.0f, 0.0f, w, h}, 0.04f);
 }
 
@@ -9779,12 +15383,12 @@ MiniPlayerSize miniPlayerSize(std::string_view mode) {
     return {380, 56};
 }
 
-MiniPlayerAction miniPlayerActionAt(float x, float y, std::string_view mode) {
+MiniPlayerAction miniPlayerActionAt(float x, float y, std::string_view mode, float width, float height) {
     if (mode == "wide" && y >= 150.0f && y <= 166.0f && x >= 16.0f && x <= 504.0f)
         return MiniPlayerAction::Seek;
-    if (miniPlayerPlayRect(mode).contains(x, y)) return MiniPlayerAction::TogglePlayback;
-    if (miniPlayerLikeRect(mode).contains(x, y)) return MiniPlayerAction::ToggleLike;
-    if (miniPlayerCloseRect(mode).contains(x, y)) return MiniPlayerAction::Close;
+    if (miniPlayerPlayRect(mode, width, height).contains(x, y)) return MiniPlayerAction::TogglePlayback;
+    if (miniPlayerLikeRect(mode, width, height).contains(x, y)) return MiniPlayerAction::ToggleLike;
+    if (miniPlayerCloseRect(mode, width, height).contains(x, y)) return MiniPlayerAction::Close;
     return MiniPlayerAction::None;
 }
 
@@ -9806,48 +15410,70 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
     const float scale = r.dpiScale();
     const float width = static_cast<float>(r.width()) / scale;
     const float height = static_cast<float>(r.height()) / scale;
-    r.fillRect({0.0f, 0.0f, width, height}, state.theme.bgSunken, 10.0f);
-    r.fillRect({0.0f, 0.0f, width, 2.0f}, state.theme.hairlineSubtle);
+    r.fillVerticalGradient({0.0f, 0.0f, width, height},
+                           mixColor(state.theme.bgRaised, state.theme.bgOverlay, 0.45f), state.theme.bgSunken, 10.0f);
+    r.fillRect({8.0f, 0.0f, width - 8.0f, 1.0f}, state.theme.surfaceTopHighlight);
 
-    const std::wstring title = state.playbackActive && !state.nowPlayingTitle.empty()
-                                   ? state.nowPlayingTitle : L"Nothing playing";
-    const std::wstring artist = state.playbackActive && !state.nowPlayingArtist.empty()
-                                    ? state.nowPlayingArtist : L"OmniTune";
+    const std::wstring title = state.playbackConnecting
+                                     ? (state.playbackIsRadio
+                                            ? L"Connecting to radio…"
+                                            : (state.nowPlayingTitle.empty() ? L"Loading track…" : state.nowPlayingTitle))
+                                     : state.playbackActive
+                                           ? (state.nowPlayingTitle.empty() ? L"Unknown track" : state.nowPlayingTitle)
+                                           : L"Nothing playing";
+    const std::wstring artist = state.playbackConnecting
+                                      ? (state.playbackIsRadio
+                                             ? state.nowPlayingTitle
+                                             : (state.nowPlayingArtist.empty() ? L"Loading stream…" : state.nowPlayingArtist))
+                                      : state.playbackActive && !state.nowPlayingArtist.empty()
+                                            ? state.nowPlayingArtist : L"OmniTune";
+    const bool savedCurrent = state.playbackIsRadio ? state.radioCurrentFavorite : state.currentTrackLiked;
     if (state.miniPlayerMode == "square") {
         const float center = width * 0.5f;
-        const Rect cover{center - 72.0f, 22.0f, center + 72.0f, 166.0f};
+        const bool compactSq = height < 220.0f;
+        const float progressY = height - (compactSq ? 50.0f : 58.0f);
+        const float artistTop = progressY - (compactSq ? 24.0f : 29.0f);
+        const float titleTop = artistTop - (compactSq ? 24.0f : 27.0f);
+        const float coverMax = (std::min)(width - (compactSq ? 44.0f : 64.0f), titleTop - 16.0f);
+        const float coverSide = std::clamp(coverMax, 44.0f, 240.0f);
+        const float coverTop = (std::max)(12.0f, (titleTop - 8.0f - coverSide) * 0.5f);
+        const Rect cover{center - coverSide * 0.5f, coverTop, center + coverSide * 0.5f, coverTop + coverSide};
         r.fillRect(cover, state.theme.accent.withAlpha(0.18f), 12.0f);
         if (state.nowPlayingCoverSource.empty() || !r.drawCachedCover(state.nowPlayingCoverSource, cover, 1.0f, 12.0f)) {
-            r.fillCircle(center, 94.0f, 38.0f, state.theme.accent.withAlpha(0.8f));
-            r.fillCircle(center, 94.0f, 11.0f, state.theme.bgSunken);
+            const float cy = (cover.top + cover.bottom) * 0.5f;
+            r.fillCircle(center, cy, coverSide * 0.26f, state.theme.accent.withAlpha(0.8f));
+            r.fillCircle(center, cy, (std::max)(4.0f, coverSide * 0.075f), state.theme.bgSunken);
         }
-        r.drawText(title, {20.0f, 174.0f, width - 20.0f, 202.0f}, 14.0f,
+        r.drawText(title, {16.0f, titleTop, width - 16.0f, titleTop + (compactSq ? 22.0f : 28.0f)},
+                   compactSq ? 12.5f : 14.0f,
                    state.playbackActive ? state.theme.fgPrimary : state.theme.fgTertiary,
                    TextAlign::Center, true);
-        r.drawText(artist, {20.0f, 201.0f, width - 20.0f, 224.0f}, 11.0f,
+        r.drawText(artist, {16.0f, artistTop, width - 16.0f, artistTop + 21.0f}, compactSq ? 10.5f : 11.0f,
                    state.theme.fgTertiary, TextAlign::Center, true);
-        r.fillRect({22.0f, 230.0f, width - 22.0f, 232.0f}, state.theme.hairlineDefault, 1.0f);
+        r.fillRect({20.0f, progressY, width - 20.0f, progressY + 2.0f}, state.theme.hairlineDefault, 1.0f);
         if (state.playbackDurationMs > 0) {
             const float progress = std::clamp(static_cast<float>(state.playbackPositionMs) /
                                                   static_cast<float>(state.playbackDurationMs), 0.0f, 1.0f);
-            r.fillRect({22.0f, 230.0f, 22.0f + (width - 44.0f) * progress, 232.0f}, state.theme.accent, 1.0f);
+            r.fillRect({20.0f, progressY, 20.0f + (width - 40.0f) * progress, progressY + 2.0f}, state.theme.accent, 1.0f);
         }
         if (state.miniPlayerHovered) {
-            const Rect play = miniPlayerPlayRect("square");
+            const Rect play = miniPlayerPlayRect("square", width, height);
             r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, 10.0f);
-            r.drawText(state.playbackPlaying ? L"Pause" : L"Play", play, 11.0f,
-                       state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary, TextAlign::Center, true);
-            const Rect like = miniPlayerLikeRect("square");
+            paintButtonLabel(r, state.playbackConnecting ? L"Cancel" : state.playbackPlaying ? L"Pause" : L"Play", play,
+                             compactSq ? 10.0f : 11.0f,
+                             state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary, true);
+            const Rect like = miniPlayerLikeRect("square", width, height);
             r.fillRect(like, state.theme.bgRaised, 9.0f);
-            r.drawText(state.currentTrackLiked ? L"\u2665" : L"\u2661", like, 19.0f,
-                       state.currentTrackLiked ? state.theme.accent : state.theme.fgSecondary,
+            r.drawText(savedCurrent ? L"\u2665" : L"\u2661", like, compactSq ? 16.0f : 19.0f,
+                       savedCurrent ? state.theme.accent : state.theme.fgSecondary,
                        TextAlign::Center, true);
-            const Rect close = miniPlayerCloseRect("square");
+            const Rect close = miniPlayerCloseRect("square", width, height);
             r.fillRect(close, state.theme.bgRaised, 8.0f);
             r.drawText(L"\u00d7", close, 16.0f, state.theme.fgTertiary, TextAlign::Center, true);
         }
         if (state.miniPlayerVolumeHudVisible) {
-            const Rect hud{80.0f, 100.0f, 208.0f, 146.0f};
+            const float hw = (std::min)(128.0f, width - 32.0f);
+            const Rect hud{center - hw * 0.5f, height * 0.5f - 23.0f, center + hw * 0.5f, height * 0.5f + 23.0f};
             r.fillRect(hud, state.theme.bgElevated, 8.0f);
             r.drawText(L"Volume  " + std::to_wstring(state.volumePercent) + L"%", hud, 12.0f,
                        state.theme.fgPrimary, TextAlign::Center, true);
@@ -9867,13 +15493,12 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
         r.drawText(artist, {76.0f, 42.0f, 398.0f, 62.0f}, 11.0f, state.theme.fgTertiary);
         const Rect play = miniPlayerPlayRect("wide");
         r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, 9.0f);
-        r.drawText(state.playbackPlaying ? L"Pause" : L"Play", play, 10.0f,
-                   state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary,
-                   TextAlign::Center, true);
+        paintButtonLabel(r, state.playbackConnecting ? L"Cancel" : state.playbackPlaying ? L"Pause" : L"Play", play,
+                         10.0f, state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary, true);
         const Rect like = miniPlayerLikeRect("wide");
         r.fillRect(like, state.theme.bgRaised, 9.0f);
-        r.drawText(state.currentTrackLiked ? L"\u2665" : L"\u2661", like, 18.0f,
-                   state.currentTrackLiked ? state.theme.accent : state.theme.fgSecondary,
+            r.drawText(savedCurrent ? L"\u2665" : L"\u2661", like, 18.0f,
+                       savedCurrent ? state.theme.accent : state.theme.fgSecondary,
                    TextAlign::Center, true);
         const Rect close = miniPlayerCloseRect("wide");
         r.fillRect(close, state.theme.bgRaised, 8.0f);
@@ -9919,13 +15544,14 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
 
     const Rect play = miniPlayerPlayRect();
     r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, 8.0f);
-    r.drawText(state.playbackPlaying ? L"Pause" : L"Play", {play.left + 2.0f, play.top + 13.0f,
+    r.drawText(state.playbackConnecting ? L"Cancel" : state.playbackPlaying ? L"Pause" : L"Play",
+               {play.left + 2.0f, play.top + 13.0f,
                    play.right - 2.0f, play.bottom - 10.0f}, 10.0f,
                state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary, TextAlign::Center, true);
     const Rect like = miniPlayerLikeRect();
     r.fillRect(like, state.theme.bgRaised, 8.0f);
-    r.drawText(state.currentTrackLiked ? L"\u2665" : L"\u2661", like, 18.0f,
-               state.currentTrackLiked ? state.theme.accent : state.theme.fgSecondary, TextAlign::Center, true);
+    r.drawText(savedCurrent ? L"\u2665" : L"\u2661", like, 18.0f,
+               savedCurrent ? state.theme.accent : state.theme.fgSecondary, TextAlign::Center, true);
     const Rect close = miniPlayerCloseRect();
     r.fillRect(close, state.theme.bgRaised, 8.0f);
     r.drawText(L"\u00d7", close, 16.0f, state.theme.fgTertiary, TextAlign::Center, true);

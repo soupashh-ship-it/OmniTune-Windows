@@ -29,23 +29,22 @@ if (Test-Path $changelogPath) {
     }
 }
 
-# Include recent commits since the previous version tag when available
+# Fall back to commits since the previous tag only when CHANGELOG.md has no section for this version.
 $commitSection = ''
-try {
-    $tags = @(git -C $root tag --sort=-version:refname 2>$null | Where-Object { $_ -and ($_ -ne "v$Version") -and ($_ -ne $Version) })
-    $prevTag = $tags | Select-Object -First 1
-    $range = if ($prevTag) { "$prevTag..HEAD" } else { '' }
-    $logArgs = @('-C', $root, 'log', '--no-merges', '--pretty=format:- %s (`%h`)')
-    if ($range) { $logArgs += $range } else { $logArgs += @('-n', '15') }
-    $commits = @(& git @logArgs 2>$null | Where-Object { $_ -and $_ -notmatch '^-\s*Merge\b' })
-    if ($commits.Count -gt 0 -and $prevTag) {
-        $commitSection = "### Changes Since ``$prevTag```n" + ($commits -join "`n")
-    } elseif ([string]::IsNullOrWhiteSpace($patchBody) -and $commits.Count -gt 0) {
-        $commitSection = "### Recent Changes`n" + ($commits -join "`n")
-    }
-} catch { }
-
 if ([string]::IsNullOrWhiteSpace($patchBody)) {
+    try {
+        $tags = @(git -C $root tag --sort=-version:refname 2>$null | Where-Object { $_ -and ($_ -ne "v$Version") -and ($_ -ne $Version) })
+        $prevTag = $tags | Select-Object -First 1
+        $range = if ($prevTag) { "$prevTag..HEAD" } else { '' }
+        $logArgs = @('-C', $root, 'log', '--no-merges', '--pretty=format:- %s (`%h`)')
+        if ($range) { $logArgs += $range } else { $logArgs += @('-n', '15') }
+        $commits = @(& git @logArgs 2>$null | Where-Object { $_ -and $_ -notmatch '^-\s*Merge\b' })
+        if ($commits.Count -gt 0 -and $prevTag) {
+            $commitSection = "### Changes Since ``$prevTag```n" + ($commits -join "`n")
+        } elseif ($commits.Count -gt 0) {
+            $commitSection = "### Recent Changes`n" + ($commits -join "`n")
+        }
+    } catch { }
     $patchBody = if ($commitSection) { $commitSection } else { "Maintenance and feature release for OmniTune v$Version." }
     $commitSection = ''
 }

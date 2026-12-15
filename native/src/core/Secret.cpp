@@ -64,8 +64,10 @@ bool Secret::write(const fs::path& path, std::string_view plainTextUtf8) {
             return false;
         }
     }
-    if (!::MoveFileExW(tmp.wstring().c_str(), path.wstring().c_str(), MOVEFILE_REPLACE_EXISTING))
+    if (!::MoveFileExW(tmp.wstring().c_str(), path.wstring().c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        fs::remove(tmp, ec);
         return false;
+    }
     return true;
 }
 

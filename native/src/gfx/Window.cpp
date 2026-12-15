@@ -166,7 +166,7 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
             const bool right = x >= window.right - resizeBorder;
             const bool top = y < window.top + resizeBorder;
             const bool bottom = y >= window.bottom - resizeBorder;
-            if (_options.resizable) {
+            if (_options.resizable && !::IsZoomed(hwnd)) {
                 if (top && left) return HTTOPLEFT;
                 if (top && right) return HTTOPRIGHT;
                 if (bottom && left) return HTBOTTOMLEFT;
@@ -176,8 +176,18 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
                 if (top) return HTTOP;
                 if (bottom) return HTBOTTOM;
             }
-            if (y < window.top + dragHeight &&
-                (dragWidth <= 0 || x < window.left + dragWidth)) return HTCAPTION;
+            if (y < window.top + dragHeight) {
+                const int controlsWidth = _options.captionControlsWidth > 0
+                                              ? ::MulDiv(_options.captionControlsWidth, dpi, 96)
+                                              : 0;
+                if (controlsWidth > 0 && x >= window.right - controlsWidth) return HTCLIENT;
+                if (_options.isNonCaptionHit) {
+                    const float xDip = static_cast<float>(x - window.left) * 96.0f / static_cast<float>(dpi);
+                    const float yDip = static_cast<float>(y - window.top) * 96.0f / static_cast<float>(dpi);
+                    if (_options.isNonCaptionHit(xDip, yDip)) return HTCLIENT;
+                }
+                if (dragWidth <= 0 || x < window.left + dragWidth) return HTCAPTION;
+            }
             return HTCLIENT;
         }
 
@@ -227,7 +237,8 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
                 case WMSZ_TOP: case WMSZ_BOTTOM: sideClient = proposedHeight - frameHeight; break;
                 default: break;
             }
-            sideClient = std::clamp(sideClient, minimumClient, maximumClient);
+            sideClient = maximumClient > 0 ? std::clamp(sideClient, minimumClient, maximumClient)
+                                           : (std::max)(sideClient, minimumClient);
             const int sideWidth = sideClient + frameWidth;
             const int sideHeight = sideClient + frameHeight;
 
@@ -285,10 +296,15 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
             if (suggested) ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
                                           suggested->right - suggested->left, suggested->bottom - suggested->top,
                                           SWP_NOZORDER | SWP_NOACTIVATE);
-            RECT client{};
-            ::GetClientRect(hwnd, &client);
-            _renderer.setDpiScale(static_cast<float>(::GetDpiForWindow(hwnd)) / 96.0f);
-            _renderer.resize(client.right, client.bottom);
+            if (_rendererReady) {
+                RECT client{};
+                ::GetClientRect(hwnd, &client);
+                _renderer.setDpiScale(static_cast<float>(::GetDpiForWindow(hwnd)) / 96.0f);
+                if (client.right > 0 && client.bottom > 0 &&
+                    (client.right != _renderer.width() || client.bottom != _renderer.height())) {
+                    _renderer.resize(client.right, client.bottom);
+                }
+            }
             ::InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }

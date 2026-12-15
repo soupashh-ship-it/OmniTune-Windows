@@ -62,7 +62,7 @@ std::wstring formatLastSeen(int64_t lastSeenUnix, int64_t nowUnix) {
 std::string resolveActiveLyricLine(const ot::ui::ShellState& state) {
     if (!state.playbackActive || !state.lyricsEnabled || state.lyricsNoneChosen) return {};
     if (state.activeRichLyrics.synced && !state.activeRichLyrics.lines.empty()) {
-        const int64_t adjPos = (std::max<int64_t>)(0, state.playbackPositionMs + state.lyricsOffsetMs);
+        const int64_t adjPos = (std::max<int64_t>)(0, state.playbackPositionMs - state.lyricsOffsetMs);
         const int idx = ot::lyrics::activeRichLineIndex(state.activeRichLyrics, adjPos);
         if (idx >= 0 && static_cast<std::size_t>(idx) < state.activeRichLyrics.lines.size()) {
             return ot::core::toUtf8(state.activeRichLyrics.lines[static_cast<std::size_t>(idx)].text);
@@ -82,7 +82,7 @@ struct PendingCmd {
 
 } // namespace
 
-struct RemoteController::Impl {
+struct RemoteController::Impl : public std::enable_shared_from_this<RemoteController::Impl> {
     struct LocalPlaylistSnapshot {
         ot::catalog::Playlist info;
         std::vector<ot::catalog::Track> tracks;
@@ -175,14 +175,16 @@ struct RemoteController::Impl {
             return stateJsonStr;
         };
         router = std::make_unique<ot::remote::Router>(store, std::move(cfg));
-        router->onPaired = [this](const ot::remote::Device&) {
-            if (alive->load(std::memory_order_relaxed) && hwnd && ::IsWindow(hwnd)) {
-                ::PostMessageW(hwnd, RemoteController::kSyncUiMessage, 0, 0);
+        router->onPaired = [weak = weak_from_this()](const ot::remote::Device&) {
+            if (auto self = weak.lock(); self && self->alive->load(std::memory_order_acquire) && self->hwnd &&
+                                          ::IsWindow(self->hwnd)) {
+                ::PostMessageW(self->hwnd, RemoteController::kSyncUiMessage, 0, 0);
             }
         };
-        router->onUnpaired = [this](const ot::remote::Device&) {
-            if (alive->load(std::memory_order_relaxed) && hwnd && ::IsWindow(hwnd)) {
-                ::PostMessageW(hwnd, RemoteController::kSyncUiMessage, 0, 0);
+        router->onUnpaired = [weak = weak_from_this()](const ot::remote::Device&) {
+            if (auto self = weak.lock(); self && self->alive->load(std::memory_order_acquire) && self->hwnd &&
+                                          ::IsWindow(self->hwnd)) {
+                ::PostMessageW(self->hwnd, RemoteController::kSyncUiMessage, 0, 0);
             }
         };
         router->onCall = [this](ot::remote::ApiCall call, ot::remote::Reply reply) {
@@ -210,9 +212,10 @@ struct RemoteController::Impl {
             }
             server->broadcast("pos", ot::remote::positionJson(pos, isPlaying, lyric));
         };
-        server->onStreamsChanged = [this] {
-            if (alive->load(std::memory_order_relaxed) && hwnd && ::IsWindow(hwnd)) {
-                ::PostMessageW(hwnd, RemoteController::kSyncUiMessage, 0, 0);
+        server->onStreamsChanged = [weak = weak_from_this()] {
+            if (auto self = weak.lock(); self && self->alive->load(std::memory_order_acquire) && self->hwnd &&
+                                          ::IsWindow(self->hwnd)) {
+                ::PostMessageW(self->hwnd, RemoteController::kSyncUiMessage, 0, 0);
             }
         };
     }
@@ -316,16 +319,20 @@ struct RemoteController::Impl {
             return;
         }
 
-        auto flag = alive;
-        std::thread([this, flag, call = std::move(call), reply = std::move(reply)]() mutable {
-            if (!flag->load(std::memory_order_relaxed)) {
+        auto self = shared_from_this();
+        std::thread([self, call = std::move(call), reply = std::move(reply)]() mutable {
+            if (!self->alive->load(std::memory_order_acquire)) {
                 reply(Response::error(503));
                 return;
             }
             try {
-                const CoverMapper covers = [this](const std::string& src) { return registerCover(src); };
+                const CoverMapper covers = [self](const std::string& src) { return self->registerCover(src); };
                 if (call.name == "search") {
                     const auto res = ot::ytm::search(call.arg, 20);
+                    if (!self->alive->load(std::memory_order_acquire)) {
+                        reply(Response::error(503));
+                        return;
+                    }
                     const std::string listId = "search:" + call.arg;
                     json tracks = json::array();
                     json albums = json::array();
@@ -337,7 +344,7 @@ struct RemoteController::Impl {
                         playlists.push_back(playlistJson(p, p.id, "", covers, kThumbPx));
                     }
                     for (const auto& ar : res.artists) artists.push_back(artistJson(ar, covers, kThumbPx));
-                    cacheList(listId, res.tracks);
+                    self->cacheList(listId, res.tracks);
                     json out = {
                         {"list", listId},
                         {"tracks", std::move(tracks)},
@@ -348,11 +355,15 @@ struct RemoteController::Impl {
                     reply(Response::json(200, out.dump(-1, ' ', false, json::error_handler_t::replace)));
                 } else if (call.name == "album") {
                     const auto alb = ot::ytm::album(call.arg);
+                    if (!self->alive->load(std::memory_order_acquire)) {
+                        reply(Response::error(503));
+                        return;
+                    }
                     const std::string listId = "alb:" + call.arg;
                     json tracks = json::array();
                     for (const auto& t : alb.tracks) tracks.push_back(trackJson(t, covers, kThumbPx));
                     const std::string countText = std::to_string(alb.tracks.size()) + " songs";
-                    cacheList(listId, alb.tracks);
+                    self->cacheList(listId, alb.tracks);
                     json out = {
                         {"album", albumJson(alb, covers, kCoverPx)},
                         {"count", countText},
@@ -362,11 +373,15 @@ struct RemoteController::Impl {
                     reply(Response::json(200, out.dump(-1, ' ', false, json::error_handler_t::replace)));
                 } else if (call.name == "playlist") {
                     const auto pl = ot::ytm::playlist(call.arg);
+                    if (!self->alive->load(std::memory_order_acquire)) {
+                        reply(Response::error(503));
+                        return;
+                    }
                     const std::string listId = "pl:" + call.arg;
                     json tracks = json::array();
                     for (const auto& t : pl.tracks) tracks.push_back(trackJson(t, covers, kThumbPx));
                     const std::string countText = std::to_string(pl.tracks.size()) + " songs";
-                    cacheList(listId, pl.tracks);
+                    self->cacheList(listId, pl.tracks);
                     json out = {
                         {"playlist", playlistJson(pl.playlist, call.arg, countText, covers, kCoverPx)},
                         {"count", countText},
@@ -376,12 +391,16 @@ struct RemoteController::Impl {
                     reply(Response::json(200, out.dump(-1, ' ', false, json::error_handler_t::replace)));
                 } else if (call.name == "artist") {
                     const auto page = ot::ytm::artistPage(call.arg);
+                    if (!self->alive->load(std::memory_order_acquire)) {
+                        reply(Response::error(503));
+                        return;
+                    }
                     const std::string listId = "art:" + call.arg;
                     json tracks = json::array();
                     for (const auto& t : page.topTracks) tracks.push_back(trackJson(t, covers, kThumbPx));
                     json albums = json::array();
                     for (const auto& a : page.albums) albums.push_back(albumJson(a, covers, kThumbPx));
-                    cacheList(listId, page.topTracks);
+                    self->cacheList(listId, page.topTracks);
                     json out = {
                         {"artist", artistJson(page.artist, covers, kCoverPx)},
                         {"list", listId},
@@ -402,9 +421,14 @@ struct RemoteController::Impl {
 };
 
 RemoteController::RemoteController(HWND hwnd, const ot::core::AppPaths& paths)
-    : _impl(std::make_unique<Impl>(hwnd, paths)) {}
+    : _impl(std::make_shared<Impl>(hwnd, paths)) {}
 
-RemoteController::~RemoteController() = default;
+RemoteController::~RemoteController() {
+    if (_impl) {
+        _impl->alive->store(false, std::memory_order_release);
+        if (_impl->server) _impl->server->stop();
+    }
+}
 
 void RemoteController::applySettings(ot::ui::ShellState& state, bool allowListen) {
     _impl->ensureLoaded();

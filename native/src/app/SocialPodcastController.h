@@ -43,9 +43,9 @@ struct SocialPlaybackActions {
 
 class SocialPodcastController {
 public:
-    static constexpr UINT kCastMessage = WM_APP + 0x261;
-    static constexpr UINT kSocialMessage = WM_APP + 0x262;
-    static constexpr UINT kPodcastMessage = WM_APP + 0x263;
+    static constexpr UINT kCastMessage = WM_APP + 0x2A1;
+    static constexpr UINT kSocialMessage = WM_APP + 0x2A2;
+    static constexpr UINT kPodcastMessage = WM_APP + 0x2A3;
 
     SocialPodcastController(HWND hwnd, const ot::core::AppPaths& paths, ot::core::Settings& settings,
                             const ot::core::HistoryStore& history, const ot::core::LikedTracksStore& liked,

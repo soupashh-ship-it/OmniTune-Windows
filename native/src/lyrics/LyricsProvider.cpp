@@ -52,6 +52,33 @@ std::wstring trimWide(std::wstring_view s) {
 
 bool isDigitChar(char c) { return c >= '0' && c <= '9'; }
 
+std::string jsonStr(const json& obj, const char* key, std::string_view fallback = {}) {
+    if (!obj.is_object()) return std::string(fallback);
+    const auto it = obj.find(key);
+    return (it != obj.end() && it->is_string()) ? it->get<std::string>() : std::string(fallback);
+}
+
+int64_t jsonInt(const json& obj, const char* key, int64_t fallback = 0) {
+    if (!obj.is_object()) return fallback;
+    const auto it = obj.find(key);
+    if (it == obj.end()) return fallback;
+    if (it->is_number_integer()) return it->get<int64_t>();
+    if (it->is_number()) return static_cast<int64_t>(std::llround(it->get<double>()));
+    return fallback;
+}
+
+double jsonNum(const json& obj, const char* key, double fallback = 0.0) {
+    if (!obj.is_object()) return fallback;
+    const auto it = obj.find(key);
+    return (it != obj.end() && it->is_number()) ? it->get<double>() : fallback;
+}
+
+bool jsonFlag(const json& obj, const char* key, bool fallback = false) {
+    if (!obj.is_object()) return fallback;
+    const auto it = obj.find(key);
+    return (it != obj.end() && it->is_boolean()) ? it->get<bool>() : fallback;
+}
+
 ot::core::HttpResponse performGet(std::string_view url,
                                   const std::vector<std::pair<std::string, std::string>>& headers,
                                   const HttpGetFn& transport) {
@@ -578,8 +605,12 @@ std::optional<RichLyrics> parseTtml(std::string_view xml, std::string source, in
                 pos += name.size();
                 continue;
             }
-            std::size_t eq = attrs.find('=', pos + name.size());
-            if (eq == std::string_view::npos) break;
+            std::size_t eq = pos + name.size();
+            while (eq < attrs.size() && std::isspace(static_cast<unsigned char>(attrs[eq]))) ++eq;
+            if (eq >= attrs.size() || attrs[eq] != '=') {
+                pos += name.size();
+                continue;
+            }
             std::size_t qStart = eq + 1;
             while (qStart < attrs.size() && attrs[qStart] != '"' && attrs[qStart] != '\'') ++qStart;
             if (qStart >= attrs.size()) break;
@@ -1305,41 +1336,41 @@ std::vector<GeniusMatch> parseGeniusLyricSearch(std::string_view body) {
         if (!section.is_object() || hits == section.end() || !hits->is_array()) continue;
         for (const auto& h : *hits) {
             if (!h.is_object()) continue;
-            const std::string hitType = h.value("type", std::string());
+            const std::string hitType = jsonStr(h, "type");
             if (!hitType.empty() && hitType != "song" && hitType != "lyric") continue;
             const auto resIt = h.find("result");
             if (resIt == h.end() || !resIt->is_object()) continue;
             const json& r = *resIt;
-            if (r.value("instrumental", false)) continue;
+            if (jsonFlag(r, "instrumental")) continue;
             GeniusMatch m;
-            m.title = r.value("title", std::string());
+            m.title = jsonStr(r, "title");
             if (const auto pa = r.find("primary_artist"); pa != r.end() && pa->is_object())
-                m.mainArtist = pa->value("name", std::string());
-            m.artist = r.value("primary_artist_names", std::string());
-            if (m.artist.empty()) m.artist = r.value("artist_names", std::string());
+                m.mainArtist = jsonStr(*pa, "name");
+            m.artist = jsonStr(r, "primary_artist_names");
+            if (m.artist.empty()) m.artist = jsonStr(r, "artist_names");
             if (m.mainArtist.empty()) m.mainArtist = m.artist;
             if (m.title.empty() || m.mainArtist.empty() || m.mainArtist.starts_with("Genius ") ||
                 m.mainArtist == "Genius") {
                 continue;
             }
-            m.imageUrl = r.value("song_art_image_thumbnail_url", std::string());
+            m.imageUrl = jsonStr(r, "song_art_image_thumbnail_url");
             if (m.imageUrl.find("default_cover") != std::string::npos) m.imageUrl.clear();
-            m.exactWords = h.value("nb_exact_words", 0);
-            m.typos = h.value("nb_typos", 0);
+            m.exactWords = static_cast<int>(jsonInt(h, "nb_exact_words"));
+            m.typos = static_cast<int>(jsonInt(h, "nb_typos"));
             if (const auto st = r.find("stats"); st != r.end() && st->is_object())
-                m.popularity = st->value("pageviews", static_cast<int64_t>(0));
+                m.popularity = jsonInt(*st, "pageviews");
             if (const auto hl = h.find("highlights"); hl != h.end() && hl->is_array()) {
                 for (const auto& x : *hl) {
-                    if (!x.is_object() || x.value("property", std::string()) != "lyrics") continue;
+                    if (!x.is_object() || jsonStr(x, "property") != "lyrics") continue;
                     std::vector<std::pair<uint32_t, uint32_t>> ranges;
                     if (const auto rgs = x.find("ranges"); rgs != x.end() && rgs->is_array()) {
                         for (const auto& y : *rgs) {
-                            const int64_t a = y.value("start", static_cast<int64_t>(-1));
-                            const int64_t b = y.value("end", static_cast<int64_t>(-1));
+                            const int64_t a = jsonInt(y, "start", -1);
+                            const int64_t b = jsonInt(y, "end", -1);
                             if (a >= 0 && b > a) ranges.push_back({static_cast<uint32_t>(a), static_cast<uint32_t>(b)});
                         }
                     }
-                    auto [text, marks] = bestLyricsSnippet(ot::core::toWide(x.value("value", std::string())), ranges);
+                    auto [text, marks] = bestLyricsSnippet(ot::core::toWide(jsonStr(x, "value")), ranges);
                     m.snippet = ot::core::toUtf8(text);
                     m.highlights = std::move(marks);
                     break;
@@ -1376,15 +1407,15 @@ std::vector<LyricsHit> parseLrclibSearch(std::string_view body) {
     for (const auto& item : arr) {
         if (!item.is_object()) continue;
         LyricsHit h;
-        h.id = item.value("id", static_cast<int64_t>(0));
-        h.title = item.value("trackName", std::string());
-        h.artist = item.value("artistName", std::string());
-        h.album = item.value("albumName", std::string());
-        h.durationSec = static_cast<int>(std::llround(item.value("duration", 0.0)));
-        h.instrumental = item.value("instrumental", false);
+        h.id = jsonInt(item, "id");
+        h.title = jsonStr(item, "trackName");
+        h.artist = jsonStr(item, "artistName");
+        h.album = jsonStr(item, "albumName");
+        h.durationSec = static_cast<int>(std::llround(jsonNum(item, "duration")));
+        h.instrumental = jsonFlag(item, "instrumental");
         h.source = kSourceLrclib;
-        const std::string synced = item.value("syncedLyrics", std::string());
-        const std::string plain = item.value("plainLyrics", std::string());
+        const std::string synced = jsonStr(item, "syncedLyrics");
+        const std::string plain = jsonStr(item, "plainLyrics");
         if (h.instrumental) {
             h.lyrics.instrumental = true;
             h.lyrics.source = kSourceLrclib;
@@ -1476,16 +1507,20 @@ ProviderReply fetchBetterLyrics(const LyricsQuery& q, const HttpGetFn& transport
     std::string qs = "s=" + ot::core::urlEncode(q.title) + "&a=" + ot::core::urlEncode(q.artist);
     if (!q.album.empty()) qs += "&al=" + ot::core::urlEncode(q.album);
     if (q.durationSec > 0) qs += "&d=" + std::to_string(q.durationSec);
+    bool hadTransientFailure = false;
     for (const char* host : {"https://api.betterlyrics.org", "https://lyrics-api.boidu.dev"}) {
         const auto resp = performGet(std::string(host) + "/getLyrics?" + qs, {{"Accept", "application/json"}}, transport);
         if (resp.status == 404 || resp.status == 401) continue;
-        if (!resp.ok()) continue;
+        if (!resp.ok()) {
+            hadTransientFailure = true;
+            continue;
+        }
         const json j = json::parse(resp.body, nullptr, false);
-        const std::string ttml = j.is_object() ? j.value("ttml", std::string()) : std::string();
+        const std::string ttml = jsonStr(j, "ttml");
         if (ttml.empty()) return {ProviderStatus::NotFound, {}};
         if (auto l = parseTtml(ttml, kSourceBetterLyrics)) return {ProviderStatus::Found, std::move(*l)};
     }
-    return {ProviderStatus::NotFound, {}};
+    return {hadTransientFailure ? ProviderStatus::Failed : ProviderStatus::NotFound, {}};
 }
 
 ProviderReply fetchApplePaxsenix(const LyricsQuery& q, const HttpGetFn& transport) {
@@ -1501,12 +1536,12 @@ ProviderReply fetchApplePaxsenix(const LyricsQuery& q, const HttpGetFn& transpor
     int64_t bestTrackId = 0;
     int bestScore = -1;
     for (const auto& r : *results) {
-        const int score = scoreCandidateMatch(q, r.value("trackName", std::string()),
-                                              r.value("artistName", std::string()),
-                                              r.value("trackTimeMillis", static_cast<int64_t>(0)));
+        const int score = scoreCandidateMatch(q, jsonStr(r, "trackName"),
+                                              jsonStr(r, "artistName"),
+                                              jsonInt(r, "trackTimeMillis"));
         if (score > bestScore) {
             bestScore = score;
-            bestTrackId = r.value("trackId", static_cast<int64_t>(0));
+            bestTrackId = jsonInt(r, "trackId");
         }
     }
     if (bestTrackId <= 0) return {ProviderStatus::NotFound, {}};
@@ -1515,7 +1550,7 @@ ProviderReply fetchApplePaxsenix(const LyricsQuery& q, const HttpGetFn& transpor
     if (pResp.status == 404) return {ProviderStatus::NotFound, {}};
     if (!pResp.ok()) return {ProviderStatus::Failed, {}};
     const json pj = json::parse(pResp.body, nullptr, false);
-    const std::string ttml = pj.is_object() ? pj.value("ttmlContent", std::string()) : std::string();
+    const std::string ttml = jsonStr(pj, "ttmlContent");
     if (ttml.empty()) return {ProviderStatus::NotFound, {}};
     if (auto l = parseTtml(ttml, kSourceApple)) return {ProviderStatus::Found, std::move(*l)};
     return {ProviderStatus::NotFound, {}};
@@ -1532,16 +1567,20 @@ ProviderReply fetchKugouProvider(const LyricsQuery& q, const HttpGetFn& transpor
     const auto cands = j.find("candidates");
     if (!j.is_object() || cands == j.end() || !cands->is_array() || cands->empty())
         return {ProviderStatus::NotFound, {}};
+    bool hadTransientFailure = false;
     for (const auto& c : *cands) {
-        const std::string id = c.value("id", std::string());
-        const std::string key = c.value("accesskey", std::string());
+        const std::string id = jsonStr(c, "id");
+        const std::string key = jsonStr(c, "accesskey");
         if (id.empty() || key.empty()) continue;
         const auto dl = performGet("https://lyrics.kugou.com/download?ver=1&client=pc&id=" + ot::core::urlEncode(id) +
                                        "&accesskey=" + ot::core::urlEncode(key) + "&fmt=krc&charset=utf8",
                                    {{"Accept", "application/json"}}, transport);
-        if (!dl.ok()) continue;
+        if (!dl.ok()) {
+            if (dl.status != 404) hadTransientFailure = true;
+            continue;
+        }
         const json dj = json::parse(dl.body, nullptr, false);
-        const std::string contentB64 = dj.is_object() ? dj.value("content", std::string()) : std::string();
+        const std::string contentB64 = jsonStr(dj, "content");
         if (const auto rawKrc = decryptKrc(base64DecodeBytes(contentB64))) {
             if (auto l = parseKrc(*rawKrc)) {
                 dropCreditAndBannerLines(*l, q.title, q.artist);
@@ -1549,7 +1588,7 @@ ProviderReply fetchKugouProvider(const LyricsQuery& q, const HttpGetFn& transpor
             }
         }
     }
-    return {ProviderStatus::NotFound, {}};
+    return {hadTransientFailure ? ProviderStatus::Failed : ProviderStatus::NotFound, {}};
 }
 
 ProviderReply fetchNeteaseProvider(const LyricsQuery& q, const HttpGetFn& transport) {
@@ -1560,32 +1599,39 @@ ProviderReply fetchNeteaseProvider(const LyricsQuery& q, const HttpGetFn& transp
         {{"Referer", "https://music.163.com/"}}, transport);
     if (!sResp.ok()) return {ProviderStatus::Failed, {}};
     const json sj = json::parse(sResp.body, nullptr, false);
-    const auto songs = sj.contains("result") && sj["result"].is_object() ? sj["result"].find("songs") : sj.end();
-    if (songs == sj.end() || !songs->is_array()) return {ProviderStatus::NotFound, {}};
+    if (!sj.is_object()) return {ProviderStatus::NotFound, {}};
+    const auto resIt = sj.find("result");
+    if (resIt == sj.end() || !resIt->is_object()) return {ProviderStatus::NotFound, {}};
+    const auto songs = resIt->find("songs");
+    if (songs == resIt->end() || !songs->is_array()) return {ProviderStatus::NotFound, {}};
+    bool hadTransientFailure = false;
     for (const auto& s : *songs) {
-        const int64_t id = s.value("id", static_cast<int64_t>(0));
+        const int64_t id = jsonInt(s, "id");
         if (id <= 0) continue;
         const auto lResp = performGet(
             "https://music.163.com/api/song/lyric/v1?id=" + std::to_string(id) + "&cp=false&yv=1&lv=1&tv=0",
             {{"Referer", "https://music.163.com/"}}, transport);
-        if (!lResp.ok()) continue;
+        if (!lResp.ok()) {
+            if (lResp.status != 404) hadTransientFailure = true;
+            continue;
+        }
         const json lj = json::parse(lResp.body, nullptr, false);
         if (lj.contains("yrc") && lj["yrc"].is_object()) {
-            const std::string yrc = lj["yrc"].value("lyric", std::string());
+            const std::string yrc = jsonStr(lj["yrc"], "lyric");
             if (auto l = parseYrc(yrc)) {
                 dropCreditAndBannerLines(*l, q.title, q.artist);
                 return {ProviderStatus::Found, std::move(*l)};
             }
         }
         if (lj.contains("lrc") && lj["lrc"].is_object()) {
-            const std::string lrc = lj["lrc"].value("lyric", std::string());
+            const std::string lrc = jsonStr(lj["lrc"], "lyric");
             if (auto l = parseRichLrc(lrc, kSourceNetease)) {
                 dropCreditAndBannerLines(*l, q.title, q.artist);
                 return {ProviderStatus::Found, std::move(*l)};
             }
         }
     }
-    return {ProviderStatus::NotFound, {}};
+    return {hadTransientFailure ? ProviderStatus::Failed : ProviderStatus::NotFound, {}};
 }
 
 } // namespace

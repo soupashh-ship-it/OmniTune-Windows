@@ -23,8 +23,8 @@ namespace ot::app {
 
 class RemoteController {
 public:
-    static constexpr UINT kCmdMessage = WM_APP + 0x251;
-    static constexpr UINT kSyncUiMessage = WM_APP + 0x252;
+    static constexpr UINT kCmdMessage = WM_APP + 0x291;
+    static constexpr UINT kSyncUiMessage = WM_APP + 0x292;
 
     using CommandExecutor = std::function<bool(const nlohmann::json& body,
                                                const std::vector<ot::catalog::Track>* listTracks,
@@ -51,7 +51,7 @@ public:
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> _impl;
+    std::shared_ptr<Impl> _impl;
 };
 
 } // namespace ot::app

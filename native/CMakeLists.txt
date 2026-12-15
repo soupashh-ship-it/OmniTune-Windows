@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(OmniTune VERSION 0.2.1 LANGUAGES CXX C)
+project(OmniTune VERSION 0.3.0 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,11 +15,14 @@ enable_language(RC)
 include(cmake/Assets.cmake)
 include(cmake/WebView2.cmake)
 
+configure_file(cmake/Version.h.in "${CMAKE_BINARY_DIR}/generated/core/Version.h" @ONLY)
+
 # ---- Common compile settings (mirrors ShadeTube 0.14.5) ---------------------------------------
 add_library(ot_options INTERFACE)
 target_include_directories(ot_options INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/external)          # nlohmann/json
+    ${CMAKE_CURRENT_SOURCE_DIR}/external          # nlohmann/json
+    ${CMAKE_BINARY_DIR}/generated)
 target_compile_options(ot_options INTERFACE /W4 /utf-8 /permissive- /Zc:__cplusplus /bigobj /MP
     /wd4100   # unreferenced parameter (virtual overrides)
     /wd4324)  # structure padded due to alignment specifier
@@ -36,6 +39,7 @@ set(YTE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(YTE_BUILD_TESTS ON CACHE BOOL "" FORCE)
 set(YTE_HTTP_BACKEND "WINHTTP" CACHE STRING "" FORCE)
 add_subdirectory(external/YoutubeExplode)
+add_subdirectory(external/quickjs-ng EXCLUDE_FROM_ALL)
 add_subdirectory(external/qrcodegen EXCLUDE_FROM_ALL)   # phone-remote pairing QR codes
 # Xiph decoders (BSD-3-Clause), decoder parts only: YouTube's Opus-in-WebM, local Ogg files and Ogg radio.
 add_subdirectory(external/libogg EXCLUDE_FROM_ALL)

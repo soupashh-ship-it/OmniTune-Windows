@@ -12,17 +12,17 @@
   },
   "color": {
     "bg": {
-      "base": "#ECEFF4",
-      "raised": "#F5F7FA",
-      "overlay": "#FFFFFF",
-      "sunken": "#E2E6ED",
+      "base": "#E8ECF3",
+      "raised": "#F3F6FA",
+      "overlay": "#FAFBFD",
+      "sunken": "#DDE2EC",
       "elevated": "#FFFFFF"
     },
     "fg": {
-      "primary": "#232831",
-      "secondary": "#4C566A",
-      "tertiary": "#737D90",
-      "disabled": "#AEB5C2",
+      "primary": "#1D232E",
+      "secondary": "#444E61",
+      "tertiary": "#5D687D",
+      "disabled": "#8E98AB",
       "inverse": "#ECEFF4"
     },
     "hairline": {

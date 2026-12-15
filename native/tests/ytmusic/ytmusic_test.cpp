@@ -8,10 +8,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -387,6 +389,134 @@ void testMockedClientSearchBrowseCacheAndRateLimit() {
     fs::remove_all(cacheDir, ec);
 }
 
+void testSearchBoundedTimeoutPartialFailAndCancel() {
+    clearCache();
+    clearDiskCache();
+    resetStatsForTests();
+
+    const std::string fSearchAll = loadText(fs::path(YTM_FIXTURE_DIR) / "search_all.json");
+    const std::string fSearchSongs = loadText(fs::path(YTM_FIXTURE_DIR) / "search_songs.json");
+
+    // 1. All-failed: every category throws -> search() throws genuine failure promptly and does not cache.
+    {
+        setTransport([](const YoutubeExplode::Music::MusicRequest&, const CT&) -> std::string {
+            throw YoutubeExplode::Exceptions::HttpRequestException("HTTP 400 offline", 400);
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        int caughtStatus = 0;
+        try {
+            (void)search("all fail query", 10, {}, std::chrono::milliseconds(1500));
+        } catch (const ApiError& err) {
+            caughtStatus = err.status;
+        }
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        EXPECT_EQ(caughtStatus, 400);
+        EXPECT(elapsedMs < 1000);
+        EXPECT_EQ(stats().cacheHits, 0);
+    }
+
+    // 2. Partial-completion: Songs succeeds while others fail -> completed category renders, incomplete not cached.
+    {
+        setTransport([&](const YoutubeExplode::Music::MusicRequest& req, const CT&) -> std::string {
+            const Json body = Json::parse(req.body, nullptr, false);
+            if (body.value("params", "") == "EgWKAQIIAWoMEA4QChADEAQQCRAF") return fSearchSongs;
+            throw YoutubeExplode::Exceptions::HttpRequestException("category unavailable", 503);
+        });
+        const SearchResults partialRes = search("partial fail query", 10, {}, std::chrono::milliseconds(1500));
+        EXPECT(!partialRes.tracks.empty());
+        const int reqsBeforeRetry = stats().requests;
+        (void)search("partial fail query", 10, {}, std::chrono::milliseconds(1500));
+        EXPECT(stats().requests > reqsBeforeRetry);
+    }
+
+    // 3. Timeout with partial success: Songs fast, remaining categories hung -> partial callback fires before timeout.
+    {
+        std::atomic<bool> sawCancelled{false};
+        std::atomic<int> partialCount{0};
+        setTransport([&](const YoutubeExplode::Music::MusicRequest& req, const CT& ct) -> std::string {
+            const Json body = Json::parse(req.body, nullptr, false);
+            if (body.value("params", "") == "EgWKAQIIAWoMEA4QChADEAQQCRAF") return fSearchSongs;
+            for (int step = 0; step < 30; ++step) {
+                if (ct.isCancellationRequested()) {
+                    sawCancelled.store(true);
+                    ct.throwIfCancellationRequested();
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            return fSearchAll;
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        const SearchResults boundedRes = search(
+            "partial hang query", 10, {}, std::chrono::milliseconds(120),
+            [&](const SearchResults& snap) {
+                if (!snap.tracks.empty()) ++partialCount;
+            });
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        EXPECT(!boundedRes.tracks.empty());
+        EXPECT(partialCount.load() >= 1);
+        EXPECT(elapsedMs < 500);
+        for (int wait = 0; wait < 20 && !sawCancelled.load(); ++wait)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        EXPECT(sawCancelled.load());
+    }
+
+    // 4. All categories hung -> bounded deadline throws ApiError(408) without blocking.
+    {
+        setTransport([](const YoutubeExplode::Music::MusicRequest&, const CT& ct) -> std::string {
+            for (int step = 0; step < 30; ++step) {
+                ct.throwIfCancellationRequested();
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            return "{}";
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        int caughtStatus = 0;
+        try {
+            (void)search("all hang query", 10, {}, std::chrono::milliseconds(90));
+        } catch (const ApiError& err) {
+            caughtStatus = err.status;
+        }
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        EXPECT_EQ(caughtStatus, 408);
+        EXPECT(elapsedMs < 500);
+    }
+
+    // 5. External cancellation mid-flight -> throws OperationCanceledException promptly (query-change simulation).
+    {
+        YoutubeExplode::CancellationTokenSource cts;
+        setTransport([](const YoutubeExplode::Music::MusicRequest&, const CT& ct) -> std::string {
+            for (int step = 0; step < 30; ++step) {
+                ct.throwIfCancellationRequested();
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            return "{}";
+        });
+        std::thread canceller([&cts] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(70));
+            cts.cancel();
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        bool caughtCancel = false;
+        try {
+            (void)search("query change cancel", 10, cts.token(), std::chrono::milliseconds(2000));
+        } catch (const YoutubeExplode::Exceptions::OperationCanceledException&) {
+            caughtCancel = true;
+        }
+        canceller.join();
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        EXPECT(caughtCancel);
+        EXPECT(elapsedMs < 500);
+    }
+
+    clearCache();
+    clearDiskCache();
+    setTransport({});
+}
+
 } // namespace
 
 int main() {
@@ -394,5 +524,6 @@ int main() {
     testSearchFixtures();
     testPagesAndShelvesFixtures();
     testMockedClientSearchBrowseCacheAndRateLimit();
+    testSearchBoundedTimeoutPartialFailAndCancel();
     return ottest::report("ytmusic_test");
 }

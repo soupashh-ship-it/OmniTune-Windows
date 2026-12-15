@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -399,20 +400,40 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
         int64_t start = 0;
         int64_t end = total - 1;
         bool partial = false;
+        auto parseNonNegInt64 = [](std::string_view sv, int64_t& out) {
+            if (sv.empty()) return false;
+            int64_t v = 0;
+            const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+            if (ec != std::errc{} || ptr != sv.data() + sv.size() || v < 0) return false;
+            out = v;
+            return true;
+        };
         if (rangeHdr.rfind("bytes=", 0) == 0) {
             const std::string spec = rangeHdr.substr(6);
             const std::size_t dash = spec.find('-');
             if (dash != std::string::npos) {
                 const std::string a = spec.substr(0, dash);
                 const std::string b = spec.substr(dash + 1);
+                int64_t parsedA = 0;
+                int64_t parsedB = 0;
                 if (a.empty() && !b.empty()) {
-                    const int64_t suffix = std::stoll(b);
-                    start = (std::max<int64_t>)(0, total - suffix);
-                    partial = true;
+                    if (parseNonNegInt64(b, parsedB) && parsedB > 0) {
+                        start = (std::max<int64_t>)(0, total - parsedB);
+                        partial = true;
+                    } else {
+                        start = -1;
+                    }
                 } else if (!a.empty()) {
-                    start = std::stoll(a);
-                    if (!b.empty()) end = (std::min)(total - 1, std::stoll(b));
-                    partial = true;
+                    if (parseNonNegInt64(a, parsedA)) {
+                        start = parsedA;
+                        if (!b.empty()) {
+                            if (parseNonNegInt64(b, parsedB)) end = (std::min)(total - 1, parsedB);
+                            else end = -1;
+                        }
+                        partial = true;
+                    } else {
+                        start = -1;
+                    }
                 }
             }
         }

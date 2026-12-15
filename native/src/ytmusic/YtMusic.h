@@ -11,6 +11,7 @@
 #include <YoutubeExplode/Music/MusicClient.hpp>
 #include <YoutubeExplode/YoutubeClient.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -35,7 +36,10 @@ void setDiskCacheDir(const std::filesystem::path& dir);
 
 enum class SearchKind { Songs, Albums, Artists, Playlists };
 
-catalog::SearchResults search(const std::string& query, int limit = 20, const CT& ct = {});
+using SearchProgressCallback = std::function<void(const catalog::SearchResults&)>;
+catalog::SearchResults search(const std::string& query, int limit = 20, const CT& ct = {},
+                              std::chrono::milliseconds timeout = std::chrono::milliseconds(5500),
+                              SearchProgressCallback onPartial = {});
 catalog::SearchResults searchQuick(const std::string& query, int limit = 6, const CT& ct = {});
 
 struct SearchBatch {

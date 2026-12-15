@@ -236,6 +236,23 @@ struct SharedServices {
     std::mutex podcastMutex;
     std::vector<ot::podcasts::PodcastShow> discoverShows;
     std::unordered_map<std::string, ot::podcasts::PodcastShow> fetchedShows;
+
+    std::mutex jamActionMu;
+    std::mutex podcastProgressMu;
+    std::mutex bgMu;
+    std::vector<std::thread> bgWorkers;
+
+    ~SharedServices() {
+        shuttingDown.store(true, std::memory_order_release);
+        std::vector<std::thread> workers;
+        {
+            std::lock_guard<std::mutex> lock(bgMu);
+            workers.swap(bgWorkers);
+        }
+        for (auto& t : workers) {
+            if (t.joinable()) t.join();
+        }
+    }
 };
 
 struct CastMsgPayload {
@@ -248,7 +265,7 @@ struct CastMsgPayload {
 };
 
 struct SocialMsgPayload {
-    enum class Kind { JamChanged, JamRemoteState, JamGuestAdd, JamGuestTransport, BlendChanged, Toast } kind =
+    enum class Kind { JamChanged, JamRemoteState, JamGuestAdd, JamGuestTransport, BlendChanged, Toast, JamCopyLink } kind =
         Kind::JamChanged;
     bool hasCurrentTrack = false;
     ot::catalog::Track track;
@@ -271,9 +288,12 @@ struct PodcastMsgPayload {
         FeedDone,
         DownloadDone,
         ChaptersDone,
+        OpmlDone,
     } kind = Kind::SearchDone;
     std::vector<ot::podcasts::PodcastShow> shows;
     std::optional<ot::podcasts::PodcastShow> show;
+    bool subscribeAfterFetch = false;
+    int opmlAddedCount = -1;
     std::string targetId;
     fs::path localFile;
     int64_t playStartMs = 0;
@@ -663,8 +683,16 @@ void SocialPodcastController::onLocalTrackStarted(const ot::ui::ShellState& stat
             if (upcoming.size() >= 25) break;
             upcoming.push_back(queueItemToCatalogTrack(qi));
         }
-        _impl->svc->jam.broadcastHostState(state.playbackActive ? &cur : nullptr, upcoming, state.playbackPositionMs,
-                                           state.playbackPlaying, false);
+        const bool hasCur = state.playbackActive;
+        const int64_t posMs = state.playbackPositionMs;
+        const bool playing = state.playbackPlaying;
+        auto shared = _impl->svc;
+        std::thread([shared, hasCur, cur, upcoming = std::move(upcoming), posMs, playing] {
+            std::lock_guard<std::mutex> lock(shared->jamActionMu);
+            if (!shared->shuttingDown.load(std::memory_order_acquire)) {
+                shared->jam.broadcastHostState(hasCur ? &cur : nullptr, upcoming, posMs, playing, false);
+            }
+        }).detach();
         _impl->lastJamBroadcastMs = ot::core::nowUnixMs();
         _impl->lastJamPlaying = state.playbackPlaying;
         _impl->lastJamTrackId = state.currentTrackId;
@@ -748,6 +776,10 @@ bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM, LPARAM l
             _impl->syncBlendUi(state);
         } else if (p->kind == SocialMsgPayload::Kind::Toast && !p->text.empty()) {
             ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::toWide(p->text), ot::core::nowUnixMs());
+        } else if (p->kind == SocialMsgPayload::Kind::JamCopyLink && !p->text.empty()) {
+            copyTextToClipboard(_impl->hwnd, ot::core::toWide(p->text));
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"New Jam invite copied.", ot::core::nowUnixMs());
+            _impl->syncJamUi(state);
         }
         return true;
     }
@@ -778,11 +810,19 @@ bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM, LPARAM l
                     std::lock_guard<std::mutex> lock(_impl->svc->podcastMutex);
                     _impl->svc->fetchedShows[p->show->feedUrl] = *p->show;
                 }
+                if (p->subscribeAfterFetch) _impl->svc->podcasts.subscribe(*p->show);
                 state.selectedPodcastFeedUrl = p->show->feedUrl;
                 state.podcastStatus = ot::core::toWide(p->show->name);
             } else if (!p->error.empty()) {
                 state.podcastStatus = ot::core::toWide(p->error);
             }
+            _impl->syncPodcastsUi(state);
+        } else if (p->kind == PodcastMsgPayload::Kind::OpmlDone) {
+            ot::ui::pushToast(state, p->opmlAddedCount >= 0 ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
+                              p->opmlAddedCount >= 0
+                                  ? (L"Imported " + std::to_wstring(p->opmlAddedCount) + L" podcast(s) from OPML.")
+                                  : ot::core::toWide(p->error),
+                              ot::core::nowUnixMs());
             _impl->syncPodcastsUi(state);
         } else if (p->kind == PodcastMsgPayload::Kind::DownloadDone) {
             if (!p->localFile.empty()) {
@@ -971,8 +1011,17 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
     }
     if (state.requestJamLeave) {
         state.requestJamLeave = false;
-        _impl->svc->jam.leaveSession(true);
-        _impl->syncJamUi(state);
+        auto shared = _impl->svc;
+        HWND target = _impl->hwnd;
+        std::thread([shared, target] {
+            std::lock_guard<std::mutex> lock(shared->jamActionMu);
+            if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+            shared->jam.leaveSession(true);
+            if (shared->shuttingDown.load(std::memory_order_acquire) || !target) return;
+            auto msg = std::make_unique<SocialMsgPayload>();
+            msg->kind = SocialMsgPayload::Kind::JamChanged;
+            if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+        }).detach();
         handled = true;
     }
     if (state.requestJamCopyInvite) {
@@ -991,26 +1040,57 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
             if (upcoming.size() >= 25) break;
             upcoming.push_back(queueItemToCatalogTrack(qi));
         }
-        const std::string link = _impl->svc->jam.rotateInvite(
-            state.playbackActive ? &cur : nullptr, upcoming, state.playbackPositionMs, state.playbackPlaying);
-        if (!link.empty()) {
-            copyTextToClipboard(_impl->hwnd, ot::core::toWide(link));
-            ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"New Jam invite copied.", ot::core::nowUnixMs());
-        }
-        _impl->syncJamUi(state);
+        const bool hasCur = state.playbackActive;
+        const int64_t posMs = state.playbackPositionMs;
+        const bool playing = state.playbackPlaying;
+        auto shared = _impl->svc;
+        HWND target = _impl->hwnd;
+        std::thread([shared, target, hasCur, cur, upcoming = std::move(upcoming), posMs, playing] {
+            std::lock_guard<std::mutex> lock(shared->jamActionMu);
+            if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+            const std::string link = shared->jam.rotateInvite(hasCur ? &cur : nullptr, upcoming, posMs, playing);
+            if (shared->shuttingDown.load(std::memory_order_acquire) || !target) return;
+            auto msg = std::make_unique<SocialMsgPayload>();
+            if (!link.empty()) {
+                msg->kind = SocialMsgPayload::Kind::JamCopyLink;
+                msg->text = link;
+            } else {
+                msg->kind = SocialMsgPayload::Kind::JamChanged;
+            }
+            if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+        }).detach();
         handled = true;
     }
     if (state.requestJamToggleGuestsControl) {
         state.requestJamToggleGuestsControl = false;
-        _impl->svc->jam.setGuestsControl(!state.jamGuestsCanControl);
-        _impl->syncJamUi(state);
+        const bool allow = !state.jamGuestsCanControl;
+        auto shared = _impl->svc;
+        HWND target = _impl->hwnd;
+        std::thread([shared, target, allow] {
+            std::lock_guard<std::mutex> lock(shared->jamActionMu);
+            if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+            shared->jam.setGuestsControl(allow);
+            if (shared->shuttingDown.load(std::memory_order_acquire) || !target) return;
+            auto msg = std::make_unique<SocialMsgPayload>();
+            msg->kind = SocialMsgPayload::Kind::JamChanged;
+            if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+        }).detach();
         handled = true;
     }
     if (!state.requestJamKickMemberId.empty()) {
         const std::string mid = std::move(state.requestJamKickMemberId);
         state.requestJamKickMemberId.clear();
-        _impl->svc->jam.removeMember(mid);
-        _impl->syncJamUi(state);
+        auto shared = _impl->svc;
+        HWND target = _impl->hwnd;
+        std::thread([shared, target, mid] {
+            std::lock_guard<std::mutex> lock(shared->jamActionMu);
+            if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+            shared->jam.removeMember(mid);
+            if (shared->shuttingDown.load(std::memory_order_acquire) || !target) return;
+            auto msg = std::make_unique<SocialMsgPayload>();
+            msg->kind = SocialMsgPayload::Kind::JamChanged;
+            if (::PostMessageW(target, kSocialMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+        }).detach();
         handled = true;
     }
 
@@ -1195,8 +1275,25 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
                     }
                 }
             }
-            if (!toSub) toSub = _impl->svc->podcasts.fetchFeed(feed, false);
-            if (toSub) _impl->svc->podcasts.subscribe(*toSub);
+            if (toSub) {
+                _impl->svc->podcasts.subscribe(*toSub);
+            } else {
+                state.podcastLoading = true;
+                auto shared = _impl->svc;
+                HWND target = _impl->hwnd;
+                std::thread([shared, target, feed] {
+                    if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+                    auto msg = std::make_unique<PodcastMsgPayload>();
+                    msg->kind = PodcastMsgPayload::Kind::FeedDone;
+                    msg->subscribeAfterFetch = true;
+                    msg->show = shared->podcasts.fetchFeed(feed, false);
+                    if (!msg->show) msg->error = "Failed to load feed for subscription.";
+                    if (!shared->shuttingDown.load(std::memory_order_acquire) && target &&
+                        ::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) {
+                        msg.release();
+                    }
+                }).detach();
+            }
         }
         _impl->syncPodcastsUi(state);
         handled = true;
@@ -1301,13 +1398,19 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
         state.requestPodcastImportOpml = false;
         fs::path opml;
         if (chooseOpmlOpenFile(_impl->hwnd, opml)) {
-            std::string err;
-            const int added = _impl->svc->podcasts.importOpml(opml, &err);
-            _impl->syncPodcastsUi(state);
-            ot::ui::pushToast(state, added >= 0 ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
-                              added >= 0 ? (L"Imported " + std::to_wstring(added) + L" podcast(s) from OPML.")
-                                         : ot::core::toWide(err),
-                              ot::core::nowUnixMs());
+            state.podcastLoading = true;
+            auto shared = _impl->svc;
+            HWND target = _impl->hwnd;
+            std::thread([shared, target, opml = std::move(opml)] {
+                if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+                auto msg = std::make_unique<PodcastMsgPayload>();
+                msg->kind = PodcastMsgPayload::Kind::OpmlDone;
+                msg->opmlAddedCount = shared->podcasts.importOpml(opml, &msg->error);
+                if (!shared->shuttingDown.load(std::memory_order_acquire) && target &&
+                    ::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) {
+                    msg.release();
+                }
+            }).detach();
         }
         handled = true;
     }
@@ -1346,25 +1449,45 @@ void SocialPodcastController::syncPeriodic(ot::ui::ShellState& state, int64_t no
                 if (upcoming.size() >= 25) break;
                 upcoming.push_back(queueItemToCatalogTrack(qi));
             }
-            _impl->svc->jam.broadcastHostState(state.playbackActive ? &cur : nullptr, upcoming,
-                                               state.playbackPositionMs, state.playbackPlaying, false);
+            const bool hasCur = state.playbackActive;
+            const int64_t posMs = state.playbackPositionMs;
+            const bool playing = state.playbackPlaying;
+            auto shared = _impl->svc;
+            std::thread([shared, hasCur, cur, upcoming = std::move(upcoming), posMs, playing] {
+                std::unique_lock<std::mutex> lock(shared->jamActionMu, std::try_to_lock);
+                if (!lock.owns_lock() || shared->shuttingDown.load(std::memory_order_acquire)) return;
+                shared->jam.broadcastHostState(hasCur ? &cur : nullptr, upcoming, posMs, playing, false);
+            }).detach();
         }
     }
 
     if (state.playbackActive && state.playbackPlaying && !_impl->activePodcastEpisodeId.empty() &&
         activeTrackId == ("pod:" + _impl->activePodcastEpisodeId)) {
-        if (nowMs - _impl->lastPodcastProgressSentMs >= 2000) {
+        if (nowMs - _impl->lastPodcastProgressSentMs >= 10'000) {
             _impl->lastPodcastProgressSentMs = nowMs;
-            _impl->svc->podcasts.updateProgress(_impl->activePodcastEpisodeId, state.playbackPositionMs,
-                                                state.playbackDurationMs);
+            const std::string epId = _impl->activePodcastEpisodeId;
+            const int64_t posMs = state.playbackPositionMs;
+            const int64_t durMs = state.playbackDurationMs;
+            auto shared = _impl->svc;
+            std::thread([shared, epId, posMs, durMs] {
+                std::unique_lock<std::mutex> lock(shared->podcastProgressMu, std::try_to_lock);
+                if (!lock.owns_lock() || shared->shuttingDown.load(std::memory_order_acquire)) return;
+                shared->podcasts.updateProgress(epId, posMs, durMs);
+            }).detach();
         }
         if (state.podcastTrimSilence && _impl->lastSilenceWallMs > 0) {
             const int64_t dtWall = nowMs - _impl->lastSilenceWallMs;
             const int64_t dtPos = state.playbackPositionMs - _impl->lastSilencePosMs;
             if (dtWall > 200 && dtPos > dtWall + 30 && dtPos < dtWall * 3 + 500) {
                 const int64_t saved = dtPos - dtWall;
-                _impl->svc->podcasts.addSavedTimeMs(_impl->activePodcastFeedUrl, saved);
-                state.podcastSavedTimeMs = _impl->svc->podcasts.totalSavedTimeMs();
+                const std::string feedUrl = _impl->activePodcastFeedUrl;
+                auto shared = _impl->svc;
+                state.podcastSavedTimeMs += saved;
+                std::thread([shared, feedUrl, saved] {
+                    std::unique_lock<std::mutex> lock(shared->podcastProgressMu, std::try_to_lock);
+                    if (!lock.owns_lock() || shared->shuttingDown.load(std::memory_order_acquire)) return;
+                    shared->podcasts.addSavedTimeMs(feedUrl, saved);
+                }).detach();
             }
         }
         _impl->lastSilenceWallMs = nowMs;

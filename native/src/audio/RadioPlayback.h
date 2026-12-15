@@ -25,10 +25,11 @@ public:
     RadioPlayback& operator=(const RadioPlayback&) = delete;
 
     bool start(AudioEngine& engine, std::string stationUrl, IcyDemuxer::TitleCallback onTitle = {},
-               std::string* error = nullptr);
+               std::string* error = nullptr, const std::atomic<bool>* cancel = nullptr);
     // Starts an HLS playlist using an injected fetcher (production uses guarded HttpClient; tests can stay offline).
     bool startHls(AudioEngine& engine, std::string playlistUrl, HlsSession::FetchBytes fetch,
-                  IcyDemuxer::TitleCallback onTitle = {}, std::string* error = nullptr);
+                  IcyDemuxer::TitleCallback onTitle = {}, std::string* error = nullptr,
+                  const std::atomic<bool>* cancel = nullptr);
     void stop();
     bool active() const { return _active.load(std::memory_order_relaxed); }
     std::string lastError() const;
@@ -37,7 +38,7 @@ private:
     using FeedSource = std::function<bool(const std::shared_ptr<RadioByteStream>&, std::atomic<bool>&,
                                           const IcyDemuxer::TitleCallback&, std::string&)>;
     bool startWithFeed(AudioEngine& engine, std::string stationUrl, IcyDemuxer::TitleCallback onTitle,
-                       FeedSource feed, std::string* error);
+                       FeedSource feed, std::string* error, const std::atomic<bool>* cancel);
 
     std::shared_ptr<RadioByteStream> _stream;
     AudioEngine* _engine = nullptr; // non-owning; the engine must outlive this playback owner

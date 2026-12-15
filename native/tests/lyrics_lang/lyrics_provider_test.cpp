@@ -467,6 +467,58 @@ void testKaraokeCharProgressAndReduceMotion() {
     EXPECT_EQ(reduceAfter, 11.0f);
 }
 
+void testLrclibAndGeniusNullableJsonFields() {
+    auto transport = [](std::string_view url, const std::vector<std::pair<std::string, std::string>>&) {
+        ot::core::HttpResponse resp;
+        resp.status = 200;
+        if (url.find("lrclib.net") != std::string_view::npos) {
+            resp.body = R"json([
+                {"id": 1, "trackName": "Around the World", "artistName": "Daft Punk",
+                 "albumName": null, "duration": null, "instrumental": null,
+                 "syncedLyrics": null, "plainLyrics": "Around the world, around the world"},
+                {"id": 2, "trackName": "Veridis Quo", "artistName": "Daft Punk",
+                 "albumName": "Discovery", "duration": 345.0, "instrumental": true,
+                 "syncedLyrics": null, "plainLyrics": null}
+            ])json";
+        }
+        return resp;
+    };
+    const auto hits = ot::lyrics::searchLrclib("around the world", 0, transport);
+    EXPECT(hits.has_value());
+    EXPECT_EQ(hits->size(), static_cast<size_t>(2));
+    EXPECT_EQ((*hits)[0].title, std::string("Around the World"));
+    EXPECT((*hits)[1].instrumental);
+
+    // Regression: NetEase missing "songs" inside "result" must not dereference sj.end(), and transient 500s return Failed.
+    ot::lyrics::LyricsQuery regQ;
+    regQ.title = "Test Song";
+    regQ.artist = "Test Artist";
+    regQ.durationSec = 180;
+    auto neteaseMissingSongs = [](std::string_view, const std::vector<std::pair<std::string, std::string>>&) {
+        ot::core::HttpResponse resp;
+        resp.status = 200;
+        resp.body = R"({"result":{}})";
+        return resp;
+    };
+    const auto ne = ot::lyrics::fetchOnlineProvider("netease", regQ, neteaseMissingSongs);
+    EXPECT(ne.status == ot::lyrics::ProviderStatus::NotFound);
+
+    auto transient500 = [](std::string_view, const std::vector<std::pair<std::string, std::string>>&) {
+        ot::core::HttpResponse resp;
+        resp.status = 500;
+        return resp;
+    };
+    const auto bl = ot::lyrics::fetchOnlineProvider("betterlyrics", regQ, transient500);
+    EXPECT(bl.status == ot::lyrics::ProviderStatus::Failed);
+
+    const std::string ttmlAttrPrefix = R"(<tt><body><div><p beginfoo="99s" begin="2s" end="4s">Line</p></div></body></tt>)";
+    const auto parsedTtml = ot::lyrics::parseTtml(ttmlAttrPrefix, "apple");
+    EXPECT(parsedTtml.has_value() && !parsedTtml->lines.empty());
+    if (parsedTtml && !parsedTtml->lines.empty()) {
+        EXPECT_EQ(parsedTtml->lines.front().timeMs, static_cast<int64_t>(2000));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -477,5 +529,6 @@ int main() {
     testSourceOrderGeniusAndLrclibSearch();
     testDiskCacheNegativeTtlOffsetsAndRomanization();
     testKaraokeCharProgressAndReduceMotion();
+    testLrclibAndGeniusNullableJsonFields();
     return ottest::report("lyrics_provider_test");
 }

@@ -6,16 +6,16 @@
   "color": {
     "bg": {
       "base": "#0F0D0B",
-      "raised": "#161311",
-      "overlay": "#211D19",
-      "sunken": "#0A0908",
-      "elevated": "#2A251F"
+      "raised": "#191613",
+      "overlay": "#231F1B",
+      "sunken": "#090807",
+      "elevated": "#2E2924"
     },
     "fg": {
-      "primary": "#F3EDE4",
-      "secondary": "#A69E93",
-      "tertiary": "#6B645B",
-      "disabled": "#4A453F",
+      "primary": "#F4EFE6",
+      "secondary": "#C1B7A8",
+      "tertiary": "#9D9385",
+      "disabled": "#6D655B",
       "inverse": "#0F0D0B"
     },
     "accent": {

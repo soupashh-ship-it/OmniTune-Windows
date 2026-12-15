@@ -3,6 +3,7 @@
 #include "core/Http.h"
 #include "core/Log.h"
 #include "core/Util.h"
+#include "core/Version.h"
 #include "remote/RemoteAuth.h"
 
 #include <nlohmann/json.hpp>
@@ -15,10 +16,12 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwctype>
 #include <fstream>
 #include <mutex>
 #include <unordered_set>
@@ -176,6 +179,12 @@ std::wstring sanitizeFileSegment(std::string_view name) {
     while (!w.empty() && (w.back() == L' ' || w.back() == L'.')) w.pop_back();
     while (!w.empty() && w.front() == L' ') w.erase(w.begin());
     if (w.empty()) w = L"Unknown";
+    std::wstring stem = w.substr(0, w.find(L'.'));
+    std::transform(stem.begin(), stem.end(), stem.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towupper(c)); });
+    static constexpr std::array<std::wstring_view, 22> kReservedNames{
+        L"CON", L"PRN", L"AUX", L"NUL", L"COM1", L"COM2", L"COM3", L"COM4", L"COM5", L"COM6", L"COM7",
+        L"COM8", L"COM9", L"LPT1", L"LPT2", L"LPT3", L"LPT4", L"LPT5", L"LPT6", L"LPT7", L"LPT8", L"LPT9"};
+    if (std::find(kReservedNames.begin(), kReservedNames.end(), stem) != kReservedNames.end()) w.insert(w.begin(), L'_');
     if (w.size() > 100) w.resize(100);
     return w;
 }
@@ -444,7 +453,7 @@ struct PodcastService::Impl {
     std::optional<std::string> fetchText(std::string_view url) const {
         if (httpGetFn) return httpGetFn(url);
         const auto res = ot::core::HttpClient::get().get(
-            url, {{"User-Agent", "OmniTune/0.2.1 (+https://github.com/soupashh-ship-it/OmniTune-Windows)"}});
+            url, {{"User-Agent", "OmniTune/" OT_APP_VERSION " (+https://github.com/soupashh-ship-it/OmniTune-Windows)"}});
         if (!res.ok() || res.body.empty()) return std::nullopt;
         return res.body;
     }
@@ -703,6 +712,15 @@ std::optional<PodcastShow> PodcastService::fetchFeed(std::string_view feedUrlOrA
         fs::create_directories(cachePath.parent_path(), ec);
         std::ofstream out(cachePath, std::ios::binary | std::ios::trunc);
         if (out) out.write(xml->data(), static_cast<std::streamsize>(xml->size()));
+        std::vector<std::pair<fs::file_time_type, fs::path>> entries;
+        for (const auto& entry : fs::directory_iterator(cachePath.parent_path(), ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            entries.emplace_back(entry.last_write_time(ec), entry.path());
+        }
+        if (entries.size() > 256) {
+            std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (std::size_t idx = 0; idx + 256 < entries.size(); ++idx) fs::remove(entries[idx].second, ec);
+        }
     }
 
     std::scoped_lock lock(_impl->mu);
@@ -817,7 +835,7 @@ std::optional<fs::path> PodcastService::downloadEpisode(const PodcastEpisode& ep
     std::string streamErr;
     const bool ok = ot::core::HttpClient::get().stream(
         ep.audioUrl,
-        {{"User-Agent", "OmniTune/0.2.1 (+https://github.com/soupashh-ship-it/OmniTune-Windows)"}},
+        {{"User-Agent", "OmniTune/" OT_APP_VERSION " (+https://github.com/soupashh-ship-it/OmniTune-Windows)"}},
         [&](const ot::core::HttpStreamInfo& info) {
             totalBytes = info.contentLength;
             return info.status >= 200 && info.status < 300;

@@ -903,6 +903,39 @@ void testOggSniff() {
     std::filesystem::remove_all(dir, ec);
 }
 
+void testEngineSeekThenEofRingEmpty() {
+    const auto file = fixtures() / "tone440.ogg";
+    ot::audio::AudioEngine engine;
+    std::string error;
+    EXPECT(engine.open(file, &error));
+    engine.play();
+
+    // Pull a few blocks, seek forward, then drain completely to EOF.
+    std::vector<float> block(960 * 2, 0.0f);
+    for (int i = 0; i < 10; ++i) engine.read(block.data(), 960);
+    engine.seekMs(300);
+
+    int idle = 0;
+    size_t postSeekFrames = 0;
+    for (int attempt = 0; attempt < 4000 && idle < 40; ++attempt) {
+        const size_t got = engine.read(block.data(), 960);
+        if (got == 0) {
+            ++idle;
+            ::Sleep(1);
+        } else {
+            idle = 0;
+            postSeekFrames += got;
+        }
+    }
+    const auto stats = engine.stats();
+    EXPECT(postSeekFrames > 0);
+    EXPECT(stats.seeks >= 1);
+    EXPECT(stats.eof);
+    EXPECT(stats.ringEmpty);
+    EXPECT(!stats.failed);
+    engine.close();
+}
+
 } // namespace
 
 int main() {
@@ -925,5 +958,6 @@ int main() {
     testPreviewDucking();
     testEngineSpeechTrimming();
     testOggSniff();
+    testEngineSeekThenEofRingEmpty();
     return ottest::report("engine_test");
 }
