@@ -118,6 +118,7 @@ public:
     bool onMouseDown(const MouseEvent& e) override;
     void onMouseUp(const MouseEvent& e) override;
     void prepareBackdrop(Canvas& c, Window& w) override;
+    bool paintable() const override { return !toasts_.empty(); }
 
     float bottomInset = 88 + 16;
 

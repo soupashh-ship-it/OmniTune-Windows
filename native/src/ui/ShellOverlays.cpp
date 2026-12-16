@@ -1,0 +1,1047 @@
+#include "ui/ShellOverlays.h"
+
+#include "ui/Acrylic.h"
+#include "ui/Anim.h"
+#include "ui/Canvas.h"
+#include "ui/Popups.h"
+#include "ui/ShellInternal.h"
+#include "ui/TextBox.h"
+#include "ui/Tokens.h"
+#include "core/Util.h"
+#include "lyrics/LyricsCache.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cwctype>
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace ot::ui::detail {
+
+namespace {
+
+// Focusable, activatable clickable control inside an overlay modal (proper press-capture + release cancel).
+class ModalSlot final : public Widget {
+public:
+    using PaintFn = std::function<void(ot::gfx::Renderer&, const Rect&, bool hovered, bool pressed)>;
+
+    explicit ModalSlot(std::wstring tip = {}) {
+        focusable = true;
+        if (!tip.empty()) setTooltip(std::move(tip));
+    }
+
+    std::function<void()> onClick;
+    PaintFn onPaint;
+    FocusShape shape = FocusShape::Rect;
+
+    void place(const Rect& r, bool vis = true) {
+        if (visible() != vis) setVisible(vis);
+        if (vis) setRect(r);
+    }
+
+    void paint(Canvas& c) override {
+        if (onPaint) onPaint(c.renderer(), rect(), hovered(), pressed());
+    }
+
+    bool onMouseDown(const MouseEvent& e) override {
+        if (!enabled() || e.button != MouseButton::Left) return false;
+        hover_.to(1, motion::microMs(motion::fast));
+        invalidate();
+        return true;
+    }
+
+    void onMouseUp(const MouseEvent& e) override {
+        const bool inside = enabled() && e.button == MouseButton::Left && rect().contains(e.pos);
+        invalidate();
+        if (inside && onClick) {
+            auto cb = onClick;
+            cb();
+        }
+    }
+
+    void onMouseEnter() override {
+        hover_.to(1, motion::microMs(motion::fast));
+        invalidate();
+    }
+
+    void onMouseLeave() override {
+        hover_.to(0, motion::microMs(motion::fast));
+        invalidate();
+    }
+
+    LPCWSTR cursor() const override { return IDC_HAND; }
+    bool activatable() const override { return true; }
+    bool onActivate() override {
+        if (!enabled() || !onClick) return false;
+        auto cb = onClick;
+        cb();
+        return true;
+    }
+    FocusShape focusShape() const override { return shape; }
+
+private:
+    Anim hover_;
+};
+
+class ModalPanelOverlay : public Widget, public OverlayLayer {
+public:
+    explicit ModalPanelOverlay(ShellState& state) : state_(state) {
+        focusable = false;
+        hitTestVisible = true;
+    }
+
+    ~ModalPanelOverlay() override { material_.release(); }
+
+    void closeFromUi() {
+        if (closing_) return;
+        closing_ = true;
+        material_.release();
+        onClosedFlag();
+        if (auto* w = window()) w->removeOverlay(this);
+    }
+
+    void prepareBackdrop(Canvas& c, Window& w) override {
+        if (panel_.width() >= 48.0f && panel_.height() >= 48.0f) {
+            material_.capture(c, w, panel_, overlay::surfaceColor(overlay::Elevation::Dialog));
+        } else {
+            material_.release();
+        }
+    }
+
+    void paint(Canvas& c) override {
+        layout();
+        ot::gfx::Renderer& r = c.renderer();
+        const Rect full = rect();
+        r.fillRect(full, state_.theme.scrim, 0.0f);
+        paintOverlaySurface(c, panel_, overlay::Elevation::Dialog, &material_);
+        paintPanelContent(r);
+        paintChildren(c);
+    }
+
+    bool onMouseDown(const MouseEvent& e) override {
+        scrimPress_ = !panel_.contains(e.windowPos);
+        return true;
+    }
+
+    void onMouseUp(const MouseEvent& e) override {
+        const bool close = scrimPress_ && !panel_.contains(e.windowPos);
+        scrimPress_ = false;
+        if (close) closeFromUi();
+    }
+
+    bool onWheel(float, float, const MouseEvent&) override { return true; }
+
+    bool onKeyDown(const KeyEvent& e) override {
+        if (e.vk == VK_ESCAPE && !e.ctrl && !e.alt) {
+            closeFromUi();
+            return true;
+        }
+        return false;
+    }
+
+    virtual void syncFromState() {}
+
+protected:
+    void syncLayoutKey(uint64_t key) {
+        if (layoutKeyValid_ && layoutKey_ == key) return;
+        layoutKeyValid_ = true;
+        layoutKey_ = key;
+        requestLayout();
+    }
+
+    virtual void onClosedFlag() = 0;
+    virtual void paintPanelContent(ot::gfx::Renderer& r) = 0;
+
+    ShellState& state_;
+    Rect panel_{};
+    Acrylic material_;
+    bool closing_ = false;
+    bool scrimPress_ = false;
+    bool layoutKeyValid_ = false;
+    uint64_t layoutKey_ = 0;
+};
+
+class CastPickerOverlay final : public ModalPanelOverlay {
+public:
+    explicit CastPickerOverlay(ShellState& state) : ModalPanelOverlay(state) {
+        scanBtn_ = add<ModalSlot>();
+        scanBtn_->onClick = [&] { state_.requestCastDiscover = true; };
+        closeBtn_ = add<ModalSlot>();
+        closeBtn_->onClick = [&] { closeFromUi(); };
+        for (int i = 0; i < 4; ++i) {
+            rows_[i] = add<ModalSlot>();
+            rows_[i]->onClick = [&, i] {
+                if (static_cast<std::size_t>(i) >= state_.castDevices.size()) return;
+                if (state_.castDevices[static_cast<std::size_t>(i)].active) state_.requestCastDisconnect = true;
+                else state_.requestCastConnectId = state_.castDevices[static_cast<std::size_t>(i)].id;
+            };
+        }
+        ppBtn_ = add<ModalSlot>();
+        ppBtn_->onClick = [&] { state_.requestCastTogglePause = true; };
+        volDownBtn_ = add<ModalSlot>();
+        volDownBtn_->onClick = [&] { state_.requestCastVolumeDelta -= 10; };
+        volUpBtn_ = add<ModalSlot>();
+        volUpBtn_->onClick = [&] { state_.requestCastVolumeDelta += 10; };
+        discBtn_ = add<ModalSlot>();
+        discBtn_->onClick = [&] { state_.requestCastDisconnect = true; };
+    }
+
+    void syncFromState() override {
+        syncLayoutKey((state_.castConnected ? 1ULL : 0ULL) << 32 |
+                      static_cast<uint64_t>((std::min<std::size_t>)(4, state_.castDevices.size())));
+    }
+
+    void layout() override {
+        const int ww = rect().width() > 1.f ? static_cast<int>(rect().width()) : state_.windowWidth;
+        const int wh = rect().height() > 1.f ? static_cast<int>(rect().height()) : state_.windowHeight;
+        panel_ = castPickerPanelRect(ww, wh);
+        scanBtn_->place(castPickerScanRect(panel_));
+        closeBtn_->place(castPickerCloseRect(panel_));
+        const std::size_t maxShow = (std::min<std::size_t>)(4, state_.castDevices.size());
+        for (std::size_t i = 0; i < 4; ++i) {
+            rows_[i]->place(castPickerDeviceRowRect(panel_, static_cast<int>(i)), i < maxShow);
+        }
+        const bool conn = state_.castConnected;
+        ppBtn_->place(castPickerPlayPauseRect(panel_), conn);
+        volDownBtn_->place(castPickerVolDownRect(panel_), conn);
+        volUpBtn_->place(castPickerVolUpRect(panel_), conn);
+        discBtn_->place(castPickerDisconnectRect(panel_), conn);
+    }
+
+protected:
+    void onClosedFlag() override { state_.castPickerOpen = false; }
+
+    void paintPanelContent(ot::gfx::Renderer& r) override {
+        r.drawText(L"Cast to device", {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 210.0f, panel_.top + 46.0f},
+                   18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
+        const Rect scanBtn = castPickerScanRect(panel_);
+        paintControlSurface(r, state_, scanBtn, 8.0f, false, false, false);
+        paintButtonLabel(r, state_.castDiscovering ? L"Scanning..." : L"Scan LAN", scanBtn, 11.0f, state_.theme.fgPrimary, true);
+
+        const Rect closeBtn = castPickerCloseRect(panel_);
+        paintControlSurface(r, state_, closeBtn, 8.0f, false, true, false);
+        paintButtonLabel(r, L"Close", closeBtn, 11.0f, state_.theme.onAccent, true);
+
+        const std::wstring sub = state_.castConnected
+                                     ? (L"Active: " + state_.castActiveDeviceName + L" (" + state_.castActiveKind + L")")
+                                     : (state_.castDiscovering ? L"Searching Chromecast, Sonos, and DLNA speakers on your LAN..."
+                                                               : L"Pick a Chromecast, Sonos, or DLNA renderer");
+        r.drawText(sub, {panel_.left + 20.0f, panel_.top + 52.0f, panel_.right - 20.0f, panel_.top + 76.0f}, 11.5f,
+                   state_.theme.fgSecondary);
+
+        const std::size_t maxShow = (std::min<std::size_t>)(4, state_.castDevices.size());
+        for (std::size_t i = 0; i < maxShow; ++i) {
+            const auto& dev = state_.castDevices[i];
+            const Rect row = castPickerDeviceRowRect(panel_, static_cast<int>(i));
+            r.fillRect(row, dev.active ? state_.theme.accent.withAlpha(0.16f) : state_.theme.bgRaised, 9.0f);
+            r.strokeRect(row, dev.active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, 9.0f);
+            r.drawText(dev.name, {row.left + 12.0f, row.top + 7.0f, row.right - 108.0f, row.top + 28.0f}, 13.0f,
+                       state_.theme.fgPrimary, TextAlign::Left, true);
+            const std::wstring meta = std::wstring(dev.kind.begin(), dev.kind.end()) + L"  \u2022  " + dev.address;
+            r.drawText(meta, {row.left + 12.0f, row.top + 30.0f, row.right - 108.0f, row.bottom - 6.0f}, 10.5f,
+                       state_.theme.fgTertiary);
+            r.drawText(dev.active ? L"CONNECTED" : L"CONNECT",
+                       {row.right - 104.0f, row.top + 18.0f, row.right - 12.0f, row.bottom - 10.0f}, 10.0f,
+                       dev.active ? state_.theme.accent : state_.theme.fgSecondary, TextAlign::Right, true, false,
+                       TextFont::Monospace);
+        }
+        if (state_.castDevices.empty() && !state_.castDiscovering) {
+            r.drawText(L"No cast speakers discovered on local adapters yet.",
+                       {panel_.left + 20.0f, panel_.top + 170.0f, panel_.right - 20.0f, panel_.top + 204.0f}, 12.5f,
+                       state_.theme.fgTertiary, TextAlign::Center);
+        }
+
+        if (state_.castConnected) {
+            const Rect pp = castPickerPlayPauseRect(panel_);
+            r.fillRect(pp, state_.theme.accent, 8.0f);
+            paintButtonLabel(r, state_.castPlaying ? L"Pause" : L"Play", pp, 11.5f, state_.theme.bgBase, true);
+
+            const Rect vd = castPickerVolDownRect(panel_);
+            r.fillRect(vd, state_.theme.bgElevated, 8.0f);
+            r.strokeRect(vd, state_.theme.hairlineDefault, 1.0f, 8.0f);
+            paintButtonLabel(r, L"Vol -", vd, 11.0f, state_.theme.fgSecondary, true);
+
+            const Rect vu = castPickerVolUpRect(panel_);
+            r.fillRect(vu, state_.theme.bgElevated, 8.0f);
+            r.strokeRect(vu, state_.theme.hairlineDefault, 1.0f, 8.0f);
+            paintButtonLabel(r, L"Vol +", vu, 11.0f, state_.theme.fgSecondary, true);
+
+            const std::wstring volText = std::to_wstring(state_.castVolumePercent) + L"%  " + state_.castStateText;
+            r.drawText(volText, {vu.right + 10.0f, panel_.bottom - 44.0f, panel_.right - 128.0f, panel_.bottom - 20.0f},
+                       11.0f, state_.theme.fgSecondary, TextAlign::Left, false, false, TextFont::Monospace);
+
+            const Rect dc = castPickerDisconnectRect(panel_);
+            r.fillRect(dc, state_.theme.bgElevated, 8.0f);
+            r.strokeRect(dc, state_.theme.hairlineDefault, 1.0f, 8.0f);
+            paintButtonLabel(r, L"Disconnect", dc, 11.0f, state_.theme.fgPrimary, true);
+        }
+    }
+
+private:
+    ModalSlot* scanBtn_ = nullptr;
+    ModalSlot* closeBtn_ = nullptr;
+    ModalSlot* rows_[4]{};
+    ModalSlot* ppBtn_ = nullptr;
+    ModalSlot* volDownBtn_ = nullptr;
+    ModalSlot* volUpBtn_ = nullptr;
+    ModalSlot* discBtn_ = nullptr;
+};
+
+class RemoteQrOverlay final : public ModalPanelOverlay {
+public:
+    explicit RemoteQrOverlay(ShellState& state) : ModalPanelOverlay(state) {
+        rotateBtn_ = add<ModalSlot>();
+        rotateBtn_->onClick = [&] { state_.requestRemoteRotateSecret = true; };
+        closeBtn_ = add<ModalSlot>();
+        closeBtn_->onClick = [&] { closeFromUi(); };
+    }
+
+    void layout() override {
+        const int ww = rect().width() > 1.f ? static_cast<int>(rect().width()) : state_.windowWidth;
+        const int wh = rect().height() > 1.f ? static_cast<int>(rect().height()) : state_.windowHeight;
+        panel_ = remoteQrPanelRect(ww, wh);
+        rotateBtn_->place(remoteQrRotateRect(panel_));
+        closeBtn_->place(remoteQrCloseRect(panel_));
+    }
+
+protected:
+    void onClosedFlag() override { state_.remoteQrModalOpen = false; }
+
+    void paintPanelContent(ot::gfx::Renderer& r) override {
+        ensureRemoteQrMatrix(state_);
+        r.drawText(L"Pair your phone", {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 46.0f},
+                   18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"Scan with your phone's camera on the same Wi-Fi, or enter the code below.",
+                   {panel_.left + 20.0f, panel_.top + 48.0f, panel_.right - 20.0f, panel_.top + 74.0f}, 11.5f,
+                   state_.theme.fgSecondary);
+
+        const float boxSide = 256.0f;
+        const float boxLeft = panel_.left + (panel_.width() - boxSide) * 0.5f;
+        const float boxTop = panel_.top + 86.0f;
+        const Rect qrCard{boxLeft, boxTop, boxLeft + boxSide, boxTop + boxSide};
+        r.fillRect(qrCard, Color{0.99f, 0.99f, 0.99f, 1.0f}, 12.0f);
+        r.strokeRect(qrCard, state_.theme.hairlineDefault, 1.0f, 12.0f);
+
+        if (!state_.remoteQrMatrix.empty()) {
+            const int sz = state_.remoteQrMatrix.size;
+            constexpr int kQuiet = 4;
+            const float cell = std::floor((boxSide - 16.0f) / static_cast<float>(sz + 2 * kQuiet));
+            const float gridSide = cell * static_cast<float>(sz);
+            const float originX = std::floor(qrCard.left + (boxSide - gridSide) * 0.5f);
+            const float originY = std::floor(qrCard.top + (boxSide - gridSide) * 0.5f);
+            const Color darkModule{0.05f, 0.06f, 0.08f, 1.0f};
+            for (int y = 0; y < sz; ++y) {
+                for (int x = 0; x < sz; ++x) {
+                    if (!state_.remoteQrMatrix.at(x, y)) continue;
+                    const float rx = originX + static_cast<float>(x) * cell;
+                    const float ry = originY + static_cast<float>(y) * cell;
+                    r.fillRect({rx, ry, rx + cell, ry + cell}, darkModule, 0.0f);
+                }
+            }
+        } else {
+            r.drawText(!state_.remoteError.empty() ? state_.remoteError
+                                                   : L"Enable Phone remote server in Settings to generate the LAN QR code.",
+                       {qrCard.left + 16.0f, qrCard.top + 96.0f, qrCard.right - 16.0f, qrCard.bottom - 16.0f}, 12.0f,
+                       Color{0.25f, 0.27f, 0.30f, 1.0f}, TextAlign::Center);
+        }
+
+        const std::wstring urlText = state_.remoteUrl.empty() ? L"Not listening" : state_.remoteUrl;
+        r.drawText(urlText, {panel_.left + 20.0f, boxTop + boxSide + 16.0f, panel_.right - 20.0f, boxTop + boxSide + 38.0f},
+                   12.5f, state_.theme.fgPrimary, TextAlign::Center, true, false, TextFont::Monospace);
+        const std::wstring codeText = state_.remotePairingSecret.empty() ? L"Code: \u2014"
+                                                                        : L"Code: " + state_.remotePairingSecret;
+        r.drawText(codeText, {panel_.left + 20.0f, boxTop + boxSide + 40.0f, panel_.right - 20.0f, boxTop + boxSide + 64.0f},
+                   12.0f, state_.theme.accent, TextAlign::Center, true, false, TextFont::Monospace);
+
+        std::size_t activeCount = 0;
+        for (const auto& dev : state_.remotePairedDevices) {
+            if (dev.connected) ++activeCount;
+        }
+        const std::wstring statusText = std::to_wstring(state_.remotePairedDevices.size()) + L" paired  \u2022  " +
+                                        std::to_wstring(activeCount) + L" connected";
+        r.drawText(statusText,
+                   {panel_.left + 20.0f, boxTop + boxSide + 68.0f, panel_.right - 20.0f, boxTop + boxSide + 90.0f},
+                   11.0f, state_.theme.fgTertiary, TextAlign::Center);
+
+        const Rect rotBtn = remoteQrRotateRect(panel_);
+        r.fillRect(rotBtn, state_.theme.bgRaised, 8.0f);
+        r.strokeRect(rotBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(L"New code", {rotBtn.left + 4.0f, rotBtn.top + 8.0f, rotBtn.right - 4.0f, rotBtn.bottom - 5.0f},
+                   12.0f, state_.theme.fgSecondary, TextAlign::Center, true);
+        const Rect closeBtn = remoteQrCloseRect(panel_);
+        r.fillRect(closeBtn, state_.theme.accent, 8.0f);
+        r.drawText(L"Close", {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
+                   12.0f, state_.theme.bgBase, TextAlign::Center, true);
+    }
+
+private:
+    ModalSlot* rotateBtn_ = nullptr;
+    ModalSlot* closeBtn_ = nullptr;
+};
+
+class VideoPickerOverlay final : public ModalPanelOverlay {
+public:
+    explicit VideoPickerOverlay(ShellState& state) : ModalPanelOverlay(state) {
+        for (int i = 0; i < 5; ++i) {
+            rows_[i] = add<ModalSlot>();
+            rows_[i]->onClick = [&, i] {
+                if (static_cast<std::size_t>(i) < state_.videoPickerChoices.size()) {
+                    state_.requestSelectOfficialVideoId = state_.videoPickerChoices[static_cast<std::size_t>(i)].videoId;
+                    closeFromUi();
+                }
+            };
+        }
+        origBtn_ = add<ModalSlot>();
+        origBtn_->onClick = [&] {
+            state_.requestUseOriginalVideo = true;
+            closeFromUi();
+        };
+        disableBtn_ = add<ModalSlot>();
+        disableBtn_->onClick = [&] {
+            state_.requestRejectOfficialVideo = true;
+            closeFromUi();
+        };
+        closeBtn_ = add<ModalSlot>();
+        closeBtn_->onClick = [&] { closeFromUi(); };
+    }
+
+    void syncFromState() override {
+        syncLayoutKey(static_cast<uint64_t>((std::min<std::size_t>)(5, state_.videoPickerChoices.size())));
+    }
+
+    void layout() override {
+        const int ww = rect().width() > 1.f ? static_cast<int>(rect().width()) : state_.windowWidth;
+        const int wh = rect().height() > 1.f ? static_cast<int>(rect().height()) : state_.windowHeight;
+        panel_ = videoPickerPanelRect(ww, wh);
+        const std::size_t maxShow = (std::min<std::size_t>)(5, state_.videoPickerChoices.size());
+        for (std::size_t i = 0; i < 5; ++i) {
+            rows_[i]->place(videoPickerRowRect(panel_, static_cast<int>(i)), i < maxShow);
+        }
+        origBtn_->place(videoPickerOriginalRect(panel_));
+        disableBtn_->place(videoPickerDisableRect(panel_));
+        closeBtn_->place(videoPickerCloseRect(panel_));
+    }
+
+protected:
+    void onClosedFlag() override { state_.videoPickerOpen = false; }
+
+    void paintPanelContent(ot::gfx::Renderer& r) override {
+        r.drawText(L"Music video match", {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 46.0f},
+                   18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
+        const std::wstring sub = state_.videoPickerSearching
+                                     ? L"Searching YouTube music video candidates..."
+                                     : (!state_.videoPickerError.empty() ? state_.videoPickerError
+                                                                         : L"Pick an official video to align against playback");
+        r.drawText(sub, {panel_.left + 20.0f, panel_.top + 50.0f, panel_.right - 20.0f, panel_.top + 74.0f}, 12.0f,
+                   state_.theme.fgSecondary);
+        const std::size_t maxShow = (std::min<std::size_t>)(5, state_.videoPickerChoices.size());
+        for (std::size_t i = 0; i < maxShow; ++i) {
+            const auto& c = state_.videoPickerChoices[i];
+            const Rect row = videoPickerRowRect(panel_, static_cast<int>(i));
+            const bool active = !state_.videoPickerCurrentId.empty() && state_.videoPickerCurrentId == c.videoId;
+            r.fillRect(row, active ? state_.theme.accent.withAlpha(0.16f) : state_.theme.bgRaised, 8.0f);
+            r.strokeRect(row, active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, 8.0f);
+            r.drawText(c.title, {row.left + 12.0f, row.top + 6.0f, row.right - 92.0f, row.top + 26.0f}, 12.5f,
+                       state_.theme.fgPrimary, TextAlign::Left, true);
+            std::wstring meta = c.channel;
+            if (!c.duration.empty()) meta += (meta.empty() ? L"" : L"  \u2022  ") + c.duration;
+            r.drawText(meta, {row.left + 12.0f, row.top + 27.0f, row.right - 92.0f, row.bottom - 5.0f}, 10.5f,
+                       state_.theme.fgTertiary);
+            if (c.officialHint || active) {
+                r.drawText(active ? L"ACTIVE" : L"OFFICIAL",
+                           {row.right - 88.0f, row.top + 16.0f, row.right - 10.0f, row.bottom - 10.0f}, 10.0f,
+                           state_.theme.accent, TextAlign::Right, true, false, TextFont::Monospace);
+            }
+        }
+        if (!state_.videoPickerSearching && state_.videoPickerChoices.empty()) {
+            r.drawText(L"No video candidates found for this track.",
+                       {panel_.left + 20.0f, panel_.top + 140.0f, panel_.right - 20.0f, panel_.top + 170.0f}, 13.0f,
+                       state_.theme.fgTertiary, TextAlign::Center);
+        }
+        const Rect origBtn = videoPickerOriginalRect(panel_);
+        r.fillRect(origBtn, state_.theme.bgRaised, 8.0f);
+        r.strokeRect(origBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(L"Use track upload",
+                   {origBtn.left + 4.0f, origBtn.top + 8.0f, origBtn.right - 4.0f, origBtn.bottom - 5.0f},
+                   11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
+        const Rect offBtn = videoPickerDisableRect(panel_);
+        r.fillRect(offBtn, state_.theme.bgRaised, 8.0f);
+        r.strokeRect(offBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(L"Cover only",
+                   {offBtn.left + 4.0f, offBtn.top + 8.0f, offBtn.right - 4.0f, offBtn.bottom - 5.0f},
+                   11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
+        const Rect closeBtn = videoPickerCloseRect(panel_);
+        r.fillRect(closeBtn, state_.theme.accent, 8.0f);
+        r.drawText(L"Close",
+                   {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
+                   11.5f, state_.theme.bgBase, TextAlign::Center, true);
+    }
+
+private:
+    ModalSlot* rows_[5]{};
+    ModalSlot* origBtn_ = nullptr;
+    ModalSlot* disableBtn_ = nullptr;
+    ModalSlot* closeBtn_ = nullptr;
+};
+
+class LyricsPickerOverlay final : public ModalPanelOverlay {
+public:
+    explicit LyricsPickerOverlay(ShellState& state) : ModalPanelOverlay(state) {
+        for (int i = 0; i < 5; ++i) {
+            rows_[i] = add<ModalSlot>();
+            rows_[i]->onClick = [&, i] {
+                if (static_cast<std::size_t>(i) < state_.lyricsPickerChoices.size()) {
+                    state_.requestSelectLyricsHitIndex = i;
+                    closeFromUi();
+                }
+            };
+        }
+        autoBtn_ = add<ModalSlot>();
+        autoBtn_->onClick = [&] {
+            state_.requestLyricsAuto = true;
+            closeFromUi();
+        };
+        noneBtn_ = add<ModalSlot>();
+        noneBtn_->onClick = [&] {
+            state_.requestLyricsSetNone = true;
+            closeFromUi();
+        };
+        closeBtn_ = add<ModalSlot>();
+        closeBtn_->onClick = [&] { closeFromUi(); };
+    }
+
+    void syncFromState() override {
+        syncLayoutKey(static_cast<uint64_t>((std::min<std::size_t>)(5, state_.lyricsPickerChoices.size())));
+    }
+
+    void layout() override {
+        const int ww = rect().width() > 1.f ? static_cast<int>(rect().width()) : state_.windowWidth;
+        const int wh = rect().height() > 1.f ? static_cast<int>(rect().height()) : state_.windowHeight;
+        panel_ = lyricsPickerPanelRect(ww, wh);
+        const std::size_t maxShow = (std::min<std::size_t>)(5, state_.lyricsPickerChoices.size());
+        for (std::size_t i = 0; i < 5; ++i) {
+            rows_[i]->place(lyricsPickerRowRect(panel_, static_cast<int>(i)), i < maxShow);
+        }
+        autoBtn_->place(lyricsPickerAutoRect(panel_));
+        noneBtn_->place(lyricsPickerNoneRect(panel_));
+        closeBtn_->place(lyricsPickerCloseRect(panel_));
+    }
+
+protected:
+    void onClosedFlag() override { state_.lyricsPickerOpen = false; }
+
+    void paintPanelContent(ot::gfx::Renderer& r) override {
+        r.drawText(L"Wrong lyrics?", {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 46.0f},
+                   18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
+        const std::wstring sub = state_.lyricsPickerSearching
+                                     ? L"Searching LRCLIB, Better Lyrics, Apple Music, KuGou & NetEase..."
+                                     : (!state_.lyricsPickerError.empty()
+                                            ? state_.lyricsPickerError
+                                            : L"Pick a synced, word-level, or plain match for this track");
+        r.drawText(sub, {panel_.left + 20.0f, panel_.top + 50.0f, panel_.right - 20.0f, panel_.top + 74.0f}, 12.0f,
+                   state_.theme.fgSecondary);
+        const std::size_t maxShow = (std::min<std::size_t>)(5, state_.lyricsPickerChoices.size());
+        for (std::size_t i = 0; i < maxShow; ++i) {
+            const auto& hit = state_.lyricsPickerChoices[i];
+            const Rect row = lyricsPickerRowRect(panel_, static_cast<int>(i));
+            const bool active = state_.activeRichLyrics.source == hit.source &&
+                                (hit.id == 0 || hit.id == state_.activeRichLyrics.lrclibId);
+            r.fillRect(row, active ? state_.theme.accent.withAlpha(0.16f) : state_.theme.bgRaised, 8.0f);
+            r.strokeRect(row, active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, 8.0f);
+            std::wstring title = ot::core::toWide(hit.title);
+            if (!hit.artist.empty()) title += L"  \u2022  " + ot::core::toWide(hit.artist);
+            r.drawText(title, {row.left + 12.0f, row.top + 6.0f, row.right - 134.0f, row.top + 26.0f}, 12.5f,
+                       state_.theme.fgPrimary, TextAlign::Left, true);
+            r.drawText(ot::core::toWide(hit.preview),
+                       {row.left + 12.0f, row.top + 27.0f, row.right - 134.0f, row.bottom - 5.0f}, 10.5f,
+                       state_.theme.fgTertiary);
+            const wchar_t* kindBadge = hit.lyrics.wordSynced ? L"WORD" : (hit.synced ? L"SYNCED" : L"PLAIN");
+            r.drawText(lyricsSourceUpperBadge(hit.source) + L" \u2022 " + kindBadge,
+                       {row.right - 132.0f, row.top + 16.0f, row.right - 10.0f, row.bottom - 10.0f}, 9.5f,
+                       hit.lyrics.wordSynced ? state_.theme.accent : state_.theme.fgSecondary, TextAlign::Right, true, false,
+                       TextFont::Monospace);
+        }
+        if (!state_.lyricsPickerSearching && state_.lyricsPickerChoices.empty()) {
+            r.drawText(L"No lyric candidates matched this track yet.",
+                       {panel_.left + 20.0f, panel_.top + 150.0f, panel_.right - 20.0f, panel_.top + 180.0f}, 13.0f,
+                       state_.theme.fgTertiary, TextAlign::Center);
+        }
+        const Rect autoBtn = lyricsPickerAutoRect(panel_);
+        r.fillRect(autoBtn, state_.theme.bgRaised, 8.0f);
+        r.strokeRect(autoBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(L"Auto match", {autoBtn.left + 4.0f, autoBtn.top + 8.0f, autoBtn.right - 4.0f, autoBtn.bottom - 5.0f},
+                   11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
+        const Rect noneBtn = lyricsPickerNoneRect(panel_);
+        r.fillRect(noneBtn, state_.theme.bgRaised, 8.0f);
+        r.strokeRect(noneBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(L"No lyrics", {noneBtn.left + 4.0f, noneBtn.top + 8.0f, noneBtn.right - 4.0f, noneBtn.bottom - 5.0f},
+                   11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
+        const Rect closeBtn = lyricsPickerCloseRect(panel_);
+        r.fillRect(closeBtn, state_.theme.accent, 8.0f);
+        r.drawText(L"Close", {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
+                   11.5f, state_.theme.bgBase, TextAlign::Center, true);
+    }
+
+private:
+    ModalSlot* rows_[5]{};
+    ModalSlot* autoBtn_ = nullptr;
+    ModalSlot* noneBtn_ = nullptr;
+    ModalSlot* closeBtn_ = nullptr;
+};
+
+class RadioCountryMenuOverlay final : public ModalPanelOverlay {
+public:
+    explicit RadioCountryMenuOverlay(ShellState& state) : ModalPanelOverlay(state) {
+        const auto& list = radioCountries();
+        rows_.reserve(list.size());
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            auto* slot = add<ModalSlot>();
+            slot->onClick = [&, i] {
+                const auto& countries = radioCountries();
+                if (i < countries.size()) {
+                    state_.radioCountryCode = std::string(countries[i].first);
+                    state_.radioTab = RadioTab::Discover;
+                    state_.radioSearchOffset = 0;
+                    state_.scrolls[scrollIndexFor(ScrollSurface::Radio)] = {};
+                    if (!state_.radioLoading) state_.requestRadioSearch = true;
+                }
+                closeFromUi();
+            };
+            rows_.push_back(slot);
+        }
+    }
+
+    void layout() override {
+        const Rect content = shellContentRect(state_);
+        const auto& countries = radioCountries();
+        const Rect first = radioCountryOptionRect(state_, content, 0);
+        const Rect last = radioCountryOptionRect(state_, content, countries.size() - 1);
+        panel_ = {first.left, first.top, first.right, last.bottom};
+        for (std::size_t i = 0; i < rows_.size(); ++i) {
+            rows_[i]->place(radioCountryOptionRect(state_, content, i));
+        }
+    }
+
+    void paint(Canvas& c) override {
+        layout();
+        paintOverlaySurface(c, panel_, overlay::Elevation::Menu, &material_);
+        paintPanelContent(c.renderer());
+        paintChildren(c);
+    }
+
+protected:
+    void onClosedFlag() override { state_.radioCountryMenuOpen = false; }
+
+    void paintPanelContent(ot::gfx::Renderer& r) override {
+        const Rect content = shellContentRect(state_);
+        const auto& countries = radioCountries();
+        for (std::size_t i = 0; i < countries.size(); ++i) {
+            const Rect option = radioCountryOptionRect(state_, content, i);
+            const bool selected = countries[i].first == state_.radioCountryCode;
+            r.fillRect(option, selected ? state_.theme.accent.withAlpha(0.18f) : state_.theme.bgOverlay, 4.0f);
+            r.drawText(countries[i].second,
+                       {option.left + 10.0f, option.top + 5.0f, option.right - 8.0f, option.bottom - 4.0f},
+                       10.0f, selected ? state_.theme.accent : state_.theme.fgSecondary, TextAlign::Left, selected);
+            r.strokeRect(option, state_.theme.hairlineSubtle, 0.5f, 4.0f);
+        }
+    }
+
+private:
+    std::vector<ModalSlot*> rows_;
+};
+
+class RadioCustomDialogOverlay final : public ModalPanelOverlay {
+public:
+    explicit RadioCustomDialogOverlay(ShellState& state) : ModalPanelOverlay(state) {
+        nameBox_ = add<TextBox>(TextBox::Look::Field, L"Station name");
+        nameBox_->setConfig({160, false, false, false, false});
+        nameBox_->setText(state_.radioCustomName, false);
+        nameBox_->onChange = [&](const std::wstring& txt) { state_.radioCustomName = txt; };
+        nameBox_->onSubmit = [&](const std::wstring&) {
+            if (auto* w = window()) w->setFocus(urlBox_);
+        };
+        nameBox_->onEscape = [&] { closeFromUi(); };
+
+        urlBox_ = add<TextBox>(TextBox::Look::Field, L"https://example.com/stream.mp3");
+        urlBox_->setConfig({2048, false, false, true, false});
+        urlBox_->setText(state_.radioCustomUrl, false);
+        urlBox_->onChange = [&](const std::wstring& txt) { state_.radioCustomUrl = txt; };
+        urlBox_->onSubmit = [&](const std::wstring&) { submitStation(); };
+        urlBox_->onEscape = [&] { closeFromUi(); };
+
+        cancelBtn_ = add<ModalSlot>();
+        cancelBtn_->onClick = [&] { closeFromUi(); };
+        saveBtn_ = add<ModalSlot>();
+        saveBtn_->onClick = [&] { submitStation(); };
+    }
+
+    Widget* initialFocus(Widget*) override { return nameBox_; }
+
+    void syncFromState() {
+        if (nameBox_->text() != state_.radioCustomName) nameBox_->setText(state_.radioCustomName, false);
+        if (urlBox_->text() != state_.radioCustomUrl) urlBox_->setText(state_.radioCustomUrl, false);
+        state_.radioCustomNameFocused = nameBox_->focused();
+        state_.radioCustomUrlFocused = urlBox_->focused();
+    }
+
+    void layout() override {
+        const Rect content = shellContentRect(state_);
+        panel_ = radioCustomPanelRect(content);
+        nameBox_->setRect(radioCustomNameRect(panel_));
+        urlBox_->setRect(radioCustomUrlRect(panel_));
+        cancelBtn_->place(radioCustomCancelRect(panel_));
+        saveBtn_->place(radioCustomSaveRect(panel_));
+    }
+
+protected:
+    void onClosedFlag() override {
+        state_.radioCustomDialogOpen = false;
+        state_.radioCustomNameFocused = false;
+        state_.radioCustomUrlFocused = false;
+    }
+
+    void paintPanelContent(ot::gfx::Renderer& r) override {
+        syncFromState();
+        r.drawText(L"Add a custom stream", {panel_.left + 24.0f, panel_.top + 20.0f,
+                   panel_.right - 24.0f, panel_.top + 52.0f}, 21.0f, state_.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"Use a public HTTP or HTTPS radio stream URL.",
+                   {panel_.left + 24.0f, panel_.top + 54.0f, panel_.right - 24.0f, panel_.top + 74.0f},
+                   10.0f, state_.theme.fgSecondary);
+        const Rect name = radioCustomNameRect(panel_);
+        const Rect url = radioCustomUrlRect(panel_);
+        r.drawText(L"STATION NAME", {name.left, name.top - 18.0f, name.right, name.top - 2.0f},
+                   8.5f, state_.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        r.drawText(L"STREAM URL", {url.left, url.top - 18.0f, url.right, url.top - 2.0f},
+                   8.5f, state_.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        paintControlSurface(r, state_, radioCustomCancelRect(panel_), 8.0f, false, false, false);
+        paintButtonLabel(r, L"Cancel", radioCustomCancelRect(panel_), 11.0f, state_.theme.fgSecondary, false);
+        paintControlSurface(r, state_, radioCustomSaveRect(panel_), 8.0f, false, true, false);
+        paintButtonLabel(r, L"Save Station", radioCustomSaveRect(panel_), 11.0f, state_.theme.onAccent, true);
+    }
+
+private:
+    void submitStation() {
+        std::wstring url = state_.radioCustomUrl;
+        std::transform(url.begin(), url.end(), url.begin(), [](wchar_t ch) { return std::towlower(ch); });
+        if (state_.radioCustomName.empty()) {
+            state_.radioSearchStatus = L"Enter a name for this station.";
+            if (auto* w = window()) w->setFocus(nameBox_);
+            return;
+        }
+        if (!(url.starts_with(L"http://") || url.starts_with(L"https://"))) {
+            state_.radioSearchStatus = L"Use a valid HTTP or HTTPS stream URL.";
+            if (auto* w = window()) w->setFocus(urlBox_);
+            return;
+        }
+        state_.requestRadioSaveCustomStation = true;
+        closeFromUi();
+    }
+
+    TextBox* nameBox_ = nullptr;
+    TextBox* urlBox_ = nullptr;
+    ModalSlot* cancelBtn_ = nullptr;
+    ModalSlot* saveBtn_ = nullptr;
+};
+
+class LyricsFullscreenOverlay final : public Widget, public OverlayLayer {
+public:
+    explicit LyricsFullscreenOverlay(ShellState& state) : state_(state) {
+        focusable = false;
+        hitTestVisible = true;
+        minusBtn_ = add<ModalSlot>();
+        minusBtn_->onClick = [&] { state_.requestLyricsOffsetDeltaMs -= 250; };
+        resetBtn_ = add<ModalSlot>();
+        resetBtn_->onClick = [&] { state_.requestLyricsResetOffset = true; };
+        plusBtn_ = add<ModalSlot>();
+        plusBtn_->onClick = [&] { state_.requestLyricsOffsetDeltaMs += 250; };
+        syncBtn_ = add<ModalSlot>();
+        syncBtn_->onClick = [&] {
+            closeFromUi();
+            state_.route = Route::SyncStudio;
+        };
+        romBtn_ = add<ModalSlot>();
+        romBtn_->onClick = [&] {
+            state_.lyricsRomanize = !state_.lyricsRomanize;
+            state_.requestToggleLyricsRomanize = true;
+            state_.requestLyricsSettingsChange = true;
+        };
+        pickerBtn_ = add<ModalSlot>();
+        pickerBtn_->onClick = [&] { state_.requestOpenLyricsPicker = true; };
+        closeBtn_ = add<ModalSlot>();
+        closeBtn_->onClick = [&] { closeFromUi(); };
+        playBtn_ = add<ModalSlot>();
+        playBtn_->onClick = [&] {
+            if (state_.playbackActive) state_.requestTogglePlayback = true;
+        };
+        for (std::size_t i = 0; i < 7; ++i) {
+            lineBtns_[i] = add<ModalSlot>();
+            lineBtns_[i]->onClick = [&, i] { activateLine(i); };
+        }
+    }
+
+    bool coversWindow() const override { return true; }
+
+    void closeFromUi() {
+        if (closing_) return;
+        closing_ = true;
+        state_.lyricsFullscreenOpen = false;
+        state_.lyricsFullscreenScrollOffset = 0;
+        if (auto* w = window()) w->removeOverlay(this);
+    }
+
+    void layout() override {
+        const int iw = rect().width() > 1.f ? static_cast<int>(rect().width()) : state_.windowWidth;
+        const int ih = rect().height() > 1.f ? static_cast<int>(rect().height()) : state_.windowHeight;
+        minusBtn_->place(lyricsFullscreenMinusRect(iw));
+        resetBtn_->place(lyricsFullscreenResetRect(iw));
+        plusBtn_->place(lyricsFullscreenPlusRect(iw));
+        syncBtn_->place(lyricsFullscreenSyncRect(iw));
+        romBtn_->place(lyricsFullscreenRomanizeRect(iw));
+        pickerBtn_->place(lyricsFullscreenPickerRect(iw));
+        closeBtn_->place(lyricsFullscreenCloseRect(iw));
+        playBtn_->place(lyricsFullscreenToggleRect(ih));
+
+        const bool hasLines = state_.lyricsEnabled && !state_.lyricsNoneChosen && state_.activeRichLyrics.synced &&
+                              !state_.activeRichLyrics.lines.empty();
+        std::size_t shown = 0;
+        if (hasLines) {
+            const std::size_t count = state_.activeRichLyrics.lines.size();
+            const int64_t adjPos = state_.playbackPositionMs - static_cast<int64_t>(state_.lyricsOffsetMs);
+            const int activeIdx = ot::lyrics::activeRichLineIndex(state_.activeRichLyrics, adjPos);
+            const int baseCenter = activeIdx >= 0 ? activeIdx : 0;
+            const int shifted = std::clamp(baseCenter + state_.lyricsFullscreenScrollOffset, 0,
+                                           static_cast<int>(count) - 1);
+            const std::size_t center = static_cast<std::size_t>(shifted);
+            const std::size_t first = count <= 7 ? 0 : (std::min)(center > 3 ? center - 3 : 0, count - 7);
+            shown = (std::min<std::size_t>)(7, count - first);
+        }
+        for (std::size_t s = 0; s < 7; ++s) {
+            lineBtns_[s]->place(lyricsFullscreenLineRect(iw, ih, s, shown > 0 ? shown : 1), s < shown);
+        }
+    }
+
+    void paint(Canvas& c) override {
+        layout();
+        ot::gfx::Renderer& r = c.renderer();
+        const float w = rect().width() > 1.f ? rect().width() : static_cast<float>(state_.windowWidth);
+        const float h = rect().height() > 1.f ? rect().height() : static_cast<float>(state_.windowHeight);
+        const int iw = static_cast<int>(w);
+        const int ih = static_cast<int>(h);
+
+        r.fillRect({0.0f, 0.0f, w, h}, state_.theme.bgBase);
+        const float phase = state_.reduceMotion ? 0.0f : static_cast<float>(state_.animationTimeMs) * 0.00025f;
+        const Color halo = state_.coverAccentAvailable ? state_.coverAccent : state_.theme.accent;
+        r.fillCircle(w * (0.28f + 0.07f * std::sin(phase)), h * (0.34f + 0.05f * std::cos(phase * 0.8f)),
+                     (std::max)(w, h) * 0.42f, halo.withAlpha(state_.theme.light ? 0.16f : 0.22f));
+        r.fillCircle(w * (0.72f + 0.06f * std::cos(phase * 1.1f)), h * (0.64f + 0.06f * std::sin(phase * 0.7f)),
+                     (std::max)(w, h) * 0.36f, state_.theme.accent.withAlpha(state_.theme.light ? 0.12f : 0.16f));
+
+        const Rect coverBox{28.0f, 28.0f, 76.0f, 76.0f};
+        if (!state_.nowPlayingCoverSource.empty()) paintCoverArt(r, state_, coverBox, state_.nowPlayingCoverSource, 8.0f);
+        else {
+            r.fillRect(coverBox, state_.theme.bgRaised, 8.0f);
+            r.strokeRect(coverBox, state_.theme.hairlineSubtle, 1.0f, 8.0f);
+        }
+        r.drawText(state_.playbackActive
+                       ? (state_.nowPlayingTitle.empty() ? L"Unknown track" : state_.nowPlayingTitle)
+                       : L"No track playing",
+                   {88.0f, 28.0f, (std::max)(160.0f, w - 586.0f), 54.0f}, 17.0f, state_.theme.fgPrimary,
+                   TextAlign::Left, true);
+        std::wstring sub = state_.nowPlayingArtist;
+        if (!state_.activeRichLyrics.source.empty()) {
+            if (!sub.empty()) sub += L"   \u2022   ";
+            sub += lyricsSourceUpperBadge(state_.activeRichLyrics.source);
+        }
+        if (const std::string scriptName = ot::lyrics::scriptDisplayLabel(
+                state_.lyricsDetectedScript, state_.activeRichLyrics.language);
+            !scriptName.empty()) {
+            sub += L"   \u2022   " + ot::core::toWide(scriptName);
+        }
+        r.drawText(sub, {88.0f, 54.0f, (std::max)(160.0f, w - 586.0f), 76.0f}, 12.0f, state_.theme.fgSecondary);
+
+        auto drawFsButton = [&](const Rect& br, std::wstring_view label, bool active) {
+            r.fillRect(br, active ? state_.theme.accent.withAlpha(0.20f) : state_.theme.bgRaised.withAlpha(0.86f), 8.0f);
+            r.strokeRect(br, active ? state_.theme.accent : state_.theme.hairlineDefault, 1.0f, 8.0f);
+            r.drawText(label, {br.left + 4.0f, br.top + 8.0f, br.right - 4.0f, br.bottom - 5.0f}, 11.5f,
+                       active ? state_.theme.fgPrimary : state_.theme.fgSecondary, TextAlign::Center, true);
+        };
+        drawFsButton(lyricsFullscreenMinusRect(iw), L"-0.25", false);
+        drawFsButton(lyricsFullscreenResetRect(iw), formatLyricsOffsetShort(state_.lyricsOffsetMs),
+                     state_.lyricsOffsetMs != 0);
+        drawFsButton(lyricsFullscreenPlusRect(iw), L"+0.25", false);
+        drawFsButton(lyricsFullscreenSyncRect(iw), L"Sync Studio", false);
+        drawFsButton(lyricsFullscreenRomanizeRect(iw), L"Romanize", state_.lyricsRomanize);
+        drawFsButton(lyricsFullscreenPickerRect(iw), L"Wrong lyrics?", false);
+        drawFsButton(lyricsFullscreenCloseRect(iw), L"Close (Esc)", false);
+
+        const int64_t adjPos = state_.playbackPositionMs - static_cast<int64_t>(state_.lyricsOffsetMs);
+        if (!state_.lyricsEnabled) {
+            r.drawText(L"Lyrics are turned off in Settings.", {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 18.0f,
+                       state_.theme.fgSecondary, TextAlign::Center);
+        } else if (state_.lyricsLoading) {
+            r.drawText(L"Searching lyrics providers...", {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 18.0f,
+                       state_.theme.fgSecondary, TextAlign::Center);
+        } else if (state_.lyricsNoneChosen) {
+            r.drawText(L"Lyrics muted for this track. Use Wrong lyrics? to pick a match.",
+                       {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 16.0f, state_.theme.fgTertiary, TextAlign::Center);
+        } else if (state_.activeRichLyrics.instrumental) {
+            r.drawText(L"\u266A   Instrumental   \u266A", {56.0f, h * 0.44f, w - 56.0f, h * 0.56f}, 24.0f,
+                       state_.theme.fgSecondary, TextAlign::Center, true);
+        } else if (state_.activeRichLyrics.lines.empty()) {
+            r.drawText(L"No lyrics available yet. Try Wrong lyrics? or Sync Studio.",
+                       {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 16.0f, state_.theme.fgTertiary, TextAlign::Center);
+        } else {
+            const int activeIdx = state_.activeRichLyrics.synced
+                                      ? ot::lyrics::activeRichLineIndex(state_.activeRichLyrics, adjPos)
+                                      : -1;
+            constexpr std::size_t kFsSlots = 7;
+            const std::size_t count = state_.activeRichLyrics.lines.size();
+            const int baseCenter = activeIdx >= 0 ? activeIdx : 0;
+            const int shifted = std::clamp(baseCenter + state_.lyricsFullscreenScrollOffset, 0,
+                                           static_cast<int>(count) - 1);
+            const std::size_t center = static_cast<std::size_t>(shifted);
+            const std::size_t first = count <= kFsSlots ? 0 : (std::min)(center > 3 ? center - 3 : 0, count - kFsSlots);
+            const std::size_t shown = (std::min)(kFsSlots, count - first);
+            for (std::size_t slot = 0; slot < shown; ++slot) {
+                const std::size_t lineIdx = first + slot;
+                const Rect row = lyricsFullscreenLineRect(iw, ih, slot, shown);
+                const bool isActive = activeIdx >= 0 && lineIdx == static_cast<std::size_t>(activeIdx);
+                paintRichLyricLine(r, row, state_.activeRichLyrics, lineIdx, adjPos, state_.lyricsRomanize,
+                                   !state_.reduceMotion, state_.theme, 26.0f, isActive);
+            }
+        }
+
+        const Rect playBtn = lyricsFullscreenToggleRect(ih);
+        drawFsButton(playBtn, state_.playbackPlaying ? L"Pause" : L"Play", state_.playbackPlaying);
+        const Rect seek = lyricsFullscreenSeekRect(iw, ih);
+        r.fillRect({seek.left, seek.top + 6.0f, seek.right, seek.bottom - 6.0f}, state_.theme.hairlineDefault, 3.0f);
+        if (state_.playbackDurationMs > 0) {
+            const float ratio = std::clamp(
+                static_cast<float>(state_.playbackPositionMs) / static_cast<float>(state_.playbackDurationMs), 0.0f,
+                1.0f);
+            const float fillR = seek.left + seek.width() * ratio;
+            if (fillR > seek.left)
+                r.fillRect({seek.left, seek.top + 6.0f, fillR, seek.bottom - 6.0f}, state_.theme.accent, 3.0f);
+            r.fillCircle(fillR, (seek.top + seek.bottom) * 0.5f, 6.0f, state_.theme.accent);
+        }
+        r.drawText(formatPlaybackTime(state_.playbackPositionMs) + L" / " +
+                       formatPlaybackTime(state_.playbackDurationMs),
+                   {seek.right + 10.0f, static_cast<float>(ih) - 52.0f, w - 20.0f, static_cast<float>(ih) - 26.0f},
+                   11.0f, state_.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+        paintChildren(c);
+    }
+
+    bool onMouseDown(const MouseEvent& e) override {
+        const Rect seek = lyricsFullscreenSeekRect(
+            rect().width() > 1.f ? static_cast<int>(rect().width()) : state_.windowWidth,
+            rect().height() > 1.f ? static_cast<int>(rect().height()) : state_.windowHeight);
+        if (e.button == MouseButton::Left && seek.contains(e.windowPos) && state_.playbackDurationMs > 0) {
+            seekDown_ = true;
+            return true;
+        }
+        return true;
+    }
+
+    void onMouseUp(const MouseEvent& e) override {
+        if (!seekDown_) return;
+        seekDown_ = false;
+        const Rect seek = lyricsFullscreenSeekRect(
+            rect().width() > 1.f ? static_cast<int>(rect().width()) : state_.windowWidth,
+            rect().height() > 1.f ? static_cast<int>(rect().height()) : state_.windowHeight);
+        if (seek.contains(e.windowPos) && state_.playbackDurationMs > 0) {
+            const float ratio = std::clamp((e.windowPos.x - seek.left) / seek.width(), 0.0f, 1.0f);
+            state_.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state_.playbackDurationMs));
+        }
+    }
+
+    bool onWheel(float dy, float, const MouseEvent&) override {
+        if (dy == 0.0f) return true;
+        const int step = dy > 0.0f ? -1 : 1;
+        const int maxLines = static_cast<int>(state_.activeRichLyrics.lines.size());
+        state_.lyricsFullscreenScrollOffset = std::clamp(
+            state_.lyricsFullscreenScrollOffset + step, -(std::max)(4, maxLines), (std::max)(4, maxLines));
+        return true;
+    }
+
+    bool onKeyDown(const KeyEvent& e) override {
+        if (e.vk == VK_ESCAPE && !e.ctrl && !e.alt) {
+            closeFromUi();
+            return true;
+        }
+        return false;
+    }
+
+    bool onChar(wchar_t ch) override {
+        if (ch == L'[' || ch == L']') {
+            state_.requestLyricsOffsetDeltaMs += (ch == L'[' ? -250 : 250);
+            return true;
+        }
+        return false;
+    }
+
+private:
+    void activateLine(std::size_t slot) {
+        if (!state_.lyricsEnabled || state_.lyricsNoneChosen || !state_.activeRichLyrics.synced ||
+            state_.activeRichLyrics.lines.empty())
+            return;
+        const int64_t adjPos = state_.playbackPositionMs - static_cast<int64_t>(state_.lyricsOffsetMs);
+        const int activeIdx = ot::lyrics::activeRichLineIndex(state_.activeRichLyrics, adjPos);
+        const std::size_t count = state_.activeRichLyrics.lines.size();
+        const int baseCenter = activeIdx >= 0 ? activeIdx : 0;
+        const int shifted = std::clamp(baseCenter + state_.lyricsFullscreenScrollOffset, 0,
+                                       static_cast<int>(count) - 1);
+        const std::size_t center = static_cast<std::size_t>(shifted);
+        const std::size_t first = count <= 7 ? 0 : (std::min)(center > 3 ? center - 3 : 0, count - 7);
+        if (first + slot >= count) return;
+        const auto& line = state_.activeRichLyrics.lines[first + slot];
+        if (line.timeMs >= 0 && state_.playbackDurationMs > 0) {
+            state_.lyricsFullscreenScrollOffset = 0;
+            state_.requestSeekMs = std::clamp<int64_t>(line.timeMs + static_cast<int64_t>(state_.lyricsOffsetMs), 0,
+                                                       state_.playbackDurationMs);
+        }
+    }
+
+    ShellState& state_;
+    bool closing_ = false;
+    bool seekDown_ = false;
+    ModalSlot* minusBtn_ = nullptr;
+    ModalSlot* resetBtn_ = nullptr;
+    ModalSlot* plusBtn_ = nullptr;
+    ModalSlot* syncBtn_ = nullptr;
+    ModalSlot* romBtn_ = nullptr;
+    ModalSlot* pickerBtn_ = nullptr;
+    ModalSlot* closeBtn_ = nullptr;
+    ModalSlot* playBtn_ = nullptr;
+    ModalSlot* lineBtns_[7]{};
+};
+
+template <class OverlayT>
+void syncSingleOverlay(Window& window, ShellState& state, bool open) {
+    OverlayT* existing = window.findOverlay<OverlayT>();
+    if (open && !existing) {
+        window.pushOverlay(std::make_unique<OverlayT>(state), true);
+    } else if (!open && existing) {
+        window.removeOverlay(existing);
+    }
+}
+
+} // namespace
+
+void syncShellModals(Window& window, ShellState& state) {
+    syncSingleOverlay<LyricsFullscreenOverlay>(window, state, state.lyricsFullscreenOpen);
+    syncSingleOverlay<VideoPickerOverlay>(window, state, state.videoPickerOpen);
+    syncSingleOverlay<LyricsPickerOverlay>(window, state, state.lyricsPickerOpen);
+    syncSingleOverlay<RemoteQrOverlay>(window, state, state.remoteQrModalOpen);
+    syncSingleOverlay<CastPickerOverlay>(window, state, state.castPickerOpen);
+    syncSingleOverlay<RadioCountryMenuOverlay>(
+        window, state, state.route == Route::Radio && state.radioCountryMenuOpen);
+    syncSingleOverlay<RadioCustomDialogOverlay>(
+        window, state, state.route == Route::Radio && state.radioCustomDialogOpen);
+    if (auto* video = window.findOverlay<VideoPickerOverlay>()) video->syncFromState();
+    if (auto* lyrics = window.findOverlay<LyricsPickerOverlay>()) lyrics->syncFromState();
+    if (auto* cast = window.findOverlay<CastPickerOverlay>()) cast->syncFromState();
+    if (auto* custom = window.findOverlay<RadioCustomDialogOverlay>()) custom->syncFromState();
+}
+
+} // namespace ot::ui::detail

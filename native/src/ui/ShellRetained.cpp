@@ -1,0 +1,1177 @@
+#include "ui/ShellRetained.h"
+
+#include "ui/Anim.h"
+#include "ui/Canvas.h"
+#include "ui/Controls.h"
+#include "ui/Layout.h"
+#include "ui/Popups.h"
+#include "ui/ShellInternal.h"
+#include "ui/ShellOverlays.h"
+#include "ui/TextBox.h"
+#include "ui/Tokens.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace ot::ui::detail {
+
+namespace {
+
+struct FieldSpec {
+    FieldId id;
+    TextBox::Look look;
+    TextBox::Config config;
+    std::wstring ShellState::* textMember;
+    bool ShellState::* focusedMember;
+    const wchar_t* placeholder;
+    bool inSettingsScroll;
+};
+
+constexpr std::array<FieldSpec, static_cast<std::size_t>(FieldId::Count)> kFieldSpecs{{
+    {FieldId::SearchQuery, TextBox::Look::Search, {256, false, false, false, false}, &ShellState::query,
+     &ShellState::searchFocused, L"Search songs, artists, albums and more", false},
+    {FieldId::LibraryFilter, TextBox::Look::Field, {128, false, false, false, false}, &ShellState::libraryFilter,
+     &ShellState::libraryFilterFocused, L"Filter...", false},
+    {FieldId::ListenBrainzUsername, TextBox::Look::Field, {128, false, false, false, false},
+     &ShellState::listenBrainzUsername, &ShellState::listenBrainzUsernameFocused, L"ListenBrainz username", false},
+    {FieldId::LocalFilesFilter, TextBox::Look::Field, {128, false, false, false, false},
+     &ShellState::localFilesFilter, &ShellState::localFilesFilterFocused, L"Filter songs, albums, artists\u2026", false},
+    {FieldId::DownloadsUrl, TextBox::Look::Field, {2048, false, false, true, false}, &ShellState::youtubeUrl,
+     &ShellState::youtubeUrlFocused, L"YouTube URL or video ID", false},
+    {FieldId::PlaylistImportUrl, TextBox::Look::Field, {2048, false, false, true, false},
+     &ShellState::playlistImportUrl, &ShellState::playlistImportUrlFocused,
+     L"Paste YouTube Music, Deezer, Apple Music, or TIDAL link", false},
+    {FieldId::PlaylistName, TextBox::Look::Field, {120, false, false, false, false}, &ShellState::playlistNameInput,
+     &ShellState::playlistNameFocused, L"Playlist name", false},
+    {FieldId::PlaylistDescription, TextBox::Look::Field, {500, false, false, false, false},
+     &ShellState::playlistDescriptionInput, &ShellState::playlistDescriptionFocused, L"Description (optional)", false},
+    {FieldId::AutoEqSearch, TextBox::Look::Search, {128, false, false, false, false}, &ShellState::autoEqSearchQuery,
+     &ShellState::autoEqSearchFocused, L"Search 8,800+ AutoEq profiles", false},
+    {FieldId::ProxyHost, TextBox::Look::Field, {256, false, false, true, false}, &ShellState::proxyHost,
+     &ShellState::proxyHostFocused, L"127.0.0.1", true},
+    {FieldId::ProxyPort, TextBox::Look::Field, {5, true, false, true, false}, &ShellState::proxyPort,
+     &ShellState::proxyPortFocused, L"7890", true},
+    {FieldId::ProxyUser, TextBox::Look::Field, {128, false, false, true, false}, &ShellState::proxyUser,
+     &ShellState::proxyUserFocused, L"Username (optional)", true},
+    {FieldId::ProxyPassword, TextBox::Look::Field, {256, false, true, true, false}, &ShellState::proxyPassword,
+     &ShellState::proxyPasswordFocused, L"Password (optional)", true},
+    {FieldId::PodcastQuery, TextBox::Look::Search, {512, false, false, false, false}, &ShellState::podcastQuery,
+     &ShellState::podcastQueryFocused, L"Search podcasts or paste an RSS feed URL...", false},
+    {FieldId::RadioSearch, TextBox::Look::Search, {128, false, false, false, false}, &ShellState::radioSearchQuery,
+     &ShellState::radioSearchFocused, L"Search stations by name", false},
+    {FieldId::LyricsText, TextBox::Look::Field, {512, false, false, false, false}, &ShellState::lyricsTextEntry,
+     &ShellState::lyricsTextFocused, L"Type or edit one lyric line", false},
+    {FieldId::SmartListName, TextBox::Look::Field, {100, false, false, false, false}, &ShellState::smartListNameInput,
+     &ShellState::smartListNameFocused, L"List name", false},
+    {FieldId::SmartListValue, TextBox::Look::Field, {80, false, false, false, false}, &ShellState::smartListValueInput,
+     &ShellState::smartListValueFocused, L"Rule value", false},
+    {FieldId::StationMixName, TextBox::Look::Field, {80, false, false, false, false}, &ShellState::stationMixName,
+     &ShellState::stationMixNameFocused, L"Name this station", false},
+    {FieldId::StationMixArtist, TextBox::Look::Field, {180, false, false, false, false}, &ShellState::stationMixArtist,
+     &ShellState::stationMixArtistFocused, L"Artist or song name", false},
+    {FieldId::StationMixTags, TextBox::Look::Field, {180, false, false, false, false}, &ShellState::stationMixTags,
+     &ShellState::stationMixTagsFocused, L"Tags separated by commas", false},
+    {FieldId::StationMixEraFrom, TextBox::Look::Field, {4, true, false, false, false}, &ShellState::stationMixEraFrom,
+     &ShellState::stationMixEraFromFocused, L"From year", false},
+    {FieldId::StationMixEraTo, TextBox::Look::Field, {4, true, false, false, false}, &ShellState::stationMixEraTo,
+     &ShellState::stationMixEraToFocused, L"To year", false},
+    {FieldId::JamInvite, TextBox::Look::Field, {2048, false, false, true, false}, &ShellState::jamInviteInput,
+     &ShellState::jamInviteFocused, L"Paste omnitune://jam/... invite link", false},
+    {FieldId::BlendInvite, TextBox::Look::Field, {2048, false, false, true, false}, &ShellState::blendInviteInput,
+     &ShellState::blendInviteFocused, L"Paste omnitune://blend/... invite", false},
+}};
+
+class ScrollContentBox final : public Widget {
+public:
+    explicit ScrollContentBox() { hitTestVisible = false; }
+    float preferredH = 0.0f;
+    float preferredHeight(float) override { return preferredH; }
+    void paint(Canvas& c) override { paintChildren(c); }
+};
+
+class ShellScrollView final : public ScrollView {
+public:
+    ShellScrollView() { contentBox_ = setContent<ScrollContentBox>(); }
+    ScrollContentBox* contentBox() const { return contentBox_; }
+    float gutterRightPad = 0.0f;
+
+    Widget* hitTest(Point p) override {
+        if (!visible() || !rect().contains(p)) return nullptr;
+        const float barLeft = rect().right - 12.0f - gutterRightPad;
+        if (maxScroll() > 0.0f && p.x >= barLeft) return this;
+        return Widget::hitTest(p);
+    }
+
+    bool onMouseDown(const MouseEvent& e) override {
+        const float barLeft = rect().right - 12.0f - gutterRightPad;
+        if (maxScroll() <= 0.0f || e.pos.x < barLeft) return false;
+        MouseEvent forwarded = e;
+        forwarded.pos.x = rect().right - 4.0f;
+        return ScrollView::onMouseDown(forwarded);
+    }
+
+    void onMouseMove(const MouseEvent& e) override {
+        ScrollView::onMouseMove({{e.pos.x + gutterRightPad, e.pos.y}, e.windowPos, e.button, e.clicks});
+    }
+
+private:
+    ScrollContentBox* contentBox_ = nullptr;
+};
+
+class ShellSlotWidget final : public Widget {
+public:
+    ShellSlotWidget(ControlSlotDesc desc, const Rect& localRect, const Rect& windowRect, ShellState& state)
+        : desc_(std::move(desc)), winRect_(windowRect), state_(state) {
+        focusable = desc_.focusable;
+        setRect(localRect);
+        if (!desc_.tooltip.empty()) setTooltip(desc_.tooltip);
+    }
+
+    const ControlSlotDesc& desc() const { return desc_; }
+    void updateRects(const Rect& localRect, const Rect& windowRect) {
+        winRect_ = windowRect;
+        setRect(localRect);
+    }
+
+    FocusShape focusShape() const override { return desc_.focusShape; }
+    bool activatable() const override { return desc_.focusable; }
+
+    void paint(Canvas& c) override {
+        paintChildren(c);
+    }
+
+    bool onMouseDown(const MouseEvent& e) override {
+        if (!enabled() || e.button != MouseButton::Left) return false;
+        if (desc_.draggable && desc_.onDragStart) {
+            ShellInput in;
+            in.kind = ShellInputKind::PointerDown;
+            in.x = e.windowPos.x;
+            in.y = e.windowPos.y;
+            desc_.onDragStart(in, winRect_);
+        }
+        invalidate();
+        return true;
+    }
+
+    void onMouseMove(const MouseEvent& e) override {
+        if (pressed() && desc_.draggable && desc_.onDragMove) {
+            ShellInput in;
+            in.kind = ShellInputKind::PointerMove;
+            in.x = e.windowPos.x;
+            in.y = e.windowPos.y;
+            desc_.onDragMove(in, winRect_);
+            invalidate();
+        }
+    }
+
+    void onMouseUp(const MouseEvent& e) override {
+        const bool inside = enabled() && e.button == MouseButton::Left && rect().contains(e.pos);
+        if (desc_.draggable && desc_.onDragEnd) {
+            ShellInput in;
+            in.kind = ShellInputKind::PointerUp;
+            in.x = e.windowPos.x;
+            in.y = e.windowPos.y;
+            copyPointerModifiers(in);
+            desc_.onDragEnd(in, winRect_);
+        } else if (inside && desc_.onClick) {
+            ShellInput in;
+            in.kind = ShellInputKind::PointerUp;
+            in.x = e.windowPos.x;
+            in.y = e.windowPos.y;
+            copyPointerModifiers(in);
+            desc_.onClick(in, winRect_);
+        }
+        invalidate();
+    }
+
+    bool onActivate() override {
+        if (!enabled()) return false;
+        if (desc_.onClick) {
+            ShellInput in;
+            in.kind = ShellInputKind::PointerUp;
+            in.x = (winRect_.left + winRect_.right) * 0.5f;
+            in.y = (winRect_.top + winRect_.bottom) * 0.5f;
+            in.shiftPressed = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            in.controlPressed = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            desc_.onClick(in, winRect_);
+            return true;
+        }
+        return false;
+    }
+
+    bool onKeyDown(const KeyEvent& e) override {
+        if (desc_.onKey) {
+            if (auto* w = window()) {
+                if (desc_.onKey(e, *w, this)) return true;
+            }
+        }
+        return Widget::onKeyDown(e);
+    }
+
+    void setOnKeyOverride(std::function<bool(const KeyEvent&, Window&, Widget*)> fn) {
+        desc_.onKey = std::move(fn);
+    }
+
+    void onMouseEnter() override { invalidate(); }
+    void onMouseLeave() override { invalidate(); }
+
+private:
+    void copyPointerModifiers(ShellInput& in) const {
+        const auto* session = state_.retained.ptr.get();
+        if (session && session->inputModifiersValid) {
+            in.controlPressed = session->inputControlPressed;
+            in.shiftPressed = session->inputShiftPressed;
+            in.altPressed = session->inputAltPressed;
+        } else {
+            in.shiftPressed = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            in.controlPressed = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            in.altPressed = (::GetKeyState(VK_MENU) & 0x8000) != 0;
+        }
+    }
+
+    ControlSlotDesc desc_;
+    Rect winRect_{};
+    ShellState& state_;
+};
+
+uint64_t hashMix(uint64_t h, uint64_t v) {
+    h ^= v + 0x9E3779B97F4A7C15ULL + (h << 6u) + (h >> 2u);
+    return h;
+}
+
+uint64_t computeTopologySignature(const ShellState& s) {
+    uint64_t h = 0x517cc1b727220a95ULL;
+    h = hashMix(h, static_cast<uint64_t>(s.route));
+    h = hashMix(h, static_cast<uint64_t>(s.windowWidth));
+    h = hashMix(h, static_cast<uint64_t>(s.windowHeight));
+    h = hashMix(h, s.moreNavExpanded ? 1ULL : 0ULL);
+    h = hashMix(h, s.queueDrawerOpen ? 1ULL : 0ULL);
+    h = hashMix(h, s.playbackActive ? 1ULL : 0ULL);
+    h = hashMix(h, s.playbackConnecting ? 1ULL : 0ULL);
+    h = hashMix(h, s.playbackIsRadio ? 1ULL : 0ULL);
+    h = hashMix(h, s.playbackDurationMs > 0 ? 1ULL : 0ULL);
+    h = hashMix(h, static_cast<uint64_t>(s.searchFilter));
+    h = hashMix(h, s.searchMoodPageActive ? 1ULL : 0ULL);
+    h = hashMix(h, s.searchInProgress ? 1ULL : 0ULL);
+    h = hashMix(h, s.searchMoodLoading ? 1ULL : 0ULL);
+    h = hashMix(h, s.searchHasMore ? 1ULL : 0ULL);
+    h = hashMix(h, !s.searchError.empty() ? 1ULL : 0ULL);
+    h = hashMix(h, !s.searchMoodsError.empty() ? 1ULL : 0ULL);
+    h = hashMix(h, !s.searchMoodError.empty() ? 1ULL : 0ULL);
+    h = hashMix(h, s.query.empty() ? 1ULL : 0ULL);
+    h = hashMix(h, s.searchResults.size());
+    h = hashMix(h, s.recentSearches.size());
+    h = hashMix(h, s.searchMoods.size());
+    h = hashMix(h, s.searchMoodShelves.size());
+    h = hashMix(h, static_cast<uint64_t>(s.libraryTab));
+    h = hashMix(h, static_cast<uint64_t>(s.libraryViewMode));
+    h = hashMix(h, s.libraryFilter.size());
+    h = hashMix(h, std::hash<std::wstring>{}(s.libraryFilter));
+    h = hashMix(h, s.libraryHistory.size());
+    h = hashMix(h, s.likedTracks.size());
+    h = hashMix(h, s.localPlaylists.size());
+    h = hashMix(h, s.smartRuleLists.size());
+    h = hashMix(h, static_cast<uint64_t>(s.localFilesTab));
+    h = hashMix(h, s.localFilesSelectedGroup.size());
+    h = hashMix(h, s.localFilesCurrentFolder.size());
+    h = hashMix(h, std::hash<std::wstring>{}(s.localFilesFilter));
+    h = hashMix(h, s.localFilesFolders.size());
+    h = hashMix(h, s.localFileTracks.size());
+    h = hashMix(h, s.albumTracks.size());
+    h = hashMix(h, s.albumIsPlaylist ? 1ULL : 0ULL);
+    h = hashMix(h, s.newReleases.size());
+    h = hashMix(h, static_cast<uint64_t>(s.radioTab));
+    h = hashMix(h, s.radioHasMore ? 1ULL : 0ULL);
+    h = hashMix(h, s.radioStations.size());
+    h = hashMix(h, s.radioFavorites.size());
+    h = hashMix(h, s.radioRecent.size());
+    h = hashMix(h, s.savedStationMixes.size());
+    h = hashMix(h, static_cast<uint64_t>(s.stationMixCarouselPage));
+    h = hashMix(h, s.stationMixSearchResults.size());
+    h = hashMix(h, s.stationMixDraft.seeds.size());
+    h = hashMix(h, s.stationMixDraft.id.size());
+    h = hashMix(h, static_cast<uint64_t>(s.smartListSelectedIndex + 10));
+    h = hashMix(h, s.downloads.size());
+    h = hashMix(h, s.selectedPlaylistId.size());
+    h = hashMix(h, std::hash<std::string>{}(s.selectedPlaylistId));
+    h = hashMix(h, s.playlistUndoAvailable ? 1ULL : 0ULL);
+    h = hashMix(h, s.playlistStoreReady ? 1ULL : 0ULL);
+    h = hashMix(h, s.selectedTrackIds.size());
+    h = hashMix(h, s.trackColumnsMask);
+    h = hashMix(h, static_cast<uint64_t>(s.trackSortColumn));
+    h = hashMix(h, s.trackSortAscending ? 1ULL : 0ULL);
+    h = hashMix(h, static_cast<uint64_t>(s.bpmPresetFilter));
+    h = hashMix(h, isCustomProxyModeState(s.proxyMode) ? 1ULL : 0ULL);
+    h = hashMix(h, (s.proxyPasswordSaved || !s.proxyPassword.empty()) ? 1ULL : 0ULL);
+    h = hashMix(h, s.remotePairedDevices.size());
+    h = hashMix(h, s.updateAvailable ? 1ULL : 0ULL);
+    h = hashMix(h, s.spotifyAccounts.size());
+    h = hashMix(h, s.autoEqResults.size());
+    h = hashMix(h, !s.autoEqActiveProfile.empty() ? 1ULL : 0ULL);
+    h = hashMix(h, s.autoEqSuggestionsOpen ? 1ULL : 0ULL);
+    h = hashMix(h, static_cast<uint64_t>(s.lyricsEditor.step()));
+    h = hashMix(h, s.lyricsEditor.lines().size());
+    h = hashMix(h, static_cast<uint64_t>(s.lyricsFullscreenScrollOffset));
+    h = hashMix(h, static_cast<uint64_t>(s.podcastTab));
+    h = hashMix(h, s.podcastShows.size());
+    h = hashMix(h, s.podcastEpisodes.size());
+    h = hashMix(h, s.expandedChaptersEpisodeId.size());
+    h = hashMix(h, s.jamActive ? 1ULL : 0ULL);
+    h = hashMix(h, s.jamIsHost ? 1ULL : 0ULL);
+    h = hashMix(h, s.jamMembers.size());
+    h = hashMix(h, s.blendRecords.size());
+    h = hashMix(h, s.selectedBlendId.size());
+    h = hashMix(h, s.queueNames.size());
+    h = hashMix(h, s.queueRows.size());
+    h = hashMix(h, s.theme.light ? 1ULL : 0ULL);
+    h = hashMix(h, s.homeShelves.size());
+    h = hashMix(h, isSupportCardVisible(s) ? 1ULL : 0ULL);
+    h = hashMix(h, s.artistAlbums.size());
+    h = hashMix(h, s.artistSingles.size());
+    h = hashMix(h, s.artistSimilar.size());
+    h = hashMix(h, s.profilePlaylists.size());
+    if (s.route == Route::Search) {
+        for (const auto& result : s.searchResults) {
+            h = hashMix(h, std::hash<std::string>{}(result.kind));
+            h = hashMix(h, result.localPath.empty() ? 0ULL : 1ULL);
+            h = hashMix(h, result.videoId.empty() ? 0ULL : 1ULL);
+        }
+    }
+    if (s.route == Route::Playlists && !s.selectedPlaylistId.empty()) {
+        const auto selected = std::find_if(s.localPlaylists.begin(), s.localPlaylists.end(),
+            [&](const auto& playlist) { return playlist.id == s.selectedPlaylistId; });
+        if (selected != s.localPlaylists.end()) {
+            h = hashMix(h, selected->tracks.size());
+            h = hashMix(h, selected->coverPath.empty() ? 0ULL : 1ULL);
+        }
+    }
+    if (s.route == Route::Library) {
+        for (const auto& playlist : s.localPlaylists) {
+            h = hashMix(h, std::hash<std::string>{}(playlist.id));
+            h = hashMix(h, playlist.tracks.size());
+            h = hashMix(h, playlist.coverPath.empty() ? 0ULL : 1ULL);
+        }
+    }
+    for (const auto& d : s.downloads) {
+        h = hashMix(h, d.id);
+        h = hashMix(h, (d.canCancel ? 1ULL : 0ULL) | (d.canPlay ? 2ULL : 0ULL));
+    }
+    return h;
+}
+
+} // namespace
+
+class ShellRoot final : public Widget {
+public:
+    ShellRoot(ShellState& state, TransitionSourceFn transitionSource, void* transitionUser)
+        : state_(&state), transitionSource_(transitionSource), transitionUser_(transitionUser) {
+        focusable = false;
+        hitTestVisible = true;
+        sidebarContainer_ = add<ContainerBox>();
+        routeContainer_ = add<ContainerBox>();
+        playerBarContainer_ = add<ContainerBox>();
+        titleBarContainer_ = add<ContainerBox>();
+        queueContainer_ = add<ContainerBox>();
+        routeScroll_ = routeContainer_->add<ShellScrollView>();
+        queueScroll_ = queueContainer_->add<ShellScrollView>();
+        routeScroll_->setVisible(false);
+        queueScroll_->setVisible(false);
+
+        for (std::size_t i = 0; i < kFieldSpecs.size(); ++i) {
+            const auto& spec = kFieldSpecs[i];
+            auto tb = std::make_unique<TextBox>(spec.look, spec.placeholder);
+            tb->setConfig(spec.config);
+            tb->setVisible(false);
+            const FieldId id = spec.id;
+            tb->onChange = [this, id](const std::wstring& value) {
+                if (!state_ || suppressingTextChange_) return;
+                (*state_).*kFieldSpecs[static_cast<std::size_t>(id)].textMember = value;
+                applyTextFieldChange(*state_, id);
+            };
+            tb->onSubmit = [this, id](const std::wstring&) {
+                if (!state_) return;
+                const bool blur = submitTextField(*state_, id, lastEnterShift_);
+                lastEnterShift_ = false;
+                if (blur && window()) window()->setFocus(nullptr);
+                syncTextBoxFocusFlags();
+            };
+            tb->onEscape = [this, id] {
+                if (!state_) return;
+                if (window()) window()->setFocus(nullptr);
+                (*state_).*kFieldSpecs[static_cast<std::size_t>(id)].focusedMember = false;
+                syncTextBoxFocusFlags();
+            };
+            tb->onFocus = [this, id] {
+                if (state_ && id == FieldId::AutoEqSearch) {
+                    state_->autoEqSuggestionsOpen = true;
+                    state_->requestAutoEqSearch = true;
+                }
+            };
+            tb->onBlur = [this, id] {
+                if (!state_) return;
+                (*state_).*kFieldSpecs[static_cast<std::size_t>(id)].focusedMember = false;
+                if (id == FieldId::AutoEqSearch) {
+                    const auto* slot = dynamic_cast<const ShellSlotWidget*>(window() ? window()->focusedWidget() : nullptr);
+                    state_->autoEqSuggestionsOpen = slot && slot->desc().groupTag == "autoeq-result";
+                }
+            };
+            tb->onKey = [this, id](const KeyEvent& e) -> bool {
+                if (e.vk == VK_RETURN && !e.ctrl && !e.alt) lastEnterShift_ = e.shift;
+                return handleTextFieldKey(id, e);
+            };
+            fieldBoxes_[i] = std::move(tb);
+        }
+    }
+
+    ~ShellRoot() override {
+        detachAllFields();
+    }
+
+    ShellState* state() const { return state_; }
+    void rebindState(ShellState& state, TransitionSourceFn transitionSource, void* transitionUser) {
+        if (state_ == &state && transitionSource_ == transitionSource && transitionUser_ == transitionUser) return;
+        state_ = &state;
+        transitionSource_ = transitionSource;
+        transitionUser_ = transitionUser;
+        lastSignature_ = 0;
+        syncFromState();
+    }
+
+    void syncFromState() {
+        if (!state_) return;
+        ot::ui::setUiTheme(state_->theme);
+        const float w = static_cast<float>((std::max)(1, state_->windowWidth));
+        const float h = static_cast<float>((std::max)(1, state_->windowHeight));
+        setRect({0.0f, 0.0f, w, h});
+
+        syncTextBoxValues();
+
+        const uint64_t sig = computeTopologySignature(*state_);
+        if (sig != lastSignature_) {
+            lastSignature_ = sig;
+            rebuildTree();
+        }
+        syncScrollFromState();
+        syncTextBoxFocusFromState();
+        syncTextBoxFocusFlags();
+        if (auto* wnd = window()) syncShellModals(*wnd, *state_);
+    }
+
+    void syncScrollStateFromPhysics() {
+        if (!state_) return;
+        const ScrollSurface surface = scrollSurfaceForRouteImpl(*state_, state_->route);
+        if (surface != ScrollSurface::Count && routeScroll_->visible()) {
+            auto& sc = state_->scrolls[scrollIndexFor(surface)];
+            sc.offset = routeScroll_->scrollY();
+            sc.targetOffset = routeScroll_->scrollTarget();
+            sc.velocity = routeScroll_->scrolling() ? 1.0f : 0.0f;
+            lastSyncedRouteOffset_ = sc.offset;
+            lastSyncedRouteTarget_ = sc.targetOffset;
+            state_->scrollThumbDragging = routeScroll_->dragging();
+            if (state_->scrollThumbDragging) state_->scrollDragSurface = surface;
+        }
+        if (state_->queueDrawerOpen && queueScroll_->visible()) {
+            auto& sc = state_->scrolls[scrollIndexFor(ScrollSurface::Queue)];
+            sc.offset = queueScroll_->scrollY();
+            sc.targetOffset = queueScroll_->scrollTarget();
+            sc.velocity = queueScroll_->scrolling() ? 1.0f : 0.0f;
+            lastSyncedQueueOffset_ = sc.offset;
+            lastSyncedQueueTarget_ = sc.targetOffset;
+            if (queueScroll_->dragging()) {
+                state_->scrollThumbDragging = true;
+                state_->scrollDragSurface = ScrollSurface::Queue;
+            }
+        }
+    }
+
+    void layout() override {
+        const Rect full = rect();
+        sidebarContainer_->setRect(full);
+        routeContainer_->setRect(full);
+        playerBarContainer_->setRect(full);
+        titleBarContainer_->setRect(full);
+        queueContainer_->setRect(full);
+    }
+
+    void paint(Canvas& c) override {
+        if (!state_) return;
+        ot::ui::setUiTheme(state_->theme);
+        const ShellState* txFrom = transitionSource_ ? transitionSource_(transitionUser_) : nullptr;
+        paintShellChromeAndRoute(c.renderer(), *state_, txFrom);
+        paintChildren(c);
+    }
+
+    bool onKeyDown(const KeyEvent& e) override {
+        if (!state_) return false;
+        if (e.vk == VK_TAB && !e.ctrl && !e.alt) return false;
+        ShellInput in;
+        in.kind = ShellInputKind::Key;
+        in.virtualKey = e.vk;
+        in.shiftPressed = e.shift;
+        in.controlPressed = e.ctrl;
+        in.altPressed = e.alt;
+        in.repeat = e.repeat;
+        return handleShellFallbackRouteKey(*state_, in);
+    }
+
+    bool onChar(wchar_t ch) override {
+        if (!state_) return false;
+        return handleShellFallbackCharacter(*state_, ch);
+    }
+
+    void onMouseMove(const MouseEvent& e) override {
+        if (!state_) return;
+        ShellInput in;
+        in.kind = ShellInputKind::PointerMove;
+        in.x = e.windowPos.x;
+        in.y = e.windowPos.y;
+        handleShellFallbackPointerMove(*state_, in);
+    }
+
+    void onMouseLeave() override {
+        if (state_) handleShellFallbackPointerLeave(*state_);
+    }
+
+private:
+    class ContainerBox final : public Widget {
+    public:
+        ContainerBox() { hitTestVisible = false; }
+        void paint(Canvas& c) override { paintChildren(c); }
+    };
+
+    TextBox* rawField(FieldId id) const {
+        const auto idx = static_cast<std::size_t>(id);
+        return idx < kFieldSpecs.size() ? fieldBoxes_[idx].get() : nullptr;
+    }
+
+    void detachField(std::size_t i) {
+        if (fieldBoxes_[i]) {
+            if (auto* p = fieldBoxes_[i]->parent()) {
+                auto owned = p->release(fieldBoxes_[i].get());
+                fieldBoxes_[i].reset(static_cast<TextBox*>(owned.release()));
+            }
+            return;
+        }
+        // Reclaim pointer if already adopted into container
+        if (fieldRaw_[i]) {
+            if (auto* p = fieldRaw_[i]->parent()) {
+                auto owned = p->release(fieldRaw_[i]);
+                fieldBoxes_[i].reset(static_cast<TextBox*>(owned.release()));
+            }
+        }
+    }
+
+    void detachAllFields() {
+        for (std::size_t i = 0; i < kFieldSpecs.size(); ++i) detachField(i);
+    }
+
+    TextBox* fieldPtr(FieldId id) const {
+        const auto idx = static_cast<std::size_t>(id);
+        if (fieldBoxes_[idx]) return fieldBoxes_[idx].get();
+        return fieldRaw_[idx];
+    }
+
+    void attachFieldTo(Widget* parent, FieldId id, const Rect& localRect) {
+        const auto idx = static_cast<std::size_t>(id);
+        detachField(idx);
+        TextBox* tb = fieldBoxes_[idx].get();
+        if (!tb) return;
+        fieldRaw_[idx] = tb;
+        tb->setRect(localRect);
+        tb->setVisible(true);
+        parent->adopt(std::move(fieldBoxes_[idx]));
+    }
+
+    bool handleTextFieldKey(FieldId id, const KeyEvent& e) {
+        if (!state_ || !window()) return false;
+        if (id == FieldId::SearchQuery && e.vk == VK_DOWN && !e.ctrl && !e.alt && !e.shift) {
+            if (Widget* first = findSlot("search-result", 0)) {
+                window()->focusByKeyboard(first);
+                return true;
+            }
+        }
+        if (id == FieldId::AutoEqSearch && (e.vk == VK_DOWN || e.vk == VK_UP) && !e.ctrl && !e.alt && !e.shift) {
+            if (e.vk == VK_DOWN) {
+                if (Widget* first = findSlot("autoeq-result", 0)) {
+                    window()->focusByKeyboard(first);
+                    return true;
+                }
+            }
+            if (!state_->autoEqResults.empty()) {
+                const int count = static_cast<int>((std::min<std::size_t>)(3, state_->autoEqResults.size()));
+                state_->autoEqSelection = (state_->autoEqSelection + (e.vk == VK_UP ? count - 1 : 1)) % count;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    Widget* findSlot(std::string_view tag, std::size_t idx) const {
+        Widget* found = nullptr;
+        auto scan = [&](const Widget* parent) {
+            for (const auto& c : parent->children()) {
+                if (auto* s = dynamic_cast<ShellSlotWidget*>(c.get())) {
+                    if (s->visible() && s->desc().groupTag == tag && s->desc().groupIndex == idx) {
+                        found = s;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+        if (scan(routeContainer_)) return found;
+        scan(routeScroll_->contentBox());
+        return found;
+    }
+
+    void installDirectionalGridHandler(ShellSlotWidget* w) {
+        const auto tag = w->desc().groupTag;
+        if (tag.empty()) return;
+        const std::size_t idx = w->desc().groupIndex;
+        const auto oldOnKey = w->desc().onKey;
+        w->setOnKeyOverride([this, tag, idx, oldOnKey](const KeyEvent& e, Window& win, Widget* self) -> bool {
+            if (oldOnKey && oldOnKey(e, win, self)) return true;
+            if (e.ctrl || e.alt) return false;
+            const Rect content = shellContentRect(*state_);
+            if (tag == "search-result") {
+                if (e.vk == VK_UP && idx == 0) {
+                    if (TextBox* sb = fieldPtr(FieldId::SearchQuery)) {
+                        win.focusByKeyboard(sb);
+                        return true;
+                    }
+                }
+                if (e.vk == VK_UP || e.vk == VK_DOWN) {
+                    const std::size_t want = e.vk == VK_UP ? (idx > 0 ? idx - 1 : 0) : idx + 1;
+                    if (Widget* next = findSlot("search-result", want)) {
+                        win.focusByKeyboard(next);
+                        return true;
+                    }
+                }
+            } else if (tag == "autoeq-result") {
+                if (e.vk == VK_UP && idx == 0) {
+                    if (TextBox* eq = fieldPtr(FieldId::AutoEqSearch)) {
+                        win.focusByKeyboard(eq);
+                        return true;
+                    }
+                }
+                if (e.vk == VK_UP || e.vk == VK_DOWN) {
+                    const std::size_t want = e.vk == VK_UP ? (idx > 0 ? idx - 1 : 0) : idx + 1;
+                    if (Widget* next = findSlot("autoeq-result", want)) {
+                        win.focusByKeyboard(next);
+                        return true;
+                    }
+                }
+            } else if (tag == "library-track") {
+                const bool grid = state_->libraryViewMode == LibraryViewMode::Grid;
+                if (e.vk == VK_UP || e.vk == VK_DOWN || (grid && (e.vk == VK_LEFT || e.vk == VK_RIGHT))) {
+                    int delta = e.vk == VK_UP ? -1 : 1;
+                    if (grid) {
+                        if (e.vk == VK_UP) delta = -3;
+                        else if (e.vk == VK_DOWN) delta = 3;
+                        else if (e.vk == VK_LEFT) delta = (idx % 3 > 0) ? -1 : 0;
+                        else if (e.vk == VK_RIGHT) delta = (idx % 3 < 2) ? 1 : 0;
+                    }
+                    const int desired = static_cast<int>(idx) + delta;
+                    if (desired >= 0) {
+                        if (Widget* next = findSlot("library-track", static_cast<std::size_t>(desired))) {
+                            win.focusByKeyboard(next);
+                            return true;
+                        }
+                    }
+                }
+            } else if (tag == "local-group") {
+                int delta = e.vk == VK_UP ? -3 : e.vk == VK_DOWN ? 3 : e.vk == VK_LEFT ? -1 : e.vk == VK_RIGHT ? 1 : 0;
+                if (e.vk == VK_LEFT && idx % 3 == 0) delta = 0;
+                if (e.vk == VK_RIGHT && idx % 3 == 2) delta = 0;
+                const int desired = static_cast<int>(idx) + delta;
+                if (delta != 0 && desired >= 0) {
+                    if (Widget* next = findSlot("local-group", static_cast<std::size_t>(desired))) {
+                        win.focusByKeyboard(next);
+                        return true;
+                    }
+                }
+            } else if (tag == "local-track" || tag == "download-action" || tag == "lyrics-line" ||
+                       tag == "liked-track") {
+                if (e.vk == VK_UP || e.vk == VK_DOWN) {
+                    const int desired = static_cast<int>(idx) + (e.vk == VK_UP ? -1 : 1);
+                    if (desired >= 0) {
+                        if (Widget* next = findSlot(tag, static_cast<std::size_t>(desired))) {
+                            win.focusByKeyboard(next);
+                            return true;
+                        }
+                    }
+                }
+            } else if (tag == "radio-station") {
+                const int cols = (std::max)(1, static_cast<int>((content.width() + 12.0f) / 272.0f));
+                int desired = static_cast<int>(idx);
+                if (e.vk == VK_LEFT && idx % static_cast<std::size_t>(cols) > 0) --desired;
+                else if (e.vk == VK_RIGHT) ++desired;
+                else if (e.vk == VK_UP) desired -= cols;
+                else if (e.vk == VK_DOWN) desired += cols;
+                else return false;
+                if (desired >= 0) {
+                    if (Widget* next = findSlot("radio-station", static_cast<std::size_t>(desired))) {
+                        win.focusByKeyboard(next);
+                        return true;
+                    }
+                }
+            } else if (tag == "eq-band" && !e.shift) {
+                int adj = static_cast<int>(idx);
+                if (e.vk == VK_LEFT && idx % 5 > 0) --adj;
+                else if (e.vk == VK_RIGHT && idx % 5 < 4) ++adj;
+                else if (e.vk == VK_UP && idx >= 5) adj -= 5;
+                else if (e.vk == VK_DOWN && idx < 5) adj += 5;
+                else return false;
+                if (Widget* next = findSlot("eq-band", static_cast<std::size_t>(adj))) {
+                    win.focusByKeyboard(next);
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    void syncTextBoxValues() {
+        suppressingTextChange_ = true;
+        for (std::size_t i = 0; i < kFieldSpecs.size(); ++i) {
+            TextBox* tb = fieldPtr(kFieldSpecs[i].id);
+            if (!tb) continue;
+            const std::wstring& s = (*state_).*kFieldSpecs[i].textMember;
+            if (tb->text() != s) tb->setText(s, false);
+        }
+        suppressingTextChange_ = false;
+    }
+
+    void syncTextBoxFocusFromState() {
+        auto* wnd = window();
+        if (!wnd || wnd->hasModal()) return;
+        for (std::size_t i = 0; i < kFieldSpecs.size(); ++i) {
+            TextBox* tb = fieldPtr(kFieldSpecs[i].id);
+            if (!tb || !tb->visible() || !tb->parent()) continue;
+            const bool wantFocus = (*state_).*kFieldSpecs[i].focusedMember;
+            if (wantFocus && wnd->focusedWidget() != tb) {
+                wnd->setFocus(tb);
+                break;
+            }
+        }
+    }
+
+    void syncTextBoxFocusFlags() {
+        if (!state_) return;
+        for (std::size_t i = 0; i < kFieldSpecs.size(); ++i) {
+            TextBox* tb = fieldPtr(kFieldSpecs[i].id);
+            (*state_).*kFieldSpecs[i].focusedMember = tb && tb->visible() && tb->focused();
+        }
+    }
+
+    void syncScrollFromState() {
+        if (!state_) return;
+        const ScrollSurface surface = scrollSurfaceForRouteImpl(*state_, state_->route);
+        if (surface != ScrollSurface::Count && routeScroll_->visible()) {
+            const auto& sc = state_->scrolls[scrollIndexFor(surface)];
+            if (std::abs(sc.offset - lastSyncedRouteOffset_) > 0.01f) {
+                routeScroll_->scrollTo(sc.offset, false);
+                lastSyncedRouteOffset_ = routeScroll_->scrollY();
+                lastSyncedRouteTarget_ = routeScroll_->scrollTarget();
+            } else if (std::abs(sc.targetOffset - lastSyncedRouteTarget_) > 0.01f) {
+                routeScroll_->scrollTo(sc.targetOffset, !state_->reduceMotion);
+                lastSyncedRouteTarget_ = routeScroll_->scrollTarget();
+            }
+        }
+        if (state_->queueDrawerOpen && queueScroll_->visible()) {
+            const auto& sc = state_->scrolls[scrollIndexFor(ScrollSurface::Queue)];
+            if (std::abs(sc.offset - lastSyncedQueueOffset_) > 0.01f) {
+                queueScroll_->scrollTo(sc.offset, false);
+                lastSyncedQueueOffset_ = queueScroll_->scrollY();
+                lastSyncedQueueTarget_ = queueScroll_->scrollTarget();
+            }
+        }
+    }
+
+    void rebuildTree() {
+        auto* wnd = window();
+        Widget* prevFocus = wnd ? wnd->focusedWidget() : nullptr;
+        const bool prevFocusVis = wnd ? wnd->focusVisible() : false;
+        FieldId focusedField = FieldId::Count;
+        std::size_t focusedGlobalSlot = static_cast<std::size_t>(-1);
+        for (std::size_t i = 0; i < kFieldSpecs.size(); ++i) {
+            if (prevFocus && fieldPtr(kFieldSpecs[i].id) == prevFocus) {
+                focusedField = kFieldSpecs[i].id;
+                break;
+            }
+        }
+        std::vector<Widget*> existingSlots;
+        auto gather = [&](Widget* p) {
+            for (const auto& c : p->children()) {
+                if (dynamic_cast<ShellSlotWidget*>(c.get())) existingSlots.push_back(c.get());
+            }
+        };
+        gather(sidebarContainer_);
+        gather(routeContainer_);
+        gather(routeScroll_->contentBox());
+        gather(playerBarContainer_);
+        gather(queueContainer_);
+        gather(queueScroll_->contentBox());
+        for (std::size_t i = 0; i < existingSlots.size(); ++i) {
+            if (existingSlots[i] == prevFocus) {
+                focusedGlobalSlot = i;
+                break;
+            }
+        }
+
+        // Preserve persistent TextBoxes before clearing route slots.
+        detachAllFields();
+
+        sidebarContainer_->clearChildren();
+        playerBarContainer_->clearChildren();
+        titleBarContainer_->clearChildren();
+
+        // Clear route slots (keep routeScroll_ alive).
+        auto clearNonScroll = [](Widget* parent, Widget* keep) {
+            std::vector<Widget*> drop;
+            for (const auto& c : parent->children()) {
+                if (c.get() != keep) drop.push_back(c.get());
+            }
+            for (Widget* d : drop) parent->removeChild(d);
+        };
+        clearNonScroll(routeContainer_, routeScroll_);
+        routeScroll_->contentBox()->clearChildren();
+        clearNonScroll(queueContainer_, queueScroll_);
+        queueScroll_->contentBox()->clearChildren();
+
+        // Configure routeScroll_ for active route
+        const ScrollSurface rSurface = scrollSurfaceForRouteImpl(*state_, state_->route);
+        ScrollLayoutInfo rInfo{};
+        if (rSurface != ScrollSurface::Count) {
+            rInfo = scrollLayoutInfo(*state_, rSurface);
+            const float gutterPad = rSurface == ScrollSurface::Social ? 0.0f : 22.0f;
+            routeScroll_->gutterRightPad = gutterPad;
+            routeScroll_->notchDip = rInfo.wheelStep;
+            routeScroll_->contentBox()->preferredH = rInfo.contentHeight;
+            routeScroll_->contentChanged();
+            routeScroll_->setRect({rInfo.viewport.left, rInfo.viewport.top, rInfo.viewport.right + gutterPad,
+                                   rInfo.viewport.bottom});
+            routeScroll_->setVisible(true);
+            routeScroll_->scrollTo(state_->scrolls[scrollIndexFor(rSurface)].offset, false);
+            lastSyncedRouteOffset_ = routeScroll_->scrollY();
+            lastSyncedRouteTarget_ = routeScroll_->scrollTarget();
+        } else {
+            routeScroll_->setVisible(false);
+        }
+
+        // Configure queueScroll_ when Queue drawer open
+        ScrollLayoutInfo qInfo{};
+        if (state_->queueDrawerOpen) {
+            qInfo = scrollLayoutInfo(*state_, ScrollSurface::Queue);
+            queueScroll_->gutterRightPad = 0.0f;
+            queueScroll_->notchDip = qInfo.wheelStep;
+            queueScroll_->contentBox()->preferredH = qInfo.contentHeight;
+            queueScroll_->contentChanged();
+            queueScroll_->setRect(qInfo.viewport);
+            queueScroll_->setVisible(true);
+            queueScroll_->scrollTo(state_->scrolls[scrollIndexFor(ScrollSurface::Queue)].offset, false);
+            lastSyncedQueueOffset_ = queueScroll_->scrollY();
+            lastSyncedQueueTarget_ = queueScroll_->scrollTarget();
+        } else {
+            queueScroll_->setVisible(false);
+        }
+
+        std::vector<ControlSlotDesc> sidebarDescs, routeDescs, playerDescs, titleDescs, queueDescs;
+        collectSidebarControls(*state_, sidebarDescs);
+        collectRouteControls(*state_, routeDescs);
+        collectPlayerBarControls(*state_, playerDescs);
+        collectTitleBarControls(*state_, titleDescs);
+        if (state_->queueDrawerOpen) collectQueueDrawerControls(*state_, queueDescs);
+
+        auto addSlot = [&](Widget* parent, const Rect& localRect, const ControlSlotDesc& d) -> ShellSlotWidget* {
+            auto slot = std::make_unique<ShellSlotWidget>(d, localRect, d.rect, *state_);
+            ShellSlotWidget* raw = slot.get();
+            parent->adopt(std::move(slot));
+            installSlotKeyHandler(raw);
+            return raw;
+        };
+
+        std::vector<Widget*> rebuiltStops;
+        for (const auto& d : sidebarDescs) {
+            rebuiltStops.push_back(addSlot(sidebarContainer_, d.rect, d));
+        }
+
+        const float routeOff = rSurface != ScrollSurface::Count ? state_->scrolls[scrollIndexFor(rSurface)].offset : 0.0f;
+        for (const auto& d : routeDescs) {
+            if (d.inRouteScroll && rSurface != ScrollSurface::Count) {
+                const Rect local{d.rect.left - rInfo.viewport.left, (d.rect.top + routeOff) - rInfo.viewport.top,
+                                 d.rect.right - rInfo.viewport.left, (d.rect.bottom + routeOff) - rInfo.viewport.top};
+                if (d.isTextField && d.fieldId != FieldId::Count) {
+                    attachFieldTo(routeScroll_->contentBox(), d.fieldId, local);
+                    rebuiltStops.push_back(fieldPtr(d.fieldId));
+                } else {
+                    rebuiltStops.push_back(addSlot(routeScroll_->contentBox(), local, d));
+                }
+            } else {
+                if (d.isTextField && d.fieldId != FieldId::Count) {
+                    attachFieldTo(routeContainer_, d.fieldId, d.rect);
+                    rebuiltStops.push_back(fieldPtr(d.fieldId));
+                } else {
+                    rebuiltStops.push_back(addSlot(routeContainer_, d.rect, d));
+                }
+            }
+        }
+
+        for (const auto& d : playerDescs) {
+            rebuiltStops.push_back(addSlot(playerBarContainer_, d.rect, d));
+        }
+        for (const auto& d : titleDescs) {
+            addSlot(titleBarContainer_, d.rect, d);
+        }
+        const float qOff = state_->queueDrawerOpen ? state_->scrolls[scrollIndexFor(ScrollSurface::Queue)].offset : 0.0f;
+        for (const auto& d : queueDescs) {
+            if (d.inQueueScroll) {
+                const Rect local{d.rect.left - qInfo.viewport.left, (d.rect.top + qOff) - qInfo.viewport.top,
+                                 d.rect.right - qInfo.viewport.left, (d.rect.bottom + qOff) - qInfo.viewport.top};
+                rebuiltStops.push_back(addSlot(queueScroll_->contentBox(), local, d));
+            } else {
+                rebuiltStops.push_back(addSlot(queueContainer_, d.rect, d));
+            }
+        }
+
+        // Restore focus safely after rebuild
+        if (wnd) {
+            if (focusedField != FieldId::Count) {
+                if (TextBox* tb = fieldPtr(focusedField); tb && tb->visible()) {
+                    wnd->setFocus(tb);
+                }
+            } else if (focusedGlobalSlot < rebuiltStops.size()) {
+                if (prevFocusVis) wnd->focusByKeyboard(rebuiltStops[focusedGlobalSlot]);
+                else wnd->setFocus(rebuiltStops[focusedGlobalSlot]);
+            }
+        }
+    }
+
+    void installSlotKeyHandler(ShellSlotWidget* slot);
+
+    ShellState* state_ = nullptr;
+    TransitionSourceFn transitionSource_ = nullptr;
+    void* transitionUser_ = nullptr;
+    uint64_t lastSignature_ = 0;
+    bool suppressingTextChange_ = false;
+    bool lastEnterShift_ = false;
+    float lastSyncedRouteOffset_ = 0.0f;
+    float lastSyncedRouteTarget_ = 0.0f;
+    float lastSyncedQueueOffset_ = 0.0f;
+    float lastSyncedQueueTarget_ = 0.0f;
+
+    ContainerBox* sidebarContainer_ = nullptr;
+    ContainerBox* routeContainer_ = nullptr;
+    ContainerBox* playerBarContainer_ = nullptr;
+    ContainerBox* titleBarContainer_ = nullptr;
+    ContainerBox* queueContainer_ = nullptr;
+    ShellScrollView* routeScroll_ = nullptr;
+    ShellScrollView* queueScroll_ = nullptr;
+    std::array<std::unique_ptr<TextBox>, static_cast<std::size_t>(FieldId::Count)> fieldBoxes_{};
+    std::array<TextBox*, static_cast<std::size_t>(FieldId::Count)> fieldRaw_{};
+};
+
+void ShellRoot::installSlotKeyHandler(ShellSlotWidget* slot) {
+    installDirectionalGridHandler(slot);
+}
+
+namespace {
+
+std::shared_ptr<ShellRetainedSession> createOwnedSession(ShellState& state) {
+    auto session = std::make_shared<ShellRetainedSession>();
+    session->ownedWindow = std::make_unique<Window>();
+    session->window = session->ownedWindow.get();
+    auto root = std::make_unique<ShellRoot>(state, nullptr, nullptr);
+    session->root = root.get();
+    session->window->setRoot(std::move(root));
+    session->window->setActive(true);
+    session->window->setClientRect(
+        {0.0f, 0.0f, static_cast<float>((std::max)(1, state.windowWidth)),
+         static_cast<float>((std::max)(1, state.windowHeight))});
+    state.retained.ptr = session;
+    return session;
+}
+
+std::shared_ptr<ShellRetainedSession> ensureSession(ShellState& state) {
+    if (state.retained.ptr && state.retained.ptr->window && state.retained.ptr->root) {
+        if (state.retained.ptr->root->state() != &state) state.retained.ptr->root->rebindState(state, nullptr, nullptr);
+        return state.retained.ptr;
+    }
+    return createOwnedSession(state);
+}
+
+UINT shellKeyToVk(const ShellInput& input) {
+    if (input.virtualKey != 0) return input.virtualKey;
+    switch (input.key) {
+    case ShellKey::Enter: return VK_RETURN;
+    case ShellKey::Escape: return VK_ESCAPE;
+    case ShellKey::Tab: return VK_TAB;
+    case ShellKey::Up: return VK_UP;
+    case ShellKey::Down: return VK_DOWN;
+    case ShellKey::Left: return VK_LEFT;
+    case ShellKey::Right: return VK_RIGHT;
+    case ShellKey::PageUp: return VK_PRIOR;
+    case ShellKey::PageDown: return VK_NEXT;
+    case ShellKey::Home: return VK_HOME;
+    case ShellKey::End: return VK_END;
+    case ShellKey::Undo: return 'Z';
+    default: return 0;
+    }
+}
+
+} // namespace
+
+void mountShellWindowImpl(Window& window, ShellState& state, TransitionSourceFn transitionSource, void* user) {
+    auto session = std::make_shared<ShellRetainedSession>();
+    session->window = &window;
+    auto root = std::make_unique<ShellRoot>(state, transitionSource, user);
+    session->root = root.get();
+    window.setRoot(std::move(root));
+    window.setClientRect(
+        {0.0f, 0.0f, static_cast<float>((std::max)(1, state.windowWidth)),
+         static_cast<float>((std::max)(1, state.windowHeight))});
+    state.retained.ptr = session;
+    session->root->syncFromState();
+}
+
+void syncShellWindowImpl(Window& window, ShellState& state) {
+    if (!state.retained.ptr || state.retained.ptr->window != &window) return;
+    if (auto* root = dynamic_cast<ShellRoot*>(window.root())) {
+        root->syncFromState();
+        root->syncScrollStateFromPhysics();
+    }
+}
+
+Window* ensureShellWindowImpl(ShellState& state) {
+    auto session = ensureSession(state);
+    session->window->setClientRect(
+        {0.0f, 0.0f, static_cast<float>((std::max)(1, state.windowWidth)),
+         static_cast<float>((std::max)(1, state.windowHeight))});
+    session->root->syncFromState();
+    return session->window;
+}
+
+bool dispatchShellInputImpl(ShellState& state, const ShellInput& input) {
+    auto session = ensureSession(state);
+    Window& win = *session->window;
+    win.setClientRect(
+        {0.0f, 0.0f, static_cast<float>((std::max)(1, state.windowWidth)),
+         static_cast<float>((std::max)(1, state.windowHeight))});
+    session->root->syncFromState();
+
+    if (input.kind == ShellInputKind::PointerDown) {
+        session->inputModifiersValid = true;
+        session->inputControlPressed = input.controlPressed;
+        session->inputShiftPressed = input.shiftPressed;
+        session->inputAltPressed = input.altPressed;
+    } else if (input.kind == ShellInputKind::PointerUp &&
+               (!session->mousePressActive || input.controlPressed || input.shiftPressed || input.altPressed)) {
+        session->inputModifiersValid = true;
+        session->inputControlPressed = input.controlPressed;
+        session->inputShiftPressed = input.shiftPressed;
+        session->inputAltPressed = input.altPressed;
+    }
+
+    // Update pointer hover tracking fields used by canvas visuals
+    if (input.kind == ShellInputKind::PointerMove || input.kind == ShellInputKind::PointerDown ||
+        input.kind == ShellInputKind::PointerUp) {
+        state.pointerInside = true;
+        state.pointerX = input.x;
+        state.pointerY = input.y;
+    } else if (input.kind == ShellInputKind::PointerLeave) {
+        state.pointerInside = false;
+    }
+
+    bool handled = false;
+    switch (input.kind) {
+    case ShellInputKind::PointerDown: {
+        session->mousePressActive = true;
+        const MouseButton btn = input.mouseButton == 1 ? MouseButton::Right
+                                : input.mouseButton == 2 ? MouseButton::Middle : MouseButton::Left;
+        handled = win.mouseDown({input.x, input.y}, btn, 1);
+        session->mouseDownHandled = handled;
+        break;
+    }
+    case ShellInputKind::PointerMove:
+        win.mouseMove({input.x, input.y});
+        handled = session->mouseDownHandled || state.seekHoverActive;
+        break;
+    case ShellInputKind::PointerLeave:
+        handleShellFallbackPointerLeave(state);
+        win.mouseMove({-10000.0f, -10000.0f});
+        handled = true;
+        break;
+    case ShellInputKind::PointerUp: {
+        const MouseButton btn = input.mouseButton == 1 ? MouseButton::Right
+                                : input.mouseButton == 2 ? MouseButton::Middle : MouseButton::Left;
+        const bool hadDown = session->mousePressActive;
+        session->mousePressActive = false;
+        handled = hadDown && session->mouseDownHandled;
+        session->mouseDownHandled = false;
+        win.mouseUp({input.x, input.y}, btn);
+        session->inputModifiersValid = false;
+        break;
+    }
+    case ShellInputKind::Wheel: {
+        const float dy = static_cast<float>(input.wheelDelta) / 120.0f;
+        handled = win.wheel({input.x, input.y}, dy, 0.0f);
+        break;
+    }
+    case ShellInputKind::Character:
+        handled = win.charInput(input.character);
+        break;
+    case ShellInputKind::Key: {
+        if (input.key == ShellKey::Like && input.controlPressed && input.shiftPressed) {
+            state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
+            state.lyricsFullscreenScrollOffset = 0;
+            state.requestToggleLyricsFullscreen = true;
+            handled = true;
+            break;
+        }
+        if (input.key == ShellKey::Like && input.controlPressed && state.playbackActive) {
+            state.requestToggleLike = true;
+            state.requestLikeFromPlayerBar = state.route != Route::NowPlaying;
+            handled = true;
+            break;
+        }
+        const UINT vk = shellKeyToVk(input);
+        if (vk != 0) {
+            handled = win.keyDown(vk, input.controlPressed, input.shiftPressed, input.altPressed, input.repeat);
+        }
+        break;
+    }
+    }
+    session->root->syncFromState();
+    session->root->syncScrollStateFromPhysics();
+    return handled;
+}
+
+void paintShellRootImpl(ot::gfx::Renderer& renderer, const ShellState& state, const ShellState* transitionFrom) {
+    auto& mutableState = const_cast<ShellState&>(state);
+    auto session = ensureSession(mutableState);
+    const float scale = renderer.dpiScale() > 0.1f ? renderer.dpiScale() : 1.0f;
+    session->window->setDpiScale(scale);
+    session->window->setClientRect(
+        {0.0f, 0.0f, static_cast<float>(renderer.width()) / scale, static_cast<float>(renderer.height()) / scale});
+    session->root->syncFromState();
+    (void)transitionFrom;
+    session->window->paint(renderer);
+}
+
+void syncScrollStateFromPhysics(ShellState& state, float dt) {
+    if (!state.retained.ptr || !state.retained.ptr->root) return;
+    ot::ui::frame::begin(ot::ui::frame::now() + static_cast<double>(std::clamp(dt, 0.0f, 0.05f)) * 1000.0);
+    state.retained.ptr->root->syncScrollStateFromPhysics();
+}
+
+} // namespace ot::ui::detail
+
+namespace ot::ui {
+RetainedSessionSlot::~RetainedSessionSlot() = default;
+} // namespace ot::ui

@@ -302,6 +302,35 @@ public:
     int activations = 0;
 };
 
+class PressProbe : public Widget {
+public:
+    bool onMouseDown(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left) return false;
+        ++downs;
+        return true;
+    }
+    void onMouseMove(const MouseEvent&) override {
+        if (pressed()) ++moves;
+    }
+    void onMouseUp(const MouseEvent& e) override {
+        ++ups;
+        activated = e.button == MouseButton::Left && rect().contains(e.pos);
+    }
+    int downs = 0;
+    int moves = 0;
+    int ups = 0;
+    bool activated = false;
+};
+
+class WheelRoot : public Widget {
+public:
+    bool onWheel(float, float, const MouseEvent&) override {
+        ++wheels;
+        return true;
+    }
+    int wheels = 0;
+};
+
 class Modal : public Widget, public OverlayLayer {
 public:
     Modal() {
@@ -312,9 +341,14 @@ public:
         first->setRect({20, 20, 120, 60});
         second->setRect({20, 90, 120, 130});
     }
+    bool onWheel(float, float, const MouseEvent&) override {
+        ++wheels;
+        return true;
+    }
     Widget* initialFocus(Widget*) override { return second; }
     Focusable* first = nullptr;
     Focusable* second = nullptr;
+    int wheels = 0;
 };
 
 class TipWidget : public Widget {
@@ -331,7 +365,8 @@ void testFocusTraversalAndModality() {
     frame::begin(0);
     Window win;
     win.setClientRect({0, 0, 400, 300});
-    auto root = std::make_unique<Widget>();
+    auto root = std::make_unique<WheelRoot>();
+    auto* wheelRoot = root.get();
     auto* a = root->add<Focusable>();
     auto* b = root->add<Focusable>();
     auto* disabled = root->add<Focusable>();
@@ -377,6 +412,8 @@ void testFocusTraversalAndModality() {
     CHECK(win.hasModal());
     win.hitTest({1, 1});
     CHECK(win.focusedWidget() == modal->second);
+    CHECK(win.wheel({200, 200}, 1.0f));
+    CHECK(modal->wheels == 1 && wheelRoot->wheels == 0);
     win.setFocus(modal->first);
     CHECK(win.focusedWidget() == modal->first);
     win.setFocus(a);   // outside the modal scope: kept as the pending restore target
@@ -384,6 +421,35 @@ void testFocusTraversalAndModality() {
     win.removeOverlay(modal);
     CHECK(!win.hasModal());
     CHECK(win.focusedWidget() == a);
+}
+
+void testPointerCaptureAndCancellation() {
+    std::printf("\n== pointer capture and cancellation\n");
+    Window win;
+    win.setClientRect({0, 0, 300, 200});
+    auto root = std::make_unique<Widget>();
+    auto* press = root->add<PressProbe>();
+    press->setRect({20, 20, 120, 70});
+    win.setRoot(std::move(root));
+    win.hitTest({1, 1});
+
+    CHECK(win.mouseDown({40, 40}));
+    CHECK(win.hasPointerCapture() && press->pressed());
+    win.mouseMove({180, 120});
+    CHECK(press->moves == 1);
+    win.mouseUp({180, 120});
+    CHECK(!win.hasPointerCapture() && !press->pressed());
+    CHECK(press->ups == 1 && !press->activated);
+
+    CHECK(win.mouseDown({40, 40}));
+    win.mouseMove({60, 45});
+    win.mouseUp({60, 45});
+    CHECK(!win.hasPointerCapture() && press->activated);
+
+    CHECK(win.mouseDown({40, 40}));
+    win.cancelPointerCapture();
+    CHECK(!win.hasPointerCapture() && !press->pressed());
+    CHECK(press->ups == 3 && !press->activated);
 }
 
 void testTooltips() {
@@ -480,6 +546,7 @@ int main() {
     testControls();
     testWindowLayout();
     testFocusTraversalAndModality();
+    testPointerCaptureAndCancellation();
     testTooltips();
     std::printf(g_failures ? "\n%d FAILED\n" : "\nall passed\n", g_failures);
     return g_failures ? 1 : 0;

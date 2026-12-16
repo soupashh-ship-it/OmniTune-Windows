@@ -186,6 +186,7 @@ void TextBox::onFocusChanged(bool f) {
         lastCaretPainted_ = false;
     }
     invalidate();
+    if (f && onFocus) onFocus();
     if (!f && onBlur) onBlur();   // last: it may change this box's text
 }
 

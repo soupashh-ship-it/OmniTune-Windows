@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,6 +29,20 @@ class Window;
 namespace ot::ui {
 
 class Window;
+
+namespace detail {
+struct ShellRetainedSession;
+}
+
+struct RetainedSessionSlot {
+    std::shared_ptr<detail::ShellRetainedSession> ptr;
+    RetainedSessionSlot() = default;
+    RetainedSessionSlot(const RetainedSessionSlot&) {}
+    RetainedSessionSlot& operator=(const RetainedSessionSlot&) { return *this; }
+    RetainedSessionSlot(RetainedSessionSlot&&) noexcept = default;
+    RetainedSessionSlot& operator=(RetainedSessionSlot&&) noexcept = default;
+    ~RetainedSessionSlot();
+};
 
 enum class Route {
     Home,
@@ -384,14 +399,6 @@ struct PlaybackChapterState {
 
 enum class ToastKind { Info, Success, Error };
 
-struct ToastState {
-    uint64_t id = 0;
-    ToastKind kind = ToastKind::Info;
-    std::wstring message;
-    int64_t createdAtMs = 0;
-    int64_t expiresAtMs = 0;
-};
-
 enum class ScrollSurface : std::size_t {
     Search,
     Library,
@@ -563,7 +570,6 @@ struct ShellState {
     std::vector<LikedTrackRowState> likedTracks;
     std::vector<LocalPlaylistRowState> localPlaylists;
     std::vector<PlaybackChapterState> playbackChapters;
-    std::vector<ToastState> toasts;
     std::vector<AutoEqSearchResultState> autoEqResults;
     std::array<ScrollState, static_cast<std::size_t>(ScrollSurface::Count)> scrolls{};
     ot::gfx::Color coverAccent{};
@@ -740,6 +746,7 @@ struct ShellState {
     bool requestImportAutoEqProfile = false;
     bool requestClearAutoEqProfile = false;
     bool autoEqSearchFocused = false;
+    bool autoEqSuggestionsOpen = false;
     bool autoEqSearching = false;
     bool autoEqProfileLoading = false;
     bool requestAutoEqSearch = false;
@@ -778,8 +785,6 @@ struct ShellState {
     uint64_t pointerPressReleasedAtMs = 0;
     uint64_t pointerPressAnimationUntilMs = 0;
     int autoEqSelection = 0;
-    int keyboardFocusIndex = -1;
-    bool keyboardFocusActive = false;
     bool scrollThumbDragging = false;
     bool volumeDragging = false;
     std::vector<Route> routeBackStack;
@@ -787,7 +792,6 @@ struct ShellState {
     bool routeNavigatingFromHistory = false;
     ScrollSurface scrollDragSurface = ScrollSurface::Search;
     float scrollDragGrabOffset = 0.0f;
-    uint64_t nextToastId = 1;
     uint64_t animationTimeMs = 0;
     uint64_t routeTransitionStartedAtMs = 0;
     int routeTransitionDirection = 1;
@@ -1186,6 +1190,8 @@ struct ShellState {
     std::string requestBlendRefreshId;
     std::string requestBlendLeaveId;
     std::string requestBlendPlayId;
+
+    RetainedSessionSlot retained;
 };
 
 enum class ShellInputKind { PointerDown, PointerUp, PointerMove, PointerLeave, Wheel, Character, Key };
@@ -1222,7 +1228,10 @@ bool isSupportCardVisible(const ShellState& state);
 std::optional<int> parseProxyPort(std::wstring_view text);
 std::wstring formatSavedTimeLabel(int64_t savedMs);
 bool scrollSettingsToCard(ShellState& state, std::string_view card);
-bool hasFocusedTextInput(const ShellState& state);
+void mountShellWindow(Window& window, ShellState& state,
+                      const ShellState* (*transitionSource)(void*) = nullptr, void* transitionUser = nullptr);
+void syncShellWindow(Window& window, ShellState& state);
+Window* shellUiWindow(ShellState& state);
 bool handleInput(ShellState& state, const ShellInput& input);
 void setShellWindow(ot::gfx::Window* window);
 ot::gfx::Window* shellWindow();
@@ -1235,7 +1244,6 @@ void beginShellPageTransition(bool hasOutgoing, Route fromRoute, Route toRoute, 
 void advanceScrollAnimationsForFrame(ShellState& state);
 void setRetainedToastHost(Window* host);
 void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs = 3'500);
-bool expireToasts(ShellState& state, int64_t nowMs);
 bool scrollAnimationActive(const ShellState& state);
 bool advanceScrollAnimations(ShellState& state, float deltaSeconds);
 

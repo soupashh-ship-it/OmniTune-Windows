@@ -1,5 +1,7 @@
 add_library(ot_ui STATIC
     Shell.cpp
+    ShellOverlays.cpp
+    ShellRetained.cpp
     Widget.cpp
     Window.cpp
     Acrylic.cpp

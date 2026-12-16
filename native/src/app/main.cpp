@@ -4726,17 +4726,29 @@ int runApp(const LaunchOptions& options) {
         syncVideoTimer();
     };
 
-    ot::ui::Window popupHost;
+    ot::ui::Window uiWindow;
     ot::ui::Window videoPopupHost;
     ot::ui::Window miniPopupHost;
-    ot::ui::setRetainedToastHost(&popupHost);
+    uiWindow.setHwnd(window.hwnd());
+    ot::ui::setRetainedToastHost(&uiWindow);
     ot::ui::Window::setTooltipHintResolver([](std::string_view id) {
         return ot::app::commands::shortcutHint(id);
     });
-    popupHost.onInvalidate = [&] { window.invalidate(); };
-    popupHost.onInvalidateAfter = [&](double ms) { window.invalidateAfter(ms); };
-    auto retainedInput = [](ot::ui::Window& host, ot::gfx::Window& gw, UINT message, WPARAM wparam,
-                            LPARAM lparam) -> bool {
+    struct RetainedUiHostCleanup {
+        ~RetainedUiHostCleanup() {
+            ot::ui::setRetainedToastHost(nullptr);
+            ot::ui::Window::setTooltipHintResolver({});
+        }
+    } retainedUiHostCleanup;
+    uiWindow.onInvalidate = [&] { window.invalidate(); };
+    uiWindow.onInvalidateAfter = [&](double ms) { window.invalidateAfter(ms); };
+    const auto transitionSourceFn = [](void* user) -> const ot::ui::ShellState* {
+        auto* opt = static_cast<std::optional<ot::ui::ShellState>*>(user);
+        return opt && *opt ? &**opt : nullptr;
+    };
+    ot::ui::mountShellWindow(uiWindow, state, transitionSourceFn, &routeTransitionFrom);
+    auto retainedPopupInput = [](ot::ui::Window& host, ot::gfx::Window& gw, UINT message, WPARAM wparam,
+                                 LPARAM lparam) -> bool {
         if (message == WM_ACTIVATE) {
             host.setActive(LOWORD(wparam) != WA_INACTIVE);
             return false;
@@ -4810,7 +4822,7 @@ int runApp(const LaunchOptions& options) {
         items.push_back({L"Close", "", L"", [&] {
             ::PostMessageW(window.hwnd(), WM_SYSCOMMAND, SC_CLOSE, 0);
         }});
-        ot::ui::Menu::open(&popupHost, {static_cast<float>(point.x) / scale, static_cast<float>(point.y) / scale},
+        ot::ui::Menu::open(&uiWindow, {static_cast<float>(point.x) / scale, static_cast<float>(point.y) / scale},
                           std::move(items));
         ::InvalidateRect(window.hwnd(), nullptr, FALSE);
     });
@@ -4849,7 +4861,7 @@ int runApp(const LaunchOptions& options) {
                 if (videoPopupHost.hasPaintableOverlays()) videoPopupHost.paint(renderer);
             });
             videoWindow->setInput([&](UINT message, WPARAM wparam, LPARAM lparam) -> bool {
-                if (retainedInput(videoPopupHost, *videoWindow, message, wparam, lparam)) return true;
+                if (retainedPopupInput(videoPopupHost, *videoWindow, message, wparam, lparam)) return true;
                 if (message == WM_CLOSE) {
                     saveVideoWindowRect();
                     ::PostMessageW(window.hwnd(), kVideoWindowCloseMessage, 0, 0);
@@ -4957,14 +4969,14 @@ int runApp(const LaunchOptions& options) {
         ot::gfx::CoverImageCache::get().beginFrame();
         pumpVideoFrame();
         const double t0 = ot::gfx::FrameClock::nowMs();
-        ot::ui::paint(renderer, state, routeTransitionFrom ? &*routeTransitionFrom : nullptr);
-        ot::ui::setUiTheme(state.theme);
         {
             const float scale = renderer.dpiScale() > 0.1f ? renderer.dpiScale() : 1.f;
-            popupHost.setDpiScale(scale);
-            popupHost.setClientRect({0, 0, static_cast<float>(renderer.width()) / scale,
-                                     static_cast<float>(renderer.height()) / scale});
-            if (popupHost.hasPaintableOverlays()) popupHost.paint(renderer);
+            ot::ui::setUiTheme(state.theme);
+            uiWindow.setDpiScale(scale);
+            uiWindow.setClientRect({0, 0, static_cast<float>(renderer.width()) / scale,
+                                    static_cast<float>(renderer.height()) / scale});
+            ot::ui::syncShellWindow(uiWindow, state);
+            uiWindow.paint(renderer);
         }
         const double elapsedMs = ot::gfx::FrameClock::nowMs() - t0;
         ++uiPaintCount;
@@ -5026,7 +5038,7 @@ int runApp(const LaunchOptions& options) {
                 if (miniPopupHost.hasPaintableOverlays()) miniPopupHost.paint(renderer);
             });
             miniPlayerWindow->setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
-                if (retainedInput(miniPopupHost, *miniPlayerWindow, message, wparam, lparam)) return true;
+                if (retainedPopupInput(miniPopupHost, *miniPlayerWindow, message, wparam, lparam)) return true;
                 if (message == WM_CONTEXTMENU) {
                     POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
                     if (point.x == -1 && point.y == -1) ::GetCursorPos(&point);
@@ -5433,7 +5445,7 @@ int runApp(const LaunchOptions& options) {
         };
 
         ot::app::CommandPaletteHost paletteHost;
-        paletteHost.window = &popupHost;
+        paletteHost.window = &uiWindow;
         paletteHost.state = &state;
         paletteHost.invalidateMainWindow = [&] {
             if (window.hwnd()) {
@@ -5601,19 +5613,6 @@ int runApp(const LaunchOptions& options) {
             paletteHideAi->store(state.aiFilter == "hide", std::memory_order_release);
             paletteUseMb->store(state.searchFilter == ot::ui::SearchFilterMode::MusicBrainz,
                                 std::memory_order_release);
-            if (!ot::app::commandPaletteOpen()) {
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                state.searchFocused = false;
-                state.libraryFilterFocused = false;
-                state.listenBrainzUsernameFocused = false;
-                state.youtubeUrlFocused = false;
-                state.podcastQueryFocused = false;
-                state.jamInviteFocused = false;
-                state.blendInviteFocused = false;
-                state.seekFocused = false;
-                state.seekFocusedInPlayerBar = false;
-            }
             ot::app::toggleCommandPalette();
             return true;
         });
@@ -5621,7 +5620,6 @@ int runApp(const LaunchOptions& options) {
     bool mouseLeaveTracking = false;
     bool coverBackdropTimerActive = false;
     bool downloadRefreshTimerActive = false;
-    bool uiMouseCaptured = false;
     ot::ui::Route observedRoute = state.route;
     const auto hasActiveDownloads = [&] {
         if (!downloadQueue) return false;
@@ -5637,8 +5635,7 @@ int runApp(const LaunchOptions& options) {
         const bool needFastTick =
             downloadQueue && window.hwnd() &&
             (state.playbackPlaying || state.playbackConnecting || state.searchInProgress || state.searchLoadingMore ||
-             pendingRadioStation.has_value() || !state.toasts.empty() || hasActiveDownloads() ||
-             settings.dirtySinceMs() > 0);
+             pendingRadioStation.has_value() || hasActiveDownloads() || settings.dirtySinceMs() > 0);
         if (needFastTick == downloadRefreshTimerActive) return;
         if (needFastTick) {
             downloadRefreshTimerActive = ::SetTimer(window.hwnd(), kDownloadRefreshTimer, 200, nullptr) != 0;
@@ -5812,15 +5809,19 @@ int runApp(const LaunchOptions& options) {
         }).detach();
     };
     window.setImeCaretRect([&](ot::gfx::Rect& r) {
-        if (auto* f = popupHost.focusedWidget(); f && f->caretRect(r)) return true;
+        if (auto* f = uiWindow.focusedWidget(); f && f->caretRect(r)) return true;
         return false;
     });
     window.setCursorProvider([]() -> LPCWSTR { return IDC_ARROW; });
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
         if (thumbBar && thumbBar->handleMessage(message, wparam, lparam)) return true;
-        if (retainedInput(popupHost, window, message, wparam, lparam)) {
-            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
-            return true;
+        if (message == WM_ACTIVATE) {
+            uiWindow.setActive(LOWORD(wparam) != WA_INACTIVE);
+            return false;
+        }
+        if (message == WM_IME_STARTCOMPOSITION) {
+            uiWindow.placeImeWindows();
+            return false;
         }
         if (message == shellCommandMsg && shellCommandMsg != 0) {
             const auto cmd = static_cast<ot::winshell::Command>(wparam);
@@ -6869,7 +6870,7 @@ int runApp(const LaunchOptions& options) {
             const int64_t nowMs = ot::core::nowUnixMs();
             state.nowUnixSeconds = nowMs / 1000;
             settings.flushIfDirty(nowMs);
-            bool changed = ot::ui::expireToasts(state, nowMs);
+            bool changed = false;
             changed = refreshDownloadRows(state, *downloadQueue) || changed;
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch, contentFilter) || changed;
             if (playback) {
@@ -6886,177 +6887,107 @@ int runApp(const LaunchOptions& options) {
             return changed;
         }
 
-        const bool proxyTextFocused = state.route == ot::ui::Route::Settings &&
-            (state.proxyHostFocused || state.proxyPortFocused || state.proxyUserFocused || state.proxyPasswordFocused);
-        const bool libraryTextFocused = state.route == ot::ui::Route::Library && state.libraryFilterFocused;
-        const bool localFilesTextFocused = state.route == ot::ui::Route::LocalFiles && state.localFilesFilterFocused;
-        const bool socialTextFocused =
-            (state.route == ot::ui::Route::Podcasts && state.podcastQueryFocused) ||
-            (state.route == ot::ui::Route::Social && (state.jamInviteFocused || state.blendInviteFocused));
-        if (message == WM_KEYDOWN && wparam == 'V' && (::GetKeyState(VK_CONTROL) & 0x8000) &&
-            !(::GetKeyState(VK_MENU) & 0x8000) &&
-            ((state.route == ot::ui::Route::Downloads && state.youtubeUrlFocused) ||
-             (state.route == ot::ui::Route::Search && state.searchFocused) ||
-             (state.route == ot::ui::Route::Playlists && state.playlistImportUrlFocused) ||
-             proxyTextFocused || libraryTextFocused || localFilesTextFocused || socialTextFocused)) {
-            const std::wstring pasted = ot::ui::clipboard::readText(window.hwnd());
-            if (!pasted.empty()) {
-                const auto config = [](std::size_t maxLength, bool digitsOnly = false, bool masked = false,
-                                       bool trimPaste = false) {
-                    ot::ui::TextBox::Config c;
-                    c.maxLength = maxLength;
-                    c.digitsOnly = digitsOnly;
-                    c.masked = masked;
-                    c.trimPaste = trimPaste;
-                    return c;
-                };
-                if (libraryTextFocused) {
-                    ot::ui::TextBox::pasteField(state.libraryFilter, pasted, config(128));
-                    state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Library)] = {};
-                } else if (localFilesTextFocused) {
-                    ot::ui::TextBox::pasteField(state.localFilesFilter, pasted, config(128));
-                    state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::LocalFiles)] = {};
-                } else if (proxyTextFocused) {
-                    if (state.proxyPortFocused) {
-                        ot::ui::TextBox::pasteField(state.proxyPort, pasted, config(5, true));
-                    } else {
-                        ot::ui::TextBox::Config c = config(state.proxyUserFocused ? 128u : 256u, false,
-                                                           state.proxyPasswordFocused, true);
-                        if (state.proxyHostFocused) ot::ui::TextBox::pasteField(state.proxyHost, pasted, c);
-                        else if (state.proxyUserFocused) ot::ui::TextBox::pasteField(state.proxyUser, pasted, c);
-                        else ot::ui::TextBox::pasteField(state.proxyPassword, pasted, c);
-                    }
-                    state.proxyInputsDirty = true;
-                    state.proxyError.clear();
-                } else if (state.route == ot::ui::Route::Playlists && state.playlistImportUrlFocused) {
-                    ot::ui::TextBox::pasteField(state.playlistImportUrl, pasted, config(2048, false, false, true));
-                } else if (state.route == ot::ui::Route::Downloads) {
-                    ot::ui::TextBox::pasteField(state.youtubeUrl, pasted, config(2048));
-                    state.downloadInputError.clear();
-                } else if (state.route == ot::ui::Route::Podcasts && state.podcastQueryFocused) {
-                    ot::ui::TextBox::pasteField(state.podcastQuery, pasted, config(512));
-                } else if (state.route == ot::ui::Route::Social && state.jamInviteFocused) {
-                    ot::ui::TextBox::pasteField(state.jamInviteInput, pasted, config(2048, false, false, true));
-                } else if (state.route == ot::ui::Route::Social && state.blendInviteFocused) {
-                    ot::ui::TextBox::pasteField(state.blendInviteInput, pasted, config(2048, false, false, true));
-                } else {
-                    ot::ui::TextBox::pasteField(state.query, pasted, config(256));
-                    state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)] = {};
-                    submittedSearchQuery = state.query;
-                    searchRouteActive = true;
-                    if (catalogSearch) catalogSearch->setQuery(ot::core::toUtf8(state.query));
-                }
+        if (message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_CAPTURECHANGED) {
+            if (message != WM_SETFOCUS) {
+                mouseLeaveTracking = false;
+                uiWindow.cancelPointerCapture();
+                if (message == WM_KILLFOCUS && ::GetCapture() == window.hwnd()) ::ReleaseCapture();
+                uiWindow.mouseMove({-10000.0f, -10000.0f});
+                ot::ui::syncShellWindow(uiWindow, state);
             }
-            syncCoverBackdropTimer();
-            return true;
+            return false;
+        }
+        if (message == WM_DEADCHAR || message == WM_SYSCHAR ||
+            message == WM_KEYUP || message == WM_SYSKEYUP) {
+            return false;
         }
 
-        ot::ui::ShellInput input;
+        const float scale = window.renderer().dpiScale() > 0.1f ? window.renderer().dpiScale() : 1.0f;
+        const auto dipPoint = [&](LPARAM lp) -> ot::ui::Point {
+            return {static_cast<float>(GET_X_LPARAM(lp)) / scale,
+                    static_cast<float>(GET_Y_LPARAM(lp)) / scale};
+        };
+        if (window.renderer().width() > 0 && window.renderer().height() > 0) {
+            state.windowWidth = static_cast<int>(window.renderer().width() / scale);
+            state.windowHeight = static_cast<int>(window.renderer().height() / scale);
+            uiWindow.setDpiScale(scale);
+            uiWindow.setClientRect({0.0f, 0.0f, static_cast<float>(state.windowWidth),
+                                    static_cast<float>(state.windowHeight)});
+        }
+
+        const std::wstring stationMixQueryBeforeInput = state.stationMixArtist;
+        std::optional<ot::ui::ShellState> routeStateBeforeInput;
+        const bool routeCapableInput = !state.reduceMotion &&
+            (message == WM_LBUTTONUP ||
+             ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) &&
+              (wparam == VK_RETURN || wparam == VK_ESCAPE)));
+        if (routeCapableInput) routeStateBeforeInput = state;
+
+        bool handled = false;
         if (message == kInitialLaunchRequestMessage) {
-            input.kind = ot::ui::ShellInputKind::Key;
-            input.key = ot::ui::ShellKey::Other;
+            ot::ui::syncShellWindow(uiWindow, state);
         } else if (miniPlayerCommand || miniPlayerVolume) {
-            input.kind = ot::ui::ShellInputKind::Key;
+            ot::ui::syncShellWindow(uiWindow, state);
+            handled = true;
         } else if (message == WM_MOUSEMOVE) {
             if (!mouseLeaveTracking) {
                 TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, window.hwnd(), 0};
                 mouseLeaveTracking = ::TrackMouseEvent(&tracking) != FALSE;
             }
-            const float scale = window.renderer().dpiScale();
-            input.kind = ot::ui::ShellInputKind::PointerMove;
-            input.x = GET_X_LPARAM(lparam) / scale;
-            input.y = GET_Y_LPARAM(lparam) / scale;
-        } else if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN) {
-            const float scale = window.renderer().dpiScale();
-            input.kind = ot::ui::ShellInputKind::PointerDown;
-            input.mouseButton = message == WM_LBUTTONDOWN ? 0 : message == WM_RBUTTONDOWN ? 1 : 2;
-            input.x = GET_X_LPARAM(lparam) / scale;
-            input.y = GET_Y_LPARAM(lparam) / scale;
+            state.animationTimeMs = animNowMs();
+            ot::ui::syncShellWindow(uiWindow, state);
+            uiWindow.mouseMove(dipPoint(lparam));
+            handled = true;
         } else if (message == WM_MOUSELEAVE) {
             mouseLeaveTracking = false;
-            input.kind = ot::ui::ShellInputKind::PointerLeave;
+            state.animationTimeMs = animNowMs();
+            if (!uiWindow.hasPointerCapture()) uiWindow.mouseMove({-10000.0f, -10000.0f});
+            handled = true;
+        } else if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK ||
+                   message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN) {
+            state.animationTimeMs = animNowMs();
+            ot::ui::syncShellWindow(uiWindow, state);
+            const auto btn = (message == WM_RBUTTONDOWN) ? ot::ui::MouseButton::Right
+                           : (message == WM_MBUTTONDOWN) ? ot::ui::MouseButton::Middle
+                                                         : ot::ui::MouseButton::Left;
+            const int clicks = (message == WM_LBUTTONDBLCLK) ? 2 : 1;
+            uiWindow.mouseDown(dipPoint(lparam), btn, clicks);
+            handled = true;
         } else if (message == WM_LBUTTONUP || message == WM_RBUTTONUP || message == WM_MBUTTONUP) {
-            const float scale = window.renderer().dpiScale();
-            input.kind = ot::ui::ShellInputKind::PointerUp;
-            input.mouseButton = message == WM_LBUTTONUP ? 0 : message == WM_RBUTTONUP ? 1 : 2;
-            input.x = GET_X_LPARAM(lparam) / scale;
-            input.y = GET_Y_LPARAM(lparam) / scale;
-        } else if (message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_CAPTURECHANGED) {
-            if (message != WM_SETFOCUS) {
-                uiMouseCaptured = false;
-                mouseLeaveTracking = false;
-            }
-            return false;
-        } else if (message == WM_DEADCHAR || message == WM_SYSCHAR) {
-            return false;
-        } else if (message == WM_KEYUP || message == WM_SYSKEYUP) {
-            input.kind = ot::ui::ShellInputKind::Key;
-            input.key = ot::ui::ShellKey::Other;
-            input.virtualKey = static_cast<UINT>(wparam);
-            input.repeat = (lparam & (1 << 30)) != 0;
-            input.altPressed = (::GetKeyState(VK_MENU) & 0x8000) != 0;
-            return false;   // release only: let Window::handle pass it to DefWindowProc
+            state.animationTimeMs = animNowMs();
+            ot::ui::syncShellWindow(uiWindow, state);
+            const auto btn = (message == WM_RBUTTONUP) ? ot::ui::MouseButton::Right
+                           : (message == WM_MBUTTONUP) ? ot::ui::MouseButton::Middle
+                                                       : ot::ui::MouseButton::Left;
+            uiWindow.mouseUp(dipPoint(lparam), btn);
+            handled = true;
         } else if (message == WM_MOUSEWHEEL) {
             POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
             ::ScreenToClient(window.hwnd(), &point);
-            const float scale = window.renderer().dpiScale();
-            input.kind = ot::ui::ShellInputKind::Wheel;
-            input.x = static_cast<float>(point.x) / scale;
-            input.y = static_cast<float>(point.y) / scale;
-            input.wheelDelta = GET_WHEEL_DELTA_WPARAM(wparam);
+            ot::ui::syncShellWindow(uiWindow, state);
+            const float dy = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
+            handled = uiWindow.wheel({static_cast<float>(point.x) / scale,
+                                      static_cast<float>(point.y) / scale}, dy);
         } else if (message == WM_CHAR) {
-            input.kind = ot::ui::ShellInputKind::Character;
-            input.character = static_cast<wchar_t>(wparam);
+            ot::ui::syncShellWindow(uiWindow, state);
+            handled = uiWindow.charInput(static_cast<wchar_t>(wparam));
         } else if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) {
-            input.kind = ot::ui::ShellInputKind::Key;
-            input.virtualKey = static_cast<UINT>(wparam);
-            input.repeat = (lparam & (1 << 30)) != 0;
-            input.altPressed = (message == WM_SYSKEYDOWN) || (::GetKeyState(VK_MENU) & 0x8000) != 0;
+            ot::ui::syncShellWindow(uiWindow, state);
             const bool ctrlDown = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool shiftDown = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            const bool ctrlOnly = ctrlDown && !input.altPressed && !shiftDown;
-            const bool plainNav = !ctrlDown && !input.altPressed && !shiftDown;
-            if (wparam == 'Z' && ctrlOnly) input.key = ot::ui::ShellKey::Undo;
-            else if (wparam == VK_RETURN && !ctrlDown && !input.altPressed) input.key = ot::ui::ShellKey::Enter;
-            else if (wparam == VK_ESCAPE && plainNav) input.key = ot::ui::ShellKey::Escape;
-            else if (wparam == VK_TAB && !ctrlDown && !input.altPressed) input.key = ot::ui::ShellKey::Tab;
-            else if (wparam == VK_UP && plainNav) input.key = ot::ui::ShellKey::Up;
-            else if (wparam == VK_DOWN && plainNav) input.key = ot::ui::ShellKey::Down;
-            else if (wparam == VK_LEFT && plainNav) input.key = ot::ui::ShellKey::Left;
-            else if (wparam == VK_RIGHT && plainNav) input.key = ot::ui::ShellKey::Right;
-            else if (wparam == VK_PRIOR && plainNav) input.key = ot::ui::ShellKey::PageUp;
-            else if (wparam == VK_NEXT && plainNav) input.key = ot::ui::ShellKey::PageDown;
-            else if (wparam == VK_HOME && plainNav) input.key = ot::ui::ShellKey::Home;
-            else if (wparam == VK_END && plainNav) input.key = ot::ui::ShellKey::End;
+            const bool altDown = (message == WM_SYSKEYDOWN) || (::GetKeyState(VK_MENU) & 0x8000) != 0;
+            const bool repeat = (lparam & (1 << 30)) != 0;
+            ot::ui::KeyEvent ke{
+                static_cast<UINT>(wparam), ctrlDown, shiftDown, altDown, repeat};
+            const bool inTextField = dynamic_cast<const ot::ui::TextBox*>(uiWindow.focusedWidget()) != nullptr;
+            handled = ot::app::commands::dispatchKey(ke, ot::app::commands::Scope::Main, uiWindow, inTextField);
+            if (!handled) {
+                handled = uiWindow.keyDown(static_cast<UINT>(wparam), ctrlDown, shiftDown, altDown, repeat);
+            }
         } else {
             return false;
         }
-        input.shiftPressed = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
-        input.controlPressed = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
-        if (input.kind == ot::ui::ShellInputKind::PointerMove ||
-            input.kind == ot::ui::ShellInputKind::PointerLeave ||
-            input.kind == ot::ui::ShellInputKind::PointerDown ||
-            input.kind == ot::ui::ShellInputKind::PointerUp)
-            state.animationTimeMs = animNowMs();
-        const bool stationMixQueryWasFocused = state.route == ot::ui::Route::StationMix &&
-                                                state.stationMixArtistFocused;
-        const std::wstring stationMixQueryBeforeInput = state.stationMixArtist;
-        std::optional<ot::ui::ShellState> routeStateBeforeInput;
-        const bool routeCapableInput = !state.reduceMotion &&
-            (input.kind == ot::ui::ShellInputKind::PointerUp ||
-             (input.kind == ot::ui::ShellInputKind::Key &&
-              (input.key == ot::ui::ShellKey::Enter || input.key == ot::ui::ShellKey::Escape)));
-        if (routeCapableInput) routeStateBeforeInput = state;
-        state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
-        state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
-        const bool modalBlocked = popupHost.hasModal() &&
-                                  (input.kind == ot::ui::ShellInputKind::Key ||
-                                   input.kind == ot::ui::ShellInputKind::Character);
-        bool handled = miniPlayerCommand || miniPlayerVolume ||
-                       (!modalBlocked &&
-                        (input.key != ot::ui::ShellKey::Other || input.kind != ot::ui::ShellInputKind::Key) &&
-                        ot::ui::handleInput(state, input));
-        if (stationMixQueryWasFocused && input.kind == ot::ui::ShellInputKind::Character &&
+        if (state.route == ot::ui::Route::StationMix &&
             state.stationMixArtist != stationMixQueryBeforeInput) {
             ::KillTimer(window.hwnd(), kStationMixSearchDebounceTimer);
             ++state.stationMixSearchRequestId;
@@ -7112,38 +7043,6 @@ int runApp(const LaunchOptions& options) {
                 ::PostMessageW(window.hwnd(), WM_CLOSE, 0, 0);
             }
             handled = true;
-        }
-        if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && !handled) {
-            const bool inTextField =
-                ot::ui::hasFocusedTextInput(state) || proxyTextFocused || libraryTextFocused || localFilesTextFocused;
-            if (!inTextField && !popupHost.hasModal()) {
-                if (wparam == VK_BROWSER_BACK) {
-                    ot::app::commands::run("go-back");
-                    handled = true;
-                } else if (wparam == VK_BROWSER_FORWARD) {
-                    ot::app::commands::run("go-forward");
-                    handled = true;
-                }
-            }
-            if (!handled) {
-                ot::ui::KeyEvent ke;
-                ke.vk = static_cast<UINT>(wparam);
-                ke.ctrl = input.controlPressed;
-                ke.shift = input.shiftPressed;
-                ke.alt = input.altPressed;
-                ke.repeat = input.repeat;
-                handled = ot::app::commands::dispatchKey(ke, ot::app::commands::Scope::Main, popupHost, inTextField);
-                if (!handled) return false;
-            }
-        }
-        const bool captureUiMouse = state.scrollThumbDragging || state.themeStudioHueDragging ||
-                                    state.themeStudioSvDragging || state.volumeDragging;
-        if (captureUiMouse && !uiMouseCaptured) {
-            ::SetCapture(window.hwnd());
-            uiMouseCaptured = true;
-        } else if (!captureUiMouse && uiMouseCaptured) {
-            uiMouseCaptured = false;
-            ::ReleaseCapture();
         }
         if (state.requestMiniPlayer) {
             state.requestMiniPlayer = false;
@@ -7770,7 +7669,7 @@ int runApp(const LaunchOptions& options) {
             if (state.smartListSelectedIndex >= 0 && state.smartListSelectedIndex <
                 static_cast<int>(state.smartRuleLists.size())) {
                 const int index = state.smartListSelectedIndex;
-                ot::ui::Dialog::confirm(&popupHost, L"Delete Smart List",
+                ot::ui::Dialog::confirm(&uiWindow, L"Delete Smart List",
                     L"Delete this smart list and its saved rules?", L"Delete", [&, index] {
                         if (index >= 0 && index < static_cast<int>(state.smartRuleLists.size())) {
                             state.smartRuleLists.erase(state.smartRuleLists.begin() + index);
@@ -9299,6 +9198,12 @@ int runApp(const LaunchOptions& options) {
         }
         syncCoverBackdropTimer();
         syncDownloadRefreshTimer();
+        ot::ui::syncShellWindow(uiWindow, state);
+        if (uiWindow.hasPointerCapture()) {
+            if (::GetCapture() != window.hwnd()) ::SetCapture(window.hwnd());
+        } else if (::GetCapture() == window.hwnd()) {
+            ::ReleaseCapture();
+        }
         if (handled && miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
         return handled;
     });

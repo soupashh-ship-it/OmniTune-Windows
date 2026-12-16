@@ -92,6 +92,7 @@ public:
     float scrollY() const { return offset_.value(); }
     float scrollTarget() const { return offset_.target(); }
     bool scrolling() const { return offset_.moving(); }
+    bool dragging() const { return draggingThumb_; }
     float maxScroll() const;
     void scrollTo(float y, bool animate = true);
     Rect viewport() const;

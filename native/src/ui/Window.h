@@ -29,6 +29,7 @@ public:
     virtual void prepareBackdrop(Canvas&, Window&) {}
     virtual bool exiting() const { return false; }
     virtual bool coversWindow() const { return false; }
+    virtual bool paintable() const { return true; }
     virtual Widget* initialFocus(Widget* first) { return first; }
 };
 
@@ -88,6 +89,8 @@ public:
     bool mouseDown(gfx::Point pos, MouseButton button = MouseButton::Left, int clicks = 1);
     void mouseUp(gfx::Point pos, MouseButton button = MouseButton::Left);
     void mouseMove(gfx::Point pos);
+    bool hasPointerCapture() const { return _capture != nullptr; }
+    void cancelPointerCapture();
     bool wheel(gfx::Point pos, float dy, float dx = 0);
 
     // --- tooltips & key/host hooks -----------------------------------------------------------------
@@ -166,6 +169,7 @@ private:
     Widget* _focus = nullptr;
     Widget* _hover = nullptr;
     Widget* _capture = nullptr;
+    MouseButton _captureButton = MouseButton::Left;
     Widget* _navStart = nullptr;
     bool _focusVisible = false;
     bool _layoutDirty = false;

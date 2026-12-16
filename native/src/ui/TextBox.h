@@ -48,6 +48,7 @@ public:
     std::function<void(const std::wstring&)> onChange;
     std::function<void(const std::wstring&)> onSubmit;
     std::function<void()> onEscape;
+    std::function<void()> onFocus;
     std::function<bool(const KeyEvent&)> onKey;   // e.g. arrow keys for suggestion lists
     // Focus moved to another widget or went away (not when the box itself is destroyed: its page is going).
     std::function<void()> onBlur;

@@ -8,6 +8,7 @@
 #include "ui/Window.h"
 
 #include <windows.h>
+#include <imm.h>
 
 #include <cstdio>
 #include <memory>
@@ -301,13 +302,40 @@ void testTextBox() {
     box->setMasked(false);
     clipboard::clearTestBackend();
 
-    // Caret rect for the input method, after a frame.
+    // Caret rect and IME composition/candidate placement after a frame.
     box->setText(L"hello");
     paintBox(w, renderer);
     Rect caret;
     CHECK(box->caretRect(caret));
     const Rect field = box->rect();
     CHECK(caret.height() > 0 && caret.top >= field.top && caret.bottom <= field.bottom + 0.5f);
+    const HIMC ime = ImmCreateContext();
+    CHECK(ime != nullptr);
+    if (ime) {
+        const HIMC previousIme = ImmAssociateContext(target, ime);
+        w.setHwnd(target);
+        w.setDpiScale(1.5f);
+        w.placeImeWindows();
+
+        COMPOSITIONFORM composition{};
+        CHECK(ImmGetCompositionWindow(ime, &composition) != FALSE);
+        CHECK(composition.dwStyle == CFS_POINT);
+        CHECK(composition.ptCurrentPos.x == std::lround(caret.left * 1.5f));
+        CHECK(composition.ptCurrentPos.y == std::lround(caret.top * 1.5f));
+
+        CANDIDATEFORM candidate{};
+        CHECK(ImmGetCandidateWindow(ime, 0, &candidate) != FALSE);
+        CHECK(candidate.dwStyle == CFS_EXCLUDE);
+        CHECK(candidate.ptCurrentPos.x == std::lround(caret.left * 1.5f));
+        CHECK(candidate.ptCurrentPos.y == std::lround(caret.bottom * 1.5f));
+        CHECK(candidate.rcArea.left == std::lround(caret.left * 1.5f));
+        CHECK(candidate.rcArea.bottom == std::lround(caret.bottom * 1.5f));
+
+        ImmAssociateContext(target, previousIme);
+        ImmDestroyContext(ime);
+        w.setHwnd(nullptr);
+        w.setDpiScale(1.0f);
+    }
     w.setFocus(nullptr);
     CHECK(!box->caretRect(caret));
 

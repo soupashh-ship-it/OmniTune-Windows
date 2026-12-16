@@ -152,7 +152,10 @@ bool Window::hasModal() const {
 }
 
 bool Window::hasPaintableOverlays() const {
-    return !_overlays.empty() || !_exiting.empty() || _tip.shown;
+    for (const auto& o : _overlays) {
+        if (!o.layer || o.layer->paintable()) return true;
+    }
+    return !_exiting.empty() || _tip.shown;
 }
 
 void Window::setClientRect(const gfx::Rect& r) {
@@ -430,14 +433,7 @@ void Window::updateHover(Widget* hit) {
 }
 
 void Window::simulatePointer(Point pos) {
-    updateHover(hitTest(pos));
-    if (_hover) {
-        MouseEvent e;
-        e.windowPos = pos;
-        e.pos = _hover->fromWindow(pos);
-        _hover->onMouseMove(e);
-    }
-    invalidateFrom(nullptr, nullptr);
+    mouseMove(pos);
 }
 
 void Window::simulateHover(Point pos) { simulatePointer(pos); }
@@ -459,6 +455,7 @@ bool Window::mouseDown(Point pos, MouseButton button, int clicks) {
             handled = true;
             if (w->window() != this) break;   // the handler closed its own overlay
             _capture = w;
+            _captureButton = button;
             w->pressed_ = true;
             if (w->focusable && w->window() == this) setFocus(w);
         }
@@ -470,7 +467,7 @@ bool Window::mouseDown(Point pos, MouseButton button, int clicks) {
 
 void Window::mouseUp(Point pos, MouseButton button) {
     Widget* w = _capture;
-    if (w) {
+    if (w && button == _captureButton) {
         _capture = nullptr;
         w->pressed_ = false;
         MouseEvent e;
@@ -483,21 +480,26 @@ void Window::mouseUp(Point pos, MouseButton button) {
     invalidateFrom(nullptr, nullptr);
 }
 
+void Window::cancelPointerCapture() {
+    if (_capture) mouseUp({-10000.0f, -10000.0f}, _captureButton);
+}
+
 void Window::mouseMove(Point pos) {
     Widget* hit = hitTest(pos);
-    if (_capture) {
-        MouseEvent e;
-        e.windowPos = pos;
-        e.pos = _capture->fromWindow(pos);
-        _capture->onMouseMove(e);
-    }
     updateHover(hit);
-    if (_hover) {
-        MouseEvent e;
-        e.windowPos = pos;
-        e.pos = _hover->fromWindow(pos);
-        _hover->onMouseMove(e);
-    }
+    std::vector<Widget*> delivered;
+    auto dispatchMove = [&](Widget* start) {
+        for (Widget* w = start; w; w = w->parent()) {
+            if (std::find(delivered.begin(), delivered.end(), w) != delivered.end()) continue;
+            delivered.push_back(w);
+            MouseEvent e;
+            e.windowPos = pos;
+            e.pos = w->fromWindow(pos);
+            w->onMouseMove(e);
+        }
+    };
+    dispatchMove(_capture);
+    dispatchMove(_hover);
     invalidateFrom(nullptr, nullptr);
 }
 
@@ -707,8 +709,7 @@ bool Window::dispatchKey(const KeyEvent& e) {
     if (handled && activation) _tipWidget = nullptr;
     if (!handled) {
         Widget* scope = focusScope();
-        Widget* target = scope && scope != _root.get() ? scope : (!_overlays.empty() ? _overlays.back().widget.get() : nullptr);
-        if (target && target != chainTop) handled = target->onKeyDown(e);
+        if (scope && scope != chainTop) handled = scope->onKeyDown(e);
     }
     if (!handled && onKey) handled = onKey(e);
     if (!handled) handled = scrollByKey(e);
@@ -753,8 +754,10 @@ bool Window::keyDown(UINT vk, bool ctrl, bool shift, bool alt, bool repeat) {
 
 bool Window::charInput(wchar_t ch) {
     Widget* f = inScope(_focus) && shown(_focus) ? _focus : nullptr;
-    if (!f) return false;
-    const bool handled = f->onChar(ch);
+    bool handled = f && f->onChar(ch);
+    if (!handled) {
+        if (Widget* scope = focusScope(); scope && scope != f && shown(scope)) handled = scope->onChar(ch);
+    }
     if (handled) invalidateFrom(nullptr, nullptr);
     return handled;
 }

@@ -192,8 +192,9 @@ Widget* ScrollView::hitTest(Point p) {
 bool ScrollView::onMouseDown(const MouseEvent& e) {
     if (maxScroll() <= 0 || e.pos.x < rect().right - 12) return false;
     const Rect thumb = thumbRect();
-    if (e.pos.y < thumb.top || e.pos.y > thumb.bottom) {
-        scrollTo(offset_.target() + (e.pos.y < thumb.top ? -rect().height() : rect().height()) * 0.9f);
+    const float py = e.pos.y;
+    if (py < thumb.top || py > thumb.bottom) {
+        scrollTo(offset_.target() + (py < thumb.top ? -rect().height() : rect().height()) * 0.9f);
         showScrollbar();
         return false;
     }

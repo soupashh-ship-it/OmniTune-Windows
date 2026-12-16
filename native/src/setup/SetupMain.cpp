@@ -98,10 +98,6 @@ std::vector<std::string> commandLineArguments() {
     return result;
 }
 
-void showMessage(std::wstring_view message, const wchar_t* title, UINT flags = MB_OK | MB_ICONINFORMATION) {
-    ::MessageBoxW(nullptr, std::wstring(message).c_str(), title, flags | MB_SETFOREGROUND);
-}
-
 int reportFailure(const ot::core::SetupArgs& args, std::wstring_view message, int code = kMsiFailure) {
     ::OutputDebugStringW((std::wstring(L"OmniTune Setup: ") + std::wstring(message) + L"\n").c_str());
     if (!args.silent) ot::setup::showSetupNotice("OmniTune Setup", ot::core::toUtf8(message), true);
@@ -449,13 +445,13 @@ int runSetup() {
     if (!parsed.ok) return reportFailure(parsed.args, ot::core::toWide(parsed.error), kMsiBadCommandLine);
     ot::core::SetupArgs args = parsed.args;
     if (args.help) {
-        showMessage(L"OmniTune Setup\n\n/S, /SILENT or /QUIET  Install or uninstall without prompts\n"
-                    L"/D=<path>               Choose the install directory\n/DESKTOP               Create a desktop shortcut\n"
-                    L"/NOSTARTMENU           Skip the Start menu shortcut\n/AUTOSTART              Start OmniTune when you sign in\n"
-                    L"/LAUNCH                 Launch OmniTune after installation\n/UNINSTALL              Remove OmniTune\n"
-                    L"/REMOVEDATA             Also remove saved settings and data\n/UPDATED                Show the update completion banner\n"
-                    L"/LANG=<code>            Choose a language",
-                    L"OmniTune Setup");
+        ot::setup::showSetupNotice("OmniTune Setup",
+            "OmniTune Setup\n\n/S, /SILENT or /QUIET  Install or uninstall without prompts\n"
+            "/D=<path>               Choose the install directory\n/DESKTOP               Create a desktop shortcut\n"
+            "/NOSTARTMENU           Skip the Start menu shortcut\n/AUTOSTART              Start OmniTune when you sign in\n"
+            "/LAUNCH                 Launch OmniTune after installation\n/UNINSTALL              Remove OmniTune\n"
+            "/REMOVEDATA             Also remove saved settings and data\n/UPDATED                Show the update completion banner\n"
+            "/LANG=<code>            Choose a language", false);
         return kMsiSuccess;
     }
 

@@ -1,4 +1,7 @@
 #include "ui/Shell.h"
+#include "ui/ShellInternal.h"
+#include "ui/ShellOverlays.h"
+#include "ui/ShellRetained.h"
 
 #include "app/CollapsingHeader.h"
 #include "app/CoverBackdrop.h"
@@ -22,7 +25,6 @@
 #include <bit>
 #include <cctype>
 #include <cmath>
-#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <cwctype>
@@ -417,16 +419,6 @@ void paintControlSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& 
     r.fillRect(bounds, mixColor(rest, target, hover), radius);
     paintPressFill(r, s, bounds, radius);
     r.strokeRect(bounds, mixColor(s.theme.hairlineSubtle, s.theme.hairlineDefault, hover), 0.85f, radius);
-}
-
-void paintInputSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, bool focused,
-                       float radius = 9.0f) {
-    const Color fill = s.theme.light ? s.theme.bgElevated : mixColor(s.theme.bgSunken, s.theme.bgBase, 0.45f);
-    r.fillRect(bounds, fill, radius);
-    const Color border = focused ? s.theme.focusRing
-                                 : mixColor(s.theme.hairlineDefault, s.theme.hairlineStrong,
-                                            pointerHoverOpacity(s, bounds));
-    r.strokeRect(bounds, border, focused ? 1.5f : 1.0f, radius);
 }
 
 void paintRowSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 8.0f,
@@ -2140,8 +2132,6 @@ void openStationMixDraft(ShellState& state, const SavedStationMixUiState& statio
     state.stationMixQueueOnComplete = play;
     state.requestStationMixGenerate = play;
     state.route = Route::StationMix;
-    state.keyboardFocusActive = false;
-    state.keyboardFocusIndex = -1;
 }
 
 Rect yearReviewBackRect(const Rect& content) {
@@ -3264,6 +3254,7 @@ void requestAutoEqProfile(ShellState& state, std::size_t index) {
     state.requestAutoEqProfilePath = state.autoEqResults[index].path;
     state.autoEqProfileLoading = true;
     state.autoEqSearchFocused = false;
+    state.autoEqSuggestionsOpen = false;
     state.autoEqSelection = static_cast<int>(index);
     state.autoEqStatus = L"Loading profile for this output…";
 }
@@ -4157,68 +4148,6 @@ void paintLikeButton(ot::gfx::Renderer& r, const ShellState& s, const Rect& boun
              s.theme.accent);
 }
 
-enum class FocusTargetKind {
-    Button,
-    SearchInput,
-    LibraryFilterInput,
-    LocalFilesFilterInput,
-    LocalFileGroup,
-    LocalFileFolder,
-    LocalFileTrack,
-    RadioSearchInput,
-    RadioCustomNameInput,
-    RadioCustomUrlInput,
-    RadioStation,
-    DownloadInput,
-    VolumeSlider,
-    EqPreamp,
-    EqBand,
-    AutoEqSearchInput,
-    AutoEqResult,
-    NowPlayingSeek,
-    PlayerSeek,
-    SearchResult,
-    NewReleaseCard,
-    LibraryTrack,
-    LikedTrack,
-    PlaylistNameInput,
-    PlaylistDescriptionInput,
-    PlaylistImportInput,
-    PlaylistRow,
-    PlaylistTrackRow,
-    DownloadAction,
-    AlbumTrack,
-    ProxyHostInput,
-    ProxyPortInput,
-    ProxyUserInput,
-    ProxyPasswordInput,
-    ThemePreset,
-    ThemeFont,
-    ThemeGrain,
-    ThemeReduceMotion,
-    ThemeSaturationValue,
-    ThemeHue,
-    LyricsText,
-    LyricsLine,
-    PodcastQueryInput,
-    JamInviteInput,
-    BlendInviteInput,
-    SmartListNameInput,
-    SmartListValueInput,
-    StationNameInput,
-    StationArtistInput,
-    StationTagsInput,
-    StationEraFromInput,
-    StationEraToInput
-};
-
-struct FocusTarget {
-    Rect bounds;
-    FocusTargetKind kind = FocusTargetKind::Button;
-    std::size_t index = 0;
-    bool scrollable = false;
-};
-
 Rect shellContentRect(const ShellState& state) {
     return {kContentLeft, kTitleBarHeight + 8.0f,
             static_cast<float>(state.windowWidth) - kContentRightInset,
@@ -4628,15 +4557,6 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
         case ScrollSurface::Count:
             return metrics;
     }
-    const float availableHeight = (std::max)(0.0f, metrics.viewport.height());
-    if (metrics.rowHeight > 0.0f && availableHeight > 0.0f) {
-        const float stride = metrics.rowHeight + metrics.rowGap;
-        const int fullRows = (std::max)(1, static_cast<int>(std::floor(
-            (availableHeight + metrics.rowGap) / stride)));
-        const float fittedHeight = (std::min)(availableHeight,
-            fullRows * metrics.rowHeight + (fullRows - 1) * metrics.rowGap);
-        metrics.viewport.bottom = metrics.viewport.top + fittedHeight;
-    }
     if (metrics.itemCount > 0) {
         metrics.contentHeight = metrics.itemCount * (metrics.rowHeight + metrics.rowGap) - metrics.rowGap;
     }
@@ -4759,758 +4679,9 @@ void moveScrollThumb(ShellState& state, float y) {
 }
 
 void paintScrollBar(ot::gfx::Renderer& r, const ShellState& state, ScrollSurface surface) {
-    const ScrollMetrics metrics = scrollMetrics(state, surface);
-    if (!metrics.scrollable()) return;
-    r.fillRect(metrics.track, state.theme.hairlineSubtle, 2.0f);
-    const bool dragging = state.scrollThumbDragging && state.scrollDragSurface == surface;
-    r.fillRect(metrics.thumb, dragging ? state.theme.accent : state.theme.fgTertiary.withAlpha(0.75f), 3.0f);
-}
-
-std::vector<FocusTarget> keyboardFocusTargets(const ShellState& state) {
-    std::vector<FocusTarget> targets;
-    targets.reserve(32 + state.searchResults.size() + state.downloads.size());
-    for (std::size_t i = 0; i < kPrimaryNav.size(); ++i)
-        targets.push_back({primaryNavRow(i), FocusTargetKind::Button});
-    targets.push_back({moreToggleRow(), FocusTargetKind::Button});
-    const float playerTop = static_cast<float>(state.windowHeight) - kPlayerHeight;
-    if (state.moreNavExpanded || moreNavActive(navigationContextRoute(state)))
-        for (std::size_t i = 0; i < kMoreNav.size(); ++i)
-            targets.push_back({moreNavRow(i, playerTop), FocusTargetKind::Button});
-    targets.push_back({sidebarSettingsRow(playerTop), FocusTargetKind::Button});
-    const float playlistTop = ((state.moreNavExpanded || moreNavActive(navigationContextRoute(state)))
-                                   ? moreNavRow(kMoreNav.size() - 1, playerTop).bottom
-                                   : moreToggleRow().bottom) + 12.0f;
-    const Rect sidebarList{12.0f, sidebarPlaylistHeader(playlistTop).bottom,
-                           kSidebarWidth - 12.0f, sidebarSettingsRow(playerTop).top - 10.0f};
-    if (playlistTop + 40.0f <= sidebarSettingsRow(playerTop).top && sidebarList.height() > 0.0f) {
-        targets.push_back({sidebarLikedRow(sidebarList.top), FocusTargetKind::Button});
-        for (std::size_t i = 0; i < state.localPlaylists.size(); ++i) {
-            const Rect row = sidebarPlaylistRow(sidebarList.top, i);
-            if (row.top >= sidebarList.bottom) break;
-            targets.push_back({row, FocusTargetKind::Button});
-        }
-    }
-
-    const Rect content = shellContentRect(state);
-    switch (state.route) {
-        case Route::Search: {
-            targets.push_back({searchBoxRect(content), FocusTargetKind::SearchInput});
-            for (std::size_t p = 0; p < kSearchFilterModes.size(); ++p)
-                targets.push_back({searchFilterPillRect(content, p), FocusTargetKind::Button});
-            const float offset = state.scrolls[scrollIndex(ScrollSurface::Search)].offset;
-            if (state.searchMoodPageActive) {
-                targets.push_back({searchMoodBackRect(content), FocusTargetKind::Button});
-                if (!state.searchMoodError.empty()) {
-                    targets.push_back({searchMoodRetryRect(content, state), FocusTargetKind::Button});
-                } else if (!state.searchMoodLoading) {
-                    for (std::size_t si = 0; si < state.searchMoodShelves.size(); ++si) {
-                        const auto& shelf = state.searchMoodShelves[si];
-                        const std::size_t count = homeVisibleCardCount(content, shelf.items.size());
-                        for (std::size_t ci = 0; ci < count; ++ci)
-                            targets.push_back({searchMoodShelfCardRect(content, si, ci, offset),
-                                               FocusTargetKind::Button});
-                    }
-                }
-            } else if (state.query.empty()) {
-                if (!state.recentSearches.empty()) {
-                    const Rect clear = searchRecentClearRect(content);
-                    targets.push_back({{clear.left, clear.top - offset, clear.right, clear.bottom - offset},
-                                       FocusTargetKind::Button});
-                    const auto chips = searchRecentChipRects(content, state, offset);
-                    const std::size_t count = (std::min)(chips.size(), state.recentSearches.size());
-                    for (std::size_t i = 0; i < count; ++i) {
-                        targets.push_back({searchRecentBodyRect(chips[i]), FocusTargetKind::Button});
-                        targets.push_back({searchRecentRemoveRect(chips[i]), FocusTargetKind::Button});
-                    }
-                }
-                if (!state.searchMoodsError.empty()) {
-                    const Rect retry = searchMoodRetryRect(content, state);
-                    targets.push_back({{retry.left, retry.top - offset, retry.right, retry.bottom - offset},
-                                       FocusTargetKind::Button});
-                } else if (!state.searchMoodsLoading) {
-                    for (std::size_t i = 0; i < state.searchMoods.size(); ++i)
-                        targets.push_back({searchMoodTileRect(content, state, i, offset), FocusTargetKind::Button});
-                }
-            } else if (!state.searchInProgress && !state.searchError.empty()) {
-                targets.push_back({searchErrorRetryRect(content), FocusTargetKind::Button});
-            } else {
-                const auto vis = visibleSearchIndices(state);
-                const int visCount = state.searchInProgress ? 0 : static_cast<int>(vis.size());
-                for (int rowIndex = 0; rowIndex < visCount; ++rowIndex) {
-                    const Rect row = searchResultRowRect(content, rowIndex, offset);
-                    if (state.searchResults[vis[static_cast<std::size_t>(rowIndex)]].kind == "album")
-                        targets.push_back({row, FocusTargetKind::Button});
-                    targets.push_back({searchResultQueueRect(row),
-                                       FocusTargetKind::SearchResult, static_cast<std::size_t>(rowIndex)});
-                }
-                if (!state.searchInProgress && state.searchHasMore) {
-                    targets.push_back({searchResultRowRect(content, visCount, offset),
-                                       FocusTargetKind::SearchResult, static_cast<std::size_t>(visCount)});
-                }
-            }
-            break;
-        }
-        case Route::Radio: {
-            if (state.radioCustomDialogOpen) {
-                const Rect panel = radioCustomPanelRect(content);
-                targets.push_back({radioCustomNameRect(panel), FocusTargetKind::RadioCustomNameInput});
-                targets.push_back({radioCustomUrlRect(panel), FocusTargetKind::RadioCustomUrlInput});
-                targets.push_back({radioCustomCancelRect(panel), FocusTargetKind::Button});
-                targets.push_back({radioCustomSaveRect(panel), FocusTargetKind::Button});
-            } else {
-                targets.push_back({radioStationMixButtonRect(content), FocusTargetKind::Button});
-                if (!state.savedStationMixes.empty()) {
-                    const int columns = radioStationMixColumnCount(content);
-                    const std::size_t pageCount = (state.savedStationMixes.size() + static_cast<std::size_t>(columns) - 1) /
-                                                  static_cast<std::size_t>(columns);
-                    const std::size_t page = std::min(static_cast<std::size_t>((std::max)(0, state.stationMixCarouselPage)),
-                                                      pageCount - 1);
-                    const std::size_t start = page * static_cast<std::size_t>(columns);
-                    const std::size_t end = (std::min)(state.savedStationMixes.size(), start + static_cast<std::size_t>(columns));
-                    for (std::size_t i = start; i < end; ++i) {
-                        const Rect card = radioStationMixCardRect(content, i - start);
-                        targets.push_back({card, FocusTargetKind::Button});
-                        targets.push_back({radioStationMixEditRect(card), FocusTargetKind::Button});
-                    }
-                    if (pageCount > 1) {
-                        targets.push_back({radioStationMixPreviousRect(content), FocusTargetKind::Button});
-                        targets.push_back({radioStationMixNextRect(content), FocusTargetKind::Button});
-                    }
-                }
-                targets.push_back({radioSearchRect(state, content), FocusTargetKind::RadioSearchInput});
-                targets.push_back({radioSearchButtonRect(state, content), FocusTargetKind::Button});
-                targets.push_back({radioCountryRect(state, content), FocusTargetKind::Button});
-                targets.push_back({radioCustomButtonRect(state, content), FocusTargetKind::Button});
-                if (state.radioCountryMenuOpen) {
-                    for (std::size_t i = 0; i < kRadioCountries.size(); ++i)
-                        targets.push_back({radioCountryOptionRect(state, content, i), FocusTargetKind::Button, 0, true});
-                }
-                for (std::size_t i = 0; i < 3; ++i)
-                    targets.push_back({radioTabRect(state, content, i), FocusTargetKind::Button});
-                for (std::size_t i = 0; i < kRadioGenres.size(); ++i)
-                    targets.push_back({radioGenreRect(state, content, i), FocusTargetKind::Button});
-                const auto& stations = visibleRadioStations(state);
-                const float offset = state.scrolls[scrollIndex(ScrollSurface::Radio)].offset;
-                const VisibleRows range = visibleRows(state, ScrollSurface::Radio);
-                const int columns = radioColumnCount(content);
-                const int firstItem = range.first * columns;
-                const int endItem = (std::min)(static_cast<int>(stations.size()), (range.first + range.count) * columns);
-                for (int i = firstItem; i < endItem; ++i) {
-                    const Rect card = radioStationCardRect(state, content, static_cast<std::size_t>(i), offset);
-                    targets.push_back({card, FocusTargetKind::RadioStation, static_cast<std::size_t>(i), true});
-                    targets.push_back({radioStationFavoriteRect(card), FocusTargetKind::Button, 0, true});
-                }
-                if (state.radioTab == RadioTab::Discover && state.radioHasMore && !stations.empty()) {
-                    const std::size_t rows = (stations.size() + static_cast<std::size_t>(radioColumnCount(content)) - 1) /
-                                             static_cast<std::size_t>(radioColumnCount(content));
-                    targets.push_back({radioLoadMoreRect(state, content, rows, offset), FocusTargetKind::Button, 0, true});
-                }
-            }
-            break;
-        }
-        case Route::Album: {
-            targets.push_back({albumBackRect(content), FocusTargetKind::Button});
-            targets.push_back({albumQueueRect(content, state.albumIsPlaylist), FocusTargetKind::Button});
-            if (state.albumIsPlaylist)
-                targets.push_back({albumSpotifyOpenRect(content), FocusTargetKind::Button});
-            const float offset = state.scrolls[scrollIndex(ScrollSurface::Album)].offset;
-            for (std::size_t i = 0; i < state.albumTracks.size(); ++i)
-                targets.push_back({albumTrackRowRect(content, static_cast<int>(i), offset),
-                                   FocusTargetKind::AlbumTrack, i});
-            break;
-        }
-        case Route::Library: {
-            targets.push_back({libraryImportPlaylistRect(content), FocusTargetKind::Button});
-            targets.push_back({libraryNewPlaylistRect(content), FocusTargetKind::Button});
-            targets.push_back({libraryFilterRect(content), FocusTargetKind::LibraryFilterInput});
-            for (std::size_t tab = 0; tab < kLibraryTabs.size(); ++tab)
-                targets.push_back({libraryTabButtonRect(content, tab), FocusTargetKind::Button});
-            targets.push_back({libraryViewButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({librarySortButtonRect(content), FocusTargetKind::Button});
-            if (state.libraryTab == LibraryTab::History) {
-                targets.push_back({libraryLastfmImportRect(content), FocusTargetKind::Button});
-                targets.push_back({libraryLastfmClearRect(content), FocusTargetKind::Button});
-                targets.push_back({libraryListenBrainzImportRect(content), FocusTargetKind::Button});
-                targets.push_back({libraryListenBrainzClearRect(content), FocusTargetKind::Button});
-                targets.push_back({libraryListenBrainzUsernameRect(content), FocusTargetKind::Button});
-                targets.push_back({libraryListenBrainzUsernameImportRect(content), FocusTargetKind::Button});
-                targets.push_back({libraryYearReviewRect(content), FocusTargetKind::Button});
-                targets.push_back({librarySmartListsRect(content), FocusTargetKind::Button});
-                targets.push_back({libraryAnalyseNowRect(content), FocusTargetKind::Button});
-            }
-            if (state.libraryTab == LibraryTab::Playlists) {
-                const auto playlistEntries = libraryPlaylistEntries(state);
-                const std::size_t collectionCount = playlistEntries.size();
-                const float offset = state.scrolls[scrollIndex(ScrollSurface::Library)].offset;
-                if (state.libraryFilter.empty())
-                    targets.push_back({librarySmartMixesRect(content), FocusTargetKind::Button});
-                for (std::size_t i = 0; i < collectionCount; ++i)
-                    targets.push_back({libraryPlaylistCardRect(content, static_cast<int>(i), offset,
-                                                               state.smartRuleLists.size(),
-                                                               !state.libraryFilter.empty()),
-                                       FocusTargetKind::Button});
-                if (state.libraryFilter.empty()) {
-                    const float ruleTop = libraryRulePlaylistsTop(content, collectionCount, offset);
-                    targets.push_back({{content.right - 190.0f, ruleTop, content.right, ruleTop + 24.0f},
-                                        FocusTargetKind::Button});
-                    for (std::size_t i = 0; i < state.smartRuleLists.size(); ++i)
-                        targets.push_back({libraryRulePlaylistRect(content, i, ruleTop), FocusTargetKind::Button});
-                }
-                break;
-            }
-            int itemCount = static_cast<int>(libraryHistoryOrder(state).size());
-            if (state.libraryTab == LibraryTab::Tracks) {
-                itemCount = static_cast<int>(buildLibraryTracks(state).size());
-            } else if (state.libraryTab == LibraryTab::Albums) {
-                itemCount = static_cast<int>(buildLibraryGroups(state, true).size());
-            } else if (state.libraryTab == LibraryTab::Artists) {
-                itemCount = static_cast<int>(buildLibraryGroups(state, false).size());
-            }
-            for (int rowIndex = 0; rowIndex < itemCount; ++rowIndex) {
-                targets.push_back({libraryTrackRect(
-                                       content, rowIndex, state.scrolls[scrollIndex(ScrollSurface::Library)].offset,
-                                       state.libraryViewMode, libraryItemsTop(state.libraryTab)),
-                                   FocusTargetKind::LibraryTrack, static_cast<std::size_t>(rowIndex)});
-            }
-            break;
-        }
-        case Route::LocalFiles: {
-            targets.push_back({localFilesAddFolderRect(content), FocusTargetKind::Button});
-            targets.push_back({localFilesRescanRect(content), FocusTargetKind::Button});
-            targets.push_back({localFilesFilterRect(content), FocusTargetKind::LocalFilesFilterInput});
-            for (std::size_t tab = 0; tab < 4; ++tab)
-                targets.push_back({localFilesTabRect(content, tab), FocusTargetKind::Button});
-            for (std::size_t i = 0; i < state.localFilesFolders.size() && i < 3; ++i)
-                targets.push_back({localFilesFolderChipRect(content, i), FocusTargetKind::Button, i});
-            const auto groups = (state.localFilesTab == LocalFilesTab::Albums ||
-                                 state.localFilesTab == LocalFilesTab::Artists)
-                ? buildLocalFileGroups(state, state.localFilesTab == LocalFilesTab::Albums)
-                : std::vector<LocalFileGroupSummary>{};
-            const float offset = state.scrolls[scrollIndex(ScrollSurface::LocalFiles)].offset;
-            if (!state.localFilesSelectedGroup.empty())
-                targets.push_back({{content.left, content.top + 218.0f, content.left + 220.0f,
-                                    content.top + 244.0f}, FocusTargetKind::Button});
-            else if (!groups.empty()) {
-                for (std::size_t i = 0; i < groups.size(); ++i)
-                    targets.push_back({localFilesCardRect(content, static_cast<int>(i), offset),
-                                       FocusTargetKind::LocalFileGroup, i});
-            }
-            if (state.localFilesTab == LocalFilesTab::Folders) {
-                const auto folders = localFileChildFolders(state);
-                for (std::size_t i = 0; i < folders.size(); ++i)
-                    targets.push_back({localFilesRowRect(content, static_cast<int>(i), offset),
-                                       FocusTargetKind::LocalFileFolder, i});
-            }
-            const bool showingGroups = (state.localFilesTab == LocalFilesTab::Albums ||
-                                         state.localFilesTab == LocalFilesTab::Artists) &&
-                                        state.localFilesSelectedGroup.empty();
-            const auto tracks = showingGroups ? std::vector<std::size_t>{}
-                                               : visibleLocalFileTrackIndices(state);
-            const int folderOffset = state.localFilesTab == LocalFilesTab::Folders
-                                         ? static_cast<int>(localFileChildFolders(state).size()) : 0;
-            for (std::size_t i = 0; i < tracks.size(); ++i) {
-                const Rect row = (state.localFilesSelectedGroup.empty() &&
-                                  state.localFilesTab != LocalFilesTab::Folders)
-                                     ? localFilesCardRect(content, static_cast<int>(i), offset)
-                                     : localFilesRowRect(content, folderOffset + static_cast<int>(i), offset);
-                targets.push_back({row, FocusTargetKind::LocalFileTrack, folderOffset + i});
-            }
-            break;
-        }
-        case Route::YearReview:
-            targets.push_back({yearReviewBackRect(content), FocusTargetKind::Button});
-            targets.push_back({yearReviewPreviousRect(content), FocusTargetKind::Button});
-            targets.push_back({yearReviewNextRect(content), FocusTargetKind::Button});
-            targets.push_back({yearReviewLocalExportRect(content), FocusTargetKind::Button});
-            targets.push_back({yearReviewSpotifyExportRect(content), FocusTargetKind::Button});
-            break;
-        case Route::Stats:
-            for (std::size_t i = 0; i < 3; ++i)
-                targets.push_back({listeningStatsRangeRect(content, i), FocusTargetKind::Button, i});
-            targets.push_back({listeningStatsYearReviewRect(content), FocusTargetKind::Button});
-            targets.push_back({listeningStatsLastfmImportRect(content), FocusTargetKind::Button});
-            targets.push_back({listeningStatsLastfmClearRect(content), FocusTargetKind::Button});
-            targets.push_back({listeningStatsListenBrainzImportRect(content), FocusTargetKind::Button});
-            targets.push_back({listeningStatsListenBrainzClearRect(content), FocusTargetKind::Button});
-            break;
-        case Route::NewReleases: {
-            const float offset = state.scrolls[scrollIndex(ScrollSurface::NewReleases)].offset;
-            for (std::size_t i = 0; i < state.newReleases.size(); ++i)
-                targets.push_back({newReleaseCardRect(content, i, offset), FocusTargetKind::NewReleaseCard, i});
-            break;
-        }
-        case Route::Artist:
-            targets.push_back({artistBackRect(content), FocusTargetKind::Button});
-            targets.push_back({artistQueueTopTracksRect(content), FocusTargetKind::Button});
-            for (std::size_t index = 0; index < state.artistAlbums.size() && index < 3; ++index)
-                if (!state.artistAlbums[index].id.empty())
-                    targets.push_back({artistReleaseRect(content, index, false, state.artistAlbums.size()),
-                                       FocusTargetKind::Button});
-            for (std::size_t index = 0; index < state.artistSingles.size() && index < 3; ++index)
-                if (!state.artistSingles[index].id.empty())
-                    targets.push_back({artistReleaseRect(content, index, true, state.artistAlbums.size()),
-                                       FocusTargetKind::Button});
-            for (std::size_t index = 0; index < state.artistSimilar.size() && index < 4; ++index)
-                targets.push_back({artistSimilarRect(content, index), FocusTargetKind::Button});
-            break;
-        case Route::Profile:
-            for (std::size_t i = 0; i < state.profilePlaylists.size() && i < 6; ++i)
-                targets.push_back({profilePlaylistRect(content, i), FocusTargetKind::Button});
-            break;
-        case Route::TrackInfo:
-            targets.push_back({trackInfoBackRect(content), FocusTargetKind::Button});
-            break;
-        case Route::SmartLists:
-            targets.push_back({smartListsBackRect(content), FocusTargetKind::Button});
-            targets.push_back({smartListsStationMixRect(content), FocusTargetKind::Button});
-            targets.push_back({smartListsCreateRect(content), FocusTargetKind::Button});
-            targets.push_back({smartListsNameRect(content), FocusTargetKind::SmartListNameInput});
-            targets.push_back({smartListsImportRect(content), FocusTargetKind::Button});
-            targets.push_back({smartListsExportRect(content), FocusTargetKind::Button});
-            targets.push_back({smartListsAddGroupRect(content), FocusTargetKind::Button});
-            targets.push_back({smartListsAddRuleRect(content), FocusTargetKind::Button});
-            targets.push_back({smartListsFieldRect(content), FocusTargetKind::Button});
-            targets.push_back({smartListsOperatorRect(content), FocusTargetKind::Button});
-            targets.push_back({smartListsValueRect(content), FocusTargetKind::SmartListValueInput});
-            targets.push_back({smartListsDeleteRect(content), FocusTargetKind::Button});
-            break;
-        case Route::StationMix: {
-            targets.push_back({stationMixBackRect(content), FocusTargetKind::Button});
-            targets.push_back({stationMixNameRect(content), FocusTargetKind::StationNameInput});
-            targets.push_back({stationMixArtistRect(content), FocusTargetKind::StationArtistInput});
-            targets.push_back({stationMixSearchButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({stationMixTagsRect(content), FocusTargetKind::StationTagsInput});
-            const auto stationSeeds = stationMixEffectiveSeeds(state);
-            for (std::size_t i = 0; i < stationSeeds.size(); ++i)
-                targets.push_back({stationMixSeedChipRect(content, i, stationSeeds.size()), FocusTargetKind::Button, i});
-            for (std::size_t i = 0; i < stationMixSearchResultCount(state, content); ++i)
-                targets.push_back({stationMixSearchResultRect(content, i), FocusTargetKind::Button, i});
-            for (std::size_t i = 0; i < kStationMixGenres.size(); ++i)
-                targets.push_back({stationMixGenreRect(content, i), FocusTargetKind::Button, i});
-            for (std::size_t i = 0; i < kStationMixMoods.size(); ++i)
-                targets.push_back({stationMixMoodRect(content, i), FocusTargetKind::Button, i});
-            targets.push_back({stationMixEraFromRect(content), FocusTargetKind::StationEraFromInput});
-            targets.push_back({stationMixEraToRect(content), FocusTargetKind::StationEraToInput});
-            targets.push_back({stationMixSaveRect(content), FocusTargetKind::Button});
-            if (!state.stationMixDraft.id.empty())
-                targets.push_back({stationMixDeleteRect(content), FocusTargetKind::Button});
-            targets.push_back({stationMixGenerateRect(content), FocusTargetKind::Button});
-            targets.push_back({stationMixQueueRect(content), FocusTargetKind::Button});
-            break;
-        }
-        case Route::LikedSongs: {
-            targets.push_back({likedSongsBackRect(content), FocusTargetKind::Button});
-            const auto vis = visibleLikedTrackIndices(state);
-            for (std::size_t rowIndex = 0; rowIndex < vis.size(); ++rowIndex) {
-                targets.push_back({likedTrackRowRect(
-                                       content, static_cast<int>(rowIndex),
-                                       state.scrolls[scrollIndex(ScrollSurface::LikedSongs)].offset),
-                                   FocusTargetKind::LikedTrack, rowIndex});
-            }
-            break;
-        }
-        case Route::Playlists:
-            targets.push_back({playlistsBackRect(content), FocusTargetKind::Button});
-            if (state.selectedPlaylistId.empty()) {
-                targets.push_back({playlistImportUrlRect(content), FocusTargetKind::PlaylistImportInput});
-                targets.push_back({playlistImportLinkRect(content), FocusTargetKind::Button});
-                targets.push_back({playlistCreateRect(content), FocusTargetKind::Button});
-                for (std::size_t rowIndex = 0; rowIndex < state.localPlaylists.size(); ++rowIndex)
-                    targets.push_back({playlistListRowRect(
-                                           content, static_cast<int>(rowIndex),
-                                           state.scrolls[scrollIndex(ScrollSurface::Playlists)].offset),
-                                       FocusTargetKind::PlaylistRow, rowIndex});
-            } else {
-                targets.push_back({playlistNameRect(content), FocusTargetKind::PlaylistNameInput});
-                targets.push_back({playlistSaveRect(content), FocusTargetKind::Button});
-                targets.push_back({playlistDescriptionRect(content), FocusTargetKind::PlaylistDescriptionInput});
-                targets.push_back({playlistDeleteRect(content), FocusTargetKind::Button});
-                targets.push_back({playlistAddCurrentRect(content), FocusTargetKind::Button});
-                targets.push_back({playlistUndoRect(content), FocusTargetKind::Button});
-                targets.push_back({playlistChooseCoverRect(content), FocusTargetKind::Button});
-                targets.push_back({playlistRemoveCoverRect(content), FocusTargetKind::Button});
-                const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
-                                                   [&](const auto& item) { return item.id == state.selectedPlaylistId; });
-                if (playlist != state.localPlaylists.end()) {
-                    for (std::size_t rowIndex = 0; rowIndex < playlist->tracks.size(); ++rowIndex)
-                        targets.push_back({playlistTrackRowRect(
-                                               content, static_cast<int>(rowIndex),
-                                               state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)].offset),
-                                           FocusTargetKind::PlaylistTrackRow, rowIndex});
-                }
-            }
-            break;
-        case Route::Downloads: {
-            targets.push_back({youtubeUrlRect(content), FocusTargetKind::DownloadInput});
-            targets.push_back({queueVideoButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({addDownloadButtonRect(content), FocusTargetKind::Button});
-            for (std::size_t rowIndex = 0; rowIndex < state.downloads.size(); ++rowIndex) {
-                const auto& row = state.downloads[rowIndex];
-                if (row.canCancel || row.canPlay)
-                    targets.push_back({downloadActionRect(downloadRowRect(
-                                           content, static_cast<int>(rowIndex),
-                                           state.scrolls[scrollIndex(ScrollSurface::Downloads)].offset)),
-                                       FocusTargetKind::DownloadAction, rowIndex});
-            }
-            break;
-        }
-        case Route::Settings: {
-            const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::Settings)].offset;
-            targets.push_back({settingsMiniPlayerButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({settingsSpotifyButtonRect(content), FocusTargetKind::Button});
-            if (state.spotifyAccounts.size() > 1)
-                targets.push_back({settingsSpotifySwitchButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({settingsThemeButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({settingsEqualizerButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({settingsDownloadsDirectoryButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsOutputDeviceButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsVolumeSliderRect(content, scrollOffset), FocusTargetKind::VolumeSlider, 0, true});
-            targets.push_back({settingsExclusiveButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsBitrateButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsSponsorButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
-            for (std::size_t modeIndex = 0; modeIndex < kProxyModes.size(); ++modeIndex) {
-                targets.push_back({settingsProxyModeButtonRect(content, modeIndex, scrollOffset),
-                                   FocusTargetKind::Button, 0, true});
-            }
-            if (isCustomProxyMode(state.proxyMode)) {
-                targets.push_back({settingsProxyHostRect(content, scrollOffset), FocusTargetKind::ProxyHostInput, 0, true});
-                targets.push_back({settingsProxyPortRect(content, scrollOffset), FocusTargetKind::ProxyPortInput, 0, true});
-                targets.push_back({settingsProxyUserRect(content, scrollOffset), FocusTargetKind::ProxyUserInput, 0, true});
-                targets.push_back({settingsProxyPasswordRect(content, scrollOffset), FocusTargetKind::ProxyPasswordInput, 0, true});
-                if (state.proxyPasswordSaved || !state.proxyPassword.empty()) {
-                    targets.push_back({settingsProxyClearPasswordRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
-                }
-                targets.push_back({settingsProxyApplyButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
-                targets.push_back({settingsProxyBypassButtonRect(content, scrollOffset), FocusTargetKind::Button, 0, true});
-            }
-            targets.push_back({settingsProxyTestButtonRect(content, state, scrollOffset), FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRightToggleRect(content, settingsVoiceBoostTop(state), scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRightToggleRect(content, settingsTrimSilenceTop(state), scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRightToggleRect(content, settingsSyncMeteredTop(state), scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRightToggleRect(content, settingsNewReleasesTop(state), scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRightToggleRect(content, settingsGenreLookupTop(state), scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRemoteAdapterButtonRect(content, state, scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            for (std::size_t aiIndex = 0; aiIndex < kAiFilterModes.size(); ++aiIndex) {
-                targets.push_back({settingsAiFilterButtonRect(content, state, aiIndex, scrollOffset),
-                                   FocusTargetKind::Button, 0, true});
-            }
-            targets.push_back({settingsAiListRefreshButtonRect(content, state, scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsVideoQualityButtonRect(content, state, scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRightToggleRect(content, settingsVideoOfficialTop(state), scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRightToggleRect(content, settingsRememberVideoTop(state), scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRightToggleRect(content, settingsLyricsEnabledTop(state), scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRightToggleRect(content, settingsLyricsRomanizeTop(state), scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRightToggleRect(content, settingsLyricsDownloadsTop(state), scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsLyricsSourcesButtonRect(content, state, scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRightToggleRect(content, settingsRemoteEnabledTop(state), scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRemoteShowQrButtonRect(content, state, scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsRemoteNewCodeButtonRect(content, state, scrollOffset),
-                               FocusTargetKind::Button, 0, true});
-            for (std::size_t idx = 0; idx < state.remotePairedDevices.size(); ++idx) {
-                targets.push_back({settingsRemoteDeviceRevokeRect(content, state, idx, scrollOffset),
-                                   FocusTargetKind::Button, 0, true});
-            }
-            targets.push_back({settingsUpdateToggleRect(content, state, scrollOffset), FocusTargetKind::Button, 0, true});
-            targets.push_back({settingsUpdateActionRect(content, state, scrollOffset), FocusTargetKind::Button, 0, true});
-            if (state.updateAvailable)
-                targets.push_back({settingsUpdateSkipRect(content, state, scrollOffset), FocusTargetKind::Button, 0, true});
-            break;
-        }
-        case Route::NowPlaying:
-            if (state.playbackActive) {
-                if (!state.playbackIsRadio && !state.nowPlayingArtist.empty())
-                    targets.push_back({nowPlayingArtistRect(content), FocusTargetKind::Button});
-                targets.push_back({nowPlayingToggleRect(content), FocusTargetKind::Button});
-                targets.push_back({nowPlayingStopRect(content), FocusTargetKind::Button});
-                targets.push_back({nowPlayingLikeRect(content), FocusTargetKind::Button});
-                if (!state.playbackIsRadio) {
-                    targets.push_back({nowPlayingCreditsRect(content), FocusTargetKind::Button});
-                    targets.push_back({nowPlayingVideoToggleRect(content), FocusTargetKind::Button});
-                    targets.push_back({nowPlayingVideoWindowRect(content), FocusTargetKind::Button});
-                    targets.push_back({nowPlayingVideoPickerRect(content), FocusTargetKind::Button});
-                    targets.push_back({nowPlayingLyricsFullscreenRect(content), FocusTargetKind::Button});
-                    targets.push_back({nowPlayingLyricsPickerRect(content), FocusTargetKind::Button});
-                    targets.push_back({nowPlayingLyricsRomanizeRect(content), FocusTargetKind::Button});
-                }
-            } else if (state.playbackConnecting) {
-                targets.push_back({nowPlayingStopRect(content), FocusTargetKind::Button});
-            }
-            if (state.playbackActive && state.playbackDurationMs > 0)
-                targets.push_back({nowPlayingSeekRect(content), FocusTargetKind::NowPlayingSeek});
-            break;
-        case Route::Equalizer:
-            targets.push_back({settingsEqualizerButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({equalizerEnabledButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({autoEqSearchRect(content), FocusTargetKind::AutoEqSearchInput});
-            if (state.autoEqSearchFocused) {
-                for (std::size_t i = 0; i < (std::min<std::size_t>)(3, state.autoEqResults.size()); ++i)
-                    targets.push_back({autoEqResultRect(content, i), FocusTargetKind::AutoEqResult, i});
-            }
-            targets.push_back({equalizerPreampSliderRect(content), FocusTargetKind::EqPreamp});
-            for (std::size_t i = 0; i < state.eqGainsDb.size(); ++i)
-                targets.push_back({equalizerBandSliderRect(content, i), FocusTargetKind::EqBand, i});
-            targets.push_back({equalizerPresetButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({equalizerResetButtonRect(content), FocusTargetKind::Button});
-            targets.push_back({autoEqImportButtonRect(content), FocusTargetKind::Button});
-            if (!state.autoEqActiveProfile.empty())
-                targets.push_back({autoEqClearButtonRect(content), FocusTargetKind::Button});
-            break;
-        case Route::ThemeStudio: {
-            const auto options = themePresets(state.theme.light);
-            for (std::size_t i = 0; i < options.size(); ++i)
-                targets.push_back({themeStudioPresetRect(content, i), FocusTargetKind::ThemePreset, i});
-            for (std::size_t i = 0; i < kThemeStudioFonts.size(); ++i)
-                targets.push_back({themeStudioFontRect(content, i), FocusTargetKind::ThemeFont, i});
-            targets.push_back({themeStudioGrainRect(content), FocusTargetKind::ThemeGrain});
-            targets.push_back({themeStudioReduceMotionRect(content), FocusTargetKind::ThemeReduceMotion});
-            targets.push_back({themeStudioSvRect(content), FocusTargetKind::ThemeSaturationValue});
-            targets.push_back({themeStudioHueRect(content), FocusTargetKind::ThemeHue});
-            break;
-        }
-        case Route::SyncStudio: {
-            for (std::size_t step = 0; step < 3; ++step)
-                targets.push_back({lyricsStepRect(content, step), FocusTargetKind::Button, step});
-            targets.push_back({lyricsTextRect(content), FocusTargetKind::LyricsText});
-            targets.push_back({lyricsApplyRect(content), FocusTargetKind::Button});
-            targets.push_back({lyricsAddRect(content), FocusTargetKind::Button});
-            if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Timestamp ||
-                state.lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate)
-                targets.push_back({lyricsActionRect(content), FocusTargetKind::Button});
-            targets.push_back({lyricsAlignClipboardRect(content), FocusTargetKind::Button});
-            targets.push_back({lyricsFetchOnlineRect(content), FocusTargetKind::Button});
-            targets.push_back({lyricsUndoRect(content), FocusTargetKind::Button});
-            targets.push_back({lyricsSaveRect(content), FocusTargetKind::Button});
-            const std::size_t first = lyricsFirstVisibleIndex(state);
-            const std::size_t end = std::min(first + kLyricsVisibleLines, state.lyricsEditor.lines().size());
-            for (std::size_t line = first; line < end; ++line)
-                targets.push_back({lyricsLineRect(content, line - first), FocusTargetKind::LyricsLine, line});
-            break;
-        }
-        case Route::Home: {
-            const float offset = state.scrolls[scrollIndex(ScrollSurface::Home)].offset;
-            targets.push_back({homeHeroActionRect(content, offset), FocusTargetKind::Button});
-            const auto shortcuts = homeShortcuts(state);
-            for (std::size_t i = 0; i < shortcuts.size(); ++i)
-                targets.push_back({homeShortcutRect(content, i, offset), FocusTargetKind::Button});
-            if (!state.libraryHistory.empty()) {
-                targets.push_back({homeSectionActionRect(content, homeRecentTop(state, content) - offset), FocusTargetKind::Button});
-                for (std::size_t i = 0; i < homeVisibleCardCount(content, state.libraryHistory.size()); ++i)
-                    targets.push_back({homeHistoryCardRect(state, content, i, offset), FocusTargetKind::Button});
-            }
-            targets.push_back({homeSectionActionRect(content, homeMadeForYouTop(state, content) - offset), FocusTargetKind::Button});
-            targets.push_back({homeCreateBlendCardRect(state, content, offset), FocusTargetKind::Button});
-            const std::size_t playlistCards = homePlaylistCardCount(state);
-            if (playlistCards > 0) {
-                targets.push_back({homeSectionActionRect(content, homeYourPlaylistsTop(state, content) - offset), FocusTargetKind::Button});
-                for (std::size_t i = 0; i < homeVisibleCardCount(content, playlistCards); ++i)
-                    targets.push_back({homePlaylistCardRect(state, content, i, offset), FocusTargetKind::Button});
-            }
-            for (std::size_t si = 0; si < state.homeShelves.size(); ++si) {
-                const auto& shelf = state.homeShelves[si];
-                for (std::size_t ci = 0; ci < homeVisibleCardCount(content, shelf.items.size()); ++ci)
-                    targets.push_back({homeShelfCardRect(state, content, si, ci, offset), FocusTargetKind::Button});
-            }
-            if (isSupportCardVisible(state)) {
-                targets.push_back({homeSupportGitHubRect(content, state, offset), FocusTargetKind::Button});
-                targets.push_back({homeSupportDismissRect(content, state, offset), FocusTargetKind::Button});
-            }
-            break;
-        }
-            break;
-        case Route::Podcasts: {
-            for (std::size_t t = 0; t < 3; ++t) targets.push_back({podcastTabRect(content, t), FocusTargetKind::Button});
-            targets.push_back({podcastQueryRect(content), FocusTargetKind::PodcastQueryInput});
-            targets.push_back({podcastSearchBtnRect(content), FocusTargetKind::Button});
-            targets.push_back({podcastChartsBtnRect(content), FocusTargetKind::Button});
-            targets.push_back({podcastImportOpmlRect(content), FocusTargetKind::Button});
-            targets.push_back({podcastExportOpmlRect(content), FocusTargetKind::Button});
-            break;
-        }
-        case Route::Social: {
-            const Rect leftPanel = socialLeftPanelRect(content);
-            const Rect rightPanel = socialRightPanelRect(content);
-            if (!state.jamActive) {
-                targets.push_back({jamStartHostBtnRect(leftPanel), FocusTargetKind::Button});
-                targets.push_back({jamInviteInputRect(leftPanel), FocusTargetKind::JamInviteInput});
-                targets.push_back({jamJoinBtnRect(leftPanel), FocusTargetKind::Button});
-            } else {
-                targets.push_back({jamCopyInviteRect(leftPanel), FocusTargetKind::Button});
-                if (state.jamIsHost) {
-                    targets.push_back({jamRotateInviteRect(leftPanel), FocusTargetKind::Button});
-                    targets.push_back({jamGuestsControlRect(leftPanel), FocusTargetKind::Button});
-                }
-                targets.push_back({jamLeaveBtnRect(leftPanel), FocusTargetKind::Button});
-            }
-            targets.push_back({blendInviteInputRect(rightPanel), FocusTargetKind::BlendInviteInput});
-            targets.push_back({blendCreateBtnRect(rightPanel), FocusTargetKind::Button});
-            targets.push_back({blendJoinBtnRect(rightPanel), FocusTargetKind::Button});
-            break;
-        }
-    }
-    targets.push_back({playerBarShuffleRect(state), FocusTargetKind::Button});
-    targets.push_back({playerBarPreviousRect(state), FocusTargetKind::Button});
-    targets.push_back({playerBarToggleRect(state), FocusTargetKind::Button});
-    targets.push_back({playerBarNextRect(state), FocusTargetKind::Button});
-    targets.push_back({playerBarRepeatRect(state), FocusTargetKind::Button});
-    targets.push_back({playerBarSocialRect(state), FocusTargetKind::Button});
-    targets.push_back({playerBarCastRect(state), FocusTargetKind::Button});
-    if (playerBarVideoVisible(state)) targets.push_back({playerBarVideoRect(state), FocusTargetKind::Button});
-    targets.push_back({playerBarLyricsRect(state), FocusTargetKind::Button});
-    targets.push_back({playerBarQueueRect(state), FocusTargetKind::Button});
-    targets.push_back({playerBarVisualizerRect(state), FocusTargetKind::Button});
-    targets.push_back({playerBarVolumeRect(state), FocusTargetKind::Button});
-    targets.push_back({playerBarMiniPlayerRect(state), FocusTargetKind::Button});
-    targets.push_back({playerBarExpandRect(state), FocusTargetKind::Button});
-    if (state.playbackActive) {
-        targets.push_back({playerBarLikeRect(state), FocusTargetKind::Button});
-    }
-    if (state.playbackActive && state.playbackDurationMs > 0)
-        targets.push_back({playerBarSeekRect(state), FocusTargetKind::PlayerSeek});
-    return targets;
-}
-
-void revealFocusedScrollRow(ShellState& state, const FocusTarget& target) {
-    if (state.route == Route::Settings && target.scrollable) {
-        const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::Settings);
-        const auto& scroll = state.scrolls[scrollIndex(ScrollSurface::Settings)];
-        const float topInContent = target.bounds.top + scroll.offset - metrics.viewport.top;
-        const float height = target.bounds.height();
-        const float topAtTarget = metrics.viewport.top + topInContent - scroll.targetOffset;
-        const float bottomAtTarget = topAtTarget + height;
-        float targetOffset = scroll.targetOffset;
-        if (topAtTarget < metrics.viewport.top + 24.0f) targetOffset = topInContent - 24.0f;
-        else if (bottomAtTarget > metrics.viewport.bottom - 24.0f)
-            targetOffset = topInContent + height - metrics.viewport.height() + 24.0f;
-        if (targetOffset < 24.0f) targetOffset = 0.0f;
-        else if (metrics.maxOffset - targetOffset < 24.0f) targetOffset = metrics.maxOffset;
-        if (std::abs(targetOffset - scroll.targetOffset) > 0.5f)
-            setScrollTarget(state, ScrollSurface::Settings, targetOffset);
-        return;
-    }
-    ScrollSurface surface = ScrollSurface::Count;
-    switch (target.kind) {
-        case FocusTargetKind::SearchResult: surface = ScrollSurface::Search; break;
-        case FocusTargetKind::NewReleaseCard: surface = ScrollSurface::NewReleases; break;
-        case FocusTargetKind::AlbumTrack: surface = ScrollSurface::Album; break;
-        case FocusTargetKind::LibraryTrack: surface = ScrollSurface::Library; break;
-        case FocusTargetKind::LocalFileGroup:
-        case FocusTargetKind::LocalFileFolder:
-        case FocusTargetKind::LocalFileTrack: surface = ScrollSurface::LocalFiles; break;
-        case FocusTargetKind::RadioStation: surface = ScrollSurface::Radio; break;
-        case FocusTargetKind::LikedTrack: surface = ScrollSurface::LikedSongs; break;
-        case FocusTargetKind::PlaylistRow: surface = ScrollSurface::Playlists; break;
-        case FocusTargetKind::PlaylistTrackRow: surface = ScrollSurface::PlaylistTracks; break;
-        case FocusTargetKind::DownloadAction: surface = ScrollSurface::Downloads; break;
-        default: return;
-    }
-    const ScrollMetrics metrics = scrollMetrics(state, surface);
-    const float stride = metrics.rowHeight + metrics.rowGap;
-    const std::size_t rowIndex = surface == ScrollSurface::Library && state.libraryViewMode == LibraryViewMode::Grid
-                                     ? target.index / 3
-                                 : surface == ScrollSurface::LocalFiles &&
-                                           target.kind == FocusTargetKind::LocalFileGroup
-                                     ? target.index / 3
-                                 : surface == ScrollSurface::NewReleases
-                                     ? target.index / static_cast<std::size_t>(newReleaseColumnCount(shellContentRect(state)))
-                                 : surface == ScrollSurface::Radio
-                                     ? target.index / static_cast<std::size_t>(radioColumnCount(shellContentRect(state)))
-                                     : target.index;
-    const float rowTopInContent = static_cast<float>(rowIndex) * stride;
-    const auto& scroll = state.scrolls[scrollIndex(surface)];
-    const float rowTop = metrics.viewport.top + rowTopInContent - scroll.targetOffset;
-    const float rowBottom = rowTop + metrics.rowHeight;
-    float targetOffset = scroll.targetOffset;
-    if (rowTop < metrics.viewport.top) targetOffset = rowTopInContent;
-    else if (rowBottom > metrics.viewport.bottom)
-        targetOffset = rowTopInContent + metrics.rowHeight - metrics.viewport.height();
-    if (std::abs(targetOffset - scroll.targetOffset) > 0.5f) setScrollTarget(state, surface, targetOffset);
-}
-
-void applyKeyboardFocus(ShellState& state, const std::vector<FocusTarget>& targets, int index) {
-    if (index < 0 || index >= static_cast<int>(targets.size())) {
-        state.keyboardFocusActive = false;
-        state.keyboardFocusIndex = -1;
-        state.searchFocused = false;
-        state.libraryFilterFocused = false;
-        state.localFilesFilterFocused = false;
-        state.radioSearchFocused = false;
-        state.radioCustomNameFocused = false;
-        state.radioCustomUrlFocused = false;
-        state.youtubeUrlFocused = false;
-        state.autoEqSearchFocused = false;
-        state.playlistNameFocused = false;
-        state.playlistDescriptionFocused = false;
-        state.listenBrainzUsernameFocused = false;
-        state.podcastQueryFocused = false;
-        state.jamInviteFocused = false;
-        state.blendInviteFocused = false;
-        state.smartListNameFocused = false;
-        state.smartListValueFocused = false;
-        state.stationMixNameFocused = false;
-        state.stationMixArtistFocused = false;
-        state.stationMixTagsFocused = false;
-        state.stationMixEraFromFocused = false;
-        state.stationMixEraToFocused = false;
-        clearProxyInputFocus(state, true);
-        return;
-    }
-    state.keyboardFocusActive = true;
-    state.keyboardFocusIndex = index;
-    const FocusTarget& target = targets[static_cast<std::size_t>(index)];
-    revealFocusedScrollRow(state, target);
-    const FocusTargetKind kind = target.kind;
-    state.searchFocused = kind == FocusTargetKind::SearchInput;
-    state.libraryFilterFocused = kind == FocusTargetKind::LibraryFilterInput;
-    state.localFilesFilterFocused = kind == FocusTargetKind::LocalFilesFilterInput;
-    state.radioSearchFocused = kind == FocusTargetKind::RadioSearchInput;
-    state.radioCustomNameFocused = kind == FocusTargetKind::RadioCustomNameInput;
-    state.radioCustomUrlFocused = kind == FocusTargetKind::RadioCustomUrlInput;
-    state.youtubeUrlFocused = kind == FocusTargetKind::DownloadInput;
-    state.autoEqSearchFocused = kind == FocusTargetKind::AutoEqSearchInput || kind == FocusTargetKind::AutoEqResult;
-    state.playlistNameFocused = kind == FocusTargetKind::PlaylistNameInput;
-    state.playlistDescriptionFocused = kind == FocusTargetKind::PlaylistDescriptionInput;
-    state.playlistImportUrlFocused = kind == FocusTargetKind::PlaylistImportInput;
-    state.listenBrainzUsernameFocused = false;
-    state.podcastQueryFocused = kind == FocusTargetKind::PodcastQueryInput;
-    state.jamInviteFocused = kind == FocusTargetKind::JamInviteInput;
-    state.blendInviteFocused = kind == FocusTargetKind::BlendInviteInput;
-    state.smartListNameFocused = kind == FocusTargetKind::SmartListNameInput;
-    state.smartListValueFocused = kind == FocusTargetKind::SmartListValueInput;
-    state.stationMixNameFocused = kind == FocusTargetKind::StationNameInput;
-    state.stationMixArtistFocused = kind == FocusTargetKind::StationArtistInput;
-    state.stationMixTagsFocused = kind == FocusTargetKind::StationTagsInput;
-    state.stationMixEraFromFocused = kind == FocusTargetKind::StationEraFromInput;
-    state.stationMixEraToFocused = kind == FocusTargetKind::StationEraToInput;
-    const bool isProxyInput = kind == FocusTargetKind::ProxyHostInput || kind == FocusTargetKind::ProxyPortInput ||
-                              kind == FocusTargetKind::ProxyUserInput || kind == FocusTargetKind::ProxyPasswordInput;
-    if (!isProxyInput) {
-        clearProxyInputFocus(state, true);
-    } else {
-        state.proxyHostFocused = kind == FocusTargetKind::ProxyHostInput;
-        state.proxyPortFocused = kind == FocusTargetKind::ProxyPortInput;
-        state.proxyUserFocused = kind == FocusTargetKind::ProxyUserInput;
-        state.proxyPasswordFocused = kind == FocusTargetKind::ProxyPasswordInput;
-    }
-    if (kind != FocusTargetKind::NowPlayingSeek && kind != FocusTargetKind::PlayerSeek) {
-        state.seekFocused = false;
-        state.seekFocusedInPlayerBar = false;
-    }
+    (void)r;
+    (void)state;
+    (void)surface;
 }
 
 std::wstring formatPlaybackTime(int64_t milliseconds) {
@@ -5887,11 +5058,6 @@ void paintSyncStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                        12.5f, s.theme.fgSecondary, TextAlign::Center);
         }
     } else {
-        const Rect text = lyricsTextRect(content);
-        paintInputSurface(r, s, text, s.lyricsTextFocused, 8.0f);
-        r.drawText(s.lyricsTextEntry.empty() ? L"Type or edit one lyric line" : s.lyricsTextEntry,
-                   {text.left + 14.0f, text.top + 10.0f, text.right - 12.0f, text.bottom - 8.0f}, 13.0f,
-                   s.lyricsTextEntry.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
         const Rect apply = lyricsApplyRect(content);
         paintControlSurface(r, s, apply, 8.0f, false, false, false);
         r.drawText(L"Apply text", {apply.left + 4.0f, apply.top + 11.0f, apply.right - 4.0f, apply.bottom - 6.0f},
@@ -5967,15 +5133,6 @@ void paintSyncStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
 }
 
 void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
-    const Rect box = searchBoxRect(content);
-    paintInputSurface(r, s, box, s.searchFocused, 24.0f);
-    paintIcon(r, ShellIcon::Search, {box.left + 14.0f, box.top + 14.0f, box.left + 34.0f, box.top + 34.0f},
-              s.query.empty() ? s.theme.fgTertiary : s.theme.accent, 1.55f);
-    const std::wstring_view text = s.query.empty() ? std::wstring_view(L"Search songs, artists, albums and more")
-                                                   : std::wstring_view(s.query);
-    r.drawText(text, {box.left + 46, box.top + 12, box.right - 16, box.bottom - 10}, 14.0f,
-               s.query.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
-
     for (std::size_t p = 0; p < kSearchFilterModes.size(); ++p) {
         const Rect pill = searchFilterPillRect(content, p);
         const bool active = s.searchFilter == kSearchFilterModes[p].first;
@@ -6256,13 +5413,6 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
     }
     r.fillRect({content.left, content.top + 120.0f, content.right, content.top + 121.0f}, s.theme.hairlineSubtle);
 
-    const Rect filter = libraryFilterRect(content);
-    paintInputSurface(r, s, filter, s.libraryFilterFocused, 18.0f);
-    const bool filterPlaceholder = s.libraryFilter.empty() && !s.libraryFilterFocused;
-    r.drawText(filterPlaceholder ? L"Filter..." : s.libraryFilter,
-               {filter.left + 16.0f, filter.top + 8.0f, filter.right - 14.0f, filter.bottom - 6.0f},
-               12.0f, filterPlaceholder ? s.theme.fgTertiary : s.theme.fgPrimary);
-
     const Rect view = libraryViewButtonRect(content);
     paintControlSurface(r, s, view, 8.0f, false, false, false);
     paintButtonLabel(r, s.libraryViewMode == LibraryViewMode::Grid ? L"Grid View" : L"List View",
@@ -6301,14 +5451,6 @@ void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content
                    9.5f, s.theme.fgTertiary, TextAlign::Right);
     }
 
-    const Rect username = libraryListenBrainzUsernameRect(content);
-    r.fillRect(username, s.theme.bgRaised, 8.0f);
-    r.strokeRect(username, s.listenBrainzUsernameFocused ? s.theme.accent : s.theme.hairlineDefault,
-                 s.listenBrainzUsernameFocused ? 1.5f : 1.0f, 8.0f);
-    const bool usernamePlaceholder = s.listenBrainzUsername.empty() && !s.listenBrainzUsernameFocused;
-    r.drawText(usernamePlaceholder ? L"ListenBrainz username" : s.listenBrainzUsername,
-               {username.left + 12.0f, username.top + 7.0f, username.right - 10.0f, username.bottom - 5.0f},
-               11.0f, usernamePlaceholder ? s.theme.fgTertiary : s.theme.fgPrimary);
     paintAnalyticsButton(libraryListenBrainzUsernameImportRect(content),
                          s.analyticsImportBusy ? L"Importing\u2026" : L"Import recent listens",
                          !s.analyticsImportBusy);
@@ -6582,13 +5724,6 @@ void paintLocalFiles(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     r.fillRect({content.left, content.top + 120.0f, content.right, content.top + 121.0f}, s.theme.hairlineSubtle);
 
     const Rect filter = localFilesFilterRect(content);
-    r.fillRect(filter, s.theme.bgRaised, 9.0f);
-    r.strokeRect(filter, s.localFilesFilterFocused ? s.theme.accent.withAlpha(0.86f) : s.theme.hairlineSubtle,
-                 s.localFilesFilterFocused ? 1.5f : 1.0f, 9.0f);
-    const bool filterPlaceholder = s.localFilesFilter.empty() && !s.localFilesFilterFocused;
-    r.drawText(filterPlaceholder ? L"Filter songs, albums, artists…" : s.localFilesFilter,
-               {filter.left + 14.0f, filter.top + 9.0f, filter.right - 12.0f, filter.bottom - 6.0f}, 11.5f,
-               filterPlaceholder ? s.theme.fgTertiary : s.theme.fgPrimary);
     std::wstring status = s.localFilesLoading ? L"Scanning folders…" :
                           !s.localFilesStatus.empty() ? s.localFilesStatus :
                           s.localFilesLoaded ? L"Index is up to date" : L"Add a music folder to build your index";
@@ -7407,11 +6542,6 @@ void paintSmartLists(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     paintSurfaceCard(r, s, listPane, 12.0f);
     paintSurfaceCard(r, s, editorPane, 12.0f);
     button(smartListsCreateRect(content), L"+ Create smart list");
-    const Rect name = smartListsNameRect(content);
-    paintInputSurface(r, s, name, s.smartListNameFocused, 8.0f);
-    r.drawText(s.smartListNameInput.empty() && !s.smartListNameFocused ? L"List name" : s.smartListNameInput,
-               {name.left + 10.0f, name.top + 10.0f, name.right - 8.0f, name.bottom - 6.0f},
-               11.0f, s.smartListNameInput.empty() && !s.smartListNameFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
     button(smartListsImportRect(content), L"Import JSON");
     button(smartListsExportRect(content), L"Export JSON");
     button(smartListsAddGroupRect(content), s.smartListAnyGroup ? L"Add Any group" : L"Add All group",
@@ -7441,13 +6571,6 @@ void paintSmartLists(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
         const auto& list = s.smartRuleLists[static_cast<std::size_t>(s.smartListSelectedIndex)];
         button(smartListsFieldRect(content), L"Field: " + ot::core::toWide(s.smartListField));
         button(smartListsOperatorRect(content), L"Operator: " + ot::core::toWide(s.smartListOperator));
-        const Rect value = smartListsValueRect(content);
-        r.fillRect(value, s.theme.bgSunken, 8.0f);
-        r.strokeRect(value, s.smartListValueFocused ? s.theme.accent : s.theme.hairlineDefault,
-                     s.smartListValueFocused ? 1.5f : 1.0f, 8.0f);
-        r.drawText(s.smartListValueInput.empty() && !s.smartListValueFocused ? L"Rule value" : s.smartListValueInput,
-                   {value.left + 10.0f, value.top + 9.0f, value.right - 8.0f, value.bottom - 6.0f},
-                   10.5f, s.smartListValueInput.empty() && !s.smartListValueFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
         button(smartListsDeleteRect(content), L"Delete list");
         float y = editorPane.top + (content.width() < 900.0f ? 132.0f : 104.0f);
         for (std::size_t groupIndex = 0; groupIndex < list.groups.size() && groupIndex < 5; ++groupIndex) {
@@ -7610,15 +6733,6 @@ void paintRadio(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) 
                11.5f, s.theme.fgSecondary);
     button(custom, L"+  Custom Stream URL");
 
-    const Rect search = radioSearchRect(s, content);
-    r.fillRect(search, s.theme.bgRaised, 9.0f);
-    r.strokeRect(search, s.radioSearchFocused ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 9.0f);
-    paintIcon(r, ShellIcon::Search, {search.left + 10.0f, search.top + 6.0f, search.left + 34.0f, search.bottom - 6.0f},
-              s.theme.fgTertiary, 1.4f, 15.0f);
-    r.drawText(s.radioSearchQuery.empty() && !s.radioSearchFocused ? L"Search stations by name"
-                                                                  : s.radioSearchQuery,
-               {search.left + 42.0f, search.top + 9.0f, search.right - 10.0f, search.bottom - 6.0f},
-               11.0f, s.radioSearchQuery.empty() && !s.radioSearchFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
     button(radioSearchButtonRect(s, content), s.radioLoading ? L"Searching…" : L"Search", true);
 
     const Rect country = radioCountryRect(s, content);
@@ -7720,46 +6834,6 @@ void paintRadio(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) 
                                  static_cast<std::size_t>(columns);
         button(radioLoadMoreRect(s, content, rows, offset), s.radioLoading ? L"Loading…" : L"Load more stations");
     }
-
-    if (s.radioCountryMenuOpen) {
-        for (std::size_t i = 0; i < kRadioCountries.size(); ++i) {
-            const Rect option = radioCountryOptionRect(s, content, i);
-            const bool selected = kRadioCountries[i].first == s.radioCountryCode;
-            r.fillRect(option, selected ? s.theme.accent.withAlpha(0.18f) : s.theme.bgOverlay, 4.0f);
-            r.drawText(kRadioCountries[i].second,
-                       {option.left + 10.0f, option.top + 5.0f, option.right - 8.0f, option.bottom - 4.0f},
-                       10.0f, selected ? s.theme.accent : s.theme.fgSecondary, TextAlign::Left, selected);
-            r.strokeRect(option, s.theme.hairlineSubtle, 0.5f, 4.0f);
-        }
-    }
-
-    if (s.radioCustomDialogOpen) {
-        r.fillRect(content, s.theme.scrim);
-        const Rect panel = radioCustomPanelRect(content);
-        paintElevatedPanel(r, s, panel, 14.0f);
-        r.drawText(L"Add a custom stream", {panel.left + 24.0f, panel.top + 20.0f,
-                   panel.right - 24.0f, panel.top + 52.0f}, 21.0f, s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(L"Use a public HTTP or HTTPS radio stream URL.",
-                   {panel.left + 24.0f, panel.top + 54.0f, panel.right - 24.0f, panel.top + 74.0f},
-                   10.0f, s.theme.fgSecondary);
-        const Rect name = radioCustomNameRect(panel);
-        const Rect url = radioCustomUrlRect(panel);
-        r.drawText(L"STATION NAME", {name.left, name.top - 18.0f, name.right, name.top - 2.0f},
-                   8.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
-        paintInputSurface(r, s, name, s.radioCustomNameFocused, 7.0f);
-        r.drawText(s.radioCustomName.empty() && !s.radioCustomNameFocused ? L"Station name" : s.radioCustomName,
-                   {name.left + 10.0f, name.top + 10.0f, name.right - 8.0f, name.bottom - 6.0f},
-                   10.5f, s.radioCustomName.empty() && !s.radioCustomNameFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
-        r.drawText(L"STREAM URL", {url.left, url.top - 18.0f, url.right, url.top - 2.0f},
-                   8.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
-        paintInputSurface(r, s, url, s.radioCustomUrlFocused, 7.0f);
-        r.drawText(s.radioCustomUrl.empty() && !s.radioCustomUrlFocused ? L"https://example.com/stream.mp3"
-                                                                       : s.radioCustomUrl,
-                   {url.left + 10.0f, url.top + 10.0f, url.right - 8.0f, url.bottom - 6.0f},
-                   10.0f, s.radioCustomUrl.empty() && !s.radioCustomUrlFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
-        button(radioCustomCancelRect(panel), L"Cancel");
-        button(radioCustomSaveRect(panel), L"Save Station", true);
-    }
 }
 
 void paintStationMix(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -7778,26 +6852,14 @@ void paintStationMix(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     const Rect name = stationMixNameRect(content);
     r.drawText(L"STATION NAME", {name.left, name.top - 17.0f, name.right, name.top - 3.0f},
                8.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
-    paintInputSurface(r, s, name, s.stationMixNameFocused, 8.0f);
-    r.drawText(s.stationMixName.empty() && !s.stationMixNameFocused ? L"Name this station" : s.stationMixName,
-               {name.left + 10.0f, name.top + 7.0f, name.right - 8.0f, name.bottom - 5.0f},
-               10.5f, s.stationMixName.empty() && !s.stationMixNameFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
     const Rect artist = stationMixArtistRect(content);
     r.drawText(L"SEARCH ARTISTS OR SONGS", {artist.left, artist.top - 17.0f, artist.right + 72.0f, artist.top - 3.0f},
                8.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
-    paintInputSurface(r, s, artist, s.stationMixArtistFocused, 8.0f);
-    r.drawText(s.stationMixArtist.empty() && !s.stationMixArtistFocused ? L"Artist or song name" : s.stationMixArtist,
-               {artist.left + 10.0f, artist.top + 7.0f, artist.right - 8.0f, artist.bottom - 5.0f},
-               10.5f, s.stationMixArtist.empty() && !s.stationMixArtistFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
     button(stationMixSearchButtonRect(content), s.stationMixSearchLoading ? L"…" : L"Find",
            !s.stationMixArtist.empty() && !s.stationMixSearchLoading);
     const Rect tags = stationMixTagsRect(content);
     r.drawText(L"GENRE / TAG SEEDS", {tags.left, tags.top - 17.0f, tags.right, tags.top - 3.0f},
                8.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
-    paintInputSurface(r, s, tags, s.stationMixTagsFocused, 8.0f);
-    r.drawText(s.stationMixTags.empty() && !s.stationMixTagsFocused ? L"Tags separated by commas" : s.stationMixTags,
-               {tags.left + 10.0f, tags.top + 7.0f, tags.right - 8.0f, tags.bottom - 5.0f},
-               10.5f, s.stationMixTags.empty() && !s.stationMixTagsFocused ? s.theme.fgTertiary : s.theme.fgPrimary);
     const auto selectedSeeds = stationMixEffectiveSeeds(s);
     const Rect selectedRow{content.left, (stationMixCompact(content) ? 181.0f : 197.0f) + content.top,
                            content.left + 148.0f, (stationMixCompact(content) ? 194.0f : 210.0f) + content.top};
@@ -7868,16 +6930,6 @@ void paintStationMix(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     r.drawText(L"ERA RANGE  ·  OPTIONAL", {content.left, eraLabelTop,
                content.left + 220.0f, eraLabelTop + 14.0f},
                8.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
-    const auto drawEraInput = [&](const Rect& field, const std::wstring& value, bool focused,
-                                  std::wstring_view placeholder) {
-        r.fillRect(field, s.theme.bgRaised, 7.0f);
-        r.strokeRect(field, focused ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 7.0f);
-        const std::wstring_view text = value.empty() && !focused ? placeholder : std::wstring_view(value);
-        r.drawText(text, {field.left + 9.0f, field.top + 8.0f, field.right - 7.0f, field.bottom - 5.0f},
-                   10.0f, value.empty() && !focused ? s.theme.fgTertiary : s.theme.fgPrimary);
-    };
-    drawEraInput(stationMixEraFromRect(content), s.stationMixEraFrom, s.stationMixEraFromFocused, L"From year");
-    drawEraInput(stationMixEraToRect(content), s.stationMixEraTo, s.stationMixEraToFocused, L"To year");
     const bool hasSeed = !selectedSeeds.empty();
     button(stationMixSaveRect(content), L"Save station", !s.stationMixName.empty() && hasSeed);
     if (!s.stationMixDraft.id.empty()) button(stationMixDeleteRect(content), L"Delete station");
@@ -8116,15 +7168,6 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
         const Rect back = playlistsBackRect(content);
         paintControlSurface(r, s, back, 8.0f, false, false, false);
         paintButtonLabel(r, L"Back to Library", back, 11.5f, s.theme.fgSecondary, true);
-        const Rect importUrl = playlistImportUrlRect(content);
-        paintInputSurface(r, s, importUrl, s.playlistImportUrlFocused, 8.0f);
-        const std::wstring importText = s.playlistImportUrl.empty() && !s.playlistImportUrlFocused
-            ? (importUrl.width() < 360.0f ? L"Paste playlist URL (YTM / Apple / TIDAL)"
-                                           : L"Paste YouTube Music, Deezer, Apple Music, or TIDAL link")
-            : s.playlistImportUrl;
-        r.drawText(importText, {importUrl.left + 12.0f, importUrl.top + 11.0f, importUrl.right - 10.0f,
-                                importUrl.bottom - 7.0f}, 11.0f,
-                   s.playlistImportUrl.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
         const Rect importButton = playlistImportLinkRect(content);
         paintControlSurface(r, s, importButton, 8.0f, false, false, false);
         paintButtonLabel(r, s.playlistImportBusy ? L"Fetching…" : L"Fetch & Import",
@@ -8191,14 +7234,6 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
     r.strokeRect(back, s.theme.hairlineDefault, 1.0f, 8.0f);
     paintButtonLabel(r, L"All Playlists", back, 11.5f, s.theme.fgSecondary, true);
 
-    const Rect name = playlistNameRect(content);
-    r.fillRect(name, s.theme.bgRaised, 8.0f);
-    r.strokeRect(name, s.playlistNameFocused ? s.theme.accent : s.theme.hairlineDefault,
-                 s.playlistNameFocused ? 1.5f : 1.0f, 8.0f);
-    r.drawText(s.playlistNameInput.empty() ? L"Playlist name" : s.playlistNameInput,
-               {name.left + 12.0f, name.top + 10.0f, name.right - 12.0f, name.bottom - 8.0f}, 13.0f,
-               s.playlistNameInput.empty() ? s.theme.fgTertiary : s.theme.fgPrimary,
-               TextAlign::Left, !s.playlistNameInput.empty());
     const Rect save = playlistSaveRect(content);
     r.fillRect(save, s.playlistStoreReady ? s.theme.accent : s.theme.bgBase, 8.0f);
     if (s.playlistStoreReady) {
@@ -8207,15 +7242,6 @@ void paintPlaylists(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
     }
     paintButtonLabel(r, L"Save Details", save, 11.5f,
                      s.playlistStoreReady ? s.theme.bgBase : s.theme.fgTertiary, true);
-
-    const Rect description = playlistDescriptionRect(content);
-    r.fillRect(description, s.theme.bgRaised, 8.0f);
-    r.strokeRect(description, s.playlistDescriptionFocused ? s.theme.accent : s.theme.hairlineDefault,
-                 s.playlistDescriptionFocused ? 1.5f : 1.0f, 8.0f);
-    r.drawText(s.playlistDescriptionInput.empty() ? L"Description (optional)" : s.playlistDescriptionInput,
-               {description.left + 12.0f, description.top + 12.0f, description.right - 12.0f,
-                description.bottom - 8.0f}, 12.0f,
-               s.playlistDescriptionInput.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
 
     const Rect remove = playlistDeleteRect(content);
     r.fillRect(remove, s.theme.bgRaised, 8.0f);
@@ -8476,16 +7502,6 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                          selected ? s.theme.onAccent : s.theme.fgSecondary, true);
     }
 
-    const auto paintProxyTextBox = [&](const Rect& box, bool focused, const std::wstring& value,
-                                       const std::wstring& placeholder) {
-        paintInputSurface(r, s, box, focused, 8.0f);
-        r.pushClip({box.left + 8.0f, box.top + 4.0f, box.right - 8.0f, box.bottom - 4.0f});
-        r.drawText(value.empty() ? placeholder : value,
-                   {box.left + 12.0f, box.top + 13.0f, box.right - 12.0f, box.bottom - 8.0f}, 12.0f,
-                   value.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
-        r.popClip();
-    };
-
     if (isCustomProxyMode(activeProxyMode)) {
         const Rect serverRow{content.left, content.top + 764.0f - scrollOffset,
                              content.right, content.top + 850.0f - scrollOffset};
@@ -8497,8 +7513,6 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                    {serverRow.left + 18.0f, serverRow.top + 44.0f,
                     serverRow.right - 434.0f, serverRow.bottom - 12.0f},
                    11.5f, s.theme.fgTertiary);
-        paintProxyTextBox(settingsProxyHostRect(content, scrollOffset), s.proxyHostFocused, s.proxyHost, L"127.0.0.1");
-        paintProxyTextBox(settingsProxyPortRect(content, scrollOffset), s.proxyPortFocused, s.proxyPort, L"7890");
 
         const Rect credsRow{content.left, content.top + 856.0f - scrollOffset,
                             content.right, content.top + 942.0f - scrollOffset};
@@ -8510,12 +7524,6 @@ void paintSettings(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
                    {credsRow.left + 18.0f, credsRow.top + 44.0f,
                     credsRow.right - 514.0f, credsRow.bottom - 12.0f},
                    11.5f, s.theme.fgTertiary);
-        paintProxyTextBox(settingsProxyUserRect(content, scrollOffset), s.proxyUserFocused, s.proxyUser,
-                          L"Username (optional)");
-        const std::wstring maskedPassword(s.proxyPassword.size(), L'\u2022');
-        paintProxyTextBox(settingsProxyPasswordRect(content, scrollOffset), s.proxyPasswordFocused, maskedPassword,
-                          s.proxyPasswordSaved ? L"\u2022\u2022\u2022\u2022\u2022\u2022 (saved)"
-                                               : L"Password (optional)");
         const Rect clearPassword = settingsProxyClearPasswordRect(content, scrollOffset);
         const bool canClearPassword = s.proxyPasswordSaved || !s.proxyPassword.empty();
         paintControlSurface(r, s, clearPassword, 8.0f, false, false, !canClearPassword);
@@ -9013,12 +8021,6 @@ void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                      s.eqEnabled ? s.theme.onAccent : s.theme.fgSecondary, true);
 
     const Rect search = autoEqSearchRect(content);
-    paintInputSurface(r, s, search, s.autoEqSearchFocused, 8.0f);
-    const std::wstring_view query = s.autoEqSearchQuery.empty()
-                                        ? std::wstring_view(L"Search 8,800+ AutoEq profiles")
-                                        : std::wstring_view(s.autoEqSearchQuery);
-    r.drawText(query, {search.left + 14.0f, search.top + 8.0f, search.right - 12.0f, search.bottom - 6.0f},
-               12.0f, s.autoEqSearchQuery.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
     const Rect applied{search.right + 12.0f, search.top, content.right - 190.0f, search.bottom};
     const std::wstring appliedLabel = s.autoEqActiveProfile.empty()
                                           ? (applied.width() < 180.0f ? L"No AutoEq profile" : L"No correction profile selected")
@@ -9133,7 +8135,7 @@ void paintEqualizer(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                    compactEq ? 9.5f : 10.0f, s.theme.fgTertiary, TextAlign::Center);
     }
 
-    if (s.autoEqSearchFocused) {
+    if (s.autoEqSuggestionsOpen) {
         const Rect panel = autoEqResultsPanelRect(content);
         paintElevatedPanel(r, s, panel, 10.0f);
         if (s.autoEqSearching || s.autoEqProfileLoading) {
@@ -9166,13 +8168,6 @@ void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
                s.theme.fgPrimary, TextAlign::Left, true);
     r.drawText(L"Queue a YouTube link or transcode an audio file from this device.",
                {content.left, content.top + 84, content.right, content.top + 112}, 14.0f, s.theme.fgSecondary);
-
-    const Rect urlBox = youtubeUrlRect(content);
-    paintInputSurface(r, s, urlBox, s.youtubeUrlFocused, 8.0f);
-    const std::wstring_view urlText = s.youtubeUrl.empty() ? std::wstring_view(L"YouTube URL or video ID")
-                                                           : std::wstring_view(s.youtubeUrl);
-    r.drawText(urlText, {urlBox.left + 14.0f, urlBox.top + 11.0f, urlBox.right - 12.0f, urlBox.bottom - 8.0f},
-               12.5f, s.youtubeUrl.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
 
     const Rect queueVideo = queueVideoButtonRect(content);
     paintControlSurface(r, s, queueVideo, 8.0f, false, true, false);
@@ -9466,54 +8461,87 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     paintScrollBar(r, s, ScrollSurface::Queue);
 }
 
-void paintToastHost(ot::gfx::Renderer& r, const ShellState& s) {
-    const float width = static_cast<float>(r.width()) / r.dpiScale();
-    const float height = static_cast<float>(r.height()) / r.dpiScale();
-    const std::size_t count = (std::min<std::size_t>)(3, s.toasts.size());
-    constexpr float kToastWidth = 360.0f;
-    constexpr float kToastHeight = 58.0f;
-    constexpr float kToastGap = 10.0f;
-    const float right = width - 24.0f;
-    const float bottom = height - kPlayerHeight - 18.0f;
-
-    for (std::size_t visible = 0; visible < count; ++visible) {
-        const ToastState& toast = s.toasts[s.toasts.size() - 1 - visible];
-        const float top = bottom - kToastHeight - static_cast<float>(visible) * (kToastHeight + kToastGap);
-        const Rect card{right - kToastWidth, top, right, top + kToastHeight};
-        const Color accent = toast.kind == ToastKind::Error
-                                 ? s.theme.statusError
-                                 : toast.kind == ToastKind::Success ? s.theme.statusSuccess
-                                                                    : s.theme.accent;
-        paintElevatedPanel(r, s, card, 10.0f);
-        r.fillRect({card.left + 1.0f, card.top + 11.0f, card.left + 4.0f, card.bottom - 11.0f}, accent, 1.5f);
-        r.drawText(toast.message, {card.left + 16.0f, card.top + 13.0f, card.right - 14.0f, card.bottom - 10.0f},
-                   12.5f, s.theme.fgPrimary, TextAlign::Left, true, true);
+struct DetailBridge {
+    static const std::array<std::pair<std::string_view, std::wstring_view>, 8>& radioCountries() {
+        return kRadioCountries;
     }
-}
-
-void paintKeyboardFocusRing(ot::gfx::Renderer& r, const ShellState& s) {
-    if (!s.keyboardFocusActive) return;
-    const auto targets = keyboardFocusTargets(s);
-    if (s.keyboardFocusIndex < 0 || s.keyboardFocusIndex >= static_cast<int>(targets.size())) return;
-    const FocusTarget& target = targets[static_cast<std::size_t>(s.keyboardFocusIndex)];
-    ScrollSurface surface = ScrollSurface::Count;
-    switch (target.kind) {
-        case FocusTargetKind::SearchResult: surface = ScrollSurface::Search; break;
-        case FocusTargetKind::NewReleaseCard: surface = ScrollSurface::NewReleases; break;
-        case FocusTargetKind::AlbumTrack: surface = ScrollSurface::Album; break;
-        case FocusTargetKind::LibraryTrack: surface = ScrollSurface::Library; break;
-        case FocusTargetKind::LikedTrack: surface = ScrollSurface::LikedSongs; break;
-        case FocusTargetKind::DownloadAction: surface = ScrollSurface::Downloads; break;
-        default:
-            if (s.route == Route::Settings && target.scrollable) surface = ScrollSurface::Settings;
-            break;
+    static Rect shellContentRect(const ShellState& s) { return ::ot::ui::shellContentRect(s); }
+    static std::size_t scrollIndex(ScrollSurface s) { return ::ot::ui::scrollIndex(s); }
+    static ScrollSurface scrollSurfaceForRoute(const ShellState& s, Route r) {
+        return ::ot::ui::scrollSurfaceForRoute(s, r);
     }
-    if (surface != ScrollSurface::Count) r.pushClip(scrollMetrics(s, surface).viewport);
-    const Rect bounds = target.bounds;
-    const Rect ring{bounds.left - 2.0f, bounds.top - 2.0f, bounds.right + 2.0f, bounds.bottom + 2.0f};
-    r.strokeRect(ring, s.theme.accent, 2.0f, 10.0f);
-    if (surface != ScrollSurface::Count) r.popClip();
-}
+    static ScrollMetrics scrollMetrics(const ShellState& s, ScrollSurface surface) {
+        return ::ot::ui::scrollMetrics(s, surface);
+    }
+    static void paintElevatedPanel(ot::gfx::Renderer& r, const ShellState& s, const Rect& b, float radius) {
+        ::ot::ui::paintElevatedPanel(r, s, b, radius);
+    }
+    static void paintControlSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& b, float radius,
+                                    bool active, bool primary, bool disabled) {
+        ::ot::ui::paintControlSurface(r, s, b, radius, active, primary, disabled);
+    }
+    static void paintButtonLabel(ot::gfx::Renderer& r, std::wstring_view text, const Rect& b, float fs,
+                                 Color c, bool bold, TextFont font) {
+        ::ot::ui::paintButtonLabel(r, text, b, fs, c, bold, font);
+    }
+    static void paintCoverArt(ot::gfx::Renderer& r, const ShellState& s, const Rect& b, std::wstring_view src,
+                              float radius, std::wstring_view glyph, float opacity) {
+        ::ot::ui::paintCoverArt(r, s, b, src, radius, glyph, opacity);
+    }
+    static void paintRichLyricLine(ot::gfx::Renderer& r, const Rect& b, const ot::lyrics::RichLyrics& doc,
+                                   std::size_t index, int64_t adjPos, bool romanize, bool smooth,
+                                   const ot::gfx::Theme& theme, float fs, bool active) {
+        ::ot::ui::paintRichLyricLine(r, b, doc, index, adjPos, romanize, smooth, theme, fs, active);
+    }
+    static std::wstring lyricsSourceUpperBadge(std::string_view src) {
+        return ::ot::ui::lyricsSourceUpperBadge(src);
+    }
+    static std::wstring formatPlaybackTime(int64_t ms) { return ::ot::ui::formatPlaybackTime(ms); }
+    static std::wstring formatLyricsOffsetShort(int ms) { return ::ot::ui::formatLyricsOffsetShort(ms); }
+    static void ensureRemoteQrMatrix(ShellState& s) { ::ot::ui::ensureRemoteQrMatrix(s); }
+    static Rect radioCountryRect(const ShellState& s, const Rect& c) { return ::ot::ui::radioCountryRect(s, c); }
+    static Rect radioCountryOptionRect(const ShellState& s, const Rect& c, std::size_t i) {
+        return ::ot::ui::radioCountryOptionRect(s, c, i);
+    }
+    static Rect radioCustomPanelRect(const Rect& c) { return ::ot::ui::radioCustomPanelRect(c); }
+    static Rect radioCustomNameRect(const Rect& p) { return ::ot::ui::radioCustomNameRect(p); }
+    static Rect radioCustomUrlRect(const Rect& p) { return ::ot::ui::radioCustomUrlRect(p); }
+    static Rect radioCustomSaveRect(const Rect& p) { return ::ot::ui::radioCustomSaveRect(p); }
+    static Rect radioCustomCancelRect(const Rect& p) { return ::ot::ui::radioCustomCancelRect(p); }
+    static Rect lyricsPickerPanelRect(int w, int h) { return ::ot::ui::lyricsPickerPanelRect(w, h); }
+    static Rect lyricsPickerRowRect(const Rect& p, int i) { return ::ot::ui::lyricsPickerRowRect(p, i); }
+    static Rect lyricsPickerAutoRect(const Rect& p) { return ::ot::ui::lyricsPickerAutoRect(p); }
+    static Rect lyricsPickerNoneRect(const Rect& p) { return ::ot::ui::lyricsPickerNoneRect(p); }
+    static Rect lyricsPickerCloseRect(const Rect& p) { return ::ot::ui::lyricsPickerCloseRect(p); }
+    static Rect remoteQrPanelRect(int w, int h) { return ::ot::ui::remoteQrPanelRect(w, h); }
+    static Rect remoteQrRotateRect(const Rect& p) { return ::ot::ui::remoteQrRotateRect(p); }
+    static Rect remoteQrCloseRect(const Rect& p) { return ::ot::ui::remoteQrCloseRect(p); }
+    static Rect videoPickerPanelRect(int w, int h) { return ::ot::ui::videoPickerPanelRect(w, h); }
+    static Rect videoPickerRowRect(const Rect& p, int i) { return ::ot::ui::videoPickerRowRect(p, i); }
+    static Rect videoPickerOriginalRect(const Rect& p) { return ::ot::ui::videoPickerOriginalRect(p); }
+    static Rect videoPickerDisableRect(const Rect& p) { return ::ot::ui::videoPickerDisableRect(p); }
+    static Rect videoPickerCloseRect(const Rect& p) { return ::ot::ui::videoPickerCloseRect(p); }
+    static Rect castPickerPanelRect(int w, int h) { return ::ot::ui::castPickerPanelRect(w, h); }
+    static Rect castPickerScanRect(const Rect& p) { return ::ot::ui::castPickerScanRect(p); }
+    static Rect castPickerCloseRect(const Rect& p) { return ::ot::ui::castPickerCloseRect(p); }
+    static Rect castPickerDeviceRowRect(const Rect& p, int i) { return ::ot::ui::castPickerDeviceRowRect(p, i); }
+    static Rect castPickerPlayPauseRect(const Rect& p) { return ::ot::ui::castPickerPlayPauseRect(p); }
+    static Rect castPickerVolDownRect(const Rect& p) { return ::ot::ui::castPickerVolDownRect(p); }
+    static Rect castPickerVolUpRect(const Rect& p) { return ::ot::ui::castPickerVolUpRect(p); }
+    static Rect castPickerDisconnectRect(const Rect& p) { return ::ot::ui::castPickerDisconnectRect(p); }
+    static Rect lyricsFullscreenCloseRect(int w) { return ::ot::ui::lyricsFullscreenCloseRect(w); }
+    static Rect lyricsFullscreenPickerRect(int w) { return ::ot::ui::lyricsFullscreenPickerRect(w); }
+    static Rect lyricsFullscreenRomanizeRect(int w) { return ::ot::ui::lyricsFullscreenRomanizeRect(w); }
+    static Rect lyricsFullscreenSyncRect(int w) { return ::ot::ui::lyricsFullscreenSyncRect(w); }
+    static Rect lyricsFullscreenPlusRect(int w) { return ::ot::ui::lyricsFullscreenPlusRect(w); }
+    static Rect lyricsFullscreenResetRect(int w) { return ::ot::ui::lyricsFullscreenResetRect(w); }
+    static Rect lyricsFullscreenMinusRect(int w) { return ::ot::ui::lyricsFullscreenMinusRect(w); }
+    static Rect lyricsFullscreenToggleRect(int h) { return ::ot::ui::lyricsFullscreenToggleRect(h); }
+    static Rect lyricsFullscreenSeekRect(int w, int h) { return ::ot::ui::lyricsFullscreenSeekRect(w, h); }
+    static Rect lyricsFullscreenLineRect(int w, int h, std::size_t slot, std::size_t shown) {
+        return ::ot::ui::lyricsFullscreenLineRect(w, h, slot, shown);
+    }
+};
 
 } // namespace
 
@@ -9622,6 +8650,20 @@ bool scrollAnimationActive(const ShellState& state) {
 }
 
 bool advanceScrollAnimations(ShellState& state, float deltaSeconds) {
+    if (state.retained.ptr && state.retained.ptr->root) {
+        const float dt = std::clamp(deltaSeconds, 0.0f, 0.05f);
+        if (dt <= 0.0f) return false;
+        const std::array<float, static_cast<std::size_t>(ScrollSurface::Count)> before = {
+            state.scrolls[0].offset, state.scrolls[1].offset, state.scrolls[2].offset, state.scrolls[3].offset,
+            state.scrolls[4].offset, state.scrolls[5].offset, state.scrolls[6].offset, state.scrolls[7].offset,
+            state.scrolls[8].offset, state.scrolls[9].offset, state.scrolls[10].offset, state.scrolls[11].offset,
+            state.scrolls[12].offset, state.scrolls[13].offset};
+        detail::syncScrollStateFromPhysics(state, dt);
+        for (std::size_t i = 0; i < before.size(); ++i) {
+            if (std::abs(before[i] - state.scrolls[i].offset) > 0.01f) return true;
+        }
+        return false;
+    }
     const float dt = std::clamp(deltaSeconds, 0.0f, 0.05f);
     if (dt <= 0.0f) return false;
     bool changed = false;
@@ -9863,24 +8905,15 @@ std::string_view routeName(Route route) {
 void setRetainedToastHost(Window* host) { g_retainedToastHost = host; }
 
 void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs) {
+    (void)nowMs;
+    (void)durationMs;
     if (message.empty()) return;
-    if (g_retainedToastHost) {
-        const ToastSeverity hostKind = kind == ToastKind::Error ? ToastSeverity::Error
-                                       : kind == ToastKind::Success ? ToastSeverity::Success
-                                       : ToastSeverity::Info;
-        Toasts::show(g_retainedToastHost, std::move(message), hostKind);
-        return;
-    }
-    expireToasts(state, nowMs);
-    while (state.toasts.size() >= 3) state.toasts.erase(state.toasts.begin());
-    const int64_t safeDuration = std::clamp<int64_t>(durationMs, 100, 60'000);
-    state.toasts.push_back({state.nextToastId++, kind, std::move(message), nowMs, nowMs + safeDuration});
-}
-
-bool expireToasts(ShellState& state, int64_t nowMs) {
-    const auto previousSize = state.toasts.size();
-    std::erase_if(state.toasts, [nowMs](const ToastState& toast) { return toast.expiresAtMs <= nowMs; });
-    return state.toasts.size() != previousSize;
+    Window* host = g_retainedToastHost ? g_retainedToastHost : detail::ensureShellWindowImpl(state);
+    if (!host) return;
+    const ToastSeverity hostKind = kind == ToastKind::Error ? ToastSeverity::Error
+                                   : kind == ToastKind::Success ? ToastSeverity::Success
+                                   : ToastSeverity::Info;
+    Toasts::show(host, std::move(message), hostKind);
 }
 
 void setShellWindow(ot::gfx::Window* window) { g_shellWindow = window; }
@@ -9939,4386 +8972,6 @@ void markRouteBackNavigation(ShellState& state) {
     state.routeTransitionDirectionExplicit = true;
 }
 
-bool handleInput(ShellState& state, const ShellInput& input) {
-    bool pointerStateChanged = false;
-    if (input.kind == ShellInputKind::PointerMove) {
-        if (g_hoverTracker.hasFrame) {
-            const uint64_t prevSig = state.pointerInside ? hoverHitSignature(state.pointerX, state.pointerY) : 0;
-            const uint64_t nextSig = hoverHitSignature(input.x, input.y);
-            pointerStateChanged = prevSig != nextSig;
-        } else {
-            pointerStateChanged = !state.pointerInside || state.pointerX != input.x || state.pointerY != input.y;
-        }
-        state.pointerInside = true;
-        state.pointerX = input.x;
-        state.pointerY = input.y;
-    } else if (input.kind == ShellInputKind::PointerLeave) {
-        if (g_hoverTracker.hasFrame) {
-            pointerStateChanged = state.pointerInside && hoverHitSignature(state.pointerX, state.pointerY) != 0;
-        } else {
-            pointerStateChanged = state.pointerInside;
-        }
-        state.pointerInside = false;
-    }
-    const uint64_t nowInputMs =
-        g_shellWindow ? static_cast<uint64_t>(std::llround(ot::ui::frame::realNow())) : state.animationTimeMs;
-    if (pointerStateChanged && !state.reduceMotion)
-        state.pointerHoverAnimationUntilMs = nowInputMs + kHoverAnimationDurationMs;
-    if (input.mouseButton != 0 &&
-        (input.kind == ShellInputKind::PointerDown || input.kind == ShellInputKind::PointerUp ||
-         input.kind == ShellInputKind::PointerMove))
-        return false;   // right / middle buttons are reserved for context menus
-    if (input.kind == ShellInputKind::PointerDown) {
-        state.pointerPressActive = true;
-        state.pointerPressX = input.x;
-        state.pointerPressY = input.y;
-        state.pointerPressRoute = state.route;
-        state.pointerPressReleasedAtMs = 0;
-        state.pointerPressAnimationUntilMs = 0;
-    } else if (input.kind == ShellInputKind::PointerUp && state.pointerPressActive) {
-        state.pointerPressActive = false;
-        state.pointerPressReleasedAtMs = nowInputMs;
-        state.pointerPressAnimationUntilMs = state.reduceMotion ? 0 : nowInputMs + 140;
-    }
-    if (input.kind == ShellInputKind::Key) {
-        if (state.route == Route::LocalFiles && state.localFilesFilterFocused && input.key == ShellKey::Escape) {
-            state.localFilesFilterFocused = false;
-            return true;
-        }
-        if (state.route == Route::StationMix && input.key == ShellKey::Escape) {
-            if (!state.stationMixSearchResults.empty()) {
-                state.stationMixSearchResults.clear();
-                state.stationMixStatus.clear();
-                return true;
-            }
-            if (state.stationMixNameFocused || state.stationMixArtistFocused || state.stationMixTagsFocused ||
-                state.stationMixEraFromFocused || state.stationMixEraToFocused) {
-                state.stationMixNameFocused = false;
-                state.stationMixArtistFocused = false;
-                state.stationMixTagsFocused = false;
-                state.stationMixEraFromFocused = false;
-                state.stationMixEraToFocused = false;
-                return true;
-            }
-        }
-        if (state.route == Route::Radio && input.key == ShellKey::Escape) {
-            if (state.radioCustomDialogOpen) {
-                state.radioCustomDialogOpen = false;
-                state.radioCustomNameFocused = false;
-                state.radioCustomUrlFocused = false;
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                return true;
-            }
-            if (state.radioSearchFocused) {
-                state.radioSearchFocused = false;
-                return true;
-            }
-        }
-        if (state.route == Route::Radio && state.radioCustomDialogOpen && input.key == ShellKey::Tab) {
-            const bool focusName = !state.radioCustomNameFocused;
-            state.radioCustomNameFocused = focusName;
-            state.radioCustomUrlFocused = !focusName;
-            state.keyboardFocusActive = false;
-            state.keyboardFocusIndex = -1;
-            return true;
-        }
-        if (state.route == Route::Radio && input.key == ShellKey::Enter) {
-            if (state.radioSearchFocused) {
-                state.radioSearchFocused = false;
-                if (!state.radioLoading) {
-                    state.radioSearchOffset = 0;
-                    state.scrolls[scrollIndex(ScrollSurface::Radio)] = {};
-                    state.requestRadioSearch = true;
-                }
-                return true;
-            }
-            if (state.radioCustomNameFocused) {
-                state.radioCustomNameFocused = false;
-                state.radioCustomUrlFocused = true;
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                return true;
-            }
-            if (state.radioCustomUrlFocused) {
-                state.radioCustomUrlFocused = false;
-                if (!state.radioLoading) state.requestRadioSaveCustomStation = true;
-                return true;
-            }
-        }
-        if (state.route == Route::Library && state.listenBrainzUsernameFocused) {
-            if (input.key == ShellKey::Enter) {
-                state.listenBrainzUsernameFocused = false;
-                if (!state.analyticsImportBusy) state.requestImportListenBrainzUsername = true;
-                return true;
-            }
-            if (input.key == ShellKey::Escape) {
-                state.listenBrainzUsernameFocused = false;
-                return true;
-            }
-        }
-        if (state.route == Route::SmartLists && state.smartListValueFocused && input.key == ShellKey::Enter) {
-            state.requestSmartListAddRule = true;
-            state.smartListValueFocused = false;
-            return true;
-        }
-        if (state.route == Route::StationMix && state.stationMixNameFocused && input.key == ShellKey::Enter) {
-            state.stationMixNameFocused = false;
-            state.stationMixArtistFocused = true;
-            return true;
-        }
-        if (state.route == Route::StationMix && state.stationMixArtistFocused && input.key == ShellKey::Enter) {
-            state.stationMixArtistFocused = false;
-            state.requestStationMixSearch = true;
-            return true;
-        }
-        if (state.route == Route::StationMix && state.stationMixTagsFocused && input.key == ShellKey::Enter) {
-            state.stationMixTagsFocused = false;
-            state.requestStationMixGenerate = true;
-            return true;
-        }
-        if (state.route == Route::StationMix && state.stationMixEraFromFocused && input.key == ShellKey::Enter) {
-            state.stationMixEraFromFocused = false;
-            state.stationMixEraToFocused = true;
-            return true;
-        }
-        if (state.route == Route::StationMix && state.stationMixEraToFocused && input.key == ShellKey::Enter) {
-            state.stationMixEraToFocused = false;
-            state.requestStationMixGenerate = true;
-            return true;
-        }
-        if (state.route == Route::Stats && !state.keyboardFocusActive &&
-            (input.key == ShellKey::Left || input.key == ShellKey::Right)) {
-            state.listeningStatsRange = std::clamp(
-                state.listeningStatsRange + (input.key == ShellKey::Right ? 1 : -1), 0, 2);
-            return true;
-        }
-        if (state.route == Route::YearReview && !state.keyboardFocusActive &&
-            (input.key == ShellKey::Left || input.key == ShellKey::Right)) {
-            if (!state.yearReviewSlides.empty()) {
-                const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
-                state.yearReviewSlide = std::clamp(state.yearReviewSlide + (input.key == ShellKey::Right ? 1 : -1),
-                                                   0, last);
-                state.yearReviewSlideStartedAtMs = state.animationTimeMs;
-            }
-            return true;
-        }
-        if (state.route == Route::Playlists) {
-            if (input.key == ShellKey::Tab && state.playlistImportUrlFocused && state.selectedPlaylistId.empty()) {
-                state.playlistImportUrlFocused = false;
-                const auto targets = keyboardFocusTargets(state);
-                const auto found = std::find_if(targets.begin(), targets.end(), [](const FocusTarget& target) {
-                    return target.kind == FocusTargetKind::PlaylistImportInput;
-                });
-                if (found == targets.end()) return false;
-                const int currentIndex = static_cast<int>(found - targets.begin());
-                const int nextIndex = (currentIndex +
-                    (input.shiftPressed ? static_cast<int>(targets.size()) - 1 : 1)) % static_cast<int>(targets.size());
-                applyKeyboardFocus(state, targets, nextIndex);
-                return true;
-            }
-            if (input.key == ShellKey::Enter && state.playlistImportUrlFocused) {
-                state.playlistImportUrlFocused = false;
-                if (state.playlistImportBusy) return true;
-                if (state.playlistImportUrl.empty()) state.playlistStatus = L"Paste a service playlist link first.";
-                else state.requestImportPlaylistLink = true;
-                return true;
-            }
-            if (input.key == ShellKey::Escape && state.playlistImportUrlFocused) {
-                state.playlistImportUrlFocused = false;
-                return true;
-            }
-            if (input.key == ShellKey::Tab && (state.playlistNameFocused || state.playlistDescriptionFocused)) {
-                const auto targets = keyboardFocusTargets(state);
-                const FocusTargetKind current = state.playlistNameFocused ? FocusTargetKind::PlaylistNameInput
-                                                                          : FocusTargetKind::PlaylistDescriptionInput;
-                const auto found = std::find_if(targets.begin(), targets.end(), [current](const FocusTarget& target) {
-                    return target.kind == current;
-                });
-                if (found == targets.end()) return false;
-                const int currentIndex = static_cast<int>(found - targets.begin());
-                const int nextIndex = (currentIndex + (input.shiftPressed ? static_cast<int>(targets.size()) - 1 : 1)) %
-                                      static_cast<int>(targets.size());
-                applyKeyboardFocus(state, targets, nextIndex);
-                return true;
-            }
-            if (input.key == ShellKey::Enter && state.playlistNameFocused) {
-                state.playlistNameFocused = false;
-                state.playlistDescriptionFocused = true;
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                return true;
-            }
-            if (input.key == ShellKey::Enter && state.playlistDescriptionFocused) {
-                state.playlistDescriptionFocused = false;
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                state.requestSavePlaylistDetails = true;
-                return true;
-            }
-            if (input.key == ShellKey::Escape && (state.playlistNameFocused || state.playlistDescriptionFocused)) {
-                state.playlistNameFocused = false;
-                state.playlistDescriptionFocused = false;
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                return true;
-            }
-            if (input.key == ShellKey::Escape && !state.selectedPlaylistId.empty()) {
-                state.selectedPlaylistId.clear();
-                state.playlistNameFocused = false;
-                state.playlistDescriptionFocused = false;
-                state.scrolls[scrollIndex(ScrollSurface::Playlists)] = {};
-                return true;
-            }
-            if (input.key == ShellKey::Undo && input.controlPressed && state.playlistUndoAvailable &&
-                !state.selectedPlaylistId.empty()) {
-                state.requestUndoPlaylistEdit = true;
-                return true;
-            }
-        }
-        if (input.key == ShellKey::Like && input.controlPressed && input.shiftPressed) {
-            state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
-            state.lyricsFullscreenScrollOffset = 0;
-            state.requestToggleLyricsFullscreen = true;
-            return true;
-        }
-        if (input.key == ShellKey::Like && input.controlPressed && state.playbackActive) {
-            state.requestToggleLike = true;
-            state.requestLikeFromPlayerBar = state.route != Route::NowPlaying;
-            return true;
-        }
-        if (state.route == Route::SyncStudio && input.key == ShellKey::Undo && input.controlPressed) {
-            if (!state.lyricsEditor.undo()) return false;
-            state.lyricsDirty = true;
-            state.lyricsStatus = L"Undid the last lyric edit. Save to update the local sidecar.";
-            if (!state.lyricsEditor.lines().empty()) {
-                state.lyricsSelectedLine = std::min(state.lyricsSelectedLine, state.lyricsEditor.lines().size() - 1);
-                state.lyricsTextEntry = state.lyricsEditor.lines()[state.lyricsSelectedLine].text;
-            }
-            return true;
-        }
-        if (state.seekFocused) {
-            if (input.key == ShellKey::Escape) {
-                state.seekFocused = false;
-                state.seekFocusedInPlayerBar = false;
-                return true;
-            }
-            if (state.playbackActive && state.playbackDurationMs > 0) {
-                int64_t target = state.playbackPositionMs;
-                switch (input.key) {
-                    case ShellKey::Left: target -= 5'000; break;
-                    case ShellKey::Right: target += 5'000; break;
-                    case ShellKey::PageUp: target -= 30'000; break;
-                    case ShellKey::PageDown: target += 30'000; break;
-                    case ShellKey::Home: target = 0; break;
-                    case ShellKey::End: target = state.playbackDurationMs; break;
-                    default: break;
-                }
-                if (input.key == ShellKey::Left || input.key == ShellKey::Right ||
-                    input.key == ShellKey::PageUp || input.key == ShellKey::PageDown ||
-                    input.key == ShellKey::Home || input.key == ShellKey::End) {
-                    state.requestSeekMs = std::clamp<int64_t>(target, 0, state.playbackDurationMs);
-                    return true;
-                }
-            }
-        }
-        if (input.key == ShellKey::Tab) {
-            if (state.route == Route::SyncStudio) state.lyricsTextFocused = false;
-            state.podcastQueryFocused = false;
-            state.jamInviteFocused = false;
-            state.blendInviteFocused = false;
-            state.seekFocused = false;
-            state.seekFocusedInPlayerBar = false;
-            const auto targets = keyboardFocusTargets(state);
-            if (targets.empty()) {
-                applyKeyboardFocus(state, targets, -1);
-                return false;
-            }
-            const int last = static_cast<int>(targets.size()) - 1;
-            int next = input.shiftPressed ? last : 0;
-            if (state.keyboardFocusActive) {
-                const int current = std::clamp(state.keyboardFocusIndex, 0, last);
-                next = (current + (input.shiftPressed ? last : 1)) % static_cast<int>(targets.size());
-            }
-            applyKeyboardFocus(state, targets, next);
-            return true;
-        }
-        if (state.keyboardFocusActive && input.key == ShellKey::Escape) {
-            applyKeyboardFocus(state, {}, -1);
-            return true;
-        }
-        if (state.keyboardFocusActive) {
-            const auto targets = keyboardFocusTargets(state);
-            if (state.keyboardFocusIndex >= 0 && state.keyboardFocusIndex < static_cast<int>(targets.size())) {
-                const FocusTarget target = targets[static_cast<std::size_t>(state.keyboardFocusIndex)];
-                const bool positive = input.key == ShellKey::Right || input.key == ShellKey::Up;
-                const bool negative = input.key == ShellKey::Left || input.key == ShellKey::Down;
-                if (target.kind == FocusTargetKind::SearchInput && input.key == ShellKey::Down) {
-                    const auto firstResult = std::find_if(targets.begin(), targets.end(), [](const FocusTarget& item) {
-                        return item.kind == FocusTargetKind::SearchResult;
-                    });
-                    if (firstResult != targets.end()) {
-                        applyKeyboardFocus(state, targets, static_cast<int>(firstResult - targets.begin()));
-                        return true;
-                    }
-                }
-                if (target.kind == FocusTargetKind::LibraryFilterInput && input.key == ShellKey::Enter) {
-                    state.libraryFilterFocused = true;
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::AutoEqSearchInput) {
-                    if (input.key == ShellKey::Enter) {
-                        state.autoEqSearchFocused = true;
-                        state.requestAutoEqSearch = true;
-                        return true;
-                    }
-                    if (input.key == ShellKey::Down) {
-                        const auto firstResult = std::find_if(targets.begin(), targets.end(), [](const FocusTarget& item) {
-                            return item.kind == FocusTargetKind::AutoEqResult;
-                        });
-                        if (firstResult != targets.end()) {
-                            applyKeyboardFocus(state, targets, static_cast<int>(firstResult - targets.begin()));
-                            return true;
-                        }
-                    }
-                }
-                if (target.kind == FocusTargetKind::AutoEqResult &&
-                    (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
-                    const int desired = static_cast<int>(target.index) + (input.key == ShellKey::Up ? -1 : 1);
-                    if (input.key == ShellKey::Up && target.index == 0) {
-                        const auto query = std::find_if(targets.begin(), targets.end(), [](const FocusTarget& item) {
-                            return item.kind == FocusTargetKind::AutoEqSearchInput;
-                        });
-                        if (query != targets.end())
-                            applyKeyboardFocus(state, targets, static_cast<int>(query - targets.begin()));
-                        return true;
-                    }
-                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
-                        return item.kind == FocusTargetKind::AutoEqResult && static_cast<int>(item.index) == desired;
-                    });
-                    if (adjacent != targets.end())
-                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::SearchResult &&
-                    (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
-                    const int desired = static_cast<int>(target.index) + (input.key == ShellKey::Up ? -1 : 1);
-                    if (input.key == ShellKey::Up && target.index == 0) {
-                        const auto query = std::find_if(targets.begin(), targets.end(), [](const FocusTarget& item) {
-                            return item.kind == FocusTargetKind::SearchInput;
-                        });
-                        if (query != targets.end())
-                            applyKeyboardFocus(state, targets, static_cast<int>(query - targets.begin()));
-                        return true;
-                    }
-                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
-                        return item.kind == FocusTargetKind::SearchResult && static_cast<int>(item.index) == desired;
-                    });
-                    if (adjacent != targets.end())
-                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::LyricsLine &&
-                    (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
-                    const int desired = static_cast<int>(target.index) + (input.key == ShellKey::Up ? -1 : 1);
-                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
-                        return item.kind == FocusTargetKind::LyricsLine && static_cast<int>(item.index) == desired;
-                    });
-                    if (adjacent != targets.end())
-                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::LibraryTrack &&
-                    (input.key == ShellKey::Up || input.key == ShellKey::Down ||
-                     (state.libraryViewMode == LibraryViewMode::Grid &&
-                      (input.key == ShellKey::Left || input.key == ShellKey::Right)))) {
-                    if (input.key == ShellKey::Up && target.index == 0) {
-                        const Rect sortBounds = librarySortButtonRect(shellContentRect(state));
-                        const auto sortButton = std::find_if(targets.begin(), targets.end(), [&](const FocusTarget& item) {
-                            return item.kind == FocusTargetKind::Button && item.bounds.left == sortBounds.left &&
-                                   item.bounds.top == sortBounds.top;
-                        });
-                        if (sortButton != targets.end())
-                            applyKeyboardFocus(state, targets, static_cast<int>(sortButton - targets.begin()));
-                        return true;
-                    }
-                    int delta = input.key == ShellKey::Up ? -1 : 1;
-                    if (state.libraryViewMode == LibraryViewMode::Grid) {
-                        if (input.key == ShellKey::Up) delta = -3;
-                        else if (input.key == ShellKey::Down) delta = 3;
-                        else if (input.key == ShellKey::Left) delta = target.index % 3 > 0 ? -1 : 0;
-                        else if (input.key == ShellKey::Right)
-                            delta = target.index % 3 < 2 && target.index + 1 < state.libraryHistory.size() ? 1 : 0;
-                    }
-                    const int desired = static_cast<int>(target.index) + delta;
-                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
-                        return item.kind == FocusTargetKind::LibraryTrack && static_cast<int>(item.index) == desired;
-                    });
-                    if (adjacent != targets.end())
-                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
-                    return true;
-                }
-                if ((target.kind == FocusTargetKind::LocalFileTrack || target.kind == FocusTargetKind::LocalFileFolder) &&
-                    (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
-                    const int desired = static_cast<int>(target.index) + (input.key == ShellKey::Up ? -1 : 1);
-                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
-                        return (item.kind == FocusTargetKind::LocalFileTrack ||
-                                item.kind == FocusTargetKind::LocalFileFolder) &&
-                               static_cast<int>(item.index) == desired;
-                    });
-                    if (adjacent != targets.end())
-                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::LocalFileGroup &&
-                    (input.key == ShellKey::Up || input.key == ShellKey::Down ||
-                     input.key == ShellKey::Left || input.key == ShellKey::Right)) {
-                    int delta = input.key == ShellKey::Up ? -3 : input.key == ShellKey::Down ? 3 :
-                                input.key == ShellKey::Left ? -1 : 1;
-                    if (input.key == ShellKey::Left && target.index % 3 == 0) delta = 0;
-                    if (input.key == ShellKey::Right && target.index % 3 == 2) delta = 0;
-                    const int desired = static_cast<int>(target.index) + delta;
-                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
-                        return item.kind == FocusTargetKind::LocalFileGroup && static_cast<int>(item.index) == desired;
-                    });
-                    if (adjacent != targets.end())
-                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::LikedTrack &&
-                    (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
-                    const int desired = static_cast<int>(target.index) + (input.key == ShellKey::Up ? -1 : 1);
-                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
-                        return item.kind == FocusTargetKind::LikedTrack && static_cast<int>(item.index) == desired;
-                    });
-                    if (adjacent != targets.end())
-                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::RadioStation &&
-                    (input.key == ShellKey::Up || input.key == ShellKey::Down ||
-                     input.key == ShellKey::Left || input.key == ShellKey::Right)) {
-                    const int columns = radioColumnCount(shellContentRect(state));
-                    int desired = static_cast<int>(target.index);
-                    if (input.key == ShellKey::Left && target.index % static_cast<std::size_t>(columns) > 0) --desired;
-                    else if (input.key == ShellKey::Right) ++desired;
-                    else if (input.key == ShellKey::Up) desired -= columns;
-                    else if (input.key == ShellKey::Down) desired += columns;
-                    const auto adjacent = std::find_if(targets.begin(), targets.end(), [desired](const FocusTarget& item) {
-                        return item.kind == FocusTargetKind::RadioStation && static_cast<int>(item.index) == desired;
-                    });
-                    if (adjacent != targets.end())
-                        applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::DownloadAction &&
-                    (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
-                    const FocusTarget* adjacent = nullptr;
-                    for (const auto& candidate : targets) {
-                        if (candidate.kind != FocusTargetKind::DownloadAction) continue;
-                        if (input.key == ShellKey::Up && candidate.index < target.index &&
-                            (!adjacent || candidate.index > adjacent->index)) adjacent = &candidate;
-                        if (input.key == ShellKey::Down && candidate.index > target.index &&
-                            (!adjacent || candidate.index < adjacent->index)) adjacent = &candidate;
-                    }
-                    if (adjacent) {
-                        const auto position = std::find_if(targets.begin(), targets.end(), [&](const FocusTarget& item) {
-                            return &item == adjacent;
-                        });
-                        if (position != targets.end()) applyKeyboardFocus(state, targets, static_cast<int>(position - targets.begin()));
-                    }
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::VolumeSlider) {
-                    int value = state.volumePercent;
-                    if (input.key == ShellKey::Home) value = 0;
-                    else if (input.key == ShellKey::End) value = 100;
-                    else if (negative) value -= 5;
-                    else if (positive) value += 5;
-                    else return false;
-                    state.volumePercent = std::clamp(value, 0, 100);
-                    state.requestAudioSettingsChange = true;
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::EqPreamp || target.kind == FocusTargetKind::EqBand) {
-                    if (target.kind == FocusTargetKind::EqBand && !input.shiftPressed &&
-                        (input.key == ShellKey::Left || input.key == ShellKey::Right ||
-                         input.key == ShellKey::Up || input.key == ShellKey::Down)) {
-                        int adjacentBand = static_cast<int>(target.index);
-                        if (input.key == ShellKey::Left && target.index % 5 > 0) --adjacentBand;
-                        else if (input.key == ShellKey::Right && target.index % 5 < 4) ++adjacentBand;
-                        else if (input.key == ShellKey::Up && target.index >= 5) adjacentBand -= 5;
-                        else if (input.key == ShellKey::Down && target.index < 5) adjacentBand += 5;
-                        const auto adjacent = std::find_if(targets.begin(), targets.end(), [adjacentBand](const FocusTarget& item) {
-                            return item.kind == FocusTargetKind::EqBand && static_cast<int>(item.index) == adjacentBand;
-                        });
-                        if (adjacent != targets.end())
-                            applyKeyboardFocus(state, targets, static_cast<int>(adjacent - targets.begin()));
-                        return true;
-                    }
-                    float* value = target.kind == FocusTargetKind::EqPreamp
-                                       ? &state.eqPreampDb
-                                       : &state.eqGainsDb[target.index];
-                    if (input.key == ShellKey::Home) *value = -12.0f;
-                    else if (input.key == ShellKey::End) *value = 12.0f;
-                    else if (input.key == ShellKey::PageUp) *value += 3.0f;
-                    else if (input.key == ShellKey::PageDown) *value -= 3.0f;
-                    else if (negative) *value -= 0.5f;
-                    else if (positive) *value += 0.5f;
-                    else return false;
-                    *value = std::clamp(*value, -12.0f, 12.0f);
-                    state.eqPreset = "custom";
-                    state.requestEqSettingsChange = true;
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::ThemeHue) {
-                    if (input.key != ShellKey::Left && input.key != ShellKey::Right) return false;
-                    HsvColor hsv = toHsv(state.theme.accent);
-                    hsv.h = std::fmod(hsv.h + (input.key == ShellKey::Right ? 6.0f : 354.0f), 360.0f);
-                    applyAccentColor(state, hsv);
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::ThemeSaturationValue) {
-                    HsvColor hsv = toHsv(state.theme.accent);
-                    if (input.key == ShellKey::Left) hsv.s -= 0.04f;
-                    else if (input.key == ShellKey::Right) hsv.s += 0.04f;
-                    else if (input.key == ShellKey::Up) hsv.v += 0.04f;
-                    else if (input.key == ShellKey::Down) hsv.v -= 0.04f;
-                    else return false;
-                    applyAccentColor(state, hsv);
-                    return true;
-                }
-                if (target.kind == FocusTargetKind::NowPlayingSeek || target.kind == FocusTargetKind::PlayerSeek) {
-                    if (input.key == ShellKey::Enter) {
-                        state.keyboardFocusActive = false;
-                        state.keyboardFocusIndex = -1;
-                        state.seekFocused = true;
-                        state.seekFocusedInPlayerBar = target.kind == FocusTargetKind::PlayerSeek;
-                        return true;
-                    }
-                    if (input.key == ShellKey::Left || input.key == ShellKey::Right ||
-                        input.key == ShellKey::PageUp || input.key == ShellKey::PageDown ||
-                        input.key == ShellKey::Home || input.key == ShellKey::End) {
-                        state.keyboardFocusActive = false;
-                        state.keyboardFocusIndex = -1;
-                        state.seekFocused = true;
-                        state.seekFocusedInPlayerBar = target.kind == FocusTargetKind::PlayerSeek;
-                        int64_t targetMs = state.playbackPositionMs;
-                        switch (input.key) {
-                            case ShellKey::Left: targetMs -= 5'000; break;
-                            case ShellKey::Right: targetMs += 5'000; break;
-                            case ShellKey::PageUp: targetMs -= 30'000; break;
-                            case ShellKey::PageDown: targetMs += 30'000; break;
-                            case ShellKey::Home: targetMs = 0; break;
-                            case ShellKey::End: targetMs = state.playbackDurationMs; break;
-                            default: break;
-                        }
-                        state.requestSeekMs = std::clamp<int64_t>(targetMs, 0, state.playbackDurationMs);
-                        return true;
-                    }
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::AutoEqResult) {
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    requestAutoEqProfile(state, target.index);
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::AutoEqSearchInput) {
-                    state.autoEqSearchFocused = true;
-                    state.requestAutoEqSearch = true;
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::LocalFilesFilterInput) {
-                    state.localFilesFilterFocused = true;
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::RadioSearchInput) {
-                    state.radioSearchFocused = false;
-                    if (!state.radioLoading) {
-                        state.radioSearchOffset = 0;
-                        state.scrolls[scrollIndex(ScrollSurface::Radio)] = {};
-                        state.requestRadioSearch = true;
-                    }
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::RadioCustomNameInput) {
-                    state.radioCustomNameFocused = false;
-                    state.radioCustomUrlFocused = true;
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::RadioCustomUrlInput) {
-                    state.radioCustomUrlFocused = false;
-                    if (!state.radioLoading) state.requestRadioSaveCustomStation = true;
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::StationNameInput) {
-                    state.stationMixNameFocused = true;
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::StationArtistInput) {
-                    state.stationMixArtistFocused = true;
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::StationTagsInput) {
-                    state.stationMixTagsFocused = true;
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::StationEraFromInput) {
-                    state.stationMixEraFromFocused = true;
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::StationEraToInput) {
-                    state.stationMixEraToFocused = true;
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    return true;
-                } else if (input.key == ShellKey::Enter &&
-                           target.kind == FocusTargetKind::LyricsText) {
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    state.lyricsTextFocused = true;
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::PodcastQueryInput) {
-                    state.podcastQueryFocused = true;
-                    state.requestPodcastSearch = true;
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::JamInviteInput) {
-                    state.jamInviteFocused = true;
-                    state.requestJamJoin = true;
-                    return true;
-                } else if (input.key == ShellKey::Enter && target.kind == FocusTargetKind::BlendInviteInput) {
-                    state.blendInviteFocused = true;
-                    state.requestBlendJoin = true;
-                    return true;
-                } else if (input.key == ShellKey::Enter &&
-                           (target.kind == FocusTargetKind::ProxyHostInput ||
-                            target.kind == FocusTargetKind::ProxyPortInput ||
-                            target.kind == FocusTargetKind::ProxyUserInput ||
-                            target.kind == FocusTargetKind::ProxyPasswordInput)) {
-                    clearProxyInputFocus(state, false);
-                    state.proxyInputsDirty = false;
-                    state.requestProxySettingsChange = true;
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    return true;
-                } else if (input.key == ShellKey::Enter &&
-                           (target.kind == FocusTargetKind::Button || target.kind == FocusTargetKind::SearchResult ||
-                            target.kind == FocusTargetKind::RadioStation ||
-                            target.kind == FocusTargetKind::NewReleaseCard ||
-                            target.kind == FocusTargetKind::DownloadAction || target.kind == FocusTargetKind::LikedTrack ||
-                            target.kind == FocusTargetKind::LibraryTrack ||
-                            target.kind == FocusTargetKind::AlbumTrack ||
-                            target.kind == FocusTargetKind::LocalFileGroup ||
-                            target.kind == FocusTargetKind::LocalFileFolder ||
-                            target.kind == FocusTargetKind::LocalFileTrack ||
-                            target.kind == FocusTargetKind::PlaylistRow ||
-                            target.kind == FocusTargetKind::PlaylistTrackRow ||
-                            target.kind == FocusTargetKind::PlaylistImportInput ||
-                            target.kind == FocusTargetKind::LyricsLine || target.kind == FocusTargetKind::ThemePreset ||
-                            target.kind == FocusTargetKind::ThemeFont || target.kind == FocusTargetKind::ThemeGrain ||
-                            target.kind == FocusTargetKind::ThemeReduceMotion)) {
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    Rect clickTarget = target.bounds;
-                    if (state.route == Route::Settings && target.scrollable) {
-                        const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::Settings);
-                        const float centerY = (clickTarget.top + clickTarget.bottom) * 0.5f;
-                        if (centerY < metrics.viewport.top || centerY > metrics.viewport.bottom) {
-                            const float oldOffset = state.scrolls[scrollIndex(ScrollSurface::Settings)].offset;
-                            const float targetOffset = state.scrolls[scrollIndex(ScrollSurface::Settings)].targetOffset;
-                            setScrollOffset(state, ScrollSurface::Settings, targetOffset);
-                            const float delta = state.scrolls[scrollIndex(ScrollSurface::Settings)].offset - oldOffset;
-                            clickTarget.top -= delta;
-                            clickTarget.bottom -= delta;
-                        }
-                    }
-                    return handleInput(state, {ShellInputKind::PointerUp,
-                                               (clickTarget.left + clickTarget.right) * 0.5f,
-                                               (clickTarget.top + clickTarget.bottom) * 0.5f});
-                }
-            }
-        }
-        if (state.route == Route::SyncStudio && !state.keyboardFocusActive &&
-            (input.key == ShellKey::Up || input.key == ShellKey::Down)) {
-            const auto& lines = state.lyricsEditor.lines();
-            if (lines.empty()) return false;
-            if (input.key == ShellKey::Up && state.lyricsSelectedLine > 0) --state.lyricsSelectedLine;
-            if (input.key == ShellKey::Down && state.lyricsSelectedLine + 1 < lines.size())
-                ++state.lyricsSelectedLine;
-            state.lyricsTextEntry = lines[state.lyricsSelectedLine].text;
-            state.lyricsTextFocused = false;
-            return true;
-        }
-        switch (input.key) {
-            case ShellKey::Enter:
-                if (state.route == Route::Library && state.libraryFilterFocused) {
-                    state.libraryFilterFocused = false;
-                    return true;
-                }
-                if (state.route == Route::Settings && anyProxyInputFocused(state)) {
-                    clearProxyInputFocus(state, false);
-                    state.proxyInputsDirty = false;
-                    state.requestProxySettingsChange = true;
-                    return true;
-                }
-                if (state.route == Route::Equalizer && state.autoEqSearchFocused) {
-                    if (!state.autoEqResults.empty()) {
-                        const int selected = std::clamp(state.autoEqSelection, 0,
-                                                        static_cast<int>((std::min<std::size_t>)(3, state.autoEqResults.size())) - 1);
-                        requestAutoEqProfile(state, static_cast<std::size_t>(selected));
-                    } else {
-                        state.requestAutoEqSearch = true;
-                    }
-                    return true;
-                }
-                if (state.searchFocused) {
-                    if (input.shiftPressed && !state.searchResults.empty()) {
-                        queueSearchResult(state, 0);
-                        return true;
-                    }
-                    state.searchFocused = false;
-                    return true;
-                }
-                if (state.youtubeUrlFocused) {
-                    state.youtubeUrlFocused = false;
-                    state.requestYouTubeDownload = true;
-                    return true;
-                }
-                if (state.route == Route::Podcasts && state.podcastQueryFocused) {
-                    state.podcastQueryFocused = false;
-                    state.requestPodcastSearch = true;
-                    return true;
-                }
-                if (state.route == Route::Social && state.jamInviteFocused) {
-                    state.jamInviteFocused = false;
-                    state.requestJamJoin = true;
-                    return true;
-                }
-                if (state.route == Route::Social && state.blendInviteFocused) {
-                    state.blendInviteFocused = false;
-                    state.requestBlendJoin = true;
-                    return true;
-                }
-                return false;
-            case ShellKey::Escape:
-                if (state.route == Route::Library && state.libraryFilterFocused) {
-                    state.libraryFilterFocused = false;
-                    return true;
-                }
-                if (state.route == Route::Settings && anyProxyInputFocused(state)) {
-                    clearProxyInputFocus(state, true);
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    return true;
-                }
-                if (state.route == Route::Podcasts && state.podcastQueryFocused) {
-                    state.podcastQueryFocused = false;
-                    return true;
-                }
-                if (state.route == Route::Social && (state.jamInviteFocused || state.blendInviteFocused)) {
-                    state.jamInviteFocused = false;
-                    state.blendInviteFocused = false;
-                    return true;
-                }
-                if (state.route == Route::Equalizer && state.autoEqSearchFocused) {
-                    state.autoEqSearchFocused = false;
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    return true;
-                }
-                if (state.route == Route::SyncStudio && state.lyricsTextFocused) {
-                    state.lyricsTextFocused = false;
-                    return true;
-                }
-                if (state.searchFocused) {
-                    state.searchFocused = false;
-                    return true;
-                }
-                if (state.youtubeUrlFocused) {
-                    state.youtubeUrlFocused = false;
-                    return true;
-                }
-                if (state.queueDrawerOpen) {
-                    state.queueDrawerOpen = false;
-                    return true;
-                }
-                if (state.lyricsPickerOpen) {
-                    state.lyricsPickerOpen = false;
-                    return true;
-                }
-                if (state.remoteQrModalOpen) {
-                    state.remoteQrModalOpen = false;
-                    return true;
-                }
-                if (state.castPickerOpen) {
-                    state.castPickerOpen = false;
-                    return true;
-                }
-                if (state.videoPickerOpen) {
-                    state.videoPickerOpen = false;
-                    return true;
-                }
-                if (state.lyricsFullscreenOpen) {
-                    state.lyricsFullscreenOpen = false;
-                    state.lyricsFullscreenScrollOffset = 0;
-                    return true;
-                }
-                return false;
-            case ShellKey::Up:
-            case ShellKey::Down:
-                if (state.route == Route::Equalizer && state.autoEqSearchFocused && !state.autoEqResults.empty()) {
-                    const int count = static_cast<int>((std::min<std::size_t>)(3, state.autoEqResults.size()));
-                    if (input.key == ShellKey::Up)
-                        state.autoEqSelection = (state.autoEqSelection + count - 1) % count;
-                    else
-                        state.autoEqSelection = (state.autoEqSelection + 1) % count;
-                    return true;
-                }
-                return false;
-            default: return false;
-        }
-    }
-
-    if (input.kind == ShellInputKind::PointerLeave) {
-        const bool changed = state.seekHoverActive;
-        state.seekHoverActive = false;
-        state.seekHoverChapter.clear();
-        return changed || pointerStateChanged;
-    }
-
-    if (input.kind == ShellInputKind::PointerMove) {
-        if (state.route == Route::Playlists && state.playlistTrackPressActive) {
-            const float dx = input.x - state.playlistDragStartX;
-            const float dy = input.y - state.playlistDragStartY;
-            if (dx * dx + dy * dy >= 36.0f) state.playlistTrackDragging = true;
-            if (state.playlistTrackDragging) {
-                state.playlistDragX = input.x;
-                state.playlistDragY = input.y;
-                return true;
-            }
-        }
-        if (state.route == Route::ThemeStudio && (state.themeStudioHueDragging || state.themeStudioSvDragging)) {
-            const Rect content = shellContentRect(state);
-            HsvColor hsv = toHsv(state.theme.accent);
-            if (state.themeStudioHueDragging) {
-                const Rect hue = themeStudioHueRect(content);
-                hsv.h = std::clamp((input.y - hue.top) / hue.height(), 0.0f, 1.0f) * 360.0f;
-            } else {
-                const Rect sv = themeStudioSvRect(content);
-                hsv.s = std::clamp((input.x - sv.left) / sv.width(), 0.0f, 1.0f);
-                hsv.v = 1.0f - std::clamp((input.y - sv.top) / sv.height(), 0.0f, 1.0f);
-            }
-            applyAccentColor(state, hsv);
-            return true;
-        }
-        if (state.volumeDragging) {
-            const Rect volume = playerBarVolumeRect(state);
-            const float sliderLeft = volume.left + 30.0f;
-            const float sliderRight = volume.left + 108.0f;
-            state.volumePercent = std::clamp(static_cast<int>(std::lround(
-                ((input.x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
-            if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
-            state.requestAudioSettingsChange = true;
-            return true;
-        }
-        if (state.scrollThumbDragging) {
-            moveScrollThumb(state, input.y);
-            state.seekHoverActive = false;
-            state.seekHoverChapter.clear();
-            return true;
-        }
-        const bool wasActive = state.seekHoverActive;
-        const bool wasPlayerBar = state.seekHoverInPlayerBar;
-        const float oldX = state.seekHoverX;
-        const int64_t oldPreview = state.seekPreviewMs;
-        const std::wstring oldChapter = state.seekHoverChapter;
-        state.seekHoverActive = false;
-        state.seekHoverChapter.clear();
-        if (state.playbackActive && state.playbackDurationMs > 0) {
-            const Rect content{kContentLeft, kTitleBarHeight + 8.0f,
-                               static_cast<float>(state.windowWidth) - kContentRightInset,
-                               static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
-            const Rect nowPlayingSeek = nowPlayingSeekRect(content);
-            const Rect playerSeek = playerBarSeekRect(state);
-            const Rect* track = nullptr;
-            bool inPlayerBar = false;
-            if (state.route == Route::NowPlaying && nowPlayingSeek.contains(input.x, input.y)) {
-                track = &nowPlayingSeek;
-            } else if (playerSeek.contains(input.x, input.y)) {
-                track = &playerSeek;
-                inPlayerBar = true;
-            }
-            if (track) {
-                const float ratio = std::clamp((input.x - track->left) / track->width(), 0.0f, 1.0f);
-                state.seekHoverActive = true;
-                state.seekHoverInPlayerBar = inPlayerBar;
-                state.seekHoverX = input.x;
-                state.seekPreviewMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
-                state.seekHoverChapter = chapterTitleAt(state, state.seekPreviewMs);
-            }
-        }
-        return pointerStateChanged || wasActive != state.seekHoverActive || wasPlayerBar != state.seekHoverInPlayerBar ||
-               (state.seekHoverActive && (oldX != state.seekHoverX || oldPreview != state.seekPreviewMs ||
-                                           oldChapter != state.seekHoverChapter));
-    }
-
-    if (input.kind == ShellInputKind::Character) {
-        const wchar_t ch = input.character;
-        const auto config = [](std::size_t maxLength, bool digitsOnly = false, bool masked = false,
-                               bool trimPaste = false) {
-            ot::ui::TextBox::Config c;
-            c.maxLength = maxLength;
-            c.digitsOnly = digitsOnly;
-            c.masked = masked;
-            c.trimPaste = trimPaste;
-            return c;
-        };
-        if (state.route == Route::Radio && state.radioCustomDialogOpen &&
-            (state.radioCustomNameFocused || state.radioCustomUrlFocused)) {
-            std::wstring& text = state.radioCustomNameFocused ? state.radioCustomName : state.radioCustomUrl;
-            return ot::ui::TextBox::applyFieldCharacter(text, ch, config(state.radioCustomNameFocused ? 160 : 2048)).handled;
-        }
-        if (state.route == Route::Radio && state.radioSearchFocused)
-            return ot::ui::TextBox::applyFieldCharacter(state.radioSearchQuery, ch, config(128)).handled;
-        if (state.route == Route::SyncStudio && state.lyricsTextFocused)
-            return ot::ui::TextBox::applyFieldCharacter(state.lyricsTextEntry, ch, config(512)).handled;
-        if (state.route == Route::Library && state.libraryFilterFocused) {
-            const auto edit = ot::ui::TextBox::applyFieldCharacter(state.libraryFilter, ch, config(128));
-            if (edit.handled) state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
-            return edit.handled;
-        }
-        if (state.route == Route::LocalFiles && state.localFilesFilterFocused) {
-            const auto edit = ot::ui::TextBox::applyFieldCharacter(state.localFilesFilter, ch, config(128));
-            if (edit.handled) state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
-            return edit.handled;
-        }
-        if (state.route == Route::Library && state.listenBrainzUsernameFocused)
-            return ot::ui::TextBox::applyFieldCharacter(state.listenBrainzUsername, ch, config(128)).handled;
-        if (state.route == Route::SmartLists && (state.smartListNameFocused || state.smartListValueFocused)) {
-            std::wstring& text = state.smartListNameFocused ? state.smartListNameInput : state.smartListValueInput;
-            return ot::ui::TextBox::applyFieldCharacter(text, ch, config(state.smartListNameFocused ? 100 : 80)).handled;
-        }
-        if (state.route == Route::StationMix &&
-            (state.stationMixNameFocused || state.stationMixArtistFocused || state.stationMixTagsFocused ||
-             state.stationMixEraFromFocused || state.stationMixEraToFocused)) {
-            std::wstring& text = state.stationMixNameFocused ? state.stationMixName
-                                   : state.stationMixArtistFocused ? state.stationMixArtist
-                                   : state.stationMixTagsFocused ? state.stationMixTags
-                                   : state.stationMixEraFromFocused ? state.stationMixEraFrom : state.stationMixEraTo;
-            const bool eraField = state.stationMixEraFromFocused || state.stationMixEraToFocused;
-            const auto edit = ot::ui::TextBox::applyFieldCharacter(
-                text, ch, config(state.stationMixNameFocused ? 80 : eraField ? 4 : 180, eraField));
-            if (edit.handled) {
-                if (!state.stationMixNameFocused && !eraField) state.stationMixDraftSeedsDirty = true;
-                if (state.stationMixArtistFocused) state.stationMixSearchResults.clear();
-            }
-            return edit.handled;
-        }
-        if (state.route == Route::Playlists && (state.playlistNameFocused || state.playlistDescriptionFocused)) {
-            std::wstring& entry = state.playlistNameFocused ? state.playlistNameInput : state.playlistDescriptionInput;
-            return ot::ui::TextBox::applyFieldCharacter(entry, ch, config(state.playlistNameFocused ? 120 : 500)).handled;
-        }
-        if (state.route == Route::Playlists && state.playlistImportUrlFocused)
-            return ot::ui::TextBox::applyFieldCharacter(state.playlistImportUrl, ch, config(2048)).handled;
-        if (state.route == Route::Equalizer && state.autoEqSearchFocused) {
-            if (!ot::ui::TextBox::applyFieldCharacter(state.autoEqSearchQuery, ch, config(128)).handled) return false;
-            state.autoEqResults.clear();
-            state.autoEqSelection = 0;
-            state.autoEqSearching = state.autoEqSearchQuery.size() >= 2;
-            state.autoEqStatus = state.autoEqSearching ? L"Searching AutoEq…" : L"Type at least two characters to search.";
-            state.requestAutoEqSearch = true;
-            return true;
-        }
-        if (state.route == Route::Settings && anyProxyInputFocused(state)) {
-            if (state.proxyPortFocused) {
-                const auto edit = ot::ui::TextBox::applyFieldCharacter(state.proxyPort, ch, config(5, true));
-                if (!edit.handled) return false;
-                state.proxyInputsDirty = true;
-                state.proxyError.clear();
-                return true;
-            }
-            std::wstring* target = state.proxyHostFocused ? &state.proxyHost
-                                   : state.proxyUserFocused ? &state.proxyUser
-                                                            : &state.proxyPassword;
-            const bool password = state.proxyPasswordFocused;
-            const auto edit = ot::ui::TextBox::applyFieldCharacter(
-                *target, ch, config(state.proxyUserFocused ? 128u : 256u, false, password));
-            if (!edit.handled) return false;
-            state.proxyInputsDirty = true;
-            state.proxyError.clear();
-            return true;
-        }
-        if (state.route == Route::Podcasts && state.podcastQueryFocused)
-            return ot::ui::TextBox::applyFieldCharacter(state.podcastQuery, ch, config(512)).handled;
-        if (state.route == Route::Social && (state.jamInviteFocused || state.blendInviteFocused)) {
-            std::wstring& entry = state.jamInviteFocused ? state.jamInviteInput : state.blendInviteInput;
-            return ot::ui::TextBox::applyFieldCharacter(entry, ch, config(2048)).handled;
-        }
-        if (!state.searchFocused && !state.youtubeUrlFocused) {
-            if (ch == L'[' || ch == L']') {
-                state.requestLyricsOffsetDeltaMs += (ch == L'[' ? -250 : 250);
-                return true;
-            }
-            return false;
-        }
-        const auto searchEdit = state.searchFocused
-                                    ? ot::ui::TextBox::applyFieldCharacter(state.query, ch, config(256))
-                                    : ot::ui::TextBox::FieldEdit{};
-        const auto urlEdit = state.youtubeUrlFocused
-                                 ? ot::ui::TextBox::applyFieldCharacter(state.youtubeUrl, ch, config(2048))
-                                 : ot::ui::TextBox::FieldEdit{};
-        if (searchEdit.handled && ch == L'\b') {
-            state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
-            state.searchMoodPageActive = false;
-            state.searchMoodShelves.clear();
-            state.searchMoodError.clear();
-        } else if (searchEdit.changed) {
-            state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
-            state.searchMoodPageActive = false;
-            state.searchMoodShelves.clear();
-            state.searchMoodError.clear();
-        }
-        if (urlEdit.handled) state.downloadInputError.clear();
-        return searchEdit.handled || urlEdit.handled;
-    }
-
-    if (state.castPickerOpen) {
-        if (input.kind != ShellInputKind::PointerUp) return true;
-        const Rect panel = castPickerPanelRect(state.windowWidth, state.windowHeight);
-        if (castPickerCloseRect(panel).contains(input.x, input.y)) {
-            state.castPickerOpen = false;
-            return true;
-        }
-        if (castPickerScanRect(panel).contains(input.x, input.y)) {
-            state.requestCastDiscover = true;
-            return true;
-        }
-        if (state.castConnected) {
-            if (castPickerPlayPauseRect(panel).contains(input.x, input.y)) {
-                state.requestCastTogglePause = true;
-                return true;
-            }
-            if (castPickerVolDownRect(panel).contains(input.x, input.y)) {
-                state.requestCastVolumeDelta -= 10;
-                return true;
-            }
-            if (castPickerVolUpRect(panel).contains(input.x, input.y)) {
-                state.requestCastVolumeDelta += 10;
-                return true;
-            }
-            if (castPickerDisconnectRect(panel).contains(input.x, input.y)) {
-                state.requestCastDisconnect = true;
-                return true;
-            }
-        }
-        const std::size_t maxShow = (std::min<std::size_t>)(4, state.castDevices.size());
-        for (std::size_t idx = 0; idx < maxShow; ++idx) {
-            if (!castPickerDeviceRowRect(panel, static_cast<int>(idx)).contains(input.x, input.y)) continue;
-            if (state.castDevices[idx].active) state.requestCastDisconnect = true;
-            else state.requestCastConnectId = state.castDevices[idx].id;
-            return true;
-        }
-        if (panel.contains(input.x, input.y)) return true;
-        state.castPickerOpen = false;
-        return true;
-    }
-
-    if (state.remoteQrModalOpen) {
-        if (input.kind != ShellInputKind::PointerUp) return true;
-        const Rect panel = remoteQrPanelRect(state.windowWidth, state.windowHeight);
-        if (remoteQrCloseRect(panel).contains(input.x, input.y)) {
-            state.remoteQrModalOpen = false;
-            return true;
-        }
-        if (remoteQrRotateRect(panel).contains(input.x, input.y)) {
-            state.requestRemoteRotateSecret = true;
-            return true;
-        }
-        if (panel.contains(input.x, input.y)) return true;
-        state.remoteQrModalOpen = false;
-        return true;
-    }
-
-    if (state.lyricsPickerOpen) {
-        if (input.kind != ShellInputKind::PointerUp) return true;
-        const Rect panel = lyricsPickerPanelRect(state.windowWidth, state.windowHeight);
-        if (lyricsPickerCloseRect(panel).contains(input.x, input.y)) {
-            state.lyricsPickerOpen = false;
-            return true;
-        }
-        if (lyricsPickerAutoRect(panel).contains(input.x, input.y)) {
-            state.requestLyricsAuto = true;
-            state.lyricsPickerOpen = false;
-            return true;
-        }
-        if (lyricsPickerNoneRect(panel).contains(input.x, input.y)) {
-            state.requestLyricsSetNone = true;
-            state.lyricsPickerOpen = false;
-            return true;
-        }
-        const std::size_t maxShow = (std::min<std::size_t>)(5, state.lyricsPickerChoices.size());
-        for (std::size_t idx = 0; idx < maxShow; ++idx) {
-            if (!lyricsPickerRowRect(panel, static_cast<int>(idx)).contains(input.x, input.y)) continue;
-            state.requestSelectLyricsHitIndex = static_cast<int>(idx);
-            state.lyricsPickerOpen = false;
-            return true;
-        }
-        if (panel.contains(input.x, input.y)) return true;
-        state.lyricsPickerOpen = false;
-        return true;
-    }
-
-    if (state.videoPickerOpen) {
-        if (input.kind != ShellInputKind::PointerUp) return true;
-        const Rect panel = videoPickerPanelRect(state.windowWidth, state.windowHeight);
-        if (videoPickerCloseRect(panel).contains(input.x, input.y)) {
-            state.videoPickerOpen = false;
-            return true;
-        }
-        if (videoPickerOriginalRect(panel).contains(input.x, input.y)) {
-            state.requestUseOriginalVideo = true;
-            state.videoPickerOpen = false;
-            return true;
-        }
-        if (videoPickerDisableRect(panel).contains(input.x, input.y)) {
-            state.requestRejectOfficialVideo = true;
-            state.videoPickerOpen = false;
-            return true;
-        }
-        const std::size_t maxShow = (std::min<std::size_t>)(5, state.videoPickerChoices.size());
-        for (std::size_t idx = 0; idx < maxShow; ++idx) {
-            if (!videoPickerRowRect(panel, static_cast<int>(idx)).contains(input.x, input.y)) continue;
-            state.requestSelectOfficialVideoId = state.videoPickerChoices[idx].videoId;
-            state.videoPickerOpen = false;
-            return true;
-        }
-        if (panel.contains(input.x, input.y)) return true;
-        state.videoPickerOpen = false;
-        return true;
-    }
-
-    if (state.lyricsFullscreenOpen) {
-        if (input.kind == ShellInputKind::Wheel && input.wheelDelta != 0) {
-            const int step = input.wheelDelta > 0 ? -1 : 1;
-            const int maxLines = static_cast<int>(state.activeRichLyrics.lines.size());
-            state.lyricsFullscreenScrollOffset = std::clamp(
-                state.lyricsFullscreenScrollOffset + step, -(std::max)(4, maxLines), (std::max)(4, maxLines));
-            return true;
-        }
-        if (input.kind != ShellInputKind::PointerUp) return true;
-        const int w = state.windowWidth;
-        const int h = state.windowHeight;
-        if (lyricsFullscreenCloseRect(w).contains(input.x, input.y)) {
-            state.lyricsFullscreenOpen = false;
-            state.lyricsFullscreenScrollOffset = 0;
-            return true;
-        }
-        if (lyricsFullscreenPickerRect(w).contains(input.x, input.y)) {
-            state.requestOpenLyricsPicker = true;
-            return true;
-        }
-        if (lyricsFullscreenRomanizeRect(w).contains(input.x, input.y)) {
-            state.lyricsRomanize = !state.lyricsRomanize;
-            state.requestToggleLyricsRomanize = true;
-            state.requestLyricsSettingsChange = true;
-            return true;
-        }
-        if (lyricsFullscreenSyncRect(w).contains(input.x, input.y)) {
-            state.lyricsFullscreenOpen = false;
-            state.route = Route::SyncStudio;
-            return true;
-        }
-        if (lyricsFullscreenMinusRect(w).contains(input.x, input.y)) {
-            state.requestLyricsOffsetDeltaMs -= 250;
-            return true;
-        }
-        if (lyricsFullscreenResetRect(w).contains(input.x, input.y)) {
-            state.requestLyricsResetOffset = true;
-            return true;
-        }
-        if (lyricsFullscreenPlusRect(w).contains(input.x, input.y)) {
-            state.requestLyricsOffsetDeltaMs += 250;
-            return true;
-        }
-        if (lyricsFullscreenToggleRect(h).contains(input.x, input.y) && state.playbackActive) {
-            state.requestTogglePlayback = true;
-            return true;
-        }
-        const Rect fsSeek = lyricsFullscreenSeekRect(w, h);
-        if (fsSeek.contains(input.x, input.y) && state.playbackDurationMs > 0) {
-            const float ratio = std::clamp((input.x - fsSeek.left) / fsSeek.width(), 0.0f, 1.0f);
-            state.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
-            return true;
-        }
-        if (state.lyricsEnabled && !state.lyricsNoneChosen && state.activeRichLyrics.synced &&
-            !state.activeRichLyrics.lines.empty()) {
-            const int64_t adjPos = state.playbackPositionMs - static_cast<int64_t>(state.lyricsOffsetMs);
-            const int activeIdx = ot::lyrics::activeRichLineIndex(state.activeRichLyrics, adjPos);
-            constexpr std::size_t kFsSlots = 7;
-            const std::size_t count = state.activeRichLyrics.lines.size();
-            const int baseCenter = activeIdx >= 0 ? activeIdx : 0;
-            const int shiftedCenter = std::clamp(baseCenter + state.lyricsFullscreenScrollOffset, 0,
-                                                 static_cast<int>(count) - 1);
-            const std::size_t center = static_cast<std::size_t>(shiftedCenter);
-            const std::size_t first = count <= kFsSlots ? 0 : (std::min)(center > 3 ? center - 3 : 0, count - kFsSlots);
-            const std::size_t shown = (std::min)(kFsSlots, count - first);
-            for (std::size_t slot = 0; slot < shown; ++slot) {
-                if (!lyricsFullscreenLineRect(w, h, slot, shown).contains(input.x, input.y)) continue;
-                const auto& line = state.activeRichLyrics.lines[first + slot];
-                if (line.timeMs >= 0 && state.playbackDurationMs > 0) {
-                    state.lyricsFullscreenScrollOffset = 0;
-                    state.requestSeekMs = std::clamp<int64_t>(
-                        line.timeMs + static_cast<int64_t>(state.lyricsOffsetMs), 0, state.playbackDurationMs);
-                    return true;
-                }
-            }
-        }
-        return true;
-    }
-
-    if (input.kind == ShellInputKind::Wheel) {
-        const double nowMs = g_shellWindow ? ot::ui::frame::realNow() : static_cast<double>(state.animationTimeMs);
-        if (state.queueDrawerOpen && queueDrawerPanelRect(state).contains(input.x, input.y) && input.wheelDelta != 0) {
-            const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::Queue);
-            if (!metrics.scrollable()) return true;
-            const float notches = static_cast<float>(input.wheelDelta) / 120.0f;
-            const float stride = (metrics.rowHeight + metrics.rowGap) * 3.0f;
-            const float step = ot::ui::wheel::step(stride, metrics.viewport.height());
-            auto& scroll = state.scrolls[scrollIndex(ScrollSurface::Queue)];
-            scroll.physics.setInstant(state.reduceMotion || !ot::ui::motion::micro());
-            scroll.physics.setBounds(0.0f, metrics.maxOffset, nowMs);
-            scroll.physics.wheel(notches, step, nowMs);
-            scroll.offset = scroll.physics.position();
-            scroll.targetOffset = scroll.physics.target();
-            scroll.velocity = scroll.physics.velocity();
-            return true;
-        }
-        const Rect volume = playerBarVolumeRect(state);
-        if (volume.contains(input.x, input.y) && input.x >= volume.left + 30.0f) {
-            const float sliderLeft = volume.left + 30.0f;
-            const float sliderRight = volume.left + 108.0f;
-            state.keyboardFocusActive = false;
-            state.keyboardFocusIndex = -1;
-            state.volumeDragging = true;
-            state.volumePercent = std::clamp(static_cast<int>(std::lround(
-                ((input.x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
-            if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
-            state.requestAudioSettingsChange = true;
-            return true;
-        }
-        const ScrollSurface surface = scrollSurfaceForRoute(state, state.route);
-        if (surface == ScrollSurface::Count) return false;
-        const ScrollMetrics metrics = scrollMetrics(state, surface);
-        if (!metrics.scrollable() || !metrics.viewport.contains(input.x, input.y) || input.wheelDelta == 0)
-            return false;
-        const float notches = static_cast<float>(input.wheelDelta) / 120.0f;
-        const float stride = metrics.rowHeight > 0.0f ? (metrics.rowHeight + metrics.rowGap) * 3.0f : 144.0f;
-        const float step = ot::ui::wheel::step(stride, metrics.viewport.height());
-        auto& scroll = state.scrolls[scrollIndex(surface)];
-        scroll.physics.setInstant(state.reduceMotion || !ot::ui::motion::micro());
-        scroll.physics.setBounds(0.0f, metrics.maxOffset, nowMs);
-        scroll.physics.wheel(notches, step, nowMs);
-        scroll.offset = scroll.physics.position();
-        scroll.targetOffset = scroll.physics.target();
-        scroll.velocity = scroll.physics.velocity();
-        return true;
-    }
-
-    if (input.kind == ShellInputKind::PointerUp &&
-        (state.themeStudioHueDragging || state.themeStudioSvDragging)) {
-        const Rect content = shellContentRect(state);
-        HsvColor hsv = toHsv(state.theme.accent);
-        if (state.themeStudioHueDragging) {
-            const Rect hue = themeStudioHueRect(content);
-            hsv.h = std::clamp((input.y - hue.top) / hue.height(), 0.0f, 1.0f) * 360.0f;
-        } else {
-            const Rect sv = themeStudioSvRect(content);
-            hsv.s = std::clamp((input.x - sv.left) / sv.width(), 0.0f, 1.0f);
-            hsv.v = 1.0f - std::clamp((input.y - sv.top) / sv.height(), 0.0f, 1.0f);
-        }
-        applyAccentColor(state, hsv);
-        state.themeStudioHueDragging = false;
-        state.themeStudioSvDragging = false;
-        return true;
-    }
-
-    if (input.kind == ShellInputKind::PointerDown) {
-        if (state.route == Route::ThemeStudio) {
-            const Rect content = shellContentRect(state);
-            const Rect hue = themeStudioHueRect(content);
-            const Rect sv = themeStudioSvRect(content);
-            if (hue.contains(input.x, input.y)) {
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                state.themeStudioHueDragging = true;
-                HsvColor color = toHsv(state.theme.accent);
-                color.h = std::clamp((input.y - hue.top) / hue.height(), 0.0f, 1.0f) * 360.0f;
-                applyAccentColor(state, color);
-                return true;
-            }
-            if (sv.contains(input.x, input.y)) {
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                state.themeStudioSvDragging = true;
-                HsvColor color = toHsv(state.theme.accent);
-                color.s = std::clamp((input.x - sv.left) / sv.width(), 0.0f, 1.0f);
-                color.v = 1.0f - std::clamp((input.y - sv.top) / sv.height(), 0.0f, 1.0f);
-                applyAccentColor(state, color);
-                return true;
-            }
-        }
-        if (state.route == Route::Playlists && !state.selectedPlaylistId.empty() && state.playlistStoreReady) {
-            const Rect content = shellContentRect(state);
-            const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
-                                               [&](const auto& item) { return item.id == state.selectedPlaylistId; });
-            if (playlist != state.localPlaylists.end()) {
-                const VisibleRows range = visibleRows(state, ScrollSurface::PlaylistTracks);
-                const float offset = state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)].offset;
-                for (int rowIndex = range.first; rowIndex < range.first + range.count; ++rowIndex) {
-                    const Rect row = playlistTrackRowRect(content, rowIndex, offset);
-                    if (!row.contains(input.x, input.y) || input.x >= row.right - 18.0f ||
-                        playlistTrackUpRect(row).contains(input.x, input.y) ||
-                        playlistTrackDownRect(row).contains(input.x, input.y) ||
-                        playlistTrackRemoveRect(row).contains(input.x, input.y))
-                        continue;
-                    state.playlistNameFocused = false;
-                    state.playlistDescriptionFocused = false;
-                    state.keyboardFocusActive = false;
-                    state.keyboardFocusIndex = -1;
-                    state.playlistTrackPressActive = true;
-                    state.playlistTrackDragging = false;
-                    state.playlistDragSource = static_cast<std::size_t>(rowIndex);
-                    state.selectedPlaylistTrack = state.playlistDragSource;
-                    state.playlistDragStartX = state.playlistDragX = input.x;
-                    state.playlistDragStartY = state.playlistDragY = input.y;
-                    return true;
-                }
-            }
-        }
-        if (state.queueDrawerOpen && queueDrawerPanelRect(state).contains(input.x, input.y)) {
-            const ScrollMetrics qm = scrollMetrics(state, ScrollSurface::Queue);
-            if (qm.scrollable() && qm.hitBounds.contains(input.x, input.y)) {
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                if (input.y >= qm.thumb.top && input.y < qm.thumb.bottom) {
-                    state.scrollThumbDragging = true;
-                    state.scrollDragSurface = ScrollSurface::Queue;
-                    state.scrollDragGrabOffset = input.y - qm.thumb.top;
-                    auto& scroll = state.scrolls[scrollIndex(ScrollSurface::Queue)];
-                    scroll.targetOffset = scroll.offset;
-                    scroll.velocity = 0.0f;
-                } else {
-                    auto& scroll = state.scrolls[scrollIndex(ScrollSurface::Queue)];
-                    const float direction = input.y < qm.thumb.top ? -1.0f : 1.0f;
-                    setScrollTarget(state, ScrollSurface::Queue, scroll.targetOffset + direction * qm.viewport.height());
-                }
-                return true;
-            }
-            return true;
-        }
-        const Rect volume = playerBarVolumeRect(state);
-        if (volume.contains(input.x, input.y) && input.x >= volume.left + 30.0f) {
-            const float sliderLeft = volume.left + 30.0f;
-            const float sliderRight = volume.left + 108.0f;
-            state.keyboardFocusActive = false;
-            state.keyboardFocusIndex = -1;
-            state.volumeDragging = true;
-            state.volumePercent = std::clamp(static_cast<int>(std::lround(
-                ((input.x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
-            if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
-            state.requestAudioSettingsChange = true;
-            return true;
-        }
-        const ScrollSurface surface = scrollSurfaceForRoute(state, state.route);
-        if (surface == ScrollSurface::Count) return false;
-        const ScrollMetrics metrics = scrollMetrics(state, surface);
-        if (!metrics.scrollable() || !metrics.hitBounds.contains(input.x, input.y)) return false;
-        state.keyboardFocusActive = false;
-        state.keyboardFocusIndex = -1;
-        if (input.y >= metrics.thumb.top && input.y < metrics.thumb.bottom) {
-            state.scrollThumbDragging = true;
-            state.scrollDragSurface = surface;
-            state.scrollDragGrabOffset = input.y - metrics.thumb.top;
-            auto& scroll = state.scrolls[scrollIndex(surface)];
-            scroll.targetOffset = scroll.offset;
-            scroll.velocity = 0.0f;
-        } else {
-            auto& scroll = state.scrolls[scrollIndex(surface)];
-            const float direction = input.y < metrics.thumb.top ? -1.0f : 1.0f;
-            setScrollTarget(state, surface, scroll.targetOffset + direction * metrics.viewport.height());
-        }
-        return true;
-    }
-
-    if (input.kind == ShellInputKind::PointerUp && state.volumeDragging) {
-        const Rect volume = playerBarVolumeRect(state);
-        const float sliderLeft = volume.left + 30.0f;
-        const float sliderRight = volume.left + 108.0f;
-        state.volumeDragging = false;
-        state.volumePercent = std::clamp(static_cast<int>(std::lround(
-            ((input.x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
-        if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
-        state.requestAudioSettingsChange = true;
-        return true;
-    }
-
-    if (input.kind == ShellInputKind::PointerUp && state.scrollThumbDragging) {
-        state.scrollThumbDragging = false;
-        return true;
-    }
-
-    if (input.kind == ShellInputKind::PointerUp && state.playlistTrackPressActive) {
-        const bool dragged = state.playlistTrackDragging;
-        const std::size_t source = state.playlistDragSource;
-        state.playlistTrackPressActive = false;
-        state.playlistTrackDragging = false;
-        if (dragged) {
-            const Rect content = shellContentRect(state);
-            const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::PlaylistTracks);
-            const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
-                                               [&](const auto& item) { return item.id == state.selectedPlaylistId; });
-            if (state.playlistStoreReady && playlist != state.localPlaylists.end() && !playlist->tracks.empty() &&
-                source < playlist->tracks.size() && metrics.viewport.contains(input.x, input.y)) {
-                const float offset = state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)].offset;
-                const float firstRowTop = content.top + 270.0f - offset;
-                const int target = static_cast<int>(std::lround((input.y - firstRowTop - 27.0f) / 62.0f));
-                const std::size_t destination = static_cast<std::size_t>(std::clamp(
-                    target, 0, static_cast<int>(playlist->tracks.size()) - 1));
-                if (destination != source) {
-                    state.playlistReorderSource = source;
-                    state.playlistReorderTarget = destination;
-                    state.requestReorderPlaylistTrack = true;
-                }
-            }
-            return true;
-        }
-    }
-
-    state.keyboardFocusActive = false;
-    state.keyboardFocusIndex = -1;
-    state.playlistNameFocused = false;
-    state.playlistDescriptionFocused = false;
-    const Rect content{kContentLeft, kTitleBarHeight + 8.0f,
-                       static_cast<float>(state.windowWidth) - kContentRightInset,
-                       static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
-    const bool nowPlayingSeekHit = state.route == Route::NowPlaying && state.playbackActive &&
-                                   state.playbackDurationMs > 0 &&
-                                   nowPlayingSeekRect(content).contains(input.x, input.y);
-    const bool playerSeekHit = state.playbackActive && state.playbackDurationMs > 0 &&
-                               playerBarSeekRect(state).contains(input.x, input.y);
-    if (!nowPlayingSeekHit && !playerSeekHit) {
-        state.seekFocused = false;
-        state.seekFocusedInPlayerBar = false;
-    }
-
-    if (state.queueDrawerOpen && queueDrawerPanelRect(state).contains(input.x, input.y)) {
-        const Rect panel = queueDrawerPanelRect(state);
-        if (queueDrawerCloseRect(panel).contains(input.x, input.y)) {
-            state.queueDrawerOpen = false;
-            return true;
-        }
-        const std::size_t tabCount = (std::min<std::size_t>)(3, state.queueNames.size());
-        for (std::size_t q = 0; q < tabCount; ++q) {
-            if (!queueDrawerTabRect(panel, q).contains(input.x, input.y)) continue;
-            state.requestSwitchQueueIndex = static_cast<int>(q);
-            state.scrolls[scrollIndex(ScrollSurface::Queue)] = {};
-            return true;
-        }
-        if (queueDrawerAddButtonRect(panel).contains(input.x, input.y)) {
-            state.requestCreateQueue = true;
-            return true;
-        }
-        if (queueDrawerSmartOrderRect(panel).contains(input.x, input.y)) {
-            state.requestSmartOrderQueue = true;
-            return true;
-        }
-        if (queueDrawerClearRect(panel).contains(input.x, input.y)) {
-            state.requestClearQueue = true;
-            return true;
-        }
-        const VisibleRows range = visibleRows(state, ScrollSurface::Queue);
-        const float offset = state.scrolls[scrollIndex(ScrollSurface::Queue)].offset;
-        for (int i = range.first; i < range.first + range.count; ++i) {
-            const Rect row = queueDrawerRowRect(panel, i, offset);
-            if (!row.contains(input.x, input.y)) continue;
-            if (queueDrawerRowUpRect(row).contains(input.x, input.y)) {
-                if (i > 0) {
-                    state.requestMoveQueueFrom = i;
-                    state.requestMoveQueueTo = i - 1;
-                }
-                return true;
-            }
-            if (queueDrawerRowDownRect(row).contains(input.x, input.y)) {
-                if (i + 1 < static_cast<int>(state.queueRows.size())) {
-                    state.requestMoveQueueFrom = i;
-                    state.requestMoveQueueTo = i + 1;
-                }
-                return true;
-            }
-            if (queueDrawerRowRemoveRect(row).contains(input.x, input.y)) {
-                state.requestRemoveQueueIndex = i;
-                return true;
-            }
-            state.requestPlayQueueIndex = i;
-            return true;
-        }
-        return true;
-    }
-
-    const float windowWidth = static_cast<float>(state.windowWidth);
-    if (input.y < kTitleBarHeight) {
-        const Rect historyPrevious{142.0f, 7.0f, 168.0f, 33.0f};
-        const Rect historyNext{170.0f, 7.0f, 196.0f, 33.0f};
-        if (historyPrevious.contains(input.x, input.y)) {
-            if (!state.routeBackStack.empty()) {
-                state.routeForwardStack.push_back(state.route);
-                state.route = state.routeBackStack.back();
-                state.routeBackStack.pop_back();
-                state.routeNavigatingFromHistory = true;
-                markRouteBackNavigation(state);
-            }
-            return true;
-        }
-        if (historyNext.contains(input.x, input.y)) {
-            if (!state.routeForwardStack.empty()) {
-                state.routeBackStack.push_back(state.route);
-                state.route = state.routeForwardStack.back();
-                state.routeForwardStack.pop_back();
-                state.routeNavigatingFromHistory = true;
-            }
-            return true;
-        }
-        const Rect catalog{204.0f, 5.0f, 434.0f, 35.0f};
-        if (catalog.contains(input.x, input.y)) {
-            state.route = Route::Search;
-            state.searchFocused = true;
-            return true;
-        }
-        if (Rect{windowWidth - 120.0f, 4.0f, windowWidth - 80.0f, 36.0f}.contains(input.x, input.y)) {
-            state.requestWindowAction = WindowAction::Minimize;
-            return true;
-        }
-        if (Rect{windowWidth - 80.0f, 4.0f, windowWidth - 40.0f, 36.0f}.contains(input.x, input.y)) {
-            state.requestWindowAction = WindowAction::MaximizeRestore;
-            return true;
-        }
-        if (Rect{windowWidth - 40.0f, 4.0f, windowWidth, 36.0f}.contains(input.x, input.y)) {
-            state.requestWindowAction = WindowAction::Close;
-            return true;
-        }
-    }
-
-    const auto activateRoute = [&](Route route) {
-        state.route = route;
-        if (route == Route::StationMix) state.stationMixBackRoute = Route::Radio;
-        if (state.route == Route::Profile && state.profileName.empty() && !state.profileLoading)
-            state.requestLoadProfile = true;
-        state.searchFocused = state.route == Route::Search;
-        state.libraryFilterFocused = false;
-        state.localFilesFilterFocused = false;
-        state.youtubeUrlFocused = false;
-        state.lyricsTextFocused = false;
-        state.autoEqSearchFocused = false;
-        state.podcastQueryFocused = false;
-        state.jamInviteFocused = false;
-        state.blendInviteFocused = false;
-        clearProxyInputFocus(state, true);
-    };
-    for (std::size_t i = 0; i < kPrimaryNav.size(); ++i) {
-        if (!primaryNavRow(i).contains(input.x, input.y)) continue;
-        activateRoute(kPrimaryNav[i].route);
-        return true;
-    }
-    if (moreToggleRow().contains(input.x, input.y)) {
-        state.moreNavExpanded = !state.moreNavExpanded;
-        return true;
-    }
-    const float playerTop = static_cast<float>(state.windowHeight) - kPlayerHeight;
-    if (state.moreNavExpanded || moreNavActive(navigationContextRoute(state))) {
-        for (std::size_t i = 0; i < kMoreNav.size(); ++i) {
-            if (!moreNavRow(i, playerTop).contains(input.x, input.y)) continue;
-            activateRoute(kMoreNav[i].route);
-            return true;
-        }
-    }
-    if (sidebarSettingsRow(playerTop).contains(input.x, input.y)) {
-        activateRoute(Route::Settings);
-        return true;
-    }
-    const bool showMore = state.moreNavExpanded || moreNavActive(navigationContextRoute(state));
-    const float playlistTop = (showMore ? moreNavRow(kMoreNav.size() - 1, playerTop).bottom : moreToggleRow().bottom) + 12.0f;
-    if (playlistTop + 40.0f <= sidebarSettingsRow(playerTop).top) {
-        const Rect playlistHeader = sidebarPlaylistHeader(playlistTop);
-        const Rect playlistAdd{playlistHeader.right - 26.0f, playlistHeader.top + 2.0f,
-                               playlistHeader.right, playlistHeader.bottom - 2.0f};
-        if (playlistAdd.contains(input.x, input.y)) {
-            if (!state.playlistStoreReady) {
-                state.playlistStatus = L"Playlist storage is read-only.";
-            } else {
-                state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
-                state.playlistDescriptionInput.clear();
-                state.requestCreatePlaylist = true;
-                state.route = Route::Playlists;
-            }
-            return true;
-        }
-        const Rect sidebarList{12.0f, playlistHeader.bottom, kSidebarWidth - 12.0f, sidebarSettingsRow(playerTop).top - 10.0f};
-        if (sidebarLikedRow(sidebarList.top).contains(input.x, input.y)) {
-            activateRoute(Route::LikedSongs);
-            return true;
-        }
-        for (std::size_t i = 0; i < state.localPlaylists.size(); ++i) {
-            if (!sidebarPlaylistRow(sidebarList.top, i).contains(input.x, input.y)) continue;
-            state.selectedPlaylistId = state.localPlaylists[i].id;
-            state.playlistNameInput = state.localPlaylists[i].name;
-            state.playlistDescriptionInput = state.localPlaylists[i].description;
-            state.selectedPlaylistTrack = 0;
-            state.playlistStatus.clear();
-            state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)] = {};
-            activateRoute(Route::Playlists);
-            return true;
-        }
-    }
-
-    if (input.y >= playerTop) {
-        if (playerBarTrackRect(state).contains(input.x, input.y)) {
-            state.route = Route::NowPlaying;
-            return true;
-        }
-        if (playerBarShuffleRect(state).contains(input.x, input.y)) {
-            state.requestShuffleToggle = true;
-            return true;
-        }
-        if (playerBarPreviousRect(state).contains(input.x, input.y)) {
-            state.requestPreviousTrack = true;
-            return true;
-        }
-        if (playerBarNextRect(state).contains(input.x, input.y)) {
-            state.requestNextTrack = true;
-            return true;
-        }
-        if (playerBarRepeatRect(state).contains(input.x, input.y)) {
-            state.requestRepeatCycle = true;
-            return true;
-        }
-        if (playerBarSocialRect(state).contains(input.x, input.y)) {
-            state.route = Route::Social;
-            return true;
-        }
-        if (playerBarVideoVisible(state) && playerBarVideoRect(state).contains(input.x, input.y)) {
-            state.requestToggleVideoMode = true;
-            return true;
-        }
-        if (playerBarLyricsRect(state).contains(input.x, input.y)) {
-            state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
-            state.lyricsFullscreenScrollOffset = 0;
-            state.requestToggleLyricsFullscreen = true;
-            return true;
-        }
-        if (playerBarVisualizerRect(state).contains(input.x, input.y)) {
-            state.route = Route::NowPlaying;
-            return true;
-        }
-        if (playerBarExpandRect(state).contains(input.x, input.y)) {
-            if (state.route == Route::NowPlaying) {
-                if (!state.routeBackStack.empty()) {
-                    state.routeForwardStack.push_back(state.route);
-                    state.route = state.routeBackStack.back();
-                    state.routeBackStack.pop_back();
-                    state.routeNavigatingFromHistory = true;
-                    markRouteBackNavigation(state);
-                } else {
-                    markRouteBackNavigation(state);
-                    state.route = Route::Home;
-                }
-            } else {
-                state.route = Route::NowPlaying;
-            }
-            return true;
-        }
-        if (playerBarMiniPlayerRect(state).contains(input.x, input.y)) {
-            state.requestMiniPlayer = true;
-            return true;
-        }
-        if (playerBarVolumeRect(state).contains(input.x, input.y)) {
-            const Rect volume = playerBarVolumeRect(state);
-            const float sliderLeft = volume.left + 30.0f;
-            const float sliderRight = volume.left + 108.0f;
-            if (input.x < sliderLeft) {
-                if (state.volumePercent > 0) {
-                    state.volumeBeforeMute = state.volumePercent;
-                    state.volumePercent = 0;
-                } else {
-                    state.volumePercent = (std::max)(1, state.volumeBeforeMute);
-                }
-            } else {
-                state.volumePercent = std::clamp(static_cast<int>(std::lround(
-                    ((input.x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
-                if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
-            }
-            state.requestAudioSettingsChange = true;
-            return true;
-        }
-        if (playerBarCastRect(state).contains(input.x, input.y)) {
-            state.castPickerOpen = true;
-            state.requestCastDiscover = true;
-            return true;
-        }
-        if (playerBarQueueRect(state).contains(input.x, input.y)) {
-            state.queueDrawerOpen = !state.queueDrawerOpen;
-            return true;
-        }
-        if (playerBarLikeRect(state).contains(input.x, input.y) && state.playbackActive) {
-            state.requestToggleLike = true;
-            state.requestLikeFromPlayerBar = true;
-            return true;
-        }
-        if (playerBarToggleRect(state).contains(input.x, input.y)) {
-            if (state.playbackActive || state.playbackConnecting || !state.queueRows.empty() ||
-                !state.libraryHistory.empty() || !state.likedTracks.empty()) {
-                state.requestTogglePlayback = true;
-                return true;
-            }
-            for (const auto& shelf : state.homeShelves) {
-                for (const auto& card : shelf.items) {
-                    if (card.isLocal() || card.kind == "song" || card.kind == "video") {
-                        state.requestTogglePlayback = true;
-                        return true;
-                    }
-                }
-            }
-        }
-        const Rect playerSeek = playerBarSeekRect(state);
-        if (playerSeek.contains(input.x, input.y) && state.playbackDurationMs > 0) {
-            const float ratio = std::clamp((input.x - playerSeek.left) / playerSeek.width(), 0.0f, 1.0f);
-            state.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
-            state.seekFocused = true;
-            state.seekFocusedInPlayerBar = true;
-            return true;
-        }
-        if (state.searchFocused) {
-            state.searchFocused = false;
-            return true;
-        }
-        return false;
-    }
-
-    if (state.route == Route::SyncStudio) {
-        state.lyricsTextFocused = false;
-        for (std::size_t step = 0; step < 3; ++step) {
-            if (!lyricsStepRect(content, step).contains(input.x, input.y)) continue;
-            const std::size_t previous = static_cast<std::size_t>(state.lyricsEditor.step());
-            setLyricsStep(state, step);
-            if (step != previous) {
-                state.lyricsHasFirstAnchor = false;
-                state.lyricsHasSecondAnchor = false;
-            }
-            return true;
-        }
-        if (lyricsTextRect(content).contains(input.x, input.y)) {
-            state.lyricsTextFocused = true;
-            return true;
-        }
-        if (lyricsApplyRect(content).contains(input.x, input.y)) {
-            if (!applyLyricsText(state)) state.lyricsStatus = L"Enter a lyric line before applying it.";
-            return true;
-        }
-        if (lyricsAddRect(content).contains(input.x, input.y)) {
-            if (!appendLyricsText(state)) state.lyricsStatus = L"Enter a lyric line before adding it.";
-            return true;
-        }
-        if (lyricsActionRect(content).contains(input.x, input.y)) {
-            if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Timestamp) {
-                if (!state.playbackActive || state.lyricsSelectedLine >= state.lyricsEditor.lines().size()) {
-                    state.lyricsStatus = L"Select a lyric line and start playback before stamping.";
-                    return true;
-                }
-                const auto previous = state.lyricsEditor.lines()[state.lyricsSelectedLine].timestampMs;
-                if (!state.lyricsEditor.setTimestamp(state.lyricsSelectedLine, state.playbackPositionMs)) {
-                    state.lyricsStatus = L"This timestamp would cross an adjacent lyric anchor.";
-                    return true;
-                }
-                if (previous != state.playbackPositionMs) {
-                    state.lyricsDirty = true;
-                    state.lyricsStatus = L"Timestamp set from the playback position.";
-                }
-                if (!input.shiftPressed && state.lyricsSelectedLine + 1 < state.lyricsEditor.lines().size()) {
-                    ++state.lyricsSelectedLine;
-                    state.lyricsTextEntry = state.lyricsEditor.lines()[state.lyricsSelectedLine].text;
-                }
-            } else if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate) {
-                if (!state.lyricsHasFirstAnchor || !state.lyricsHasSecondAnchor) {
-                    state.lyricsStatus = L"Shift-click two timed lyric rows to set interpolation anchors.";
-                    return true;
-                }
-                const auto before = state.lyricsEditor.lines();
-                if (!state.lyricsEditor.interpolateBetween(state.lyricsFirstAnchor, state.lyricsSecondAnchor)) {
-                    state.lyricsStatus = L"Interpolation needs two ordered, timed anchors.";
-                    return true;
-                }
-                const auto& after = state.lyricsEditor.lines();
-                bool changed = before.size() != after.size();
-                for (std::size_t index = 0; !changed && index < before.size(); ++index)
-                    changed = before[index].timestampMs != after[index].timestampMs;
-                if (changed) {
-                    state.lyricsDirty = true;
-                    state.lyricsStatus = L"Missing timestamps interpolated between the anchors.";
-                }
-            }
-            return true;
-        }
-        if (lyricsUndoRect(content).contains(input.x, input.y)) {
-            if (state.lyricsEditor.undo()) {
-                state.lyricsDirty = true;
-                state.lyricsStatus = L"Undid the last lyric edit. Save to update the local sidecar.";
-                if (!state.lyricsEditor.lines().empty()) {
-                    state.lyricsSelectedLine = std::min(state.lyricsSelectedLine,
-                                                        state.lyricsEditor.lines().size() - 1);
-                    state.lyricsTextEntry = state.lyricsEditor.lines()[state.lyricsSelectedLine].text;
-                }
-            }
-            return true;
-        }
-        if (lyricsAlignClipboardRect(content).contains(input.x, input.y)) {
-            state.requestSyncAlignClipboard = true;
-            return true;
-        }
-        if (lyricsFetchOnlineRect(content).contains(input.x, input.y)) {
-            state.requestSyncImportOnline = true;
-            return true;
-        }
-        if (lyricsSaveRect(content).contains(input.x, input.y)) {
-            if (state.currentTrackPath.empty()) {
-                state.lyricsStatus = L"Play a local track before saving a lyric sidecar.";
-                return true;
-            }
-            state.requestLyricsSave = true;
-            return true;
-        }
-        const std::size_t first = lyricsFirstVisibleIndex(state);
-        const std::size_t end = std::min(first + kLyricsVisibleLines, state.lyricsEditor.lines().size());
-        for (std::size_t line = first; line < end; ++line) {
-            if (!lyricsLineRect(content, line - first).contains(input.x, input.y)) continue;
-            selectLyricsLine(state, line, input.shiftPressed);
-            if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Preview && state.playbackActive &&
-                state.playbackDurationMs > 0) {
-                if (const auto ts = state.lyricsEditor.lines()[line].timestampMs; ts.has_value()) {
-                    state.requestSeekMs = std::clamp<int64_t>(
-                        *ts + static_cast<int64_t>(state.lyricsOffsetMs), 0, state.playbackDurationMs);
-                }
-            }
-            return true;
-        }
-        return false;
-    }
-
-    const Rect searchBox = searchBoxRect(content);
-    if (state.route == Route::Search && searchBox.contains(input.x, input.y)) {
-        state.searchFocused = true;
-        return true;
-    }
-    if (state.route == Route::Search) {
-        for (std::size_t p = 0; p < kSearchFilterModes.size(); ++p) {
-            if (!searchFilterPillRect(content, p).contains(input.x, input.y)) continue;
-            state.searchFocused = false;
-            if (state.searchFilter != kSearchFilterModes[p].first) {
-                state.searchFilter = kSearchFilterModes[p].first;
-                state.searchResults.clear();
-                state.searchError.clear();
-                state.searchInProgress = false;
-                state.searchLoadingMore = false;
-                state.searchContinuation.clear();
-                state.searchHasMore = false;
-                state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
-                if (!state.query.empty()) state.requestSearchRefresh = true;
-            }
-            return true;
-        }
-        const ScrollMetrics searchMetrics = scrollMetrics(state, ScrollSurface::Search);
-        const float searchScrollOffset = state.scrolls[scrollIndex(ScrollSurface::Search)].offset;
-        if (state.searchMoodPageActive) {
-            if (searchMoodBackRect(content).contains(input.x, input.y)) {
-                state.searchFocused = false;
-                state.searchMoodPageActive = false;
-                state.searchMoodLoading = false;
-                state.searchMoodShelves.clear();
-                state.searchMoodError.clear();
-                state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
-                return true;
-            }
-            if (!state.searchMoodError.empty() && searchMoodRetryRect(content, state).contains(input.x, input.y)) {
-                state.searchFocused = false;
-                state.requestSearchMoodParams = state.searchMoodParams;
-                state.requestSearchMoodTitle = state.searchMoodTitle;
-                state.requestOpenSearchMood = true;
-                return true;
-            }
-            if (searchMetrics.viewport.contains(input.x, input.y) && !state.searchMoodLoading) {
-                for (std::size_t si = 0; si < state.searchMoodShelves.size(); ++si) {
-                    const auto& shelf = state.searchMoodShelves[si];
-                    const std::size_t count = homeVisibleCardCount(content, shelf.items.size());
-                    for (std::size_t ci = 0; ci < count; ++ci) {
-                        if (!searchMoodShelfCardRect(content, si, ci, searchScrollOffset).contains(input.x, input.y))
-                            continue;
-                        const auto& cardItem = shelf.items[ci];
-                        state.searchFocused = false;
-                        if (cardItem.isLocal()) {
-                            state.requestPlaybackPath = cardItem.localPath;
-                            state.requestPlaybackTitle = cardItem.title;
-                            state.requestPlaybackArtist = cardItem.subtitle;
-                            state.requestPlaybackDurationMs = cardItem.durationMs;
-                        } else if (cardItem.kind == "song" || cardItem.kind == "video") {
-                            const std::string vid = !cardItem.id.empty() ? cardItem.id : cardItem.browseId;
-                            state.requestPlayTrack = {};
-                            state.requestPlayTrack.active = true;
-                            state.requestPlayTrack.videoId = vid;
-                            state.requestPlayTrack.trackId = !vid.empty() ? ("yt:" + vid) : std::string();
-                            state.requestPlayTrack.title = cardItem.title;
-                            state.requestPlayTrack.artist = cardItem.subtitle;
-                            state.requestPlayTrack.coverSource = cardItem.coverSource;
-                            state.requestPlayTrack.durationMs = cardItem.durationMs;
-                        } else if (cardItem.kind == "artist") {
-                            state.requestOpenArtistId = !cardItem.browseId.empty() ? cardItem.browseId : cardItem.id;
-                            state.artistBackRoute = Route::Search;
-                            state.artistLoading = true;
-                            state.artistStatus = L"Loading artist details…";
-                            state.route = Route::Artist;
-                        } else {
-                            state.requestOpenShelfCardId = cardItem.id;
-                            state.requestOpenShelfCardBrowseId = cardItem.browseId;
-                            state.requestOpenShelfCardKind = cardItem.kind;
-                        }
-                        return true;
-                    }
-                }
-            }
-        } else if (state.query.empty() && searchMetrics.viewport.contains(input.x, input.y)) {
-            if (!state.recentSearches.empty()) {
-                const Rect clear = searchRecentClearRect(content);
-                const Rect shiftedClear{clear.left, clear.top - searchScrollOffset, clear.right, clear.bottom - searchScrollOffset};
-                if (shiftedClear.contains(input.x, input.y)) {
-                    state.searchFocused = false;
-                    state.recentSearches.clear();
-                    state.requestSaveRecentSearches = true;
-                    state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
-                    return true;
-                }
-                const auto chips = searchRecentChipRects(content, state, searchScrollOffset);
-                const std::size_t count = (std::min)(chips.size(), state.recentSearches.size());
-                for (std::size_t i = 0; i < count; ++i) {
-                    if (searchRecentRemoveRect(chips[i]).contains(input.x, input.y)) {
-                        state.searchFocused = false;
-                        state.recentSearches.erase(state.recentSearches.begin() + static_cast<std::ptrdiff_t>(i));
-                        state.requestSaveRecentSearches = true;
-                        state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
-                        return true;
-                    }
-                    if (!searchRecentBodyRect(chips[i]).contains(input.x, input.y)) continue;
-                    state.query = state.recentSearches[i].title;
-                    state.searchMoodPageActive = false;
-                    state.searchMoodShelves.clear();
-                    state.searchMoodError.clear();
-                    state.searchFilter = SearchFilterMode::YouTubeSongs;
-                    state.searchResults.clear();
-                    state.searchError.clear();
-                    state.searchContinuation.clear();
-                    state.searchHasMore = false;
-                    state.searchFocused = true;
-                    state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
-                    state.requestSearchRefresh = true;
-                    return true;
-                }
-            }
-            if (!state.searchMoodsError.empty()) {
-                const Rect retry = searchMoodRetryRect(content, state);
-                const Rect shiftedRetry{retry.left, retry.top - searchScrollOffset, retry.right, retry.bottom - searchScrollOffset};
-                if (shiftedRetry.contains(input.x, input.y)) {
-                    state.searchFocused = false;
-                    state.searchMoodsLoaded = false;
-                    state.requestLoadSearchMoods = true;
-                    return true;
-                }
-            } else if (!state.searchMoodsLoading) {
-                for (std::size_t i = 0; i < state.searchMoods.size(); ++i) {
-                    if (!searchMoodTileRect(content, state, i, searchScrollOffset).contains(input.x, input.y)) continue;
-                    state.searchFocused = false;
-                    state.searchMoodPageActive = true;
-                    state.searchMoodTitle = state.searchMoods[i].title;
-                    state.searchMoodParams = state.searchMoods[i].params;
-                    state.requestSearchMoodTitle = state.searchMoodTitle;
-                    state.requestSearchMoodParams = state.searchMoodParams;
-                    state.searchMoodLoading = true;
-                    state.searchMoodShelves.clear();
-                    state.searchMoodError.clear();
-                    state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
-                    state.requestOpenSearchMood = true;
-                    return true;
-                }
-            }
-        }
-        if (state.searchMoodPageActive || state.query.empty()) {
-            if (searchMetrics.viewport.contains(input.x, input.y)) {
-                state.searchFocused = false;
-                return true;
-            }
-        } else if (!state.searchInProgress && !state.searchError.empty() &&
-                   searchErrorRetryRect(content).contains(input.x, input.y)) {
-            state.searchFocused = false;
-            state.searchError.clear();
-            state.searchResults.clear();
-            state.searchHasMore = false;
-            state.requestSearchRefresh = true;
-            return true;
-        } else {
-        const auto vis = visibleSearchIndices(state);
-        const int visible = visibleSearchResultCount(content, state);
-        const int first = firstVisibleSearchResult(state);
-        const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::Search)].offset;
-        for (int i = 0; i < visible; ++i) {
-            const int rowIndex = first + i;
-            const Rect row = searchResultRowRect(content, rowIndex, scrollOffset);
-            if (rowIndex == static_cast<int>(vis.size()) && state.searchHasMore) {
-                if (row.contains(input.x, input.y)) {
-                    if (!state.searchLoadingMore) state.requestSearchMore = true;
-                    return true;
-                }
-                continue;
-            }
-            if (rowIndex < 0 || rowIndex >= static_cast<int>(vis.size())) continue;
-            const std::size_t originalIndex = vis[static_cast<std::size_t>(rowIndex)];
-            const auto& item = state.searchResults[originalIndex];
-            if (!row.contains(input.x, input.y)) continue;
-            const bool queueAction = searchResultQueueRect(row).contains(input.x, input.y);
-            if (!queueAction && item.kind == "album") {
-                openAlbumRoute(state, item.browseId, Route::Search, searchResultArtRect(row), item.coverSource);
-                return true;
-            }
-            if (!queueAction && item.kind == "artist") {
-                state.requestOpenArtistId = item.artistId.empty() ? item.browseId : item.artistId;
-                state.artistBackRoute = Route::Search;
-                state.artistLoading = true;
-                state.artistStatus = L"Loading artist details…";
-                state.route = Route::Artist;
-                return true;
-            }
-            if (!queueAction && item.kind == "user") {
-                state.profileId = item.browseId;
-                state.profileName.clear();
-                state.profileUsername.clear();
-                state.profileImage.clear();
-                state.profilePlaylists.clear();
-                state.profileLoading = true;
-                state.profileStatus = L"Loading Spotify profile…";
-                state.requestLoadProfile = true;
-                state.route = Route::Profile;
-                return true;
-            }
-            if (!queueAction && item.kind == "playlist") {
-                state.requestOpenSearchBrowseId = item.browseId;
-                state.requestOpenSearchBrowseKind = item.kind;
-                state.searchFocused = false;
-                return true;
-            }
-            if (!queueAction) {
-                if (!item.videoId.empty()) {
-                    state.searchFocused = false;
-                    state.requestPlayTrack = {};
-                    state.requestPlayTrack.active = true;
-                    state.requestPlayTrack.videoId = item.videoId;
-                    state.requestPlayTrack.trackId = "yt:" + item.videoId;
-                    state.requestPlayTrack.title = item.title;
-                    state.requestPlayTrack.artist = item.artist;
-                    state.requestPlayTrack.album = item.album;
-                    state.requestPlayTrack.coverSource = item.coverSource;
-                    state.requestPlayTrack.durationMs = item.durationMs;
-                    return true;
-                }
-                continue;
-            }
-            if (item.kind == "album" || item.kind == "playlist") {
-                state.requestOpenSearchBrowseId = item.browseId;
-                state.requestOpenSearchBrowseKind = item.kind;
-            } else if (item.kind == "artist") {
-                state.requestOpenArtistId = item.artistId.empty() ? item.browseId : item.artistId;
-                state.artistBackRoute = Route::Search;
-                state.artistLoading = true;
-                state.artistStatus = L"Loading artist details…";
-                state.route = Route::Artist;
-            } else if (item.kind == "user") {
-                state.profileId = item.browseId;
-                state.profileName.clear();
-                state.profileUsername.clear();
-                state.profileImage.clear();
-                state.profilePlaylists.clear();
-                state.profileLoading = true;
-                state.profileStatus = L"Loading Spotify profile…";
-                state.requestLoadProfile = true;
-                state.route = Route::Profile;
-            } else if (item.kind == "musicbrainz" || item.kind == "lyrics") {
-                state.query = item.kind == "lyrics" && !item.artist.empty()
-                                  ? (item.title + L" " + item.artist)
-                                  : item.title;
-                state.searchFilter = SearchFilterMode::YouTubeAll;
-                state.searchContinuation.clear();
-                state.searchHasMore = false;
-                state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
-                state.requestSearchRefresh = true;
-            } else {
-                queueSearchResult(state, originalIndex);
-            }
-            return true;
-        }
-        }
-    }
-    if (state.route == Route::Home) {
-        const float homeScroll = state.scrolls[scrollIndex(ScrollSurface::Home)].offset;
-        if (homeHeroActionRect(content, homeScroll).contains(input.x, input.y)) {
-            auto playHeroRow = [&](const std::string& id, std::wstring_view title, std::wstring_view artist,
-                                   std::wstring_view album, std::wstring_view localPath, std::wstring_view cover,
-                                   int64_t durationMs) {
-                if (!localPath.empty()) {
-                    state.requestPlaybackPath = std::wstring(localPath);
-                    state.requestPlaybackTitle = std::wstring(title);
-                    state.requestPlaybackArtist = std::wstring(artist);
-                    state.requestPlaybackDurationMs = durationMs;
-                } else {
-                    state.requestPlayTrack = {};
-                    state.requestPlayTrack.active = true;
-                    state.requestPlayTrack.trackId = id;
-                    if (id.rfind("yt:", 0) == 0) state.requestPlayTrack.videoId = id.substr(3);
-                    state.requestPlayTrack.title = std::wstring(title);
-                    state.requestPlayTrack.artist = std::wstring(artist);
-                    state.requestPlayTrack.album = std::wstring(album);
-                    state.requestPlayTrack.coverSource = std::wstring(cover);
-                    state.requestPlayTrack.durationMs = durationMs;
-                }
-            };
-            if (state.playbackActive) {
-                state.requestTogglePlayback = true;
-            } else if (!state.libraryHistory.empty()) {
-                const auto& item = state.libraryHistory.front();
-                playHeroRow(item.id, item.track, item.artist, item.album, item.localPath, item.coverSource,
-                            item.durationMs);
-            } else if (!state.likedTracks.empty()) {
-                const auto& item = state.likedTracks.front();
-                playHeroRow(item.id, item.title, item.artist, item.album, item.localPath, item.coverSource,
-                            item.durationMs);
-            } else if (!state.queueRows.empty()) {
-                state.requestTogglePlayback = true;
-            } else {
-                bool foundPlayable = false;
-                for (const auto& shelf : state.homeShelves) {
-                    for (const auto& card : shelf.items) {
-                        if (card.isLocal() || card.kind == "song" || card.kind == "video") {
-                            state.requestTogglePlayback = true;
-                            foundPlayable = true;
-                            break;
-                        }
-                    }
-                    if (foundPlayable) break;
-                }
-                if (!foundPlayable) {
-                    state.route = Route::Search;
-                    state.searchFocused = true;
-                }
-            }
-            return true;
-        }
-        const auto shortcuts = homeShortcuts(state);
-        for (std::size_t i = 0; i < shortcuts.size(); ++i) {
-            if (!homeShortcutRect(content, i, homeScroll).contains(input.x, input.y)) continue;
-            const auto& shortcut = shortcuts[i];
-            state.route = shortcut.route;
-            if (!shortcut.playlistId.empty()) {
-                const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
-                    [&](const LocalPlaylistRowState& item) { return item.id == shortcut.playlistId; });
-                if (playlist != state.localPlaylists.end()) {
-                    state.selectedPlaylistId = playlist->id;
-                    state.playlistNameInput = playlist->name;
-                    state.playlistDescriptionInput = playlist->description;
-                    state.selectedPlaylistTrack = 0;
-                    state.playlistStatus.clear();
-                    state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)] = {};
-                }
-            } else if (shortcut.route == Route::Library) {
-                state.libraryTab = LibraryTab::Tracks;
-                state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
-            } else if (shortcut.route == Route::Search) {
-                state.searchFocused = true;
-            }
-            return true;
-        }
-        if (!state.libraryHistory.empty() &&
-            homeSectionActionRect(content, homeRecentTop(state, content) - homeScroll).contains(input.x, input.y)) {
-            state.route = Route::Library;
-            state.libraryTab = LibraryTab::History;
-            state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
-            return true;
-        }
-        if (homeSectionActionRect(content, homeMadeForYouTop(state, content) - homeScroll).contains(input.x, input.y)) {
-            state.route = Route::SmartLists;
-            return true;
-        }
-        if (homeCreateBlendCardRect(state, content, homeScroll).contains(input.x, input.y)) {
-            state.route = Route::Social;
-            return true;
-        }
-        const std::size_t playlistCards = homePlaylistCardCount(state);
-        if (playlistCards > 0 &&
-            homeSectionActionRect(content, homeYourPlaylistsTop(state, content) - homeScroll).contains(input.x, input.y)) {
-            state.route = Route::Library;
-            state.libraryTab = LibraryTab::Playlists;
-            state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
-            return true;
-        }
-        if (isSupportCardVisible(state)) {
-            if (homeSupportGitHubRect(content, state, homeScroll).contains(input.x, input.y)) {
-                state.requestOpenGitHub = true;
-                return true;
-            }
-            if (homeSupportDismissRect(content, state, homeScroll).contains(input.x, input.y)) {
-                state.requestDismissSupportCard = true;
-                state.supportCardHiddenAt = state.nowUnixSeconds > 0 ? state.nowUnixSeconds : 1;
-                return true;
-            }
-        }
-        if (!state.libraryHistory.empty()) {
-            const std::size_t count = homeVisibleCardCount(content, state.libraryHistory.size());
-            for (std::size_t i = 0; i < count; ++i) {
-                if (!homeHistoryCardRect(state, content, i, homeScroll).contains(input.x, input.y)) continue;
-                const auto& item = state.libraryHistory[i];
-                if (item.isLocal()) {
-                    state.requestPlaybackPath = item.localPath;
-                    state.requestPlaybackTitle = item.track;
-                    state.requestPlaybackArtist = item.artist;
-                    state.requestPlaybackDurationMs = item.durationMs;
-                } else {
-                    state.requestPlayTrack = {};
-                    state.requestPlayTrack.active = true;
-                    state.requestPlayTrack.trackId = item.id;
-                    state.requestPlayTrack.title = item.track;
-                    state.requestPlayTrack.artist = item.artist;
-                    state.requestPlayTrack.album = item.album;
-                    state.requestPlayTrack.coverSource = item.coverSource;
-                    state.requestPlayTrack.durationMs = item.durationMs;
-                }
-                return true;
-            }
-        }
-        for (std::size_t i = 0; i < homeVisibleCardCount(content, playlistCards); ++i) {
-            if (!homePlaylistCardRect(state, content, i, homeScroll).contains(input.x, input.y)) continue;
-            const bool hasLikedCard = (!state.likedTracks.empty() || state.localPlaylists.empty());
-            if (hasLikedCard && i == 0) {
-                state.route = Route::LikedSongs;
-                return true;
-            }
-            const std::size_t playlistIndex = i - (hasLikedCard ? 1u : 0u);
-            if (playlistIndex < state.localPlaylists.size()) {
-                const auto& playlist = state.localPlaylists[playlistIndex];
-                const Rect card = homePlaylistCardRect(state, content, i, homeScroll);
-                armSharedCoverFlight(state, Route::Playlists, homeCardCoverRect(card),
-                                     playlistCoverSource(playlist));
-                state.route = Route::Playlists;
-                state.selectedPlaylistId = playlist.id;
-                state.playlistNameInput = playlist.name;
-                state.playlistDescriptionInput = playlist.description;
-                state.selectedPlaylistTrack = 0;
-                state.playlistStatus.clear();
-                state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)] = {};
-            }
-            return true;
-        }
-        for (std::size_t si = 0; si < state.homeShelves.size(); ++si) {
-            const auto& shelf = state.homeShelves[si];
-            const std::size_t maxCards = homeVisibleCardCount(content, shelf.items.size());
-            for (std::size_t ci = 0; ci < maxCards; ++ci) {
-                if (!homeShelfCardRect(state, content, si, ci, homeScroll).contains(input.x, input.y)) continue;
-                const auto& cardItem = shelf.items[ci];
-                if (cardItem.isLocal()) {
-                    state.requestPlaybackPath = cardItem.localPath;
-                    state.requestPlaybackTitle = cardItem.title;
-                    state.requestPlaybackArtist = cardItem.subtitle;
-                    state.requestPlaybackDurationMs = cardItem.durationMs;
-                } else if (cardItem.kind == "song" || cardItem.kind == "video") {
-                    const std::string vid = !cardItem.id.empty() ? cardItem.id : cardItem.browseId;
-                    state.requestPlayTrack = {};
-                    state.requestPlayTrack.active = true;
-                    state.requestPlayTrack.videoId = vid;
-                    state.requestPlayTrack.trackId = !vid.empty() ? ("yt:" + vid) : std::string();
-                    state.requestPlayTrack.title = cardItem.title;
-                    state.requestPlayTrack.artist = cardItem.subtitle;
-                    state.requestPlayTrack.coverSource = cardItem.coverSource;
-                    state.requestPlayTrack.durationMs = cardItem.durationMs;
-                } else {
-                    if (cardItem.kind == "artist") {
-                        state.requestOpenArtistId = !cardItem.browseId.empty() ? cardItem.browseId : cardItem.id;
-                        state.artistBackRoute = Route::Home;
-                        state.artistLoading = true;
-                        state.artistStatus = L"Loading artist details…";
-                        state.route = Route::Artist;
-                    } else {
-                        state.requestOpenShelfCardId = cardItem.id;
-                        state.requestOpenShelfCardBrowseId = cardItem.browseId;
-                        state.requestOpenShelfCardKind = cardItem.kind;
-                    }
-                }
-                return true;
-            }
-        }
-    }
-    if (state.route == Route::Artist) {
-        if (artistBackRect(content).contains(input.x, input.y)) {
-            markRouteBackNavigation(state);
-            state.route = state.artistBackRoute;
-            return true;
-        }
-        if (artistQueueTopTracksRect(content).contains(input.x, input.y)) {
-            if (!state.artistTopTracks.empty()) state.requestArtistQueueTopTracks = true;
-            return true;
-        }
-        for (std::size_t index = 0; index < state.artistAlbums.size() && index < 3; ++index) {
-            if (state.artistAlbums[index].id.empty() ||
-                !artistReleaseRect(content, index, false, state.artistAlbums.size()).contains(input.x, input.y))
-                continue;
-            const auto& release = state.artistAlbums[index];
-            openAlbumRoute(state, release.id, Route::Artist,
-                           artistReleaseCoverRect(artistReleaseRect(content, index, false,
-                                                                    state.artistAlbums.size())),
-                           release.cover, 3.0f);
-            return true;
-        }
-        for (std::size_t index = 0; index < state.artistSingles.size() && index < 3; ++index) {
-            if (state.artistSingles[index].id.empty() ||
-                !artistReleaseRect(content, index, true, state.artistAlbums.size()).contains(input.x, input.y))
-                continue;
-            const auto& release = state.artistSingles[index];
-            openAlbumRoute(state, release.id, Route::Artist,
-                           artistReleaseCoverRect(artistReleaseRect(content, index, true,
-                                                                    state.artistAlbums.size())),
-                           release.cover, 3.0f);
-            return true;
-        }
-        for (std::size_t index = 0; index < state.artistSimilar.size() && index < 4; ++index) {
-            if (!artistSimilarRect(content, index).contains(input.x, input.y)) continue;
-            state.requestOpenArtistName = state.artistSimilar[index];
-            state.artistName = state.artistSimilar[index];
-            state.artistId.clear();
-            state.artistLoading = true;
-            state.artistStatus = L"Loading artist details…";
-            return true;
-        }
-        return true;
-    }
-    if (state.route == Route::Profile) {
-        for (std::size_t i = 0; i < state.profilePlaylists.size() && i < 6; ++i) {
-            if (!profilePlaylistRect(content, i).contains(input.x, input.y)) continue;
-            const auto& playlist = state.profilePlaylists[i];
-            openAlbumRoute(state, playlist.id, Route::Profile,
-                           profilePlaylistCoverRect(profilePlaylistRect(content, i)), playlist.cover);
-            return true;
-        }
-        return true;
-    }
-    if (state.route == Route::Stats) {
-        for (std::size_t index = 0; index < 3; ++index) {
-            if (!listeningStatsRangeRect(content, index).contains(input.x, input.y)) continue;
-            state.listeningStatsRange = static_cast<int>(index);
-            return true;
-        }
-        if (listeningStatsYearReviewRect(content).contains(input.x, input.y)) {
-            state.requestOpenYearReview = true;
-            return true;
-        }
-        if (listeningStatsLastfmImportRect(content).contains(input.x, input.y)) {
-            state.requestImportLastfmHistory = true;
-            return true;
-        }
-        if (listeningStatsLastfmClearRect(content).contains(input.x, input.y)) {
-            if (state.lastfmImportedCount > 0) state.requestClearLastfmHistory = true;
-            return true;
-        }
-        if (listeningStatsListenBrainzImportRect(content).contains(input.x, input.y)) {
-            state.requestImportListenBrainzHistory = true;
-            return true;
-        }
-        if (listeningStatsListenBrainzClearRect(content).contains(input.x, input.y)) {
-            if (state.listenBrainzImportedCount > 0) state.requestClearListenBrainzHistory = true;
-            return true;
-        }
-        return true;
-    }
-    if (state.route == Route::LocalFiles) {
-        const float offset = state.scrolls[scrollIndex(ScrollSurface::LocalFiles)].offset;
-        if (localFilesAddFolderRect(content).contains(input.x, input.y)) {
-            state.requestChooseLocalFilesFolder = true;
-            return true;
-        }
-        if (localFilesRescanRect(content).contains(input.x, input.y)) {
-            state.requestRescanLocalFiles = true;
-            return true;
-        }
-        if (localFilesFilterRect(content).contains(input.x, input.y)) {
-            state.localFilesFilterFocused = true;
-            state.keyboardFocusActive = false;
-            state.keyboardFocusIndex = -1;
-            return true;
-        }
-        state.localFilesFilterFocused = false;
-        constexpr std::array<LocalFilesTab, 4> tabs{{LocalFilesTab::Songs, LocalFilesTab::Albums,
-                                                     LocalFilesTab::Artists, LocalFilesTab::Folders}};
-        for (std::size_t tab = 0; tab < tabs.size(); ++tab) {
-            if (!localFilesTabRect(content, tab).contains(input.x, input.y)) continue;
-            if (state.localFilesTab != tabs[tab]) {
-                state.localFilesTab = tabs[tab];
-                state.localFilesSelectedGroup.clear();
-                state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
-                state.requestLocalFilesPreferencesChange = true;
-            }
-            return true;
-        }
-        for (std::size_t i = 0; i < state.localFilesFolders.size() && i < 3; ++i) {
-            const Rect chip = localFilesFolderChipRect(content, i);
-            if (!chip.contains(input.x, input.y)) continue;
-            if (input.x >= chip.right - 30.0f) {
-                state.requestRemoveLocalFilesFolder = state.localFilesFolders[i];
-            } else {
-                state.localFilesTab = LocalFilesTab::Folders;
-                state.localFilesCurrentFolder = state.localFilesFolders[i];
-                state.localFilesSelectedGroup.clear();
-                state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
-                state.requestLocalFilesPreferencesChange = true;
-            }
-            return true;
-        }
-        if (!state.localFilesSelectedGroup.empty() &&
-            Rect{content.left, content.top + 218.0f, content.left + 220.0f, content.top + 244.0f}
-                .contains(input.x, input.y)) {
-            state.localFilesSelectedGroup.clear();
-            state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
-            return true;
-        }
-        const bool groupPage = (state.localFilesTab == LocalFilesTab::Albums ||
-                                state.localFilesTab == LocalFilesTab::Artists) &&
-                               state.localFilesSelectedGroup.empty();
-        const auto groups = groupPage
-            ? buildLocalFileGroups(state, state.localFilesTab == LocalFilesTab::Albums)
-            : std::vector<LocalFileGroupSummary>{};
-        if (groupPage) {
-            for (std::size_t i = 0; i < groups.size(); ++i) {
-                if (!localFilesCardRect(content, static_cast<int>(i), offset).contains(input.x, input.y)) continue;
-                state.localFilesSelectedGroup = groups[i].name;
-                state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
-                return true;
-            }
-        }
-
-        int rowOffset = 0;
-        if (state.localFilesTab == LocalFilesTab::Folders) {
-            const auto folders = localFileChildFolders(state);
-            for (std::size_t i = 0; i < folders.size(); ++i) {
-                if (!localFilesRowRect(content, static_cast<int>(i), offset).contains(input.x, input.y)) continue;
-                state.localFilesCurrentFolder = folders[i];
-                state.localFilesSelectedGroup.clear();
-                state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
-                state.requestLocalFilesPreferencesChange = true;
-                return true;
-            }
-            rowOffset = static_cast<int>(folders.size());
-        }
-        const auto tracks = visibleLocalFileTrackIndices(state);
-        for (std::size_t i = 0; i < tracks.size(); ++i) {
-            const Rect row = groupPage ? localFilesCardRect(content, static_cast<int>(i), offset)
-                                       : localFilesRowRect(content, rowOffset + static_cast<int>(i), offset);
-            if (!row.contains(input.x, input.y)) continue;
-            const auto& track = state.localFileTracks[tracks[i]];
-            state.requestPlaybackPath = track.path;
-            state.requestPlaybackTitle = track.title;
-            state.requestPlaybackArtist = track.artist;
-            state.requestPlaybackDurationMs = track.durationMs;
-            return true;
-        }
-        if (state.localFilesTab == LocalFilesTab::Folders &&
-            Rect{content.left, content.top + 218.0f, content.left + 220.0f, content.top + 244.0f}
-                .contains(input.x, input.y)) {
-            state.localFilesCurrentFolder.clear();
-            state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
-            state.requestLocalFilesPreferencesChange = true;
-            return true;
-        }
-        return true;
-    }
-    if (state.route == Route::Radio) {
-        if (state.radioCustomDialogOpen) {
-            const Rect panel = radioCustomPanelRect(content);
-            if (radioCustomNameRect(panel).contains(input.x, input.y)) {
-                state.radioCustomNameFocused = true;
-                state.radioCustomUrlFocused = false;
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                return true;
-            }
-            if (radioCustomUrlRect(panel).contains(input.x, input.y)) {
-                state.radioCustomNameFocused = false;
-                state.radioCustomUrlFocused = true;
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                return true;
-            }
-            if (radioCustomCancelRect(panel).contains(input.x, input.y) || !panel.contains(input.x, input.y)) {
-                state.radioCustomDialogOpen = false;
-                state.radioCustomNameFocused = false;
-                state.radioCustomUrlFocused = false;
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                return true;
-            }
-            if (radioCustomSaveRect(panel).contains(input.x, input.y)) {
-                std::wstring url = state.radioCustomUrl;
-                std::transform(url.begin(), url.end(), url.begin(), [](wchar_t ch) { return std::towlower(ch); });
-                if (state.radioCustomName.empty()) state.radioSearchStatus = L"Enter a name for this station.";
-                else if (!(url.starts_with(L"http://") || url.starts_with(L"https://")))
-                    state.radioSearchStatus = L"Use a valid HTTP or HTTPS stream URL.";
-                else {
-                    state.radioCustomDialogOpen = false;
-                    state.radioCustomNameFocused = false;
-                    state.radioCustomUrlFocused = false;
-                    state.requestRadioSaveCustomStation = true;
-                }
-                return true;
-            }
-            return true;
-        }
-        if (state.radioCountryMenuOpen) {
-            bool selected = false;
-            for (std::size_t i = 0; i < kRadioCountries.size(); ++i) {
-                if (!radioCountryOptionRect(state, content, i).contains(input.x, input.y)) continue;
-                state.radioCountryCode = std::string(kRadioCountries[i].first);
-                state.radioCountryMenuOpen = false;
-                state.radioTab = RadioTab::Discover;
-                state.radioSearchOffset = 0;
-                state.scrolls[scrollIndex(ScrollSurface::Radio)] = {};
-                if (!state.radioLoading) state.requestRadioSearch = true;
-                selected = true;
-                break;
-            }
-            if (!selected && !radioCountryRect(state, content).contains(input.x, input.y))
-                state.radioCountryMenuOpen = false;
-            if (selected) return true;
-        }
-        if (!state.savedStationMixes.empty()) {
-            const int columns = radioStationMixColumnCount(content);
-            const std::size_t pageCount = (state.savedStationMixes.size() + static_cast<std::size_t>(columns) - 1) /
-                                          static_cast<std::size_t>(columns);
-            const std::size_t page = std::min(static_cast<std::size_t>((std::max)(0, state.stationMixCarouselPage)),
-                                              pageCount - 1);
-            const std::size_t start = page * static_cast<std::size_t>(columns);
-            const std::size_t end = (std::min)(state.savedStationMixes.size(), start + static_cast<std::size_t>(columns));
-            if (pageCount > 1 && radioStationMixPreviousRect(content).contains(input.x, input.y)) {
-                state.stationMixCarouselPage = static_cast<int>(page > 0 ? page - 1 : page);
-                return true;
-            }
-            if (pageCount > 1 && radioStationMixNextRect(content).contains(input.x, input.y)) {
-                state.stationMixCarouselPage = static_cast<int>((std::min)(page + 1, pageCount - 1));
-                return true;
-            }
-            for (std::size_t i = start; i < end; ++i) {
-                const Rect card = radioStationMixCardRect(content, i - start);
-                if (radioStationMixEditRect(card).contains(input.x, input.y)) {
-                    openStationMixDraft(state, state.savedStationMixes[i], Route::Radio, false);
-                    return true;
-                }
-                if (card.contains(input.x, input.y)) {
-                    openStationMixDraft(state, state.savedStationMixes[i], Route::Radio, true);
-                    return true;
-                }
-            }
-        }
-        if (radioStationMixButtonRect(content).contains(input.x, input.y)) {
-            state.radioSearchFocused = false;
-            state.radioCountryMenuOpen = false;
-            state.stationMixDraft = {};
-            state.stationMixDraftSeedsDirty = false;
-            state.stationMixSearchResults.clear();
-            state.stationMixSearchLoading = false;
-            state.stationMixSearchScheduledAtMs = 0;
-            ++state.stationMixSearchRequestId;
-            state.stationMixName.clear();
-            state.stationMixArtist.clear();
-            state.stationMixTags.clear();
-            state.stationMixEraFrom.clear();
-            state.stationMixEraTo.clear();
-            state.stationMixDiscovery = 45;
-            state.stationMixCarouselPage = 0;
-            state.stationMixRecordings.clear();
-            state.stationMixStatus.clear();
-            state.stationMixQueueOnComplete = false;
-            state.stationMixBackRoute = Route::Radio;
-            state.route = Route::StationMix;
-            state.keyboardFocusActive = false;
-            state.keyboardFocusIndex = -1;
-            return true;
-        }
-        if (radioCustomButtonRect(state, content).contains(input.x, input.y)) {
-            state.radioSearchFocused = false;
-            state.radioCustomNameFocused = true;
-            state.radioCustomUrlFocused = false;
-            state.radioCustomDialogOpen = true;
-            state.radioCustomName.clear();
-            state.radioCustomUrl.clear();
-            state.radioSearchStatus.clear();
-            state.keyboardFocusActive = false;
-            state.keyboardFocusIndex = -1;
-            return true;
-        }
-        if (radioSearchRect(state, content).contains(input.x, input.y)) {
-            state.radioSearchFocused = true;
-            state.radioCountryMenuOpen = false;
-            state.keyboardFocusActive = false;
-            state.keyboardFocusIndex = -1;
-            return true;
-        }
-        if (radioSearchButtonRect(state, content).contains(input.x, input.y)) {
-            state.radioSearchFocused = false;
-            state.radioCountryMenuOpen = false;
-            if (!state.radioLoading) {
-                state.radioSearchOffset = 0;
-                state.scrolls[scrollIndex(ScrollSurface::Radio)] = {};
-                state.requestRadioSearch = true;
-            }
-            return true;
-        }
-        if (radioCountryRect(state, content).contains(input.x, input.y)) {
-            state.radioSearchFocused = false;
-            state.radioCountryMenuOpen = !state.radioCountryMenuOpen;
-            state.keyboardFocusActive = false;
-            state.keyboardFocusIndex = -1;
-            return true;
-        }
-        constexpr std::array<RadioTab, 3> tabs{{RadioTab::Discover, RadioTab::Favorites, RadioTab::Recent}};
-        for (std::size_t i = 0; i < tabs.size(); ++i) {
-            if (!radioTabRect(state, content, i).contains(input.x, input.y)) continue;
-            state.radioSearchFocused = false;
-            state.radioCountryMenuOpen = false;
-            state.radioTab = tabs[i];
-            state.scrolls[scrollIndex(ScrollSurface::Radio)] = {};
-            if (state.radioTab == RadioTab::Discover && state.radioStations.empty() && !state.radioLoading &&
-                state.radioSearchStatus.empty()) state.requestRadioSearch = true;
-            return true;
-        }
-        for (std::size_t i = 0; i < kRadioGenres.size(); ++i) {
-            if (!radioGenreRect(state, content, i).contains(input.x, input.y)) continue;
-            state.radioActiveTag = state.radioActiveTag == kRadioGenres[i].first ? L"" : kRadioGenres[i].first;
-            state.radioTab = RadioTab::Discover;
-            state.radioSearchOffset = 0;
-            state.scrolls[scrollIndex(ScrollSurface::Radio)] = {};
-            if (!state.radioLoading) state.requestRadioSearch = true;
-            return true;
-        }
-        const auto& stations = visibleRadioStations(state);
-        const float offset = state.scrolls[scrollIndex(ScrollSurface::Radio)].offset;
-        const VisibleRows range = visibleRows(state, ScrollSurface::Radio);
-        const int stationColumns = radioColumnCount(content);
-        const int firstStation = range.first * stationColumns;
-        const int endStation = (std::min)(static_cast<int>(stations.size()),
-                                          (range.first + range.count) * stationColumns);
-        for (int i = firstStation; i < endStation; ++i) {
-            const Rect card = radioStationCardRect(state, content, static_cast<std::size_t>(i), offset);
-            if (radioStationFavoriteRect(card).contains(input.x, input.y)) {
-                state.requestToggleRadioFavoriteIndex = i;
-                return true;
-            }
-            if (card.contains(input.x, input.y)) {
-                state.requestPlayRadioIndex = i;
-                return true;
-            }
-        }
-        if (state.radioTab == RadioTab::Discover && state.radioHasMore && !stations.empty()) {
-            const int columns = radioColumnCount(content);
-            const std::size_t rows = (stations.size() + static_cast<std::size_t>(columns) - 1) /
-                                     static_cast<std::size_t>(columns);
-            if (radioLoadMoreRect(state, content, rows, offset).contains(input.x, input.y)) {
-                if (!state.radioLoading) state.requestRadioLoadMore = true;
-                return true;
-            }
-        }
-        return true;
-    }
-    if (state.route == Route::Album) {
-        if (albumBackRect(content).contains(input.x, input.y)) {
-            if (state.coverFlightArmed && !state.coverFlightSource.empty()) {
-                state.coverFlightReverse = true;
-                if (!state.albumCover.empty()) state.coverFlightSource = state.albumCover;
-                state.coverFlightStartedAtMs = 0;
-            }
-            markRouteBackNavigation(state);
-            state.route = state.albumBackRoute;
-            return true;
-        }
-        if (albumQueueRect(content, state.albumIsPlaylist).contains(input.x, input.y)) {
-            if (!state.albumLoading && !state.albumTracks.empty()) state.requestQueueAlbumAll = true;
-            return true;
-        }
-        if (state.albumIsPlaylist && albumSpotifyOpenRect(content).contains(input.x, input.y)) {
-            state.requestOpenSpotifyPlaylistId = state.albumId;
-            return true;
-        }
-        const float offset = state.scrolls[scrollIndex(ScrollSurface::Album)].offset;
-        Rect clipVp;
-        const auto [firstRow, endRow] = albumVisibleTrackRange(content, offset, state.albumTracks.size(), &clipVp);
-        if (clipVp.contains(input.x, input.y)) {
-            for (int i = firstRow; i < endRow; ++i) {
-                const Rect row = albumTrackRowRect(content, i, offset);
-                if (!row.contains(input.x, input.y)) continue;
-                const auto& track = state.albumTracks[static_cast<std::size_t>(i)];
-                if (!track.localPath.empty()) {
-                    state.requestPlaybackPath = track.localPath;
-                    state.requestPlaybackTitle = track.title;
-                    state.requestPlaybackArtist = track.artist;
-                    state.requestPlaybackDurationMs = track.durationMs;
-                } else {
-                    state.requestPlayAlbumTrackIndex = i;
-                }
-                return true;
-            }
-        }
-        return true;
-    }
-    if (state.route == Route::NewReleases) {
-        const float offset = state.scrolls[scrollIndex(ScrollSurface::NewReleases)].offset;
-        for (std::size_t i = 0; i < state.newReleases.size(); ++i) {
-            if (!newReleaseCardRect(content, i, offset).contains(input.x, input.y)) continue;
-            const auto& release = state.newReleases[i];
-            if (release.kind == "album") {
-                openAlbumRoute(state, release.id, Route::NewReleases,
-                               newReleaseArtRect(content, i, offset), release.coverSource);
-            } else {
-                state.query = release.searchQuery.empty() ? release.title : release.searchQuery;
-                state.searchFilter = release.kind == "artist" ? SearchFilterMode::YouTubeArtists
-                                   : release.kind == "playlist" ? SearchFilterMode::YouTubePlaylists
-                                                                  : SearchFilterMode::YouTubeSongs;
-                state.searchResults.clear();
-                state.searchError.clear();
-                state.searchHasMore = false;
-                state.route = Route::Search;
-            }
-            return true;
-        }
-        return true;
-    }
-    if (state.route == Route::YearReview) {
-        if (yearReviewBackRect(content).contains(input.x, input.y)) {
-            markRouteBackNavigation(state);
-            state.route = Route::Library;
-            return true;
-        }
-        if (yearReviewPreviousRect(content).contains(input.x, input.y)) {
-            if (!state.yearReviewSlides.empty()) {
-                const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
-                state.yearReviewSlide = (state.yearReviewSlide + last) % (last + 1);
-                state.yearReviewSlideStartedAtMs = state.animationTimeMs;
-            }
-            return true;
-        }
-        if (yearReviewNextRect(content).contains(input.x, input.y)) {
-            if (!state.yearReviewSlides.empty()) {
-                const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
-                state.yearReviewSlide = (state.yearReviewSlide + 1) % (last + 1);
-                state.yearReviewSlideStartedAtMs = state.animationTimeMs;
-            }
-            return true;
-        }
-        if (yearReviewLocalExportRect(content).contains(input.x, input.y)) {
-            if (!state.yearReviewTracks.empty()) state.requestYearReviewLocalExport = true;
-            return true;
-        }
-        if (yearReviewSpotifyExportRect(content).contains(input.x, input.y)) {
-            if (!state.yearReviewTracks.empty() && !state.yearReviewExportBusy)
-                state.requestYearReviewSpotifyExport = true;
-            return true;
-        }
-        return true;
-    }
-    if (state.route == Route::SmartLists) {
-        if (smartListsBackRect(content).contains(input.x, input.y)) {
-            markRouteBackNavigation(state);
-            state.route = Route::Library;
-            state.smartListNameFocused = false;
-            state.smartListValueFocused = false;
-            return true;
-        }
-        if (smartListsStationMixRect(content).contains(input.x, input.y)) {
-            state.stationMixDraft = {};
-            state.stationMixDraftSeedsDirty = false;
-            state.stationMixSearchResults.clear();
-            state.stationMixSearchLoading = false;
-            state.stationMixSearchScheduledAtMs = 0;
-            ++state.stationMixSearchRequestId;
-            state.stationMixName.clear();
-            state.stationMixArtist.clear();
-            state.stationMixTags.clear();
-            state.stationMixEraFrom.clear();
-            state.stationMixEraTo.clear();
-            state.stationMixDiscovery = 45;
-            state.stationMixCarouselPage = 0;
-            state.stationMixRecordings.clear();
-            state.stationMixStatus.clear();
-            state.stationMixQueueOnComplete = false;
-            state.stationMixBackRoute = Route::SmartLists;
-            state.route = Route::StationMix;
-            return true;
-        }
-        if (smartListsCreateRect(content).contains(input.x, input.y)) {
-            state.requestSmartListAdd = true;
-            return true;
-        }
-        if (smartListsNameRect(content).contains(input.x, input.y)) {
-            state.smartListNameFocused = true;
-            state.smartListValueFocused = false;
-            return true;
-        }
-        if (smartListsImportRect(content).contains(input.x, input.y)) {
-            state.requestSmartListImport = true;
-            return true;
-        }
-        if (smartListsExportRect(content).contains(input.x, input.y)) {
-            state.requestSmartListExport = true;
-            return true;
-        }
-        if (smartListsAddGroupRect(content).contains(input.x, input.y)) {
-            state.smartListAnyGroup = !state.smartListAnyGroup;
-            state.requestSmartListToggleGroup = true;
-            return true;
-        }
-        if (smartListsAddRuleRect(content).contains(input.x, input.y)) {
-            state.requestSmartListAddRule = true;
-            return true;
-        }
-        if (smartListsFieldRect(content).contains(input.x, input.y)) {
-            static constexpr std::array<std::string_view, 6> fields = {"plays", "title", "artist", "album", "year", "bpm"};
-            const auto found = std::find(fields.begin(), fields.end(), state.smartListField);
-            const std::size_t next = found == fields.end() ? 0 : (static_cast<std::size_t>(found - fields.begin()) + 1) % fields.size();
-            state.smartListField = fields[next];
-            return true;
-        }
-        if (smartListsOperatorRect(content).contains(input.x, input.y)) {
-            static constexpr std::array<std::string_view, 6> ops = {"gt", "lt", "eq", "contains", "is", "known"};
-            const auto found = std::find(ops.begin(), ops.end(), state.smartListOperator);
-            const std::size_t next = found == ops.end() ? 0 : (static_cast<std::size_t>(found - ops.begin()) + 1) % ops.size();
-            state.smartListOperator = ops[next];
-            return true;
-        }
-        if (smartListsValueRect(content).contains(input.x, input.y)) {
-            state.smartListNameFocused = false;
-            state.smartListValueFocused = true;
-            return true;
-        }
-        if (smartListsDeleteRect(content).contains(input.x, input.y) &&
-            state.smartListSelectedIndex >= 0 && state.smartListSelectedIndex < static_cast<int>(state.smartRuleLists.size())) {
-            state.requestSmartListDelete = true;
-            return true;
-        }
-        const Rect listPane{content.left, content.top + 66.0f, content.left + smartListPaneWidth(content) + 12.0f, content.bottom - 14.0f};
-        if (listPane.contains(input.x, input.y)) {
-            const int index = static_cast<int>((input.y - (listPane.top + 52.0f)) / 48.0f);
-            if (index >= 0 && index < static_cast<int>(state.smartRuleLists.size())) {
-                state.smartListSelectedIndex = index;
-                state.requestSmartListSave = true;
-                return true;
-            }
-        }
-        return true;
-    }
-    if (state.route == Route::StationMix) {
-        state.stationMixNameFocused = false;
-        state.stationMixArtistFocused = false;
-        state.stationMixTagsFocused = false;
-        state.stationMixEraFromFocused = false;
-        state.stationMixEraToFocused = false;
-        if (stationMixBackRect(content).contains(input.x, input.y)) {
-            markRouteBackNavigation(state);
-            state.route = state.stationMixBackRoute;
-            return true;
-        }
-        if (stationMixNameRect(content).contains(input.x, input.y)) {
-            state.stationMixNameFocused = true;
-            return true;
-        }
-        if (stationMixArtistRect(content).contains(input.x, input.y)) {
-            state.stationMixArtistFocused = true;
-            return true;
-        }
-        if (stationMixTagsRect(content).contains(input.x, input.y)) {
-            state.stationMixTagsFocused = true;
-            return true;
-        }
-        if (stationMixSearchButtonRect(content).contains(input.x, input.y)) {
-            if (!state.stationMixArtist.empty() && !state.stationMixSearchLoading) {
-                state.stationMixSearchResults.clear();
-                state.requestStationMixSearch = true;
-            }
-            return true;
-        }
-        for (std::size_t i = 0; i < stationMixSearchResultCount(state, content); ++i) {
-            if (!stationMixSearchResultRect(content, i).contains(input.x, input.y)) continue;
-            addStationMixSearchResult(state, i);
-            return true;
-        }
-        const auto visibleSeeds = stationMixEffectiveSeeds(state);
-        for (std::size_t i = 0; i < visibleSeeds.size(); ++i) {
-            if (!stationMixSeedChipRect(content, i, visibleSeeds.size()).contains(input.x, input.y)) continue;
-            removeStationMixSeed(state, i);
-            return true;
-        }
-        for (std::size_t i = 0; i < kStationMixGenres.size(); ++i) {
-            if (!stationMixGenreRect(content, i).contains(input.x, input.y)) continue;
-            const auto currentSeeds = stationMixEffectiveSeeds(state);
-            const auto existing = std::find_if(currentSeeds.begin(), currentSeeds.end(),
-                [&](const StationMixSeedUiState& seed) {
-                    return seed.kind == 2 && stationMixSameSeedName(seed.name, kStationMixGenres[i]);
-                });
-            if (existing != currentSeeds.end()) {
-                removeStationMixSeed(state, static_cast<std::size_t>(existing - currentSeeds.begin()));
-            } else if (currentSeeds.size() >= 5) {
-                state.stationMixStatus = L"Maximum five seeds allowed.";
-            } else {
-                if (!state.stationMixTags.empty()) state.stationMixTags += L", ";
-                state.stationMixTags += kStationMixGenres[i];
-                state.stationMixDraftSeedsDirty = true;
-                state.stationMixStatus.clear();
-            }
-            return true;
-        }
-        for (std::size_t i = 0; i < kStationMixMoods.size(); ++i) {
-            if (!stationMixMoodRect(content, i).contains(input.x, input.y)) continue;
-            const auto currentSeeds = stationMixEffectiveSeeds(state);
-            const auto existing = std::find_if(currentSeeds.begin(), currentSeeds.end(),
-                [&](const StationMixSeedUiState& seed) {
-                    return seed.kind == 3 && stationMixSameSeedName(seed.name, kStationMixMoods[i]);
-                });
-            if (existing != currentSeeds.end()) {
-                removeStationMixSeed(state, static_cast<std::size_t>(existing - currentSeeds.begin()));
-            } else {
-                if (currentSeeds.size() >= 5) {
-                    state.stationMixStatus = L"Maximum five seeds allowed.";
-                    return true;
-                }
-                StationMixSeedUiState mood;
-                mood.kind = 3;
-                mood.name = std::wstring(kStationMixMoods[i]);
-                state.stationMixDraft.seeds.push_back(std::move(mood));
-                state.stationMixDraftSeedsDirty = true;
-                state.stationMixStatus.clear();
-            }
-            return true;
-        }
-        if (stationMixDiscoveryRect(content).contains(input.x, input.y)) {
-            const Rect slider = stationMixDiscoveryRect(content);
-            state.stationMixDiscovery = std::clamp(static_cast<int>(std::lround((input.x - slider.left) / slider.width() * 100.0f)), 0, 100);
-            return true;
-        }
-        if (stationMixEraFromRect(content).contains(input.x, input.y)) {
-            state.stationMixEraFromFocused = true;
-            return true;
-        }
-        if (stationMixEraToRect(content).contains(input.x, input.y)) {
-            state.stationMixEraToFocused = true;
-            return true;
-        }
-        if (stationMixGenerateRect(content).contains(input.x, input.y)) {
-            if (!state.stationMixLoading) state.requestStationMixGenerate = true;
-            return true;
-        }
-        if (stationMixSaveRect(content).contains(input.x, input.y)) {
-            state.requestSaveStationMix = true;
-            return true;
-        }
-        if (!state.stationMixDraft.id.empty() && stationMixDeleteRect(content).contains(input.x, input.y)) {
-            state.requestDeleteStationMix = true;
-            return true;
-        }
-        if (stationMixQueueRect(content).contains(input.x, input.y)) {
-            if (!state.stationMixRecordings.empty()) state.requestStationMixQueue = true;
-            return true;
-        }
-        return true;
-    }
-    if (state.route == Route::Library) {
-        state.libraryFilterFocused = false;
-        if (libraryImportPlaylistRect(content).contains(input.x, input.y)) {
-            state.route = Route::Playlists;
-            state.selectedPlaylistId.clear();
-            state.playlistImportUrlFocused = true;
-            state.playlistNameFocused = false;
-            state.playlistDescriptionFocused = false;
-            state.scrolls[scrollIndex(ScrollSurface::Playlists)] = {};
-            return true;
-        }
-        if (libraryNewPlaylistRect(content).contains(input.x, input.y)) {
-            if (!state.playlistStoreReady) {
-                state.playlistStatus = L"Playlist storage is read-only.";
-            } else {
-                state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
-                state.playlistDescriptionInput.clear();
-                state.requestCreatePlaylist = true;
-                state.playlistImportUrlFocused = false;
-            }
-            return true;
-        }
-        if (libraryFilterRect(content).contains(input.x, input.y)) {
-            state.libraryFilterFocused = true;
-            return true;
-        }
-        if (state.libraryTab == LibraryTab::Playlists && state.libraryFilter.empty() &&
-            librarySmartMixesRect(content).contains(input.x, input.y)) {
-            state.route = Route::SmartLists;
-            return true;
-        }
-        if (state.libraryTab == LibraryTab::History) {
-        state.listenBrainzUsernameFocused = false;
-        if (libraryLastfmImportRect(content).contains(input.x, input.y)) {
-            state.requestImportLastfmHistory = true;
-            return true;
-        }
-        if (libraryLastfmClearRect(content).contains(input.x, input.y)) {
-            if (state.lastfmImportedCount > 0) state.requestClearLastfmHistory = true;
-            return true;
-        }
-        if (libraryListenBrainzImportRect(content).contains(input.x, input.y)) {
-            state.requestImportListenBrainzHistory = true;
-            return true;
-        }
-        if (libraryListenBrainzClearRect(content).contains(input.x, input.y)) {
-            if (state.listenBrainzImportedCount > 0) state.requestClearListenBrainzHistory = true;
-            return true;
-        }
-        if (libraryListenBrainzUsernameRect(content).contains(input.x, input.y)) {
-            state.listenBrainzUsernameFocused = true;
-            return true;
-        }
-        if (libraryListenBrainzUsernameImportRect(content).contains(input.x, input.y)) {
-            if (!state.analyticsImportBusy) state.requestImportListenBrainzUsername = true;
-            return true;
-        }
-        if (libraryYearReviewRect(content).contains(input.x, input.y)) {
-            state.requestOpenYearReview = true;
-            return true;
-        }
-        if (librarySmartListsRect(content).contains(input.x, input.y)) {
-            state.route = Route::SmartLists;
-            state.smartListNameInput.clear();
-            state.requestSmartListSave = true;
-            return true;
-        }
-        if (libraryAnalyseNowRect(content).contains(input.x, input.y)) {
-            if (!state.analyseNowBusy) state.requestAnalyseNow = true;
-            return true;
-        }
-        }
-        for (std::size_t t = 0; t < kLibraryTabs.size(); ++t) {
-            if (!libraryTabButtonRect(content, t).contains(input.x, input.y)) continue;
-            if (state.libraryTab != kLibraryTabs[t].first) {
-                state.libraryTab = kLibraryTabs[t].first;
-                state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
-            }
-            return true;
-        }
-        if (libraryViewButtonRect(content).contains(input.x, input.y)) {
-            state.libraryViewMode = state.libraryViewMode == LibraryViewMode::List ? LibraryViewMode::Grid
-                                                                                     : LibraryViewMode::List;
-            state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
-            state.requestLibraryPreferencesChange = true;
-            return true;
-        }
-        if (librarySortButtonRect(content).contains(input.x, input.y)) {
-            switch (state.librarySortMode) {
-                case LibrarySortMode::Recent: state.librarySortMode = LibrarySortMode::Track; break;
-                case LibrarySortMode::Track: state.librarySortMode = LibrarySortMode::Artist; break;
-                case LibrarySortMode::Artist: state.librarySortMode = LibrarySortMode::Recent; break;
-            }
-            state.requestLibraryPreferencesChange = true;
-            return true;
-        }
-        if (state.libraryTab == LibraryTab::Playlists) {
-            const float offset = state.scrolls[scrollIndex(ScrollSurface::Library)].offset;
-            const auto playlistEntries = libraryPlaylistEntries(state);
-            const std::size_t collectionCount = playlistEntries.size();
-            for (std::size_t i = 0; i < collectionCount; ++i) {
-                const Rect card = libraryPlaylistCardRect(content, static_cast<int>(i), offset,
-                                                          state.smartRuleLists.size(),
-                                                          !state.libraryFilter.empty());
-                if (!card.contains(input.x, input.y)) continue;
-                const std::size_t entry = playlistEntries[i];
-                if (entry == kLikedPlaylistEntry) {
-                    state.route = Route::LikedSongs;
-                    state.libraryHighlightTrack.clear();
-                } else {
-                    const auto& playlist = state.localPlaylists[entry];
-                    armSharedCoverFlight(state, Route::Playlists, libraryPlaylistCoverRect(card),
-                                         playlistCoverSource(playlist));
-                    state.selectedPlaylistId = playlist.id;
-                    state.playlistNameInput = playlist.name;
-                    state.playlistDescriptionInput = playlist.description;
-                    state.selectedPlaylistTrack = 0;
-                    state.playlistStatus.clear();
-                    state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)] = {};
-                    state.route = Route::Playlists;
-                }
-                return true;
-            }
-            if (!state.libraryFilter.empty()) return true;
-            const float ruleTop = libraryRulePlaylistsTop(content, collectionCount, offset);
-            const Rect builder{content.right - 190.0f, ruleTop, content.right, ruleTop + 24.0f};
-            if (builder.contains(input.x, input.y)) {
-                state.route = Route::SmartLists;
-                return true;
-            }
-            for (std::size_t i = 0; i < state.smartRuleLists.size(); ++i) {
-                if (!libraryRulePlaylistRect(content, i, ruleTop).contains(input.x, input.y)) continue;
-                state.smartListSelectedIndex = static_cast<int>(i);
-                state.route = Route::SmartLists;
-                return true;
-            }
-            return true;
-        }
-        const VisibleRows range = visibleRows(state, ScrollSurface::Library);
-        const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::Library)].offset;
-        if (state.libraryTab == LibraryTab::History) {
-            const std::vector<std::size_t> order = libraryHistoryOrder(state);
-            if (state.libraryViewMode == LibraryViewMode::Grid) {
-                for (int gridRow = range.first; gridRow < range.first + range.count; ++gridRow) {
-                    for (int column = 0; column < 3; ++column) {
-                        const int itemIndex = gridRow * 3 + column;
-                        if (itemIndex >= static_cast<int>(order.size())) break;
-                        if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode,
-                                              libraryItemsTop(state.libraryTab))
-                                 .contains(input.x, input.y)) continue;
-                        state.libraryHighlightTrack =
-                            state.libraryHistory[order[static_cast<std::size_t>(itemIndex)]].track;
-                        return true;
-                    }
-                }
-            } else {
-                for (int row = range.first; row < range.first + range.count; ++row) {
-                    if (!libraryTrackRect(content, row, scrollOffset, state.libraryViewMode,
-                                          libraryItemsTop(state.libraryTab)).contains(input.x, input.y))
-                        continue;
-                    state.libraryHighlightTrack = state.libraryHistory[order[static_cast<std::size_t>(row)]].track;
-                    return true;
-                }
-            }
-        } else if (state.libraryTab == LibraryTab::Tracks) {
-            const auto tracks = buildLibraryTracks(state);
-            const int cols = state.libraryViewMode == LibraryViewMode::Grid ? 3 : 1;
-            for (int r = range.first; r < range.first + range.count; ++r) {
-                for (int c = 0; c < cols; ++c) {
-                    const int itemIndex = r * cols + c;
-                    if (itemIndex >= static_cast<int>(tracks.size())) break;
-                    if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode,
-                                          libraryItemsTop(state.libraryTab))
-                             .contains(input.x, input.y)) continue;
-                    const auto& item = tracks[static_cast<std::size_t>(itemIndex)];
-                    state.libraryHighlightTrack = item.title;
-                    if (item.isLocal()) {
-                        state.requestPlaybackPath = item.localPath;
-                        state.requestPlaybackTitle = item.title;
-                        state.requestPlaybackArtist = item.artist;
-                        state.requestPlaybackDurationMs = item.durationMs;
-                    } else {
-                        state.requestPlayTrack = {};
-                        state.requestPlayTrack.active = true;
-                        state.requestPlayTrack.trackId = item.id;
-                        state.requestPlayTrack.title = item.title;
-                        state.requestPlayTrack.artist = item.artist;
-                        state.requestPlayTrack.album = item.album;
-                        state.requestPlayTrack.coverSource = item.coverSource;
-                        state.requestPlayTrack.durationMs = item.durationMs;
-                    }
-                    return true;
-                }
-            }
-        } else {
-            const auto groups = buildLibraryGroups(state, state.libraryTab == LibraryTab::Albums);
-            const int cols = state.libraryViewMode == LibraryViewMode::Grid ? 3 : 1;
-            for (int r = range.first; r < range.first + range.count; ++r) {
-                for (int c = 0; c < cols; ++c) {
-                    const int itemIndex = r * cols + c;
-                    if (itemIndex >= static_cast<int>(groups.size())) break;
-                    if (!libraryTrackRect(content, itemIndex, scrollOffset, state.libraryViewMode,
-                                          libraryItemsTop(state.libraryTab))
-                             .contains(input.x, input.y)) continue;
-                    state.libraryHighlightTrack = groups[static_cast<std::size_t>(itemIndex)].name;
-                    if (state.libraryTab == LibraryTab::Artists) {
-                        state.requestOpenArtistName = groups[static_cast<std::size_t>(itemIndex)].name;
-                        state.artistBackRoute = Route::Library;
-                        state.artistName = groups[static_cast<std::size_t>(itemIndex)].name;
-                        state.artistId.clear();
-                        state.artistLoading = true;
-                        state.artistStatus = L"Loading artist details…";
-                        state.route = Route::Artist;
-                        return true;
-                    }
-                    state.libraryTab = LibraryTab::Tracks;
-                    state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
-                    return true;
-                }
-            }
-        }
-    }
-    if (state.route == Route::LikedSongs) {
-        if (likedSongsBackRect(content).contains(input.x, input.y)) {
-            state.selectedTrackIds.clear();
-            markRouteBackNavigation(state);
-            state.route = Route::Library;
-            return true;
-        }
-        if (likedToolbarColsRect(content).contains(input.x, input.y)) {
-            if (state.trackColumnsMask == (1u | 2u | 8u)) state.trackColumnsMask = 1u | 16u | 32u;
-            else if (state.trackColumnsMask == (1u | 16u | 32u)) state.trackColumnsMask = 63u;
-            else if (state.trackColumnsMask == 63u) state.trackColumnsMask = 0u;
-            else state.trackColumnsMask = 1u | 2u | 8u;
-            state.requestTrackColumnsChange = true;
-            return true;
-        }
-        if (likedToolbarBpmRect(content).contains(input.x, input.y)) {
-            switch (state.bpmPresetFilter) {
-                case BpmPresetFilter::All: state.bpmPresetFilter = BpmPresetFilter::Calm; break;
-                case BpmPresetFilter::Calm: state.bpmPresetFilter = BpmPresetFilter::Walk; break;
-                case BpmPresetFilter::Walk: state.bpmPresetFilter = BpmPresetFilter::Upbeat; break;
-                case BpmPresetFilter::Upbeat: state.bpmPresetFilter = BpmPresetFilter::Run; break;
-                case BpmPresetFilter::Run: state.bpmPresetFilter = BpmPresetFilter::All; break;
-            }
-            state.scrolls[scrollIndex(ScrollSurface::LikedSongs)] = {};
-            return true;
-        }
-        if (likedToolbarKeyRect(content).contains(input.x, input.y)) {
-            if (state.keyNotation == "camelot") state.keyNotation = "musical";
-            else if (state.keyNotation == "musical") state.keyNotation = "both";
-            else state.keyNotation = "camelot";
-            state.requestTrackColumnsChange = true;
-            return true;
-        }
-        if (!state.selectedTrackIds.empty()) {
-            for (std::size_t b = 0; b < 4; ++b) {
-                const Rect btn = likedBatchButtonRect(content, b);
-                if (btn.width() < 28.0f || !btn.contains(input.x, input.y)) continue;
-                state.requestBatchTrackIds = state.selectedTrackIds;
-                if (b == 0) state.requestBatchPlayNext = true;
-                else if (b == 1) state.requestBatchQueue = true;
-                else if (b == 2) {
-                    state.requestBatchSnooze = true;
-                    for (const auto& id : state.selectedTrackIds) {
-                        if (!isTrackSnoozed(state, id)) state.snoozedTrackIds.push_back(id);
-                    }
-                } else {
-                    state.requestBatchUnsnooze = true;
-                    for (const auto& id : state.selectedTrackIds) {
-                        std::erase(state.snoozedTrackIds, id);
-                    }
-                }
-                return true;
-            }
-        }
-        for (const auto& h : richTrackColumnHeaders(content, state.trackColumnsMask)) {
-            if (!h.bounds.contains(input.x, input.y)) continue;
-            if (state.trackSortColumn == h.sortKey) {
-                state.trackSortAscending = !state.trackSortAscending;
-            } else {
-                state.trackSortColumn = h.sortKey;
-                state.trackSortAscending = true;
-            }
-            state.scrolls[scrollIndex(ScrollSurface::LikedSongs)] = {};
-            return true;
-        }
-        const auto vis = visibleLikedTrackIndices(state);
-        const VisibleRows range = visibleRows(state, ScrollSurface::LikedSongs);
-        const int first = range.first;
-        const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::LikedSongs)].offset;
-        for (int i = 0; i < range.count; ++i) {
-            const int visIndex = first + i;
-            if (visIndex < 0 || visIndex >= static_cast<int>(vis.size())) continue;
-            const Rect row = likedTrackRowRect(content, visIndex, scrollOffset);
-            if (!row.contains(input.x, input.y)) continue;
-            const std::size_t origIdx = vis[static_cast<std::size_t>(visIndex)];
-            const auto& item = state.likedTracks[origIdx];
-            const bool checkboxHit = likedTrackSelectRect(row).contains(input.x, input.y);
-            if (input.shiftPressed && !state.selectionAnchorTrackId.empty()) {
-                int anchorVis = -1;
-                for (int v = 0; v < static_cast<int>(vis.size()); ++v) {
-                    if (state.likedTracks[vis[static_cast<std::size_t>(v)]].id == state.selectionAnchorTrackId) {
-                        anchorVis = v;
-                        break;
-                    }
-                }
-                if (anchorVis >= 0) {
-                    const int lo = (std::min)(anchorVis, visIndex);
-                    const int hi = (std::max)(anchorVis, visIndex);
-                    state.selectedTrackIds.clear();
-                    for (int v = lo; v <= hi; ++v) {
-                        state.selectedTrackIds.push_back(state.likedTracks[vis[static_cast<std::size_t>(v)]].id);
-                    }
-                    return true;
-                }
-            }
-            if (checkboxHit || input.controlPressed) {
-                auto found = std::find(state.selectedTrackIds.begin(), state.selectedTrackIds.end(), item.id);
-                if (found != state.selectedTrackIds.end()) state.selectedTrackIds.erase(found);
-                else state.selectedTrackIds.push_back(item.id);
-                state.selectionAnchorTrackId = item.id;
-                return true;
-            }
-            state.selectedTrackIds.clear();
-            state.selectionAnchorTrackId = item.id;
-            requestLikedPlayback(state, origIdx);
-            return true;
-        }
-    }
-    if (state.route == Route::Playlists) {
-        if (playlistsBackRect(content).contains(input.x, input.y)) {
-            state.playlistNameFocused = false;
-            state.playlistDescriptionFocused = false;
-            state.playlistImportUrlFocused = false;
-            if (!state.selectedPlaylistId.empty()) {
-                const auto selected = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
-                                                   [&](const auto& item) {
-                                                       return item.id == state.selectedPlaylistId;
-                                                   });
-                if (selected != state.localPlaylists.end()) {
-                    const auto index = static_cast<int>(std::distance(state.localPlaylists.begin(), selected));
-                    const Rect row = playlistListRowRect(content, index, 0.0f);
-                    const Rect cover = playlistListCoverRect(row);
-                    armSharedCoverFlight(state, Route::Playlists, cover,
-                                         playlistCoverSource(*selected), 6.0f, true);
-                }
-                state.selectedPlaylistId.clear();
-                state.scrolls[scrollIndex(ScrollSurface::Playlists)] = {};
-            } else {
-                markRouteBackNavigation(state);
-                state.route = Route::Library;
-            }
-            return true;
-        }
-        if (state.selectedPlaylistId.empty()) {
-            if (playlistImportUrlRect(content).contains(input.x, input.y)) {
-                state.playlistImportUrlFocused = true;
-                state.playlistNameFocused = false;
-                state.playlistDescriptionFocused = false;
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                return true;
-            }
-            if (playlistImportLinkRect(content).contains(input.x, input.y)) {
-                state.playlistImportUrlFocused = false;
-                if (state.playlistImportBusy) return true;
-                if (state.playlistImportUrl.empty()) state.playlistStatus = L"Paste a service playlist link first.";
-                else state.requestImportPlaylistLink = true;
-                return true;
-            }
-            if (playlistCreateRect(content).contains(input.x, input.y)) {
-                if (!state.playlistStoreReady) {
-                    state.playlistStatus = L"Playlist storage is read-only.";
-                } else {
-                    state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
-                    state.playlistDescriptionInput.clear();
-                    state.requestCreatePlaylist = true;
-                }
-                return true;
-            }
-            const VisibleRows range = visibleRows(state, ScrollSurface::Playlists);
-            const float offset = state.scrolls[scrollIndex(ScrollSurface::Playlists)].offset;
-            for (int i = range.first; i < range.first + range.count; ++i) {
-                if (!playlistListRowRect(content, i, offset).contains(input.x, input.y)) continue;
-                const auto& playlist = state.localPlaylists[static_cast<std::size_t>(i)];
-                const Rect row = playlistListRowRect(content, i, offset);
-                armSharedCoverFlight(state, Route::Playlists, playlistListCoverRect(row),
-                                     playlistCoverSource(playlist));
-                state.selectedPlaylistId = playlist.id;
-                state.playlistNameInput = playlist.name;
-                state.playlistDescriptionInput = playlist.description;
-                state.selectedPlaylistTrack = 0;
-                state.playlistStatus.clear();
-                state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)] = {};
-                return true;
-            }
-        } else {
-            if (playlistNameRect(content).contains(input.x, input.y)) {
-                state.playlistNameFocused = true;
-                state.playlistDescriptionFocused = false;
-                state.playlistImportUrlFocused = false;
-                return true;
-            }
-            if (playlistDescriptionRect(content).contains(input.x, input.y)) {
-                state.playlistNameFocused = false;
-                state.playlistDescriptionFocused = true;
-                state.playlistImportUrlFocused = false;
-                return true;
-            }
-            if (playlistSaveRect(content).contains(input.x, input.y)) {
-                state.playlistNameFocused = false;
-                state.playlistDescriptionFocused = false;
-                state.playlistImportUrlFocused = false;
-                if (state.playlistStoreReady) state.requestSavePlaylistDetails = true;
-                else state.playlistStatus = L"Playlist storage is read-only.";
-                return true;
-            }
-            if (playlistDeleteRect(content).contains(input.x, input.y)) {
-                if (state.playlistStoreReady) state.requestDeletePlaylist = true;
-                else state.playlistStatus = L"Playlist storage is read-only.";
-                return true;
-            }
-            if (playlistAddCurrentRect(content).contains(input.x, input.y)) {
-                if (!state.playbackActive) state.playlistStatus = L"Start a local track before adding it.";
-                else if (state.playlistStoreReady) state.requestAddCurrentTrackToPlaylist = true;
-                else state.playlistStatus = L"Playlist storage is read-only.";
-                return true;
-            }
-            if (playlistUndoRect(content).contains(input.x, input.y)) {
-                if (state.playlistUndoAvailable && state.playlistStoreReady) state.requestUndoPlaylistEdit = true;
-                return true;
-            }
-            const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
-                                               [&](const auto& item) { return item.id == state.selectedPlaylistId; });
-            if (playlist != state.localPlaylists.end()) {
-                if (playlistChooseCoverRect(content).contains(input.x, input.y)) {
-                    if (state.playlistStoreReady) state.requestChoosePlaylistCover = true;
-                    else state.playlistStatus = L"Playlist storage is read-only.";
-                    return true;
-                }
-                if (playlistRemoveCoverRect(content).contains(input.x, input.y)) {
-                    if (!playlist->coverPath.empty() && state.playlistStoreReady)
-                        state.requestRemovePlaylistCover = true;
-                    return true;
-                }
-                const VisibleRows range = visibleRows(state, ScrollSurface::PlaylistTracks);
-                const float offset = state.scrolls[scrollIndex(ScrollSurface::PlaylistTracks)].offset;
-                for (int i = range.first; i < range.first + range.count; ++i) {
-                    const Rect row = playlistTrackRowRect(content, i, offset);
-                    if (!row.contains(input.x, input.y)) continue;
-                    const std::size_t index = static_cast<std::size_t>(i);
-                    state.selectedPlaylistTrack = index;
-                    if (playlistTrackUpRect(row).contains(input.x, input.y)) {
-                        if (state.playlistStoreReady && index > 0) state.requestMovePlaylistTrackUp = true;
-                    } else if (playlistTrackDownRect(row).contains(input.x, input.y)) {
-                        if (state.playlistStoreReady && index + 1 < playlist->tracks.size())
-                            state.requestMovePlaylistTrackDown = true;
-                    } else if (playlistTrackRemoveRect(row).contains(input.x, input.y)) {
-                        if (state.playlistStoreReady) state.requestRemovePlaylistTrack = true;
-                    } else {
-                        const auto& track = playlist->tracks[index];
-                        if (!track.localPath.empty()) {
-                            state.requestPlaybackPath = track.localPath;
-                            state.requestPlaybackTitle = track.title;
-                            state.requestPlaybackArtist = track.artist;
-                            state.requestPlaybackDurationMs = track.durationMs;
-                        } else if (!track.title.empty() || !track.id.empty()) {
-                            state.requestPlayTrack = {};
-                            state.requestPlayTrack.active = true;
-                            state.requestPlayTrack.trackId = track.id;
-                            state.requestPlayTrack.title = track.title;
-                            state.requestPlayTrack.artist = track.artist;
-                            state.requestPlayTrack.album = track.album;
-                            state.requestPlayTrack.durationMs = track.durationMs;
-                        } else {
-                            state.playlistStatus = L"This playlist entry cannot be played.";
-                        }
-                    }
-                    return true;
-                }
-            }
-        }
-    }
-    if (state.route == Route::ThemeStudio) {
-        const auto options = themePresets(state.theme.light);
-        for (std::size_t i = 0; i < options.size(); ++i) {
-            if (!themeStudioPresetRect(content, i).contains(input.x, input.y)) continue;
-            if (state.theme.light) state.themeLight = std::string(options[i].key);
-            else state.themeDark = std::string(options[i].key);
-            state.requestThemeChange = true;
-            return true;
-        }
-        for (std::size_t i = 0; i < kThemeStudioFonts.size(); ++i) {
-            if (!themeStudioFontRect(content, i).contains(input.x, input.y)) continue;
-            state.uiFont = std::wstring(kThemeStudioFonts[i]);
-            state.requestThemeChange = true;
-            return true;
-        }
-        if (themeStudioGrainRect(content).contains(input.x, input.y)) {
-            state.grainEnabled = !state.grainEnabled;
-            state.requestThemeChange = true;
-            return true;
-        }
-        if (themeStudioReduceMotionRect(content).contains(input.x, input.y)) {
-            state.reduceMotion = !state.reduceMotion;
-            state.requestThemeChange = true;
-            return true;
-        }
-    }
-    if (state.route == Route::Settings) {
-        if (settingsProfileButtonRect(content).contains(input.x, input.y)) {
-            clearProxyInputFocus(state, true);
-            state.route = Route::Profile;
-            state.profileId.clear();
-            state.profileName.clear();
-            state.profileUsername.clear();
-            state.profileImage.clear();
-            state.profilePlaylists.clear();
-            state.profileLoading = true;
-            state.profileStatus = L"Loading Spotify profile…";
-            state.requestLoadProfile = true;
-            return true;
-        }
-        if (settingsMiniPlayerButtonRect(content).contains(input.x, input.y)) {
-            clearProxyInputFocus(state, true);
-            state.requestMiniPlayer = true;
-            return true;
-        }
-        if (settingsSpotifyButtonRect(content).contains(input.x, input.y)) {
-            clearProxyInputFocus(state, true);
-            if (!state.spotifyLoginBusy && !state.spotifySwitchBusy) state.requestSpotifyLogin = true;
-            return true;
-        }
-        if (settingsSpotifySwitchButtonRect(content).contains(input.x, input.y)) {
-            clearProxyInputFocus(state, true);
-            if (!state.spotifyLoginBusy && !state.spotifySwitchBusy && state.spotifyAccounts.size() > 1) {
-                const auto active = std::find_if(state.spotifyAccounts.begin(), state.spotifyAccounts.end(),
-                                                 [&](const auto& account) {
-                                                     return account.id == state.activeSpotifyAccountId;
-                                                 });
-                const std::size_t currentIndex = active == state.spotifyAccounts.end()
-                                                     ? state.spotifyAccounts.size() - 1
-                                                     : static_cast<std::size_t>(active - state.spotifyAccounts.begin());
-                const std::size_t nextIndex = (currentIndex + 1) % state.spotifyAccounts.size();
-                state.requestSpotifySwitchAccountId = state.spotifyAccounts[nextIndex].id;
-            }
-            return true;
-        }
-        if (settingsThemeButtonRect(content).contains(input.x, input.y)) {
-            clearProxyInputFocus(state, true);
-            state.themeMode = (std::clamp(state.themeMode, 0, 2) + 1) % 3;
-            state.requestThemeChange = true;
-            return true;
-        }
-        if (settingsEqualizerButtonRect(content).contains(input.x, input.y)) {
-            clearProxyInputFocus(state, true);
-            state.route = Route::Equalizer;
-            return true;
-        }
-
-        const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::Settings);
-        const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::Settings)].offset;
-        if (metrics.viewport.contains(input.x, input.y)) {
-            if (isCustomProxyMode(state.proxyMode)) {
-                if (settingsProxyHostRect(content, scrollOffset).contains(input.x, input.y)) {
-                    clearProxyInputFocus(state, false);
-                    state.proxyHostFocused = true;
-                    return true;
-                }
-                if (settingsProxyPortRect(content, scrollOffset).contains(input.x, input.y)) {
-                    clearProxyInputFocus(state, false);
-                    state.proxyPortFocused = true;
-                    return true;
-                }
-                if (settingsProxyUserRect(content, scrollOffset).contains(input.x, input.y)) {
-                    clearProxyInputFocus(state, false);
-                    state.proxyUserFocused = true;
-                    return true;
-                }
-                if (settingsProxyPasswordRect(content, scrollOffset).contains(input.x, input.y)) {
-                    clearProxyInputFocus(state, false);
-                    state.proxyPasswordFocused = true;
-                    return true;
-                }
-                if (settingsProxyClearPasswordRect(content, scrollOffset).contains(input.x, input.y)) {
-                    clearProxyInputFocus(state, false);
-                    if (state.proxyPasswordSaved || !state.proxyPassword.empty()) {
-                        state.proxyPassword.clear();
-                        state.proxyError.clear();
-                        state.requestClearProxyPassword = true;
-                    }
-                    return true;
-                }
-                if (settingsProxyApplyButtonRect(content, scrollOffset).contains(input.x, input.y)) {
-                    clearProxyInputFocus(state, false);
-                    state.proxyInputsDirty = false;
-                    state.requestProxySettingsChange = true;
-                    return true;
-                }
-                if (settingsProxyBypassButtonRect(content, scrollOffset).contains(input.x, input.y)) {
-                    clearProxyInputFocus(state, false);
-                    state.proxyBypassLocal = !state.proxyBypassLocal;
-                    state.proxyInputsDirty = false;
-                    state.requestProxySettingsChange = true;
-                    return true;
-                }
-            }
-            for (std::size_t modeIndex = 0; modeIndex < kProxyModes.size(); ++modeIndex) {
-                if (!settingsProxyModeButtonRect(content, modeIndex, scrollOffset).contains(input.x, input.y)) continue;
-                clearProxyInputFocus(state, false);
-                state.proxyMode = std::string(kProxyModes[modeIndex].first);
-                state.proxyInputsDirty = false;
-                state.proxyError.clear();
-                state.requestProxySettingsChange = true;
-                setScrollOffset(state, ScrollSurface::Settings,
-                                state.scrolls[scrollIndex(ScrollSurface::Settings)].offset);
-                return true;
-            }
-            if (settingsProxyTestButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                if (!state.proxyTestBusy) state.requestTestProxyConnection = true;
-                return true;
-            }
-            if (settingsDownloadsDirectoryButtonRect(content, scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.requestChooseDownloadsDirectory = true;
-                return true;
-            }
-            if (settingsOutputDeviceButtonRect(content, scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                const std::size_t optionCount = state.audioOutputDevices.size() + 1;
-                const auto current = std::find_if(state.audioOutputDevices.begin(), state.audioOutputDevices.end(),
-                                                   [&](const auto& device) { return device.id == state.outputDeviceId; });
-                const std::size_t currentIndex = state.outputDeviceId.empty()
-                                                     ? 0
-                                                     : current == state.audioOutputDevices.end()
-                                                           ? optionCount
-                                                           : static_cast<std::size_t>(current - state.audioOutputDevices.begin()) + 1;
-                const std::size_t nextIndex = currentIndex >= optionCount ? 0 : (currentIndex + 1) % optionCount;
-                if (nextIndex == 0) {
-                    state.outputDeviceId.clear();
-                    state.outputDeviceName.clear();
-                } else {
-                    const auto& device = state.audioOutputDevices[nextIndex - 1];
-                    state.outputDeviceId = device.id;
-                    state.outputDeviceName = device.name;
-                }
-                state.requestAudioSettingsChange = true;
-                return true;
-            }
-            const Rect volume = settingsVolumeSliderRect(content, scrollOffset);
-            if (volume.contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.volumePercent = std::clamp(static_cast<int>(std::lround(
-                                                       ((input.x - volume.left) / volume.width()) * 100.0f)),
-                                                   0, 100);
-                state.requestAudioSettingsChange = true;
-                return true;
-            }
-            if (settingsExclusiveButtonRect(content, scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.exclusiveAudio = !state.exclusiveAudio;
-                state.requestAudioSettingsChange = true;
-                return true;
-            }
-            if (settingsBitrateButtonRect(content, scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                static constexpr int kBitrates[] = {320, 256, 192, 128, 0};
-                const auto current = std::find(std::begin(kBitrates), std::end(kBitrates), state.downloadMp3Kbps);
-                const std::size_t next = current == std::end(kBitrates)
-                                             ? 0
-                                             : (static_cast<std::size_t>(current - std::begin(kBitrates)) + 1) %
-                                                   std::size(kBitrates);
-                state.downloadMp3Kbps = kBitrates[next];
-                state.requestDownloadSettingsChange = true;
-                return true;
-            }
-            if (settingsSponsorButtonRect(content, scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.sponsorBlockEnabled = !state.sponsorBlockEnabled;
-                state.requestDownloadSettingsChange = true;
-                return true;
-            }
-            if (settingsRightToggleRect(content, settingsVoiceBoostTop(state), scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.podcastVoiceBoost = !state.podcastVoiceBoost;
-                state.requestPodcastSettingsChange = true;
-                return true;
-            }
-            if (settingsRightToggleRect(content, settingsTrimSilenceTop(state), scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.podcastTrimSilence = !state.podcastTrimSilence;
-                state.requestPodcastSettingsChange = true;
-                return true;
-            }
-            if (settingsRightToggleRect(content, settingsSyncMeteredTop(state), scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.syncOnMetered = !state.syncOnMetered;
-                state.requestBehaviorSettingsChange = true;
-                return true;
-            }
-            if (settingsRightToggleRect(content, settingsNewReleasesTop(state), scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.newReleaseNotifications = !state.newReleaseNotifications;
-                state.requestBehaviorSettingsChange = true;
-                return true;
-            }
-            if (settingsRightToggleRect(content, settingsGenreLookupTop(state), scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.genreLookup = !state.genreLookup;
-                state.requestBehaviorSettingsChange = true;
-                return true;
-            }
-            if (settingsRemoteAdapterButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                const std::size_t optionCount = state.lanAdapters.size() + 1;
-                const auto current = std::find_if(state.lanAdapters.begin(), state.lanAdapters.end(),
-                                                  [&](const auto& adapter) { return adapter.ip == state.remoteAddress; });
-                const std::size_t currentIndex = state.remoteAddress.empty()
-                                                     ? 0
-                                                     : (current == state.lanAdapters.end()
-                                                            ? optionCount
-                                                            : static_cast<std::size_t>(current - state.lanAdapters.begin()) + 1);
-                const std::size_t nextIndex = currentIndex >= optionCount ? 0 : (currentIndex + 1) % optionCount;
-                if (nextIndex == 0) state.remoteAddress.clear();
-                else state.remoteAddress = state.lanAdapters[nextIndex - 1].ip;
-                state.requestRemoteSettingsChange = true;
-                return true;
-            }
-            for (std::size_t aiIndex = 0; aiIndex < kAiFilterModes.size(); ++aiIndex) {
-                if (!settingsAiFilterButtonRect(content, state, aiIndex, scrollOffset).contains(input.x, input.y))
-                    continue;
-                clearProxyInputFocus(state, true);
-                state.aiFilter = std::string(kAiFilterModes[aiIndex].first);
-                state.requestAiFilterChange = true;
-                return true;
-            }
-            if (settingsAiListRefreshButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                if (!state.aiBlocklistBusy) state.requestRefreshAiBlocklist = true;
-                return true;
-            }
-            if (settingsVideoQualityButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.videoQuality = nextVideoQuality(state.videoQuality);
-                state.requestVideoSettingsChange = true;
-                return true;
-            }
-            if (settingsRightToggleRect(content, settingsVideoOfficialTop(state), scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.videoOfficial = !state.videoOfficial;
-                state.requestVideoSettingsChange = true;
-                return true;
-            }
-            if (settingsRightToggleRect(content, settingsRememberVideoTop(state), scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.rememberVideoMode = !state.rememberVideoMode;
-                state.requestVideoSettingsChange = true;
-                return true;
-            }
-            if (settingsRightToggleRect(content, settingsLyricsEnabledTop(state), scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.lyricsEnabled = !state.lyricsEnabled;
-                state.requestLyricsSettingsChange = true;
-                return true;
-            }
-            if (settingsRightToggleRect(content, settingsLyricsRomanizeTop(state), scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.lyricsRomanize = !state.lyricsRomanize;
-                state.requestToggleLyricsRomanize = true;
-                state.requestLyricsSettingsChange = true;
-                return true;
-            }
-            if (settingsRightToggleRect(content, settingsLyricsDownloadsTop(state), scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.lyricsInDownloads = !state.lyricsInDownloads;
-                state.requestLyricsSettingsChange = true;
-                return true;
-            }
-            if (settingsLyricsSourcesButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.lyricsSources = nextLyricsSourcesPreset(state.lyricsSources);
-                state.requestLyricsSettingsChange = true;
-                return true;
-            }
-            if (settingsRightToggleRect(content, settingsRemoteEnabledTop(state), scrollOffset)
-                    .contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.remoteEnabled = !state.remoteEnabled;
-                state.requestRemoteSettingsChange = true;
-                return true;
-            }
-            if (settingsRemoteShowQrButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                ensureRemoteQrMatrix(state);
-                state.remoteQrModalOpen = true;
-                return true;
-            }
-            if (settingsRemoteNewCodeButtonRect(content, state, scrollOffset).contains(input.x, input.y)) {
-                clearProxyInputFocus(state, true);
-                state.requestRemoteRotateSecret = true;
-                return true;
-            }
-            for (std::size_t idx = 0; idx < state.remotePairedDevices.size(); ++idx) {
-                if (!settingsRemoteDeviceRevokeRect(content, state, idx, scrollOffset).contains(input.x, input.y))
-                    continue;
-                clearProxyInputFocus(state, true);
-                state.requestRemoteRevokeDeviceId = state.remotePairedDevices[idx].id;
-                return true;
-            }
-            if (settingsUpdateToggleRect(content, state, scrollOffset).contains(input.x, input.y)) {
-                state.updateCheckEnabled = !state.updateCheckEnabled;
-                state.requestUpdateCheckSettingChange = true;
-                return true;
-            }
-            if (settingsUpdateActionRect(content, state, scrollOffset).contains(input.x, input.y)) {
-                if (state.updateDownloading) state.requestUpdateCancel = true;
-                else if (state.updateAvailable) state.requestUpdateDownload = true;
-                else if (!state.updateBusy) state.requestUpdateCheck = true;
-                return true;
-            }
-            if (state.updateAvailable && settingsUpdateSkipRect(content, state, scrollOffset).contains(input.x, input.y)) {
-                state.requestUpdateSkip = true;
-                return true;
-            }
-        }
-        if (anyProxyInputFocused(state)) {
-            clearProxyInputFocus(state, true);
-            return true;
-        }
-    }
-    if (state.route == Route::Equalizer) {
-        if (settingsEqualizerButtonRect(content).contains(input.x, input.y)) {
-            state.autoEqSearchFocused = false;
-            markRouteBackNavigation(state);
-            state.route = Route::Settings;
-            return true;
-        }
-        if (autoEqImportButtonRect(content).contains(input.x, input.y)) {
-            state.autoEqSearchFocused = false;
-            state.requestImportAutoEqProfile = true;
-            return true;
-        }
-        if (autoEqClearButtonRect(content).contains(input.x, input.y)) {
-            state.autoEqSearchFocused = false;
-            if (!state.autoEqActiveProfile.empty()) state.requestClearAutoEqProfile = true;
-            return true;
-        }
-        if (equalizerPresetButtonRect(content).contains(input.x, input.y)) {
-            state.autoEqSearchFocused = false;
-            const std::size_t current = ot::audio::findEqPresetIndex(state.eqPreset);
-            const std::size_t next = current >= ot::audio::kEqPresets.size()
-                                         ? 0
-                                         : (current + 1) % ot::audio::kEqPresets.size();
-            state.eqPreset = ot::audio::kEqPresets[next].id;
-            state.eqGainsDb = ot::audio::kEqPresets[next].gainsDb;
-            state.requestEqSettingsChange = true;
-            return true;
-        }
-        if (equalizerResetButtonRect(content).contains(input.x, input.y)) {
-            state.autoEqSearchFocused = false;
-            state.eqPreset = "flat";
-            state.eqPreampDb = 0.0f;
-            state.eqGainsDb.fill(0.0f);
-            state.requestEqSettingsChange = true;
-            return true;
-        }
-        if (autoEqSearchRect(content).contains(input.x, input.y)) {
-            state.autoEqSearchFocused = true;
-            state.autoEqSelection = 0;
-            state.requestAutoEqSearch = true;
-            return true;
-        }
-        if (state.autoEqSearchFocused) {
-            const std::size_t visible = (std::min<std::size_t>)(3, state.autoEqResults.size());
-            for (std::size_t index = 0; index < visible; ++index) {
-                if (!autoEqResultRect(content, index).contains(input.x, input.y)) continue;
-                requestAutoEqProfile(state, index);
-                return true;
-            }
-        }
-        state.autoEqSearchFocused = false;
-        if (equalizerEnabledButtonRect(content).contains(input.x, input.y)) {
-            state.eqEnabled = !state.eqEnabled;
-            state.requestEqSettingsChange = true;
-            return true;
-        }
-        const Rect preamp = equalizerPreampSliderRect(content);
-        if (preamp.contains(input.x, input.y)) {
-            const float ratio = std::clamp((input.x - preamp.left) / preamp.width(), 0.0f, 1.0f);
-            state.eqPreampDb = std::round((-12.0f + ratio * 24.0f) * 2.0f) / 2.0f;
-            state.eqPreset = "custom";
-            state.requestEqSettingsChange = true;
-            return true;
-        }
-        for (std::size_t index = 0; index < state.eqGainsDb.size(); ++index) {
-            const Rect slider = equalizerBandSliderRect(content, index);
-            if (!slider.contains(input.x, input.y)) continue;
-            const float ratio = std::clamp((input.y - slider.top) / slider.height(), 0.0f, 1.0f);
-            state.eqGainsDb[index] = std::round((12.0f - ratio * 24.0f) * 2.0f) / 2.0f;
-            state.eqPreset = "custom";
-            state.requestEqSettingsChange = true;
-            return true;
-        }
-    }
-    if (state.route == Route::Downloads) {
-        if (youtubeUrlRect(content).contains(input.x, input.y)) {
-            state.searchFocused = false;
-            state.youtubeUrlFocused = true;
-            return true;
-        }
-        if (queueVideoButtonRect(content).contains(input.x, input.y)) {
-            state.youtubeUrlFocused = false;
-            state.requestYouTubeDownload = true;
-            return true;
-        }
-        if (addDownloadButtonRect(content).contains(input.x, input.y)) {
-            state.youtubeUrlFocused = false;
-            state.requestAddDownload = true;
-            return true;
-        }
-        const int visible = visibleDownloadCount(content, state);
-        const size_t first = static_cast<size_t>(firstVisibleDownload(state));
-        const float scrollOffset = state.scrolls[scrollIndex(ScrollSurface::Downloads)].offset;
-        for (int i = 0; i < visible; ++i) {
-            const DownloadRowState& item = state.downloads[first + static_cast<size_t>(i)];
-            if (!downloadActionRect(downloadRowRect(content, static_cast<int>(first) + i, scrollOffset))
-                     .contains(input.x, input.y)) continue;
-            if (item.canCancel) {
-                state.cancelDownloadId = item.id;
-                return true;
-            }
-            if (item.canPlay && !item.filePath.empty()) {
-                state.requestPlaybackPath = item.filePath;
-                state.requestPlaybackTitle = item.title;
-                state.requestPlaybackArtist = item.artist;
-                state.requestPlaybackDurationMs = item.durationMs;
-                return true;
-            }
-        }
-        if (state.youtubeUrlFocused) {
-            state.youtubeUrlFocused = false;
-            return true;
-        }
-    }
-    if (state.route == Route::NowPlaying) {
-        if (state.playbackConnecting && nowPlayingStopRect(content).contains(input.x, input.y)) {
-            state.requestStopPlayback = true;
-            return true;
-        }
-        if (state.playbackActive && !state.playbackIsRadio && !state.nowPlayingArtist.empty() &&
-            nowPlayingArtistRect(content).contains(input.x, input.y)) {
-            state.requestOpenArtistName = state.nowPlayingArtist;
-            state.artistBackRoute = Route::NowPlaying;
-            state.artistName = state.nowPlayingArtist;
-            state.artistId.clear();
-            state.artistLoading = true;
-            state.artistStatus = L"Loading artist details…";
-            state.route = Route::Artist;
-            return true;
-        }
-        if (nowPlayingCreditsRect(content).contains(input.x, input.y) && state.playbackActive &&
-            !state.playbackIsRadio) {
-            state.trackInfoBackRoute = Route::NowPlaying;
-            state.trackInfoTitle = state.nowPlayingTitle;
-            state.trackInfoArtist = state.nowPlayingArtist;
-            state.trackInfoAlbum = state.nowPlayingAlbum;
-            state.trackInfoLoading = true;
-            state.trackInfoStatus.clear();
-            state.trackCredits.clear();
-            state.geniusFacts.clear();
-            state.requestOpenTrackInfo = true;
-            state.route = Route::TrackInfo;
-            return true;
-        }
-        if (nowPlayingQueueRect(content).contains(input.x, input.y) && state.playbackActive &&
-            !state.playbackIsRadio) {
-            state.queueDrawerOpen = !state.queueDrawerOpen;
-            return true;
-        }
-        if (nowPlayingLikeRect(content).contains(input.x, input.y) && state.playbackActive) {
-            state.requestToggleLike = true;
-            state.requestLikeFromPlayerBar = false;
-            return true;
-        }
-        if (nowPlayingToggleRect(content).contains(input.x, input.y) && state.playbackActive) {
-            state.requestTogglePlayback = true;
-            return true;
-        }
-        if (nowPlayingStopRect(content).contains(input.x, input.y) && state.playbackActive) {
-            state.requestStopPlayback = true;
-            return true;
-        }
-        if (nowPlayingVideoToggleRect(content).contains(input.x, input.y) && state.playbackActive &&
-            !state.playbackIsRadio) {
-            state.requestToggleVideoMode = true;
-            return true;
-        }
-        if (nowPlayingVideoWindowRect(content).contains(input.x, input.y) && state.playbackActive &&
-            !state.playbackIsRadio) {
-            state.requestToggleVideoWindow = true;
-            return true;
-        }
-        if (nowPlayingVideoPickerRect(content).contains(input.x, input.y) && state.playbackActive &&
-            !state.playbackIsRadio) {
-            state.requestOpenVideoPicker = true;
-            return true;
-        }
-        if (nowPlayingLyricsFullscreenRect(content).contains(input.x, input.y) && state.playbackActive &&
-            !state.playbackIsRadio) {
-            state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
-            state.lyricsFullscreenScrollOffset = 0;
-            state.requestToggleLyricsFullscreen = true;
-            return true;
-        }
-        if (nowPlayingLyricsPickerRect(content).contains(input.x, input.y) && state.playbackActive &&
-            !state.playbackIsRadio) {
-            state.requestOpenLyricsPicker = true;
-            return true;
-        }
-        if (nowPlayingLyricsRomanizeRect(content).contains(input.x, input.y) && state.playbackActive &&
-            !state.playbackIsRadio) {
-            state.lyricsRomanize = !state.lyricsRomanize;
-            state.requestToggleLyricsRomanize = true;
-            state.requestLyricsSettingsChange = true;
-            return true;
-        }
-        if (content.width() >= 440.0f && state.playbackActive) {
-            if (nowPlayingLyricsMinusRect(content).contains(input.x, input.y)) {
-                state.requestLyricsOffsetDeltaMs -= 250;
-                return true;
-            }
-            if (nowPlayingLyricsOffsetRect(content).contains(input.x, input.y)) {
-                state.requestLyricsResetOffset = true;
-                return true;
-            }
-            if (nowPlayingLyricsPlusRect(content).contains(input.x, input.y)) {
-                state.requestLyricsOffsetDeltaMs += 250;
-                return true;
-            }
-        }
-        if (state.playbackActive && (!state.videoModeActive || state.videoWindowOpen) && state.lyricsEnabled &&
-            !state.lyricsNoneChosen && state.activeRichLyrics.synced && !state.activeRichLyrics.lines.empty() &&
-            state.playbackDurationMs > 0) {
-            const Rect stage = nowPlayingVideoStageRect(content);
-            if (stage.contains(input.x, input.y)) {
-                const int64_t adjPos = state.playbackPositionMs - static_cast<int64_t>(state.lyricsOffsetMs);
-                const int activeIdx = ot::lyrics::activeRichLineIndex(state.activeRichLyrics, adjPos);
-                constexpr std::size_t kInlineSlots = 5;
-                const std::size_t count = state.activeRichLyrics.lines.size();
-                const std::size_t center = activeIdx >= 0 ? static_cast<std::size_t>(activeIdx) : 0;
-                const std::size_t first = count <= kInlineSlots ? 0
-                                                                : (std::min)(center > 2 ? center - 2 : 0, count - kInlineSlots);
-                const std::size_t shown = (std::min)(kInlineSlots, count - first);
-                for (std::size_t slot = 0; slot < shown; ++slot) {
-                    if (!nowPlayingInlineLyricsLineRect(stage, slot, shown).contains(input.x, input.y)) continue;
-                    const auto& line = state.activeRichLyrics.lines[first + slot];
-                    if (line.timeMs >= 0) {
-                        state.requestSeekMs = std::clamp<int64_t>(
-                            line.timeMs + static_cast<int64_t>(state.lyricsOffsetMs), 0, state.playbackDurationMs);
-                        return true;
-                    }
-                }
-            }
-        }
-        const Rect seek = nowPlayingSeekRect(content);
-        if (seek.contains(input.x, input.y) && state.playbackDurationMs > 0) {
-            const float ratio = std::clamp((input.x - seek.left) / seek.width(), 0.0f, 1.0f);
-            state.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
-            state.seekFocused = true;
-            state.seekFocusedInPlayerBar = false;
-            return true;
-        }
-    }
-    if (state.route == Route::TrackInfo && trackInfoBackRect(content).contains(input.x, input.y)) {
-        markRouteBackNavigation(state);
-        state.route = state.trackInfoBackRoute;
-        return true;
-    }
-    if (state.route == Route::Podcasts) {
-        state.podcastQueryFocused = false;
-        for (std::size_t t = 0; t < 3; ++t) {
-            if (!podcastTabRect(content, t).contains(input.x, input.y)) continue;
-            state.podcastTab = static_cast<int>(t);
-            state.expandedChaptersEpisodeId.clear();
-            state.scrolls[scrollIndex(ScrollSurface::Podcasts)] = {};
-            return true;
-        }
-        if (podcastImportOpmlRect(content).contains(input.x, input.y)) {
-            state.requestPodcastImportOpml = true;
-            return true;
-        }
-        if (podcastExportOpmlRect(content).contains(input.x, input.y)) {
-            state.requestPodcastExportOpml = true;
-            return true;
-        }
-        if (podcastQueryRect(content).contains(input.x, input.y)) {
-            state.podcastQueryFocused = true;
-            return true;
-        }
-        if (podcastSearchBtnRect(content).contains(input.x, input.y)) {
-            state.requestPodcastSearch = true;
-            return true;
-        }
-        if (podcastChartsBtnRect(content).contains(input.x, input.y)) {
-            state.podcastTab = 1;
-            state.requestPodcastCharts = true;
-            return true;
-        }
-        const auto& shows = visiblePodcastShows(state);
-        const std::size_t showLimit = (std::min<std::size_t>)(6, shows.size());
-        for (std::size_t i = 0; i < showLimit; ++i) {
-            const Rect row = podcastShowRowRect(content, static_cast<int>(i));
-            if (!row.contains(input.x, input.y)) continue;
-            if (podcastShowSubRect(row).contains(input.x, input.y)) {
-                state.requestPodcastToggleSubscribeUrl = shows[i].feedUrl;
-                return true;
-            }
-            state.selectedPodcastFeedUrl = shows[i].feedUrl;
-            state.expandedChaptersEpisodeId.clear();
-            state.scrolls[scrollIndex(ScrollSurface::Podcasts)] = {};
-            state.requestPodcastOpenFeedUrl = shows[i].feedUrl;
-            return true;
-        }
-        if (!state.expandedChaptersEpisodeId.empty()) {
-            const Rect panel = podcastChaptersPanelRect(content);
-            if (panel.contains(input.x, input.y)) {
-                for (const auto& ep : state.podcastEpisodes) {
-                    if (ep.id != state.expandedChaptersEpisodeId) continue;
-                    const std::size_t maxCh = (std::min<std::size_t>)(4, ep.chapters.size());
-                    for (std::size_t c = 0; c < maxCh; ++c) {
-                        if (!podcastChapterRowRect(panel, c).contains(input.x, input.y)) continue;
-                        state.requestPodcastPlayEpisodeId = ep.id;
-                        state.requestPodcastPlayStartMs = ep.chapters[c].startMs;
-                        return true;
-                    }
-                    break;
-                }
-                return true;
-            }
-        }
-        const Rect epVp = podcastEpisodesViewport(state, content);
-        if (epVp.contains(input.x, input.y)) {
-            const VisibleRows range = visibleRows(state, ScrollSurface::Podcasts);
-            const float offset = state.scrolls[scrollIndex(ScrollSurface::Podcasts)].offset;
-            for (int i = range.first; i < range.first + range.count; ++i) {
-                const Rect row = podcastEpisodeRowRect(state, content, i, offset);
-                if (!row.contains(input.x, input.y) || !epVp.contains(input.x, input.y)) continue;
-                const auto& ep = state.podcastEpisodes[static_cast<std::size_t>(i)];
-                if (podcastEpChaptersRect(row).contains(input.x, input.y) &&
-                    (!ep.chapters.empty() || !ep.chaptersUrl.empty())) {
-                    if (state.expandedChaptersEpisodeId == ep.id) {
-                        state.expandedChaptersEpisodeId.clear();
-                    } else {
-                        state.expandedChaptersEpisodeId = ep.id;
-                        if (ep.chapters.empty() && !ep.chaptersUrl.empty())
-                            state.requestPodcastLoadChaptersEpisodeId = ep.id;
-                    }
-                    return true;
-                }
-                if (podcastEpPlayRect(row).contains(input.x, input.y)) {
-                    state.requestPodcastPlayEpisodeId = ep.id;
-                    state.requestPodcastPlayStartMs = ep.progressMs > 0 ? ep.progressMs : 0;
-                    return true;
-                }
-                if (podcastEpDownloadRect(row).contains(input.x, input.y)) {
-                    if (ep.downloaded) state.requestPodcastDeleteDownloadEpisodeId = ep.id;
-                    else state.requestPodcastDownloadEpisodeId = ep.id;
-                    return true;
-                }
-                if (podcastEpPlayedRect(row).contains(input.x, input.y)) {
-                    state.requestPodcastTogglePlayedEpisodeId = ep.id;
-                    return true;
-                }
-            }
-        }
-    }
-
-    if (state.route == Route::Social) {
-        state.jamInviteFocused = false;
-        state.blendInviteFocused = false;
-        const Rect leftPanel = socialLeftPanelRect(content);
-        if (leftPanel.contains(input.x, input.y)) {
-            if (!state.jamActive) {
-                if (jamStartHostBtnRect(leftPanel).contains(input.x, input.y)) {
-                    state.requestJamStartHost = true;
-                    return true;
-                }
-                if (jamInviteInputRect(leftPanel).contains(input.x, input.y)) {
-                    state.jamInviteFocused = true;
-                    return true;
-                }
-                if (jamJoinBtnRect(leftPanel).contains(input.x, input.y)) {
-                    state.requestJamJoin = true;
-                    return true;
-                }
-            } else {
-                if (jamCopyInviteRect(leftPanel).contains(input.x, input.y)) {
-                    state.requestJamCopyInvite = true;
-                    return true;
-                }
-                if (state.jamIsHost && jamRotateInviteRect(leftPanel).contains(input.x, input.y)) {
-                    state.requestJamRotateInvite = true;
-                    return true;
-                }
-                if (state.jamIsHost && jamGuestsControlRect(leftPanel).contains(input.x, input.y)) {
-                    state.requestJamToggleGuestsControl = true;
-                    return true;
-                }
-                if (jamLeaveBtnRect(leftPanel).contains(input.x, input.y)) {
-                    state.requestJamLeave = true;
-                    return true;
-                }
-                if (state.jamIsHost) {
-                    const std::size_t maxM = (std::min<std::size_t>)(6, state.jamMembers.size());
-                    for (std::size_t m = 0; m < maxM; ++m) {
-                        if (state.jamMembers[m].host) continue;
-                        const Rect row = jamMemberRowRect(leftPanel, static_cast<int>(m));
-                        if (jamMemberKickRect(row).contains(input.x, input.y)) {
-                            state.requestJamKickMemberId = state.jamMembers[m].deviceId;
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        const Rect rightPanel = socialRightPanelRect(content);
-        if (rightPanel.contains(input.x, input.y)) {
-            if (blendInviteInputRect(rightPanel).contains(input.x, input.y)) {
-                state.blendInviteFocused = true;
-                return true;
-            }
-            if (blendCreateBtnRect(rightPanel).contains(input.x, input.y)) {
-                state.requestBlendCreate = true;
-                return true;
-            }
-            if (blendJoinBtnRect(rightPanel).contains(input.x, input.y)) {
-                state.requestBlendJoin = true;
-                return true;
-            }
-            const std::size_t pillMax = (std::min<std::size_t>)(4, state.blendRecords.size());
-            for (std::size_t b = 0; b < pillMax; ++b) {
-                if (!blendRecordPillRect(rightPanel, b).contains(input.x, input.y)) continue;
-                state.selectedBlendId = state.blendRecords[b].id;
-                state.scrolls[scrollIndex(ScrollSurface::Social)] = {};
-                return true;
-            }
-            if (const auto* active = activeBlendRecord(state)) {
-                if (blendPlayMixBtnRect(rightPanel).contains(input.x, input.y)) {
-                    state.requestBlendPlayId = active->id;
-                    return true;
-                }
-                if (blendRefreshBtnRect(rightPanel).contains(input.x, input.y)) {
-                    state.requestBlendRefreshId = active->id;
-                    return true;
-                }
-                if (blendLeaveBtnRect(rightPanel).contains(input.x, input.y)) {
-                    state.requestBlendLeaveId = active->id;
-                    return true;
-                }
-            }
-        }
-    }
-
-    if (state.searchFocused) {
-        state.searchFocused = false;
-        return true;
-    }
-    return false;
-}
-
-void paintLyricsFullscreenOverlay(ot::gfx::Renderer& r, const ShellState& s) {
-    const float w = static_cast<float>(r.width()) / r.dpiScale();
-    const float h = static_cast<float>(r.height()) / r.dpiScale();
-    const int iw = static_cast<int>(w);
-    const int ih = static_cast<int>(h);
-
-    r.fillRect({0.0f, 0.0f, w, h}, s.theme.bgBase);
-    const float phase = s.reduceMotion ? 0.0f : static_cast<float>(s.animationTimeMs) * 0.00025f;
-    const Color halo = s.coverAccentAvailable ? s.coverAccent : s.theme.accent;
-    r.fillCircle(w * (0.28f + 0.07f * std::sin(phase)), h * (0.34f + 0.05f * std::cos(phase * 0.8f)),
-                 (std::max)(w, h) * 0.42f, halo.withAlpha(s.theme.light ? 0.16f : 0.22f));
-    r.fillCircle(w * (0.72f + 0.06f * std::cos(phase * 1.1f)), h * (0.64f + 0.06f * std::sin(phase * 0.7f)),
-                 (std::max)(w, h) * 0.36f, s.theme.accent.withAlpha(s.theme.light ? 0.12f : 0.16f));
-
-    const Rect coverBox{28.0f, 28.0f, 76.0f, 76.0f};
-    if (!s.nowPlayingCoverSource.empty()) paintCoverArt(r, s, coverBox, s.nowPlayingCoverSource, 8.0f);
-    else {
-        r.fillRect(coverBox, s.theme.bgRaised, 8.0f);
-        r.strokeRect(coverBox, s.theme.hairlineSubtle, 1.0f, 8.0f);
-    }
-    r.drawText(s.playbackActive
-                   ? (s.nowPlayingTitle.empty() ? L"Unknown track" : s.nowPlayingTitle)
-                   : L"No track playing",
-               {88.0f, 28.0f, (std::max)(160.0f, w - 586.0f), 54.0f}, 17.0f, s.theme.fgPrimary, TextAlign::Left,
-               true);
-    std::wstring sub = s.nowPlayingArtist;
-    if (!s.activeRichLyrics.source.empty()) {
-        if (!sub.empty()) sub += L"   \u2022   ";
-        sub += lyricsSourceUpperBadge(s.activeRichLyrics.source);
-    }
-    if (const std::string scriptName = ot::lyrics::scriptDisplayLabel(s.lyricsDetectedScript, s.activeRichLyrics.language);
-        !scriptName.empty()) {
-        sub += L"   \u2022   " + ot::core::toWide(scriptName);
-    }
-    r.drawText(sub, {88.0f, 54.0f, (std::max)(160.0f, w - 586.0f), 76.0f}, 12.0f, s.theme.fgSecondary);
-
-    auto drawFsButton = [&](const Rect& rect, std::wstring_view label, bool active) {
-        r.fillRect(rect, active ? s.theme.accent.withAlpha(0.20f) : s.theme.bgRaised.withAlpha(0.86f), 8.0f);
-        r.strokeRect(rect, active ? s.theme.accent : s.theme.hairlineDefault, 1.0f, 8.0f);
-        r.drawText(label, {rect.left + 4.0f, rect.top + 8.0f, rect.right - 4.0f, rect.bottom - 5.0f}, 11.5f,
-                   active ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
-    };
-    drawFsButton(lyricsFullscreenMinusRect(iw), L"-0.25", false);
-    drawFsButton(lyricsFullscreenResetRect(iw), formatLyricsOffsetShort(s.lyricsOffsetMs), s.lyricsOffsetMs != 0);
-    drawFsButton(lyricsFullscreenPlusRect(iw), L"+0.25", false);
-    drawFsButton(lyricsFullscreenSyncRect(iw), L"Sync Studio", false);
-    drawFsButton(lyricsFullscreenRomanizeRect(iw), L"Romanize", s.lyricsRomanize);
-    drawFsButton(lyricsFullscreenPickerRect(iw), L"Wrong lyrics?", false);
-    drawFsButton(lyricsFullscreenCloseRect(iw), L"Close (Esc)", false);
-
-    const int64_t adjPos = s.playbackPositionMs - static_cast<int64_t>(s.lyricsOffsetMs);
-    if (!s.lyricsEnabled) {
-        r.drawText(L"Lyrics are turned off in Settings.", {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 18.0f,
-                   s.theme.fgSecondary, TextAlign::Center);
-    } else if (s.lyricsLoading) {
-        r.drawText(L"Searching lyrics providers...", {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 18.0f,
-                   s.theme.fgSecondary, TextAlign::Center);
-    } else if (s.lyricsNoneChosen) {
-        r.drawText(L"Lyrics muted for this track. Use Wrong lyrics? to pick a match.",
-                   {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 16.0f, s.theme.fgTertiary, TextAlign::Center);
-    } else if (s.activeRichLyrics.instrumental) {
-        r.drawText(L"\u266A   Instrumental   \u266A", {56.0f, h * 0.44f, w - 56.0f, h * 0.56f}, 24.0f,
-                   s.theme.fgSecondary, TextAlign::Center, true);
-    } else if (s.activeRichLyrics.lines.empty()) {
-        r.drawText(L"No lyrics available yet. Try Wrong lyrics? or Sync Studio.",
-                   {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 16.0f, s.theme.fgTertiary, TextAlign::Center);
-    } else {
-        const int activeIdx = s.activeRichLyrics.synced
-                                  ? ot::lyrics::activeRichLineIndex(s.activeRichLyrics, adjPos)
-                                  : -1;
-        constexpr std::size_t kFsSlots = 7;
-        const std::size_t count = s.activeRichLyrics.lines.size();
-        const int baseCenter = activeIdx >= 0 ? activeIdx : 0;
-        const int shifted = std::clamp(baseCenter + s.lyricsFullscreenScrollOffset, 0,
-                                       static_cast<int>(count) - 1);
-        const std::size_t center = static_cast<std::size_t>(shifted);
-        const std::size_t first = count <= kFsSlots ? 0 : (std::min)(center > 3 ? center - 3 : 0, count - kFsSlots);
-        const std::size_t shown = (std::min)(kFsSlots, count - first);
-        for (std::size_t slot = 0; slot < shown; ++slot) {
-            const std::size_t lineIdx = first + slot;
-            const Rect row = lyricsFullscreenLineRect(iw, ih, slot, shown);
-            const bool isActive = activeIdx >= 0 && lineIdx == static_cast<std::size_t>(activeIdx);
-            paintRichLyricLine(r, row, s.activeRichLyrics, lineIdx, adjPos, s.lyricsRomanize, !s.reduceMotion,
-                               s.theme, 26.0f, isActive);
-        }
-    }
-
-    const Rect playBtn = lyricsFullscreenToggleRect(ih);
-    drawFsButton(playBtn, s.playbackPlaying ? L"Pause" : L"Play", s.playbackPlaying);
-    const Rect seek = lyricsFullscreenSeekRect(iw, ih);
-    r.fillRect({seek.left, seek.top + 6.0f, seek.right, seek.bottom - 6.0f}, s.theme.hairlineDefault, 3.0f);
-    if (s.playbackDurationMs > 0) {
-        const float ratio = std::clamp(
-            static_cast<float>(s.playbackPositionMs) / static_cast<float>(s.playbackDurationMs), 0.0f, 1.0f);
-        const float fillR = seek.left + seek.width() * ratio;
-        if (fillR > seek.left)
-            r.fillRect({seek.left, seek.top + 6.0f, fillR, seek.bottom - 6.0f}, s.theme.accent, 3.0f);
-        r.fillCircle(fillR, (seek.top + seek.bottom) * 0.5f, 6.0f, s.theme.accent);
-    }
-    r.drawText(formatPlaybackTime(s.playbackPositionMs) + L" / " + formatPlaybackTime(s.playbackDurationMs),
-               {seek.right + 10.0f, static_cast<float>(ih) - 52.0f, w - 20.0f, static_cast<float>(ih) - 26.0f},
-               11.0f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
-}
-
 void paintPodcasts(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Podcasts", {content.left, content.top, content.left + 260.0f, content.top + 34.0f}, 24.0f,
                s.theme.fgPrimary, TextAlign::Left, true);
@@ -14346,13 +8999,6 @@ void paintPodcasts(ot::gfx::Renderer& r, const ShellState& s, const Rect& conten
     const Rect expBtn = podcastExportOpmlRect(content);
     paintControlSurface(r, s, expBtn, 8.0f, false, false, false);
     paintButtonLabel(r, L"Export OPML", expBtn, 11.0f, s.theme.fgSecondary, true);
-
-    const Rect qBox = podcastQueryRect(content);
-    paintInputSurface(r, s, qBox, s.podcastQueryFocused, 10.0f);
-    const std::wstring qDisplay = s.podcastQuery.empty() ? L"Search podcasts or paste an RSS feed URL..."
-                                                       : s.podcastQuery;
-    r.drawText(qDisplay, {qBox.left + 12.0f, qBox.top + 9.0f, qBox.right - 12.0f, qBox.bottom - 8.0f}, 12.5f,
-               s.podcastQuery.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
 
     const Rect searchBtn = podcastSearchBtnRect(content);
     paintControlSurface(r, s, searchBtn, 9.0f, false, true, false);
@@ -14502,14 +9148,6 @@ void paintSocial(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
         paintControlSurface(r, s, hostBtn, 9.0f, false, true, false);
         paintButtonLabel(r, L"Start Jam", hostBtn, 12.0f, s.theme.onAccent, true);
 
-        const Rect invBox = jamInviteInputRect(leftPanel);
-        paintInputSurface(r, s, invBox, s.jamInviteFocused, 9.0f);
-        const std::wstring disp = s.jamInviteInput.empty()
-            ? (invBox.width() < 210.0f ? L"Paste jam invite link\u2026" : L"Paste omnitune://jam/... invite link")
-            : s.jamInviteInput;
-        r.drawText(disp, {invBox.left + 10.0f, invBox.top + 9.0f, invBox.right - 10.0f, invBox.bottom - 8.0f}, 11.5f,
-                   s.jamInviteInput.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
-
         const Rect joinBtn = jamJoinBtnRect(leftPanel);
         paintControlSurface(r, s, joinBtn, 9.0f, false, false, false);
         paintButtonLabel(r, L"Join Jam", joinBtn, 11.5f, s.theme.fgPrimary, true);
@@ -14572,14 +9210,6 @@ void paintSocial(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
     r.drawText(L"Taste Blend",
                {rightPanel.left + 16.0f, rightPanel.top + 14.0f, rightPanel.right - 16.0f, rightPanel.top + 42.0f}, 16.5f,
                s.theme.fgPrimary, TextAlign::Left, true);
-
-    const Rect bBox = blendInviteInputRect(rightPanel);
-    paintInputSurface(r, s, bBox, s.blendInviteFocused, 9.0f);
-    const std::wstring bDisp = s.blendInviteInput.empty()
-        ? (bBox.width() < 210.0f ? L"Paste blend invite link\u2026" : L"Paste omnitune://blend/... invite")
-        : s.blendInviteInput;
-    r.drawText(bDisp, {bBox.left + 10.0f, bBox.top + 9.0f, bBox.right - 10.0f, bBox.bottom - 8.0f}, 11.5f,
-               s.blendInviteInput.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
 
     const Rect createBtn = blendCreateBtnRect(rightPanel);
     paintControlSurface(r, s, createBtn, 9.0f, false, true, false);
@@ -14661,201 +9291,6 @@ void paintSocial(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
     }
 }
 
-void paintCastPickerModal(ot::gfx::Renderer& r, const ShellState& s, float w, float h) {
-    r.fillRect({0.0f, 0.0f, w, h}, s.theme.scrim, 0.0f);
-    const Rect panel = castPickerPanelRect(s.windowWidth, s.windowHeight);
-    paintElevatedPanel(r, s, panel, 14.0f);
-
-    r.drawText(L"Cast to device", {panel.left + 20.0f, panel.top + 18.0f, panel.right - 210.0f, panel.top + 46.0f},
-               18.0f, s.theme.fgPrimary, TextAlign::Left, true);
-    const Rect scanBtn = castPickerScanRect(panel);
-    paintControlSurface(r, s, scanBtn, 8.0f, false, false, false);
-    paintButtonLabel(r, s.castDiscovering ? L"Scanning..." : L"Scan LAN", scanBtn, 11.0f, s.theme.fgPrimary, true);
-
-    const Rect closeBtn = castPickerCloseRect(panel);
-    paintControlSurface(r, s, closeBtn, 8.0f, false, true, false);
-    paintButtonLabel(r, L"Close", closeBtn, 11.0f, s.theme.onAccent, true);
-
-    const std::wstring sub = s.castConnected
-                                 ? (L"Active: " + s.castActiveDeviceName + L" (" + s.castActiveKind + L")")
-                                 : (s.castDiscovering ? L"Searching Chromecast, Sonos, and DLNA speakers on your LAN..."
-                                                      : L"Pick a Chromecast, Sonos, or DLNA renderer");
-    r.drawText(sub, {panel.left + 20.0f, panel.top + 52.0f, panel.right - 20.0f, panel.top + 76.0f}, 11.5f,
-               s.theme.fgSecondary);
-
-    const std::size_t maxShow = (std::min<std::size_t>)(4, s.castDevices.size());
-    for (std::size_t i = 0; i < maxShow; ++i) {
-        const auto& dev = s.castDevices[i];
-        const Rect row = castPickerDeviceRowRect(panel, static_cast<int>(i));
-        r.fillRect(row, dev.active ? s.theme.accent.withAlpha(0.16f) : s.theme.bgRaised, 9.0f);
-        r.strokeRect(row, dev.active ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 9.0f);
-        r.drawText(dev.name, {row.left + 12.0f, row.top + 7.0f, row.right - 108.0f, row.top + 28.0f}, 13.0f,
-                   s.theme.fgPrimary, TextAlign::Left, true);
-        const std::wstring meta = std::wstring(dev.kind.begin(), dev.kind.end()) + L"  \u2022  " + dev.address;
-        r.drawText(meta, {row.left + 12.0f, row.top + 30.0f, row.right - 108.0f, row.bottom - 6.0f}, 10.5f,
-                   s.theme.fgTertiary);
-        r.drawText(dev.active ? L"CONNECTED" : L"CONNECT",
-                   {row.right - 104.0f, row.top + 18.0f, row.right - 12.0f, row.bottom - 10.0f}, 10.0f,
-                   dev.active ? s.theme.accent : s.theme.fgSecondary, TextAlign::Right, true, false,
-                   TextFont::Monospace);
-    }
-    if (s.castDevices.empty() && !s.castDiscovering) {
-        r.drawText(L"No cast speakers discovered on local adapters yet.",
-                   {panel.left + 20.0f, panel.top + 170.0f, panel.right - 20.0f, panel.top + 204.0f}, 12.5f,
-                   s.theme.fgTertiary, TextAlign::Center);
-    }
-
-    if (s.castConnected) {
-        const Rect pp = castPickerPlayPauseRect(panel);
-        r.fillRect(pp, s.theme.accent, 8.0f);
-        paintButtonLabel(r, s.castPlaying ? L"Pause" : L"Play", pp, 11.5f, s.theme.bgBase, true);
-
-        const Rect vd = castPickerVolDownRect(panel);
-        r.fillRect(vd, s.theme.bgElevated, 8.0f);
-        r.strokeRect(vd, s.theme.hairlineDefault, 1.0f, 8.0f);
-        paintButtonLabel(r, L"Vol -", vd, 11.0f, s.theme.fgSecondary, true);
-
-        const Rect vu = castPickerVolUpRect(panel);
-        r.fillRect(vu, s.theme.bgElevated, 8.0f);
-        r.strokeRect(vu, s.theme.hairlineDefault, 1.0f, 8.0f);
-        paintButtonLabel(r, L"Vol +", vu, 11.0f, s.theme.fgSecondary, true);
-
-        const std::wstring volText = std::to_wstring(s.castVolumePercent) + L"%  " + s.castStateText;
-        r.drawText(volText, {vu.right + 10.0f, panel.bottom - 44.0f, panel.right - 128.0f, panel.bottom - 20.0f},
-                   11.0f, s.theme.fgSecondary, TextAlign::Left, false, false, TextFont::Monospace);
-
-        const Rect dc = castPickerDisconnectRect(panel);
-        r.fillRect(dc, s.theme.bgElevated, 8.0f);
-        r.strokeRect(dc, s.theme.hairlineDefault, 1.0f, 8.0f);
-        paintButtonLabel(r, L"Disconnect", dc, 11.0f, s.theme.fgPrimary, true);
-    }
-}
-
-void paintLyricsPickerModal(ot::gfx::Renderer& r, const ShellState& s, float w, float h) {
-    const Rect scrim{0.0f, 0.0f, w, h};
-    r.fillRect(scrim, s.theme.scrim, 0.0f);
-    const Rect panel = lyricsPickerPanelRect(s.windowWidth, s.windowHeight);
-    paintElevatedPanel(r, s, panel, 14.0f);
-    r.drawText(L"Wrong lyrics?", {panel.left + 20.0f, panel.top + 18.0f, panel.right - 20.0f, panel.top + 46.0f},
-               18.0f, s.theme.fgPrimary, TextAlign::Left, true);
-    const std::wstring sub = s.lyricsPickerSearching
-                                 ? L"Searching LRCLIB, Better Lyrics, Apple Music, KuGou & NetEase..."
-                                 : (!s.lyricsPickerError.empty()
-                                        ? s.lyricsPickerError
-                                        : L"Pick a synced, word-level, or plain match for this track");
-    r.drawText(sub, {panel.left + 20.0f, panel.top + 50.0f, panel.right - 20.0f, panel.top + 74.0f}, 12.0f,
-               s.theme.fgSecondary);
-    const std::size_t maxShow = (std::min<std::size_t>)(5, s.lyricsPickerChoices.size());
-    for (std::size_t i = 0; i < maxShow; ++i) {
-        const auto& hit = s.lyricsPickerChoices[i];
-        const Rect row = lyricsPickerRowRect(panel, static_cast<int>(i));
-        const bool active = s.activeRichLyrics.source == hit.source &&
-                            (hit.id == 0 || hit.id == s.activeRichLyrics.lrclibId);
-        r.fillRect(row, active ? s.theme.accent.withAlpha(0.16f) : s.theme.bgRaised, 8.0f);
-        r.strokeRect(row, active ? s.theme.accent : s.theme.hairlineSubtle, 1.0f, 8.0f);
-        std::wstring title = ot::core::toWide(hit.title);
-        if (!hit.artist.empty()) title += L"  \u2022  " + ot::core::toWide(hit.artist);
-        r.drawText(title, {row.left + 12.0f, row.top + 6.0f, row.right - 134.0f, row.top + 26.0f}, 12.5f,
-                   s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(ot::core::toWide(hit.preview),
-                   {row.left + 12.0f, row.top + 27.0f, row.right - 134.0f, row.bottom - 5.0f}, 10.5f,
-                   s.theme.fgTertiary);
-        const wchar_t* kindBadge = hit.lyrics.wordSynced ? L"WORD" : (hit.synced ? L"SYNCED" : L"PLAIN");
-        r.drawText(lyricsSourceUpperBadge(hit.source) + L" \u2022 " + kindBadge,
-                   {row.right - 132.0f, row.top + 16.0f, row.right - 10.0f, row.bottom - 10.0f}, 9.5f,
-                   hit.lyrics.wordSynced ? s.theme.accent : s.theme.fgSecondary, TextAlign::Right, true, false,
-                   TextFont::Monospace);
-    }
-    if (!s.lyricsPickerSearching && s.lyricsPickerChoices.empty()) {
-        r.drawText(L"No lyric candidates matched this track yet.",
-                   {panel.left + 20.0f, panel.top + 150.0f, panel.right - 20.0f, panel.top + 180.0f}, 13.0f,
-                   s.theme.fgTertiary, TextAlign::Center);
-    }
-    const Rect autoBtn = lyricsPickerAutoRect(panel);
-    r.fillRect(autoBtn, s.theme.bgRaised, 8.0f);
-    r.strokeRect(autoBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(L"Auto match", {autoBtn.left + 4.0f, autoBtn.top + 8.0f, autoBtn.right - 4.0f, autoBtn.bottom - 5.0f},
-               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
-    const Rect noneBtn = lyricsPickerNoneRect(panel);
-    r.fillRect(noneBtn, s.theme.bgRaised, 8.0f);
-    r.strokeRect(noneBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(L"No lyrics", {noneBtn.left + 4.0f, noneBtn.top + 8.0f, noneBtn.right - 4.0f, noneBtn.bottom - 5.0f},
-               11.5f, s.theme.fgSecondary, TextAlign::Center, true);
-    const Rect closeBtn = lyricsPickerCloseRect(panel);
-    r.fillRect(closeBtn, s.theme.accent, 8.0f);
-    r.drawText(L"Close", {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
-               11.5f, s.theme.bgBase, TextAlign::Center, true);
-}
-
-void paintRemoteQrModal(ot::gfx::Renderer& r, const ShellState& s, float w, float h) {
-    const Rect scrim{0.0f, 0.0f, w, h};
-    r.fillRect(scrim, s.theme.scrim, 0.0f);
-    const Rect panel = remoteQrPanelRect(s.windowWidth, s.windowHeight);
-    paintElevatedPanel(r, s, panel, 14.0f);
-    r.drawText(L"Pair your phone", {panel.left + 20.0f, panel.top + 18.0f, panel.right - 20.0f, panel.top + 46.0f},
-               18.0f, s.theme.fgPrimary, TextAlign::Left, true);
-    r.drawText(L"Scan with your phone's camera on the same Wi-Fi, or enter the code below.",
-               {panel.left + 20.0f, panel.top + 48.0f, panel.right - 20.0f, panel.top + 74.0f}, 11.5f,
-               s.theme.fgSecondary);
-
-    const float boxSide = 256.0f;
-    const float boxLeft = panel.left + (panel.width() - boxSide) * 0.5f;
-    const float boxTop = panel.top + 86.0f;
-    const Rect qrCard{boxLeft, boxTop, boxLeft + boxSide, boxTop + boxSide};
-    r.fillRect(qrCard, Color{0.99f, 0.99f, 0.99f, 1.0f}, 12.0f);
-    r.strokeRect(qrCard, s.theme.hairlineDefault, 1.0f, 12.0f);
-
-    if (!s.remoteQrMatrix.empty()) {
-        const int sz = s.remoteQrMatrix.size;
-        constexpr int kQuiet = 4;
-        const float cell = std::floor((boxSide - 16.0f) / static_cast<float>(sz + 2 * kQuiet));
-        const float gridSide = cell * static_cast<float>(sz);
-        const float originX = std::floor(qrCard.left + (boxSide - gridSide) * 0.5f);
-        const float originY = std::floor(qrCard.top + (boxSide - gridSide) * 0.5f);
-        const Color darkModule{0.05f, 0.06f, 0.08f, 1.0f};
-        for (int y = 0; y < sz; ++y) {
-            for (int x = 0; x < sz; ++x) {
-                if (!s.remoteQrMatrix.at(x, y)) continue;
-                const float rx = originX + static_cast<float>(x) * cell;
-                const float ry = originY + static_cast<float>(y) * cell;
-                r.fillRect({rx, ry, rx + cell, ry + cell}, darkModule, 0.0f);
-            }
-        }
-    } else {
-        r.drawText(!s.remoteError.empty() ? s.remoteError
-                                          : L"Enable Phone remote server in Settings to generate the LAN QR code.",
-                   {qrCard.left + 16.0f, qrCard.top + 96.0f, qrCard.right - 16.0f, qrCard.bottom - 16.0f}, 12.0f,
-                   Color{0.25f, 0.27f, 0.30f, 1.0f}, TextAlign::Center);
-    }
-
-    const std::wstring urlText = s.remoteUrl.empty() ? L"Not listening" : s.remoteUrl;
-    r.drawText(urlText, {panel.left + 20.0f, boxTop + boxSide + 16.0f, panel.right - 20.0f, boxTop + boxSide + 38.0f},
-               12.5f, s.theme.fgPrimary, TextAlign::Center, true, false, TextFont::Monospace);
-    const std::wstring codeText = s.remotePairingSecret.empty() ? L"Code: \u2014" : L"Code: " + s.remotePairingSecret;
-    r.drawText(codeText, {panel.left + 20.0f, boxTop + boxSide + 40.0f, panel.right - 20.0f, boxTop + boxSide + 64.0f},
-               12.0f, s.theme.accent, TextAlign::Center, true, false, TextFont::Monospace);
-
-    std::size_t activeCount = 0;
-    for (const auto& dev : s.remotePairedDevices) {
-        if (dev.connected) ++activeCount;
-    }
-    const std::wstring statusText = std::to_wstring(s.remotePairedDevices.size()) + L" paired  \u2022  " +
-                                    std::to_wstring(activeCount) + L" connected";
-    r.drawText(statusText,
-               {panel.left + 20.0f, boxTop + boxSide + 68.0f, panel.right - 20.0f, boxTop + boxSide + 90.0f}, 11.0f,
-               s.theme.fgTertiary, TextAlign::Center);
-
-    const Rect rotBtn = remoteQrRotateRect(panel);
-    r.fillRect(rotBtn, s.theme.bgRaised, 8.0f);
-    r.strokeRect(rotBtn, s.theme.hairlineDefault, 1.0f, 8.0f);
-    r.drawText(L"New code", {rotBtn.left + 4.0f, rotBtn.top + 8.0f, rotBtn.right - 4.0f, rotBtn.bottom - 5.0f}, 12.0f,
-               s.theme.fgSecondary, TextAlign::Center, true);
-    const Rect closeBtn = remoteQrCloseRect(panel);
-    r.fillRect(closeBtn, s.theme.accent, 8.0f);
-    r.drawText(L"Close", {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
-               12.0f, s.theme.bgBase, TextAlign::Center, true);
-}
-
 namespace {
 
 void paintRouteContent(ot::gfx::Renderer& r, const ShellState& state, const Rect& content) {
@@ -14887,77 +9322,3228 @@ void paintRouteContent(ot::gfx::Renderer& r, const ShellState& state, const Rect
     }
 }
 
-void paintRouteInteractionFeedback(ot::gfx::Renderer& r, const ShellState& state, const Rect& content) {
-    const double feedbackNowMs = g_shellWindow ? ot::ui::frame::now() : static_cast<double>(state.animationTimeMs);
-    const bool hoverAnimating = g_hoverAnyRunning ||
-                                (state.pointerHoverAnimationUntilMs != 0 &&
-                                 feedbackNowMs < static_cast<double>(state.pointerHoverAnimationUntilMs));
-    const bool pressAnimating = state.pointerPressAnimationUntilMs != 0 &&
-                                feedbackNowMs < static_cast<double>(state.pointerPressAnimationUntilMs);
-    if ((!state.pointerInside && !state.pointerPressActive && !hoverAnimating && !pressAnimating) ||
-        state.lyricsFullscreenOpen || state.videoPickerOpen ||
-        state.lyricsPickerOpen || state.remoteQrModalOpen || state.castPickerOpen)
-        return;
+} // namespace
 
-    r.pushClip(content);
-    for (const FocusTarget& target : keyboardFocusTargets(state)) {
-        const Rect& bounds = target.bounds;
-        if (bounds.right <= content.left || bounds.left >= content.right ||
-            bounds.bottom <= content.top || bounds.top >= content.bottom)
-            continue;
+void mountShellWindow(Window& window, ShellState& state,
+                      const ShellState* (*transitionSource)(void*), void* user) {
+    detail::mountShellWindowImpl(window, state, transitionSource, user);
+}
 
-        const float hover = pointerHoverOpacity(state, bounds);
-        const float press = pointerPressOpacity(state, bounds);
-        if (hover <= 0.001f && press <= 0.001f) continue;
+void syncShellWindow(Window& window, ShellState& state) {
+    detail::syncShellWindowImpl(window, state);
+}
 
-        const float radius = std::clamp(bounds.height() * 0.14f, 6.0f, 10.0f);
-        if (press > 0.001f)
-            r.fillRect(bounds, state.theme.overlayPressed.withAlpha(state.theme.overlayPressed.a * 1.2f * press),
-                       radius);
-        if (hover > 0.001f)
-            r.fillRect(bounds, state.theme.overlayHover.withAlpha(state.theme.overlayHover.a * 0.85f * hover),
-                       radius);
+Window* shellUiWindow(ShellState& state) {
+    return detail::ensureShellWindowImpl(state);
+}
+
+bool handleInput(ShellState& state, const ShellInput& input) {
+    return detail::dispatchShellInputImpl(state, input);
+}
+
+namespace detail {
+
+const std::array<std::pair<std::string_view, std::wstring_view>, 8>& radioCountries() {
+    return DetailBridge::radioCountries();
+}
+Rect shellContentRect(const ShellState& state) { return DetailBridge::shellContentRect(state); }
+std::size_t scrollIndexFor(ScrollSurface surface) { return DetailBridge::scrollIndex(surface); }
+ScrollSurface scrollSurfaceForRouteImpl(const ShellState& state, Route route) {
+    return DetailBridge::scrollSurfaceForRoute(state, route);
+}
+ScrollLayoutInfo scrollLayoutInfo(const ShellState& state, ScrollSurface surface) {
+    const ScrollMetrics m = DetailBridge::scrollMetrics(state, surface);
+    ScrollLayoutInfo info;
+    info.viewport = m.viewport;
+    info.contentHeight = m.contentHeight;
+    info.maxOffset = m.maxOffset;
+    info.wheelStep = m.rowHeight > 0.0f ? (m.rowHeight + m.rowGap) * 3.0f : 144.0f;
+    return info;
+}
+
+void paintElevatedPanel(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius) {
+    DetailBridge::paintElevatedPanel(r, s, bounds, radius);
+}
+void paintControlSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius,
+                         bool active, bool primary, bool disabled) {
+    DetailBridge::paintControlSurface(r, s, bounds, radius, active, primary, disabled);
+}
+void paintButtonLabel(ot::gfx::Renderer& r, std::wstring_view text, const Rect& bounds, float fontSize,
+                      Color color, bool bold, TextFont font) {
+    DetailBridge::paintButtonLabel(r, text, bounds, fontSize, color, bold, font);
+}
+void paintCoverArt(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, std::wstring_view coverSource,
+                   float radius, std::wstring_view glyph, float opacity) {
+    DetailBridge::paintCoverArt(r, s, bounds, coverSource, radius, glyph, opacity);
+}
+void paintRichLyricLine(ot::gfx::Renderer& r, const Rect& bounds, const ot::lyrics::RichLyrics& doc,
+                        std::size_t index, int64_t adjustedPosMs, bool showRomanize, bool smooth,
+                        const ot::gfx::Theme& theme, float fontSize, bool active) {
+    DetailBridge::paintRichLyricLine(r, bounds, doc, index, adjustedPosMs, showRomanize, smooth, theme, fontSize, active);
+}
+std::wstring lyricsSourceUpperBadge(std::string_view source) { return DetailBridge::lyricsSourceUpperBadge(source); }
+std::wstring formatPlaybackTime(int64_t ms) { return DetailBridge::formatPlaybackTime(ms); }
+std::wstring formatLyricsOffsetShort(int ms) { return DetailBridge::formatLyricsOffsetShort(ms); }
+void ensureRemoteQrMatrix(ShellState& state) { DetailBridge::ensureRemoteQrMatrix(state); }
+
+Rect radioCountryRect(const ShellState& s, const Rect& c) { return DetailBridge::radioCountryRect(s, c); }
+Rect radioCountryOptionRect(const ShellState& s, const Rect& c, std::size_t i) {
+    return DetailBridge::radioCountryOptionRect(s, c, i);
+}
+Rect radioCustomPanelRect(const Rect& c) { return DetailBridge::radioCustomPanelRect(c); }
+Rect radioCustomNameRect(const Rect& p) { return DetailBridge::radioCustomNameRect(p); }
+Rect radioCustomUrlRect(const Rect& p) { return DetailBridge::radioCustomUrlRect(p); }
+Rect radioCustomSaveRect(const Rect& p) { return DetailBridge::radioCustomSaveRect(p); }
+Rect radioCustomCancelRect(const Rect& p) { return DetailBridge::radioCustomCancelRect(p); }
+Rect lyricsPickerPanelRect(int w, int h) { return DetailBridge::lyricsPickerPanelRect(w, h); }
+Rect lyricsPickerRowRect(const Rect& p, int i) { return DetailBridge::lyricsPickerRowRect(p, i); }
+Rect lyricsPickerAutoRect(const Rect& p) { return DetailBridge::lyricsPickerAutoRect(p); }
+Rect lyricsPickerNoneRect(const Rect& p) { return DetailBridge::lyricsPickerNoneRect(p); }
+Rect lyricsPickerCloseRect(const Rect& p) { return DetailBridge::lyricsPickerCloseRect(p); }
+Rect remoteQrPanelRect(int w, int h) { return DetailBridge::remoteQrPanelRect(w, h); }
+Rect remoteQrRotateRect(const Rect& p) { return DetailBridge::remoteQrRotateRect(p); }
+Rect remoteQrCloseRect(const Rect& p) { return DetailBridge::remoteQrCloseRect(p); }
+Rect videoPickerPanelRect(int w, int h) { return DetailBridge::videoPickerPanelRect(w, h); }
+Rect videoPickerRowRect(const Rect& p, int i) { return DetailBridge::videoPickerRowRect(p, i); }
+Rect videoPickerOriginalRect(const Rect& p) { return DetailBridge::videoPickerOriginalRect(p); }
+Rect videoPickerDisableRect(const Rect& p) { return DetailBridge::videoPickerDisableRect(p); }
+Rect videoPickerCloseRect(const Rect& p) { return DetailBridge::videoPickerCloseRect(p); }
+Rect castPickerPanelRect(int w, int h) { return DetailBridge::castPickerPanelRect(w, h); }
+Rect castPickerScanRect(const Rect& p) { return DetailBridge::castPickerScanRect(p); }
+Rect castPickerCloseRect(const Rect& p) { return DetailBridge::castPickerCloseRect(p); }
+Rect castPickerDeviceRowRect(const Rect& p, int i) { return DetailBridge::castPickerDeviceRowRect(p, i); }
+Rect castPickerPlayPauseRect(const Rect& p) { return DetailBridge::castPickerPlayPauseRect(p); }
+Rect castPickerVolDownRect(const Rect& p) { return DetailBridge::castPickerVolDownRect(p); }
+Rect castPickerVolUpRect(const Rect& p) { return DetailBridge::castPickerVolUpRect(p); }
+Rect castPickerDisconnectRect(const Rect& p) { return DetailBridge::castPickerDisconnectRect(p); }
+Rect lyricsFullscreenCloseRect(int w) { return DetailBridge::lyricsFullscreenCloseRect(w); }
+Rect lyricsFullscreenPickerRect(int w) { return DetailBridge::lyricsFullscreenPickerRect(w); }
+Rect lyricsFullscreenRomanizeRect(int w) { return DetailBridge::lyricsFullscreenRomanizeRect(w); }
+Rect lyricsFullscreenSyncRect(int w) { return DetailBridge::lyricsFullscreenSyncRect(w); }
+Rect lyricsFullscreenPlusRect(int w) { return DetailBridge::lyricsFullscreenPlusRect(w); }
+Rect lyricsFullscreenResetRect(int w) { return DetailBridge::lyricsFullscreenResetRect(w); }
+Rect lyricsFullscreenMinusRect(int w) { return DetailBridge::lyricsFullscreenMinusRect(w); }
+Rect lyricsFullscreenToggleRect(int h) { return DetailBridge::lyricsFullscreenToggleRect(h); }
+Rect lyricsFullscreenSeekRect(int w, int h) { return DetailBridge::lyricsFullscreenSeekRect(w, h); }
+Rect lyricsFullscreenLineRect(int w, int h, std::size_t slot, std::size_t shown) {
+    return DetailBridge::lyricsFullscreenLineRect(w, h, slot, shown);
+}
+
+void clearProxyInputFocusState(ShellState& state, bool blurAll) {
+    clearProxyInputFocus(state, blurAll);
+}
+bool isCustomProxyModeState(std::string_view mode) {
+    return isCustomProxyMode(mode);
+}
+
+namespace {
+
+ControlSlotDesc makeFieldSlot(FieldId id, const Rect& rect, bool inRouteScroll = false) {
+    ControlSlotDesc d;
+    d.rect = rect;
+    d.focusShape = FocusShape::Rect;
+    d.focusable = true;
+    d.inRouteScroll = inRouteScroll;
+    d.isTextField = true;
+    d.fieldId = id;
+    return d;
+}
+
+template <typename Fn>
+ControlSlotDesc makeButtonSlot(const Rect& rect, Fn&& onClick, FocusShape shape = FocusShape::Rect,
+                               bool focusable = true, bool inRouteScroll = false) {
+    ControlSlotDesc d;
+    d.rect = rect;
+    d.focusShape = shape;
+    d.focusable = focusable;
+    d.inRouteScroll = inRouteScroll;
+    d.onClick = std::forward<Fn>(onClick);
+    return d;
+}
+
+void activateNavRoute(ShellState& state, Route route) {
+    state.route = route;
+    if (route == Route::StationMix) state.stationMixBackRoute = Route::Radio;
+    if (state.route == Route::Profile && state.profileName.empty() && !state.profileLoading)
+        state.requestLoadProfile = true;
+    state.searchFocused = state.route == Route::Search;
+    state.libraryFilterFocused = false;
+    state.localFilesFilterFocused = false;
+    state.youtubeUrlFocused = false;
+    state.lyricsTextFocused = false;
+    state.autoEqSearchFocused = false;
+    state.autoEqSuggestionsOpen = false;
+    state.podcastQueryFocused = false;
+    state.jamInviteFocused = false;
+    state.blendInviteFocused = false;
+    state.listenBrainzUsernameFocused = false;
+    state.radioSearchFocused = false;
+    state.smartListNameFocused = false;
+    state.smartListValueFocused = false;
+    state.stationMixNameFocused = false;
+    state.stationMixArtistFocused = false;
+    state.stationMixTagsFocused = false;
+    state.stationMixEraFromFocused = false;
+    state.stationMixEraToFocused = false;
+    state.playlistNameFocused = false;
+    state.playlistDescriptionFocused = false;
+    state.playlistImportUrlFocused = false;
+    clearProxyInputFocus(state, true);
+}
+
+void playCardItem(ShellState& state, const HomeShelfCard& cardItem, Route backRoute) {
+    if (cardItem.isLocal()) {
+        state.requestPlaybackPath = cardItem.localPath;
+        state.requestPlaybackTitle = cardItem.title;
+        state.requestPlaybackArtist = cardItem.subtitle;
+        state.requestPlaybackDurationMs = cardItem.durationMs;
+    } else if (cardItem.kind == "song" || cardItem.kind == "video") {
+        const std::string vid = !cardItem.id.empty() ? cardItem.id : cardItem.browseId;
+        state.requestPlayTrack = {};
+        state.requestPlayTrack.active = true;
+        state.requestPlayTrack.videoId = vid;
+        state.requestPlayTrack.trackId = !vid.empty() ? ("yt:" + vid) : std::string();
+        state.requestPlayTrack.title = cardItem.title;
+        state.requestPlayTrack.artist = cardItem.subtitle;
+        state.requestPlayTrack.coverSource = cardItem.coverSource;
+        state.requestPlayTrack.durationMs = cardItem.durationMs;
+    } else if (cardItem.kind == "artist") {
+        state.requestOpenArtistId = !cardItem.browseId.empty() ? cardItem.browseId : cardItem.id;
+        state.artistBackRoute = backRoute;
+        state.artistLoading = true;
+        state.artistStatus = L"Loading artist details…";
+        state.route = Route::Artist;
+    } else {
+        state.requestOpenShelfCardId = cardItem.id;
+        state.requestOpenShelfCardBrowseId = cardItem.browseId;
+        state.requestOpenShelfCardKind = cardItem.kind;
     }
-    r.popClip();
 }
 
 } // namespace
 
-bool hasFocusedTextInput(const ShellState& state) {
-    if (state.searchFocused || state.libraryFilterFocused) return true;
-    switch (state.route) {
-        case Route::Radio:
-            return state.radioSearchFocused || state.radioCustomNameFocused || state.radioCustomUrlFocused;
-        case Route::LocalFiles:
-            return state.localFilesFilterFocused;
-        case Route::SmartLists:
-            return state.smartListNameFocused || state.smartListValueFocused;
-        case Route::StationMix:
-            return state.stationMixArtistFocused || state.stationMixTagsFocused || state.stationMixNameFocused ||
-                   state.stationMixEraFromFocused || state.stationMixEraToFocused;
-        case Route::Stats:
-            return state.listenBrainzUsernameFocused;
-        case Route::Downloads:
-            return state.youtubeUrlFocused;
-        case Route::Equalizer:
-            return state.autoEqSearchFocused;
-        case Route::SyncStudio:
-            return state.lyricsTextFocused;
-        case Route::Playlists:
-            return state.playlistNameFocused || state.playlistDescriptionFocused || state.playlistImportUrlFocused;
-        case Route::Settings:
-            return state.proxyHostFocused || state.proxyPortFocused || state.proxyUserFocused ||
-                   state.proxyPasswordFocused;
-        case Route::Podcasts:
-            return state.podcastQueryFocused;
-        case Route::Social:
-            return state.jamInviteFocused || state.blendInviteFocused;
+void applyTextFieldChange(ShellState& state, FieldId id) {
+    switch (id) {
+        case FieldId::SearchQuery:
+            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)] = {};
+            state.searchMoodPageActive = false;
+            state.searchMoodShelves.clear();
+            state.searchMoodError.clear();
+            break;
+        case FieldId::LibraryFilter:
+            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Library)] = {};
+            break;
+        case FieldId::LocalFilesFilter:
+            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
+            break;
+        case FieldId::DownloadsUrl:
+            state.downloadInputError.clear();
+            break;
+        case FieldId::AutoEqSearch:
+            state.autoEqResults.clear();
+            state.autoEqSelection = 0;
+            state.autoEqSuggestionsOpen = true;
+            state.autoEqSearching = state.autoEqSearchQuery.size() >= 2;
+            state.autoEqStatus = state.autoEqSearching ? L"Searching AutoEq…" : L"Type at least two characters to search.";
+            state.requestAutoEqSearch = true;
+            break;
+        case FieldId::ProxyHost:
+        case FieldId::ProxyPort:
+        case FieldId::ProxyUser:
+        case FieldId::ProxyPassword:
+            state.proxyInputsDirty = true;
+            state.proxyError.clear();
+            break;
+        case FieldId::StationMixArtist:
+            state.stationMixDraftSeedsDirty = true;
+            state.stationMixSearchResults.clear();
+            break;
+        case FieldId::StationMixTags:
+            state.stationMixDraftSeedsDirty = true;
+            break;
+        default:
+            break;
+    }
+}
+
+bool submitTextField(ShellState& state, FieldId id, bool shiftPressed) {
+    switch (id) {
+        case FieldId::SearchQuery:
+            if (shiftPressed && !state.searchResults.empty()) {
+                queueSearchResult(state, 0);
+                return false;
+            }
+            return true;
+        case FieldId::LibraryFilter:
+            return true;
+        case FieldId::ListenBrainzUsername:
+            if (!state.analyticsImportBusy) state.requestImportListenBrainzUsername = true;
+            return true;
+        case FieldId::DownloadsUrl:
+            state.requestYouTubeDownload = true;
+            return true;
+        case FieldId::PlaylistImportUrl:
+            if (!state.playlistImportBusy) {
+                if (state.playlistImportUrl.empty()) state.playlistStatus = L"Paste a service playlist link first.";
+                else state.requestImportPlaylistLink = true;
+            }
+            return true;
+        case FieldId::PlaylistName:
+            state.playlistNameFocused = false;
+            state.playlistDescriptionFocused = true;
+            return false;
+        case FieldId::PlaylistDescription:
+            state.requestSavePlaylistDetails = true;
+            return true;
+        case FieldId::AutoEqSearch:
+            if (!state.autoEqResults.empty()) {
+                const int selected = std::clamp(
+                    state.autoEqSelection, 0,
+                    static_cast<int>((std::min<std::size_t>)(3, state.autoEqResults.size())) - 1);
+                requestAutoEqProfile(state, static_cast<std::size_t>(selected));
+                return true;
+            }
+            state.requestAutoEqSearch = true;
+            return false;
+        case FieldId::ProxyHost:
+        case FieldId::ProxyPort:
+        case FieldId::ProxyUser:
+        case FieldId::ProxyPassword:
+            clearProxyInputFocus(state, false);
+            state.proxyInputsDirty = false;
+            state.requestProxySettingsChange = true;
+            return true;
+        case FieldId::PodcastQuery:
+            state.requestPodcastSearch = true;
+            return true;
+        case FieldId::RadioSearch:
+            if (!state.radioLoading) {
+                state.radioSearchOffset = 0;
+                state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Radio)] = {};
+                state.requestRadioSearch = true;
+            }
+            return true;
+        case FieldId::SmartListValue:
+            state.requestSmartListAddRule = true;
+            return true;
+        case FieldId::StationMixName:
+            state.stationMixNameFocused = false;
+            state.stationMixArtistFocused = true;
+            return false;
+        case FieldId::StationMixArtist:
+            state.requestStationMixSearch = true;
+            return true;
+        case FieldId::StationMixTags:
+            state.requestStationMixGenerate = true;
+            return true;
+        case FieldId::StationMixEraFrom:
+            state.stationMixEraFromFocused = false;
+            state.stationMixEraToFocused = true;
+            return false;
+        case FieldId::StationMixEraTo:
+            state.requestStationMixGenerate = true;
+            return true;
+        case FieldId::JamInvite:
+            state.requestJamJoin = true;
+            return true;
+        case FieldId::BlendInvite:
+            state.requestBlendJoin = true;
+            return true;
         default:
             return false;
     }
 }
 
-void paint(ot::gfx::Renderer& r, const ShellState& state, const ShellState* transitionFrom) {
+void collectSidebarControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
+    for (std::size_t i = 0; i < kPrimaryNav.size(); ++i) {
+        out.push_back(makeButtonSlot(primaryNavRow(i), [&state, i](const ShellInput&, const Rect&) {
+            activateNavRoute(state, kPrimaryNav[i].route);
+        }));
+    }
+    out.push_back(makeButtonSlot(moreToggleRow(), [&state](const ShellInput&, const Rect&) {
+        state.moreNavExpanded = !state.moreNavExpanded;
+    }));
+    const float playerTop = static_cast<float>(state.windowHeight) - detail::kPlayerHeight;
+    if (state.moreNavExpanded || moreNavActive(navigationContextRoute(state))) {
+        for (std::size_t i = 0; i < kMoreNav.size(); ++i) {
+            out.push_back(makeButtonSlot(moreNavRow(i, playerTop), [&state, i](const ShellInput&, const Rect&) {
+                activateNavRoute(state, kMoreNav[i].route);
+            }));
+        }
+    }
+    out.push_back(makeButtonSlot(sidebarSettingsRow(playerTop), [&state](const ShellInput&, const Rect&) {
+        activateNavRoute(state, Route::Settings);
+    }));
+    const bool showMore = state.moreNavExpanded || moreNavActive(navigationContextRoute(state));
+    const float playlistTop =
+        (showMore ? moreNavRow(kMoreNav.size() - 1, playerTop).bottom : moreToggleRow().bottom) + 12.0f;
+    if (playlistTop + 40.0f <= sidebarSettingsRow(playerTop).top) {
+        const Rect playlistHeader = sidebarPlaylistHeader(playlistTop);
+        const Rect playlistAdd{playlistHeader.right - 26.0f, playlistHeader.top + 2.0f,
+                               playlistHeader.right, playlistHeader.bottom - 2.0f};
+        out.push_back(makeButtonSlot(playlistAdd, [&state](const ShellInput&, const Rect&) {
+            if (!state.playlistStoreReady) {
+                state.playlistStatus = L"Playlist storage is read-only.";
+            } else {
+                state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
+                state.playlistDescriptionInput.clear();
+                state.requestCreatePlaylist = true;
+                state.route = Route::Playlists;
+            }
+        }));
+        const Rect sidebarList{12.0f, playlistHeader.bottom, detail::kSidebarWidth - 12.0f,
+                               sidebarSettingsRow(playerTop).top - 10.0f};
+        out.push_back(makeButtonSlot(sidebarLikedRow(sidebarList.top), [&state](const ShellInput&, const Rect&) {
+            activateNavRoute(state, Route::LikedSongs);
+        }));
+        for (std::size_t i = 0; i < state.localPlaylists.size(); ++i) {
+            out.push_back(makeButtonSlot(sidebarPlaylistRow(sidebarList.top, i), [&state, i](const ShellInput&, const Rect&) {
+                if (i >= state.localPlaylists.size()) return;
+                state.selectedPlaylistId = state.localPlaylists[i].id;
+                state.playlistNameInput = state.localPlaylists[i].name;
+                state.playlistDescriptionInput = state.localPlaylists[i].description;
+                state.selectedPlaylistTrack = 0;
+                state.playlistStatus.clear();
+                state.scrolls[DetailBridge::scrollIndex(ScrollSurface::PlaylistTracks)] = {};
+                activateNavRoute(state, Route::Playlists);
+            }));
+        }
+    }
+}
+
+void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
+    const float windowWidth = static_cast<float>(state.windowWidth);
+    out.push_back(makeButtonSlot({142.0f, 7.0f, 168.0f, 33.0f}, [&state](const ShellInput&, const Rect&) {
+        if (!state.routeBackStack.empty()) {
+            state.routeForwardStack.push_back(state.route);
+            state.route = state.routeBackStack.back();
+            state.routeBackStack.pop_back();
+            state.routeNavigatingFromHistory = true;
+            markRouteBackNavigation(state);
+        }
+    }, FocusShape::Rect, false));
+    out.push_back(makeButtonSlot({170.0f, 7.0f, 196.0f, 33.0f}, [&state](const ShellInput&, const Rect&) {
+        if (!state.routeForwardStack.empty()) {
+            state.routeBackStack.push_back(state.route);
+            state.route = state.routeForwardStack.back();
+            state.routeForwardStack.pop_back();
+            state.routeNavigatingFromHistory = true;
+        }
+    }, FocusShape::Rect, false));
+    out.push_back(makeButtonSlot({204.0f, 5.0f, 434.0f, 35.0f}, [&state](const ShellInput&, const Rect&) {
+        state.route = Route::Search;
+        state.searchFocused = true;
+    }, FocusShape::Pill, false));
+    out.push_back(makeButtonSlot({windowWidth - 120.0f, 4.0f, windowWidth - 80.0f, 36.0f},
+                                 [&state](const ShellInput&, const Rect&) {
+                                     state.requestWindowAction = WindowAction::Minimize;
+                                 }, FocusShape::Rect, false));
+    out.push_back(makeButtonSlot({windowWidth - 80.0f, 4.0f, windowWidth - 40.0f, 36.0f},
+                                 [&state](const ShellInput&, const Rect&) {
+                                     state.requestWindowAction = WindowAction::MaximizeRestore;
+                                 }, FocusShape::Rect, false));
+    out.push_back(makeButtonSlot({windowWidth - 40.0f, 4.0f, windowWidth, 36.0f},
+                                 [&state](const ShellInput&, const Rect&) {
+                                     state.requestWindowAction = WindowAction::Close;
+                                 }, FocusShape::Rect, false));
+}
+
+void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
+    out.push_back(makeButtonSlot(playerBarTrackRect(state), [&state](const ShellInput&, const Rect&) {
+        state.route = Route::NowPlaying;
+    }));
+    out.push_back(makeButtonSlot(playerBarShuffleRect(state), [&state](const ShellInput&, const Rect&) {
+        state.requestShuffleToggle = true;
+    }));
+    out.push_back(makeButtonSlot(playerBarPreviousRect(state), [&state](const ShellInput&, const Rect&) {
+        state.requestPreviousTrack = true;
+    }));
+    out.push_back(makeButtonSlot(playerBarToggleRect(state), [&state](const ShellInput&, const Rect&) {
+        if (state.playbackActive || state.playbackConnecting || !state.queueRows.empty() ||
+            !state.libraryHistory.empty() || !state.likedTracks.empty()) {
+            state.requestTogglePlayback = true;
+            return;
+        }
+        for (const auto& shelf : state.homeShelves) {
+            for (const auto& card : shelf.items) {
+                if (card.isLocal() || card.kind == "song" || card.kind == "video") {
+                    state.requestTogglePlayback = true;
+                    return;
+                }
+            }
+        }
+    }, FocusShape::Circle));
+    out.push_back(makeButtonSlot(playerBarNextRect(state), [&state](const ShellInput&, const Rect&) {
+        state.requestNextTrack = true;
+    }));
+    out.push_back(makeButtonSlot(playerBarRepeatRect(state), [&state](const ShellInput&, const Rect&) {
+        state.requestRepeatCycle = true;
+    }));
+    if (state.playbackActive && state.playbackDurationMs > 0) {
+        ControlSlotDesc seek;
+        seek.rect = playerBarSeekRect(state);
+        seek.focusShape = FocusShape::Pill;
+        seek.draggable = true;
+        const auto applySeek = [&state](const ShellInput& in, const Rect& wb) {
+            if (state.playbackDurationMs <= 0 || wb.width() <= 0.0f) return;
+            const float ratio = std::clamp((in.x - wb.left) / wb.width(), 0.0f, 1.0f);
+            state.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
+            state.seekFocused = true;
+            state.seekFocusedInPlayerBar = true;
+        };
+        seek.onClick = applySeek;
+        seek.onDragStart = applySeek;
+        seek.onDragMove = applySeek;
+        seek.onDragEnd = applySeek;
+        seek.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
+            if (e.ctrl || e.alt) return false;
+            if (e.vk == VK_RETURN) {
+                state.seekFocused = true;
+                state.seekFocusedInPlayerBar = true;
+                return true;
+            }
+            if (state.playbackDurationMs <= 0) return false;
+            int64_t targetMs = state.playbackPositionMs;
+            switch (e.vk) {
+                case VK_LEFT: targetMs -= 5'000; break;
+                case VK_RIGHT: targetMs += 5'000; break;
+                case VK_PRIOR: targetMs -= 30'000; break;
+                case VK_NEXT: targetMs += 30'000; break;
+                case VK_HOME: targetMs = 0; break;
+                case VK_END: targetMs = state.playbackDurationMs; break;
+                default: return false;
+            }
+            state.seekFocused = true;
+            state.seekFocusedInPlayerBar = true;
+            state.requestSeekMs = std::clamp<int64_t>(targetMs, 0, state.playbackDurationMs);
+            return true;
+        };
+        out.push_back(std::move(seek));
+    }
+    if (state.playbackActive) {
+        out.push_back(makeButtonSlot(playerBarLikeRect(state), [&state](const ShellInput&, const Rect&) {
+            state.requestToggleLike = true;
+            state.requestLikeFromPlayerBar = true;
+        }));
+    }
+    out.push_back(makeButtonSlot(playerBarQueueRect(state), [&state](const ShellInput&, const Rect&) {
+        state.queueDrawerOpen = !state.queueDrawerOpen;
+    }));
+    out.push_back(makeButtonSlot(playerBarCastRect(state), [&state](const ShellInput&, const Rect&) {
+        state.castPickerOpen = true;
+        state.requestCastDiscover = true;
+    }));
+    out.push_back(makeButtonSlot(playerBarSocialRect(state), [&state](const ShellInput&, const Rect&) {
+        state.route = Route::Social;
+    }));
+    if (playerBarVideoVisible(state)) {
+        out.push_back(makeButtonSlot(playerBarVideoRect(state), [&state](const ShellInput&, const Rect&) {
+            state.requestToggleVideoMode = true;
+        }));
+    }
+    out.push_back(makeButtonSlot(playerBarLyricsRect(state), [&state](const ShellInput&, const Rect&) {
+        state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
+        state.lyricsFullscreenScrollOffset = 0;
+        state.requestToggleLyricsFullscreen = true;
+    }));
+    out.push_back(makeButtonSlot(playerBarVisualizerRect(state), [&state](const ShellInput&, const Rect&) {
+        state.route = Route::NowPlaying;
+    }));
+    out.push_back(makeButtonSlot(playerBarExpandRect(state), [&state](const ShellInput&, const Rect&) {
+        if (state.route == Route::NowPlaying) {
+            if (!state.routeBackStack.empty()) {
+                state.routeForwardStack.push_back(state.route);
+                state.route = state.routeBackStack.back();
+                state.routeBackStack.pop_back();
+                state.routeNavigatingFromHistory = true;
+                markRouteBackNavigation(state);
+            } else {
+                markRouteBackNavigation(state);
+                state.route = Route::Home;
+            }
+        } else {
+            state.route = Route::NowPlaying;
+        }
+    }));
+    out.push_back(makeButtonSlot(playerBarMiniPlayerRect(state), [&state](const ShellInput&, const Rect&) {
+        state.requestMiniPlayer = true;
+    }));
+    {
+        ControlSlotDesc vol;
+        vol.rect = playerBarVolumeRect(state);
+        vol.focusShape = FocusShape::Pill;
+        vol.draggable = true;
+        const auto applyVolumeX = [&state](float x, const Rect& wb, bool allowMuteIcon) {
+            const float sliderLeft = wb.left + 30.0f;
+            const float sliderRight = wb.left + 108.0f;
+            if (allowMuteIcon && x < sliderLeft) {
+                if (state.volumePercent > 0) {
+                    state.volumeBeforeMute = state.volumePercent;
+                    state.volumePercent = 0;
+                } else {
+                    state.volumePercent = (std::max)(1, state.volumeBeforeMute);
+                }
+            } else {
+                state.volumePercent = std::clamp(
+                    static_cast<int>(std::lround(((x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
+                if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
+            }
+            state.requestAudioSettingsChange = true;
+        };
+        vol.onDragStart = [&state, applyVolumeX](const ShellInput& in, const Rect& wb) {
+            if (in.x >= wb.left + 30.0f) state.volumeDragging = true;
+            applyVolumeX(in.x, wb, true);
+        };
+        vol.onDragMove = [&state, applyVolumeX](const ShellInput& in, const Rect& wb) {
+            if (!state.volumeDragging) return;
+            applyVolumeX(in.x, wb, false);
+        };
+        vol.onDragEnd = [&state, applyVolumeX](const ShellInput& in, const Rect& wb) {
+            if (state.volumeDragging) {
+                state.volumeDragging = false;
+                applyVolumeX(in.x, wb, false);
+            } else {
+                applyVolumeX(in.x, wb, true);
+            }
+        };
+        vol.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
+            if (e.ctrl || e.alt) return false;
+            int value = state.volumePercent;
+            if (e.vk == VK_HOME) value = 0;
+            else if (e.vk == VK_END) value = 100;
+            else if (e.vk == VK_LEFT || e.vk == VK_DOWN) value -= 5;
+            else if (e.vk == VK_RIGHT || e.vk == VK_UP) value += 5;
+            else return false;
+            state.volumePercent = std::clamp(value, 0, 100);
+            if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
+            state.requestAudioSettingsChange = true;
+            return true;
+        };
+        out.push_back(std::move(vol));
+    }
+}
+
+void collectQueueDrawerControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
+    if (!state.queueDrawerOpen) return;
+    const Rect panel = queueDrawerPanelRect(state);
+    out.push_back(makeButtonSlot(queueDrawerCloseRect(panel), [&state](const ShellInput&, const Rect&) {
+        state.queueDrawerOpen = false;
+    }));
+    const std::size_t tabCount = (std::min<std::size_t>)(3, state.queueNames.size());
+    for (std::size_t q = 0; q < tabCount; ++q) {
+        out.push_back(makeButtonSlot(queueDrawerTabRect(panel, q), [&state, q](const ShellInput&, const Rect&) {
+            state.requestSwitchQueueIndex = static_cast<int>(q);
+            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)] = {};
+        }));
+    }
+    out.push_back(makeButtonSlot(queueDrawerAddButtonRect(panel), [&state](const ShellInput&, const Rect&) {
+        state.requestCreateQueue = true;
+    }));
+    out.push_back(makeButtonSlot(queueDrawerSmartOrderRect(panel), [&state](const ShellInput&, const Rect&) {
+        state.requestSmartOrderQueue = true;
+    }));
+    out.push_back(makeButtonSlot(queueDrawerClearRect(panel), [&state](const ShellInput&, const Rect&) {
+        state.requestClearQueue = true;
+    }));
+    const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)].offset;
+    for (int i = 0; i < static_cast<int>(state.queueRows.size()); ++i) {
+        const Rect row = queueDrawerRowRect(panel, i, offset);
+        ControlSlotDesc rowSlot = makeButtonSlot(row, [&state, i](const ShellInput&, const Rect&) {
+            state.requestPlayQueueIndex = i;
+        }, FocusShape::Rect, true, false);
+        rowSlot.inQueueScroll = true;
+        out.push_back(std::move(rowSlot));
+
+        ControlSlotDesc upSlot = makeButtonSlot(queueDrawerRowUpRect(row), [&state, i](const ShellInput&, const Rect&) {
+            if (i > 0) {
+                state.requestMoveQueueFrom = i;
+                state.requestMoveQueueTo = i - 1;
+            }
+        }, FocusShape::Rect, false, false);
+        upSlot.inQueueScroll = true;
+        out.push_back(std::move(upSlot));
+
+        ControlSlotDesc dnSlot = makeButtonSlot(queueDrawerRowDownRect(row), [&state, i](const ShellInput&, const Rect&) {
+            if (i + 1 < static_cast<int>(state.queueRows.size())) {
+                state.requestMoveQueueFrom = i;
+                state.requestMoveQueueTo = i + 1;
+            }
+        }, FocusShape::Rect, false, false);
+        dnSlot.inQueueScroll = true;
+        out.push_back(std::move(dnSlot));
+
+        ControlSlotDesc rmSlot = makeButtonSlot(queueDrawerRowRemoveRect(row), [&state, i](const ShellInput&, const Rect&) {
+            state.requestRemoveQueueIndex = i;
+        }, FocusShape::Rect, false, false);
+        rmSlot.inQueueScroll = true;
+        out.push_back(std::move(rmSlot));
+    }
+}
+
+void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
+    const Rect content = detail::shellContentRect(state);
+    switch (state.route) {
+        case Route::Search: {
+            out.push_back(makeFieldSlot(FieldId::SearchQuery, searchBoxRect(content)));
+            for (std::size_t p = 0; p < kSearchFilterModes.size(); ++p) {
+                out.push_back(makeButtonSlot(searchFilterPillRect(content, p), [&state, p](const ShellInput&, const Rect&) {
+                    if (state.searchFilter != kSearchFilterModes[p].first) {
+                        state.searchFilter = kSearchFilterModes[p].first;
+                        state.searchResults.clear();
+                        state.searchError.clear();
+                        state.searchInProgress = false;
+                        state.searchLoadingMore = false;
+                        state.searchContinuation.clear();
+                        state.searchHasMore = false;
+                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)] = {};
+                        if (!state.query.empty()) state.requestSearchRefresh = true;
+                    }
+                }, FocusShape::Pill));
+            }
+            const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)].offset;
+            if (state.searchMoodPageActive) {
+                out.push_back(makeButtonSlot(searchMoodBackRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.searchMoodPageActive = false;
+                    state.searchMoodLoading = false;
+                    state.searchMoodShelves.clear();
+                    state.searchMoodError.clear();
+                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)] = {};
+                }, FocusShape::Pill));
+                if (!state.searchMoodError.empty()) {
+                    out.push_back(makeButtonSlot(searchMoodRetryRect(content, state), [&state](const ShellInput&, const Rect&) {
+                        state.requestSearchMoodParams = state.searchMoodParams;
+                        state.requestSearchMoodTitle = state.searchMoodTitle;
+                        state.requestOpenSearchMood = true;
+                    }));
+                }
+                if (!state.searchMoodLoading) {
+                    for (std::size_t si = 0; si < state.searchMoodShelves.size(); ++si) {
+                        const auto& shelf = state.searchMoodShelves[si];
+                        const std::size_t count = homeVisibleCardCount(content, shelf.items.size());
+                        for (std::size_t ci = 0; ci < count; ++ci) {
+                            const Rect card = searchMoodShelfCardRect(content, si, ci, offset);
+                            out.push_back(makeButtonSlot(card, [&state, si, ci](const ShellInput&, const Rect&) {
+                                if (si < state.searchMoodShelves.size() && ci < state.searchMoodShelves[si].items.size())
+                                    playCardItem(state, state.searchMoodShelves[si].items[ci], Route::Search);
+                            }, FocusShape::Rect, true, true));
+                        }
+                    }
+                }
+                break;
+            }
+            if (state.query.empty()) {
+                if (!state.recentSearches.empty()) {
+                    const Rect clear = searchRecentClearRect(content);
+                    const Rect shiftedClear{clear.left, clear.top - offset, clear.right, clear.bottom - offset};
+                    out.push_back(makeButtonSlot(shiftedClear, [&state](const ShellInput&, const Rect&) {
+                        state.recentSearches.clear();
+                        state.requestSaveRecentSearches = true;
+                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)] = {};
+                    }, FocusShape::Rect, true, true));
+                    const auto chips = searchRecentChipRects(content, state, offset);
+                    const std::size_t count = (std::min)(chips.size(), state.recentSearches.size());
+                    for (std::size_t i = 0; i < count; ++i) {
+                        out.push_back(makeButtonSlot(searchRecentBodyRect(chips[i]), [&state, i](const ShellInput&, const Rect&) {
+                            if (i >= state.recentSearches.size()) return;
+                            state.query = state.recentSearches[i].title;
+                            state.searchMoodPageActive = false;
+                            state.searchMoodShelves.clear();
+                            state.searchMoodError.clear();
+                            state.searchFilter = SearchFilterMode::YouTubeSongs;
+                            state.searchResults.clear();
+                            state.searchError.clear();
+                            state.searchContinuation.clear();
+                            state.searchHasMore = false;
+                            state.searchFocused = true;
+                            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)] = {};
+                            state.requestSearchRefresh = true;
+                        }, FocusShape::Pill, true, true));
+                        out.push_back(makeButtonSlot(searchRecentRemoveRect(chips[i]), [&state, i](const ShellInput&, const Rect&) {
+                            if (i >= state.recentSearches.size()) return;
+                            state.recentSearches.erase(state.recentSearches.begin() + static_cast<std::ptrdiff_t>(i));
+                            state.requestSaveRecentSearches = true;
+                            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)] = {};
+                        }, FocusShape::Circle, true, true));
+                    }
+                }
+                if (!state.searchMoodsError.empty()) {
+                    const Rect retry = searchMoodRetryRect(content, state);
+                    const Rect shiftedRetry{retry.left, retry.top - offset, retry.right, retry.bottom - offset};
+                    out.push_back(makeButtonSlot(shiftedRetry, [&state](const ShellInput&, const Rect&) {
+                        state.searchMoodsLoaded = false;
+                        state.requestLoadSearchMoods = true;
+                    }, FocusShape::Rect, true, true));
+                } else if (!state.searchMoodsLoading) {
+                    for (std::size_t i = 0; i < state.searchMoods.size(); ++i) {
+                        out.push_back(makeButtonSlot(searchMoodTileRect(content, state, i, offset),
+                            [&state, i](const ShellInput&, const Rect&) {
+                                if (i >= state.searchMoods.size()) return;
+                                state.searchMoodPageActive = true;
+                                state.searchMoodTitle = state.searchMoods[i].title;
+                                state.searchMoodParams = state.searchMoods[i].params;
+                                state.requestSearchMoodTitle = state.searchMoodTitle;
+                                state.requestSearchMoodParams = state.searchMoodParams;
+                                state.searchMoodLoading = true;
+                                state.searchMoodShelves.clear();
+                                state.searchMoodError.clear();
+                                state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)] = {};
+                                state.requestOpenSearchMood = true;
+                            }, FocusShape::Rect, true, true));
+                    }
+                }
+                break;
+            }
+            if (!state.searchInProgress && !state.searchError.empty()) {
+                out.push_back(makeButtonSlot(searchErrorRetryRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.searchError.clear();
+                    state.searchResults.clear();
+                    state.searchHasMore = false;
+                    state.requestSearchRefresh = true;
+                }));
+                break;
+            }
+            const auto vis = visibleSearchIndices(state);
+            const auto triggerSearchRowQueue = [&state](std::size_t originalIndex) {
+                if (originalIndex >= state.searchResults.size()) return;
+                const auto& item = state.searchResults[originalIndex];
+                if (item.kind == "album" || item.kind == "playlist") {
+                    state.requestOpenSearchBrowseId = item.browseId;
+                    state.requestOpenSearchBrowseKind = item.kind;
+                } else if (item.kind == "artist") {
+                    state.requestOpenArtistId = item.artistId.empty() ? item.browseId : item.artistId;
+                    state.artistBackRoute = Route::Search;
+                    state.artistLoading = true;
+                    state.artistStatus = L"Loading artist details…";
+                    state.route = Route::Artist;
+                } else if (item.kind == "user") {
+                    state.profileId = item.browseId;
+                    state.profileName.clear();
+                    state.profileUsername.clear();
+                    state.profileImage.clear();
+                    state.profilePlaylists.clear();
+                    state.profileLoading = true;
+                    state.profileStatus = L"Loading Spotify profile…";
+                    state.requestLoadProfile = true;
+                    state.route = Route::Profile;
+                } else if (item.kind == "musicbrainz" || item.kind == "lyrics") {
+                    state.query = item.kind == "lyrics" && !item.artist.empty()
+                                      ? (item.title + L" " + item.artist)
+                                      : item.title;
+                    state.searchFilter = SearchFilterMode::YouTubeAll;
+                    state.searchContinuation.clear();
+                    state.searchHasMore = false;
+                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)] = {};
+                    state.requestSearchRefresh = true;
+                } else {
+                    queueSearchResult(state, originalIndex);
+                }
+            };
+            for (std::size_t rowIndex = 0; rowIndex < vis.size(); ++rowIndex) {
+                const Rect row = searchResultRowRect(content, static_cast<int>(rowIndex), offset);
+                const std::size_t originalIndex = vis[rowIndex];
+                ControlSlotDesc d = makeButtonSlot(row, [&state, originalIndex, row](const ShellInput&, const Rect&) {
+                    if (originalIndex >= state.searchResults.size()) return;
+                    const auto& item = state.searchResults[originalIndex];
+                    if (item.kind == "album") {
+                        openAlbumRoute(state, item.browseId, Route::Search, searchResultArtRect(row), item.coverSource);
+                    } else if (item.kind == "artist") {
+                        state.requestOpenArtistId = item.artistId.empty() ? item.browseId : item.artistId;
+                        state.artistBackRoute = Route::Search;
+                        state.artistLoading = true;
+                        state.artistStatus = L"Loading artist details…";
+                        state.route = Route::Artist;
+                    } else if (item.kind == "user") {
+                        state.profileId = item.browseId;
+                        state.profileName.clear();
+                        state.profileUsername.clear();
+                        state.profileImage.clear();
+                        state.profilePlaylists.clear();
+                        state.profileLoading = true;
+                        state.profileStatus = L"Loading Spotify profile…";
+                        state.requestLoadProfile = true;
+                        state.route = Route::Profile;
+                    } else if (item.kind == "playlist") {
+                        state.requestOpenSearchBrowseId = item.browseId;
+                        state.requestOpenSearchBrowseKind = item.kind;
+                    } else if (!item.videoId.empty()) {
+                        state.requestPlayTrack = {};
+                        state.requestPlayTrack.active = true;
+                        state.requestPlayTrack.videoId = item.videoId;
+                        state.requestPlayTrack.trackId = "yt:" + item.videoId;
+                        state.requestPlayTrack.title = item.title;
+                        state.requestPlayTrack.artist = item.artist;
+                        state.requestPlayTrack.album = item.album;
+                        state.requestPlayTrack.coverSource = item.coverSource;
+                        state.requestPlayTrack.durationMs = item.durationMs;
+                    }
+                }, FocusShape::Rect, true, true);
+                d.groupTag = "search-result";
+                d.groupIndex = rowIndex;
+                d.onKey = [originalIndex, triggerSearchRowQueue](const KeyEvent& e, Window&, Widget*) -> bool {
+                    if (e.vk == VK_RETURN && e.shift && !e.ctrl && !e.alt) {
+                        triggerSearchRowQueue(originalIndex);
+                        return true;
+                    }
+                    return false;
+                };
+                out.push_back(std::move(d));
+
+                ControlSlotDesc qBtn = makeButtonSlot(searchResultQueueRect(row),
+                    [originalIndex, triggerSearchRowQueue](const ShellInput&, const Rect&) {
+                        triggerSearchRowQueue(originalIndex);
+                    }, FocusShape::Rect, false, true);
+                out.push_back(std::move(qBtn));
+            }
+            if (state.searchHasMore) {
+                const Rect row = searchResultRowRect(content, static_cast<int>(vis.size()), offset);
+                ControlSlotDesc more = makeButtonSlot(row, [&state](const ShellInput&, const Rect&) {
+                    if (!state.searchLoadingMore) state.requestSearchMore = true;
+                }, FocusShape::Rect, true, true);
+                more.groupTag = "search-result";
+                more.groupIndex = vis.size();
+                out.push_back(std::move(more));
+            }
+            break;
+        }
+        case Route::Home: {
+            const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Home)].offset;
+            out.push_back(makeButtonSlot(homeHeroActionRect(content, offset), [&state](const ShellInput&, const Rect&) {
+                auto playHeroRow = [&](const std::string& id, std::wstring_view title, std::wstring_view artist,
+                                       std::wstring_view album, std::wstring_view localPath, std::wstring_view cover,
+                                       int64_t durationMs) {
+                    if (!localPath.empty()) {
+                        state.requestPlaybackPath = std::wstring(localPath);
+                        state.requestPlaybackTitle = std::wstring(title);
+                        state.requestPlaybackArtist = std::wstring(artist);
+                        state.requestPlaybackDurationMs = durationMs;
+                    } else {
+                        state.requestPlayTrack = {};
+                        state.requestPlayTrack.active = true;
+                        state.requestPlayTrack.trackId = id;
+                        if (id.rfind("yt:", 0) == 0) state.requestPlayTrack.videoId = id.substr(3);
+                        state.requestPlayTrack.title = std::wstring(title);
+                        state.requestPlayTrack.artist = std::wstring(artist);
+                        state.requestPlayTrack.album = std::wstring(album);
+                        state.requestPlayTrack.coverSource = std::wstring(cover);
+                        state.requestPlayTrack.durationMs = durationMs;
+                    }
+                };
+                if (state.playbackActive) {
+                    state.requestTogglePlayback = true;
+                } else if (!state.libraryHistory.empty()) {
+                    const auto& item = state.libraryHistory.front();
+                    playHeroRow(item.id, item.track, item.artist, item.album, item.localPath, item.coverSource,
+                                item.durationMs);
+                } else if (!state.likedTracks.empty()) {
+                    const auto& item = state.likedTracks.front();
+                    playHeroRow(item.id, item.title, item.artist, item.album, item.localPath, item.coverSource,
+                                item.durationMs);
+                } else if (!state.queueRows.empty()) {
+                    state.requestTogglePlayback = true;
+                } else {
+                    for (const auto& shelf : state.homeShelves) {
+                        for (const auto& card : shelf.items) {
+                            if (card.isLocal() || card.kind == "song" || card.kind == "video") {
+                                state.requestTogglePlayback = true;
+                                return;
+                            }
+                        }
+                    }
+                    state.route = Route::Search;
+                    state.searchFocused = true;
+                }
+            }, FocusShape::Pill, true, true));
+            const auto shortcuts = homeShortcuts(state);
+            for (std::size_t i = 0; i < shortcuts.size(); ++i) {
+                out.push_back(makeButtonSlot(homeShortcutRect(content, i, offset), [&state, i](const ShellInput&, const Rect&) {
+                    const auto list = homeShortcuts(state);
+                    if (i >= list.size()) return;
+                    const auto& shortcut = list[i];
+                    state.route = shortcut.route;
+                    if (!shortcut.playlistId.empty()) {
+                        const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                            [&](const LocalPlaylistRowState& item) { return item.id == shortcut.playlistId; });
+                        if (playlist != state.localPlaylists.end()) {
+                            state.selectedPlaylistId = playlist->id;
+                            state.playlistNameInput = playlist->name;
+                            state.playlistDescriptionInput = playlist->description;
+                            state.selectedPlaylistTrack = 0;
+                            state.playlistStatus.clear();
+                            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::PlaylistTracks)] = {};
+                        }
+                    } else if (shortcut.route == Route::Library) {
+                        state.libraryTab = LibraryTab::Tracks;
+                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Library)] = {};
+                    } else if (shortcut.route == Route::Search) {
+                        state.searchFocused = true;
+                    }
+                }, FocusShape::Rect, true, true));
+            }
+            if (!state.libraryHistory.empty()) {
+                out.push_back(makeButtonSlot(
+                    homeSectionActionRect(content, homeRecentTop(state, content) - offset),
+                    [&state](const ShellInput&, const Rect&) {
+                        state.route = Route::Library;
+                        state.libraryTab = LibraryTab::History;
+                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Library)] = {};
+                    }, FocusShape::Rect, true, true));
+                const std::size_t count = homeVisibleCardCount(content, state.libraryHistory.size());
+                for (std::size_t i = 0; i < count; ++i) {
+                    out.push_back(makeButtonSlot(homeHistoryCardRect(state, content, i, offset),
+                        [&state, i](const ShellInput&, const Rect&) {
+                            if (i >= state.libraryHistory.size()) return;
+                            const auto& item = state.libraryHistory[i];
+                            if (item.isLocal()) {
+                                state.requestPlaybackPath = item.localPath;
+                                state.requestPlaybackTitle = item.track;
+                                state.requestPlaybackArtist = item.artist;
+                                state.requestPlaybackDurationMs = item.durationMs;
+                            } else {
+                                state.requestPlayTrack = {};
+                                state.requestPlayTrack.active = true;
+                                state.requestPlayTrack.trackId = item.id;
+                                state.requestPlayTrack.title = item.track;
+                                state.requestPlayTrack.artist = item.artist;
+                                state.requestPlayTrack.album = item.album;
+                                state.requestPlayTrack.coverSource = item.coverSource;
+                                state.requestPlayTrack.durationMs = item.durationMs;
+                            }
+                        }, FocusShape::Rect, true, true));
+                }
+            }
+            out.push_back(makeButtonSlot(
+                homeSectionActionRect(content, homeMadeForYouTop(state, content) - offset),
+                [&state](const ShellInput&, const Rect&) { state.route = Route::SmartLists; },
+                FocusShape::Rect, true, true));
+            out.push_back(makeButtonSlot(
+                homeCreateBlendCardRect(state, content, offset),
+                [&state](const ShellInput&, const Rect&) { state.route = Route::Social; },
+                FocusShape::Rect, true, true));
+            const std::size_t playlistCards = homePlaylistCardCount(state);
+            if (playlistCards > 0) {
+                out.push_back(makeButtonSlot(
+                    homeSectionActionRect(content, homeYourPlaylistsTop(state, content) - offset),
+                    [&state](const ShellInput&, const Rect&) {
+                        state.route = Route::Library;
+                        state.libraryTab = LibraryTab::Playlists;
+                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Library)] = {};
+                    }, FocusShape::Rect, true, true));
+                for (std::size_t i = 0; i < homeVisibleCardCount(content, playlistCards); ++i) {
+                    const Rect card = homePlaylistCardRect(state, content, i, offset);
+                    out.push_back(makeButtonSlot(card, [&state, i, card](const ShellInput&, const Rect&) {
+                        const bool hasLikedCard = (!state.likedTracks.empty() || state.localPlaylists.empty());
+                        if (hasLikedCard && i == 0) {
+                            state.route = Route::LikedSongs;
+                            return;
+                        }
+                        const std::size_t playlistIndex = i - (hasLikedCard ? 1u : 0u);
+                        if (playlistIndex < state.localPlaylists.size()) {
+                            const auto& playlist = state.localPlaylists[playlistIndex];
+                            armSharedCoverFlight(state, Route::Playlists, homeCardCoverRect(card),
+                                                 playlistCoverSource(playlist));
+                            state.route = Route::Playlists;
+                            state.selectedPlaylistId = playlist.id;
+                            state.playlistNameInput = playlist.name;
+                            state.playlistDescriptionInput = playlist.description;
+                            state.selectedPlaylistTrack = 0;
+                            state.playlistStatus.clear();
+                            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::PlaylistTracks)] = {};
+                        }
+                    }, FocusShape::Rect, true, true));
+                }
+            }
+            for (std::size_t si = 0; si < state.homeShelves.size(); ++si) {
+                const auto& shelf = state.homeShelves[si];
+                for (std::size_t ci = 0; ci < homeVisibleCardCount(content, shelf.items.size()); ++ci) {
+                    out.push_back(makeButtonSlot(homeShelfCardRect(state, content, si, ci, offset),
+                        [&state, si, ci](const ShellInput&, const Rect&) {
+                            if (si < state.homeShelves.size() && ci < state.homeShelves[si].items.size())
+                                playCardItem(state, state.homeShelves[si].items[ci], Route::Home);
+                        }, FocusShape::Rect, true, true));
+                }
+            }
+            if (isSupportCardVisible(state)) {
+                out.push_back(makeButtonSlot(homeSupportGitHubRect(content, state, offset),
+                    [&state](const ShellInput&, const Rect&) { state.requestOpenGitHub = true; },
+                    FocusShape::Rect, true, true));
+                out.push_back(makeButtonSlot(homeSupportDismissRect(content, state, offset),
+                    [&state](const ShellInput&, const Rect&) {
+                        state.requestDismissSupportCard = true;
+                        state.supportCardHiddenAt = state.nowUnixSeconds > 0 ? state.nowUnixSeconds : 1;
+                    }, FocusShape::Rect, true, true));
+            }
+            break;
+        }
+        case Route::Artist: {
+            out.push_back(makeButtonSlot(artistBackRect(content), [&state](const ShellInput&, const Rect&) {
+                markRouteBackNavigation(state);
+                state.route = state.artistBackRoute;
+            }));
+            out.push_back(makeButtonSlot(artistQueueTopTracksRect(content), [&state](const ShellInput&, const Rect&) {
+                if (!state.artistTopTracks.empty()) state.requestArtistQueueTopTracks = true;
+            }));
+            for (std::size_t index = 0; index < state.artistAlbums.size() && index < 3; ++index) {
+                if (state.artistAlbums[index].id.empty()) continue;
+                const Rect rel = artistReleaseRect(content, index, false, state.artistAlbums.size());
+                out.push_back(makeButtonSlot(rel, [&state, index, rel](const ShellInput&, const Rect&) {
+                    if (index >= state.artistAlbums.size()) return;
+                    const auto& release = state.artistAlbums[index];
+                    openAlbumRoute(state, release.id, Route::Artist, artistReleaseCoverRect(rel), release.cover, 3.0f);
+                }));
+            }
+            for (std::size_t index = 0; index < state.artistSingles.size() && index < 3; ++index) {
+                if (state.artistSingles[index].id.empty()) continue;
+                const Rect rel = artistReleaseRect(content, index, true, state.artistAlbums.size());
+                out.push_back(makeButtonSlot(rel, [&state, index, rel](const ShellInput&, const Rect&) {
+                    if (index >= state.artistSingles.size()) return;
+                    const auto& release = state.artistSingles[index];
+                    openAlbumRoute(state, release.id, Route::Artist, artistReleaseCoverRect(rel), release.cover, 3.0f);
+                }));
+            }
+            for (std::size_t index = 0; index < state.artistSimilar.size() && index < 4; ++index) {
+                out.push_back(makeButtonSlot(artistSimilarRect(content, index), [&state, index](const ShellInput&, const Rect&) {
+                    if (index >= state.artistSimilar.size()) return;
+                    state.requestOpenArtistName = state.artistSimilar[index];
+                    state.artistName = state.artistSimilar[index];
+                    state.artistId.clear();
+                    state.artistLoading = true;
+                    state.artistStatus = L"Loading artist details…";
+                }));
+            }
+            break;
+        }
+        case Route::Profile: {
+            for (std::size_t i = 0; i < state.profilePlaylists.size() && i < 6; ++i) {
+                const Rect r = profilePlaylistRect(content, i);
+                out.push_back(makeButtonSlot(r, [&state, i, r](const ShellInput&, const Rect&) {
+                    if (i >= state.profilePlaylists.size()) return;
+                    const auto& playlist = state.profilePlaylists[i];
+                    openAlbumRoute(state, playlist.id, Route::Profile, profilePlaylistCoverRect(r), playlist.cover);
+                }));
+            }
+            break;
+        }
+        case Route::Stats: {
+            for (std::size_t index = 0; index < 3; ++index) {
+                out.push_back(makeButtonSlot(listeningStatsRangeRect(content, index), [&state, index](const ShellInput&, const Rect&) {
+                    state.listeningStatsRange = static_cast<int>(index);
+                }));
+            }
+            out.push_back(makeButtonSlot(listeningStatsYearReviewRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestOpenYearReview = true;
+            }));
+            out.push_back(makeButtonSlot(listeningStatsLastfmImportRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestImportLastfmHistory = true;
+            }));
+            out.push_back(makeButtonSlot(listeningStatsLastfmClearRect(content), [&state](const ShellInput&, const Rect&) {
+                if (state.lastfmImportedCount > 0) state.requestClearLastfmHistory = true;
+            }));
+            out.push_back(makeButtonSlot(listeningStatsListenBrainzImportRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestImportListenBrainzHistory = true;
+            }));
+            out.push_back(makeButtonSlot(listeningStatsListenBrainzClearRect(content), [&state](const ShellInput&, const Rect&) {
+                if (state.listenBrainzImportedCount > 0) state.requestClearListenBrainzHistory = true;
+            }));
+            break;
+        }
+        case Route::LocalFiles: {
+            const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)].offset;
+            out.push_back(makeButtonSlot(localFilesAddFolderRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestChooseLocalFilesFolder = true;
+            }));
+            out.push_back(makeButtonSlot(localFilesRescanRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestRescanLocalFiles = true;
+            }));
+            out.push_back(makeFieldSlot(FieldId::LocalFilesFilter, localFilesFilterRect(content)));
+            constexpr std::array<LocalFilesTab, 4> tabs{{LocalFilesTab::Songs, LocalFilesTab::Albums,
+                                                         LocalFilesTab::Artists, LocalFilesTab::Folders}};
+            for (std::size_t tab = 0; tab < tabs.size(); ++tab) {
+                out.push_back(makeButtonSlot(localFilesTabRect(content, tab), [&state, tabVal = tabs[tab]](const ShellInput&, const Rect&) {
+                    if (state.localFilesTab != tabVal) {
+                        state.localFilesTab = tabVal;
+                        state.localFilesSelectedGroup.clear();
+                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
+                        state.requestLocalFilesPreferencesChange = true;
+                    }
+                }));
+            }
+            for (std::size_t i = 0; i < state.localFilesFolders.size() && i < 3; ++i) {
+                const Rect chip = localFilesFolderChipRect(content, i);
+                out.push_back(makeButtonSlot(chip, [&state, i](const ShellInput&, const Rect&) {
+                    if (i >= state.localFilesFolders.size()) return;
+                    state.localFilesTab = LocalFilesTab::Folders;
+                    state.localFilesCurrentFolder = state.localFilesFolders[i];
+                    state.localFilesSelectedGroup.clear();
+                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
+                    state.requestLocalFilesPreferencesChange = true;
+                }));
+                out.push_back(makeButtonSlot({chip.right - 30.0f, chip.top, chip.right, chip.bottom},
+                    [&state, i](const ShellInput&, const Rect&) {
+                        if (i < state.localFilesFolders.size())
+                            state.requestRemoveLocalFilesFolder = state.localFilesFolders[i];
+                    }, FocusShape::Rect, false));
+            }
+            if (!state.localFilesSelectedGroup.empty()) {
+                out.push_back(makeButtonSlot({content.left, content.top + 218.0f, content.left + 220.0f, content.top + 244.0f},
+                    [&state](const ShellInput&, const Rect&) {
+                        state.localFilesSelectedGroup.clear();
+                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
+                    }));
+            } else if (state.localFilesTab == LocalFilesTab::Folders) {
+                out.push_back(makeButtonSlot({content.left, content.top + 218.0f, content.left + 220.0f, content.top + 244.0f},
+                    [&state](const ShellInput&, const Rect&) {
+                        state.localFilesCurrentFolder.clear();
+                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
+                        state.requestLocalFilesPreferencesChange = true;
+                    }));
+            }
+            const bool groupPage = (state.localFilesTab == LocalFilesTab::Albums ||
+                                    state.localFilesTab == LocalFilesTab::Artists) &&
+                                   state.localFilesSelectedGroup.empty();
+            if (groupPage) {
+                const auto groups = buildLocalFileGroups(state, state.localFilesTab == LocalFilesTab::Albums);
+                for (std::size_t i = 0; i < groups.size(); ++i) {
+                    const std::wstring groupName = groups[i].name;
+                    ControlSlotDesc d = makeButtonSlot(localFilesCardRect(content, static_cast<int>(i), offset),
+                        [&state, groupName](const ShellInput&, const Rect&) {
+                            state.localFilesSelectedGroup = groupName;
+                            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
+                        }, FocusShape::Rect, true, true);
+                    d.groupTag = "local-group";
+                    d.groupIndex = i;
+                    out.push_back(std::move(d));
+                }
+            }
+            int rowOffset = 0;
+            std::size_t seqIdx = 0;
+            if (state.localFilesTab == LocalFilesTab::Folders) {
+                const auto folders = localFileChildFolders(state);
+                for (std::size_t i = 0; i < folders.size(); ++i) {
+                    const std::wstring folder = folders[i];
+                    ControlSlotDesc d = makeButtonSlot(localFilesRowRect(content, static_cast<int>(i), offset),
+                        [&state, folder](const ShellInput&, const Rect&) {
+                            state.localFilesCurrentFolder = folder;
+                            state.localFilesSelectedGroup.clear();
+                            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
+                            state.requestLocalFilesPreferencesChange = true;
+                        }, FocusShape::Rect, true, true);
+                    d.groupTag = "local-track";
+                    d.groupIndex = seqIdx++;
+                    out.push_back(std::move(d));
+                }
+                rowOffset = static_cast<int>(folders.size());
+            }
+            const auto tracks = visibleLocalFileTrackIndices(state);
+            for (std::size_t i = 0; i < tracks.size(); ++i) {
+                const std::size_t trackIdx = tracks[i];
+                const Rect r = groupPage ? localFilesCardRect(content, static_cast<int>(i), offset)
+                                         : localFilesRowRect(content, rowOffset + static_cast<int>(i), offset);
+                ControlSlotDesc d = makeButtonSlot(r, [&state, trackIdx](const ShellInput&, const Rect&) {
+                    if (trackIdx >= state.localFileTracks.size()) return;
+                    const auto& track = state.localFileTracks[trackIdx];
+                    state.requestPlaybackPath = track.path;
+                    state.requestPlaybackTitle = track.title;
+                    state.requestPlaybackArtist = track.artist;
+                    state.requestPlaybackDurationMs = track.durationMs;
+                }, FocusShape::Rect, true, true);
+                if (groupPage) {
+                    d.groupTag = "local-group";
+                    d.groupIndex = i;
+                } else {
+                    d.groupTag = "local-track";
+                    d.groupIndex = seqIdx++;
+                }
+                out.push_back(std::move(d));
+            }
+            break;
+        }
+        case Route::Radio: {
+            if (!state.savedStationMixes.empty()) {
+                const int columns = radioStationMixColumnCount(content);
+                const std::size_t pageCount =
+                    (state.savedStationMixes.size() + static_cast<std::size_t>(columns) - 1) /
+                    static_cast<std::size_t>(columns);
+                const std::size_t page =
+                    std::min(static_cast<std::size_t>((std::max)(0, state.stationMixCarouselPage)), pageCount - 1);
+                const std::size_t start = page * static_cast<std::size_t>(columns);
+                const std::size_t end =
+                    (std::min)(state.savedStationMixes.size(), start + static_cast<std::size_t>(columns));
+                if (pageCount > 1) {
+                    out.push_back(makeButtonSlot(radioStationMixPreviousRect(content), [&, page](const ShellInput&, const Rect&) {
+                        state.stationMixCarouselPage = static_cast<int>(page > 0 ? page - 1 : page);
+                    }));
+                    out.push_back(makeButtonSlot(radioStationMixNextRect(content), [&, page, pageCount](const ShellInput&, const Rect&) {
+                        state.stationMixCarouselPage = static_cast<int>((std::min)(page + 1, pageCount - 1));
+                    }));
+                }
+                for (std::size_t i = start; i < end; ++i) {
+                    const Rect card = radioStationMixCardRect(content, i - start);
+                    out.push_back(makeButtonSlot(card, [&state, i](const ShellInput&, const Rect&) {
+                        if (i < state.savedStationMixes.size())
+                            openStationMixDraft(state, state.savedStationMixes[i], Route::Radio, true);
+                    }));
+                    out.push_back(makeButtonSlot(radioStationMixEditRect(card), [&state, i](const ShellInput&, const Rect&) {
+                        if (i < state.savedStationMixes.size())
+                            openStationMixDraft(state, state.savedStationMixes[i], Route::Radio, false);
+                    }));
+                }
+            }
+            out.push_back(makeButtonSlot(radioStationMixButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                state.radioCountryMenuOpen = false;
+                state.stationMixDraft = {};
+                state.stationMixDraftSeedsDirty = false;
+                state.stationMixSearchResults.clear();
+                state.stationMixSearchLoading = false;
+                state.stationMixSearchScheduledAtMs = 0;
+                ++state.stationMixSearchRequestId;
+                state.stationMixName.clear();
+                state.stationMixArtist.clear();
+                state.stationMixTags.clear();
+                state.stationMixEraFrom.clear();
+                state.stationMixEraTo.clear();
+                state.stationMixDiscovery = 45;
+                state.stationMixCarouselPage = 0;
+                state.stationMixRecordings.clear();
+                state.stationMixStatus.clear();
+                state.stationMixQueueOnComplete = false;
+                state.stationMixBackRoute = Route::Radio;
+                state.route = Route::StationMix;
+            }));
+            out.push_back(makeFieldSlot(FieldId::RadioSearch, radioSearchRect(state, content)));
+            out.push_back(makeButtonSlot(radioSearchButtonRect(state, content), [&state](const ShellInput&, const Rect&) {
+                state.radioCountryMenuOpen = false;
+                if (!state.radioLoading) {
+                    state.radioSearchOffset = 0;
+                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Radio)] = {};
+                    state.requestRadioSearch = true;
+                }
+            }));
+            out.push_back(makeButtonSlot(DetailBridge::radioCountryRect(state, content), [&state](const ShellInput&, const Rect&) {
+                state.radioCountryMenuOpen = !state.radioCountryMenuOpen;
+            }));
+            out.push_back(makeButtonSlot(radioCustomButtonRect(state, content), [&state](const ShellInput&, const Rect&) {
+                state.radioCustomNameFocused = true;
+                state.radioCustomUrlFocused = false;
+                state.radioCustomDialogOpen = true;
+                state.radioCustomName.clear();
+                state.radioCustomUrl.clear();
+                state.radioSearchStatus.clear();
+            }));
+            constexpr std::array<RadioTab, 3> rtabs{{RadioTab::Discover, RadioTab::Favorites, RadioTab::Recent}};
+            for (std::size_t i = 0; i < rtabs.size(); ++i) {
+                out.push_back(makeButtonSlot(radioTabRect(state, content, i), [&state, tabVal = rtabs[i]](const ShellInput&, const Rect&) {
+                    state.radioCountryMenuOpen = false;
+                    state.radioTab = tabVal;
+                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Radio)] = {};
+                    if (state.radioTab == RadioTab::Discover && state.radioStations.empty() && !state.radioLoading &&
+                        state.radioSearchStatus.empty())
+                        state.requestRadioSearch = true;
+                }));
+            }
+            for (std::size_t i = 0; i < kRadioGenres.size(); ++i) {
+                out.push_back(makeButtonSlot(radioGenreRect(state, content, i), [&state, i](const ShellInput&, const Rect&) {
+                    state.radioActiveTag = state.radioActiveTag == kRadioGenres[i].first ? L"" : kRadioGenres[i].first;
+                    state.radioTab = RadioTab::Discover;
+                    state.radioSearchOffset = 0;
+                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Radio)] = {};
+                    if (!state.radioLoading) state.requestRadioSearch = true;
+                }));
+            }
+            const auto& stations = visibleRadioStations(state);
+            const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Radio)].offset;
+            for (std::size_t i = 0; i < stations.size(); ++i) {
+                const Rect card = radioStationCardRect(state, content, i, offset);
+                ControlSlotDesc d = makeButtonSlot(card, [&state, idx = static_cast<int>(i)](const ShellInput&, const Rect&) {
+                    state.requestPlayRadioIndex = idx;
+                }, FocusShape::Rect, true, true);
+                d.groupTag = "radio-station";
+                d.groupIndex = i;
+                out.push_back(std::move(d));
+                out.push_back(makeButtonSlot(radioStationFavoriteRect(card),
+                    [&state, idx = static_cast<int>(i)](const ShellInput&, const Rect&) {
+                        state.requestToggleRadioFavoriteIndex = idx;
+                    }, FocusShape::Circle, true, true));
+            }
+            if (state.radioTab == RadioTab::Discover && state.radioHasMore && !stations.empty()) {
+                const int columns = radioColumnCount(content);
+                const std::size_t rows = (stations.size() + static_cast<std::size_t>(columns) - 1) /
+                                         static_cast<std::size_t>(columns);
+                out.push_back(makeButtonSlot(radioLoadMoreRect(state, content, rows, offset),
+                    [&state](const ShellInput&, const Rect&) {
+                        if (!state.radioLoading) state.requestRadioLoadMore = true;
+                    }, FocusShape::Rect, true, true));
+            }
+            break;
+        }
+        case Route::Album: {
+            out.push_back(makeButtonSlot(albumBackRect(content), [&state](const ShellInput&, const Rect&) {
+                if (state.coverFlightArmed && !state.coverFlightSource.empty()) {
+                    state.coverFlightReverse = true;
+                    if (!state.albumCover.empty()) state.coverFlightSource = state.albumCover;
+                    state.coverFlightStartedAtMs = 0;
+                }
+                markRouteBackNavigation(state);
+                state.route = state.albumBackRoute;
+            }));
+            out.push_back(makeButtonSlot(albumQueueRect(content, state.albumIsPlaylist), [&state](const ShellInput&, const Rect&) {
+                if (!state.albumLoading && !state.albumTracks.empty()) state.requestQueueAlbumAll = true;
+            }));
+            if (state.albumIsPlaylist) {
+                out.push_back(makeButtonSlot(albumSpotifyOpenRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.requestOpenSpotifyPlaylistId = state.albumId;
+                }));
+            }
+            const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Album)].offset;
+            for (std::size_t i = 0; i < state.albumTracks.size(); ++i) {
+                out.push_back(makeButtonSlot(albumTrackRowRect(content, static_cast<int>(i), offset),
+                    [&state, i](const ShellInput&, const Rect&) {
+                        if (i >= state.albumTracks.size()) return;
+                        const auto& track = state.albumTracks[i];
+                        if (!track.localPath.empty()) {
+                            state.requestPlaybackPath = track.localPath;
+                            state.requestPlaybackTitle = track.title;
+                            state.requestPlaybackArtist = track.artist;
+                            state.requestPlaybackDurationMs = track.durationMs;
+                        } else {
+                            state.requestPlayAlbumTrackIndex = static_cast<int>(i);
+                        }
+                    }, FocusShape::Rect, true, true));
+            }
+            break;
+        }
+        case Route::NewReleases: {
+            const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::NewReleases)].offset;
+            for (std::size_t i = 0; i < state.newReleases.size(); ++i) {
+                out.push_back(makeButtonSlot(newReleaseCardRect(content, i, offset),
+                    [&state, i, content, offset](const ShellInput&, const Rect&) {
+                        if (i >= state.newReleases.size()) return;
+                        const auto& release = state.newReleases[i];
+                        if (release.kind == "album") {
+                            openAlbumRoute(state, release.id, Route::NewReleases,
+                                           newReleaseArtRect(content, i, offset), release.coverSource);
+                        } else {
+                            state.query = release.searchQuery.empty() ? release.title : release.searchQuery;
+                            state.searchFilter = release.kind == "artist" ? SearchFilterMode::YouTubeArtists
+                                               : release.kind == "playlist" ? SearchFilterMode::YouTubePlaylists
+                                                                              : SearchFilterMode::YouTubeSongs;
+                            state.searchResults.clear();
+                            state.searchError.clear();
+                            state.searchHasMore = false;
+                            state.route = Route::Search;
+                        }
+                    }, FocusShape::Rect, true, true));
+            }
+            break;
+        }
+        case Route::YearReview: {
+            out.push_back(makeButtonSlot(yearReviewBackRect(content), [&state](const ShellInput&, const Rect&) {
+                markRouteBackNavigation(state);
+                state.route = Route::Library;
+            }));
+            out.push_back(makeButtonSlot(yearReviewPreviousRect(content), [&state](const ShellInput&, const Rect&) {
+                if (!state.yearReviewSlides.empty()) {
+                    const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
+                    state.yearReviewSlide = (state.yearReviewSlide + last) % (last + 1);
+                    state.yearReviewSlideStartedAtMs = state.animationTimeMs;
+                }
+            }));
+            out.push_back(makeButtonSlot(yearReviewNextRect(content), [&state](const ShellInput&, const Rect&) {
+                if (!state.yearReviewSlides.empty()) {
+                    const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
+                    state.yearReviewSlide = (state.yearReviewSlide + 1) % (last + 1);
+                    state.yearReviewSlideStartedAtMs = state.animationTimeMs;
+                }
+            }));
+            out.push_back(makeButtonSlot(yearReviewLocalExportRect(content), [&state](const ShellInput&, const Rect&) {
+                if (!state.yearReviewTracks.empty()) state.requestYearReviewLocalExport = true;
+            }));
+            out.push_back(makeButtonSlot(yearReviewSpotifyExportRect(content), [&state](const ShellInput&, const Rect&) {
+                if (!state.yearReviewTracks.empty() && !state.yearReviewExportBusy)
+                    state.requestYearReviewSpotifyExport = true;
+            }));
+            break;
+        }
+        case Route::SmartLists: {
+            out.push_back(makeButtonSlot(smartListsBackRect(content), [&state](const ShellInput&, const Rect&) {
+                markRouteBackNavigation(state);
+                state.route = Route::Library;
+                state.smartListNameFocused = false;
+                state.smartListValueFocused = false;
+            }));
+            out.push_back(makeButtonSlot(smartListsStationMixRect(content), [&state](const ShellInput&, const Rect&) {
+                state.stationMixDraft = {};
+                state.stationMixDraftSeedsDirty = false;
+                state.stationMixSearchResults.clear();
+                state.stationMixSearchLoading = false;
+                state.stationMixSearchScheduledAtMs = 0;
+                ++state.stationMixSearchRequestId;
+                state.stationMixName.clear();
+                state.stationMixArtist.clear();
+                state.stationMixTags.clear();
+                state.stationMixEraFrom.clear();
+                state.stationMixEraTo.clear();
+                state.stationMixDiscovery = 45;
+                state.stationMixCarouselPage = 0;
+                state.stationMixRecordings.clear();
+                state.stationMixStatus.clear();
+                state.stationMixQueueOnComplete = false;
+                state.stationMixBackRoute = Route::SmartLists;
+                state.route = Route::StationMix;
+            }));
+            out.push_back(makeButtonSlot(smartListsCreateRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestSmartListAdd = true;
+            }));
+            out.push_back(makeFieldSlot(FieldId::SmartListName, smartListsNameRect(content)));
+            out.push_back(makeButtonSlot(smartListsImportRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestSmartListImport = true;
+            }));
+            out.push_back(makeButtonSlot(smartListsExportRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestSmartListExport = true;
+            }));
+            out.push_back(makeButtonSlot(smartListsAddGroupRect(content), [&state](const ShellInput&, const Rect&) {
+                state.smartListAnyGroup = !state.smartListAnyGroup;
+                state.requestSmartListToggleGroup = true;
+            }));
+            out.push_back(makeButtonSlot(smartListsAddRuleRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestSmartListAddRule = true;
+            }));
+            const Rect listPane{content.left, content.top + 66.0f,
+                                content.left + smartListPaneWidth(content) + 12.0f, content.bottom - 14.0f};
+            const std::size_t shownLists = (std::min<std::size_t>)(state.smartRuleLists.size(), 10);
+            for (std::size_t i = 0; i < shownLists; ++i) {
+                const Rect row{listPane.left + 10.0f, listPane.top + 52.0f + static_cast<float>(i) * 48.0f,
+                               listPane.right - 10.0f, listPane.top + 52.0f + 42.0f + static_cast<float>(i) * 48.0f};
+                out.push_back(makeButtonSlot(row, [&state, idx = static_cast<int>(i)](const ShellInput&, const Rect&) {
+                    state.smartListSelectedIndex = idx;
+                    state.requestSmartListSave = true;
+                }));
+            }
+            if (state.smartListSelectedIndex >= 0 &&
+                state.smartListSelectedIndex < static_cast<int>(state.smartRuleLists.size())) {
+                out.push_back(makeButtonSlot(smartListsFieldRect(content), [&state](const ShellInput&, const Rect&) {
+                    static constexpr std::array<std::string_view, 6> fields = {"plays", "title", "artist", "album", "year", "bpm"};
+                    const auto found = std::find(fields.begin(), fields.end(), state.smartListField);
+                    const std::size_t next = found == fields.end() ? 0 : (static_cast<std::size_t>(found - fields.begin()) + 1) % fields.size();
+                    state.smartListField = fields[next];
+                }));
+                out.push_back(makeButtonSlot(smartListsOperatorRect(content), [&state](const ShellInput&, const Rect&) {
+                    static constexpr std::array<std::string_view, 6> ops = {"gt", "lt", "eq", "contains", "is", "known"};
+                    const auto found = std::find(ops.begin(), ops.end(), state.smartListOperator);
+                    const std::size_t next = found == ops.end() ? 0 : (static_cast<std::size_t>(found - ops.begin()) + 1) % ops.size();
+                    state.smartListOperator = ops[next];
+                }));
+                out.push_back(makeFieldSlot(FieldId::SmartListValue, smartListsValueRect(content)));
+                out.push_back(makeButtonSlot(smartListsDeleteRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.requestSmartListDelete = true;
+                }));
+            }
+            break;
+        }
+        case Route::StationMix: {
+            out.push_back(makeButtonSlot(stationMixBackRect(content), [&state](const ShellInput&, const Rect&) {
+                markRouteBackNavigation(state);
+                state.route = state.stationMixBackRoute;
+            }));
+            out.push_back(makeFieldSlot(FieldId::StationMixName, stationMixNameRect(content)));
+            out.push_back(makeFieldSlot(FieldId::StationMixArtist, stationMixArtistRect(content)));
+            out.push_back(makeButtonSlot(stationMixSearchButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                if (!state.stationMixArtist.empty() && !state.stationMixSearchLoading) {
+                    state.stationMixSearchResults.clear();
+                    state.requestStationMixSearch = true;
+                }
+            }));
+            out.push_back(makeFieldSlot(FieldId::StationMixTags, stationMixTagsRect(content)));
+            for (std::size_t i = 0; i < stationMixSearchResultCount(state, content); ++i) {
+                out.push_back(makeButtonSlot(stationMixSearchResultRect(content, i), [&state, i](const ShellInput&, const Rect&) {
+                    addStationMixSearchResult(state, i);
+                }));
+            }
+            const auto visibleSeeds = stationMixEffectiveSeeds(state);
+            for (std::size_t i = 0; i < visibleSeeds.size(); ++i) {
+                out.push_back(makeButtonSlot(stationMixSeedChipRect(content, i, visibleSeeds.size()),
+                    [&state, i](const ShellInput&, const Rect&) { removeStationMixSeed(state, i); },
+                    FocusShape::Pill));
+            }
+            for (std::size_t i = 0; i < kStationMixGenres.size(); ++i) {
+                out.push_back(makeButtonSlot(stationMixGenreRect(content, i), [&state, i](const ShellInput&, const Rect&) {
+                    const auto currentSeeds = stationMixEffectiveSeeds(state);
+                    const auto existing = std::find_if(currentSeeds.begin(), currentSeeds.end(),
+                        [&](const StationMixSeedUiState& seed) {
+                            return seed.kind == 2 && stationMixSameSeedName(seed.name, kStationMixGenres[i]);
+                        });
+                    if (existing != currentSeeds.end()) {
+                        removeStationMixSeed(state, static_cast<std::size_t>(existing - currentSeeds.begin()));
+                    } else if (currentSeeds.size() >= 5) {
+                        state.stationMixStatus = L"Maximum five seeds allowed.";
+                    } else {
+                        if (!state.stationMixTags.empty()) state.stationMixTags += L", ";
+                        state.stationMixTags += kStationMixGenres[i];
+                        state.stationMixDraftSeedsDirty = true;
+                        state.stationMixStatus.clear();
+                    }
+                }, FocusShape::Pill));
+            }
+            for (std::size_t i = 0; i < kStationMixMoods.size(); ++i) {
+                out.push_back(makeButtonSlot(stationMixMoodRect(content, i), [&state, i](const ShellInput&, const Rect&) {
+                    const auto currentSeeds = stationMixEffectiveSeeds(state);
+                    const auto existing = std::find_if(currentSeeds.begin(), currentSeeds.end(),
+                        [&](const StationMixSeedUiState& seed) {
+                            return seed.kind == 3 && stationMixSameSeedName(seed.name, kStationMixMoods[i]);
+                        });
+                    if (existing != currentSeeds.end()) {
+                        removeStationMixSeed(state, static_cast<std::size_t>(existing - currentSeeds.begin()));
+                    } else if (currentSeeds.size() >= 5) {
+                        state.stationMixStatus = L"Maximum five seeds allowed.";
+                    } else {
+                        StationMixSeedUiState mood;
+                        mood.kind = 3;
+                        mood.name = std::wstring(kStationMixMoods[i]);
+                        state.stationMixDraft.seeds.push_back(std::move(mood));
+                        state.stationMixDraftSeedsDirty = true;
+                        state.stationMixStatus.clear();
+                    }
+                }, FocusShape::Pill));
+            }
+            {
+                ControlSlotDesc disc;
+                disc.rect = stationMixDiscoveryRect(content);
+                disc.focusShape = FocusShape::Pill;
+                disc.draggable = true;
+                const auto applyDisc = [&state](const ShellInput& in, const Rect& wb) {
+                    if (wb.width() <= 0.0f) return;
+                    state.stationMixDiscovery = std::clamp(
+                        static_cast<int>(std::lround((in.x - wb.left) / wb.width() * 100.0f)), 0, 100);
+                };
+                disc.onClick = applyDisc;
+                disc.onDragStart = applyDisc;
+                disc.onDragMove = applyDisc;
+                disc.onDragEnd = applyDisc;
+                disc.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
+                    if (e.ctrl || e.alt) return false;
+                    if (e.vk == VK_LEFT || e.vk == VK_DOWN)
+                        state.stationMixDiscovery = std::clamp(state.stationMixDiscovery - 5, 0, 100);
+                    else if (e.vk == VK_RIGHT || e.vk == VK_UP)
+                        state.stationMixDiscovery = std::clamp(state.stationMixDiscovery + 5, 0, 100);
+                    else return false;
+                    return true;
+                };
+                out.push_back(std::move(disc));
+            }
+            out.push_back(makeFieldSlot(FieldId::StationMixEraFrom, stationMixEraFromRect(content)));
+            out.push_back(makeFieldSlot(FieldId::StationMixEraTo, stationMixEraToRect(content)));
+            out.push_back(makeButtonSlot(stationMixGenerateRect(content), [&state](const ShellInput&, const Rect&) {
+                if (!state.stationMixLoading) state.requestStationMixGenerate = true;
+            }));
+            out.push_back(makeButtonSlot(stationMixSaveRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestSaveStationMix = true;
+            }));
+            if (!state.stationMixDraft.id.empty()) {
+                out.push_back(makeButtonSlot(stationMixDeleteRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.requestDeleteStationMix = true;
+                }));
+            }
+            out.push_back(makeButtonSlot(stationMixQueueRect(content), [&state](const ShellInput&, const Rect&) {
+                if (!state.stationMixRecordings.empty()) state.requestStationMixQueue = true;
+            }));
+            break;
+        }
+        case Route::Library: {
+            out.push_back(makeButtonSlot(libraryImportPlaylistRect(content), [&state](const ShellInput&, const Rect&) {
+                state.route = Route::Playlists;
+                state.selectedPlaylistId.clear();
+                state.playlistImportUrlFocused = true;
+                state.playlistNameFocused = false;
+                state.playlistDescriptionFocused = false;
+                state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Playlists)] = {};
+            }));
+            out.push_back(makeButtonSlot(libraryNewPlaylistRect(content), [&state](const ShellInput&, const Rect&) {
+                if (!state.playlistStoreReady) {
+                    state.playlistStatus = L"Playlist storage is read-only.";
+                } else {
+                    state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
+                    state.playlistDescriptionInput.clear();
+                    state.requestCreatePlaylist = true;
+                    state.playlistImportUrlFocused = false;
+                }
+            }));
+            out.push_back(makeFieldSlot(FieldId::LibraryFilter, libraryFilterRect(content)));
+            for (std::size_t t = 0; t < kLibraryTabs.size(); ++t) {
+                out.push_back(makeButtonSlot(libraryTabButtonRect(content, t), [&state, t](const ShellInput&, const Rect&) {
+                    if (state.libraryTab != kLibraryTabs[t].first) {
+                        state.libraryTab = kLibraryTabs[t].first;
+                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Library)] = {};
+                    }
+                }));
+            }
+            out.push_back(makeButtonSlot(libraryViewButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                state.libraryViewMode = state.libraryViewMode == LibraryViewMode::List ? LibraryViewMode::Grid
+                                                                                         : LibraryViewMode::List;
+                state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Library)] = {};
+                state.requestLibraryPreferencesChange = true;
+            }));
+            out.push_back(makeButtonSlot(librarySortButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                switch (state.librarySortMode) {
+                    case LibrarySortMode::Recent: state.librarySortMode = LibrarySortMode::Track; break;
+                    case LibrarySortMode::Track: state.librarySortMode = LibrarySortMode::Artist; break;
+                    case LibrarySortMode::Artist: state.librarySortMode = LibrarySortMode::Recent; break;
+                }
+                state.requestLibraryPreferencesChange = true;
+            }));
+            if (state.libraryTab == LibraryTab::History) {
+                out.push_back(makeButtonSlot(libraryLastfmImportRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.requestImportLastfmHistory = true;
+                }));
+                out.push_back(makeButtonSlot(libraryLastfmClearRect(content), [&state](const ShellInput&, const Rect&) {
+                    if (state.lastfmImportedCount > 0) state.requestClearLastfmHistory = true;
+                }));
+                out.push_back(makeButtonSlot(libraryListenBrainzImportRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.requestImportListenBrainzHistory = true;
+                }));
+                out.push_back(makeButtonSlot(libraryListenBrainzClearRect(content), [&state](const ShellInput&, const Rect&) {
+                    if (state.listenBrainzImportedCount > 0) state.requestClearListenBrainzHistory = true;
+                }));
+                out.push_back(makeFieldSlot(FieldId::ListenBrainzUsername, libraryListenBrainzUsernameRect(content)));
+                out.push_back(makeButtonSlot(libraryListenBrainzUsernameImportRect(content), [&state](const ShellInput&, const Rect&) {
+                    if (!state.analyticsImportBusy) state.requestImportListenBrainzUsername = true;
+                }));
+                out.push_back(makeButtonSlot(libraryYearReviewRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.requestOpenYearReview = true;
+                }));
+                out.push_back(makeButtonSlot(librarySmartListsRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.route = Route::SmartLists;
+                    state.smartListNameInput.clear();
+                    state.requestSmartListSave = true;
+                }));
+                out.push_back(makeButtonSlot(libraryAnalyseNowRect(content), [&state](const ShellInput&, const Rect&) {
+                    if (!state.analyseNowBusy) state.requestAnalyseNow = true;
+                }));
+            }
+            const float scrollOffset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Library)].offset;
+            if (state.libraryTab == LibraryTab::Playlists) {
+                const auto playlistEntries = libraryPlaylistEntries(state);
+                const std::size_t collectionCount = playlistEntries.size();
+                if (state.libraryFilter.empty()) {
+                    out.push_back(makeButtonSlot(librarySmartMixesRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.route = Route::SmartLists;
+                    }));
+                }
+                for (std::size_t i = 0; i < collectionCount; ++i) {
+                    const Rect card = libraryPlaylistCardRect(content, static_cast<int>(i), scrollOffset,
+                                                              state.smartRuleLists.size(), !state.libraryFilter.empty());
+                    const std::size_t entry = playlistEntries[i];
+                    out.push_back(makeButtonSlot(card, [&state, entry, card](const ShellInput&, const Rect&) {
+                        if (entry == kLikedPlaylistEntry) {
+                            state.route = Route::LikedSongs;
+                            state.libraryHighlightTrack.clear();
+                        } else if (entry < state.localPlaylists.size()) {
+                            const auto& playlist = state.localPlaylists[entry];
+                            armSharedCoverFlight(state, Route::Playlists, libraryPlaylistCoverRect(card),
+                                                 playlistCoverSource(playlist));
+                            state.selectedPlaylistId = playlist.id;
+                            state.playlistNameInput = playlist.name;
+                            state.playlistDescriptionInput = playlist.description;
+                            state.selectedPlaylistTrack = 0;
+                            state.playlistStatus.clear();
+                            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::PlaylistTracks)] = {};
+                            state.route = Route::Playlists;
+                        }
+                    }, FocusShape::Rect, true, true));
+                }
+                if (state.libraryFilter.empty()) {
+                    const float ruleTop = libraryRulePlaylistsTop(content, collectionCount, scrollOffset);
+                    out.push_back(makeButtonSlot({content.right - 190.0f, ruleTop, content.right, ruleTop + 24.0f},
+                        [&state](const ShellInput&, const Rect&) { state.route = Route::SmartLists; },
+                        FocusShape::Rect, true, true));
+                    for (std::size_t i = 0; i < state.smartRuleLists.size(); ++i) {
+                        out.push_back(makeButtonSlot(libraryRulePlaylistRect(content, i, ruleTop),
+                            [&state, i](const ShellInput&, const Rect&) {
+                                state.smartListSelectedIndex = static_cast<int>(i);
+                                state.route = Route::SmartLists;
+                            }, FocusShape::Rect, true, true));
+                    }
+                }
+                break;
+            }
+            if (state.libraryTab == LibraryTab::History) {
+                const std::vector<std::size_t> order = libraryHistoryOrder(state);
+                for (std::size_t i = 0; i < order.size(); ++i) {
+                    const Rect r = libraryTrackRect(content, static_cast<int>(i), scrollOffset, state.libraryViewMode,
+                                                    libraryItemsTop(state.libraryTab));
+                    const std::size_t histIdx = order[i];
+                    ControlSlotDesc d = makeButtonSlot(r, [&state, histIdx](const ShellInput&, const Rect&) {
+                        if (histIdx < state.libraryHistory.size())
+                            state.libraryHighlightTrack = state.libraryHistory[histIdx].track;
+                    }, FocusShape::Rect, true, true);
+                    d.groupTag = "library-track";
+                    d.groupIndex = i;
+                    out.push_back(std::move(d));
+                }
+            } else if (state.libraryTab == LibraryTab::Tracks) {
+                const auto tracks = buildLibraryTracks(state);
+                for (std::size_t i = 0; i < tracks.size(); ++i) {
+                    const Rect r = libraryTrackRect(content, static_cast<int>(i), scrollOffset, state.libraryViewMode,
+                                                    libraryItemsTop(state.libraryTab));
+                    ControlSlotDesc d = makeButtonSlot(r, [&state, i](const ShellInput&, const Rect&) {
+                        const auto list = buildLibraryTracks(state);
+                        if (i >= list.size()) return;
+                        const auto& item = list[i];
+                        state.libraryHighlightTrack = item.title;
+                        if (item.isLocal()) {
+                            state.requestPlaybackPath = item.localPath;
+                            state.requestPlaybackTitle = item.title;
+                            state.requestPlaybackArtist = item.artist;
+                            state.requestPlaybackDurationMs = item.durationMs;
+                        } else {
+                            state.requestPlayTrack = {};
+                            state.requestPlayTrack.active = true;
+                            state.requestPlayTrack.trackId = item.id;
+                            state.requestPlayTrack.title = item.title;
+                            state.requestPlayTrack.artist = item.artist;
+                            state.requestPlayTrack.album = item.album;
+                            state.requestPlayTrack.coverSource = item.coverSource;
+                            state.requestPlayTrack.durationMs = item.durationMs;
+                        }
+                    }, FocusShape::Rect, true, true);
+                    d.groupTag = "library-track";
+                    d.groupIndex = i;
+                    out.push_back(std::move(d));
+                }
+            } else {
+                const auto groups = buildLibraryGroups(state, state.libraryTab == LibraryTab::Albums);
+                for (std::size_t i = 0; i < groups.size(); ++i) {
+                    const Rect r = libraryTrackRect(content, static_cast<int>(i), scrollOffset, state.libraryViewMode,
+                                                    libraryItemsTop(state.libraryTab));
+                    const std::wstring groupName = groups[i].name;
+                    ControlSlotDesc d = makeButtonSlot(r, [&state, groupName](const ShellInput&, const Rect&) {
+                        state.libraryHighlightTrack = groupName;
+                        if (state.libraryTab == LibraryTab::Artists) {
+                            state.requestOpenArtistName = groupName;
+                            state.artistBackRoute = Route::Library;
+                            state.artistName = groupName;
+                            state.artistId.clear();
+                            state.artistLoading = true;
+                            state.artistStatus = L"Loading artist details…";
+                            state.route = Route::Artist;
+                            return;
+                        }
+                        state.libraryTab = LibraryTab::Tracks;
+                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Library)] = {};
+                    }, FocusShape::Rect, true, true);
+                    d.groupTag = "library-track";
+                    d.groupIndex = i;
+                    out.push_back(std::move(d));
+                }
+            }
+            break;
+        }
+        case Route::LikedSongs: {
+            out.push_back(makeButtonSlot(likedSongsBackRect(content), [&state](const ShellInput&, const Rect&) {
+                state.selectedTrackIds.clear();
+                markRouteBackNavigation(state);
+                state.route = Route::Library;
+            }));
+            out.push_back(makeButtonSlot(likedToolbarColsRect(content), [&state](const ShellInput&, const Rect&) {
+                if (state.trackColumnsMask == (1u | 2u | 8u)) state.trackColumnsMask = 1u | 16u | 32u;
+                else if (state.trackColumnsMask == (1u | 16u | 32u)) state.trackColumnsMask = 63u;
+                else if (state.trackColumnsMask == 63u) state.trackColumnsMask = 0u;
+                else state.trackColumnsMask = 1u | 2u | 8u;
+                state.requestTrackColumnsChange = true;
+            }));
+            out.push_back(makeButtonSlot(likedToolbarBpmRect(content), [&state](const ShellInput&, const Rect&) {
+                switch (state.bpmPresetFilter) {
+                    case BpmPresetFilter::All: state.bpmPresetFilter = BpmPresetFilter::Calm; break;
+                    case BpmPresetFilter::Calm: state.bpmPresetFilter = BpmPresetFilter::Walk; break;
+                    case BpmPresetFilter::Walk: state.bpmPresetFilter = BpmPresetFilter::Upbeat; break;
+                    case BpmPresetFilter::Upbeat: state.bpmPresetFilter = BpmPresetFilter::Run; break;
+                    case BpmPresetFilter::Run: state.bpmPresetFilter = BpmPresetFilter::All; break;
+                }
+                state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LikedSongs)] = {};
+            }));
+            out.push_back(makeButtonSlot(likedToolbarKeyRect(content), [&state](const ShellInput&, const Rect&) {
+                if (state.keyNotation == "camelot") state.keyNotation = "musical";
+                else if (state.keyNotation == "musical") state.keyNotation = "both";
+                else state.keyNotation = "camelot";
+                state.requestTrackColumnsChange = true;
+            }));
+            if (!state.selectedTrackIds.empty()) {
+                for (std::size_t b = 0; b < 4; ++b) {
+                    const Rect btn = likedBatchButtonRect(content, b);
+                    if (btn.width() < 28.0f) continue;
+                    out.push_back(makeButtonSlot(btn, [&state, b](const ShellInput&, const Rect&) {
+                        state.requestBatchTrackIds = state.selectedTrackIds;
+                        if (b == 0) state.requestBatchPlayNext = true;
+                        else if (b == 1) state.requestBatchQueue = true;
+                        else if (b == 2) {
+                            state.requestBatchSnooze = true;
+                            for (const auto& id : state.selectedTrackIds) {
+                                if (!isTrackSnoozed(state, id)) state.snoozedTrackIds.push_back(id);
+                            }
+                        } else {
+                            state.requestBatchUnsnooze = true;
+                            for (const auto& id : state.selectedTrackIds) {
+                                std::erase(state.snoozedTrackIds, id);
+                            }
+                        }
+                    }));
+                }
+            }
+            for (const auto& h : richTrackColumnHeaders(content, state.trackColumnsMask)) {
+                out.push_back(makeButtonSlot(h.bounds, [&state, sortKey = h.sortKey](const ShellInput&, const Rect&) {
+                    if (state.trackSortColumn == sortKey) state.trackSortAscending = !state.trackSortAscending;
+                    else {
+                        state.trackSortColumn = sortKey;
+                        state.trackSortAscending = true;
+                    }
+                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LikedSongs)] = {};
+                }));
+            }
+            const auto vis = visibleLikedTrackIndices(state);
+            const float scrollOffset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LikedSongs)].offset;
+            for (int visIndex = 0; visIndex < static_cast<int>(vis.size()); ++visIndex) {
+                const Rect row = likedTrackRowRect(content, visIndex, scrollOffset);
+                const std::size_t origIdx = vis[static_cast<std::size_t>(visIndex)];
+                const auto onLikedClick = [&state, visIndex, origIdx](const ShellInput& in, const Rect&, bool isCheckbox) {
+                    const auto curVis = visibleLikedTrackIndices(state);
+                    if (origIdx >= state.likedTracks.size()) return;
+                    const auto& item = state.likedTracks[origIdx];
+                    if (in.shiftPressed && !state.selectionAnchorTrackId.empty()) {
+                        int anchorVis = -1;
+                        for (int v = 0; v < static_cast<int>(curVis.size()); ++v) {
+                            if (state.likedTracks[curVis[static_cast<std::size_t>(v)]].id == state.selectionAnchorTrackId) {
+                                anchorVis = v;
+                                break;
+                            }
+                        }
+                        if (anchorVis >= 0) {
+                            const int lo = (std::min)(anchorVis, visIndex);
+                            const int hi = (std::max)(anchorVis, visIndex);
+                            state.selectedTrackIds.clear();
+                            for (int v = lo; v <= hi; ++v) {
+                                state.selectedTrackIds.push_back(state.likedTracks[curVis[static_cast<std::size_t>(v)]].id);
+                            }
+                            return;
+                        }
+                    }
+                    if (isCheckbox || in.controlPressed) {
+                        auto found = std::find(state.selectedTrackIds.begin(), state.selectedTrackIds.end(), item.id);
+                        if (found != state.selectedTrackIds.end()) state.selectedTrackIds.erase(found);
+                        else state.selectedTrackIds.push_back(item.id);
+                        state.selectionAnchorTrackId = item.id;
+                        return;
+                    }
+                    state.selectedTrackIds.clear();
+                    state.selectionAnchorTrackId = item.id;
+                    requestLikedPlayback(state, origIdx);
+                };
+                ControlSlotDesc rowSlot = makeButtonSlot(row, [onLikedClick](const ShellInput& in, const Rect& wb) {
+                    onLikedClick(in, wb, false);
+                }, FocusShape::Rect, true, true);
+                rowSlot.groupTag = "liked-track";
+                rowSlot.groupIndex = static_cast<std::size_t>(visIndex);
+                out.push_back(std::move(rowSlot));
+
+                out.push_back(makeButtonSlot(likedTrackSelectRect(row),
+                    [onLikedClick](const ShellInput& in, const Rect& wb) {
+                        onLikedClick(in, wb, true);
+                    }, FocusShape::Rect, false, true));
+            }
+            break;
+        }
+        case Route::Playlists: {
+            out.push_back(makeButtonSlot(playlistsBackRect(content), [&state, content](const ShellInput&, const Rect&) {
+                if (!state.selectedPlaylistId.empty()) {
+                    const auto selected = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                        [&](const auto& item) { return item.id == state.selectedPlaylistId; });
+                    if (selected != state.localPlaylists.end()) {
+                        const auto index = static_cast<int>(std::distance(state.localPlaylists.begin(), selected));
+                        const Rect row = playlistListRowRect(content, index, 0.0f);
+                        armSharedCoverFlight(state, Route::Playlists, playlistListCoverRect(row),
+                                             playlistCoverSource(*selected), 6.0f, true);
+                    }
+                    state.selectedPlaylistId.clear();
+                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Playlists)] = {};
+                } else {
+                    markRouteBackNavigation(state);
+                    state.route = Route::Library;
+                }
+            }));
+            if (state.selectedPlaylistId.empty()) {
+                out.push_back(makeFieldSlot(FieldId::PlaylistImportUrl, playlistImportUrlRect(content)));
+                out.push_back(makeButtonSlot(playlistImportLinkRect(content), [&state](const ShellInput&, const Rect&) {
+                    if (state.playlistImportBusy) return;
+                    if (state.playlistImportUrl.empty()) state.playlistStatus = L"Paste a service playlist link first.";
+                    else state.requestImportPlaylistLink = true;
+                }));
+                out.push_back(makeButtonSlot(playlistCreateRect(content), [&state](const ShellInput&, const Rect&) {
+                    if (!state.playlistStoreReady) {
+                        state.playlistStatus = L"Playlist storage is read-only.";
+                    } else {
+                        state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
+                        state.playlistDescriptionInput.clear();
+                        state.requestCreatePlaylist = true;
+                    }
+                }));
+                const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Playlists)].offset;
+                for (int i = 0; i < static_cast<int>(state.localPlaylists.size()); ++i) {
+                    const Rect row = playlistListRowRect(content, i, offset);
+                    out.push_back(makeButtonSlot(row, [&state, i, row](const ShellInput&, const Rect&) {
+                        if (i < 0 || i >= static_cast<int>(state.localPlaylists.size())) return;
+                        const auto& playlist = state.localPlaylists[static_cast<std::size_t>(i)];
+                        armSharedCoverFlight(state, Route::Playlists, playlistListCoverRect(row),
+                                             playlistCoverSource(playlist));
+                        state.selectedPlaylistId = playlist.id;
+                        state.playlistNameInput = playlist.name;
+                        state.playlistDescriptionInput = playlist.description;
+                        state.selectedPlaylistTrack = 0;
+                        state.playlistStatus.clear();
+                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::PlaylistTracks)] = {};
+                    }, FocusShape::Rect, true, true));
+                }
+            } else {
+                out.push_back(makeFieldSlot(FieldId::PlaylistName, playlistNameRect(content)));
+                out.push_back(makeFieldSlot(FieldId::PlaylistDescription, playlistDescriptionRect(content)));
+                out.push_back(makeButtonSlot(playlistSaveRect(content), [&state](const ShellInput&, const Rect&) {
+                    if (state.playlistStoreReady) state.requestSavePlaylistDetails = true;
+                    else state.playlistStatus = L"Playlist storage is read-only.";
+                }));
+                out.push_back(makeButtonSlot(playlistDeleteRect(content), [&state](const ShellInput&, const Rect&) {
+                    if (state.playlistStoreReady) state.requestDeletePlaylist = true;
+                    else state.playlistStatus = L"Playlist storage is read-only.";
+                }));
+                out.push_back(makeButtonSlot(playlistAddCurrentRect(content), [&state](const ShellInput&, const Rect&) {
+                    if (!state.playbackActive) state.playlistStatus = L"Start a local track before adding it.";
+                    else if (state.playlistStoreReady) state.requestAddCurrentTrackToPlaylist = true;
+                    else state.playlistStatus = L"Playlist storage is read-only.";
+                }));
+                if (state.playlistUndoAvailable) {
+                    out.push_back(makeButtonSlot(playlistUndoRect(content), [&state](const ShellInput&, const Rect&) {
+                        if (state.playlistUndoAvailable && state.playlistStoreReady)
+                            state.requestUndoPlaylistEdit = true;
+                    }));
+                }
+                const auto playlist = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                    [&](const auto& item) { return item.id == state.selectedPlaylistId; });
+                if (playlist != state.localPlaylists.end()) {
+                    out.push_back(makeButtonSlot(playlistChooseCoverRect(content), [&state](const ShellInput&, const Rect&) {
+                        if (state.playlistStoreReady) state.requestChoosePlaylistCover = true;
+                        else state.playlistStatus = L"Playlist storage is read-only.";
+                    }));
+                    if (!playlist->coverPath.empty()) {
+                        out.push_back(makeButtonSlot(playlistRemoveCoverRect(content), [&state](const ShellInput&, const Rect&) {
+                            if (state.playlistStoreReady) state.requestRemovePlaylistCover = true;
+                        }));
+                    }
+                    const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::PlaylistTracks)].offset;
+                    for (int i = 0; i < static_cast<int>(playlist->tracks.size()); ++i) {
+                        const Rect row = playlistTrackRowRect(content, i, offset);
+                        const std::size_t index = static_cast<std::size_t>(i);
+                        ControlSlotDesc d = makeButtonSlot(row, [&state, index](const ShellInput&, const Rect&) {
+                            const auto cur = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                [&](const auto& item) { return item.id == state.selectedPlaylistId; });
+                            if (cur == state.localPlaylists.end() || index >= cur->tracks.size()) return;
+                            state.selectedPlaylistTrack = index;
+                            const auto& track = cur->tracks[index];
+                            if (!track.localPath.empty()) {
+                                state.requestPlaybackPath = track.localPath;
+                                state.requestPlaybackTitle = track.title;
+                                state.requestPlaybackArtist = track.artist;
+                                state.requestPlaybackDurationMs = track.durationMs;
+                            } else if (!track.title.empty() || !track.id.empty()) {
+                                state.requestPlayTrack = {};
+                                state.requestPlayTrack.active = true;
+                                state.requestPlayTrack.trackId = track.id;
+                                state.requestPlayTrack.title = track.title;
+                                state.requestPlayTrack.artist = track.artist;
+                                state.requestPlayTrack.album = track.album;
+                                state.requestPlayTrack.durationMs = track.durationMs;
+                            } else {
+                                state.playlistStatus = L"This playlist entry cannot be played.";
+                            }
+                        }, FocusShape::Rect, true, true);
+                        d.draggable = state.playlistStoreReady;
+                        d.onDragStart = [&state, index](const ShellInput& in, const Rect&) {
+                            if (!state.playlistStoreReady) return;
+                            state.playlistTrackPressActive = true;
+                            state.playlistTrackDragging = false;
+                            state.playlistDragSource = index;
+                            state.selectedPlaylistTrack = index;
+                            state.playlistDragStartX = state.playlistDragX = in.x;
+                            state.playlistDragStartY = state.playlistDragY = in.y;
+                        };
+                        d.onDragMove = [&state](const ShellInput& in, const Rect&) {
+                            if (!state.playlistTrackPressActive) return;
+                            const float dx = in.x - state.playlistDragStartX;
+                            const float dy = in.y - state.playlistDragStartY;
+                            if (dx * dx + dy * dy >= 36.0f) state.playlistTrackDragging = true;
+                            if (state.playlistTrackDragging) {
+                                state.playlistDragX = in.x;
+                                state.playlistDragY = in.y;
+                            }
+                        };
+                        d.onDragEnd = [&state, index, content](const ShellInput& in, const Rect& wb) {
+                            const bool dragged = state.playlistTrackDragging;
+                            const std::size_t source = state.playlistDragSource;
+                            state.playlistTrackPressActive = false;
+                            state.playlistTrackDragging = false;
+                            if (dragged) {
+                                const ScrollMetrics metrics =
+                                    DetailBridge::scrollMetrics(state, ScrollSurface::PlaylistTracks);
+                                const auto cur = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                    [&](const auto& item) { return item.id == state.selectedPlaylistId; });
+                                if (state.playlistStoreReady && cur != state.localPlaylists.end() &&
+                                    !cur->tracks.empty() && source < cur->tracks.size() &&
+                                    metrics.viewport.contains(in.x, in.y)) {
+                                    const float off =
+                                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::PlaylistTracks)].offset;
+                                    const float firstRowTop = content.top + 270.0f - off;
+                                    const int target =
+                                        static_cast<int>(std::lround((in.y - firstRowTop - 27.0f) / 62.0f));
+                                    const std::size_t destination = static_cast<std::size_t>(
+                                        std::clamp(target, 0, static_cast<int>(cur->tracks.size()) - 1));
+                                    if (destination != source) {
+                                        state.playlistReorderSource = source;
+                                        state.playlistReorderTarget = destination;
+                                        state.requestReorderPlaylistTrack = true;
+                                    }
+                                }
+                                return;
+                            }
+                            if (wb.contains(in.x, in.y)) {
+                                const auto cur = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                    [&](const auto& item) { return item.id == state.selectedPlaylistId; });
+                                if (cur != state.localPlaylists.end() && index < cur->tracks.size()) {
+                                    state.selectedPlaylistTrack = index;
+                                    const auto& track = cur->tracks[index];
+                                    if (!track.localPath.empty()) {
+                                        state.requestPlaybackPath = track.localPath;
+                                        state.requestPlaybackTitle = track.title;
+                                        state.requestPlaybackArtist = track.artist;
+                                        state.requestPlaybackDurationMs = track.durationMs;
+                                    } else if (!track.title.empty() || !track.id.empty()) {
+                                        state.requestPlayTrack = {};
+                                        state.requestPlayTrack.active = true;
+                                        state.requestPlayTrack.trackId = track.id;
+                                        state.requestPlayTrack.title = track.title;
+                                        state.requestPlayTrack.artist = track.artist;
+                                        state.requestPlayTrack.album = track.album;
+                                        state.requestPlayTrack.durationMs = track.durationMs;
+                                    } else {
+                                        state.playlistStatus = L"This playlist entry cannot be played.";
+                                    }
+                                }
+                            }
+                        };
+                        out.push_back(std::move(d));
+
+                        out.push_back(makeButtonSlot(playlistTrackUpRect(row), [&state, index](const ShellInput&, const Rect&) {
+                            state.selectedPlaylistTrack = index;
+                            if (state.playlistStoreReady && index > 0) state.requestMovePlaylistTrackUp = true;
+                        }, FocusShape::Rect, false, true));
+                        out.push_back(makeButtonSlot(playlistTrackDownRect(row), [&state, index](const ShellInput&, const Rect&) {
+                            state.selectedPlaylistTrack = index;
+                            const auto cur = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                [&](const auto& item) { return item.id == state.selectedPlaylistId; });
+                            if (state.playlistStoreReady && cur != state.localPlaylists.end() &&
+                                index + 1 < cur->tracks.size())
+                                state.requestMovePlaylistTrackDown = true;
+                        }, FocusShape::Rect, false, true));
+                        out.push_back(makeButtonSlot(playlistTrackRemoveRect(row), [&state, index](const ShellInput&, const Rect&) {
+                            state.selectedPlaylistTrack = index;
+                            if (state.playlistStoreReady) state.requestRemovePlaylistTrack = true;
+                        }, FocusShape::Rect, false, true));
+                    }
+                }
+            }
+            break;
+        }
+        case Route::ThemeStudio: {
+            const auto options = themePresets(state.theme.light);
+            for (std::size_t i = 0; i < options.size(); ++i) {
+                out.push_back(makeButtonSlot(themeStudioPresetRect(content, i), [&state, i](const ShellInput&, const Rect&) {
+                    const auto opts = themePresets(state.theme.light);
+                    if (i >= opts.size()) return;
+                    if (state.theme.light) state.themeLight = std::string(opts[i].key);
+                    else state.themeDark = std::string(opts[i].key);
+                    state.requestThemeChange = true;
+                }));
+            }
+            for (std::size_t i = 0; i < kThemeStudioFonts.size(); ++i) {
+                out.push_back(makeButtonSlot(themeStudioFontRect(content, i), [&state, i](const ShellInput&, const Rect&) {
+                    state.uiFont = std::wstring(kThemeStudioFonts[i]);
+                    state.requestThemeChange = true;
+                }));
+            }
+            out.push_back(makeButtonSlot(themeStudioGrainRect(content), [&state](const ShellInput&, const Rect&) {
+                state.grainEnabled = !state.grainEnabled;
+                state.requestThemeChange = true;
+            }));
+            out.push_back(makeButtonSlot(themeStudioReduceMotionRect(content), [&state](const ShellInput&, const Rect&) {
+                state.reduceMotion = !state.reduceMotion;
+                state.requestThemeChange = true;
+            }));
+            {
+                ControlSlotDesc sv;
+                sv.rect = themeStudioSvRect(content);
+                sv.focusShape = FocusShape::Rect;
+                sv.draggable = true;
+                const auto applySv = [&state](const ShellInput& in, const Rect& wb) {
+                    if (wb.width() <= 0.0f || wb.height() <= 0.0f) return;
+                    HsvColor hsv = toHsv(state.theme.accent);
+                    hsv.s = std::clamp((in.x - wb.left) / wb.width(), 0.0f, 1.0f);
+                    hsv.v = 1.0f - std::clamp((in.y - wb.top) / wb.height(), 0.0f, 1.0f);
+                    applyAccentColor(state, hsv);
+                };
+                sv.onClick = applySv;
+                sv.onDragStart = [&state, applySv](const ShellInput& in, const Rect& wb) {
+                    state.themeStudioSvDragging = true;
+                    applySv(in, wb);
+                };
+                sv.onDragMove = [applySv](const ShellInput& in, const Rect& wb) { applySv(in, wb); };
+                sv.onDragEnd = [&state, applySv](const ShellInput& in, const Rect& wb) {
+                    applySv(in, wb);
+                    state.themeStudioSvDragging = false;
+                };
+                sv.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
+                    if (e.ctrl || e.alt) return false;
+                    HsvColor hsv = toHsv(state.theme.accent);
+                    if (e.vk == VK_LEFT) hsv.s -= 0.04f;
+                    else if (e.vk == VK_RIGHT) hsv.s += 0.04f;
+                    else if (e.vk == VK_UP) hsv.v += 0.04f;
+                    else if (e.vk == VK_DOWN) hsv.v -= 0.04f;
+                    else return false;
+                    applyAccentColor(state, hsv);
+                    return true;
+                };
+                out.push_back(std::move(sv));
+            }
+            {
+                ControlSlotDesc hue;
+                hue.rect = themeStudioHueRect(content);
+                hue.focusShape = FocusShape::Rect;
+                hue.draggable = true;
+                const auto applyHue = [&state](const ShellInput& in, const Rect& wb) {
+                    if (wb.height() <= 0.0f) return;
+                    HsvColor hsv = toHsv(state.theme.accent);
+                    hsv.h = std::clamp((in.y - wb.top) / wb.height(), 0.0f, 1.0f) * 360.0f;
+                    applyAccentColor(state, hsv);
+                };
+                hue.onClick = applyHue;
+                hue.onDragStart = [&state, applyHue](const ShellInput& in, const Rect& wb) {
+                    state.themeStudioHueDragging = true;
+                    applyHue(in, wb);
+                };
+                hue.onDragMove = [applyHue](const ShellInput& in, const Rect& wb) { applyHue(in, wb); };
+                hue.onDragEnd = [&state, applyHue](const ShellInput& in, const Rect& wb) {
+                    applyHue(in, wb);
+                    state.themeStudioHueDragging = false;
+                };
+                hue.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
+                    if (e.ctrl || e.alt || (e.vk != VK_LEFT && e.vk != VK_RIGHT)) return false;
+                    HsvColor hsv = toHsv(state.theme.accent);
+                    hsv.h = std::fmod(hsv.h + (e.vk == VK_RIGHT ? 6.0f : 354.0f), 360.0f);
+                    applyAccentColor(state, hsv);
+                    return true;
+                };
+                out.push_back(std::move(hue));
+            }
+            break;
+        }
+        case Route::Settings: {
+            out.push_back(makeButtonSlot(settingsProfileButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                state.route = Route::Profile;
+                state.profileId.clear();
+                state.profileName.clear();
+                state.profileUsername.clear();
+                state.profileImage.clear();
+                state.profilePlaylists.clear();
+                state.profileLoading = true;
+                state.profileStatus = L"Loading Spotify profile…";
+                state.requestLoadProfile = true;
+            }));
+            out.push_back(makeButtonSlot(settingsMiniPlayerButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestMiniPlayer = true;
+            }));
+            out.push_back(makeButtonSlot(settingsSpotifyButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                if (!state.spotifyLoginBusy && !state.spotifySwitchBusy) state.requestSpotifyLogin = true;
+            }));
+            if (state.spotifyAccounts.size() > 1) {
+                out.push_back(makeButtonSlot(settingsSpotifySwitchButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                    if (!state.spotifyLoginBusy && !state.spotifySwitchBusy && state.spotifyAccounts.size() > 1) {
+                        const auto active = std::find_if(state.spotifyAccounts.begin(), state.spotifyAccounts.end(),
+                            [&](const auto& account) { return account.id == state.activeSpotifyAccountId; });
+                        const std::size_t cur = active == state.spotifyAccounts.end()
+                                                    ? state.spotifyAccounts.size() - 1
+                                                    : static_cast<std::size_t>(active - state.spotifyAccounts.begin());
+                        state.requestSpotifySwitchAccountId =
+                            state.spotifyAccounts[(cur + 1) % state.spotifyAccounts.size()].id;
+                    }
+                }));
+            }
+            out.push_back(makeButtonSlot(settingsThemeButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                state.themeMode = (std::clamp(state.themeMode, 0, 2) + 1) % 3;
+                state.requestThemeChange = true;
+            }));
+            out.push_back(makeButtonSlot(settingsEqualizerButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                state.route = Route::Equalizer;
+            }));
+
+            const float scrollOffset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Settings)].offset;
+            out.push_back(makeButtonSlot(settingsDownloadsDirectoryButtonRect(content, scrollOffset),
+                [&state](const ShellInput&, const Rect&) { state.requestChooseDownloadsDirectory = true; },
+                FocusShape::Rect, true, true));
+            out.push_back(makeButtonSlot(settingsOutputDeviceButtonRect(content, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    const std::size_t optionCount = state.audioOutputDevices.size() + 1;
+                    const auto current = std::find_if(state.audioOutputDevices.begin(), state.audioOutputDevices.end(),
+                        [&](const auto& device) { return device.id == state.outputDeviceId; });
+                    const std::size_t currentIndex = state.outputDeviceId.empty()
+                        ? 0
+                        : (current == state.audioOutputDevices.end()
+                               ? optionCount
+                               : static_cast<std::size_t>(current - state.audioOutputDevices.begin()) + 1);
+                    const std::size_t nextIndex = currentIndex >= optionCount ? 0 : (currentIndex + 1) % optionCount;
+                    if (nextIndex == 0) {
+                        state.outputDeviceId.clear();
+                        state.outputDeviceName.clear();
+                    } else {
+                        const auto& device = state.audioOutputDevices[nextIndex - 1];
+                        state.outputDeviceId = device.id;
+                        state.outputDeviceName = device.name;
+                    }
+                    state.requestAudioSettingsChange = true;
+                }, FocusShape::Rect, true, true));
+            {
+                ControlSlotDesc sVol;
+                sVol.rect = settingsVolumeSliderRect(content, scrollOffset);
+                sVol.focusShape = FocusShape::Pill;
+                sVol.inRouteScroll = true;
+                sVol.draggable = true;
+                const auto applyVol = [&state](const ShellInput& in, const Rect& wb) {
+                    if (wb.width() <= 0.0f) return;
+                    state.volumePercent = std::clamp(
+                        static_cast<int>(std::lround(((in.x - wb.left) / wb.width()) * 100.0f)), 0, 100);
+                    state.requestAudioSettingsChange = true;
+                };
+                sVol.onClick = applyVol;
+                sVol.onDragStart = applyVol;
+                sVol.onDragMove = applyVol;
+                sVol.onDragEnd = applyVol;
+                sVol.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
+                    if (e.ctrl || e.alt) return false;
+                    int value = state.volumePercent;
+                    if (e.vk == VK_HOME) value = 0;
+                    else if (e.vk == VK_END) value = 100;
+                    else if (e.vk == VK_LEFT || e.vk == VK_DOWN) value -= 5;
+                    else if (e.vk == VK_RIGHT || e.vk == VK_UP) value += 5;
+                    else return false;
+                    state.volumePercent = std::clamp(value, 0, 100);
+                    state.requestAudioSettingsChange = true;
+                    return true;
+                };
+                out.push_back(std::move(sVol));
+            }
+            out.push_back(makeButtonSlot(settingsExclusiveButtonRect(content, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.exclusiveAudio = !state.exclusiveAudio;
+                    state.requestAudioSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsBitrateButtonRect(content, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    static constexpr int kBitrates[] = {320, 256, 192, 128, 0};
+                    const auto current = std::find(std::begin(kBitrates), std::end(kBitrates), state.downloadMp3Kbps);
+                    const std::size_t next = current == std::end(kBitrates)
+                                                 ? 0
+                                                 : (static_cast<std::size_t>(current - std::begin(kBitrates)) + 1) %
+                                                       std::size(kBitrates);
+                    state.downloadMp3Kbps = kBitrates[next];
+                    state.requestDownloadSettingsChange = true;
+                }, FocusShape::Rect, true, true));
+            out.push_back(makeButtonSlot(settingsSponsorButtonRect(content, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.sponsorBlockEnabled = !state.sponsorBlockEnabled;
+                    state.requestDownloadSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            for (std::size_t modeIndex = 0; modeIndex < kProxyModes.size(); ++modeIndex) {
+                out.push_back(makeButtonSlot(settingsProxyModeButtonRect(content, modeIndex, scrollOffset),
+                    [&state, modeIndex](const ShellInput&, const Rect&) {
+                        state.proxyMode = std::string(kProxyModes[modeIndex].first);
+                        state.proxyInputsDirty = false;
+                        state.proxyError.clear();
+                        state.requestProxySettingsChange = true;
+                        setScrollOffset(state, ScrollSurface::Settings,
+                                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Settings)].offset);
+                    }, FocusShape::Rect, true, true));
+            }
+            if (isCustomProxyMode(state.proxyMode)) {
+                out.push_back(makeFieldSlot(FieldId::ProxyHost, settingsProxyHostRect(content, scrollOffset), true));
+                out.push_back(makeFieldSlot(FieldId::ProxyPort, settingsProxyPortRect(content, scrollOffset), true));
+                out.push_back(makeFieldSlot(FieldId::ProxyUser, settingsProxyUserRect(content, scrollOffset), true));
+                out.push_back(makeFieldSlot(FieldId::ProxyPassword, settingsProxyPasswordRect(content, scrollOffset), true));
+                if (state.proxyPasswordSaved || !state.proxyPassword.empty()) {
+                    out.push_back(makeButtonSlot(settingsProxyClearPasswordRect(content, scrollOffset),
+                        [&state](const ShellInput&, const Rect&) {
+                            if (state.proxyPasswordSaved || !state.proxyPassword.empty()) {
+                                state.proxyPassword.clear();
+                                state.proxyError.clear();
+                                state.requestClearProxyPassword = true;
+                            }
+                        }, FocusShape::Rect, true, true));
+                }
+                out.push_back(makeButtonSlot(settingsProxyApplyButtonRect(content, scrollOffset),
+                    [&state](const ShellInput&, const Rect&) {
+                        state.proxyInputsDirty = false;
+                        state.requestProxySettingsChange = true;
+                    }, FocusShape::Rect, true, true));
+                out.push_back(makeButtonSlot(settingsProxyBypassButtonRect(content, scrollOffset),
+                    [&state](const ShellInput&, const Rect&) {
+                        state.proxyBypassLocal = !state.proxyBypassLocal;
+                        state.proxyInputsDirty = false;
+                        state.requestProxySettingsChange = true;
+                    }, FocusShape::Pill, true, true));
+            }
+            out.push_back(makeButtonSlot(settingsProxyTestButtonRect(content, state, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    if (!state.proxyTestBusy) state.requestTestProxyConnection = true;
+                }, FocusShape::Rect, true, true));
+            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsVoiceBoostTop(state), scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.podcastVoiceBoost = !state.podcastVoiceBoost;
+                    state.requestPodcastSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsTrimSilenceTop(state), scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.podcastTrimSilence = !state.podcastTrimSilence;
+                    state.requestPodcastSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsSyncMeteredTop(state), scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.syncOnMetered = !state.syncOnMetered;
+                    state.requestBehaviorSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsNewReleasesTop(state), scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.newReleaseNotifications = !state.newReleaseNotifications;
+                    state.requestBehaviorSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsGenreLookupTop(state), scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.genreLookup = !state.genreLookup;
+                    state.requestBehaviorSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsRemoteAdapterButtonRect(content, state, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    const std::size_t optionCount = state.lanAdapters.size() + 1;
+                    const auto current = std::find_if(state.lanAdapters.begin(), state.lanAdapters.end(),
+                        [&](const auto& adapter) { return adapter.ip == state.remoteAddress; });
+                    const std::size_t currentIndex = state.remoteAddress.empty()
+                        ? 0
+                        : (current == state.lanAdapters.end()
+                               ? optionCount
+                               : static_cast<std::size_t>(current - state.lanAdapters.begin()) + 1);
+                    const std::size_t nextIndex = currentIndex >= optionCount ? 0 : (currentIndex + 1) % optionCount;
+                    if (nextIndex == 0) state.remoteAddress.clear();
+                    else state.remoteAddress = state.lanAdapters[nextIndex - 1].ip;
+                    state.requestRemoteSettingsChange = true;
+                }, FocusShape::Rect, true, true));
+            for (std::size_t aiIndex = 0; aiIndex < kAiFilterModes.size(); ++aiIndex) {
+                out.push_back(makeButtonSlot(settingsAiFilterButtonRect(content, state, aiIndex, scrollOffset),
+                    [&state, aiIndex](const ShellInput&, const Rect&) {
+                        state.aiFilter = std::string(kAiFilterModes[aiIndex].first);
+                        state.requestAiFilterChange = true;
+                    }, FocusShape::Rect, true, true));
+            }
+            out.push_back(makeButtonSlot(settingsAiListRefreshButtonRect(content, state, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    if (!state.aiBlocklistBusy) state.requestRefreshAiBlocklist = true;
+                }, FocusShape::Rect, true, true));
+            out.push_back(makeButtonSlot(settingsVideoQualityButtonRect(content, state, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.videoQuality = nextVideoQuality(state.videoQuality);
+                    state.requestVideoSettingsChange = true;
+                }, FocusShape::Rect, true, true));
+            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsVideoOfficialTop(state), scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.videoOfficial = !state.videoOfficial;
+                    state.requestVideoSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsRememberVideoTop(state), scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.rememberVideoMode = !state.rememberVideoMode;
+                    state.requestVideoSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsLyricsEnabledTop(state), scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.lyricsEnabled = !state.lyricsEnabled;
+                    state.requestLyricsSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsLyricsRomanizeTop(state), scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.lyricsRomanize = !state.lyricsRomanize;
+                    state.requestToggleLyricsRomanize = true;
+                    state.requestLyricsSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsLyricsDownloadsTop(state), scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.lyricsInDownloads = !state.lyricsInDownloads;
+                    state.requestLyricsSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsLyricsSourcesButtonRect(content, state, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.lyricsSources = nextLyricsSourcesPreset(state.lyricsSources);
+                    state.requestLyricsSettingsChange = true;
+                }, FocusShape::Rect, true, true));
+            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsRemoteEnabledTop(state), scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.remoteEnabled = !state.remoteEnabled;
+                    state.requestRemoteSettingsChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsRemoteShowQrButtonRect(content, state, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    DetailBridge::ensureRemoteQrMatrix(state);
+                    state.remoteQrModalOpen = true;
+                }, FocusShape::Rect, true, true));
+            out.push_back(makeButtonSlot(settingsRemoteNewCodeButtonRect(content, state, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.requestRemoteRotateSecret = true;
+                }, FocusShape::Rect, true, true));
+            for (std::size_t idx = 0; idx < state.remotePairedDevices.size(); ++idx) {
+                out.push_back(makeButtonSlot(settingsRemoteDeviceRevokeRect(content, state, idx, scrollOffset),
+                    [&state, idx](const ShellInput&, const Rect&) {
+                        if (idx < state.remotePairedDevices.size())
+                            state.requestRemoteRevokeDeviceId = state.remotePairedDevices[idx].id;
+                    }, FocusShape::Rect, true, true));
+            }
+            out.push_back(makeButtonSlot(settingsUpdateToggleRect(content, state, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    state.updateCheckEnabled = !state.updateCheckEnabled;
+                    state.requestUpdateCheckSettingChange = true;
+                }, FocusShape::Pill, true, true));
+            out.push_back(makeButtonSlot(settingsUpdateActionRect(content, state, scrollOffset),
+                [&state](const ShellInput&, const Rect&) {
+                    if (state.updateDownloading) state.requestUpdateCancel = true;
+                    else if (state.updateAvailable) state.requestUpdateDownload = true;
+                    else if (!state.updateBusy) state.requestUpdateCheck = true;
+                }, FocusShape::Rect, true, true));
+            if (state.updateAvailable) {
+                out.push_back(makeButtonSlot(settingsUpdateSkipRect(content, state, scrollOffset),
+                    [&state](const ShellInput&, const Rect&) { state.requestUpdateSkip = true; },
+                    FocusShape::Rect, true, true));
+            }
+            break;
+        }
+        case Route::Equalizer: {
+            out.push_back(makeButtonSlot(settingsEqualizerButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                markRouteBackNavigation(state);
+                state.route = Route::Settings;
+            }));
+            out.push_back(makeButtonSlot(equalizerEnabledButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                state.eqEnabled = !state.eqEnabled;
+                state.requestEqSettingsChange = true;
+            }));
+            out.push_back(makeFieldSlot(FieldId::AutoEqSearch, autoEqSearchRect(content)));
+            if (state.autoEqSuggestionsOpen) {
+                const std::size_t visible = (std::min<std::size_t>)(3, state.autoEqResults.size());
+                for (std::size_t idx = 0; idx < visible; ++idx) {
+                    ControlSlotDesc res = makeButtonSlot(autoEqResultRect(content, idx), [&state, idx](const ShellInput&, const Rect&) {
+                        requestAutoEqProfile(state, idx);
+                    });
+                    res.groupTag = "autoeq-result";
+                    res.groupIndex = idx;
+                    out.push_back(std::move(res));
+                }
+            }
+            {
+                ControlSlotDesc pre;
+                pre.rect = equalizerPreampSliderRect(content);
+                pre.focusShape = FocusShape::Pill;
+                pre.draggable = true;
+                const auto applyPre = [&state](const ShellInput& in, const Rect& wb) {
+                    if (wb.width() <= 0.0f) return;
+                    const float ratio = std::clamp((in.x - wb.left) / wb.width(), 0.0f, 1.0f);
+                    state.eqPreampDb = std::round((-12.0f + ratio * 24.0f) * 2.0f) / 2.0f;
+                    state.eqPreset = "custom";
+                    state.requestEqSettingsChange = true;
+                };
+                pre.onClick = applyPre;
+                pre.onDragStart = applyPre;
+                pre.onDragMove = applyPre;
+                pre.onDragEnd = applyPre;
+                pre.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
+                    if (e.ctrl || e.alt) return false;
+                    float& v = state.eqPreampDb;
+                    if (e.vk == VK_HOME) v = -12.0f;
+                    else if (e.vk == VK_END) v = 12.0f;
+                    else if (e.vk == VK_PRIOR) v += 3.0f;
+                    else if (e.vk == VK_NEXT) v -= 3.0f;
+                    else if (e.vk == VK_LEFT || e.vk == VK_DOWN) v -= 0.5f;
+                    else if (e.vk == VK_RIGHT || e.vk == VK_UP) v += 0.5f;
+                    else return false;
+                    v = std::clamp(v, -12.0f, 12.0f);
+                    state.eqPreset = "custom";
+                    state.requestEqSettingsChange = true;
+                    return true;
+                };
+                out.push_back(std::move(pre));
+            }
+            for (std::size_t idx = 0; idx < state.eqGainsDb.size(); ++idx) {
+                ControlSlotDesc band;
+                band.rect = equalizerBandSliderRect(content, idx);
+                band.focusShape = FocusShape::Pill;
+                band.draggable = true;
+                band.groupTag = "eq-band";
+                band.groupIndex = idx;
+                const auto applyBand = [&state, idx](const ShellInput& in, const Rect& wb) {
+                    if (wb.height() <= 0.0f) return;
+                    const float ratio = std::clamp((in.y - wb.top) / wb.height(), 0.0f, 1.0f);
+                    state.eqGainsDb[idx] = std::round((12.0f - ratio * 24.0f) * 2.0f) / 2.0f;
+                    state.eqPreset = "custom";
+                    state.requestEqSettingsChange = true;
+                };
+                band.onClick = applyBand;
+                band.onDragStart = applyBand;
+                band.onDragMove = applyBand;
+                band.onDragEnd = applyBand;
+                band.onKey = [&state, idx](const KeyEvent& e, Window&, Widget*) -> bool {
+                    if (e.ctrl || e.alt) return false;
+                    float& v = state.eqGainsDb[idx];
+                    if (e.vk == VK_HOME) v = -12.0f;
+                    else if (e.vk == VK_END) v = 12.0f;
+                    else if (e.vk == VK_PRIOR) v += 3.0f;
+                    else if (e.vk == VK_NEXT) v -= 3.0f;
+                    else if (e.shift && (e.vk == VK_LEFT || e.vk == VK_DOWN)) v -= 0.5f;
+                    else if (e.shift && (e.vk == VK_RIGHT || e.vk == VK_UP)) v += 0.5f;
+                    else return false;
+                    v = std::clamp(v, -12.0f, 12.0f);
+                    state.eqPreset = "custom";
+                    state.requestEqSettingsChange = true;
+                    return true;
+                };
+                out.push_back(std::move(band));
+            }
+            out.push_back(makeButtonSlot(equalizerPresetButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                const std::size_t current = ot::audio::findEqPresetIndex(state.eqPreset);
+                const std::size_t next = current >= ot::audio::kEqPresets.size()
+                                             ? 0
+                                             : (current + 1) % ot::audio::kEqPresets.size();
+                state.eqPreset = ot::audio::kEqPresets[next].id;
+                state.eqGainsDb = ot::audio::kEqPresets[next].gainsDb;
+                state.requestEqSettingsChange = true;
+            }));
+            out.push_back(makeButtonSlot(equalizerResetButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                state.eqPreset = "flat";
+                state.eqPreampDb = 0.0f;
+                state.eqGainsDb.fill(0.0f);
+                state.requestEqSettingsChange = true;
+            }));
+            out.push_back(makeButtonSlot(autoEqImportButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestImportAutoEqProfile = true;
+            }));
+            if (!state.autoEqActiveProfile.empty()) {
+                out.push_back(makeButtonSlot(autoEqClearButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.requestClearAutoEqProfile = true;
+                }));
+            }
+            break;
+        }
+        case Route::Downloads: {
+            out.push_back(makeFieldSlot(FieldId::DownloadsUrl, youtubeUrlRect(content)));
+            out.push_back(makeButtonSlot(queueVideoButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestYouTubeDownload = true;
+            }));
+            out.push_back(makeButtonSlot(addDownloadButtonRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestAddDownload = true;
+            }));
+            const float scrollOffset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Downloads)].offset;
+            for (std::size_t i = 0; i < state.downloads.size(); ++i) {
+                const auto& item = state.downloads[i];
+                if (!item.canCancel && !item.canPlay) continue;
+                ControlSlotDesc d = makeButtonSlot(
+                    downloadActionRect(downloadRowRect(content, static_cast<int>(i), scrollOffset)),
+                    [&state, i](const ShellInput&, const Rect&) {
+                        if (i >= state.downloads.size()) return;
+                        const auto& row = state.downloads[i];
+                        if (row.canCancel) {
+                            state.cancelDownloadId = row.id;
+                        } else if (row.canPlay && !row.filePath.empty()) {
+                            state.requestPlaybackPath = row.filePath;
+                            state.requestPlaybackTitle = row.title;
+                            state.requestPlaybackArtist = row.artist;
+                            state.requestPlaybackDurationMs = row.durationMs;
+                        }
+                    }, FocusShape::Rect, true, true);
+                d.groupTag = "download-action";
+                d.groupIndex = i;
+                out.push_back(std::move(d));
+            }
+            break;
+        }
+        case Route::NowPlaying: {
+            if (state.playbackActive) {
+                if (!state.playbackIsRadio && !state.nowPlayingArtist.empty()) {
+                    out.push_back(makeButtonSlot(nowPlayingArtistRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.requestOpenArtistName = state.nowPlayingArtist;
+                        state.artistBackRoute = Route::NowPlaying;
+                        state.artistName = state.nowPlayingArtist;
+                        state.artistId.clear();
+                        state.artistLoading = true;
+                        state.artistStatus = L"Loading artist details…";
+                        state.route = Route::Artist;
+                    }));
+                }
+                out.push_back(makeButtonSlot(nowPlayingToggleRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.requestTogglePlayback = true;
+                }, FocusShape::Circle));
+                out.push_back(makeButtonSlot(nowPlayingStopRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.requestStopPlayback = true;
+                }));
+                out.push_back(makeButtonSlot(nowPlayingLikeRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.requestToggleLike = true;
+                    state.requestLikeFromPlayerBar = false;
+                }));
+                if (!state.playbackIsRadio) {
+                    out.push_back(makeButtonSlot(nowPlayingCreditsRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.trackInfoBackRoute = Route::NowPlaying;
+                        state.trackInfoTitle = state.nowPlayingTitle;
+                        state.trackInfoArtist = state.nowPlayingArtist;
+                        state.trackInfoAlbum = state.nowPlayingAlbum;
+                        state.trackInfoLoading = true;
+                        state.trackInfoStatus.clear();
+                        state.trackCredits.clear();
+                        state.geniusFacts.clear();
+                        state.requestOpenTrackInfo = true;
+                        state.route = Route::TrackInfo;
+                    }));
+                    out.push_back(makeButtonSlot(nowPlayingQueueRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.queueDrawerOpen = !state.queueDrawerOpen;
+                    }));
+                    out.push_back(makeButtonSlot(nowPlayingVideoToggleRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.requestToggleVideoMode = true;
+                    }));
+                    out.push_back(makeButtonSlot(nowPlayingVideoWindowRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.requestToggleVideoWindow = true;
+                    }));
+                    out.push_back(makeButtonSlot(nowPlayingVideoPickerRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.requestOpenVideoPicker = true;
+                    }));
+                    out.push_back(makeButtonSlot(nowPlayingLyricsFullscreenRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
+                        state.lyricsFullscreenScrollOffset = 0;
+                        state.requestToggleLyricsFullscreen = true;
+                    }));
+                    out.push_back(makeButtonSlot(nowPlayingLyricsPickerRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.requestOpenLyricsPicker = true;
+                    }));
+                    out.push_back(makeButtonSlot(nowPlayingLyricsRomanizeRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.lyricsRomanize = !state.lyricsRomanize;
+                        state.requestToggleLyricsRomanize = true;
+                        state.requestLyricsSettingsChange = true;
+                    }));
+                }
+                if (content.width() >= 440.0f) {
+                    out.push_back(makeButtonSlot(nowPlayingLyricsMinusRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.requestLyricsOffsetDeltaMs -= 250;
+                    }));
+                    out.push_back(makeButtonSlot(nowPlayingLyricsOffsetRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.requestLyricsResetOffset = true;
+                    }));
+                    out.push_back(makeButtonSlot(nowPlayingLyricsPlusRect(content), [&state](const ShellInput&, const Rect&) {
+                        state.requestLyricsOffsetDeltaMs += 250;
+                    }));
+                }
+                if ((!state.videoModeActive || state.videoWindowOpen) && state.lyricsEnabled &&
+                    !state.lyricsNoneChosen && state.activeRichLyrics.synced &&
+                    !state.activeRichLyrics.lines.empty() && state.playbackDurationMs > 0) {
+                    const Rect stage = nowPlayingVideoStageRect(content);
+                    const int64_t adjPos = state.playbackPositionMs - static_cast<int64_t>(state.lyricsOffsetMs);
+                    const int activeIdx = ot::lyrics::activeRichLineIndex(state.activeRichLyrics, adjPos);
+                    constexpr std::size_t kInlineSlots = 5;
+                    const std::size_t count = state.activeRichLyrics.lines.size();
+                    const std::size_t center = activeIdx >= 0 ? static_cast<std::size_t>(activeIdx) : 0;
+                    const std::size_t first =
+                        count <= kInlineSlots ? 0 : (std::min)(center > 2 ? center - 2 : 0, count - kInlineSlots);
+                    const std::size_t shown = (std::min)(kInlineSlots, count - first);
+                    for (std::size_t slot = 0; slot < shown; ++slot) {
+                        const int64_t lineTimeMs = state.activeRichLyrics.lines[first + slot].timeMs;
+                        if (lineTimeMs < 0) continue;
+                        out.push_back(makeButtonSlot(nowPlayingInlineLyricsLineRect(stage, slot, shown),
+                            [&state, lineTimeMs](const ShellInput&, const Rect&) {
+                                if (state.playbackDurationMs > 0) {
+                                    state.requestSeekMs = std::clamp<int64_t>(
+                                        lineTimeMs + static_cast<int64_t>(state.lyricsOffsetMs), 0,
+                                        state.playbackDurationMs);
+                                }
+                            }, FocusShape::Rect, false));
+                    }
+                }
+            } else if (state.playbackConnecting) {
+                out.push_back(makeButtonSlot(nowPlayingStopRect(content), [&state](const ShellInput&, const Rect&) {
+                    state.requestStopPlayback = true;
+                }));
+            }
+            if (state.playbackActive && state.playbackDurationMs > 0) {
+                ControlSlotDesc seek;
+                seek.rect = nowPlayingSeekRect(content);
+                seek.focusShape = FocusShape::Pill;
+                seek.draggable = true;
+                const auto applySeek = [&state](const ShellInput& in, const Rect& wb) {
+                    if (state.playbackDurationMs <= 0 || wb.width() <= 0.0f) return;
+                    const float ratio = std::clamp((in.x - wb.left) / wb.width(), 0.0f, 1.0f);
+                    state.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
+                    state.seekFocused = true;
+                    state.seekFocusedInPlayerBar = false;
+                };
+                seek.onClick = applySeek;
+                seek.onDragStart = applySeek;
+                seek.onDragMove = applySeek;
+                seek.onDragEnd = applySeek;
+                seek.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
+                    if (e.ctrl || e.alt) return false;
+                    if (e.vk == VK_RETURN) {
+                        state.seekFocused = true;
+                        state.seekFocusedInPlayerBar = false;
+                        return true;
+                    }
+                    if (state.playbackDurationMs <= 0) return false;
+                    int64_t targetMs = state.playbackPositionMs;
+                    switch (e.vk) {
+                        case VK_LEFT: targetMs -= 5'000; break;
+                        case VK_RIGHT: targetMs += 5'000; break;
+                        case VK_PRIOR: targetMs -= 30'000; break;
+                        case VK_NEXT: targetMs += 30'000; break;
+                        case VK_HOME: targetMs = 0; break;
+                        case VK_END: targetMs = state.playbackDurationMs; break;
+                        default: return false;
+                    }
+                    state.seekFocused = true;
+                    state.seekFocusedInPlayerBar = false;
+                    state.requestSeekMs = std::clamp<int64_t>(targetMs, 0, state.playbackDurationMs);
+                    return true;
+                };
+                out.push_back(std::move(seek));
+            }
+            break;
+        }
+        case Route::TrackInfo: {
+            out.push_back(makeButtonSlot(trackInfoBackRect(content), [&state](const ShellInput&, const Rect&) {
+                markRouteBackNavigation(state);
+                state.route = state.trackInfoBackRoute;
+            }));
+            break;
+        }
+        case Route::SyncStudio: {
+            for (std::size_t step = 0; step < 3; ++step) {
+                out.push_back(makeButtonSlot(lyricsStepRect(content, step), [&state, step](const ShellInput&, const Rect&) {
+                    const std::size_t previous = static_cast<std::size_t>(state.lyricsEditor.step());
+                    setLyricsStep(state, step);
+                    if (step != previous) {
+                        state.lyricsHasFirstAnchor = false;
+                        state.lyricsHasSecondAnchor = false;
+                    }
+                }));
+            }
+            out.push_back(makeFieldSlot(FieldId::LyricsText, lyricsTextRect(content)));
+            out.push_back(makeButtonSlot(lyricsApplyRect(content), [&state](const ShellInput&, const Rect&) {
+                if (!applyLyricsText(state)) state.lyricsStatus = L"Enter a lyric line before applying it.";
+            }));
+            out.push_back(makeButtonSlot(lyricsAddRect(content), [&state](const ShellInput&, const Rect&) {
+                if (!appendLyricsText(state)) state.lyricsStatus = L"Enter a lyric line before adding it.";
+            }));
+            if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Timestamp ||
+                state.lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate) {
+                out.push_back(makeButtonSlot(lyricsActionRect(content), [&state](const ShellInput& in, const Rect&) {
+                    if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Timestamp) {
+                        if (!state.playbackActive || state.lyricsSelectedLine >= state.lyricsEditor.lines().size()) {
+                            state.lyricsStatus = L"Select a lyric line and start playback before stamping.";
+                            return;
+                        }
+                        const auto previous = state.lyricsEditor.lines()[state.lyricsSelectedLine].timestampMs;
+                        if (!state.lyricsEditor.setTimestamp(state.lyricsSelectedLine, state.playbackPositionMs)) {
+                            state.lyricsStatus = L"This timestamp would cross an adjacent lyric anchor.";
+                            return;
+                        }
+                        if (previous != state.playbackPositionMs) {
+                            state.lyricsDirty = true;
+                            state.lyricsStatus = L"Timestamp set from the playback position.";
+                        }
+                        if (!in.shiftPressed && state.lyricsSelectedLine + 1 < state.lyricsEditor.lines().size()) {
+                            ++state.lyricsSelectedLine;
+                            state.lyricsTextEntry = state.lyricsEditor.lines()[state.lyricsSelectedLine].text;
+                        }
+                    } else if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate) {
+                        if (!state.lyricsHasFirstAnchor || !state.lyricsHasSecondAnchor) {
+                            state.lyricsStatus = L"Shift-click two timed lyric rows to set interpolation anchors.";
+                            return;
+                        }
+                        const auto before = state.lyricsEditor.lines();
+                        if (!state.lyricsEditor.interpolateBetween(state.lyricsFirstAnchor, state.lyricsSecondAnchor)) {
+                            state.lyricsStatus = L"Interpolation needs two ordered, timed anchors.";
+                            return;
+                        }
+                        const auto& after = state.lyricsEditor.lines();
+                        bool changed = before.size() != after.size();
+                        for (std::size_t index = 0; !changed && index < before.size(); ++index)
+                            changed = before[index].timestampMs != after[index].timestampMs;
+                        if (changed) {
+                            state.lyricsDirty = true;
+                            state.lyricsStatus = L"Missing timestamps interpolated between the anchors.";
+                        }
+                    }
+                }));
+            }
+            out.push_back(makeButtonSlot(lyricsAlignClipboardRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestSyncAlignClipboard = true;
+            }));
+            out.push_back(makeButtonSlot(lyricsFetchOnlineRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestSyncImportOnline = true;
+            }));
+            out.push_back(makeButtonSlot(lyricsUndoRect(content), [&state](const ShellInput&, const Rect&) {
+                if (state.lyricsEditor.undo()) {
+                    state.lyricsDirty = true;
+                    state.lyricsStatus = L"Undid the last lyric edit. Save to update the local sidecar.";
+                    if (!state.lyricsEditor.lines().empty()) {
+                        state.lyricsSelectedLine =
+                            std::min(state.lyricsSelectedLine, state.lyricsEditor.lines().size() - 1);
+                        state.lyricsTextEntry = state.lyricsEditor.lines()[state.lyricsSelectedLine].text;
+                    }
+                }
+            }));
+            out.push_back(makeButtonSlot(lyricsSaveRect(content), [&state](const ShellInput&, const Rect&) {
+                if (state.currentTrackPath.empty()) {
+                    state.lyricsStatus = L"Play a local track before saving a lyric sidecar.";
+                    return;
+                }
+                state.requestLyricsSave = true;
+            }));
+            const std::size_t first = lyricsFirstVisibleIndex(state);
+            const std::size_t end = std::min(first + kLyricsVisibleLines, state.lyricsEditor.lines().size());
+            for (std::size_t line = first; line < end; ++line) {
+                ControlSlotDesc d = makeButtonSlot(lyricsLineRect(content, line - first),
+                    [&state, line](const ShellInput& in, const Rect&) {
+                        selectLyricsLine(state, line, in.shiftPressed);
+                        if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Preview && state.playbackActive &&
+                            state.playbackDurationMs > 0 && line < state.lyricsEditor.lines().size()) {
+                            if (const auto ts = state.lyricsEditor.lines()[line].timestampMs; ts.has_value()) {
+                                state.requestSeekMs = std::clamp<int64_t>(
+                                    *ts + static_cast<int64_t>(state.lyricsOffsetMs), 0, state.playbackDurationMs);
+                            }
+                        }
+                    });
+                d.groupTag = "lyrics-line";
+                d.groupIndex = line;
+                out.push_back(std::move(d));
+            }
+            break;
+        }
+        case Route::Podcasts: {
+            for (std::size_t t = 0; t < 3; ++t) {
+                out.push_back(makeButtonSlot(podcastTabRect(content, t), [&state, t](const ShellInput&, const Rect&) {
+                    state.podcastTab = static_cast<int>(t);
+                    state.expandedChaptersEpisodeId.clear();
+                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Podcasts)] = {};
+                }));
+            }
+            out.push_back(makeButtonSlot(podcastImportOpmlRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestPodcastImportOpml = true;
+            }));
+            out.push_back(makeButtonSlot(podcastExportOpmlRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestPodcastExportOpml = true;
+            }));
+            out.push_back(makeFieldSlot(FieldId::PodcastQuery, podcastQueryRect(content)));
+            out.push_back(makeButtonSlot(podcastSearchBtnRect(content), [&state](const ShellInput&, const Rect&) {
+                state.requestPodcastSearch = true;
+            }));
+            out.push_back(makeButtonSlot(podcastChartsBtnRect(content), [&state](const ShellInput&, const Rect&) {
+                state.podcastTab = 1;
+                state.requestPodcastCharts = true;
+            }));
+            const auto& shows = visiblePodcastShows(state);
+            const std::size_t showLimit = (std::min<std::size_t>)(6, shows.size());
+            for (std::size_t i = 0; i < showLimit; ++i) {
+                const Rect row = podcastShowRowRect(content, static_cast<int>(i));
+                const std::string feedUrl = shows[i].feedUrl;
+                out.push_back(makeButtonSlot(row, [&state, feedUrl](const ShellInput&, const Rect&) {
+                    state.selectedPodcastFeedUrl = feedUrl;
+                    state.expandedChaptersEpisodeId.clear();
+                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Podcasts)] = {};
+                    state.requestPodcastOpenFeedUrl = feedUrl;
+                }));
+                out.push_back(makeButtonSlot(podcastShowSubRect(row), [&state, feedUrl](const ShellInput&, const Rect&) {
+                    state.requestPodcastToggleSubscribeUrl = feedUrl;
+                }, FocusShape::Rect, false));
+            }
+            if (!state.expandedChaptersEpisodeId.empty()) {
+                const Rect panel = podcastChaptersPanelRect(content);
+                for (const auto& ep : state.podcastEpisodes) {
+                    if (ep.id != state.expandedChaptersEpisodeId) continue;
+                    const std::size_t maxCh = (std::min<std::size_t>)(4, ep.chapters.size());
+                    for (std::size_t c = 0; c < maxCh; ++c) {
+                        const std::string epId = ep.id;
+                        const int64_t startMs = ep.chapters[c].startMs;
+                        out.push_back(makeButtonSlot(podcastChapterRowRect(panel, c), [&state, epId, startMs](const ShellInput&, const Rect&) {
+                            state.requestPodcastPlayEpisodeId = epId;
+                            state.requestPodcastPlayStartMs = startMs;
+                        }));
+                    }
+                    break;
+                }
+            }
+            const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Podcasts)].offset;
+            for (int i = 0; i < static_cast<int>(state.podcastEpisodes.size()); ++i) {
+                const Rect row = podcastEpisodeRowRect(state, content, i, offset);
+                const auto& ep = state.podcastEpisodes[static_cast<std::size_t>(i)];
+                const std::string epId = ep.id;
+                const int64_t progressMs = ep.progressMs;
+                const bool downloaded = ep.downloaded;
+                const bool hasChapters = !ep.chapters.empty() || !ep.chaptersUrl.empty();
+                const std::wstring chaptersUrl = ep.chaptersUrl;
+                if (hasChapters) {
+                    out.push_back(makeButtonSlot(podcastEpChaptersRect(row), [&state, epId, chaptersUrl](const ShellInput&, const Rect&) {
+                        if (state.expandedChaptersEpisodeId == epId) {
+                            state.expandedChaptersEpisodeId.clear();
+                        } else {
+                            state.expandedChaptersEpisodeId = epId;
+                            for (const auto& cur : state.podcastEpisodes) {
+                                if (cur.id == epId && cur.chapters.empty() && !chaptersUrl.empty())
+                                    state.requestPodcastLoadChaptersEpisodeId = epId;
+                            }
+                        }
+                    }, FocusShape::Rect, true, true));
+                }
+                out.push_back(makeButtonSlot(podcastEpPlayRect(row), [&state, epId, progressMs](const ShellInput&, const Rect&) {
+                    state.requestPodcastPlayEpisodeId = epId;
+                    state.requestPodcastPlayStartMs = progressMs > 0 ? progressMs : 0;
+                }, FocusShape::Rect, true, true));
+                out.push_back(makeButtonSlot(podcastEpDownloadRect(row), [&state, epId, downloaded](const ShellInput&, const Rect&) {
+                    if (downloaded) state.requestPodcastDeleteDownloadEpisodeId = epId;
+                    else state.requestPodcastDownloadEpisodeId = epId;
+                }, FocusShape::Rect, true, true));
+                out.push_back(makeButtonSlot(podcastEpPlayedRect(row), [&state, epId](const ShellInput&, const Rect&) {
+                    state.requestPodcastTogglePlayedEpisodeId = epId;
+                }, FocusShape::Rect, true, true));
+            }
+            break;
+        }
+        case Route::Social: {
+            const Rect leftPanel = socialLeftPanelRect(content);
+            if (!state.jamActive) {
+                out.push_back(makeButtonSlot(jamStartHostBtnRect(leftPanel), [&state](const ShellInput&, const Rect&) {
+                    state.requestJamStartHost = true;
+                }));
+                out.push_back(makeFieldSlot(FieldId::JamInvite, jamInviteInputRect(leftPanel)));
+                out.push_back(makeButtonSlot(jamJoinBtnRect(leftPanel), [&state](const ShellInput&, const Rect&) {
+                    state.requestJamJoin = true;
+                }));
+            } else {
+                out.push_back(makeButtonSlot(jamCopyInviteRect(leftPanel), [&state](const ShellInput&, const Rect&) {
+                    state.requestJamCopyInvite = true;
+                }));
+                if (state.jamIsHost) {
+                    out.push_back(makeButtonSlot(jamRotateInviteRect(leftPanel), [&state](const ShellInput&, const Rect&) {
+                        state.requestJamRotateInvite = true;
+                    }));
+                    out.push_back(makeButtonSlot(jamGuestsControlRect(leftPanel), [&state](const ShellInput&, const Rect&) {
+                        state.requestJamToggleGuestsControl = true;
+                    }));
+                }
+                out.push_back(makeButtonSlot(jamLeaveBtnRect(leftPanel), [&state](const ShellInput&, const Rect&) {
+                    state.requestJamLeave = true;
+                }));
+                if (state.jamIsHost) {
+                    const std::size_t maxM = (std::min<std::size_t>)(6, state.jamMembers.size());
+                    for (std::size_t m = 0; m < maxM; ++m) {
+                        if (state.jamMembers[m].host) continue;
+                        const Rect row = jamMemberRowRect(leftPanel, static_cast<int>(m));
+                        const std::string devId = state.jamMembers[m].deviceId;
+                        out.push_back(makeButtonSlot(jamMemberKickRect(row), [&state, devId](const ShellInput&, const Rect&) {
+                            state.requestJamKickMemberId = devId;
+                        }));
+                    }
+                }
+            }
+            const Rect rightPanel = socialRightPanelRect(content);
+            out.push_back(makeFieldSlot(FieldId::BlendInvite, blendInviteInputRect(rightPanel)));
+            out.push_back(makeButtonSlot(blendCreateBtnRect(rightPanel), [&state](const ShellInput&, const Rect&) {
+                state.requestBlendCreate = true;
+            }));
+            out.push_back(makeButtonSlot(blendJoinBtnRect(rightPanel), [&state](const ShellInput&, const Rect&) {
+                state.requestBlendJoin = true;
+            }));
+            const std::size_t pillMax = (std::min<std::size_t>)(4, state.blendRecords.size());
+            for (std::size_t b = 0; b < pillMax; ++b) {
+                const std::string recId = state.blendRecords[b].id;
+                out.push_back(makeButtonSlot(blendRecordPillRect(rightPanel, b), [&state, recId](const ShellInput&, const Rect&) {
+                    state.selectedBlendId = recId;
+                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Social)] = {};
+                }));
+            }
+            if (const auto* active = activeBlendRecord(state)) {
+                const std::string activeId = active->id;
+                out.push_back(makeButtonSlot(blendPlayMixBtnRect(rightPanel), [&state, activeId](const ShellInput&, const Rect&) {
+                    state.requestBlendPlayId = activeId;
+                }));
+                out.push_back(makeButtonSlot(blendRefreshBtnRect(rightPanel), [&state, activeId](const ShellInput&, const Rect&) {
+                    state.requestBlendRefreshId = activeId;
+                }));
+                out.push_back(makeButtonSlot(blendLeaveBtnRect(rightPanel), [&state, activeId](const ShellInput&, const Rect&) {
+                    state.requestBlendLeaveId = activeId;
+                }));
+            }
+            break;
+        }
+    }
+}
+
+bool handleShellFallbackPointerMove(ShellState& state, const ShellInput& input) {
+    const uint64_t nowInputMs =
+        g_shellWindow ? static_cast<uint64_t>(std::llround(ot::ui::frame::realNow())) : state.animationTimeMs;
+    const bool pointerStateChanged = g_hoverTracker.hasFrame
+        ? ((state.pointerInside ? hoverHitSignature(state.pointerX, state.pointerY) : 0) !=
+           hoverHitSignature(input.x, input.y))
+        : (!state.pointerInside || state.pointerX != input.x || state.pointerY != input.y);
+    state.pointerInside = true;
+    state.pointerX = input.x;
+    state.pointerY = input.y;
+    if (pointerStateChanged && !state.reduceMotion)
+        state.pointerHoverAnimationUntilMs = nowInputMs + kHoverAnimationDurationMs;
+
+    const bool wasActive = state.seekHoverActive;
+    const bool wasPlayerBar = state.seekHoverInPlayerBar;
+    const float oldX = state.seekHoverX;
+    const int64_t oldPreview = state.seekPreviewMs;
+    const std::wstring oldChapter = state.seekHoverChapter;
+    state.seekHoverActive = false;
+    state.seekHoverChapter.clear();
+    if (state.playbackActive && state.playbackDurationMs > 0) {
+        const Rect content = detail::shellContentRect(state);
+        const Rect nowPlayingSeek = nowPlayingSeekRect(content);
+        const Rect playerSeek = playerBarSeekRect(state);
+        const Rect* track = nullptr;
+        bool inPlayerBar = false;
+        if (state.route == Route::NowPlaying && nowPlayingSeek.contains(input.x, input.y)) {
+            track = &nowPlayingSeek;
+        } else if (playerSeek.contains(input.x, input.y)) {
+            track = &playerSeek;
+            inPlayerBar = true;
+        }
+        if (track && track->width() > 0.0f) {
+            const float ratio = std::clamp((input.x - track->left) / track->width(), 0.0f, 1.0f);
+            state.seekHoverActive = true;
+            state.seekHoverInPlayerBar = inPlayerBar;
+            state.seekHoverX = input.x;
+            state.seekPreviewMs = static_cast<int64_t>(ratio * static_cast<float>(state.playbackDurationMs));
+            state.seekHoverChapter = chapterTitleAt(state, state.seekPreviewMs);
+        }
+    }
+    return pointerStateChanged || wasActive != state.seekHoverActive || wasPlayerBar != state.seekHoverInPlayerBar ||
+           (state.seekHoverActive && (oldX != state.seekHoverX || oldPreview != state.seekPreviewMs ||
+                                      oldChapter != state.seekHoverChapter));
+}
+
+void handleShellFallbackPointerLeave(ShellState& state) {
+    state.pointerInside = false;
+    state.seekHoverActive = false;
+    state.seekHoverChapter.clear();
+}
+
+bool handleShellFallbackRouteKey(ShellState& state, const ShellInput& input) {
+    if (input.repeat && (input.virtualKey == VK_RETURN || input.virtualKey == VK_ESCAPE ||
+                         input.virtualKey == 'Z')) {
+        return false;
+    }
+    if (state.route == Route::StationMix && input.virtualKey == VK_ESCAPE &&
+        !state.stationMixSearchResults.empty()) {
+        state.stationMixSearchResults.clear();
+        state.stationMixStatus.clear();
+        return true;
+    }
+    if (state.route == Route::Stats && !input.controlPressed && !input.altPressed &&
+        (input.virtualKey == VK_LEFT || input.virtualKey == VK_RIGHT)) {
+        state.listeningStatsRange =
+            std::clamp(state.listeningStatsRange + (input.virtualKey == VK_RIGHT ? 1 : -1), 0, 2);
+        return true;
+    }
+    if (state.route == Route::YearReview && !input.controlPressed && !input.altPressed &&
+        (input.virtualKey == VK_LEFT || input.virtualKey == VK_RIGHT)) {
+        if (!state.yearReviewSlides.empty()) {
+            const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
+            state.yearReviewSlide =
+                std::clamp(state.yearReviewSlide + (input.virtualKey == VK_RIGHT ? 1 : -1), 0, last);
+            state.yearReviewSlideStartedAtMs = state.animationTimeMs;
+        }
+        return true;
+    }
+    if (state.route == Route::Playlists) {
+        if (input.virtualKey == VK_ESCAPE && !state.selectedPlaylistId.empty()) {
+            state.selectedPlaylistId.clear();
+            state.playlistNameFocused = false;
+            state.playlistDescriptionFocused = false;
+            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Playlists)] = {};
+            return true;
+        }
+        if (input.virtualKey == 'Z' && input.controlPressed && !input.altPressed && !input.shiftPressed &&
+            state.playlistUndoAvailable && !state.selectedPlaylistId.empty()) {
+            state.requestUndoPlaylistEdit = true;
+            return true;
+        }
+    }
+    if (state.route == Route::SyncStudio && input.virtualKey == 'Z' && input.controlPressed &&
+        !input.altPressed && !input.shiftPressed) {
+        if (!state.lyricsEditor.undo()) return false;
+        state.lyricsDirty = true;
+        state.lyricsStatus = L"Undid the last lyric edit. Save to update the local sidecar.";
+        if (!state.lyricsEditor.lines().empty()) {
+            state.lyricsSelectedLine = std::min(state.lyricsSelectedLine, state.lyricsEditor.lines().size() - 1);
+            state.lyricsTextEntry = state.lyricsEditor.lines()[state.lyricsSelectedLine].text;
+        }
+        return true;
+    }
+    if (state.route == Route::SyncStudio && !input.controlPressed && !input.altPressed &&
+        (input.virtualKey == VK_UP || input.virtualKey == VK_DOWN)) {
+        const auto& lines = state.lyricsEditor.lines();
+        if (lines.empty()) return false;
+        if (input.virtualKey == VK_UP && state.lyricsSelectedLine > 0) --state.lyricsSelectedLine;
+        if (input.virtualKey == VK_DOWN && state.lyricsSelectedLine + 1 < lines.size()) ++state.lyricsSelectedLine;
+        state.lyricsTextEntry = lines[state.lyricsSelectedLine].text;
+        state.lyricsTextFocused = false;
+        return true;
+    }
+    if (state.seekFocused && !input.controlPressed && !input.altPressed) {
+        if (input.virtualKey == VK_ESCAPE) {
+            state.seekFocused = false;
+            state.seekFocusedInPlayerBar = false;
+            return true;
+        }
+        if (state.playbackActive && state.playbackDurationMs > 0) {
+            int64_t target = state.playbackPositionMs;
+            switch (input.virtualKey) {
+                case VK_LEFT: target -= 5'000; break;
+                case VK_RIGHT: target += 5'000; break;
+                case VK_PRIOR: target -= 30'000; break;
+                case VK_NEXT: target += 30'000; break;
+                case VK_HOME: target = 0; break;
+                case VK_END: target = state.playbackDurationMs; break;
+                default: return false;
+            }
+            state.requestSeekMs = std::clamp<int64_t>(target, 0, state.playbackDurationMs);
+            return true;
+        }
+    }
+    if (input.virtualKey == VK_ESCAPE && state.queueDrawerOpen) {
+        state.queueDrawerOpen = false;
+        return true;
+    }
+    return false;
+}
+
+bool handleShellFallbackCharacter(ShellState& state, wchar_t ch) {
+    if (ch == L'[' || ch == L']') {
+        state.requestLyricsOffsetDeltaMs += (ch == L'[' ? -250 : 250);
+        return true;
+    }
+    return false;
+}
+
+void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, const ShellState* transitionFrom) {
     r.setInterfaceFont(state.uiFont);
     const float w = static_cast<float>(r.width()) / r.dpiScale();
     const float h = static_cast<float>(r.height()) / r.dpiScale();
@@ -15021,20 +12607,17 @@ void paint(ot::gfx::Renderer& r, const ShellState& state, const ShellState* tran
         if (inLayer.identity()) {
             r.popClip();
             paintRouteContent(r, state, content);
-            paintRouteInteractionFeedback(r, state, content);
             r.pushClip(content);
         } else if (inLayer.alpha > 0.004f) {
             r.pushTranslation(inLayer.dx, inLayer.dy);
             r.pushOpacityLayer(content, inLayer.alpha);
             paintRouteContent(r, state, content);
-            paintRouteInteractionFeedback(r, state, content);
             r.popOpacityLayer();
             r.popTransform();
         }
         r.popClip();
     } else {
         paintRouteContent(r, state, content);
-        paintRouteInteractionFeedback(r, state, content);
     }
 
     if (g_pageTransition.flightActive()) {
@@ -15052,74 +12635,19 @@ void paint(ot::gfx::Renderer& r, const ShellState& state, const ShellState* tran
     paintPlayerBar(r, state);
     if (state.queueDrawerOpen) paintQueueDrawer(r, state);
     paintTitleBar(r, state);
-    paintKeyboardFocusRing(r, state);
     if (g_shellWindow) {
         const bool edgeEnabled = state.edgeLightEnabled && !state.reduceMotion && ot::ui::motion::micro();
         g_edgeLight.paint(r, *g_shellWindow, state.theme, edgeEnabled, state.playbackPlaying,
                           g_shellWindow->cornerRadius());
     }
-    if (state.lyricsFullscreenOpen) paintLyricsFullscreenOverlay(r, state);
-    if (state.videoPickerOpen) {
-        const Rect scrim{0.0f, 0.0f, w, h};
-        r.fillRect(scrim, state.theme.scrim, 0.0f);
-        const Rect panel = videoPickerPanelRect(state.windowWidth, state.windowHeight);
-        paintElevatedPanel(r, state, panel, 14.0f);
-        r.drawText(L"Music video match", {panel.left + 20.0f, panel.top + 18.0f, panel.right - 20.0f, panel.top + 46.0f},
-                   18.0f, state.theme.fgPrimary, TextAlign::Left, true);
-        const std::wstring sub = state.videoPickerSearching
-                                     ? L"Searching YouTube music video candidates..."
-                                     : (!state.videoPickerError.empty() ? state.videoPickerError
-                                                                        : L"Pick an official video to align against playback");
-        r.drawText(sub, {panel.left + 20.0f, panel.top + 50.0f, panel.right - 20.0f, panel.top + 74.0f}, 12.0f,
-                   state.theme.fgSecondary);
-        const std::size_t maxShow = (std::min<std::size_t>)(5, state.videoPickerChoices.size());
-        for (std::size_t i = 0; i < maxShow; ++i) {
-            const auto& c = state.videoPickerChoices[i];
-            const Rect row = videoPickerRowRect(panel, static_cast<int>(i));
-            const bool active = !state.videoPickerCurrentId.empty() && state.videoPickerCurrentId == c.videoId;
-            r.fillRect(row, active ? state.theme.accent.withAlpha(0.16f) : state.theme.bgRaised, 8.0f);
-            r.strokeRect(row, active ? state.theme.accent : state.theme.hairlineSubtle, 1.0f, 8.0f);
-            r.drawText(c.title, {row.left + 12.0f, row.top + 6.0f, row.right - 92.0f, row.top + 26.0f}, 12.5f,
-                       state.theme.fgPrimary, TextAlign::Left, true);
-            std::wstring meta = c.channel;
-            if (!c.duration.empty()) meta += (meta.empty() ? L"" : L"  \u2022  ") + c.duration;
-            r.drawText(meta, {row.left + 12.0f, row.top + 27.0f, row.right - 92.0f, row.bottom - 5.0f}, 10.5f,
-                       state.theme.fgTertiary);
-            if (c.officialHint || active) {
-                r.drawText(active ? L"ACTIVE" : L"OFFICIAL",
-                           {row.right - 88.0f, row.top + 16.0f, row.right - 10.0f, row.bottom - 10.0f}, 10.0f,
-                           state.theme.accent, TextAlign::Right, true, false, TextFont::Monospace);
-            }
-        }
-        if (!state.videoPickerSearching && state.videoPickerChoices.empty()) {
-            r.drawText(L"No video candidates found for this track.",
-                       {panel.left + 20.0f, panel.top + 140.0f, panel.right - 20.0f, panel.top + 170.0f}, 13.0f,
-                       state.theme.fgTertiary, TextAlign::Center);
-        }
-        const Rect origBtn = videoPickerOriginalRect(panel);
-        r.fillRect(origBtn, state.theme.bgRaised, 8.0f);
-        r.strokeRect(origBtn, state.theme.hairlineDefault, 1.0f, 8.0f);
-        r.drawText(L"Use track upload",
-                   {origBtn.left + 4.0f, origBtn.top + 8.0f, origBtn.right - 4.0f, origBtn.bottom - 5.0f},
-                   11.5f, state.theme.fgSecondary, TextAlign::Center, true);
-        const Rect offBtn = videoPickerDisableRect(panel);
-        r.fillRect(offBtn, state.theme.bgRaised, 8.0f);
-        r.strokeRect(offBtn, state.theme.hairlineDefault, 1.0f, 8.0f);
-        r.drawText(L"Cover only",
-                   {offBtn.left + 4.0f, offBtn.top + 8.0f, offBtn.right - 4.0f, offBtn.bottom - 5.0f},
-                   11.5f, state.theme.fgSecondary, TextAlign::Center, true);
-        const Rect closeBtn = videoPickerCloseRect(panel);
-        r.fillRect(closeBtn, state.theme.accent, 8.0f);
-        r.drawText(L"Close",
-                   {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
-                   11.5f, state.theme.bgBase, TextAlign::Center, true);
-    }
-    if (state.lyricsPickerOpen) paintLyricsPickerModal(r, state, w, h);
-    if (state.remoteQrModalOpen) paintRemoteQrModal(r, state, w, h);
-    if (state.castPickerOpen) paintCastPickerModal(r, state, w, h);
-    paintToastHost(r, state);
     g_hoverTracker.recording = false;
     if (state.grainEnabled) r.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0.0f, 0.0f, w, h}, 0.04f);
+}
+
+} // namespace detail
+
+void paint(ot::gfx::Renderer& r, const ShellState& state, const ShellState* transitionFrom) {
+    detail::paintShellRootImpl(r, state, transitionFrom);
 }
 
 MiniPlayerSize miniPlayerSize(std::string_view mode) {
@@ -15342,5 +12870,87 @@ void paintVideoWindow(ot::gfx::Renderer& r, const ShellState& state) {
                    TextAlign::Center);
     }
 }
+
+struct DetailBridge {
+    static const std::array<std::pair<std::string_view, std::wstring_view>, 8>& radioCountries() {
+        return kRadioCountries;
+    }
+    static Rect shellContentRect(const ShellState& s) { return ::ot::ui::shellContentRect(s); }
+    static std::size_t scrollIndex(ScrollSurface s) { return ::ot::ui::scrollIndex(s); }
+    static ScrollSurface scrollSurfaceForRoute(const ShellState& s, Route r) {
+        return ::ot::ui::scrollSurfaceForRoute(s, r);
+    }
+    static ScrollMetrics scrollMetrics(const ShellState& s, ScrollSurface surface) {
+        return ::ot::ui::scrollMetrics(s, surface);
+    }
+    static void paintElevatedPanel(ot::gfx::Renderer& r, const ShellState& s, const Rect& b, float radius) {
+        ::ot::ui::paintElevatedPanel(r, s, b, radius);
+    }
+    static void paintControlSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& b, float radius,
+                                    bool active, bool primary, bool disabled) {
+        ::ot::ui::paintControlSurface(r, s, b, radius, active, primary, disabled);
+    }
+    static void paintButtonLabel(ot::gfx::Renderer& r, std::wstring_view text, const Rect& b, float fs,
+                                 Color c, bool bold, TextFont font) {
+        ::ot::ui::paintButtonLabel(r, text, b, fs, c, bold, font);
+    }
+    static void paintCoverArt(ot::gfx::Renderer& r, const ShellState& s, const Rect& b, std::wstring_view src,
+                              float radius, std::wstring_view glyph, float opacity) {
+        ::ot::ui::paintCoverArt(r, s, b, src, radius, glyph, opacity);
+    }
+    static void paintRichLyricLine(ot::gfx::Renderer& r, const Rect& b, const ot::lyrics::RichLyrics& doc,
+                                   std::size_t index, int64_t adjPos, bool romanize, bool smooth,
+                                   const ot::gfx::Theme& theme, float fs, bool active) {
+        ::ot::ui::paintRichLyricLine(r, b, doc, index, adjPos, romanize, smooth, theme, fs, active);
+    }
+    static std::wstring lyricsSourceUpperBadge(std::string_view src) {
+        return ::ot::ui::lyricsSourceUpperBadge(src);
+    }
+    static std::wstring formatPlaybackTime(int64_t ms) { return ::ot::ui::formatPlaybackTime(ms); }
+    static std::wstring formatLyricsOffsetShort(int ms) { return ::ot::ui::formatLyricsOffsetShort(ms); }
+    static void ensureRemoteQrMatrix(ShellState& s) { ::ot::ui::ensureRemoteQrMatrix(s); }
+    static Rect radioCountryRect(const ShellState& s, const Rect& c) { return ::ot::ui::radioCountryRect(s, c); }
+    static Rect radioCountryOptionRect(const ShellState& s, const Rect& c, std::size_t i) {
+        return ::ot::ui::radioCountryOptionRect(s, c, i);
+    }
+    static Rect radioCustomPanelRect(const Rect& c) { return ::ot::ui::radioCustomPanelRect(c); }
+    static Rect radioCustomNameRect(const Rect& p) { return ::ot::ui::radioCustomNameRect(p); }
+    static Rect radioCustomUrlRect(const Rect& p) { return ::ot::ui::radioCustomUrlRect(p); }
+    static Rect radioCustomSaveRect(const Rect& p) { return ::ot::ui::radioCustomSaveRect(p); }
+    static Rect radioCustomCancelRect(const Rect& p) { return ::ot::ui::radioCustomCancelRect(p); }
+    static Rect lyricsPickerPanelRect(int w, int h) { return ::ot::ui::lyricsPickerPanelRect(w, h); }
+    static Rect lyricsPickerRowRect(const Rect& p, int i) { return ::ot::ui::lyricsPickerRowRect(p, i); }
+    static Rect lyricsPickerAutoRect(const Rect& p) { return ::ot::ui::lyricsPickerAutoRect(p); }
+    static Rect lyricsPickerNoneRect(const Rect& p) { return ::ot::ui::lyricsPickerNoneRect(p); }
+    static Rect lyricsPickerCloseRect(const Rect& p) { return ::ot::ui::lyricsPickerCloseRect(p); }
+    static Rect remoteQrPanelRect(int w, int h) { return ::ot::ui::remoteQrPanelRect(w, h); }
+    static Rect remoteQrRotateRect(const Rect& p) { return ::ot::ui::remoteQrRotateRect(p); }
+    static Rect remoteQrCloseRect(const Rect& p) { return ::ot::ui::remoteQrCloseRect(p); }
+    static Rect videoPickerPanelRect(int w, int h) { return ::ot::ui::videoPickerPanelRect(w, h); }
+    static Rect videoPickerRowRect(const Rect& p, int i) { return ::ot::ui::videoPickerRowRect(p, i); }
+    static Rect videoPickerOriginalRect(const Rect& p) { return ::ot::ui::videoPickerOriginalRect(p); }
+    static Rect videoPickerDisableRect(const Rect& p) { return ::ot::ui::videoPickerDisableRect(p); }
+    static Rect videoPickerCloseRect(const Rect& p) { return ::ot::ui::videoPickerCloseRect(p); }
+    static Rect castPickerPanelRect(int w, int h) { return ::ot::ui::castPickerPanelRect(w, h); }
+    static Rect castPickerScanRect(const Rect& p) { return ::ot::ui::castPickerScanRect(p); }
+    static Rect castPickerCloseRect(const Rect& p) { return ::ot::ui::castPickerCloseRect(p); }
+    static Rect castPickerDeviceRowRect(const Rect& p, int i) { return ::ot::ui::castPickerDeviceRowRect(p, i); }
+    static Rect castPickerPlayPauseRect(const Rect& p) { return ::ot::ui::castPickerPlayPauseRect(p); }
+    static Rect castPickerVolDownRect(const Rect& p) { return ::ot::ui::castPickerVolDownRect(p); }
+    static Rect castPickerVolUpRect(const Rect& p) { return ::ot::ui::castPickerVolUpRect(p); }
+    static Rect castPickerDisconnectRect(const Rect& p) { return ::ot::ui::castPickerDisconnectRect(p); }
+    static Rect lyricsFullscreenCloseRect(int w) { return ::ot::ui::lyricsFullscreenCloseRect(w); }
+    static Rect lyricsFullscreenPickerRect(int w) { return ::ot::ui::lyricsFullscreenPickerRect(w); }
+    static Rect lyricsFullscreenRomanizeRect(int w) { return ::ot::ui::lyricsFullscreenRomanizeRect(w); }
+    static Rect lyricsFullscreenSyncRect(int w) { return ::ot::ui::lyricsFullscreenSyncRect(w); }
+    static Rect lyricsFullscreenPlusRect(int w) { return ::ot::ui::lyricsFullscreenPlusRect(w); }
+    static Rect lyricsFullscreenResetRect(int w) { return ::ot::ui::lyricsFullscreenResetRect(w); }
+    static Rect lyricsFullscreenMinusRect(int w) { return ::ot::ui::lyricsFullscreenMinusRect(w); }
+    static Rect lyricsFullscreenToggleRect(int h) { return ::ot::ui::lyricsFullscreenToggleRect(h); }
+    static Rect lyricsFullscreenSeekRect(int w, int h) { return ::ot::ui::lyricsFullscreenSeekRect(w, h); }
+    static Rect lyricsFullscreenLineRect(int w, int h, std::size_t slot, std::size_t shown) {
+        return ::ot::ui::lyricsFullscreenLineRect(w, h, slot, shown);
+    }
+};
 
 } // namespace ot::ui
