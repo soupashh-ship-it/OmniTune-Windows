@@ -579,6 +579,10 @@ void Renderer::popOpacityLayer() {
 }
 
 void Renderer::pushFade(const Rect& bounds, float topAlpha, float bottomAlpha) {
+    pushFadeAlong(bounds, {bounds.left, bounds.top}, {bounds.left, bounds.bottom}, topAlpha, bottomAlpha);
+}
+
+void Renderer::pushFadeAlong(const Rect& bounds, Point from, Point to, float topAlpha, float bottomAlpha) {
     if (!_d2d) return;
     const D2D1_GRADIENT_STOP stops[2] = {
         {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, std::clamp(topAlpha, 0.0f, 1.0f))},
@@ -588,8 +592,7 @@ void Renderer::pushFade(const Rect& bounds, float topAlpha, float bottomAlpha) {
     ComPtr<ID2D1LinearGradientBrush> gb;
     if (SUCCEEDED(_d2d->CreateGradientStopCollection(stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &sc)) &&
         SUCCEEDED(_d2d->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(bounds.left, bounds.top),
-                                                D2D1::Point2F(bounds.left, bounds.bottom)),
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(from.x, from.y), D2D1::Point2F(to.x, to.y)),
             sc.Get(), &gb))) {
         D2D1_LAYER_PARAMETERS1 parameters{};
         parameters.contentBounds = D2D1::RectF(bounds.left, bounds.top, bounds.right, bounds.bottom);

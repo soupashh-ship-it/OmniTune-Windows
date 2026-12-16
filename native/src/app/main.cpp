@@ -6983,13 +6983,14 @@ int runApp(const LaunchOptions& options) {
                                                        : ot::ui::MouseButton::Left;
             uiWindow.mouseUp(dipPoint(lparam), btn);
             handled = true;
-        } else if (message == WM_MOUSEWHEEL) {
+        } else if (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) {
             POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
             ::ScreenToClient(window.hwnd(), &point);
             ot::ui::syncShellWindow(uiWindow, state);
             const float dy = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
-            handled = uiWindow.wheel({static_cast<float>(point.x) / scale,
-                                      static_cast<float>(point.y) / scale}, dy);
+            handled = uiWindow.wheel({static_cast<float>(point.x) / scale, static_cast<float>(point.y) / scale},
+                                     message == WM_MOUSEWHEEL ? dy : 0.f, message == WM_MOUSEHWHEEL ? dy : 0.f,
+                                     (GET_KEYSTATE_WPARAM(wparam) & MK_SHIFT) != 0);
         } else if (message == WM_CHAR || message == WM_KEYDOWN || message == WM_SYSKEYDOWN ||
                    message == WM_KEYUP || message == WM_SYSKEYUP) {
             ot::ui::syncShellWindow(uiWindow, state);

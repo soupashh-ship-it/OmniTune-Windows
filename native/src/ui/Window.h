@@ -109,7 +109,7 @@ public:
     void mouseMove(gfx::Point pos);
     bool hasPointerCapture() const { return _capture != nullptr; }
     void cancelPointerCapture();
-    bool wheel(gfx::Point pos, float dy, float dx = 0);
+    bool wheel(gfx::Point pos, float dy, float dx = 0, bool shift = false);
 
     // --- tooltips & key/host hooks -----------------------------------------------------------------
     void showTooltipFor(Widget* w);
@@ -186,6 +186,7 @@ private:
     std::vector<std::unique_ptr<Widget>> _graveyard;
     Widget* _focus = nullptr;
     Widget* _hover = nullptr;
+    std::optional<Point> _pointerPos;
     Widget* _capture = nullptr;
     MouseButton _captureButton = MouseButton::Left;
     Widget* _navStart = nullptr;

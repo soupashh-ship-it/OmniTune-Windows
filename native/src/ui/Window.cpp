@@ -263,7 +263,9 @@ void Window::invalidateAfter(double ms) {
     if (onInvalidateAfter) onInvalidateAfter(ms);
 }
 
-void Window::refreshHover() {}
+void Window::refreshHover() {
+    if (_pointerPos && !_capture) mouseMove(*_pointerPos);
+}
 
 void Window::restartRing() { _ringAlpha.snap(1); }
 
@@ -447,6 +449,7 @@ void Window::simulatePointer(Point pos) {
 void Window::simulateHover(Point pos) { simulatePointer(pos); }
 
 bool Window::mouseDown(Point pos, MouseButton button, int clicks, bool ctrl, bool shift, bool alt) {
+    _pointerPos = pos;
     updateHover(hitTest(pos));
     _focusVisible = false;
     Widget* hit = hitTest(pos);
@@ -477,6 +480,7 @@ bool Window::mouseDown(Point pos, MouseButton button, int clicks, bool ctrl, boo
 }
 
 void Window::mouseUp(Point pos, MouseButton button) {
+    _pointerPos = pos;
     Widget* w = _capture;
     if (w && button == _captureButton) {
         _capture = nullptr;
@@ -501,6 +505,7 @@ void Window::cancelPointerCapture() {
 }
 
 void Window::mouseMove(Point pos) {
+    _pointerPos = pos;
     Widget* hit = hitTest(pos);
     updateHover(hit);
     std::vector<Widget*> delivered;
@@ -519,13 +524,15 @@ void Window::mouseMove(Point pos) {
     invalidateFrom(nullptr, nullptr);
 }
 
-bool Window::wheel(Point pos, float dy, float dx) {
+bool Window::wheel(Point pos, float dy, float dx, bool shift) {
+    _pointerPos = pos;
     Widget* hit = hitTest(pos);
     for (Widget* w = hit; w; w = w->parent()) {
         if (!w->enabled()) continue;
         MouseEvent e;
         e.windowPos = pos;
         e.pos = w->fromWindow(pos);
+        e.shift = shift;
         if (w->onWheel(dy, dx, e)) {
             invalidateFrom(nullptr, nullptr);
             return true;

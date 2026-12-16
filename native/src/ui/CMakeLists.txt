@@ -11,6 +11,8 @@ add_library(ot_ui STATIC
     Clipboard.cpp
     TrackTableModel.cpp
     TrackTable.cpp
+    LibraryView.cpp
+    ShelfTrack.cpp
     CollapsingHeader.cpp
     Layout.cpp
     Controls.cpp

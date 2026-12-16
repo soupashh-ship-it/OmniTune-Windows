@@ -1350,7 +1350,7 @@ bool dispatchShellInputImpl(ShellState& state, const ShellInput& input) {
     }
     case ShellInputKind::Wheel: {
         const float dy = static_cast<float>(input.wheelDelta) / 120.0f;
-        handled = win.wheel({input.x, input.y}, dy, 0.0f);
+        handled = win.wheel({input.x, input.y}, dy, 0.0f, input.shiftPressed);
         break;
     }
     case ShellInputKind::Character:

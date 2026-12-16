@@ -125,6 +125,7 @@ public:
     void pushOpacityLayer(const Rect& bounds, float opacity);
     void popOpacityLayer();
     void pushFade(const Rect& bounds, float topAlpha, float bottomAlpha);
+    void pushFadeAlong(const Rect& bounds, Point from, Point to, float startAlpha, float endAlpha);
     void popFade();
     void pushTranslation(float x, float y);
     void pushScale(float scale, Point center);

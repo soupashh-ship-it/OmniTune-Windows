@@ -1,0 +1,3 @@
+add_executable(library_shelf_test library_shelf_test.cpp)
+target_link_libraries(library_shelf_test PRIVATE ot_ui)
+add_test(NAME library_shelf_test COMMAND library_shelf_test)
