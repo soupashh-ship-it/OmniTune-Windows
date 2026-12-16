@@ -103,7 +103,8 @@ public:
                                        const std::function<bool(const KeyEvent&)>& preDispatch = {});
     void simulatePointer(gfx::Point pos);
     void simulateHover(gfx::Point pos);
-    bool mouseDown(gfx::Point pos, MouseButton button = MouseButton::Left, int clicks = 1);
+    bool mouseDown(gfx::Point pos, MouseButton button = MouseButton::Left, int clicks = 1,
+                   bool ctrl = false, bool shift = false, bool alt = false);
     void mouseUp(gfx::Point pos, MouseButton button = MouseButton::Left);
     void mouseMove(gfx::Point pos);
     bool hasPointerCapture() const { return _capture != nullptr; }

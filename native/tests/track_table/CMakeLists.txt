@@ -1,0 +1,3 @@
+add_executable(track_table_test track_table_test.cpp)
+target_link_libraries(track_table_test PRIVATE ot_ui)
+add_test(NAME track_table_test COMMAND track_table_test)

@@ -446,7 +446,7 @@ void Window::simulatePointer(Point pos) {
 
 void Window::simulateHover(Point pos) { simulatePointer(pos); }
 
-bool Window::mouseDown(Point pos, MouseButton button, int clicks) {
+bool Window::mouseDown(Point pos, MouseButton button, int clicks, bool ctrl, bool shift, bool alt) {
     updateHover(hitTest(pos));
     _focusVisible = false;
     Widget* hit = hitTest(pos);
@@ -459,6 +459,9 @@ bool Window::mouseDown(Point pos, MouseButton button, int clicks) {
         e.pos = w->fromWindow(pos);
         e.button = button;
         e.clicks = clicks;
+        e.ctrl = ctrl;
+        e.shift = shift;
+        e.alt = alt;
         if (w->onMouseDown(e)) {
             handled = true;
             if (w->window() != this) break;   // the handler closed its own overlay

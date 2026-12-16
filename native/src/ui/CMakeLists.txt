@@ -9,6 +9,8 @@ add_library(ot_ui STATIC
     TextEdit.cpp
     TextBox.cpp
     Clipboard.cpp
+    TrackTableModel.cpp
+    TrackTable.cpp
     CollapsingHeader.cpp
     Layout.cpp
     Controls.cpp

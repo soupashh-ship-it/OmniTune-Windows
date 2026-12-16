@@ -1324,7 +1324,7 @@ bool dispatchShellInputImpl(ShellState& state, const ShellInput& input) {
         session->mousePressActive = true;
         const MouseButton btn = input.mouseButton == 1 ? MouseButton::Right
                                 : input.mouseButton == 2 ? MouseButton::Middle : MouseButton::Left;
-        handled = win.mouseDown({input.x, input.y}, btn, 1);
+        handled = win.mouseDown({input.x, input.y}, btn, 1, input.controlPressed, input.shiftPressed, input.altPressed);
         session->mouseDownHandled = handled;
         break;
     }

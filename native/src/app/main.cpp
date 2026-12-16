@@ -6972,7 +6972,8 @@ int runApp(const LaunchOptions& options) {
                            : (message == WM_MBUTTONDOWN) ? ot::ui::MouseButton::Middle
                                                          : ot::ui::MouseButton::Left;
             const int clicks = (message == WM_LBUTTONDBLCLK) ? 2 : 1;
-            uiWindow.mouseDown(dipPoint(lparam), btn, clicks);
+            uiWindow.mouseDown(dipPoint(lparam), btn, clicks, (wparam & MK_CONTROL) != 0,
+                               (wparam & MK_SHIFT) != 0, (::GetKeyState(VK_MENU) & 0x8000) != 0);
             handled = true;
         } else if (message == WM_LBUTTONUP || message == WM_RBUTTONUP || message == WM_MBUTTONUP) {
             state.animationTimeMs = animNowMs();
