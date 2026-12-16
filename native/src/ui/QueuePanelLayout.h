@@ -13,9 +13,9 @@ struct QueuePanelLayout {
         return open && windowWidth >= SidebarLayout::compactBreakpoint &&
                windowWidth - sidebarWidth >= width + SidebarLayout::minPageWidth;
     }
-    QueuePanelLayout(float windowWidth, float windowHeight) {
+    QueuePanelLayout(float windowWidth, float windowHeight, bool fullscreen = false) {
         const float top = PageHostLayout::titleHeight;
-        const float bottom = windowHeight - PlayerBarLayout::height(windowWidth) -
+        const float bottom = fullscreen ? windowHeight : windowHeight - PlayerBarLayout::height(windowWidth) -
             (windowWidth < SidebarLayout::compactBreakpoint ? SidebarLayout::compactNavHeight : 0);
         const float left = windowWidth < SidebarLayout::compactBreakpoint ? 0 : (std::max)(0.0f, windowWidth - width);
         panel = {left, top, windowWidth, (std::max)(top, bottom)};

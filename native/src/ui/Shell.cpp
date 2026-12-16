@@ -7,6 +7,7 @@
 #include "ui/PlayerBarLayout.h"
 #include "ui/SidebarLayout.h"
 #include "ui/QueuePanelLayout.h"
+#include "ui/NowPlayingLayout.h"
 
 #include "app/CollapsingHeader.h"
 #include "app/CoverBackdrop.h"
@@ -56,6 +57,7 @@ Window* g_retainedToastHost = nullptr;
 ot::ui::HeartPop g_heartPlayerBar;
 ot::ui::HeartPop g_heartNowPlaying;
 ot::app::CoverBackdrop g_nowPlayingBackdrop;
+bool g_nowPlayingBackdropActive = false;
 ot::app::HeaderTintAnimator g_albumTint;
 ot::app::PageTransition g_pageTransition;
 ot::app::EdgeLightView g_edgeLight;
@@ -3322,114 +3324,8 @@ Rect downloadCancelRect(const Rect& row) {
 
 Rect downloadActionRect(const Rect& row) { return downloadCancelRect(row); }
 
-Rect nowPlayingToggleRect(const Rect& content) {
-    const float w = content.width() < 800.0f ? 92.0f : 126.0f;
-    return {content.left, content.top + 176.0f, content.left + w, content.top + 224.0f};
-}
-
-Rect nowPlayingStopRect(const Rect& content) {
-    const Rect prev = nowPlayingToggleRect(content);
-    const float gap = content.width() < 800.0f ? 8.0f : 14.0f;
-    const float w = content.width() < 800.0f ? 80.0f : 114.0f;
-    return {prev.right + gap, content.top + 176.0f, prev.right + gap + w, content.top + 224.0f};
-}
-
-Rect nowPlayingLikeRect(const Rect& content) {
-    const Rect prev = nowPlayingStopRect(content);
-    const float gap = content.width() < 800.0f ? 8.0f : 22.0f;
-    const float w = content.width() < 800.0f ? 40.0f : 54.0f;
-    return {prev.right + gap, content.top + 176.0f, prev.right + gap + w, content.top + 224.0f};
-}
-
-Rect nowPlayingQueueRect(const Rect& content) {
-    const Rect prev = nowPlayingLikeRect(content);
-    const float gap = content.width() < 800.0f ? 8.0f : 14.0f;
-    const float w = content.width() < 800.0f ? 102.0f : 118.0f;
-    return {prev.right + gap, content.top + 176.0f, prev.right + gap + w, content.top + 224.0f};
-}
-
-Rect nowPlayingCreditsRect(const Rect& content) {
-    const Rect prev = nowPlayingQueueRect(content);
-    const float gap = content.width() < 800.0f ? 8.0f : 12.0f;
-    const float maxRight = content.width() < 800.0f ? (content.right - 172.0f) : content.right;
-    const float right = (std::min)(maxRight, prev.right + gap + (content.width() < 800.0f ? 112.0f : 160.0f));
-    return {prev.right + gap, content.top + 176.0f, (std::max)(prev.right + gap + 84.0f, right),
-            content.top + 224.0f};
-}
-
-Rect nowPlayingArtistRect(const Rect& content) {
-    return {content.left + 16.0f, content.top + 136.0f, content.right - 178.0f, content.top + 156.0f};
-}
-
 Rect trackInfoBackRect(const Rect& content) {
     return {content.left, content.top + 18.0f, content.left + 138.0f, content.top + 56.0f};
-}
-
-Rect nowPlayingCoverRect(const Rect& content) {
-    return {content.right - 162.0f, content.top + 92.0f, content.right - 22.0f, content.top + 232.0f};
-}
-
-Rect nowPlayingSeekRect(const Rect& content) {
-    return {content.left, content.top + 264.0f, content.right, content.top + 282.0f};
-}
-
-Rect nowPlayingVideoToggleRect(const Rect& content) {
-    return {content.left, content.top + 316.0f, content.left + 112.0f, content.top + 352.0f};
-}
-
-Rect nowPlayingVideoWindowRect(const Rect& content) {
-    return {content.left + 120.0f, content.top + 316.0f, content.left + 232.0f, content.top + 352.0f};
-}
-
-Rect nowPlayingVideoPickerRect(const Rect& content) {
-    return {content.left + 240.0f, content.top + 316.0f, content.left + 364.0f, content.top + 352.0f};
-}
-
-Rect nowPlayingLyricsFullscreenRect(const Rect& content) {
-    if (content.width() < 860.0f)
-        return {content.left, content.top + 358.0f, content.left + 90.0f, content.top + 392.0f};
-    return {content.left + 374.0f, content.top + 316.0f, content.left + 468.0f, content.top + 352.0f};
-}
-
-Rect nowPlayingLyricsPickerRect(const Rect& content) {
-    if (content.width() < 860.0f)
-        return {content.left + 98.0f, content.top + 358.0f, content.left + 200.0f, content.top + 392.0f};
-    return {content.left + 476.0f, content.top + 316.0f, content.left + 574.0f, content.top + 352.0f};
-}
-
-Rect nowPlayingLyricsRomanizeRect(const Rect& content) {
-    if (content.width() < 860.0f)
-        return {content.left + 208.0f, content.top + 358.0f, content.left + 276.0f, content.top + 392.0f};
-    return {content.left + 582.0f, content.top + 316.0f, content.left + 654.0f, content.top + 352.0f};
-}
-
-Rect nowPlayingLyricsMinusRect(const Rect& content) {
-    const float top = content.width() < 860.0f ? content.top + 358.0f : content.top + 316.0f;
-    return {content.right - 134.0f, top, content.right - 92.0f, top + (content.width() < 860.0f ? 34.0f : 36.0f)};
-}
-
-Rect nowPlayingLyricsOffsetRect(const Rect& content) {
-    const float top = content.width() < 860.0f ? content.top + 358.0f : content.top + 316.0f;
-    return {content.right - 90.0f, top, content.right - 44.0f, top + (content.width() < 860.0f ? 34.0f : 36.0f)};
-}
-
-Rect nowPlayingLyricsPlusRect(const Rect& content) {
-    const float top = content.width() < 860.0f ? content.top + 358.0f : content.top + 316.0f;
-    return {content.right - 42.0f, top, content.right, top + (content.width() < 860.0f ? 34.0f : 36.0f)};
-}
-
-Rect nowPlayingVideoStageRect(const Rect& content) {
-    const float top = content.top + (content.width() < 860.0f ? 404.0f : 366.0f);
-    const float maxBottom = (std::max)(top + 140.0f, (std::min)(content.bottom - 8.0f, top + 340.0f));
-    return {content.left, top, content.right, maxBottom};
-}
-
-Rect nowPlayingInlineLyricsLineRect(const Rect& stage, std::size_t slot, std::size_t slotCount) {
-    const float innerTop = stage.top + 40.0f;
-    const float innerHeight = (std::max)(60.0f, stage.height() - 50.0f);
-    const float stride = innerHeight / static_cast<float>((std::max<std::size_t>)(1, slotCount));
-    const float top = innerTop + static_cast<float>(slot) * stride;
-    return {stage.left + 16.0f, top, stage.right - 16.0f, top + stride};
 }
 
 Rect lyricsPickerPanelRect(int windowWidth, int windowHeight) {
@@ -4172,7 +4068,7 @@ const ShellState::BlendRecordUiState* activeBlendRecord(const ShellState& state)
 }
 
 QueuePanelLayout queuePanelLayout(const ShellState& s) {
-    return {static_cast<float>(s.windowWidth), static_cast<float>(s.windowHeight)};
+    return {static_cast<float>(s.windowWidth), static_cast<float>(s.windowHeight), s.route == Route::NowPlaying};
 }
 int queueCurrentIndex(const ShellState& s) {
     for (int i = 0; i < static_cast<int>(s.queueRows.size()); ++i)
@@ -4210,6 +4106,12 @@ void paintLikeButton(ot::gfx::Renderer& r, const ShellState& s, const Rect& boun
 PageHostLayout pageHostLayout(const ShellState& state) {
     const SidebarLayout layout = sidebarLayout(state);
     const float width = static_cast<float>(state.windowWidth);
+    if (state.route == Route::NowPlaying) {
+        const NowPlayingLayout full(width, static_cast<float>(state.windowHeight));
+        PageHostLayout result(width, static_cast<float>(state.windowHeight), 0, false);
+        result.host = result.content = full.host;
+        return result;
+    }
     const bool dock = state.route != Route::NowPlaying && QueuePanelLayout::docked(width, layout.width, state.queueDrawerOpen);
     return {width, static_cast<float>(state.windowHeight), layout.width, layout.compact,
             dock ? QueuePanelLayout::width : 0.0f};
@@ -4824,265 +4726,116 @@ std::wstring formatDb(float value) {
     return result + L" dB";
 }
 
-void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
-    r.drawText(L"Now Playing", {content.left, content.top + 26.0f, content.right, content.top + 72.0f}, 30.0f,
-               s.theme.fgPrimary, TextAlign::Left, true);
+Rect nowPlayingLyricRow(const NowPlayingLayout& layout, int slot, int count) {
+    const float h = (std::min)(44.0f, layout.stage.height() / (std::max)(1, count));
+    return {layout.stage.left + 8, layout.stage.top + slot * h,
+            layout.stage.right - 8, layout.stage.top + (slot + 1) * h};
+}
 
-    if (!s.playbackError.empty())
-        r.drawText(s.playbackError, {content.left, content.top + 82.0f, content.right, content.top + 116.0f},
-                   12.0f, s.theme.statusError, TextAlign::Left, false, true);
-
+void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect&) {
+    const NowPlayingLayout l(static_cast<float>(s.windowWidth), static_cast<float>(s.windowHeight));
+    r.fillVerticalGradient(l.host, mixColor(s.theme.bgRaised, s.theme.bgBase, .55f), s.theme.bgBase);
+    if (s.playbackActive && !s.nowPlayingCoverSource.empty()) {
+        g_nowPlayingBackdropActive = true;
+        g_nowPlayingBackdrop.paint(r, g_shellWindow, l.host, s.nowPlayingCoverSource,
+                                   s.playbackPlaying && !s.reduceMotion, s.grainEnabled, s.theme);
+        r.fillRect(l.host, s.theme.bgBase.withAlpha(.55f));
+    }
+    paintControlSurface(r, s, l.close, 8, false, false, false);
+    paintIcon(r, ShellIcon::ChevronDown, {l.close.left + 4, l.close.top + 4, l.close.left + 28, l.close.bottom - 4},
+              s.theme.fgSecondary, 1.4f, 14);
+    paintButtonLabel(r, L"Now Playing", {l.close.left + 26, l.close.top, l.close.right, l.close.bottom},
+                     11.5f, s.theme.fgPrimary, true);
     if (!s.playbackActive && !s.playbackConnecting) {
-        const Rect empty{content.left, content.top + 142.0f, content.right, content.top + 280.0f};
-        paintSurfaceCard(r, s, empty, 12.0f);
-        r.drawText(L"Nothing playing", {empty.left + 20.0f, empty.top + 28.0f, empty.right - 20.0f,
-                                           empty.top + 58.0f},
-                   17.0f, s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(L"Play a track from Library, Local Files, or Downloads to start listening.",
-                   {empty.left + 20.0f, empty.top + 66.0f, empty.right - 20.0f, empty.top + 94.0f}, 13.0f,
-                   s.theme.fgSecondary);
+        r.drawText(L"Nothing playing", l.title, 22, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(s.playbackError.empty() ? L"Choose a track from your library to start listening." : s.playbackError,
+                   l.artist, 13, s.playbackError.empty() ? s.theme.fgSecondary : s.theme.statusError);
+        paintCoverArt(r, s, l.cover, {}, 12);
         return;
     }
-    if (s.playbackConnecting) {
-        const Rect card{content.left, content.top + 142.0f, content.right, content.top + 280.0f};
-        paintSurfaceCard(r, s, card, 12.0f);
-        r.drawText(s.playbackIsRadio ? L"CONNECTING TO LIVE RADIO" : L"LOADING AUDIO STREAM",
-                   {card.left + 20.0f, card.top + 23.0f, card.right - 20.0f, card.top + 43.0f}, 9.5f,
-                   s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
-        r.drawText(s.nowPlayingTitle.empty() ? (s.playbackIsRadio ? L"Opening station\u2026" : L"Preparing track\u2026")
-                                             : s.nowPlayingTitle,
-                   {card.left + 20.0f, card.top + 51.0f, card.right - 274.0f, card.top + 81.0f}, 18.0f,
-                   s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(s.playbackIsRadio
-                       ? L"The stream is opening. You can cancel the connection at any time."
-                       : L"Resolving and buffering the track stream. You can cancel at any time.",
-                   {card.left + 20.0f, card.top + 88.0f, card.right - 274.0f, card.top + 112.0f}, 12.0f,
-                   s.theme.fgSecondary);
-        const float phase = s.reduceMotion ? 0.5f
-                                           : 0.5f + 0.5f * std::sin(static_cast<float>(s.animationTimeMs) * 0.006f);
-        const float cx = card.right - 220.0f;
-        const float cy = card.top + 69.0f;
-        r.strokeCircle(cx, cy, 16.0f + phase * 4.0f, s.theme.accent.withAlpha(0.18f + phase * 0.18f), 2.0f);
-        r.fillCircle(cx, cy, 5.0f + phase * 1.5f, s.theme.accent);
-        const Rect cancel = nowPlayingStopRect(content);
-        paintControlSurface(r, s, cancel, 8.0f, false, false, false);
-        paintButtonLabel(r, L"Cancel", cancel, 12.0f, s.theme.fgSecondary, true);
-        return;
-    }
-
-    const Rect backdrop{content.left, content.top + 78.0f, content.right, content.top + 250.0f};
-    r.pushRoundedClip(backdrop, 14.0f);
-    const bool drift = (s.playbackPlaying || s.playbackConnecting) && !s.reduceMotion;
-    g_nowPlayingBackdrop.paint(r, g_shellWindow, backdrop, s.nowPlayingCoverSource, drift, s.grainEnabled, s.theme);
-    r.popRoundedClip();
-    r.fillRect({backdrop.left + 12.0f, backdrop.top, backdrop.right - 12.0f, backdrop.top + 1.0f},
-               s.theme.surfaceTopHighlight);
-
-    r.drawText(s.nowPlayingTitle.empty() ? L"Unknown track" : s.nowPlayingTitle,
-               {content.left + 16.0f, content.top + 96.0f, content.right - 178.0f, content.top + 132.0f},
-               20.0f, s.theme.fgPrimary, TextAlign::Left, true);
-    if (s.playbackIsRadio)
-        r.drawText(L"LIVE RADIO",
-                   {content.left + 16.0f, content.top + 80.0f, content.right - 178.0f, content.top + 94.0f},
-                   9.0f, s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
-    if (!s.nowPlayingArtist.empty())
-        r.drawText(s.nowPlayingArtist, nowPlayingArtistRect(content), 13.0f, s.theme.accent);
-    if (!s.nowPlayingAlbum.empty())
-        r.drawText(s.nowPlayingAlbum,
-                   {content.left + 16.0f, content.top + 156.0f, content.right - 178.0f, content.top + 174.0f},
-                   11.0f, s.theme.fgTertiary);
-    paintCoverArt(r, s, nowPlayingCoverRect(content), s.nowPlayingCoverSource, 12.0f);
-
-    const Rect toggle = nowPlayingToggleRect(content);
-    paintControlSurface(r, s, toggle, 8.0f, false, true, false);
-    r.drawText(s.playbackPlaying ? L"Pause" : L"Play",
-               {toggle.left + 6.0f, toggle.top + 14.0f, toggle.right - 6.0f, toggle.bottom - 8.0f}, 13.0f,
-               s.theme.onAccent, TextAlign::Center, true);
-    const Rect stop = nowPlayingStopRect(content);
-    paintControlSurface(r, s, stop, 8.0f, false, false, false);
-    r.drawText(L"Stop", {stop.left + 6.0f, stop.top + 14.0f, stop.right - 6.0f, stop.bottom - 8.0f}, 13.0f,
-               s.theme.fgSecondary, TextAlign::Center, true);
-    paintLikeButton(r, s, nowPlayingLikeRect(content), false);
+    r.fillElevationShadow(l.cover, 12, s.theme.surfaceShadow, 8, 3);
+    paintCoverArt(r, s, l.cover, s.nowPlayingCoverSource, 12);
+    r.drawText(s.nowPlayingTitle.empty() ? (s.playbackConnecting ? L"Connecting..." : L"Unknown track") : s.nowPlayingTitle,
+               l.title, l.wide ? 24.0f : 19.0f, s.theme.fgPrimary, TextAlign::Left, true);
+    r.drawText(s.nowPlayingArtist, l.artist, 14, s.theme.accent);
+    r.drawText(s.playbackIsRadio ? L"LIVE RADIO" : s.nowPlayingAlbum, l.album, 12, s.theme.fgTertiary);
     if (s.playbackIsRadio) {
-        const Rect live = nowPlayingSeekRect(content);
-        r.fillRect({live.left, live.top + 7.0f, live.right, live.bottom - 7.0f}, s.theme.hairlineDefault, 2.0f);
-        const float phase = s.reduceMotion ? 0.5f
-                                           : 0.5f + 0.5f * std::sin(static_cast<float>(s.animationTimeMs) * 0.004f);
-        const float liveX = live.left + 12.0f + std::fmod(static_cast<float>(s.animationTimeMs) * 0.08f,
-                                                          (std::max)(1.0f, live.width() - 24.0f));
-        r.fillCircle(liveX, (live.top + live.bottom) * 0.5f, 4.0f + phase * 1.5f,
-                     s.theme.accent.withAlpha(0.56f + phase * 0.40f));
-        r.drawText(L"LIVE", {live.left, live.bottom + 8.0f, live.left + 100.0f, live.bottom + 30.0f}, 10.0f,
-                   s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
-        r.drawText(s.radioCurrentFavorite ? L"SAVED TO RADIO FAVORITES" : L"SAVE TO RADIO FAVORITES",
-                   {content.left + 344.0f, content.top + 186.0f, content.left + 634.0f, content.top + 208.0f},
-                   9.0f, s.radioCurrentFavorite ? s.theme.accent : s.theme.fgTertiary,
-                   TextAlign::Center, true, false, TextFont::Monospace);
-        return;
+        r.drawText(L"LIVE", l.seek, 12, s.theme.accent, TextAlign::Left, true);
+    } else {
+        paintWaveSeekBar(r, s, l.seek, false);
+        r.drawText(formatPlaybackTime(s.playbackPositionMs), l.timeLeft, 11, s.theme.fgTertiary);
+        r.drawText(s.playbackDurationMs > 0 ? formatPlaybackTime(s.playbackDurationMs) : L"--:--",
+                   l.timeRight, 11, s.theme.fgTertiary, TextAlign::Right);
     }
-    const Rect queueBtn = nowPlayingQueueRect(content);
-    paintControlSurface(r, s, queueBtn, 8.0f, s.queueDrawerOpen, false, false);
-    r.drawText(L"Queue \u00B7 " + std::to_wstring(s.queueRows.size()),
-               {queueBtn.left + 4.0f, queueBtn.top + 14.0f, queueBtn.right - 4.0f, queueBtn.bottom - 8.0f}, 12.5f,
-               s.queueDrawerOpen ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
-
-    const Rect creditsBtn = nowPlayingCreditsRect(content);
-    paintControlSurface(r, s, creditsBtn, 8.0f, false, false, false);
-    paintButtonLabel(r, L"Credits & facts", creditsBtn, 11.5f, s.theme.fgSecondary, true);
-
-    const Rect seek = nowPlayingSeekRect(content);
-    paintWaveSeekBar(r, s, seek, false);
-    const std::wstring elapsed = formatPlaybackTime(s.playbackPositionMs);
-    const std::wstring duration = s.playbackDurationMs > 0 ? formatPlaybackTime(s.playbackDurationMs) : L"--:--";
-    r.drawText(elapsed, {seek.left, seek.bottom + 8.0f, seek.left + 100.0f, seek.bottom + 30.0f}, 11.0f,
-               s.theme.fgTertiary);
-    r.drawText(duration, {seek.right - 100.0f, seek.bottom + 8.0f, seek.right, seek.bottom + 30.0f}, 11.0f,
-               s.theme.fgTertiary, TextAlign::Right);
-
-    const Rect vBtn = nowPlayingVideoToggleRect(content);
-    paintControlSurface(r, s, vBtn, 8.0f, false, s.videoModeActive, false);
-    r.drawText(s.videoModeActive ? L"Video: On" : L"Video mode",
-               {vBtn.left + 4.0f, vBtn.top + 9.0f, vBtn.right - 4.0f, vBtn.bottom - 6.0f}, 12.0f,
-               s.videoModeActive ? s.theme.onAccent : s.theme.fgSecondary, TextAlign::Center, true);
-
-    const Rect popBtn = nowPlayingVideoWindowRect(content);
-    paintControlSurface(r, s, popBtn, 8.0f, s.videoWindowOpen, false, false);
-    r.drawText(s.videoWindowOpen ? L"Close window" : L"Pop-out video",
-               {popBtn.left + 4.0f, popBtn.top + 9.0f, popBtn.right - 4.0f, popBtn.bottom - 6.0f}, 12.0f,
-               s.videoWindowOpen ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
-
-    const Rect pickBtn = nowPlayingVideoPickerRect(content);
-    paintControlSurface(r, s, pickBtn, 8.0f, false, false, false);
-    r.drawText(L"Video match...",
-               {pickBtn.left + 4.0f, pickBtn.top + 9.0f, pickBtn.right - 4.0f, pickBtn.bottom - 6.0f}, 12.0f,
-               s.theme.fgSecondary, TextAlign::Center, true);
-
-    const Rect fsBtn = nowPlayingLyricsFullscreenRect(content);
-    const bool lyricsFullscreenOpen = shellOverlayOpen(s, ShellOverlayId::LyricsFullscreen);
-    paintControlSurface(r, s, fsBtn, 8.0f, lyricsFullscreenOpen, false, false);
-    r.drawText(L"Lyrics", {fsBtn.left + 4.0f, fsBtn.top + 9.0f, fsBtn.right - 4.0f, fsBtn.bottom - 6.0f},
-               12.0f, lyricsFullscreenOpen ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
-
-    const Rect lPickBtn = nowPlayingLyricsPickerRect(content);
-    paintControlSurface(r, s, lPickBtn, 8.0f, false, false, false);
-    r.drawText(L"Wrong lyrics?", {lPickBtn.left + 4.0f, lPickBtn.top + 9.0f, lPickBtn.right - 4.0f, lPickBtn.bottom - 6.0f},
-               11.0f, s.theme.fgSecondary, TextAlign::Center, true);
-
-    const Rect romBtn = nowPlayingLyricsRomanizeRect(content);
-    paintControlSurface(r, s, romBtn, 8.0f, s.lyricsRomanize, false, false);
-    r.drawText(L"Rom", {romBtn.left + 4.0f, romBtn.top + 9.0f, romBtn.right - 4.0f, romBtn.bottom - 6.0f},
-               11.5f, s.lyricsRomanize ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
-
-    if (content.width() >= 440.0f) {
-        const Rect minusBtn = nowPlayingLyricsMinusRect(content);
-        paintControlSurface(r, s, minusBtn, 7.0f, false, false, false);
-        r.drawText(L"-0.25", {minusBtn.left + 2.0f, minusBtn.top + 9.0f, minusBtn.right - 2.0f, minusBtn.bottom - 6.0f},
-                   10.5f, s.theme.fgSecondary, TextAlign::Center, true, false, TextFont::Monospace);
-
-        const Rect offBtn = nowPlayingLyricsOffsetRect(content);
-        r.fillRect(offBtn, s.lyricsOffsetMs != 0 ? s.theme.accentSubtle : s.theme.bgOverlay, 7.0f);
-        r.drawText(formatLyricsOffsetShort(s.lyricsOffsetMs),
-                   {offBtn.left + 2.0f, offBtn.top + 9.0f, offBtn.right - 2.0f, offBtn.bottom - 6.0f},
-                   10.0f, s.lyricsOffsetMs != 0 ? s.theme.accent : s.theme.fgTertiary, TextAlign::Center, true, false,
-                   TextFont::Monospace);
-
-        const Rect plusBtn = nowPlayingLyricsPlusRect(content);
-        paintControlSurface(r, s, plusBtn, 7.0f, false, false, false);
-        r.drawText(L"+0.25", {plusBtn.left + 2.0f, plusBtn.top + 9.0f, plusBtn.right - 2.0f, plusBtn.bottom - 6.0f},
-                   10.5f, s.theme.fgSecondary, TextAlign::Center, true, false, TextFont::Monospace);
+    const std::array<ShellIcon, 6> icons{{ShellIcon::Shuffle, ShellIcon::Previous,
+        s.playbackPlaying ? ShellIcon::Pause : ShellIcon::Play, ShellIcon::Next,
+        s.queueRepeat == "One" ? ShellIcon::RepeatOne : ShellIcon::Repeat, ShellIcon::Close}};
+    for (std::size_t i = 0; i < icons.size(); ++i) {
+        const bool active = (i == 0 && s.queueShuffle) || (i == 4 && s.queueRepeat != "Off");
+        paintControlSurface(r, s, l.transport[i], 16, active, i == 2, false);
+        paintIcon(r, icons[i], l.transport[i], i == 2 ? s.theme.onAccent : active ? s.theme.accent : s.theme.fgSecondary,
+                  1.5f, 16);
     }
-
-    const int64_t adjLyricsPosMs = s.playbackPositionMs - static_cast<int64_t>(s.lyricsOffsetMs);
+    const bool liked = s.playbackIsRadio ? s.radioCurrentFavorite : s.currentTrackLiked;
+    const std::array<ShellIcon, 4> tools{{liked ? ShellIcon::HeartFilled : ShellIcon::Heart,
+                                        ShellIcon::Queue, ShellIcon::Cast, ShellIcon::MiniPlayer}};
+    for (std::size_t i = 0; i < tools.size(); ++i) {
+        paintHoverFill(r, s, l.tools[i], s.theme.bgElevated, 1, 12);
+        paintIcon(r, tools[i], l.tools[i], i == 0 && liked ? s.theme.accent : s.theme.fgSecondary, 1.4f, 15);
+    }
+    const float vy = (l.volume.top + l.volume.bottom) * .5f;
+    const Rect volIcon{l.volume.left, l.volume.top, l.volume.left + 28, l.volume.bottom};
+    paintIcon(r, s.volumePercent ? ShellIcon::Volume : ShellIcon::VolumeMute, volIcon, s.theme.fgSecondary, 1.4f, 15);
+    const float vl = l.volume.left + 30, vr = l.volume.right - 6;
+    const float vx = vl + (vr - vl) * s.volumePercent / 100.0f;
+    r.fillRect({vl, vy - 2, vr, vy + 2}, s.theme.hairlineDefault, 2);
+    r.fillRect({vl, vy - 2, vx, vy + 2}, s.theme.accent, 2);
+    r.fillCircle(vx, vy, 4, s.theme.fgPrimary);
+    constexpr std::array<const wchar_t*, 10> labels{{L"Lyrics", L"Match", L"Romanize", L"-0.25", L"+0.25",
+        L"Reset", L"Video", L"Pop-out", L"Video match", L"Credits"}};
+    if (!s.playbackIsRadio) {
+        for (std::size_t i = 0; i < labels.size(); ++i) {
+            const bool active = (i == 2 && s.lyricsRomanize) || (i == 6 && s.videoModeActive) ||
+                                (i == 7 && s.videoWindowOpen);
+            paintControlSurface(r, s, l.actions[i], 6, active, false, false);
+            paintButtonLabel(r, labels[i], l.actions[i], 10.5f, active ? s.theme.accent : s.theme.fgSecondary, true);
+        }
+    }
+    if (l.stage.height() < 1) return;
+    paintSurfaceCard(r, s, l.stage, 12);
+    r.pushClip(l.stage);
     if (s.videoModeActive && !s.videoWindowOpen) {
-        const Rect stage = nowPlayingVideoStageRect(content);
-        if (stage.height() >= 100.0f) {
-            r.fillRect(stage, Color{0.03f, 0.03f, 0.04f, 1.0f}, 12.0f);
-            if (s.videoBitmap) {
-                r.drawBitmapRect(s.videoBitmap, stage, s.videoBitmapSrc, true, 1.0f, 12.0f);
-            } else {
-                const std::wstring msg = s.videoStatusText.empty()
-                                             ? (s.videoLoading ? L"Preparing video stream..." : L"Cover only (no video)")
-                                             : s.videoStatusText;
-                r.drawText(msg, {stage.left + 20.0f, stage.top + stage.height() * 0.44f, stage.right - 20.0f, stage.bottom - 12.0f},
-                           13.0f, s.theme.fgSecondary, TextAlign::Center, false, true);
-            }
-            if (s.videoUsingOfficial || s.videoSoftwareFallback) {
-                const wchar_t* tag = s.videoUsingOfficial
-                                         ? (s.videoSoftwareFallback ? L"OFFICIAL \u2022 SW" : L"OFFICIAL")
-                                         : L"SW";
-                const Rect pill{stage.left + 12.0f, stage.top + 10.0f, stage.left + 132.0f, stage.top + 32.0f};
-                r.fillRect(pill, Color{0.05f, 0.05f, 0.07f, 0.78f}, 6.0f);
-                r.drawText(tag, {pill.left + 4.0f, pill.top + 4.0f, pill.right - 4.0f, pill.bottom - 3.0f}, 10.0f,
-                           s.theme.fgPrimary, TextAlign::Center, true, false, TextFont::Monospace);
-            }
-            if (s.lyricsEnabled && !s.lyricsNoneChosen && s.activeRichLyrics.synced && !s.activeRichLyrics.lines.empty()) {
-                const int activeIdx = ot::lyrics::activeRichLineIndex(s.activeRichLyrics, adjLyricsPosMs);
-                if (activeIdx >= 0 && static_cast<std::size_t>(activeIdx) < s.activeRichLyrics.lines.size()) {
-                    const Rect caption{stage.left + 24.0f, stage.bottom - 52.0f, stage.right - 24.0f, stage.bottom - 10.0f};
-                    r.fillRect(caption, Color{0.04f, 0.04f, 0.06f, 0.80f}, 8.0f);
-                    paintRichLyricLine(r, {caption.left + 10.0f, caption.top + 4.0f, caption.right - 10.0f, caption.bottom - 2.0f},
-                                       s.activeRichLyrics, static_cast<std::size_t>(activeIdx), adjLyricsPosMs,
-                                       s.lyricsRomanize, !s.reduceMotion, s.theme, 15.0f, true);
-                }
-            }
-            r.strokeRect(stage, s.theme.hairlineSubtle, 1.0f, 12.0f);
+        r.fillRect(l.stage, Color{.03f, .03f, .04f, 1}, 12);
+        if (s.videoBitmap) r.drawBitmapRect(s.videoBitmap, l.stage, s.videoBitmapSrc, true, 1, 12);
+        else r.drawText(s.videoStatusText.empty() ? L"Preparing video..." : s.videoStatusText,
+                        l.stage, 14, s.theme.fgSecondary, TextAlign::Center);
+        const int64_t pos = s.playbackPositionMs - static_cast<int64_t>(s.lyricsOffsetMs);
+        const int active = ot::lyrics::activeRichLineIndex(s.activeRichLyrics, pos);
+        if (s.lyricsEnabled && !s.lyricsNoneChosen && s.activeRichLyrics.synced && active >= 0 &&
+            static_cast<std::size_t>(active) < s.activeRichLyrics.lines.size()) {
+            const Rect caption{l.stage.left + 8, (std::max)(l.stage.top, l.stage.bottom - 40),
+                               l.stage.right - 8, l.stage.bottom};
+            r.fillRect(caption, Color{.04f, .04f, .06f, .8f}, 6);
+            paintRichLyricLine(r, caption, s.activeRichLyrics, static_cast<std::size_t>(active), pos,
+                               s.lyricsRomanize, !s.reduceMotion, s.theme, 15, true);
         }
-    } else if (s.lyricsEnabled) {
-        const Rect stage = nowPlayingVideoStageRect(content);
-        if (stage.height() >= 100.0f) {
-            paintSurfaceCard(r, s, stage, 12.0f);
-            const std::wstring srcBadge = lyricsSourceUpperBadge(s.activeRichLyrics.source);
-            const Rect pill{stage.left + 16.0f, stage.top + 12.0f, stage.left + 148.0f, stage.top + 32.0f};
-            r.fillRect(pill, s.theme.bgElevated, 6.0f);
-            r.drawText(srcBadge, {pill.left + 4.0f, pill.top + 4.0f, pill.right - 4.0f, pill.bottom - 3.0f}, 9.5f,
-                       s.theme.fgTertiary, TextAlign::Center, true, false, TextFont::Monospace);
-            const std::string scriptName =
-                ot::lyrics::scriptDisplayLabel(s.lyricsDetectedScript, s.activeRichLyrics.language);
-            if (!scriptName.empty()) {
-                std::wstring scriptW = ot::core::toWide(scriptName);
-                std::transform(scriptW.begin(), scriptW.end(), scriptW.begin(),
-                               [](wchar_t c) { return static_cast<wchar_t>(std::towupper(c)); });
-                const Rect sPill{pill.right + 8.0f, stage.top + 12.0f, pill.right + 120.0f, stage.top + 32.0f};
-                r.fillRect(sPill, s.theme.accent.withAlpha(0.16f), 6.0f);
-                r.drawText(scriptW, {sPill.left + 4.0f, sPill.top + 4.0f, sPill.right - 4.0f, sPill.bottom - 3.0f},
-                           9.5f, s.theme.accent, TextAlign::Center, true, false, TextFont::Monospace);
-            }
-            if (s.lyricsLoading) {
-                r.drawText(L"Fetching synced lyrics...",
-                           {stage.left + 20.0f, stage.top + stage.height() * 0.48f, stage.right - 20.0f, stage.bottom - 12.0f},
-                           13.5f, s.theme.fgSecondary, TextAlign::Center);
-            } else if (s.lyricsNoneChosen) {
-                r.drawText(L"Lyrics hidden for this track. Click Wrong lyrics? to choose one.",
-                           {stage.left + 20.0f, stage.top + stage.height() * 0.48f, stage.right - 20.0f, stage.bottom - 12.0f},
-                           13.0f, s.theme.fgTertiary, TextAlign::Center);
-            } else if (s.activeRichLyrics.instrumental) {
-                r.drawText(L"\u266A   Instrumental track   \u266A",
-                           {stage.left + 20.0f, stage.top + stage.height() * 0.48f, stage.right - 20.0f, stage.bottom - 12.0f},
-                           16.0f, s.theme.fgSecondary, TextAlign::Center, true);
-            } else if (s.activeRichLyrics.lines.empty()) {
-                r.drawText(L"No synced lyrics yet. Try Wrong lyrics? or Sync Studio.",
-                           {stage.left + 20.0f, stage.top + stage.height() * 0.48f, stage.right - 20.0f, stage.bottom - 12.0f},
-                           13.0f, s.theme.fgTertiary, TextAlign::Center);
-            } else {
-                const int activeIdx = s.activeRichLyrics.synced
-                                          ? ot::lyrics::activeRichLineIndex(s.activeRichLyrics, adjLyricsPosMs)
-                                          : -1;
-                constexpr std::size_t kInlineSlots = 5;
-                const std::size_t count = s.activeRichLyrics.lines.size();
-                const std::size_t center = activeIdx >= 0 ? static_cast<std::size_t>(activeIdx) : 0;
-                const std::size_t first = count <= kInlineSlots ? 0
-                                                                : (std::min)(center > 2 ? center - 2 : 0, count - kInlineSlots);
-                const std::size_t shown = (std::min)(kInlineSlots, count - first);
-                for (std::size_t slot = 0; slot < shown; ++slot) {
-                    const std::size_t lineIdx = first + slot;
-                    const Rect row = nowPlayingInlineLyricsLineRect(stage, slot, shown);
-                    const bool isActive = activeIdx >= 0 && lineIdx == static_cast<std::size_t>(activeIdx);
-                    paintRichLyricLine(r, row, s.activeRichLyrics, lineIdx, adjLyricsPosMs, s.lyricsRomanize,
-                                       !s.reduceMotion, s.theme, 16.5f, isActive);
-                }
-            }
-        }
+    } else if (!s.lyricsEnabled || s.lyricsLoading || s.lyricsNoneChosen ||
+               s.activeRichLyrics.instrumental || s.activeRichLyrics.lines.empty()) {
+        const wchar_t* message = !s.lyricsEnabled ? L"Lyrics disabled" : s.lyricsLoading ? L"Fetching lyrics..." :
+            s.activeRichLyrics.instrumental ? L"Instrumental track" : L"No lyrics available";
+        r.drawText(message, l.stage, 14, s.theme.fgSecondary, TextAlign::Center);
+    } else {
+        const int64_t pos = s.playbackPositionMs - static_cast<int64_t>(s.lyricsOffsetMs);
+        const int active = s.activeRichLyrics.synced ? ot::lyrics::activeRichLineIndex(s.activeRichLyrics, pos) : -1;
+        const int count = static_cast<int>(s.activeRichLyrics.lines.size());
+        const int shown = (std::min)({5, count, (std::max)(1, static_cast<int>(l.stage.height() / 32))});
+        const int first = (std::clamp)(active - shown / 2, 0, count - shown);
+        for (int slot = 0; slot < shown; ++slot)
+            paintRichLyricLine(r, nowPlayingLyricRow(l, slot, shown), s.activeRichLyrics,
+                               static_cast<std::size_t>(first + slot), pos, s.lyricsRomanize, !s.reduceMotion,
+                               s.theme, 16, first + slot == active);
     }
+    r.popClip();
 }
 
 void paintSyncStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -9009,6 +8762,7 @@ ot::gfx::Window* shellWindow() { return g_shellWindow; }
 
 void releaseShellResources() {
     g_nowPlayingBackdrop.release();
+    g_nowPlayingBackdropActive = false;
     acrylicPanelCache().reset();
 }
 
@@ -9054,6 +8808,17 @@ void markRouteBackNavigation(ShellState& state) {
     state.routeTransitionDirection = -1;
     state.routeTransitionDirectionExplicit = true;
 }
+
+void exitNowPlaying(ShellState& state) {
+    if (!state.routeBackStack.empty()) {
+        state.routeForwardStack.push_back(state.route);
+        state.route = state.routeBackStack.back();
+        state.routeBackStack.pop_back();
+        state.routeNavigatingFromHistory = true;
+    } else state.route = Route::Home;
+    markRouteBackNavigation(state);
+}
+
 
 void paintPodcasts(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     r.drawText(L"Podcasts", {content.left, content.top, content.left + 260.0f, content.top + 34.0f}, 24.0f,
@@ -12204,111 +11969,64 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
             break;
         }
         case Route::NowPlaying: {
-            if (state.playbackActive) {
-                if (!state.playbackIsRadio && !state.nowPlayingArtist.empty()) {
-                    out.push_back(makeButtonSlot(nowPlayingArtistRect(content), [&state](const ShellInput&, const Rect&) {
+            const NowPlayingLayout layout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight));
+            out.push_back(makeButtonSlot(layout.close, [&state](const ShellInput&, const Rect&) {
+                exitNowPlaying(state);
+            }));
+            if (state.playbackActive || state.playbackConnecting) {
+                if (state.playbackActive && !state.playbackIsRadio && !state.nowPlayingArtist.empty()) {
+                    out.push_back(makeButtonSlot(layout.artist, [&state](const ShellInput&, const Rect&) {
                         state.requestOpenArtistName = state.nowPlayingArtist;
                         state.artistBackRoute = Route::NowPlaying;
                         state.artistName = state.nowPlayingArtist;
                         state.artistId.clear();
                         state.artistLoading = true;
-                        state.artistStatus = L"Loading artist details…";
+                        state.artistStatus = L"Loading artist details...";
                         state.route = Route::Artist;
                     }));
                 }
-                out.push_back(makeButtonSlot(nowPlayingToggleRect(content), [&state](const ShellInput&, const Rect&) {
-                    state.requestTogglePlayback = true;
-                }, FocusShape::Circle));
-                out.push_back(makeButtonSlot(nowPlayingStopRect(content), [&state](const ShellInput&, const Rect&) {
-                    state.requestStopPlayback = true;
+                out.push_back(makeButtonSlot(layout.transport[0], [&state](const ShellInput&, const Rect&) { state.requestShuffleToggle = true; }));
+                out.push_back(makeButtonSlot(layout.transport[1], [&state](const ShellInput&, const Rect&) { state.requestPreviousTrack = true; }));
+                out.push_back(makeButtonSlot(layout.transport[2], [&state](const ShellInput&, const Rect&) { state.requestTogglePlayback = true; }, FocusShape::Circle));
+                out.push_back(makeButtonSlot(layout.transport[3], [&state](const ShellInput&, const Rect&) { state.requestNextTrack = true; }));
+                out.push_back(makeButtonSlot(layout.transport[4], [&state](const ShellInput&, const Rect&) { state.requestRepeatCycle = true; }));
+                out.push_back(makeButtonSlot(layout.transport[5], [&state](const ShellInput&, const Rect&) { state.requestStopPlayback = true; }));
+                out.push_back(makeButtonSlot(layout.tools[0], [&state](const ShellInput&, const Rect&) {
+                    state.requestToggleLike = true; state.requestLikeFromPlayerBar = false;
                 }));
-                out.push_back(makeButtonSlot(nowPlayingLikeRect(content), [&state](const ShellInput&, const Rect&) {
-                    state.requestToggleLike = true;
-                    state.requestLikeFromPlayerBar = false;
+                out.push_back(makeButtonSlot(layout.tools[1], [&state](const ShellInput&, const Rect&) { state.queueDrawerOpen = !state.queueDrawerOpen; }));
+                out.push_back(makeButtonSlot(layout.tools[2], [&state](const ShellInput&, const Rect&) {
+                    openShellOverlay(state, ShellOverlayId::CastPicker); state.requestCastDiscover = true;
                 }));
+                out.push_back(makeButtonSlot(layout.tools[3], [&state](const ShellInput&, const Rect&) { state.requestMiniPlayer = true; }));
                 if (!state.playbackIsRadio) {
-                    out.push_back(makeButtonSlot(nowPlayingCreditsRect(content), [&state](const ShellInput&, const Rect&) {
-                        state.trackInfoBackRoute = Route::NowPlaying;
-                        state.trackInfoTitle = state.nowPlayingTitle;
-                        state.trackInfoArtist = state.nowPlayingArtist;
-                        state.trackInfoAlbum = state.nowPlayingAlbum;
-                        state.trackInfoLoading = true;
-                        state.trackInfoStatus.clear();
-                        state.trackCredits.clear();
-                        state.geniusFacts.clear();
-                        state.requestOpenTrackInfo = true;
-                        state.route = Route::TrackInfo;
-                    }));
-                    out.push_back(makeButtonSlot(nowPlayingQueueRect(content), [&state](const ShellInput&, const Rect&) {
-                        state.queueDrawerOpen = !state.queueDrawerOpen;
-                    }));
-                    out.push_back(makeButtonSlot(nowPlayingVideoToggleRect(content), [&state](const ShellInput&, const Rect&) {
-                        state.requestToggleVideoMode = true;
-                    }));
-                    out.push_back(makeButtonSlot(nowPlayingVideoWindowRect(content), [&state](const ShellInput&, const Rect&) {
-                        state.requestToggleVideoWindow = true;
-                    }));
-                    out.push_back(makeButtonSlot(nowPlayingVideoPickerRect(content), [&state](const ShellInput&, const Rect&) {
-                        state.requestOpenVideoPicker = true;
-                    }));
-                    out.push_back(makeButtonSlot(nowPlayingLyricsFullscreenRect(content), [&state](const ShellInput&, const Rect&) {
+                    out.push_back(makeButtonSlot(layout.actions[0], [&state](const ShellInput&, const Rect&) {
                         toggleShellOverlay(state, ShellOverlayId::LyricsFullscreen);
-                        state.lyricsFullscreenScrollOffset = 0;
-                        state.requestToggleLyricsFullscreen = true;
+                        state.lyricsFullscreenScrollOffset = 0; state.requestToggleLyricsFullscreen = true;
                     }));
-                    out.push_back(makeButtonSlot(nowPlayingLyricsPickerRect(content), [&state](const ShellInput&, const Rect&) {
-                        state.requestOpenLyricsPicker = true;
-                    }));
-                    out.push_back(makeButtonSlot(nowPlayingLyricsRomanizeRect(content), [&state](const ShellInput&, const Rect&) {
-                        state.lyricsRomanize = !state.lyricsRomanize;
-                        state.requestToggleLyricsRomanize = true;
+                    out.push_back(makeButtonSlot(layout.actions[1], [&state](const ShellInput&, const Rect&) { state.requestOpenLyricsPicker = true; }));
+                    out.push_back(makeButtonSlot(layout.actions[2], [&state](const ShellInput&, const Rect&) {
+                        state.lyricsRomanize = !state.lyricsRomanize; state.requestToggleLyricsRomanize = true;
                         state.requestLyricsSettingsChange = true;
                     }));
-                }
-                if (content.width() >= 440.0f) {
-                    out.push_back(makeButtonSlot(nowPlayingLyricsMinusRect(content), [&state](const ShellInput&, const Rect&) {
-                        state.requestLyricsOffsetDeltaMs -= 250;
+                    out.push_back(makeButtonSlot(layout.actions[3], [&state](const ShellInput&, const Rect&) { state.requestLyricsOffsetDeltaMs -= 250; }));
+                    out.push_back(makeButtonSlot(layout.actions[4], [&state](const ShellInput&, const Rect&) { state.requestLyricsOffsetDeltaMs += 250; }));
+                    out.push_back(makeButtonSlot(layout.actions[5], [&state](const ShellInput&, const Rect&) { state.requestLyricsResetOffset = true; }));
+                    out.push_back(makeButtonSlot(layout.actions[6], [&state](const ShellInput&, const Rect&) { state.requestToggleVideoMode = true; }));
+                    out.push_back(makeButtonSlot(layout.actions[7], [&state](const ShellInput&, const Rect&) { state.requestToggleVideoWindow = true; }));
+                    out.push_back(makeButtonSlot(layout.actions[8], [&state](const ShellInput&, const Rect&) { state.requestOpenVideoPicker = true; }));
+                    out.push_back(makeButtonSlot(layout.actions[9], [&state](const ShellInput&, const Rect&) {
+                        state.trackInfoBackRoute = Route::NowPlaying;
+                        state.trackInfoTitle = state.nowPlayingTitle; state.trackInfoArtist = state.nowPlayingArtist;
+                        state.trackInfoAlbum = state.nowPlayingAlbum; state.trackInfoLoading = true;
+                        state.trackInfoStatus.clear(); state.trackCredits.clear(); state.geniusFacts.clear();
+                        state.requestOpenTrackInfo = true; state.route = Route::TrackInfo;
                     }));
-                    out.push_back(makeButtonSlot(nowPlayingLyricsOffsetRect(content), [&state](const ShellInput&, const Rect&) {
-                        state.requestLyricsResetOffset = true;
-                    }));
-                    out.push_back(makeButtonSlot(nowPlayingLyricsPlusRect(content), [&state](const ShellInput&, const Rect&) {
-                        state.requestLyricsOffsetDeltaMs += 250;
-                    }));
                 }
-                if ((!state.videoModeActive || state.videoWindowOpen) && state.lyricsEnabled &&
-                    !state.lyricsNoneChosen && state.activeRichLyrics.synced &&
-                    !state.activeRichLyrics.lines.empty() && state.playbackDurationMs > 0) {
-                    const Rect stage = nowPlayingVideoStageRect(content);
-                    const int64_t adjPos = state.playbackPositionMs - static_cast<int64_t>(state.lyricsOffsetMs);
-                    const int activeIdx = ot::lyrics::activeRichLineIndex(state.activeRichLyrics, adjPos);
-                    constexpr std::size_t kInlineSlots = 5;
-                    const std::size_t count = state.activeRichLyrics.lines.size();
-                    const std::size_t center = activeIdx >= 0 ? static_cast<std::size_t>(activeIdx) : 0;
-                    const std::size_t first =
-                        count <= kInlineSlots ? 0 : (std::min)(center > 2 ? center - 2 : 0, count - kInlineSlots);
-                    const std::size_t shown = (std::min)(kInlineSlots, count - first);
-                    for (std::size_t slot = 0; slot < shown; ++slot) {
-                        const int64_t lineTimeMs = state.activeRichLyrics.lines[first + slot].timeMs;
-                        if (lineTimeMs < 0) continue;
-                        out.push_back(makeButtonSlot(nowPlayingInlineLyricsLineRect(stage, slot, shown),
-                            [&state, lineTimeMs](const ShellInput&, const Rect&) {
-                                if (state.playbackDurationMs > 0) {
-                                    state.requestSeekMs = std::clamp<int64_t>(
-                                        lineTimeMs + static_cast<int64_t>(state.lyricsOffsetMs), 0,
-                                        state.playbackDurationMs);
-                                }
-                            }, FocusShape::Rect, false));
-                    }
-                }
-            } else if (state.playbackConnecting) {
-                out.push_back(makeButtonSlot(nowPlayingStopRect(content), [&state](const ShellInput&, const Rect&) {
-                    state.requestStopPlayback = true;
-                }));
             }
-            if (state.playbackActive && state.playbackDurationMs > 0) {
+            if (state.playbackActive && !state.playbackIsRadio && state.playbackDurationMs > 0) {
                 ControlSlotDesc seek;
-                seek.rect = nowPlayingSeekRect(content);
+                seek.rect = layout.seek;
                 seek.focusShape = FocusShape::Pill;
                 seek.draggable = true;
                 const auto applySeek = [&state](const ShellInput& in, const Rect& wb) {
@@ -12346,6 +12064,107 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                     return true;
                 };
                 out.push_back(std::move(seek));
+            }
+            if (state.playbackActive || state.playbackConnecting) {
+    {
+        ControlSlotDesc vol;
+        vol.rect = layout.volume;
+        vol.focusShape = FocusShape::Pill;
+        vol.draggable = true;
+        vol.onCancel = [&state] { state.volumeDragging = false; };
+        const auto applyVolumeX = [&state](float x, const Rect& wb, bool allowMuteIcon) {
+            const float sliderLeft = wb.left + 30.0f;
+            const float sliderRight = wb.right - 6.0f;
+            if (allowMuteIcon && x < sliderLeft) {
+                if (state.volumePercent > 0) {
+                    state.volumeBeforeMute = state.volumePercent;
+                    state.volumePercent = 0;
+                } else {
+                    state.volumePercent = (std::max)(1, state.volumeBeforeMute);
+                }
+            } else {
+                state.volumePercent = std::clamp(
+                    static_cast<int>(std::lround(((x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
+                if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
+            }
+            state.requestAudioSettingsChange = true;
+        };
+        vol.onDragStart = [&state, applyVolumeX](const ShellInput& in, const Rect& wb) {
+            if (in.x >= wb.left + 30.0f) state.volumeDragging = true;
+            applyVolumeX(in.x, wb, true);
+        };
+        vol.onDragMove = [&state, applyVolumeX](const ShellInput& in, const Rect& wb) {
+            if (!state.volumeDragging) return;
+            applyVolumeX(in.x, wb, false);
+        };
+        vol.onDragEnd = [&state, applyVolumeX](const ShellInput& in, const Rect& wb) {
+            if (state.volumeDragging) {
+                state.volumeDragging = false;
+                applyVolumeX(in.x, wb, false);
+            } else {
+                applyVolumeX(in.x, wb, true);
+            }
+        };
+        vol.onClick = [&state, applyVolumeX](const ShellInput&, const Rect& wb) {
+            applyVolumeX(wb.left, wb, true);
+            state.volumeDragging = false;
+        };
+        vol.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
+            if (e.ctrl || e.alt) return false;
+            int value = state.volumePercent;
+            if (e.vk == VK_HOME) value = 0;
+            else if (e.vk == VK_END) value = 100;
+            else if (e.vk == VK_LEFT || e.vk == VK_DOWN) value -= 5;
+            else if (e.vk == VK_RIGHT || e.vk == VK_UP) value += 5;
+            else return false;
+            state.volumePercent = std::clamp(value, 0, 100);
+            if (state.volumePercent > 0) state.volumeBeforeMute = state.volumePercent;
+            state.requestAudioSettingsChange = true;
+            return true;
+        };
+        out.push_back(std::move(vol));
+    }
+            }
+            if (state.playbackActive && (!state.videoModeActive || state.videoWindowOpen) &&
+                state.lyricsEnabled && !state.lyricsLoading && !state.lyricsNoneChosen &&
+                !state.activeRichLyrics.instrumental && state.activeRichLyrics.synced &&
+                !state.activeRichLyrics.lines.empty() && state.playbackDurationMs > 0 && layout.stage.height() >= 32) {
+                const int count = static_cast<int>(state.activeRichLyrics.lines.size());
+                const int shown = (std::min)({5, count, (std::max)(1, static_cast<int>(layout.stage.height() / 32))});
+                for (int slot = 0; slot < shown; ++slot) {
+                    out.push_back(makeButtonSlot(nowPlayingLyricRow(layout, slot, shown),
+                        [&state, slot, shown](const ShellInput&, const Rect&) {
+                            const int countNow = static_cast<int>(state.activeRichLyrics.lines.size());
+                            if (state.playbackDurationMs <= 0 || countNow < shown || !state.activeRichLyrics.synced) return;
+                            const int activeNow = ot::lyrics::activeRichLineIndex(state.activeRichLyrics,
+                                state.playbackPositionMs - static_cast<int64_t>(state.lyricsOffsetMs));
+                            const int firstNow = (std::clamp)(activeNow - shown / 2, 0, countNow - shown);
+                            const int64_t time = state.activeRichLyrics.lines[static_cast<std::size_t>(firstNow + slot)].timeMs;
+                            if (time >= 0) state.requestSeekMs = (std::clamp<int64_t>)(
+                                time + state.lyricsOffsetMs, 0, state.playbackDurationMs);
+                        }, FocusShape::Rect, false));
+                }
+            }
+            const auto keyFor = [&](const Rect& rect) -> std::string {
+                const auto same = [&](const Rect& other) {
+                    return rect.left == other.left && rect.top == other.top &&
+                           rect.right == other.right && rect.bottom == other.bottom;
+                };
+                if (same(layout.close)) return "now.close";
+                if (same(layout.artist)) return "now.artist";
+                if (same(layout.seek)) return "now.seek";
+                if (same(layout.volume)) return "now.volume";
+                for (std::size_t i = 0; i < layout.transport.size(); ++i)
+                    if (same(layout.transport[i])) return "now.transport." + std::to_string(i);
+                for (std::size_t i = 0; i < layout.tools.size(); ++i)
+                    if (same(layout.tools[i])) return "now.tool." + std::to_string(i);
+                for (std::size_t i = 0; i < layout.actions.size(); ++i)
+                    if (same(layout.actions[i])) return "now.action." + std::to_string(i);
+                return {};
+            };
+            for (auto& slot : out) {
+                const auto key = keyFor(slot.rect);
+                if (!key.empty()) slot.focusKey = key;
             }
             break;
         }
@@ -12641,13 +12460,13 @@ bool handleShellFallbackPointerMove(ShellState& state, const ShellInput& input) 
     state.seekHoverChapter.clear();
     if (state.playbackActive && !state.playbackIsRadio && state.playbackDurationMs > 0) {
         const Rect content = detail::shellContentRect(state);
-        const Rect nowPlayingSeek = nowPlayingSeekRect(content);
+        const Rect nowPlayingSeek = NowPlayingLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).seek;
         const Rect playerSeek = playerBarSeekRect(state);
         const Rect* track = nullptr;
         bool inPlayerBar = false;
         if (state.route == Route::NowPlaying && nowPlayingSeek.contains(input.x, input.y)) {
             track = &nowPlayingSeek;
-        } else if (playerSeek.contains(input.x, input.y)) {
+        } else if (state.route != Route::NowPlaying && playerSeek.contains(input.x, input.y)) {
             track = &playerSeek;
             inPlayerBar = true;
         }
@@ -12758,6 +12577,10 @@ bool handleShellFallbackRouteKey(ShellState& state, const ShellInput& input) {
         state.queueDrawerOpen = false;
         return true;
     }
+    if (input.virtualKey == VK_ESCAPE && state.route == Route::NowPlaying) {
+        exitNowPlaying(state);
+        return true;
+    }
     return false;
 }
 
@@ -12779,7 +12602,7 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
     g_hoverTracker.recording = true;
     g_hoverAnyRunning = false;
     r.fillRect({0, 0, w, h}, state.theme.bgBase);
-    paintSidebar(r, state);
+    if (state.route != Route::NowPlaying) paintSidebar(r, state);
 
     const Rect content = shellContentRect(state);
     const double nowMs = g_shellWindow ? ot::ui::frame::now() : static_cast<double>(state.animationTimeMs);
@@ -12818,7 +12641,15 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
     }
 
     r.pushClip(shellPageHostRect(state));
-    const bool usePageTransition = g_pageTransition.pagesRunning(nowMs) && !state.reduceMotion &&
+    const bool fullscreenTransition = transitionFrom &&
+        ((transitionFrom->route == Route::NowPlaying) != (state.route == Route::NowPlaying)) &&
+        g_pageTransition.pagesRunning(nowMs) && !state.reduceMotion &&
+        ot::app::pagetx::enabled(state.pageTransitionsEnabled);
+    if (state.route != Route::NowPlaying && !fullscreenTransition && g_nowPlayingBackdropActive) {
+        g_nowPlayingBackdrop.release();
+        g_nowPlayingBackdropActive = false;
+    }
+    const bool usePageTransition = !fullscreenTransition && g_pageTransition.pagesRunning(nowMs) && !state.reduceMotion &&
                                    ot::app::pagetx::enabled(state.pageTransitionsEnabled);
     if (usePageTransition) {
         const ot::ui::PageLayer outLayer = g_pageTransition.outgoing(nowMs);
@@ -12845,6 +12676,13 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
             r.popTransform();
         }
         r.popClip();
+    } else if (fullscreenTransition && state.route == Route::NowPlaying) {
+        const float alpha = g_pageTransition.incoming(nowMs).alpha;
+        if (alpha > .004f) {
+            r.pushOpacityLayer(shellPageHostRect(state), alpha);
+            paintRouteContent(r, state, content);
+            r.popOpacityLayer();
+        }
     } else {
         paintRouteContent(r, state, content);
     }
@@ -12862,7 +12700,18 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
         g_pageTransition.finishIfIdle();
     }
 
-    paintPlayerBar(r, state);
+    if (state.route != Route::NowPlaying) paintPlayerBar(r, state);
+    if (fullscreenTransition && transitionFrom->route == Route::NowPlaying) {
+        const float alpha = 1.0f - g_pageTransition.incoming(nowMs).alpha;
+        if (alpha > .004f) {
+            const Rect previousHost = shellPageHostRect(*transitionFrom);
+            r.pushClip(previousHost);
+            r.pushOpacityLayer(previousHost, alpha);
+            paintNowPlaying(r, *transitionFrom, previousHost);
+            r.popOpacityLayer();
+            r.popClip();
+        }
+    }
     if (state.queueDrawerOpen) paintQueueDrawer(r, state);
     paintTitleBar(r, state);
     if (g_shellWindow) {

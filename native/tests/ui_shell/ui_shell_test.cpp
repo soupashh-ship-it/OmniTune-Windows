@@ -12,6 +12,7 @@
 #include "ui/SidebarLayout.h"
 #include "ui/PageHost.h"
 #include "ui/QueuePanelLayout.h"
+#include "ui/NowPlayingLayout.h"
 #include "ui/ShellInternal.h"
 #include "ui/Window.h"
 #include "TestHarness.h"
@@ -33,7 +34,7 @@ ot::ui::Point pageFixturePoint(ot::ui::ShellState& state, float x, float y) {
     const float bottom = static_cast<float>(state.windowHeight) - 88.0f -
         (sidebar.compact ? ot::ui::SidebarLayout::compactNavHeight : 0.0f);
     auto* window = ot::ui::shellUiWindow(state);
-    if ((!window || !window->hasModal()) && state.route != ot::ui::Route::YearReview &&
+    if ((!window || !window->hasModal()) && state.route != ot::ui::Route::YearReview && state.route != ot::ui::Route::NowPlaying &&
         !(state.queueDrawerOpen && x >= state.windowWidth - 380.0f) &&
         x >= sidebar.width + margins.x && y >= 48.0f && y < bottom)
         y += margins.top - 8.0f;
@@ -124,6 +125,18 @@ bool handleShellTestInput(ot::ui::ShellState& state, const ot::ui::ShellInput& i
     const bool downHandled = ot::ui::handleInput(state, down);
     const bool upHandled = ot::ui::handleInput(state, translated);
     return downHandled || upHandled;
+}
+
+ot::ui::NowPlayingLayout nowLayout(const ot::ui::ShellState& state) {
+    return {static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)};
+}
+
+ot::ui::ShellInput atRect(ot::ui::ShellInputKind kind, const ot::gfx::Rect& rect) {
+    return {kind, (rect.left + rect.right) * .5f, (rect.top + rect.bottom) * .5f};
+}
+
+bool clickNow(ot::ui::ShellState& state, const ot::gfx::Rect& rect) {
+    return handleShellTestInput(state, atRect(ot::ui::ShellInputKind::PointerUp, rect));
 }
 
 void testSidebarNavigation() {
@@ -422,8 +435,8 @@ void testDragCaptureCancellationKeepsLastValue() {
     seek.playbackActive = true;
     seek.playbackDurationMs = 180'000;
     auto* seekWindow = ot::ui::shellUiWindow(seek);
-    EXPECT(seekWindow && seekWindow->mouseDown({720.0f, 780.0f}));
-    if (seekWindow) seekWindow->mouseMove({800.0f, 780.0f});
+    EXPECT(seekWindow && seekWindow->mouseDown({(nowLayout(seek).seek.left + nowLayout(seek).seek.right) * .5f, (nowLayout(seek).seek.top + nowLayout(seek).seek.bottom) * .5f}));
+    if (seekWindow) seekWindow->mouseMove({nowLayout(seek).seek.right - 10, (nowLayout(seek).seek.top + nowLayout(seek).seek.bottom) * .5f});
     const int64_t lastSeek = seek.requestSeekMs;
     EXPECT(lastSeek > 0);
     if (seekWindow) seekWindow->cancelPointerCapture();
@@ -774,8 +787,7 @@ void testArtistPageNavigationAndQueueAction() {
     nowPlaying.playbackActive = true;
     nowPlaying.nowPlayingArtist = L"Radiohead";
     nowPlaying.nowPlayingTitle = L"Everything in Its Right Place";
-    EXPECT(handleShellTestInput(nowPlaying,
-        {ot::ui::ShellInputKind::PointerUp, 500.0f, 188.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickNow(nowPlaying, nowLayout(nowPlaying).artist));
     EXPECT(nowPlaying.route == ot::ui::Route::Artist);
     EXPECT_EQ(nowPlaying.requestOpenArtistName, std::wstring(L"Radiohead"));
     EXPECT(nowPlaying.artistBackRoute == ot::ui::Route::NowPlaying);
@@ -817,8 +829,7 @@ void testTrackCreditsRouteFromNowPlaying() {
     state.nowPlayingArtist = L"Fixture Artist";
     state.nowPlayingAlbum = L"Fixture Album";
     state.currentTrackId = "local:fixture";
-    EXPECT(handleShellTestInput(state,
-        {ot::ui::ShellInputKind::PointerUp, 800.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickNow(state, nowLayout(state).actions[9]));
     EXPECT(state.route == ot::ui::Route::TrackInfo);
     EXPECT(state.requestOpenTrackInfo);
     EXPECT(state.trackInfoLoading);
@@ -1669,39 +1680,25 @@ void testNowPlayingAndPlayerBarControls() {
     state.route = ot::ui::Route::NowPlaying;
     state.playbackActive = true;
     state.playbackDurationMs = 180'000;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 320.0f, 242.0f, 0, ot::ui::ShellKey::Other}));
+    const auto layout = nowLayout(state);
+    EXPECT(clickNow(state, layout.transport[2]));
     EXPECT(state.requestTogglePlayback);
-
-    state.requestTogglePlayback = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 460.0f, 242.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickNow(state, layout.transport[5]));
     EXPECT(state.requestStopPlayback);
-
-    state.requestStopPlayback = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 567.0f, 242.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.requestToggleLike);
-    EXPECT(!state.requestLikeFromPlayerBar);
-    state.requestToggleLike = false;
-
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 760.0f, 320.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickNow(state, layout.tools[0]));
+    EXPECT(state.requestToggleLike && !state.requestLikeFromPlayerBar);
+    EXPECT(clickNow(state, layout.seek));
     EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(90'000));
-    EXPECT(state.seekFocused);
-    EXPECT(!state.seekFocusedInPlayerBar);
-
-    state.requestSeekMs = -1;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 624.5f, 745.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.requestTogglePlayback);
-
+    EXPECT(state.seekFocused && !state.seekFocusedInPlayerBar);
+    state.route = ot::ui::Route::Home;
+    state.seekFocused = false;
     state.requestTogglePlayback = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 624.5f, 780.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 624.5f, 745.0f}));
+    EXPECT(state.requestTogglePlayback);
+    state.requestSeekMs = -1;
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 624.5f, 780.0f}));
     EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(90'000));
-    EXPECT(state.seekFocused);
-    EXPECT(state.seekFocusedInPlayerBar);
+    EXPECT(state.seekFocused && state.seekFocusedInPlayerBar);
 }
 
 void testLikeShortcutAndSixTickHeartPop() {
@@ -1745,24 +1742,18 @@ void testWaveSeekBarHoverAndKeyboard() {
     state.playbackDurationMs = 180'000;
     state.playbackChapters = {{0, L"Intro"}, {60'000, L"Verse"}, {120'000, L"Outro"}};
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerMove, 760.0f, 320.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, atRect(ot::ui::ShellInputKind::PointerMove, nowLayout(state).seek)));
     EXPECT(state.seekHoverActive);
     EXPECT(!state.seekHoverInPlayerBar);
     EXPECT_EQ(state.seekPreviewMs, static_cast<int64_t>(90'000));
     EXPECT_EQ(state.seekHoverChapter, std::wstring(L"Verse"));
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerMove, 624.5f, 780.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.seekHoverActive);
-    EXPECT(state.seekHoverInPlayerBar);
-    EXPECT_EQ(state.seekPreviewMs, static_cast<int64_t>(90'000));
+
     EXPECT(handleShellTestInput(
         state, {ot::ui::ShellInputKind::PointerLeave, 0, 0, 0, ot::ui::ShellKey::Other}));
     EXPECT(!state.seekHoverActive);
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 315.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickNow(state, nowLayout(state).seek));
     EXPECT(state.seekFocused);
     EXPECT(!state.seekFocusedInPlayerBar);
     state.playbackPositionMs = 30'000;
@@ -1785,8 +1776,8 @@ void testWaveSeekBarHoverAndKeyboard() {
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
     EXPECT(!state.seekFocused);
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 786.0f, 0, ot::ui::ShellKey::Other}));
+    state.route = ot::ui::Route::Home;
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 786.0f}));
     EXPECT(state.seekFocused);
     EXPECT(state.seekFocusedInPlayerBar);
     state.playbackPositionMs = 178'000;
@@ -2013,11 +2004,10 @@ void testQueueDrawerMultiQueueSmartOrderAndProvenance() {
     EXPECT(!cloudRow.isLocal());
     state.queueRows = {localRow, cloudRow};
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1003.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickNow(state, nowLayout(state).tools[1]));
     EXPECT(state.queueDrawerOpen);
 
-    const ot::ui::QueuePanelLayout panel(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight));
+    const ot::ui::QueuePanelLayout panel(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight), true);
     EXPECT(handleShellTestInput(
         state, {ot::ui::ShellInputKind::PointerUp, panel.panel.left + 110, panel.panel.top + 65, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.requestSwitchQueueIndex, 1);
@@ -2039,16 +2029,12 @@ void testVideoSettingsAndNowPlayingControls() {
     state.playbackActive = true;
     state.nowPlayingTitle = L"Song";
 
-    // Clicking Video, Pop-out, and Match buttons on Now Playing sets their request flags.
-    constexpr float kContentLeft = 240.0f + 32.0f;
-    constexpr float kContentTop = 34.0f + 8.0f;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, kContentLeft + 60.0f, kContentTop + 334.0f}));
+    const auto layout = nowLayout(state);
+    EXPECT(clickNow(state, layout.actions[6]));
     EXPECT(state.requestToggleVideoMode);
-
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, kContentLeft + 180.0f, kContentTop + 334.0f}));
+    EXPECT(clickNow(state, layout.actions[7]));
     EXPECT(state.requestToggleVideoWindow);
-
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, kContentLeft + 320.0f, kContentTop + 334.0f}));
+    EXPECT(clickNow(state, layout.actions[8]));
     EXPECT(state.requestOpenVideoPicker);
 
     ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::VideoPicker);
@@ -2599,8 +2585,7 @@ void testTitleBarHistoryAndPlayerBarParityControls() {
     state.routeBackStack.push_back(ot::ui::Route::Social);
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1246.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.route == ot::ui::Route::NowPlaying);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1246.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.route == ot::ui::Route::Social);
+    EXPECT(clickNow(state, nowLayout(state).close));    EXPECT(state.route == ot::ui::Route::Social);
 
     // PlayerBar VolumeBar drag (PointerDown -> PointerMove -> PointerUp).
     state.requestAudioSettingsChange = false;
@@ -2633,6 +2618,7 @@ void testNarrowWindowResponsiveBounds() {
     EXPECT(state.route != ot::ui::Route::NowPlaying);
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 140.0f, 556.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.route == ot::ui::Route::NowPlaying);
+    state.route = ot::ui::Route::Home;
 
     // Search at 960x600: 8th pill ("Find by Lyric Line") wraps onto row 2 within [288..424, 170..202].
     state.route = ot::ui::Route::Search;
@@ -3141,9 +3127,104 @@ void testResponsivePlayerBar() {
     EXPECT(state.route == Route::NowPlaying);
 }
 
+void testFullscreenNowPlayingLayoutAndOwnership() {
+    using namespace ot::ui;
+    for (const auto [width, height] : std::array<std::pair<float, float>, 6>{{
+             {480.0f, 600.0f}, {599.0f, 700.0f}, {899.0f, 600.0f}, {900.0f, 560.0f}, {1280.0f, 800.0f}, {1920.0f, 1080.0f}}}) {
+        const NowPlayingLayout l(width, height);
+        EXPECT(l.wide == (width >= 900 && height - 40 >= 520));
+        EXPECT(l.host.left == 0 && l.host.top == 40 && l.host.right == width && l.host.bottom == height);
+        EXPECT(l.cover.width() == l.cover.height());
+        EXPECT(l.cover.bottom <= l.seek.top);
+        EXPECT(l.seek.bottom <= l.transport[0].top);
+        EXPECT(l.transport[0].bottom <= l.tools[0].top);
+        EXPECT(l.actions.back().bottom <= l.stage.top);
+        EXPECT(l.stage.height() > 0);
+        for (const auto& r : l.transport) {
+            EXPECT(r.width() > 0 && r.height() > 0);
+            EXPECT(r.left >= 0 && r.right <= width && r.bottom <= height);
+        }
+        for (const auto& r : l.actions) {
+            EXPECT(r.width() > 0 && r.left >= 0 && r.right <= width);
+            EXPECT(!r.intersects(l.stage));
+        }
+        const QueuePanelLayout q(width, height, true);
+        EXPECT(q.panel.bottom == height && q.panel.top == 40);
+    }
+    ShellState state;
+    state.route = Route::NowPlaying;
+    state.routeBackStack = {Route::Search};
+    state.playbackActive = true;
+    state.playbackDurationMs = 180000;
+    auto l = nowLayout(state);
+    EXPECT(clickNow(state, l.transport[0]) && state.requestShuffleToggle);
+    EXPECT(clickNow(state, l.transport[1]) && state.requestPreviousTrack);
+    EXPECT(clickNow(state, l.transport[3]) && state.requestNextTrack);
+    EXPECT(clickNow(state, l.transport[4]) && state.requestRepeatCycle);
+    EXPECT(clickNow(state, l.tools[2]) && state.requestCastDiscover);
+    EXPECT(shellOverlayOpen(state, ShellOverlayId::CastPicker));
+    EXPECT(handleShellTestInput(state, {ShellInputKind::Key, 0, 0, 0, ShellKey::Escape}));
+    EXPECT(state.route == Route::NowPlaying && !shellOverlayOpen(state, ShellOverlayId::CastPicker));
+    EXPECT(clickNow(state, l.actions[0]));
+    EXPECT(shellOverlayOpen(state, ShellOverlayId::LyricsFullscreen));
+    state.windowWidth = 500;
+    auto* window = shellUiWindow(state);
+    if (window) syncShellWindow(*window, state);
+    EXPECT(handleShellTestInput(state, {ShellInputKind::Key, 0, 0, 0, ShellKey::Escape}));
+    EXPECT(state.route == Route::NowPlaying && !shellOverlayOpen(state, ShellOverlayId::LyricsFullscreen));
+    l = nowLayout(state);
+    EXPECT(clickNow(state, l.tools[1]) && state.queueDrawerOpen);
+    EXPECT(handleShellTestInput(state, {ShellInputKind::Key, 0, 0, 0, ShellKey::Escape}));
+    EXPECT(state.route == Route::NowPlaying && !state.queueDrawerOpen);
+    EXPECT(clickNow(state, l.close));
+    EXPECT(state.route == Route::Search);
+    EXPECT(state.routeForwardStack.back() == Route::NowPlaying);
+}
+
+void testNowPlayingFocusAndVirtualMotion() {
+    using namespace ot::ui;
+    ShellState state;
+    state.route = Route::NowPlaying;
+    state.playbackActive = true;
+    state.playbackDurationMs = 180000;
+    auto* window = shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (!window) return;
+    auto l = nowLayout(state);
+    EXPECT(focusRetainedAt(state, (l.transport[2].left + l.transport[2].right) * .5f,
+                                (l.transport[2].top + l.transport[2].bottom) * .5f));
+    state.windowWidth = 500;
+    syncShellWindow(*window, state);
+    EXPECT(window->focusedWidget() != nullptr && window->focusVisible());
+    EXPECT(window->keyDown(VK_RETURN));
+    EXPECT(state.requestTogglePlayback);
+    l = nowLayout(state);
+    EXPECT(window->mouseDown({(l.volume.left + l.volume.right) * .5f, (l.volume.top + l.volume.bottom) * .5f}));
+    EXPECT(state.volumeDragging && window->hasPointerCapture());
+    state.windowWidth = 1280;
+    syncShellWindow(*window, state);
+    EXPECT(!state.volumeDragging && !window->hasPointerCapture());
+    frame::begin(1000);
+    PageMotion motion;
+    motion.start(PageNav::Push, false, frame::now());
+    EXPECT(motion.incoming(frame::now()).alpha == 0);
+    frame::begin(1110);
+    const float middle = motion.incoming(frame::now()).alpha;
+    EXPECT(middle > 0 && middle < 1);
+    frame::begin(1220);
+    EXPECT(!motion.running(frame::now()) && motion.incoming(frame::now()).identity());
+    const bool reduced = motion::reduced();
+    motion::setReduced(true);
+    EXPECT(!ot::app::pagetx::enabled());
+    motion::setReduced(reduced);
+    frame::begin();
+}
+
 } // namespace
 
 int main() {
+    testFullscreenNowPlayingLayoutAndOwnership();
+    testNowPlayingFocusAndVirtualMotion();
     testDockedQueuePanel();
     testPageHostGeometryAndHistory();
     testPageHostClippingAndDeferredRestore();

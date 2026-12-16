@@ -324,6 +324,17 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.playbackConnecting ? 1ULL : 0ULL);
     h = hashMix(h, s.playbackIsRadio ? 1ULL : 0ULL);
     h = hashMix(h, s.playbackDurationMs > 0 ? 1ULL : 0ULL);
+    if (s.route == Route::NowPlaying) {
+        h = hashMix(h, s.nowPlayingArtist.empty() ? 0ULL : 1ULL);
+        h = hashMix(h, s.lyricsLoading ? 1ULL : 0ULL);
+        h = hashMix(h, s.activeRichLyrics.instrumental ? 1ULL : 0ULL);
+        h = hashMix(h, s.lyricsEnabled ? 1ULL : 0ULL);
+        h = hashMix(h, s.lyricsNoneChosen ? 1ULL : 0ULL);
+        h = hashMix(h, s.activeRichLyrics.synced ? 1ULL : 0ULL);
+        h = hashMix(h, s.activeRichLyrics.lines.size());
+        h = hashMix(h, s.videoModeActive ? 1ULL : 0ULL);
+        h = hashMix(h, s.videoWindowOpen ? 1ULL : 0ULL);
+    }
     h = hashMix(h, static_cast<uint64_t>(s.searchFilter));
     h = hashMix(h, s.searchMoodPageActive ? 1ULL : 0ULL);
     h = hashMix(h, s.searchInProgress ? 1ULL : 0ULL);
@@ -1010,15 +1021,16 @@ private:
         }
 
         std::vector<ControlSlotDesc> sidebarDescs, routeDescs, playerDescs, titleDescs, queueDescs;
-        collectSidebarControls(*state_, sidebarDescs);
+        const bool fullscreen = state_->route == Route::NowPlaying;
+        if (!fullscreen) collectSidebarControls(*state_, sidebarDescs);
         const SidebarLayout sidebar(static_cast<float>(state_->windowWidth), state_->sidebarWidth, state_->sidebarCollapsed);
         const Rect sidebarViewport = SidebarLayout::scrollViewport(sidebar.width, static_cast<float>(state_->windowHeight));
         if (sidebar.compact && window() && (sidebarEdge_->pressed() || sidebarScroll_->pressed()))
             window()->cancelPointerCapture();
         sidebarEdge_->setRect({sidebar.width - 3, 40, sidebar.width + 3,
                                static_cast<float>(state_->windowHeight) - 88});
-        sidebarEdge_->setVisible(!sidebar.compact);
-        sidebarScroll_->setVisible(!sidebar.compact);
+        sidebarEdge_->setVisible(!fullscreen && !sidebar.compact);
+        sidebarScroll_->setVisible(!fullscreen && !sidebar.compact);
         float sidebarHeight = 0;
         for (const auto& d : sidebarDescs)
             if (d.inSidebarScroll) sidebarHeight = (std::max)(sidebarHeight, d.rect.bottom - sidebarViewport.top + 8);
@@ -1029,7 +1041,7 @@ private:
         sidebarScroll_->scrollTo(state_->sidebarScrollOffset, false);
         state_->sidebarScrollOffset = sidebarScroll_->scrollY();
         collectRouteControls(*state_, routeDescs);
-        collectPlayerBarControls(*state_, playerDescs);
+        if (!fullscreen) collectPlayerBarControls(*state_, playerDescs);
         collectTitleBarControls(*state_, titleDescs);
         if (state_->queueDrawerOpen) collectQueueDrawerControls(*state_, queueDescs);
 
@@ -1114,11 +1126,20 @@ private:
                     else wnd->setFocus(match->widget);
                 } else if (previousFocusRegion == 4 && !state_->queueDrawerOpen) {
                     const auto queue = std::find_if(rebuiltSlots.begin(), rebuiltSlots.end(), [](const RebuiltSlot& item) {
-                        return item.region == 2 && item.widget->desc().focusKey == "player.queue";
+                        return (item.region == 2 && item.widget->desc().focusKey == "player.queue") ||
+                               (item.region == 1 && item.widget->desc().focusKey == "now.tool.1");
                     });
                     if (queue != rebuiltSlots.end()) {
                         if (prevFocusVis) wnd->focusByKeyboard(queue->widget);
                         else wnd->setFocus(queue->widget);
+                    }
+                } else if (fullscreen) {
+                    const auto close = std::find_if(rebuiltSlots.begin(), rebuiltSlots.end(), [](const RebuiltSlot& item) {
+                        return item.region == 1 && item.widget->desc().focusKey == "now.close";
+                    });
+                    if (close != rebuiltSlots.end()) {
+                        if (prevFocusVis) wnd->focusByKeyboard(close->widget);
+                        else wnd->setFocus(close->widget);
                     }
                 } else if (previousFocusRegion == 2) {
                     // A compact layout can hide the focused secondary control.
