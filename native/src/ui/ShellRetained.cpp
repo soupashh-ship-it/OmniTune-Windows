@@ -396,6 +396,11 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.selectedBlendId.size());
     h = hashMix(h, s.queueNames.size());
     h = hashMix(h, s.queueRows.size());
+    if (s.queueDrawerOpen) {
+        const auto current = std::find_if(s.queueRows.begin(), s.queueRows.end(),
+                                          [](const auto& row) { return row.current; });
+        h = hashMix(h, static_cast<uint64_t>(current - s.queueRows.begin()));
+    }
     h = hashMix(h, s.theme.light ? 1ULL : 0ULL);
     h = hashMix(h, s.homeShelves.size());
     h = hashMix(h, isSupportCardVisible(s) ? 1ULL : 0ULL);
@@ -949,6 +954,11 @@ private:
         };
         clearNonScroll(routeContainer_, routeScroll_);
         routeScroll_->contentBox()->clearChildren();
+        if (state_->queueDragSource >= 0) {
+            if (wnd) wnd->cancelPointerCapture();
+            state_->queueDragSource = -1;
+            state_->queueDragging = false;
+        }
         clearNonScroll(queueContainer_, queueScroll_);
         queueScroll_->contentBox()->clearChildren();
 
@@ -1102,6 +1112,14 @@ private:
                 if (match != rebuiltSlots.end()) {
                     if (prevFocusVis) wnd->focusByKeyboard(match->widget);
                     else wnd->setFocus(match->widget);
+                } else if (previousFocusRegion == 4 && !state_->queueDrawerOpen) {
+                    const auto queue = std::find_if(rebuiltSlots.begin(), rebuiltSlots.end(), [](const RebuiltSlot& item) {
+                        return item.region == 2 && item.widget->desc().focusKey == "player.queue";
+                    });
+                    if (queue != rebuiltSlots.end()) {
+                        if (prevFocusVis) wnd->focusByKeyboard(queue->widget);
+                        else wnd->setFocus(queue->widget);
+                    }
                 } else if (previousFocusRegion == 2) {
                     // A compact layout can hide the focused secondary control.
                     const auto play = std::find_if(rebuiltSlots.begin(), rebuiltSlots.end(), [](const RebuiltSlot& item) {

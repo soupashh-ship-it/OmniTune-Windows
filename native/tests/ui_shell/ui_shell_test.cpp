@@ -11,6 +11,8 @@
 #include "ui/TitleBar.h"
 #include "ui/SidebarLayout.h"
 #include "ui/PageHost.h"
+#include "ui/QueuePanelLayout.h"
+#include "ui/ShellInternal.h"
 #include "ui/Window.h"
 #include "TestHarness.h"
 
@@ -2015,12 +2017,13 @@ void testQueueDrawerMultiQueueSmartOrderAndProvenance() {
         state, {ot::ui::ShellInputKind::PointerUp, 1003.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.queueDrawerOpen);
 
+    const ot::ui::QueuePanelLayout panel(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight));
     EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1010.0f, 117.0f, 0, ot::ui::ShellKey::Other}));
+        state, {ot::ui::ShellInputKind::PointerUp, panel.panel.left + 110, panel.panel.top + 65, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.requestSwitchQueueIndex, 1);
 
     EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 940.0f, 152.0f, 0, ot::ui::ShellKey::Other}));
+        state, {ot::ui::ShellInputKind::PointerUp, panel.panel.left + 60, panel.panel.top + 100, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.requestSmartOrderQueue);
 
     // Escape closes Queue drawer
@@ -2970,6 +2973,93 @@ void testPageHostClippingAndDeferredRestore() {
     EXPECT(scroll.pendingRestore < 0);
 }
 
+void testDockedQueuePanel() {
+    using namespace ot::ui;
+    frame::begin(300.0);
+    EXPECT(QueuePanelLayout::docked(960, 240, true));
+    EXPECT(!QueuePanelLayout::docked(959, 240, true));
+    EXPECT(!QueuePanelLayout::docked(599, 0, true));
+    ShellState state;
+    state.windowWidth = 1280;
+    state.windowHeight = 800;
+    state.route = Route::Home;
+    const auto closed = detail::shellPageHostRect(state);
+    state.queueDrawerOpen = true;
+    const QueuePanelLayout layout(1280, 800);
+    EXPECT(layout.panel.width() == 320 && layout.panel.top == 40 && layout.panel.bottom == 712);
+    EXPECT(detail::shellPageHostRect(state).right == closed.right - 320);
+    state.windowWidth = 800;
+    EXPECT(detail::shellPageHostRect(state).right == 800);
+    const QueuePanelLayout compact(500, 800);
+    EXPECT(compact.panel.left == 0 && compact.panel.bottom == 676);
+    state.windowWidth = 1280;
+    state.queueNames = {"One", "Two"};
+    for (int i = 0; i < 30; ++i) {
+        QueueDrawerRowState row;
+        row.id = std::to_string(i);
+        row.title = L"Track";
+        row.current = i == 2;
+        state.queueRows.push_back(row);
+    }
+    const auto info = detail::scrollLayoutInfo(state, ScrollSurface::Queue);
+    EXPECT(info.viewport.top == layout.viewport.top && info.maxOffset > 0);
+    EXPECT(info.contentHeight == 27 * QueuePanelLayout::rowHeight);
+    auto* window = shellUiWindow(state);
+    EXPECT(window);
+    if (!window) return;
+    syncShellWindow(*window, state);
+    const Rect first = layout.row(0, 0), second = layout.row(1, 0);
+    const Point start{first.left + 50, (first.top + first.bottom) / 2};
+    const Point end{second.left + 50, (second.top + second.bottom) / 2};
+    EXPECT(window->mouseDown(start));
+    window->mouseMove(end);
+    EXPECT(state.queueDragging);
+    window->mouseUp(end);
+    EXPECT(state.requestMoveQueueFrom == 3 && state.requestMoveQueueTo == 4 && !state.queueDragging);
+    state.requestMoveQueueFrom = state.requestMoveQueueTo = -1;
+    EXPECT(window->mouseDown(start));
+    window->cancelPointerCapture();
+    EXPECT(state.queueDragSource == -1 && !state.queueDragging);
+    EXPECT(window->mouseDown(start));
+    window->mouseUp(start);
+    EXPECT(state.requestPlayQueueIndex == 3);
+    EXPECT(focusRetainedAt(state, start.x, start.y));
+    EXPECT(window->keyDown(VK_DOWN, false, false, true));
+    EXPECT(state.requestMoveQueueFrom == 3 && state.requestMoveQueueTo == 4);
+    EXPECT(window->keyDown(VK_DELETE));
+    EXPECT(state.requestRemoveQueueIndex == 3);
+    EXPECT(handleInput(state, {ShellInputKind::Wheel, start.x, start.y, 0, ShellKey::Other, false, -120}));
+    for (int i = 1; i <= 30; ++i) {
+        frame::begin(300 + i * 16.0);
+        advanceScrollAnimations(state, 1.0f / 60.0f);
+        syncShellWindow(*window, state);
+    }
+    EXPECT(state.scrolls[static_cast<std::size_t>(ScrollSurface::Queue)].offset > 0);
+    const float offset = state.scrolls[static_cast<std::size_t>(ScrollSurface::Queue)].offset;
+    const int visibleIndex = static_cast<int>(std::ceil(offset / QueuePanelLayout::rowHeight));
+    const Rect visible = layout.row(visibleIndex, offset);
+    const Point point{visible.left + 50, (visible.top + visible.bottom) / 2};
+    state.requestPlayQueueIndex = -1;
+    EXPECT(window->mouseDown(point));
+    window->mouseUp(point);
+    EXPECT(state.requestPlayQueueIndex == 3 + visibleIndex);
+    EXPECT(window->mouseDown(point));
+    state.windowWidth = 1100;
+    syncShellWindow(*window, state);
+    EXPECT(state.queueDragSource == -1 && !window->hasPointerCapture());
+    const QueuePanelLayout resized(1100, 800);
+    EXPECT(focusRetainedAt(state, resized.panel.right - 32, resized.panel.top + 28));
+    EXPECT(window->keyDown(VK_RETURN));
+    syncShellWindow(*window, state);
+    EXPECT(!state.queueDrawerOpen && window->focusedWidget());
+    if (auto* focus = window->focusedWidget())
+        EXPECT(focus->toWindow(focus->focusRect()).top >= 712);
+    state.queueDrawerOpen = true;
+    state.queueRows.clear();
+    const auto empty = detail::scrollLayoutInfo(state, ScrollSurface::Queue);
+    EXPECT(empty.contentHeight == 0 && empty.maxOffset == 0);
+}
+
 void testResponsivePlayerBar() {
     using namespace ot::ui;
     frame::begin(200.0);
@@ -3054,6 +3144,7 @@ void testResponsivePlayerBar() {
 } // namespace
 
 int main() {
+    testDockedQueuePanel();
     testPageHostGeometryAndHistory();
     testPageHostClippingAndDeferredRestore();
     testResponsivePlayerBar();

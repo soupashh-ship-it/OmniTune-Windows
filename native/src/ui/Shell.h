@@ -996,6 +996,9 @@ struct ShellState {
     bool requestBatchSnooze = false;
     bool requestBatchUnsnooze = false;
     bool queueDrawerOpen = false;
+    int queueDragSource = -1;
+    float queueDragStartY = 0, queueDragY = 0;
+    bool queueDragging = false;
     bool queueShuffle = false;
     std::string queueRepeat = "Off";
     std::vector<std::string> queueNames;

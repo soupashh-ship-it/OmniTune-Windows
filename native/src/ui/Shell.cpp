@@ -6,6 +6,7 @@
 #include "ui/PageHost.h"
 #include "ui/PlayerBarLayout.h"
 #include "ui/SidebarLayout.h"
+#include "ui/QueuePanelLayout.h"
 
 #include "app/CollapsingHeader.h"
 #include "app/CoverBackdrop.h"
@@ -4170,49 +4171,28 @@ const ShellState::BlendRecordUiState* activeBlendRecord(const ShellState& state)
     return &state.blendRecords.front();
 }
 
-Rect queueDrawerPanelRect(const ShellState& state) {
-    const float w = static_cast<float>(state.windowWidth);
-    return {(std::max)(sidebarLayout(state).width + 16.0f, w - 404.0f), kTitleBarHeight + 12.0f,
-            w - 16.0f, playerBarTop(state) - 12.0f};
+QueuePanelLayout queuePanelLayout(const ShellState& s) {
+    return {static_cast<float>(s.windowWidth), static_cast<float>(s.windowHeight)};
 }
-
-Rect queueDrawerCloseRect(const Rect& panel) {
-    return {panel.right - 78.0f, panel.top + 14.0f, panel.right - 16.0f, panel.top + 42.0f};
+int queueCurrentIndex(const ShellState& s) {
+    for (int i = 0; i < static_cast<int>(s.queueRows.size()); ++i)
+        if (s.queueRows[static_cast<std::size_t>(i)].current) return i;
+    return -1;
 }
-
-Rect queueDrawerAddButtonRect(const Rect& panel) {
-    return {panel.right - 88.0f, panel.top + 52.0f, panel.right - 16.0f, panel.top + 78.0f};
+int queueFirstUpcoming(const ShellState& s) { return queueCurrentIndex(s) + 1; }
+Rect queueDrawerPanelRect(const ShellState& s) { return queuePanelLayout(s).panel; }
+Rect queueDrawerCloseRect(const Rect& p) { return {p.right - 48, p.top + 12, p.right - 16, p.top + 44}; }
+Rect queueDrawerAddButtonRect(const Rect& p) { return {p.right - 60, p.top + 52, p.right - 16, p.top + 80}; }
+Rect queueDrawerTabRect(const Rect& p, std::size_t index) {
+    const float x = p.left + 16 + static_cast<float>(index) * 80;
+    return {x, p.top + 52, x + 76, p.top + 80};
 }
-
-Rect queueDrawerTabRect(const Rect& panel, std::size_t index) {
-    const float left = panel.left + 16.0f + static_cast<float>(index) * 86.0f;
-    return {left, panel.top + 52.0f, (std::min)(panel.right - 94.0f, left + 80.0f), panel.top + 78.0f};
-}
-
-Rect queueDrawerSmartOrderRect(const Rect& panel) {
-    return {panel.left + 16.0f, panel.top + 86.0f, panel.left + 140.0f, panel.top + 114.0f};
-}
-
-Rect queueDrawerClearRect(const Rect& panel) {
-    return {panel.left + 148.0f, panel.top + 86.0f, panel.left + 236.0f, panel.top + 114.0f};
-}
-
-Rect queueDrawerRowRect(const Rect& panel, int rowIndex, float scrollOffset = 0.0f) {
-    const float top = panel.top + 124.0f + static_cast<float>(rowIndex) * 62.0f - scrollOffset;
-    return {panel.left + 16.0f, top, panel.right - 20.0f, top + 54.0f};
-}
-
-Rect queueDrawerRowUpRect(const Rect& row) {
-    return {row.right - 102.0f, row.top + 12.0f, row.right - 72.0f, row.bottom - 12.0f};
-}
-
-Rect queueDrawerRowDownRect(const Rect& row) {
-    return {row.right - 68.0f, row.top + 12.0f, row.right - 38.0f, row.bottom - 12.0f};
-}
-
-Rect queueDrawerRowRemoveRect(const Rect& row) {
-    return {row.right - 34.0f, row.top + 12.0f, row.right - 8.0f, row.bottom - 12.0f};
-}
+Rect queueDrawerSmartOrderRect(const Rect& p) { return {p.left + 16, p.top + 86, p.left + 122, p.top + 114}; }
+Rect queueDrawerClearRect(const Rect& p) { return {p.left + 128, p.top + 86, p.left + 190, p.top + 114}; }
+Rect queueDrawerNowRect(const Rect& p) { return {p.left + 12, p.top + 132, p.right - 12, p.top + 188}; }
+Rect queueDrawerRowUpRect(const Rect& r) { return {r.right - 88, r.top + 12, r.right - 62, r.bottom - 12}; }
+Rect queueDrawerRowDownRect(const Rect& r) { return {r.right - 60, r.top + 12, r.right - 34, r.bottom - 12}; }
+Rect queueDrawerRowRemoveRect(const Rect& r) { return {r.right - 32, r.top + 12, r.right - 6, r.bottom - 12}; }
 
 void paintLikeButton(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, bool inPlayerBar) {
     const float cx = (bounds.left + bounds.right) * 0.5f;
@@ -4229,7 +4209,10 @@ void paintLikeButton(ot::gfx::Renderer& r, const ShellState& s, const Rect& boun
 
 PageHostLayout pageHostLayout(const ShellState& state) {
     const SidebarLayout layout = sidebarLayout(state);
-    return {static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight), layout.width, layout.compact};
+    const float width = static_cast<float>(state.windowWidth);
+    const bool dock = state.route != Route::NowPlaying && QueuePanelLayout::docked(width, layout.width, state.queueDrawerOpen);
+    return {width, static_cast<float>(state.windowHeight), layout.width, layout.compact,
+            dock ? QueuePanelLayout::width : 0.0f};
 }
 
 Rect shellPageHostRect(const ShellState& state) { return pageHostLayout(state).host; }
@@ -4613,11 +4596,10 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             metrics.contentHeight = settingsContentHeight(state);
             break;
         case ScrollSurface::Queue: {
-            const Rect panel = queueDrawerPanelRect(state);
-            metrics.viewport = {panel.left + 16.0f, panel.top + 124.0f, panel.right - 8.0f, panel.bottom - 12.0f};
-            metrics.rowHeight = 54.0f;
-            metrics.rowGap = 8.0f;
-            metrics.itemCount = static_cast<int>(state.queueRows.size());
+            metrics.viewport = queuePanelLayout(state).viewport;
+            metrics.rowHeight = QueuePanelLayout::rowHeight;
+            metrics.rowGap = 0;
+            metrics.itemCount = static_cast<int>(state.queueRows.size()) - queueFirstUpcoming(state);
             break;
         }
         case ScrollSurface::Podcasts:
@@ -8476,87 +8458,87 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
 
 void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     const Rect panel = queueDrawerPanelRect(s);
-    paintElevatedPanel(r, s, panel, 14.0f);
-
-    r.drawText(L"Queues", {panel.left + 16.0f, panel.top + 14.0f, panel.right - 90.0f, panel.top + 42.0f},
-               18.0f, s.theme.fgPrimary, TextAlign::Left, true);
-    const Rect closeBtn = queueDrawerCloseRect(panel);
-    paintControlSurface(r, s, closeBtn, 7.0f, false, false, false);
-    paintButtonLabel(r, L"Close", closeBtn, 10.5f, s.theme.fgSecondary, true);
-
-    const std::size_t tabCount = (std::min<std::size_t>)(3, s.queueNames.size());
-    for (std::size_t q = 0; q < tabCount; ++q) {
-        const Rect tab = queueDrawerTabRect(panel, q);
-        const bool active = static_cast<int>(q) == s.activeQueueIndex;
-        paintControlSurface(r, s, tab, 7.0f, active, false, false);
-        const std::string& raw = s.queueNames[q];
-        const std::wstring wide(raw.begin(), raw.end());
-        paintButtonLabel(r, wide, tab, 10.5f, active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
+    r.fillRect(panel, s.theme.bgRaised);
+    r.fillRect({panel.left, panel.top, panel.left + 1, panel.bottom}, s.theme.hairlineSubtle);
+    r.drawText(L"Queue", {panel.left + 16, panel.top + 12, panel.right - 64, panel.top + 44},
+               18, s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect close = queueDrawerCloseRect(panel);
+    paintControlSurface(r, s, close, 7, false, false, false);
+    paintButtonLabel(r, L"\u00D7", close, 16, s.theme.fgSecondary, true);
+    const auto tabs = (std::min<std::size_t>)(3, s.queueNames.size());
+    for (std::size_t i = 0; i < tabs; ++i) {
+        const Rect tab = queueDrawerTabRect(panel, i);
+        const bool active = static_cast<int>(i) == s.activeQueueIndex;
+        paintControlSurface(r, s, tab, 7, active, false, false);
+        const auto& name = s.queueNames[i];
+        paintButtonLabel(r, std::wstring(name.begin(), name.end()), tab, 10.5f,
+                         active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
     }
-    const Rect addQ = queueDrawerAddButtonRect(panel);
-    paintControlSurface(r, s, addQ, 7.0f, false, false, false);
-    paintButtonLabel(r, L"+ Queue", addQ, 10.5f, s.theme.accent, true);
-
-    const Rect smartBtn = queueDrawerSmartOrderRect(panel);
-    paintControlSurface(r, s, smartBtn, 7.0f, false, false, false);
-    paintButtonLabel(r, L"Smart Order", smartBtn, 10.5f, s.theme.fgPrimary, true);
-    const float arcLeft = panel.left + 248.0f;
-    const float arcRight = panel.right - 18.0f;
-    if (arcRight > arcLeft + 24.0f) {
-        r.drawText(L"ENERGY ARC", {arcLeft, panel.top + 84.0f, arcRight, panel.top + 99.0f},
-                   8.5f, s.theme.fgTertiary, TextAlign::Center, true, false, TextFont::Monospace);
-        constexpr int kArcDots = 7;
-        for (int i = 0; i < kArcDots; ++i) {
-            const float t = static_cast<float>(i) / static_cast<float>(kArcDots - 1);
-            constexpr float kHalfPi = 1.57079632679f;
-            const float energy = t <= 0.62f
-                ? 0.15f + 0.85f * std::sin((t / 0.62f) * kHalfPi)
-                : 1.0f - 0.50f * std::sin(((t - 0.62f) / 0.38f) * kHalfPi);
-            const float x = arcLeft + (arcRight - arcLeft) * t;
-            const float y = panel.top + 111.0f - energy * 11.0f;
-            r.fillCircle(x, y, 2.3f, s.theme.accent.withAlpha(0.55f + energy * 0.45f));
+    const Rect add = queueDrawerAddButtonRect(panel), smart = queueDrawerSmartOrderRect(panel),
+               clear = queueDrawerClearRect(panel);
+    paintControlSurface(r, s, add, 7, false, false, false);
+    paintButtonLabel(r, L"+", add, 13, s.theme.accent, true);
+    paintControlSurface(r, s, smart, 7, false, false, false);
+    paintButtonLabel(r, L"Smart Order", smart, 10.5f, s.theme.fgPrimary, true);
+    paintControlSurface(r, s, clear, 7, false, false, false);
+    paintButtonLabel(r, L"Clear", clear, 10.5f, s.theme.fgSecondary, false);
+    // Preserve the OT Energy Arc in the queue header.
+    const float arcLeft = panel.right - 116, arcRight = panel.right - 18;
+    r.drawText(L"ENERGY ARC", {arcLeft, panel.top + 82, arcRight, panel.top + 98},
+               8.5f, s.theme.fgTertiary, TextAlign::Center, true, false, TextFont::Monospace);
+    for (int i = 0; i < 7; ++i) {
+        const float t = static_cast<float>(i) / 6;
+        constexpr float halfPi = 1.57079632679f;
+        const float energy = t <= 0.62f ? 0.15f + 0.85f * std::sin(t / 0.62f * halfPi)
+                                       : 1 - 0.5f * std::sin((t - 0.62f) / 0.38f * halfPi);
+        r.fillCircle(arcLeft + (arcRight - arcLeft) * t, panel.top + 111 - energy * 11,
+                     2.3f, s.theme.accent.withAlpha(0.55f + energy * 0.45f));
+    }
+    const int current = queueCurrentIndex(s);
+    if (current >= 0) {
+        const auto& item = s.queueRows[static_cast<std::size_t>(current)];
+        const Rect now = queueDrawerNowRect(panel);
+        r.drawText(L"NOW PLAYING", {panel.left + 16, panel.top + 116, panel.right - 16, panel.top + 132},
+                   9, s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
+        r.fillRect(now, s.theme.bgElevated, 8);
+        paintCoverArt(r, s, {now.left + 8, now.top + 6, now.left + 52, now.top + 50}, item.coverSource, 6);
+        r.drawText(item.title, {now.left + 60, now.top + 4, now.right - 8, now.top + 26}, 12, s.theme.accent, TextAlign::Left, true);
+        r.drawText(item.artist, {now.left + 60, now.top + 27, now.right - 8, now.bottom - 6}, 10, s.theme.fgSecondary);
+        if (s.playbackDurationMs > 0 && !s.playbackIsRadio) {
+            const float f = std::clamp(static_cast<float>(s.playbackPositionMs) / static_cast<float>(s.playbackDurationMs), 0.0f, 1.0f);
+            r.fillRect({now.left + 8, now.bottom - 4, now.right - 8, now.bottom - 2}, s.theme.hairlineSubtle);
+            r.fillRect({now.left + 8, now.bottom - 4, now.left + 8 + (now.width() - 16) * f, now.bottom - 2}, s.theme.accent);
         }
     }
-
-    const Rect clearBtn = queueDrawerClearRect(panel);
-    paintControlSurface(r, s, clearBtn, 7.0f, false, false, false);
-    paintButtonLabel(r, L"Clear", clearBtn, 10.5f, s.theme.fgSecondary, false);
-
-    if (s.queueRows.empty()) {
-        r.drawText(L"Queue is empty. Add songs from Search, Liked Songs, or Downloads.",
-                   {panel.left + 16.0f, panel.top + 136.0f, panel.right - 16.0f, panel.top + 188.0f},
-                   12.0f, s.theme.fgTertiary, TextAlign::Left, false, true);
+    const int first = current + 1;
+    if (static_cast<int>(s.queueRows.size()) <= first) {
+        r.drawText(s.queueRows.empty() ? L"Queue is empty. Add songs from Search, Liked Songs, or Downloads."
+                                      : L"No more songs in the queue.",
+                   {panel.left + 16, panel.top + 196, panel.right - 16, panel.top + 252},
+                   12, s.theme.fgTertiary, TextAlign::Left, false, true);
         return;
     }
-
     const VisibleRows range = visibleRows(s, ScrollSurface::Queue);
     const float offset = s.scrolls[scrollIndex(ScrollSurface::Queue)].offset;
-    const ScrollMetrics metrics = scrollMetrics(s, ScrollSurface::Queue);
-    r.pushClip(metrics.viewport);
-    for (int i = range.first; i < range.first + range.count; ++i) {
-        const auto& rowItem = s.queueRows[static_cast<std::size_t>(i)];
-        const Rect row = queueDrawerRowRect(panel, i, offset);
-        paintRowSurface(r, s, row, 8.0f, rowItem.current, true);
-        paintCoverArt(r, s, {row.left + 8.0f, row.top + 8.0f, row.left + 44.0f, row.top + 44.0f},
-                      rowItem.coverSource, 6.0f);
-
-        const float controlsLeft = row.right - 108.0f;
-        r.drawText(rowItem.title, {row.left + 52.0f, row.top + 7.0f, controlsLeft - 4.0f, row.top + 27.0f},
-                   12.0f, s.theme.fgPrimary, TextAlign::Left, rowItem.current);
-        std::wstring meta = rowItem.artist;
-        meta += rowItem.isLocal() ? L"  [LOCAL]" : L"  [STREAM]";
-        r.drawText(meta, {row.left + 52.0f, row.top + 28.0f, controlsLeft - 4.0f, row.bottom - 6.0f},
-                   10.0f, rowItem.isLocal() ? s.theme.fgTertiary : s.theme.accent);
-
-        const Rect up = queueDrawerRowUpRect(row);
-        const Rect down = queueDrawerRowDownRect(row);
-        const Rect rem = queueDrawerRowRemoveRect(row);
-        r.fillRect(up, s.theme.bgElevated, 5.0f);
-        r.drawText(L"\u2191", up, 11.0f, s.theme.fgSecondary, TextAlign::Center, true);
-        r.fillRect(down, s.theme.bgElevated, 5.0f);
-        r.drawText(L"\u2193", down, 11.0f, s.theme.fgSecondary, TextAlign::Center, true);
-        r.fillRect(rem, s.theme.bgElevated, 5.0f);
-        r.drawText(L"\u00D7", rem, 11.0f, s.theme.fgTertiary, TextAlign::Center, true);
+    const auto layout = queuePanelLayout(s);
+    r.pushClip(layout.viewport);
+    for (int k = range.first; k < range.first + range.count; ++k) {
+        const auto& item = s.queueRows[static_cast<std::size_t>(first + k)];
+        const Rect row = layout.row(k, offset);
+        paintRowSurface(r, s, row, 7, false, true);
+        paintCoverArt(r, s, {row.left + 4, row.top + 8, row.left + 40, row.top + 44}, item.coverSource, 6);
+        r.drawText(item.title, {row.left + 48, row.top + 6, row.right - 92, row.top + 26}, 12, s.theme.fgPrimary, TextAlign::Left);
+        r.drawText(item.artist, {row.left + 48, row.top + 27, row.right - 92, row.bottom - 5}, 10, s.theme.fgTertiary);
+        for (const auto& [rect, label] : std::array<std::pair<Rect, const wchar_t*>, 3>{{
+                 {queueDrawerRowUpRect(row), L"\u2191"}, {queueDrawerRowDownRect(row), L"\u2193"},
+                 {queueDrawerRowRemoveRect(row), L"\u00D7"}}}) {
+            r.fillRect(rect, s.theme.bgElevated, 5);
+            r.drawText(label, rect, 11, s.theme.fgSecondary, TextAlign::Center, true);
+        }
+    }
+    if (s.queueDragging && layout.viewport.height() > 2) {
+        const float y = std::clamp(s.queueDragY, layout.viewport.top, layout.viewport.bottom - 2);
+        r.fillRect({layout.viewport.left + 2, y, layout.viewport.right - 2, y + 2}, s.theme.accent);
     }
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::Queue);
@@ -10129,11 +10111,16 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
 void collectQueueDrawerControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
     if (!state.queueDrawerOpen) return;
     const Rect panel = queueDrawerPanelRect(state);
+    const Rect header{panel.left, panel.top, panel.right, queuePanelLayout(state).viewport.top};
+    auto blocker = makeButtonSlot(header, [](const ShellInput&, const Rect&) {}, FocusShape::None, false, false);
+    out.push_back(std::move(blocker));
     out.push_back(makeButtonSlot(queueDrawerCloseRect(panel), [&state](const ShellInput&, const Rect&) {
         state.queueDrawerOpen = false;
+        state.queueDragging = false;
+        state.queueDragSource = -1;
     }));
-    const std::size_t tabCount = (std::min<std::size_t>)(3, state.queueNames.size());
-    for (std::size_t q = 0; q < tabCount; ++q) {
+    const auto tabs = (std::min<std::size_t>)(3, state.queueNames.size());
+    for (std::size_t q = 0; q < tabs; ++q) {
         out.push_back(makeButtonSlot(queueDrawerTabRect(panel, q), [&state, q](const ShellInput&, const Rect&) {
             state.requestSwitchQueueIndex = static_cast<int>(q);
             state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)] = {};
@@ -10143,43 +10130,77 @@ void collectQueueDrawerControls(ShellState& state, std::vector<ControlSlotDesc>&
         state.requestCreateQueue = true;
     }));
     out.push_back(makeButtonSlot(queueDrawerSmartOrderRect(panel), [&state](const ShellInput&, const Rect&) {
-        state.requestSmartOrderQueue = true;
+        if (queueFirstUpcoming(state) < static_cast<int>(state.queueRows.size())) state.requestSmartOrderQueue = true;
     }));
     out.push_back(makeButtonSlot(queueDrawerClearRect(panel), [&state](const ShellInput&, const Rect&) {
-        state.requestClearQueue = true;
+        if (queueFirstUpcoming(state) < static_cast<int>(state.queueRows.size())) state.requestClearQueue = true;
     }));
+    const int first = queueFirstUpcoming(state);
+    const auto layout = queuePanelLayout(state);
     const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)].offset;
-    for (int i = 0; i < static_cast<int>(state.queueRows.size()); ++i) {
-        const Rect row = queueDrawerRowRect(panel, i, offset);
-        ControlSlotDesc rowSlot = makeButtonSlot(row, [&state, i](const ShellInput&, const Rect&) {
+    for (int i = first; i < static_cast<int>(state.queueRows.size()); ++i) {
+        const Rect row = layout.row(i - first, offset);
+        auto slot = makeButtonSlot(row, [&state, i](const ShellInput&, const Rect&) {
             state.requestPlayQueueIndex = i;
         }, FocusShape::Rect, true, false);
-        rowSlot.inQueueScroll = true;
-        out.push_back(std::move(rowSlot));
-
-        ControlSlotDesc upSlot = makeButtonSlot(queueDrawerRowUpRect(row), [&state, i](const ShellInput&, const Rect&) {
-            if (i > 0) {
-                state.requestMoveQueueFrom = i;
-                state.requestMoveQueueTo = i - 1;
+        slot.inQueueScroll = true;
+        slot.focusKey = "queue.row." + std::to_string(i);
+        slot.draggable = true;
+        slot.onDragStart = [&state, i](const ShellInput& in, const Rect&) {
+            state.queueDragSource = i;
+            state.queueDragStartY = state.queueDragY = in.y;
+            state.queueDragging = false;
+        };
+        slot.onDragMove = [&state](const ShellInput& in, const Rect&) {
+            if (state.queueDragSource < 0) return;
+            state.queueDragY = in.y;
+            if (std::abs(in.y - state.queueDragStartY) >= 6) state.queueDragging = true;
+        };
+        slot.onDragEnd = [&state](const ShellInput& in, const Rect&) {
+            const int source = state.queueDragSource;
+            if (source >= 0 && state.queueDragging) {
+                const auto layout = queuePanelLayout(state);
+                const int first = queueFirstUpcoming(state);
+                if (layout.viewport.contains(in.x, in.y)) {
+                    const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)].offset;
+                    const int target = first + static_cast<int>(std::floor((in.y - layout.viewport.top + offset) / QueuePanelLayout::rowHeight));
+                    const int to = std::clamp(target, first, static_cast<int>(state.queueRows.size()) - 1);
+                    if (source != to) { state.requestMoveQueueFrom = source; state.requestMoveQueueTo = to; }
+                }
+            } else if (source >= 0 && queuePanelLayout(state).viewport.contains(in.x, in.y) &&
+                       std::abs(in.y - state.queueDragStartY) < 6) {
+                state.requestPlayQueueIndex = source;
             }
-        }, FocusShape::Rect, false, false);
-        upSlot.inQueueScroll = true;
-        out.push_back(std::move(upSlot));
-
-        ControlSlotDesc dnSlot = makeButtonSlot(queueDrawerRowDownRect(row), [&state, i](const ShellInput&, const Rect&) {
-            if (i + 1 < static_cast<int>(state.queueRows.size())) {
-                state.requestMoveQueueFrom = i;
-                state.requestMoveQueueTo = i + 1;
+            state.queueDragSource = -1;
+            state.queueDragging = false;
+        };
+        slot.onCancel = [&state] { state.queueDragSource = -1; state.queueDragging = false; };
+        slot.onKey = [&state, i, first](const KeyEvent& e, Window&, Widget*) {
+            if (e.ctrl) return false;
+            if (e.vk == VK_DELETE && !e.alt) { if (!e.repeat) state.requestRemoveQueueIndex = i; return true; }
+            if (e.alt && (e.vk == VK_UP || e.vk == VK_DOWN)) {
+                const int to = i + (e.vk == VK_UP ? -1 : 1);
+                if (to >= first && to < static_cast<int>(state.queueRows.size())) {
+                    state.requestMoveQueueFrom = i;
+                    state.requestMoveQueueTo = to;
+                }
+                return true;
             }
-        }, FocusShape::Rect, false, false);
-        dnSlot.inQueueScroll = true;
-        out.push_back(std::move(dnSlot));
-
-        ControlSlotDesc rmSlot = makeButtonSlot(queueDrawerRowRemoveRect(row), [&state, i](const ShellInput&, const Rect&) {
-            state.requestRemoveQueueIndex = i;
-        }, FocusShape::Rect, false, false);
-        rmSlot.inQueueScroll = true;
-        out.push_back(std::move(rmSlot));
+            return false;
+        };
+        out.push_back(std::move(slot));
+        auto addAction = [&](Rect rect, auto action) {
+            auto d = makeButtonSlot(rect, action, FocusShape::Rect, false, false);
+            d.inQueueScroll = true;
+            out.push_back(std::move(d));
+        };
+        if (i > first) addAction(queueDrawerRowUpRect(row), [&state, i](const ShellInput&, const Rect&) {
+            state.requestMoveQueueFrom = i; state.requestMoveQueueTo = i - 1;
+        });
+        if (i + 1 < static_cast<int>(state.queueRows.size())) addAction(queueDrawerRowDownRect(row), [&state, i](const ShellInput&, const Rect&) {
+            state.requestMoveQueueFrom = i; state.requestMoveQueueTo = i + 1;
+        });
+        addAction(queueDrawerRowRemoveRect(row), [&state, i](const ShellInput&, const Rect&) { state.requestRemoveQueueIndex = i; });
     }
 }
 
