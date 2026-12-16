@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <typeinfo>
 #include <vector>
@@ -31,6 +32,19 @@ public:
     virtual bool coversWindow() const { return false; }
     virtual bool paintable() const { return true; }
     virtual Widget* initialFocus(Widget* first) { return first; }
+};
+
+struct FocusRingCommand {
+    FocusShape shape = FocusShape::None;
+    gfx::Rect widgetRect{};
+    gfx::Rect strokeRect{};
+    gfx::Rect clipRect{};
+    gfx::Point center{};
+    gfx::Color color{};
+    float strokeWidth = 2.0f;
+    float gap = 2.0f;
+    float cornerRadius = 0.0f;
+    float circleRadius = 0.0f;
 };
 
 class Window {
@@ -78,12 +92,15 @@ public:
     void setActive(bool active) { _active = active; }
     HWND hwnd() const { return _hwnd; }
     void setHwnd(HWND hwnd) { _hwnd = hwnd; }
+    std::weak_ptr<void> lifetimeToken() const { return _lifetimeToken; }
     void setDpiScale(float scale) { _dpiScale = scale > 0 ? scale : 1.f; }
     void placeImeWindows();
 
     // --- test input dispatch ----------------------------------------------------------------------
     bool keyDown(UINT vk, bool ctrl = false, bool shift = false, bool alt = false, bool repeat = false);
     bool charInput(wchar_t ch);
+    bool dispatchNativeKeyboardMessage(UINT message, WPARAM wParam, LPARAM lParam, bool ctrl, bool shift, bool alt,
+                                       const std::function<bool(const KeyEvent&)>& preDispatch = {});
     void simulatePointer(gfx::Point pos);
     void simulateHover(gfx::Point pos);
     bool mouseDown(gfx::Point pos, MouseButton button = MouseButton::Left, int clicks = 1);
@@ -99,9 +116,8 @@ public:
     std::function<bool(const KeyEvent&)> onKey;
     std::function<void()> onInvalidate;
     std::function<void(double ms)> onInvalidateAfter;
-    bool focusRingShown() const {
-        return _focus && _focusVisible && inScope(_focus) && _focus->focusShape() != FocusShape::None;
-    }
+    bool focusRingShown() const { return focusRingCommand().has_value(); }
+    std::optional<FocusRingCommand> focusRingCommand() const;
     bool tooltipVisible() const { return _tip.shown && _tip.alpha > 0.001f; }
     const std::wstring& tooltipText() const { return _tip.text; }
     const gfx::Rect& tooltipBox() const { return _tip.box; }
@@ -163,6 +179,7 @@ private:
     };
 
     std::unique_ptr<Widget> _root;
+    std::shared_ptr<void> _lifetimeToken = std::make_shared<int>(0);
     std::vector<OverlayEntry> _overlays;
     std::vector<std::unique_ptr<Widget>> _exiting;
     std::vector<std::unique_ptr<Widget>> _graveyard;

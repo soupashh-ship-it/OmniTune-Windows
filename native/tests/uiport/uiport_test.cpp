@@ -12,6 +12,7 @@
 #include "ui/Widget.h"
 #include "ui/Acrylic.h"
 #include "ui/Window.h"
+#include "ui/TextBox.h"
 
 #include <cmath>
 #include <cstdio>
@@ -302,6 +303,33 @@ public:
     int activations = 0;
 };
 
+class ShapeFocusable final : public Focusable {
+public:
+    explicit ShapeFocusable(FocusShape shape) : shape_(shape) {}
+    FocusShape focusShape() const override { return shape_; }
+
+private:
+    FocusShape shape_;
+};
+
+class KeyboardProbe final : public Focusable {
+public:
+    bool onKeyDown(const KeyEvent& event) override {
+        ++keyDowns;
+        lastEvent = event;
+        return true;
+    }
+    int keyDowns = 0;
+    KeyEvent lastEvent{};
+};
+
+class FocusRingModal final : public Widget, public OverlayLayer {
+public:
+    FocusRingModal() { target = add<ShapeFocusable>(FocusShape::Pill); }
+    void layout() override { target->setRect({20, 20, 80, 50}); }
+    ShapeFocusable* target = nullptr;
+};
+
 class PressProbe : public Widget {
 public:
     bool onMouseDown(const MouseEvent& e) override {
@@ -316,9 +344,11 @@ public:
         ++ups;
         activated = e.button == MouseButton::Left && rect().contains(e.pos);
     }
+    void onPointerCancel() override { ++cancels; }
     int downs = 0;
     int moves = 0;
     int ups = 0;
+    int cancels = 0;
     bool activated = false;
 };
 
@@ -423,6 +453,93 @@ void testFocusTraversalAndModality() {
     CHECK(win.focusedWidget() == a);
 }
 
+void testFocusRingGeometryAndClipping() {
+    std::printf("\n== focus ring geometry and clipping\n");
+    Window win;
+    win.setClientRect({0, 0, 200, 140});
+    auto root = std::make_unique<Widget>();
+    auto* clipped = root->add<Widget>();
+    clipped->clipsChildren = true;
+    clipped->setRect({20, 20, 150, 100});
+    auto* rect = clipped->add<ShapeFocusable>(FocusShape::Rect);
+    auto* pill = clipped->add<ShapeFocusable>(FocusShape::Pill);
+    auto* circle = clipped->add<ShapeFocusable>(FocusShape::Circle);
+    rect->setRect({0, 10, 50, 40});
+    pill->setRect({60, 10, 110, 40});
+    circle->setRect({115, 10, 145, 40});
+    win.setRoot(std::move(root));
+
+    win.focusByKeyboard(rect);
+    auto command = win.focusRingCommand();
+    CHECK(command.has_value());
+    CHECK(command->shape == FocusShape::Rect);
+    CHECK(approx(command->strokeWidth, 2.0f) && approx(command->gap, 2.0f));
+    CHECK(same(command->widgetRect, {20, 30, 70, 60}));
+    CHECK(same(command->strokeRect, {17, 27, 73, 63}));
+    CHECK(approx(command->clipRect.left, 20.0f));   // stroke is clipped at the scrolling ancestor edge
+    CHECK(sameColor(command->color, accent().base));
+
+    win.focusByKeyboard(pill);
+    command = win.focusRingCommand();
+    CHECK(command && command->shape == FocusShape::Pill);
+    CHECK(command && same(command->strokeRect, {77, 27, 133, 63}));
+
+    win.focusByKeyboard(circle);
+    command = win.focusRingCommand();
+    CHECK(command && command->shape == FocusShape::Circle);
+    CHECK(command && approx(command->circleRadius, 18.0f));
+    CHECK(command && approx(command->clipRect.right, 150.0f));
+
+    win.mouseDown({140, 40});
+    win.mouseUp({140, 40});
+    CHECK(!win.focusRingCommand());   // mouse modality hides the keyboard ring
+
+    win.focusByKeyboard(rect);
+    auto modalOwned = std::make_unique<FocusRingModal>();
+    FocusRingModal* modal = modalOwned.get();
+    win.pushOverlay(std::move(modalOwned), true);
+    win.runLayout();
+    command = win.focusRingCommand();
+    CHECK(win.focusedWidget() == modal->target);
+    CHECK(command && command->shape == FocusShape::Pill);   // the paint pass emits this after overlay layers
+}
+
+void testNativeKeyboardMessageBridge() {
+    std::printf("\n== Win32 keyboard message bridge\n");
+    Window win;
+    win.setClientRect({0, 0, 240, 160});
+    auto root = std::make_unique<Widget>();
+    auto* probe = root->add<KeyboardProbe>();
+    auto* activation = root->add<Focusable>();
+    probe->setRect({10, 10, 100, 50});
+    activation->setRect({10, 60, 100, 100});
+    win.setRoot(std::move(root));
+
+    win.focusByKeyboard(probe);
+    CHECK(!win.dispatchNativeKeyboardMessage(WM_KEYUP, 'A', 0, false, false, false));
+    CHECK(!win.dispatchNativeKeyboardMessage(WM_SYSKEYUP, VK_MENU, 0, false, false, true));
+    CHECK(probe->keyDowns == 0);
+    CHECK(win.dispatchNativeKeyboardMessage(WM_SYSKEYDOWN, 'A', 0, true, false, false));
+    CHECK(probe->keyDowns == 1 && probe->lastEvent.alt && probe->lastEvent.ctrl);
+
+    win.focusByKeyboard(activation);
+    CHECK(win.dispatchNativeKeyboardMessage(WM_KEYDOWN, VK_SPACE, 0, false, false, false));
+    CHECK(activation->activations == 1);
+    const LPARAM repeatBit = static_cast<LPARAM>(uint64_t{1} << 30);
+    CHECK(win.dispatchNativeKeyboardMessage(WM_KEYDOWN, VK_SPACE, repeatBit, false, false, false));
+    CHECK(activation->activations == 1);   // repeated key-down is swallowed without a second activation
+
+    Window textWindow;
+    auto textRoot = std::make_unique<Widget>();
+    auto* textBox = textRoot->add<TextBox>(TextBox::Look::Field, L"Type a value");
+    textBox->setRect({10, 10, 220, 50});
+    textBox->setText(L"", false);
+    textWindow.setRoot(std::move(textRoot));
+    textWindow.focusByKeyboard(textBox);
+    CHECK(textWindow.dispatchNativeKeyboardMessage(WM_CHAR, static_cast<WPARAM>(L'ą'), 0, true, false, true));
+    CHECK(textBox->text() == L"ą");   // AltGr's Ctrl+Alt state does not block WM_CHAR text entry
+}
+
 void testPointerCaptureAndCancellation() {
     std::printf("\n== pointer capture and cancellation\n");
     Window win;
@@ -447,9 +564,10 @@ void testPointerCaptureAndCancellation() {
     CHECK(!win.hasPointerCapture() && press->activated);
 
     CHECK(win.mouseDown({40, 40}));
+    press->activated = false;
     win.cancelPointerCapture();
     CHECK(!win.hasPointerCapture() && !press->pressed());
-    CHECK(press->ups == 3 && !press->activated);
+    CHECK(press->ups == 2 && press->cancels == 1 && !press->activated);
 }
 
 void testTooltips() {
@@ -546,6 +664,8 @@ int main() {
     testControls();
     testWindowLayout();
     testFocusTraversalAndModality();
+    testFocusRingGeometryAndClipping();
+    testNativeKeyboardMessageBridge();
     testPointerCaptureAndCancellation();
     testTooltips();
     std::printf(g_failures ? "\n%d FAILED\n" : "\nall passed\n", g_failures);

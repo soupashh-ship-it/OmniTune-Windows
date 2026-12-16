@@ -6,6 +6,9 @@
 
 namespace ot::ui::detail {
 
-void syncShellModals(Window& window, ShellState& state);
+bool shellOverlayOpenImpl(const Window& window, ShellOverlayId overlay);
+void openShellOverlayImpl(Window& window, ShellState& state, ShellOverlayId overlay);
+void closeShellOverlayImpl(Window& window, ShellState& state, ShellOverlayId overlay);
+void syncShellOverlays(Window& window, ShellState& state);
 
 } // namespace ot::ui::detail

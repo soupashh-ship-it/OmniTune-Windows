@@ -78,6 +78,7 @@ void addDirtyArea(std::vector<gfx::Rect>& areas, const gfx::Rect& r) {
 }
 
 Window::~Window() {
+    _lifetimeToken.reset();
     if (_root) _root->window_ = nullptr;
     _root.reset();
     for (auto& o : _overlays) o.widget->window_ = nullptr;
@@ -87,7 +88,10 @@ Window::~Window() {
 }
 
 void Window::setRoot(std::unique_ptr<Widget> root) {
-    if (_root) _root->window_ = nullptr;
+    if (_root) {
+        forget(_root.get());
+        _root->window_ = nullptr;
+    }
     _root = std::move(root);
     if (_root) {
         _root->window_ = this;
@@ -481,7 +485,12 @@ void Window::mouseUp(Point pos, MouseButton button) {
 }
 
 void Window::cancelPointerCapture() {
-    if (_capture) mouseUp({-10000.0f, -10000.0f}, _captureButton);
+    Widget* captured = _capture;
+    if (!captured) return;
+    _capture = nullptr;
+    captured->pressed_ = false;
+    captured->onPointerCancel();
+    invalidateFrom(nullptr, nullptr);
 }
 
 void Window::mouseMove(Point pos) {
@@ -535,42 +544,61 @@ void Window::paintLayers(Canvas& c) {
 }
 
 void Window::paintFocusRing(Canvas& c) {
+    const auto command = focusRingCommand();
+    if (!command) return;
+    c.pushClip(command->clipRect);
+    switch (command->shape) {
+    case FocusShape::Circle: {
+        c.strokeCircle(command->center, command->circleRadius, command->color, command->strokeWidth);
+        break;
+    }
+    case FocusShape::Pill:
+        c.strokePill(command->strokeRect, command->color, command->strokeWidth);
+        break;
+    case FocusShape::Rect:
+        c.strokeRounded(command->strokeRect, command->cornerRadius, command->color, command->strokeWidth);
+        break;
+    case FocusShape::None: break;
+    }
+    c.popClip();
+}
+
+std::optional<FocusRingCommand> Window::focusRingCommand() const {
     Widget* f = _focus;
-    if (!f || !_focusVisible || !inScope(f)) return;
+    if (!f || !_focusVisible || !inScope(f)) return std::nullopt;
     const FocusShape shape = f->focusShape();
-    if (shape == FocusShape::None) return;
+    if (shape == FocusShape::None) return std::nullopt;
     for (const Widget* w = f; w; w = w->parent())
-        if (!w->visible() || !w->enabled()) return;
+        if (!w->visible() || !w->enabled()) return std::nullopt;
     const gfx::Rect fr = f->toWindow(f->focusRect());
-    if (fr.empty()) return;
+    if (fr.empty()) return std::nullopt;
     gfx::Rect clip = clientArea();
     for (const Widget* p = f->parent(); p; p = p->parent())
         if (p->clipsChildren) clip = clip.intersect(p->toWindow(p->rect()));
-    if (!fr.intersects(clip)) return;
-    constexpr float kOffset = 2, kWidth = 2, kExtent = kOffset + kWidth + 1;
-    const float l = fr.left >= clip.left ? fr.left - kExtent : clip.left;
-    const float t = fr.top >= clip.top ? fr.top - kExtent : clip.top;
-    const float r = fr.right <= clip.right ? fr.right + kExtent : clip.right;
-    const float b = fr.bottom <= clip.bottom ? fr.bottom + kExtent : clip.bottom;
-    const gfx::Rect allowed = gfx::Rect{l, t, r, b}.intersect(clientArea());
-    if (allowed.empty()) return;
-    const Color col = accent().base.mulAlpha(_ringAlpha.value());
-    const float mid = kOffset + kWidth * 0.5f;
-    c.pushClip(allowed);
-    switch (shape) {
-    case FocusShape::Circle: {
-        const float d = std::min(fr.width(), fr.height());
-        c.strokeCircle({fr.cx(), fr.cy()}, d * 0.5f + mid, col, kWidth);
-        break;
+    if (!fr.intersects(clip)) return std::nullopt;
+    constexpr float kOffset = 2, kWidth = 2;
+    constexpr float mid = kOffset + kWidth * 0.5f;
+    FocusRingCommand command;
+    command.shape = shape;
+    command.widgetRect = fr;
+    command.strokeRect = fr.inset(-mid);
+    command.center = {fr.cx(), fr.cy()};
+    command.color = accent().base.mulAlpha(_ringAlpha.value());
+    command.strokeWidth = kWidth;
+    command.gap = kOffset;
+    const float rr = radii().surface;
+    command.cornerRadius = rr > 2 ? rr + mid : rr;
+    command.circleRadius = std::min(fr.width(), fr.height()) * 0.5f + mid;
+    gfx::Rect strokeBounds = command.strokeRect.inset(-kWidth * 0.5f);
+    if (shape == FocusShape::Circle) {
+        strokeBounds = {command.center.x - command.circleRadius - kWidth * 0.5f,
+                        command.center.y - command.circleRadius - kWidth * 0.5f,
+                        command.center.x + command.circleRadius + kWidth * 0.5f,
+                        command.center.y + command.circleRadius + kWidth * 0.5f};
     }
-    case FocusShape::Pill: c.strokePill(fr.inset(-mid), col, kWidth); break;
-    default: {
-        const float rr = radii().surface;
-        c.strokeRounded(fr.inset(-mid), rr > 2 ? rr + mid : rr, col, kWidth);
-        break;
-    }
-    }
-    c.popClip();
+    command.clipRect = strokeBounds.intersect(clip);
+    if (command.clipRect.empty()) return std::nullopt;
+    return command;
 }
 
 void Window::paintTooltip(Canvas& c) {
@@ -760,6 +788,17 @@ bool Window::charInput(wchar_t ch) {
     }
     if (handled) invalidateFrom(nullptr, nullptr);
     return handled;
+}
+
+bool Window::dispatchNativeKeyboardMessage(UINT message, WPARAM wParam, LPARAM lParam, bool ctrl, bool shift,
+                                          bool alt, const std::function<bool(const KeyEvent&)>& preDispatch) {
+    if (message == WM_CHAR) return charInput(static_cast<wchar_t>(wParam));
+    if (message == WM_KEYUP || message == WM_SYSKEYUP || message == WM_DEADCHAR || message == WM_SYSCHAR) return false;
+    if (message != WM_KEYDOWN && message != WM_SYSKEYDOWN) return false;
+    const bool repeat = (static_cast<uint64_t>(lParam) & (uint64_t{1} << 30)) != 0;
+    const KeyEvent event{static_cast<UINT>(wParam), ctrl, shift, alt || message == WM_SYSKEYDOWN, repeat};
+    if (preDispatch && preDispatch(event)) return true;
+    return keyDown(event.vk, event.ctrl, event.shift, event.alt, event.repeat);
 }
 
 void Window::showTooltipFor(Widget* w) {

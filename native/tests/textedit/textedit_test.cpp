@@ -149,6 +149,18 @@ void testHistory() {
     CHECK(h.steps() == te::History::kMaxSteps);
 }
 
+void testBoundedClipboardBufferDecode() {
+    const wchar_t terminated[] = L"clipboard text";
+    CHECK(clipboard::detail::decodeBoundedText(terminated, sizeof(terminated)) == L"clipboard text");
+    CHECK(clipboard::detail::decodeBoundedText(terminated, sizeof(terminated), 4) == L"clip");
+
+    const wchar_t unterminated[] = {L'A', L'B', L'C'};
+    CHECK(clipboard::detail::decodeBoundedText(unterminated, sizeof(unterminated)).empty());
+    CHECK(clipboard::detail::decodeBoundedText(unterminated, sizeof(unterminated), 2) == L"AB");
+    CHECK(clipboard::detail::decodeBoundedText(unterminated, sizeof(wchar_t), 2).empty());
+    CHECK(clipboard::detail::decodeBoundedText(nullptr, sizeof(wchar_t)).empty());
+}
+
 void testImmediateConfig() {
     std::printf("\n== immediate field config\n");
     TextBox::Config era;
@@ -409,6 +421,7 @@ int main() {
     testBackspace(false);
     testWords();
     testHistory();
+    testBoundedClipboardBufferDecode();
     testImmediateConfig();
     testTextBox();
     std::printf("\n%s (%d failure%s)\n", g_failures ? "FAILED" : "PASSED", g_failures,

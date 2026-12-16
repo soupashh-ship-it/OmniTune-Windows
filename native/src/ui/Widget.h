@@ -112,6 +112,7 @@ public:
     virtual void onMouseLeave() {}
     virtual bool onMouseDown(const MouseEvent&) { return false; }
     virtual void onMouseUp(const MouseEvent&) {}
+    virtual void onPointerCancel() {}
     virtual void onMouseMove(const MouseEvent&) {}
     virtual bool onWheel(float deltaY, float deltaX, const MouseEvent&) { return false; }
     virtual bool onKeyDown(const KeyEvent&) { return false; }

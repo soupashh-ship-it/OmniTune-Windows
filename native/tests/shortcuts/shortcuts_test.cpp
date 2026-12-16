@@ -316,10 +316,28 @@ static void testCommandsAndHotkeys() {
     CHECK(commands::dispatchKey(space, commands::Scope::Main, false));
     CHECK(playCount == 1);   // swallowed, not re-run!
 
+    // Win32 native-message decoding preserves repeat semantics through the actual app dispatcher.
+    ot::ui::Window nativeBridge;
+    const auto dispatchNative = [&](UINT message, UINT vk, LPARAM lParam) {
+        return nativeBridge.dispatchNativeKeyboardMessage(message, vk, lParam, false, false, false,
+            [&](const ot::ui::KeyEvent& event) {
+                return commands::dispatchKey(event, commands::Scope::Main, nativeBridge);
+            });
+    };
+    const int playBeforeNative = playCount;
+    CHECK(dispatchNative(WM_KEYDOWN, VK_SPACE, 0));
+    CHECK(playCount == playBeforeNative + 1);
+    CHECK(dispatchNative(WM_KEYDOWN, VK_SPACE, static_cast<LPARAM>(uint64_t{1} << 30)));
+    CHECK(playCount == playBeforeNative + 1);   // non-kRepeat action is swallowed from WM_KEYDOWN repeats
+
     ot::ui::KeyEvent right{VK_RIGHT, false, false, false, true};
     CHECK(commands::dispatchKey(right, commands::Scope::Main, false));
     CHECK(commands::dispatchKey(right, commands::Scope::Main, false));
     CHECK(seekCount == 2);
+    const int seekBeforeNative = seekCount;
+    CHECK(dispatchNative(WM_KEYDOWN, VK_RIGHT, 0));
+    CHECK(dispatchNative(WM_KEYDOWN, VK_RIGHT, static_cast<LPARAM>(uint64_t{1} << 30)));
+    CHECK(seekCount == seekBeforeNative + 2);   // kRepeat action runs for both native messages
 
     // Scope::Mini gates out non-kMini actions (command-palette has kInText, not kMini).
     ot::ui::KeyEvent ctrlK{'K', true, false, false, false};
@@ -327,7 +345,7 @@ static void testCommandsAndHotkeys() {
     CHECK(paletteCount == 0);
     space.repeat = false;
     CHECK(commands::dispatchKey(space, commands::Scope::Mini, false));
-    CHECK(playCount == 2);
+    CHECK(playCount == playBeforeNative + 2);
 
     // fallback() in dispatchKey: Ctrl+NumAdd triggers zoom-in even inside text field (kInText).
     ot::ui::KeyEvent numAdd{VK_ADD, true, false, false, false};
@@ -349,7 +367,7 @@ static void testCommandsAndHotkeys() {
     CHECK(win.hasModal());
     CHECK(!commands::dispatchKey(space, commands::Scope::Main, win));
     CHECK(!commands::dispatchKey(ctrlK, commands::Scope::Main, win));
-    CHECK(playCount == 2 && paletteCount == 1);
+    CHECK(playCount == playBeforeNative + 2 && paletteCount == 1);
 
     // shortcutHint() reflects active overrides.
     CHECK(commands::shortcutHint("play-pause") == L"Boşluk");

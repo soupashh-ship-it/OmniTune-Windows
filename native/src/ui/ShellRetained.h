@@ -10,6 +10,7 @@ using TransitionSourceFn = const ShellState* (*)(void*);
 
 struct ShellRetainedSession {
     ot::ui::Window* window = nullptr;
+    std::weak_ptr<void> windowLifetime;
     std::unique_ptr<ot::ui::Window> ownedWindow;
     class ShellRoot* root = nullptr;
     bool mousePressActive = false;
@@ -25,7 +26,7 @@ void mountShellWindowImpl(Window& window, ShellState& state, TransitionSourceFn 
 void syncShellWindowImpl(Window& window, ShellState& state);
 Window* ensureShellWindowImpl(ShellState& state);
 bool dispatchShellInputImpl(ShellState& state, const ShellInput& input);
-void paintShellRootImpl(ot::gfx::Renderer& renderer, const ShellState& state, const ShellState* transitionFrom);
+void paintShellRootImpl(ot::gfx::Renderer& renderer, ShellState& state, const ShellState* transitionFrom);
 void syncScrollStateFromPhysics(ShellState& state, float dt);
 
 } // namespace ot::ui::detail

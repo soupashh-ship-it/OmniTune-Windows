@@ -30,6 +30,16 @@ namespace ot::ui {
 
 class Window;
 
+enum class ShellOverlayId {
+    CastPicker,
+    RemoteQr,
+    VideoPicker,
+    LyricsPicker,
+    RadioCountryMenu,
+    RadioCustomDialog,
+    LyricsFullscreen,
+};
+
 namespace detail {
 struct ShellRetainedSession;
 }
@@ -518,7 +528,6 @@ struct ShellState {
     RadioTab radioTab = RadioTab::Discover;
     bool radioLoading = false;
     bool radioHasMore = false;
-    bool radioCountryMenuOpen = false;
     bool radioSearchFocused = false;
     bool radioCustomNameFocused = false;
     bool radioCustomUrlFocused = false;
@@ -530,7 +539,6 @@ struct ShellState {
     int radioSearchOffset = 0;
     std::wstring radioCustomName;
     std::wstring radioCustomUrl;
-    bool radioCustomDialogOpen = false;
     std::vector<std::wstring> localFilesFolders;
     std::vector<std::wstring> localFilesMissingFolders;
     std::wstring localFilesFilter;
@@ -928,7 +936,6 @@ struct ShellState {
         std::wstring duration;
         bool officialHint = false;
     };
-    bool videoPickerOpen = false;
     bool videoPickerSearching = false;
     std::vector<OfficialVideoChoice> videoPickerChoices;
     std::string videoPickerCurrentId;
@@ -1008,9 +1015,7 @@ struct ShellState {
     bool lyricsNoneChosen = false;
     ot::lyrics::RomanizeScript lyricsDetectedScript = ot::lyrics::RomanizeScript::None;
     int lyricsOffsetMs = 0;
-    bool lyricsFullscreenOpen = false;
     int lyricsFullscreenScrollOffset = 0;
-    bool lyricsPickerOpen = false;
     bool lyricsPickerSearching = false;
     std::wstring lyricsPickerError;
     std::vector<ot::lyrics::LyricsHit> lyricsPickerChoices;
@@ -1042,7 +1047,6 @@ struct ShellState {
     std::wstring remotePairingSecret;
     std::wstring remoteError;
     ot::remote::QrMatrix remoteQrMatrix;
-    bool remoteQrModalOpen = false;
     std::vector<RemotePairedDeviceState> remotePairedDevices;
     bool requestRemoteRotateSecret = false;
     std::string requestRemoteRevokeDeviceId;
@@ -1057,7 +1061,6 @@ struct ShellState {
         bool active = false;
         friend bool operator==(const CastDeviceUiState&, const CastDeviceUiState&) = default;
     };
-    bool castPickerOpen = false;
     bool castDiscovering = false;
     bool castConnected = false;
     std::string castActiveDeviceId;
@@ -1232,6 +1235,10 @@ void mountShellWindow(Window& window, ShellState& state,
                       const ShellState* (*transitionSource)(void*) = nullptr, void* transitionUser = nullptr);
 void syncShellWindow(Window& window, ShellState& state);
 Window* shellUiWindow(ShellState& state);
+bool shellOverlayOpen(const ShellState& state, ShellOverlayId overlay);
+void openShellOverlay(ShellState& state, ShellOverlayId overlay);
+void closeShellOverlay(ShellState& state, ShellOverlayId overlay);
+void toggleShellOverlay(ShellState& state, ShellOverlayId overlay);
 bool handleInput(ShellState& state, const ShellInput& input);
 void setShellWindow(ot::gfx::Window* window);
 ot::gfx::Window* shellWindow();
@@ -1247,7 +1254,7 @@ void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t 
 bool scrollAnimationActive(const ShellState& state);
 bool advanceScrollAnimations(ShellState& state, float deltaSeconds);
 
-void paint(ot::gfx::Renderer& renderer, const ShellState& state, const ShellState* transitionFrom = nullptr);
+void paint(ot::gfx::Renderer& renderer, ShellState& state, const ShellState* transitionFrom = nullptr);
 void paintMiniPlayer(ot::gfx::Renderer& renderer, const ShellState& state);
 void paintVideoWindow(ot::gfx::Renderer& renderer, const ShellState& state);
 MiniPlayerSize miniPlayerSize(std::string_view mode);

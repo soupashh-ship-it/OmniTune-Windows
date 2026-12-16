@@ -67,6 +67,7 @@ struct ControlSlotDesc {
     bool isTextField = false;
     FieldId fieldId = FieldId::Count;
     std::wstring tooltip;
+    std::string focusKey;
     // Key / navigation tag for arrow-grid handlers
     std::string groupTag;            // "search-result", "eq-band", "library-grid", "local-group", "local-track", "radio-station", "download-action", "autoeq-result", "lyrics-line"
     std::size_t groupIndex = 0;

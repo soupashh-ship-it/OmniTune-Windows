@@ -371,7 +371,7 @@ bool TextBox::onKeyDown(const KeyEvent& e) {
             return true;
         case 'V':
             history_.close();   // a paste is a step of its own
-            clipboard::readText(w, [this](std::wstring text) { insert(text, Kind::Other, true); });
+            clipboard::readText(w, config_.maxLength, [this](std::wstring text) { insert(text, Kind::Other, true); });
             return true;
         case 'Z':
         case 'Y': {

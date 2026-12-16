@@ -4888,9 +4888,10 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
                s.theme.fgSecondary, TextAlign::Center, true);
 
     const Rect fsBtn = nowPlayingLyricsFullscreenRect(content);
-    paintControlSurface(r, s, fsBtn, 8.0f, s.lyricsFullscreenOpen, false, false);
+    const bool lyricsFullscreenOpen = shellOverlayOpen(s, ShellOverlayId::LyricsFullscreen);
+    paintControlSurface(r, s, fsBtn, 8.0f, lyricsFullscreenOpen, false, false);
     r.drawText(L"Lyrics", {fsBtn.left + 4.0f, fsBtn.top + 9.0f, fsBtn.right - 4.0f, fsBtn.bottom - 6.0f},
-               12.0f, s.lyricsFullscreenOpen ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
+               12.0f, lyricsFullscreenOpen ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Center, true);
 
     const Rect lPickBtn = nowPlayingLyricsPickerRect(content);
     paintControlSurface(r, s, lPickBtn, 8.0f, false, false, false);
@@ -8330,9 +8331,11 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
         paintIcon(r, icon, bounds, color, 1.45f, iconDip);
     };
     paintTool(playerBarSocialRect(s), ShellIcon::Social, s.route == Route::Social || s.jamActive);
-    paintTool(playerBarCastRect(s), ShellIcon::Cast, s.castConnected || s.castPickerOpen);
+    paintTool(playerBarCastRect(s), ShellIcon::Cast,
+              s.castConnected || shellOverlayOpen(s, ShellOverlayId::CastPicker));
     if (playerBarVideoVisible(s)) paintTool(playerBarVideoRect(s), ShellIcon::Video, s.videoModeActive);
-    paintTool(playerBarLyricsRect(s), ShellIcon::Lyrics, s.lyricsFullscreenOpen);
+    paintTool(playerBarLyricsRect(s), ShellIcon::Lyrics,
+              shellOverlayOpen(s, ShellOverlayId::LyricsFullscreen));
     const Rect queueBtn = playerBarQueueRect(s);
     paintTool(queueBtn, ShellIcon::Queue, s.queueDrawerOpen);
     if (!s.queueRows.empty()) {
@@ -9337,6 +9340,26 @@ Window* shellUiWindow(ShellState& state) {
     return detail::ensureShellWindowImpl(state);
 }
 
+bool shellOverlayOpen(const ShellState& state, ShellOverlayId overlay) {
+    if (!state.retained.ptr || !state.retained.ptr->window || state.retained.ptr->windowLifetime.expired()) return false;
+    return detail::shellOverlayOpenImpl(*state.retained.ptr->window, overlay);
+}
+
+void openShellOverlay(ShellState& state, ShellOverlayId overlay) {
+    Window* window = shellUiWindow(state);
+    if (window) detail::openShellOverlayImpl(*window, state, overlay);
+}
+
+void closeShellOverlay(ShellState& state, ShellOverlayId overlay) {
+    if (!state.retained.ptr || !state.retained.ptr->window || state.retained.ptr->windowLifetime.expired()) return;
+    detail::closeShellOverlayImpl(*state.retained.ptr->window, state, overlay);
+}
+
+void toggleShellOverlay(ShellState& state, ShellOverlayId overlay) {
+    if (shellOverlayOpen(state, overlay)) closeShellOverlay(state, overlay);
+    else openShellOverlay(state, overlay);
+}
+
 bool handleInput(ShellState& state, const ShellInput& input) {
     return detail::dispatchShellInputImpl(state, input);
 }
@@ -9830,7 +9853,7 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
         state.queueDrawerOpen = !state.queueDrawerOpen;
     }));
     out.push_back(makeButtonSlot(playerBarCastRect(state), [&state](const ShellInput&, const Rect&) {
-        state.castPickerOpen = true;
+        openShellOverlay(state, ShellOverlayId::CastPicker);
         state.requestCastDiscover = true;
     }));
     out.push_back(makeButtonSlot(playerBarSocialRect(state), [&state](const ShellInput&, const Rect&) {
@@ -9842,7 +9865,7 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
         }));
     }
     out.push_back(makeButtonSlot(playerBarLyricsRect(state), [&state](const ShellInput&, const Rect&) {
-        state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
+        toggleShellOverlay(state, ShellOverlayId::LyricsFullscreen);
         state.lyricsFullscreenScrollOffset = 0;
         state.requestToggleLyricsFullscreen = true;
     }));
@@ -9986,7 +10009,7 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
         case Route::Search: {
             out.push_back(makeFieldSlot(FieldId::SearchQuery, searchBoxRect(content)));
             for (std::size_t p = 0; p < kSearchFilterModes.size(); ++p) {
-                out.push_back(makeButtonSlot(searchFilterPillRect(content, p), [&state, p](const ShellInput&, const Rect&) {
+                auto filter = makeButtonSlot(searchFilterPillRect(content, p), [&state, p](const ShellInput&, const Rect&) {
                     if (state.searchFilter != kSearchFilterModes[p].first) {
                         state.searchFilter = kSearchFilterModes[p].first;
                         state.searchResults.clear();
@@ -9998,7 +10021,9 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                         state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)] = {};
                         if (!state.query.empty()) state.requestSearchRefresh = true;
                     }
-                }, FocusShape::Pill));
+                }, FocusShape::Pill);
+                filter.focusKey = "search-filter:" + std::to_string(p);
+                out.push_back(std::move(filter));
             }
             const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)].offset;
             if (state.searchMoodPageActive) {
@@ -10589,7 +10614,7 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                 }
             }
             out.push_back(makeButtonSlot(radioStationMixButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                state.radioCountryMenuOpen = false;
+                closeShellOverlay(state, ShellOverlayId::RadioCountryMenu);
                 state.stationMixDraft = {};
                 state.stationMixDraftSeedsDirty = false;
                 state.stationMixSearchResults.clear();
@@ -10611,7 +10636,7 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
             }));
             out.push_back(makeFieldSlot(FieldId::RadioSearch, radioSearchRect(state, content)));
             out.push_back(makeButtonSlot(radioSearchButtonRect(state, content), [&state](const ShellInput&, const Rect&) {
-                state.radioCountryMenuOpen = false;
+                closeShellOverlay(state, ShellOverlayId::RadioCountryMenu);
                 if (!state.radioLoading) {
                     state.radioSearchOffset = 0;
                     state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Radio)] = {};
@@ -10619,12 +10644,12 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                 }
             }));
             out.push_back(makeButtonSlot(DetailBridge::radioCountryRect(state, content), [&state](const ShellInput&, const Rect&) {
-                state.radioCountryMenuOpen = !state.radioCountryMenuOpen;
+                toggleShellOverlay(state, ShellOverlayId::RadioCountryMenu);
             }));
             out.push_back(makeButtonSlot(radioCustomButtonRect(state, content), [&state](const ShellInput&, const Rect&) {
                 state.radioCustomNameFocused = true;
                 state.radioCustomUrlFocused = false;
-                state.radioCustomDialogOpen = true;
+                openShellOverlay(state, ShellOverlayId::RadioCustomDialog);
                 state.radioCustomName.clear();
                 state.radioCustomUrl.clear();
                 state.radioSearchStatus.clear();
@@ -10632,7 +10657,7 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
             constexpr std::array<RadioTab, 3> rtabs{{RadioTab::Discover, RadioTab::Favorites, RadioTab::Recent}};
             for (std::size_t i = 0; i < rtabs.size(); ++i) {
                 out.push_back(makeButtonSlot(radioTabRect(state, content, i), [&state, tabVal = rtabs[i]](const ShellInput&, const Rect&) {
-                    state.radioCountryMenuOpen = false;
+                    closeShellOverlay(state, ShellOverlayId::RadioCountryMenu);
                     state.radioTab = tabVal;
                     state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Radio)] = {};
                     if (state.radioTab == RadioTab::Discover && state.radioStations.empty() && !state.radioLoading &&
@@ -11800,7 +11825,7 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
             out.push_back(makeButtonSlot(settingsRemoteShowQrButtonRect(content, state, scrollOffset),
                 [&state](const ShellInput&, const Rect&) {
                     DetailBridge::ensureRemoteQrMatrix(state);
-                    state.remoteQrModalOpen = true;
+                    openShellOverlay(state, ShellOverlayId::RemoteQr);
                 }, FocusShape::Rect, true, true));
             out.push_back(makeButtonSlot(settingsRemoteNewCodeButtonRect(content, state, scrollOffset),
                 [&state](const ShellInput&, const Rect&) {
@@ -12026,7 +12051,7 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                         state.requestOpenVideoPicker = true;
                     }));
                     out.push_back(makeButtonSlot(nowPlayingLyricsFullscreenRect(content), [&state](const ShellInput&, const Rect&) {
-                        state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
+                        toggleShellOverlay(state, ShellOverlayId::LyricsFullscreen);
                         state.lyricsFullscreenScrollOffset = 0;
                         state.requestToggleLyricsFullscreen = true;
                     }));
@@ -12646,7 +12671,7 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
 
 } // namespace detail
 
-void paint(ot::gfx::Renderer& r, const ShellState& state, const ShellState* transitionFrom) {
+void paint(ot::gfx::Renderer& r, ShellState& state, const ShellState* transitionFrom) {
     detail::paintShellRootImpl(r, state, transitionFrom);
 }
 

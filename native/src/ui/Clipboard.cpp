@@ -3,6 +3,7 @@
 #include "ui/Platform.h"
 #include "ui/Window.h"
 
+#include <algorithm>
 #include <cstring>
 #include <utility>
 
@@ -17,13 +18,28 @@ HWND ownerHwnd(Window* owner) { return owner ? owner->hwnd() : nullptr; }
 
 } // namespace
 
-std::wstring readText(HWND owner) {
+std::wstring detail::decodeBoundedText(const wchar_t* buffer, std::size_t byteLength, std::size_t maxChars) {
+    if (!buffer || byteLength < sizeof(wchar_t)) return {};
+    const std::size_t available = byteLength / sizeof(wchar_t);
+    std::size_t scanLength = available;
+    if (maxChars > 0 && maxChars < available) scanLength = maxChars + 1;
+    const wchar_t* end = buffer + scanLength;
+    const wchar_t* terminator = std::find(buffer, end, L'\0');
+    if (terminator != end) {
+        const std::size_t length = static_cast<std::size_t>(terminator - buffer);
+        return std::wstring(buffer, maxChars > 0 ? (std::min)(length, maxChars) : length);
+    }
+    if (maxChars > 0 && available >= maxChars) return std::wstring(buffer, maxChars);
+    return {};
+}
+
+std::wstring readText(HWND owner, std::size_t maxChars) {
     if (g_testRead) return g_testRead(owner);
     if (!::OpenClipboard(owner)) return {};
     std::wstring result;
     if (HANDLE data = ::GetClipboardData(CF_UNICODETEXT)) {
         if (const auto* text = static_cast<const wchar_t*>(::GlobalLock(data))) {
-            result = text;
+            result = detail::decodeBoundedText(text, static_cast<std::size_t>(::GlobalSize(data)), maxChars);
             ::GlobalUnlock(data);
         }
     }
@@ -56,6 +72,11 @@ void setText(Window* owner, const std::wstring& text) { (void)setText(ownerHwnd(
 
 void readText(Window* owner, std::function<void(std::wstring text)> done) {
     const std::wstring text = readText(ownerHwnd(owner));
+    if (done) done(text);
+}
+
+void readText(Window* owner, std::size_t maxChars, std::function<void(std::wstring text)> done) {
+    const std::wstring text = readText(ownerHwnd(owner), maxChars);
     if (done) done(text);
 }
 

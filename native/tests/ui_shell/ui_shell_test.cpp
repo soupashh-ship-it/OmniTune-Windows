@@ -345,6 +345,75 @@ void testSearchResultArrowFocusAndVolumeKeyboardControl() {
     EXPECT(settings.requestAudioSettingsChange);
 }
 
+void testSearchFilterFocusSurvivesTopologyRebuild() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Search;
+    state.query = L"keep this query";
+    EXPECT(focusRetainedAt(state, 898.0f, 148.0f));
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(window && !dynamic_cast<ot::ui::TextBox*>(window->focusedWidget()));
+
+    EXPECT(handleShellTestInput(
+        state, {ot::ui::ShellInputKind::PointerUp, 898.0f, 148.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(state.searchFilter == ot::ui::SearchFilterMode::Lyrics);
+    EXPECT(!state.searchFocused);
+    EXPECT(window && !dynamic_cast<ot::ui::TextBox*>(window->focusedWidget()));
+    const std::wstring queryAfterFilterClick = state.query;
+    if (window) window->charInput(L'X');
+    EXPECT_EQ(state.query, queryAfterFilterClick);
+}
+
+void testShellRetainedHostLifetime() {
+    ot::ui::ShellState attached;
+    ot::ui::Window host;
+    ot::ui::mountShellWindow(host, attached);
+    host.setRoot(std::make_unique<ot::ui::Widget>());
+    EXPECT(ot::ui::shellUiWindow(attached) == &host);
+    EXPECT(host.root() != nullptr);
+
+    ot::ui::ShellState detached;
+    std::weak_ptr<void> hostLifetime;
+    {
+        ot::ui::Window shortLivedHost;
+        ot::ui::mountShellWindow(shortLivedHost, detached);
+        hostLifetime = shortLivedHost.lifetimeToken();
+    }
+    EXPECT(hostLifetime.expired());
+    auto* replacement = ot::ui::shellUiWindow(detached);
+    EXPECT(replacement && replacement->root());
+    EXPECT(replacement && !replacement->lifetimeToken().expired());
+}
+
+void testDragCaptureCancellationKeepsLastValue() {
+    ot::ui::ShellState seek;
+    seek.windowWidth = 1280;
+    seek.windowHeight = 800;
+    seek.route = ot::ui::Route::NowPlaying;
+    seek.playbackActive = true;
+    seek.playbackDurationMs = 180'000;
+    auto* seekWindow = ot::ui::shellUiWindow(seek);
+    EXPECT(seekWindow && seekWindow->mouseDown({720.0f, 780.0f}));
+    if (seekWindow) seekWindow->mouseMove({800.0f, 780.0f});
+    const int64_t lastSeek = seek.requestSeekMs;
+    EXPECT(lastSeek > 0);
+    if (seekWindow) seekWindow->cancelPointerCapture();
+    EXPECT_EQ(seek.requestSeekMs, lastSeek);
+    EXPECT(seekWindow && !seekWindow->hasPointerCapture());
+
+    ot::ui::ShellState volume;
+    volume.windowWidth = 1280;
+    volume.windowHeight = 800;
+    volume.route = ot::ui::Route::Settings;
+    auto* volumeWindow = ot::ui::shellUiWindow(volume);
+    EXPECT(volumeWindow && volumeWindow->mouseDown({843.0f, 538.0f}));
+    if (volumeWindow) volumeWindow->mouseMove({1000.0f, 538.0f});
+    const int lastVolume = volume.volumePercent;
+    EXPECT(lastVolume > 0 && lastVolume != 70);
+    if (volumeWindow) volumeWindow->cancelPointerCapture();
+    EXPECT_EQ(volume.volumePercent, lastVolume);
+    EXPECT(volumeWindow && !volumeWindow->hasPointerCapture());
+}
+
 void testEqualizerKeyboardFocusGridAndGain() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Equalizer;
@@ -1951,10 +2020,10 @@ void testVideoSettingsAndNowPlayingControls() {
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, kContentLeft + 320.0f, kContentTop + 334.0f}));
     EXPECT(state.requestOpenVideoPicker);
 
-    state.videoPickerOpen = true;
+    ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::VideoPicker);
     state.videoPickerChoices.push_back({"vid12345678", L"Official MV", L"Vevo", L"3:42", true});
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
-    EXPECT(!state.videoPickerOpen);
+    EXPECT(!ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::VideoPicker));
 
     // Activate the retained Video controls from the keyboard after scrolling to that settings section.
     state.playbackActive = false;
@@ -2026,7 +2095,7 @@ void testLyricsSettingsOverlayPickerSearchAndSyncPreview() {
 
     EXPECT(handleShellTestInput(
         fs, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Like, true, 0, true}));
-    EXPECT(fs.lyricsFullscreenOpen);
+    EXPECT(ot::ui::shellOverlayOpen(fs, ot::ui::ShellOverlayId::LyricsFullscreen));
     EXPECT(fs.requestToggleLyricsFullscreen);
 
     EXPECT(handleShellTestInput(fs, {ot::ui::ShellInputKind::Character, 0, 0, L'[', ot::ui::ShellKey::Other}));
@@ -2040,11 +2109,11 @@ void testLyricsSettingsOverlayPickerSearchAndSyncPreview() {
     EXPECT(fs.requestSeekMs == 5'000);
 
     EXPECT(handleShellTestInput(fs, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
-    EXPECT(!fs.lyricsFullscreenOpen);
+    EXPECT(!ot::ui::shellOverlayOpen(fs, ot::ui::ShellOverlayId::LyricsFullscreen));
     EXPECT(fs.route == ot::ui::Route::NowPlaying);
 
     // 4. Wrong lyrics? picker modal & Sync Studio align/fetch/preview-seek
-    fs.lyricsPickerOpen = true;
+    ot::ui::openShellOverlay(fs, ot::ui::ShellOverlayId::LyricsPicker);
     ot::lyrics::LyricsHit hit;
     hit.id = 42;
     hit.title = "Song";
@@ -2054,7 +2123,7 @@ void testLyricsSettingsOverlayPickerSearchAndSyncPreview() {
     fs.lyricsPickerChoices = {hit};
     EXPECT(handleShellTestInput(
         fs, {ot::ui::ShellInputKind::PointerUp, 640.0f, 246.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(!fs.lyricsPickerOpen);
+    EXPECT(!ot::ui::shellOverlayOpen(fs, ot::ui::ShellOverlayId::LyricsPicker));
     EXPECT_EQ(fs.requestSelectLyricsHitIndex, 0);
 
     fs.route = ot::ui::Route::SyncStudio;
@@ -2094,7 +2163,7 @@ void testPhoneRemoteSettingsAndQrModal() {
     EXPECT(focusRetainedAt(state, 1035.0f, 333.0f));
     ot::ui::Widget* qrTrigger = ot::ui::shellUiWindow(state)->focusedWidget();
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
-    EXPECT(state.remoteQrModalOpen);
+    EXPECT(ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::RemoteQr));
     EXPECT(ot::ui::shellUiWindow(state)->hasModal());
     EXPECT(ot::ui::shellUiWindow(state)->focusedWidget() != qrTrigger);
     EXPECT(!state.remoteQrMatrix.empty());
@@ -2114,7 +2183,7 @@ void testPhoneRemoteSettingsAndQrModal() {
 
     // Escape closes QR modal cleanly.
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
-    EXPECT(!state.remoteQrModalOpen);
+    EXPECT(!ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::RemoteQr));
     EXPECT(!ot::ui::shellUiWindow(state)->hasModal());
     EXPECT_EQ(ot::ui::shellUiWindow(state)->focusedWidget(), qrTrigger);
 
@@ -2122,6 +2191,35 @@ void testPhoneRemoteSettingsAndQrModal() {
     EXPECT(focusRetainedAt(state, 1150.0f, 408.0f));
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT_EQ(state.requestRemoteRevokeDeviceId, std::string("dev1a2b3c4d5e6f7"));
+}
+
+void testRadioOverlaysAreWindowModals() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Radio;
+    auto* window = ot::ui::shellUiWindow(state);
+    ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::RadioCountryMenu);
+    EXPECT(ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::RadioCountryMenu));
+    EXPECT(window && window->hasModal());
+    if (window) window->runLayout();
+    EXPECT(window && window->focusedWidget());
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
+    EXPECT(!ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::RadioCountryMenu));
+    EXPECT(window && !window->hasModal());
+
+    ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::RadioCountryMenu);
+    state.route = ot::ui::Route::Home;
+    if (window) ot::ui::syncShellWindow(*window, state);
+    EXPECT(!ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::RadioCountryMenu));
+    EXPECT(window && !window->hasModal());
+
+    state.route = ot::ui::Route::Radio;
+    ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::RadioCustomDialog);
+    if (window) window->runLayout();
+    EXPECT(ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::RadioCustomDialog));
+    EXPECT(window && dynamic_cast<ot::ui::TextBox*>(window->focusedWidget()));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
+    EXPECT(!ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::RadioCustomDialog));
+    EXPECT(!state.radioCustomNameFocused && !state.radioCustomUrlFocused);
 }
 
 void testCastPodcastsAndSocialRoutes() {
@@ -2138,7 +2236,7 @@ void testCastPodcastsAndSocialRoutes() {
     ot::ui::Widget* castTrigger = window ? window->focusedWidget() : nullptr;
     EXPECT(castTrigger != nullptr);
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 943.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.castPickerOpen);
+    EXPECT(ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::CastPicker));
     EXPECT(state.requestCastDiscover);
     EXPECT(window && window->hasModal());
     if (window) window->runLayout();
@@ -2174,7 +2272,7 @@ void testCastPodcastsAndSocialRoutes() {
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 820.0f, 600.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.requestCastDisconnect);
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
-    EXPECT(!state.castPickerOpen);
+    EXPECT(!ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::CastPicker));
     EXPECT(window && !window->hasModal());
     EXPECT_EQ(window ? window->focusedWidget() : nullptr, castTrigger);
 
@@ -2571,14 +2669,13 @@ void testReviewRegressionsRadioGridLyricsButtonAndTextFocus() {
     EXPECT(handleShellTestInput(radio, {ot::ui::ShellInputKind::PointerUp, 580.0f, 650.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(radio.requestPlayRadioIndex >= 4 && radio.requestPlayRadioIndex < 8);
 
-    // PlayerBar Lyrics icon toggles lyricsFullscreenOpen cleanly.
+    // PlayerBar Lyrics icon toggles the retained fullscreen overlay cleanly.
     ot::ui::ShellState lyricsBar;
     lyricsBar.windowWidth = 1440;
     lyricsBar.windowHeight = 900;
-    lyricsBar.lyricsFullscreenOpen = false;
     // playerBarLyricsRect at 1440x900 (kPlayerHeight=88): x=[1119..1147], y=[842..870].
     EXPECT(handleShellTestInput(lyricsBar, {ot::ui::ShellInputKind::PointerUp, 1133.0f, 856.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(lyricsBar.lyricsFullscreenOpen);
+    EXPECT(ot::ui::shellOverlayOpen(lyricsBar, ot::ui::ShellOverlayId::LyricsFullscreen));
     EXPECT(lyricsBar.requestToggleLyricsFullscreen);
 
     // hasFocusedTextInput covers secondary route text fields.
@@ -2602,6 +2699,7 @@ int main() {
     testVideoSettingsAndNowPlayingControls();
     testLyricsSettingsOverlayPickerSearchAndSyncPreview();
     testPhoneRemoteSettingsAndQrModal();
+    testRadioOverlaysAreWindowModals();
     testCastPodcastsAndSocialRoutes();
     testLibraryLikedSongsNavigation();
     testLocalPlaylistsCollectionAndEditor();
@@ -2611,6 +2709,9 @@ int main() {
     testLikedSongsRowsPlayAndScroll();
     testShellKeyboardFocusAcrossRoutesAndText();
     testSearchResultArrowFocusAndVolumeKeyboardControl();
+    testSearchFilterFocusSurvivesTopologyRebuild();
+    testShellRetainedHostLifetime();
+    testDragCaptureCancellationKeepsLastValue();
     testEqualizerKeyboardFocusGridAndGain();
     testDownloadKeyboardFocusRows();
     testKeyboardFocusScrollsSearchLibraryAndDownloads();

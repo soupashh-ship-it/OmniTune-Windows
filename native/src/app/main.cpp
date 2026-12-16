@@ -2660,12 +2660,12 @@ int runApp(const LaunchOptions& options) {
     windowOptions.captionControlsWidth = 120;
     windowOptions.centerAndFitToWorkArea = true;
     windowOptions.isMaximizeButtonHit = [&state](float xDip, float yDip) {
-        if (state.lyricsFullscreenOpen) return false;
+        if (ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::LyricsFullscreen)) return false;
         const float w = static_cast<float>(state.windowWidth);
         return yDip >= 4.0f && yDip <= 36.0f && xDip >= w - 80.0f && xDip < w - 40.0f;
     };
     windowOptions.isNonCaptionHit = [&state](float xDip, float yDip) {
-        if (state.lyricsFullscreenOpen) {
+        if (ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::LyricsFullscreen)) {
             return yDip >= 20.0f && xDip >= static_cast<float>(state.windowWidth) - 580.0f;
         }
         return yDip >= 4.0f && yDip <= 36.0f && xDip >= 140.0f && xDip <= 436.0f;
@@ -5667,14 +5667,14 @@ int runApp(const LaunchOptions& options) {
         }
     };
     ot::app::commands::setHandler("lyrics-fullscreen", [&] {
-        state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
+        ot::ui::toggleShellOverlay(state, ot::ui::ShellOverlayId::LyricsFullscreen);
         state.lyricsFullscreenScrollOffset = 0;
         syncCoverBackdropTimer();
         return true;
     });
     const auto startLyricsPickerSearch = [&] {
         auto query = buildLyricsQuery();
-        state.lyricsPickerOpen = true;
+        ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::LyricsPicker);
         state.lyricsPickerSearching = true;
         state.lyricsPickerChoices.clear();
         state.lyricsPickerError.clear();
@@ -6854,7 +6854,8 @@ int runApp(const LaunchOptions& options) {
                 if (state.playbackPlaying) syncRichLyricsForTrack();
             }
             const bool backdropMotionVisible = !state.reduceMotion && ot::ui::motion::micro() &&
-                (state.route == ot::ui::Route::NowPlaying || state.lyricsFullscreenOpen ||
+                (state.route == ot::ui::Route::NowPlaying ||
+                 ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::LyricsFullscreen) ||
                  (state.route == ot::ui::Route::SyncStudio && state.playbackPlaying));
             return changed || backdropMotionVisible;
         }
@@ -6897,8 +6898,7 @@ int runApp(const LaunchOptions& options) {
             }
             return false;
         }
-        if (message == WM_DEADCHAR || message == WM_SYSCHAR ||
-            message == WM_KEYUP || message == WM_SYSKEYUP) {
+        if (message == WM_DEADCHAR || message == WM_SYSCHAR) {
             return false;
         }
 
@@ -6968,22 +6968,18 @@ int runApp(const LaunchOptions& options) {
             const float dy = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
             handled = uiWindow.wheel({static_cast<float>(point.x) / scale,
                                       static_cast<float>(point.y) / scale}, dy);
-        } else if (message == WM_CHAR) {
-            ot::ui::syncShellWindow(uiWindow, state);
-            handled = uiWindow.charInput(static_cast<wchar_t>(wparam));
-        } else if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) {
+        } else if (message == WM_CHAR || message == WM_KEYDOWN || message == WM_SYSKEYDOWN ||
+                   message == WM_KEYUP || message == WM_SYSKEYUP) {
             ot::ui::syncShellWindow(uiWindow, state);
             const bool ctrlDown = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool shiftDown = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            const bool altDown = (message == WM_SYSKEYDOWN) || (::GetKeyState(VK_MENU) & 0x8000) != 0;
-            const bool repeat = (lparam & (1 << 30)) != 0;
-            ot::ui::KeyEvent ke{
-                static_cast<UINT>(wparam), ctrlDown, shiftDown, altDown, repeat};
-            const bool inTextField = dynamic_cast<const ot::ui::TextBox*>(uiWindow.focusedWidget()) != nullptr;
-            handled = ot::app::commands::dispatchKey(ke, ot::app::commands::Scope::Main, uiWindow, inTextField);
-            if (!handled) {
-                handled = uiWindow.keyDown(static_cast<UINT>(wparam), ctrlDown, shiftDown, altDown, repeat);
-            }
+            const bool altDown = (::GetKeyState(VK_MENU) & 0x8000) != 0;
+            handled = uiWindow.dispatchNativeKeyboardMessage(
+                message, wparam, lparam, ctrlDown, shiftDown, altDown, [&](const ot::ui::KeyEvent& ke) {
+                    const bool inTextField = dynamic_cast<const ot::ui::TextBox*>(uiWindow.focusedWidget()) != nullptr;
+                    return ot::app::commands::dispatchKey(
+                        ke, ot::app::commands::Scope::Main, uiWindow, inTextField);
+                });
         } else {
             return false;
         }
@@ -8468,7 +8464,7 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestOpenVideoPicker) {
             state.requestOpenVideoPicker = false;
-            state.videoPickerOpen = true;
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::VideoPicker);
             state.videoPickerSearching = true;
             state.videoPickerError.clear();
             state.videoPickerChoices.clear();
@@ -9332,11 +9328,11 @@ int runApp(const LaunchOptions& options) {
         remoteController->publishLibrary(likedTracks, localPlaylists);
         remoteController->publishPlayback(state, queueStore);
         remoteController->applySettings(state, options.screenshot.empty() && !options.perf && !options.benchUi);
-        if (options.openCard == "remote-qr") state.remoteQrModalOpen = true;
+        if (options.openCard == "remote-qr") ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::RemoteQr);
     }
     if (socialPodcastController) {
         socialPodcastController->initialize(state, options.screenshot.empty() && !options.perf && !options.benchUi);
-        if (options.openCard == "cast") state.castPickerOpen = true;
+        if (options.openCard == "cast") ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::CastPicker);
     }
     if (!options.screenshot.empty()) {
         const fs::path file = options.screenshot / (std::string(ot::ui::routeName(state.route)) + ".png");

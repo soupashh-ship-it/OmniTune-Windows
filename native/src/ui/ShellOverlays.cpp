@@ -97,7 +97,7 @@ public:
         if (closing_) return;
         closing_ = true;
         material_.release();
-        onClosedFlag();
+        onClosing();
         if (auto* w = window()) w->removeOverlay(this);
     }
 
@@ -150,7 +150,7 @@ protected:
         requestLayout();
     }
 
-    virtual void onClosedFlag() = 0;
+    virtual void onClosing() {}
     virtual void paintPanelContent(ot::gfx::Renderer& r) = 0;
 
     ShellState& state_;
@@ -210,8 +210,6 @@ public:
     }
 
 protected:
-    void onClosedFlag() override { state_.castPickerOpen = false; }
-
     void paintPanelContent(ot::gfx::Renderer& r) override {
         r.drawText(L"Cast to device", {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 210.0f, panel_.top + 46.0f},
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
@@ -306,8 +304,6 @@ public:
     }
 
 protected:
-    void onClosedFlag() override { state_.remoteQrModalOpen = false; }
-
     void paintPanelContent(ot::gfx::Renderer& r) override {
         ensureRemoteQrMatrix(state_);
         r.drawText(L"Pair your phone", {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 46.0f},
@@ -424,8 +420,6 @@ public:
     }
 
 protected:
-    void onClosedFlag() override { state_.videoPickerOpen = false; }
-
     void paintPanelContent(ot::gfx::Renderer& r) override {
         r.drawText(L"Music video match", {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 46.0f},
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
@@ -529,8 +523,6 @@ public:
     }
 
 protected:
-    void onClosedFlag() override { state_.lyricsPickerOpen = false; }
-
     void paintPanelContent(ot::gfx::Renderer& r) override {
         r.drawText(L"Wrong lyrics?", {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 46.0f},
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
@@ -631,8 +623,6 @@ public:
     }
 
 protected:
-    void onClosedFlag() override { state_.radioCountryMenuOpen = false; }
-
     void paintPanelContent(ot::gfx::Renderer& r) override {
         const Rect content = shellContentRect(state_);
         const auto& countries = radioCountries();
@@ -695,8 +685,7 @@ public:
     }
 
 protected:
-    void onClosedFlag() override {
-        state_.radioCustomDialogOpen = false;
+    void onClosing() override {
         state_.radioCustomNameFocused = false;
         state_.radioCustomUrlFocused = false;
     }
@@ -785,7 +774,6 @@ public:
     void closeFromUi() {
         if (closing_) return;
         closing_ = true;
-        state_.lyricsFullscreenOpen = false;
         state_.lyricsFullscreenScrollOffset = 0;
         if (auto* w = window()) w->removeOverlay(this);
     }
@@ -1017,27 +1005,59 @@ private:
 };
 
 template <class OverlayT>
-void syncSingleOverlay(Window& window, ShellState& state, bool open) {
-    OverlayT* existing = window.findOverlay<OverlayT>();
-    if (open && !existing) {
-        window.pushOverlay(std::make_unique<OverlayT>(state), true);
-    } else if (!open && existing) {
-        window.removeOverlay(existing);
-    }
+void openOverlayIfMissing(Window& window, ShellState& state) {
+    if (!window.findOverlay<OverlayT>()) window.pushOverlay(std::make_unique<OverlayT>(state), true);
+}
+
+template <class OverlayT>
+void closeOverlay(Window& window) {
+    if (auto* overlay = window.findOverlay<OverlayT>()) overlay->closeFromUi();
 }
 
 } // namespace
 
-void syncShellModals(Window& window, ShellState& state) {
-    syncSingleOverlay<LyricsFullscreenOverlay>(window, state, state.lyricsFullscreenOpen);
-    syncSingleOverlay<VideoPickerOverlay>(window, state, state.videoPickerOpen);
-    syncSingleOverlay<LyricsPickerOverlay>(window, state, state.lyricsPickerOpen);
-    syncSingleOverlay<RemoteQrOverlay>(window, state, state.remoteQrModalOpen);
-    syncSingleOverlay<CastPickerOverlay>(window, state, state.castPickerOpen);
-    syncSingleOverlay<RadioCountryMenuOverlay>(
-        window, state, state.route == Route::Radio && state.radioCountryMenuOpen);
-    syncSingleOverlay<RadioCustomDialogOverlay>(
-        window, state, state.route == Route::Radio && state.radioCustomDialogOpen);
+bool shellOverlayOpenImpl(const Window& window, ShellOverlayId overlay) {
+    switch (overlay) {
+    case ShellOverlayId::CastPicker: return window.findOverlay<CastPickerOverlay>() != nullptr;
+    case ShellOverlayId::RemoteQr: return window.findOverlay<RemoteQrOverlay>() != nullptr;
+    case ShellOverlayId::VideoPicker: return window.findOverlay<VideoPickerOverlay>() != nullptr;
+    case ShellOverlayId::LyricsPicker: return window.findOverlay<LyricsPickerOverlay>() != nullptr;
+    case ShellOverlayId::RadioCountryMenu: return window.findOverlay<RadioCountryMenuOverlay>() != nullptr;
+    case ShellOverlayId::RadioCustomDialog: return window.findOverlay<RadioCustomDialogOverlay>() != nullptr;
+    case ShellOverlayId::LyricsFullscreen: return window.findOverlay<LyricsFullscreenOverlay>() != nullptr;
+    }
+    return false;
+}
+
+void openShellOverlayImpl(Window& window, ShellState& state, ShellOverlayId overlay) {
+    switch (overlay) {
+    case ShellOverlayId::CastPicker: openOverlayIfMissing<CastPickerOverlay>(window, state); break;
+    case ShellOverlayId::RemoteQr: openOverlayIfMissing<RemoteQrOverlay>(window, state); break;
+    case ShellOverlayId::VideoPicker: openOverlayIfMissing<VideoPickerOverlay>(window, state); break;
+    case ShellOverlayId::LyricsPicker: openOverlayIfMissing<LyricsPickerOverlay>(window, state); break;
+    case ShellOverlayId::RadioCountryMenu: openOverlayIfMissing<RadioCountryMenuOverlay>(window, state); break;
+    case ShellOverlayId::RadioCustomDialog: openOverlayIfMissing<RadioCustomDialogOverlay>(window, state); break;
+    case ShellOverlayId::LyricsFullscreen: openOverlayIfMissing<LyricsFullscreenOverlay>(window, state); break;
+    }
+}
+
+void closeShellOverlayImpl(Window& window, ShellState&, ShellOverlayId overlay) {
+    switch (overlay) {
+    case ShellOverlayId::CastPicker: closeOverlay<CastPickerOverlay>(window); break;
+    case ShellOverlayId::RemoteQr: closeOverlay<RemoteQrOverlay>(window); break;
+    case ShellOverlayId::VideoPicker: closeOverlay<VideoPickerOverlay>(window); break;
+    case ShellOverlayId::LyricsPicker: closeOverlay<LyricsPickerOverlay>(window); break;
+    case ShellOverlayId::RadioCountryMenu: closeOverlay<RadioCountryMenuOverlay>(window); break;
+    case ShellOverlayId::RadioCustomDialog: closeOverlay<RadioCustomDialogOverlay>(window); break;
+    case ShellOverlayId::LyricsFullscreen: closeOverlay<LyricsFullscreenOverlay>(window); break;
+    }
+}
+
+void syncShellOverlays(Window& window, ShellState& state) {
+    if (state.route != Route::Radio) {
+        closeOverlay<RadioCountryMenuOverlay>(window);
+        closeOverlay<RadioCustomDialogOverlay>(window);
+    }
     if (auto* video = window.findOverlay<VideoPickerOverlay>()) video->syncFromState();
     if (auto* lyrics = window.findOverlay<LyricsPickerOverlay>()) lyrics->syncFromState();
     if (auto* cast = window.findOverlay<CastPickerOverlay>()) cast->syncFromState();

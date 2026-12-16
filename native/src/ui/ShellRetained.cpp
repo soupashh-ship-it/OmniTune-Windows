@@ -297,7 +297,7 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.stationMixDraft.seeds.size());
     h = hashMix(h, s.stationMixDraft.id.size());
     h = hashMix(h, static_cast<uint64_t>(s.smartListSelectedIndex + 10));
-    h = hashMix(h, s.downloads.size());
+    if (s.route == Route::Downloads) h = hashMix(h, s.downloads.size());
     h = hashMix(h, s.selectedPlaylistId.size());
     h = hashMix(h, std::hash<std::string>{}(s.selectedPlaylistId));
     h = hashMix(h, s.playlistUndoAvailable ? 1ULL : 0ULL);
@@ -317,7 +317,6 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.autoEqSuggestionsOpen ? 1ULL : 0ULL);
     h = hashMix(h, static_cast<uint64_t>(s.lyricsEditor.step()));
     h = hashMix(h, s.lyricsEditor.lines().size());
-    h = hashMix(h, static_cast<uint64_t>(s.lyricsFullscreenScrollOffset));
     h = hashMix(h, static_cast<uint64_t>(s.podcastTab));
     h = hashMix(h, s.podcastShows.size());
     h = hashMix(h, s.podcastEpisodes.size());
@@ -358,9 +357,11 @@ uint64_t computeTopologySignature(const ShellState& s) {
             h = hashMix(h, playlist.coverPath.empty() ? 0ULL : 1ULL);
         }
     }
-    for (const auto& d : s.downloads) {
-        h = hashMix(h, d.id);
-        h = hashMix(h, (d.canCancel ? 1ULL : 0ULL) | (d.canPlay ? 2ULL : 0ULL));
+    if (s.route == Route::Downloads) {
+        for (const auto& d : s.downloads) {
+            h = hashMix(h, d.id);
+            h = hashMix(h, (d.canCancel ? 1ULL : 0ULL) | (d.canPlay ? 2ULL : 0ULL));
+        }
     }
     return h;
 }
@@ -460,7 +461,7 @@ public:
         syncScrollFromState();
         syncTextBoxFocusFromState();
         syncTextBoxFocusFlags();
-        if (auto* wnd = window()) syncShellModals(*wnd, *state_);
+        if (auto* wnd = window()) syncShellOverlays(*wnd, *state_);
     }
 
     void syncScrollStateFromPhysics() {
@@ -799,30 +800,35 @@ private:
         Widget* prevFocus = wnd ? wnd->focusedWidget() : nullptr;
         const bool prevFocusVis = wnd ? wnd->focusVisible() : false;
         FieldId focusedField = FieldId::Count;
-        std::size_t focusedGlobalSlot = static_cast<std::size_t>(-1);
+        std::string previousFocusKey;
+        Rect previousFocusRect{};
+        FocusShape previousFocusShape = FocusShape::None;
+        int previousFocusRegion = -1;
+        bool previousInRouteScroll = false;
+        bool previousInQueueScroll = false;
+        const auto regionForWidget = [&](const Widget* widget) {
+            const Widget* top = widget;
+            while (top && top->parent() != this) top = top->parent();
+            if (top == sidebarContainer_) return 0;
+            if (top == routeContainer_) return 1;
+            if (top == playerBarContainer_) return 2;
+            if (top == titleBarContainer_) return 3;
+            if (top == queueContainer_) return 4;
+            return -1;
+        };
         for (std::size_t i = 0; i < kFieldSpecs.size(); ++i) {
             if (prevFocus && fieldPtr(kFieldSpecs[i].id) == prevFocus) {
                 focusedField = kFieldSpecs[i].id;
                 break;
             }
         }
-        std::vector<Widget*> existingSlots;
-        auto gather = [&](Widget* p) {
-            for (const auto& c : p->children()) {
-                if (dynamic_cast<ShellSlotWidget*>(c.get())) existingSlots.push_back(c.get());
-            }
-        };
-        gather(sidebarContainer_);
-        gather(routeContainer_);
-        gather(routeScroll_->contentBox());
-        gather(playerBarContainer_);
-        gather(queueContainer_);
-        gather(queueScroll_->contentBox());
-        for (std::size_t i = 0; i < existingSlots.size(); ++i) {
-            if (existingSlots[i] == prevFocus) {
-                focusedGlobalSlot = i;
-                break;
-            }
+        if (const auto* slot = dynamic_cast<const ShellSlotWidget*>(prevFocus)) {
+            previousFocusKey = slot->desc().focusKey;
+            previousFocusRect = slot->desc().rect;
+            previousFocusShape = slot->desc().focusShape;
+            previousFocusRegion = regionForWidget(prevFocus);
+            previousInRouteScroll = slot->desc().inRouteScroll;
+            previousInQueueScroll = slot->desc().inQueueScroll;
         }
 
         // Preserve persistent TextBoxes before clearing route slots.
@@ -889,17 +895,22 @@ private:
         collectTitleBarControls(*state_, titleDescs);
         if (state_->queueDrawerOpen) collectQueueDrawerControls(*state_, queueDescs);
 
+        struct RebuiltSlot {
+            ShellSlotWidget* widget = nullptr;
+            int region = -1;
+        };
+        std::vector<RebuiltSlot> rebuiltSlots;
         auto addSlot = [&](Widget* parent, const Rect& localRect, const ControlSlotDesc& d) -> ShellSlotWidget* {
             auto slot = std::make_unique<ShellSlotWidget>(d, localRect, d.rect, *state_);
             ShellSlotWidget* raw = slot.get();
             parent->adopt(std::move(slot));
+            rebuiltSlots.push_back({raw, regionForWidget(parent)});
             installSlotKeyHandler(raw);
             return raw;
         };
 
-        std::vector<Widget*> rebuiltStops;
         for (const auto& d : sidebarDescs) {
-            rebuiltStops.push_back(addSlot(sidebarContainer_, d.rect, d));
+            addSlot(sidebarContainer_, d.rect, d);
         }
 
         const float routeOff = rSurface != ScrollSurface::Count ? state_->scrolls[scrollIndexFor(rSurface)].offset : 0.0f;
@@ -909,22 +920,20 @@ private:
                                  d.rect.right - rInfo.viewport.left, (d.rect.bottom + routeOff) - rInfo.viewport.top};
                 if (d.isTextField && d.fieldId != FieldId::Count) {
                     attachFieldTo(routeScroll_->contentBox(), d.fieldId, local);
-                    rebuiltStops.push_back(fieldPtr(d.fieldId));
                 } else {
-                    rebuiltStops.push_back(addSlot(routeScroll_->contentBox(), local, d));
+                    addSlot(routeScroll_->contentBox(), local, d);
                 }
             } else {
                 if (d.isTextField && d.fieldId != FieldId::Count) {
                     attachFieldTo(routeContainer_, d.fieldId, d.rect);
-                    rebuiltStops.push_back(fieldPtr(d.fieldId));
                 } else {
-                    rebuiltStops.push_back(addSlot(routeContainer_, d.rect, d));
+                    addSlot(routeContainer_, d.rect, d);
                 }
             }
         }
 
         for (const auto& d : playerDescs) {
-            rebuiltStops.push_back(addSlot(playerBarContainer_, d.rect, d));
+            addSlot(playerBarContainer_, d.rect, d);
         }
         for (const auto& d : titleDescs) {
             addSlot(titleBarContainer_, d.rect, d);
@@ -934,9 +943,9 @@ private:
             if (d.inQueueScroll) {
                 const Rect local{d.rect.left - qInfo.viewport.left, (d.rect.top + qOff) - qInfo.viewport.top,
                                  d.rect.right - qInfo.viewport.left, (d.rect.bottom + qOff) - qInfo.viewport.top};
-                rebuiltStops.push_back(addSlot(queueScroll_->contentBox(), local, d));
+                addSlot(queueScroll_->contentBox(), local, d);
             } else {
-                rebuiltStops.push_back(addSlot(queueContainer_, d.rect, d));
+                addSlot(queueContainer_, d.rect, d);
             }
         }
 
@@ -946,9 +955,21 @@ private:
                 if (TextBox* tb = fieldPtr(focusedField); tb && tb->visible()) {
                     wnd->setFocus(tb);
                 }
-            } else if (focusedGlobalSlot < rebuiltStops.size()) {
-                if (prevFocusVis) wnd->focusByKeyboard(rebuiltStops[focusedGlobalSlot]);
-                else wnd->setFocus(rebuiltStops[focusedGlobalSlot]);
+            } else if (previousFocusRegion >= 0) {
+                const auto sameRect = [](const Rect& a, const Rect& b) {
+                    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+                };
+                const auto match = std::find_if(rebuiltSlots.begin(), rebuiltSlots.end(), [&](const RebuiltSlot& item) {
+                    if (!item.widget->focusable || item.region != previousFocusRegion) return false;
+                    const auto& desc = item.widget->desc();
+                    if (!previousFocusKey.empty()) return desc.focusKey == previousFocusKey;
+                    return desc.focusShape == previousFocusShape && desc.inRouteScroll == previousInRouteScroll &&
+                           desc.inQueueScroll == previousInQueueScroll && sameRect(desc.rect, previousFocusRect);
+                });
+                if (match != rebuiltSlots.end()) {
+                    if (prevFocusVis) wnd->focusByKeyboard(match->widget);
+                    else wnd->setFocus(match->widget);
+                }
             }
         }
     }
@@ -987,6 +1008,7 @@ std::shared_ptr<ShellRetainedSession> createOwnedSession(ShellState& state) {
     auto session = std::make_shared<ShellRetainedSession>();
     session->ownedWindow = std::make_unique<Window>();
     session->window = session->ownedWindow.get();
+    session->windowLifetime = session->window->lifetimeToken();
     auto root = std::make_unique<ShellRoot>(state, nullptr, nullptr);
     session->root = root.get();
     session->window->setRoot(std::move(root));
@@ -999,8 +1021,14 @@ std::shared_ptr<ShellRetainedSession> createOwnedSession(ShellState& state) {
 }
 
 std::shared_ptr<ShellRetainedSession> ensureSession(ShellState& state) {
-    if (state.retained.ptr && state.retained.ptr->window && state.retained.ptr->root) {
-        if (state.retained.ptr->root->state() != &state) state.retained.ptr->root->rebindState(state, nullptr, nullptr);
+    if (state.retained.ptr && state.retained.ptr->window && !state.retained.ptr->windowLifetime.expired()) {
+        auto* root = dynamic_cast<ShellRoot*>(state.retained.ptr->window->root());
+        if (!root) {
+            mountShellWindowImpl(*state.retained.ptr->window, state, nullptr, nullptr);
+            return state.retained.ptr;
+        }
+        state.retained.ptr->root = root;
+        if (root->state() != &state) root->rebindState(state, nullptr, nullptr);
         return state.retained.ptr;
     }
     return createOwnedSession(state);
@@ -1030,6 +1058,7 @@ UINT shellKeyToVk(const ShellInput& input) {
 void mountShellWindowImpl(Window& window, ShellState& state, TransitionSourceFn transitionSource, void* user) {
     auto session = std::make_shared<ShellRetainedSession>();
     session->window = &window;
+    session->windowLifetime = window.lifetimeToken();
     auto root = std::make_unique<ShellRoot>(state, transitionSource, user);
     session->root = root.get();
     window.setRoot(std::move(root));
@@ -1041,11 +1070,20 @@ void mountShellWindowImpl(Window& window, ShellState& state, TransitionSourceFn 
 }
 
 void syncShellWindowImpl(Window& window, ShellState& state) {
-    if (!state.retained.ptr || state.retained.ptr->window != &window) return;
-    if (auto* root = dynamic_cast<ShellRoot*>(window.root())) {
-        root->syncFromState();
-        root->syncScrollStateFromPhysics();
+    if (!state.retained.ptr || state.retained.ptr->window != &window ||
+        state.retained.ptr->windowLifetime.expired()) {
+        mountShellWindowImpl(window, state, nullptr, nullptr);
+        return;
     }
+    auto* root = dynamic_cast<ShellRoot*>(window.root());
+    if (!root) {
+        mountShellWindowImpl(window, state, nullptr, nullptr);
+        return;
+    }
+    state.retained.ptr->root = root;
+    if (root->state() != &state) root->rebindState(state, nullptr, nullptr);
+    root->syncFromState();
+    root->syncScrollStateFromPhysics();
 }
 
 Window* ensureShellWindowImpl(ShellState& state) {
@@ -1053,7 +1091,10 @@ Window* ensureShellWindowImpl(ShellState& state) {
     session->window->setClientRect(
         {0.0f, 0.0f, static_cast<float>((std::max)(1, state.windowWidth)),
          static_cast<float>((std::max)(1, state.windowHeight))});
-    session->root->syncFromState();
+    auto* root = dynamic_cast<ShellRoot*>(session->window->root());
+    if (!root) return nullptr;
+    session->root = root;
+    root->syncFromState();
     return session->window;
 }
 
@@ -1063,7 +1104,10 @@ bool dispatchShellInputImpl(ShellState& state, const ShellInput& input) {
     win.setClientRect(
         {0.0f, 0.0f, static_cast<float>((std::max)(1, state.windowWidth)),
          static_cast<float>((std::max)(1, state.windowHeight))});
-    session->root->syncFromState();
+    auto* root = dynamic_cast<ShellRoot*>(session->window->root());
+    if (!root) return false;
+    session->root = root;
+    root->syncFromState();
 
     if (input.kind == ShellInputKind::PointerDown) {
         session->inputModifiersValid = true;
@@ -1128,7 +1172,7 @@ bool dispatchShellInputImpl(ShellState& state, const ShellInput& input) {
         break;
     case ShellInputKind::Key: {
         if (input.key == ShellKey::Like && input.controlPressed && input.shiftPressed) {
-            state.lyricsFullscreenOpen = !state.lyricsFullscreenOpen;
+            toggleShellOverlay(state, ShellOverlayId::LyricsFullscreen);
             state.lyricsFullscreenScrollOffset = 0;
             state.requestToggleLyricsFullscreen = true;
             handled = true;
@@ -1147,27 +1191,32 @@ bool dispatchShellInputImpl(ShellState& state, const ShellInput& input) {
         break;
     }
     }
-    session->root->syncFromState();
-    session->root->syncScrollStateFromPhysics();
+    root->syncFromState();
+    root->syncScrollStateFromPhysics();
     return handled;
 }
 
-void paintShellRootImpl(ot::gfx::Renderer& renderer, const ShellState& state, const ShellState* transitionFrom) {
-    auto& mutableState = const_cast<ShellState&>(state);
-    auto session = ensureSession(mutableState);
+void paintShellRootImpl(ot::gfx::Renderer& renderer, ShellState& state, const ShellState* transitionFrom) {
+    auto session = ensureSession(state);
     const float scale = renderer.dpiScale() > 0.1f ? renderer.dpiScale() : 1.0f;
     session->window->setDpiScale(scale);
     session->window->setClientRect(
         {0.0f, 0.0f, static_cast<float>(renderer.width()) / scale, static_cast<float>(renderer.height()) / scale});
-    session->root->syncFromState();
+    auto* root = dynamic_cast<ShellRoot*>(session->window->root());
+    if (!root) return;
+    session->root = root;
+    root->syncFromState();
     (void)transitionFrom;
     session->window->paint(renderer);
 }
 
 void syncScrollStateFromPhysics(ShellState& state, float dt) {
-    if (!state.retained.ptr || !state.retained.ptr->root) return;
+    auto session = ensureSession(state);
     ot::ui::frame::begin(ot::ui::frame::now() + static_cast<double>(std::clamp(dt, 0.0f, 0.05f)) * 1000.0);
-    state.retained.ptr->root->syncScrollStateFromPhysics();
+    auto* root = dynamic_cast<ShellRoot*>(session->window->root());
+    if (!root) return;
+    session->root = root;
+    root->syncScrollStateFromPhysics();
 }
 
 } // namespace ot::ui::detail
