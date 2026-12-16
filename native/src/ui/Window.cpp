@@ -114,10 +114,7 @@ Widget* Window::pushOverlay(std::unique_ptr<Widget> overlay, bool modal) {
     auto* raw = _overlays.back().widget.get();
     raw->setRect(clientArea());
     if (modal) {
-        if (_capture) {
-            _capture->pressed_ = false;
-            _capture = nullptr;
-        }
+        cancelPointerCapture();
         _savedFocus.push_back({raw, _focus});
         _pendingOverlayFocus = raw;
         if (_focus) setFocus(nullptr);
@@ -224,6 +221,12 @@ void Window::forget(Widget* w) {
 }
 
 void Window::widgetHidden(Widget* w) {
+    for (const Widget* p = _capture; p; p = p->parent_) {
+        if (p == w) {
+            cancelPointerCapture();
+            break;
+        }
+    }
     for (const Widget* p = _tipWidget; p; p = p->parent_) {
         if (p == w) {
             _tipWidget = nullptr;

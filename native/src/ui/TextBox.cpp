@@ -242,8 +242,9 @@ size_t TextBox::capClean(std::wstring& clean, size_t selectedLength) const {
 void TextBox::insert(const std::wstring& s, Kind kind, bool paste) {
     std::wstring clean = cleanInsert(s, paste);
     const size_t a = std::min(anchor_, caret_), b = std::max(anchor_, caret_);
+    if (clean.empty()) return;  // rejected input must preserve the selection
     capClean(clean, b - a);
-    if (clean.empty() && a == b) return;
+    if (clean.empty()) return;
     // Typing: a word after a space starts a new undo step.
     const bool space = clean.size() == 1 && std::iswspace(clean[0]);
     const bool wordStart = kind == Kind::Typing && lastTypedSpace_ && !space;
@@ -282,9 +283,9 @@ TextBox::FieldEdit TextBox::applyFieldCharacter(std::wstring& text, wchar_t ch, 
 bool TextBox::pasteField(std::wstring& text, std::wstring_view pasted, const Config& config, bool replace) {
     std::wstring clean = cleanPasted(pasted, config.trimPaste, config.keepLineBreaks);
     if (config.digitsOnly) clean = digitsOnlyText(clean);
-    if (replace) text.clear();
+    if (clean.empty()) return false;
     if (config.maxLength > 0) {
-        const size_t existing = text.size();
+        const size_t existing = replace ? 0 : text.size();
         if (existing >= config.maxLength) {
             clean.clear();
         } else if (clean.size() > config.maxLength - existing) {
@@ -293,6 +294,7 @@ bool TextBox::pasteField(std::wstring& text, std::wstring_view pasted, const Con
         }
     }
     if (clean.empty()) return false;
+    if (replace) text.clear();
     text += clean;
     return true;
 }

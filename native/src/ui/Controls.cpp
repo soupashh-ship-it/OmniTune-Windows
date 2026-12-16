@@ -531,11 +531,12 @@ void PlayButton::paint(Canvas& c) {
         const float glyph = std::round(d * 0.5f);
         const float stroke = d >= 44 ? 1.6f : 1.5f;
         if (loading_) {
-            const float t = static_cast<float>(std::fmod(frame::now(), 1100.0) / 1100.0);
+            const bool animate = motion::micro();
+            const float t = animate ? static_cast<float>(std::fmod(frame::now(), 1100.0) / 1100.0) : 0.f;
             c.strokeCircle(center, d * 0.5f, col.hairControl.mulAlpha(alpha), ring);
             c.arc(center, d * 0.5f - ring * 0.5f, t * 360.f, 100.f, acc.base.mulAlpha(alpha), ring + 0.25f);
             paintOutlineGlyph(c, center, glyph, fg.mulAlpha(0.45f), stroke);
-            frame::requestNext();
+            if (animate) frame::requestNext();
         } else {
             c.strokeCircle(center, d * 0.5f, fg, ring);
             paintOutlineGlyph(c, center, glyph, fg, stroke);
@@ -549,9 +550,10 @@ void PlayButton::paint(Canvas& c) {
     c.fillCircle({r.cx(), r.cy()}, d * 0.5f, bg);
     const float is = d >= 56 ? 20.f : d >= 48 ? 16.f : 14.f;
     if (loading_) {
-        const float t = static_cast<float>(std::fmod(frame::now(), 900.0) / 900.0);
+        const bool animate = motion::micro();
+        const float t = animate ? static_cast<float>(std::fmod(frame::now(), 900.0) / 900.0) : 0.f;
         c.arc({r.cx(), r.cy()}, is * 0.55f, t * 360.f, 270.f, fg, 1.75f);
-        frame::requestNext();
+        if (animate) frame::requestNext();
     } else {
         const float glyph = std::round(is * 1.15f);
         paintOutlineGlyph(c, {r.cx(), r.cy()}, glyph, fg, std::max(1.f, glyph * 0.075f));
@@ -656,7 +658,7 @@ Widget* Slider::hitTest(Point p) {
 }
 
 bool Slider::onMouseDown(const MouseEvent& e) {
-    if (e.button != MouseButton::Left) return false;
+    if (!enabled() || e.button != MouseButton::Left) return false;
     dragging_ = true;
     drag_.to(1, motion::microMs(80), Ease::Accelerate);
     dragValue_ = fractionAt(e.pos.x);
@@ -683,8 +685,17 @@ void Slider::onMouseUp(const MouseEvent& e) {
     invalidate();
 }
 
+void Slider::onPointerCancel() {
+    if (!dragging_) return;
+    dragging_ = false;
+    drag_.snap(0);
+    hoverFrac_ = 0;
+    if (onCancel) onCancel();
+    invalidate();
+}
+
 bool Slider::onWheel(float dy, float, const MouseEvent&) {
-    if (look_ != Look::Volume) return false;
+    if (!enabled() || dragging_ || look_ != Look::Volume || dy == 0) return false;
     value_ = std::clamp(value_ + dy * 0.05f, 0.f, 1.f);
     if (onCommit) onCommit(value_);
     invalidate();
@@ -727,7 +738,7 @@ void drawWaveLine(Canvas& c, float x, float y, float w, const WaveLine& s) {
     }
     const float end = s.full ? x1 : std::max(x, xv - s.gap);
     if (end - x < 0.5f) return;
-    if (s.amp < 0.05f) {
+    if (s.amp < 0.05f || !std::isfinite(s.wavelength) || s.wavelength < 1.f) {
         c.line({x, y}, {end, y}, s.played, s.stroke);
         return;
     }
@@ -740,12 +751,11 @@ void drawWaveLine(Canvas& c, float x, float y, float w, const WaveLine& s) {
     };
     static std::vector<Point> pts;
     pts.clear();
-    for (float px = x;; px += step) {
-        const bool last = px >= end;
-        if (last) px = end;
+    const int segments = static_cast<int>((std::clamp)(std::ceil((end - x) / step), 1.f, 8192.f));
+    for (int i = 0; i <= segments; ++i) {
+        const float px = x + (end - x) * (static_cast<float>(i) / segments);
         const float env = smooth((px - x) / rampIn) * smooth((end - px) / rampOut);
         pts.push_back({px, y - s.amp * env * std::sin(k * (px - x) - s.phase)});
-        if (last) break;
     }
     c.polyline(pts.data(), pts.size(), s.played, s.stroke);
 }
@@ -835,7 +845,7 @@ void Knob::setValue(float v) {
 }
 
 bool Knob::onMouseDown(const MouseEvent& e) {
-    if (e.button != MouseButton::Left) return false;
+    if (!enabled() || e.button != MouseButton::Left) return false;
     drag_.to(1, motion::microMs(motion::fast));
     dragStartValue_ = value_;
     dragStartY_ = e.windowPos.y;
@@ -852,6 +862,7 @@ void Knob::onMouseMove(const MouseEvent& e) {
 }
 
 bool Knob::onWheel(float dy, float, const MouseEvent&) {
+    if (!enabled() || dy == 0) return false;
     setValue(value_ + dy * 0.05f);
     if (onChange) onChange(value_);
     return true;
@@ -911,9 +922,10 @@ void Knob::paint(Canvas& c) {
 
 void Spinner::paint(Canvas& c) {
     const Rect r = rect().center(size_, size_);
-    const float t = static_cast<float>(std::fmod(frame::now(), 900.0) / 900.0);
-    c.arc({r.cx(), r.cy()}, size_ * 0.5f - 1, t * 360.f, 270.f, accent().base, 1.75f);
-    frame::requestNext();
+    const bool animate = motion::micro();
+    const float t = animate ? static_cast<float>(std::fmod(frame::now(), 900.0) / 900.0) : 0.f;
+    c.arc({r.cx(), r.cy()}, (std::max)(0.f, size_ * 0.5f - 1), t * 360.f, 270.f, accent().base, 1.75f);
+    if (animate) frame::requestNext();
 }
 
 void Hairline::paint(Canvas& c) { c.hline(rect().left, rect().right, rect().top, colors().hairDefault); }

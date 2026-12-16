@@ -2,6 +2,7 @@
 
 #include "ui/Tokens.h"
 #include "ui/Window.h"
+#include "ui/PageHost.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,7 +12,12 @@ namespace ot::ui {
 // ---------------------------------------------------------------------------------------------------
 // Column
 
+void Column::childReleased(Widget* child) {
+    std::erase_if(spacing_, [child](const auto& entry) { return entry.first == child; });
+}
+
 void Column::setSpacingBefore(Widget* child, float space) {
+    if (!child || child->parent() != this) return;
     for (auto& [w, s] : spacing_)
         if (w == child) {
             s = space;
@@ -30,7 +36,7 @@ float Column::spaceBefore(Widget* w) const {
 
 void Column::layout() {
     const Rect r = rect();
-    const float w = r.width() - padX_ * 2;
+    const float w = (std::max)(0.f, r.width() - padX_ * 2);
     float y = padTop_;
     bool first = true;
     for (auto& child : children()) {
@@ -46,7 +52,7 @@ void Column::layout() {
 }
 
 float Column::preferredHeight(float width) {
-    const float w = width - padX_ * 2;
+    const float w = (std::max)(0.f, width - padX_ * 2);
     float y = padTop_;
     bool first = true;
     for (auto& child : children()) {
@@ -64,32 +70,39 @@ float Column::preferredHeight(float width) {
 // Grid
 
 int Grid::columnsFor(float width) const {
-    return std::max(1, static_cast<int>((width + gap_) / (minCell_ + gap_)));
+    if (!std::isfinite(width) || width <= 0) return 1;
+    const double count = (static_cast<double>(width) + gap_) / (static_cast<double>(minCell_) + gap_);
+    return static_cast<int>((std::clamp)(count, 1.0, 1000000.0));
 }
 
 void Grid::layout() {
-    const Rect r = rect();
-    const int cols = columnsFor(r.width());
-    const float cellW = (r.width() - gap_ * (cols - 1)) / cols;
-    const float cellH = cellHeight_(cellW);
+    const float width = (std::max)(0.f, rect().width());
+    const int cols = columnsFor(width);
+    const float cellW = (std::max)(0.f, (width - gap_ * (cols - 1)) / cols);
+    const float measured = cellHeight_ ? cellHeight_(cellW) : cellW;
+    const float cellH = std::isfinite(measured) ? (std::max)(0.f, measured) : 0.f;
     int i = 0;
     for (auto& child : children()) {
+        if (!child->requestedVisible()) continue;
         const int row = i / cols, col = i % cols;
         const bool shown = maxRows_ <= 0 || row < maxRows_;
-        child->setVisible(shown);
+        child->setLayoutVisible(shown);
         if (shown) child->setRect(gfx::makeRect(col * (cellW + gap_), row * (cellH + gap_), cellW, cellH));
         ++i;
     }
 }
 
 float Grid::preferredHeight(float width) {
-    const int n = static_cast<int>(children().size());
+    int n = 0;
+    for (const auto& child : children()) if (child->requestedVisible()) ++n;
     if (n == 0) return 0;
     const int cols = columnsFor(width);
-    int rows = (n + cols - 1) / cols;
-    if (maxRows_ > 0) rows = std::min(rows, maxRows_);
-    const float cellW = (width - gap_ * (cols - 1)) / cols;
-    return rows * cellHeight_(cellW) + (rows - 1) * gap_;
+    int rows = 1 + (n - 1) / cols;
+    if (maxRows_ > 0) rows = (std::min)(rows, maxRows_);
+    const float cellW = (std::max)(0.f, (width - gap_ * (cols - 1)) / cols);
+    const float measured = cellHeight_ ? cellHeight_(cellW) : cellW;
+    const float cellH = std::isfinite(measured) ? (std::max)(0.f, measured) : 0.f;
+    return rows * cellH + (rows - 1) * gap_;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -150,7 +163,8 @@ bool ScrollView::onWheel(float dy, float, const MouseEvent&) {
     if (dy == 0) return false;
     if (maxScroll() <= 0) return false;
     clampOffset();
-    if (offset_.wheel(dy, notchDip, pageStep())) showScrollbar();
+    if (!offset_.wheel(dy, notchDip, pageStep())) return false;
+    showScrollbar();
     invalidate();
     return true;
 }
@@ -177,7 +191,7 @@ Rect ScrollView::thumbRect() const {
     const Rect r = rect();
     const float trackTop = r.top + topInset + 2, trackH = r.height() - topInset - 4;
     const float ratio = r.height() / std::max(contentH_, 1.f);
-    const float h = std::max(32.f, trackH * ratio);
+    const float h = (std::clamp)((std::max)(32.f, trackH * ratio), 0.f, (std::max)(0.f, trackH));
     const float m = maxScroll();
     const float y = trackTop + (m > 0 ? (std::clamp(offset_.value(), 0.f, m) / m) * (trackH - h) : 0);
     return gfx::makeRect(r.right - 6 - 2, y, 6, h);
@@ -192,6 +206,7 @@ Widget* ScrollView::hitTest(Point p) {
 bool ScrollView::onMouseDown(const MouseEvent& e) {
     if (maxScroll() <= 0 || e.pos.x < rect().right - 12) return false;
     const Rect thumb = thumbRect();
+    if (thumb.height() <= 0) return false;
     const float py = e.pos.y;
     if (py < thumb.top || py > thumb.bottom) {
         scrollTo(offset_.target() + (py < thumb.top ? -rect().height() : rect().height()) * 0.9f);
@@ -252,6 +267,25 @@ void ScrollView::paint(Canvas& c) {
     const Rect t = thumbRect();
     const float alpha = (thumbHover_ || draggingThumb_) ? 0.45f : 0.25f;
     c.fillRounded(t, radii().scrollbarThumb, colors().fgPrimary.withAlpha(alpha * a));
+}
+
+ScrollPage::ScrollPage(float gap) {
+    setContent<Column>(gap);
+}
+
+void ScrollPage::setClientWidth(float width) {
+    width = std::isfinite(width) ? (std::max)(0.f, width) : 0.f;
+    if (width == clientWidth_) return;
+    clientWidth_ = width;
+    requestLayout();
+}
+
+void ScrollPage::layout() {
+    if (content()) {
+        const auto margins = PageMargins::forWidth(clientWidth_ > 0 ? clientWidth_ : rect().width());
+        body().setPadding(margins.x, margins.top, PageHostLayout::bottomMargin);
+    }
+    ScrollView::layout();
 }
 
 void startScrollDemo(Window& w) { (void)w; }

@@ -214,6 +214,7 @@ public:
 
     std::function<void(float)> onScrub;
     std::function<void(float)> onCommit;
+    std::function<void()> onCancel;
 
     void setValue(float v);
     float value() const { return dragging_ ? dragValue_ : value_; }
@@ -230,6 +231,7 @@ public:
     bool onMouseDown(const MouseEvent& e) override;
     void onMouseMove(const MouseEvent& e) override;
     void onMouseUp(const MouseEvent& e) override;
+    void onPointerCancel() override;
     void onMouseEnter() override { hover_.to(1, motion::microMs(motion::fast)); }
     void onMouseLeave() override { hover_.to(0, motion::microMs(motion::fast)); }
     bool onWheel(float dy, float, const MouseEvent&) override;
@@ -266,6 +268,7 @@ public:
     bool onMouseDown(const MouseEvent& e) override;
     void onMouseMove(const MouseEvent& e) override;
     void onMouseUp(const MouseEvent&) override { drag_.to(0, motion::microMs(motion::normal)); }
+    void onPointerCancel() override { drag_.snap(0); invalidate(); }
     bool onWheel(float dy, float, const MouseEvent&) override;
     void onMouseEnter() override { hover_.to(1, motion::microMs(motion::normal)); }
     void onMouseLeave() override { hover_.to(0, motion::microMs(motion::normal)); }

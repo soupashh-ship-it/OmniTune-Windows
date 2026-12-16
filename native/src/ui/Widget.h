@@ -93,7 +93,10 @@ public:
     bool clipsChildren = false;
 
     // --- visibility / state ------------------------------------------------------------------------
-    bool visible() const { return visible_; }
+    bool visible() const { return visible_ && layoutVisible_; }
+    bool requestedVisible() const { return visible_; }
+    // Layout suppression preserves the caller's visibility preference.
+    void setLayoutVisible(bool v);
     void setVisible(bool v);
     bool enabled() const { return enabled_; }
     void setEnabled(bool e);
@@ -138,6 +141,9 @@ public:
 
     void focus();
 
+protected:
+    virtual void childReleased(Widget*) {}
+
 private:
     friend class Window;
     Widget* parent_ = nullptr;
@@ -145,6 +151,7 @@ private:
     std::vector<std::unique_ptr<Widget>> children_;
     Rect rect_{};
     bool visible_ = true;
+    bool layoutVisible_ = true;
     bool enabled_ = true;
     bool hovered_ = false;
     bool pressed_ = false;

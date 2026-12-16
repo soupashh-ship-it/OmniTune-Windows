@@ -3,6 +3,8 @@
 #include "ui/Anim.h"
 #include "ui/Widget.h"
 
+#include <algorithm>
+#include <cmath>
 #include <functional>
 #include <vector>
 
@@ -16,12 +18,18 @@ public:
         : gap_(gap), padX_(padX), padTop_(padTop), padBottom_(padBottom) {
         hitTestVisible = false;
     }
-    void setPadding(float x, float top, float bottom) { padX_ = x; padTop_ = top; padBottom_ = bottom; requestLayout(); }
+    void setPadding(float x, float top, float bottom) {
+        if (padX_ == x && padTop_ == top && padBottom_ == bottom) return;
+        padX_ = x; padTop_ = top; padBottom_ = bottom; requestLayout();
+    }
     void setGap(float g) { gap_ = g; requestLayout(); }
     // Extra space before a particular child.
     void setSpacingBefore(Widget* child, float space);
     void layout() override;
     float preferredHeight(float width) override;
+
+protected:
+    void childReleased(Widget* child) override;
 
 private:
     float gap_, padX_, padTop_, padBottom_;
@@ -33,7 +41,8 @@ private:
 class Grid : public Widget {
 public:
     Grid(float minCellWidth, float gap, std::function<float(float cellWidth)> cellHeight, int maxRows = 0)
-        : minCell_(minCellWidth), gap_(gap), cellHeight_(std::move(cellHeight)), maxRows_(maxRows) {
+        : minCell_(std::isfinite(minCellWidth) ? (std::max)(1.f, minCellWidth) : 1.f),
+          gap_(std::isfinite(gap) ? (std::max)(0.f, gap) : 0.f), cellHeight_(std::move(cellHeight)), maxRows_(maxRows) {
         hitTestVisible = false;
     }
     void setMaxRows(int rows) { maxRows_ = rows; requestLayout(); }
@@ -103,6 +112,9 @@ public:
     bool barAlways = false;
     float notchDip = 120;
 
+protected:
+    void childReleased(Widget* child) override { if (child == content_) content_ = nullptr; }
+
 private:
     Rect thumbRect() const;
     void clampOffset();
@@ -119,6 +131,20 @@ private:
     bool thumbHover_ = false;
     float reported_ = -1;
     bool wasMoving_ = false;
+};
+
+// Responsive page body for new retained routes. Pass the client width when the
+// page occupies only part of the window. Zero uses the page's own width.
+class ScrollPage : public ScrollView {
+public:
+    explicit ScrollPage(float gap = 0);
+    Column& body() { return *static_cast<Column*>(content()); }
+    void setClientWidth(float width);
+    void layout() override;
+
+private:
+    using ScrollView::setContent;
+    float clientWidth_ = 0;
 };
 
 // Dev scroll demo hooks (kept as no-ops in Stage 1; the full Window trace lands with Stage 3).

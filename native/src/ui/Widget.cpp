@@ -21,9 +21,11 @@ std::unique_ptr<Widget> Widget::release(Widget* child) {
     auto it = std::find_if(children_.begin(), children_.end(), [&](const auto& c) { return c.get() == child; });
     if (it == children_.end()) return nullptr;
     if (auto* w = window()) w->forget(child);
+    childReleased(child);
     auto owned = std::move(*it);
     children_.erase(it);
     owned->parent_ = nullptr;
+    owned->layoutVisible_ = true;
     requestLayout();
     return owned;
 }
@@ -94,7 +96,7 @@ void Widget::paintChildren(Canvas& c) {
     c.pushTransform(dx, dy);
     const Rect visible = c.clip();   // already in our content space
     for (auto& child : children_) {
-        if (!child->visible_ || !child->rect_.intersects(visible)) continue;
+        if (!child->visible() || !child->rect_.intersects(visible)) continue;
         child->paint(c);
     }
     c.popTransform();
@@ -103,17 +105,28 @@ void Widget::paintChildren(Canvas& c) {
 
 void Widget::setVisible(bool v) {
     if (v == visible_) return;
+    const bool wasVisible = visible();
     visible_ = v;
-    if (!v) {
+    if (wasVisible && !visible())
         if (auto* w = window()) w->widgetHidden(this);
-    }
     requestLayout();
+    invalidate();
+}
+
+void Widget::setLayoutVisible(bool v) {
+    if (v == layoutVisible_) return;
+    const bool wasVisible = visible();
+    layoutVisible_ = v;
+    if (wasVisible && !visible())
+        if (auto* w = window()) w->widgetHidden(this);
     invalidate();
 }
 
 void Widget::setEnabled(bool e) {
     if (e == enabled_) return;
     enabled_ = e;
+    if (!e)
+        if (auto* w = window()) w->widgetHidden(this);
     invalidate();
 }
 
@@ -146,7 +159,7 @@ void Widget::scrollIntoView(const Rect& local) {
 }
 
 Widget* Widget::hitTest(Point pos) {
-    if (!visible_ || !rect_.contains(pos)) return nullptr;
+    if (!visible() || !rect_.contains(pos)) return nullptr;
     const Point o = contentOffset();
     const Point local{pos.x - rect_.left - o.x, pos.y - rect_.top - o.y};
     for (auto it = children_.rbegin(); it != children_.rend(); ++it) {

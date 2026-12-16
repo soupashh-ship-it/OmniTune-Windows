@@ -377,7 +377,7 @@ void testInstant() {
 
 void testFrames() {
     std::printf("frames\n");
-    frame::begin();
+    frame::begin(1000.0);
     (void)frame::consumeRequest();
     SmoothScroll s;
     s.setBounds(0, 10000);
@@ -385,12 +385,11 @@ void testFrames() {
     CHECK(s.value() == 100.0f);
     CHECK(!frame::consumeRequest());
     s.glideTo(900);
-    frame::begin();
+    frame::begin(1000.0);
     (void)s.value();
     CHECK(s.moving());
     CHECK(frame::consumeRequest());
-    Sleep(900);
-    frame::begin();
+    frame::begin(1900.0);
     CHECK(s.value() == 900.0f);
     CHECK(!s.moving());
     CHECK(!frame::consumeRequest());
@@ -398,6 +397,7 @@ void testFrames() {
     s.glideTo(100);
     CHECK(s.value() == 100.0f && !s.moving());
     motion::setReduced(false);
+    frame::begin();
     UINT lines = 3;
     SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
     const float step = wheel::step(120, 500);
