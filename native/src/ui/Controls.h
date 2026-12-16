@@ -71,6 +71,7 @@ public:
     std::function<void(const MouseEvent&)> onContext;
 
     void setLabel(std::wstring label);
+    const std::wstring& label() const { return label_.text(); }
     void setIcon(std::string icon);
     const std::string& icon() const { return icon_; }
     void setActive(bool active);

@@ -2,6 +2,7 @@
 // Internal declarations shared within ot_ui (Shell.cpp, ShellOverlays.cpp, ShellRetained.cpp).
 #include "gfx/Renderer.h"
 #include "ui/Shell.h"
+#include "ui/PageMotion.h"
 #include "ui/Widget.h"
 
 #include <array>
@@ -159,6 +160,8 @@ Rect lyricsFullscreenLineRect(int w, int h, std::size_t slot, std::size_t visibl
 void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, const ShellState* transitionFrom);
 void collectSidebarControls(ShellState& state, std::vector<ControlSlotDesc>& out);
 void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& out);
+PageLayer retainedPageLayer(const ShellState& state);
+void paintRetainedCoverFlight(ot::gfx::Renderer& renderer, const ShellState& state);
 void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out);
 void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& out);
 void collectQueueDrawerControls(ShellState& state, std::vector<ControlSlotDesc>& out);

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace ot::ui {
@@ -21,6 +22,8 @@ struct TrackTableRow {
     double bpm = 0;
     std::wstring musicalKey;
     bool liked = false, playable = true, recommended = false;
+    std::wstring provider;
+    std::vector<std::pair<uint32_t, uint32_t>> subtitleHighlights;
 };
 
 class TrackTableModel {

@@ -26,6 +26,12 @@ void ShelfTrack::setCells(std::vector<LibraryCell> cells) {
     updateBounds();
     requestLayout(); invalidate();
 }
+void ShelfTrack::restorePosition(float offset, int cursor) {
+    updateBounds();
+    scroll_.snap((std::clamp)(offset, 0.f, maxScroll()));
+    cursor_ = cells_.empty() ? 0 : (std::clamp)(cursor, 0, static_cast<int>(cells_.size()) - 1);
+    invalidate();
+}
 void ShelfTrack::setCompact(bool compact) {
     if (compact_ == compact) return;
     if (pressed() && window()) window()->cancelPointerCapture();

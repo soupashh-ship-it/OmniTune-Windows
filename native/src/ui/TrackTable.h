@@ -13,7 +13,8 @@ enum class TrackAction { Play, TogglePlayback, Like, Queue, Menu, Artist, Remove
 class TrackTable final : public Widget {
 public:
     struct Options {
-        bool showArt = true, showHeader = true, albumNumbering = false, recommendations = false;
+        bool showArt = true, showHeader = true, albumNumbering = false, recommendations = false, shiftEnterQueues = false;
+        bool showLike = true, showMenu = true, singleClickPlay = false;
         uint32_t columns = app::trackcols::kDefault;
     };
     struct RowMetrics {

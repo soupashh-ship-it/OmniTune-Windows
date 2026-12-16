@@ -3,6 +3,10 @@
 #include "ui/Anim.h"
 #include "ui/Canvas.h"
 #include "ui/Controls.h"
+#include "ui/HomeSearchPage.h"
+#include "ui/PageHost.h"
+#include "ui/ShelfTrack.h"
+#include "ui/TrackTable.h"
 #include "ui/Layout.h"
 #include "ui/Popups.h"
 #include "ui/ShellInternal.h"
@@ -17,6 +21,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <limits>
+#include <typeinfo>
 #include <string>
 #include <vector>
 
@@ -142,6 +148,18 @@ private:
 class PageHost final : public Widget {
 public:
     PageHost() { clipsChildren = true; hitTestVisible = false; }
+    std::function<PageLayer()> layer;
+    void paint(Canvas& c) override {
+        c.pushClip(rect());
+        const PageLayer l = layer ? layer() : PageLayer{};
+        if (!l.identity()) {
+            c.pushTransform(l.dx, l.dy);
+            c.pushOpacity(rect(), l.alpha);
+        }
+        paintChildren(c);
+        if (!l.identity()) { c.popLayer(); c.popTransform(); }
+        c.popClip();
+    }
 };
 
 // Kept alive across slot rebuilds so pointer capture survives a resize.
@@ -337,6 +355,11 @@ uint64_t computeTopologySignature(const ShellState& s) {
     }
     h = hashMix(h, static_cast<uint64_t>(s.searchFilter));
     h = hashMix(h, s.searchMoodPageActive ? 1ULL : 0ULL);
+    h = hashMix(h, s.searchMoodsLoaded ? 1ULL : 0ULL);
+    h = hashMix(h, s.searchMoodsLoading ? 1ULL : 0ULL);
+    h = hashMix(h, s.searchLoadingMore ? 1ULL : 0ULL);
+    h = hashMix(h, std::hash<std::string>{}(s.aiFilter));
+
     h = hashMix(h, s.searchInProgress ? 1ULL : 0ULL);
     h = hashMix(h, s.searchMoodLoading ? 1ULL : 0ULL);
     h = hashMix(h, s.searchHasMore ? 1ULL : 0ULL);
@@ -419,8 +442,34 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.artistSingles.size());
     h = hashMix(h, s.artistSimilar.size());
     h = hashMix(h, s.profilePlaylists.size());
+    if (s.route == Route::Home) {
+        h = hashMix(h, static_cast<uint64_t>(s.nowUnixSeconds / 3600));
+        h = hashMix(h, s.homeShelvesLoading ? 1ULL : 0ULL);
+        for (const auto& playlist : s.localPlaylists) {
+            h = hashMix(h, std::hash<std::wstring>{}(playlist.name));
+            h = hashMix(h, std::hash<std::wstring>{}(playlist.coverPath));
+        }
+        h = hashMix(h, std::hash<std::wstring>{}(s.nowPlayingTitle));
+        h = hashMix(h, std::hash<std::wstring>{}(s.nowPlayingArtist));
+        h = hashMix(h, std::hash<std::wstring>{}(s.nowPlayingCoverSource));
+        for (const auto& row : s.libraryHistory) {
+            h = hashMix(h, std::hash<std::wstring>{}(row.track));
+            h = hashMix(h, std::hash<std::string>{}(row.id));
+        }
+        for (const auto& shelf : s.homeShelves) {
+            h = hashMix(h, std::hash<std::wstring>{}(shelf.title));
+            for (const auto& row : shelf.items) {
+                h = hashMix(h, std::hash<std::wstring>{}(row.title));
+                h = hashMix(h, std::hash<std::string>{}(row.id));
+                h = hashMix(h, std::hash<std::wstring>{}(row.coverSource));
+            }
+        }
+    }
     if (s.route == Route::Search) {
         for (const auto& result : s.searchResults) {
+            h = hashMix(h, std::hash<std::wstring>{}(result.title));
+            h = hashMix(h, std::hash<std::string>{}(result.videoId));
+            h = hashMix(h, std::hash<std::string>{}(result.browseId));
             h = hashMix(h, std::hash<std::string>{}(result.kind));
             h = hashMix(h, result.localPath.empty() ? 0ULL : 1ULL);
             h = hashMix(h, result.videoId.empty() ? 0ULL : 1ULL);
@@ -461,6 +510,7 @@ public:
         sidebarContainer_ = add<ContainerBox>();
         sidebarScroll_ = sidebarContainer_->add<ShellScrollView>();
         pageHost_ = add<PageHost>();
+        pageHost_->layer = [this] { return state_ ? retainedPageLayer(*state_) : PageLayer{}; };
         routeContainer_ = pageHost_->add<ContainerBox>();
         playerBarContainer_ = add<ContainerBox>();
         titleBarContainer_ = add<ContainerBox>();
@@ -602,10 +652,15 @@ public:
         const ShellState* txFrom = transitionSource_ ? transitionSource_(transitionUser_) : nullptr;
         paintShellChromeAndRoute(c.renderer(), *state_, txFrom);
         paintChildren(c);
+        paintRetainedCoverFlight(c.renderer(), *state_);
     }
 
     bool onKeyDown(const KeyEvent& e) override {
         if (!state_) return false;
+        if ((state_->route == Route::Home || state_->route == Route::Search) && !e.ctrl && !e.alt &&
+            (e.vk == VK_UP || e.vk == VK_DOWN || e.vk == VK_LEFT || e.vk == VK_RIGHT)) {
+            if (movePageFocus(window() ? window()->focusedWidget() : nullptr, e.vk)) return true;
+        }
         if (e.vk == VK_TAB && !e.ctrl && !e.alt) return false;
         ShellInput in;
         in.kind = ShellInputKind::Key;
@@ -636,6 +691,37 @@ public:
     }
 
 private:
+    static void pageStops(Widget* node, std::vector<Widget*>& stops) {
+        if (!node || !node->visible() || !node->enabled()) return;
+        if (node->focusable) stops.push_back(node);
+        for (const auto& child : node->children()) pageStops(child.get(), stops);
+    }
+
+    bool movePageFocus(Widget* from, UINT key) {
+        auto* wnd = window();
+        if (!wnd || !from) return false;
+        std::vector<Widget*> stops;
+        pageStops(routeContainer_, stops);
+        if (std::find(stops.begin(), stops.end(), from) == stops.end()) return false;
+        const Rect a = from->toWindow(from->focusRect());
+        Widget* best = nullptr;
+        float score = (std::numeric_limits<float>::max)();
+        for (auto* next : stops) {
+            if (next == from) continue;
+            const Rect b = next->toWindow(next->focusRect());
+            const bool vertical = key == VK_UP || key == VK_DOWN;
+            const float gap = key == VK_UP ? a.top - b.bottom : key == VK_DOWN ? b.top - a.bottom :
+                              key == VK_LEFT ? a.left - b.right : b.left - a.right;
+            if (gap < -4) continue;
+            const float cross = vertical ? std::abs(a.cx() - b.cx()) : std::abs(a.cy() - b.cy());
+            const float cost = (std::max)(0.f, gap) + cross * 0.5f;
+            if (cost < score) { score = cost; best = next; }
+        }
+        if (!best) return false;
+        wnd->focusByKeyboard(best);
+        return true;
+    }
+
     void layoutPageHost() {
         if (!state_ || !pageHost_) return;
         const Rect host = shellPageHostRect(*state_);
@@ -697,8 +783,16 @@ private:
     bool handleTextFieldKey(FieldId id, const KeyEvent& e) {
         if (!state_ || !window()) return false;
         if (id == FieldId::SearchQuery && e.vk == VK_DOWN && !e.ctrl && !e.alt && !e.shift) {
-            if (Widget* first = findSlot("search-result", 0)) {
-                window()->focusByKeyboard(first);
+            std::vector<Widget*> stops;
+            pageStops(routeScroll_->contentBox(), stops);
+            const auto table = std::find_if(stops.begin(), stops.end(),
+                [](Widget* w) { return dynamic_cast<TrackTable*>(w) != nullptr; });
+            if (table != stops.end()) {
+                window()->focusByKeyboard(*table);
+                return true;
+            }
+            if (!stops.empty()) {
+                window()->focusByKeyboard(stops.front());
                 return true;
             }
         }
@@ -918,6 +1012,35 @@ private:
         int previousFocusRegion = -1;
         bool previousInRouteScroll = false;
         bool previousInQueueScroll = false;
+        std::vector<size_t> pageFocusPath;
+        const std::type_info* pageFocusType = nullptr;
+        struct ShelfPosition { float offset; int cursor; };
+        std::vector<ShelfPosition> shelfPositions;
+        const bool sameRetainedPage = configuredRoute_ && *configuredRoute_ == state_->route &&
+            (state_->route == Route::Home || state_->route == Route::Search);
+        if (sameRetainedPage) {
+            Widget* child = prevFocus;
+            while (child && child != routeContainer_) {
+                Widget* parent = child->parent();
+                if (!parent) break;
+                const auto& siblings = parent->children();
+                auto it = std::find_if(siblings.begin(), siblings.end(),
+                    [child](const auto& p) { return p.get() == child; });
+                if (it == siblings.end()) break;
+                pageFocusPath.push_back(static_cast<size_t>(it - siblings.begin()));
+                child = parent;
+            }
+            if (child == routeContainer_ && prevFocus && prevFocus->focusable) {
+                std::reverse(pageFocusPath.begin(), pageFocusPath.end());
+                pageFocusType = &typeid(*prevFocus);
+            } else pageFocusPath.clear();
+            std::function<void(Widget*)> saveShelves = [&](Widget* w) {
+                if (auto* shelf = dynamic_cast<ShelfTrack*>(w))
+                    shelfPositions.push_back({shelf->scrollTarget(), shelf->cursorIndex()});
+                for (const auto& ch : w->children()) saveShelves(ch.get());
+            };
+            saveShelves(routeScroll_->contentBox());
+        }
         const auto regionForWidget = [&](const Widget* widget) {
             const Widget* top = widget;
             while (top && top->parent() != this) top = top->parent();
@@ -973,6 +1096,36 @@ private:
         clearNonScroll(queueContainer_, queueScroll_);
         queueScroll_->contentBox()->clearChildren();
 
+        const bool retainedPage = state_->route == Route::Home || state_->route == Route::Search;
+        const Rect host = shellPageHostRect(*state_);
+        const auto margins = PageMargins::forWidth(static_cast<float>(state_->windowWidth));
+        const float bodyWidth = (std::max)(0.f, host.width() - 2 * margins.x);
+        HomeSearchModel pageModel;
+        float pageHeight = 0;
+        Column* pageBody = nullptr;
+        if (retainedPage) {
+            pageModel = makeHomeSearchModel(*state_);
+            pageBody = routeScroll_->contentBox()->add<Column>(16.f, margins.x,
+                state_->route == Route::Home ? margins.top : 12, PageHostLayout::bottomMargin);
+            populateHomeSearchPage(*pageBody, pageModel, state_->route == Route::Home);
+            pageHeight = pageBody->preferredHeight(host.width());
+            pageBody->setRect(gfx::makeRect(0, 0, host.width(), pageHeight));
+            std::function<void(Widget*)> connectTables = [&](Widget* w) {
+                if (auto* table = dynamic_cast<TrackTable*>(w))
+                    table->onEdge = [this, table](int dir) {
+                        if (dir < 0 && state_ && state_->route == Route::Search && window()) {
+                            if (auto* field = fieldPtr(FieldId::SearchQuery)) {
+                                window()->focusByKeyboard(field);
+                                return true;
+                            }
+                        }
+                        return movePageFocus(table, dir < 0 ? VK_UP : VK_DOWN);
+                    };
+                for (const auto& ch : w->children()) connectTables(ch.get());
+            };
+            connectTables(pageBody);
+        }
+
         // Configure routeScroll_ for active route
         const ScrollSurface rSurface = scrollSurfaceForRouteImpl(*state_, state_->route);
         if (configuredRoute_ != state_->route || configuredSurface_ != rSurface) {
@@ -984,7 +1137,15 @@ private:
         ScrollLayoutInfo rInfo{};
         if (rSurface != ScrollSurface::Count) {
             rInfo = scrollLayoutInfo(*state_, rSurface);
-            const float gutterPad = rSurface == ScrollSurface::Social ? 0.0f : 22.0f;
+            if (retainedPage) {
+                rInfo.viewport = host;
+                if (state_->route == Route::Search)
+                    rInfo.viewport.top = (std::min)(host.bottom, host.top + searchHeaderHeight(bodyWidth));
+                rInfo.contentHeight = pageHeight;
+                rInfo.maxOffset = (std::max)(0.f, pageHeight - rInfo.viewport.height());
+                rInfo.wheelStep = 192;
+            }
+            const float gutterPad = retainedPage || rSurface == ScrollSurface::Social ? 0.0f : 22.0f;
             routeScroll_->gutterRightPad = gutterPad;
             routeScroll_->notchDip = rInfo.wheelStep;
             routeScroll_->contentBox()->preferredH = rInfo.contentHeight;
@@ -1040,7 +1201,7 @@ private:
         sidebarScroll_->setRect(sidebarViewport);
         sidebarScroll_->scrollTo(state_->sidebarScrollOffset, false);
         state_->sidebarScrollOffset = sidebarScroll_->scrollY();
-        collectRouteControls(*state_, routeDescs);
+        if (!retainedPage) collectRouteControls(*state_, routeDescs);
         if (!fullscreen) collectPlayerBarControls(*state_, playerDescs);
         collectTitleBarControls(*state_, titleDescs);
         if (state_->queueDrawerOpen) collectQueueDrawerControls(*state_, queueDescs);
@@ -1065,6 +1226,22 @@ private:
                                  d.rect.right - sidebarViewport.left, d.rect.bottom - sidebarViewport.top};
                 addSlot(sidebarScroll_->contentBox(), local, d);
             } else addSlot(sidebarContainer_, d.rect, d);
+        }
+
+        if (retainedPage && state_->route == Route::Search) {
+            const float x = host.left + margins.x;
+            attachFieldTo(routeContainer_, FieldId::SearchQuery,
+                gfx::makeRect(x, host.top + HomeSearchGeometry::searchTop,
+                              (std::min)(720.f, bodyWidth), HomeSearchGeometry::searchHeight));
+            const auto rects = searchFilterRects(bodyWidth);
+            for (size_t i = 0; i < pageModel.filters.size() && i < rects.size(); ++i) {
+                const auto& filter = pageModel.filters[i];
+                auto* button = routeContainer_->add<Button>(ButtonKind::Chip, filter.cell.title);
+                button->setActive(filter.cell.context == "active");
+                button->onClick = filter.open;
+                const Rect r = rects[i];
+                button->setRect({x + r.left, host.top + 92 + r.top, x + r.right, host.top + 92 + r.bottom});
+            }
         }
 
         const float routeOff = rSurface != ScrollSurface::Count ? state_->scrolls[scrollIndexFor(rSurface)].offset : 0.0f;
@@ -1104,7 +1281,29 @@ private:
             }
         }
 
+        if (sameRetainedPage) {
+            size_t index = 0;
+            std::function<void(Widget*)> restoreShelves = [&](Widget* w) {
+                if (auto* shelf = dynamic_cast<ShelfTrack*>(w); shelf && index < shelfPositions.size()) {
+                    const auto saved = shelfPositions[index++];
+                    shelf->restorePosition(saved.offset, saved.cursor);
+                }
+                for (const auto& ch : w->children()) restoreShelves(ch.get());
+            };
+            restoreShelves(routeScroll_->contentBox());
+        }
         // Restore focus safely after rebuild
+        if (wnd && pageFocusType && !pageFocusPath.empty()) {
+            Widget* target = routeContainer_;
+            for (size_t i : pageFocusPath) {
+                if (i >= target->children().size()) { target = nullptr; break; }
+                target = target->children()[i].get();
+            }
+            if (target && target->focusable && target->visible() && typeid(*target) == *pageFocusType) {
+                if (prevFocusVis) wnd->focusByKeyboard(target);
+                else wnd->setFocus(target);
+            }
+        }
         if (wnd) {
             if (focusedField != FieldId::Count) {
                 if (TextBox* tb = fieldPtr(focusedField); tb && tb->visible()) {

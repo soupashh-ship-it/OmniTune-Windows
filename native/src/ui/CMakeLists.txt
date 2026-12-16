@@ -1,4 +1,5 @@
 add_library(ot_ui STATIC
+    HomeSearchPage.cpp
     Shell.cpp
     ShellOverlays.cpp
     ShellRetained.cpp

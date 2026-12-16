@@ -18,6 +18,8 @@ public:
     float maxScroll() const;
     float scrollTarget() const { return scroll_.target(); }
     float scrollPosition() const { return scroll_.value(); }
+    int cursorIndex() const { return cursor_; }
+    void restorePosition(float offset, int cursor);
     Rect cardRect(size_t index) const;
     int cardAt(Point pos) const;
     void page(int direction);

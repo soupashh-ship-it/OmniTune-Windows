@@ -15,6 +15,10 @@
 #include "ui/NowPlayingLayout.h"
 #include "ui/ShellInternal.h"
 #include "ui/Window.h"
+#include "ui/Controls.h"
+#include "ui/ShelfTrack.h"
+#include "ui/TrackTable.h"
+#include "ui/HomeSearchPage.h"
 #include "TestHarness.h"
 
 #include <algorithm>
@@ -34,7 +38,7 @@ ot::ui::Point pageFixturePoint(ot::ui::ShellState& state, float x, float y) {
     const float bottom = static_cast<float>(state.windowHeight) - 88.0f -
         (sidebar.compact ? ot::ui::SidebarLayout::compactNavHeight : 0.0f);
     auto* window = ot::ui::shellUiWindow(state);
-    if ((!window || !window->hasModal()) && state.route != ot::ui::Route::YearReview && state.route != ot::ui::Route::NowPlaying &&
+    if ((!window || !window->hasModal()) && state.route != ot::ui::Route::Home && state.route != ot::ui::Route::Search && state.route != ot::ui::Route::YearReview && state.route != ot::ui::Route::NowPlaying &&
         !(state.queueDrawerOpen && x >= state.windowWidth - 380.0f) &&
         x >= sidebar.width + margins.x && y >= 48.0f && y < bottom)
         y += margins.top - 8.0f;
@@ -137,6 +141,130 @@ ot::ui::ShellInput atRect(ot::ui::ShellInputKind kind, const ot::gfx::Rect& rect
 
 bool clickNow(ot::ui::ShellState& state, const ot::gfx::Rect& rect) {
     return handleShellTestInput(state, atRect(ot::ui::ShellInputKind::PointerUp, rect));
+}
+
+// Retained routes use local layout. Locate their live controls instead of legacy page coordinates.
+template<class T, class Pred>
+T* findPageControl(ot::ui::ShellState& state, Pred pred, size_t index = 0) {
+    auto* wnd = ot::ui::shellUiWindow(state);
+    if (!wnd) return nullptr;
+    T* found = nullptr;
+    std::function<void(ot::ui::Widget*)> visit = [&](ot::ui::Widget* w) {
+        if (!w || found || !w->visible()) return;
+        if (auto* t = dynamic_cast<T*>(w); t && pred(*t)) {
+            if (index == 0) { found = t; return; }
+            --index;
+        }
+        for (const auto& child : w->children()) visit(child.get());
+    };
+    visit(wnd->root());
+    return found;
+}
+
+bool clickRetainedRect(ot::ui::ShellState& state, ot::ui::Widget* widget, ot::ui::Rect local) {
+    if (!widget) return false;
+    for (auto* p = widget->parent(); p; p = p->parent()) {
+        auto* scroll = dynamic_cast<ot::ui::ScrollView*>(p);
+        if (!scroll) continue;
+        auto r = widget->toWindow(local);
+        const auto view = scroll->toWindow(scroll->rect());
+        if (r.top < view.top || r.bottom > view.bottom)
+            scroll->scrollTo(scroll->scrollY() + r.cy() - view.cy(), false);
+    }
+    const auto r = widget->toWindow(local);
+    const ot::ui::ShellInput down{ot::ui::ShellInputKind::PointerDown, r.cx(), r.cy()};
+    auto up = down; up.kind = ot::ui::ShellInputKind::PointerUp;
+    const bool a = ot::ui::handleInput(state, down);
+    const bool b = ot::ui::handleInput(state, up);
+    return a || b;
+}
+
+bool clickPageButton(ot::ui::ShellState& s, const std::wstring& label) {
+    auto* b = findPageControl<ot::ui::Button>(s, [&](const auto& w) { return w.label() == label; });
+    return b && clickRetainedRect(s, b, b->rect());
+}
+bool clickHero(ot::ui::ShellState& s) {
+    auto* b = findPageControl<ot::ui::PlayButton>(s, [](const auto&) { return true; });
+    return b && clickRetainedRect(s, b, b->rect());
+}
+bool clickShelf(ot::ui::ShellState& s, size_t shelfIndex, size_t cardIndex = 0, bool play = false) {
+    auto* shelf = findPageControl<ot::ui::ShelfTrack>(s, [](const auto&) { return true; }, shelfIndex);
+    if (!shelf) return false;
+    const auto r = shelf->cardRect(cardIndex);
+    if (r.right > shelf->rect().right || r.left < shelf->rect().left)
+        shelf->restorePosition(static_cast<float>(cardIndex) * (shelf->cardWidth() + ot::ui::LibraryGeometry::gap), 0);
+    const auto card = shelf->cardRect(cardIndex);
+    if (play) return clickRetainedRect(s, shelf, {card.right - 60, card.top + card.width() - 60,
+                                                  card.right - 12, card.top + card.width() - 12});
+    // The center of the artwork opens the card.
+    return clickRetainedRect(s, shelf, {card.left, card.top, card.right, card.top + card.width()});
+}
+bool activateSearchTrack(ot::ui::ShellState& s, size_t index = 0, bool queue = false) {
+    auto* table = findPageControl<ot::ui::TrackTable>(s, [](const auto&) { return true; });
+    auto* wnd = ot::ui::shellUiWindow(s);
+    if (!table || !wnd || index >= table->model().size()) return false;
+    table->selectRows({index});
+    wnd->focusByKeyboard(table);
+    return ot::ui::handleInput(s, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter, queue});
+}
+
+void testHomeSearchRetainedGeometryAndStates() {
+    using namespace ot::ui;
+    frame::begin(12000);
+    using G = detail::HomeSearchGeometry;
+    EXPECT(G::quickColumns(599) == 2);
+    EXPECT(G::quickColumns(600) == 3);
+    EXPECT(G::quickColumns(879) == 3);
+    EXPECT(G::quickColumns(880) == 4);
+    EXPECT_EQ(G::heroHeight(479), 148.f);
+    EXPECT_EQ(G::heroHeight(480), 176.f);
+    EXPECT_EQ(G::heroHeight(720), 216.f);
+    EXPECT_EQ(G::greetingSize(559), 36.f);
+    EXPECT_EQ(G::greetingSize(560), 44.f);
+    EXPECT_EQ(G::greetingSize(900), 56.f);
+    const auto wide = detail::searchFilterRects(944);
+    const auto narrow = detail::searchFilterRects(468);
+    EXPECT(wide.size() == 8 && wide.back().top == 0);
+    EXPECT(narrow.size() == 8 && narrow.back().top > 0);
+    for (const auto& r : narrow) EXPECT(r.right <= 468 && r.height() == 32);
+    EXPECT(detail::searchHeaderHeight(468) > detail::searchHeaderHeight(944));
+
+    ShellState home;
+    home.homeShelves.push_back({L"Recommendations", {}});
+    for (int i = 0; i < 20; ++i)
+        home.homeShelves[0].items.push_back({std::to_string(i), "album-id", "album", L"Album", L"Artist"});
+    auto model = detail::makeHomeSearchModel(home);
+    const auto shelf = std::find_if(model.sections.begin(), model.sections.end(),
+        [](const auto& sec) { return sec.title == L"Recommendations"; });
+    EXPECT(shelf != model.sections.end() && shelf->items.size() == 20);
+    if (shelf != model.sections.end()) {
+        shelf->items.back().open();
+        EXPECT_EQ(home.requestOpenShelfCardBrowseId, std::string("album-id"));
+    }
+
+    ShellState search;
+    search.route = Route::Search;
+    search.windowWidth = 500;
+    search.searchMoodsLoading = true;
+    auto loading = detail::makeHomeSearchModel(search);
+    EXPECT(loading.filters.size() == 8);
+    EXPECT(!loading.sections.empty() && loading.sections.back().subtitle == L"Loading moods\u2026");
+    search.searchMoodsLoading = false;
+    search.searchMoodsError = L"Offline";
+    auto error = detail::makeHomeSearchModel(search);
+    EXPECT(!error.sections.empty() && static_cast<bool>(error.sections.back().action));
+    error.sections.back().action();
+    EXPECT(search.requestLoadSearchMoods);
+
+    auto* wnd = shellUiWindow(search);
+    EXPECT(wnd != nullptr);
+    if (!wnd) return;
+    EXPECT(clickPageButton(search, L"Albums"));
+    EXPECT(search.searchFilter == SearchFilterMode::YouTubeAlbums);
+    EXPECT(wnd->focusVisible() == false || wnd->focusedWidget() != nullptr);
+    EXPECT(clickPageButton(search, L"Find by Lyric Line"));
+    EXPECT(search.searchFilter == SearchFilterMode::Lyrics);
+    frame::begin(13000);
 }
 
 void testSidebarNavigation() {
@@ -291,8 +419,7 @@ void testPlaylistListScrollSurface() {
 
 void testHomeLikedSongsTileOpensCollection() {
     ot::ui::ShellState state;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 360.0f, 340.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Liked Songs"));
     EXPECT(state.route == ot::ui::Route::LikedSongs);
 }
 
@@ -367,13 +494,16 @@ void testSearchResultArrowFocusAndVolumeKeyboardControl() {
     EXPECT(retainedTextInputFocused(search));
     EXPECT(handleShellTestInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
     EXPECT(retainedKeyboardFocus(search));
-    ot::ui::Widget* firstResult = ot::ui::shellUiWindow(search)->focusedWidget();
-    EXPECT(handleShellTestInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
-    EXPECT(ot::ui::shellUiWindow(search)->focusedWidget() != firstResult);
-    EXPECT(handleShellTestInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
-    EXPECT_EQ(ot::ui::shellUiWindow(search)->focusedWidget(), firstResult);
-    EXPECT(handleShellTestInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
-    EXPECT(retainedTextInputFocused(search));
+    auto* table = dynamic_cast<ot::ui::TrackTable*>(ot::ui::shellUiWindow(search)->focusedWidget());
+    EXPECT(table != nullptr);
+    if (table) {
+        EXPECT(handleShellTestInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
+        EXPECT(table->model().cursor() == 1);
+        EXPECT(handleShellTestInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
+        EXPECT(table->model().cursor() == 0);
+        EXPECT(handleShellTestInput(search, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
+        EXPECT(retainedTextInputFocused(search));
+    }
 
     ot::ui::ShellState settings;
     settings.route = ot::ui::Route::Settings;
@@ -485,6 +615,7 @@ void testKeyboardFocusScrollsSearchLibraryAndDownloads() {
     ot::ui::ShellState search;
     search.route = ot::ui::Route::Search;
     search.query = L"test";
+    search.searchFilter = ot::ui::SearchFilterMode::YouTubeSongs;
     for (int i = 0; i < 24; ++i)
         search.searchResults.push_back({std::to_string(i), L"Track", L"Artist", L"3:00", 180'000});
     EXPECT(focusFirstRetainedTextBox(search));
@@ -558,6 +689,7 @@ void testScrollWheelSpringAndSearchHitTesting() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Search;
     state.query = L"test";
+    state.searchFilter = ot::ui::SearchFilterMode::YouTubeSongs;
     for (int i = 0; i < 20; ++i) {
         const std::string id = "result-" + std::to_string(i);
         state.searchResults.push_back({id, L"Track", L"Artist", L"3:00", 180'000});
@@ -584,17 +716,17 @@ void testScrollWheelSpringAndSearchHitTesting() {
     EXPECT_EQ(snappedScroll.offset, snappedScroll.targetOffset);
     EXPECT_EQ(snappedScroll.velocity, 0.0f);
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1187.0f, 218.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(activateSearchTrack(state, 3, true));
     EXPECT_EQ(state.requestQueueVideoId, std::string("result-3"));
 
     ot::ui::ShellState dragged;
     dragged.route = ot::ui::Route::Search;
     dragged.query = L"test";
+    dragged.searchFilter = ot::ui::SearchFilterMode::YouTubeSongs;
     dragged.searchResults = state.searchResults;
     ot::ui::ShellInput down;
     down.kind = ot::ui::ShellInputKind::PointerDown;
-    down.x = 1244.0f;
+    down.x = 1276.0f;
     down.y = 320.0f;
     EXPECT(handleShellTestInput(dragged, down));
     EXPECT(dragged.scrollThumbDragging);
@@ -655,8 +787,7 @@ void testYouTubeSearchResultCanBeQueued() {
     state.route = ot::ui::Route::Search;
     state.query = L"Song";
     state.searchResults.push_back({"dQw4w9WgXcQ", L"Song title", L"Test artist", L"3:45", 225'000});
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1180.0f, 218.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(activateSearchTrack(state, 0, true));
     EXPECT_EQ(state.requestQueueVideoId, std::string("dQw4w9WgXcQ"));
     EXPECT_EQ(state.requestQueueVideoTitle, std::wstring(L"Song title"));
     EXPECT_EQ(state.requestQueueVideoArtist, std::wstring(L"Test artist"));
@@ -755,8 +886,7 @@ void testArtistPageNavigationAndQueueAction() {
     search.searchFilter = ot::ui::SearchFilterMode::YouTubeArtists;
     search.searchResults.push_back({.title = L"Artist", .artistId = "UC-artist", .kind = "artist",
                                     .browseId = "UC-artist"});
-    EXPECT(handleShellTestInput(search,
-        {ot::ui::ShellInputKind::PointerUp, 1190.0f, 218.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickShelf(search, 0));
     EXPECT_EQ(search.requestOpenArtistId, std::string("UC-artist"));
     EXPECT(search.route == ot::ui::Route::Artist);
     EXPECT(search.artistBackRoute == ot::ui::Route::Search);
@@ -1822,12 +1952,10 @@ void testHomeSupportCardAndShelves() {
     EXPECT(ot::ui::isSupportCardVisible(state));
 
     state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Home)].offset = 451.0f;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1000.0f, 634.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"View on GitHub"));
     EXPECT(state.requestOpenGitHub);
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 634.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Remind me later"));
     EXPECT(state.requestDismissSupportCard);
     EXPECT(state.supportCardHiddenAt == state.nowUnixSeconds);
     EXPECT(!ot::ui::isSupportCardVisible(state));
@@ -1846,8 +1974,7 @@ void testHomeSupportCardAndShelves() {
     EXPECT(!cloudCard.isLocal());
     state.homeShelves.push_back({L"Quick Picks", {cloudCard}});
     state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Home)].offset = 647.0f;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 560.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickShelf(state, 2));
     EXPECT(state.requestPlaybackPath.empty());
     EXPECT_EQ(state.requestOpenShelfCardBrowseId, std::string("MPREb_test"));
 }
@@ -1888,13 +2015,11 @@ void testSearchCategoryPillsAiFilterAndPagination() {
     EXPECT_EQ(filtered[0], static_cast<std::size_t>(0));
 
     // Clicking "Open" button on row 0 dispatches browseId rather than local playback.
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1180.0f, 218.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickShelf(state, 0, 0, true));
     EXPECT_EQ(state.requestOpenSearchBrowseId, std::string("MPREb_123"));
 
     // Row 1 (now Load more row when AI filter hides row 1).
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 600.0f, 282.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Load more"));
     EXPECT(state.requestSearchMore);
 }
 
@@ -2091,8 +2216,7 @@ void testLyricsSettingsOverlayPickerSearchAndSyncPreview() {
     lrcRow.subtitleHighlights = {{0, 12}};
     search.searchResults = {lrcRow};
     search.requestSearchRefresh = false;
-    EXPECT(handleShellTestInput(
-        search, {ot::ui::ShellInputKind::PointerUp, 1180.0f, 218.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(activateSearchTrack(search));
     EXPECT(search.searchFilter == ot::ui::SearchFilterMode::YouTubeAll);
     EXPECT_EQ(search.query, std::wstring(L"Neon Skyline Synth Artist"));
     EXPECT(search.requestSearchRefresh);
@@ -2753,7 +2877,7 @@ void testSearchBoundedErrorAndRetryAndFilterReset() {
     state.searchInProgress = false;
 
     // Retry search button fits cleanly in 960x600 content and clears/refreshes search.
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 362.0f, 336.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Retry search"));
     EXPECT(state.requestSearchRefresh);
     EXPECT(state.searchError.empty());
 
@@ -2829,7 +2953,7 @@ void testCloudTrackPlaybackRequests() {
     search.route = ot::ui::Route::Search;
     search.query = L"rick";
     search.searchResults.push_back({"dQw4w9WgXcQ", L"Never Gonna Give You Up", L"Rick Astley", L"3:33", 213'000, "song"});
-    EXPECT(handleShellTestInput(search, {ot::ui::ShellInputKind::PointerUp, 450.0f, 218.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(activateSearchTrack(search));
     EXPECT(search.requestPlayTrack.active);
     EXPECT_EQ(search.requestPlayTrack.videoId, std::string("dQw4w9WgXcQ"));
     EXPECT_EQ(search.requestPlayTrack.trackId, std::string("yt:dQw4w9WgXcQ"));
@@ -2844,15 +2968,14 @@ void testCloudTrackPlaybackRequests() {
     EXPECT(idleQueue.requestTogglePlayback);
 
     idleQueue.requestTogglePlayback = false;
-    EXPECT(handleShellTestInput(idleQueue, {ot::ui::ShellInputKind::PointerUp, 1176.0f, 207.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickHero(idleQueue));
     EXPECT(idleQueue.route == ot::ui::Route::Home);
     EXPECT(idleQueue.requestTogglePlayback);
 
     ot::ui::ShellState idleCloudHistory;
     idleCloudHistory.route = ot::ui::Route::Home;
     idleCloudHistory.libraryHistory.push_back({L"Cloud Track", L"Cloud Artist", L"Cloud Album", "yt:xyz987uvw65"});
-    EXPECT(handleShellTestInput(idleCloudHistory,
-                               {ot::ui::ShellInputKind::PointerUp, 1176.0f, 207.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickHero(idleCloudHistory));
     EXPECT(idleCloudHistory.route == ot::ui::Route::Home);
     EXPECT(idleCloudHistory.requestPlayTrack.active);
     EXPECT_EQ(idleCloudHistory.requestPlayTrack.videoId, std::string("xyz987uvw65"));
@@ -2936,8 +3059,8 @@ void testPageHostClippingAndDeferredRestore() {
     handleInput(search, {ShellInputKind::PointerDown, 340, 60});
     handleInput(search, {ShellInputKind::PointerUp, 340, 60});
     EXPECT(!search.searchFocused);
-    handleInput(search, {ShellInputKind::PointerDown, 340, 120});
-    handleInput(search, {ShellInputKind::PointerUp, 340, 120});
+    handleInput(search, {ShellInputKind::PointerDown, 340, 92});
+    handleInput(search, {ShellInputKind::PointerUp, 340, 92});
     EXPECT(search.searchFocused);
 
     ShellState liked;
@@ -3238,6 +3361,7 @@ int main() {
     testLibraryLikedSongsNavigation();
     testLocalPlaylistsCollectionAndEditor();
     testPlaylistListScrollSurface();
+    testHomeSearchRetainedGeometryAndStates();
     testHomeLikedSongsTileOpensCollection();
     testSearchKeyboardFlow();
     testLikedSongsRowsPlayAndScroll();

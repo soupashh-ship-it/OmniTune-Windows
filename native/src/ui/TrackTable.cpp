@@ -131,8 +131,8 @@ int TrackTable::rowAt(float y) const {
 TrackTable::Hit TrackTable::hitAt(size_t i, Point p) const {
     const Rect r = rowRect(i);
     const auto col = columnLayout();
-    if (slot(col.more, r).contains(p)) return Hit::More;
-    if (slot(col.heart, r).contains(p)) return Hit::Like;
+    if (options_.showMenu && slot(col.more, r).contains(p)) return Hit::More;
+    if (options_.showLike && slot(col.heart, r).contains(p)) return Hit::Like;
     if (col.queueW > 0 && slot(col.queue, r).contains(p)) return Hit::Queue;
     if (col.numW > 0 && p.x >= col.num && p.x < col.num + col.numW) return Hit::Number;
     const float x = col.title + (options_.showArt ? rowMetrics().art + rowMetrics().artGap : 0);
@@ -242,6 +242,32 @@ void TrackTable::paintRow(Canvas& c, size_t i, Rect r, const app::trackcols::Lay
         else c.text(std::to_wstring(options_.albumNumbering && row.number > 0 ? row.number : static_cast<int>(i + 1)),
                     gfx::type::monoDuration, box(col.num, r.top, col.numW, r.height()), ink.fgTertiary, gfx::VAlign::Center);
     }
+    if (!row.provider.empty()) {
+        const Rect art = box(r.left + 12, r.cy() - 20, 40, 40);
+        if (row.cover.empty() || !c.renderer().drawCachedCover(row.cover, art, alpha, 4))
+            c.fillRounded(art, 4, ink.bgRaised);
+        const float x = art.right + 12;
+        const float right = (std::max)(x, col.queue - 12);
+        const float labelWidth = 64;
+        c.text(row.title, gfx::type::body, box(x, r.top + 7, (std::max)(0.f, right - x - labelWidth), 22), ink.fgPrimary);
+        c.text(row.provider, gfx::type::monoLabel, box((std::max)(x, right - labelWidth), r.top + 12, labelWidth, 18),
+               ink.fgTertiary);
+        std::wstring sub = row.artist;
+        if (!sub.empty() && !row.album.empty()) sub += L"  -  ";
+        const auto delta = static_cast<uint32_t>(sub.size());
+        sub += row.album;
+        const Rect subRect = box(x, r.top + 30, right - x, 19);
+        if (row.subtitleHighlights.empty()) {
+            c.text(sub, gfx::type::caption, subRect, ink.fgSecondary);
+        } else {
+            auto ranges = row.subtitleHighlights;
+            for (auto& range : ranges) { range.first += delta; range.second += delta; }
+            c.renderer().drawHighlightedText(sub, subRect, 11, ink.fgSecondary, accent().base,
+                                              accent().tint12, ranges);
+        }
+        if (hot && col.queueW > 0) c.icon("search", iconAt(col.queue, r), ink.fgSecondary);
+        return;
+    }
     float x = col.title;
     if (options_.showArt) {
         const Rect art = box(x, r.cy() - m.art * 0.5f, m.art, m.art);
@@ -267,11 +293,11 @@ void TrackTable::paintRow(Canvas& c, size_t i, Rect r, const app::trackcols::Lay
         c.icon("plus", iconAt(col.heart, r), ink.fgPrimary);
         if (hot && col.queueW > 0) c.icon("close", iconAt(col.queue, r), ink.fgSecondary);
     } else {
-        if (row.liked || hot) c.icon(row.liked ? "heart-filled" : "heart", iconAt(col.heart, r),
+        if (options_.showLike && (row.liked || hot)) c.icon(row.liked ? "heart-filled" : "heart", iconAt(col.heart, r),
                                      row.liked ? accent().base : ink.fgSecondary);
         if (hot && col.queueW > 0 && row.playable) c.icon("queue", iconAt(col.queue, r), ink.fgSecondary);
     }
-    if (hot) c.icon("more", iconAt(col.more, r), ink.fgSecondary);
+    if (options_.showMenu && hot) c.icon("more", iconAt(col.more, r), ink.fgSecondary);
 }
 
 void TrackTable::paint(Canvas& c) {
@@ -408,7 +434,7 @@ void TrackTable::onMouseUp(const MouseEvent& e) {
         return;
     }
     if (rowAt(e.pos.y) != i || hitAt(i, e.pos) != hit) return;
-    if (e.button == MouseButton::Right) { trackMenu(i, e.windowPos); return; }
+    if (e.button == MouseButton::Right) { if (options_.showMenu) trackMenu(i, e.windowPos); return; }
     switch (hit) {
     case Hit::Number:
         if (model_.selectionCount() > 1 && model_.selected(i)) {
@@ -428,7 +454,7 @@ void TrackTable::onMouseUp(const MouseEvent& e) {
         break;
     case Hit::More: trackMenu(i, e.windowPos); break;
     case Hit::Body:
-        if (pressedClicks_ == 2 && model_.row(i)->playable) action(TrackAction::Play, i, false);
+        if ((pressedClicks_ == 2 || options_.singleClickPlay) && model_.row(i)->playable) action(TrackAction::Play, i, false);
         else if (collapse >= 0) model_.select(collapse);
         break;
     }
@@ -445,6 +471,10 @@ bool TrackTable::onKeyDown(const KeyEvent& e) {
         if (dragging_) { if (window()) window()->cancelPointerCapture(); else onPointerCancel(); return true; }
         if (model_.selectionCount() > 1) { model_.collapseSelection(); invalidate(); return true; }
         return false;
+    }
+    if (options_.shiftEnterQueues && e.shift && !e.ctrl && e.vk == VK_RETURN && !e.repeat) {
+        action(TrackAction::Queue, (std::max)(0, cur), false);
+        return true;
     }
     if (e.ctrl && e.vk == VK_RETURN && !e.repeat) {
         if (cur < 0) return false;
@@ -470,7 +500,7 @@ bool TrackTable::onKeyDown(const KeyEvent& e) {
         if (model_.row(next)->playable) action(TrackAction::Play, next, false);
         return true;
     case VK_APPS: case VK_F10: {
-        if (e.vk == VK_F10 && !e.shift) return false;
+        if (!options_.showMenu || (e.vk == VK_F10 && !e.shift)) return false;
         next = (std::max)(0, cur);
         if (!model_.selected(next)) model_.select(next);
         const Rect r = toWindow(rowRect(next));
@@ -489,6 +519,7 @@ bool TrackTable::onKeyDown(const KeyEvent& e) {
     default: return false;
     }
     model_.select(next, e.shift);
+    scrollIntoView(rowRect(static_cast<size_t>(next)));
     invalidate();
     return true;
 }

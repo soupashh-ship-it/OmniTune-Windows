@@ -1,5 +1,7 @@
 #include "ui/Shell.h"
 #include "ui/ShellInternal.h"
+#include "ui/HomeSearchPage.h"
+#include <ctime>
 #include "ui/ShellOverlays.h"
 #include "ui/ShellRetained.h"
 #include "ui/TitleBar.h"
@@ -10010,7 +10012,7 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                 if (!state.searchMoodLoading) {
                     for (std::size_t si = 0; si < state.searchMoodShelves.size(); ++si) {
                         const auto& shelf = state.searchMoodShelves[si];
-                        const std::size_t count = homeVisibleCardCount(content, shelf.items.size());
+                        const std::size_t count = shelf.items.size();
                         for (std::size_t ci = 0; ci < count; ++ci) {
                             const Rect card = searchMoodShelfCardRect(content, si, ci, offset);
                             out.push_back(makeButtonSlot(card, [&state, si, ci](const ShellInput&, const Rect&) {
@@ -10278,7 +10280,7 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                         state.libraryTab = LibraryTab::History;
                         state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Library)] = {};
                     }, FocusShape::Rect, true, true));
-                const std::size_t count = homeVisibleCardCount(content, state.libraryHistory.size());
+                const std::size_t count = state.libraryHistory.size();
                 for (std::size_t i = 0; i < count; ++i) {
                     out.push_back(makeButtonSlot(homeHistoryCardRect(state, content, i, offset),
                         [&state, i](const ShellInput&, const Rect&) {
@@ -10319,7 +10321,7 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                         state.libraryTab = LibraryTab::Playlists;
                         state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Library)] = {};
                     }, FocusShape::Rect, true, true));
-                for (std::size_t i = 0; i < homeVisibleCardCount(content, playlistCards); ++i) {
+                for (std::size_t i = 0; i < playlistCards; ++i) {
                     const Rect card = homePlaylistCardRect(state, content, i, offset);
                     out.push_back(makeButtonSlot(card, [&state, i, card](const ShellInput&, const Rect&) {
                         const bool hasLikedCard = (!state.likedTracks.empty() || state.localPlaylists.empty());
@@ -10345,7 +10347,7 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
             }
             for (std::size_t si = 0; si < state.homeShelves.size(); ++si) {
                 const auto& shelf = state.homeShelves[si];
-                for (std::size_t ci = 0; ci < homeVisibleCardCount(content, shelf.items.size()); ++ci) {
+                for (std::size_t ci = 0; ci < shelf.items.size(); ++ci) {
                     out.push_back(makeButtonSlot(homeShelfCardRect(state, content, si, ci, offset),
                         [&state, si, ci](const ShellInput&, const Rect&) {
                             if (si < state.homeShelves.size() && ci < state.homeShelves[si].items.size())
@@ -12666,12 +12668,12 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
         }
         if (inLayer.identity()) {
             r.popClip();
-            paintRouteContent(r, state, content);
+            if (state.route != Route::Home && state.route != Route::Search) paintRouteContent(r, state, content);
             r.pushClip(content);
         } else if (inLayer.alpha > 0.004f) {
             r.pushTranslation(inLayer.dx, inLayer.dy);
             r.pushOpacityLayer(content, inLayer.alpha);
-            paintRouteContent(r, state, content);
+            if (state.route != Route::Home && state.route != Route::Search) paintRouteContent(r, state, content);
             r.popOpacityLayer();
             r.popTransform();
         }
@@ -12680,15 +12682,15 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
         const float alpha = g_pageTransition.incoming(nowMs).alpha;
         if (alpha > .004f) {
             r.pushOpacityLayer(shellPageHostRect(state), alpha);
-            paintRouteContent(r, state, content);
+            if (state.route != Route::Home && state.route != Route::Search) paintRouteContent(r, state, content);
             r.popOpacityLayer();
         }
     } else {
-        paintRouteContent(r, state, content);
+        if (state.route != Route::Home && state.route != Route::Search) paintRouteContent(r, state, content);
     }
     r.popClip();
 
-    if (g_pageTransition.flightActive()) {
+    if (g_pageTransition.flightActive() && state.route != Route::Home && state.route != Route::Search) {
         g_pageTransition.drawFlight(r, {0.0f, kTitleBarHeight, content.right, content.bottom}, state.theme);
     }
     if (g_pageTransition.pagesRunning(nowMs) || g_pageTransition.flightAnimating()) {
@@ -12721,6 +12723,252 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
     }
     g_hoverTracker.recording = false;
     if (state.grainEnabled) r.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0.0f, 0.0f, w, h}, 0.04f);
+}
+
+void paintRetainedCoverFlight(ot::gfx::Renderer& renderer, const ShellState& state) {
+    if ((state.route == Route::Home || state.route == Route::Search) && g_pageTransition.flightActive()) {
+        const Rect content = shellContentRect(state);
+        g_pageTransition.drawFlight(renderer, {0, kTitleBarHeight, content.right, content.bottom}, state.theme);
+    }
+}
+
+PageLayer retainedPageLayer(const ShellState& state) {
+    if ((state.route != Route::Home && state.route != Route::Search) || state.reduceMotion ||
+        !ot::app::pagetx::enabled(state.pageTransitionsEnabled)) return {};
+    const double now = g_shellWindow ? frame::now() : static_cast<double>(state.animationTimeMs);
+    return g_pageTransition.pagesRunning(now) ? g_pageTransition.incoming(now) : PageLayer{};
+}
+
+HomeSearchModel makeHomeSearchModel(ShellState& s) {
+    std::vector<ControlSlotDesc> slots;
+    collectRouteControls(s, slots);
+    HomeSearchModel model;
+    auto action = [&](size_t i) -> std::function<void()> {
+        if (i >= slots.size() || !slots[i].onClick) return {};
+        auto desc = slots[i];
+        return [desc = std::move(desc)] { desc.onClick(ShellInput{}, desc.rect); };
+    };
+    using Kind = HomeSearchSection::Kind;
+    auto section = [&](Kind kind, std::wstring title, std::wstring subtitle = {}) -> HomeSearchSection& {
+        model.sections.push_back({kind, std::move(title), std::move(subtitle), {}, {}, {}});
+        return model.sections.back();
+    };
+    auto item = [](std::wstring title, std::wstring sub, std::wstring cover, std::string icon,
+                   std::function<void()> open, std::function<void()> play = {}) {
+        PageAction a;
+        a.cell.title = std::move(title);
+        a.cell.gridSubtitle = a.cell.listSubtitle = std::move(sub);
+        a.cell.cover = std::move(cover);
+        a.cell.icon = std::move(icon);
+        a.open = std::move(open);
+        a.play = std::move(play);
+        a.cell.playable = static_cast<bool>(a.play);
+        return a;
+    };
+    size_t n = 0;
+    if (s.route == Route::Home) {
+        std::time_t now = static_cast<std::time_t>(s.nowUnixSeconds);
+        std::tm local{};
+        if (now > 0 && localtime_s(&local, &now) == 0)
+            model.greeting = local.tm_hour < 12 ? L"Good morning" : local.tm_hour < 18 ? L"Good afternoon" : L"Good evening";
+        else model.greeting = L"Home";
+        const bool current = s.playbackActive && !s.nowPlayingTitle.empty();
+        std::wstring title = L"Explore YouTube Music", sub = L"Discover trending releases, artists, radio & local lossless files.", cover;
+        if (current) { title = s.nowPlayingTitle; sub = s.nowPlayingArtist; cover = s.nowPlayingCoverSource; }
+        else if (!s.libraryHistory.empty()) { const auto& r = s.libraryHistory.front(); title = r.track; sub = r.artist; cover = r.coverSource; }
+        else if (!s.likedTracks.empty()) { const auto& r = s.likedTracks.front(); title = r.title; sub = r.artist; cover = r.coverSource; }
+        else if (!s.queueRows.empty()) { const auto& r = s.queueRows.front(); title = r.title; sub = r.artist; cover = r.coverSource; }
+        auto& hero = section(Kind::Hero, std::move(title), current ? L"Now playing" : std::move(sub));
+        hero.items.push_back(item({}, {}, std::move(cover), "album", action(n++)));
+        const auto shortcuts = homeShortcuts(s);
+        auto& tiles = section(Kind::Tiles, L"");
+        for (const auto& shortcut : shortcuts) {
+            const std::string icon = shortcut.route == Route::LikedSongs ? "heart-filled"
+                : shortcut.route == Route::Playlists ? "playlist" : shortcut.route == Route::Radio ? "radio"
+                : shortcut.route == Route::Podcasts ? "podcast" : shortcut.route == Route::Search ? "search"
+                : shortcut.route == Route::Downloads ? "download" : "music-note";
+            tiles.items.push_back(item(shortcut.label, {}, shortcut.coverSource, icon, action(n++)));
+        }
+        if (!s.libraryHistory.empty()) {
+            auto& sec = section(Kind::Shelf, L"Recently played");
+            sec.action = action(n++); sec.actionLabel = L"Show all";
+            for (const auto& r : s.libraryHistory) {
+                auto fn = action(n++);
+                sec.items.push_back(item(r.track, r.artist, r.coverSource, "album", fn, fn));
+            }
+        }
+        auto& made = section(Kind::Shelf, L"Made for you", L"REFRESHED DAILY");
+        made.action = action(n++); made.actionLabel = L"Show all";
+        made.items.push_back(item(L"Create a Blend", L"A shared list with a friend", {}, "plus", action(n++)));
+        const size_t count = homePlaylistCardCount(s);
+        if (count) {
+            auto& sec = section(Kind::Shelf, L"Your playlists");
+            sec.action = action(n++); sec.actionLabel = L"Show all";
+            const bool liked = !s.likedTracks.empty() || s.localPlaylists.empty();
+            for (size_t i = 0; i < count; ++i) {
+                if (liked && i == 0) {
+                    sec.items.push_back(item(L"Liked Songs", std::to_wstring(s.likedTracks.size()) + L" songs",
+                        s.likedTracks.empty() ? L"" : s.likedTracks.front().coverSource, "heart-filled", action(n++)));
+                } else {
+                    const auto& p = s.localPlaylists[i - (liked ? 1 : 0)];
+                    sec.items.push_back(item(p.name, std::to_wstring(p.tracks.size()) + L" songs", playlistCoverSource(p),
+                                             "playlist", action(n++)));
+                    auto& card = sec.items.back();
+                    const auto open = card.open;
+                    const auto cardCover = card.cell.cover;
+                    card.openAt = [&s, open, cardCover](Rect art) {
+                        if (open) open();
+                        if (s.route == Route::Playlists) armSharedCoverFlight(s, Route::Playlists, art, cardCover);
+                    };
+                }
+            }
+        }
+        for (const auto& shelf : s.homeShelves) {
+            auto& sec = section(Kind::Shelf, shelf.title);
+            for (const auto& r : shelf.items) {
+                auto fn = action(n++);
+                sec.items.push_back(item(r.title, r.subtitle, r.coverSource, r.kind == "artist" ? "user" : "album", fn, fn));
+                sec.items.back().cell.circle = r.kind == "artist";
+            }
+        }
+        if (isSupportCardVisible(s)) {
+            auto& sec = section(Kind::Message, L"OmniTune is free & open source",
+                                L"Star the project on GitHub or dismiss this reminder for 30 days.");
+            sec.action = action(n++); sec.actionLabel = L"View on GitHub";
+            sec.items.push_back(item(L"Remind me later", {}, {}, {}, action(n++)));
+        }
+        return model;
+    }
+    if (s.route != Route::Search) return model;
+    ++n; // SearchQuery is attached as a persistent TextBox by ShellRoot.
+    for (const auto& filter : kSearchFilterModes) {
+        auto a = item(filter.second, {}, {}, {}, action(n++));
+        a.cell.context = s.searchFilter == filter.first ? "active" : "";
+        model.filters.push_back(std::move(a));
+    }
+    if (s.searchMoodPageActive) {
+        auto& back = section(Kind::Message, s.searchMoodTitle);
+        back.action = action(n++); back.actionLabel = L"All moods & genres";
+        if (!s.searchMoodError.empty()) {
+            auto& error = section(Kind::Message, L"Could not load mood", s.searchMoodError);
+            error.action = action(n++); error.actionLabel = L"Try again";
+        } else if (s.searchMoodLoading) section(Kind::Message, L"Finding music for this mood…");
+        else {
+            for (const auto& shelf : s.searchMoodShelves) {
+                auto& sec = section(Kind::Shelf, shelf.title);
+                for (const auto& r : shelf.items)
+                    sec.items.push_back(item(r.title, r.subtitle, r.coverSource, "playlist", action(n++)));
+            }
+            if (s.searchMoodShelves.empty()) section(Kind::Message, L"No music was returned for this mood.");
+        }
+        return model;
+    }
+    if (s.query.empty()) {
+        if (!s.recentSearches.empty()) {
+            auto& sec = section(Kind::Tiles, L"Recent searches");
+            sec.action = action(n++); sec.actionLabel = L"Clear recent";
+            for (const auto& r : s.recentSearches) {
+                auto open = action(n++); auto remove = action(n++);
+                sec.items.push_back(item(r.title, r.subtitle, {}, "search", std::move(open), std::move(remove)));
+            }
+        }
+        auto& moods = section(Kind::Tiles, L"Moods & genres");
+        if (!s.searchMoodsError.empty()) {
+            moods.subtitle = s.searchMoodsError; moods.action = action(n++); moods.actionLabel = L"Try again";
+        } else if (s.searchMoods.empty() && (s.searchMoodsLoading || !s.searchMoodsLoaded)) {
+            moods.kind = Kind::Loading;
+            moods.subtitle = L"Loading moods\u2026";
+        } else if (s.searchMoods.empty()) moods.subtitle = L"No moods or genres are available right now.";
+        else for (const auto& r : s.searchMoods)
+            moods.items.push_back(item(r.title, r.section, {}, "music-note", action(n++)));
+        return model;
+    }
+    if (s.searchInProgress) { section(Kind::Loading, L"Searching…"); return model; }
+    if (!s.searchError.empty()) {
+        auto& error = section(Kind::Message, L"Search failed", s.searchError);
+        error.action = action(n++); error.actionLabel = L"Retry search";
+        return model;
+    }
+    const auto indices = visibleSearchIndices(s);
+    if (indices.empty() && !s.searchHasMore) {
+        section(Kind::Message, L"No matching results", L"Check the spelling or try another search.");
+        return model;
+    }
+    // Retain source order within each kind; each legacy result supplies open and queue actions.
+    std::vector<std::string> kinds;
+    for (const auto i : indices) {
+        const auto& r = s.searchResults[i];
+        if (std::find(kinds.begin(), kinds.end(), r.kind) == kinds.end()) kinds.push_back(r.kind);
+    }
+    std::vector<std::pair<std::string, PageAction>> entries;
+    for (const auto i : indices) {
+        const auto& r = s.searchResults[i];
+        auto open = action(n++); auto play = action(n++);
+        auto a = item(r.title, r.artist.empty() ? r.album : r.artist, r.coverSource,
+                      r.kind == "artist" ? "user" : "album", std::move(open), std::move(play));
+        if (r.kind == "lyrics" || r.kind == "musicbrainz") a.open = a.play;
+        a.artist = r.artist;
+        a.album = r.album;
+        a.durationMs = r.durationMs;
+        if (s.aiFilter == "mark" && r.isAiMarked) {
+            a.cell.gridSubtitle = L"AI - " + a.cell.gridSubtitle;
+            a.cell.listSubtitle = a.cell.gridSubtitle;
+        }
+        if (r.kind == "lyrics" || r.kind == "musicbrainz" || r.kind == "user") {
+            a.provider = r.kind == "lyrics" ? (r.snippetSource == "lrclib" ? L"LRCLIB" : L"LYRICS")
+                       : r.kind == "user" ? L"PROFILE" : L"CATALOG";
+            a.highlights = r.subtitleHighlights;
+        }
+        if (r.kind == "album") {
+            const auto albumOpen = a.open;
+            const auto albumCover = r.coverSource;
+            a.openAt = [&s, albumOpen, albumCover](Rect art) {
+                if (albumOpen) albumOpen();
+                if (s.route == Route::Album) armSharedCoverFlight(s, Route::Album, art, albumCover);
+            };
+        }
+        a.cell.key = std::to_string(i);
+        a.cell.circle = r.kind == "artist";
+        entries.emplace_back(r.kind, std::move(a));
+    }
+    for (const auto& kind : kinds) {
+        const bool tracks = kind == "song" || kind == "video";
+        const std::wstring title = kind == "song" ? L"Songs" : kind == "video" ? L"Videos"
+            : kind == "artist" ? L"Artists" : kind == "album" ? L"Albums" : kind == "playlist" ? L"Playlists"
+            : kind == "user" ? L"Profiles" : kind == "lyrics" ? L"Lyric matches" : L"Catalog results";
+        const bool otherRows = kind == "lyrics" || kind == "musicbrainz" || kind == "user";
+        auto& sec = section(tracks ? Kind::Tracks : otherRows ? Kind::Results : Kind::Shelf, title);
+        for (auto& entry : entries) if (entry.first == kind) sec.items.push_back(std::move(entry.second));
+    }
+    if (s.searchFilter == SearchFilterMode::YouTubeAll) {
+        auto tracks = std::find_if(model.sections.begin(), model.sections.end(),
+            [](const auto& sec) { return sec.kind == Kind::Tracks && !sec.items.empty(); });
+        auto best = std::find_if(model.sections.begin(), model.sections.end(),
+            [](const auto& sec) { return sec.title == L"Artists" && !sec.items.empty(); });
+        if (best == model.sections.end() && tracks != model.sections.end()) best = tracks;
+        if (best == model.sections.end() && !model.sections.empty()) best = model.sections.begin();
+        if (best != model.sections.end() && !best->items.empty()) {
+            HomeSearchSection top;
+            top.kind = Kind::Top;
+            top.title = L"Top result";
+            if (tracks != model.sections.end() && tracks->items.size() > 4) {
+                top.action = action(2); // Songs filter
+                top.actionLabel = L"Show all";
+            }
+            top.items.push_back(best->items.front());
+            if (tracks != model.sections.end()) {
+                for (size_t i = 0; i < (std::min<size_t>)(4, tracks->items.size()); ++i)
+                    top.items.push_back(tracks->items[i]);
+                model.sections.erase(tracks);
+            }
+            model.sections.insert(model.sections.begin(), std::move(top));
+        }
+    }
+    if (s.searchHasMore) {
+        auto& more = section(Kind::Message, s.searchLoadingMore ? L"Loading more results…" : L"More results");
+        more.action = action(n++); more.actionLabel = L"Load more";
+    }
+    return model;
 }
 
 } // namespace detail
