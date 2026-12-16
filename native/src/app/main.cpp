@@ -67,6 +67,7 @@
 #include "gfx/CoverImageCache.h"
 #include "gfx/FrameClock.h"
 #include "ui/Shell.h"
+#include "ui/SidebarLayout.h"
 #include "ui/TitleBar.h"
 #include "ui/Popups.h"
 #include "ui/Tokens.h"
@@ -2072,6 +2073,8 @@ int runApp(const LaunchOptions& options) {
     state.downloadMp3Kbps = settings.integer("downloadMp3Kbps");
     state.sponsorBlockEnabled = settings.flag("sponsorBlockEnabled");
     state.volumePercent = static_cast<int>(std::lround(std::clamp(settings.volume(), 0.0f, 1.0f) * 100.0f));
+    state.sidebarWidth = ot::ui::SidebarLayout::validWidth(settings.real("sidebarWidth"));
+    state.sidebarCollapsed = settings.flag("sidebarCollapsed");
     state.themeMode = std::clamp(settings.integer("theme"), 0, 2);
     state.themeDark = settings.text("themeDark");
     state.themeLight = settings.text("themeLight");
@@ -2678,7 +2681,7 @@ int runApp(const LaunchOptions& options) {
         return ot::ui::TitleBarLayout(static_cast<float>(client.right) / scale).isControl(xDip, yDip);
     };
     windowOptions.scaleInitialSizeForDpi = true;
-    windowOptions.minimumClientWidthDip = 960;
+    windowOptions.minimumClientWidthDip = 320;
     windowOptions.minimumClientHeightDip = 600;
     if (!window.create(L"OmniTune", 1440, 900, windowOptions)) {
         std::fprintf(stderr, "window creation failed: %ls\n", window.renderer().lastError());
@@ -7581,6 +7584,12 @@ int runApp(const LaunchOptions& options) {
             settings.set("downloadMp3Kbps", state.downloadMp3Kbps);
             settings.set("sponsorBlockEnabled", state.sponsorBlockEnabled);
             state.requestDownloadSettingsChange = false;
+            handled = true;
+        }
+        if (state.requestSidebarPreferencesChange) {
+            state.requestSidebarPreferencesChange = false;
+            settings.set("sidebarWidth", ot::ui::SidebarLayout::validWidth(state.sidebarWidth));
+            settings.set("sidebarCollapsed", state.sidebarCollapsed);
             handled = true;
         }
         if (state.requestLibraryPreferencesChange) {

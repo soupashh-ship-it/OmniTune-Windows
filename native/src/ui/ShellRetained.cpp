@@ -7,6 +7,7 @@
 #include "ui/Popups.h"
 #include "ui/ShellInternal.h"
 #include "ui/ShellOverlays.h"
+#include "ui/SidebarLayout.h"
 #include "ui/TextBox.h"
 #include "ui/Tokens.h"
 
@@ -122,6 +123,46 @@ public:
 
 private:
     ScrollContentBox* contentBox_ = nullptr;
+};
+
+// Kept alive across slot rebuilds so pointer capture survives a resize.
+class SidebarEdge final : public Widget {
+public:
+    explicit SidebarEdge(ShellState*& state) : state_(state) { setTooltip(L"Resize sidebar"); }
+    LPCWSTR cursor() const override { return IDC_SIZEWE; }
+    bool onMouseDown(const MouseEvent& e) override {
+        if (!state_ || e.button != MouseButton::Left) return false;
+        startWidth_ = state_->sidebarWidth;
+        startCollapsed_ = state_->sidebarCollapsed;
+        doubleClick_ = e.clicks == 2;
+        if (doubleClick_) {
+            state_->sidebarCollapsed = !state_->sidebarCollapsed;
+            state_->requestSidebarPreferencesChange = true;
+        }
+        return true;
+    }
+    void onMouseMove(const MouseEvent& e) override {
+        if (!pressed() || !state_ || doubleClick_) return;
+        SidebarLayout::resize(e.windowPos.x, static_cast<float>(state_->windowWidth),
+                              state_->sidebarWidth, state_->sidebarCollapsed);
+    }
+    void onMouseUp(const MouseEvent&) override {
+        if (state_ && !doubleClick_ &&
+            (state_->sidebarWidth != startWidth_ || state_->sidebarCollapsed != startCollapsed_))
+            state_->requestSidebarPreferencesChange = true;
+        doubleClick_ = false;
+    }
+    void onPointerCancel() override {
+        if (state_ && !doubleClick_) {
+            state_->sidebarWidth = startWidth_;
+            state_->sidebarCollapsed = startCollapsed_;
+        }
+        doubleClick_ = false;
+    }
+private:
+    ShellState*& state_;
+    float startWidth_ = 0;
+    bool startCollapsed_ = false, doubleClick_ = false;
 };
 
 class ShellSlotWidget final : public Widget {
@@ -253,6 +294,8 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.routeBackStack.empty() ? 0ULL : 1ULL);
     h = hashMix(h, s.routeForwardStack.empty() ? 0ULL : 1ULL);
     h = hashMix(h, s.moreNavExpanded ? 1ULL : 0ULL);
+    h = hashMix(h, std::hash<float>{}(s.sidebarWidth));
+    h = hashMix(h, s.sidebarCollapsed ? 1ULL : 0ULL);
     h = hashMix(h, s.queueDrawerOpen ? 1ULL : 0ULL);
     h = hashMix(h, s.playbackActive ? 1ULL : 0ULL);
     h = hashMix(h, s.playbackConnecting ? 1ULL : 0ULL);
@@ -377,10 +420,12 @@ public:
         focusable = false;
         hitTestVisible = true;
         sidebarContainer_ = add<ContainerBox>();
+        sidebarScroll_ = sidebarContainer_->add<ShellScrollView>();
         routeContainer_ = add<ContainerBox>();
         playerBarContainer_ = add<ContainerBox>();
         titleBarContainer_ = add<ContainerBox>();
         queueContainer_ = add<ContainerBox>();
+        sidebarEdge_ = add<SidebarEdge>(state_);
         routeScroll_ = routeContainer_->add<ShellScrollView>();
         queueScroll_ = queueContainer_->add<ShellScrollView>();
         routeScroll_->setVisible(false);
@@ -468,6 +513,7 @@ public:
 
     void syncScrollStateFromPhysics() {
         if (!state_) return;
+        if (sidebarScroll_->visible()) state_->sidebarScrollOffset = sidebarScroll_->scrollY();
         const ScrollSurface surface = scrollSurfaceForRouteImpl(*state_, state_->route);
         if (surface != ScrollSurface::Count && routeScroll_->visible()) {
             auto& sc = state_->scrolls[scrollIndexFor(surface)];
@@ -504,6 +550,7 @@ public:
 
     void paint(Canvas& c) override {
         if (!state_) return;
+        syncScrollStateFromPhysics();
         ot::ui::setUiTheme(state_->theme);
         const ShellState* txFrom = transitionSource_ ? transitionSource_(transitionUser_) : nullptr;
         paintShellChromeAndRoute(c.renderer(), *state_, txFrom);
@@ -836,7 +883,11 @@ private:
         // Preserve persistent TextBoxes before clearing route slots.
         detachAllFields();
 
-        sidebarContainer_->clearChildren();
+        sidebarScroll_->contentBox()->clearChildren();
+        std::vector<Widget*> oldSidebarSlots;
+        for (const auto& child : sidebarContainer_->children())
+            if (child.get() != sidebarScroll_) oldSidebarSlots.push_back(child.get());
+        for (auto* child : oldSidebarSlots) sidebarContainer_->removeChild(child);
         playerBarContainer_->clearChildren();
         titleBarContainer_->clearChildren();
 
@@ -892,6 +943,23 @@ private:
 
         std::vector<ControlSlotDesc> sidebarDescs, routeDescs, playerDescs, titleDescs, queueDescs;
         collectSidebarControls(*state_, sidebarDescs);
+        const SidebarLayout sidebar(static_cast<float>(state_->windowWidth), state_->sidebarWidth, state_->sidebarCollapsed);
+        const Rect sidebarViewport = SidebarLayout::scrollViewport(sidebar.width, static_cast<float>(state_->windowHeight));
+        if (sidebar.compact && window() && (sidebarEdge_->pressed() || sidebarScroll_->pressed()))
+            window()->cancelPointerCapture();
+        sidebarEdge_->setRect({sidebar.width - 3, 40, sidebar.width + 3,
+                               static_cast<float>(state_->windowHeight) - 88});
+        sidebarEdge_->setVisible(!sidebar.compact);
+        sidebarScroll_->setVisible(!sidebar.compact);
+        float sidebarHeight = 0;
+        for (const auto& d : sidebarDescs)
+            if (d.inSidebarScroll) sidebarHeight = (std::max)(sidebarHeight, d.rect.bottom - sidebarViewport.top + 8);
+        sidebarScroll_->contentBox()->preferredH = sidebarHeight;
+        sidebarScroll_->notchDip = 96;
+        sidebarScroll_->contentChanged();
+        sidebarScroll_->setRect(sidebarViewport);
+        sidebarScroll_->scrollTo(state_->sidebarScrollOffset, false);
+        state_->sidebarScrollOffset = sidebarScroll_->scrollY();
         collectRouteControls(*state_, routeDescs);
         collectPlayerBarControls(*state_, playerDescs);
         collectTitleBarControls(*state_, titleDescs);
@@ -912,7 +980,11 @@ private:
         };
 
         for (const auto& d : sidebarDescs) {
-            addSlot(sidebarContainer_, d.rect, d);
+            if (d.inSidebarScroll) {
+                const Rect local{d.rect.left - sidebarViewport.left, d.rect.top - sidebarViewport.top,
+                                 d.rect.right - sidebarViewport.left, d.rect.bottom - sidebarViewport.top};
+                addSlot(sidebarScroll_->contentBox(), local, d);
+            } else addSlot(sidebarContainer_, d.rect, d);
         }
 
         const float routeOff = rSurface != ScrollSurface::Count ? state_->scrolls[scrollIndexFor(rSurface)].offset : 0.0f;
@@ -996,6 +1068,8 @@ private:
     ContainerBox* queueContainer_ = nullptr;
     ShellScrollView* routeScroll_ = nullptr;
     ShellScrollView* queueScroll_ = nullptr;
+    ShellScrollView* sidebarScroll_ = nullptr;
+    SidebarEdge* sidebarEdge_ = nullptr;
     std::array<std::unique_ptr<TextBox>, static_cast<std::size_t>(FieldId::Count)> fieldBoxes_{};
     std::array<TextBox*, static_cast<std::size_t>(FieldId::Count)> fieldRaw_{};
 };

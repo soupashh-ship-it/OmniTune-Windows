@@ -9,6 +9,7 @@
 #include "ui/MiniPlacement.h"
 #include "ui/TextBox.h"
 #include "ui/TitleBar.h"
+#include "ui/SidebarLayout.h"
 #include "ui/Window.h"
 #include "TestHarness.h"
 
@@ -902,16 +903,16 @@ void testLibraryGridListAndDirectionalFocus() {
     for (int i = 0; i < 24; ++i)
         grid.libraryHistory.push_back({L"Track " + std::to_wstring(i), L"Artist", L"Album"});
 
-    for (int i = 0; i < 26; ++i)
+    for (int i = 0; i < 27; ++i)
         EXPECT(handleShellTestInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
     EXPECT(handleShellTestInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
-    EXPECT_EQ(retainedFocusIndex(grid), 26);
+    EXPECT_EQ(retainedFocusIndex(grid), 27);
     EXPECT(handleShellTestInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
-    EXPECT_EQ(retainedFocusIndex(grid), 29);
+    EXPECT_EQ(retainedFocusIndex(grid), 30);
     EXPECT(handleShellTestInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Left}));
-    EXPECT_EQ(retainedFocusIndex(grid), 28);
+    EXPECT_EQ(retainedFocusIndex(grid), 29);
     EXPECT(handleShellTestInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
-    EXPECT_EQ(retainedFocusIndex(grid), 25);
+    EXPECT_EQ(retainedFocusIndex(grid), 26);
 
     ot::ui::ShellState toggle;
     toggle.route = ot::ui::Route::Library;
@@ -1406,10 +1407,10 @@ void testThemeStudioPresetsAndAccentPicker() {
 
     ot::ui::ShellState keyboardRoute;
     keyboardRoute.moreNavExpanded = true;
-    for (int i = 0; i < 9; ++i)
+    for (int i = 0; i < 10; ++i)
         EXPECT(handleShellTestInput(keyboardRoute,
             {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT_EQ(retainedFocusIndex(keyboardRoute), 8);
+    EXPECT_EQ(retainedFocusIndex(keyboardRoute), 9);
     EXPECT(handleShellTestInput(keyboardRoute,
         {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(keyboardRoute.route == ot::ui::Route::ThemeStudio);
@@ -2427,6 +2428,120 @@ void testTitleBarLayoutAndAccountMenu() {
     EXPECT(state.requestWindowAction == ot::ui::WindowAction::MaximizeRestore);
 }
 
+void testResponsiveSidebar() {
+    using namespace ot::ui;
+    frame::begin(20'000.0);
+    EXPECT_EQ(SidebarLayout(599, 240, false).width, 0.0f);
+    EXPECT(SidebarLayout(599, 240, false).compact);
+    EXPECT_EQ(SidebarLayout(600, 420, false).width, 200.0f);
+    EXPECT_EQ(SidebarLayout(900, 420, false).width, 420.0f);
+    EXPECT_EQ(SidebarLayout(900, 420, true).width, 72.0f);
+    float width = 240;
+    bool collapsed = false;
+    SidebarLayout::resize(149, 900, width, collapsed);
+    EXPECT(collapsed);
+    SidebarLayout::resize(155, 900, width, collapsed);
+    EXPECT(collapsed);
+    SidebarLayout::resize(161, 900, width, collapsed);
+    EXPECT(!collapsed && width == 200);
+
+    ShellState state;
+    state.windowWidth = 1280;
+    state.windowHeight = 800;
+    for (int i = 0; i < 40; ++i) {
+        decltype(state.localPlaylists)::value_type playlist;
+        playlist.id = "sidebar-" + std::to_string(i);
+        playlist.name = L"Playlist " + std::to_wstring(i);
+        state.localPlaylists.push_back(std::move(playlist));
+    }
+    auto* wnd = shellUiWindow(state);
+    EXPECT(wnd != nullptr);
+    if (!wnd) return;
+    EXPECT(wnd->mouseDown({240, 300}));
+    wnd->mouseMove({350, 300});
+    syncShellWindow(*wnd, state);
+    EXPECT_EQ(state.sidebarWidth, 350.0f);
+    wnd->cancelPointerCapture();
+    syncShellWindow(*wnd, state);
+    EXPECT_EQ(state.sidebarWidth, 240.0f);
+    EXPECT(!state.requestSidebarPreferencesChange);
+    EXPECT(wnd->mouseDown({240, 300}));
+    wnd->mouseMove({350, 300});
+    state.windowWidth = 599;
+    syncShellWindow(*wnd, state);
+    EXPECT(!wnd->hasPointerCapture());
+    EXPECT_EQ(state.sidebarWidth, 240.0f);
+    state.windowWidth = 1280;
+    syncShellWindow(*wnd, state);
+    EXPECT(wnd->mouseDown({240, 300}));
+    wnd->mouseMove({330, 300});
+    syncShellWindow(*wnd, state);
+    wnd->mouseUp({330, 300});
+    EXPECT_EQ(state.sidebarWidth, 330.0f);
+    EXPECT(state.requestSidebarPreferencesChange);
+    state.requestSidebarPreferencesChange = false;
+    syncShellWindow(*wnd, state);
+    EXPECT(wnd->mouseDown({310, 188}));
+    wnd->mouseUp({310, 188});
+    syncShellWindow(*wnd, state);
+    EXPECT(state.sidebarCollapsed);
+    EXPECT(state.requestSidebarPreferencesChange);
+    EXPECT(wnd->mouseDown({50, 188}));
+    wnd->mouseUp({50, 188});
+    syncShellWindow(*wnd, state);
+    EXPECT(!state.sidebarCollapsed);
+    EXPECT(wnd->mouseDown({330, 300}, MouseButton::Left, 2));
+    wnd->mouseUp({330, 300});
+    syncShellWindow(*wnd, state);
+    EXPECT(state.sidebarCollapsed);
+    EXPECT(wnd->mouseDown({72, 300}, MouseButton::Left, 2));
+    wnd->mouseUp({72, 300});
+    syncShellWindow(*wnd, state);
+    EXPECT(!state.sidebarCollapsed);
+
+    EXPECT(wnd->wheel({100, 350}, -3, 0));
+    frame::begin(21'000.0);
+    syncShellWindow(*wnd, state);
+    EXPECT(state.sidebarScrollOffset > 0);
+    auto findPlaylist = [&](auto&& self, Widget* node) -> Widget* {
+        if (node->tooltip() == L"Playlist 39") return node;
+        for (const auto& child : node->children())
+            if (auto* found = self(self, child.get())) return found;
+        return nullptr;
+    };
+    auto* last = findPlaylist(findPlaylist, wnd->root());
+    EXPECT(last != nullptr);
+    if (last) {
+        wnd->focusByKeyboard(last);
+        frame::begin(22'000.0);
+        syncShellWindow(*wnd, state);
+        EXPECT(wnd->focusedWidget() == last);
+        const auto bounds = last->toWindow(last->focusRect());
+        EXPECT(bounds.bottom <= 654.5f);
+        state.sidebarWidth = 320;
+        syncShellWindow(*wnd, state);
+        last = findPlaylist(findPlaylist, wnd->root());
+        EXPECT(last && wnd->focusedWidget() == last);
+        EXPECT(wnd->keyDown(VK_RETURN));
+        EXPECT(state.route == Route::Playlists);
+        EXPECT_EQ(state.selectedPlaylistId, std::string("sidebar-39"));
+    }
+    state.windowWidth = 599;
+    syncShellWindow(*wnd, state);
+    EXPECT(wnd->mouseDown({225, 680}));
+    wnd->mouseUp({225, 680});
+    syncShellWindow(*wnd, state);
+    EXPECT(state.route == Route::Search);
+    EXPECT(wnd->mouseDown({560, 680}));
+    wnd->mouseUp({560, 680});
+    EXPECT(wnd->hasModal());
+    wnd->keyDown(VK_ESCAPE);
+    state.windowWidth = 600;
+    syncShellWindow(*wnd, state);
+    EXPECT(!wnd->hasModal());
+    frame::begin();
+}
+
 void testTitleBarHistoryAndPlayerBarParityControls() {
     ot::ui::ShellState state;
     // TitleBar Back/Forward chevrons are no-ops when history stacks are empty.
@@ -2835,6 +2950,7 @@ int main() {
     testLibraryTabsAndUnifiedTrackPlayback();
     testQueueDrawerMultiQueueSmartOrderAndProvenance();
     testTitleBarLayoutAndAccountMenu();
+    testResponsiveSidebar();
     testTitleBarHistoryAndPlayerBarParityControls();
     testNarrowWindowResponsiveBounds();
     testMotionTransitionsAndCoverFlights();

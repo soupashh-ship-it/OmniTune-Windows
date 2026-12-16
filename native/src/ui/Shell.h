@@ -782,6 +782,10 @@ struct ShellState {
     int windowHeight = 800;
     WindowAction requestWindowAction = WindowAction::None;
     bool moreNavExpanded = false;
+    float sidebarWidth = 240.0f;
+    bool sidebarCollapsed = false;
+    bool requestSidebarPreferencesChange = false;
+    float sidebarScrollOffset = 0.0f;
     bool pointerInside = false;
     float pointerX = 0.0f;
     float pointerY = 0.0f;

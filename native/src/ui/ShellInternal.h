@@ -22,11 +22,8 @@ using ot::gfx::Rect;
 using ot::gfx::TextAlign;
 using ot::gfx::TextFont;
 
-inline constexpr float kSidebarWidth = 240.0f;
 inline constexpr float kTitleBarHeight = 40.0f;
 inline constexpr float kPlayerHeight = 88.0f;
-inline constexpr float kContentLeft = kSidebarWidth + 48.0f;
-inline constexpr float kContentRightInset = 48.0f;
 
 enum class FieldId : std::size_t {
     SearchQuery,
@@ -63,6 +60,7 @@ struct ControlSlotDesc {
     bool focusable = true;
     bool inRouteScroll = false;
     bool inQueueScroll = false;
+    bool inSidebarScroll = false;
     bool draggable = false;
     bool isTextField = false;
     FieldId fieldId = FieldId::Count;

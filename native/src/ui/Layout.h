@@ -86,6 +86,7 @@ public:
     bool onMouseDown(const MouseEvent& e) override;
     void onMouseMove(const MouseEvent& e) override;
     void onMouseUp(const MouseEvent& e) override;
+    void onPointerCancel() override { draggingThumb_ = false; thumbHover_ = false; invalidate(); }
     void onMouseEnter() override;
     void onMouseLeave() override;
 

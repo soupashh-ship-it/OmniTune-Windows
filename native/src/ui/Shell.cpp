@@ -3,6 +3,7 @@
 #include "ui/ShellOverlays.h"
 #include "ui/ShellRetained.h"
 #include "ui/TitleBar.h"
+#include "ui/SidebarLayout.h"
 
 #include "app/CollapsingHeader.h"
 #include "app/CoverBackdrop.h"
@@ -58,11 +59,8 @@ ot::app::EdgeLightView g_edgeLight;
 constexpr uint64_t kOriginCoverOwnerId = 1;
 constexpr uint64_t kTargetCoverOwnerId = 2;
 
-constexpr float kSidebarWidth = 240.0f;
 constexpr float kTitleBarHeight = 40.0f;
 constexpr float kPlayerHeight = 88.0f;
-constexpr float kContentLeft = kSidebarWidth + 48.0f;
-constexpr float kContentRightInset = 48.0f;
 constexpr Color kErrorColor{0.94f, 0.35f, 0.35f, 1.0f};
 
 enum class ShellIcon {
@@ -833,27 +831,33 @@ void paintIcon(ot::gfx::Renderer& r, ShellIcon icon, const Rect& bounds, const C
     }
 }
 
-Rect primaryNavRow(std::size_t index) {
-    const float top = kTitleBarHeight + 14.0f + static_cast<float>(index) * 38.0f;
-    return {12.0f, top, kSidebarWidth - 12.0f, top + 36.0f};
+bool moreNavActive(Route route);
+
+SidebarLayout sidebarLayout(const ShellState& s) {
+    return {static_cast<float>(s.windowWidth), s.sidebarWidth, s.sidebarCollapsed};
 }
 
-Rect moreToggleRow() {
-    const Rect last = primaryNavRow(kPrimaryNav.size() - 1);
-    return {12.0f, last.bottom + 8.0f, kSidebarWidth - 12.0f, last.bottom + 34.0f};
-}
-
-float moreNavStride(float playerTop) {
-    if (playerTop >= 680.0f) return 32.0f;
-    const float available = playerTop - 52.0f - (moreToggleRow().bottom + 3.0f);
-    return (std::min)(32.0f, (std::max)(17.5f, available / static_cast<float>(kMoreNav.size())));
-}
-
-Rect moreNavRow(std::size_t index, float playerTop = 712.0f) {
-    const float stride = moreNavStride(playerTop);
-    const float top = moreToggleRow().bottom + 3.0f + static_cast<float>(index) * stride;
-    return {12.0f, top, kSidebarWidth - 12.0f, top + stride};
-}
+struct SidebarGeometry {
+    SidebarLayout layout;
+    float playerTop;
+    bool showMore;
+    explicit SidebarGeometry(const ShellState& s)
+        : layout(sidebarLayout(s)), playerTop(static_cast<float>(s.windowHeight) - kPlayerHeight),
+          showMore(s.moreNavExpanded || moreNavActive(s.route == Route::Album ? s.albumBackRoute : s.route)) {}
+    Rect row(float top, float height) const { return {8.0f, top, layout.width - 8.0f, top + height}; }
+    Rect primary(std::size_t i) const { return row(kTitleBarHeight + 14.0f + static_cast<float>(i) * 38.0f, 36.0f); }
+    Rect more() const { return row(primary(kPrimaryNav.size() - 1).bottom + 8.0f, 26.0f); }
+    Rect moreAction() const { const Rect r = more(); return {r.right - 26, r.top, r.right, r.bottom}; }
+    Rect moreToggle() const { Rect r = more(); r.right = moreAction().left; return r; }
+    Rect extra(std::size_t i) const { return row(more().bottom + 3.0f + static_cast<float>(i) * 32.0f, 32.0f); }
+    Rect settings() const { return row(playerTop - 48.0f, 38.0f); }
+    float playlistTop() const { return (showMore ? extra(kMoreNav.size() - 1).bottom : more().bottom) + 12.0f; }
+    Rect header() const { const float y = playlistTop(); return {18.0f, y, layout.width - 16.0f, y + 28.0f}; }
+    Rect add() const { const Rect r = header(); return {r.right - 26, r.top + 2, r.right, r.bottom - 2}; }
+    Rect liked() const { return row(header().bottom, 34.0f); }
+    Rect playlist(std::size_t i) const { return row(liked().bottom + 1 + static_cast<float>(i) * 34.0f, 32.0f); }
+    Rect viewport() const { return SidebarLayout::scrollViewport(layout.width, playerTop + kPlayerHeight); }
+};
 
 bool moreNavActive(Route route) {
     return std::any_of(kMoreNav.begin(), kMoreNav.end(), [route](const NavItem& item) { return item.route == route; });
@@ -868,17 +872,6 @@ bool navItemActive(const ShellState& state, Route route) {
     if (state.route == Route::Album && state.albumBackRoute == route) return true;
     if (route == Route::Library && (state.route == Route::LikedSongs || state.route == Route::Playlists)) return true;
     return route == Route::Library && state.route == Route::Library;
-}
-
-Rect sidebarSettingsRow(float playerTop) {
-    return {12.0f, playerTop - 48.0f, kSidebarWidth - 12.0f, playerTop - 10.0f};
-}
-
-Rect sidebarPlaylistHeader(float top) { return {22.0f, top, kSidebarWidth - 20.0f, top + 28.0f}; }
-Rect sidebarLikedRow(float top) { return {12.0f, top, kSidebarWidth - 12.0f, top + 34.0f}; }
-Rect sidebarPlaylistRow(float top, std::size_t index) {
-    const float y = top + 35.0f + static_cast<float>(index) * 34.0f;
-    return {12.0f, y, kSidebarWidth - 12.0f, y + 32.0f};
 }
 
 void paintSidebarNavRow(ot::gfx::Renderer& r, const ShellState& s, const NavItem& item, const Rect& row) {
@@ -898,6 +891,13 @@ void paintSidebarNavRow(ot::gfx::Renderer& r, const ShellState& s, const NavItem
             r.fillRect(row, s.theme.overlayHover.withAlpha(s.theme.overlayHover.a * 1.6f * hover), radius);
         }
         paintPressFill(r, s, row, radius);
+    }
+    if (s.sidebarCollapsed) {
+        const float cx = (row.left + row.right) * 0.5f;
+        const float cy = (row.top + row.bottom) * 0.5f;
+        paintIcon(r, item.icon, {cx - 10, cy - 10, cx + 10, cy + 10},
+                  active ? s.theme.accent : s.theme.fgSecondary, 1.5f, 18.0f);
+        return;
     }
     const float iconSize = compact ? 13.0f : 18.0f;
     const float iconBox = compact ? 15.0f : 20.0f;
@@ -955,97 +955,116 @@ void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
               1.25f, 12.0f);
 }
 
-void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
-    const float height = static_cast<float>(r.height()) / r.dpiScale();
-    const float playerTop = height - kPlayerHeight;
-    const Color railTop = mixColor(s.theme.bgSunken, s.theme.bgBase, 0.40f);
-    r.fillVerticalGradient({0, kTitleBarHeight, kSidebarWidth, playerTop}, railTop, s.theme.bgSunken);
-    r.fillRect({kSidebarWidth - 1.0f, kTitleBarHeight, kSidebarWidth, playerTop}, s.theme.hairlineSubtle);
+Rect compactNavRect(const ShellState& s, std::size_t i) {
+    const float cell = static_cast<float>(s.windowWidth) / 4.0f;
+    const float bottom = static_cast<float>(s.windowHeight) - kPlayerHeight;
+    return {cell * static_cast<float>(i), bottom - SidebarLayout::compactNavHeight,
+            cell * static_cast<float>(i + 1), bottom};
+}
 
-    for (std::size_t i = 0; i < kPrimaryNav.size(); ++i)
-        paintSidebarNavRow(r, s, kPrimaryNav[i], primaryNavRow(i));
-
-    const Rect more = moreToggleRow();
-    const bool moreActive = moreNavActive(navigationContextRoute(s));
-    const bool showMore = s.moreNavExpanded || moreActive;
-    paintHoverFill(r, s, more, s.theme.overlayHover, 1.5f, 8.0f);
-    r.drawText(L"MORE", {more.left + 12.0f, more.top + 5.0f, more.left + 48.0f, more.bottom - 4.0f},
-               9.5f, moreActive ? s.theme.fgSecondary : s.theme.fgTertiary, TextAlign::Left, true, false,
-               TextFont::Monospace);
-    paintIcon(r, showMore ? ShellIcon::ChevronUp : ShellIcon::ChevronDown,
-              {more.left + 46.0f, more.top + 6.0f, more.left + 60.0f, more.top + 20.0f},
-              s.theme.fgTertiary, 1.3f, 12.0f);
-    r.fillCircle(more.left + 68.0f, more.top + 13.0f, 2.5f, s.theme.accent);
-
-    if (showMore) {
-        for (std::size_t i = 0; i < kMoreNav.size(); ++i)
-            paintSidebarNavRow(r, s, kMoreNav[i], moreNavRow(i, playerTop));
+void paintCompactNav(ot::gfx::Renderer& r, const ShellState& s) {
+    const std::array<NavItem, 4> items{{kPrimaryNav[0], kPrimaryNav[1], kPrimaryNav[2],
+                                       {Route::Home, L"More", ShellIcon::More}}};
+    const Rect first = compactNavRect(s, 0);
+    r.fillRect({0, first.top, static_cast<float>(s.windowWidth), first.bottom}, s.theme.bgSunken);
+    r.fillRect({0, first.top, static_cast<float>(s.windowWidth), first.top + 1}, s.theme.hairlineSubtle);
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const Rect row = compactNavRect(s, i);
+        const bool active = i == 3 ? moreNavActive(navigationContextRoute(s)) : navItemActive(s, items[i].route);
+        const float cx = (row.left + row.right) * 0.5f;
+        const Color color = active ? s.theme.accent : s.theme.fgSecondary;
+        paintHoverFill(r, s, row, s.theme.overlayHover, 1.5f, 8.0f);
+        paintIcon(r, items[i].icon, {cx - 10, row.top + 7, cx + 10, row.top + 27}, color, 1.5f, 18);
+        r.drawText(items[i].label, {row.left + 2, row.top + 30, row.right - 2, row.bottom - 4},
+                   11.0f, color, TextAlign::Center, active);
     }
+}
 
-    const Rect settings = sidebarSettingsRow(playerTop);
-    const float playlistTop = (showMore ? moreNavRow(kMoreNav.size() - 1, playerTop).bottom : more.bottom) + 12.0f;
-    if (playlistTop + 40.0f <= settings.top) {
-        const Rect header = sidebarPlaylistHeader(playlistTop);
-        r.drawText(L"PLAYLISTS", {header.left + 2.0f, header.top + 7.0f, header.right - 24.0f, header.bottom - 5.0f},
-                   9.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
-        const Rect add{header.right - 26.0f, header.top + 2.0f, header.right, header.bottom - 2.0f};
-        paintHoverFill(r, s, add, s.theme.overlayHover, 1.5f, 6.0f);
-        paintIcon(r, ShellIcon::Add, add, s.theme.fgSecondary, 1.25f, 13.0f);
-
-        const Rect listViewport{12.0f, header.bottom, kSidebarWidth - 12.0f, settings.top - 10.0f};
-        r.pushClip(listViewport);
-        const Rect liked = sidebarLikedRow(listViewport.top);
-        const bool likedActive = s.route == Route::LikedSongs;
-        if (likedActive) {
-            r.fillRect(liked, s.theme.bgOverlay, 9.0f);
-            r.fillRect({liked.left + 2.0f, liked.top + 7.0f, liked.left + 5.0f, liked.bottom - 7.0f},
-                       s.theme.accent, 1.5f);
-            paintPressFill(r, s, liked, 9.0f);
+void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
+    const SidebarGeometry g(s);
+    if (g.layout.compact) { paintCompactNav(r, s); return; }
+    const float playerTop = g.playerTop;
+    const float width = g.layout.width;
+    const Color railTop = mixColor(s.theme.bgSunken, s.theme.bgBase, 0.40f);
+    r.fillVerticalGradient({0, kTitleBarHeight, width, playerTop}, railTop, s.theme.bgSunken);
+    r.fillRect({width - 1, kTitleBarHeight, width, playerTop}, s.theme.hairlineSubtle);
+    const Rect viewport = g.viewport();
+    r.pushClip(viewport);
+    const auto screen = [&](Rect row) { row.top -= s.sidebarScrollOffset; row.bottom -= s.sidebarScrollOffset; return row; };
+    for (std::size_t i = 0; i < kPrimaryNav.size(); ++i) {
+        const Rect row = screen(g.primary(i));
+        if (row.intersects(viewport)) paintSidebarNavRow(r, s, kPrimaryNav[i], row);
+    }
+    const Rect more = screen(g.moreToggle()), action = screen(g.moreAction());
+    const bool moreActive = moreNavActive(navigationContextRoute(s));
+    if (more.intersects(viewport)) {
+        paintHoverFill(r, s, more, s.theme.overlayHover, 1.5f, 8.0f);
+        if (g.layout.collapsed) {
+            paintIcon(r, ShellIcon::More, more, moreActive ? s.theme.accent : s.theme.fgSecondary, 1.5f, 16);
         } else {
-            paintHoverFill(r, s, liked, s.theme.overlayHover, 1.5f, 9.0f);
+            r.drawText(L"MORE", {more.left + 12, more.top + 5, more.left + 48, more.bottom - 4},
+                       9.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+            paintIcon(r, g.showMore ? ShellIcon::ChevronUp : ShellIcon::ChevronDown,
+                      {more.left + 46, more.top + 6, more.left + 60, more.top + 20}, s.theme.fgTertiary, 1.3f, 12);
+            if (moreActive) r.fillCircle(more.left + 68, more.top + 13, 2.5f, s.theme.accent);
         }
-        r.drawText(L"Liked Songs", {liked.left + 12.0f, liked.top + 7.0f, liked.right - 34.0f, liked.bottom - 5.0f},
-                   13.0f, likedActive ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Left, likedActive);
-        r.drawText(std::to_wstring(s.likedTracks.size()), {liked.right - 30.0f, liked.top + 8.0f, liked.right - 8.0f,
-                                                            liked.bottom - 5.0f},
-                   10.5f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
-        for (std::size_t i = 0; i < s.localPlaylists.size(); ++i) {
-            const auto& playlist = s.localPlaylists[i];
-            const Rect row = sidebarPlaylistRow(listViewport.top, i);
-            if (row.top >= listViewport.bottom) break;
-            const bool active = s.route == Route::Playlists && s.selectedPlaylistId == playlist.id;
-            if (active) {
-                r.fillRect(row, s.theme.bgOverlay, 9.0f);
-                r.fillRect({row.left + 2.0f, row.top + 7.0f, row.left + 5.0f, row.bottom - 7.0f},
-                           s.theme.accent, 1.5f);
-                paintPressFill(r, s, row, 9.0f);
-            } else {
-                paintHoverFill(r, s, row, s.theme.overlayHover, 1.5f, 9.0f);
-            }
-            r.drawText(playlist.name, {row.left + 12.0f, row.top + 7.0f, row.right - 34.0f, row.bottom - 5.0f},
-                       13.0f, active ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Left, active);
-            r.drawText(std::to_wstring(playlist.tracks.size()), {row.right - 30.0f, row.top + 8.0f, row.right - 8.0f,
-                                                                 row.bottom - 5.0f},
+        paintHoverFill(r, s, action, s.theme.overlayHover, 1.5f, 6);
+        paintIcon(r, g.layout.collapsed ? ShellIcon::ChevronRight : ShellIcon::ChevronLeft,
+                  action, s.theme.fgSecondary, 1.5f, 13);
+    }
+    if (g.showMore) {
+        for (std::size_t i = 0; i < kMoreNav.size(); ++i) {
+            const Rect row = screen(g.extra(i));
+            if (row.intersects(viewport)) paintSidebarNavRow(r, s, kMoreNav[i], row);
+        }
+    }
+    const Rect header = screen(g.header());
+    if (header.intersects(viewport)) {
+        if (!g.layout.collapsed) {
+            r.drawText(L"PLAYLISTS", {header.left + 2, header.top + 7, header.right - 28, header.bottom - 5},
+                       9.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        }
+        paintHoverFill(r, s, screen(g.add()), s.theme.overlayHover, 1.5f, 6);
+        paintIcon(r, ShellIcon::Add, screen(g.add()), s.theme.fgSecondary, 1.25f, 13);
+    }
+    auto paintCollection = [&](Rect row, const std::wstring& name, std::size_t count, bool active, bool liked) {
+        if (active) {
+            r.fillRect(row, s.theme.bgOverlay, 9);
+            r.fillRect({row.left + 2, row.top + 7, row.left + 5, row.bottom - 7}, s.theme.accent, 1.5f);
+        } else paintHoverFill(r, s, row, s.theme.overlayHover, 1.5f, 9);
+        paintPressFill(r, s, row, 9);
+        if (g.layout.collapsed) {
+            paintIcon(r, liked ? ShellIcon::Heart : ShellIcon::Playlist, row,
+                      active ? s.theme.accent : s.theme.fgSecondary, 1.5f, 16);
+        } else {
+            r.drawText(name, {row.left + 12, row.top + 7, row.right - 34, row.bottom - 5},
+                       13, active ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Left, active);
+            r.drawText(std::to_wstring(count), {row.right - 30, row.top + 8, row.right - 8, row.bottom - 5},
                        10.5f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
         }
-        r.popClip();
+    };
+    if (screen(g.liked()).intersects(viewport))
+        paintCollection(screen(g.liked()), L"Liked Songs", s.likedTracks.size(), s.route == Route::LikedSongs, true);
+    for (std::size_t i = 0; i < s.localPlaylists.size(); ++i) {
+        const Rect row = g.playlist(i);
+        if (row.top - s.sidebarScrollOffset >= viewport.bottom) break;
+        if (row.bottom - s.sidebarScrollOffset <= viewport.top) continue;
+        const auto& playlist = s.localPlaylists[i];
+        paintCollection(screen(row), playlist.name, playlist.tracks.size(),
+                        s.route == Route::Playlists && s.selectedPlaylistId == playlist.id, false);
     }
-
-    const bool settingsActive = s.route == Route::Settings;
-    if (settingsActive) {
-        r.fillRect(settings, s.theme.bgOverlay, 10.0f);
-        r.fillRect({settings.left + 2.0f, settings.top + 7.0f, settings.left + 5.0f, settings.bottom - 7.0f},
-                   s.theme.accent, 1.5f);
-        paintPressFill(r, s, settings, 10.0f);
-    } else {
-        paintHoverFill(r, s, settings, s.theme.overlayHover, 1.5f, 10.0f);
+    r.popClip();
+    const Rect settings = g.settings();
+    const bool active = s.route == Route::Settings;
+    if (active) r.fillRect(settings, s.theme.bgOverlay, 10);
+    else paintHoverFill(r, s, settings, s.theme.overlayHover, 1.5f, 10);
+    if (g.layout.collapsed) paintIcon(r, ShellIcon::Settings, settings, active ? s.theme.accent : s.theme.fgSecondary, 1.5f, 18);
+    else {
+        paintIcon(r, ShellIcon::Settings, {settings.left + 12, settings.top + 8, settings.left + 32, settings.top + 28},
+                  active ? s.theme.accent : s.theme.fgSecondary, 1.5f, 18);
+        r.drawText(L"Settings", {settings.left + 42, settings.top + 7, settings.right - 10, settings.bottom - 6},
+                   13.5f, active ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Left, active);
     }
-    paintIcon(r, ShellIcon::Settings, {settings.left + 12.0f, settings.top + 8.0f,
-                                       settings.left + 32.0f, settings.top + 28.0f},
-              settingsActive ? s.theme.accent : s.theme.fgSecondary, 1.5f, 18.0f);
-    r.drawText(L"Settings", {settings.left + 42.0f, settings.top + 7.0f,
-                              settings.right - 10.0f, settings.bottom - 6.0f},
-               13.5f, settingsActive ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Left, settingsActive);
 }
 
 void paintScrollBar(ot::gfx::Renderer& r, const ShellState& state, ScrollSurface surface);
@@ -4103,7 +4122,7 @@ const ShellState::BlendRecordUiState* activeBlendRecord(const ShellState& state)
 Rect queueDrawerPanelRect(const ShellState& state) {
     const float w = static_cast<float>(state.windowWidth);
     const float h = static_cast<float>(state.windowHeight);
-    return {(std::max)(kSidebarWidth + 16.0f, w - 404.0f), kTitleBarHeight + 12.0f,
+    return {(std::max)(sidebarLayout(state).width + 16.0f, w - 404.0f), kTitleBarHeight + 12.0f,
             w - 16.0f, h - kPlayerHeight - 12.0f};
 }
 
@@ -4159,9 +4178,12 @@ void paintLikeButton(ot::gfx::Renderer& r, const ShellState& s, const Rect& boun
 }
 
 Rect shellContentRect(const ShellState& state) {
-    return {kContentLeft, kTitleBarHeight + 8.0f,
-            static_cast<float>(state.windowWidth) - kContentRightInset,
-            static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
+    const SidebarLayout layout = sidebarLayout(state);
+    const float margin = layout.compact ? 16.0f : 48.0f;
+    return {layout.width + margin, kTitleBarHeight + 8.0f,
+            static_cast<float>(state.windowWidth) - margin,
+            static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f -
+                (layout.compact ? SidebarLayout::compactNavHeight : 0.0f)};
 }
 
 struct ScrollMetrics {
@@ -8939,9 +8961,7 @@ void releaseShellResources() {
 }
 
 ot::gfx::Rect albumCoverRectForWindow(const ShellState& state) {
-    const float w = static_cast<float>(state.windowWidth);
-    const float h = static_cast<float>(state.windowHeight);
-    const Rect content{kContentLeft, kTitleBarHeight + 8.0f, w - kContentRightInset, h - kPlayerHeight - 16.0f};
+    const Rect content = shellContentRect(state);
     return albumCoverRect(content);
 }
 
@@ -8953,9 +8973,7 @@ void triggerHeartPop(bool liked, bool inPlayerBar) {
 void beginShellPageTransition(bool hasOutgoing, Route fromRoute, Route toRoute, bool isBack,
                               bool isForwardHistory, const ShellState& state,
                               std::optional<ot::gfx::Rect> outgoingSlot) {
-    const float w = static_cast<float>(state.windowWidth);
-    const float h = static_cast<float>(state.windowHeight);
-    const Rect content{kContentLeft, kTitleBarHeight + 8.0f, w - kContentRightInset, h - kPlayerHeight - 16.0f};
+    const Rect content = shellContentRect(state);
     const ot::ui::PageNav nav = isBack ? ot::ui::PageNav::Back
                                        : (hasOutgoing ? ot::ui::PageNav::Push : ot::ui::PageNav::Replace);
     std::optional<ot::app::SharedCover> outCover;
@@ -9688,60 +9706,75 @@ bool submitTextField(ShellState& state, FieldId id, bool shiftPressed) {
 }
 
 void collectSidebarControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
-    for (std::size_t i = 0; i < kPrimaryNav.size(); ++i) {
-        out.push_back(makeButtonSlot(primaryNavRow(i), [&state, i](const ShellInput&, const Rect&) {
-            activateNavRoute(state, kPrimaryNav[i].route);
-        }));
+    const SidebarGeometry g(state);
+    auto button = [&](Rect rect, std::string key, auto action, bool scroll = true, std::wstring tip = {}) {
+        auto slot = makeButtonSlot(rect, action);
+        slot.focusKey = std::move(key);
+        slot.inSidebarScroll = scroll;
+        slot.tooltip = std::move(tip);
+        out.push_back(std::move(slot));
+    };
+    if (g.layout.compact) {
+        for (std::size_t i = 0; i < kPrimaryNav.size(); ++i)
+            button(compactNavRect(state, i), "compact-" + std::to_string(i),
+                   [&state, i](const ShellInput&, const Rect&) { activateNavRoute(state, kPrimaryNav[i].route); }, false);
+        button(compactNavRect(state, 3), "compact-more", [&state](const ShellInput&, const Rect& rect) {
+            std::vector<MenuItem> items;
+            for (const auto& item : kMoreNav)
+                items.push_back({item.label, "", L"", [&state, route = item.route] { activateNavRoute(state, route); }});
+            items.push_back(MenuItem::sep());
+            items.push_back({L"Liked Songs", "", L"", [&state] { activateNavRoute(state, Route::LikedSongs); }});
+            items.push_back({L"Playlists", "", L"", [&state] { activateNavRoute(state, Route::Playlists); }});
+            items.push_back({L"Settings", "", L"", [&state] { activateNavRoute(state, Route::Settings); }});
+            Menu::open(shellUiWindow(state), {rect.left, rect.top}, std::move(items), true);
+        }, false);
+        return;
     }
-    out.push_back(makeButtonSlot(moreToggleRow(), [&state](const ShellInput&, const Rect&) {
+    for (std::size_t i = 0; i < kPrimaryNav.size(); ++i)
+        button(g.primary(i), "sidebar-primary-" + std::to_string(i),
+               [&state, i](const ShellInput&, const Rect&) { activateNavRoute(state, kPrimaryNav[i].route); },
+               true, kPrimaryNav[i].label);
+    button(g.moreToggle(), "sidebar-more", [&state](const ShellInput&, const Rect&) {
         state.moreNavExpanded = !state.moreNavExpanded;
-    }));
-    const float playerTop = static_cast<float>(state.windowHeight) - detail::kPlayerHeight;
-    if (state.moreNavExpanded || moreNavActive(navigationContextRoute(state))) {
-        for (std::size_t i = 0; i < kMoreNav.size(); ++i) {
-            out.push_back(makeButtonSlot(moreNavRow(i, playerTop), [&state, i](const ShellInput&, const Rect&) {
-                activateNavRoute(state, kMoreNav[i].route);
-            }));
-        }
+    }, true, L"More");
+    button(g.moreAction(), "sidebar-collapse", [&state](const ShellInput&, const Rect&) {
+        state.sidebarCollapsed = !state.sidebarCollapsed;
+        state.requestSidebarPreferencesChange = true;
+    }, true, g.layout.collapsed ? L"Expand sidebar" : L"Collapse sidebar");
+    if (g.showMore) {
+        for (std::size_t i = 0; i < kMoreNav.size(); ++i)
+            button(g.extra(i), "sidebar-more-" + std::to_string(i),
+                   [&state, i](const ShellInput&, const Rect&) { activateNavRoute(state, kMoreNav[i].route); },
+                   true, kMoreNav[i].label);
     }
-    out.push_back(makeButtonSlot(sidebarSettingsRow(playerTop), [&state](const ShellInput&, const Rect&) {
+    button(g.add(), "sidebar-add", [&state](const ShellInput&, const Rect&) {
+        if (!state.playlistStoreReady) state.playlistStatus = L"Playlist storage is read-only.";
+        else {
+            state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
+            state.playlistDescriptionInput.clear();
+            state.requestCreatePlaylist = true;
+            state.route = Route::Playlists;
+        }
+    }, true, L"Create playlist");
+    button(g.liked(), "sidebar-liked", [&state](const ShellInput&, const Rect&) {
+        activateNavRoute(state, Route::LikedSongs);
+    }, true, L"Liked Songs");
+    for (std::size_t i = 0; i < state.localPlaylists.size(); ++i) {
+        button(g.playlist(i), "sidebar-playlist-" + state.localPlaylists[i].id,
+               [&state, i](const ShellInput&, const Rect&) {
+            if (i >= state.localPlaylists.size()) return;
+            state.selectedPlaylistId = state.localPlaylists[i].id;
+            state.playlistNameInput = state.localPlaylists[i].name;
+            state.playlistDescriptionInput = state.localPlaylists[i].description;
+            state.selectedPlaylistTrack = 0;
+            state.playlistStatus.clear();
+            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::PlaylistTracks)] = {};
+            activateNavRoute(state, Route::Playlists);
+        }, true, state.localPlaylists[i].name);
+    }
+    button(g.settings(), "sidebar-settings", [&state](const ShellInput&, const Rect&) {
         activateNavRoute(state, Route::Settings);
-    }));
-    const bool showMore = state.moreNavExpanded || moreNavActive(navigationContextRoute(state));
-    const float playlistTop =
-        (showMore ? moreNavRow(kMoreNav.size() - 1, playerTop).bottom : moreToggleRow().bottom) + 12.0f;
-    if (playlistTop + 40.0f <= sidebarSettingsRow(playerTop).top) {
-        const Rect playlistHeader = sidebarPlaylistHeader(playlistTop);
-        const Rect playlistAdd{playlistHeader.right - 26.0f, playlistHeader.top + 2.0f,
-                               playlistHeader.right, playlistHeader.bottom - 2.0f};
-        out.push_back(makeButtonSlot(playlistAdd, [&state](const ShellInput&, const Rect&) {
-            if (!state.playlistStoreReady) {
-                state.playlistStatus = L"Playlist storage is read-only.";
-            } else {
-                state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
-                state.playlistDescriptionInput.clear();
-                state.requestCreatePlaylist = true;
-                state.route = Route::Playlists;
-            }
-        }));
-        const Rect sidebarList{12.0f, playlistHeader.bottom, detail::kSidebarWidth - 12.0f,
-                               sidebarSettingsRow(playerTop).top - 10.0f};
-        out.push_back(makeButtonSlot(sidebarLikedRow(sidebarList.top), [&state](const ShellInput&, const Rect&) {
-            activateNavRoute(state, Route::LikedSongs);
-        }));
-        for (std::size_t i = 0; i < state.localPlaylists.size(); ++i) {
-            out.push_back(makeButtonSlot(sidebarPlaylistRow(sidebarList.top, i), [&state, i](const ShellInput&, const Rect&) {
-                if (i >= state.localPlaylists.size()) return;
-                state.selectedPlaylistId = state.localPlaylists[i].id;
-                state.playlistNameInput = state.localPlaylists[i].name;
-                state.playlistDescriptionInput = state.localPlaylists[i].description;
-                state.selectedPlaylistTrack = 0;
-                state.playlistStatus.clear();
-                state.scrolls[DetailBridge::scrollIndex(ScrollSurface::PlaylistTracks)] = {};
-                activateNavRoute(state, Route::Playlists);
-            }));
-        }
-    }
+    }, false, L"Settings");
 }
 
 void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
@@ -12623,8 +12656,7 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
     r.fillRect({0, 0, w, h}, state.theme.bgBase);
     paintSidebar(r, state);
 
-    const Rect content{kContentLeft, kTitleBarHeight + 8, w - kContentRightInset,
-                       h - kPlayerHeight - 16};
+    const Rect content = shellContentRect(state);
     const double nowMs = g_shellWindow ? ot::ui::frame::now() : static_cast<double>(state.animationTimeMs);
     if (g_pageTransition.flightActive()) {
         g_pageTransition.update(
