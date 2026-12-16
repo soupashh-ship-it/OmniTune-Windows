@@ -9,6 +9,7 @@ add_library(ot_ui STATIC
     TextEdit.cpp
     TextBox.cpp
     Clipboard.cpp
+    CollapsingHeader.cpp
     Layout.cpp
     Controls.cpp
     Canvas.cpp

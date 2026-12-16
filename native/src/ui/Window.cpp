@@ -163,6 +163,7 @@ void Window::setClientRect(const gfx::Rect& r) {
     if (r.left == _client.left && r.top == _client.top && r.right == _client.right && r.bottom == _client.bottom) return;
     _client = r;
     noteChange(r);
+    if (_root) _root->requestLayout();
     scheduleLayout();
 }
 
