@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/SidebarLayout.h"
+#include "ui/PlayerBarLayout.h"
 
 #include <algorithm>
 #include <cmath>
@@ -25,7 +26,7 @@ struct PageHostLayout {
     static constexpr float bottomMargin = 16.0f;
     gfx::Rect host, content;
     PageHostLayout(float width, float height, float sidebarWidth, bool compact) {
-        const float bottom = (std::max)(titleHeight, height - playerHeight -
+        const float bottom = (std::max)(titleHeight, height - PlayerBarLayout::height(width) -
             (compact ? SidebarLayout::compactNavHeight : 0.0f));
         const float left = (std::clamp)(sidebarWidth, 0.0f, (std::max)(0.0f, width));
         host = {left, titleHeight, (std::max)(left, width), bottom};

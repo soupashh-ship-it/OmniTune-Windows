@@ -4,6 +4,7 @@
 #include "ui/ShellRetained.h"
 #include "ui/TitleBar.h"
 #include "ui/PageHost.h"
+#include "ui/PlayerBarLayout.h"
 #include "ui/SidebarLayout.h"
 
 #include "app/CollapsingHeader.h"
@@ -62,7 +63,8 @@ constexpr uint64_t kTargetCoverOwnerId = 2;
 
 constexpr float kTitleBarHeight = 40.0f;
 constexpr float kPlayerHeight = 88.0f;
-static_assert(kTitleBarHeight == PageHostLayout::titleHeight && kPlayerHeight == PageHostLayout::playerHeight);
+static_assert(kTitleBarHeight == PageHostLayout::titleHeight && kPlayerHeight == PageHostLayout::playerHeight &&
+              kPlayerHeight == PlayerBarLayout::desktopHeight);
 constexpr Color kErrorColor{0.94f, 0.35f, 0.35f, 1.0f};
 
 enum class ShellIcon {
@@ -959,7 +961,7 @@ void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
 
 Rect compactNavRect(const ShellState& s, std::size_t i) {
     const float cell = static_cast<float>(s.windowWidth) / 4.0f;
-    const float bottom = static_cast<float>(s.windowHeight) - kPlayerHeight;
+    const float bottom = static_cast<float>(s.windowHeight);
     return {cell * static_cast<float>(i), bottom - SidebarLayout::compactNavHeight,
             cell * static_cast<float>(i + 1), bottom};
 }
@@ -3768,12 +3770,26 @@ bool playerBarVideoVisible(const ShellState& state) {
     return state.playbackActive || state.videoModeActive;
 }
 
+float playerBarTop(const ShellState& state) {
+    const float width = static_cast<float>(state.windowWidth);
+    return static_cast<float>(state.windowHeight) - PlayerBarLayout::height(width) -
+        (width < SidebarLayout::compactBreakpoint ? SidebarLayout::compactNavHeight : 0.0f);
+}
+
+PlayerBarLayout narrowPlayerBar(const ShellState& state) {
+    return {static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)};
+}
+
 float playerBarRightClusterWidth(const ShellState& state) {
     return playerBarVideoVisible(state) ? 403.0f : 373.0f;
 }
 
 float playerBarCenterX(const ShellState& state) {
     const float width = static_cast<float>(state.windowWidth);
+    if (PlayerBarLayout::narrow(width)) {
+        const auto play = narrowPlayerBar(state).play;
+        return (play.left + play.right) * 0.5f;
+    }
     const float flexibleWidth = (std::max)(0.0f, width - 40.0f - playerBarRightClusterWidth(state));
     return 20.0f + flexibleWidth * (13.0f / 18.0f);
 }
@@ -3786,6 +3802,8 @@ float playerBarSeekHalfWidth(const ShellState& state) {
 }
 
 Rect playerBarSeekRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).seek;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float centerX = playerBarCenterX(state);
     const float halfWidth = playerBarSeekHalfWidth(state);
@@ -3793,30 +3811,40 @@ Rect playerBarSeekRect(const ShellState& state) {
 }
 
 Rect playerBarToggleRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).play;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float centerX = playerBarCenterX(state);
     return {centerX - 22.0f, top + 11.0f, centerX + 22.0f, top + 55.0f};
 }
 
 Rect playerBarShuffleRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).shuffle;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float centerX = playerBarCenterX(state);
     return {centerX - 114.0f, top + 16.0f, centerX - 80.0f, top + 50.0f};
 }
 
 Rect playerBarPreviousRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).previous;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float centerX = playerBarCenterX(state);
     return {centerX - 66.0f, top + 16.0f, centerX - 32.0f, top + 50.0f};
 }
 
 Rect playerBarNextRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).next;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float centerX = playerBarCenterX(state);
     return {centerX + 32.0f, top + 16.0f, centerX + 66.0f, top + 50.0f};
 }
 
 Rect playerBarRepeatRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).repeat;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float centerX = playerBarCenterX(state);
     return {centerX + 80.0f, top + 16.0f, centerX + 114.0f, top + 50.0f};
@@ -3829,60 +3857,78 @@ float playerBarLeftClusterLimit(const ShellState& state) {
 }
 
 Rect playerBarLikeRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).like;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float limit = playerBarLeftClusterLimit(state);
     return {limit - 32.0f, top + 28.0f, limit, top + 60.0f};
 }
 
 Rect playerBarTrackRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).track;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float limit = playerBarLeftClusterLimit(state);
     return {20.0f, top + 16.0f, (std::max)(92.0f, limit - 40.0f), top + 72.0f};
 }
 
 Rect playerBarExpandRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).expand;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
     return {w - 48.0f, top + 30.0f, w - 20.0f, top + 58.0f};
 }
 
 Rect playerBarMiniPlayerRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).mini;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
     return {w - 77.0f, top + 30.0f, w - 49.0f, top + 58.0f};
 }
 
 Rect playerBarVolumeRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).volume;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
     return {w - 227.0f, top + 28.0f, w - 83.0f, top + 60.0f};
 }
 
 Rect playerBarVisualizerRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth))) return {};
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
     return {w - 261.0f, top + 30.0f, w - 233.0f, top + 58.0f};
 }
 
 Rect playerBarQueueRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).queue;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
     return {w - 291.0f, top + 30.0f, w - 263.0f, top + 58.0f};
 }
 
 Rect playerBarLyricsRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).lyrics;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
     return {w - 321.0f, top + 30.0f, w - 293.0f, top + 58.0f};
 }
 
 Rect playerBarVideoRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth))) return {};
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
     return {w - 351.0f, top + 30.0f, w - 323.0f, top + 58.0f};
 }
 
 Rect playerBarCastRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)))
+        return PlayerBarLayout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)).cast;
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
     const float shift = playerBarVideoVisible(state) ? 30.0f : 0.0f;
@@ -3890,6 +3936,7 @@ Rect playerBarCastRect(const ShellState& state) {
 }
 
 Rect playerBarSocialRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth))) return {};
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
     const float shift = playerBarVideoVisible(state) ? 30.0f : 0.0f;
@@ -4125,9 +4172,8 @@ const ShellState::BlendRecordUiState* activeBlendRecord(const ShellState& state)
 
 Rect queueDrawerPanelRect(const ShellState& state) {
     const float w = static_cast<float>(state.windowWidth);
-    const float h = static_cast<float>(state.windowHeight);
     return {(std::max)(sidebarLayout(state).width + 16.0f, w - 404.0f), kTitleBarHeight + 12.0f,
-            w - 16.0f, h - kPlayerHeight - 12.0f};
+            w - 16.0f, playerBarTop(state) - 12.0f};
 }
 
 Rect queueDrawerCloseRect(const Rect& panel) {
@@ -8281,18 +8327,21 @@ void paintDownloads(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
 
 void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
     const float w = static_cast<float>(r.width()) / r.dpiScale();
-    const float h = static_cast<float>(r.height()) / r.dpiScale();
-    const float top = h - kPlayerHeight;
+    const float top = playerBarTop(s);
+    const bool narrow = PlayerBarLayout::narrow(w);
+    const bool compact = w < SidebarLayout::compactBreakpoint;
+    const bool showTimes = !narrow || (!compact && w >= 800);
+    const auto layout = narrowPlayerBar(s);
     const float centerX = playerBarCenterX(s);
     const Color barTop = s.theme.light ? mixColor(s.theme.bgRaised, s.theme.bgOverlay, 0.55f)
                                        : mixColor(s.theme.bgRaised, s.theme.bgBase, 0.35f);
     const Color barBottom = s.theme.light ? s.theme.bgSunken : s.theme.bgSunken;
-    r.fillVerticalGradient({0.0f, top, w, h}, barTop, barBottom);
+    r.fillVerticalGradient({0.0f, top, w, top + PlayerBarLayout::height(w)}, barTop, barBottom);
     r.fillRect({0.0f, top, w, top + 1.0f}, s.theme.surfaceTopHighlight);
 
     if (s.playbackActive || s.playbackConnecting) {
         const Rect trackBox = playerBarTrackRect(s);
-        const Rect coverRect{20.0f, top + 16.0f, 76.0f, top + 72.0f};
+        const Rect coverRect = narrow ? layout.art : Rect{20.0f, top + 16.0f, 76.0f, top + 72.0f};
         r.fillElevationShadow(coverRect, 8.0f, s.theme.surfaceShadow, 6.0f, 2.0f);
         paintCoverArt(r, s, coverRect, s.nowPlayingCoverSource, 8.0f);
         const std::wstring playerTitle = s.playbackConnecting
@@ -8303,14 +8352,17 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
             ? (s.playbackIsRadio ? s.nowPlayingTitle
                                  : (s.nowPlayingArtist.empty() ? L"Loading stream\u2026" : s.nowPlayingArtist))
             : s.nowPlayingArtist;
-        const float textRight = (std::max)(96.0f, trackBox.right - 2.0f);
-        r.drawText(playerTitle, {90.0f, top + 20.0f, textRight, top + 43.0f}, 14.0f,
+        const float textX = coverRect.right + (narrow ? 10.0f : 14.0f);
+        const float textRight = (std::max)(textX, trackBox.right - 2.0f);
+        const float textTop = narrow ? (coverRect.top + coverRect.bottom) * 0.5f - 22 : top + 20;
+        r.drawText(playerTitle, {textX, textTop, textRight, textTop + 23}, 14.0f,
                    s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(playerArtist, {90.0f, top + 44.0f, textRight, top + 64.0f}, 12.0f, s.theme.fgSecondary);
-        paintLikeButton(r, s, playerBarLikeRect(s), true);
+        r.drawText(playerArtist, {textX, textTop + 23, textRight, textTop + 43}, 12.0f, s.theme.fgSecondary);
+        if (!compact) paintLikeButton(r, s, playerBarLikeRect(s), true);
     }
 
     const auto paintPlayerControl = [&](const Rect& bounds, ShellIcon icon, bool active = false) {
+        if (bounds.width() <= 0 || bounds.height() <= 0) return;
         paintHoverFill(r, s, bounds, s.theme.bgElevated, 1.0f, 17.0f);
         paintPressFill(r, s, bounds, 17.0f);
         const float hover = pointerHoverOpacity(s, bounds);
@@ -8326,22 +8378,23 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
 
     const Rect playBounds = playerBarToggleRect(s);
     const float playHover = pointerHoverOpacity(s, playBounds);
-    const float playCy = top + 33.0f;
+    const float playCy = (playBounds.top + playBounds.bottom) * 0.5f;
+    const float playRadius = (playBounds.width() - 1.0f) * 0.5f;
     if (playHover > 0.001f) {
-        r.fillCircle(centerX, playCy, 21.5f, s.theme.accent.withAlpha(0.12f * playHover));
+        r.fillCircle(centerX, playCy, playRadius, s.theme.accent.withAlpha(0.12f * playHover));
     }
     if (s.playbackConnecting) {
-        r.strokeCircle(centerX, playCy, 21.25f, s.theme.accent, 1.5f);
+        r.strokeCircle(centerX, playCy, playRadius - 0.25f, s.theme.accent, 1.5f);
     } else {
-        r.strokeCircle(centerX, playCy, 21.25f, mixColor(s.theme.fgPrimary, s.theme.accent, playHover), 1.5f);
+        r.strokeCircle(centerX, playCy, playRadius - 0.25f, mixColor(s.theme.fgPrimary, s.theme.accent, playHover), 1.5f);
     }
     paintIcon(r, s.playbackPlaying ? ShellIcon::Pause : ShellIcon::Play, playBounds, s.theme.fgPrimary, 1.6f, 16.0f);
 
     const Rect seek = playerBarSeekRect(s);
     if (s.playbackIsRadio) {
-        r.drawText(L"LIVE", {seek.left - 46.0f, top + 60.0f, seek.left - 10.0f, top + 78.0f},
+        if (showTimes) r.drawText(L"LIVE", {seek.left - 46.0f, top + 60.0f, seek.left - 10.0f, top + 78.0f},
                    10.5f, s.theme.accent, TextAlign::Right, true, false, TextFont::Monospace);
-        r.drawText(L"RADIO", {seek.right + 10.0f, top + 60.0f, seek.right + 48.0f, top + 78.0f},
+        if (showTimes) r.drawText(L"RADIO", {seek.right + 10.0f, top + 60.0f, seek.right + 48.0f, top + 78.0f},
                    10.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
         r.fillRect({seek.left, (seek.top + seek.bottom) * 0.5f - 1.0f, seek.right,
                     (seek.top + seek.bottom) * 0.5f + 1.0f}, s.theme.hairlineDefault, 2.0f);
@@ -8352,16 +8405,17 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
                                                              : 0.60f + 0.35f * std::sin(
                                                                    static_cast<float>(s.animationTimeMs) * 0.004f)));
     } else {
-        r.drawText(formatPlaybackTime(s.playbackPositionMs),
+        if (showTimes) r.drawText(formatPlaybackTime(s.playbackPositionMs),
                    {seek.left - 50.0f, top + 60.0f, seek.left - 10.0f, top + 78.0f},
                    10.5f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
-        r.drawText(s.playbackDurationMs > 0 ? formatPlaybackTime(s.playbackDurationMs) : L"00:00",
+        if (showTimes) r.drawText(s.playbackDurationMs > 0 ? formatPlaybackTime(s.playbackDurationMs) : L"00:00",
                    {seek.right + 10.0f, top + 60.0f, seek.right + 50.0f, top + 78.0f},
                    10.5f, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
         paintWaveSeekBar(r, s, seek, true);
     }
 
     const auto paintTool = [&](const Rect& bounds, ShellIcon icon, bool active = false, float iconDip = 15.0f) {
+        if (bounds.width() <= 0 || bounds.height() <= 0) return;
         if (active) {
             r.fillRect(bounds, s.theme.accent.withAlpha(0.14f), 14.0f);
             paintPressFill(r, s, bounds, 14.0f);
@@ -8380,7 +8434,7 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
               shellOverlayOpen(s, ShellOverlayId::LyricsFullscreen));
     const Rect queueBtn = playerBarQueueRect(s);
     paintTool(queueBtn, ShellIcon::Queue, s.queueDrawerOpen);
-    if (!s.queueRows.empty()) {
+    if (!s.queueRows.empty() && !compact) {
         const std::wstring countLabel =
             s.queueRows.size() > 99 ? L"99+" : std::to_wstring(s.queueRows.size());
         const float badgeW = countLabel.size() >= 3 ? 20.0f : (countLabel.size() == 2 ? 16.0f : 13.0f);
@@ -8391,28 +8445,30 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
     paintTool(playerBarVisualizerRect(s), ShellIcon::Visualizer, s.route == Route::NowPlaying);
 
     const Rect volume = playerBarVolumeRect(s);
-    recordHoverTarget(volume);
-    const Rect volumeIcon{volume.left, volume.top + 2.0f, volume.left + 28.0f, volume.bottom - 2.0f};
-    const ShellIcon volIcon = s.volumePercent <= 0 ? ShellIcon::VolumeMute
-                            : s.volumePercent < 34 ? ShellIcon::VolumeLow
-                            : s.volumePercent < 67 ? ShellIcon::VolumeMid
-                                                   : ShellIcon::Volume;
-    paintHoverFill(r, s, volumeIcon, s.theme.bgElevated, 1.0f, 14.0f);
-    paintIcon(r, volIcon, volumeIcon, s.volumePercent == 0 ? s.theme.fgTertiary : s.theme.fgPrimary, 1.4f, 15.0f);
-    const float sliderLeft = volume.left + 30.0f;
-    const float sliderRight = volume.left + 108.0f;
-    const float sliderY = top + 44.0f;
-    const bool volHovered = volume.contains(s.pointerX, s.pointerY) || s.volumeDragging;
-    r.fillRect({sliderLeft, sliderY - 1.5f, sliderRight, sliderY + 1.5f}, s.theme.hairlineDefault, 1.5f);
-    const float volumeRatio = std::clamp(static_cast<float>(s.volumePercent) / 100.0f, 0.0f, 1.0f);
-    const float thumbX = sliderLeft + (sliderRight - sliderLeft) * volumeRatio;
-    r.fillRect({sliderLeft, sliderY - 1.5f, thumbX, sliderY + 1.5f},
-               volHovered ? s.theme.accent : s.theme.fgSecondary, 1.5f);
-    r.fillCircle(thumbX, sliderY, volHovered ? 4.5f : 3.5f, s.theme.fgPrimary);
-    r.drawText(std::to_wstring(s.volumePercent) + L"%",
-               {sliderRight + 4.0f, top + 35.0f, volume.right, top + 53.0f}, 10.5f,
-               volHovered ? s.theme.fgPrimary : s.theme.fgTertiary, TextAlign::Right, false, false,
-               TextFont::Monospace);
+    if (volume.width() > 0 && volume.height() > 0) {
+        recordHoverTarget(volume);
+        const Rect volumeIcon{volume.left, volume.top + 2.0f, volume.left + 28.0f, volume.bottom - 2.0f};
+        const ShellIcon volIcon = s.volumePercent <= 0 ? ShellIcon::VolumeMute
+                                : s.volumePercent < 34 ? ShellIcon::VolumeLow
+                                : s.volumePercent < 67 ? ShellIcon::VolumeMid
+                                                       : ShellIcon::Volume;
+        paintHoverFill(r, s, volumeIcon, s.theme.bgElevated, 1.0f, 14.0f);
+        paintIcon(r, volIcon, volumeIcon, s.volumePercent == 0 ? s.theme.fgTertiary : s.theme.fgPrimary, 1.4f, 15.0f);
+        const float sliderLeft = volume.left + 30.0f;
+        const float sliderRight = narrow ? volume.right - 6.0f : volume.left + 108.0f;
+        const float sliderY = (volume.top + volume.bottom) * 0.5f;
+        const bool volHovered = volume.contains(s.pointerX, s.pointerY) || s.volumeDragging;
+        r.fillRect({sliderLeft, sliderY - 1.5f, sliderRight, sliderY + 1.5f}, s.theme.hairlineDefault, 1.5f);
+        const float volumeRatio = std::clamp(static_cast<float>(s.volumePercent) / 100.0f, 0.0f, 1.0f);
+        const float thumbX = sliderLeft + (sliderRight - sliderLeft) * volumeRatio;
+        r.fillRect({sliderLeft, sliderY - 1.5f, thumbX, sliderY + 1.5f},
+                   volHovered ? s.theme.accent : s.theme.fgSecondary, 1.5f);
+        r.fillCircle(thumbX, sliderY, volHovered ? 4.5f : 3.5f, s.theme.fgPrimary);
+        if (!narrow) r.drawText(std::to_wstring(s.volumePercent) + L"%",
+                   {sliderRight + 4.0f, top + 35.0f, volume.right, top + 53.0f}, 10.5f,
+                   volHovered ? s.theme.fgPrimary : s.theme.fgTertiary, TextAlign::Right, false, false,
+                   TextFont::Monospace);
+    }
 
     paintTool(playerBarMiniPlayerRect(s), ShellIcon::MiniPlayer);
     paintTool(playerBarExpandRect(s), ShellIcon::Maximize, s.route == Route::NowPlaying, 14.0f);
@@ -9863,8 +9919,10 @@ void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& ou
 }
 
 void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
+    const auto first = out.size();
     out.push_back(makeButtonSlot(playerBarTrackRect(state), [&state](const ShellInput&, const Rect&) {
-        state.route = Route::NowPlaying;
+        if (state.windowWidth >= 600 || state.playbackActive || state.playbackConnecting)
+            state.route = Route::NowPlaying;
     }));
     out.push_back(makeButtonSlot(playerBarShuffleRect(state), [&state](const ShellInput&, const Rect&) {
         state.requestShuffleToggle = true;
@@ -9893,7 +9951,7 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
     out.push_back(makeButtonSlot(playerBarRepeatRect(state), [&state](const ShellInput&, const Rect&) {
         state.requestRepeatCycle = true;
     }));
-    if (state.playbackActive && state.playbackDurationMs > 0) {
+    if (state.playbackActive && !state.playbackIsRadio && state.playbackDurationMs > 0) {
         ControlSlotDesc seek;
         seek.rect = playerBarSeekRect(state);
         seek.focusShape = FocusShape::Pill;
@@ -9987,9 +10045,10 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
         vol.rect = playerBarVolumeRect(state);
         vol.focusShape = FocusShape::Pill;
         vol.draggable = true;
+        vol.onCancel = [&state] { state.volumeDragging = false; };
         const auto applyVolumeX = [&state](float x, const Rect& wb, bool allowMuteIcon) {
             const float sliderLeft = wb.left + 30.0f;
-            const float sliderRight = wb.left + 108.0f;
+            const float sliderRight = wb.width() < 144.0f ? wb.right - 6.0f : wb.left + 108.0f;
             if (allowMuteIcon && x < sliderLeft) {
                 if (state.volumePercent > 0) {
                     state.volumeBeforeMute = state.volumePercent;
@@ -10020,6 +10079,10 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
                 applyVolumeX(in.x, wb, true);
             }
         };
+        vol.onClick = [&state, applyVolumeX](const ShellInput&, const Rect& wb) {
+            applyVolumeX(wb.left, wb, true);
+            state.volumeDragging = false;
+        };
         vol.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
             if (e.ctrl || e.alt) return false;
             int value = state.volumePercent;
@@ -10034,6 +10097,32 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
             return true;
         };
         out.push_back(std::move(vol));
+    }
+    out.erase(std::remove_if(out.begin() + first, out.end(), [](const ControlSlotDesc& d) {
+        return d.rect.width() <= 0 || d.rect.height() <= 0;
+    }), out.end());
+    const std::array<std::pair<Rect, const char*>, 16> keys{{
+        {playerBarTrackRect(state), "player.track"}, {playerBarShuffleRect(state), "player.shuffle"},
+        {playerBarPreviousRect(state), "player.previous"}, {playerBarToggleRect(state), "player.play"},
+        {playerBarNextRect(state), "player.next"}, {playerBarRepeatRect(state), "player.repeat"},
+        {playerBarSeekRect(state), "player.seek"}, {playerBarLikeRect(state), "player.like"},
+        {playerBarQueueRect(state), "player.queue"}, {playerBarCastRect(state), "player.cast"},
+        {playerBarSocialRect(state), "player.social"}, {playerBarVideoRect(state), "player.video"},
+        {playerBarLyricsRect(state), "player.lyrics"}, {playerBarVisualizerRect(state), "player.visualizer"},
+        {playerBarExpandRect(state), "player.expand"}, {playerBarMiniPlayerRect(state), "player.mini"}
+    }};
+    for (auto i = first; i < out.size(); ++i) {
+        auto& d = out[i];
+        for (const auto& [rect, key] : keys)
+            if (d.rect.left == rect.left && d.rect.top == rect.top &&
+                d.rect.right == rect.right && d.rect.bottom == rect.bottom) {
+                d.focusKey = key;
+                break;
+            }
+        const Rect volume = playerBarVolumeRect(state);
+        if (d.rect.left == volume.left && d.rect.top == volume.top &&
+            d.rect.right == volume.right && d.rect.bottom == volume.bottom)
+            d.focusKey = "player.volume";
     }
 }
 
@@ -12529,7 +12618,7 @@ bool handleShellFallbackPointerMove(ShellState& state, const ShellInput& input) 
     const std::wstring oldChapter = state.seekHoverChapter;
     state.seekHoverActive = false;
     state.seekHoverChapter.clear();
-    if (state.playbackActive && state.playbackDurationMs > 0) {
+    if (state.playbackActive && !state.playbackIsRadio && state.playbackDurationMs > 0) {
         const Rect content = detail::shellContentRect(state);
         const Rect nowPlayingSeek = nowPlayingSeekRect(content);
         const Rect playerSeek = playerBarSeekRect(state);

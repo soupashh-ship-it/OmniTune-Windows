@@ -74,6 +74,7 @@ struct ControlSlotDesc {
     std::function<void(const ShellInput&, const Rect& windowBounds)> onDragStart;
     std::function<void(const ShellInput&, const Rect& windowBounds)> onDragMove;
     std::function<void(const ShellInput&, const Rect& windowBounds)> onDragEnd;
+    std::function<void()> onCancel;
     std::function<bool(const KeyEvent&, Window& window, Widget* self)> onKey;
 };
 

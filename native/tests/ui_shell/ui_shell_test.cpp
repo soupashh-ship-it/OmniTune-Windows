@@ -2554,12 +2554,12 @@ void testResponsiveSidebar() {
     }
     state.windowWidth = 599;
     syncShellWindow(*wnd, state);
-    EXPECT(wnd->mouseDown({225, 680}));
-    wnd->mouseUp({225, 680});
+    EXPECT(wnd->mouseDown({225, 770}));
+    wnd->mouseUp({225, 770});
     syncShellWindow(*wnd, state);
     EXPECT(state.route == Route::Search);
-    EXPECT(wnd->mouseDown({560, 680}));
-    wnd->mouseUp({560, 680});
+    EXPECT(wnd->mouseDown({560, 770}));
+    wnd->mouseUp({560, 770});
     EXPECT(wnd->hasModal());
     wnd->keyDown(VK_ESCAPE);
     state.windowWidth = 600;
@@ -2918,8 +2918,8 @@ void testPageHostGeometryAndHistory() {
     EXPECT(desktop.content.left == 288 && desktop.content.top == 76 &&
            desktop.content.right == 1232 && desktop.content.bottom == 696);
     const PageHostLayout compact(599, 800, 0, true);
-    EXPECT(compact.host.bottom == 652 && compact.content.left == 16 && compact.content.top == 56 &&
-           compact.content.right == 583 && compact.content.bottom == 636);
+    EXPECT(compact.host.bottom == 676 && compact.content.left == 16 && compact.content.top == 56 &&
+           compact.content.right == 583 && compact.content.bottom == 660);
     const PageHostLayout threshold(600, 800, 200, false);
     EXPECT(threshold.content.left == 248 && threshold.content.top == 76);
     const PageHostLayout tiny(20, 30, 0, true);
@@ -2970,11 +2970,93 @@ void testPageHostClippingAndDeferredRestore() {
     EXPECT(scroll.pendingRestore < 0);
 }
 
+void testResponsivePlayerBar() {
+    using namespace ot::ui;
+    frame::begin(200.0);
+    for (float width : {320.0f, 599.0f, 600.0f, 800.0f, 959.0f}) {
+        const PlayerBarLayout bar(width, 800);
+        const bool compact = width < 600;
+        const float top = 800 - PlayerBarLayout::height(width) - (compact ? 60 : 0);
+        EXPECT(bar.seek.top >= top && bar.seek.bottom <= top + PlayerBarLayout::height(width));
+        EXPECT(!bar.play.intersects(bar.next) && !bar.track.intersects(bar.play));
+        if (compact) {
+            EXPECT(PlayerBarLayout::height(width) == 64 && bar.volume.width() == 0 && bar.queue.width() == 0);
+        } else {
+            EXPECT(!bar.like.intersects(bar.seek) && !bar.shuffle.intersects(bar.track));
+            EXPECT(!bar.volume.intersects(bar.cast) && !bar.cast.intersects(bar.lyrics) &&
+                   !bar.lyrics.intersects(bar.queue) && !bar.queue.intersects(bar.mini));
+            EXPECT(bar.volume.width() == 86 && bar.expand.right < width);
+        }
+    }
+    ShellState state;
+    state.windowWidth = 800;
+    state.playbackActive = true;
+    state.playbackDurationMs = 180'000;
+    const auto click = [&](const Rect& r) {
+        const float x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
+        handleInput(state, {ShellInputKind::PointerDown, x, y});
+        handleInput(state, {ShellInputKind::PointerUp, x, y});
+    };
+    const PlayerBarLayout narrow(800, 800);
+    click(narrow.play);
+    EXPECT(state.requestTogglePlayback);
+    click(narrow.next);
+    EXPECT(state.requestNextTrack);
+    click(narrow.seek);
+    EXPECT(state.requestSeekMs == 90'000);
+    click(narrow.lyrics);
+    EXPECT(shellOverlayOpen(state, ShellOverlayId::LyricsFullscreen));
+    closeShellOverlay(state, ShellOverlayId::LyricsFullscreen);
+    click(narrow.queue);
+    EXPECT(state.queueDrawerOpen);
+    state.queueDrawerOpen = false;
+    click(narrow.cast);
+    EXPECT(shellOverlayOpen(state, ShellOverlayId::CastPicker));
+    closeShellOverlay(state, ShellOverlayId::CastPicker);
+    click(narrow.mini);
+    EXPECT(state.requestMiniPlayer);
+    const float volumeY = (narrow.volume.top + narrow.volume.bottom) / 2;
+    handleInput(state, {ShellInputKind::PointerDown, narrow.volume.right - 6, volumeY});
+    handleInput(state, {ShellInputKind::PointerUp, narrow.volume.right - 6, volumeY});
+    EXPECT(state.volumePercent == 100 && !state.volumeDragging);
+    state.playbackIsRadio = true;
+    state.requestSeekMs = -1;
+    click(narrow.seek);
+    EXPECT(state.requestSeekMs == -1);
+    state.playbackIsRadio = false;
+    syncShellWindow(*shellUiWindow(state), state);
+
+    state.windowWidth = 1280;
+    auto* window = shellUiWindow(state);
+    EXPECT(window);
+    if (!window) return;
+    syncShellWindow(*window, state);
+    EXPECT(focusRetainedAt(state, 1140, 756));
+    state.windowWidth = 800;
+    syncShellWindow(*window, state);
+    const int before = state.volumePercent;
+    EXPECT(window->keyDown(VK_RIGHT));
+    EXPECT(state.volumePercent == (std::min)(100, before + 5));
+    const auto volume = narrow.volume;
+    EXPECT(window->mouseDown({volume.left + 45, (volume.top + volume.bottom) / 2}));
+    EXPECT(state.volumeDragging && window->hasPointerCapture());
+    state.windowWidth = 500;
+    syncShellWindow(*window, state);
+    EXPECT(!state.volumeDragging && !window->hasPointerCapture());
+    const PlayerBarLayout compact(500, 800);
+    state.requestTogglePlayback = false;
+    click(compact.play);
+    EXPECT(state.requestTogglePlayback);
+    click(compact.track);
+    EXPECT(state.route == Route::NowPlaying);
+}
+
 } // namespace
 
 int main() {
     testPageHostGeometryAndHistory();
     testPageHostClippingAndDeferredRestore();
+    testResponsivePlayerBar();
     testSidebarNavigation();
     testVideoSettingsAndNowPlayingControls();
     testLyricsSettingsOverlayPickerSearchAndSyncPreview();

@@ -280,6 +280,10 @@ public:
 
     void onMouseEnter() override { invalidate(); }
     void onMouseLeave() override { invalidate(); }
+    void onPointerCancel() override {
+        if (desc_.onCancel) desc_.onCancel();
+        invalidate();
+    }
 
 private:
     void copyPointerModifiers(ShellInput& in) const {
@@ -931,6 +935,7 @@ private:
         for (const auto& child : sidebarContainer_->children())
             if (child.get() != sidebarScroll_) oldSidebarSlots.push_back(child.get());
         for (auto* child : oldSidebarSlots) sidebarContainer_->removeChild(child);
+        if (state_->volumeDragging && wnd) wnd->cancelPointerCapture();
         playerBarContainer_->clearChildren();
         titleBarContainer_->clearChildren();
 
@@ -1097,6 +1102,15 @@ private:
                 if (match != rebuiltSlots.end()) {
                     if (prevFocusVis) wnd->focusByKeyboard(match->widget);
                     else wnd->setFocus(match->widget);
+                } else if (previousFocusRegion == 2) {
+                    // A compact layout can hide the focused secondary control.
+                    const auto play = std::find_if(rebuiltSlots.begin(), rebuiltSlots.end(), [](const RebuiltSlot& item) {
+                        return item.region == 2 && item.widget->desc().focusKey == "player.play";
+                    });
+                    if (play != rebuiltSlots.end()) {
+                        if (prevFocusVis) wnd->focusByKeyboard(play->widget);
+                        else wnd->setFocus(play->widget);
+                    }
                 }
             }
         }
