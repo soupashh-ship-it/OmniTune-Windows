@@ -250,6 +250,8 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, static_cast<uint64_t>(s.route));
     h = hashMix(h, static_cast<uint64_t>(s.windowWidth));
     h = hashMix(h, static_cast<uint64_t>(s.windowHeight));
+    h = hashMix(h, s.routeBackStack.empty() ? 0ULL : 1ULL);
+    h = hashMix(h, s.routeForwardStack.empty() ? 0ULL : 1ULL);
     h = hashMix(h, s.moreNavExpanded ? 1ULL : 0ULL);
     h = hashMix(h, s.queueDrawerOpen ? 1ULL : 0ULL);
     h = hashMix(h, s.playbackActive ? 1ULL : 0ULL);

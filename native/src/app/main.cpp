@@ -67,6 +67,7 @@
 #include "gfx/CoverImageCache.h"
 #include "gfx/FrameClock.h"
 #include "ui/Shell.h"
+#include "ui/TitleBar.h"
 #include "ui/Popups.h"
 #include "ui/Tokens.h"
 #include "updater/Updater.h"
@@ -2657,18 +2658,24 @@ int runApp(const LaunchOptions& options) {
     ot::gfx::WindowOptions windowOptions;
     windowOptions.dragRegionHeight = 40;
     windowOptions.dragRegionWidth = 0;
-    windowOptions.captionControlsWidth = 120;
+    // The title bar owns its caption buttons in client DIPs, including at non-default UI zoom.
+    windowOptions.captionControlsWidth = 0;
     windowOptions.centerAndFitToWorkArea = true;
-    windowOptions.isMaximizeButtonHit = [&state](float xDip, float yDip) {
+    windowOptions.isMaximizeButtonHit = [&state, &window](float xDip, float yDip) {
         if (ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::LyricsFullscreen)) return false;
-        const float w = static_cast<float>(state.windowWidth);
-        return yDip >= 4.0f && yDip <= 36.0f && xDip >= w - 80.0f && xDip < w - 40.0f;
+        RECT client{};
+        ::GetClientRect(window.hwnd(), &client);
+        const float scale = (std::max)(0.1f, window.renderer().dpiScale());
+        return ot::ui::TitleBarLayout(static_cast<float>(client.right) / scale).maximize.contains(xDip, yDip);
     };
-    windowOptions.isNonCaptionHit = [&state](float xDip, float yDip) {
+    windowOptions.isNonCaptionHit = [&state, &window](float xDip, float yDip) {
         if (ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::LyricsFullscreen)) {
             return yDip >= 20.0f && xDip >= static_cast<float>(state.windowWidth) - 580.0f;
         }
-        return yDip >= 4.0f && yDip <= 36.0f && xDip >= 140.0f && xDip <= 436.0f;
+        RECT client{};
+        ::GetClientRect(window.hwnd(), &client);
+        const float scale = (std::max)(0.1f, window.renderer().dpiScale());
+        return ot::ui::TitleBarLayout(static_cast<float>(client.right) / scale).isControl(xDip, yDip);
     };
     windowOptions.scaleInitialSizeForDpi = true;
     windowOptions.minimumClientWidthDip = 960;

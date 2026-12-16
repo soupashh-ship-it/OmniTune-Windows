@@ -728,7 +728,8 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
             const UINT dpi = ::GetDpiForWindow(hwnd);
             const int resizeBorder =
                 ::GetSystemMetricsForDpi(SM_CXFRAME, dpi) + ::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-            const int dragHeight = ::MulDiv(_options.dragRegionHeight, static_cast<int>(dpi), 96);
+            const int dragHeight = static_cast<int>(std::lround(
+                static_cast<float>(_options.dragRegionHeight) * static_cast<float>(dpi) / 96.0f * _zoom));
             const int dragWidth = _options.dragRegionWidth > 0
                                       ? ::MulDiv(_options.dragRegionWidth, static_cast<int>(dpi), 96)
                                       : _options.dragRegionWidth;
@@ -782,10 +783,7 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
 
         case WM_NCLBUTTONDOWN:
             if (wparam == HTMAXBUTTON && _systemCaption == 0 && _input) {
-                POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-                ::ScreenToClient(hwnd, &pt);
-                _input(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(pt.x, pt.y));
-                invalidate();
+                // The non-client window manager owns this gesture through its non-client release.
                 return 0;
             }
             break;

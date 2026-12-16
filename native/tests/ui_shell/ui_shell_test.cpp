@@ -8,6 +8,7 @@
 #include "ui/Shell.h"
 #include "ui/MiniPlacement.h"
 #include "ui/TextBox.h"
+#include "ui/TitleBar.h"
 #include "ui/Window.h"
 #include "TestHarness.h"
 
@@ -2350,6 +2351,82 @@ void testCastPodcastsAndSocialRoutes() {
     EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Social)].targetOffset > 0.0f);
 }
 
+void testTitleBarLayoutAndAccountMenu() {
+    using ot::ui::TitleBarLayout;
+    const TitleBarLayout desktop(1280.0f);
+    EXPECT(desktop.back.contains(155.0f, 20.0f));
+    EXPECT(desktop.forward.contains(183.0f, 20.0f));
+    EXPECT(desktop.account.contains(300.0f, 20.0f));
+    EXPECT(desktop.minimize.contains(1180.0f, 20.0f));
+    EXPECT(desktop.maximize.contains(1220.0f, 20.0f));
+    EXPECT(desktop.close.contains(1260.0f, 20.0f));
+    EXPECT(!desktop.isControl(700.0f, 20.0f)); // draggable space
+    EXPECT(!desktop.isControl(1220.0f, 35.0f));
+    const TitleBarLayout compact(599.0f);
+    EXPECT(compact.back.empty() && compact.forward.empty());
+    EXPECT(compact.account.right <= compact.minimize.left);
+    EXPECT(compact.account.contains(150.0f, 20.0f));
+    EXPECT(!TitleBarLayout(600.0f).back.empty());
+    const TitleBarLayout tiny(270.0f);
+    EXPECT(tiny.account.empty());
+    EXPECT(tiny.maximize.right <= tiny.close.left);
+
+    ot::ui::frame::begin(10'000.0);
+    ot::ui::ShellState state;
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (!window) return;
+    EXPECT(focusRetainedAt(state, 300.0f, 20.0f));
+    auto* account = window->focusedWidget();
+    EXPECT(window->keyDown(VK_RETURN));
+    EXPECT(window->hasModal());
+    EXPECT(window->keyDown(VK_ESCAPE));
+    EXPECT(!window->hasModal());
+    EXPECT_EQ(window->focusedWidget(), account);
+    EXPECT(focusRetainedAt(state, 155.0f, 20.0f) == false); // empty history is not a tab stop
+    state.route = ot::ui::Route::Library;
+    state.routeBackStack.push_back(ot::ui::Route::Home);
+    ot::ui::syncShellWindow(*window, state);
+    EXPECT(focusRetainedAt(state, 155.0f, 20.0f));
+    EXPECT(window->keyDown(VK_RETURN));
+    EXPECT(state.route == ot::ui::Route::Home);
+    ot::ui::syncShellWindow(*window, state);
+    EXPECT(window->mouseDown({300.0f, 20.0f}));
+    window->cancelPointerCapture();
+    window->mouseUp({300.0f, 20.0f});
+    EXPECT(!window->hasModal());
+    EXPECT(!window->hasPointerCapture());
+
+    EXPECT(focusRetainedAt(state, 300.0f, 20.0f));
+    EXPECT(window->keyDown(VK_RETURN));
+    EXPECT(window->keyDown(VK_HOME));
+    EXPECT(window->keyDown(VK_RETURN));
+    EXPECT(state.requestSpotifyLogin);
+    state.requestSpotifyLogin = false;
+    state.activeSpotifyAccountId = "first";
+    state.spotifyAccountName = L"First";
+    state.spotifyAccounts = {{"first", L"First"}, {"second", L"Second"}};
+    state.profileId = "someone-else";
+    ot::ui::syncShellWindow(*window, state);
+    EXPECT(focusRetainedAt(state, 300.0f, 20.0f));
+    EXPECT(window->keyDown(VK_RETURN));
+    EXPECT(window->keyDown(VK_HOME));
+    EXPECT(window->keyDown(VK_DOWN));
+    EXPECT(window->keyDown(VK_RETURN));
+    EXPECT_EQ(state.requestSpotifySwitchAccountId, std::string("second"));
+    EXPECT(focusRetainedAt(state, 300.0f, 20.0f));
+    EXPECT(window->keyDown(VK_RETURN));
+    EXPECT(window->keyDown(VK_HOME));
+    EXPECT(window->keyDown(VK_RETURN));
+    EXPECT(state.route == ot::ui::Route::Profile);
+    EXPECT(state.profileId.empty());
+    EXPECT(state.requestLoadProfile);
+
+    EXPECT(focusRetainedAt(state, 1220.0f, 20.0f));
+    EXPECT(window->keyDown(VK_RETURN));
+    EXPECT(state.requestWindowAction == ot::ui::WindowAction::MaximizeRestore);
+}
+
 void testTitleBarHistoryAndPlayerBarParityControls() {
     ot::ui::ShellState state;
     // TitleBar Back/Forward chevrons are no-ops when history stacks are empty.
@@ -2757,6 +2834,7 @@ int main() {
     testRichTrackTableColumnsSortBpmMultiSelectAndSnooze();
     testLibraryTabsAndUnifiedTrackPlayback();
     testQueueDrawerMultiQueueSmartOrderAndProvenance();
+    testTitleBarLayoutAndAccountMenu();
     testTitleBarHistoryAndPlayerBarParityControls();
     testNarrowWindowResponsiveBounds();
     testMotionTransitionsAndCoverFlights();

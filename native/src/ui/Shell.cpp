@@ -2,6 +2,7 @@
 #include "ui/ShellInternal.h"
 #include "ui/ShellOverlays.h"
 #include "ui/ShellRetained.h"
+#include "ui/TitleBar.h"
 
 #include "app/CollapsingHeader.h"
 #include "app/CoverBackdrop.h"
@@ -68,7 +69,7 @@ enum class ShellIcon {
     Home, Search, Library, Downloads, NowPlaying, Equalizer, Theme, Sync, Podcasts, Social,
     StationMix, Rules, Playlist, Settings, More, Add, Previous, Next, Shuffle, Repeat,
     RepeatOne, Cast, Queue, Video, Lyrics, Visualizer, MiniPlayer, Volume, VolumeMute, VolumeLow,
-    VolumeMid, Close, Minimize, Maximize, Expand, Play, Pause, Heart, HeartFilled,
+    VolumeMid, Close, Minimize, Maximize, Restore, Expand, Play, Pause, Heart, HeartFilled,
     MusicNote, Radio, Sparkle, Stats, ChevronLeft, ChevronRight, ChevronDown, ChevronUp
 };
 
@@ -534,6 +535,7 @@ std::wstring_view shellIconSvgPath(ShellIcon icon, float sizeDip) {
         case ShellIcon::Close: return L"icons/16/close.svg";
         case ShellIcon::Minimize: return L"icons/16/minimize.svg";
         case ShellIcon::Maximize: return L"icons/16/maximize.svg";
+        case ShellIcon::Restore: return L"icons/16/restore.svg";
         case ShellIcon::Expand: return L"icons/16/expand.svg";
         case ShellIcon::Play: return L"icons/16/play.svg";
         case ShellIcon::Pause: return L"icons/16/pause.svg";
@@ -801,6 +803,13 @@ void paintIcon(ot::gfx::Renderer& r, ShellIcon icon, const Rect& bounds, const C
         case ShellIcon::Expand:
             rect(x + size * 0.21f, y + size * 0.20f, x + size * 0.79f, y + size * 0.80f, size * 0.025f);
             break;
+        case ShellIcon::Restore:
+            rect(x + size * 0.20f, y + size * 0.36f, x + size * 0.64f, y + size * 0.80f, size * 0.025f);
+            line(x + size * 0.36f, y + size * 0.36f, x + size * 0.36f, y + size * 0.20f);
+            line(x + size * 0.36f, y + size * 0.20f, x + size * 0.80f, y + size * 0.20f);
+            line(x + size * 0.80f, y + size * 0.20f, x + size * 0.80f, y + size * 0.64f);
+            line(x + size * 0.80f, y + size * 0.64f, x + size * 0.64f, y + size * 0.64f);
+            break;
         case ShellIcon::Pause:
             r.fillRect({cx - size * 0.22f, cy - size * 0.30f, cx - size * 0.06f, cy + size * 0.30f}, color, 1.0f);
             r.fillRect({cx + size * 0.06f, cy - size * 0.30f, cx + size * 0.22f, cy + size * 0.30f}, color, 1.0f);
@@ -906,40 +915,41 @@ void paintSidebarNavRow(ot::gfx::Renderer& r, const ShellState& s, const NavItem
 }
 
 void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
-    const float width = static_cast<float>(r.width()) / r.dpiScale();
+    const float width = static_cast<float>(s.windowWidth);
+    const TitleBarLayout layout(width);
     const Color chromeTone = mixColor(s.theme.bgSunken, s.theme.bgBase, 0.45f);
     r.fillVerticalGradient({0, 0, width, kTitleBarHeight}, mixColor(chromeTone, s.theme.bgRaised, 0.25f), chromeTone);
     r.fillRect({0, kTitleBarHeight - 1.0f, width, kTitleBarHeight}, s.theme.hairlineSubtle);
     r.drawEmbeddedImage(L"logo/omnitune-logo.png", {16.0f, 10.0f, 36.0f, 30.0f});
     r.drawText(L"OmniTune", {45.0f, 8.0f, 128.0f, 33.0f}, 13.5f, s.theme.fgPrimary, TextAlign::Left, true);
 
-    const Rect historyPrevious{142.0f, 7.0f, 168.0f, 33.0f};
-    const Rect historyNext{170.0f, 7.0f, 196.0f, 33.0f};
-    paintHoverFill(r, s, historyPrevious, s.theme.overlayHover, 1.5f, 7.0f);
-    paintHoverFill(r, s, historyNext, s.theme.overlayHover, 1.5f, 7.0f);
-    paintIcon(r, ShellIcon::ChevronLeft, historyPrevious,
+    if (!layout.back.empty() && !s.routeBackStack.empty())
+        paintHoverFill(r, s, layout.back, s.theme.overlayHover, 1.5f, 7.0f);
+    if (!layout.forward.empty() && !s.routeForwardStack.empty())
+        paintHoverFill(r, s, layout.forward, s.theme.overlayHover, 1.5f, 7.0f);
+    if (!layout.back.empty()) paintIcon(r, ShellIcon::ChevronLeft, layout.back,
               s.routeBackStack.empty() ? s.theme.fgDisabled : s.theme.fgSecondary, 1.4f, 14.0f);
-    paintIcon(r, ShellIcon::ChevronRight, historyNext,
+    if (!layout.forward.empty()) paintIcon(r, ShellIcon::ChevronRight, layout.forward,
               s.routeForwardStack.empty() ? s.theme.fgDisabled : s.theme.fgSecondary, 1.4f, 14.0f);
-    const Rect catalog{204.0f, 6.0f, 434.0f, 34.0f};
+    const Rect catalog = layout.account;
     const float catalogHover = pointerHoverOpacity(s, catalog);
-    r.fillRect(catalog, mixColor(s.theme.bgRaised.withAlpha(0.65f), s.theme.bgOverlay, catalogHover), 8.0f);
-    paintPressFill(r, s, catalog, 8.0f);
+    if (!catalog.empty()) paintHoverFill(r, s, catalog, s.theme.overlayHover, 1.5f, 8.0f);
+    if (!catalog.empty()) paintPressFill(r, s, catalog, 8.0f);
     const std::wstring account = s.spotifyAccountName.empty()
-                                     ? L"OPEN CATALOG \u00B7 YOUTUBE MUSIC \u25BE"
+                                     ? L"ACCOUNT \u25BE"
                                      : L"SPOTIFY \u00B7 " + upper(s.spotifyAccountName) + L" \u25BE";
-    r.drawText(account, {catalog.left + 10.0f, catalog.top + 7.0f, catalog.right - 8.0f, catalog.bottom - 5.0f},
-               10.0f, mixColor(s.theme.fgTertiary, s.theme.fgPrimary, catalogHover),
-               TextAlign::Left, false, false, TextFont::Monospace);
-
-    const Rect minimize{width - 120.0f, 4.0f, width - 80.0f, 36.0f};
-    const Rect maximize{width - 80.0f, 4.0f, width - 40.0f, 36.0f};
-    const Rect close{width - 40.0f, 4.0f, width, 36.0f};
+    if (!catalog.empty()) {
+        r.drawText(account, {catalog.left + 10.0f, catalog.top + 5.0f, catalog.right - 8.0f, catalog.bottom - 5.0f},
+                   10.0f, mixColor(s.theme.fgTertiary, s.theme.fgPrimary, catalogHover),
+                   TextAlign::Left, false, false, TextFont::Monospace);
+    }
+    const Rect minimize = layout.minimize, maximize = layout.maximize, close = layout.close;
     paintHoverFill(r, s, minimize, s.theme.overlayHover, 1.7f, 4.0f);
     paintHoverFill(r, s, maximize, s.theme.overlayHover, 1.7f, 4.0f);
     paintHoverFill(r, s, close, Color{0.78f, 0.14f, 0.11f, 1.0f}, 1.0f, 4.0f);
     paintIcon(r, ShellIcon::Minimize, minimize, s.theme.fgSecondary, 1.25f, 12.0f);
-    paintIcon(r, ShellIcon::Maximize, maximize, s.theme.fgSecondary, 1.25f, 12.0f);
+    paintIcon(r, g_shellWindow && g_shellWindow->isMaximized() ? ShellIcon::Restore : ShellIcon::Maximize,
+              maximize, s.theme.fgSecondary, 1.25f, 12.0f);
     paintIcon(r, ShellIcon::Close, close,
               mixColor(s.theme.fgSecondary, Color{1.0f, 1.0f, 1.0f, 1.0f}, pointerHoverOpacity(s, close)),
               1.25f, 12.0f);
@@ -9735,8 +9745,8 @@ void collectSidebarControls(ShellState& state, std::vector<ControlSlotDesc>& out
 }
 
 void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
-    const float windowWidth = static_cast<float>(state.windowWidth);
-    out.push_back(makeButtonSlot({142.0f, 7.0f, 168.0f, 33.0f}, [&state](const ShellInput&, const Rect&) {
+    const TitleBarLayout layout(static_cast<float>(state.windowWidth));
+    if (!layout.back.empty()) out.push_back(makeButtonSlot(layout.back, [&state](const ShellInput&, const Rect&) {
         if (!state.routeBackStack.empty()) {
             state.routeForwardStack.push_back(state.route);
             state.route = state.routeBackStack.back();
@@ -9744,31 +9754,64 @@ void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& ou
             state.routeNavigatingFromHistory = true;
             markRouteBackNavigation(state);
         }
-    }, FocusShape::Rect, false));
-    out.push_back(makeButtonSlot({170.0f, 7.0f, 196.0f, 33.0f}, [&state](const ShellInput&, const Rect&) {
+    }, FocusShape::Rect, !state.routeBackStack.empty()));
+    if (!layout.forward.empty()) out.push_back(makeButtonSlot(layout.forward, [&state](const ShellInput&, const Rect&) {
         if (!state.routeForwardStack.empty()) {
             state.routeBackStack.push_back(state.route);
             state.route = state.routeForwardStack.back();
             state.routeForwardStack.pop_back();
             state.routeNavigatingFromHistory = true;
         }
-    }, FocusShape::Rect, false));
-    out.push_back(makeButtonSlot({204.0f, 5.0f, 434.0f, 35.0f}, [&state](const ShellInput&, const Rect&) {
-        state.route = Route::Search;
-        state.searchFocused = true;
-    }, FocusShape::Pill, false));
-    out.push_back(makeButtonSlot({windowWidth - 120.0f, 4.0f, windowWidth - 80.0f, 36.0f},
+    }, FocusShape::Rect, !state.routeForwardStack.empty()));
+    if (!layout.account.empty()) out.push_back(makeButtonSlot(layout.account, [&state](const ShellInput&, const Rect& bounds) {
+        auto navigate = [&state](Route route) {
+            if (route == Route::Profile) {
+                state.profileId.clear();
+                state.profileName.clear();
+                state.profileUsername.clear();
+                state.profileImage.clear();
+                state.profilePlaylists.clear();
+                state.profileLoading = true;
+                state.profileStatus = L"Loading Spotify profile…";
+                state.requestLoadProfile = true;
+            }
+            if (state.route == route) return;
+            activateNavRoute(state, route);
+        };
+        std::vector<MenuItem> items;
+        if (!state.activeSpotifyAccountId.empty() || !state.spotifyAccountName.empty()) {
+            items.push_back({L"Spotify profile", "user", L"", [navigate] { navigate(Route::Profile); }});
+            for (const auto& account : state.spotifyAccounts) {
+                if (account.id == state.activeSpotifyAccountId) continue;
+                MenuItem item{L"Switch to " + account.displayName, "users", L"", [&state, id = account.id] {
+                    if (!state.spotifyLoginBusy && !state.spotifySwitchBusy) state.requestSpotifySwitchAccountId = id;
+                }};
+                item.enabled = !state.spotifyLoginBusy && !state.spotifySwitchBusy;
+                items.push_back(std::move(item));
+            }
+        } else {
+            MenuItem connect{L"Connect Spotify", "user", L"", [&state] {
+                if (!state.spotifyLoginBusy && !state.spotifySwitchBusy) state.requestSpotifyLogin = true;
+            }};
+            connect.enabled = !state.spotifyLoginBusy && !state.spotifySwitchBusy;
+            items.push_back(std::move(connect));
+        }
+        items.push_back(MenuItem::sep());
+        items.push_back({L"Account settings", "settings", L"", [navigate] { navigate(Route::Settings); }});
+        Menu::open(shellUiWindow(state), {bounds.left, bounds.bottom + 4.0f}, std::move(items));
+    }, FocusShape::Pill));
+    out.push_back(makeButtonSlot(layout.minimize,
                                  [&state](const ShellInput&, const Rect&) {
                                      state.requestWindowAction = WindowAction::Minimize;
-                                 }, FocusShape::Rect, false));
-    out.push_back(makeButtonSlot({windowWidth - 80.0f, 4.0f, windowWidth - 40.0f, 36.0f},
+                                 }, FocusShape::Rect));
+    out.push_back(makeButtonSlot(layout.maximize,
                                  [&state](const ShellInput&, const Rect&) {
                                      state.requestWindowAction = WindowAction::MaximizeRestore;
-                                 }, FocusShape::Rect, false));
-    out.push_back(makeButtonSlot({windowWidth - 40.0f, 4.0f, windowWidth, 36.0f},
+                                 }, FocusShape::Rect));
+    out.push_back(makeButtonSlot(layout.close,
                                  [&state](const ShellInput&, const Rect&) {
                                      state.requestWindowAction = WindowAction::Close;
-                                 }, FocusShape::Rect, false));
+                                 }, FocusShape::Rect));
 }
 
 void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
