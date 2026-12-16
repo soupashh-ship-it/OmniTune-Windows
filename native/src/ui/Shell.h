@@ -433,6 +433,8 @@ struct ScrollState {
     float offset = 0.0f;
     float targetOffset = 0.0f;
     float velocity = 0.0f;
+    // A history position may precede the asynchronous content that makes it reachable.
+    float pendingRestore = -1.0f;
     ScrollPhysics physics;
 };
 
@@ -1226,6 +1228,7 @@ struct ShellInput {
 };
 
 Route routeFromName(std::string_view name, bool* recognized = nullptr);
+ScrollSurface pageScrollSurface(const ShellState& state, Route route);
 std::string_view routeName(Route route);
 std::vector<std::size_t> libraryHistoryOrder(const ShellState& state);
 std::vector<std::size_t> visibleSearchIndices(const ShellState& state);

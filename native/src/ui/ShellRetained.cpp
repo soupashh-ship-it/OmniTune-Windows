@@ -101,6 +101,19 @@ public:
     ShellScrollView() { contentBox_ = setContent<ScrollContentBox>(); }
     ScrollContentBox* contentBox() const { return contentBox_; }
     float gutterRightPad = 0.0f;
+    std::function<void()> onUserScroll;
+
+    bool onWheel(float dy, float dx, const MouseEvent& e) override {
+        const bool handled = ScrollView::onWheel(dy, dx, e);
+        if (handled && onUserScroll) onUserScroll();
+        return handled;
+    }
+
+    bool onKeyDown(const KeyEvent& e) override {
+        const bool handled = ScrollView::onKeyDown(e);
+        if (handled && onUserScroll) onUserScroll();
+        return handled;
+    }
 
     Widget* hitTest(Point p) override {
         if (!visible() || !rect().contains(p)) return nullptr;
@@ -112,6 +125,7 @@ public:
     bool onMouseDown(const MouseEvent& e) override {
         const float barLeft = rect().right - 12.0f - gutterRightPad;
         if (maxScroll() <= 0.0f || e.pos.x < barLeft) return false;
+        if (onUserScroll) onUserScroll();
         MouseEvent forwarded = e;
         forwarded.pos.x = rect().right - 4.0f;
         return ScrollView::onMouseDown(forwarded);
@@ -123,6 +137,11 @@ public:
 
 private:
     ScrollContentBox* contentBox_ = nullptr;
+};
+
+class PageHost final : public Widget {
+public:
+    PageHost() { clipsChildren = true; hitTestVisible = false; }
 };
 
 // Kept alive across slot rebuilds so pointer capture survives a resize.
@@ -421,12 +440,19 @@ public:
         hitTestVisible = true;
         sidebarContainer_ = add<ContainerBox>();
         sidebarScroll_ = sidebarContainer_->add<ShellScrollView>();
-        routeContainer_ = add<ContainerBox>();
+        pageHost_ = add<PageHost>();
+        routeContainer_ = pageHost_->add<ContainerBox>();
         playerBarContainer_ = add<ContainerBox>();
         titleBarContainer_ = add<ContainerBox>();
         queueContainer_ = add<ContainerBox>();
         sidebarEdge_ = add<SidebarEdge>(state_);
         routeScroll_ = routeContainer_->add<ShellScrollView>();
+        routeScroll_->onUserScroll = [this] {
+            if (!state_) return;
+            const auto surface = scrollSurfaceForRouteImpl(*state_, state_->route);
+            if (surface != ScrollSurface::Count)
+                state_->scrolls[scrollIndexFor(surface)].pendingRestore = -1.0f;
+        };
         queueScroll_ = queueContainer_->add<ShellScrollView>();
         routeScroll_->setVisible(false);
         queueScroll_->setVisible(false);
@@ -503,6 +529,7 @@ public:
         const uint64_t sig = computeTopologySignature(*state_);
         if (sig != lastSignature_) {
             lastSignature_ = sig;
+            layoutPageHost();
             rebuildTree();
         }
         syncScrollFromState();
@@ -542,7 +569,7 @@ public:
     void layout() override {
         const Rect full = rect();
         sidebarContainer_->setRect(full);
-        routeContainer_->setRect(full);
+        layoutPageHost();
         playerBarContainer_->setRect(full);
         titleBarContainer_->setRect(full);
         queueContainer_->setRect(full);
@@ -589,6 +616,15 @@ public:
     }
 
 private:
+    void layoutPageHost() {
+        if (!state_ || !pageHost_) return;
+        const Rect host = shellPageHostRect(*state_);
+        pageHost_->setRect(host);
+        // Route painters and slot descriptors use window DIPs. Keep their origin at the window origin
+        // inside the clipped host until each route migrates to local retained layout.
+        routeContainer_->setRect({-host.left, -host.top, rect().right - host.left, rect().bottom - host.top});
+    }
+
     class ContainerBox final : public Widget {
     public:
         ContainerBox() { hitTestVisible = false; }
@@ -824,7 +860,14 @@ private:
         if (!state_) return;
         const ScrollSurface surface = scrollSurfaceForRouteImpl(*state_, state_->route);
         if (surface != ScrollSurface::Count && routeScroll_->visible()) {
-            const auto& sc = state_->scrolls[scrollIndexFor(surface)];
+            auto& sc = state_->scrolls[scrollIndexFor(surface)];
+            if (sc.pendingRestore >= 0.0f && routeScroll_->maxScroll() + 0.01f >= sc.pendingRestore) {
+                routeScroll_->scrollTo(sc.pendingRestore, false);
+                sc.offset = sc.targetOffset = routeScroll_->scrollY();
+                sc.pendingRestore = -1.0f;
+                lastSyncedRouteOffset_ = sc.offset;
+                lastSyncedRouteTarget_ = sc.targetOffset;
+            }
             if (std::abs(sc.offset - lastSyncedRouteOffset_) > 0.01f) {
                 routeScroll_->scrollTo(sc.offset, false);
                 lastSyncedRouteOffset_ = routeScroll_->scrollY();
@@ -859,7 +902,7 @@ private:
             const Widget* top = widget;
             while (top && top->parent() != this) top = top->parent();
             if (top == sidebarContainer_) return 0;
-            if (top == routeContainer_) return 1;
+            if (top == pageHost_) return 1;
             if (top == playerBarContainer_) return 2;
             if (top == titleBarContainer_) return 3;
             if (top == queueContainer_) return 4;
@@ -906,6 +949,12 @@ private:
 
         // Configure routeScroll_ for active route
         const ScrollSurface rSurface = scrollSurfaceForRouteImpl(*state_, state_->route);
+        if (configuredRoute_ != state_->route || configuredSurface_ != rSurface) {
+            if (window() && (routeScroll_->pressed() || routeScroll_->dragging()))
+                window()->cancelPointerCapture();
+            configuredRoute_ = state_->route;
+            configuredSurface_ = rSurface;
+        }
         ScrollLayoutInfo rInfo{};
         if (rSurface != ScrollSurface::Count) {
             rInfo = scrollLayoutInfo(*state_, rSurface);
@@ -917,7 +966,11 @@ private:
             routeScroll_->setRect({rInfo.viewport.left, rInfo.viewport.top, rInfo.viewport.right + gutterPad,
                                    rInfo.viewport.bottom});
             routeScroll_->setVisible(true);
-            routeScroll_->scrollTo(state_->scrolls[scrollIndexFor(rSurface)].offset, false);
+            auto& scroll = state_->scrolls[scrollIndexFor(rSurface)];
+            routeScroll_->scrollTo(scroll.offset, false);
+            if (scroll.pendingRestore >= 0.0f) {
+                scroll.offset = scroll.targetOffset = routeScroll_->scrollY();
+            }
             lastSyncedRouteOffset_ = routeScroll_->scrollY();
             lastSyncedRouteTarget_ = routeScroll_->scrollTarget();
         } else {
@@ -998,6 +1051,7 @@ private:
                     addSlot(routeScroll_->contentBox(), local, d);
                 }
             } else {
+                if (!d.rect.intersects(shellPageHostRect(*state_))) continue;
                 if (d.isTextField && d.fieldId != FieldId::Count) {
                     attachFieldTo(routeContainer_, d.fieldId, d.rect);
                 } else {
@@ -1062,6 +1116,9 @@ private:
     float lastSyncedQueueTarget_ = 0.0f;
 
     ContainerBox* sidebarContainer_ = nullptr;
+    PageHost* pageHost_ = nullptr;
+    std::optional<Route> configuredRoute_;
+    ScrollSurface configuredSurface_ = ScrollSurface::Count;
     ContainerBox* routeContainer_ = nullptr;
     ContainerBox* playerBarContainer_ = nullptr;
     ContainerBox* titleBarContainer_ = nullptr;

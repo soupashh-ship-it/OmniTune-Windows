@@ -67,6 +67,7 @@
 #include "gfx/CoverImageCache.h"
 #include "gfx/FrameClock.h"
 #include "ui/Shell.h"
+#include "ui/PageHost.h"
 #include "ui/SidebarLayout.h"
 #include "ui/TitleBar.h"
 #include "ui/Popups.h"
@@ -5338,6 +5339,8 @@ int runApp(const LaunchOptions& options) {
             state.route = state.routeBackStack.back();
             state.routeBackStack.pop_back();
             state.routeNavigatingFromHistory = true;
+            state.routeTransitionDirection = -1;
+            state.routeTransitionDirectionExplicit = true;
             return true;
         });
         commands::setHandler("go-forward", [&] {
@@ -5631,6 +5634,7 @@ int runApp(const LaunchOptions& options) {
     bool coverBackdropTimerActive = false;
     bool downloadRefreshTimerActive = false;
     ot::ui::Route observedRoute = state.route;
+    ot::ui::PageScrollHistory pageScrollHistory;
     const auto hasActiveDownloads = [&] {
         if (!downloadQueue) return false;
         for (const auto& item : downloadQueue->snapshot()) {
@@ -6926,6 +6930,13 @@ int runApp(const LaunchOptions& options) {
         }
 
         const std::wstring stationMixQueryBeforeInput = state.stationMixArtist;
+        const auto previousSurface = ot::ui::pageScrollSurface(state, observedRoute);
+        const auto pageOffset = [&](ot::ui::ScrollSurface surface) {
+            if (surface == ot::ui::ScrollSurface::Count) return 0.0f;
+            const auto& scroll = state.scrolls[static_cast<std::size_t>(surface)];
+            return scroll.pendingRestore >= 0.0f ? scroll.pendingRestore : scroll.targetOffset;
+        };
+        const float previousPageOffset = pageOffset(previousSurface);
         std::optional<ot::ui::ShellState> routeStateBeforeInput;
         const bool routeCapableInput = !state.reduceMotion &&
             (message == WM_LBUTTONUP ||
@@ -9153,6 +9164,19 @@ int runApp(const LaunchOptions& options) {
             state.routeNavigatingFromHistory = false;
             const bool explicitBack = state.routeTransitionDirectionExplicit && state.routeTransitionDirection < 0;
             const bool isForwardHistory = fromHistory && !explicitBack;
+            using Navigation = ot::ui::PageScrollHistory::Navigation;
+            const auto restore = pageScrollHistory.navigate(observedRoute, state.route,
+                fromHistory ? (explicitBack ? Navigation::Back : Navigation::Forward) : Navigation::Push,
+                previousPageOffset);
+            if (restore) {
+                const auto surface = ot::ui::pageScrollSurface(state, state.route);
+                if (surface != ot::ui::ScrollSurface::Count) {
+                    auto& scroll = state.scrolls[static_cast<std::size_t>(surface)];
+                    scroll = {};
+                    scroll.offset = scroll.targetOffset = *restore;
+                    if (*restore > 0.0f) scroll.pendingRestore = *restore;
+                }
+            }
             if (!state.routeTransitionDirectionExplicit) state.routeTransitionDirection = 1;
             state.routeTransitionDirectionExplicit = false;
             state.animationTimeMs = animNowMs();

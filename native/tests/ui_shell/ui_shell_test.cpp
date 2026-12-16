@@ -10,6 +10,7 @@
 #include "ui/TextBox.h"
 #include "ui/TitleBar.h"
 #include "ui/SidebarLayout.h"
+#include "ui/PageHost.h"
 #include "ui/Window.h"
 #include "TestHarness.h"
 
@@ -21,6 +22,21 @@
 #include <unordered_set>
 
 namespace {
+
+// Existing route fixtures use coordinates relative to the former 48-DIP page origin.
+// Translate only page points; shell chrome and player coordinates remain window DIPs.
+ot::ui::Point pageFixturePoint(ot::ui::ShellState& state, float x, float y) {
+    const ot::ui::SidebarLayout sidebar(static_cast<float>(state.windowWidth), state.sidebarWidth, state.sidebarCollapsed);
+    const auto margins = ot::ui::PageMargins::forWidth(static_cast<float>(state.windowWidth));
+    const float bottom = static_cast<float>(state.windowHeight) - 88.0f -
+        (sidebar.compact ? ot::ui::SidebarLayout::compactNavHeight : 0.0f);
+    auto* window = ot::ui::shellUiWindow(state);
+    if ((!window || !window->hasModal()) && state.route != ot::ui::Route::YearReview &&
+        !(state.queueDrawerOpen && x >= state.windowWidth - 380.0f) &&
+        x >= sidebar.width + margins.x && y >= 48.0f && y < bottom)
+        y += margins.top - 8.0f;
+    return {x, y};
+}
 
 void collectRetainedFocusStops(ot::ui::Widget* node, bool eligible, std::vector<ot::ui::Widget*>& stops) {
     eligible = eligible && node->visible() && node->enabled();
@@ -50,6 +66,9 @@ bool retainedTextInputFocused(ot::ui::ShellState& state) {
 }
 
 bool focusRetainedAt(ot::ui::ShellState& state, float x, float y) {
+    const auto point = pageFixturePoint(state, x, y);
+    x = point.x;
+    y = point.y;
     auto* window = ot::ui::shellUiWindow(state);
     if (!window) return false;
     std::vector<ot::ui::Widget*> stops;
@@ -85,16 +104,23 @@ bool focusFirstRetainedTextBox(ot::ui::ShellState& state) {
 
 bool handleShellTestInput(ot::ui::ShellState& state, const ot::ui::ShellInput& input) {
     static std::unordered_set<const ot::ui::ShellState*> pressedStates;
+    auto translated = input;
+    if (input.kind == ot::ui::ShellInputKind::PointerDown || input.kind == ot::ui::ShellInputKind::PointerUp ||
+        input.kind == ot::ui::ShellInputKind::PointerMove || input.kind == ot::ui::ShellInputKind::Wheel) {
+        const auto p = pageFixturePoint(state, input.x, input.y);
+        translated.x = p.x;
+        translated.y = p.y;
+    }
     if (input.kind == ot::ui::ShellInputKind::PointerDown) {
         pressedStates.insert(&state);
-        return ot::ui::handleInput(state, input);
+        return ot::ui::handleInput(state, translated);
     }
     if (input.kind != ot::ui::ShellInputKind::PointerUp || pressedStates.erase(&state) > 0)
-        return ot::ui::handleInput(state, input);
-    ot::ui::ShellInput down = input;
+        return ot::ui::handleInput(state, translated);
+    ot::ui::ShellInput down = translated;
     down.kind = ot::ui::ShellInputKind::PointerDown;
     const bool downHandled = ot::ui::handleInput(state, down);
-    const bool upHandled = ot::ui::handleInput(state, input);
+    const bool upHandled = ot::ui::handleInput(state, translated);
     return downHandled || upHandled;
 }
 
@@ -407,8 +433,8 @@ void testDragCaptureCancellationKeepsLastValue() {
     volume.windowHeight = 800;
     volume.route = ot::ui::Route::Settings;
     auto* volumeWindow = ot::ui::shellUiWindow(volume);
-    EXPECT(volumeWindow && volumeWindow->mouseDown({843.0f, 538.0f}));
-    if (volumeWindow) volumeWindow->mouseMove({1000.0f, 538.0f});
+    EXPECT(volumeWindow && volumeWindow->mouseDown({843.0f, 566.0f}));
+    if (volumeWindow) volumeWindow->mouseMove({1000.0f, 566.0f});
     const int lastVolume = volume.volumePercent;
     EXPECT(lastVolume > 0 && lastVolume != 70);
     if (volumeWindow) volumeWindow->cancelPointerCapture();
@@ -758,7 +784,7 @@ void testArtistPageNavigationAndQueueAction() {
     similar.artistBackRoute = ot::ui::Route::Search;
     similar.artistSimilar.push_back(L"Air");
     EXPECT(handleShellTestInput(similar,
-        {ot::ui::ShellInputKind::PointerUp, 850.0f, 569.0f, 0, ot::ui::ShellKey::Other}));
+        {ot::ui::ShellInputKind::PointerUp, 850.0f, 541.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(similar.requestOpenArtistName, std::wstring(L"Air"));
     EXPECT(similar.artistBackRoute == ot::ui::Route::Search);
 }
@@ -1423,7 +1449,7 @@ void testThemeStudioPresetsAndAccentPicker() {
     EXPECT(state.route == ot::ui::Route::ThemeStudio);
 
     EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 420.0f, 0, ot::ui::ShellKey::Other}));
+        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 326.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.themeDark, std::string("nord"));
     EXPECT(state.requestThemeChange);
 
@@ -1447,25 +1473,25 @@ void testThemeStudioPresetsAndAccentPicker() {
 
     state.requestThemeChange = false;
     EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 575.0f, 0, ot::ui::ShellKey::Other}));
+        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 414.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.uiFont, std::wstring(L"JetBrains Mono"));
     EXPECT(state.requestThemeChange);
 
     state.requestThemeChange = false;
     EXPECT(state.grainEnabled);
     EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 622.0f, 0, ot::ui::ShellKey::Other}));
+        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 445.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(!state.grainEnabled);
     EXPECT(state.requestThemeChange);
 
     state.requestThemeChange = false;
     EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 666.0f, 0, ot::ui::ShellKey::Other}));
+        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 473.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.reduceMotion);
     EXPECT(state.requestThemeChange);
 
     state.requestThemeChange = false;
-    EXPECT(focusRetainedAt(state, 350.0f, 666.0f));
+    EXPECT(focusRetainedAt(state, 350.0f, 473.0f));
     EXPECT(handleShellTestInput(state,
         {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(!state.reduceMotion);
@@ -2310,7 +2336,7 @@ void testCastPodcastsAndSocialRoutes() {
     EXPECT_EQ(state.requestPodcastToggleSubscribeUrl, show.feedUrl);
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1182.0f, 228.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.expandedChaptersEpisodeId, std::string("ep-1"));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 700.0f, 628.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 700.0f, 600.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.requestPodcastPlayEpisodeId, std::string("ep-1"));
     EXPECT_EQ(state.requestPodcastPlayStartMs, int64_t{60'000});
 
@@ -2884,9 +2910,71 @@ void testReviewRegressionsRadioGridLyricsButtonAndTextFocus() {
     EXPECT(retainedTextInputFocused(focused));
 }
 
+void testPageHostGeometryAndHistory() {
+    using namespace ot::ui;
+    frame::begin(0.0);
+    const PageHostLayout desktop(1280, 800, 240, false);
+    EXPECT(desktop.host.left == 240 && desktop.host.top == 40 && desktop.host.bottom == 712);
+    EXPECT(desktop.content.left == 288 && desktop.content.top == 76 &&
+           desktop.content.right == 1232 && desktop.content.bottom == 696);
+    const PageHostLayout compact(599, 800, 0, true);
+    EXPECT(compact.host.bottom == 652 && compact.content.left == 16 && compact.content.top == 56 &&
+           compact.content.right == 583 && compact.content.bottom == 636);
+    const PageHostLayout threshold(600, 800, 200, false);
+    EXPECT(threshold.content.left == 248 && threshold.content.top == 76);
+    const PageHostLayout tiny(20, 30, 0, true);
+    EXPECT(tiny.content.width() >= 0 && tiny.content.height() >= 0);
+
+    using Nav = PageScrollHistory::Navigation;
+    PageScrollHistory history;
+    EXPECT(!history.navigate(Route::Home, Route::Search, Nav::Push, 120));
+    EXPECT(!history.navigate(Route::Search, Route::Home, Nav::Push, 240));
+    EXPECT(!history.navigate(Route::Home, Route::Library, Nav::Push, 360));
+    EXPECT(history.navigate(Route::Library, Route::Home, Nav::Back, 480) == 360);
+    EXPECT(history.navigate(Route::Home, Route::Search, Nav::Back, 420) == 240);
+    EXPECT(history.navigate(Route::Search, Route::Home, Nav::Forward, 250) == 420);
+    EXPECT(!history.navigate(Route::Home, Route::Radio, Nav::Push, 430));
+    EXPECT(!history.navigate(Route::Radio, Route::Library, Nav::Forward, 10));
+}
+
+void testPageHostClippingAndDeferredRestore() {
+    using namespace ot::ui;
+    frame::begin(100.0);
+    ShellState search;
+    search.route = Route::Search;
+    auto* searchWindow = shellUiWindow(search);
+    EXPECT(searchWindow);
+    handleInput(search, {ShellInputKind::PointerDown, 340, 60});
+    handleInput(search, {ShellInputKind::PointerUp, 340, 60});
+    EXPECT(!search.searchFocused);
+    handleInput(search, {ShellInputKind::PointerDown, 340, 120});
+    handleInput(search, {ShellInputKind::PointerUp, 340, 120});
+    EXPECT(search.searchFocused);
+
+    ShellState liked;
+    liked.route = Route::LikedSongs;
+    auto& scroll = liked.scrolls[static_cast<std::size_t>(ScrollSurface::LikedSongs)];
+    scroll.pendingRestore = 450;
+    auto* window = shellUiWindow(liked);
+    EXPECT(window);
+    if (!window) return;
+    syncShellWindow(*window, liked);
+    EXPECT(scroll.pendingRestore == 450);
+    for (int i = 0; i < 30; ++i)
+        liked.likedTracks.push_back({std::to_string(i), L"Track", L"Artist", L"Album", L"", 180'000});
+    frame::begin(116.0);
+    syncShellWindow(*window, liked);
+    EXPECT(scroll.pendingRestore < 0 && std::abs(scroll.offset - 450) < 0.01f);
+    scroll.pendingRestore = 5000;
+    EXPECT(handleInput(liked, {ShellInputKind::Wheel, 500, 300, 0, ShellKey::Other, false, -120}));
+    EXPECT(scroll.pendingRestore < 0);
+}
+
 } // namespace
 
 int main() {
+    testPageHostGeometryAndHistory();
+    testPageHostClippingAndDeferredRestore();
     testSidebarNavigation();
     testVideoSettingsAndNowPlayingControls();
     testLyricsSettingsOverlayPickerSearchAndSyncPreview();

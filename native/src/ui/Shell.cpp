@@ -3,6 +3,7 @@
 #include "ui/ShellOverlays.h"
 #include "ui/ShellRetained.h"
 #include "ui/TitleBar.h"
+#include "ui/PageHost.h"
 #include "ui/SidebarLayout.h"
 
 #include "app/CollapsingHeader.h"
@@ -61,6 +62,7 @@ constexpr uint64_t kTargetCoverOwnerId = 2;
 
 constexpr float kTitleBarHeight = 40.0f;
 constexpr float kPlayerHeight = 88.0f;
+static_assert(kTitleBarHeight == PageHostLayout::titleHeight && kPlayerHeight == PageHostLayout::playerHeight);
 constexpr Color kErrorColor{0.94f, 0.35f, 0.35f, 1.0f};
 
 enum class ShellIcon {
@@ -2998,9 +3000,11 @@ Rect themeStudioPresetPanelRect(const Rect& content) {
     return {content.left, content.top + 116.0f, content.left + width, content.bottom - 8.0f};
 }
 
+bool compactThemeStudioPanel(const Rect& panel) { return panel.height() < 520.0f; }
+
 Rect themeStudioPresetRect(const Rect& content, std::size_t index) {
     const Rect panel = themeStudioPresetPanelRect(content);
-    const bool compact = panel.height() < 510.0f;
+    const bool compact = compactThemeStudioPanel(panel);
     const float cardW = (panel.width() - 40.0f) * 0.5f;
     const float cardH = compact ? 40.0f : 70.0f;
     const float strideY = compact ? 44.0f : 82.0f;
@@ -3017,7 +3021,7 @@ Rect themeStudioPickerPanelRect(const Rect& content) {
 
 Rect themeStudioSvRect(const Rect& content) {
     const Rect panel = themeStudioPickerPanelRect(content);
-    const bool compact = panel.height() < 510.0f;
+    const bool compact = compactThemeStudioPanel(panel);
     const float right = (content.width() < 860.0f) ? panel.right - 56.0f : (std::min)(panel.left + 348.0f, panel.right - 56.0f);
     const float top = compact ? panel.top + 56.0f : panel.top + 76.0f;
     const float bottom = compact ? (std::max)(top + 80.0f, panel.bottom - 110.0f) : panel.top + 320.0f;
@@ -3034,7 +3038,7 @@ Rect themeStudioHueRect(const Rect& content) {
 
 Rect themeStudioFontRect(const Rect& content, std::size_t index) {
     const Rect panel = themeStudioPresetPanelRect(content);
-    const bool compact = panel.height() < 510.0f;
+    const bool compact = compactThemeStudioPanel(panel);
     if (compact) {
         const float top = panel.top + 206.0f + static_cast<float>(index) * 30.0f;
         return {panel.left + 16.0f, top, panel.right - 16.0f, top + 27.0f};
@@ -3045,14 +3049,14 @@ Rect themeStudioFontRect(const Rect& content, std::size_t index) {
 
 Rect themeStudioGrainRect(const Rect& content) {
     const Rect panel = themeStudioPresetPanelRect(content);
-    if (panel.height() < 510.0f)
+    if (compactThemeStudioPanel(panel))
         return {panel.left + 16.0f, panel.top + 268.0f, panel.right - 16.0f, panel.top + 294.0f};
     return {panel.left + 16.0f, panel.top + 434.0f, panel.right - 16.0f, panel.top + 474.0f};
 }
 
 Rect themeStudioReduceMotionRect(const Rect& content) {
     const Rect panel = themeStudioPresetPanelRect(content);
-    if (panel.height() < 510.0f)
+    if (compactThemeStudioPanel(panel))
         return {panel.left + 16.0f, panel.top + 296.0f, panel.right - 16.0f, panel.top + 322.0f};
     return {panel.left + 16.0f, panel.top + 478.0f, panel.right - 16.0f, panel.top + 518.0f};
 }
@@ -3117,7 +3121,7 @@ void applyAccentColor(ShellState& state, HsvColor hsv) {
     state.requestThemeChange = true;
 }
 
-bool equalizerCompactHeight(const Rect& content) { return content.height() < 630.0f; }
+bool equalizerCompactHeight(const Rect& content) { return content.height() < 606.0f; }
 
 Rect equalizerEnabledButtonRect(const Rect& content) {
     const float top = equalizerCompactHeight(content) ? content.top + 90.0f : content.top + 102.0f;
@@ -4177,14 +4181,13 @@ void paintLikeButton(ot::gfx::Renderer& r, const ShellState& s, const Rect& boun
              s.theme.accent);
 }
 
-Rect shellContentRect(const ShellState& state) {
+PageHostLayout pageHostLayout(const ShellState& state) {
     const SidebarLayout layout = sidebarLayout(state);
-    const float margin = layout.compact ? 16.0f : 48.0f;
-    return {layout.width + margin, kTitleBarHeight + 8.0f,
-            static_cast<float>(state.windowWidth) - margin,
-            static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f -
-                (layout.compact ? SidebarLayout::compactNavHeight : 0.0f)};
+    return {static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight), layout.width, layout.compact};
 }
+
+Rect shellPageHostRect(const ShellState& state) { return pageHostLayout(state).host; }
+Rect shellContentRect(const ShellState& state) { return pageHostLayout(state).content; }
 
 struct ScrollMetrics {
     Rect viewport;
@@ -4589,6 +4592,11 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
         case ScrollSurface::Count:
             return metrics;
     }
+    if (surface != ScrollSurface::Queue && surface != ScrollSurface::Count) {
+        const Rect host = shellPageHostRect(state);
+        metrics.viewport.top = (std::clamp)(metrics.viewport.top, host.top, host.bottom);
+        metrics.viewport.bottom = (std::clamp)(metrics.viewport.bottom, metrics.viewport.top, host.bottom);
+    }
     if (metrics.itemCount > 0) {
         metrics.contentHeight = metrics.itemCount * (metrics.rowHeight + metrics.rowGap) - metrics.rowGap;
     }
@@ -4670,6 +4678,7 @@ void setScrollTarget(ShellState& state, ScrollSurface surface, float target) {
     if (surface == ScrollSurface::Count) return;
     const ScrollMetrics metrics = scrollMetrics(state, surface);
     auto& scroll = state.scrolls[scrollIndex(surface)];
+    scroll.pendingRestore = -1.0f;
     const float clamped = std::clamp(target, 0.0f, metrics.maxOffset);
     const double nowMs = g_shellWindow ? ot::ui::frame::realNow() : static_cast<double>(state.animationTimeMs);
     scroll.physics.setBounds(0.0f, metrics.maxOffset, nowMs);
@@ -4687,6 +4696,7 @@ void setScrollOffset(ShellState& state, ScrollSurface surface, float offset) {
     if (surface == ScrollSurface::Count) return;
     const ScrollMetrics metrics = scrollMetrics(state, surface);
     auto& scroll = state.scrolls[scrollIndex(surface)];
+    scroll.pendingRestore = -1.0f;
     const float clamped = std::clamp(offset, 0.0f, metrics.maxOffset);
     const double nowMs = g_shellWindow ? ot::ui::frame::realNow() : static_cast<double>(state.animationTimeMs);
     scroll.physics.setBounds(0.0f, metrics.maxOffset, nowMs);
@@ -7858,7 +7868,7 @@ void paintThemeStudio(ot::gfx::Renderer& r, const ShellState& s, const Rect& con
                {content.left, content.top + 66.0f, content.right, content.top + 92.0f}, 13.0f, s.theme.fgSecondary);
 
     const Rect presetPanel = themeStudioPresetPanelRect(content);
-    const bool compactTheme = presetPanel.height() < 510.0f;
+    const bool compactTheme = compactThemeStudioPanel(presetPanel);
     paintSurfaceCard(r, s, presetPanel, 12.0f);
     r.drawText(s.theme.light ? L"Light palettes" : L"Dark palettes",
                {presetPanel.left + 16.0f, presetPanel.top + (compactTheme ? 10.0f : 17.0f), presetPanel.right - 16.0f,
@@ -8870,6 +8880,10 @@ bool scrollSettingsToCard(ShellState& state, std::string_view card) {
     return true;
 }
 
+ScrollSurface pageScrollSurface(const ShellState& state, Route route) {
+    return scrollSurfaceForRoute(state, route);
+}
+
 Route routeFromName(std::string_view name, bool* recognized) {
     if (recognized) *recognized = true;
     std::string normalized(name);
@@ -9398,6 +9412,7 @@ const std::array<std::pair<std::string_view, std::wstring_view>, 8>& radioCountr
     return DetailBridge::radioCountries();
 }
 Rect shellContentRect(const ShellState& state) { return DetailBridge::shellContentRect(state); }
+Rect shellPageHostRect(const ShellState& state) { return ::ot::ui::shellPageHostRect(state); }
 std::size_t scrollIndexFor(ScrollSurface surface) { return DetailBridge::scrollIndex(surface); }
 ScrollSurface scrollSurfaceForRouteImpl(const ShellState& state, Route route) {
     return DetailBridge::scrollSurfaceForRoute(state, route);
@@ -12658,6 +12673,9 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
 
     const Rect content = shellContentRect(state);
     const double nowMs = g_shellWindow ? ot::ui::frame::now() : static_cast<double>(state.animationTimeMs);
+    if ((g_pageTransition.flightActive() || g_pageTransition.pagesRunning(nowMs)) &&
+        (state.reduceMotion || !ot::app::pagetx::enabled(state.pageTransitionsEnabled)))
+        g_pageTransition.clear();
     if (g_pageTransition.flightActive()) {
         g_pageTransition.update(
             nowMs, content,
@@ -12689,6 +12707,7 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
             });
     }
 
+    r.pushClip(shellPageHostRect(state));
     const bool usePageTransition = g_pageTransition.pagesRunning(nowMs) && !state.reduceMotion &&
                                    ot::app::pagetx::enabled(state.pageTransitionsEnabled);
     if (usePageTransition) {
@@ -12719,6 +12738,7 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
     } else {
         paintRouteContent(r, state, content);
     }
+    r.popClip();
 
     if (g_pageTransition.flightActive()) {
         g_pageTransition.drawFlight(r, {0.0f, kTitleBarHeight, content.right, content.bottom}, state.theme);

@@ -88,6 +88,7 @@ struct ScrollLayoutInfo {
 const std::array<std::pair<std::string_view, std::wstring_view>, 8>& radioCountries();
 
 Rect shellContentRect(const ShellState& state);
+Rect shellPageHostRect(const ShellState& state);
 std::size_t scrollIndexFor(ScrollSurface surface);
 ScrollSurface scrollSurfaceForRouteImpl(const ShellState& state, Route route);
 ScrollLayoutInfo scrollLayoutInfo(const ShellState& state, ScrollSurface surface);
