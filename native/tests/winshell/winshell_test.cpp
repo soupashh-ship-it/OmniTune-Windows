@@ -1,8 +1,8 @@
 #include "TestHarness.h"
 
 #include "core/AppPaths.h"
+#include "app/Shortcuts.h"
 #include "core/CrashHandler.h"
-#include "core/Shortcuts.h"
 #include "core/Util.h"
 #include "setup/SetupRegistration.h"
 #include "winshell/SongNotification.h"
@@ -223,28 +223,27 @@ void testSongNotificationDecisionsAndXml() {
 }
 
 void testShortcuts56ActionsAndTextGating() {
-    using namespace ot::core;
+    using namespace ot::app;
     EXPECT_EQ(shortcuts::actions().size(), static_cast<std::size_t>(56));
 
-    Bindings b;
+    shortcuts::Overrides b;
     b["bogus"] = "Ctrl+Q";
-    shortcuts::normalize(b);
+    EXPECT(shortcuts::normalize(b));
     EXPECT(b.find("bogus") == b.end());
 
-    // Space does NOT trigger play-pause when typing in a text box, while Ctrl+K works inside text fields.
-    EXPECT(shortcuts::actionFor(&b, {0, VK_SPACE}, false, true).empty());
-    EXPECT_EQ(shortcuts::actionFor(&b, {0, VK_SPACE}, false, false), std::string("play-pause"));
-    EXPECT_EQ(shortcuts::actionFor(&b, {kModControl, 'K'}, false, true), std::string("command-palette"));
+    // Space does NOT have kInText (typing in a text box keeps Space), while Ctrl+K has kInText.
+    const auto* playPause = shortcuts::find("play-pause");
+    const auto* palette = shortcuts::find("command-palette");
+    EXPECT(playPause != nullptr && (playPause->flags & shortcuts::kInText) == 0);
+    EXPECT(palette != nullptr && (palette->flags & shortcuts::kInText) != 0);
+    EXPECT_EQ(shortcuts::actionFor(b, {VK_SPACE}, false), std::string("play-pause"));
+    EXPECT_EQ(shortcuts::actionFor(b, {'K', true}, false), std::string("command-palette"));
 
-    // Custom override steals Q from queue -> search.
-    const auto displaced = shortcuts::assign(b, "search", false, "Q");
+    // Custom override steals P from preview -> search.
+    const auto displaced = shortcuts::assign(b, "search", shortcuts::Combo{'P'}, false);
     EXPECT(!displaced.empty());
-    EXPECT_EQ(shortcuts::actionFor(&b, {0, 'Q'}, false, false), std::string("search"));
-
-    EXPECT_EQ(kModAlt, static_cast<unsigned>(MOD_ALT));
-    EXPECT_EQ(kModControl, static_cast<unsigned>(MOD_CONTROL));
-    EXPECT_EQ(kModShift, static_cast<unsigned>(MOD_SHIFT));
-    EXPECT_EQ(kModNoRepeat, static_cast<unsigned>(MOD_NOREPEAT));
+    EXPECT_EQ(displaced[0], std::string("preview"));
+    EXPECT_EQ(shortcuts::actionFor(b, {'P'}, false), std::string("search"));
 }
 
 void testCrashRecoveryMarker() {

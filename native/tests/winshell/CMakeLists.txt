@@ -1,4 +1,4 @@
-add_executable(winshell_test winshell_test.cpp)
+add_executable(winshell_test winshell_test.cpp ${CMAKE_SOURCE_DIR}/src/app/Shortcuts.cpp)
 ot_add_embedded_assets(winshell_test)
 target_link_libraries(winshell_test PRIVATE ot_winshell ot_setup ot_core ole32 shlwapi)
 target_include_directories(winshell_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)

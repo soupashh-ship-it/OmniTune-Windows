@@ -319,4 +319,40 @@ double Theme::contrastRatio(Color first, Color second) {
 
 Color Theme::readable(Color background) { return bestContrastText(background); }
 
+float Color::luminance() const { return static_cast<float>(ot::gfx::luminance(*this)); }
+
+Hsl toHsl(const Color& c) {
+    const float mx = (std::max)({c.r, c.g, c.b});
+    const float mn = (std::min)({c.r, c.g, c.b});
+    Hsl o;
+    o.l = (mx + mn) * 0.5f;
+    const float d = mx - mn;
+    if (d < 1e-6f) return o;
+    o.s = o.l > 0.5f ? d / (2.0f - mx - mn) : d / (mx + mn);
+    if (mx == c.r) o.h = (c.g - c.b) / d + (c.g < c.b ? 6.0f : 0.0f);
+    else if (mx == c.g) o.h = (c.b - c.r) / d + 2.0f;
+    else o.h = (c.r - c.g) / d + 4.0f;
+    o.h *= 60.0f;
+    return o;
+}
+
+static float hue2rgb(float p, float q, float t) {
+    if (t < 0.0f) t += 1.0f;
+    if (t > 1.0f) t -= 1.0f;
+    if (t < 1.0f / 6.0f) return p + (q - p) * 6.0f * t;
+    if (t < 0.5f) return q;
+    if (t < 2.0f / 3.0f) return p + (q - p) * (2.0f / 3.0f - t) * 6.0f;
+    return p;
+}
+
+Color fromHsl(const Hsl& in, float alpha) {
+    const float s = std::clamp(in.s, 0.0f, 1.0f);
+    const float l = std::clamp(in.l, 0.0f, 1.0f);
+    if (s < 1e-6f) return {l, l, l, alpha};
+    const float q = l < 0.5f ? l * (1.0f + s) : l + s - l * s;
+    const float p = 2.0f * l - q;
+    const float h = std::fmod(in.h + 360.0f, 360.0f) / 360.0f;
+    return {hue2rgb(p, q, h + 1.0f / 3.0f), hue2rgb(p, q, h), hue2rgb(p, q, h - 1.0f / 3.0f), alpha};
+}
+
 } // namespace ot::gfx

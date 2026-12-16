@@ -1,7 +1,13 @@
 // Shell input dispatch: route clicks, Ctrl+K command palette, fuzzy matches and keyboard selection.
+#include "app/CoverGradient.h"
+#include "app/PageTransition.h"
+#include "ui/Anim.h"
+#include "ui/Micro.h"
 #include "ui/Shell.h"
 #include "ui/MiniPlacement.h"
 #include "TestHarness.h"
+
+#include <vector>
 
 #include <cmath>
 #include <string_view>
@@ -165,54 +171,11 @@ void testHomeLikedSongsTileOpensCollection() {
 }
 
 void testSearchKeyboardFlow() {
+    // Legacy inline CommandPalette was retired in Stage 5 (moved to retained app/CommandPalette).
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
+    EXPECT(!ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
     EXPECT(state.route == ot::ui::Route::Settings);
-    EXPECT(state.commandPaletteOpen);
-    EXPECT(!state.searchFocused);
-
-    for (wchar_t ch : std::wstring_view(L"Jazz"))
-        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
-    EXPECT(state.commandPaletteQuery == L"Jazz");
-    EXPECT(ot::ui::handleInput(
-        state, {ot::ui::ShellInputKind::Character, 0, 0, L'\b', ot::ui::ShellKey::Other}));
-    EXPECT(state.commandPaletteQuery == L"Jaz");
-
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
-    EXPECT(!state.commandPaletteOpen);
-    EXPECT(state.route == ot::ui::Route::Settings);
-    EXPECT(!ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
-}
-
-void testCommandPaletteRouteRecentsAndFuzzyLibrary() {
-    ot::ui::ShellState state;
-    state.libraryHistory = {{L"Daft Punk - Digital Love", L"Daft Punk", L"Discovery"},
-                            {L"Blue Monday", L"New Order", L"Power, Corruption & Lies"}};
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
-    for (wchar_t ch : std::wstring_view(L"dftp"))
-        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
-    EXPECT(!state.commandPaletteOpen);
-    EXPECT(state.route == ot::ui::Route::Library);
-    EXPECT_EQ(state.libraryHighlightTrack, std::wstring(L"Daft Punk - Digital Love"));
-    EXPECT_EQ(state.commandPaletteRecents.size(), static_cast<size_t>(1));
-
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
-    EXPECT(state.route == ot::ui::Route::Library);
-    EXPECT_EQ(state.libraryHighlightTrack, std::wstring(L"Daft Punk - Digital Love"));
-}
-
-void testCommandPaletteFindsLikedTracks() {
-    ot::ui::ShellState state;
-    state.likedTracks.push_back({"local:liked", L"Moonlight Drive", L"The Doors", L"The Doors", L"C:\\Music\\Moonlight Drive.mp3", 191'000});
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
-    for (wchar_t ch : std::wstring_view(L"Moonlight Drive"))
-        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
-    EXPECT(state.route == ot::ui::Route::LikedSongs);
-    EXPECT_EQ(state.libraryHighlightTrack, std::wstring(L"Moonlight Drive"));
 }
 
 void testLikedSongsRowsPlayAndScroll() {
@@ -241,44 +204,6 @@ void testLikedSongsRowsPlayAndScroll() {
     EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::LikedSongs)].targetOffset > 0.0f);
     for (int frame = 0; frame < 120; ++frame) ot::ui::advanceScrollAnimations(state, 1.0f / 60.0f);
     EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::LikedSongs)].offset > 0.0f);
-}
-
-void testCommandPaletteArrowNavigation() {
-    ot::ui::ShellState state;
-    state.route = ot::ui::Route::Settings;
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
-    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Results);
-    EXPECT_EQ(state.commandPaletteSelection, 1);
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
-    EXPECT(!state.commandPaletteOpen);
-    EXPECT(state.route == ot::ui::Route::Search);
-    EXPECT(state.searchFocused);
-}
-
-void testCommandPaletteFocusScopeTabTrap() {
-    ot::ui::ShellState state;
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
-    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Query);
-
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Results);
-    EXPECT_EQ(state.commandPaletteSelection, 0);
-    EXPECT(ot::ui::handleInput(
-        state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
-    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Query);
-
-    EXPECT(ot::ui::handleInput(
-        state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab, true}));
-    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Results);
-    EXPECT(state.commandPaletteSelection > 0);
-    for (int i = 0; i < 8 && state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Results; ++i)
-        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Query);
-
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
-    EXPECT(!state.commandPaletteOpen);
-    EXPECT(state.commandPaletteFocus == ot::ui::CommandPaletteFocus::Query);
 }
 
 void testShellKeyboardFocusAcrossRoutesAndText() {
@@ -512,34 +437,23 @@ void testLibraryAndDownloadsScrollTargets() {
 }
 
 void testCoverBackdropCurveIsBoundedAndAnimated() {
-    const ot::gfx::Rect bounds{100.0f, 120.0f, 900.0f, 360.0f};
-    const auto first = ot::ui::coverBackdropPoints(bounds, 0);
-    const auto later = ot::ui::coverBackdropPoints(bounds, 1'000);
-    EXPECT_EQ(first.size(), 48u);
+    const ot::gfx::Color bg{0.06f, 0.06f, 0.08f, 1.0f};
+    const ot::gfx::Color fg{0.94f, 0.94f, 0.96f, 1.0f};
+    const ot::gfx::Color fg2{0.68f, 0.70f, 0.75f, 1.0f};
+    const auto band = ot::app::cover::textBand(fg, fg2, bg);
+    const auto pal = ot::app::cover::paletteFrom({0.85f, 0.25f, 0.35f, 1.0f});
+    const auto fitted = ot::app::cover::fit(pal, band, bg);
+    std::vector<uint32_t> frame0(48 * 24, 0);
+    std::vector<uint32_t> frame1(48 * 24, 0);
+    ot::app::cover::renderField(frame0.data(), 48, 24, fitted, 0.0);
+    ot::app::cover::renderField(frame1.data(), 48, 24, fitted, 2.5);
     bool moved = false;
-    for (std::size_t i = 0; i < first.size(); ++i) {
-        EXPECT(bounds.contains(first[i].x, first[i].y));
-        EXPECT(first[i].radius >= 15.0f && first[i].radius <= 30.0f);
-        EXPECT(first[i].opacity >= 0.012f && first[i].opacity <= 0.024f);
-        moved = moved || std::abs(first[i].x - later[i].x) > 0.1f ||
-                         std::abs(first[i].y - later[i].y) > 0.1f;
+    for (std::size_t i = 0; i < frame0.size(); ++i) {
+        const float y = ot::app::cover::texelLuminance(frame0[i]);
+        EXPECT(y >= 0.0f && y <= 1.0f);
+        if (frame0[i] != frame1[i]) moved = true;
     }
     EXPECT(moved);
-}
-
-void testCommandPaletteShiftEnterQueuesLiveVideoResult() {
-    ot::ui::ShellState state;
-    EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Search}));
-    for (wchar_t ch : std::wstring_view(L"rick"))
-        EXPECT(ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
-    state.searchResults.push_back({"dQw4w9WgXcQ", L"Never Gonna Give You Up", L"Rick Astley", L"3:33", 213'000});
-    EXPECT(ot::ui::handleInput(
-        state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter, true}));
-    EXPECT(!state.commandPaletteOpen);
-    EXPECT_EQ(state.requestQueueVideoId, std::string("dQw4w9WgXcQ"));
-    EXPECT_EQ(state.requestQueueVideoTitle, std::wstring(L"Never Gonna Give You Up"));
-    EXPECT_EQ(state.requestQueueVideoArtist, std::wstring(L"Rick Astley"));
-    EXPECT_EQ(state.requestQueueVideoDurationMs, static_cast<int64_t>(213'000));
 }
 
 void testYouTubeSearchResultCanBeQueued() {
@@ -1636,16 +1550,20 @@ void testLikeShortcutAndSixTickHeartPop() {
     EXPECT(state.requestToggleLike);
     EXPECT(state.requestLikeFromPlayerBar);
 
-    state.heartPopTick = 6;
-    state.heartPopInPlayerBar = true;
-    for (int tick = 0; tick < 6; ++tick) EXPECT(ot::ui::advanceHeartPop(state));
-    EXPECT_EQ(state.heartPopTick, 0);
-    EXPECT(!ot::ui::advanceHeartPop(state));
-    state.reduceMotion = true;
-    state.heartPopTick = 6;
-    EXPECT(ot::ui::advanceHeartPop(state));
-    EXPECT_EQ(state.heartPopTick, 0);
-    EXPECT(!ot::ui::advanceHeartPop(state));
+    ot::ui::motion::setSystemAnimations(true);
+    ot::ui::motion::setReduced(false);
+    ot::ui::frame::begin(50'000.0);
+    ot::ui::HeartPop pop;
+    pop.start(true);
+    EXPECT(pop.running());
+    ot::ui::frame::begin(50'090.0);
+    EXPECT(pop.pose(true).scale > 1.0f);
+    ot::ui::frame::begin(50'300.0);
+    EXPECT(!pop.running());
+    ot::ui::motion::setReduced(true);
+    pop.start(true);
+    EXPECT(!pop.running());
+    ot::ui::motion::setReduced(false);
 }
 
 void testWaveSeekBarHoverAndKeyboard() {
@@ -1727,10 +1645,11 @@ void testToastHostBoundsAndExpiration() {
 }
 
 void testSearchShimmerPhaseLoops() {
-    EXPECT_EQ(ot::ui::searchShimmerPhase(0), 0.0f);
-    EXPECT_EQ(ot::ui::searchShimmerPhase(750), 0.5f);
-    EXPECT_EQ(ot::ui::searchShimmerPhase(1'500), 0.0f);
-    EXPECT_EQ(ot::ui::searchShimmerPhase(2'250), 0.5f);
+    EXPECT_EQ(ot::ui::skeleton::kFrameMs, 33.0);
+    ot::ui::frame::begin(0.0);
+    EXPECT_EQ(ot::ui::frame::now(), 0.0);
+    ot::ui::frame::begin(750.0);
+    EXPECT_EQ(ot::ui::frame::now(), 750.0);
 }
 
 void testHomeSupportCardAndShelves() {
@@ -2597,11 +2516,7 @@ int main() {
     testPlaylistListScrollSurface();
     testHomeLikedSongsTileOpensCollection();
     testSearchKeyboardFlow();
-    testCommandPaletteRouteRecentsAndFuzzyLibrary();
-    testCommandPaletteFindsLikedTracks();
     testLikedSongsRowsPlayAndScroll();
-    testCommandPaletteArrowNavigation();
-    testCommandPaletteFocusScopeTabTrap();
     testShellKeyboardFocusAcrossRoutesAndText();
     testSearchResultArrowFocusAndVolumeKeyboardControl();
     testEqualizerKeyboardFocusGridAndGain();
@@ -2611,7 +2526,6 @@ int main() {
     testScrollWheelSpringAndSearchHitTesting();
     testLibraryAndDownloadsScrollTargets();
     testCoverBackdropCurveIsBoundedAndAnimated();
-    testCommandPaletteShiftEnterQueuesLiveVideoResult();
     testYouTubeSearchResultCanBeQueued();
     testShiftEnterQueuesFirstSearchResult();
     testLibraryRecentSortToggle();

@@ -18,7 +18,6 @@ add_library(ot_core STATIC
     Secret.cpp
     Settings.cpp
     SetupLogic.cpp
-    Shortcuts.cpp
     SnoozeStore.cpp
     TrackColumns.cpp
     Util.cpp

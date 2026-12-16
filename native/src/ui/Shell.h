@@ -9,6 +9,7 @@
 #include "lyrics/LyricsLrc.h"
 #include "lyrics/LyricsProvider.h"
 #include "remote/RemoteState.h"
+#include "ui/ScrollPhysics.h"
 
 #include <nlohmann/json.hpp>
 
@@ -20,7 +21,13 @@
 #include <utility>
 #include <vector>
 
+namespace ot::gfx {
+class Window;
+}
+
 namespace ot::ui {
+
+class Window;
 
 enum class Route {
     Home,
@@ -370,29 +377,9 @@ struct SavedStationMixUiState {
     std::vector<std::wstring> covers;
 };
 
-enum class CommandPaletteEntryKind { Route, LibraryTrack, Video };
-enum class CommandPaletteFocus { Query, Results };
-
-struct CommandPaletteEntry {
-    CommandPaletteEntryKind kind = CommandPaletteEntryKind::Route;
-    Route route = Route::Home;
-    std::wstring title;
-    std::wstring detail;
-    std::wstring artist;
-    std::string videoId;
-    int64_t durationMs = 0;
-};
-
 struct PlaybackChapterState {
     int64_t startMs = 0;
     std::wstring title;
-};
-
-struct CoverBackdropPoint {
-    float x = 0.0f;
-    float y = 0.0f;
-    float radius = 0.0f;
-    float opacity = 0.0f;
 };
 
 enum class ToastKind { Info, Success, Error };
@@ -429,6 +416,7 @@ struct ScrollState {
     float offset = 0.0f;
     float targetOffset = 0.0f;
     float velocity = 0.0f;
+    ScrollPhysics physics;
 };
 
 struct AudioOutputDeviceState {
@@ -458,7 +446,6 @@ struct ShellState {
     std::wstring greeting = L"Good evening";
     std::wstring subtitle = L"Ready when you are.";
     std::wstring query;
-    std::wstring commandPaletteQuery;
     std::wstring libraryHighlightTrack;
     std::wstring searchError;
     std::wstring nowPlayingTitle;
@@ -468,7 +455,6 @@ struct ShellState {
     bool currentTrackLiked = false;
     bool requestToggleLike = false;
     bool requestLikeFromPlayerBar = false;
-    int heartPopTick = 0;
     bool heartPopInPlayerBar = false;
     std::wstring playbackError;
     struct PlayTrackRequest {
@@ -576,7 +562,6 @@ struct ShellState {
     SavedStationMixUiState stationMixDraft;
     std::vector<LikedTrackRowState> likedTracks;
     std::vector<LocalPlaylistRowState> localPlaylists;
-    std::vector<CommandPaletteEntry> commandPaletteRecents;
     std::vector<PlaybackChapterState> playbackChapters;
     std::vector<ToastState> toasts;
     std::vector<AutoEqSearchResultState> autoEqResults;
@@ -708,8 +693,6 @@ struct ShellState {
     std::wstring analyticsImportStatus;
     bool searchFocused = false;
     bool libraryFilterFocused = false;
-    bool commandPaletteOpen = false;
-    CommandPaletteFocus commandPaletteFocus = CommandPaletteFocus::Query;
     bool searchInProgress = false;
     bool youtubeUrlFocused = false;
     bool requestAddDownload = false;
@@ -737,6 +720,9 @@ struct ShellState {
     bool requestThemeChange = false;
     bool grainEnabled = true;
     bool reduceMotion = false;
+    bool pageTransitionsEnabled = true;
+    bool edgeLightEnabled = true;
+    float windowCornerRadiusDip = 8.0f;
     bool themeStudioHueDragging = false;
     bool themeStudioSvDragging = false;
     bool spotifyLoginBusy = false;
@@ -791,7 +777,6 @@ struct ShellState {
     Route pointerPressRoute = Route::Home;
     uint64_t pointerPressReleasedAtMs = 0;
     uint64_t pointerPressAnimationUntilMs = 0;
-    int commandPaletteSelection = 0;
     int autoEqSelection = 0;
     int keyboardFocusIndex = -1;
     bool keyboardFocusActive = false;
@@ -1221,6 +1206,10 @@ struct ShellInput {
     bool shiftPressed = false;
     int wheelDelta = 0;
     bool controlPressed = false;
+    UINT virtualKey = 0;          // WM_KEYDOWN / WM_SYSKEYDOWN virtual-key code
+    bool altPressed = false;
+    bool repeat = false;
+    int mouseButton = 0;          // 0 left, 1 right, 2 middle
 };
 
 Route routeFromName(std::string_view name, bool* recognized = nullptr);
@@ -1235,13 +1224,20 @@ std::wstring formatSavedTimeLabel(int64_t savedMs);
 bool scrollSettingsToCard(ShellState& state, std::string_view card);
 bool hasFocusedTextInput(const ShellState& state);
 bool handleInput(ShellState& state, const ShellInput& input);
+void setShellWindow(ot::gfx::Window* window);
+ot::gfx::Window* shellWindow();
+void releaseShellResources();
+ot::gfx::Rect albumCoverRectForWindow(const ShellState& state);
+void triggerHeartPop(bool liked, bool inPlayerBar);
+void beginShellPageTransition(bool hasOutgoing, Route fromRoute, Route toRoute, bool isBack,
+                              bool isForwardHistory, const ShellState& state,
+                              std::optional<ot::gfx::Rect> outgoingSlot = std::nullopt);
+void advanceScrollAnimationsForFrame(ShellState& state);
+void setRetainedToastHost(Window* host);
 void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs = 3'500);
 bool expireToasts(ShellState& state, int64_t nowMs);
-float searchShimmerPhase(uint64_t timeMs);
-bool advanceHeartPop(ShellState& state);
 bool scrollAnimationActive(const ShellState& state);
 bool advanceScrollAnimations(ShellState& state, float deltaSeconds);
-std::array<CoverBackdropPoint, 48> coverBackdropPoints(const ot::gfx::Rect& bounds, uint64_t timeMs);
 
 void paint(ot::gfx::Renderer& renderer, const ShellState& state, const ShellState* transitionFrom = nullptr);
 void paintMiniPlayer(ot::gfx::Renderer& renderer, const ShellState& state);

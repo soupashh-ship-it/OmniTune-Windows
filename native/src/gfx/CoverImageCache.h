@@ -38,10 +38,28 @@ class CoverImageCache {
 public:
     using FetchFn = std::function<ot::core::HttpResponse(std::string_view url)>;
 
+    static constexpr size_t kDefaultBudgetBytes = 64u * 1024 * 1024;
+    static constexpr uint64_t kDefaultIdleMs = 20'000;
+    static constexpr size_t kMaxDiskBytes = 400u * 1024 * 1024;
+    static constexpr uint64_t kRetryBaseMs = 30'000;
+    static constexpr uint64_t kRetryCapMs = 300'000;
+    static constexpr uint64_t kPermanentRetryBaseMs = 600'000;
+    static constexpr uint64_t kPermanentRetryCapMs = 3'600'000;
+
     static CoverImageCache& get();
 
+    // Frame / route scope lifecycle for LRU last-2-frame shield and 20s idle expiry.
+    void beginFrame();
+    void beginScope();
+    void expire(uint64_t idleMs = kDefaultIdleMs);
+    void trim(size_t targetBytes, bool keepVisible = true);
+    void setBudgetBytes(size_t budgetBytes);
+    size_t budgetBytes() const;
+    size_t memoryBytes() const;
+    size_t entryCount() const;
+
     // Non-blocking lookup for paint(): returns cached pixels when ready, schedules async fetch+decode once
-    // on miss, and returns nullptr until complete (negative-cached for transient/permanent failures).
+    // on miss, and returns nullptr until complete (negative-cached with exponential retry backoff).
     std::shared_ptr<const DecodedCover> request(std::wstring_view source, int targetPx = 256);
 
     // Synchronous decode/fetch for tests or explicit prewarming.
@@ -56,6 +74,7 @@ public:
     // Test / lifecycle hooks.
     void setHttpFetcherForTests(FetchFn fn);
     void setDiskCacheDirForTests(const std::filesystem::path& dir);
+    void setNowMsForTests(std::function<double()> nowFn);
     void clear();
     void shutdown();
 

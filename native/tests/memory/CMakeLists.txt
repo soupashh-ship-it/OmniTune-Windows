@@ -1,0 +1,5 @@
+add_executable(memory_test memory_test.cpp)
+ot_add_embedded_assets(memory_test)
+target_link_libraries(memory_test PRIVATE ot_gfx ot_core ole32)
+target_include_directories(memory_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME memory_test COMMAND memory_test)

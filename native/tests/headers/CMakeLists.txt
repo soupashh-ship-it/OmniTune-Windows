@@ -1,0 +1,3 @@
+add_executable(header_collapse_test header_collapse_test.cpp)
+target_link_libraries(header_collapse_test PRIVATE ot_ui ot_gfx)
+add_test(NAME header_collapse_test COMMAND header_collapse_test)

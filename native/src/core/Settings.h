@@ -43,6 +43,7 @@ public:
     // v0.2.1 debounces saves by 500 ms (AppSettings.MarkDirty).
     void markDirty();
     void flushIfDirty(int64_t nowMs);
+    uint64_t revision() const { return _revision; }
     int64_t dirtySinceMs() const { return _dirtySinceMs; }
 
     // Frequently used values, so call sites do not repeat string keys.
@@ -59,6 +60,7 @@ private:
     std::optional<fs::path> _corruptBackup;
     std::size_t _droppedUnknownKeys = 0;
     int64_t _dirtySinceMs = 0;
+    uint64_t _revision = 0;
 };
 
 } // namespace ot::core

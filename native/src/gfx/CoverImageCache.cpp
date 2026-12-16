@@ -2,6 +2,7 @@
 
 #include "core/AppPaths.h"
 #include "core/Util.h"
+#include "gfx/FrameClock.h"
 
 #include <windows.h>
 #include <wincodec.h>
@@ -31,19 +32,18 @@ constexpr size_t kMaxDownloadBytes = 16u * 1024 * 1024;
 constexpr size_t kMaxLocalFileBytes = 32u * 1024 * 1024;
 constexpr uint64_t kMaxPixels = 64ull * 1024 * 1024;
 constexpr size_t kLruMaxEntries = 512;
-constexpr size_t kLruMaxBytes = 128u * 1024 * 1024;
 
-struct Hsl {
+struct UnitHsl {
     float h = 0.0f;
     float s = 0.0f;
     float l = 0.0f;
 };
 
-Hsl rgbToHsl(Color c) {
+UnitHsl rgbToHsl(Color c) {
     const float mx = (std::max)({c.r, c.g, c.b});
     const float mn = (std::min)({c.r, c.g, c.b});
     const float d = mx - mn;
-    Hsl hsl;
+    UnitHsl hsl;
     hsl.l = (mx + mn) * 0.5f;
     if (d <= 1e-6f) return hsl;
     hsl.s = hsl.l > 0.5f ? d / (2.0f - mx - mn) : d / (mx + mn);
@@ -63,7 +63,7 @@ float hueToRgb(float p, float q, float t) {
     return p;
 }
 
-Color hslToRgb(Hsl hsl) {
+Color hslToRgb(UnitHsl hsl) {
     if (hsl.s <= 1e-5f) return {hsl.l, hsl.l, hsl.l, 1.0f};
     const float q = hsl.l < 0.5f ? hsl.l * (1.0f + hsl.s) : hsl.l + hsl.s - hsl.l * hsl.s;
     const float p = 2.0f * hsl.l - q;
@@ -92,7 +92,7 @@ uint32_t readSynchsafe(const uint8_t* p) {
 }
 
 bool hasImageSignature(const uint8_t* data, size_t len) {
-    if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) return true;   // JPEG
+    if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) return true;
     if (len >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') return true;
     if (len >= 12 && std::memcmp(data, "RIFF", 4) == 0 && std::memcmp(data + 8, "WEBP", 4) == 0) return true;
     if (len >= 2 && data[0] == 'B' && data[1] == 'M') return true;
@@ -106,8 +106,10 @@ std::vector<uint8_t> extractId3Cover(const std::vector<uint8_t>& fileBytes) {
     const size_t tagEnd = (std::min)(fileBytes.size(), static_cast<size_t>(10 + tagSize));
     size_t pos = 10;
     if ((fileBytes[5] & 0x40) != 0 && verMajor >= 3 && pos + 4 <= tagEnd) {
-        const uint32_t extLen = verMajor == 4 ? readSynchsafe(fileBytes.data() + pos) : readBe32(fileBytes.data() + pos);
-        pos += (verMajor == 4 ? extLen : extLen + 4);
+        const uint64_t extLen = verMajor == 4 ? readSynchsafe(fileBytes.data() + pos) : readBe32(fileBytes.data() + pos);
+        const uint64_t advance = verMajor == 4 ? extLen : extLen + 4;
+        if (advance > tagEnd - pos) return {};
+        pos += static_cast<size_t>(advance);
     }
 
     if (verMajor == 3 || verMajor == 4) {
@@ -121,9 +123,9 @@ std::vector<uint8_t> extractId3Cover(const std::vector<uint8_t>& fileBytes) {
                 const uint8_t* d = fileBytes.data() + bodyStart;
                 const uint8_t enc = d[0];
                 size_t p = 1;
-                while (p < frameSize && d[p] != 0) ++p;   // mime string
+                while (p < frameSize && d[p] != 0) ++p;
                 if (p + 2 < frameSize) {
-                    p += 2;   // null + picture type
+                    p += 2;
                     if (enc == 1 || enc == 2) {
                         while (p + 1 < frameSize && (d[p] != 0 || d[p + 1] != 0)) p += 2;
                         if (p + 1 < frameSize) p += 2;
@@ -143,7 +145,6 @@ std::vector<uint8_t> extractId3Cover(const std::vector<uint8_t>& fileBytes) {
 }
 
 std::vector<uint8_t> extractMp4Cover(const std::vector<uint8_t>& bytes) {
-    // Bounded scan for "covr" -> "data" box carrying JPEG/PNG payload.
     for (size_t i = 0; i + 24 < bytes.size(); ++i) {
         if (bytes[i] == 'c' && bytes[i + 1] == 'o' && bytes[i + 2] == 'v' && bytes[i + 3] == 'r') {
             if (i < 4) continue;
@@ -188,6 +189,10 @@ bool imageContentTypeOk(std::string_view type) {
            t.find("mpegurl") == std::string::npos && t != "application/json";
 }
 
+bool isPermanentHttpStatus(int status) {
+    return status >= 400 && status < 500 && status != 408 && status != 425 && status != 429;
+}
+
 std::string fnv1aHex(std::wstring_view text) {
     const std::string utf8 = core::toUtf8(text);
     uint64_t h = 1469598103934665603ULL;
@@ -204,7 +209,18 @@ bool isHttpUrl(std::wstring_view src) {
     return src.rfind(L"https://", 0) == 0 || src.rfind(L"http://", 0) == 0;
 }
 
+bool isUnsafeUncOrRemoteFile(std::wstring_view src) {
+    if (src.rfind(L"\\\\", 0) == 0 || src.rfind(L"//", 0) == 0) return true;
+    if (src.rfind(L"file://", 0) == 0) {
+        if (src.rfind(L"file:///", 0) != 0) return true; // file://host/share
+        if (src.rfind(L"file:////", 0) == 0) return true; // file:////server/share
+        if (src.rfind(L"file:///\\\\", 0) == 0) return true;
+    }
+    return false;
+}
+
 std::wstring parseFileUriOrPath(std::wstring_view src) {
+    if (isUnsafeUncOrRemoteFile(src)) return {};
     if (src.rfind(L"file:///", 0) != 0) return std::wstring(src);
     std::string raw = core::toUtf8(src.substr(8));
     std::string decoded;
@@ -218,7 +234,9 @@ std::wstring parseFileUriOrPath(std::wstring_view src) {
             decoded.push_back(raw[i] == '/' ? '\\' : raw[i]);
         }
     }
-    return core::toWide(decoded);
+    std::wstring path = core::toWide(decoded);
+    if (path.rfind(L"\\\\", 0) == 0 || path.rfind(L"//", 0) == 0) return {};
+    return path;
 }
 
 struct ComInitGuard {
@@ -234,7 +252,7 @@ struct ComInitGuard {
 
 std::shared_ptr<DecodedCover> decodeWicBytes(const std::vector<uint8_t>& bytes, int targetPx,
                                              const std::wstring& cacheKey) {
-    if (bytes.empty() || bytes.size() > std::numeric_limits<DWORD>::max()) return nullptr;
+    if (bytes.empty() || bytes.size() > (std::numeric_limits<DWORD>::max)()) return nullptr;
     ComInitGuard com;
 
     ComPtr<IWICImagingFactory> wic;
@@ -246,7 +264,7 @@ std::shared_ptr<DecodedCover> decodeWicBytes(const std::vector<uint8_t>& bytes, 
     ComPtr<IWICBitmapFrameDecode> frame;
     if (FAILED(wic->CreateStream(&stream)) ||
         FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(bytes.data()), static_cast<DWORD>(bytes.size()))) ||
-        FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder)) ||
+        FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
         FAILED(decoder->GetFrame(0, &frame))) {
         return nullptr;
     }
@@ -258,7 +276,7 @@ std::shared_ptr<DecodedCover> decodeWicBytes(const std::vector<uint8_t>& bytes, 
     }
 
     UINT dstW = srcW, dstH = srcH;
-    const UINT maxSide = static_cast<UINT>(std::max(1, targetPx));
+    const UINT maxSide = static_cast<UINT>((std::max)(1, targetPx));
     if (srcW > maxSide || srcH > maxSide) {
         if (srcW >= srcH) {
             dstW = maxSide;
@@ -273,7 +291,7 @@ std::shared_ptr<DecodedCover> decodeWicBytes(const std::vector<uint8_t>& bytes, 
     if (dstW != srcW || dstH != srcH) {
         ComPtr<IWICBitmapScaler> scaler;
         if (SUCCEEDED(wic->CreateBitmapScaler(&scaler)) &&
-            SUCCEEDED(scaler->Initialize(frame.Get(), dstW, dstH, WICBitmapInterpolationModeFant))) {
+            SUCCEEDED(scaler->Initialize(frame.Get(), dstW, dstH, WICBitmapInterpolationModeHighQualityCubic))) {
             scaledSource = scaler;
         } else {
             dstW = srcW;
@@ -300,6 +318,32 @@ std::shared_ptr<DecodedCover> decodeWicBytes(const std::vector<uint8_t>& bytes, 
     cover->accent = extractAccent(pixels.data(), cover->width, cover->height, cover->stride);
     cover->pbgra = std::move(pixels);
     return cover;
+}
+
+void pruneDiskCache(const fs::path& cacheDir, size_t maxBytes) {
+    std::error_code ec;
+    if (!fs::exists(cacheDir, ec)) return;
+    struct DiskItem {
+        fs::path path;
+        uint64_t size = 0;
+        fs::file_time_type mtime{};
+    };
+    std::vector<DiskItem> items;
+    uint64_t total = 0;
+    for (const auto& entry : fs::directory_iterator(cacheDir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const uint64_t sz = entry.file_size(ec);
+        if (ec) continue;
+        total += sz;
+        items.push_back({entry.path(), sz, entry.last_write_time(ec)});
+    }
+    if (total <= maxBytes) return;
+    const uint64_t target = (static_cast<uint64_t>(maxBytes) * 80u) / 100u;
+    std::sort(items.begin(), items.end(), [](const DiskItem& a, const DiskItem& b) { return a.mtime < b.mtime; });
+    for (const auto& item : items) {
+        if (total <= target) break;
+        if (fs::remove(item.path, ec)) total -= item.size;
+    }
 }
 
 } // namespace
@@ -338,7 +382,7 @@ std::optional<Color> extractAccent(const uint8_t* pbgra, int w, int h, int strid
         if (bin.n == 0) continue;
         const Color c{static_cast<float>(bin.r) / (255.0f * bin.n), static_cast<float>(bin.g) / (255.0f * bin.n),
                       static_cast<float>(bin.b) / (255.0f * bin.n), 1.0f};
-        const Hsl hsl = rgbToHsl(c);
+        const UnitHsl hsl = rgbToHsl(c);
         if (hsl.l < 0.12f || hsl.l > 0.92f) continue;
         const float score = static_cast<float>(bin.n) * hsl.s * hsl.s;
         if (score > bestScore) {
@@ -347,7 +391,7 @@ std::optional<Color> extractAccent(const uint8_t* pbgra, int w, int h, int strid
         }
     }
     if (bestScore <= 0.0f) return std::nullopt;
-    Hsl hsl = rgbToHsl(best);
+    UnitHsl hsl = rgbToHsl(best);
     if (hsl.s < 0.12f) return std::nullopt;
     hsl.s = (std::max)(hsl.s, 0.55f);
     hsl.l = std::clamp(hsl.l, 0.55f, 0.80f);
@@ -373,10 +417,11 @@ std::vector<uint8_t> readLocalArtworkBytes(const fs::path& file) {
     if (isImageExtension(ext)) return readWholeBounded(file, kMaxDownloadBytes);
 
     if (ext == L".mp3") {
-        // Bound ID3 artwork tag read to first 4 MiB so large audio files aren't read in full.
+        const auto fsize = fs::file_size(file, ec);
+        if (ec || fsize == 0) return {};
         std::ifstream in(file, std::ios::binary);
         if (!in) return {};
-        std::vector<uint8_t> head((std::min<size_t>)(static_cast<size_t>(fs::file_size(file, ec)), 4u * 1024 * 1024));
+        std::vector<uint8_t> head((std::min<size_t>)(static_cast<size_t>(fsize), 4u * 1024 * 1024));
         if (head.empty()) return {};
         in.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size()));
         if (auto art = extractId3Cover(head); !art.empty()) return art;
@@ -385,7 +430,6 @@ std::vector<uint8_t> readLocalArtworkBytes(const fs::path& file) {
         if (auto art = extractMp4Cover(bytes); !art.empty()) return art;
     }
 
-    // Check companion cover image in the same directory as the audio track.
     if (file.has_parent_path()) {
         const fs::path parent = file.parent_path();
         for (const wchar_t* name : {L"cover.jpg", L"cover.png", L"folder.jpg", L"folder.png"}) {
@@ -406,26 +450,87 @@ struct CoverImageCache::Impl {
     std::thread worker;
     std::deque<std::pair<std::wstring, int>> queue;
     std::unordered_set<std::wstring> pendingKeys;
-    std::unordered_set<std::wstring> failedKeys;
+
+    struct FailedEntry {
+        int count = 0;
+        double retryAtMs = 0.0;
+        bool permanent = false;
+    };
+    std::unordered_map<std::wstring, FailedEntry> failedMap;
 
     struct LruEntry {
         std::wstring key;
         std::shared_ptr<const DecodedCover> cover;
+        uint64_t paintedFrame = 0;
+        double paintedAtMs = 0.0;
+        uint64_t scope = 0;
     };
     std::list<LruEntry> lru;
     std::unordered_map<std::wstring, std::list<LruEntry>::iterator> lruMap;
     std::unordered_map<std::wstring, Color> accents;
     size_t lruBytes = 0;
+    size_t budgetBytes = kDefaultBudgetBytes;
+    uint64_t frameSeq = 1;
+    uint64_t scope = 1;
+    uint64_t clearEpoch = 1;
+    std::atomic<uint64_t> tmpSeq{1};
 
     std::function<void()> onLoaded;
     FetchFn testFetcher;
     fs::path cacheDirOverride;
+    std::function<double()> nowFn;
+    HANDLE netNotifyHandle = nullptr;
 
     Impl() {
+        registerConnectivityHook();
         worker = std::thread([this] { workerLoop(); });
     }
 
-    ~Impl() { stopWorker(); }
+    ~Impl() {
+        unregisterConnectivityHook();
+        stopWorker();
+    }
+
+    double nowMs() const {
+        if (nowFn) return nowFn();
+        return FrameClock::nowMs();
+    }
+
+    struct NetConnectivityHint {
+        int connectivityLevel = 0;
+        int connectivityCost = 0;
+    };
+
+    static void __stdcall connectivityChanged(PVOID ctx, NetConnectivityHint hint) {
+        if (hint.connectivityLevel == 0) return;
+        auto* self = static_cast<Impl*>(ctx);
+        std::lock_guard lock(self->mutex);
+        for (auto it = self->failedMap.begin(); it != self->failedMap.end();) {
+            if (!it->second.permanent) it = self->failedMap.erase(it);
+            else ++it;
+        }
+    }
+
+    void registerConnectivityHook() {
+        using NetHintCallback = void(__stdcall*)(PVOID, NetConnectivityHint);
+        using NotifyFn = LONG(__stdcall*)(NetHintCallback, PVOID, BOOLEAN, PHANDLE);
+        if (HMODULE mod = ::GetModuleHandleW(L"iphlpapi.dll")) {
+            if (auto fn = reinterpret_cast<NotifyFn>(::GetProcAddress(mod, "NotifyNetworkConnectivityHintChange"))) {
+                fn(&Impl::connectivityChanged, this, FALSE, &netNotifyHandle);
+            }
+        }
+    }
+
+    void unregisterConnectivityHook() {
+        if (!netNotifyHandle) return;
+        using CancelFn = LONG(__stdcall*)(HANDLE);
+        if (HMODULE mod = ::GetModuleHandleW(L"iphlpapi.dll")) {
+            if (auto fn = reinterpret_cast<CancelFn>(::GetProcAddress(mod, "CancelMibChangeNotify2"))) {
+                fn(netNotifyHandle);
+            }
+        }
+        netNotifyHandle = nullptr;
+    }
 
     void stopWorker() {
         {
@@ -439,15 +544,28 @@ struct CoverImageCache::Impl {
     }
 
     fs::path resolvedCacheDir() const {
+        std::lock_guard lock(mutex);
         if (!cacheDirOverride.empty()) return cacheDirOverride;
         return core::AppPaths::get().imageCache;
     }
 
-    std::vector<uint8_t> fetchBytes(std::wstring_view source) const {
+    struct FetchOutcome {
+        std::vector<uint8_t> bytes;
+        fs::path diskCachePath;
+        bool permanentFailure = false;
+    };
+
+    FetchOutcome fetchBytes(std::wstring_view source) {
         if (isHttpUrl(source)) {
             const fs::path cacheDir = resolvedCacheDir();
             const fs::path diskPath = cacheDir / (fnv1aHex(source) + ".img");
-            if (auto cached = readWholeBounded(diskPath, kMaxDownloadBytes); !cached.empty()) return cached;
+            if (auto cached = readWholeBounded(diskPath, kMaxDownloadBytes);
+                !cached.empty() && hasImageSignature(cached.data(), cached.size())) {
+                return {cached, diskPath, false};
+            }
+            if (!cachedPathExistsAndRemoveIfCorrupt(diskPath)) {
+                // Corrupt disk entries are cleaned below when decode fails as well.
+            }
 
             FetchFn fetcher;
             {
@@ -457,27 +575,62 @@ struct CoverImageCache::Impl {
             const std::string urlUtf8 = core::toUtf8(source);
             const core::HttpResponse resp =
                 fetcher ? fetcher(urlUtf8) : core::HttpClient::get().request("GET", urlUtf8, {}, {});
+            const bool validSig =
+                !resp.body.empty() &&
+                hasImageSignature(reinterpret_cast<const uint8_t*>(resp.body.data()), resp.body.size());
             if (!resp.ok() || resp.body.empty() || resp.body.size() > kMaxDownloadBytes ||
-                (!resp.contentType.empty() && !imageContentTypeOk(resp.contentType))) {
-                return {};
+                (!resp.contentType.empty() && !imageContentTypeOk(resp.contentType)) || !validSig) {
+                const bool perm =
+                    isPermanentHttpStatus(resp.status) ||
+                    (resp.ok() && ((!resp.contentType.empty() && !imageContentTypeOk(resp.contentType)) || !validSig));
+                return {{}, {}, perm};
             }
             std::error_code ec;
             fs::create_directories(cacheDir, ec);
-            const fs::path tmp = diskPath.wstring() + L".tmp";
+            const uint64_t seq = tmpSeq.fetch_add(1, std::memory_order_relaxed);
+            const fs::path tmp = diskPath.wstring() + L"." + std::to_wstring(seq) + L".tmp";
             {
                 std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
                 if (out) out.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
             }
             fs::rename(tmp, diskPath, ec);
             if (ec) fs::remove(tmp, ec);
-            return std::vector<uint8_t>(resp.body.begin(), resp.body.end());
+            else pruneDiskCache(cacheDir, kMaxDiskBytes);
+            return {std::vector<uint8_t>(resp.body.begin(), resp.body.end()), diskPath, false};
         }
-        return readLocalArtworkBytes(fs::path(parseFileUriOrPath(source)));
+        const std::wstring localPath = parseFileUriOrPath(source);
+        if (localPath.empty()) return {{}, {}, true};
+        auto local = readLocalArtworkBytes(fs::path(localPath));
+        return {std::move(local), {}, false};
+    }
+
+    static bool cachedPathExistsAndRemoveIfCorrupt(const fs::path& diskPath) {
+        std::error_code ec;
+        if (!fs::exists(diskPath, ec)) return true;
+        auto existing = readWholeBounded(diskPath, kMaxDownloadBytes);
+        if (!existing.empty() && hasImageSignature(existing.data(), existing.size())) return true;
+        fs::remove(diskPath, ec);
+        return false;
+    }
+
+    void evictLocked(size_t targetBytes, bool keepVisible) {
+        while ((lru.size() > kLruMaxEntries || lruBytes > targetBytes) && !lru.empty()) {
+            auto& back = lru.back();
+            if (keepVisible && back.paintedFrame <= frameSeq && frameSeq - back.paintedFrame <= 2) {
+                break;   // stop eviction at textures painted in the last 2 frames
+            }
+            lruBytes -= back.cover->pbgra.size();
+            lruMap.erase(back.key);
+            lru.pop_back();
+        }
     }
 
     void putLru(const std::wstring& key, std::wstring_view source, std::shared_ptr<const DecodedCover> cover) {
         std::lock_guard lock(mutex);
-        if (cover && cover->accent) accents[std::wstring(source)] = *cover->accent;
+        if (cover && cover->accent) {
+            if (accents.size() >= 1024) accents.clear();
+            accents[std::wstring(source)] = *cover->accent;
+        }
         if (auto it = lruMap.find(key); it != lruMap.end()) {
             lruBytes -= it->second->cover->pbgra.size();
             lru.erase(it->second);
@@ -485,20 +638,33 @@ struct CoverImageCache::Impl {
         }
         if (!cover) return;
         lruBytes += cover->pbgra.size();
-        lru.push_front({key, cover});
+        lru.push_front({key, cover, frameSeq, nowMs(), scope});
         lruMap[key] = lru.begin();
-        while (lru.size() > kLruMaxEntries || lruBytes > kLruMaxBytes) {
-            auto& back = lru.back();
-            lruBytes -= back.cover->pbgra.size();
-            lruMap.erase(back.key);
-            lru.pop_back();
+        evictLocked(budgetBytes, true);
+    }
+
+    void noteFailure(const std::wstring& key, bool permanent) {
+        std::lock_guard lock(mutex);
+        if (failedMap.size() >= 512 && failedMap.find(key) == failedMap.end()) {
+            failedMap.erase(failedMap.begin());
         }
+        auto& f = failedMap[key];
+        f.count += 1;
+        f.permanent = f.permanent || permanent;
+        const int shift = (std::min)(f.count - 1, 5);
+        const double delay = f.permanent
+                                 ? (std::min)(static_cast<double>(kPermanentRetryCapMs),
+                                              static_cast<double>(kPermanentRetryBaseMs) * (1 << shift))
+                                 : (std::min)(static_cast<double>(kRetryCapMs),
+                                              static_cast<double>(kRetryBaseMs) * (1 << shift));
+        f.retryAtMs = nowMs() + delay;
     }
 
     void workerLoop() {
         for (;;) {
             std::pair<std::wstring, int> job;
             std::wstring key;
+            uint64_t jobEpoch = 0;
             {
                 std::unique_lock lock(mutex);
                 cv.wait(lock, [this] { return stopping || !queue.empty(); });
@@ -506,18 +672,31 @@ struct CoverImageCache::Impl {
                 job = std::move(queue.front());
                 queue.pop_front();
                 key = job.first + L"#" + std::to_wstring(job.second);
+                jobEpoch = clearEpoch;
             }
 
-            const auto bytes = fetchBytes(job.first);
-            auto decoded = decodeWicBytes(bytes, job.second, key);
+            const FetchOutcome fetched = fetchBytes(job.first);
+            auto decoded = decodeWicBytes(fetched.bytes, job.second, key);
+            if (!decoded && !fetched.diskCachePath.empty()) {
+                std::error_code ec;
+                fs::remove(fetched.diskCachePath, ec);
+            }
 
             std::function<void()> cb;
+            bool failed = false;
+            bool perm = fetched.permanentFailure || (!fetched.bytes.empty() && !decoded);
             {
                 std::lock_guard lock(mutex);
                 pendingKeys.erase(key);
-                if (!decoded) failedKeys.insert(key);
-                else cb = onLoaded;
+                if (clearEpoch != jobEpoch) continue;
+                if (!decoded) {
+                    failed = true;
+                } else {
+                    failedMap.erase(key);
+                    cb = onLoaded;
+                }
             }
+            if (failed) noteFailure(key, perm);
             if (decoded) putLru(key, job.first, decoded);
             if (cb) cb();
         }
@@ -537,7 +716,59 @@ int CoverImageCache::normalizeBucket(int px) {
     for (int b : kBuckets) {
         if (px <= b) return b;
     }
-    return 1024;
+    return 1280;
+}
+
+void CoverImageCache::beginFrame() {
+    std::lock_guard lock(_impl->mutex);
+    ++_impl->frameSeq;
+}
+
+void CoverImageCache::beginScope() {
+    std::lock_guard lock(_impl->mutex);
+    ++_impl->scope;
+}
+
+void CoverImageCache::expire(uint64_t idleMs) {
+    std::lock_guard lock(_impl->mutex);
+    const double now = _impl->nowMs();
+    for (auto it = _impl->lru.begin(); it != _impl->lru.end();) {
+        const bool recentScope = it->scope + 1 >= _impl->scope;
+        const bool recentlyPainted = (it->paintedAtMs + static_cast<double>(idleMs)) > now;
+        if (!recentScope && !recentlyPainted) {
+            _impl->lruBytes -= it->cover->pbgra.size();
+            _impl->lruMap.erase(it->key);
+            it = _impl->lru.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void CoverImageCache::trim(size_t targetBytes, bool keepVisible) {
+    std::lock_guard lock(_impl->mutex);
+    _impl->evictLocked(targetBytes, keepVisible);
+}
+
+void CoverImageCache::setBudgetBytes(size_t budgetBytes) {
+    std::lock_guard lock(_impl->mutex);
+    _impl->budgetBytes = (std::max<size_t>)(1u, budgetBytes);
+    _impl->evictLocked(_impl->budgetBytes, true);
+}
+
+size_t CoverImageCache::budgetBytes() const {
+    std::lock_guard lock(_impl->mutex);
+    return _impl->budgetBytes;
+}
+
+size_t CoverImageCache::memoryBytes() const {
+    std::lock_guard lock(_impl->mutex);
+    return _impl->lruBytes;
+}
+
+size_t CoverImageCache::entryCount() const {
+    std::lock_guard lock(_impl->mutex);
+    return _impl->lru.size();
 }
 
 std::shared_ptr<const DecodedCover> CoverImageCache::request(std::wstring_view source, int targetPx) {
@@ -547,10 +778,16 @@ std::shared_ptr<const DecodedCover> CoverImageCache::request(std::wstring_view s
 
     std::lock_guard lock(_impl->mutex);
     if (auto it = _impl->lruMap.find(key); it != _impl->lruMap.end()) {
+        it->second->paintedFrame = _impl->frameSeq;
+        it->second->paintedAtMs = _impl->nowMs();
+        it->second->scope = _impl->scope;
         _impl->lru.splice(_impl->lru.begin(), _impl->lru, it->second);
         return it->second->cover;
     }
-    if (_impl->stopping || _impl->pendingKeys.contains(key) || _impl->failedKeys.contains(key)) return nullptr;
+    if (_impl->stopping || _impl->pendingKeys.contains(key)) return nullptr;
+    if (const auto fit = _impl->failedMap.find(key); fit != _impl->failedMap.end()) {
+        if (_impl->nowMs() < fit->second.retryAtMs) return nullptr;
+    }
     _impl->pendingKeys.insert(key);
     _impl->queue.emplace_back(std::wstring(source), bucket);
     _impl->cv.notify_one();
@@ -564,13 +801,30 @@ std::shared_ptr<const DecodedCover> CoverImageCache::decodeNow(std::wstring_view
     {
         std::lock_guard lock(_impl->mutex);
         if (auto it = _impl->lruMap.find(key); it != _impl->lruMap.end()) {
+            it->second->paintedFrame = _impl->frameSeq;
+            it->second->paintedAtMs = _impl->nowMs();
+            it->second->scope = _impl->scope;
             _impl->lru.splice(_impl->lru.begin(), _impl->lru, it->second);
             return it->second->cover;
         }
     }
-    const auto bytes = _impl->fetchBytes(source);
-    auto decoded = decodeWicBytes(bytes, bucket, key);
-    if (decoded) _impl->putLru(key, source, decoded);
+    const auto fetched = _impl->fetchBytes(source);
+    auto decoded = decodeWicBytes(fetched.bytes, bucket, key);
+    if (!decoded && !fetched.diskCachePath.empty()) {
+        std::error_code ec;
+        fs::remove(fetched.diskCachePath, ec);
+    }
+    if (decoded) {
+        {
+            std::lock_guard lock(_impl->mutex);
+            _impl->failedMap.erase(key);
+        }
+        _impl->putLru(key, source, decoded);
+    } else if (fetched.permanentFailure || !fetched.bytes.empty()) {
+        _impl->noteFailure(key, true);
+    } else {
+        _impl->noteFailure(key, false);
+    }
     return decoded;
 }
 
@@ -596,13 +850,20 @@ void CoverImageCache::setDiskCacheDirForTests(const fs::path& dir) {
     _impl->cacheDirOverride = dir;
 }
 
+void CoverImageCache::setNowMsForTests(std::function<double()> nowFn) {
+    std::lock_guard lock(_impl->mutex);
+    _impl->nowFn = std::move(nowFn);
+}
+
 void CoverImageCache::clear() {
     std::lock_guard lock(_impl->mutex);
+    ++_impl->clearEpoch;
+    _impl->queue.clear();
     _impl->lru.clear();
     _impl->lruMap.clear();
     _impl->lruBytes = 0;
     _impl->pendingKeys.clear();
-    _impl->failedKeys.clear();
+    _impl->failedMap.clear();
     _impl->accents.clear();
 }
 

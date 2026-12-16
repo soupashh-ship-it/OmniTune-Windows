@@ -1,0 +1,45 @@
+#pragma once
+// Design tokens for the retained widget toolkit, mapped from the active ot::gfx::Theme.
+#include "gfx/Text.h"
+#include "gfx/Theme.h"
+
+namespace ot::ui {
+
+struct Palette {
+    gfx::Color bgBase, bgRaised, bgOverlay, bgSunken, bgElevated;
+    gfx::Color fgPrimary, fgSecondary, fgTertiary, fgDisabled, fgInverse;
+    gfx::Color hairSubtle, hairDefault, hairStrong, hairControl;
+    gfx::Color overlayHover, overlayPressed, overlaySelected, scrim, scrimHeavy;
+    gfx::Color error, warning, success, info;
+    gfx::Color skeletonBase, skeletonShine;
+    gfx::Color captionHover, closeHover, closeHoverFg;
+    gfx::Color shadowCard, shadowMenu, shadowDialog, shadowToast, shadowArt;
+};
+
+struct Accent {
+    gfx::Color base, onAccent, hover, pressed, muted, subtle;
+    gfx::Color glow, tint06, tint12, tint25, headerWash;
+};
+
+struct Radii {
+    float surface = 2, art = 2, badge = 2, tooltip = 2, menu = 2, dialog = 2, toast = 2, field = 2,
+          scrollbarThumb = 1;
+};
+
+namespace metrics {
+inline constexpr float titleBarH = 40, captionW = 40, sidebarW = 240, playerBarH = 88;
+inline constexpr float sectionGap = 32, cardGap = 16, gridGap = 12;
+inline constexpr float pillH = 40, pillPadX = 18, ghostH = 36, navIcon = 18, navItemH = 36;
+inline constexpr float playlistItemH = 30;
+bool compact();
+} // namespace metrics
+
+// The theme the controls paint with (Stage 3 sets it when the window paints; defaults to the built-in dark palette).
+const gfx::Theme& currentTheme();
+void setUiTheme(const gfx::Theme& theme);
+
+const Palette& colors();
+const Accent& accent();
+const Radii& radii();
+
+} // namespace ot::ui

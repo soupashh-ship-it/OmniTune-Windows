@@ -463,6 +463,48 @@
       "asserts": "In an isolated OMNITUNE_DATA_DIR, launches the app with --version, the v0.2.1 legacy RouteKind/id/title route triplet, native route-name form, --lang, --connect, --installed, --updated, and --autostart; validates the rendered route screenshots and exit codes.",
       "phase": "4D",
       "status": "implemented"
+    },
+    {
+      "ctest": "gpuloss_test",
+      "asserts": "Injects GPU device loss across Create/Resize/Present and all 5 D2D/DXGI loss HRESULTs; verifies generation increment, DeviceHook invalidation of Acrylic/TextShape/bitmaps, backoff recovery, and post-recovery PNG capture.",
+      "phase": "4D",
+      "status": "implemented"
+    },
+    {
+      "ctest": "memory_test",
+      "asserts": "Verifies CoverImageCache 64 MiB LRU budget, last-2-frame eviction shield, 20s scope expiry, exponential retry backoff, SVG <=96 px GPU mask cache vs >96 px uncached ID2D1SvgDocument rendering, and Device::trimPool/release recovery.",
+      "phase": "4D",
+      "status": "implemented"
+    },
+    {
+      "ctest": "scroll_test",
+      "asserts": "Verifies ScrollPhysics closed-form critically damped spring, notch acceleration, direction reversal, hard bound clamp, touchpad precision handoff, frame-rate independence (60 vs 144 Hz), reduce-motion snap, and SmoothScroll wheel::step integration.",
+      "phase": "4D",
+      "status": "implemented"
+    },
+    {
+      "ctest": "pagetx_test",
+      "asserts": "Verifies PageMotion Push/Back/Replace/shared timelines and CoverFlight Fly/Hold/Land/Fade phase transitions, wake scheduling, target-moved breakout, and rate independence.",
+      "phase": "4D",
+      "status": "implemented"
+    },
+    {
+      "ctest": "micro_test",
+      "asserts": "Verifies HoverFade cross-fade/resume, EqualizerClock pause slowdown & gap clamp, equalizer bar levels, HeartPop like/unlike pose/burst, card lift/pressScale, and motion::micro() reduce-motion + SPI_GETCLIENTAREAANIMATION gates.",
+      "phase": "4D",
+      "status": "implemented"
+    },
+    {
+      "ctest": "header_collapse_test",
+      "asserts": "Verifies collapsing header soft settling, rest positions, monotonic/continuous collapse, zero content overlap under cover/title, sticky bar docking, stacked layout, and WCAG contrast wash across dark and light palettes.",
+      "phase": "4D",
+      "status": "implemented"
+    },
+    {
+      "ctest": "edgelight_test",
+      "asserts": "Verifies EdgeLight perimeter path, concentric inset bands, square/4px pinwheel corner transitions, invalidation area bounds, 24s beam fade-in/out decision matrix, and 600ms HeaderTintAnimator wash cross-fade.",
+      "phase": "4D",
+      "status": "implemented"
     }
   ]
 }

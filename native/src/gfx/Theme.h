@@ -2,6 +2,7 @@
 // accent rules from accent-examples.json. Colours are premultiplied-free straight RGBA floats.
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -14,8 +15,28 @@ struct Color {
     float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;
 
     static Color parse(std::string_view text);   // "#RRGGBB", "#AARRGGBB" or "rgba(r,g,b,a)"
+    static constexpr Color rgb(uint32_t hex, float alpha = 1.0f) {
+        return {((hex >> 16) & 0xFF) / 255.0f, ((hex >> 8) & 0xFF) / 255.0f, (hex & 0xFF) / 255.0f, alpha};
+    }
     Color withAlpha(float alpha) const { return {r, g, b, alpha}; }
+    Color mulAlpha(float factor) const { return {r, g, b, a * factor}; }
+    static Color lerp(const Color& first, const Color& second, float t) {
+        return {first.r + (second.r - first.r) * t,
+                first.g + (second.g - first.g) * t,
+                first.b + (second.b - first.b) * t,
+                first.a + (second.a - first.a) * t};
+    }
+    float luminance() const;
 };
+
+struct Hsl {
+    float h = 0.0f;
+    float s = 0.0f;
+    float l = 0.0f;
+};
+
+Hsl toHsl(const Color& c);
+Color fromHsl(const Hsl& hsl, float alpha = 1.0f);
 
 struct Theme {
     bool light = false;

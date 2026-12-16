@@ -1,0 +1,3 @@
+add_executable(miniplayer_test miniplayer_test.cpp)
+target_link_libraries(miniplayer_test PRIVATE ot_ui)
+add_test(NAME miniplayer_test COMMAND miniplayer_test)

@@ -1,0 +1,5 @@
+add_executable(gpuloss_test gpuloss_test.cpp)
+ot_add_embedded_assets(gpuloss_test)
+target_link_libraries(gpuloss_test PRIVATE ot_gfx ot_core ole32)
+target_include_directories(gpuloss_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME gpuloss_test COMMAND gpuloss_test)

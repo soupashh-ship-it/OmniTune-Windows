@@ -221,6 +221,7 @@ bool Settings::loadFrom(const fs::path& file) {
     }
 
     _doc = migrate(std::move(parsed));
+    ++_revision;
     return true;
 }
 
@@ -257,6 +258,7 @@ std::string Settings::text(std::string_view key) const {
 
 void Settings::set(std::string_view key, json value) {
     _doc[std::string(key)] = std::move(value);
+    ++_revision;
     markDirty();
 }
 

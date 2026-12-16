@@ -1,0 +1,5 @@
+add_executable(popups_test popups_test.cpp)
+ot_add_embedded_assets(popups_test)
+target_link_libraries(popups_test PRIVATE ot_ui ot_gfx ot_core ole32 shlwapi)
+target_include_directories(popups_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME popups_test COMMAND popups_test)

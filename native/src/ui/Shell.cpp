@@ -1,8 +1,21 @@
 #include "ui/Shell.h"
 
+#include "app/CollapsingHeader.h"
+#include "app/CoverBackdrop.h"
+#include "app/EdgeLightUi.h"
+#include "app/PageTransition.h"
 #include "audio/EqPresets.h"
 #include "core/Util.h"
+#include "gfx/Acrylic.h"
+#include "gfx/CoverImageCache.h"
+#include "gfx/FrameClock.h"
+#include "gfx/Window.h"
 #include "lyrics/LyricsCache.h"
+#include "ui/Anim.h"
+#include "ui/Micro.h"
+#include "ui/PageMotion.h"
+#include "ui/Popups.h"
+#include "ui/TextBox.h"
 
 #include <algorithm>
 #include <array>
@@ -30,6 +43,17 @@ using ot::gfx::Color;
 using ot::gfx::Rect;
 using ot::gfx::TextAlign;
 using ot::gfx::TextFont;
+
+ot::gfx::Window* g_shellWindow = nullptr;
+Window* g_retainedToastHost = nullptr;
+ot::ui::HeartPop g_heartPlayerBar;
+ot::ui::HeartPop g_heartNowPlaying;
+ot::app::CoverBackdrop g_nowPlayingBackdrop;
+ot::app::HeaderTintAnimator g_albumTint;
+ot::app::PageTransition g_pageTransition;
+ot::app::EdgeLightView g_edgeLight;
+constexpr uint64_t kOriginCoverOwnerId = 1;
+constexpr uint64_t kTargetCoverOwnerId = 2;
 
 constexpr float kSidebarWidth = 240.0f;
 constexpr float kTitleBarHeight = 40.0f;
@@ -116,9 +140,7 @@ constexpr uint64_t kHoverAnimationDurationMs = 120;
 
 struct HoverAnimationState {
     bool targetHovered = false;
-    float fromOpacity = 0.0f;
-    float opacity = 0.0f;
-    uint64_t startedAtMs = 0;
+    Anim anim{0.0f};
     uint64_t lastSeenAtMs = 0;
 };
 
@@ -129,6 +151,7 @@ struct HoverHitTracker {
 };
 
 HoverHitTracker g_hoverTracker;
+bool g_hoverAnyRunning = false;
 
 void recordHoverTarget(const Rect& bounds) {
     if (g_hoverTracker.recording) g_hoverTracker.rects.push_back(bounds);
@@ -148,7 +171,7 @@ uint64_t hoverHitSignature(float x, float y) {
 float pointerHoverOpacity(const ShellState& state, const Rect& bounds) {
     recordHoverTarget(bounds);
     const bool hovered = state.pointerInside && bounds.contains(state.pointerX, state.pointerY);
-    if (state.reduceMotion || state.animationTimeMs == 0) return hovered ? 1.0f : 0.0f;
+    if (state.reduceMotion || !ot::ui::motion::micro()) return hovered ? 1.0f : 0.0f;
 
     static std::unordered_map<uint64_t, HoverAnimationState> animations;
     uint64_t key = static_cast<uint64_t>(state.route) + 0x9E3779B97F4A7C15ull;
@@ -164,29 +187,23 @@ float pointerHoverOpacity(const ShellState& state, const Rect& bounds) {
     HoverAnimationState& animation = animations[key];
     animation.lastSeenAtMs = state.animationTimeMs;
     if (animation.targetHovered != hovered) {
-        animation.fromOpacity = animation.opacity;
         animation.targetHovered = hovered;
-        animation.startedAtMs = state.animationTimeMs;
+        animation.anim.to(hovered ? 1.0f : 0.0f, ot::ui::motion::microMs(ot::ui::motion::fast),
+                          ot::ui::Ease::Standard);
+    }
+    const float value = animation.anim.value();
+    if (animation.anim.running()) {
+        g_hoverAnyRunning = true;
+        ot::ui::frame::requestNext();
     }
 
-    const float progress = animation.startedAtMs == 0 || state.animationTimeMs <= animation.startedAtMs
-                               ? 0.0f
-                               : std::clamp(static_cast<float>(state.animationTimeMs - animation.startedAtMs) /
-                                                static_cast<float>(kHoverAnimationDurationMs),
-                                            0.0f, 1.0f);
-    const float eased = 1.0f - std::pow(1.0f - progress, 3.0f);
-    const float target = animation.targetHovered ? 1.0f : 0.0f;
-    animation.opacity = animation.fromOpacity + (target - animation.fromOpacity) * eased;
-    if (progress >= 1.0f) animation.opacity = target;
-
-    // Scrollable cards can have a new rectangle key for every fractional scroll offset. Keep
-    // completed, inactive transitions from accumulating for the lifetime of the app.
     constexpr std::size_t kMaxHoverAnimationEntries = 512;
     constexpr uint64_t kHoverAnimationRetentionMs = 1'000;
     if (animations.size() > kMaxHoverAnimationEntries) {
         std::erase_if(animations, [&](const auto& entry) {
             const auto& cached = entry.second;
-            return !cached.targetHovered && state.animationTimeMs >= cached.lastSeenAtMs &&
+            return !cached.targetHovered && !cached.anim.running() &&
+                   state.animationTimeMs >= cached.lastSeenAtMs &&
                    state.animationTimeMs - cached.lastSeenAtMs > kHoverAnimationRetentionMs;
         });
         while (animations.size() > kMaxHoverAnimationEntries) {
@@ -200,7 +217,7 @@ float pointerHoverOpacity(const ShellState& state, const Rect& bounds) {
             animations.erase(oldest);
         }
     }
-    return animation.opacity;
+    return value;
 }
 
 float pointerPressOpacity(const ShellState& state, const Rect& bounds) {
@@ -209,12 +226,14 @@ float pointerPressOpacity(const ShellState& state, const Rect& bounds) {
     if (!pressOrigin) return 0.0f;
 
     if (state.pointerPressActive) return 1.0f;
-    if (state.reduceMotion || state.pointerPressReleasedAtMs == 0 ||
-        state.animationTimeMs < state.pointerPressReleasedAtMs)
+    const double nowMs = g_shellWindow ? ot::ui::frame::now() : static_cast<double>(state.animationTimeMs);
+    if (state.reduceMotion || !ot::ui::motion::micro() || state.pointerPressReleasedAtMs == 0 ||
+        nowMs < static_cast<double>(state.pointerPressReleasedAtMs))
         return 0.0f;
     const float progress = std::clamp(
-        static_cast<float>(state.animationTimeMs - state.pointerPressReleasedAtMs) / 140.0f, 0.0f, 1.0f);
-    return std::pow(1.0f - progress, 3.0f);
+        static_cast<float>(nowMs - static_cast<double>(state.pointerPressReleasedAtMs)) / 140.0f, 0.0f, 1.0f);
+    if (progress < 1.0f) ot::ui::frame::requestNext();
+    return 1.0f - ot::ui::ease(ot::ui::Ease::Standard, progress);
 }
 
 void paintPressFill(ot::gfx::Renderer& renderer, const ShellState& state, const Rect& bounds, float radius) {
@@ -262,9 +281,102 @@ void paintSurfaceCard(ot::gfx::Renderer& r, const ShellState& s, const Rect& bou
     }
 }
 
+class AcrylicPanelCache {
+public:
+    ot::gfx::Acrylic& acquire(const Rect& bounds) {
+        if (!_hooked) {
+            _hook.attach([this] { reset(); });
+            _hooked = true;
+        }
+        uint64_t key = 14695981039346656037ull;
+        const auto mix = [&key](float v) {
+            const uint32_t bits = std::bit_cast<uint32_t>(std::round(v * 2.0f));
+            key ^= bits;
+            key *= 1099511628211ull;
+        };
+        mix(bounds.left);
+        mix(bounds.top);
+        mix(bounds.width());
+        mix(bounds.height());
+        Slot* chosen = &_slots[0];
+        for (auto& slot : _slots) {
+            if (slot.used && slot.key == key) {
+                slot.lastUsed = ++_seq;
+                return slot.material;
+            }
+            if (!slot.used || (chosen->used && slot.lastUsed < chosen->lastUsed)) chosen = &slot;
+        }
+        if (chosen->used && chosen->key != key) chosen->material.release();
+        chosen->used = true;
+        chosen->key = key;
+        chosen->lastUsed = ++_seq;
+        return chosen->material;
+    }
+
+    void reset() {
+        for (auto& slot : _slots) {
+            slot.material.release();
+            slot.used = false;
+            slot.key = 0;
+            slot.lastUsed = 0;
+        }
+    }
+
+private:
+    struct Slot {
+        bool used = false;
+        uint64_t key = 0;
+        uint64_t lastUsed = 0;
+        ot::gfx::Acrylic material;
+    };
+    std::array<Slot, 6> _slots;
+    uint64_t _seq = 0;
+    ot::gfx::DeviceHook _hook;
+    bool _hooked = false;
+};
+
+AcrylicPanelCache& acrylicPanelCache() {
+    static AcrylicPanelCache cache;
+    return cache;
+}
+
+uint64_t hashAcrylicTheme(const ot::gfx::Theme& t) {
+    uint64_t h = t.light ? 0x517cc1b727220a95ull : 0x100000001b3ull;
+    const auto addColor = [&h](const Color& c) {
+        const auto add = [&h](float v) {
+            const uint32_t q = static_cast<uint32_t>(std::clamp(std::lround(v * 255.0f), 0l, 255l));
+            h ^= q + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+        };
+        add(c.r);
+        add(c.g);
+        add(c.b);
+        add(c.a);
+    };
+    addColor(t.bgBase);
+    addColor(t.bgElevated);
+    addColor(t.bgOverlay);
+    addColor(t.accent);
+    return h;
+}
+
 void paintElevatedPanel(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 14.0f) {
     r.fillElevationShadow(bounds, radius, s.theme.surfaceShadow, 14.0f, 5.0f);
-    r.fillVerticalGradient(bounds, mixColor(s.theme.bgOverlay, s.theme.bgElevated, 0.28f), s.theme.bgOverlay, radius);
+    if (r.d2dContext() && bounds.width() >= 48.0f && bounds.height() >= 48.0f) {
+        ot::gfx::Acrylic& material = acrylicPanelCache().acquire(bounds);
+        const uint64_t themeGen = hashAcrylicTheme(s.theme);
+        const uint64_t contentGen = s.animationTimeMs + static_cast<uint64_t>(s.route) * 10007ULL;
+        material.capture(r, bounds, s.theme.bgOverlay, themeGen, contentGen, ot::gfx::FrameClock::nowMs(),
+                         true, s.theme.light);
+        if (material.ready()) {
+            material.paint(r, bounds, radius, s.theme.bgBase, s.theme.bgOverlay, s.theme.light);
+        } else {
+            r.fillVerticalGradient(bounds, mixColor(s.theme.bgOverlay, s.theme.bgElevated, 0.28f), s.theme.bgOverlay,
+                                   radius);
+        }
+    } else {
+        r.fillVerticalGradient(bounds, mixColor(s.theme.bgOverlay, s.theme.bgElevated, 0.28f), s.theme.bgOverlay,
+                               radius);
+    }
     if (bounds.width() > radius * 2.0f + 10.0f) {
         const float sheenInset = (std::min)(radius * 0.75f, 12.0f);
         r.fillRect({bounds.left + sheenInset, bounds.top, bounds.right - sheenInset, bounds.top + 1.0f},
@@ -1295,8 +1407,18 @@ void paintHome(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
     const auto paintHomeCard = [&](const Rect& card, std::wstring_view title, std::wstring_view subtitle,
                                    std::wstring_view cover, bool isSpecial = false) {
         if (card.bottom <= viewport.top || card.top >= viewport.bottom) return;
+        const float hover = pointerHoverOpacity(s, card);
+        const float press = pointerPressOpacity(s, card);
+        const float lift = ot::ui::card::lift(hover, press);
+        const float scale = ot::ui::card::pressScale(press);
+        const ot::gfx::Point center{(card.left + card.right) * 0.5f, (card.top + card.bottom) * 0.5f};
+        const bool scaled = press > 0.001f;
+        if (scaled) r.pushScale(scale, center);
+
         paintHoverFill(r, s, card, s.theme.bgRaised, 0.85f, 10.0f);
-        const Rect art = homeCardCoverRect(card);
+        const Rect baseArt = homeCardCoverRect(card);
+        const Rect art{baseArt.left, baseArt.top + lift, baseArt.right, baseArt.bottom + lift};
+        ot::ui::card::paintBack(r, art, hover, s.theme, false);
         r.fillElevationShadow(art, 8.0f, s.theme.surfaceShadow.withAlpha(0.18f), 5.0f, 2.0f);
         r.fillVerticalGradient(art, mixColor(s.theme.bgRaised, s.theme.bgOverlay, 0.45f), s.theme.bgRaised, 8.0f);
         if (isSpecial) {
@@ -1306,11 +1428,22 @@ void paintHome(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
                       s.theme.fgTertiary, 1.4f);
         } else {
             paintCoverArt(r, s, art, cover, 8.0f, L"♫");
+            ot::ui::card::paintEdge(r, art, hover, s.theme, false);
+            if (hover > 0.01f) {
+                ot::ui::card::Play playCfg;
+                playCfg.show = hover;
+                playCfg.press = press;
+                playCfg.iconSize = 14.0f;
+                playCfg.rise = 8.0f;
+                const Rect playR{art.right - 44.0f, art.bottom - 44.0f, art.right - 8.0f, art.bottom - 8.0f};
+                ot::ui::card::paintPlay(r, playR, playCfg, s.theme.accent, s.theme.accentHover, s.theme.onAccent);
+            }
         }
-        r.drawText(title, {card.left + 10.0f, card.top + 176.0f, card.right - 4.0f, card.top + 196.0f},
+        r.drawText(title, {card.left + 10.0f, card.top + 176.0f + lift, card.right - 4.0f, card.top + 196.0f + lift},
                    13.0f, s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(subtitle, {card.left + 10.0f, card.top + 198.0f, card.right - 4.0f, card.top + 216.0f},
+        r.drawText(subtitle, {card.left + 10.0f, card.top + 198.0f + lift, card.right - 4.0f, card.top + 216.0f + lift},
                    11.0f, s.theme.fgSecondary);
+        if (scaled) r.popTransform();
     };
 
     if (!s.libraryHistory.empty()) {
@@ -2287,6 +2420,25 @@ Rect albumTrackRowRect(const Rect& content, int rowIndex, float scrollOffset = 0
     return {content.left, top, content.right, top + 52.0f};
 }
 
+std::pair<int, int> albumVisibleTrackRange(const Rect& content, float scrollOffset, std::size_t trackCount,
+                                           Rect* outClipVp = nullptr) {
+    const float baseY = content.top + 68.0f;
+    const float restTop = content.top + 310.0f;
+    Rect clipVp{content.left, restTop, content.right, content.bottom};
+    if (scrollOffset > 0.0f) {
+        clipVp.top = std::max(baseY + ot::app::collapse::kBarH, restTop - scrollOffset);
+    }
+    if (outClipVp) *outClipVp = clipVp;
+    if (trackCount == 0 || clipVp.height() <= 0.0f) return {0, 0};
+    constexpr float stride = 56.0f;
+    const int n = static_cast<int>(trackCount);
+    const int first = std::clamp(
+        static_cast<int>(std::floor((clipVp.top - restTop + scrollOffset) / stride)), 0, n - 1);
+    const int end = std::clamp(
+        static_cast<int>(std::ceil((clipVp.bottom - restTop + scrollOffset) / stride)), first + 1, n);
+    return {first, end};
+}
+
 Rect artistSimilarRect(const Rect& content, std::size_t index) {
     const float gap = 8.0f;
     const float mid = content.left + (content.width() - 18.0f) * 0.52f;
@@ -2424,35 +2576,26 @@ Rect playlistDetailCoverRect(const Rect& content) {
     return {content.left, content.top + 23.0f, content.left + 50.0f, content.top + 73.0f};
 }
 
-float coverFlightProgress(const ShellState& state) {
-    if (!state.coverFlightArmed || state.coverFlightStartedAtMs == 0 ||
-        state.animationTimeMs < state.coverFlightStartedAtMs)
-        return 0.0f;
-    return std::clamp(static_cast<float>(state.animationTimeMs - state.coverFlightStartedAtMs) / 240.0f,
-                      0.0f, 1.0f);
-}
-
 float coverFlightTargetOpacity(const ShellState& state, Route targetRoute) {
-    if (!state.coverFlightArmed || state.coverFlightTargetRoute != targetRoute ||
-        state.coverFlightStartedAtMs == 0)
-        return 1.0f;
-    const float progress = coverFlightProgress(state);
-    if (state.coverFlightReverse) return 1.0f - std::clamp(progress / 0.12f, 0.0f, 1.0f);
-    return std::clamp((progress - 0.68f) / 0.32f, 0.0f, 1.0f);
+    if (g_pageTransition.flightActive() && state.coverFlightTargetRoute == targetRoute) {
+        return g_pageTransition.presenceOf(state.coverFlightReverse ? kOriginCoverOwnerId : kTargetCoverOwnerId);
+    }
+    return 1.0f;
 }
 
 float coverFlightOriginOpacity(const ShellState& state, Route targetRoute, const Rect& originRect) {
-    if (!state.coverFlightArmed || !state.coverFlightReverse ||
-        state.coverFlightTargetRoute != targetRoute || state.coverFlightStartedAtMs == 0)
-        return 1.0f;
-    const Rect& expected = state.coverFlightOriginRect;
-    constexpr float tolerance = 1.5f;
-    if (std::abs(expected.left - originRect.left) > tolerance ||
-        std::abs(expected.top - originRect.top) > tolerance ||
-        std::abs(expected.right - originRect.right) > tolerance ||
-        std::abs(expected.bottom - originRect.bottom) > tolerance)
-        return 1.0f;
-    return std::clamp((coverFlightProgress(state) - 0.68f) / 0.32f, 0.0f, 1.0f);
+    if (g_pageTransition.flightActive() && state.coverFlightReverse &&
+        state.coverFlightTargetRoute == targetRoute) {
+        const Rect& expected = state.coverFlightOriginRect;
+        constexpr float tolerance = 1.5f;
+        if (std::abs(expected.left - originRect.left) <= tolerance &&
+            std::abs(expected.top - originRect.top) <= tolerance &&
+            std::abs(expected.right - originRect.right) <= tolerance &&
+            std::abs(expected.bottom - originRect.bottom) <= tolerance) {
+            return g_pageTransition.presenceOf(kOriginCoverOwnerId);
+        }
+    }
+    return 1.0f;
 }
 
 Rect playlistNameRect(const Rect& content) {
@@ -3084,8 +3227,14 @@ void armSharedCoverFlight(ShellState& state, Route targetRoute, Rect coverOrigin
     state.coverFlightTargetRoute = targetRoute;
     state.coverFlightOriginRect = coverOrigin;
     state.coverFlightOriginRadius = originRadius;
-    state.coverFlightSource = std::move(coverSource);
+    state.coverFlightSource = coverSource;
     state.coverFlightStartedAtMs = 0;
+    if (state.coverFlightArmed) {
+        const auto decoded = ot::gfx::CoverImageCache::get().request(coverSource, 128);
+        ot::app::pagetx::arm(ot::app::pagetx::imageCover(
+            reverse ? kTargetCoverOwnerId : kOriginCoverOwnerId, coverOrigin, originRadius, std::move(coverSource),
+            ot::core::toUtf8(state.coverFlightSource), decoded != nullptr));
+    }
 }
 
 void openAlbumRoute(ShellState& state, std::string id, Route backRoute, Rect coverOrigin = {},
@@ -3117,237 +3266,6 @@ void requestAutoEqProfile(ShellState& state, std::size_t index) {
     state.autoEqSearchFocused = false;
     state.autoEqSelection = static_cast<int>(index);
     state.autoEqStatus = L"Loading profile for this output…";
-}
-
-int fuzzyMatchScore(std::wstring_view query, std::wstring_view text) {
-    if (query.empty()) return 0;
-    size_t queryIndex = 0;
-    size_t previousMatch = (std::numeric_limits<size_t>::max)();
-    int score = 0;
-    for (size_t i = 0; i < text.size() && queryIndex < query.size(); ++i) {
-        if (std::towlower(text[i]) != std::towlower(query[queryIndex])) continue;
-        score += 10;
-        if (i == 0 || text[i - 1] == L' ' || text[i - 1] == L'-') score += 8;
-        if (previousMatch != (std::numeric_limits<size_t>::max)() && i == previousMatch + 1) score += 6;
-        else if (previousMatch != (std::numeric_limits<size_t>::max)()) score -= static_cast<int>((std::min)(i - previousMatch, size_t{8}));
-        previousMatch = i;
-        ++queryIndex;
-    }
-    return queryIndex == query.size() ? score : -1;
-}
-
-bool samePaletteEntry(const CommandPaletteEntry& left, const CommandPaletteEntry& right) {
-    if (left.kind != right.kind) return false;
-    switch (left.kind) {
-        case CommandPaletteEntryKind::Route: return left.route == right.route;
-        case CommandPaletteEntryKind::LibraryTrack: return left.title == right.title && left.detail == right.detail;
-        case CommandPaletteEntryKind::Video: return left.videoId == right.videoId;
-    }
-    return false;
-}
-
-void rememberPaletteEntry(ShellState& state, const CommandPaletteEntry& entry) {
-    std::erase_if(state.commandPaletteRecents, [&](const auto& recent) { return samePaletteEntry(recent, entry); });
-    state.commandPaletteRecents.insert(state.commandPaletteRecents.begin(), entry);
-    if (state.commandPaletteRecents.size() > 5) state.commandPaletteRecents.resize(5);
-}
-
-std::vector<CommandPaletteEntry> commandPaletteOptions(const ShellState& state) {
-    constexpr size_t kOptionLimit = 8;
-    constexpr size_t kVideoLimit = 4;
-    std::vector<CommandPaletteEntry> result;
-    result.reserve(kOptionLimit);
-    const std::wstring_view query = state.commandPaletteQuery;
-    const auto append = [&](const CommandPaletteEntry& entry) {
-        if (result.size() >= kOptionLimit) return;
-        if (std::none_of(result.begin(), result.end(), [&](const auto& existing) {
-                return samePaletteEntry(existing, entry);
-            })) result.push_back(entry);
-    };
-
-    if (query.empty()) {
-        for (const auto& recent : state.commandPaletteRecents) append(recent);
-    } else if (query.size() >= 2) {
-        for (const auto& item : state.searchResults) {
-            CommandPaletteEntry entry;
-            entry.kind = CommandPaletteEntryKind::Video;
-            entry.title = item.title;
-            entry.artist = item.artist;
-            entry.detail = item.artist;
-            if (!item.duration.empty()) entry.detail += L"  ·  " + item.duration;
-            entry.videoId = item.videoId;
-            entry.durationMs = item.durationMs;
-            append(entry);
-            if (result.size() >= kVideoLimit) break;
-        }
-    }
-
-    std::vector<std::pair<int, CommandPaletteEntry>> matches;
-    const size_t availableSlots = kOptionLimit - result.size();
-    if (availableSlots == 0) return result;
-    matches.reserve((std::min)(availableSlots, kNav.size() + size_t{5}));
-    const auto alreadyIncluded = [&](const CommandPaletteEntry& entry) {
-        return std::any_of(result.begin(), result.end(), [&](const auto& existing) {
-                   return samePaletteEntry(existing, entry);
-               }) ||
-               std::any_of(matches.begin(), matches.end(), [&](const auto& existing) {
-                   return samePaletteEntry(existing.second, entry);
-               });
-    };
-    const auto addMatch = [&](int score, CommandPaletteEntry entry) {
-        if (alreadyIncluded(entry)) return;
-        const auto position = std::find_if(matches.begin(), matches.end(), [score](const auto& existing) {
-            return existing.first < score;
-        });
-        if (position == matches.end() && matches.size() >= availableSlots) return;
-        matches.insert(position, {score, std::move(entry)});
-        if (matches.size() > availableSlots) matches.pop_back();
-    };
-    for (const auto& item : kNav) {
-        CommandPaletteEntry entry;
-        entry.kind = CommandPaletteEntryKind::Route;
-        entry.route = item.route;
-        entry.title = L"Open " + std::wstring(item.label);
-        entry.detail = item.route == Route::Search ? L"Search YouTube videos" : L"Go to " + std::wstring(item.label);
-        if (query.empty()) addMatch(0, std::move(entry));
-        else {
-            const int score = fuzzyMatchScore(query, entry.title + L" " + entry.detail);
-            if (score >= 0) addMatch(score, std::move(entry));
-        }
-    }
-    {
-        CommandPaletteEntry entry;
-        entry.kind = CommandPaletteEntryKind::Route;
-        entry.route = Route::Profile;
-        entry.title = L"Open My Profile";
-        entry.detail = L"View your Spotify profile";
-        if (query.empty()) addMatch(0, std::move(entry));
-        else {
-            const int score = fuzzyMatchScore(query, entry.title + L" " + entry.detail);
-            if (score >= 0) addMatch(score, std::move(entry));
-        }
-    }
-    for (const auto [route, title, detail] : {
-             std::tuple{Route::SmartLists, L"Open Smart Lists", L"Build dynamic playlists and rule groups"},
-             std::tuple{Route::StationMix, L"Open StationMix", L"Create a ListenBrainz radio station"}}) {
-        CommandPaletteEntry entry;
-        entry.kind = CommandPaletteEntryKind::Route;
-        entry.route = route;
-        entry.title = title;
-        entry.detail = detail;
-        if (query.empty()) addMatch(0, std::move(entry));
-        else {
-            const int score = fuzzyMatchScore(query, entry.title + L" " + entry.detail);
-            if (score >= 0) addMatch(score, std::move(entry));
-        }
-    }
-    {
-        CommandPaletteEntry entry;
-        entry.kind = CommandPaletteEntryKind::Route;
-        entry.route = Route::LikedSongs;
-        entry.title = L"Open Liked Songs";
-        entry.detail = L"Saved local tracks";
-        if (query.empty()) addMatch(0, std::move(entry));
-        else {
-            const int score = fuzzyMatchScore(query, entry.title + L" " + entry.detail);
-            if (score >= 0) addMatch(score, std::move(entry));
-        }
-    }
-    {
-        CommandPaletteEntry entry;
-        entry.kind = CommandPaletteEntryKind::Route;
-        entry.route = Route::Playlists;
-        entry.title = L"Open Playlists";
-        entry.detail = L"Edit local playlists";
-        if (query.empty()) addMatch(0, std::move(entry));
-        else {
-            const int score = fuzzyMatchScore(query, entry.title + L" " + entry.detail);
-            if (score >= 0) addMatch(score, std::move(entry));
-        }
-    }
-    for (const auto& item : state.libraryHistory) {
-        CommandPaletteEntry entry;
-        entry.kind = CommandPaletteEntryKind::LibraryTrack;
-        entry.route = Route::Library;
-        entry.title = item.track;
-        entry.detail = item.artist;
-        if (!item.album.empty()) entry.detail += (entry.detail.empty() ? L"" : L"  ·  ") + item.album;
-        if (query.empty()) {
-            if (matches.size() < availableSlots && matches.size() < kNav.size() + 5) addMatch(0, std::move(entry));
-        } else {
-            const int score = fuzzyMatchScore(query, entry.title + L" " + entry.detail);
-            if (score >= 0) addMatch(score, std::move(entry));
-        }
-    }
-    for (const auto& item : state.likedTracks) {
-        CommandPaletteEntry entry;
-        entry.kind = CommandPaletteEntryKind::LibraryTrack;
-        entry.route = Route::LikedSongs;
-        entry.title = item.title;
-        entry.detail = item.artist;
-        if (!item.album.empty()) entry.detail += (entry.detail.empty() ? L"" : L"  ·  ") + item.album;
-        if (query.empty()) {
-            if (matches.size() < availableSlots && matches.size() < kNav.size() + 5) addMatch(0, std::move(entry));
-        } else {
-            const int score = fuzzyMatchScore(query, entry.title + L" " + entry.detail);
-            if (score >= 0) addMatch(score, std::move(entry));
-        }
-    }
-    for (const auto& [score, entry] : matches) {
-        (void)score;
-        append(entry);
-    }
-    return result;
-}
-
-void choosePaletteEntry(ShellState& state, const CommandPaletteEntry& entry) {
-    rememberPaletteEntry(state, entry);
-    if (entry.kind == CommandPaletteEntryKind::Video) {
-        state.requestQueueVideoId = entry.videoId;
-        state.requestQueueVideoTitle = entry.title;
-        state.requestQueueVideoArtist = entry.artist;
-        state.requestQueueVideoDurationMs = entry.durationMs;
-    } else if (entry.kind == CommandPaletteEntryKind::LibraryTrack) {
-        state.route = entry.route;
-        state.libraryHighlightTrack = entry.title;
-        state.searchFocused = false;
-    } else {
-        state.route = entry.route;
-        if (entry.route == Route::StationMix) state.stationMixBackRoute = Route::Radio;
-        state.searchFocused = entry.route == Route::Search;
-        if (entry.route == Route::Profile && state.profileName.empty() && !state.profileLoading)
-            state.requestLoadProfile = true;
-        if (entry.route == Route::Search) {
-            state.query = state.commandPaletteQuery;
-            state.scrolls[static_cast<std::size_t>(ScrollSurface::Search)] = {};
-        }
-    }
-    state.youtubeUrlFocused = false;
-    state.autoEqSearchFocused = false;
-    clearProxyInputFocus(state, true);
-    state.commandPaletteOpen = false;
-    state.commandPaletteQuery.clear();
-    state.commandPaletteSelection = 0;
-    state.commandPaletteFocus = CommandPaletteFocus::Query;
-    state.keyboardFocusActive = false;
-    state.keyboardFocusIndex = -1;
-}
-
-Rect commandPalettePanelRect(int windowWidth, int windowHeight) {
-    const float width = (std::min)(720.0f, static_cast<float>(windowWidth) - 48.0f);
-    const float height = (std::min)(548.0f, static_cast<float>(windowHeight) - 64.0f);
-    const float left = (static_cast<float>(windowWidth) - width) * 0.5f;
-    const float top = (static_cast<float>(windowHeight) - height) * 0.32f;
-    return {left, top, left + width, top + height};
-}
-
-Rect commandPaletteQueryRect(const Rect& panel) {
-    return {panel.left + 24.0f, panel.top + 60.0f, panel.right - 24.0f, panel.top + 112.0f};
-}
-
-Rect commandPaletteRowRect(const Rect& panel, int index) {
-    const float top = panel.top + 140.0f + static_cast<float>(index) * 46.0f;
-    return {panel.left + 16.0f, top, panel.right - 16.0f, top + 42.0f};
 }
 
 Rect addDownloadButtonRect(const Rect& content) {
@@ -4229,20 +4147,14 @@ Rect queueDrawerRowRemoveRect(const Rect& row) {
 void paintLikeButton(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, bool inPlayerBar) {
     const float cx = (bounds.left + bounds.right) * 0.5f;
     const float cy = (bounds.top + bounds.bottom) * 0.5f;
-    if (s.heartPopTick > 0 && s.heartPopInPlayerBar == inPlayerBar) {
-        const float elapsed = static_cast<float>(6 - s.heartPopTick) / 5.0f;
-        for (int ring = 0; ring < 3; ++ring) {
-            const float start = static_cast<float>(ring) * 0.18f;
-            if (elapsed < start) continue;
-            const float phase = std::clamp((elapsed - start) / (1.0f - start), 0.0f, 1.0f);
-            const float radius = 7.0f + phase * 14.0f;
-            const float opacity = 0.32f * (1.0f - phase);
-            r.strokeCircle(cx, cy, radius, s.theme.accent.withAlpha(opacity), 1.4f);
-        }
-    }
     const bool saved = s.playbackIsRadio ? s.radioCurrentFavorite : s.currentTrackLiked;
-    paintIcon(r, saved ? ShellIcon::HeartFilled : ShellIcon::Heart, bounds,
-              saved ? s.theme.accent : s.theme.fgSecondary, 1.5f, inPlayerBar ? 15.0f : 18.0f);
+    const ot::ui::HeartPop& pop = inPlayerBar ? g_heartPlayerBar : g_heartNowPlaying;
+    const float iconSize = inPlayerBar ? 15.0f : 18.0f;
+    const float half = iconSize * 0.5f;
+    const Rect iconBox{cx - half, cy - half, cx + half, cy + half};
+    if (pop.running()) ot::ui::frame::requestNext();
+    pop.draw(r, iconBox, saved, L"icons/16/heart.svg", L"icons/16/heart-filled.svg", s.theme.fgSecondary,
+             s.theme.accent);
 }
 
 enum class FocusTargetKind {
@@ -4806,15 +4718,29 @@ void setScrollTarget(ShellState& state, ScrollSurface surface, float target) {
     if (surface == ScrollSurface::Count) return;
     const ScrollMetrics metrics = scrollMetrics(state, surface);
     auto& scroll = state.scrolls[scrollIndex(surface)];
-    scroll.targetOffset = std::clamp(target, 0.0f, metrics.maxOffset);
+    const float clamped = std::clamp(target, 0.0f, metrics.maxOffset);
+    const double nowMs = g_shellWindow ? ot::ui::frame::realNow() : static_cast<double>(state.animationTimeMs);
+    scroll.physics.setBounds(0.0f, metrics.maxOffset, nowMs);
+    if (state.reduceMotion || !ot::ui::motion::micro()) {
+        scroll.physics.snap(clamped);
+    } else {
+        scroll.physics.glideTo(clamped, ScrollFeel::Glide, nowMs);
+    }
+    scroll.offset = scroll.physics.position();
+    scroll.targetOffset = clamped;
+    scroll.velocity = scroll.physics.velocity();
 }
 
 void setScrollOffset(ShellState& state, ScrollSurface surface, float offset) {
     if (surface == ScrollSurface::Count) return;
     const ScrollMetrics metrics = scrollMetrics(state, surface);
     auto& scroll = state.scrolls[scrollIndex(surface)];
-    scroll.offset = std::clamp(offset, 0.0f, metrics.maxOffset);
-    scroll.targetOffset = scroll.offset;
+    const float clamped = std::clamp(offset, 0.0f, metrics.maxOffset);
+    const double nowMs = g_shellWindow ? ot::ui::frame::realNow() : static_cast<double>(state.animationTimeMs);
+    scroll.physics.setBounds(0.0f, metrics.maxOffset, nowMs);
+    scroll.physics.snap(clamped);
+    scroll.offset = clamped;
+    scroll.targetOffset = clamped;
     scroll.velocity = 0.0f;
 }
 
@@ -5704,13 +5630,10 @@ void paintNowPlaying(ot::gfx::Renderer& r, const ShellState& s, const Rect& cont
     }
 
     const Rect backdrop{content.left, content.top + 78.0f, content.right, content.top + 250.0f};
-    r.fillVerticalGradient(backdrop, mixColor(s.theme.bgRaised, s.theme.bgSunken, 0.55f), s.theme.bgSunken, 14.0f);
-    const Color accent = s.coverAccentAvailable ? s.coverAccent : s.theme.accent;
-    r.pushClip(backdrop);
-    for (const CoverBackdropPoint& point : coverBackdropPoints(backdrop, s.reduceMotion ? 0 : s.coverBackdropTimeMs))
-        r.fillCircle(point.x, point.y, point.radius, accent.withAlpha(point.opacity));
-    r.drawEmbeddedTiledImage(L"textures/noise-tile.png", backdrop, 0.035f);
-    r.popClip();
+    r.pushRoundedClip(backdrop, 14.0f);
+    const bool drift = (s.playbackPlaying || s.playbackConnecting) && !s.reduceMotion;
+    g_nowPlayingBackdrop.paint(r, g_shellWindow, backdrop, s.nowPlayingCoverSource, drift, s.grainEnabled, s.theme);
+    r.popRoundedClip();
     r.fillRect({backdrop.left + 12.0f, backdrop.top, backdrop.right - 12.0f, backdrop.top + 1.0f},
                s.theme.surfaceTopHighlight);
 
@@ -6080,20 +6003,17 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
             const float sectionTop = searchMoodShelfTitleTop(content, 0);
             r.drawText(L"Finding music for this mood…", {content.left, sectionTop, content.right, sectionTop + 26.0f},
                        18.0f, s.theme.fgPrimary, TextAlign::Left, true);
-            const float phase = s.reduceMotion ? 0.5f : searchShimmerPhase(s.animationTimeMs);
             for (std::size_t i = 0; i < 4; ++i) {
                 const Rect card = searchMoodShelfCardRect(content, 0, i, scrollOffset);
                 paintSurfaceCard(r, s, card, 10.0f);
                 const Rect art = homeCardCoverRect(card);
-                r.fillRect(art, s.theme.skeletonBase, 8.0f);
-                const float sweep = art.left - 38.0f + phase * (art.width() + 76.0f);
-                const Rect shimmer{(std::max)(art.left + 1.0f, sweep - 20.0f), art.top + 1.0f,
-                                   (std::min)(art.right - 1.0f, sweep + 20.0f), art.bottom - 1.0f};
-                if (shimmer.left < shimmer.right) r.fillRect(shimmer, s.theme.skeletonShine, 5.0f);
-                r.fillRect({card.left + 10.0f, card.top + 176.0f, card.left + 132.0f, card.top + 186.0f},
-                           s.theme.skeletonBase, 4.0f);
-                r.fillRect({card.left + 10.0f, card.top + 196.0f, card.left + 112.0f, card.top + 204.0f},
-                           s.theme.skeletonBase, 4.0f);
+                ot::ui::paintSkeleton(r, g_shellWindow, art, 8.0f, s.theme);
+                ot::ui::paintSkeleton(r, g_shellWindow,
+                                      {card.left + 10.0f, card.top + 176.0f, card.left + 132.0f, card.top + 186.0f},
+                                      4.0f, s.theme);
+                ot::ui::paintSkeleton(r, g_shellWindow,
+                                      {card.left + 10.0f, card.top + 196.0f, card.left + 112.0f, card.top + 204.0f},
+                                      4.0f, s.theme);
             }
         } else if (!s.searchMoodError.empty()) {
             const float errorTop = content.top + searchRowsTop(content) + 88.0f;
@@ -6172,16 +6092,10 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
             paintControlSurface(r, s, shiftedRetry, 16.0f, false, false, false);
             paintButtonLabel(r, L"Try again", shiftedRetry, 11.5f, s.theme.fgPrimary, true);
         } else if ((!s.searchMoodsLoaded || s.searchMoodsLoading) && s.searchMoods.empty()) {
-            const float phase = s.reduceMotion ? 0.5f : searchShimmerPhase(s.animationTimeMs);
             for (std::size_t i = 0; i < 8; ++i) {
                 const Rect tile = searchMoodTileRect(content, s, i, scrollOffset);
                 paintSurfaceCard(r, s, tile, 8.0f);
-                r.fillRect({tile.left + 2.0f, tile.top + 6.0f, tile.left + 6.0f, tile.bottom - 6.0f},
-                           s.theme.skeletonBase, 2.0f);
-                const float sweep = tile.left - 44.0f + phase * (tile.width() + 88.0f);
-                const Rect shimmer{(std::max)(tile.left + 8.0f, sweep - 18.0f), tile.top + 2.0f,
-                                   (std::min)(tile.right - 2.0f, sweep + 18.0f), tile.bottom - 2.0f};
-                if (shimmer.left < shimmer.right) r.fillRect(shimmer, s.theme.skeletonShine, 5.0f);
+                ot::ui::paintSkeleton(r, g_shellWindow, tile, 8.0f, s.theme);
             }
         } else if (s.searchMoods.empty()) {
             r.drawText(L"No moods or genres are available right now.",
@@ -6212,20 +6126,14 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
     }
 
     if (s.searchInProgress) {
-        const float phase = s.reduceMotion ? 0.5f : searchShimmerPhase(s.animationTimeMs);
         for (int i = 0; i < 3; ++i) {
             const Rect row = searchResultRowRect(content, i);
             paintSurfaceCard(r, s, row, 10.0f);
             const Rect title{row.left + 16.0f, row.top + 11.0f, row.right - 156.0f - i * 22.0f, row.top + 22.0f};
             const Rect byline{row.left + 16.0f, row.top + 34.0f, row.left + 220.0f + i * 28.0f, row.top + 42.0f};
-            r.fillRect(title, s.theme.skeletonBase, 4.0f);
-            r.fillRect(byline, s.theme.skeletonBase, 4.0f);
-            r.fillRect(searchResultQueueRect(row), s.theme.skeletonBase, 7.0f);
-
-            const float sweepX = row.left - 56.0f + phase * (row.width() + 112.0f);
-            const Rect shimmer{(std::max)(row.left + 1.0f, sweepX - 26.0f), row.top + 1.0f,
-                               (std::min)(row.right - 1.0f, sweepX + 26.0f), row.bottom - 1.0f};
-            if (shimmer.left < shimmer.right) r.fillRect(shimmer, s.theme.skeletonShine, 9.0f);
+            ot::ui::paintSkeleton(r, g_shellWindow, title, 4.0f, s.theme);
+            ot::ui::paintSkeleton(r, g_shellWindow, byline, 4.0f, s.theme);
+            ot::ui::paintSkeleton(r, g_shellWindow, searchResultQueueRect(row), 7.0f, s.theme);
         }
         return;
     }
@@ -6323,56 +6231,6 @@ void paintSearch(ot::gfx::Renderer& r, const ShellState& s, const Rect& content)
     }
     r.popClip();
     paintScrollBar(r, s, ScrollSurface::Search);
-}
-
-void paintCommandPalette(ot::gfx::Renderer& r, const ShellState& s) {
-    const float width = static_cast<float>(r.width()) / r.dpiScale();
-    const float height = static_cast<float>(r.height()) / r.dpiScale();
-    r.fillRect({0, 0, width, height}, s.theme.scrim);
-
-    const Rect panel = commandPalettePanelRect(static_cast<int>(width), static_cast<int>(height));
-    paintElevatedPanel(r, s, panel, 16.0f);
-    r.drawText(L"COMMAND PALETTE", {panel.left + 24.0f, panel.top + 20.0f, panel.right - 24.0f, panel.top + 42.0f},
-               11.0f, s.theme.accent, TextAlign::Left, true, false, ot::gfx::TextFont::Monospace);
-
-    const Rect query = commandPaletteQueryRect(panel);
-    paintInputSurface(r, s, query, s.commandPaletteFocus == CommandPaletteFocus::Query, 9.0f);
-    const std::wstring_view queryText = s.commandPaletteQuery.empty()
-                                            ? std::wstring_view(L"Search pages, your library, or YouTube")
-                                            : std::wstring_view(s.commandPaletteQuery);
-    r.drawText(queryText, {query.left + 16.0f, query.top + 14.0f, query.right - 16.0f, query.bottom - 10.0f}, 15.0f,
-               s.commandPaletteQuery.empty() ? s.theme.fgTertiary : s.theme.fgPrimary);
-
-    const auto options = commandPaletteOptions(s);
-    if (options.empty()) {
-        r.drawText(L"No matching pages or library tracks. Keep typing to search YouTube.",
-                   {panel.left + 24.0f, panel.top + 156.0f, panel.right - 24.0f, panel.top + 188.0f}, 12.5f,
-                   s.theme.fgTertiary);
-    }
-    for (size_t i = 0; i < options.size(); ++i) {
-        const Rect row = commandPaletteRowRect(panel, static_cast<int>(i));
-        const bool selected = static_cast<int>(i) == s.commandPaletteSelection;
-        r.fillRect(row, selected ? s.theme.accent.withAlpha(0.13f) : s.theme.bgRaised, 8.0f);
-        if (selected) {
-            const Color ring = s.commandPaletteFocus == CommandPaletteFocus::Results
-                                   ? s.theme.accent
-                                   : s.theme.accent.withAlpha(0.28f);
-            r.strokeRect(row, ring, s.commandPaletteFocus == CommandPaletteFocus::Results ? 1.75f : 1.0f, 8.0f);
-        }
-        const wchar_t* kind = options[i].kind == CommandPaletteEntryKind::Video ? L"VIDEO"
-                              : options[i].kind == CommandPaletteEntryKind::LibraryTrack ? L"TRACK"
-                                                                                       : L"PAGE";
-        r.drawText(kind, {row.left + 12.0f, row.top + 12.0f, row.left + 64.0f, row.bottom - 8.0f}, 9.5f,
-                   selected ? s.theme.accent : s.theme.fgTertiary, TextAlign::Left, true,
-                   false, ot::gfx::TextFont::Monospace);
-        r.drawText(options[i].title, {row.left + 70.0f, row.top + 5.0f, row.right - 12.0f, row.top + 23.0f},
-                   12.5f, s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(options[i].detail, {row.left + 70.0f, row.top + 22.0f, row.right - 12.0f, row.bottom - 5.0f},
-                   10.5f, s.theme.fgTertiary);
-    }
-    r.drawText(L"↑ ↓  Navigate     Enter  Open     Shift+Enter  Queue video     Esc  Close",
-               {panel.left + 24.0f, panel.bottom - 30.0f, panel.right - 24.0f, panel.bottom - 10.0f}, 10.0f,
-               s.theme.fgTertiary);
 }
 
 void paintLibrary(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -7147,101 +7005,162 @@ void paintAlbumPage(ot::gfx::Renderer& r, const ShellState& s, const Rect& conte
         paintButtonLabel(r, L"Open in Spotify", openSpotify, 10.5f, s.theme.fgSecondary, true);
     }
 
-    const Rect hero{content.left, content.top + 68.0f, content.right, content.top + 284.0f};
-    r.fillVerticalGradient(hero, s.theme.headerWash, s.theme.bgRaised, 14.0f);
-    if (!s.albumCover.empty()) r.drawCachedCover(s.albumCover, hero, 0.16f, 14.0f);
-    r.fillRect(hero, s.theme.bgRaised.withAlpha(0.76f), 14.0f);
-    r.fillRect({hero.left + 12.0f, hero.top, hero.right - 12.0f, hero.top + 1.0f}, s.theme.surfaceTopHighlight);
-    const Rect cover = albumCoverRect(content);
-    const float coverOpacity = coverFlightTargetOpacity(s, Route::Album);
-    r.fillElevationShadow(cover, 10.0f, s.theme.surfaceShadow, 8.0f, 3.0f);
-    paintCoverArt(r, s, cover, s.albumCover, 10.0f, L"\u266B", coverOpacity);
-    r.drawText(s.albumIsPlaylist ? L"SPOTIFY PLAYLIST" : L"ALBUM",
-               {hero.left + 218.0f, hero.top + 22.0f, hero.right - 22.0f, hero.top + 42.0f},
-               10.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
-    r.drawText(s.albumName.empty() ? (s.albumIsPlaylist ? L"Spotify Playlist" : L"Album") : s.albumName,
-               {hero.left + 216.0f, hero.top + 47.0f, hero.right - 24.0f, hero.top + 99.0f},
-               31.0f, s.theme.fgPrimary, TextAlign::Left, true, true);
-    r.drawText(s.albumArtist,
-               {hero.left + 218.0f, hero.top + 107.0f, hero.right - 24.0f, hero.top + 131.0f},
-               14.0f, s.theme.fgSecondary, TextAlign::Left, true, true);
-    std::wstring facts;
-    if (!s.albumDate.empty()) facts = s.albumDate;
-    if (!s.albumLabel.empty()) {
-        if (!facts.empty()) facts += L"  ·  ";
-        facts += s.albumLabel;
+    const float scrollOffset = s.scrolls[scrollIndex(ScrollSurface::Album)].offset;
+    const float baseY = content.top + 68.0f;
+    const Rect hero{content.left, baseY, content.right, baseY + 216.0f};
+    const Rect coverAtRest = albumCoverRect(content);
+    ot::app::collapse::Spec collapseSpec;
+    collapseSpec.width = content.width();
+    collapseSpec.left = coverAtRest.left;
+    collapseSpec.cover = {coverAtRest.left, coverAtRest.top - baseY, coverAtRest.right, coverAtRest.bottom - baseY};
+    collapseSpec.title = {hero.left + 216.0f, 47.0f, hero.right - 24.0f, 99.0f};
+    collapseSpec.titleScale = 22.0f / 31.0f;
+    collapseSpec.contentTop = 22.0f;
+    collapseSpec.dockY = 242.0f;
+    collapseSpec.backdropH = 260.0f;
+    const ot::app::collapse::Frame collapseFrame = ot::app::collapse::compute(collapseSpec, scrollOffset);
+
+    std::optional<ot::gfx::Color> coverTintColor;
+    if (!s.albumCover.empty()) coverTintColor = ot::gfx::CoverImageCache::get().accentOf(s.albumCover);
+    g_albumTint.setSource(s.albumCover, coverTintColor);
+    if (g_albumTint.fading()) ot::ui::frame::requestNext();
+    r.pushRoundedClip(hero, 14.0f);
+    g_albumTint.paintTint(r, {hero.left, baseY, hero.right, hero.bottom + 40.0f}, collapseFrame, 1.0f, s.theme);
+    r.popClip();
+
+    const float dissolveOpacity = std::clamp(1.0f - scrollOffset / 178.0f, 0.0f, 1.0f);
+    if (dissolveOpacity > 0.01f && !collapseFrame.docked) {
+        r.pushOpacityLayer(hero, dissolveOpacity);
+        r.fillVerticalGradient(hero, s.theme.headerWash, s.theme.bgRaised, 14.0f);
+        if (!s.albumCover.empty()) r.drawCachedCover(s.albumCover, hero, 0.16f, 14.0f);
+        r.fillRect(hero, s.theme.bgRaised.withAlpha(0.76f), 14.0f);
+        r.fillRect({hero.left + 12.0f, baseY, hero.right - 12.0f, baseY + 1.0f}, s.theme.surfaceTopHighlight);
+        r.drawText(s.albumIsPlaylist ? L"SPOTIFY PLAYLIST" : L"ALBUM",
+                   {hero.left + 218.0f, baseY + 22.0f, hero.right - 22.0f, baseY + 42.0f},
+                   10.0f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        r.drawText(s.albumArtist,
+                   {hero.left + 218.0f, baseY + 107.0f, hero.right - 24.0f, baseY + 131.0f},
+                   14.0f, s.theme.fgSecondary, TextAlign::Left, true, true);
+        std::wstring facts;
+        if (!s.albumDate.empty()) facts = s.albumDate;
+        if (!s.albumLabel.empty()) {
+            if (!facts.empty()) facts += L"  ·  ";
+            facts += s.albumLabel;
+        }
+        if (!s.albumTracks.empty()) {
+            if (!facts.empty()) facts += L"  ·  ";
+            facts += std::to_wstring(s.albumTracks.size()) + L" tracks";
+        }
+        r.drawText(facts, {hero.left + 218.0f, baseY + 137.0f, hero.right - 24.0f, baseY + 159.0f},
+                   11.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
+        r.drawText(s.albumIsPlaylist ? L"Choose a track to add it to your queue."
+                                     : L"Downloaded audio plays locally; cloud tracks are added to the queue.",
+                   {hero.left + 218.0f, baseY + 170.0f, hero.right - 24.0f, baseY + 195.0f},
+                   10.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
+        r.popOpacityLayer();
     }
-    if (!s.albumTracks.empty()) {
-        if (!facts.empty()) facts += L"  ·  ";
-        facts += std::to_wstring(s.albumTracks.size()) + L" tracks";
-    }
-    r.drawText(facts, {hero.left + 218.0f, hero.top + 137.0f, hero.right - 24.0f, hero.top + 159.0f},
-               11.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
-    r.drawText(s.albumIsPlaylist ? L"Choose a track to add it to your queue."
-                                 : L"Downloaded audio plays locally; cloud tracks are added to the queue.",
-               {hero.left + 218.0f, hero.top + 170.0f, hero.right - 24.0f, hero.top + 195.0f},
-               10.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
 
     if (s.albumLoading) {
         if (!s.albumStatus.empty())
             r.drawText(s.albumStatus, {content.left + 2.0f, content.top + 290.0f,
                                        content.right - 12.0f, content.top + 308.0f},
                        10.5f, s.theme.fgTertiary);
-        const float offset = s.scrolls[scrollIndex(ScrollSurface::Album)].offset;
         const int skeletonRows = s.albumIsPlaylist ? 8 : 5;
         for (int i = 0; i < skeletonRows; ++i) {
-            const Rect row = albumTrackRowRect(content, i, offset);
+            const Rect row = albumTrackRowRect(content, i, scrollOffset);
             r.fillRect(row, s.theme.bgRaised, 8.0f);
-            r.fillRect({row.left + 14.0f, row.top + 19.0f, row.left + 36.0f, row.top + 31.0f},
-                       s.theme.skeletonBase, 4.0f);
-            r.fillRect({row.left + 52.0f, row.top + 13.0f, row.left + 300.0f, row.top + 25.0f},
-                       s.theme.skeletonBase, 4.0f);
-            r.fillRect({row.left + 52.0f, row.top + 31.0f, row.left + 220.0f, row.top + 39.0f},
-                       s.theme.skeletonBase, 4.0f);
+            ot::ui::paintSkeleton(r, g_shellWindow,
+                                  {row.left + 14.0f, row.top + 19.0f, row.left + 36.0f, row.top + 31.0f}, 4.0f, s.theme);
+            ot::ui::paintSkeleton(r, g_shellWindow,
+                                  {row.left + 52.0f, row.top + 13.0f, row.left + 300.0f, row.top + 25.0f}, 4.0f, s.theme);
+            ot::ui::paintSkeleton(r, g_shellWindow,
+                                  {row.left + 52.0f, row.top + 31.0f, row.left + 220.0f, row.top + 39.0f}, 4.0f, s.theme);
         }
-        return;
-    }
-    if (!s.albumStatus.empty())
-        r.drawText(s.albumStatus, {content.left + 2.0f, content.top + 290.0f,
-                                   content.right - 12.0f, content.top + 308.0f},
-                   10.5f, s.theme.fgTertiary);
-    if (s.albumTracks.empty()) {
+    } else if (!s.albumTracks.empty()) {
+        if (!s.albumStatus.empty() && !collapseFrame.docked)
+            r.drawText(s.albumStatus, {content.left + 2.0f, content.top + 290.0f,
+                                       content.right - 12.0f, content.top + 308.0f},
+                       10.5f, s.theme.fgTertiary);
+
+        Rect clipVp;
+        const auto [firstRow, endRow] = albumVisibleTrackRange(content, scrollOffset, s.albumTracks.size(), &clipVp);
+        r.pushClip(clipVp);
+        for (int i = firstRow; i < endRow; ++i) {
+            const auto& track = s.albumTracks[static_cast<std::size_t>(i)];
+            const Rect row = albumTrackRowRect(content, i, scrollOffset);
+            const bool isCurrent = s.playbackActive && !s.nowPlayingTitle.empty() && track.title == s.nowPlayingTitle &&
+                                   (track.artist.empty() || track.artist == s.nowPlayingArtist);
+            paintRowSurface(r, s, row, 8.0f, isCurrent, true);
+            if (isCurrent) {
+                ot::ui::paintEqualizer(r, g_shellWindow,
+                                       {row.left + 16.0f, row.top + 16.0f, row.left + 32.0f, row.top + 32.0f},
+                                       s.theme.accent, s.playbackPlaying);
+            } else {
+                const std::wstring number = track.trackNumber > 0 ? std::to_wstring(track.trackNumber)
+                                                                   : std::to_wstring(i + 1);
+                r.drawText(number, {row.left + 8.0f, row.top + 14.0f, row.left + 40.0f, row.bottom - 8.0f},
+                           11.0f, s.theme.fgTertiary, TextAlign::Center);
+            }
+            r.drawText(track.title.empty() ? L"Untitled track" : track.title,
+                       {row.left + 46.0f, row.top + 7.0f, row.right - 160.0f, row.top + 29.0f},
+                       12.5f, isCurrent ? s.theme.accent : s.theme.fgPrimary, TextAlign::Left, true, true);
+            r.drawText(track.artist,
+                       {row.left + 46.0f, row.top + 29.0f, row.right - 160.0f, row.bottom - 5.0f},
+                       10.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
+            r.drawText(track.localPath.empty() ? L"Queue" : L"Play",
+                       {row.right - 126.0f, row.top + 15.0f, row.right - 72.0f, row.bottom - 13.0f},
+                       10.0f, track.localPath.empty() ? s.theme.fgTertiary : s.theme.accent,
+                       TextAlign::Center, true);
+            r.drawText(formatPlaybackTime(track.durationMs),
+                       {row.right - 68.0f, row.top + 14.0f, row.right - 12.0f, row.bottom - 8.0f},
+                       10.0f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+        }
+        r.popClip();
+        paintScrollBar(r, s, ScrollSurface::Album);
+    } else {
+        if (!s.albumStatus.empty())
+            r.drawText(s.albumStatus, {content.left + 2.0f, content.top + 290.0f,
+                                       content.right - 12.0f, content.top + 308.0f},
+                       10.5f, s.theme.fgTertiary);
         const Rect empty{content.left, content.top + 310.0f, content.right, content.top + 390.0f};
         paintSurfaceCard(r, s, empty, 10.0f);
         r.drawText(s.albumStatus.empty() ? L"No playable tracks listed" : s.albumStatus,
                    {empty.left + 20.0f, empty.top + 23.0f, empty.right - 20.0f, empty.top + 51.0f},
                    14.0f, s.theme.fgSecondary, TextAlign::Center, true, true);
-        return;
     }
 
-    const auto range = visibleRows(s, ScrollSurface::Album);
-    const auto& scroll = s.scrolls[scrollIndex(ScrollSurface::Album)];
-    const auto metrics = scrollMetrics(s, ScrollSurface::Album);
-    r.pushClip(metrics.viewport);
-    for (int i = range.first; i < range.first + range.count; ++i) {
-        const auto& track = s.albumTracks[static_cast<std::size_t>(i)];
-        const Rect row = albumTrackRowRect(content, i, scroll.offset);
-        paintRowSurface(r, s, row, 8.0f, false, true);
-        const std::wstring number = track.trackNumber > 0 ? std::to_wstring(track.trackNumber)
-                                                           : std::to_wstring(i + 1);
-        r.drawText(number, {row.left + 8.0f, row.top + 14.0f, row.left + 40.0f, row.bottom - 8.0f},
-                   11.0f, s.theme.fgTertiary, TextAlign::Center);
-        r.drawText(track.title.empty() ? L"Untitled track" : track.title,
-                   {row.left + 46.0f, row.top + 7.0f, row.right - 160.0f, row.top + 29.0f},
-                   12.5f, s.theme.fgPrimary, TextAlign::Left, true, true);
-        r.drawText(track.artist,
-                   {row.left + 46.0f, row.top + 29.0f, row.right - 160.0f, row.bottom - 5.0f},
-                   10.5f, s.theme.fgTertiary, TextAlign::Left, false, true);
-        r.drawText(track.localPath.empty() ? L"Queue" : L"Play",
-                   {row.right - 126.0f, row.top + 15.0f, row.right - 72.0f, row.bottom - 13.0f},
-                   10.0f, track.localPath.empty() ? s.theme.fgTertiary : s.theme.accent,
-                   TextAlign::Center, true);
-        r.drawText(formatPlaybackTime(track.durationMs),
-                   {row.right - 68.0f, row.top + 14.0f, row.right - 12.0f, row.bottom - 8.0f},
-                   10.0f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+    if (collapseFrame.docked) {
+        const Rect bar{hero.left, baseY, hero.right, baseY + collapseFrame.barBottom};
+        r.fillSurface(bar, s.theme.bgBase.withAlpha(s.theme.light ? 0.85f : 0.88f), false, 8.0f);
+        r.pushRoundedClip(bar, 8.0f);
+        g_albumTint.paintTint(r, {hero.left, baseY, hero.right, hero.bottom}, collapseFrame, 1.0f, s.theme);
+        r.popClip();
+        if (collapseFrame.hairline > 0.001f) {
+            r.fillRect({bar.left, bar.bottom - 1.0f, bar.right, bar.bottom},
+                       s.theme.hairlineDefault.mulAlpha(collapseFrame.hairline));
+        }
     }
-    r.popClip();
-    paintScrollBar(r, s, ScrollSurface::Album);
+
+    const Rect collapsingCover{collapseFrame.cover.left, baseY + collapseFrame.cover.top,
+                               collapseFrame.cover.right, baseY + collapseFrame.cover.bottom};
+    const float coverOpacity = coverFlightTargetOpacity(s, Route::Album);
+    const float shadowStrength = (1.0f - collapseFrame.coverProgress) * coverOpacity;
+    if (shadowStrength > 0.01f) {
+        r.fillElevationShadow(collapsingCover, 10.0f, s.theme.surfaceShadow.mulAlpha(shadowStrength), 8.0f, 3.0f);
+    }
+    paintCoverArt(r, s, collapsingCover, s.albumCover, collapseFrame.coverProgress > 0.5f ? 4.0f : 10.0f,
+                  L"\u266B", coverOpacity);
+
+    const std::wstring titleText = s.albumName.empty() ? (s.albumIsPlaylist ? L"Spotify Playlist" : L"Album")
+                                                       : s.albumName;
+    const float scaledFont = std::clamp(31.0f * collapseFrame.titleScale, 16.0f, 31.0f);
+    const float titleLeft = collapseFrame.titleAnchor.x;
+    const float titleRight = std::max(titleLeft + 80.0f, hero.right - 24.0f);
+    const float titleHalfH = collapseFrame.docked ? 16.0f : 26.0f;
+    const Rect titleRect{titleLeft, baseY + collapseFrame.titleAnchor.y - titleHalfH,
+                         titleRight, baseY + collapseFrame.titleAnchor.y + titleHalfH};
+    r.drawText(titleText, titleRect, scaledFont, s.theme.fgPrimary, TextAlign::Left, true,
+               collapseFrame.titleMix < 0.5f);
 }
 
 void paintArtistPage(ot::gfx::Renderer& r, const ShellState& s, const Rect& content) {
@@ -9573,7 +9492,7 @@ void paintToastHost(ot::gfx::Renderer& r, const ShellState& s) {
 }
 
 void paintKeyboardFocusRing(ot::gfx::Renderer& r, const ShellState& s) {
-    if (!s.keyboardFocusActive || s.commandPaletteOpen) return;
+    if (!s.keyboardFocusActive) return;
     const auto targets = keyboardFocusTargets(s);
     if (s.keyboardFocusIndex < 0 || s.keyboardFocusIndex >= static_cast<int>(targets.size())) return;
     const FocusTarget& target = targets[static_cast<std::size_t>(s.keyboardFocusIndex)];
@@ -9695,7 +9614,9 @@ bool scrollAnimationActive(const ShellState& state) {
     if (state.scrollThumbDragging) return false;
     for (std::size_t i = 0; i < static_cast<std::size_t>(ScrollSurface::Count); ++i) {
         const auto& scroll = state.scrolls[i];
-        if (std::abs(scroll.targetOffset - scroll.offset) > 0.25f || std::abs(scroll.velocity) > 0.5f) return true;
+        if (scroll.physics.moving() || std::abs(scroll.targetOffset - scroll.offset) > 0.25f ||
+            std::abs(scroll.velocity) > 0.5f)
+            return true;
     }
     return false;
 }
@@ -9703,8 +9624,6 @@ bool scrollAnimationActive(const ShellState& state) {
 bool advanceScrollAnimations(ShellState& state, float deltaSeconds) {
     const float dt = std::clamp(deltaSeconds, 0.0f, 0.05f);
     if (dt <= 0.0f) return false;
-    constexpr float kSpring = 260.0f;
-    constexpr float kDamping = 28.0f;
     bool changed = false;
     for (std::size_t i = 0; i < static_cast<std::size_t>(ScrollSurface::Count); ++i) {
         const auto surface = static_cast<ScrollSurface>(i);
@@ -9712,57 +9631,61 @@ bool advanceScrollAnimations(ShellState& state, float deltaSeconds) {
         auto& scroll = state.scrolls[i];
         scroll.targetOffset = std::clamp(scroll.targetOffset, 0.0f, metrics.maxOffset);
         const float previous = scroll.offset;
-        scroll.offset = std::clamp(scroll.offset, 0.0f, metrics.maxOffset);
+        const double nextMs = scroll.physics.baseMs() + static_cast<double>(dt) * 1000.0;
+        scroll.physics.setInstant(state.reduceMotion || !ot::ui::motion::micro());
+        scroll.physics.setBounds(0.0f, metrics.maxOffset, scroll.physics.baseMs());
         if (state.scrollThumbDragging && state.scrollDragSurface == surface) {
+            scroll.physics.snap(std::clamp(scroll.offset, 0.0f, metrics.maxOffset));
+            scroll.offset = scroll.physics.position();
             scroll.targetOffset = scroll.offset;
             scroll.velocity = 0.0f;
             changed = changed || std::abs(previous - scroll.offset) > 0.01f;
             continue;
         }
+        if (std::abs(scroll.targetOffset - scroll.physics.target()) > 0.01f) {
+            if (state.reduceMotion) scroll.physics.snap(scroll.targetOffset);
+            else scroll.physics.glideTo(scroll.targetOffset, ScrollFeel::Glide, scroll.physics.baseMs());
+        } else if (std::abs(scroll.offset - scroll.physics.position()) > 0.01f && !scroll.physics.moving()) {
+            scroll.physics.snap(std::clamp(scroll.offset, 0.0f, metrics.maxOffset));
+        }
         if (state.reduceMotion) {
-            scroll.offset = scroll.targetOffset;
-            scroll.velocity = 0.0f;
-            changed = changed || std::abs(previous - scroll.offset) > 0.01f;
-            continue;
-        }
-        const float error = scroll.targetOffset - scroll.offset;
-        if (std::abs(error) < 0.25f && std::abs(scroll.velocity) < 0.5f) {
-            scroll.offset = scroll.targetOffset;
-            scroll.velocity = 0.0f;
+            scroll.physics.snap(scroll.targetOffset);
         } else {
-            const float acceleration = kSpring * error - kDamping * scroll.velocity;
-            scroll.velocity += acceleration * dt;
-            scroll.offset += scroll.velocity * dt;
-            if (scroll.offset < 0.0f || scroll.offset > metrics.maxOffset) {
-                scroll.offset = std::clamp(scroll.offset, 0.0f, metrics.maxOffset);
-                if ((scroll.offset == 0.0f && scroll.velocity < 0.0f) ||
-                    (scroll.offset == metrics.maxOffset && scroll.velocity > 0.0f)) scroll.velocity = 0.0f;
-            }
-            if (std::abs(scroll.targetOffset - scroll.offset) < 0.25f && std::abs(scroll.velocity) < 0.5f) {
-                scroll.offset = scroll.targetOffset;
-                scroll.velocity = 0.0f;
-            }
+            scroll.physics.advance(nextMs);
         }
+        scroll.offset = scroll.physics.position();
+        scroll.targetOffset = scroll.physics.target();
+        scroll.velocity = scroll.physics.velocity();
         changed = changed || std::abs(previous - scroll.offset) > 0.01f;
     }
     return changed;
 }
 
-std::array<CoverBackdropPoint, 48> coverBackdropPoints(const ot::gfx::Rect& bounds, uint64_t timeMs) {
-    std::array<CoverBackdropPoint, 48> points{};
-    constexpr float kTau = 6.28318530718f;
-    constexpr float kPeriodMs = 12'000.0f;
-    const float phase = static_cast<float>(timeMs % 12'000u) / kPeriodMs * kTau;
-    for (std::size_t i = 0; i < points.size(); ++i) {
-        const float angle = kTau * static_cast<float>(i) / static_cast<float>(points.size()) + phase;
-        const float x = 0.5f + 0.46f * std::sin(angle);
-        const float y = 0.5f + 0.42f * std::sin(angle * 2.0f + 0.38f);
-        const float radiusPhase = 0.5f + 0.5f * std::sin(angle * 3.0f + phase);
-        const float opacityPhase = 0.5f + 0.5f * std::cos(angle + phase);
-        points[i] = {bounds.left + x * bounds.width(), bounds.top + y * bounds.height(),
-                     15.0f + 15.0f * radiusPhase, 0.012f + 0.012f * opacityPhase};
+void advanceScrollAnimationsForFrame(ShellState& state) {
+    const double nowMs = ot::ui::frame::now();
+    bool anyMoving = false;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(ScrollSurface::Count); ++i) {
+        const auto surface = static_cast<ScrollSurface>(i);
+        const ScrollMetrics metrics = scrollMetrics(state, surface);
+        auto& scroll = state.scrolls[i];
+        scroll.physics.setInstant(state.reduceMotion || !ot::ui::motion::micro());
+        scroll.physics.setBounds(0.0f, metrics.maxOffset, nowMs);
+        if (state.scrollThumbDragging && state.scrollDragSurface == surface) {
+            scroll.physics.snap(std::clamp(scroll.offset, 0.0f, metrics.maxOffset));
+        } else {
+            scroll.targetOffset = std::clamp(scroll.targetOffset, 0.0f, metrics.maxOffset);
+            if (std::abs(scroll.targetOffset - scroll.physics.target()) > 0.01f) {
+                if (scroll.physics.instant()) scroll.physics.snap(scroll.targetOffset);
+                else scroll.physics.glideTo(scroll.targetOffset, ScrollFeel::Glide, nowMs);
+            }
+            scroll.physics.advance(nowMs);
+        }
+        scroll.offset = scroll.physics.position();
+        scroll.targetOffset = scroll.physics.target();
+        scroll.velocity = scroll.physics.velocity();
+        if (scroll.physics.moving()) anyMoving = true;
     }
-    return points;
+    if (anyMoving) ot::ui::frame::requestNext();
 }
 
 std::vector<std::size_t> libraryHistoryOrder(const ShellState& state) {
@@ -9937,8 +9860,17 @@ std::string_view routeName(Route route) {
     }
 }
 
+void setRetainedToastHost(Window* host) { g_retainedToastHost = host; }
+
 void pushToast(ShellState& state, ToastKind kind, std::wstring message, int64_t nowMs, int64_t durationMs) {
     if (message.empty()) return;
+    if (g_retainedToastHost) {
+        const ToastSeverity hostKind = kind == ToastKind::Error ? ToastSeverity::Error
+                                       : kind == ToastKind::Success ? ToastSeverity::Success
+                                       : ToastSeverity::Info;
+        Toasts::show(g_retainedToastHost, std::move(message), hostKind);
+        return;
+    }
     expireToasts(state, nowMs);
     while (state.toasts.size() >= 3) state.toasts.erase(state.toasts.begin());
     const int64_t safeDuration = std::clamp<int64_t>(durationMs, 100, 60'000);
@@ -9951,20 +9883,55 @@ bool expireToasts(ShellState& state, int64_t nowMs) {
     return state.toasts.size() != previousSize;
 }
 
-float searchShimmerPhase(uint64_t timeMs) {
-    constexpr uint64_t kSweepPeriodMs = 1'500;
-    return static_cast<float>(timeMs % kSweepPeriodMs) / static_cast<float>(kSweepPeriodMs);
+void setShellWindow(ot::gfx::Window* window) { g_shellWindow = window; }
+
+ot::gfx::Window* shellWindow() { return g_shellWindow; }
+
+void releaseShellResources() {
+    g_nowPlayingBackdrop.release();
+    acrylicPanelCache().reset();
 }
 
-bool advanceHeartPop(ShellState& state) {
-    if (state.reduceMotion) {
-        const bool changed = state.heartPopTick > 0;
-        state.heartPopTick = 0;
-        return changed;
+ot::gfx::Rect albumCoverRectForWindow(const ShellState& state) {
+    const float w = static_cast<float>(state.windowWidth);
+    const float h = static_cast<float>(state.windowHeight);
+    const Rect content{kContentLeft, kTitleBarHeight + 8.0f, w - kContentRightInset, h - kPlayerHeight - 16.0f};
+    return albumCoverRect(content);
+}
+
+void triggerHeartPop(bool liked, bool inPlayerBar) {
+    (inPlayerBar ? g_heartPlayerBar : g_heartNowPlaying).start(liked);
+    if (g_shellWindow) g_shellWindow->invalidate();
+}
+
+void beginShellPageTransition(bool hasOutgoing, Route fromRoute, Route toRoute, bool isBack,
+                              bool isForwardHistory, const ShellState& state,
+                              std::optional<ot::gfx::Rect> outgoingSlot) {
+    const float w = static_cast<float>(state.windowWidth);
+    const float h = static_cast<float>(state.windowHeight);
+    const Rect content{kContentLeft, kTitleBarHeight + 8.0f, w - kContentRightInset, h - kPlayerHeight - 16.0f};
+    const ot::ui::PageNav nav = isBack ? ot::ui::PageNav::Back
+                                       : (hasOutgoing ? ot::ui::PageNav::Push : ot::ui::PageNav::Replace);
+    std::optional<ot::app::SharedCover> outCover;
+    if (outgoingSlot && !outgoingSlot->empty()) {
+        std::wstring src = fromRoute == Route::Album ? state.albumCover : state.coverFlightSource;
+        if (!src.empty()) {
+            const float radius = fromRoute == Route::Album ? 10.0f : 8.0f;
+            outCover = ot::app::pagetx::imageCover(kTargetCoverOwnerId, *outgoingSlot, radius, src,
+                                                   ot::core::toUtf8(src), true);
+        }
     }
-    if (state.heartPopTick <= 0) return false;
-    --state.heartPopTick;
-    return true;
+    g_pageTransition.begin(
+        hasOutgoing, nav, isForwardHistory, static_cast<int>(fromRoute), static_cast<int>(toRoute), content,
+        std::move(outCover),
+        [&](const std::string&, const ot::gfx::Rect&, ot::app::SharedCover& out) -> bool {
+            if (!state.coverFlightArmed || state.coverFlightSource.empty()) return false;
+            out = ot::app::pagetx::imageCover(
+                kOriginCoverOwnerId, state.coverFlightOriginRect, state.coverFlightOriginRadius,
+                state.coverFlightSource, ot::core::toUtf8(state.coverFlightSource), true);
+            return true;
+        },
+        state.pageTransitionsEnabled);
 }
 
 void markRouteBackNavigation(ShellState& state) {
@@ -9993,8 +9960,14 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
         state.pointerInside = false;
     }
+    const uint64_t nowInputMs =
+        g_shellWindow ? static_cast<uint64_t>(std::llround(ot::ui::frame::realNow())) : state.animationTimeMs;
     if (pointerStateChanged && !state.reduceMotion)
-        state.pointerHoverAnimationUntilMs = state.animationTimeMs + kHoverAnimationDurationMs;
+        state.pointerHoverAnimationUntilMs = nowInputMs + kHoverAnimationDurationMs;
+    if (input.mouseButton != 0 &&
+        (input.kind == ShellInputKind::PointerDown || input.kind == ShellInputKind::PointerUp ||
+         input.kind == ShellInputKind::PointerMove))
+        return false;   // right / middle buttons are reserved for context menus
     if (input.kind == ShellInputKind::PointerDown) {
         state.pointerPressActive = true;
         state.pointerPressX = input.x;
@@ -10004,8 +9977,8 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         state.pointerPressAnimationUntilMs = 0;
     } else if (input.kind == ShellInputKind::PointerUp && state.pointerPressActive) {
         state.pointerPressActive = false;
-        state.pointerPressReleasedAtMs = state.animationTimeMs;
-        state.pointerPressAnimationUntilMs = state.reduceMotion ? 0 : state.animationTimeMs + 140;
+        state.pointerPressReleasedAtMs = nowInputMs;
+        state.pointerPressAnimationUntilMs = state.reduceMotion ? 0 : nowInputMs + 140;
     }
     if (input.kind == ShellInputKind::Key) {
         if (state.route == Route::LocalFiles && state.localFilesFilterFocused && input.key == ShellKey::Escape) {
@@ -10072,69 +10045,6 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                 if (!state.radioLoading) state.requestRadioSaveCustomStation = true;
                 return true;
             }
-        }
-        if (state.commandPaletteOpen) {
-            if (input.key == ShellKey::Search || input.key == ShellKey::Escape) {
-                state.commandPaletteOpen = false;
-                state.commandPaletteQuery.clear();
-                state.commandPaletteSelection = 0;
-                state.commandPaletteFocus = CommandPaletteFocus::Query;
-                return true;
-            }
-            if (input.key == ShellKey::Tab) {
-                const auto options = commandPaletteOptions(state);
-                if (options.empty()) {
-                    state.commandPaletteFocus = CommandPaletteFocus::Query;
-                    state.commandPaletteSelection = 0;
-                    return true;
-                }
-                const int last = static_cast<int>(options.size()) - 1;
-                if (state.commandPaletteFocus == CommandPaletteFocus::Query) {
-                    state.commandPaletteFocus = CommandPaletteFocus::Results;
-                    state.commandPaletteSelection = input.shiftPressed ? last : 0;
-                } else if (input.shiftPressed) {
-                    if (state.commandPaletteSelection > 0) --state.commandPaletteSelection;
-                    else state.commandPaletteFocus = CommandPaletteFocus::Query;
-                } else if (state.commandPaletteSelection < last) {
-                    ++state.commandPaletteSelection;
-                } else {
-                    state.commandPaletteFocus = CommandPaletteFocus::Query;
-                }
-                return true;
-            }
-            if (input.key == ShellKey::Up || input.key == ShellKey::Down) {
-                const auto options = commandPaletteOptions(state);
-                if (!options.empty()) {
-                    const int count = static_cast<int>(options.size());
-                    state.commandPaletteFocus = CommandPaletteFocus::Results;
-                    if (input.key == ShellKey::Up)
-                        state.commandPaletteSelection = (state.commandPaletteSelection + count - 1) % count;
-                    else
-                        state.commandPaletteSelection = (state.commandPaletteSelection + 1) % count;
-                } else {
-                    state.commandPaletteFocus = CommandPaletteFocus::Query;
-                }
-                return true;
-            }
-            if (input.key == ShellKey::Enter) {
-                const auto options = commandPaletteOptions(state);
-                if (input.shiftPressed) {
-                    const auto video = std::find_if(options.begin(), options.end(), [](const auto& entry) {
-                        return entry.kind == CommandPaletteEntryKind::Video;
-                    });
-                    if (video != options.end()) {
-                        choosePaletteEntry(state, *video);
-                        return true;
-                    }
-                }
-                if (!options.empty()) {
-                    const size_t selected = static_cast<size_t>(std::clamp(
-                        state.commandPaletteSelection, 0, static_cast<int>(options.size()) - 1));
-                    choosePaletteEntry(state, options[selected]);
-                }
-                return true;
-            }
-            return false;
         }
         if (state.route == Route::Library && state.listenBrainzUsernameFocused) {
             if (input.key == ShellKey::Enter) {
@@ -10741,27 +10651,6 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             return true;
         }
         switch (input.key) {
-            case ShellKey::Search:
-                state.commandPaletteOpen = true;
-                state.commandPaletteQuery.clear();
-                state.commandPaletteSelection = 0;
-                state.commandPaletteFocus = CommandPaletteFocus::Query;
-                state.keyboardFocusActive = false;
-                state.keyboardFocusIndex = -1;
-                state.searchFocused = false;
-                state.libraryFilterFocused = false;
-                state.listenBrainzUsernameFocused = false;
-                state.youtubeUrlFocused = false;
-                state.podcastQueryFocused = false;
-                state.jamInviteFocused = false;
-                state.blendInviteFocused = false;
-                clearProxyInputFocus(state, true);
-                state.seekFocused = false;
-                state.seekFocusedInPlayerBar = false;
-                state.searchResults.clear();
-                state.searchError.clear();
-                state.searchInProgress = false;
-                return true;
             case ShellKey::Enter:
                 if (state.route == Route::Library && state.libraryFilterFocused) {
                     state.libraryFilterFocused = false;
@@ -10946,7 +10835,7 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         const std::wstring oldChapter = state.seekHoverChapter;
         state.seekHoverActive = false;
         state.seekHoverChapter.clear();
-        if (!state.commandPaletteOpen && state.playbackActive && state.playbackDurationMs > 0) {
+        if (state.playbackActive && state.playbackDurationMs > 0) {
             const Rect content{kContentLeft, kTitleBarHeight + 8.0f,
                                static_cast<float>(state.windowWidth) - kContentRightInset,
                                static_cast<float>(state.windowHeight) - kPlayerHeight - 16.0f};
@@ -10975,102 +10864,40 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
 
     if (input.kind == ShellInputKind::Character) {
-        if (state.commandPaletteOpen) {
-            if (state.commandPaletteFocus != CommandPaletteFocus::Query) return false;
-            if (input.character == L'\b') {
-                if (!state.commandPaletteQuery.empty()) state.commandPaletteQuery.pop_back();
-                state.commandPaletteSelection = 0;
-                return true;
-            }
-            if (input.character >= L' ' && input.character != 0x7f && state.commandPaletteQuery.size() < 256) {
-                state.commandPaletteQuery.push_back(input.character);
-                state.commandPaletteSelection = 0;
-                return true;
-            }
-            return false;
-        }
+        const wchar_t ch = input.character;
+        const auto config = [](std::size_t maxLength, bool digitsOnly = false, bool masked = false,
+                               bool trimPaste = false) {
+            ot::ui::TextBox::Config c;
+            c.maxLength = maxLength;
+            c.digitsOnly = digitsOnly;
+            c.masked = masked;
+            c.trimPaste = trimPaste;
+            return c;
+        };
         if (state.route == Route::Radio && state.radioCustomDialogOpen &&
             (state.radioCustomNameFocused || state.radioCustomUrlFocused)) {
             std::wstring& text = state.radioCustomNameFocused ? state.radioCustomName : state.radioCustomUrl;
-            const std::size_t limit = state.radioCustomNameFocused ? 160 : 2048;
-            if (input.character == L'\b') {
-                if (!text.empty()) text.pop_back();
-                return true;
-            }
-            if (input.character >= L' ' && input.character != 0x7f && text.size() < limit) {
-                text.push_back(input.character);
-                return true;
-            }
-            return false;
+            return ot::ui::TextBox::applyFieldCharacter(text, ch, config(state.radioCustomNameFocused ? 160 : 2048)).handled;
         }
-        if (state.route == Route::Radio && state.radioSearchFocused) {
-            if (input.character == L'\b') {
-                if (!state.radioSearchQuery.empty()) state.radioSearchQuery.pop_back();
-                return true;
-            }
-            if (input.character >= L' ' && input.character != 0x7f && state.radioSearchQuery.size() < 128) {
-                state.radioSearchQuery.push_back(input.character);
-                return true;
-            }
-            return false;
-        }
-        if (state.route == Route::SyncStudio && state.lyricsTextFocused) {
-            if (input.character == L'\b') {
-                if (!state.lyricsTextEntry.empty()) state.lyricsTextEntry.pop_back();
-                return true;
-            }
-            if (input.character >= L' ' && input.character != 0x7f && state.lyricsTextEntry.size() < 512) {
-                state.lyricsTextEntry.push_back(input.character);
-                return true;
-            }
-            return false;
-        }
+        if (state.route == Route::Radio && state.radioSearchFocused)
+            return ot::ui::TextBox::applyFieldCharacter(state.radioSearchQuery, ch, config(128)).handled;
+        if (state.route == Route::SyncStudio && state.lyricsTextFocused)
+            return ot::ui::TextBox::applyFieldCharacter(state.lyricsTextEntry, ch, config(512)).handled;
         if (state.route == Route::Library && state.libraryFilterFocused) {
-            if (input.character == L'\b') {
-                if (!state.libraryFilter.empty()) state.libraryFilter.pop_back();
-                state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
-                return true;
-            }
-            if (input.character >= L' ' && input.character != 0x7f && state.libraryFilter.size() < 128) {
-                state.libraryFilter.push_back(input.character);
-                state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
-                return true;
-            }
-            return false;
+            const auto edit = ot::ui::TextBox::applyFieldCharacter(state.libraryFilter, ch, config(128));
+            if (edit.handled) state.scrolls[scrollIndex(ScrollSurface::Library)] = {};
+            return edit.handled;
         }
         if (state.route == Route::LocalFiles && state.localFilesFilterFocused) {
-            if (input.character == L'\b') {
-                if (!state.localFilesFilter.empty()) state.localFilesFilter.pop_back();
-                state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
-                return true;
-            }
-            if (input.character >= L' ' && input.character != 0x7f && state.localFilesFilter.size() < 128) {
-                state.localFilesFilter.push_back(input.character);
-                state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
-                return true;
-            }
-            return false;
+            const auto edit = ot::ui::TextBox::applyFieldCharacter(state.localFilesFilter, ch, config(128));
+            if (edit.handled) state.scrolls[scrollIndex(ScrollSurface::LocalFiles)] = {};
+            return edit.handled;
         }
-        if (state.route == Route::Library && state.listenBrainzUsernameFocused) {
-            if (input.character == L'\b') {
-                if (!state.listenBrainzUsername.empty()) state.listenBrainzUsername.pop_back();
-                return true;
-            }
-            if (input.character >= L' ' && input.character != 0x7f && state.listenBrainzUsername.size() < 128) {
-                state.listenBrainzUsername.push_back(input.character);
-                return true;
-            }
-            return false;
-        }
+        if (state.route == Route::Library && state.listenBrainzUsernameFocused)
+            return ot::ui::TextBox::applyFieldCharacter(state.listenBrainzUsername, ch, config(128)).handled;
         if (state.route == Route::SmartLists && (state.smartListNameFocused || state.smartListValueFocused)) {
             std::wstring& text = state.smartListNameFocused ? state.smartListNameInput : state.smartListValueInput;
-            const std::size_t limit = state.smartListNameFocused ? 100 : 80;
-            if (input.character == L'\b') { if (!text.empty()) text.pop_back(); return true; }
-            if (input.character >= L' ' && input.character != 0x7f && text.size() < limit) {
-                text.push_back(input.character);
-                return true;
-            }
-            return false;
+            return ot::ui::TextBox::applyFieldCharacter(text, ch, config(state.smartListNameFocused ? 100 : 80)).handled;
         }
         if (state.route == Route::StationMix &&
             (state.stationMixNameFocused || state.stationMixArtistFocused || state.stationMixTagsFocused ||
@@ -11080,55 +10907,22 @@ bool handleInput(ShellState& state, const ShellInput& input) {
                                    : state.stationMixTagsFocused ? state.stationMixTags
                                    : state.stationMixEraFromFocused ? state.stationMixEraFrom : state.stationMixEraTo;
             const bool eraField = state.stationMixEraFromFocused || state.stationMixEraToFocused;
-            const std::size_t limit = state.stationMixNameFocused ? 80 : eraField ? 4 : 180;
-            if (input.character == L'\b') {
-                if (!text.empty()) text.pop_back();
+            const auto edit = ot::ui::TextBox::applyFieldCharacter(
+                text, ch, config(state.stationMixNameFocused ? 80 : eraField ? 4 : 180, eraField));
+            if (edit.handled) {
                 if (!state.stationMixNameFocused && !eraField) state.stationMixDraftSeedsDirty = true;
                 if (state.stationMixArtistFocused) state.stationMixSearchResults.clear();
-                return true;
             }
-            if (input.character >= L' ' && input.character != 0x7f && text.size() < limit &&
-                (!eraField || (input.character >= L'0' && input.character <= L'9'))) {
-                text.push_back(input.character);
-                if (!state.stationMixNameFocused && !eraField) state.stationMixDraftSeedsDirty = true;
-                if (state.stationMixArtistFocused) state.stationMixSearchResults.clear();
-                return true;
-            }
-            return false;
+            return edit.handled;
         }
         if (state.route == Route::Playlists && (state.playlistNameFocused || state.playlistDescriptionFocused)) {
             std::wstring& entry = state.playlistNameFocused ? state.playlistNameInput : state.playlistDescriptionInput;
-            const std::size_t limit = state.playlistNameFocused ? 120 : 500;
-            if (input.character == L'\b') {
-                if (!entry.empty()) entry.pop_back();
-                return true;
-            }
-            if (input.character >= L' ' && input.character != 0x7f && entry.size() < limit) {
-                entry.push_back(input.character);
-                return true;
-            }
-            return false;
+            return ot::ui::TextBox::applyFieldCharacter(entry, ch, config(state.playlistNameFocused ? 120 : 500)).handled;
         }
-        if (state.route == Route::Playlists && state.playlistImportUrlFocused) {
-            if (input.character == L'\b') {
-                if (!state.playlistImportUrl.empty()) state.playlistImportUrl.pop_back();
-                return true;
-            }
-            if (input.character >= L' ' && input.character != 0x7f && state.playlistImportUrl.size() < 2048) {
-                state.playlistImportUrl.push_back(input.character);
-                return true;
-            }
-            return false;
-        }
+        if (state.route == Route::Playlists && state.playlistImportUrlFocused)
+            return ot::ui::TextBox::applyFieldCharacter(state.playlistImportUrl, ch, config(2048)).handled;
         if (state.route == Route::Equalizer && state.autoEqSearchFocused) {
-            if (input.character == L'\b') {
-                if (!state.autoEqSearchQuery.empty()) state.autoEqSearchQuery.pop_back();
-            } else if (input.character >= L' ' && input.character != 0x7f &&
-                       state.autoEqSearchQuery.size() < 128) {
-                state.autoEqSearchQuery.push_back(input.character);
-            } else {
-                return false;
-            }
+            if (!ot::ui::TextBox::applyFieldCharacter(state.autoEqSearchQuery, ch, config(128)).handled) return false;
             state.autoEqResults.clear();
             state.autoEqSelection = 0;
             state.autoEqSearching = state.autoEqSearchQuery.size() >= 2;
@@ -11138,114 +10932,55 @@ bool handleInput(ShellState& state, const ShellInput& input) {
         }
         if (state.route == Route::Settings && anyProxyInputFocused(state)) {
             if (state.proxyPortFocused) {
-                if (input.character == L'\b') {
-                    if (!state.proxyPort.empty()) state.proxyPort.pop_back();
-                    state.proxyInputsDirty = true;
-                    state.proxyError.clear();
-                    return true;
-                }
-                if (input.character >= L'0' && input.character <= L'9' && state.proxyPort.size() < 5) {
-                    state.proxyPort.push_back(input.character);
-                    state.proxyInputsDirty = true;
-                    state.proxyError.clear();
-                    return true;
-                }
-                return false;
+                const auto edit = ot::ui::TextBox::applyFieldCharacter(state.proxyPort, ch, config(5, true));
+                if (!edit.handled) return false;
+                state.proxyInputsDirty = true;
+                state.proxyError.clear();
+                return true;
             }
             std::wstring* target = state.proxyHostFocused ? &state.proxyHost
                                    : state.proxyUserFocused ? &state.proxyUser
                                                             : &state.proxyPassword;
-            const std::size_t limit = state.proxyUserFocused ? 128u : 256u;
-            if (input.character == L'\b') {
-                if (!target->empty()) target->pop_back();
-                state.proxyInputsDirty = true;
-                state.proxyError.clear();
-                return true;
-            }
-            if (input.character >= L' ' && input.character != 0x7f && target->size() < limit) {
-                target->push_back(input.character);
-                state.proxyInputsDirty = true;
-                state.proxyError.clear();
-                return true;
-            }
-            return false;
+            const bool password = state.proxyPasswordFocused;
+            const auto edit = ot::ui::TextBox::applyFieldCharacter(
+                *target, ch, config(state.proxyUserFocused ? 128u : 256u, false, password));
+            if (!edit.handled) return false;
+            state.proxyInputsDirty = true;
+            state.proxyError.clear();
+            return true;
         }
-        if (state.route == Route::Podcasts && state.podcastQueryFocused) {
-            if (input.character == L'\b') {
-                if (!state.podcastQuery.empty()) state.podcastQuery.pop_back();
-                return true;
-            }
-            if (input.character >= L' ' && input.character != 0x7f && state.podcastQuery.size() < 512) {
-                state.podcastQuery.push_back(input.character);
-                return true;
-            }
-            return false;
-        }
+        if (state.route == Route::Podcasts && state.podcastQueryFocused)
+            return ot::ui::TextBox::applyFieldCharacter(state.podcastQuery, ch, config(512)).handled;
         if (state.route == Route::Social && (state.jamInviteFocused || state.blendInviteFocused)) {
             std::wstring& entry = state.jamInviteFocused ? state.jamInviteInput : state.blendInviteInput;
-            if (input.character == L'\b') {
-                if (!entry.empty()) entry.pop_back();
-                return true;
-            }
-            if (input.character >= L' ' && input.character != 0x7f && entry.size() < 2048) {
-                entry.push_back(input.character);
-                return true;
-            }
-            return false;
+            return ot::ui::TextBox::applyFieldCharacter(entry, ch, config(2048)).handled;
         }
         if (!state.searchFocused && !state.youtubeUrlFocused) {
-            if (input.character == L'[' || input.character == L']') {
-                state.requestLyricsOffsetDeltaMs += (input.character == L'[' ? -250 : 250);
+            if (ch == L'[' || ch == L']') {
+                state.requestLyricsOffsetDeltaMs += (ch == L'[' ? -250 : 250);
                 return true;
             }
             return false;
         }
-        if (input.character == L'\b') {
-            if (state.searchFocused && !state.query.empty()) {
-                state.query.pop_back();
-                state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
-                state.searchMoodPageActive = false;
-                state.searchMoodShelves.clear();
-                state.searchMoodError.clear();
-            }
-            if (state.youtubeUrlFocused && !state.youtubeUrl.empty()) state.youtubeUrl.pop_back();
-            state.downloadInputError.clear();
-            return true;
+        const auto searchEdit = state.searchFocused
+                                    ? ot::ui::TextBox::applyFieldCharacter(state.query, ch, config(256))
+                                    : ot::ui::TextBox::FieldEdit{};
+        const auto urlEdit = state.youtubeUrlFocused
+                                 ? ot::ui::TextBox::applyFieldCharacter(state.youtubeUrl, ch, config(2048))
+                                 : ot::ui::TextBox::FieldEdit{};
+        if (searchEdit.handled && ch == L'\b') {
+            state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+            state.searchMoodPageActive = false;
+            state.searchMoodShelves.clear();
+            state.searchMoodError.clear();
+        } else if (searchEdit.changed) {
+            state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
+            state.searchMoodPageActive = false;
+            state.searchMoodShelves.clear();
+            state.searchMoodError.clear();
         }
-        if (input.character >= L' ' && input.character != 0x7f) {
-            if (state.searchFocused && state.query.size() < 256) {
-                state.query.push_back(input.character);
-                state.scrolls[scrollIndex(ScrollSurface::Search)] = {};
-                state.searchMoodPageActive = false;
-                state.searchMoodShelves.clear();
-                state.searchMoodError.clear();
-            }
-            if (state.youtubeUrlFocused && state.youtubeUrl.size() < 2048) state.youtubeUrl.push_back(input.character);
-            state.downloadInputError.clear();
-            return true;
-        }
-        return false;
-    }
-
-    if (state.commandPaletteOpen) {
-        if (input.kind != ShellInputKind::PointerUp) return true;
-        const Rect panel = commandPalettePanelRect(state.windowWidth, state.windowHeight);
-        if (commandPaletteQueryRect(panel).contains(input.x, input.y)) {
-            state.commandPaletteFocus = CommandPaletteFocus::Query;
-            return true;
-        }
-        const auto options = commandPaletteOptions(state);
-        for (size_t i = 0; i < options.size(); ++i) {
-            if (!commandPaletteRowRect(panel, static_cast<int>(i)).contains(input.x, input.y)) continue;
-            choosePaletteEntry(state, options[i]);
-            return true;
-        }
-        if (panel.contains(input.x, input.y)) return true;
-        state.commandPaletteOpen = false;
-        state.commandPaletteQuery.clear();
-        state.commandPaletteSelection = 0;
-        state.commandPaletteFocus = CommandPaletteFocus::Query;
-        return true;
+        if (urlEdit.handled) state.downloadInputError.clear();
+        return searchEdit.handled || urlEdit.handled;
     }
 
     if (state.castPickerOpen) {
@@ -11443,13 +11178,20 @@ bool handleInput(ShellState& state, const ShellInput& input) {
     }
 
     if (input.kind == ShellInputKind::Wheel) {
+        const double nowMs = g_shellWindow ? ot::ui::frame::realNow() : static_cast<double>(state.animationTimeMs);
         if (state.queueDrawerOpen && queueDrawerPanelRect(state).contains(input.x, input.y) && input.wheelDelta != 0) {
             const ScrollMetrics metrics = scrollMetrics(state, ScrollSurface::Queue);
             if (!metrics.scrollable()) return true;
             const float notches = static_cast<float>(input.wheelDelta) / 120.0f;
             const float stride = (metrics.rowHeight + metrics.rowGap) * 3.0f;
+            const float step = ot::ui::wheel::step(stride, metrics.viewport.height());
             auto& scroll = state.scrolls[scrollIndex(ScrollSurface::Queue)];
-            setScrollTarget(state, ScrollSurface::Queue, scroll.targetOffset - notches * stride);
+            scroll.physics.setInstant(state.reduceMotion || !ot::ui::motion::micro());
+            scroll.physics.setBounds(0.0f, metrics.maxOffset, nowMs);
+            scroll.physics.wheel(notches, step, nowMs);
+            scroll.offset = scroll.physics.position();
+            scroll.targetOffset = scroll.physics.target();
+            scroll.velocity = scroll.physics.velocity();
             return true;
         }
         const Rect volume = playerBarVolumeRect(state);
@@ -11472,8 +11214,14 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             return false;
         const float notches = static_cast<float>(input.wheelDelta) / 120.0f;
         const float stride = metrics.rowHeight > 0.0f ? (metrics.rowHeight + metrics.rowGap) * 3.0f : 144.0f;
+        const float step = ot::ui::wheel::step(stride, metrics.viewport.height());
         auto& scroll = state.scrolls[scrollIndex(surface)];
-        setScrollTarget(state, surface, scroll.targetOffset - notches * stride);
+        scroll.physics.setInstant(state.reduceMotion || !ot::ui::motion::micro());
+        scroll.physics.setBounds(0.0f, metrics.maxOffset, nowMs);
+        scroll.physics.wheel(notches, step, nowMs);
+        scroll.offset = scroll.physics.position();
+        scroll.targetOffset = scroll.physics.target();
+        scroll.velocity = scroll.physics.velocity();
         return true;
     }
 
@@ -12916,20 +12664,23 @@ bool handleInput(ShellState& state, const ShellInput& input) {
             return true;
         }
         const float offset = state.scrolls[scrollIndex(ScrollSurface::Album)].offset;
-        const VisibleRows range = visibleRows(state, ScrollSurface::Album);
-        for (int i = range.first; i < range.first + range.count; ++i) {
-            const Rect row = albumTrackRowRect(content, i, offset);
-            if (!row.contains(input.x, input.y)) continue;
-            const auto& track = state.albumTracks[static_cast<std::size_t>(i)];
-            if (!track.localPath.empty()) {
-                state.requestPlaybackPath = track.localPath;
-                state.requestPlaybackTitle = track.title;
-                state.requestPlaybackArtist = track.artist;
-                state.requestPlaybackDurationMs = track.durationMs;
-            } else {
-                state.requestPlayAlbumTrackIndex = i;
+        Rect clipVp;
+        const auto [firstRow, endRow] = albumVisibleTrackRange(content, offset, state.albumTracks.size(), &clipVp);
+        if (clipVp.contains(input.x, input.y)) {
+            for (int i = firstRow; i < endRow; ++i) {
+                const Rect row = albumTrackRowRect(content, i, offset);
+                if (!row.contains(input.x, input.y)) continue;
+                const auto& track = state.albumTracks[static_cast<std::size_t>(i)];
+                if (!track.localPath.empty()) {
+                    state.requestPlaybackPath = track.localPath;
+                    state.requestPlaybackTitle = track.title;
+                    state.requestPlaybackArtist = track.artist;
+                    state.requestPlaybackDurationMs = track.durationMs;
+                } else {
+                    state.requestPlayAlbumTrackIndex = i;
+                }
+                return true;
             }
-            return true;
         }
         return true;
     }
@@ -15137,12 +14888,14 @@ void paintRouteContent(ot::gfx::Renderer& r, const ShellState& state, const Rect
 }
 
 void paintRouteInteractionFeedback(ot::gfx::Renderer& r, const ShellState& state, const Rect& content) {
-    const bool hoverAnimating = state.pointerHoverAnimationUntilMs != 0 &&
-                                state.animationTimeMs < state.pointerHoverAnimationUntilMs;
+    const double feedbackNowMs = g_shellWindow ? ot::ui::frame::now() : static_cast<double>(state.animationTimeMs);
+    const bool hoverAnimating = g_hoverAnyRunning ||
+                                (state.pointerHoverAnimationUntilMs != 0 &&
+                                 feedbackNowMs < static_cast<double>(state.pointerHoverAnimationUntilMs));
     const bool pressAnimating = state.pointerPressAnimationUntilMs != 0 &&
-                                state.animationTimeMs < state.pointerPressAnimationUntilMs;
+                                feedbackNowMs < static_cast<double>(state.pointerPressAnimationUntilMs);
     if ((!state.pointerInside && !state.pointerPressActive && !hoverAnimating && !pressAnimating) ||
-        state.commandPaletteOpen || state.lyricsFullscreenOpen || state.videoPickerOpen ||
+        state.lyricsFullscreenOpen || state.videoPickerOpen ||
         state.lyricsPickerOpen || state.remoteQrModalOpen || state.castPickerOpen)
         return;
 
@@ -15168,46 +14921,10 @@ void paintRouteInteractionFeedback(ot::gfx::Renderer& r, const ShellState& state
     r.popClip();
 }
 
-void paintSharedCoverFlight(ot::gfx::Renderer& r, const ShellState& state, const Rect& content) {
-    if (!state.coverFlightArmed || state.reduceMotion || state.coverFlightSource.empty() ||
-        state.coverFlightStartedAtMs == 0)
-        return;
-    const bool enteringTarget = state.route == state.coverFlightTargetRoute && !state.coverFlightReverse;
-    const bool returningFromTarget = state.coverFlightReverse &&
-                                     (state.route == state.coverFlightTargetRoute ||
-                                      state.coverFlightTargetRoute == Route::Album);
-    if (!enteringTarget && !returningFromTarget) return;
-
-    const uint64_t elapsed = state.animationTimeMs >= state.coverFlightStartedAtMs
-                                 ? state.animationTimeMs - state.coverFlightStartedAtMs : 0;
-    const float linear = std::clamp(static_cast<float>(elapsed) / 240.0f, 0.0f, 1.0f);
-    if (linear >= 1.0f) return;
-    const float eased = 1.0f - std::pow(1.0f - linear, 3.0f);
-    const Rect targetCover = state.coverFlightTargetRoute == Route::Album
-                                 ? albumCoverRect(content)
-                                 : playlistDetailCoverRect(content);
-    const Rect from = state.coverFlightReverse ? targetCover : state.coverFlightOriginRect;
-    const Rect to = state.coverFlightReverse ? state.coverFlightOriginRect : targetCover;
-    const auto mix = [eased](float a, float b) { return a + (b - a) * eased; };
-    const Rect current{mix(from.left, to.left), mix(from.top, to.top),
-                       mix(from.right, to.right), mix(from.bottom, to.bottom)};
-    const float targetRadius = state.coverFlightTargetRoute == Route::Album ? 10.0f : 8.0f;
-    const float radius = mix(state.coverFlightReverse ? targetRadius : state.coverFlightOriginRadius,
-                             state.coverFlightReverse ? state.coverFlightOriginRadius : targetRadius);
-    const float edgeAlpha = 0.18f * (1.0f - eased);
-
-    r.pushClip(content);
-    r.fillRect({current.left - 3.0f, current.top - 3.0f, current.right + 3.0f, current.bottom + 3.0f},
-               state.theme.bgBase.withAlpha(0.30f * (1.0f - eased)), radius + 3.0f);
-    paintCoverArt(r, state, current, state.coverFlightSource, radius, L"\u266B");
-    if (edgeAlpha > 0.001f) r.strokeRect(current, state.theme.accent.withAlpha(edgeAlpha), 1.0f, radius);
-    r.popClip();
-}
-
 } // namespace
 
 bool hasFocusedTextInput(const ShellState& state) {
-    if (state.commandPaletteOpen || state.searchFocused || state.libraryFilterFocused) return true;
+    if (state.searchFocused || state.libraryFilterFocused) return true;
     switch (state.route) {
         case Route::Radio:
             return state.radioSearchFocused || state.radioCustomNameFocused || state.radioCustomUrlFocused;
@@ -15248,70 +14965,99 @@ void paint(ot::gfx::Renderer& r, const ShellState& state, const ShellState* tran
     g_hoverTracker.rects.clear();
     g_hoverTracker.hasFrame = true;
     g_hoverTracker.recording = true;
+    g_hoverAnyRunning = false;
     r.fillRect({0, 0, w, h}, state.theme.bgBase);
     paintSidebar(r, state);
 
     const Rect content{kContentLeft, kTitleBarHeight + 8, w - kContentRightInset,
                        h - kPlayerHeight - 16};
-    constexpr uint64_t kPageTransitionDurationMs = 220;
-    float transitionProgress = 1.0f;
-    if (!state.reduceMotion && state.routeTransitionStartedAtMs != 0 &&
-        state.animationTimeMs >= state.routeTransitionStartedAtMs) {
-        transitionProgress = std::clamp(
-            static_cast<float>(state.animationTimeMs - state.routeTransitionStartedAtMs) /
-                static_cast<float>(kPageTransitionDurationMs),
-            0.0f, 1.0f);
+    const double nowMs = g_shellWindow ? ot::ui::frame::now() : static_cast<double>(state.animationTimeMs);
+    if (g_pageTransition.flightActive()) {
+        g_pageTransition.update(
+            nowMs, content,
+            [&](ot::app::SharedCover& out) -> bool {
+                if (state.route == Route::Album) {
+                    const Rect targetCover = albumCoverRect(content);
+                    const bool ready = !state.albumCover.empty() &&
+                                       ot::gfx::CoverImageCache::get().request(state.albumCover, 256) != nullptr;
+                    out = ot::app::pagetx::imageCover(kTargetCoverOwnerId, targetCover, 10.0f, state.albumCover,
+                                                      ot::core::toUtf8(state.albumCover), ready);
+                    return true;
+                }
+                if (state.route == Route::Playlists && !state.selectedPlaylistId.empty()) {
+                    const Rect targetCover = playlistDetailCoverRect(content);
+                    const std::wstring src = state.coverFlightSource;
+                    const bool ready = !src.empty() && ot::gfx::CoverImageCache::get().request(src, 128) != nullptr;
+                    out = ot::app::pagetx::imageCover(kTargetCoverOwnerId, targetCover, 8.0f, src,
+                                                      ot::core::toUtf8(src), ready);
+                    return true;
+                }
+                return false;
+            },
+            [&](const std::string&, const ot::gfx::Rect&, ot::app::SharedCover& out) -> bool {
+                if (!state.coverFlightArmed || state.coverFlightSource.empty()) return false;
+                out = ot::app::pagetx::imageCover(
+                    kOriginCoverOwnerId, state.coverFlightOriginRect, state.coverFlightOriginRadius,
+                    state.coverFlightSource, ot::core::toUtf8(state.coverFlightSource), true);
+                return true;
+            });
     }
-    const float easedProgress = 1.0f - std::pow(1.0f - transitionProgress, 3.0f);
-    const bool pageTransitionActive = transitionProgress < 1.0f;
-    const bool hasOutgoingPage = pageTransitionActive && transitionFrom &&
-                                 transitionFrom->route != state.route && !state.reduceMotion;
-    const float direction = static_cast<float>(state.routeTransitionDirection >= 0 ? 1 : -1);
-    if (hasOutgoingPage) {
-        g_hoverTracker.recording = false;
-        const float outgoingProgress = std::clamp(transitionProgress / 0.40f, 0.0f, 1.0f);
-        const float outgoingEase = outgoingProgress * outgoingProgress;
-        const float outgoingOffset = -direction * outgoingEase * 12.0f;
+
+    const bool usePageTransition = g_pageTransition.pagesRunning(nowMs) && !state.reduceMotion &&
+                                   ot::app::pagetx::enabled(state.pageTransitionsEnabled);
+    if (usePageTransition) {
+        const ot::ui::PageLayer outLayer = g_pageTransition.outgoing(nowMs);
+        const ot::ui::PageLayer inLayer = g_pageTransition.incoming(nowMs);
         r.pushClip(content);
-        r.pushTranslation(outgoingOffset, 0.0f);
-        r.pushOpacityLayer(content, 1.0f - outgoingEase);
-        paintRouteContent(r, *transitionFrom, content);
-        r.popOpacityLayer();
-        r.popTransform();
-        r.popClip();
-        g_hoverTracker.recording = true;
-    }
-    if (pageTransitionActive) {
-        const float offset = (1.0f - easedProgress) * 24.0f * direction;
-        r.pushClip(content);
-        r.pushTranslation(offset, 0.0f);
-        if (hasOutgoingPage) {
-            constexpr float kIncomingFadeDelay = 0.28f;
-            const float fadeProgress = std::clamp((transitionProgress - kIncomingFadeDelay) /
-                                                       (1.0f - kIncomingFadeDelay),
-                                                   0.0f, 1.0f);
-            const float incomingOpacity = 1.0f - std::pow(1.0f - fadeProgress, 3.0f);
-            r.pushOpacityLayer(content, incomingOpacity);
+        if (transitionFrom && outLayer.alpha > 0.004f) {
+            g_hoverTracker.recording = false;
+            r.pushTranslation(outLayer.dx, outLayer.dy);
+            r.pushOpacityLayer(content, outLayer.alpha * g_pageTransition.outAlpha());
+            paintRouteContent(r, *transitionFrom, content);
+            r.popOpacityLayer();
+            r.popTransform();
+            g_hoverTracker.recording = true;
+        }
+        if (inLayer.identity()) {
+            r.popClip();
+            paintRouteContent(r, state, content);
+            paintRouteInteractionFeedback(r, state, content);
+            r.pushClip(content);
+        } else if (inLayer.alpha > 0.004f) {
+            r.pushTranslation(inLayer.dx, inLayer.dy);
+            r.pushOpacityLayer(content, inLayer.alpha);
             paintRouteContent(r, state, content);
             paintRouteInteractionFeedback(r, state, content);
             r.popOpacityLayer();
-        } else {
-            paintRouteContent(r, state, content);
-            r.fillRect(content, state.theme.bgBase.withAlpha((1.0f - easedProgress) * 0.34f));
-            paintRouteInteractionFeedback(r, state, content);
+            r.popTransform();
         }
-        r.popTransform();
         r.popClip();
     } else {
         paintRouteContent(r, state, content);
         paintRouteInteractionFeedback(r, state, content);
     }
 
-    paintSharedCoverFlight(r, state, content);
+    if (g_pageTransition.flightActive()) {
+        g_pageTransition.drawFlight(r, {0.0f, kTitleBarHeight, content.right, content.bottom}, state.theme);
+    }
+    if (g_pageTransition.pagesRunning(nowMs) || g_pageTransition.flightAnimating()) {
+        ot::ui::frame::requestNext();
+    } else if (g_pageTransition.flightPhase() == ot::ui::CoverFlight::Phase::Hold && g_shellWindow) {
+        g_shellWindow->invalidateAfter(
+            std::max(1.0, g_pageTransition.flightWakeAt() - ot::ui::frame::realNow() + 1.0));
+    } else {
+        g_pageTransition.finishIfIdle();
+    }
+
     paintPlayerBar(r, state);
     if (state.queueDrawerOpen) paintQueueDrawer(r, state);
     paintTitleBar(r, state);
     paintKeyboardFocusRing(r, state);
+    if (g_shellWindow) {
+        const bool edgeEnabled = state.edgeLightEnabled && !state.reduceMotion && ot::ui::motion::micro();
+        g_edgeLight.paint(r, *g_shellWindow, state.theme, edgeEnabled, state.playbackPlaying,
+                          g_shellWindow->cornerRadius());
+    }
     if (state.lyricsFullscreenOpen) paintLyricsFullscreenOverlay(r, state);
     if (state.videoPickerOpen) {
         const Rect scrim{0.0f, 0.0f, w, h};
@@ -15371,7 +15117,6 @@ void paint(ot::gfx::Renderer& r, const ShellState& state, const ShellState* tran
     if (state.lyricsPickerOpen) paintLyricsPickerModal(r, state, w, h);
     if (state.remoteQrModalOpen) paintRemoteQrModal(r, state, w, h);
     if (state.castPickerOpen) paintCastPickerModal(r, state, w, h);
-    if (state.commandPaletteOpen) paintCommandPalette(r, state);
     paintToastHost(r, state);
     g_hoverTracker.recording = false;
     if (state.grainEnabled) r.drawEmbeddedTiledImage(L"textures/noise-tile.png", {0.0f, 0.0f, w, h}, 0.04f);
