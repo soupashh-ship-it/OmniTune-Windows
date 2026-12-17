@@ -1446,9 +1446,9 @@ void testProfileRouteLoadsAndOpensPlaylist() {
 
     ot::ui::ShellState profile;
     profile.route = ot::ui::Route::Profile;
+    profile.profileName = L"Me";
     profile.profilePlaylists.push_back({"spotify:playlist:test", L"Public playlist", L"Me", L"", 12});
-    EXPECT(handleShellTestInput(profile,
-        {ot::ui::ShellInputKind::PointerUp, 600.0f, 310.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(profile, L"Public playlist"));
     EXPECT(profile.route == ot::ui::Route::Album);
     EXPECT(profile.albumBackRoute == ot::ui::Route::Profile);
     EXPECT_EQ(profile.requestOpenAlbumId, std::string("spotify:playlist:test"));
@@ -3327,78 +3327,300 @@ void testCastPodcastsAndSocialRoutes() {
     EXPECT(window && !window->hasModal());
     EXPECT_EQ(window ? window->focusedWidget() : nullptr, castTrigger);
 
-    // Expand More, then Sidebar click on Podcasts row 6 -> y=411.
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 110.0f, 187.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 110.0f, 411.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.route == ot::ui::Route::Podcasts);
+}
 
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 500.0f, 167.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.podcastQueryFocused);
-    for (wchar_t ch : std::wstring_view(L"science")) {
-        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
-    }
-    EXPECT_EQ(state.podcastQuery, std::wstring(L"science"));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
-    EXPECT(state.requestPodcastSearch);
+void testRetainedPodcastsSocialProfilePages() {
+    using namespace ot::ui;
+    frame::begin(43'000.0);
 
-    ot::ui::ShellState::PodcastShowUiState show;
-    show.feedUrl = "https://feeds.example.com/sci.xml";
+    ShellState podcasts;
+    podcasts.windowWidth = 1280;
+    podcasts.windowHeight = 600;
+    podcasts.route = Route::Podcasts;
+    podcasts.podcastStatus = L"Ready to search";
+    podcasts.podcastMeteredConnection = true;
+    podcasts.podcastSavedTimeMs = 90'000;
+    auto* podcastWindow = shellUiWindow(podcasts);
+    EXPECT(podcastWindow != nullptr);
+    if (!podcastWindow) return;
+    podcastWindow->runLayout();
+
+    auto* query = findPageControl<TextBox>(podcasts, [](const auto& box) {
+        return box.tooltip() == L"podcast.query";
+    });
+    EXPECT(query != nullptr);
+    EXPECT(query && clickRetainedRect(podcasts, query, query->rect()));
+    EXPECT(podcasts.podcastQueryFocused);
+    for (wchar_t ch : std::wstring_view(L"science"))
+        EXPECT(handleShellTestInput(podcasts,
+            {ShellInputKind::Character, 0, 0, ch, ShellKey::Other}));
+    EXPECT_EQ(podcasts.podcastQuery, std::wstring(L"science"));
+    EXPECT(handleShellTestInput(podcasts, {ShellInputKind::Key, 0, 0, 0, ShellKey::Enter}));
+    EXPECT(podcasts.requestPodcastSearch);
+
+    ShellState::PodcastShowUiState show;
+    show.feedUrl = "https://feeds.example.com/science.xml";
     show.name = L"Science Weekly";
-    state.podcastShows.push_back(show);
-    ot::ui::ShellState::PodcastEpisodeUiState ep;
-    ep.id = "ep-1";
-    ep.showId = show.feedUrl;
-    ep.showName = show.name;
-    ep.title = L"Black Holes";
-    ep.durationMs = 1'200'000;
-    ep.chapters = {{L"Intro", 0, 60'000}, {L"Event Horizon", 60'000, 300'000}};
-    state.podcastEpisodes.push_back(ep);
+    show.publisher = L"Example Audio";
+    show.description = L"A weekly science podcast with a long description for retained wrapping.";
+    podcasts.podcastShows.push_back(show);
+    ShellState::PodcastEpisodeUiState episode;
+    episode.id = "episode-1";
+    episode.showId = show.feedUrl;
+    episode.showName = show.name;
+    episode.title = L"Black Holes";
+    episode.dateLabel = L"Today";
+    episode.durationLabel = L"20 min";
+    episode.durationMs = 1'200'000;
+    episode.progressMs = 315'000;
+    episode.chaptersUrl = L"https://feeds.example.com/chapters.json";
+    episode.chapters = {{L"Introduction", 0, 60'000}, {L"Event Horizon", 60'000, 300'000}};
+    podcasts.podcastEpisodes.push_back(episode);
+    auto withoutChapters = episode;
+    withoutChapters.id = "episode-no-chapters";
+    withoutChapters.title = L"Episode without chapter timestamps";
+    withoutChapters.progressMs = 0;
+    withoutChapters.chapters.clear();
+    podcasts.podcastEpisodes.push_back(withoutChapters);
 
-    // Subscribe button on show 0 + Chapters toggle + jump to Chapter 2 (index 1).
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 495.0f, 235.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.requestPodcastToggleSubscribeUrl, show.feedUrl);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1182.0f, 228.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.expandedChaptersEpisodeId, std::string("ep-1"));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 700.0f, 600.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.requestPodcastPlayEpisodeId, std::string("ep-1"));
-    EXPECT_EQ(state.requestPodcastPlayStartMs, int64_t{60'000});
+    query = findPageControl<TextBox>(podcasts, [](const auto& box) {
+        return box.tooltip() == L"podcast.query";
+    });
+    auto* currentWindow = shellUiWindow(podcasts);
+    EXPECT(query && currentWindow && currentWindow->focusedWidget() == query);
+    EXPECT_EQ(query ? query->text() : std::wstring{}, std::wstring(L"science"));
+    auto* progress = findPageControl<Widget>(podcasts, [](const auto& widget) {
+        return widget.tooltip() == L"podcast.episode-progress";
+    });
+    EXPECT(progress && progress->rect().width() > 0.0f && progress->rect().height() == 4.0f);
+    EXPECT(clickPageButton(podcasts, L"Subscribe"));
+    EXPECT_EQ(podcasts.requestPodcastToggleSubscribeUrl, show.feedUrl);
+    EXPECT(clickPageButton(podcasts, L"Open show"));
+    EXPECT_EQ(podcasts.requestPodcastOpenFeedUrl, show.feedUrl);
+    EXPECT_EQ(podcasts.selectedPodcastFeedUrl, show.feedUrl);
+    EXPECT(clickPageButton(podcasts, L"Resume"));
+    EXPECT_EQ(podcasts.requestPodcastPlayEpisodeId, std::string("episode-1"));
+    EXPECT_EQ(podcasts.requestPodcastPlayStartMs, int64_t{315'000});
+    EXPECT(clickPageButton(podcasts, L"Download"));
+    EXPECT_EQ(podcasts.requestPodcastDownloadEpisodeId, std::string("episode-1"));
+    EXPECT(clickPageButton(podcasts, L"Mark done"));
+    EXPECT_EQ(podcasts.requestPodcastTogglePlayedEpisodeId, std::string("episode-1"));
+    EXPECT(clickPageButton(podcasts, L"Chapters"));
+    EXPECT_EQ(podcasts.expandedChaptersEpisodeId, std::string("episode-1"));
+    auto* chapter = findPageControl<Button>(podcasts, [](const auto& button) {
+        return button.label().find(L"Event Horizon") != std::wstring::npos;
+    });
+    EXPECT(chapter && clickRetainedRect(podcasts, chapter, chapter->rect()));
+    EXPECT_EQ(podcasts.requestPodcastPlayEpisodeId, std::string("episode-1"));
+    EXPECT_EQ(podcasts.requestPodcastPlayStartMs, int64_t{60'000});
+    auto* noChapterToggle = findPageControl<Button>(podcasts, [](const auto& button) {
+        return button.label() == L"Chapters";
+    });
+    EXPECT(noChapterToggle && clickRetainedRect(podcasts, noChapterToggle, noChapterToggle->rect()));
+    EXPECT_EQ(podcasts.requestPodcastLoadChaptersEpisodeId, std::string("episode-no-chapters"));
+    EXPECT(findPageControl<Label>(podcasts, [](const auto& label) {
+        return label.text() == L"No chapter timestamps were found for this episode.";
+    }) != nullptr);
+    EXPECT(clickPageButton(podcasts, L"Import OPML"));
+    EXPECT(podcasts.requestPodcastImportOpml);
+    EXPECT(clickPageButton(podcasts, L"Export OPML"));
+    EXPECT(podcasts.requestPodcastExportOpml);
 
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1078.0f, 121.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.requestPodcastImportOpml);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1194.0f, 121.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.requestPodcastExportOpml);
-
-    // Sidebar click on Social row 10 -> y=540.
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 110.0f, 540.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.route == ot::ui::Route::Social);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 347.0f, 181.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.requestJamStartHost);
-
-    state.jamActive = true;
-    state.jamIsHost = true;
-    state.jamMembers = {{"dev1", L"Host", true, true}, {"dev2", L"Guest", true, false}};
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 370.0f, 275.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.requestJamToggleGuestsControl);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 675.0f, 377.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.requestJamKickMemberId, std::string("dev2"));
-
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1083.0f, 183.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.requestBlendCreate);
-    ot::ui::ShellState::BlendRecordUiState brec;
-    brec.id = "blend-1";
-    brec.membersLabel = L"Alice + Bob";
-    brec.matchPercent = 82;
-    brec.sharedCount = 2;
-    for (int i = 0; i < 12; ++i) {
-        brec.rows.push_back({"t" + std::to_string(i), L"Track", L"Artist", L"Album", i < 2, 180'000});
+    podcasts.podcastEpisodes[0].downloaded = true;
+    podcasts.podcastEpisodes[0].completed = true;
+    podcasts.podcastEpisodes[0].progressMs = 0;
+    syncShellWindow(*podcastWindow, podcasts);
+    EXPECT(findPageControl<Button>(podcasts, [](const auto& button) {
+        return button.label() == L"Delete download";
+    }) != nullptr);
+    EXPECT(findPageControl<Button>(podcasts, [](const auto& button) {
+        return button.label() == L"Mark unplayed";
+    }) != nullptr);
+    EXPECT(clickPageButton(podcasts, L"Delete download"));
+    EXPECT_EQ(podcasts.requestPodcastDeleteDownloadEpisodeId, std::string("episode-1"));
+    EXPECT(clickPageButton(podcasts, L"Mark unplayed"));
+    EXPECT_EQ(podcasts.requestPodcastTogglePlayedEpisodeId, std::string("episode-1"));
+    EXPECT(clickPageButton(podcasts, L"Top Charts"));
+    EXPECT_EQ(podcasts.podcastTab, 1);
+    EXPECT(podcasts.requestPodcastCharts);
+    ShellState::PodcastShowUiState discover = show;
+    discover.feedUrl = "https://feeds.example.com/charts.xml";
+    discover.name = L"Chart Leader";
+    podcasts.podcastDiscoverShows.push_back(discover);
+    EXPECT(findPageControl<Button>(podcasts, [](const auto& button) {
+        return button.label() == L"Subscribe";
+    }) != nullptr);
+    EXPECT(clickPageButton(podcasts, L"Downloaded"));
+    EXPECT_EQ(podcasts.podcastTab, 2);
+    for (int i = 0; i < 18; ++i) {
+        auto extra = episode;
+        extra.id = "episode-scroll-" + std::to_string(i);
+        extra.title = L"Scrollable episode " + std::to_wstring(i);
+        extra.chapters.clear();
+        extra.chaptersUrl.clear();
+        podcasts.podcastEpisodes.push_back(std::move(extra));
     }
-    state.blendRecords.push_back(brec);
-    state.selectedBlendId = "blend-1";
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1043.0f, 267.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.requestBlendPlayId, std::string("blend-1"));
-    EXPECT(handleShellTestInput(state,
-                               {ot::ui::ShellInputKind::Wheel, 900.0f, 380.0f, 0, ot::ui::ShellKey::Other, false, -120}));
-    EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Social)].targetOffset > 0.0f);
+    syncShellWindow(*podcastWindow, podcasts);
+    EXPECT(handleShellTestInput(podcasts,
+        {ShellInputKind::Wheel, 900, 460, 0, ShellKey::Other, false, -120}));
+    EXPECT(podcasts.scrolls[static_cast<std::size_t>(ScrollSurface::Podcasts)].targetOffset > 0.0f);
+
+    ShellState social;
+    social.windowWidth = 1280;
+    social.windowHeight = 600;
+    social.route = Route::Social;
+    auto* socialWindow = shellUiWindow(social);
+    EXPECT(socialWindow != nullptr);
+    if (!socialWindow) return;
+    socialWindow->runLayout();
+    auto* desktopJam = findPageControl<Button>(social, [](const auto& button) {
+        return button.label() == L"Start Jam";
+    });
+    auto* desktopBlend = findPageControl<Button>(social, [](const auto& button) {
+        return button.label() == L"New Blend";
+    });
+    EXPECT(desktopJam && desktopBlend &&
+           desktopBlend->toWindow(desktopBlend->rect()).left > desktopJam->toWindow(desktopJam->rect()).left);
+    ShellState compactSocial;
+    compactSocial.windowWidth = 720;
+    compactSocial.windowHeight = 600;
+    compactSocial.route = Route::Social;
+    auto* compactSocialWindow = shellUiWindow(compactSocial);
+    EXPECT(compactSocialWindow != nullptr);
+    if (compactSocialWindow) compactSocialWindow->runLayout();
+    auto* compactJam = findPageControl<Button>(compactSocial, [](const auto& button) {
+        return button.label() == L"Start Jam";
+    });
+    auto* compactBlend = findPageControl<Button>(compactSocial, [](const auto& button) {
+        return button.label() == L"New Blend";
+    });
+    EXPECT(compactJam && compactBlend &&
+           compactBlend->toWindow(compactBlend->rect()).top > compactJam->toWindow(compactJam->rect()).top);
+    EXPECT(clickPageButton(social, L"Start Jam"));
+    EXPECT(social.requestJamStartHost);
+    auto* jamInvite = findPageControl<TextBox>(social, [](const auto& box) {
+        return box.tooltip() == L"social.jam-invite";
+    });
+    EXPECT(jamInvite && clickRetainedRect(social, jamInvite, jamInvite->rect()));
+    for (wchar_t ch : std::wstring_view(L"omnitune://jam/room"))
+        EXPECT(handleShellTestInput(social,
+            {ShellInputKind::Character, 0, 0, ch, ShellKey::Other}));
+    EXPECT_EQ(social.jamInviteInput, std::wstring(L"omnitune://jam/room"));
+    EXPECT(handleShellTestInput(social, {ShellInputKind::Key, 0, 0, 0, ShellKey::Enter}));
+    EXPECT(social.requestJamJoin);
+    EXPECT(clickPageButton(social, L"New Blend"));
+    EXPECT(social.requestBlendCreate);
+    auto* blendInvite = findPageControl<TextBox>(social, [](const auto& box) {
+        return box.tooltip() == L"social.blend-invite";
+    });
+    EXPECT(blendInvite && clickRetainedRect(social, blendInvite, blendInvite->rect()));
+    for (wchar_t ch : std::wstring_view(L"omnitune://blend/friend"))
+        EXPECT(handleShellTestInput(social,
+            {ShellInputKind::Character, 0, 0, ch, ShellKey::Other}));
+    EXPECT_EQ(social.blendInviteInput, std::wstring(L"omnitune://blend/friend"));
+    EXPECT(handleShellTestInput(social, {ShellInputKind::Key, 0, 0, 0, ShellKey::Enter}));
+    EXPECT(social.requestBlendJoin);
+
+    social.jamActive = true;
+    social.jamIsHost = true;
+    social.jamConnected = true;
+    social.jamRoomCode = L"ROOM42";
+    social.jamInviteLink = L"omnitune://jam/ROOM42";
+    social.jamMembers.push_back({"host", L"Host", true, true});
+    for (int i = 0; i < 18; ++i)
+        social.jamMembers.push_back({"guest-" + std::to_string(i), L"Guest " + std::to_wstring(i), true, false});
+    auto* retainedBlendInvite = findPageControl<TextBox>(social, [](const auto& box) {
+        return box.tooltip() == L"social.blend-invite";
+    });
+    auto* currentSocialWindow = shellUiWindow(social);
+    EXPECT(!social.jamInviteFocused && social.blendInviteFocused);
+    EXPECT(retainedBlendInvite && currentSocialWindow && currentSocialWindow->focusedWidget() == retainedBlendInvite);
+    EXPECT(clickPageButton(social, L"Copy invite"));
+    EXPECT(social.requestJamCopyInvite);
+    EXPECT(clickPageButton(social, L"New invite link"));
+    EXPECT(social.requestJamRotateInvite);
+    EXPECT(clickPageButton(social, L"Guests control: On"));
+    EXPECT(social.requestJamToggleGuestsControl);
+    auto* kick = findPageControl<Button>(social, [](const auto& button) {
+        return button.label() == L"Remove member";
+    });
+    EXPECT(kick && clickRetainedRect(social, kick, kick->rect()));
+    EXPECT(!social.requestJamKickMemberId.empty());
+    EXPECT(clickPageButton(social, L"Leave Jam"));
+    EXPECT(social.requestJamLeave);
+
+    ShellState::BlendRecordUiState blend;
+    blend.id = "blend-retained";
+    blend.link = L"omnitune://blend/retained";
+    blend.membersLabel = L"Alice + Bob";
+    blend.matchPercent = 82;
+    blend.sharedCount = 18;
+    for (int i = 0; i < 18; ++i)
+        blend.rows.push_back({"track-" + std::to_string(i), L"Mix track " + std::to_wstring(i),
+                              L"Artist", L"Album", i < 4, 180'000});
+    social.blendRecords.push_back(blend);
+    social.selectedBlendId = blend.id;
+    EXPECT(clickPageButton(social, L"Play Mix"));
+    EXPECT_EQ(social.requestBlendPlayId, blend.id);
+    EXPECT(clickPageButton(social, L"Refresh"));
+    EXPECT_EQ(social.requestBlendRefreshId, blend.id);
+    EXPECT(clickPageButton(social, L"Leave"));
+    EXPECT_EQ(social.requestBlendLeaveId, blend.id);
+    EXPECT(handleShellTestInput(social,
+        {ShellInputKind::Wheel, 900, 460, 0, ShellKey::Other, false, -120}));
+    EXPECT(social.scrolls[static_cast<std::size_t>(ScrollSurface::Social)].targetOffset > 0.0f);
+    social.jamIsHost = false;
+    EXPECT(findPageControl<Button>(social, [](const auto& button) {
+        return button.label() == L"New invite link" || button.label().find(L"Guests control:") == 0 ||
+               button.label() == L"Remove member";
+    }) == nullptr);
+
+    ShellState disconnected;
+    disconnected.route = Route::Profile;
+    disconnected.profileStatus = L"Connect Spotify to view your public profile.";
+    EXPECT(clickPageButton(disconnected, L"Connect Spotify"));
+    EXPECT(disconnected.requestSpotifyLogin);
+
+    ShellState failed;
+    failed.route = Route::Profile;
+    failed.profileId = "spotify:user:failed";
+    failed.profileStatus = L"Profile request failed";
+    EXPECT(clickPageButton(failed, L"Retry profile"));
+    EXPECT(failed.requestLoadProfile && failed.profileLoading);
+    EXPECT(findPageControl<Label>(failed, [](const auto& label) {
+        return label.text() == L"Loading your Spotify profile…";
+    }) != nullptr);
+
+    ShellState profile;
+    profile.windowWidth = 1280;
+    profile.windowHeight = 600;
+    profile.route = Route::Profile;
+    profile.profileId = "spotify:user:retained";
+    profile.profileName = L"Retained Profile";
+    profile.profileUsername = L"retained";
+    profile.profileFollowers = 1250;
+    profile.profileFollowing = 320;
+    profile.profilePublicPlaylists = 7;
+    profile.profileVerified = true;
+    for (int i = 0; i < 8; ++i)
+        profile.profilePlaylists.push_back({"spotify:playlist:" + std::to_string(i),
+            L"Playlist " + std::to_wstring(i), L"Retained Profile", L"", 12 + i});
+    EXPECT(findPageControl<Label>(profile, [](const auto& label) {
+        return label.text().find(L"Retained Profile") != std::wstring::npos;
+    }) != nullptr);
+    EXPECT(findPageControl<Button>(profile, [](const auto& button) {
+        return button.label() == L"Playlist 5";
+    }) != nullptr);
+    EXPECT(findPageControl<Button>(profile, [](const auto& button) {
+        return button.label() == L"Playlist 6";
+    }) == nullptr);
+    EXPECT(handleShellTestInput(profile,
+        {ShellInputKind::Wheel, 900, 460, 0, ShellKey::Other, false, -120}));
+    EXPECT(profile.scrolls[static_cast<std::size_t>(ScrollSurface::Profile)].targetOffset > 0.0f);
+    EXPECT(clickPageButton(profile, L"Playlist 2"));
+    EXPECT(profile.route == Route::Album);
+    EXPECT(profile.albumBackRoute == Route::Profile);
+    EXPECT_EQ(profile.requestOpenAlbumId, std::string("spotify:playlist:2"));
 }
 
 void testTitleBarLayoutAndAccountMenu() {
@@ -4421,6 +4643,7 @@ int main() {
     testPhoneRemoteSettingsAndQrModal();
     testRadioOverlaysAreWindowModals();
     testCastPodcastsAndSocialRoutes();
+    testRetainedPodcastsSocialProfilePages();
     testLibraryLikedSongsNavigation();
     testLocalPlaylistsCollectionAndEditor();
     testPlaylistListScrollSurface();

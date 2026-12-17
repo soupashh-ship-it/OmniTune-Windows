@@ -4522,6 +4522,11 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             metrics.itemCount = active ? static_cast<int>(active->rows.size()) : 0;
             break;
         }
+        case ScrollSurface::Profile:
+            metrics.viewport = shellPageHostRect(state);
+            metrics.contentHeight = 250.0f +
+                static_cast<float>((std::min<std::size_t>)(6, state.profilePlaylists.size())) * 92.0f;
+            break;
         case ScrollSurface::Artist: {
             const Rect host = shellPageHostRect(state);
             const auto margins = PageMargins::forWidth(static_cast<float>(state.windowWidth));
@@ -4620,7 +4625,6 @@ ScrollSurface scrollSurfaceForRoute(const ShellState& state, Route route) {
         case Route::TrackInfo: return ScrollSurface::TrackInfo;
         case Route::SmartLists: return ScrollSurface::SmartLists;
         case Route::StationMix: return ScrollSurface::StationMix;
-        case Route::Profile: return ScrollSurface::Count;
         case Route::LikedSongs: return ScrollSurface::LikedSongs;
         case Route::Playlists:
             return state.selectedPlaylistId.empty() ? ScrollSurface::Playlists : ScrollSurface::PlaylistTracks;
@@ -4628,6 +4632,7 @@ ScrollSurface scrollSurfaceForRoute(const ShellState& state, Route route) {
         case Route::Settings: return ScrollSurface::Settings;
         case Route::Podcasts: return ScrollSurface::Podcasts;
         case Route::Social: return ScrollSurface::Social;
+        case Route::Profile: return ScrollSurface::Profile;
         default: return ScrollSurface::Count;
     }
 }
@@ -9203,6 +9208,7 @@ bool hasRetainedShellPage(Route route) {
            route == Route::TrackInfo || route == Route::LocalFiles || route == Route::Downloads ||
            route == Route::Stats || route == Route::NewReleases || route == Route::YearReview ||
            route == Route::Radio || route == Route::SmartLists || route == Route::StationMix ||
+           route == Route::Podcasts || route == Route::Social || route == Route::Profile ||
            detail::isCollectionPageRoute(route);
 }
 
@@ -10398,17 +10404,6 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                         state.requestDismissSupportCard = true;
                         state.supportCardHiddenAt = state.nowUnixSeconds > 0 ? state.nowUnixSeconds : 1;
                     }, FocusShape::Rect, true, true));
-            }
-            break;
-        }
-        case Route::Profile: {
-            for (std::size_t i = 0; i < state.profilePlaylists.size() && i < 6; ++i) {
-                const Rect r = profilePlaylistRect(content, i);
-                out.push_back(makeButtonSlot(r, [&state, i, r](const ShellInput&, const Rect&) {
-                    if (i >= state.profilePlaylists.size()) return;
-                    const auto& playlist = state.profilePlaylists[i];
-                    openAlbumRoute(state, playlist.id, Route::Profile, profilePlaylistCoverRect(r), playlist.cover);
-                }));
             }
             break;
         }
@@ -12049,162 +12044,6 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                 d.groupTag = "lyrics-line";
                 d.groupIndex = line;
                 out.push_back(std::move(d));
-            }
-            break;
-        }
-        case Route::Podcasts: {
-            for (std::size_t t = 0; t < 3; ++t) {
-                out.push_back(makeButtonSlot(podcastTabRect(content, t), [&state, t](const ShellInput&, const Rect&) {
-                    state.podcastTab = static_cast<int>(t);
-                    state.expandedChaptersEpisodeId.clear();
-                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Podcasts)] = {};
-                }));
-            }
-            out.push_back(makeButtonSlot(podcastImportOpmlRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestPodcastImportOpml = true;
-            }));
-            out.push_back(makeButtonSlot(podcastExportOpmlRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestPodcastExportOpml = true;
-            }));
-            out.push_back(makeFieldSlot(FieldId::PodcastQuery, podcastQueryRect(content)));
-            out.push_back(makeButtonSlot(podcastSearchBtnRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestPodcastSearch = true;
-            }));
-            out.push_back(makeButtonSlot(podcastChartsBtnRect(content), [&state](const ShellInput&, const Rect&) {
-                state.podcastTab = 1;
-                state.requestPodcastCharts = true;
-            }));
-            const auto& shows = visiblePodcastShows(state);
-            const std::size_t showLimit = (std::min<std::size_t>)(6, shows.size());
-            for (std::size_t i = 0; i < showLimit; ++i) {
-                const Rect row = podcastShowRowRect(content, static_cast<int>(i));
-                const std::string feedUrl = shows[i].feedUrl;
-                out.push_back(makeButtonSlot(row, [&state, feedUrl](const ShellInput&, const Rect&) {
-                    state.selectedPodcastFeedUrl = feedUrl;
-                    state.expandedChaptersEpisodeId.clear();
-                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Podcasts)] = {};
-                    state.requestPodcastOpenFeedUrl = feedUrl;
-                }));
-                out.push_back(makeButtonSlot(podcastShowSubRect(row), [&state, feedUrl](const ShellInput&, const Rect&) {
-                    state.requestPodcastToggleSubscribeUrl = feedUrl;
-                }, FocusShape::Rect, false));
-            }
-            if (!state.expandedChaptersEpisodeId.empty()) {
-                const Rect panel = podcastChaptersPanelRect(content);
-                for (const auto& ep : state.podcastEpisodes) {
-                    if (ep.id != state.expandedChaptersEpisodeId) continue;
-                    const std::size_t maxCh = (std::min<std::size_t>)(4, ep.chapters.size());
-                    for (std::size_t c = 0; c < maxCh; ++c) {
-                        const std::string epId = ep.id;
-                        const int64_t startMs = ep.chapters[c].startMs;
-                        out.push_back(makeButtonSlot(podcastChapterRowRect(panel, c), [&state, epId, startMs](const ShellInput&, const Rect&) {
-                            state.requestPodcastPlayEpisodeId = epId;
-                            state.requestPodcastPlayStartMs = startMs;
-                        }));
-                    }
-                    break;
-                }
-            }
-            const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Podcasts)].offset;
-            for (int i = 0; i < static_cast<int>(state.podcastEpisodes.size()); ++i) {
-                const Rect row = podcastEpisodeRowRect(state, content, i, offset);
-                const auto& ep = state.podcastEpisodes[static_cast<std::size_t>(i)];
-                const std::string epId = ep.id;
-                const int64_t progressMs = ep.progressMs;
-                const bool downloaded = ep.downloaded;
-                const bool hasChapters = !ep.chapters.empty() || !ep.chaptersUrl.empty();
-                const std::wstring chaptersUrl = ep.chaptersUrl;
-                if (hasChapters) {
-                    out.push_back(makeButtonSlot(podcastEpChaptersRect(row), [&state, epId, chaptersUrl](const ShellInput&, const Rect&) {
-                        if (state.expandedChaptersEpisodeId == epId) {
-                            state.expandedChaptersEpisodeId.clear();
-                        } else {
-                            state.expandedChaptersEpisodeId = epId;
-                            for (const auto& cur : state.podcastEpisodes) {
-                                if (cur.id == epId && cur.chapters.empty() && !chaptersUrl.empty())
-                                    state.requestPodcastLoadChaptersEpisodeId = epId;
-                            }
-                        }
-                    }, FocusShape::Rect, true, true));
-                }
-                out.push_back(makeButtonSlot(podcastEpPlayRect(row), [&state, epId, progressMs](const ShellInput&, const Rect&) {
-                    state.requestPodcastPlayEpisodeId = epId;
-                    state.requestPodcastPlayStartMs = progressMs > 0 ? progressMs : 0;
-                }, FocusShape::Rect, true, true));
-                out.push_back(makeButtonSlot(podcastEpDownloadRect(row), [&state, epId, downloaded](const ShellInput&, const Rect&) {
-                    if (downloaded) state.requestPodcastDeleteDownloadEpisodeId = epId;
-                    else state.requestPodcastDownloadEpisodeId = epId;
-                }, FocusShape::Rect, true, true));
-                out.push_back(makeButtonSlot(podcastEpPlayedRect(row), [&state, epId](const ShellInput&, const Rect&) {
-                    state.requestPodcastTogglePlayedEpisodeId = epId;
-                }, FocusShape::Rect, true, true));
-            }
-            break;
-        }
-        case Route::Social: {
-            const Rect leftPanel = socialLeftPanelRect(content);
-            if (!state.jamActive) {
-                out.push_back(makeButtonSlot(jamStartHostBtnRect(leftPanel), [&state](const ShellInput&, const Rect&) {
-                    state.requestJamStartHost = true;
-                }));
-                out.push_back(makeFieldSlot(FieldId::JamInvite, jamInviteInputRect(leftPanel)));
-                out.push_back(makeButtonSlot(jamJoinBtnRect(leftPanel), [&state](const ShellInput&, const Rect&) {
-                    state.requestJamJoin = true;
-                }));
-            } else {
-                out.push_back(makeButtonSlot(jamCopyInviteRect(leftPanel), [&state](const ShellInput&, const Rect&) {
-                    state.requestJamCopyInvite = true;
-                }));
-                if (state.jamIsHost) {
-                    out.push_back(makeButtonSlot(jamRotateInviteRect(leftPanel), [&state](const ShellInput&, const Rect&) {
-                        state.requestJamRotateInvite = true;
-                    }));
-                    out.push_back(makeButtonSlot(jamGuestsControlRect(leftPanel), [&state](const ShellInput&, const Rect&) {
-                        state.requestJamToggleGuestsControl = true;
-                    }));
-                }
-                out.push_back(makeButtonSlot(jamLeaveBtnRect(leftPanel), [&state](const ShellInput&, const Rect&) {
-                    state.requestJamLeave = true;
-                }));
-                if (state.jamIsHost) {
-                    const std::size_t maxM = (std::min<std::size_t>)(6, state.jamMembers.size());
-                    for (std::size_t m = 0; m < maxM; ++m) {
-                        if (state.jamMembers[m].host) continue;
-                        const Rect row = jamMemberRowRect(leftPanel, static_cast<int>(m));
-                        const std::string devId = state.jamMembers[m].deviceId;
-                        out.push_back(makeButtonSlot(jamMemberKickRect(row), [&state, devId](const ShellInput&, const Rect&) {
-                            state.requestJamKickMemberId = devId;
-                        }));
-                    }
-                }
-            }
-            const Rect rightPanel = socialRightPanelRect(content);
-            out.push_back(makeFieldSlot(FieldId::BlendInvite, blendInviteInputRect(rightPanel)));
-            out.push_back(makeButtonSlot(blendCreateBtnRect(rightPanel), [&state](const ShellInput&, const Rect&) {
-                state.requestBlendCreate = true;
-            }));
-            out.push_back(makeButtonSlot(blendJoinBtnRect(rightPanel), [&state](const ShellInput&, const Rect&) {
-                state.requestBlendJoin = true;
-            }));
-            const std::size_t pillMax = (std::min<std::size_t>)(4, state.blendRecords.size());
-            for (std::size_t b = 0; b < pillMax; ++b) {
-                const std::string recId = state.blendRecords[b].id;
-                out.push_back(makeButtonSlot(blendRecordPillRect(rightPanel, b), [&state, recId](const ShellInput&, const Rect&) {
-                    state.selectedBlendId = recId;
-                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Social)] = {};
-                }));
-            }
-            if (const auto* active = activeBlendRecord(state)) {
-                const std::string activeId = active->id;
-                out.push_back(makeButtonSlot(blendPlayMixBtnRect(rightPanel), [&state, activeId](const ShellInput&, const Rect&) {
-                    state.requestBlendPlayId = activeId;
-                }));
-                out.push_back(makeButtonSlot(blendRefreshBtnRect(rightPanel), [&state, activeId](const ShellInput&, const Rect&) {
-                    state.requestBlendRefreshId = activeId;
-                }));
-                out.push_back(makeButtonSlot(blendLeaveBtnRect(rightPanel), [&state, activeId](const ShellInput&, const Rect&) {
-                    state.requestBlendLeaveId = activeId;
-                }));
             }
             break;
         }

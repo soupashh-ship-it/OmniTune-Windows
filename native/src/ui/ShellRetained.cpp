@@ -7,6 +7,7 @@
 #include "ui/CollapsingHeader.h"
 #include "ui/HomeSearchPage.h"
 #include "ui/LocalDownloadsPage.h"
+#include "ui/PodcastsSocialProfilePage.h"
 #include "ui/StatsReleasesPage.h"
 #include "ui/RadioSmartPages.h"
 #include "ui/CollectionPage.h"
@@ -590,6 +591,98 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.artistSingles.size());
     h = hashMix(h, s.artistSimilar.size());
     h = hashMix(h, s.profilePlaylists.size());
+    if (s.route == Route::Podcasts) {
+        h = hashMix(h, static_cast<uint64_t>(s.podcastTab));
+        h = hashMix(h, s.podcastLoading ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::wstring>{}(s.podcastStatus));
+        h = hashMix(h, std::hash<std::string>{}(s.selectedPodcastFeedUrl));
+        h = hashMix(h, static_cast<uint64_t>(s.podcastSavedTimeMs));
+        h = hashMix(h, s.podcastMeteredConnection ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::string>{}(s.expandedChaptersEpisodeId));
+        const auto hashShows = [&](const auto& shows) {
+            for (const auto& show : shows) {
+                h = hashMix(h, std::hash<std::string>{}(show.feedUrl));
+                h = hashMix(h, std::hash<std::wstring>{}(show.name));
+                h = hashMix(h, std::hash<std::wstring>{}(show.publisher));
+                h = hashMix(h, std::hash<std::wstring>{}(show.description));
+                h = hashMix(h, std::hash<std::wstring>{}(show.imageUrl));
+                h = hashMix(h, show.subscribed ? 1ULL : 0ULL);
+                h = hashMix(h, static_cast<uint64_t>(show.savedTimeMs));
+            }
+        };
+        hashShows(s.podcastShows);
+        hashShows(s.podcastDiscoverShows);
+        for (const auto& episode : s.podcastEpisodes) {
+            h = hashMix(h, std::hash<std::string>{}(episode.id));
+            h = hashMix(h, std::hash<std::string>{}(episode.showId));
+            h = hashMix(h, std::hash<std::wstring>{}(episode.showName));
+            h = hashMix(h, std::hash<std::wstring>{}(episode.title));
+            h = hashMix(h, std::hash<std::wstring>{}(episode.dateLabel));
+            h = hashMix(h, std::hash<std::wstring>{}(episode.durationLabel));
+            h = hashMix(h, static_cast<uint64_t>(episode.durationMs));
+            h = hashMix(h, static_cast<uint64_t>(episode.progressMs));
+            h = hashMix(h, episode.completed ? 1ULL : 0ULL);
+            h = hashMix(h, episode.downloaded ? 1ULL : 0ULL);
+            h = hashMix(h, std::hash<std::wstring>{}(episode.localPath));
+            h = hashMix(h, std::hash<std::wstring>{}(episode.chaptersUrl));
+            for (const auto& chapter : episode.chapters) {
+                h = hashMix(h, std::hash<std::wstring>{}(chapter.title));
+                h = hashMix(h, static_cast<uint64_t>(chapter.startMs));
+                h = hashMix(h, static_cast<uint64_t>(chapter.endMs));
+            }
+        }
+    }
+    if (s.route == Route::Social) {
+        h = hashMix(h, s.jamActive ? 1ULL : 0ULL);
+        h = hashMix(h, s.jamIsHost ? 1ULL : 0ULL);
+        h = hashMix(h, s.jamConnected ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::wstring>{}(s.jamRoomCode));
+        h = hashMix(h, std::hash<std::wstring>{}(s.jamInviteLink));
+        h = hashMix(h, std::hash<std::wstring>{}(s.jamSyncStatus));
+        h = hashMix(h, s.jamGuestsCanControl ? 1ULL : 0ULL);
+        for (const auto& member : s.jamMembers) {
+            h = hashMix(h, std::hash<std::string>{}(member.deviceId));
+            h = hashMix(h, std::hash<std::wstring>{}(member.name));
+            h = hashMix(h, member.online ? 1ULL : 0ULL);
+            h = hashMix(h, member.host ? 1ULL : 0ULL);
+        }
+        h = hashMix(h, s.blendBusy ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::string>{}(s.selectedBlendId));
+        for (const auto& blend : s.blendRecords) {
+            h = hashMix(h, std::hash<std::string>{}(blend.id));
+            h = hashMix(h, std::hash<std::wstring>{}(blend.link));
+            h = hashMix(h, std::hash<std::wstring>{}(blend.membersLabel));
+            h = hashMix(h, static_cast<uint64_t>(blend.matchPercent + 2));
+            h = hashMix(h, static_cast<uint64_t>(blend.sharedCount));
+            for (const auto& track : blend.rows) {
+                h = hashMix(h, std::hash<std::string>{}(track.id));
+                h = hashMix(h, std::hash<std::wstring>{}(track.title));
+                h = hashMix(h, std::hash<std::wstring>{}(track.artist));
+                h = hashMix(h, std::hash<std::wstring>{}(track.subtitle));
+                h = hashMix(h, track.shared ? 1ULL : 0ULL);
+                h = hashMix(h, static_cast<uint64_t>(track.durationMs));
+            }
+        }
+    }
+    if (s.route == Route::Profile) {
+        h = hashMix(h, std::hash<std::string>{}(s.profileId));
+        h = hashMix(h, std::hash<std::wstring>{}(s.profileName));
+        h = hashMix(h, std::hash<std::wstring>{}(s.profileUsername));
+        h = hashMix(h, std::hash<std::wstring>{}(s.profileImage));
+        h = hashMix(h, std::hash<std::wstring>{}(s.profileStatus));
+        h = hashMix(h, static_cast<uint64_t>(s.profileFollowers));
+        h = hashMix(h, static_cast<uint64_t>(s.profileFollowing));
+        h = hashMix(h, static_cast<uint64_t>(s.profilePublicPlaylists));
+        h = hashMix(h, s.profileVerified ? 1ULL : 0ULL);
+        h = hashMix(h, s.profileLoading ? 1ULL : 0ULL);
+        for (const auto& playlist : s.profilePlaylists) {
+            h = hashMix(h, std::hash<std::string>{}(playlist.id));
+            h = hashMix(h, std::hash<std::wstring>{}(playlist.title));
+            h = hashMix(h, std::hash<std::wstring>{}(playlist.owner));
+            h = hashMix(h, std::hash<std::wstring>{}(playlist.cover));
+            h = hashMix(h, static_cast<uint64_t>(playlist.trackCount));
+        }
+    }
     if (s.route == Route::Home) {
         h = hashMix(h, static_cast<uint64_t>(s.nowUnixSeconds / 3600));
         h = hashMix(h, s.homeShelvesLoading ? 1ULL : 0ULL);
@@ -1271,6 +1364,11 @@ private:
             else if (id == FieldId::StationMixTags) tooltip = L"stationmix.tags";
             else if (id == FieldId::StationMixEraFrom) tooltip = L"stationmix.era-from";
             else if (id == FieldId::StationMixEraTo) tooltip = L"stationmix.era-to";
+        } else if (state_->route == Route::Podcasts && id == FieldId::PodcastQuery) {
+            tooltip = L"podcast.query";
+        } else if (state_->route == Route::Social) {
+            if (id == FieldId::JamInvite) tooltip = L"social.jam-invite";
+            else if (id == FieldId::BlendInvite) tooltip = L"social.blend-invite";
         } else if (state_->route == Route::Library) {
             if (id == FieldId::LibraryFilter) tooltip = L"collection.library-filter";
             else if (id == FieldId::ListenBrainzUsername && state_->libraryTab == LibraryTab::History)
@@ -1387,6 +1485,8 @@ private:
              state_->route == Route::TrackInfo || state_->route == Route::LocalFiles ||
              state_->route == Route::Downloads || state_->route == Route::Stats ||
              state_->route == Route::NewReleases || state_->route == Route::YearReview ||
+             state_->route == Route::Podcasts || state_->route == Route::Social ||
+             state_->route == Route::Profile ||
              isCollectionPageRoute(state_->route));
         if (sameRetainedPage) {
             Widget* child = prevFocus;
@@ -1474,6 +1574,8 @@ private:
                                   state_->route == Route::Stats || state_->route == Route::NewReleases ||
                                   state_->route == Route::Radio || state_->route == Route::SmartLists ||
                                   state_->route == Route::StationMix ||
+                                  state_->route == Route::Podcasts || state_->route == Route::Social ||
+                                  state_->route == Route::Profile ||
                                   state_->route == Route::YearReview ||
                                   isCollectionPageRoute(state_->route);
         const bool retainedHeaderPage = state_->route == Route::LocalFiles || state_->route == Route::Downloads;
@@ -1507,6 +1609,12 @@ private:
                 populateSmartListsPage(*pageBody, *state_);
             } else if (state_->route == Route::StationMix) {
                 populateStationMixPage(*pageBody, *state_);
+            } else if (state_->route == Route::Podcasts) {
+                populatePodcastsPage(*pageBody, *state_);
+            } else if (state_->route == Route::Social) {
+                populateSocialPage(*pageBody, *state_);
+            } else if (state_->route == Route::Profile) {
+                populateProfilePage(*pageBody, *state_);
             } else {
                 populateCollectionPage(*pageBody, *state_);
             }
