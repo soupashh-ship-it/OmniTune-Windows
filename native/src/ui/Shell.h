@@ -428,6 +428,9 @@ enum class ScrollSurface : std::size_t {
     PlaylistTracks,
     Downloads,
     Settings,
+    Equalizer,
+    ThemeStudio,
+    SyncStudio,
     Home,
     Queue,
     Podcasts,
@@ -609,6 +612,7 @@ struct ShellState {
     std::wstring autoEqSearchQuery;
     std::wstring autoEqStatus = L"Search the AutoEq headphone and IEM catalog.";
     std::wstring autoEqActiveProfile;
+    std::string autoEqActiveProfilePath;
     std::wstring downloadsDirectory;
     std::wstring spotifyAccountName;
     std::wstring spotifyLoginError;
@@ -752,6 +756,9 @@ struct ShellState {
     bool requestChooseDownloadsDirectory = false;
     bool requestMiniPlayer = false;
     bool requestThemeChange = false;
+    // Retained Settings-page query and card expansion state. Each bit maps to one stable SettingsCard.
+    std::wstring settingsSearchQuery;
+    uint32_t settingsExpandedCards = 0xFFFFFFFFu;
     bool grainEnabled = true;
     bool reduceMotion = false;
     bool pageTransitionsEnabled = true;
@@ -778,6 +785,7 @@ struct ShellState {
     bool autoEqSearching = false;
     bool autoEqProfileLoading = false;
     bool requestAutoEqSearch = false;
+    bool requestOpenAutoEqProfilePage = false;
     bool playbackActive = false;
     bool playbackPlaying = false;
     bool playbackConnecting = false;

@@ -1,0 +1,1730 @@
+#include "ui/SettingsStudioPages.h"
+
+#include "gfx/Theme.h"
+#include "core/Util.h"
+#include "audio/EqPresets.h"
+#include "ui/Canvas.h"
+#include "ui/Controls.h"
+#include "ui/PageHost.h"
+#include "ui/Tokens.h"
+#include "ui/TextBox.h"
+#include "ui/Window.h"
+#include "remote/RemoteState.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cwctype>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace ot::ui::detail {
+namespace {
+
+using gfx::Rect;
+
+constexpr std::array<std::string_view, 4> kProxyModes{"system", "off", "http", "socks5"};
+constexpr std::array<std::string_view, 3> kAiModes{"off", "mark", "hide"};
+constexpr std::array<int, 5> kBitrates{320, 256, 192, 128, 0};
+constexpr std::array<std::wstring_view, 10> kBandNames{
+    L"31 Hz", L"62 Hz", L"125 Hz", L"250 Hz", L"500 Hz", L"1 kHz", L"2 kHz", L"4 kHz", L"8 kHz", L"16 kHz"};
+constexpr std::array<std::wstring_view, 6> kDarkPresets{
+    L"Default", L"AMOLED", L"Graphite", L"Nocturne Volt", L"Nord", L"Sepia"};
+constexpr std::array<std::string_view, 6> kDarkPresetKeys{
+    "dark", "amoled", "graphite", "nocturne-volt", "nord", "sepia"};
+constexpr std::array<std::wstring_view, 3> kLightPresets{L"Default", L"Pastel", L"Snow"};
+constexpr std::array<std::string_view, 3> kLightPresetKeys{"light", "pastel", "snow"};
+constexpr std::array<std::wstring_view, 2> kFontNames{L"Bricolage Grotesque", L"JetBrains Mono"};
+
+std::wstring dbLabel(float db) {
+    const int value = static_cast<int>(std::lround(db * 2.0f)) * 5;
+    return std::wstring(value > 0 ? L"+" : L"") + std::to_wstring(value / 10) +
+           (std::abs(value) % 10 ? L".5 dB" : L" dB");
+}
+
+struct Hsv {
+    float h = 0.0f;
+    float s = 0.0f;
+    float v = 0.0f;
+};
+
+Hsv toHsv(gfx::Color color) {
+    const float hi = (std::max)({color.r, color.g, color.b});
+    const float lo = (std::min)({color.r, color.g, color.b});
+    const float delta = hi - lo;
+    Hsv result;
+    result.v = hi;
+    result.s = hi <= 0.0f ? 0.0f : delta / hi;
+    if (delta > 0.00001f) {
+        if (hi == color.r) result.h = 60.0f * std::fmod((color.g - color.b) / delta, 6.0f);
+        else if (hi == color.g) result.h = 60.0f * ((color.b - color.r) / delta + 2.0f);
+        else result.h = 60.0f * ((color.r - color.g) / delta + 4.0f);
+        if (result.h < 0.0f) result.h += 360.0f;
+    }
+    return result;
+}
+
+gfx::Color fromHsv(Hsv hsv) {
+    hsv.h = std::fmod((std::max)(0.0f, hsv.h), 360.0f);
+    hsv.s = std::clamp(hsv.s, 0.0f, 1.0f);
+    hsv.v = std::clamp(hsv.v, 0.0f, 1.0f);
+    const float c = hsv.v * hsv.s;
+    const float x = c * (1.0f - std::abs(std::fmod(hsv.h / 60.0f, 2.0f) - 1.0f));
+    const float m = hsv.v - c;
+    float r = 0, g = 0, b = 0;
+    if (hsv.h < 60.0f) { r = c; g = x; }
+    else if (hsv.h < 120.0f) { r = x; g = c; }
+    else if (hsv.h < 180.0f) { g = c; b = x; }
+    else if (hsv.h < 240.0f) { g = x; b = c; }
+    else if (hsv.h < 300.0f) { r = x; b = c; }
+    else { r = c; b = x; }
+    return {r + m, g + m, b + m, 1.0f};
+}
+
+std::string hexColor(gfx::Color color) {
+    const auto channel = [](float value) { return std::clamp(static_cast<int>(std::lround(value * 255)), 0, 255); };
+    char text[8]{};
+    std::snprintf(text, sizeof(text), "#%02X%02X%02X", channel(color.r), channel(color.g), channel(color.b));
+    return text;
+}
+
+void applyAccent(ShellState& state, Hsv hsv) {
+    state.theme.accent = fromHsv(hsv);
+    state.theme.accentHover = {(std::min)(1.0f, state.theme.accent.r * 1.08f + 0.02f),
+                               (std::min)(1.0f, state.theme.accent.g * 1.08f + 0.02f),
+                               (std::min)(1.0f, state.theme.accent.b * 1.08f + 0.02f), 1.0f};
+    state.theme.onAccent = gfx::Theme::readable(state.theme.accent);
+    state.fixedAccent = hexColor(state.theme.accent);
+    state.accentMode = 1;
+    state.requestThemeChange = true;
+}
+
+class LabeledActionRow final : public Widget {
+public:
+    LabeledActionRow(std::wstring title, std::wstring detail, std::wstring action,
+                     std::string tooltip, std::function<void()> activate)
+        : title_(add<Label>(std::move(title), gfx::type::body, Tone::Primary)),
+          detail_(add<Label>(std::move(detail), gfx::type::caption, Tone::Tertiary)),
+          button_(add<Button>(ButtonKind::Secondary, std::move(action))) {
+        hitTestVisible = false;
+        if (!tooltip.empty()) button_->setTooltip(ot::core::toWide(tooltip));
+        button_->onClick = std::move(activate);
+    }
+    Button* button() const { return button_; }
+    Label* titleLabel() const { return title_; }
+    Label* detailLabel() const { return detail_; }
+    float preferredHeight(float width) override {
+        const bool stacked = width < 520.0f;
+        if (stacked != detailWrapped_) {
+            detailWrapped_ = stacked;
+            detail_->setWrap(stacked, 2);
+        }
+        return stacked ? 124.0f : 60.0f;
+    }
+    void layout() override {
+        const Rect r = rect();
+        const bool stacked = r.width() < 520.0f;
+        if (stacked) {
+            title_->setRect({0, 0, r.width(), 22});
+            detail_->setRect({0, 25, r.width(), 70});
+            button_->setRect({0, 76, r.width(), 120});
+        } else {
+            const float rightWidth = std::clamp(r.width() * 0.36f, 180.0f, 290.0f);
+            title_->setRect({0, 5, r.width() - rightWidth - 16, 29});
+            detail_->setRect({0, 30, r.width() - rightWidth - 16, 55});
+            button_->setRect({r.width() - rightWidth, 8, r.width(), 52});
+        }
+    }
+    void paint(Canvas& c) override {
+        c.fillRounded(rect(), 9.0f, colors().bgRaised);
+        paintChildren(c);
+    }
+
+private:
+    Label* title_;
+    Label* detail_;
+    Button* button_;
+    bool detailWrapped_ = false;
+};
+
+class ToggleRow final : public Widget {
+public:
+    ToggleRow(std::wstring title, std::wstring detail, std::string tooltip,
+              std::function<void(bool)> change)
+        : title_(add<Label>(std::move(title), gfx::type::body, Tone::Primary)),
+          detail_(add<Label>(std::move(detail), gfx::type::caption, Tone::Tertiary)),
+          toggle_(add<Toggle>()) {
+        hitTestVisible = false;
+        if (!tooltip.empty()) toggle_->setTooltip(ot::core::toWide(tooltip));
+        toggle_->onChange = std::move(change);
+    }
+    Toggle* toggle() const { return toggle_; }
+    float preferredHeight(float width) override { return width < 520.0f ? 64.0f : 60.0f; }
+    void layout() override {
+        const Rect r = rect();
+        title_->setRect({0, 4, r.width() - 82, 30});
+        detail_->setRect({0, 29, r.width() - 82, 56});
+        toggle_->setRect({r.width() - 68, 17, r.width() - 12, 43});
+    }
+    void paint(Canvas& c) override {
+        c.fillRounded(rect(), 9.0f, colors().bgRaised);
+        paintChildren(c);
+    }
+
+private:
+    Label* title_;
+    Label* detail_;
+    Toggle* toggle_;
+};
+
+class TextFieldRow final : public Widget {
+public:
+    TextFieldRow(std::wstring title, std::wstring placeholder, TextBox::Config config,
+                 std::string tooltip, std::function<void(const std::wstring&)> changed,
+                 std::function<void()> submitted, std::function<void(bool)> focusChanged)
+        : title_(add<Label>(std::move(title), gfx::type::caption, Tone::Secondary)),
+          field_(add<TextBox>(TextBox::Look::Field, std::move(placeholder))) {
+        hitTestVisible = false;
+        field_->setConfig(config);
+        field_->setTooltip(ot::core::toWide(tooltip));
+        field_->onChange = std::move(changed);
+        field_->onSubmit = [submitted = std::move(submitted)](const std::wstring&) { if (submitted) submitted(); };
+        field_->onFocus = [focusChanged] { if (focusChanged) focusChanged(true); };
+        field_->onBlur = [focusChanged] { if (focusChanged) focusChanged(false); };
+    }
+    TextBox* field() const { return field_; }
+    float preferredHeight(float) override { return 74.0f; }
+    void layout() override {
+        const Rect r = rect();
+        title_->setRect({0, 0, r.width(), 20});
+        field_->setRect({0, 24, r.width(), 68});
+    }
+    void paint(Canvas& c) override {
+        c.fillRounded(rect(), 9.0f, colors().bgRaised);
+        paintChildren(c);
+    }
+
+private:
+    Label* title_;
+    TextBox* field_;
+};
+
+class SettingsCard final : public Widget {
+public:
+    SettingsCard(ShellState& state, std::size_t index, std::wstring title, std::wstring keywords)
+        : state_(&state), index_(index), titleText_(std::move(title)), keywords_(std::move(keywords)),
+          header_(add<Button>(ButtonKind::Ghost)), body_(add<Column>(10.0f)),
+          openTarget_((state.settingsExpandedCards & (1u << index)) != 0) {
+        focusable = false;
+        clipsChildren = true;
+        header_->setTooltip(L"settings.card." + std::to_wstring(index_));
+        header_->onClick = [this] { toggle(); };
+        const bool open = (state_->settingsExpandedCards & (1u << index_)) != 0;
+        reveal_.snap(open ? 1.0f : 0.0f);
+        body_->setVisible(open);
+        header_->setLabel(titleText_ + (open ? L"    ⌄" : L"    ›"));
+    }
+
+    Column& body() { return *body_; }
+    Button* header() const { return header_; }
+    bool matches(std::wstring_view query) const {
+        if (query.empty()) return true;
+        std::wstring haystack = titleText_ + L" " + keywords_;
+        std::transform(haystack.begin(), haystack.end(), haystack.begin(), [](wchar_t ch) { return std::towlower(ch); });
+        std::wstring needle(query);
+        std::transform(needle.begin(), needle.end(), needle.begin(), [](wchar_t ch) { return std::towlower(ch); });
+        return haystack.find(needle) != std::wstring::npos;
+    }
+    void setMatched(bool matched) { setLayoutVisible(matched); }
+    void syncExpansion() {
+        if (!state_) return;
+        const bool open = (state_->settingsExpandedCards & (1u << index_)) != 0;
+        if (open == openTarget_) {
+            if (reveal_.running()) requestLayout();
+            if (!reveal_.running()) {
+                setBodyInteractionBlocked(false);
+                if (!open && body_->requestedVisible()) body_->setVisible(false);
+            }
+            return;
+        }
+        openTarget_ = open;
+        if (open) body_->setVisible(true);
+        else {
+            if (auto* wnd = window(); wnd && wnd->hasPointerCapture()) wnd->cancelPointerCapture();
+            restoreFocusToHeader();
+        }
+        setBodyInteractionBlocked(true);
+        reveal_.to(open ? 1.0f : 0.0f, motion::normal);
+        header_->setLabel(titleText_ + (open ? L"    ⌄" : L"    ›"));
+        requestLayout();
+        invalidate();
+    }
+    float preferredHeight(float width) override {
+        if (!visible()) return 0.0f;
+        const float bodyHeight = body_->preferredHeight(width);
+        const float openAmount = std::clamp(reveal_.value(), 0.0f, 1.0f);
+        return 64.0f + (bodyHeight > 0.0f && openAmount > 0.001f ? 8.0f + bodyHeight * openAmount : 0.0f);
+    }
+    void layout() override {
+        const Rect r = rect();
+        header_->setRect({0.0f, 0.0f, r.width(), 64.0f});
+        const float bodyHeight = body_->preferredHeight(r.width());
+        body_->setRect({0.0f, 72.0f, r.width(), 72.0f + bodyHeight});
+        if (!reveal_.running() && reveal_.target() < 0.5f) {
+            setBodyInteractionBlocked(false);
+            body_->setVisible(false);
+        }
+    }
+    void paint(Canvas& c) override {
+        c.fillRounded(rect(), 12.0f, colors().bgRaised);
+        if (reveal_.running()) {
+            requestLayout();
+            invalidate();
+        } else {
+            setBodyInteractionBlocked(false);
+            if (reveal_.target() < 0.5f && body_->requestedVisible()) body_->setVisible(false);
+        }
+        paintChildren(c);
+    }
+
+private:
+    void setBodyInteractionBlocked(bool blocked) {
+        if (blocked == bodyInteractionBlocked_) return;
+        bodyInteractionBlocked_ = blocked;
+        if (blocked) {
+            interactionStates_.clear();
+            std::function<void(Widget*)> visit = [&](Widget* node) {
+                if (!node) return;
+                interactionStates_.push_back({node, node->focusable, node->hitTestVisible});
+                node->focusable = false;
+                node->hitTestVisible = false;
+                for (const auto& child : node->children()) visit(child.get());
+            };
+            visit(body_);
+            return;
+        }
+        for (const auto& state : interactionStates_) {
+            if (!state.widget) continue;
+            state.widget->focusable = state.focusable;
+            state.widget->hitTestVisible = state.hitTestVisible;
+        }
+        interactionStates_.clear();
+        invalidate();
+    }
+
+    bool contains(const Widget* root, const Widget* candidate) const {
+        if (root == candidate) return true;
+        for (const auto& child : root->children()) if (contains(child.get(), candidate)) return true;
+        return false;
+    }
+    void restoreFocusToHeader() {
+        auto* wnd = window();
+        if (wnd && contains(body_, wnd->focusedWidget())) wnd->setFocus(header_);
+    }
+    void toggle() {
+        if (!state_) return;
+        const uint32_t mask = 1u << index_;
+        state_->settingsExpandedCards ^= mask;
+        syncExpansion();
+    }
+
+    ShellState* state_;
+    std::size_t index_;
+    std::wstring titleText_, keywords_;
+    Button* header_;
+    Column* body_;
+    struct InteractionState {
+        Widget* widget = nullptr;
+        bool focusable = false;
+        bool hitTestVisible = false;
+    };
+    std::vector<InteractionState> interactionStates_;
+    Anim reveal_;
+    bool openTarget_ = false;
+    bool bodyInteractionBlocked_ = false;
+};
+
+class DecibelControl final : public Widget {
+public:
+    DecibelControl(ShellState& state, int band, bool horizontal)
+        : state_(&state), band_(band), horizontal_(horizontal) {
+        focusable = true;
+        setTooltip(band_ < 0 ? L"equalizer.preamp" : L"equalizer.band." + std::to_wstring(band_));
+    }
+    float preferredHeight(float) override { return horizontal_ ? 50.0f : 190.0f; }
+    FocusShape focusShape() const override { return FocusShape::Rect; }
+    bool activatable() const override { return true; }
+    bool onActivate() override { setValue(0.0f); return true; }
+    Rect focusRect() const override { return rect(); }
+    bool onMouseDown(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left) return false;
+        dragging_ = true;
+        dragStart_ = value();
+        updateFromPoint(e.pos);
+        return true;
+    }
+    void onMouseMove(const MouseEvent& e) override {
+        if (dragging_) updateFromPoint(e.pos);
+    }
+    void onMouseUp(const MouseEvent& e) override {
+        if (!dragging_) return;
+        updateFromPoint(e.pos);
+        dragging_ = false;
+    }
+    void onPointerCancel() override {
+        if (!dragging_) return;
+        dragging_ = false;
+        setValue(dragStart_);
+    }
+    bool onWheel(float deltaY, float, const MouseEvent&) override {
+        if (!enabled() || deltaY == 0.0f) return false;
+        setValue(value() + deltaY * 0.5f);
+        return true;
+    }
+    bool onKeyDown(const KeyEvent& e) override {
+        if (!enabled() || e.ctrl || e.alt) return false;
+        float next = value();
+        switch (e.vk) {
+        case VK_LEFT: case VK_DOWN: next -= 0.5f; break;
+        case VK_RIGHT: case VK_UP: next += 0.5f; break;
+        case VK_PRIOR: next += 3.0f; break;
+        case VK_NEXT: next -= 3.0f; break;
+        case VK_HOME: next = -12.0f; break;
+        case VK_END: next = 12.0f; break;
+        case VK_DELETE: case VK_BACK: case '0': next = 0.0f; break;
+        default: return false;
+        }
+        setValue(next);
+        return true;
+    }
+    float value() const {
+        return band_ < 0 ? state_->eqPreampDb : state_->eqGainsDb[static_cast<std::size_t>(band_)];
+    }
+    void paint(Canvas& c) override {
+        const Rect r = rect();
+        c.fillRounded(r, 9.0f, colors().bgRaised);
+        const float valueNow = std::clamp(value(), -12.0f, 12.0f);
+        if (horizontal_) {
+            c.text(gfx::Text(dbLabel(valueNow), gfx::type::body), {r.left + 12, r.top + 4, r.left + 94, r.bottom - 4},
+                   colors().fgPrimary, gfx::VAlign::Center);
+            const Rect track{r.left + 100, r.cy() - 2, r.right - 16, r.cy() + 2};
+            c.fillRect(track, colors().hairStrong, 2.0f);
+            const float zero = (track.left + track.right) * 0.5f;
+            const float x = track.left + ((valueNow + 12.0f) / 24.0f) * track.width();
+            c.fillRect({(std::min)(zero, x), track.top, (std::max)(zero, x), track.bottom}, accent().base, 2.0f);
+            c.fillCircle({x, r.cy()}, 7.0f, accent().base);
+        } else {
+            const Rect track{r.cx() - 2, r.top + 35, r.cx() + 2, r.bottom - 31};
+            c.fillRect(track, colors().hairDefault, 2.0f);
+            c.fillRect({r.cx() - 13, r.cy() - 0.5f, r.cx() + 13, r.cy() + 0.5f}, colors().hairStrong);
+            const float y = track.bottom - ((valueNow + 12.0f) / 24.0f) * track.height();
+            const float zero = r.cy();
+            c.fillRect({track.left, (std::min)(zero, y), track.right, (std::max)(zero, y)}, accent().base, 2.0f);
+            c.fillCircle({r.cx(), y}, 6.0f, accent().base);
+            const std::size_t index = static_cast<std::size_t>(band_);
+            c.text(gfx::Text(std::wstring(kBandNames[index]), gfx::type::caption), {r.left + 2, r.top + 7, r.right - 2, r.top + 27},
+                   colors().fgSecondary, gfx::VAlign::Center);
+            c.text(gfx::Text(dbLabel(valueNow), gfx::type::caption), {r.left + 2, r.bottom - 24, r.right - 2, r.bottom - 5},
+                   colors().fgTertiary, gfx::VAlign::Center);
+        }
+        if (keyboardFocused()) c.strokeRounded(r, 2.0f, accent().base, 1.5f);
+    }
+
+private:
+    void updateFromPoint(Point point) {
+        const Rect r = rect();
+        const float x = point.x - r.left;
+        const float y = point.y - r.top;
+        float next = -12.0f;
+        if (horizontal_) {
+            const float start = 100.0f;
+            const float width = (std::max)(1.0f, r.width() - 116.0f);
+            next += std::clamp((x - start) / width, 0.0f, 1.0f) * 24.0f;
+        } else {
+            const float top = 35.0f;
+            const float height = (std::max)(1.0f, r.height() - 66.0f);
+            next += (1.0f - std::clamp((y - top) / height, 0.0f, 1.0f)) * 24.0f;
+        }
+        setValue(next);
+    }
+    void setValue(float next) {
+        next = std::clamp(std::round(next * 2.0f) * 0.5f, -12.0f, 12.0f);
+        if (band_ < 0) {
+            if (state_->eqPreampDb == next) return;
+            state_->eqPreampDb = next;
+        } else {
+            auto& current = state_->eqGainsDb[static_cast<std::size_t>(band_)];
+            if (current == next) return;
+            current = next;
+        }
+        state_->eqPreset = "custom";
+        state_->requestEqSettingsChange = true;
+        invalidate();
+    }
+
+    ShellState* state_;
+    int band_;
+    bool horizontal_;
+    bool dragging_ = false;
+    float dragStart_ = 0.0f;
+};
+
+class AccentPicker final : public Widget {
+public:
+    explicit AccentPicker(ShellState& state) : state_(&state) {
+        focusable = true;
+        setTooltip(L"theme-studio.accent-picker");
+    }
+    float preferredHeight(float width) override { return width < 560.0f ? 206.0f : 244.0f; }
+    FocusShape focusShape() const override { return FocusShape::Rect; }
+    bool activatable() const override { return true; }
+    bool onActivate() override { return true; }
+    Rect focusRect() const override {
+        const Rect sv = svRect();
+        const Hsv hsv = toHsv(state_->theme.accent);
+        const float x = sv.left + hsv.s * sv.width();
+        const float y = sv.top + (1.0f - hsv.v) * sv.height();
+        return {x - 8, y - 8, x + 8, y + 8};
+    }
+    bool onMouseDown(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left) return false;
+        const Point point{e.pos.x - rect().left, e.pos.y - rect().top};
+        draggingHue_ = hueLocalRect().contains(point);
+        if (!draggingHue_ && !svLocalRect().contains(point)) return false;
+        startAccent_ = state_->theme.accent;
+        dragging_ = true;
+        update(point);
+        return true;
+    }
+    void onMouseMove(const MouseEvent& e) override {
+        if (dragging_) update({e.pos.x - rect().left, e.pos.y - rect().top});
+    }
+    void onMouseUp(const MouseEvent& e) override {
+        if (!dragging_) return;
+        update({e.pos.x - rect().left, e.pos.y - rect().top});
+        dragging_ = false;
+        state_->themeStudioHueDragging = false;
+        state_->themeStudioSvDragging = false;
+    }
+    void onPointerCancel() override {
+        if (!dragging_) return;
+        dragging_ = false;
+        state_->themeStudioHueDragging = false;
+        state_->themeStudioSvDragging = false;
+        applyAccent(*state_, toHsv(startAccent_));
+    }
+    bool onKeyDown(const KeyEvent& e) override {
+        if (e.ctrl || e.alt) return false;
+        Hsv hsv = toHsv(state_->theme.accent);
+        constexpr float step = 0.04f;
+        if (e.shift && (e.vk == VK_LEFT || e.vk == VK_RIGHT)) {
+            hsv.h = std::fmod(hsv.h + (e.vk == VK_RIGHT ? 6.0f : 354.0f), 360.0f);
+        } else if (e.vk == VK_LEFT) hsv.s -= step;
+        else if (e.vk == VK_RIGHT) hsv.s += step;
+        else if (e.vk == VK_UP) hsv.v += step;
+        else if (e.vk == VK_DOWN) hsv.v -= step;
+        else if (e.vk == VK_HOME) hsv.s = 0.0f;
+        else if (e.vk == VK_END) hsv.s = 1.0f;
+        else return false;
+        applyAccent(*state_, hsv);
+        invalidate();
+        return true;
+    }
+    void paint(Canvas& c) override {
+        const Rect r = rect();
+        const Rect sv = svRect();
+        const Rect hue = hueRect();
+        const Hsv hsv = toHsv(state_->theme.accent);
+        c.fillRounded(r, 12.0f, colors().bgRaised);
+        c.fillRounded(sv, 8.0f, fromHsv({hsv.h, 1.0f, 1.0f}));
+        constexpr int strips = 28;
+        for (int i = 0; i < strips; ++i) {
+            const float x0 = sv.left + sv.width() * static_cast<float>(i) / strips;
+            const float x1 = sv.left + sv.width() * static_cast<float>(i + 1) / strips;
+            c.fillRect({x0, sv.top, x1 + 0.3f, sv.bottom}, {1, 1, 1, 1.0f - static_cast<float>(i) / strips});
+            const float y0 = sv.top + sv.height() * static_cast<float>(i) / strips;
+            const float y1 = sv.top + sv.height() * static_cast<float>(i + 1) / strips;
+            c.fillRect({sv.left, y0, sv.right, y1 + 0.3f}, {0, 0, 0, static_cast<float>(i) / strips});
+        }
+        constexpr int hueStrips = 24;
+        for (int i = 0; i < hueStrips; ++i) {
+            const float y0 = hue.top + hue.height() * static_cast<float>(i) / hueStrips;
+            const float y1 = hue.top + hue.height() * static_cast<float>(i + 1) / hueStrips;
+            c.fillRect({hue.left, y0, hue.right, y1 + 0.4f}, fromHsv({360.0f * i / hueStrips, 1, 1}));
+        }
+        c.strokeRounded(sv, 8.0f, colors().hairStrong, 1.0f);
+        c.strokeRounded(hue, 5.0f, colors().hairStrong, 1.0f);
+        const float markerX = sv.left + hsv.s * sv.width();
+        const float markerY = sv.top + (1.0f - hsv.v) * sv.height();
+        c.fillCircle({markerX, markerY}, 7, {0, 0, 0, 0.88f});
+        c.fillCircle({markerX, markerY}, 4.8f, {1, 1, 1, 1});
+        const float hueY = hue.top + hsv.h / 360.0f * hue.height();
+        c.fillRounded({hue.left - 3, hueY - 3, hue.right + 3, hueY + 3}, 3, colors().fgPrimary);
+        const std::string hex = hexColor(state_->theme.accent);
+        const std::wstring hexWide(hex.begin(), hex.end());
+        c.text(hexWide, gfx::type::caption, {r.left + 14, r.bottom - 23, r.right - 14, r.bottom - 5},
+               colors().fgSecondary, gfx::VAlign::Center);
+    }
+
+private:
+    Rect svRect() const {
+        Rect result = svLocalRect();
+        result.left += rect().left; result.right += rect().left;
+        result.top += rect().top; result.bottom += rect().top;
+        return result;
+    }
+    Rect svLocalRect() const {
+        const Rect r = rect();
+        const float left = 16.0f;
+        const float top = 14.0f;
+        const float bottomReserve = 30.0f;
+        const float hueWidth = 24.0f;
+        const float gap = 12.0f;
+        const float right = (std::max)(left + 80.0f, r.width() - hueWidth - gap - 16.0f);
+        return {left, top, right, r.height() - bottomReserve};
+    }
+    Rect hueRect() const {
+        const Rect sv = svRect();
+        return {sv.right + 12.0f, sv.top, sv.right + 36.0f, sv.bottom};
+    }
+    Rect hueLocalRect() const {
+        const Rect sv = svLocalRect();
+        return {sv.right + 12.0f, sv.top, sv.right + 36.0f, sv.bottom};
+    }
+    void update(Point p) {
+        Hsv hsv = toHsv(state_->theme.accent);
+        if (draggingHue_) {
+            const Rect r = hueLocalRect();
+            hsv.h = std::clamp((p.y - r.top) / (std::max)(1.0f, r.height()), 0.0f, 1.0f) * 360.0f;
+            state_->themeStudioHueDragging = true;
+            state_->themeStudioSvDragging = false;
+        } else {
+            const Rect r = svLocalRect();
+            hsv.s = std::clamp((p.x - r.left) / (std::max)(1.0f, r.width()), 0.0f, 1.0f);
+            hsv.v = 1.0f - std::clamp((p.y - r.top) / (std::max)(1.0f, r.height()), 0.0f, 1.0f);
+            state_->themeStudioSvDragging = true;
+            state_->themeStudioHueDragging = false;
+        }
+        applyAccent(*state_, hsv);
+        invalidate();
+    }
+
+    ShellState* state_;
+    gfx::Color startAccent_{};
+    bool dragging_ = false;
+    bool draggingHue_ = false;
+};
+
+class EqResponsePlot final : public Widget {
+public:
+    explicit EqResponsePlot(ShellState& state) : state_(&state) { hitTestVisible = false; }
+    float preferredHeight(float) override { return 156.0f; }
+    void paint(Canvas& c) override {
+        const Rect r = rect();
+        c.fillRounded(r, 12.0f, colors().bgRaised);
+        const float middle = r.cy();
+        c.hline(r.left + 14, r.right - 14, middle, colors().hairDefault);
+        std::vector<Point> points;
+        const std::vector<float>* curve = nullptr;
+        if (state_->autoEqResponseDb.size() >= 2) curve = &state_->autoEqResponseDb;
+        else if (state_->eqResponseDb.size() >= 2) curve = &state_->eqResponseDb;
+        if (curve) {
+            points.reserve(curve->size());
+            for (std::size_t i = 0; i < curve->size(); ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(curve->size() - 1);
+                const float gain = std::clamp((*curve)[i], -12.0f, 12.0f);
+                points.push_back({r.left + 18.0f + (r.width() - 36.0f) * t,
+                                  middle - gain / 12.0f * (r.height() * 0.38f)});
+            }
+        } else {
+            points.reserve(state_->eqGainsDb.size());
+            for (std::size_t i = 0; i < state_->eqGainsDb.size(); ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(state_->eqGainsDb.size() - 1);
+                const float gain = std::clamp(state_->eqGainsDb[i], -12.0f, 12.0f);
+                points.push_back({r.left + 18.0f + (r.width() - 36.0f) * t,
+                                  middle - gain / 12.0f * (r.height() * 0.38f)});
+            }
+        }
+        if (points.size() > 1) c.polyline(points.data(), points.size(), accent().base, 2.4f);
+        c.text(L"+12 dB", gfx::type::caption, {r.left + 12, r.top + 5, r.left + 78, r.top + 22},
+               colors().fgTertiary);
+        c.text(L"-12 dB", gfx::type::caption, {r.left + 12, r.bottom - 23, r.left + 78, r.bottom - 5},
+               colors().fgTertiary);
+    }
+
+private:
+    ShellState* state_;
+};
+
+std::wstring formatLyricsTime(const std::optional<int64_t>& timeMs) {
+    if (!timeMs) return L"--:--.---";
+    const int64_t minutes = *timeMs / 60'000;
+    const int64_t seconds = (*timeMs / 1'000) % 60;
+    const int64_t millis = *timeMs % 1'000;
+    wchar_t buffer[40]{};
+    std::swprintf(buffer, std::size(buffer), L"%lld:%02lld.%03lld", static_cast<long long>(minutes),
+                  static_cast<long long>(seconds), static_cast<long long>(millis));
+    return buffer;
+}
+
+void selectLyricsLine(ShellState& state, std::size_t index, bool shift) {
+    const auto& lines = state.lyricsEditor.lines();
+    if (index >= lines.size()) return;
+    state.lyricsSelectedLine = index;
+    state.lyricsTextEntry = lines[index].text;
+    state.lyricsTextFocused = false;
+    if (shift) {
+        if (!state.lyricsHasFirstAnchor || state.lyricsHasSecondAnchor) {
+            state.lyricsFirstAnchor = index;
+            state.lyricsSecondAnchor = index;
+            state.lyricsHasFirstAnchor = true;
+            state.lyricsHasSecondAnchor = false;
+        } else {
+            state.lyricsSecondAnchor = index;
+            state.lyricsHasSecondAnchor = true;
+        }
+    } else if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate && !state.lyricsHasFirstAnchor) {
+        state.lyricsFirstAnchor = index;
+        state.lyricsSecondAnchor = index;
+        state.lyricsHasFirstAnchor = true;
+        state.lyricsHasSecondAnchor = false;
+    } else if (state.lyricsEditor.step() != ot::lyrics::SyncStep::Interpolate) {
+        state.lyricsHasFirstAnchor = false;
+        state.lyricsHasSecondAnchor = false;
+    }
+}
+
+class LyricsLineList final : public Widget {
+public:
+    explicit LyricsLineList(ShellState& state) : state_(&state) {
+        focusable = true;
+        setTooltip(L"sync-studio.lyric-lines");
+    }
+    float preferredHeight(float) override {
+        const std::size_t count = state_->lyricsEditor.lines().size();
+        return count == 0 ? 92.0f : static_cast<float>(count) * kRowPitch + 8.0f;
+    }
+    FocusShape focusShape() const override { return FocusShape::Rect; }
+    bool activatable() const override { return true; }
+    Rect focusRect() const override {
+        const std::size_t count = state_->lyricsEditor.lines().size();
+        if (count == 0) return rect();
+        const std::size_t index = (std::min)(state_->lyricsSelectedLine, count - 1);
+        const float top = rect().top + static_cast<float>(index) * kRowPitch;
+        return {rect().left, top, rect().right, top + kRowHeight};
+    }
+    bool onMouseDown(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left) return false;
+        pressedLine_ = lineAt(e.pos.y - rect().top);
+        pressedShift_ = e.shift;
+        return pressedLine_ != kNoLine;
+    }
+    void onMouseUp(const MouseEvent& e) override {
+        if (pressedLine_ == kNoLine) return;
+        const std::size_t line = lineAt(e.pos.y - rect().top);
+        if (line == pressedLine_) activateLine(line, pressedShift_ || e.shift);
+        pressedLine_ = kNoLine;
+        pressedShift_ = false;
+    }
+    void onPointerCancel() override { pressedLine_ = kNoLine; pressedShift_ = false; }
+    bool onKeyDown(const KeyEvent& e) override {
+        const auto& lines = state_->lyricsEditor.lines();
+        if (e.ctrl || e.alt || lines.empty()) return false;
+        if (e.vk == VK_UP && state_->lyricsSelectedLine > 0) {
+            selectLyricsLine(*state_, state_->lyricsSelectedLine - 1, false);
+            scrollIntoView(focusRect());
+            invalidate();
+            return true;
+        }
+        if (e.vk == VK_DOWN && state_->lyricsSelectedLine + 1 < lines.size()) {
+            selectLyricsLine(*state_, state_->lyricsSelectedLine + 1, false);
+            scrollIntoView(focusRect());
+            invalidate();
+            return true;
+        }
+        if (e.vk == VK_RETURN) return onActivate();
+        return false;
+    }
+    bool onActivate() override {
+        if (state_->lyricsEditor.lines().empty()) return false;
+        activateLine((std::min)(state_->lyricsSelectedLine, state_->lyricsEditor.lines().size() - 1), false);
+        return true;
+    }
+    void paint(Canvas& c) override {
+        const Rect r = rect();
+        const auto& lines = state_->lyricsEditor.lines();
+        if (lines.empty()) {
+            c.fillRounded({r.left, r.top, r.right, r.top + 84}, 10.0f, colors().bgRaised);
+            c.text(L"No timed lines yet. Paste text, align the clipboard, or fetch online lyrics.",
+                   gfx::type::body, {r.left + 16, r.top + 12, r.right - 16, r.top + 70},
+                   colors().fgSecondary, gfx::VAlign::Center);
+            return;
+        }
+        const Rect clip = c.clip();
+        const int first = std::clamp(static_cast<int>(std::floor((clip.top - r.top) / kRowPitch)), 0,
+                                     static_cast<int>(lines.size()));
+        const int last = std::clamp(static_cast<int>(std::ceil((clip.bottom - r.top) / kRowPitch)) + 1,
+                                    first, static_cast<int>(lines.size()));
+        for (int n = first; n < last; ++n) {
+            const auto index = static_cast<std::size_t>(n);
+            const Rect row{r.left, r.top + n * kRowPitch, r.right, r.top + n * kRowPitch + kRowHeight};
+            const bool selected = index == state_->lyricsSelectedLine;
+            const bool anchor = state_->lyricsHasFirstAnchor && index == state_->lyricsFirstAnchor ||
+                                state_->lyricsHasSecondAnchor && index == state_->lyricsSecondAnchor;
+            c.fillRounded(row, 9.0f, selected ? accent().base.withAlpha(0.16f) : colors().bgRaised);
+            if (anchor) c.strokeRounded(row, 9.0f, accent().base, 1.4f);
+            c.text(formatLyricsTime(lines[index].timestampMs), gfx::type::monoLabel,
+                   {row.left + 12, row.top + 5, row.left + 124, row.bottom - 5},
+                    selected ? accent().base : colors().fgTertiary, gfx::VAlign::Center);
+            c.text(lines[index].text, gfx::type::body, {row.left + 138, row.top + 5, row.right - 12, row.bottom - 5},
+                   colors().fgPrimary, gfx::VAlign::Center);
+        }
+        if (keyboardFocused()) c.strokeRounded(focusRect(), 3.0f, accent().base, 1.5f);
+    }
+
+private:
+    static constexpr std::size_t kNoLine = (std::numeric_limits<std::size_t>::max)();
+    static constexpr float kRowHeight = 48.0f;
+    static constexpr float kRowPitch = 56.0f;
+
+    std::size_t lineAt(float localY) const {
+        if (localY < 0.0f) return kNoLine;
+        const std::size_t index = static_cast<std::size_t>(localY / kRowPitch);
+        if (index >= state_->lyricsEditor.lines().size() || localY - index * kRowPitch > kRowHeight) return kNoLine;
+        return index;
+    }
+    void activateLine(std::size_t index, bool shift) {
+        selectLyricsLine(*state_, index, shift);
+        if (state_->lyricsEditor.step() == ot::lyrics::SyncStep::Preview && state_->playbackActive &&
+            state_->playbackDurationMs > 0) {
+            if (const auto timestamp = state_->lyricsEditor.lines()[index].timestampMs)
+                state_->requestSeekMs = std::clamp<int64_t>(*timestamp + state_->lyricsOffsetMs,
+                                                           0, state_->playbackDurationMs);
+        }
+        invalidate();
+    }
+
+    ShellState* state_;
+    std::size_t pressedLine_ = kNoLine;
+    bool pressedShift_ = false;
+};
+
+class SettingsHeader final : public Widget {
+public:
+    SettingsHeader(ShellState& state, std::function<void()> layoutChanged)
+        : state_(&state), layoutChanged_(std::move(layoutChanged)),
+          title_(add<Label>(L"Settings", gfx::type::title, Tone::Primary)),
+          detail_(add<Label>(L"Tune playback, services, devices and appearance.", gfx::type::caption, Tone::Tertiary)),
+          search_(add<TextBox>(TextBox::Look::Search, L"Search settings")),
+          expand_(add<Button>(ButtonKind::Secondary, L"Expand all")),
+          collapse_(add<Button>(ButtonKind::Secondary, L"Collapse all")) {
+        hitTestVisible = false;
+        setTooltip(L"settings.header");
+        search_->setConfig({128, false, false, false, false});
+        search_->setTooltip(L"settings.search");
+        search_->setText(state.settingsSearchQuery);
+        search_->onChange = [this](const std::wstring& value) {
+            if (!state_) return;
+            state_->settingsSearchQuery = value;
+            if (layoutChanged_) layoutChanged_();
+        };
+        search_->onEscape = [this] {
+            if (!state_) return;
+            state_->settingsSearchQuery.clear();
+            search_->setText({}, false);
+            if (layoutChanged_) layoutChanged_();
+            if (window()) window()->setFocus(nullptr);
+        };
+        expand_->setTooltip(L"settings.expand-all");
+        expand_->onClick = [this] {
+            if (!state_) return;
+            state_->settingsExpandedCards = 0xFFFFFFFFu;
+            if (layoutChanged_) layoutChanged_();
+        };
+        collapse_->setTooltip(L"settings.collapse-all");
+        collapse_->onClick = [this] {
+            if (!state_) return;
+            state_->settingsExpandedCards = 0;
+            if (layoutChanged_) layoutChanged_();
+        };
+    }
+    TextBox* search() const { return search_; }
+    float preferredHeight(float width) override { return width < 900.0f ? 116.0f : 72.0f; }
+    void layout() override {
+        const Rect r = rect();
+        title_->setRect({0, 0, r.width(), 34});
+        const bool compact = r.width() < 900.0f;
+        if (!compact) {
+            detail_->setRect({0, 34, r.width() * 0.42f, 68});
+            search_->setRect({r.width() - 476, 10, r.width() - 270, 58});
+            expand_->setRect({r.width() - 260, 10, r.width() - 136, 58});
+            collapse_->setRect({r.width() - 126, 10, r.width(), 58});
+        } else {
+            detail_->setRect({0, 30, r.width(), 50});
+            const float actionsWidth = (std::min)(190.0f, r.width() * 0.40f);
+            const float gap = 8.0f;
+            const float buttonWidth = (actionsWidth - gap) * 0.5f;
+            const float rowTop = 62.0f;
+            search_->setRect({0, rowTop, r.width() - actionsWidth - gap, rowTop + 48.0f});
+            expand_->setRect({r.width() - actionsWidth, rowTop, r.width() - buttonWidth - gap, rowTop + 48.0f});
+            collapse_->setRect({r.width() - buttonWidth, rowTop, r.width(), rowTop + 48.0f});
+        }
+    }
+    void sync() {
+        if (state_ && search_->text() != state_->settingsSearchQuery)
+            search_->setText(state_->settingsSearchQuery, false);
+    }
+
+private:
+    ShellState* state_;
+    std::function<void()> layoutChanged_;
+    Label* title_;
+    Label* detail_;
+    TextBox* search_;
+    Button* expand_;
+    Button* collapse_;
+};
+
+class VolumeRow final : public Widget {
+public:
+    explicit VolumeRow(ShellState& state)
+        : state_(&state), title_(add<Label>(L"Playback volume", gfx::type::body, Tone::Primary)),
+          detail_(add<Label>(L"Adjust the system playback level.", gfx::type::caption, Tone::Tertiary)),
+          slider_(add<Slider>(Slider::Look::Volume)), value_(add<Label>(L"70%", gfx::type::caption, Tone::Secondary)) {
+        hitTestVisible = false;
+        slider_->setTooltip(L"settings.playback.volume");
+        slider_->keyStep = 0.05f;
+        const auto apply = [this](float normalized) {
+            if (!state_) return;
+            state_->volumePercent = std::clamp(static_cast<int>(std::lround(normalized * 100.0f)), 0, 100);
+            state_->requestAudioSettingsChange = true;
+        };
+        slider_->onScrub = apply;
+        slider_->onCommit = apply;
+    }
+    float preferredHeight(float width) override { return width < 520.0f ? 94.0f : 68.0f; }
+    void layout() override {
+        const Rect r = rect();
+        if (r.width() < 520) {
+            title_->setRect({0, 0, r.width(), 26});
+            detail_->setRect({0, 24, r.width(), 44});
+            slider_->setRect({0, 54, r.width() - 60, 88});
+            value_->setRect({r.width() - 56, 54, r.width(), 88});
+        } else {
+            title_->setRect({0, 2, r.width() * 0.3f, 32});
+            detail_->setRect({0, 29, r.width() * 0.3f, 58});
+            slider_->setRect({r.width() * 0.34f, 7, r.width() - 70, 61});
+            value_->setRect({r.width() - 62, 8, r.width(), 60});
+        }
+    }
+    void sync() {
+        slider_->setValue(static_cast<float>(state_->volumePercent) / 100.0f);
+        value_->setText(std::to_wstring(state_->volumePercent) + L"%" );
+    }
+    void paint(Canvas& c) override {
+        c.fillRounded(rect(), 9.0f, colors().bgRaised);
+        paintChildren(c);
+    }
+
+private:
+    ShellState* state_;
+    Label* title_;
+    Label* detail_;
+    Slider* slider_;
+    Label* value_;
+};
+
+class BandBank final : public Widget {
+public:
+    explicit BandBank(ShellState& state) {
+        hitTestVisible = false;
+        for (int i = 0; i < 10; ++i) controls_[static_cast<std::size_t>(i)] = add<DecibelControl>(state, i, false);
+    }
+    float preferredHeight(float) override { return 396.0f; }
+    void layout() override {
+        const Rect r = rect();
+        constexpr float gap = 8.0f;
+        constexpr float rowGap = 10.0f;
+        const float cell = (r.width() - gap * 4.0f) / 5.0f;
+        const float h = 190.0f;
+        for (std::size_t i = 0; i < controls_.size(); ++i) {
+            const std::size_t row = i / 5;
+            const std::size_t col = i % 5;
+            const float x = static_cast<float>(col) * (cell + gap);
+            const float y = static_cast<float>(row) * (h + rowGap);
+            controls_[i]->setRect({x, y, x + cell, y + h});
+        }
+    }
+
+private:
+    std::array<DecibelControl*, 10> controls_{};
+};
+
+} // namespace
+
+struct SettingsStudioPage::Impl {
+    explicit Impl(SettingsStudioPage& owner, Route pageRoute, ShellState& shellState)
+        : page(&owner), route(pageRoute), state(&shellState) {
+        build();
+    }
+
+    SettingsStudioPage* page;
+    Route route;
+    ShellState* state;
+    SettingsHeader* settingsHeader = nullptr;
+    std::vector<SettingsCard*> cards;
+    std::vector<std::function<void()>> syncBindings;
+    std::vector<std::pair<Button*, std::function<std::wstring()>>> dynamicButtons;
+    std::vector<std::pair<Button*, std::function<bool()>>> dynamicEnabled;
+    std::vector<std::pair<Button*, std::function<std::wstring()>>> dynamicTooltips;
+    std::vector<std::pair<Toggle*, std::function<bool()>>> dynamicToggles;
+    std::vector<std::pair<TextBox*, std::function<std::wstring()>>> dynamicFields;
+    std::vector<std::pair<Label*, std::function<std::wstring()>>> dynamicLabels;
+    std::vector<std::pair<Widget*, std::function<bool()>>> dynamicVisibility;
+    std::vector<VolumeRow*> volumeRows;
+    TextBox* lyricsText = nullptr;
+    TextBox* autoEqSearch = nullptr;
+    LyricsLineList* lyricsList = nullptr;
+    std::size_t lastLineCount = 0;
+
+    void setMargins() {
+        const auto margins = PageMargins::forWidth(static_cast<float>(state->windowWidth));
+        page->body().setPadding(margins.x, margins.top, PageHostLayout::bottomMargin);
+    }
+
+    void addStatus(Column& parent, std::wstring text, Tone tone = Tone::Tertiary) {
+        auto* label = parent.add<Label>(std::move(text), gfx::type::caption, tone);
+        label->setWrap(true, 3);
+    }
+
+    Button* addAction(Column& parent, std::wstring title, std::wstring detail, std::wstring action,
+                      std::string tooltip, std::function<void()> callback,
+                      std::function<std::wstring()> label = {}, std::function<bool()> enabled = {}) {
+        auto* row = parent.add<LabeledActionRow>(std::move(title), std::move(detail), std::move(action),
+                                                 tooltip, std::move(callback));
+        Button* button = row->button();
+        if (label) dynamicButtons.emplace_back(button, std::move(label));
+        if (enabled) dynamicEnabled.emplace_back(button, std::move(enabled));
+        return button;
+    }
+
+    Toggle* addToggle(Column& parent, std::wstring title, std::wstring detail, std::string tooltip,
+                      std::function<bool()> value, std::function<void(bool)> change) {
+        auto* row = parent.add<ToggleRow>(std::move(title), std::move(detail), tooltip, std::move(change));
+        Toggle* toggle = row->toggle();
+        dynamicToggles.emplace_back(toggle, std::move(value));
+        return toggle;
+    }
+
+    TextFieldRow* addTextField(Column& parent, std::wstring title, std::wstring placeholder, TextBox::Config config,
+                               std::string tooltip, std::function<void(const std::wstring&)> changed,
+                               std::function<void()> submitted, std::function<void(bool)> focusChanged,
+                               std::function<std::wstring()> value) {
+        auto* row = parent.add<TextFieldRow>(std::move(title), std::move(placeholder), config, tooltip,
+                                             std::move(changed), std::move(submitted), std::move(focusChanged));
+        dynamicFields.emplace_back(row->field(), std::move(value));
+        return row;
+    }
+
+    SettingsCard* addCard(std::size_t index, std::wstring title, std::wstring keywords) {
+        auto* card = page->body().add<SettingsCard>(*state, index, std::move(title), std::move(keywords));
+        cards.push_back(card);
+        return card;
+    }
+
+    void build() {
+        setMargins();
+        if (route == Route::Settings) buildSettings();
+        else if (route == Route::Equalizer) buildEqualizer();
+        else if (route == Route::ThemeStudio) buildThemeStudio();
+        else if (route == Route::SyncStudio) buildSyncStudio();
+        lastLineCount = state->lyricsEditor.lines().size();
+        sync();
+    }
+
+    void buildSettings() {
+        settingsHeader = page->body().add<SettingsHeader>(*state, [this] {
+            for (auto* card : cards) card->syncExpansion();
+            page->body().requestLayout();
+            page->contentChanged();
+        });
+
+        auto* account = addCard(0, L"Account and quick access", L"spotify account profile mini player theme equalizer");
+        addAction(account->body(), L"Spotify profile", L"View your connected account and public playlists.", L"My Profile",
+                  "settings.profile", [this] {
+            state->route = Route::Profile;
+            state->profileId.clear(); state->profileName.clear(); state->profileUsername.clear();
+            state->profileImage.clear(); state->profilePlaylists.clear(); state->profileLoading = true;
+            state->profileStatus = L"Loading Spotify profile…"; state->requestLoadProfile = true;
+        });
+        addAction(account->body(), L"Mini player", L"Open the separate compact player window.", L"Open mini player",
+                  "settings.mini-player", [this] { state->requestMiniPlayer = true; });
+        addAction(account->body(), L"Spotify", L"Connect another account or finish sign-in in the browser.", L"Connect Spotify",
+                  "settings.spotify-login", [this] {
+            if (!state->spotifyLoginBusy && !state->spotifySwitchBusy) state->requestSpotifyLogin = true;
+        }, [this] {
+            return state->spotifyLoginBusy ? L"Signing in…" : state->spotifyAccountName.empty() ? L"Connect Spotify" : L"Add account";
+        }, [this] { return !state->spotifyLoginBusy && !state->spotifySwitchBusy; });
+        addAction(account->body(), L"Saved Spotify accounts", L"Switch to the next saved Spotify account.", L"Switch account",
+                  "settings.spotify-switch", [this] {
+            if (state->spotifyLoginBusy || state->spotifySwitchBusy || state->spotifyAccounts.size() < 2) return;
+            const auto active = std::find_if(state->spotifyAccounts.begin(), state->spotifyAccounts.end(),
+                [this](const auto& item) { return item.id == state->activeSpotifyAccountId; });
+            const std::size_t current = active == state->spotifyAccounts.end() ? state->spotifyAccounts.size() - 1
+                : static_cast<std::size_t>(active - state->spotifyAccounts.begin());
+            state->requestSpotifySwitchAccountId = state->spotifyAccounts[(current + 1) % state->spotifyAccounts.size()].id;
+        }, [this] { return state->spotifySwitchBusy ? L"Verifying…" : L"Switch account"; },
+             [this] { return state->spotifyAccounts.size() > 1 && !state->spotifyLoginBusy && !state->spotifySwitchBusy; });
+        addAction(account->body(), L"Theme", L"Choose a theme mode and adjust its palette.", L"Theme mode",
+                  "settings.theme-mode", [this] {
+            state->themeMode = (std::clamp(state->themeMode, 0, 2) + 1) % 3;
+            state->requestThemeChange = true;
+        }, [this] {
+            return state->themeMode == 1 ? L"Light" : state->themeMode == 2 ? L"System" : L"Dark";
+        });
+        addAction(account->body(), L"Theme Studio", L"Presets, custom accent, font and motion settings.", L"Open Theme Studio",
+                  "settings.open-theme-studio", [this] { state->route = Route::ThemeStudio; });
+        addAction(account->body(), L"Equalizer", L"Ten bands, output-specific gains and headphone correction.", L"Open Equalizer",
+                  "settings.open-equalizer", [this] { state->route = Route::Equalizer; });
+        addStatus(account->body(), L"Spotify status will appear here when account activity changes.");
+
+        auto* downloads = addCard(1, L"Downloads", L"mp3 bitrate quality sponsorblock folder transcoding");
+        addAction(downloads->body(), L"MP3 output quality", L"Applies to the next download.", L"320 kbps",
+                  "settings.download-quality", [this] {
+            auto it = std::find(kBitrates.begin(), kBitrates.end(), state->downloadMp3Kbps);
+            const std::size_t next = it == kBitrates.end() ? 0 : (static_cast<std::size_t>(it - kBitrates.begin()) + 1) % kBitrates.size();
+            state->downloadMp3Kbps = kBitrates[next]; state->requestDownloadSettingsChange = true;
+        }, [this] { return state->downloadMp3Kbps > 0 ? std::to_wstring(state->downloadMp3Kbps) + L" kbps" : L"Original audio"; });
+        addToggle(downloads->body(), L"Skip SponsorBlock segments", L"Remove marked segments from MP3 output.",
+                  "settings.sponsorblock", [this] { return state->sponsorBlockEnabled; }, [this](bool value) {
+            state->sponsorBlockEnabled = value; state->requestDownloadSettingsChange = true;
+        });
+        addAction(downloads->body(), L"Download folder", L"Choose where audio downloads are saved.", L"Choose folder",
+                  "settings.download-folder", [this] { state->requestChooseDownloadsDirectory = true; }, [this] {
+            return state->downloadsDirectory.empty() ? L"Choose folder" : state->downloadsDirectory;
+        });
+
+        auto* playback = addCard(2, L"Playback and audio output", L"volume output device wasapi exclusive audio format");
+        addAction(playback->body(), L"Output device", L"Used the next time playback starts.", L"System default",
+                  "settings.output-device", [this] {
+            const std::size_t optionCount = state->audioOutputDevices.size() + 1;
+            const auto current = std::find_if(state->audioOutputDevices.begin(), state->audioOutputDevices.end(),
+                [this](const auto& device) { return device.id == state->outputDeviceId; });
+            const std::size_t currentIndex = state->outputDeviceId.empty() ? 0 : current == state->audioOutputDevices.end()
+                ? optionCount : static_cast<std::size_t>(current - state->audioOutputDevices.begin()) + 1;
+            const std::size_t next = currentIndex >= optionCount ? 0 : (currentIndex + 1) % optionCount;
+            if (next == 0) { state->outputDeviceId.clear(); state->outputDeviceName.clear(); }
+            else { const auto& device = state->audioOutputDevices[next - 1]; state->outputDeviceId = device.id; state->outputDeviceName = device.name; }
+            state->requestAudioSettingsChange = true;
+        }, [this] { return state->outputDeviceName.empty() ? L"System default" : state->outputDeviceName; });
+        auto* volume = playback->body().add<VolumeRow>(*state);
+        volumeRows.push_back(volume);
+        addToggle(playback->body(), L"Exclusive audio output", L"Request exclusive mode when the selected device supports it.",
+                  "settings.exclusive-audio", [this] { return state->exclusiveAudio; }, [this](bool value) {
+            state->exclusiveAudio = value; state->requestAudioSettingsChange = true;
+        });
+
+        auto* proxy = addCard(3, L"Proxy connection", L"proxy host port credentials password http socks5 system bypass test");
+        addAction(proxy->body(), L"Proxy mode", L"System, off, HTTP or SOCKS5.", L"System",
+                  "settings.proxy-mode", [this] {
+            const auto current = std::find(kProxyModes.begin(), kProxyModes.end(), state->proxyMode);
+            const std::size_t next = current == kProxyModes.end() ? 0 : (static_cast<std::size_t>(current - kProxyModes.begin()) + 1) % kProxyModes.size();
+            state->proxyMode = std::string(kProxyModes[next]); state->proxyInputsDirty = false;
+            state->proxyError.clear(); state->requestProxySettingsChange = true;
+        }, [this] { return std::wstring(state->proxyMode.begin(), state->proxyMode.end()); });
+        const auto proxyFieldChanged = [this](std::wstring& value, bool& dirty) {
+            auto* valuePtr = &value;
+            auto* dirtyPtr = &dirty;
+            return [this, valuePtr, dirtyPtr](const std::wstring& next) {
+                *valuePtr = next; *dirtyPtr = true; state->proxyError.clear(); state->proxyTestStatus.clear();
+            };
+        };
+        const auto proxySubmit = [this] {
+            state->proxyInputsDirty = false;
+            state->requestProxySettingsChange = true;
+            if (page->window()) page->window()->setFocus(nullptr);
+        };
+        const auto proxyFocus = [this](bool on, bool& field) { field = on; };
+        auto* host = addTextField(proxy->body(), L"Proxy host", L"127.0.0.1", {256, false, false, true, false},
+            "settings.proxy-host", proxyFieldChanged(state->proxyHost, state->proxyInputsDirty), proxySubmit,
+            [this](bool on) { state->proxyHostFocused = on; }, [this] { return state->proxyHost; });
+        auto* port = addTextField(proxy->body(), L"Proxy port", L"7890", {5, true, false, true, false},
+            "settings.proxy-port", proxyFieldChanged(state->proxyPort, state->proxyInputsDirty), proxySubmit,
+            [this](bool on) { state->proxyPortFocused = on; }, [this] { return state->proxyPort; });
+        auto* username = addTextField(proxy->body(), L"Proxy username", L"Username (optional)", {128, false, false, true, false},
+            "settings.proxy-user", proxyFieldChanged(state->proxyUser, state->proxyInputsDirty), proxySubmit,
+            [this](bool on) { state->proxyUserFocused = on; }, [this] { return state->proxyUser; });
+        auto* password = addTextField(proxy->body(), L"Proxy password", L"Password (optional)", {256, false, true, true, false},
+            "settings.proxy-password", proxyFieldChanged(state->proxyPassword, state->proxyInputsDirty), proxySubmit,
+            [this](bool on) { state->proxyPasswordFocused = on; }, [this] { return state->proxyPassword; });
+        for (Widget* fieldRow : {static_cast<Widget*>(host), static_cast<Widget*>(port), static_cast<Widget*>(username), static_cast<Widget*>(password)})
+            dynamicVisibility.emplace_back(fieldRow, [this] { return state->proxyMode == "http" || state->proxyMode == "socks5"; });
+        addStatus(proxy->body(), L"Saved proxy passwords are protected with Windows DPAPI.");
+        addToggle(proxy->body(), L"Bypass proxy for local addresses", L"Keep private network destinations direct.",
+                  "settings.proxy-bypass-local", [this] { return state->proxyBypassLocal; }, [this](bool value) {
+            state->proxyBypassLocal = value; state->proxyInputsDirty = false; state->requestProxySettingsChange = true;
+        });
+        addAction(proxy->body(), L"Apply proxy settings", L"Save the current mode and credentials.", L"Apply",
+                  "settings.proxy-apply", [this] { state->proxyInputsDirty = false; state->requestProxySettingsChange = true; });
+        addAction(proxy->body(), L"Clear saved password", L"Remove the encrypted password for this proxy.", L"Clear password",
+                  "settings.proxy-clear-password", [this] {
+            if (state->proxyPasswordSaved || !state->proxyPassword.empty()) {
+                state->proxyPassword.clear(); state->proxyError.clear(); state->requestClearProxyPassword = true;
+            }
+        }, {}, [this] { return state->proxyPasswordSaved || !state->proxyPassword.empty(); });
+        addAction(proxy->body(), L"Test connection", L"Check the YouTube Music connectivity endpoint.", L"Test connection",
+                  "settings.proxy-test", [this] { if (!state->proxyTestBusy) state->requestTestProxyConnection = true; },
+                  [this] { return state->proxyTestBusy ? L"Testing…" : L"Test connection"; }, [this] { return !state->proxyTestBusy; });
+        auto* proxyStatus = proxy->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        proxyStatus->setWrap(true, 3);
+        dynamicLabels.emplace_back(proxyStatus, [this] {
+            if (!state->proxyError.empty()) return state->proxyError;
+            if (!state->proxyTestStatus.empty()) return state->proxyTestStatus;
+            return state->proxyInputsDirty ? std::wstring(L"Unsaved proxy credentials") : std::wstring(L"Proxy settings are saved.");
+        });
+        dynamicVisibility.emplace_back(proxyStatus, [this] {
+            return state->proxyMode == "http" || state->proxyMode == "socks5" || state->proxyTestBusy ||
+                   !state->proxyError.empty() || !state->proxyTestStatus.empty() || state->proxyInputsDirty;
+        });
+
+        auto* services = addCard(4, L"Podcasts and background sync", L"podcasts silence voice boost metered connection releases genre lookup");
+        addToggle(services->body(), L"Podcast voice boost", L"Improve spoken-word clarity during playback.",
+                  "settings.podcast-voice-boost", [this] { return state->podcastVoiceBoost; }, [this](bool value) {
+            state->podcastVoiceBoost = value; state->requestPodcastSettingsChange = true;
+        });
+        addToggle(services->body(), L"Trim podcast silence", L"Skip quiet sections while listening.",
+                  "settings.podcast-trim-silence", [this] { return state->podcastTrimSilence; }, [this](bool value) {
+            state->podcastTrimSilence = value; state->requestPodcastSettingsChange = true;
+        });
+        addToggle(services->body(), L"Sync on metered networks", L"Allow library refreshes on metered connections.",
+                  "settings.sync-metered", [this] { return state->syncOnMetered; }, [this](bool value) {
+            state->syncOnMetered = value; state->requestBehaviorSettingsChange = true;
+        });
+        addToggle(services->body(), L"New release notifications", L"Show new albums from followed artists.",
+                  "settings.new-release-notifications", [this] { return state->newReleaseNotifications; }, [this](bool value) {
+            state->newReleaseNotifications = value; state->requestBehaviorSettingsChange = true;
+        });
+        addToggle(services->body(), L"Genre lookup", L"Use available metadata for genre labels.",
+                  "settings.genre-lookup", [this] { return state->genreLookup; }, [this](bool value) {
+            state->genreLookup = value; state->requestBehaviorSettingsChange = true;
+        });
+
+        auto* filters = addCard(5, L"Filters and community blocklist", L"ai artist filter blocklist remote adapter lan address");
+        addAction(filters->body(), L"Remote server address", L"Choose the local network adapter used by phone remote.", L"Automatic",
+                  "settings.remote-adapter", [this] {
+            const std::size_t count = state->lanAdapters.size() + 1;
+            const auto current = std::find_if(state->lanAdapters.begin(), state->lanAdapters.end(),
+                [this](const auto& adapter) { return adapter.ip == state->remoteAddress; });
+            const std::size_t currentIndex = state->remoteAddress.empty() ? 0 : current == state->lanAdapters.end()
+                ? count : static_cast<std::size_t>(current - state->lanAdapters.begin()) + 1;
+            const std::size_t next = currentIndex >= count ? 0 : (currentIndex + 1) % count;
+            state->remoteAddress = next == 0 ? std::string{} : state->lanAdapters[next - 1].ip;
+            state->requestRemoteSettingsChange = true;
+        }, [this] {
+            if (state->remoteAddress.empty()) return std::wstring(L"Automatic");
+            const auto it = std::find_if(state->lanAdapters.begin(), state->lanAdapters.end(),
+                [this](const auto& adapter) { return adapter.ip == state->remoteAddress; });
+            return it == state->lanAdapters.end() ? ot::core::toWide(state->remoteAddress) : it->label;
+        });
+        addAction(filters->body(), L"AI artist filter", L"Choose how artists marked as AI-generated are handled.", L"Off",
+                  "settings.ai-filter", [this] {
+            const auto current = std::find(kAiModes.begin(), kAiModes.end(), state->aiFilter);
+            const std::size_t next = current == kAiModes.end() ? 0 : (static_cast<std::size_t>(current - kAiModes.begin()) + 1) % kAiModes.size();
+            state->aiFilter = std::string(kAiModes[next]); state->requestAiFilterChange = true;
+        }, [this] {
+            const auto it = std::find(kAiModes.begin(), kAiModes.end(), state->aiFilter);
+            if (it == kAiModes.end() || *it == "off") return std::wstring(L"Off");
+            return *it == "mark" ? std::wstring(L"Mark") : std::wstring(L"Hide");
+        });
+        addAction(filters->body(), L"Community blocklist", L"Refresh the shared blocklist from its source.", L"Refresh",
+                  "settings.ai-blocklist-refresh", [this] {
+            if (!state->aiBlocklistBusy) state->requestRefreshAiBlocklist = true;
+        }, [this] { return state->aiBlocklistBusy ? L"Refreshing…" : L"Refresh"; },
+             [this] { return !state->aiBlocklistBusy; });
+        auto* filterStatus = filters->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        filterStatus->setWrap(true, 3);
+        dynamicLabels.emplace_back(filterStatus, [this] { return state->aiBlocklistStatus; });
+
+        auto* video = addCard(6, L"Video preferences", L"youtube video quality official music video remember mode");
+        addAction(video->body(), L"Preferred video quality", L"Used when a video is selected for the current track.", L"720p",
+                  "settings.video-quality", [this] {
+            static constexpr int qualities[]{144, 240, 360, 480, 720, 1080, 1440, 2160};
+            auto it = std::find(std::begin(qualities), std::end(qualities), state->videoQuality);
+            state->videoQuality = it == std::end(qualities) ? 720 : *(it + 1 == std::end(qualities) ? std::begin(qualities) : it + 1);
+            state->requestVideoSettingsChange = true;
+        }, [this] { return std::to_wstring(state->videoQuality) + L"p"; });
+        addToggle(video->body(), L"Prefer official music videos", L"Prefer official artist or label uploads when available.",
+                  "settings.video-official", [this] { return state->videoOfficial; }, [this](bool value) {
+            state->videoOfficial = value; state->requestVideoSettingsChange = true;
+        });
+        addToggle(video->body(), L"Remember video mode", L"Restore the previous video mode next time.",
+                  "settings.video-remember", [this] { return state->rememberVideoMode; }, [this](bool value) {
+            state->rememberVideoMode = value; state->requestVideoSettingsChange = true;
+        });
+
+        auto* lyrics = addCard(7, L"Lyrics", L"lyrics sources romanize download embed sync studio synced lyrics");
+        addToggle(lyrics->body(), L"Show lyrics", L"Look up lyrics for the playing track.", "settings.lyrics-enabled",
+                  [this] { return state->lyricsEnabled; }, [this](bool value) {
+            state->lyricsEnabled = value; state->requestLyricsSettingsChange = true;
+        });
+        addToggle(lyrics->body(), L"Romanize lyrics", L"Show romanized text when a script conversion is available.",
+                  "settings.lyrics-romanize", [this] { return state->lyricsRomanize; }, [this](bool value) {
+            state->lyricsRomanize = value; state->requestToggleLyricsRomanize = true; state->requestLyricsSettingsChange = true;
+        });
+        addToggle(lyrics->body(), L"Embed lyrics in downloads", L"Include available lyric metadata in saved files.",
+                  "settings.lyrics-downloads", [this] { return state->lyricsInDownloads; }, [this](bool value) {
+            state->lyricsInDownloads = value; state->requestLyricsSettingsChange = true;
+        });
+        addAction(lyrics->body(), L"Lyrics source order", L"Cycle through the available provider presets.", L"Default order",
+                  "settings.lyrics-sources", [this] {
+            static constexpr std::array<std::string_view, 3> presets{
+                "betterlyrics,apple,lrclib,spotify,kugou,-netease",
+                "betterlyrics,kugou,netease,lrclib,apple,spotify",
+                "lrclib,betterlyrics,apple,spotify,-kugou,-netease"};
+            const auto it = std::find(presets.begin(), presets.end(), state->lyricsSources);
+            const std::size_t next = it == presets.end() ? 0 : (static_cast<std::size_t>(it - presets.begin()) + 1) % presets.size();
+            state->lyricsSources = std::string(presets[next]); state->requestLyricsSettingsChange = true;
+        }, [this] { return ot::core::toWide(state->lyricsSources); });
+        addAction(lyrics->body(), L"Sync Studio", L"Edit timestamps, interpolate and save a local .lrc sidecar.", L"Open Sync Studio",
+                  "settings.open-sync-studio", [this] { state->route = Route::SyncStudio; });
+
+        auto* remote = addCard(8, L"Phone remote and paired devices", L"remote qr code pairing revoke phone server");
+        addToggle(remote->body(), L"Enable phone remote", L"Allow devices on your local network to control playback.",
+                  "settings.remote-enabled", [this] { return state->remoteEnabled; }, [this](bool value) {
+            state->remoteEnabled = value; state->requestRemoteSettingsChange = true;
+        });
+        addAction(remote->body(), L"Pair a device", L"Show the QR code and pairing URL.", L"Show QR code",
+                  "settings.remote-qr", [this] {
+            if (state->remoteQrMatrix.empty() && !state->remotePairingUrl.empty())
+                state->remoteQrMatrix = ot::remote::encodeQrCode(ot::core::toUtf8(state->remotePairingUrl));
+            openShellOverlay(*state, ShellOverlayId::RemoteQr);
+        }, {}, [this] { return state->remoteEnabled; });
+        addAction(remote->body(), L"Pairing code", L"Rotate the secret used for new device pairing.", L"Generate new code",
+                  "settings.remote-new-code", [this] { state->requestRemoteRotateSecret = true; }, {},
+                  [this] { return state->remoteEnabled; });
+        for (std::size_t index = 0; index < state->remotePairedDevices.size(); ++index) {
+            const auto tooltip = "settings.remote-revoke." + state->remotePairedDevices[index].id;
+            auto* row = remote->body().add<LabeledActionRow>(L"", L"", L"Revoke", tooltip, [this, index] {
+                if (index < state->remotePairedDevices.size())
+                    state->requestRemoteRevokeDeviceId = state->remotePairedDevices[index].id;
+            });
+            dynamicLabels.emplace_back(row->titleLabel(), [this, index] {
+                return index < state->remotePairedDevices.size() ? state->remotePairedDevices[index].name : L"";
+            });
+            dynamicLabels.emplace_back(row->detailLabel(), [this, index] {
+                return index < state->remotePairedDevices.size() ? state->remotePairedDevices[index].seenText : L"";
+            });
+            dynamicTooltips.emplace_back(row->button(), [this, index] {
+                return index < state->remotePairedDevices.size()
+                    ? L"settings.remote-revoke." + ot::core::toWide(state->remotePairedDevices[index].id)
+                    : std::wstring(L"settings.remote-revoke");
+            });
+            dynamicVisibility.emplace_back(row, [this, index] { return index < state->remotePairedDevices.size(); });
+        }
+        auto* remoteStatus = remote->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        remoteStatus->setWrap(true, 3);
+        dynamicLabels.emplace_back(remoteStatus, [this] {
+            if (!state->remoteError.empty()) return state->remoteError;
+            if (!state->remoteUrl.empty()) return std::wstring(L"Remote URL: ") + state->remoteUrl;
+            return state->remoteRunning ? std::wstring(L"Phone remote is running.") : std::wstring(L"Phone remote is stopped.");
+        });
+
+        auto* updates = addCard(9, L"Updates", L"application version update check download cancel skip release notes");
+        addToggle(updates->body(), L"Check for updates", L"Notify when a newer release is available.",
+                  "settings.update-enabled", [this] { return state->updateCheckEnabled; }, [this](bool value) {
+            state->updateCheckEnabled = value; state->requestUpdateCheckSettingChange = true;
+        });
+        addAction(updates->body(), L"Application update", L"Check, download, or cancel an available update.", L"Check now",
+                  "settings.update-action", [this] {
+            if (state->updateDownloading) state->requestUpdateCancel = true;
+            else if (state->updateAvailable) state->requestUpdateDownload = true;
+            else if (!state->updateBusy) state->requestUpdateCheck = true;
+        }, [this] {
+            if (state->updateDownloading) return std::wstring(L"Cancel download");
+            if (state->updateAvailable) return std::wstring(L"Download ") + state->updateVersion;
+            return state->updateBusy ? std::wstring(L"Checking…") : std::wstring(L"Check now");
+        }, [this] { return !state->updateBusy || state->updateDownloading || state->updateAvailable; });
+        addAction(updates->body(), L"Skip this release", L"Hide the currently offered version.", L"Skip version",
+                  "settings.update-skip", [this] { state->requestUpdateSkip = true; }, {}, [this] { return state->updateAvailable; });
+        auto* updateStatus = updates->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        updateStatus->setWrap(true, 4);
+        dynamicLabels.emplace_back(updateStatus, [this] { return state->updateStatus; });
+    }
+
+    void buildEqualizer() {
+        page->body().add<Label>(L"Equalizer", gfx::type::title, Tone::Primary);
+        addAction(page->body(), L"Settings", L"Return to settings.", L"Back to Settings", "equalizer.back-to-settings",
+                  [this] { state->route = Route::Settings; });
+        addToggle(page->body(), L"10-band equalizer", L"Apply device-specific gain adjustments to playback.",
+                  "equalizer.enabled", [this] { return state->eqEnabled; }, [this](bool value) {
+            state->eqEnabled = value; state->requestEqSettingsChange = true;
+        });
+        addAction(page->body(), L"Preset", L"Choose a preset curve for the current output.", L"Flat",
+                  "equalizer.preset", [this] {
+            const std::size_t current = ot::audio::findEqPresetIndex(state->eqPreset);
+            const std::size_t next = current >= ot::audio::kEqPresets.size() ? 0 : (current + 1) % ot::audio::kEqPresets.size();
+            state->eqPreset = ot::audio::kEqPresets[next].id;
+            state->eqGainsDb = ot::audio::kEqPresets[next].gainsDb;
+            state->requestEqSettingsChange = true;
+        }, [this] {
+            const auto index = ot::audio::findEqPresetIndex(state->eqPreset);
+            return index < ot::audio::kEqPresets.size() ? std::wstring(L"Preset: ") + ot::audio::kEqPresets[index].label
+                                                       : std::wstring(L"Preset: Custom");
+        });
+        addAction(page->body(), L"Reset equalizer", L"Set preamp and all ten bands to zero.", L"Reset", "equalizer.reset",
+                  [this] {
+            state->eqPreset = "flat"; state->eqPreampDb = 0.0f; state->eqGainsDb.fill(0.0f);
+            state->requestEqSettingsChange = true;
+        });
+        auto* deviceInfo = page->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        dynamicLabels.emplace_back(deviceInfo, [this] {
+            const std::wstring name = state->outputDeviceName.empty() ? L"System default" : state->outputDeviceName;
+            return L"Gain settings for " + name + L". Auto headroom cut " + dbLabel(-state->eqAutoHeadroomDb) + L".";
+        });
+        auto* preamp = page->body().add<DecibelControl>(*state, -1, true);
+        dynamicVisibility.emplace_back(preamp, [this] { return true; });
+        page->body().add<EqResponsePlot>(*state);
+        page->body().add<BandBank>(*state);
+
+        auto* autoEqTitle = page->body().add<Label>(L"Headphone correction", gfx::type::title, Tone::Primary);
+        dynamicVisibility.emplace_back(autoEqTitle, [this] { return true; });
+        auto* searchRow = page->body().add<TextFieldRow>(L"AutoEq profile search", L"Search headphone and IEM profiles",
+            TextBox::Config{128, false, false, false, false}, "equalizer.autoeq-search",
+            [this](const std::wstring& value) {
+                state->autoEqSearchQuery = value;
+                state->autoEqSuggestionsOpen = true;
+                state->requestAutoEqSearch = true;
+            }, [this] { state->requestAutoEqSearch = true; }, [this](bool focused) {
+                state->autoEqSearchFocused = focused;
+                if (focused) { state->autoEqSuggestionsOpen = true; state->requestAutoEqSearch = true; }
+            });
+        autoEqSearch = searchRow->field();
+        dynamicFields.emplace_back(autoEqSearch, [this] { return state->autoEqSearchQuery; });
+        autoEqSearch->onEscape = [this] {
+            state->autoEqSuggestionsOpen = false;
+            state->autoEqSearchFocused = false;
+            if (autoEqSearch->window()) autoEqSearch->window()->setFocus(nullptr);
+        };
+        autoEqSearch->onKey = [this](const KeyEvent& e) {
+            if (e.ctrl || e.alt) return false;
+            if (e.vk == VK_DOWN && !state->autoEqResults.empty()) {
+                const auto* window = autoEqSearch->window();
+                if (!window) return false;
+                std::function<Widget*(Widget*)> first = [&](Widget* node) -> Widget* {
+                    for (const auto& child : node->children()) {
+                        if (child->visible() && child->enabled() && child->tooltip().starts_with(L"equalizer.autoeq-result."))
+                            return child.get();
+                        if (auto* found = first(child.get())) return found;
+                    }
+                    return nullptr;
+                };
+                if (auto* result = first(page)) { autoEqSearch->window()->focusByKeyboard(result); return true; }
+            }
+            return false;
+        };
+        auto* applied = page->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
+        dynamicLabels.emplace_back(applied, [this] {
+            return state->autoEqActiveProfile.empty() ? L"No correction profile selected"
+                                                       : L"Applied to this output: " + state->autoEqActiveProfile;
+        });
+        auto* sourcePage = addAction(page->body(), L"AutoEq measurement", L"Open the selected profile's source page.",
+            L"Open source page", "equalizer.autoeq-source", [this] { state->requestOpenAutoEqProfilePage = true; },
+            {}, [this] { return !state->autoEqActiveProfilePath.empty(); });
+        dynamicVisibility.emplace_back(sourcePage, [this] { return !state->autoEqActiveProfilePath.empty(); });
+        auto* autoEqStatus = page->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        autoEqStatus->setWrap(true, 3);
+        dynamicLabels.emplace_back(autoEqStatus, [this] {
+            if (state->autoEqProfileLoading) return std::wstring(L"Loading and applying profile…");
+            if (state->autoEqSearching) return std::wstring(L"Searching AutoEq catalog…");
+            return state->autoEqStatus;
+        });
+        for (std::size_t i = 0; i < 3; ++i) {
+            auto* row = page->body().add<LabeledActionRow>(L"", L"", L"Apply profile",
+                "equalizer.autoeq-result." + std::to_string(i), [this, i] {
+                    if (i >= state->autoEqResults.size()) return;
+                    state->requestAutoEqProfilePath = state->autoEqResults[i].path;
+                    state->autoEqProfileLoading = true;
+                });
+            row->button()->setTooltip(L"equalizer.autoeq-result." + std::to_wstring(i));
+            dynamicLabels.emplace_back(row->titleLabel(), [this, i] {
+                return i < state->autoEqResults.size() ? state->autoEqResults[i].name : L"";
+            });
+            dynamicLabels.emplace_back(row->detailLabel(), [this, i] {
+                return i < state->autoEqResults.size() ? state->autoEqResults[i].source : L"";
+            });
+            dynamicEnabled.emplace_back(row->button(), [this, i] { return i < state->autoEqResults.size(); });
+            dynamicVisibility.emplace_back(row, [this, i] {
+                return state->autoEqSuggestionsOpen && i < state->autoEqResults.size();
+            });
+        }
+        addAction(page->body(), L"Import AutoEq profile", L"Import a local Equalizer APO text profile.", L"Import .txt",
+                  "equalizer.autoeq-import", [this] { state->requestImportAutoEqProfile = true; });
+        addAction(page->body(), L"Clear headphone correction", L"Unbind the AutoEq profile for this output.", L"Clear",
+                  "equalizer.autoeq-clear", [this] { if (!state->autoEqActiveProfile.empty()) state->requestClearAutoEqProfile = true; },
+                  {}, [this] { return !state->autoEqActiveProfile.empty(); });
+    }
+
+    void buildThemeStudio() {
+        page->body().add<Label>(L"Theme Studio", gfx::type::title, Tone::Primary);
+        addAction(page->body(), L"Theme mode", L"Cycle between System, Light and Dark appearance.", L"System",
+                  "theme-studio.mode", [this] {
+            state->themeMode = (std::clamp(state->themeMode, 0, 2) + 1) % 3;
+            state->requestThemeChange = true;
+        }, [this] {
+            return state->themeMode == 1 ? L"Light" : state->themeMode == 2 ? L"System" : L"Dark";
+        });
+        auto* paletteTitle = page->body().add<Label>(L"Color presets", gfx::type::title, Tone::Primary);
+        (void)paletteTitle;
+        auto* presets = page->body().add<Column>(8.0f);
+        const std::size_t presetCount = state->theme.light ? kLightPresets.size() : kDarkPresets.size();
+        for (std::size_t i = 0; i < presetCount; ++i) {
+            const std::wstring label(state->theme.light ? kLightPresets[i] : kDarkPresets[i]);
+            addAction(*presets, label, L"Apply this theme palette.", label, "theme-studio.preset." + std::to_string(i),
+                [this, i] {
+                    if (state->theme.light && i < kLightPresetKeys.size()) state->themeLight = std::string(kLightPresetKeys[i]);
+                    else if (i < kDarkPresetKeys.size()) state->themeDark = std::string(kDarkPresetKeys[i]);
+                    state->requestThemeChange = true;
+                });
+        }
+        auto* pickerTitle = page->body().add<Label>(L"Custom accent", gfx::type::title, Tone::Primary);
+        (void)pickerTitle;
+        addStatus(page->body(), L"Use the arrow keys to adjust saturation and value. Hold Shift with Left or Right to change hue.");
+        page->body().add<AccentPicker>(*state);
+        auto* fontTitle = page->body().add<Label>(L"Font", gfx::type::title, Tone::Primary);
+        (void)fontTitle;
+        for (std::size_t index = 0; index < kFontNames.size(); ++index) {
+            addAction(page->body(), L"Interface font", L"Choose the text family for OmniTune.", std::wstring(kFontNames[index]),
+                      "theme-studio.font." + std::to_string(index), [this, index] {
+                state->uiFont = std::wstring(kFontNames[index]); state->requestThemeChange = true;
+            });
+        }
+        addToggle(page->body(), L"Grain texture", L"Add subtle grain to the background material.", "theme-studio.grain",
+                  [this] { return state->grainEnabled; }, [this](bool value) {
+            state->grainEnabled = value; state->requestThemeChange = true;
+        });
+        addToggle(page->body(), L"Reduced motion", L"Limit decorative movement and page transitions.", "theme-studio.reduce-motion",
+                  [this] { return state->reduceMotion; }, [this](bool value) {
+            state->reduceMotion = value; state->requestThemeChange = true;
+        });
+    }
+
+    void setLyricsStep(std::size_t step) {
+        step = (std::min<std::size_t>)(step, 2);
+        while (static_cast<std::size_t>(state->lyricsEditor.step()) < step) state->lyricsEditor.advanceStep();
+        while (static_cast<std::size_t>(state->lyricsEditor.step()) > step) state->lyricsEditor.backStep();
+        state->lyricsTextFocused = false;
+        state->lyricsHasFirstAnchor = false;
+        state->lyricsHasSecondAnchor = false;
+        if (lyricsList) lyricsList->invalidate();
+    }
+
+    bool applyLyricsText() {
+        const auto& current = state->lyricsEditor.lines();
+        if (state->lyricsTextEntry.empty() && state->lyricsSelectedLine >= current.size()) return false;
+        if (current.size() >= ot::lyrics::SyncEditor::kMaxAlignmentLines &&
+            state->lyricsSelectedLine >= current.size() && !state->lyricsTextEntry.empty()) return false;
+        std::vector<std::wstring> updated;
+        const bool append = state->lyricsSelectedLine >= current.size() && !state->lyricsTextEntry.empty();
+        updated.reserve(current.size() + (append ? 1u : 0u));
+        for (std::size_t i = 0; i < current.size(); ++i) {
+            if (i != state->lyricsSelectedLine) updated.push_back(current[i].text);
+            else if (!state->lyricsTextEntry.empty()) updated.push_back(state->lyricsTextEntry);
+        }
+        if (append) updated.push_back(state->lyricsTextEntry);
+        bool changed = updated.size() != current.size();
+        for (std::size_t i = 0; !changed && i < current.size(); ++i) changed = updated[i] != current[i].text;
+        if (changed && !state->lyricsEditor.alignEditedText(updated)) return false;
+        if (changed) {
+            state->lyricsDirty = true;
+            state->lyricsStatus = state->lyricsTextEntry.empty() ? L"Removed a lyric line. Save to update the sidecar."
+                                                                : L"Edited lyrics. Save to update the local sidecar.";
+            state->lyricsSelectedLine = state->lyricsEditor.lines().empty() ? 0 :
+                (std::min)(state->lyricsSelectedLine, state->lyricsEditor.lines().size() - 1);
+            state->lyricsTextEntry = state->lyricsEditor.lines().empty() ? std::wstring{} :
+                state->lyricsEditor.lines()[state->lyricsSelectedLine].text;
+            state->lyricsHasFirstAnchor = false;
+            state->lyricsHasSecondAnchor = false;
+            if (lyricsList) lyricsList->invalidate();
+        }
+        state->lyricsTextFocused = false;
+        return true;
+    }
+
+    bool appendLyricsText() {
+        if (state->lyricsTextEntry.empty() ||
+            state->lyricsEditor.lines().size() >= ot::lyrics::SyncEditor::kMaxAlignmentLines) return false;
+        std::vector<std::wstring> updated;
+        updated.reserve(state->lyricsEditor.lines().size() + 1);
+        for (const auto& line : state->lyricsEditor.lines()) updated.push_back(line.text);
+        updated.push_back(state->lyricsTextEntry);
+        if (!state->lyricsEditor.alignEditedText(updated)) return false;
+        state->lyricsSelectedLine = state->lyricsEditor.lines().size() - 1;
+        state->lyricsTextEntry.clear();
+        state->lyricsTextFocused = false;
+        state->lyricsDirty = true;
+        state->lyricsStatus = L"Added a lyric line. Save to update the local sidecar.";
+        state->lyricsHasFirstAnchor = false;
+        state->lyricsHasSecondAnchor = false;
+        if (lyricsList) lyricsList->invalidate();
+        return true;
+    }
+
+    void activateLyricsAction() {
+        if (state->lyricsEditor.step() == ot::lyrics::SyncStep::Timestamp) {
+            if (!state->playbackActive || state->lyricsSelectedLine >= state->lyricsEditor.lines().size()) {
+                state->lyricsStatus = L"Select a lyric line and start playback before stamping.";
+                return;
+            }
+            const auto previous = state->lyricsEditor.lines()[state->lyricsSelectedLine].timestampMs;
+            if (!state->lyricsEditor.setTimestamp(state->lyricsSelectedLine, state->playbackPositionMs)) {
+                state->lyricsStatus = L"This timestamp would cross an adjacent lyric anchor.";
+                return;
+            }
+            if (previous != state->playbackPositionMs) {
+                state->lyricsDirty = true;
+                state->lyricsStatus = L"Timestamp set from the playback position.";
+                if (lyricsList) lyricsList->invalidate();
+            }
+            if (state->lyricsSelectedLine + 1 < state->lyricsEditor.lines().size()) {
+                ++state->lyricsSelectedLine;
+                state->lyricsTextEntry = state->lyricsEditor.lines()[state->lyricsSelectedLine].text;
+            }
+        } else if (state->lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate) {
+            if (!state->lyricsHasFirstAnchor || !state->lyricsHasSecondAnchor) {
+                state->lyricsStatus = L"Select two timed lyric rows as interpolation anchors.";
+                return;
+            }
+            const auto before = state->lyricsEditor.lines();
+            if (!state->lyricsEditor.interpolateBetween(state->lyricsFirstAnchor, state->lyricsSecondAnchor)) {
+                state->lyricsStatus = L"Interpolation needs two ordered, timed anchors.";
+                return;
+            }
+            const auto& after = state->lyricsEditor.lines();
+            bool changed = before.size() != after.size();
+            for (std::size_t i = 0; !changed && i < before.size(); ++i) changed = before[i].timestampMs != after[i].timestampMs;
+            if (changed) {
+                state->lyricsDirty = true;
+                state->lyricsStatus = L"Missing timestamps interpolated between the anchors.";
+                if (lyricsList) lyricsList->invalidate();
+            }
+        }
+    }
+
+    void buildSyncStudio() {
+        page->body().add<Label>(L"Sync Studio", gfx::type::title, Tone::Primary);
+        auto* steps = page->body().add<Column>(8.0f);
+        constexpr std::array<std::wstring_view, 3> labels{L"Timestamp", L"Interpolate", L"Preview"};
+        for (std::size_t step = 0; step < labels.size(); ++step) {
+            auto* button = addAction(*steps, L"Editing stage", L"Choose an editing step.", std::wstring(labels[step]),
+                "sync-studio.step." + std::to_string(step), [this, step] { setLyricsStep(step); });
+            syncBindings.push_back([this, button, step] {
+                button->setActive(static_cast<std::size_t>(state->lyricsEditor.step()) == step);
+            });
+        }
+        auto* entry = page->body().add<TextFieldRow>(L"Lyric text", L"Type or edit one lyric line",
+            TextBox::Config{512, false, false, false, false}, "sync-studio.lyric-text",
+            [this](const std::wstring& value) { state->lyricsTextEntry = value; state->lyricsTextFocused = true; },
+            [this] { if (!applyLyricsText()) state->lyricsStatus = L"Enter a lyric line before applying it."; },
+            [this](bool focus) { state->lyricsTextFocused = focus; });
+        lyricsText = entry->field();
+        dynamicFields.emplace_back(lyricsText, [this] { return state->lyricsTextEntry; });
+        addAction(page->body(), L"Edit selected line", L"Apply the text field to the selected lyric row.", L"Apply",
+                  "sync-studio.apply-text", [this] {
+            if (!applyLyricsText()) state->lyricsStatus = L"Enter a lyric line before applying it.";
+        });
+        addAction(page->body(), L"Append lyric", L"Add the text as a new line at the end.", L"Add line",
+                  "sync-studio.add-line", [this] {
+            if (!appendLyricsText()) state->lyricsStatus = L"Enter a lyric line before adding it.";
+        });
+        addAction(page->body(), L"Timestamp action", L"Stamp from playback or interpolate between selected anchors.", L"Stamp current time",
+                  "sync-studio.timestamp-action", [this] { activateLyricsAction(); }, [this] {
+            return state->lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate ? L"Interpolate timestamps" : L"Stamp current time";
+        });
+        addAction(page->body(), L"Align clipboard", L"Match copied lyric text against existing timestamps.", L"Align clipboard",
+                  "sync-studio.align-clipboard", [this] { state->requestSyncAlignClipboard = true; });
+        addAction(page->body(), L"Fetch online lyrics", L"Load the active online lyrics into this editor.", L"Fetch online",
+                  "sync-studio.fetch-online", [this] { state->requestSyncImportOnline = true; });
+        addAction(page->body(), L"Undo lyric edit", L"Restore the previous line or timestamp state.", L"Undo",
+                  "sync-studio.undo", [this] {
+            if (!state->lyricsEditor.undo()) return;
+            state->lyricsDirty = true;
+            state->lyricsStatus = L"Undid the last lyric edit. Save to update the local sidecar.";
+            if (!state->lyricsEditor.lines().empty()) {
+                state->lyricsSelectedLine = (std::min)(state->lyricsSelectedLine, state->lyricsEditor.lines().size() - 1);
+                state->lyricsTextEntry = state->lyricsEditor.lines()[state->lyricsSelectedLine].text;
+            }
+            if (lyricsList) lyricsList->invalidate();
+        }, {}, [this] { return state->lyricsEditor.undoCount() > 0; });
+        addAction(page->body(), L"Save sidecar", L"Write the edited timestamps to this track's local .lrc file.", L"Save",
+                  "sync-studio.save", [this] {
+            if (state->currentTrackPath.empty()) {
+                state->lyricsStatus = L"Play a local track before saving a lyric sidecar.";
+                return;
+            }
+            state->requestLyricsSave = true;
+        }, [this] { return state->lyricsDirty ? L"Save changes" : L"Save"; },
+             [this] { return !state->currentTrackPath.empty(); });
+        auto* lyricsStatus = page->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        lyricsStatus->setWrap(true, 4);
+        dynamicLabels.emplace_back(lyricsStatus, [this] { return state->lyricsStatus; });
+        auto* dirtyStatus = page->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
+        dynamicLabels.emplace_back(dirtyStatus, [this] { return state->lyricsDirty ? L"Unsaved lyric changes" : L"All changes saved"; });
+        lyricsList = page->body().add<LyricsLineList>(*state);
+        lastLineCount = state->lyricsEditor.lines().size();
+        syncBindings.push_back([this] {
+            const std::size_t count = state->lyricsEditor.lines().size();
+            if (count != lastLineCount) {
+                lastLineCount = count;
+                page->body().requestLayout();
+                page->contentChanged();
+            }
+        });
+    }
+
+    void sync() {
+        if (!page || !state) return;
+        setMargins();
+        if (settingsHeader) {
+            settingsHeader->sync();
+            bool layoutChanged = false;
+            for (auto* card : cards) {
+                const bool wanted = card->matches(state->settingsSearchQuery);
+                if (card->requestedVisible() != wanted) { card->setMatched(wanted); layoutChanged = true; }
+                card->syncExpansion();
+            }
+            if (layoutChanged) { page->body().requestLayout(); page->contentChanged(); }
+        }
+        for (const auto& [button, label] : dynamicButtons) if (button && label) button->setLabel(label());
+        for (const auto& [button, enabled] : dynamicEnabled) if (button && enabled) button->setEnabled(enabled());
+        for (const auto& [button, tooltip] : dynamicTooltips) if (button && tooltip) button->setTooltip(tooltip());
+        for (const auto& [toggle, value] : dynamicToggles)
+            if (toggle && value && toggle->on() != value()) toggle->setOn(value(), false);
+        for (const auto& [field, value] : dynamicFields)
+            if (field && value && field->text() != value()) field->setText(value(), false);
+        for (const auto& [label, value] : dynamicLabels) if (label && value) label->setText(value());
+        for (const auto& [widget, visible] : dynamicVisibility) if (widget && visible) widget->setVisible(visible());
+        for (auto* row : volumeRows) if (row) row->sync();
+        for (const auto& fn : syncBindings) if (fn) fn();
+        if (route == Route::Equalizer && autoEqSearch && state->autoEqSearchFocused && autoEqSearch->window() &&
+            autoEqSearch->window()->focusedWidget() != autoEqSearch) {
+            autoEqSearch->window()->setFocus(autoEqSearch);
+        }
+    }
+};
+
+SettingsStudioPage::SettingsStudioPage(Route route, ShellState& state)
+    : ScrollPage(14.0f), route_(route), state_(&state), impl_(std::make_unique<Impl>(*this, route, state)) {}
+
+SettingsStudioPage::~SettingsStudioPage() = default;
+
+void SettingsStudioPage::syncFromState() { if (impl_) impl_->sync(); }
+
+bool isSettingsStudioRoute(Route route) {
+    return route == Route::Settings || route == Route::Equalizer || route == Route::ThemeStudio ||
+           route == Route::SyncStudio;
+}
+
+} // namespace ot::ui::detail

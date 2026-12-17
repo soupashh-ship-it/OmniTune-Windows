@@ -189,12 +189,64 @@ bool clickRetainedRect(ot::ui::ShellState& state, ot::ui::Widget* widget, ot::ui
     return a || b;
 }
 
+void snapRetainedWidgetIntoView(ot::ui::Widget* widget) {
+    if (!widget) return;
+    widget->scrollIntoView();
+    for (auto* parent = widget->parent(); parent; parent = parent->parent()) {
+        if (auto* scroll = dynamic_cast<ot::ui::ScrollView*>(parent))
+            scroll->scrollTo(scroll->scrollTarget(), false);
+    }
+    if (auto* window = widget->window()) window->runLayout();
+}
+
 bool clickPageButton(ot::ui::ShellState& s, const std::wstring& label) {
     auto* window = ot::ui::shellUiWindow(s);
     if (!window) return false;
     window->runLayout();
     auto* b = findPageControl<ot::ui::Button>(s, [&](const auto& w) { return w.label() == label; });
     return b && clickRetainedRect(s, b, b->rect());
+}
+
+template<class T>
+T* findControlByTooltip(ot::ui::ShellState& state, std::wstring_view tooltip) {
+    return findPageControl<T>(state, [&](const auto& widget) { return widget.tooltip() == tooltip; });
+}
+bool clickControlByTooltip(ot::ui::ShellState& state, std::wstring_view tooltip) {
+    auto* widget = findControlByTooltip<ot::ui::Widget>(state, tooltip);
+    return widget && clickRetainedRect(state, widget, widget->rect());
+}
+bool activateControlByTooltip(ot::ui::ShellState& state, std::wstring_view tooltip) {
+    auto* widget = findControlByTooltip<ot::ui::Widget>(state, tooltip);
+    auto* window = ot::ui::shellUiWindow(state);
+    if (!widget || !window || !widget->focusable || !widget->visible()) return false;
+    window->focusByKeyboard(widget);
+    return ot::ui::handleInput(state,
+        {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter});
+}
+bool focusControlByTooltip(ot::ui::ShellState& state, std::wstring_view tooltip) {
+    auto* widget = findControlByTooltip<ot::ui::Widget>(state, tooltip);
+    auto* window = ot::ui::shellUiWindow(state);
+    if (!widget || !window || !widget->focusable || !widget->visible()) return false;
+    window->focusByKeyboard(widget);
+    ot::ui::syncShellWindow(*window, state);
+    return window->focusedWidget() == widget;
+}
+bool typeIntoControlByTooltip(ot::ui::ShellState& state, std::wstring_view tooltip, std::wstring_view text) {
+    auto* field = findControlByTooltip<ot::ui::TextBox>(state, tooltip);
+    if (!field || !clickRetainedRect(state, field, field->rect())) return false;
+    for (wchar_t ch : text)
+        if (!ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}))
+            return false;
+    return true;
+}
+bool replaceTextControlByTooltip(ot::ui::ShellState& state, std::wstring_view tooltip, std::wstring_view text) {
+    auto* field = findControlByTooltip<ot::ui::TextBox>(state, tooltip);
+    if (!field || !clickRetainedRect(state, field, field->rect())) return false;
+    field->selectAll();
+    for (wchar_t ch : text)
+        if (!ot::ui::handleInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}))
+            return false;
+    return true;
 }
 bool activatePageButtonByKeyboard(ot::ui::ShellState& s, const std::wstring& label) {
     auto* window = ot::ui::shellUiWindow(s);
@@ -575,13 +627,8 @@ void testSearchResultArrowFocusAndVolumeKeyboardControl() {
 
     ot::ui::ShellState settings;
     settings.route = ot::ui::Route::Settings;
-    bool adjustedVolume = false;
-    for (int i = 0; i < 36 && !adjustedVolume; ++i) {
-        EXPECT(handleShellTestInput(settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-        adjustedVolume = handleShellTestInput(
-            settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Left});
-    }
-    EXPECT(adjustedVolume);
+    EXPECT(focusControlByTooltip(settings, L"settings.playback.volume"));
+    EXPECT(handleShellTestInput(settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Left}));
     EXPECT_EQ(settings.volumePercent, 65);
     EXPECT(settings.requestAudioSettingsChange);
 }
@@ -646,8 +693,13 @@ void testDragCaptureCancellationKeepsLastValue() {
     volume.windowHeight = 800;
     volume.route = ot::ui::Route::Settings;
     auto* volumeWindow = ot::ui::shellUiWindow(volume);
-    EXPECT(volumeWindow && volumeWindow->mouseDown({843.0f, 566.0f}));
-    if (volumeWindow) volumeWindow->mouseMove({1000.0f, 566.0f});
+    if (volumeWindow) volumeWindow->runLayout();
+    auto* volumeSlider = findControlByTooltip<ot::ui::Slider>(volume, L"settings.playback.volume");
+    EXPECT(volumeSlider != nullptr);
+    snapRetainedWidgetIntoView(volumeSlider);
+    const auto sliderRect = volumeSlider ? volumeSlider->toWindow(volumeSlider->rect()) : ot::gfx::Rect{};
+    EXPECT(volumeWindow && volumeSlider && volumeWindow->mouseDown({sliderRect.left + 8.0f, sliderRect.cy()}));
+    if (volumeWindow) volumeWindow->mouseMove({sliderRect.right - 8.0f, sliderRect.cy()});
     const int lastVolume = volume.volumePercent;
     EXPECT(lastVolume > 0 && lastVolume != 70);
     if (volumeWindow) volumeWindow->cancelPointerCapture();
@@ -658,7 +710,7 @@ void testDragCaptureCancellationKeepsLastValue() {
 void testEqualizerKeyboardFocusGridAndGain() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Equalizer;
-    EXPECT(focusRetainedAt(state, 569.0f, 617.0f));
+    EXPECT(focusControlByTooltip(state, L"equalizer.band.6"));
     EXPECT(handleShellTestInput(
         state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right, true}));
     EXPECT_EQ(state.eqGainsDb[6], 0.5f);
@@ -1439,8 +1491,7 @@ void testArtistPageNavigationAndQueueAction() {
 void testProfileRouteLoadsAndOpensPlaylist() {
     ot::ui::ShellState nav;
     nav.route = ot::ui::Route::Settings;
-    EXPECT(handleShellTestInput(nav,
-        {ot::ui::ShellInputKind::PointerUp, 950.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(activateControlByTooltip(nav, L"settings.profile"));
     EXPECT(nav.route == ot::ui::Route::Profile);
     EXPECT(nav.requestLoadProfile);
 
@@ -2021,14 +2072,12 @@ void testDownloadSettingsControls() {
     state.route = ot::ui::Route::Settings;
     EXPECT_EQ(state.downloadMp3Kbps, 320);
     EXPECT(state.sponsorBlockEnabled);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1100.0f, 217.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.download-quality"));
     EXPECT_EQ(state.downloadMp3Kbps, 256);
     EXPECT(state.requestDownloadSettingsChange);
 
     state.requestDownloadSettingsChange = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1100.0f, 309.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.sponsorblock"));
     EXPECT(!state.sponsorBlockEnabled);
     EXPECT(state.requestDownloadSettingsChange);
 }
@@ -2037,24 +2086,84 @@ void testDownloadsFolderSettingsControl() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
     state.downloadsDirectory = L"C:\\Music\\OmniTune";
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1100.0f, 376.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.download-folder"));
     EXPECT(state.requestChooseDownloadsDirectory);
     EXPECT_EQ(state.downloadsDirectory, std::wstring(L"C:\\Music\\OmniTune"));
+}
+
+void testSettingsSearchCollapseAndFocusRestore() {
+    ot::ui::frame::begin(80'000.0);
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (!window) return;
+
+    auto* header = findControlByTooltip<ot::ui::Widget>(state, L"settings.header");
+    EXPECT(header != nullptr);
+    EXPECT(header && header->preferredHeight(1000.0f) == 72.0f);
+    EXPECT(header && header->preferredHeight(599.0f) == 116.0f);
+    auto* search = findControlByTooltip<ot::ui::TextBox>(state, L"settings.search");
+    EXPECT(search != nullptr);
+    EXPECT(typeIntoControlByTooltip(state, L"settings.search", L"proxy"));
+    EXPECT_EQ(state.settingsSearchQuery, std::wstring(L"proxy"));
+    EXPECT(findControlByTooltip<ot::ui::Button>(state, L"settings.card.3") != nullptr);
+    EXPECT(findControlByTooltip<ot::ui::Button>(state, L"settings.card.0") == nullptr);
+
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
+    EXPECT(state.settingsSearchQuery.empty());
+    EXPECT(window->focusedWidget() != search);
+    EXPECT(findControlByTooltip<ot::ui::Button>(state, L"settings.card.0") != nullptr);
+
+    auto* proxyHeader = findControlByTooltip<ot::ui::Button>(state, L"settings.card.3");
+    auto* proxyMode = findControlByTooltip<ot::ui::Button>(state, L"settings.proxy-mode");
+    EXPECT(proxyHeader && proxyHeader->rect().height() == 64.0f);
+    EXPECT(proxyMode && focusControlByTooltip(state, L"settings.proxy-mode"));
+    if (proxyMode) {
+        const auto modeRect = proxyMode->toWindow(proxyMode->rect());
+        EXPECT(window->mouseDown({modeRect.cx(), modeRect.cy()}));
+        EXPECT(window->hasPointerCapture());
+        state.settingsExpandedCards &= ~(1u << 3);
+        ot::ui::syncShellWindow(*window, state);
+        EXPECT(!window->hasPointerCapture());
+        EXPECT(!proxyMode->pressed());
+        EXPECT(window->focusedWidget() == proxyHeader);
+        EXPECT(!proxyMode->focusable);
+        EXPECT(!proxyMode->hitTestVisible);
+        ot::ui::frame::begin(80'250.0);
+        ot::ui::syncShellWindow(*window, state);
+        EXPECT(proxyMode->focusable);
+        EXPECT(proxyMode->hitTestVisible);
+        EXPECT(findControlByTooltip<ot::ui::Button>(state, L"settings.proxy-mode") == nullptr);
+    }
+
+    EXPECT(activateControlByTooltip(state, L"settings.expand-all"));
+    EXPECT_EQ(state.settingsExpandedCards, 0xFFFFFFFFu);
+    EXPECT(activateControlByTooltip(state, L"settings.collapse-all"));
+    EXPECT_EQ(state.settingsExpandedCards, 0u);
+    ot::ui::frame::begin(80'500.0);
+    ot::ui::syncShellWindow(*window, state);
+    EXPECT(findControlByTooltip<ot::ui::Button>(state, L"settings.proxy-mode") == nullptr);
+    ot::ui::frame::begin(80'750.0);
+
+    state.settingsSearchQuery = L"theme";
+    ot::ui::syncShellWindow(*window, state);
+    EXPECT(findControlByTooltip<ot::ui::Button>(state, L"settings.card.3") == nullptr);
+    EXPECT(ot::ui::scrollSettingsToCard(state, "proxy"));
+    EXPECT(state.settingsSearchQuery.empty());
+    EXPECT(findControlByTooltip<ot::ui::Button>(state, L"settings.card.3") != nullptr);
 }
 
 void testThemeModeCycleControl() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
     EXPECT_EQ(state.themeMode, 0);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1070.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.theme-mode"));
     EXPECT_EQ(state.themeMode, 1);
     EXPECT(state.requestThemeChange);
 
     state.requestThemeChange = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1070.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.theme-mode"));
     EXPECT_EQ(state.themeMode, 2);
     EXPECT(state.requestThemeChange);
 }
@@ -2062,15 +2171,36 @@ void testThemeModeCycleControl() {
 void testSpotifyLoginSettingsControl() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 670.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.spotify-login"));
     EXPECT(state.requestSpotifyLogin);
 
     state.requestSpotifyLogin = false;
     state.spotifyLoginBusy = true;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 670.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!clickControlByTooltip(state, L"settings.spotify-login"));
     EXPECT(!state.requestSpotifyLogin);
+    auto* login = findControlByTooltip<ot::ui::Button>(state, L"settings.spotify-login");
+    EXPECT(login && !login->enabled());
+    if (auto* window = ot::ui::shellUiWindow(state)) {
+        ot::gfx::Renderer renderer;
+        window->paint(renderer);
+        EXPECT(login && !login->enabled());
+    }
+}
+
+void testSettingsActionRowsFitNarrowLayout() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    state.windowWidth = 600;
+    state.windowHeight = 900;
+    auto* button = findControlByTooltip<ot::ui::Button>(state, L"settings.mini-player");
+    EXPECT(button != nullptr);
+    if (!button || !button->parent()) return;
+    auto* title = dynamic_cast<ot::ui::Label*>(button->parent()->children()[0].get());
+    auto* detail = dynamic_cast<ot::ui::Label*>(button->parent()->children()[1].get());
+    EXPECT(title && detail);
+    if (!title || !detail) return;
+    EXPECT(button->rect().top >= detail->rect().bottom);
+    EXPECT(button->parent()->rect().height() >= button->rect().bottom);
 }
 
 void testSpotifyAccountSwitchRequestsNextSavedAccount() {
@@ -2078,15 +2208,13 @@ void testSpotifyAccountSwitchRequestsNextSavedAccount() {
     state.route = ot::ui::Route::Settings;
     state.activeSpotifyAccountId = "account-a";
     state.spotifyAccounts = {{"account-a", L"Account A"}, {"account-b", L"Account B"}};
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 820.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.spotify-switch"));
     EXPECT_EQ(state.requestSpotifySwitchAccountId, std::string("account-b"));
     EXPECT_EQ(state.activeSpotifyAccountId, std::string("account-a"));
 
     state.requestSpotifySwitchAccountId.clear();
     state.spotifySwitchBusy = true;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 820.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!clickControlByTooltip(state, L"settings.spotify-switch"));
     EXPECT(state.requestSpotifySwitchAccountId.empty());
 }
 
@@ -2096,21 +2224,20 @@ void testPlaybackOutputSettingsControls() {
     state.audioOutputDevices.push_back({L"device-id", L"USB Headphones"});
     EXPECT_EQ(state.volumePercent, 70);
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1100.0f, 442.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.output-device"));
     EXPECT_EQ(state.outputDeviceId, std::wstring(L"device-id"));
     EXPECT_EQ(state.outputDeviceName, std::wstring(L"USB Headphones"));
     EXPECT(state.requestAudioSettingsChange);
 
     state.requestAudioSettingsChange = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 843.0f, 538.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(focusControlByTooltip(state, L"settings.playback.volume"));
+    for (int i = 0; i < 4; ++i)
+        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Left}));
     EXPECT_EQ(state.volumePercent, 50);
     EXPECT(state.requestAudioSettingsChange);
 
     state.requestAudioSettingsChange = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1100.0f, 618.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.exclusive-audio"));
     EXPECT(state.exclusiveAudio);
     EXPECT(state.requestAudioSettingsChange);
 }
@@ -2119,58 +2246,67 @@ void testProxySettingsEditorAndScrolling() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::Wheel, 700.0f, 400.0f, 0, ot::ui::ShellKey::Other, false, -240}));
+    auto* settingsPage = findPageControl<ot::ui::ScrollView>(state, [](const auto& view) { return view.rect().width() > 500.0f; });
+    EXPECT(settingsPage != nullptr);
+    EXPECT(findPageControl<ot::ui::Label>(state, [](const auto& label) {
+        return label.text() == L"Proxy settings are saved.";
+    }) == nullptr);
+    const auto viewport = settingsPage ? settingsPage->toWindow(settingsPage->rect()) : ot::ui::Rect{};
+    ot::ui::ShellInput wheel{ot::ui::ShellInputKind::Wheel, viewport.right - 4.0f, viewport.cy()};
+    wheel.wheelDelta = -120;
+    EXPECT(settingsPage && ot::ui::handleInput(state, wheel));
+    if (settingsPage) settingsPage->scrollTo(240.0f, false);
+    auto* settingsWindow = ot::ui::shellUiWindow(state);
+    if (settingsWindow) ot::ui::syncShellWindow(*settingsWindow, state);
     EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].targetOffset > 0.0f);
-    for (int frame = 0; frame < 60; ++frame) ot::ui::advanceScrollAnimations(state, 1.0f / 60.0f);
     EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset > 0.0f);
 
     EXPECT(ot::ui::scrollSettingsToCard(state, "proxy"));
-    EXPECT_EQ(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset, 234.0f);
-
-    // Click HTTP mode segment at scrolled offset 234 (content.top=42, button top=693, height=44).
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1095.0f, 523.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.proxy-mode"));
+    EXPECT_EQ(state.proxyMode, std::string("off"));
+    EXPECT(clickControlByTooltip(state, L"settings.proxy-mode"));
     EXPECT_EQ(state.proxyMode, std::string("http"));
+    EXPECT(findPageControl<ot::ui::Label>(state, [](const auto& label) {
+        return label.text() == L"Proxy settings are saved.";
+    }) != nullptr);
     EXPECT(state.requestProxySettingsChange);
     state.requestProxySettingsChange = false;
 
     EXPECT(ot::ui::scrollSettingsToCard(state, "connections"));
-    EXPECT_EQ(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset, 510.0f);
 
     // Host, numeric Port, Username, Password.
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 900.0f, 339.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(typeIntoControlByTooltip(state, L"settings.proxy-host", L"proxy.example.com"));
     EXPECT(state.proxyHostFocused);
-    for (wchar_t ch : std::wstring_view(L"proxy.example.com"))
-        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.proxyHost, std::wstring(L"proxy.example.com"));
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1160.0f, 339.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(typeIntoControlByTooltip(state, L"settings.proxy-port", L"8"));
     EXPECT(state.proxyPortFocused);
     EXPECT(!state.proxyHostFocused);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'8', ot::ui::ShellKey::Other}));
     EXPECT(!handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'a', ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'0', ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'8', ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'0', ot::ui::ShellKey::Other}));
+    EXPECT(typeIntoControlByTooltip(state, L"settings.proxy-port", L"080"));
     EXPECT_EQ(state.proxyPort, std::wstring(L"8080"));
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 850.0f, 431.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(typeIntoControlByTooltip(state, L"settings.proxy-user", L"alice"));
     EXPECT(state.proxyUserFocused);
-    for (wchar_t ch : std::wstring_view(L"alice"))
-        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.proxyUser, std::wstring(L"alice"));
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1050.0f, 431.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(typeIntoControlByTooltip(state, L"settings.proxy-password", L"s3cr3t"));
     EXPECT(state.proxyPasswordFocused);
-    for (wchar_t ch : std::wstring_view(L"s3cr3t"))
-        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.proxyPassword, std::wstring(L"s3cr3t"));
     EXPECT(state.proxyInputsDirty);
+    auto* password = findControlByTooltip<ot::ui::TextBox>(state, L"settings.proxy-password");
+    EXPECT(password && password->config().masked);
+    if (password) {
+        const std::wstring secret = password->text();
+        ot::ui::ShellInput copy{ot::ui::ShellInputKind::Key};
+        copy.controlPressed = true;
+        copy.virtualKey = 'C';
+        EXPECT(handleShellTestInput(state, copy));
+        EXPECT_EQ(password->text(), secret);
+        copy.virtualKey = 'X';
+        EXPECT(handleShellTestInput(state, copy));
+        EXPECT_EQ(password->text(), secret);
+    }
 
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(!state.proxyPasswordFocused);
@@ -2178,48 +2314,47 @@ void testProxySettingsEditorAndScrolling() {
     EXPECT(state.requestProxySettingsChange);
     state.requestProxySettingsChange = false;
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1180.0f, 524.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.proxy-bypass-local"));
     EXPECT(state.proxyBypassLocal);
     EXPECT(state.requestProxySettingsChange);
     state.requestProxySettingsChange = false;
 
     state.proxyPasswordSaved = true;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1190.0f, 431.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.proxy-clear-password"));
     EXPECT(state.requestClearProxyPassword);
     EXPECT(state.proxyPassword.empty());
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1144.0f, 615.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.proxy-test"));
     EXPECT(state.requestTestProxyConnection);
 
-    // Switching back to Off collapses the 276 px of custom proxy rows and reduces Settings max scroll height.
-    EXPECT(ot::ui::scrollSettingsToCard(state, "filters"));
-    const float httpMaxOffset = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset;
-    EXPECT(ot::ui::scrollSettingsToCard(state, "connections"));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1007.0f, 247.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.proxyMode, std::string("off"));
-    EXPECT(ot::ui::scrollSettingsToCard(state, "filters"));
-    const float offMaxOffset = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].offset;
-    EXPECT(offMaxOffset + 200.0f < httpMaxOffset);
+    // Switching to System hides the credential fields while retaining the rest of the card.
+    EXPECT(clickControlByTooltip(state, L"settings.proxy-mode"));
+    EXPECT_EQ(state.proxyMode, std::string("socks5"));
+    EXPECT(clickControlByTooltip(state, L"settings.proxy-mode"));
+    EXPECT_EQ(state.proxyMode, std::string("system"));
+    EXPECT(findControlByTooltip<ot::ui::TextBox>(state, L"settings.proxy-password") == nullptr);
+    EXPECT(findPageControl<ot::ui::Label>(state, [](const auto& label) {
+        return label.text() == L"Proxy settings are saved.";
+    }) == nullptr);
 
     // Keyboard focus activates these retained settings controls and fields.
     ot::ui::ShellState kb;
     kb.route = ot::ui::Route::Settings;
     EXPECT(ot::ui::scrollSettingsToCard(kb, "filters"));
-    EXPECT(focusRetainedAt(kb, 1128.0f, 603.0f));
+    EXPECT(focusControlByTooltip(kb, L"settings.ai-blocklist-refresh"));
     EXPECT(handleShellTestInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(kb.requestRefreshAiBlocklist);
     kb.requestRefreshAiBlocklist = false;
     EXPECT(ot::ui::scrollSettingsToCard(kb, "proxy"));
-    EXPECT(focusRetainedAt(kb, 1167.0f, 523.0f));
+    EXPECT(focusControlByTooltip(kb, L"settings.proxy-mode"));
+    EXPECT(handleShellTestInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT_EQ(kb.proxyMode, std::string("off"));
+    EXPECT(handleShellTestInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(handleShellTestInput(kb, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT_EQ(kb.proxyMode, std::string("socks5"));
     EXPECT(kb.requestProxySettingsChange);
     kb.requestProxySettingsChange = false;
-    EXPECT(focusRetainedAt(kb, 900.0f, 615.0f));
+    EXPECT(focusControlByTooltip(kb, L"settings.proxy-host"));
     EXPECT(kb.proxyHostFocused);
     EXPECT(kb.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)].targetOffset > 0.0f);
     EXPECT(handleShellTestInput(kb, {ot::ui::ShellInputKind::Character, 0, 0, L'1', ot::ui::ShellKey::Other}));
@@ -2248,93 +2383,78 @@ void testRemainingSettingsControlsAndStats() {
     EXPECT(!ot::ui::scrollSettingsToCard(state, "does-not-exist"));
 
     EXPECT(ot::ui::scrollSettingsToCard(state, "podcasts"));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1136.0f, 246.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.podcast-voice-boost"));
     EXPECT(state.podcastVoiceBoost);
     EXPECT(state.requestPodcastSettingsChange);
     state.requestPodcastSettingsChange = false;
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1136.0f, 338.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.podcast-trim-silence"));
     EXPECT(state.podcastTrimSilence);
     EXPECT(state.requestPodcastSettingsChange);
     state.requestPodcastSettingsChange = false;
 
     EXPECT(ot::ui::scrollSettingsToCard(state, "sync"));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1136.0f, 246.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.sync-metered"));
     EXPECT(state.syncOnMetered);
     EXPECT(state.requestBehaviorSettingsChange);
     state.requestBehaviorSettingsChange = false;
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1136.0f, 338.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.new-release-notifications"));
     EXPECT(state.newReleaseNotifications);
     EXPECT(state.requestBehaviorSettingsChange);
     state.requestBehaviorSettingsChange = false;
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1136.0f, 430.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.genre-lookup"));
     EXPECT(!state.genreLookup);
     EXPECT(state.requestBehaviorSettingsChange);
     state.requestBehaviorSettingsChange = false;
 
     EXPECT(ot::ui::scrollSettingsToCard(state, "filters"));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1046.0f, 379.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.remote-adapter"));
     EXPECT_EQ(state.remoteAddress, std::string("192.168.1.42"));
     EXPECT(state.requestRemoteSettingsChange);
     state.requestRemoteSettingsChange = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1046.0f, 379.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.remote-adapter"));
     EXPECT_EQ(state.remoteAddress, std::string("10.0.0.5"));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1046.0f, 379.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.remote-adapter"));
     EXPECT(state.remoteAddress.empty());
 
     // Disconnected saved remote IP resets cleanly back to Automatic on click.
     state.remoteAddress = "10.99.99.9";
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1046.0f, 379.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.remote-adapter"));
     EXPECT(state.remoteAddress.empty());
 
     // AI Artist filter segmented control & community blocklist Update now.
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1095.0f, 511.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.ai-filter"));
     EXPECT_EQ(state.aiFilter, std::string("mark"));
     EXPECT(state.requestAiFilterChange);
     state.requestAiFilterChange = false;
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1183.0f, 511.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.ai-filter"));
     EXPECT_EQ(state.aiFilter, std::string("hide"));
     EXPECT(state.requestAiFilterChange);
     state.requestAiFilterChange = false;
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1007.0f, 511.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.ai-filter"));
     EXPECT_EQ(state.aiFilter, std::string("off"));
     EXPECT(state.requestAiFilterChange);
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1144.0f, 603.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.ai-blocklist-refresh"));
     EXPECT(state.requestRefreshAiBlocklist);
     state.requestRefreshAiBlocklist = false;
     state.aiBlocklistBusy = true;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1144.0f, 603.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(!clickControlByTooltip(state, L"settings.ai-blocklist-refresh"));
     EXPECT(!state.requestRefreshAiBlocklist);
 }
 
 void testMiniPlayerSettingsControlAndStripActions() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 520.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.mini-player"));
     EXPECT(state.requestMiniPlayer);
 
     state.requestMiniPlayer = false;
-    EXPECT(focusRetainedAt(state, 520.0f, 90.0f));
+    EXPECT(focusControlByTooltip(state, L"settings.mini-player"));
     EXPECT(retainedKeyboardFocus(state));
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(state.requestMiniPlayer);
@@ -2404,82 +2524,99 @@ void testEqualizerRouteAndControls() {
 
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Settings;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.open-equalizer"));
     EXPECT(state.route == ot::ui::Route::Equalizer);
-
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 164.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"equalizer.enabled"));
     EXPECT(state.eqEnabled);
     EXPECT(state.requestEqSettingsChange);
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 420.0f, 215.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(typeIntoControlByTooltip(state, L"equalizer.autoeq-search", L"HD"));
     EXPECT(state.autoEqSearchFocused);
-    EXPECT(state.requestAutoEqSearch);
-    state.requestAutoEqSearch = false;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'H', ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'D', ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.autoEqSearchQuery, std::wstring(L"HD"));
     EXPECT(state.requestAutoEqSearch);
     state.requestAutoEqSearch = false;
     state.autoEqResults = {{"oratory/HD600", L"Sennheiser HD 600", L"oratory1990"},
                            {"crinacle/HD600", L"Sennheiser HD 600", L"crinacle"}};
     state.autoEqSearching = false;
     state.autoEqStatus.clear();
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
-    EXPECT_EQ(state.requestAutoEqProfilePath, std::string("crinacle/HD600"));
+    state.autoEqSuggestionsOpen = true;
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (window) ot::ui::syncShellWindow(*window, state);
+    EXPECT(activateControlByTooltip(state, L"equalizer.autoeq-result.0"));
+    EXPECT_EQ(state.requestAutoEqProfilePath, std::string("oratory/HD600"));
     EXPECT(state.autoEqProfileLoading);
+    state.requestAutoEqProfilePath.clear();
     state.autoEqProfileLoading = false;
+    state.autoEqResults[0] = {"alternate/HD600", L"Updated Sennheiser HD 600", L"alternate source"};
+    if (window) ot::ui::syncShellWindow(*window, state);
+    auto* resultButton = findControlByTooltip<ot::ui::Button>(state, L"equalizer.autoeq-result.0");
+    auto* resultLabel = resultButton && resultButton->parent() && !resultButton->parent()->children().empty()
+        ? dynamic_cast<ot::ui::Label*>(resultButton->parent()->children()[0].get()) : nullptr;
+    EXPECT(resultLabel && resultLabel->text() == L"Updated Sennheiser HD 600");
+    EXPECT(activateControlByTooltip(state, L"equalizer.autoeq-result.0"));
+    EXPECT_EQ(state.requestAutoEqProfilePath, std::string("alternate/HD600"));
     state.requestAutoEqProfilePath.clear();
 
     state.requestEqSettingsChange = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 378.0f, 488.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.eqGainsDb[0], 6.0f);
-    EXPECT_EQ(state.eqPreset, std::string("custom"));
+    auto* band = findControlByTooltip<ot::ui::Widget>(state, L"equalizer.band.0");
+    EXPECT(band != nullptr);
+    EXPECT(focusControlByTooltip(state, L"equalizer.band.0"));
+    snapRetainedWidgetIntoView(band);
+    EXPECT(handleShellTestInput(state,
+        {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
+    EXPECT_EQ(state.eqGainsDb[0], 0.5f);
     EXPECT(state.requestEqSettingsChange);
-    state.requestEqSettingsChange = false;
+    if (band) {
+        const auto rect = band->toWindow(band->rect());
+        ot::ui::ShellInput wheel{ot::ui::ShellInputKind::Wheel, rect.cx(), rect.cy()};
+        wheel.wheelDelta = 120;
+        EXPECT(window && window->hitTest({rect.cx(), rect.cy()}) == band);
+        EXPECT(ot::ui::handleInput(state, wheel));
+        EXPECT_EQ(state.eqGainsDb[0], 1.0f);
+        const float dragStart = state.eqGainsDb[0];
+        EXPECT(window && window->mouseDown({rect.cx(), rect.top + 20.0f}));
+        EXPECT(window && window->hasPointerCapture());
+        if (window) window->mouseMove({rect.cx(), rect.bottom - 20.0f});
+        EXPECT(state.eqGainsDb[0] != dragStart);
+        if (window) window->cancelPointerCapture();
+        EXPECT(window && !window->hasPointerCapture());
+        EXPECT_EQ(state.eqGainsDb[0], dragStart);
+    }
 
-    // Preset cycling ("custom" -> "flat" -> "bass"), Reset, and AutoEq Import / Clear controls.
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 910.0f, 165.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.eqPreset, std::string("flat"));
-    EXPECT_EQ(state.eqGainsDb[0], 0.0f);
-    EXPECT(state.requestEqSettingsChange);
-    state.requestEqSettingsChange = false;
-
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 910.0f, 165.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.eqPreset, std::string("bass"));
-    EXPECT_EQ(state.eqGainsDb[0], 6.0f);
+    state.eqPreset = "custom";
+    state.eqGainsDb[0] = 6.0f;
     state.eqPreampDb = -3.0f;
     state.requestEqSettingsChange = false;
-
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1036.0f, 165.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"equalizer.preset"));
     EXPECT_EQ(state.eqPreset, std::string("flat"));
-    EXPECT_EQ(state.eqPreampDb, 0.0f);
     EXPECT_EQ(state.eqGainsDb[0], 0.0f);
     EXPECT(state.requestEqSettingsChange);
+    EXPECT(clickControlByTooltip(state, L"equalizer.preset"));
+    EXPECT_EQ(state.eqPreset, std::string("bass"));
+    EXPECT_EQ(state.eqGainsDb[0], 6.0f);
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1110.0f, 218.0f, 0, ot::ui::ShellKey::Other}));
+    state.eqPreampDb = -3.0f;
+    EXPECT(clickControlByTooltip(state, L"equalizer.reset"));
+    EXPECT_EQ(state.eqPreset, std::string("flat"));
+    EXPECT_EQ(state.eqPreampDb, 0.0f);
+    EXPECT(std::all_of(state.eqGainsDb.begin(), state.eqGainsDb.end(), [](float gain) { return gain == 0.0f; }));
+    EXPECT(clickControlByTooltip(state, L"equalizer.autoeq-import"));
     EXPECT(state.requestImportAutoEqProfile);
-    state.requestImportAutoEqProfile = false;
-
-    EXPECT(!handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1208.0f, 218.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(!state.requestClearAutoEqProfile);   // ignored when no profile is bound
     state.autoEqActiveProfile = L"Sennheiser HD 600";
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1208.0f, 218.0f, 0, ot::ui::ShellKey::Other}));
+    state.autoEqActiveProfilePath = "oratory/HD600";
+    if (window) ot::ui::syncShellWindow(*window, state);
+    EXPECT(findControlByTooltip<ot::ui::Button>(state, L"equalizer.autoeq-source") != nullptr);
+    EXPECT(activateControlByTooltip(state, L"equalizer.autoeq-source"));
+    EXPECT(state.requestOpenAutoEqProfilePage);
+    state.requestOpenAutoEqProfilePage = false;
+    state.autoEqActiveProfilePath.clear();
+    if (window) ot::ui::syncShellWindow(*window, state);
+    EXPECT(findControlByTooltip<ot::ui::Button>(state, L"equalizer.autoeq-source") == nullptr);
+    state.autoEqActiveProfilePath = "oratory/HD600";
+    if (window) ot::ui::syncShellWindow(*window, state);
+    EXPECT(clickControlByTooltip(state, L"equalizer.autoeq-clear"));
     EXPECT(state.requestClearAutoEqProfile);
-
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 90.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"equalizer.back-to-settings"));
     EXPECT(state.route == ot::ui::Route::Settings);
 }
 
@@ -2500,67 +2637,74 @@ void testThemeStudioPresetsAndAccentPicker() {
     EXPECT(keyboardRoute.route == ot::ui::Route::ThemeStudio);
 
     ot::ui::ShellState state;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 110.0f, 187.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 50.0f, 347.0f, 0, ot::ui::ShellKey::Other}));
+    state.route = ot::ui::Route::Settings;
+    EXPECT(clickControlByTooltip(state, L"settings.open-theme-studio"));
     EXPECT(state.route == ot::ui::Route::ThemeStudio);
-
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 326.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(activateControlByTooltip(state, L"theme-studio.preset.4"));
     EXPECT_EQ(state.themeDark, std::string("nord"));
     EXPECT(state.requestThemeChange);
 
     state.requestThemeChange = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerDown, 1098.0f, 258.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.themeStudioHueDragging);
-    EXPECT(state.requestThemeChange);
-    state.requestThemeChange = false;
-    const std::string startAccent = state.fixedAccent;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerMove, 1098.0f, 380.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.fixedAccent != startAccent);
-    EXPECT(state.requestThemeChange);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1098.0f, 380.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(!state.themeStudioHueDragging);
-    EXPECT_EQ(state.accentMode, 1);
-    EXPECT_EQ(state.fixedAccent.size(), static_cast<size_t>(7));
-    EXPECT(ot::gfx::Theme::contrastRatio(state.theme.accent, state.theme.onAccent) >= 4.5);
-
-    state.requestThemeChange = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 414.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(activateControlByTooltip(state, L"theme-studio.font.1"));
     EXPECT_EQ(state.uiFont, std::wstring(L"JetBrains Mono"));
     EXPECT(state.requestThemeChange);
-
     state.requestThemeChange = false;
-    EXPECT(state.grainEnabled);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 445.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"theme-studio.grain"));
     EXPECT(!state.grainEnabled);
     EXPECT(state.requestThemeChange);
-
     state.requestThemeChange = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 473.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"theme-studio.reduce-motion"));
     EXPECT(state.reduceMotion);
     EXPECT(state.requestThemeChange);
 
     state.requestThemeChange = false;
-    EXPECT(focusRetainedAt(state, 350.0f, 473.0f));
-    EXPECT(handleShellTestInput(state,
-        {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
-    EXPECT(!state.reduceMotion);
-    EXPECT(state.requestThemeChange);
-
-    EXPECT(focusRetainedAt(state, 1098.0f, 380.0f));
+    auto* picker = findControlByTooltip<ot::ui::Widget>(state, L"theme-studio.accent-picker");
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(picker && window);
+    EXPECT(focusControlByTooltip(state, L"theme-studio.accent-picker"));
     const std::string beforeArrow = state.fixedAccent;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
+    EXPECT(handleShellTestInput(state,
+        {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
     EXPECT(state.fixedAccent != beforeArrow);
     EXPECT(state.requestThemeChange);
     EXPECT(ot::gfx::Theme::contrastRatio(state.theme.accent, state.theme.onAccent) >= 4.5);
+
+    const auto pickerRect = picker ? picker->toWindow(picker->rect()) : ot::gfx::Rect{};
+    const ot::ui::Point hueTop{pickerRect.right - 20.0f, pickerRect.top + pickerRect.height() * 0.20f};
+    const ot::ui::Point hueBottom{pickerRect.right - 20.0f, pickerRect.top + pickerRect.height() * 0.76f};
+    state.requestThemeChange = false;
+    EXPECT(picker && retainedPointer(state, hueTop, ot::ui::ShellInputKind::PointerDown));
+    EXPECT(state.themeStudioHueDragging);
+    EXPECT(state.requestThemeChange);
+    const std::string hueStart = state.fixedAccent;
+    EXPECT(retainedPointer(state, hueBottom, ot::ui::ShellInputKind::PointerMove));
+    EXPECT(state.fixedAccent != hueStart);
+    EXPECT(retainedPointer(state, hueBottom, ot::ui::ShellInputKind::PointerUp));
+    EXPECT(!state.themeStudioHueDragging);
+    EXPECT(window && !window->hasPointerCapture());
+    EXPECT_EQ(state.accentMode, 1);
+    EXPECT_EQ(state.fixedAccent.size(), static_cast<size_t>(7));
+    EXPECT(ot::gfx::Theme::contrastRatio(state.theme.accent, state.theme.onAccent) >= 4.5);
+
+    const std::string beforeCancel = state.fixedAccent;
+    const ot::ui::Point cancelPoint{pickerRect.right - 20.0f, pickerRect.top + pickerRect.height() * 0.42f};
+    EXPECT(retainedPointer(state, cancelPoint, ot::ui::ShellInputKind::PointerDown));
+    EXPECT(window && window->hasPointerCapture());
+    if (window) window->cancelPointerCapture();
+    EXPECT(window && !window->hasPointerCapture());
+    EXPECT_EQ(state.fixedAccent, beforeCancel);
+    EXPECT(!state.themeStudioHueDragging);
+
+    const std::string beforeSvCancel = state.fixedAccent;
+    const ot::ui::Point svPoint{pickerRect.left + 70.0f, pickerRect.top + 50.0f};
+    EXPECT(retainedPointer(state, svPoint, ot::ui::ShellInputKind::PointerDown));
+    EXPECT(state.themeStudioSvDragging);
+    const std::string svDragStart = state.fixedAccent;
+    EXPECT(retainedPointer(state, {svPoint.x + 30.0f, svPoint.y + 35.0f}, ot::ui::ShellInputKind::PointerMove));
+    EXPECT(state.fixedAccent != svDragStart);
+    if (window) window->cancelPointerCapture();
+    EXPECT_EQ(state.fixedAccent, beforeSvCancel);
+    EXPECT(!state.themeStudioSvDragging);
 }
 
 void testSyncStudioRouteAndEditingFlow() {
@@ -2570,91 +2714,76 @@ void testSyncStudioRouteAndEditingFlow() {
     EXPECT(ot::ui::routeName(ot::ui::Route::SyncStudio) == "sync-studio");
 
     ot::ui::ShellState state;
+    state.route = ot::ui::Route::SyncStudio;
     state.playbackActive = true;
+    state.playbackDurationMs = 180'000;
     state.currentTrackPath = "C:\\Music\\sync-test.mp3";
     state.playbackPositionMs = 2'350;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 110.0f, 187.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 48.0f, 379.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.route == ot::ui::Route::SyncStudio);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 420.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
-    for (wchar_t ch : std::wstring_view(L"First line"))
-        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1194.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(typeIntoControlByTooltip(state, L"sync-studio.lyric-text", L"First line"));
+    EXPECT(state.lyricsTextFocused);
+    EXPECT(clickControlByTooltip(state, L"sync-studio.add-line"));
     EXPECT_EQ(state.lyricsEditor.lines().size(), static_cast<std::size_t>(1));
     EXPECT_EQ(state.lyricsEditor.lines()[0].text, std::wstring(L"First line"));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 480.0f, 346.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 354.0f, 292.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.lyricsEditor.lines()[0].timestampMs.value_or(-1), static_cast<int64_t>(2'350));
     EXPECT(state.lyricsDirty);
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 480.0f, 346.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 420.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
-    for (int backspace = 0; backspace < 10; ++backspace)
-        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'\b', ot::ui::ShellKey::Other}));
-    for (wchar_t ch : std::wstring_view(L"Edited line"))
-        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1088.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"sync-studio.timestamp-action"));
+    EXPECT_EQ(state.lyricsEditor.lines()[0].timestampMs.value_or(-1), static_cast<int64_t>(2'350));
+    EXPECT(clickControlByTooltip(state, L"sync-studio.undo"));
+    EXPECT(!state.lyricsEditor.lines()[0].timestampMs.has_value());
+    EXPECT(state.lyricsDirty);
+
+    EXPECT(replaceTextControlByTooltip(state, L"sync-studio.lyric-text", L"Edited line"));
+    EXPECT(clickControlByTooltip(state, L"sync-studio.apply-text"));
     EXPECT_EQ(state.lyricsEditor.lines()[0].text, std::wstring(L"Edited line"));
     EXPECT(!state.lyricsEditor.lines()[0].timestampMs.has_value());
-
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 480.0f, 346.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 354.0f, 292.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.lyricsEditor.lines()[0].timestampMs.value_or(-1), static_cast<int64_t>(2'350));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 420.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
-    for (int backspace = 0; backspace < 11; ++backspace)
-        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'\b', ot::ui::ShellKey::Other}));
-    for (wchar_t ch : std::wstring_view(L"Second line"))
-        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1194.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(replaceTextControlByTooltip(state, L"sync-studio.lyric-text", L"Second line"));
+    EXPECT(clickControlByTooltip(state, L"sync-studio.add-line"));
     EXPECT_EQ(state.lyricsEditor.lines().size(), static_cast<std::size_t>(2));
     EXPECT_EQ(state.lyricsEditor.lines()[1].text, std::wstring(L"Second line"));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 480.0f, 400.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 420.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
-    for (int backspace = 0; backspace < 11; ++backspace)
-        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'\b', ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1088.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT_EQ(state.lyricsEditor.lines().size(), static_cast<std::size_t>(1));
-    EXPECT_EQ(state.lyricsEditor.lines()[0].text, std::wstring(L"Edited line"));
+
+    EXPECT(clickControlByTooltip(state, L"sync-studio.align-clipboard"));
+    EXPECT(state.requestSyncAlignClipboard);
+    EXPECT(clickControlByTooltip(state, L"sync-studio.fetch-online"));
+    EXPECT(state.requestSyncImportOnline);
 
     EXPECT(state.lyricsEditor.load({{1'000, L"One"}, {std::nullopt, L"Two"}, {5'000, L"Three"}}));
     state.lyricsDirty = false;
     state.lyricsSelectedLine = 0;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 187.0f, 0, ot::ui::ShellKey::Other}));
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (window) ot::ui::syncShellWindow(*window, state);
+    EXPECT(activateControlByTooltip(state, L"sync-studio.step.1"));
     EXPECT(state.lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 480.0f, 346.0f, 0, ot::ui::ShellKey::Other, true}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 480.0f, 454.0f, 0, ot::ui::ShellKey::Other, true}));
+    auto* list = findControlByTooltip<ot::ui::Widget>(state, L"sync-studio.lyric-lines");
+    EXPECT(list != nullptr);
+    if (list) {
+        const auto r = list->rect();
+        EXPECT(clickRetainedRect(state, list, {r.left, r.top + 6.0f, r.right, r.top + 42.0f}, false, true));
+        EXPECT(clickRetainedRect(state, list, {r.left, r.top + 118.0f, r.right, r.top + 154.0f}, false, true));
+    }
     EXPECT(state.lyricsHasFirstAnchor && state.lyricsHasSecondAnchor);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 354.0f, 292.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"sync-studio.timestamp-action"));
     EXPECT_EQ(state.lyricsEditor.lines()[1].timestampMs.value_or(-1), static_cast<int64_t>(3'000));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Undo, false, 0, true}));
+    EXPECT(state.lyricsDirty);
+    EXPECT(clickControlByTooltip(state, L"sync-studio.undo"));
     EXPECT(!state.lyricsEditor.lines()[1].timestampMs.has_value());
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1086.0f, 187.0f, 0, ot::ui::ShellKey::Other}));
+
+    EXPECT(activateControlByTooltip(state, L"sync-studio.step.2"));
     EXPECT(state.lyricsEditor.step() == ot::lyrics::SyncStep::Preview);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1198.0f, 292.0f, 0, ot::ui::ShellKey::Other}));
+    state.requestSeekMs = -1;
+    list = findControlByTooltip<ot::ui::Widget>(state, L"sync-studio.lyric-lines");
+    if (list) {
+        const auto r = list->rect();
+        EXPECT(clickRetainedRect(state, list, {r.left, r.top + 6.0f, r.right, r.top + 42.0f}));
+    }
+    EXPECT_EQ(state.requestSeekMs, int64_t{1'000});
+    EXPECT(clickControlByTooltip(state, L"sync-studio.save"));
     EXPECT(state.requestLyricsSave);
+
+    ot::ui::ShellState noLocalTrack;
+    noLocalTrack.route = ot::ui::Route::SyncStudio;
+    EXPECT(!clickControlByTooltip(noLocalTrack, L"sync-studio.save"));
+    EXPECT(!noLocalTrack.requestLyricsSave);
 }
 
 void testShiftEnterQueuesFirstSearchResult() {
@@ -3081,20 +3210,17 @@ void testVideoSettingsAndNowPlayingControls() {
     state.playbackActive = false;
     state.route = ot::ui::Route::Settings;
     EXPECT(ot::ui::scrollSettingsToCard(state, "video"));
-    EXPECT(focusRetainedAt(state, 960.0f, 402.0f));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(activateControlByTooltip(state, L"settings.video-remember"));
     EXPECT(state.requestVideoSettingsChange);
     EXPECT(state.rememberVideoMode);
 
     state.requestVideoSettingsChange = false;
-    EXPECT(focusRetainedAt(state, 960.0f, 310.0f));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(activateControlByTooltip(state, L"settings.video-official"));
     EXPECT(state.requestVideoSettingsChange);
     EXPECT(!state.videoOfficial);
 
     state.requestVideoSettingsChange = false;
-    EXPECT(focusRetainedAt(state, 960.0f, 218.0f));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(activateControlByTooltip(state, L"settings.video-quality"));
     EXPECT(state.requestVideoSettingsChange);
     EXPECT_EQ(state.videoQuality, 1080);
 }
@@ -3104,9 +3230,9 @@ void testLyricsSettingsOverlayPickerSearchAndSyncPreview() {
     ot::ui::ShellState settings;
     settings.route = ot::ui::Route::Settings;
     EXPECT(ot::ui::scrollSettingsToCard(settings, "lyrics-settings"));
-    EXPECT(focusRetainedAt(settings, 1120.0f, 494.0f));
-    EXPECT(handleShellTestInput(settings, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(activateControlByTooltip(settings, L"settings.lyrics-enabled"));
     EXPECT(settings.requestLyricsSettingsChange);
+    EXPECT(activateControlByTooltip(settings, L"settings.lyrics-sources"));
     EXPECT(settings.lyricsSources == "betterlyrics,kugou,netease,lrclib,apple,spotify");
 
     // 2. Search -> Lyrics filter pill & snippet click-through
@@ -3179,18 +3305,20 @@ void testLyricsSettingsOverlayPickerSearchAndSyncPreview() {
 
     fs.route = ot::ui::Route::SyncStudio;
     EXPECT(fs.lyricsEditor.load({{1'000, L"Alpha"}, {5'000, L"Beta"}}));
-    EXPECT(handleShellTestInput(
-        fs, {ot::ui::ShellInputKind::PointerUp, 540.0f, 292.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(fs, L"sync-studio.align-clipboard"));
     EXPECT(fs.requestSyncAlignClipboard);
-    EXPECT(handleShellTestInput(
-        fs, {ot::ui::ShellInputKind::PointerUp, 710.0f, 292.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(fs, L"sync-studio.fetch-online"));
     EXPECT(fs.requestSyncImportOnline);
-    EXPECT(handleShellTestInput(
-        fs, {ot::ui::ShellInputKind::PointerUp, 1086.0f, 187.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(activateControlByTooltip(fs, L"sync-studio.step.2"));
     EXPECT(fs.lyricsEditor.step() == ot::lyrics::SyncStep::Preview);
     fs.requestSeekMs = -1;
-    EXPECT(handleShellTestInput(
-        fs, {ot::ui::ShellInputKind::PointerUp, 480.0f, 400.0f, 0, ot::ui::ShellKey::Other}));
+    auto* syncList = findControlByTooltip<ot::ui::Widget>(fs, L"sync-studio.lyric-lines");
+    EXPECT(syncList != nullptr);
+    if (syncList) {
+        const auto r = syncList->rect();
+        EXPECT(clickRetainedRect(fs, syncList,
+                                 {r.left, r.top + 56.0f + 6.0f, r.right, r.top + 56.0f + 42.0f}));
+    }
     EXPECT_EQ(fs.requestSeekMs, int64_t{5'000});
 }
 
@@ -3205,13 +3333,12 @@ void testPhoneRemoteSettingsAndQrModal() {
     EXPECT(ot::ui::scrollSettingsToCard(state, "remote-server"));
     EXPECT(state.route == ot::ui::Route::Settings);
 
-    EXPECT(focusRetainedAt(state, 1120.0f, 234.0f));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(clickControlByTooltip(state, L"settings.remote-enabled"));
     EXPECT(state.remoteEnabled);
     EXPECT(state.requestRemoteSettingsChange);
     state.requestRemoteSettingsChange = false;
 
-    EXPECT(focusRetainedAt(state, 1035.0f, 333.0f));
+    EXPECT(focusControlByTooltip(state, L"settings.remote-qr"));
     ot::ui::Widget* qrTrigger = ot::ui::shellUiWindow(state)->focusedWidget();
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::RemoteQr));
@@ -3239,9 +3366,18 @@ void testPhoneRemoteSettingsAndQrModal() {
     EXPECT_EQ(ot::ui::shellUiWindow(state)->focusedWidget(), qrTrigger);
 
     state.remotePairedDevices.push_back({"dev1a2b3c4d5e6f7", L"iPhone \xC2\xB7 Safari", L"Connected now", true});
-    EXPECT(focusRetainedAt(state, 1150.0f, 408.0f));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    if (auto* window = ot::ui::shellUiWindow(state)) ot::ui::syncShellWindow(*window, state);
+    EXPECT(activateControlByTooltip(state, L"settings.remote-revoke.dev1a2b3c4d5e6f7"));
     EXPECT_EQ(state.requestRemoteRevokeDeviceId, std::string("dev1a2b3c4d5e6f7"));
+    state.requestRemoteRevokeDeviceId.clear();
+    state.remotePairedDevices[0] = {"dev7f6e5d4c3b2a1", L"Updated phone", L"Seen just now", false};
+    if (auto* window = ot::ui::shellUiWindow(state)) ot::ui::syncShellWindow(*window, state);
+    EXPECT(findControlByTooltip<ot::ui::Button>(state, L"settings.remote-revoke.dev7f6e5d4c3b2a1") != nullptr);
+    EXPECT(findPageControl<ot::ui::Label>(state, [](const auto& label) {
+        return label.text() == L"Updated phone";
+    }) != nullptr);
+    EXPECT(activateControlByTooltip(state, L"settings.remote-revoke.dev7f6e5d4c3b2a1"));
+    EXPECT_EQ(state.requestRemoteRevokeDeviceId, std::string("dev7f6e5d4c3b2a1"));
 }
 
 void testRadioOverlaysAreWindowModals() {
@@ -3968,9 +4104,11 @@ void testNarrowWindowResponsiveBounds() {
     // Settings compact 2-row header clears Sidebar and Title.
     state.route = ot::ui::Route::Settings;
     const auto initialTheme = state.themeMode;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 730.0f, 92.0f, 0, ot::ui::ShellKey::Other}));
+    auto* settingsHeader = findControlByTooltip<ot::ui::Widget>(state, L"settings.header");
+    EXPECT(settingsHeader && settingsHeader->preferredHeight(624.0f) == 116.0f);
+    EXPECT(clickControlByTooltip(state, L"settings.theme-mode"));
     EXPECT(state.themeMode != initialTheme);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 850.0f, 92.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"settings.open-equalizer"));
     EXPECT(state.route == ot::ui::Route::Equalizer);
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 48.0f, 80.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.route == ot::ui::Route::Home);
@@ -3979,16 +4117,16 @@ void testNarrowWindowResponsiveBounds() {
     state.route = ot::ui::Route::ThemeStudio;
     state.requestThemeChange = false;
     state.reduceMotion = false;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerDown, 885.0f, 290.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 885.0f, 290.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(focusControlByTooltip(state, L"theme-studio.accent-picker"));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
     EXPECT(state.requestThemeChange);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 420.0f, 473.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"theme-studio.reduce-motion"));
     EXPECT(state.reduceMotion);
 
     // Equalizer at 960x600 (compact height): Reset & band sliders fit above content.bottom = 496.
     state.route = ot::ui::Route::Equalizer;
     state.eqGainsDb[0] = 6.0f;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 765.0f, 156.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickControlByTooltip(state, L"equalizer.reset"));
     EXPECT(std::abs(state.eqGainsDb[0]) < 0.01f);
 }
 
@@ -4689,6 +4827,7 @@ int main() {
     testDownloadsFolderSettingsControl();
     testThemeModeCycleControl();
     testSpotifyLoginSettingsControl();
+    testSettingsActionRowsFitNarrowLayout();
     testSpotifyAccountSwitchRequestsNextSavedAccount();
     testPlaybackOutputSettingsControls();
     testProxySettingsEditorAndScrolling();

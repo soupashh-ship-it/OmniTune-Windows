@@ -4500,6 +4500,18 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             metrics.viewport = {content.left, content.top + 132.0f, content.right, content.bottom};
             metrics.contentHeight = settingsContentHeight(state);
             break;
+        case ScrollSurface::Equalizer:
+            metrics.viewport = shellPageHostRect(state);
+            metrics.contentHeight = 1200.0f;
+            break;
+        case ScrollSurface::ThemeStudio:
+            metrics.viewport = shellPageHostRect(state);
+            metrics.contentHeight = 900.0f;
+            break;
+        case ScrollSurface::SyncStudio:
+            metrics.viewport = shellPageHostRect(state);
+            metrics.contentHeight = 720.0f + static_cast<float>(state.lyricsEditor.lines().size()) * 56.0f;
+            break;
         case ScrollSurface::Queue: {
             metrics.viewport = queuePanelLayout(state).viewport;
             metrics.rowHeight = QueuePanelLayout::rowHeight;
@@ -4630,6 +4642,9 @@ ScrollSurface scrollSurfaceForRoute(const ShellState& state, Route route) {
             return state.selectedPlaylistId.empty() ? ScrollSurface::Playlists : ScrollSurface::PlaylistTracks;
         case Route::Downloads: return ScrollSurface::Downloads;
         case Route::Settings: return ScrollSurface::Settings;
+        case Route::Equalizer: return ScrollSurface::Equalizer;
+        case Route::ThemeStudio: return ScrollSurface::ThemeStudio;
+        case Route::SyncStudio: return ScrollSurface::SyncStudio;
         case Route::Podcasts: return ScrollSurface::Podcasts;
         case Route::Social: return ScrollSurface::Social;
         case Route::Profile: return ScrollSurface::Profile;
@@ -8685,22 +8700,38 @@ std::wstring formatSavedTimeLabel(int64_t savedMs) {
 }
 
 bool scrollSettingsToCard(ShellState& state, std::string_view card) {
-    float target = -1.0f;
-    if (card == "proxy" || card == "connections") target = settingsProxyTestTop(state) - 530.0f;
-    else if (card == "podcasts") target = settingsAfterProxyTop(state) - 138.0f;
-    else if (card == "sync" || card == "offline") target = settingsAfterProxyTop(state) + 86.0f;
-    else if (card == "notifications" || card == "catalog") target = settingsAfterProxyTop(state) + 178.0f;
-    else if (card == "remote") target = settingsAfterProxyTop(state) + 276.0f;
-    else if (card == "filters" || card == "ai") target = settingsAfterProxyTop(state) + 276.0f;
-    else if (card == "video") target = settingsAfterProxyTop(state) + 792.0f;
-    else if (card == "lyrics" || card == "lyrics-settings" || card == "lyrics-panel")
-        target = settingsAfterProxyTop(state) + 1120.0f;
-    else if (card == "remote-server" || card == "remote-pairing" || card == "remote-qr" || card == "phone-remote")
-        target = settingsAfterProxyTop(state) + 1530.0f;
+    std::size_t index = 0;
+    if (card == "account") index = 0;
+    else if (card == "downloads") index = 1;
+    else if (card == "playback" || card == "audio") index = 2;
+    else if (card == "proxy" || card == "connections") index = 3;
+    else if (card == "podcasts" || card == "sync" || card == "offline" || card == "notifications" || card == "catalog") index = 4;
+    else if (card == "filters" || card == "ai") index = 5;
+    else if (card == "video") index = 6;
+    else if (card == "lyrics" || card == "lyrics-settings" || card == "lyrics-panel") index = 7;
+    else if (card == "remote" || card == "remote-server" || card == "remote-pairing" || card == "remote-qr" || card == "phone-remote") index = 8;
+    else if (card == "updates") index = 9;
     else return false;
 
     state.route = Route::Settings;
-    setScrollOffset(state, ScrollSurface::Settings, target);
+    state.settingsSearchQuery.clear();
+    state.settingsExpandedCards |= (1u << index);
+    Window* window = shellUiWindow(state);
+    if (!window) return false;
+    syncShellWindow(*window, state);
+    window->runLayout();
+    const std::wstring wanted = L"settings.card." + std::to_wstring(index);
+    Widget* header = nullptr;
+    std::function<void(Widget*)> visit = [&](Widget* parent) {
+        if (!parent || header) return;
+        if (parent->tooltip() == wanted && parent->focusable) { header = parent; return; }
+        for (const auto& child : parent->children()) visit(child.get());
+    };
+    visit(window->root());
+    if (!header) return false;
+    header->scrollIntoView();
+    window->runLayout();
+    syncShellWindow(*window, state);
     return true;
 }
 
@@ -9209,6 +9240,8 @@ bool hasRetainedShellPage(Route route) {
            route == Route::Stats || route == Route::NewReleases || route == Route::YearReview ||
            route == Route::Radio || route == Route::SmartLists || route == Route::StationMix ||
            route == Route::Podcasts || route == Route::Social || route == Route::Profile ||
+           route == Route::Settings || route == Route::Equalizer || route == Route::ThemeStudio ||
+           route == Route::SyncStudio ||
            detail::isCollectionPageRoute(route);
 }
 
@@ -11254,495 +11287,6 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
             }
             break;
         }
-        case Route::ThemeStudio: {
-            const auto options = themePresets(state.theme.light);
-            for (std::size_t i = 0; i < options.size(); ++i) {
-                out.push_back(makeButtonSlot(themeStudioPresetRect(content, i), [&state, i](const ShellInput&, const Rect&) {
-                    const auto opts = themePresets(state.theme.light);
-                    if (i >= opts.size()) return;
-                    if (state.theme.light) state.themeLight = std::string(opts[i].key);
-                    else state.themeDark = std::string(opts[i].key);
-                    state.requestThemeChange = true;
-                }));
-            }
-            for (std::size_t i = 0; i < kThemeStudioFonts.size(); ++i) {
-                out.push_back(makeButtonSlot(themeStudioFontRect(content, i), [&state, i](const ShellInput&, const Rect&) {
-                    state.uiFont = std::wstring(kThemeStudioFonts[i]);
-                    state.requestThemeChange = true;
-                }));
-            }
-            out.push_back(makeButtonSlot(themeStudioGrainRect(content), [&state](const ShellInput&, const Rect&) {
-                state.grainEnabled = !state.grainEnabled;
-                state.requestThemeChange = true;
-            }));
-            out.push_back(makeButtonSlot(themeStudioReduceMotionRect(content), [&state](const ShellInput&, const Rect&) {
-                state.reduceMotion = !state.reduceMotion;
-                state.requestThemeChange = true;
-            }));
-            {
-                ControlSlotDesc sv;
-                sv.rect = themeStudioSvRect(content);
-                sv.focusShape = FocusShape::Rect;
-                sv.draggable = true;
-                const auto applySv = [&state](const ShellInput& in, const Rect& wb) {
-                    if (wb.width() <= 0.0f || wb.height() <= 0.0f) return;
-                    HsvColor hsv = toHsv(state.theme.accent);
-                    hsv.s = std::clamp((in.x - wb.left) / wb.width(), 0.0f, 1.0f);
-                    hsv.v = 1.0f - std::clamp((in.y - wb.top) / wb.height(), 0.0f, 1.0f);
-                    applyAccentColor(state, hsv);
-                };
-                sv.onClick = applySv;
-                sv.onDragStart = [&state, applySv](const ShellInput& in, const Rect& wb) {
-                    state.themeStudioSvDragging = true;
-                    applySv(in, wb);
-                };
-                sv.onDragMove = [applySv](const ShellInput& in, const Rect& wb) { applySv(in, wb); };
-                sv.onDragEnd = [&state, applySv](const ShellInput& in, const Rect& wb) {
-                    applySv(in, wb);
-                    state.themeStudioSvDragging = false;
-                };
-                sv.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
-                    if (e.ctrl || e.alt) return false;
-                    HsvColor hsv = toHsv(state.theme.accent);
-                    if (e.vk == VK_LEFT) hsv.s -= 0.04f;
-                    else if (e.vk == VK_RIGHT) hsv.s += 0.04f;
-                    else if (e.vk == VK_UP) hsv.v += 0.04f;
-                    else if (e.vk == VK_DOWN) hsv.v -= 0.04f;
-                    else return false;
-                    applyAccentColor(state, hsv);
-                    return true;
-                };
-                out.push_back(std::move(sv));
-            }
-            {
-                ControlSlotDesc hue;
-                hue.rect = themeStudioHueRect(content);
-                hue.focusShape = FocusShape::Rect;
-                hue.draggable = true;
-                const auto applyHue = [&state](const ShellInput& in, const Rect& wb) {
-                    if (wb.height() <= 0.0f) return;
-                    HsvColor hsv = toHsv(state.theme.accent);
-                    hsv.h = std::clamp((in.y - wb.top) / wb.height(), 0.0f, 1.0f) * 360.0f;
-                    applyAccentColor(state, hsv);
-                };
-                hue.onClick = applyHue;
-                hue.onDragStart = [&state, applyHue](const ShellInput& in, const Rect& wb) {
-                    state.themeStudioHueDragging = true;
-                    applyHue(in, wb);
-                };
-                hue.onDragMove = [applyHue](const ShellInput& in, const Rect& wb) { applyHue(in, wb); };
-                hue.onDragEnd = [&state, applyHue](const ShellInput& in, const Rect& wb) {
-                    applyHue(in, wb);
-                    state.themeStudioHueDragging = false;
-                };
-                hue.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
-                    if (e.ctrl || e.alt || (e.vk != VK_LEFT && e.vk != VK_RIGHT)) return false;
-                    HsvColor hsv = toHsv(state.theme.accent);
-                    hsv.h = std::fmod(hsv.h + (e.vk == VK_RIGHT ? 6.0f : 354.0f), 360.0f);
-                    applyAccentColor(state, hsv);
-                    return true;
-                };
-                out.push_back(std::move(hue));
-            }
-            break;
-        }
-        case Route::Settings: {
-            out.push_back(makeButtonSlot(settingsProfileButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                state.route = Route::Profile;
-                state.profileId.clear();
-                state.profileName.clear();
-                state.profileUsername.clear();
-                state.profileImage.clear();
-                state.profilePlaylists.clear();
-                state.profileLoading = true;
-                state.profileStatus = L"Loading Spotify profile…";
-                state.requestLoadProfile = true;
-            }));
-            out.push_back(makeButtonSlot(settingsMiniPlayerButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestMiniPlayer = true;
-            }));
-            out.push_back(makeButtonSlot(settingsSpotifyButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                if (!state.spotifyLoginBusy && !state.spotifySwitchBusy) state.requestSpotifyLogin = true;
-            }));
-            if (state.spotifyAccounts.size() > 1) {
-                out.push_back(makeButtonSlot(settingsSpotifySwitchButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                    if (!state.spotifyLoginBusy && !state.spotifySwitchBusy && state.spotifyAccounts.size() > 1) {
-                        const auto active = std::find_if(state.spotifyAccounts.begin(), state.spotifyAccounts.end(),
-                            [&](const auto& account) { return account.id == state.activeSpotifyAccountId; });
-                        const std::size_t cur = active == state.spotifyAccounts.end()
-                                                    ? state.spotifyAccounts.size() - 1
-                                                    : static_cast<std::size_t>(active - state.spotifyAccounts.begin());
-                        state.requestSpotifySwitchAccountId =
-                            state.spotifyAccounts[(cur + 1) % state.spotifyAccounts.size()].id;
-                    }
-                }));
-            }
-            out.push_back(makeButtonSlot(settingsThemeButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                state.themeMode = (std::clamp(state.themeMode, 0, 2) + 1) % 3;
-                state.requestThemeChange = true;
-            }));
-            out.push_back(makeButtonSlot(settingsEqualizerButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                state.route = Route::Equalizer;
-            }));
-
-            const float scrollOffset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Settings)].offset;
-            out.push_back(makeButtonSlot(settingsDownloadsDirectoryButtonRect(content, scrollOffset),
-                [&state](const ShellInput&, const Rect&) { state.requestChooseDownloadsDirectory = true; },
-                FocusShape::Rect, true, true));
-            out.push_back(makeButtonSlot(settingsOutputDeviceButtonRect(content, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    const std::size_t optionCount = state.audioOutputDevices.size() + 1;
-                    const auto current = std::find_if(state.audioOutputDevices.begin(), state.audioOutputDevices.end(),
-                        [&](const auto& device) { return device.id == state.outputDeviceId; });
-                    const std::size_t currentIndex = state.outputDeviceId.empty()
-                        ? 0
-                        : (current == state.audioOutputDevices.end()
-                               ? optionCount
-                               : static_cast<std::size_t>(current - state.audioOutputDevices.begin()) + 1);
-                    const std::size_t nextIndex = currentIndex >= optionCount ? 0 : (currentIndex + 1) % optionCount;
-                    if (nextIndex == 0) {
-                        state.outputDeviceId.clear();
-                        state.outputDeviceName.clear();
-                    } else {
-                        const auto& device = state.audioOutputDevices[nextIndex - 1];
-                        state.outputDeviceId = device.id;
-                        state.outputDeviceName = device.name;
-                    }
-                    state.requestAudioSettingsChange = true;
-                }, FocusShape::Rect, true, true));
-            {
-                ControlSlotDesc sVol;
-                sVol.rect = settingsVolumeSliderRect(content, scrollOffset);
-                sVol.focusShape = FocusShape::Pill;
-                sVol.inRouteScroll = true;
-                sVol.draggable = true;
-                const auto applyVol = [&state](const ShellInput& in, const Rect& wb) {
-                    if (wb.width() <= 0.0f) return;
-                    state.volumePercent = std::clamp(
-                        static_cast<int>(std::lround(((in.x - wb.left) / wb.width()) * 100.0f)), 0, 100);
-                    state.requestAudioSettingsChange = true;
-                };
-                sVol.onClick = applyVol;
-                sVol.onDragStart = applyVol;
-                sVol.onDragMove = applyVol;
-                sVol.onDragEnd = applyVol;
-                sVol.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
-                    if (e.ctrl || e.alt) return false;
-                    int value = state.volumePercent;
-                    if (e.vk == VK_HOME) value = 0;
-                    else if (e.vk == VK_END) value = 100;
-                    else if (e.vk == VK_LEFT || e.vk == VK_DOWN) value -= 5;
-                    else if (e.vk == VK_RIGHT || e.vk == VK_UP) value += 5;
-                    else return false;
-                    state.volumePercent = std::clamp(value, 0, 100);
-                    state.requestAudioSettingsChange = true;
-                    return true;
-                };
-                out.push_back(std::move(sVol));
-            }
-            out.push_back(makeButtonSlot(settingsExclusiveButtonRect(content, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.exclusiveAudio = !state.exclusiveAudio;
-                    state.requestAudioSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsBitrateButtonRect(content, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    static constexpr int kBitrates[] = {320, 256, 192, 128, 0};
-                    const auto current = std::find(std::begin(kBitrates), std::end(kBitrates), state.downloadMp3Kbps);
-                    const std::size_t next = current == std::end(kBitrates)
-                                                 ? 0
-                                                 : (static_cast<std::size_t>(current - std::begin(kBitrates)) + 1) %
-                                                       std::size(kBitrates);
-                    state.downloadMp3Kbps = kBitrates[next];
-                    state.requestDownloadSettingsChange = true;
-                }, FocusShape::Rect, true, true));
-            out.push_back(makeButtonSlot(settingsSponsorButtonRect(content, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.sponsorBlockEnabled = !state.sponsorBlockEnabled;
-                    state.requestDownloadSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            for (std::size_t modeIndex = 0; modeIndex < kProxyModes.size(); ++modeIndex) {
-                out.push_back(makeButtonSlot(settingsProxyModeButtonRect(content, modeIndex, scrollOffset),
-                    [&state, modeIndex](const ShellInput&, const Rect&) {
-                        state.proxyMode = std::string(kProxyModes[modeIndex].first);
-                        state.proxyInputsDirty = false;
-                        state.proxyError.clear();
-                        state.requestProxySettingsChange = true;
-                        setScrollOffset(state, ScrollSurface::Settings,
-                                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Settings)].offset);
-                    }, FocusShape::Rect, true, true));
-            }
-            if (isCustomProxyMode(state.proxyMode)) {
-                out.push_back(makeFieldSlot(FieldId::ProxyHost, settingsProxyHostRect(content, scrollOffset), true));
-                out.push_back(makeFieldSlot(FieldId::ProxyPort, settingsProxyPortRect(content, scrollOffset), true));
-                out.push_back(makeFieldSlot(FieldId::ProxyUser, settingsProxyUserRect(content, scrollOffset), true));
-                out.push_back(makeFieldSlot(FieldId::ProxyPassword, settingsProxyPasswordRect(content, scrollOffset), true));
-                if (state.proxyPasswordSaved || !state.proxyPassword.empty()) {
-                    out.push_back(makeButtonSlot(settingsProxyClearPasswordRect(content, scrollOffset),
-                        [&state](const ShellInput&, const Rect&) {
-                            if (state.proxyPasswordSaved || !state.proxyPassword.empty()) {
-                                state.proxyPassword.clear();
-                                state.proxyError.clear();
-                                state.requestClearProxyPassword = true;
-                            }
-                        }, FocusShape::Rect, true, true));
-                }
-                out.push_back(makeButtonSlot(settingsProxyApplyButtonRect(content, scrollOffset),
-                    [&state](const ShellInput&, const Rect&) {
-                        state.proxyInputsDirty = false;
-                        state.requestProxySettingsChange = true;
-                    }, FocusShape::Rect, true, true));
-                out.push_back(makeButtonSlot(settingsProxyBypassButtonRect(content, scrollOffset),
-                    [&state](const ShellInput&, const Rect&) {
-                        state.proxyBypassLocal = !state.proxyBypassLocal;
-                        state.proxyInputsDirty = false;
-                        state.requestProxySettingsChange = true;
-                    }, FocusShape::Pill, true, true));
-            }
-            out.push_back(makeButtonSlot(settingsProxyTestButtonRect(content, state, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    if (!state.proxyTestBusy) state.requestTestProxyConnection = true;
-                }, FocusShape::Rect, true, true));
-            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsVoiceBoostTop(state), scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.podcastVoiceBoost = !state.podcastVoiceBoost;
-                    state.requestPodcastSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsTrimSilenceTop(state), scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.podcastTrimSilence = !state.podcastTrimSilence;
-                    state.requestPodcastSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsSyncMeteredTop(state), scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.syncOnMetered = !state.syncOnMetered;
-                    state.requestBehaviorSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsNewReleasesTop(state), scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.newReleaseNotifications = !state.newReleaseNotifications;
-                    state.requestBehaviorSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsGenreLookupTop(state), scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.genreLookup = !state.genreLookup;
-                    state.requestBehaviorSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsRemoteAdapterButtonRect(content, state, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    const std::size_t optionCount = state.lanAdapters.size() + 1;
-                    const auto current = std::find_if(state.lanAdapters.begin(), state.lanAdapters.end(),
-                        [&](const auto& adapter) { return adapter.ip == state.remoteAddress; });
-                    const std::size_t currentIndex = state.remoteAddress.empty()
-                        ? 0
-                        : (current == state.lanAdapters.end()
-                               ? optionCount
-                               : static_cast<std::size_t>(current - state.lanAdapters.begin()) + 1);
-                    const std::size_t nextIndex = currentIndex >= optionCount ? 0 : (currentIndex + 1) % optionCount;
-                    if (nextIndex == 0) state.remoteAddress.clear();
-                    else state.remoteAddress = state.lanAdapters[nextIndex - 1].ip;
-                    state.requestRemoteSettingsChange = true;
-                }, FocusShape::Rect, true, true));
-            for (std::size_t aiIndex = 0; aiIndex < kAiFilterModes.size(); ++aiIndex) {
-                out.push_back(makeButtonSlot(settingsAiFilterButtonRect(content, state, aiIndex, scrollOffset),
-                    [&state, aiIndex](const ShellInput&, const Rect&) {
-                        state.aiFilter = std::string(kAiFilterModes[aiIndex].first);
-                        state.requestAiFilterChange = true;
-                    }, FocusShape::Rect, true, true));
-            }
-            out.push_back(makeButtonSlot(settingsAiListRefreshButtonRect(content, state, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    if (!state.aiBlocklistBusy) state.requestRefreshAiBlocklist = true;
-                }, FocusShape::Rect, true, true));
-            out.push_back(makeButtonSlot(settingsVideoQualityButtonRect(content, state, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.videoQuality = nextVideoQuality(state.videoQuality);
-                    state.requestVideoSettingsChange = true;
-                }, FocusShape::Rect, true, true));
-            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsVideoOfficialTop(state), scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.videoOfficial = !state.videoOfficial;
-                    state.requestVideoSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsRememberVideoTop(state), scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.rememberVideoMode = !state.rememberVideoMode;
-                    state.requestVideoSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsLyricsEnabledTop(state), scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.lyricsEnabled = !state.lyricsEnabled;
-                    state.requestLyricsSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsLyricsRomanizeTop(state), scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.lyricsRomanize = !state.lyricsRomanize;
-                    state.requestToggleLyricsRomanize = true;
-                    state.requestLyricsSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsLyricsDownloadsTop(state), scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.lyricsInDownloads = !state.lyricsInDownloads;
-                    state.requestLyricsSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsLyricsSourcesButtonRect(content, state, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.lyricsSources = nextLyricsSourcesPreset(state.lyricsSources);
-                    state.requestLyricsSettingsChange = true;
-                }, FocusShape::Rect, true, true));
-            out.push_back(makeButtonSlot(settingsRightToggleRect(content, settingsRemoteEnabledTop(state), scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.remoteEnabled = !state.remoteEnabled;
-                    state.requestRemoteSettingsChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsRemoteShowQrButtonRect(content, state, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    DetailBridge::ensureRemoteQrMatrix(state);
-                    openShellOverlay(state, ShellOverlayId::RemoteQr);
-                }, FocusShape::Rect, true, true));
-            out.push_back(makeButtonSlot(settingsRemoteNewCodeButtonRect(content, state, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.requestRemoteRotateSecret = true;
-                }, FocusShape::Rect, true, true));
-            for (std::size_t idx = 0; idx < state.remotePairedDevices.size(); ++idx) {
-                out.push_back(makeButtonSlot(settingsRemoteDeviceRevokeRect(content, state, idx, scrollOffset),
-                    [&state, idx](const ShellInput&, const Rect&) {
-                        if (idx < state.remotePairedDevices.size())
-                            state.requestRemoteRevokeDeviceId = state.remotePairedDevices[idx].id;
-                    }, FocusShape::Rect, true, true));
-            }
-            out.push_back(makeButtonSlot(settingsUpdateToggleRect(content, state, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    state.updateCheckEnabled = !state.updateCheckEnabled;
-                    state.requestUpdateCheckSettingChange = true;
-                }, FocusShape::Pill, true, true));
-            out.push_back(makeButtonSlot(settingsUpdateActionRect(content, state, scrollOffset),
-                [&state](const ShellInput&, const Rect&) {
-                    if (state.updateDownloading) state.requestUpdateCancel = true;
-                    else if (state.updateAvailable) state.requestUpdateDownload = true;
-                    else if (!state.updateBusy) state.requestUpdateCheck = true;
-                }, FocusShape::Rect, true, true));
-            if (state.updateAvailable) {
-                out.push_back(makeButtonSlot(settingsUpdateSkipRect(content, state, scrollOffset),
-                    [&state](const ShellInput&, const Rect&) { state.requestUpdateSkip = true; },
-                    FocusShape::Rect, true, true));
-            }
-            break;
-        }
-        case Route::Equalizer: {
-            out.push_back(makeButtonSlot(settingsEqualizerButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                markRouteBackNavigation(state);
-                state.route = Route::Settings;
-            }));
-            out.push_back(makeButtonSlot(equalizerEnabledButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                state.eqEnabled = !state.eqEnabled;
-                state.requestEqSettingsChange = true;
-            }));
-            out.push_back(makeFieldSlot(FieldId::AutoEqSearch, autoEqSearchRect(content)));
-            if (state.autoEqSuggestionsOpen) {
-                const std::size_t visible = (std::min<std::size_t>)(3, state.autoEqResults.size());
-                for (std::size_t idx = 0; idx < visible; ++idx) {
-                    ControlSlotDesc res = makeButtonSlot(autoEqResultRect(content, idx), [&state, idx](const ShellInput&, const Rect&) {
-                        requestAutoEqProfile(state, idx);
-                    });
-                    res.groupTag = "autoeq-result";
-                    res.groupIndex = idx;
-                    out.push_back(std::move(res));
-                }
-            }
-            {
-                ControlSlotDesc pre;
-                pre.rect = equalizerPreampSliderRect(content);
-                pre.focusShape = FocusShape::Pill;
-                pre.draggable = true;
-                const auto applyPre = [&state](const ShellInput& in, const Rect& wb) {
-                    if (wb.width() <= 0.0f) return;
-                    const float ratio = std::clamp((in.x - wb.left) / wb.width(), 0.0f, 1.0f);
-                    state.eqPreampDb = std::round((-12.0f + ratio * 24.0f) * 2.0f) / 2.0f;
-                    state.eqPreset = "custom";
-                    state.requestEqSettingsChange = true;
-                };
-                pre.onClick = applyPre;
-                pre.onDragStart = applyPre;
-                pre.onDragMove = applyPre;
-                pre.onDragEnd = applyPre;
-                pre.onKey = [&state](const KeyEvent& e, Window&, Widget*) -> bool {
-                    if (e.ctrl || e.alt) return false;
-                    float& v = state.eqPreampDb;
-                    if (e.vk == VK_HOME) v = -12.0f;
-                    else if (e.vk == VK_END) v = 12.0f;
-                    else if (e.vk == VK_PRIOR) v += 3.0f;
-                    else if (e.vk == VK_NEXT) v -= 3.0f;
-                    else if (e.vk == VK_LEFT || e.vk == VK_DOWN) v -= 0.5f;
-                    else if (e.vk == VK_RIGHT || e.vk == VK_UP) v += 0.5f;
-                    else return false;
-                    v = std::clamp(v, -12.0f, 12.0f);
-                    state.eqPreset = "custom";
-                    state.requestEqSettingsChange = true;
-                    return true;
-                };
-                out.push_back(std::move(pre));
-            }
-            for (std::size_t idx = 0; idx < state.eqGainsDb.size(); ++idx) {
-                ControlSlotDesc band;
-                band.rect = equalizerBandSliderRect(content, idx);
-                band.focusShape = FocusShape::Pill;
-                band.draggable = true;
-                band.groupTag = "eq-band";
-                band.groupIndex = idx;
-                const auto applyBand = [&state, idx](const ShellInput& in, const Rect& wb) {
-                    if (wb.height() <= 0.0f) return;
-                    const float ratio = std::clamp((in.y - wb.top) / wb.height(), 0.0f, 1.0f);
-                    state.eqGainsDb[idx] = std::round((12.0f - ratio * 24.0f) * 2.0f) / 2.0f;
-                    state.eqPreset = "custom";
-                    state.requestEqSettingsChange = true;
-                };
-                band.onClick = applyBand;
-                band.onDragStart = applyBand;
-                band.onDragMove = applyBand;
-                band.onDragEnd = applyBand;
-                band.onKey = [&state, idx](const KeyEvent& e, Window&, Widget*) -> bool {
-                    if (e.ctrl || e.alt) return false;
-                    float& v = state.eqGainsDb[idx];
-                    if (e.vk == VK_HOME) v = -12.0f;
-                    else if (e.vk == VK_END) v = 12.0f;
-                    else if (e.vk == VK_PRIOR) v += 3.0f;
-                    else if (e.vk == VK_NEXT) v -= 3.0f;
-                    else if (e.shift && (e.vk == VK_LEFT || e.vk == VK_DOWN)) v -= 0.5f;
-                    else if (e.shift && (e.vk == VK_RIGHT || e.vk == VK_UP)) v += 0.5f;
-                    else return false;
-                    v = std::clamp(v, -12.0f, 12.0f);
-                    state.eqPreset = "custom";
-                    state.requestEqSettingsChange = true;
-                    return true;
-                };
-                out.push_back(std::move(band));
-            }
-            out.push_back(makeButtonSlot(equalizerPresetButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                const std::size_t current = ot::audio::findEqPresetIndex(state.eqPreset);
-                const std::size_t next = current >= ot::audio::kEqPresets.size()
-                                             ? 0
-                                             : (current + 1) % ot::audio::kEqPresets.size();
-                state.eqPreset = ot::audio::kEqPresets[next].id;
-                state.eqGainsDb = ot::audio::kEqPresets[next].gainsDb;
-                state.requestEqSettingsChange = true;
-            }));
-            out.push_back(makeButtonSlot(equalizerResetButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                state.eqPreset = "flat";
-                state.eqPreampDb = 0.0f;
-                state.eqGainsDb.fill(0.0f);
-                state.requestEqSettingsChange = true;
-            }));
-            out.push_back(makeButtonSlot(autoEqImportButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestImportAutoEqProfile = true;
-            }));
-            if (!state.autoEqActiveProfile.empty()) {
-                out.push_back(makeButtonSlot(autoEqClearButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                    state.requestClearAutoEqProfile = true;
-                }));
-            }
-            break;
-        }
         case Route::NowPlaying: {
             const NowPlayingLayout layout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight));
             out.push_back(makeButtonSlot(layout.close, [&state](const ShellInput&, const Rect&) {
@@ -11940,110 +11484,6 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
             for (auto& slot : out) {
                 const auto key = keyFor(slot.rect);
                 if (!key.empty()) slot.focusKey = key;
-            }
-            break;
-        }
-        case Route::SyncStudio: {
-            for (std::size_t step = 0; step < 3; ++step) {
-                out.push_back(makeButtonSlot(lyricsStepRect(content, step), [&state, step](const ShellInput&, const Rect&) {
-                    const std::size_t previous = static_cast<std::size_t>(state.lyricsEditor.step());
-                    setLyricsStep(state, step);
-                    if (step != previous) {
-                        state.lyricsHasFirstAnchor = false;
-                        state.lyricsHasSecondAnchor = false;
-                    }
-                }));
-            }
-            out.push_back(makeFieldSlot(FieldId::LyricsText, lyricsTextRect(content)));
-            out.push_back(makeButtonSlot(lyricsApplyRect(content), [&state](const ShellInput&, const Rect&) {
-                if (!applyLyricsText(state)) state.lyricsStatus = L"Enter a lyric line before applying it.";
-            }));
-            out.push_back(makeButtonSlot(lyricsAddRect(content), [&state](const ShellInput&, const Rect&) {
-                if (!appendLyricsText(state)) state.lyricsStatus = L"Enter a lyric line before adding it.";
-            }));
-            if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Timestamp ||
-                state.lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate) {
-                out.push_back(makeButtonSlot(lyricsActionRect(content), [&state](const ShellInput& in, const Rect&) {
-                    if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Timestamp) {
-                        if (!state.playbackActive || state.lyricsSelectedLine >= state.lyricsEditor.lines().size()) {
-                            state.lyricsStatus = L"Select a lyric line and start playback before stamping.";
-                            return;
-                        }
-                        const auto previous = state.lyricsEditor.lines()[state.lyricsSelectedLine].timestampMs;
-                        if (!state.lyricsEditor.setTimestamp(state.lyricsSelectedLine, state.playbackPositionMs)) {
-                            state.lyricsStatus = L"This timestamp would cross an adjacent lyric anchor.";
-                            return;
-                        }
-                        if (previous != state.playbackPositionMs) {
-                            state.lyricsDirty = true;
-                            state.lyricsStatus = L"Timestamp set from the playback position.";
-                        }
-                        if (!in.shiftPressed && state.lyricsSelectedLine + 1 < state.lyricsEditor.lines().size()) {
-                            ++state.lyricsSelectedLine;
-                            state.lyricsTextEntry = state.lyricsEditor.lines()[state.lyricsSelectedLine].text;
-                        }
-                    } else if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate) {
-                        if (!state.lyricsHasFirstAnchor || !state.lyricsHasSecondAnchor) {
-                            state.lyricsStatus = L"Shift-click two timed lyric rows to set interpolation anchors.";
-                            return;
-                        }
-                        const auto before = state.lyricsEditor.lines();
-                        if (!state.lyricsEditor.interpolateBetween(state.lyricsFirstAnchor, state.lyricsSecondAnchor)) {
-                            state.lyricsStatus = L"Interpolation needs two ordered, timed anchors.";
-                            return;
-                        }
-                        const auto& after = state.lyricsEditor.lines();
-                        bool changed = before.size() != after.size();
-                        for (std::size_t index = 0; !changed && index < before.size(); ++index)
-                            changed = before[index].timestampMs != after[index].timestampMs;
-                        if (changed) {
-                            state.lyricsDirty = true;
-                            state.lyricsStatus = L"Missing timestamps interpolated between the anchors.";
-                        }
-                    }
-                }));
-            }
-            out.push_back(makeButtonSlot(lyricsAlignClipboardRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestSyncAlignClipboard = true;
-            }));
-            out.push_back(makeButtonSlot(lyricsFetchOnlineRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestSyncImportOnline = true;
-            }));
-            out.push_back(makeButtonSlot(lyricsUndoRect(content), [&state](const ShellInput&, const Rect&) {
-                if (state.lyricsEditor.undo()) {
-                    state.lyricsDirty = true;
-                    state.lyricsStatus = L"Undid the last lyric edit. Save to update the local sidecar.";
-                    if (!state.lyricsEditor.lines().empty()) {
-                        state.lyricsSelectedLine =
-                            std::min(state.lyricsSelectedLine, state.lyricsEditor.lines().size() - 1);
-                        state.lyricsTextEntry = state.lyricsEditor.lines()[state.lyricsSelectedLine].text;
-                    }
-                }
-            }));
-            out.push_back(makeButtonSlot(lyricsSaveRect(content), [&state](const ShellInput&, const Rect&) {
-                if (state.currentTrackPath.empty()) {
-                    state.lyricsStatus = L"Play a local track before saving a lyric sidecar.";
-                    return;
-                }
-                state.requestLyricsSave = true;
-            }));
-            const std::size_t first = lyricsFirstVisibleIndex(state);
-            const std::size_t end = std::min(first + kLyricsVisibleLines, state.lyricsEditor.lines().size());
-            for (std::size_t line = first; line < end; ++line) {
-                ControlSlotDesc d = makeButtonSlot(lyricsLineRect(content, line - first),
-                    [&state, line](const ShellInput& in, const Rect&) {
-                        selectLyricsLine(state, line, in.shiftPressed);
-                        if (state.lyricsEditor.step() == ot::lyrics::SyncStep::Preview && state.playbackActive &&
-                            state.playbackDurationMs > 0 && line < state.lyricsEditor.lines().size()) {
-                            if (const auto ts = state.lyricsEditor.lines()[line].timestampMs; ts.has_value()) {
-                                state.requestSeekMs = std::clamp<int64_t>(
-                                    *ts + static_cast<int64_t>(state.lyricsOffsetMs), 0, state.playbackDurationMs);
-                            }
-                        }
-                    });
-                d.groupTag = "lyrics-line";
-                d.groupIndex = line;
-                out.push_back(std::move(d));
             }
             break;
         }

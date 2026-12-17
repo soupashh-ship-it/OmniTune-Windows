@@ -4510,15 +4510,40 @@ int runApp(const LaunchOptions& options) {
         ::ShowWindow(window.hwnd(), SW_SHOW);
         ::SetForegroundWindow(window.hwnd());
     };
+    const auto isSafeAutoEqPagePath = [](std::string_view path) {
+        if (path.empty() || path.size() > 2048 || path.front() == '/' || path.back() == '/' ||
+            path.find("..") != std::string_view::npos || path.find('\\') != std::string_view::npos ||
+            path.find(':') != std::string_view::npos || path.find("//") != std::string_view::npos)
+            return false;
+        const auto isHex = [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        };
+        for (std::size_t i = 0; i < path.size(); ++i) {
+            const char c = path[i];
+            const bool alphanumeric = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                      (c >= '0' && c <= '9');
+            if (alphanumeric || c == '/' || c == '-' || c == '_' || c == '.' || c == '(' || c == ')') continue;
+            if (c == '%' && i + 2 < path.size() && isHex(path[i + 1]) && isHex(path[i + 2])) {
+                i += 2;
+                continue;
+            }
+            return false;
+        }
+        return true;
+    };
     const auto refreshAutoEqProfileView = [&] {
         if (!autoEqCatalog) return;
         const std::string deviceId = ot::core::toUtf8(state.outputDeviceId);
         const std::string binding = autoEqCatalog->boundProfileForDevice(deviceId);
         if (binding.empty()) {
             state.autoEqActiveProfile.clear();
+            state.autoEqActiveProfilePath.clear();
             state.autoEqResponseDb.clear();
             return;
         }
+        state.autoEqActiveProfilePath = isSafeAutoEqPagePath(binding) && binding.find('/') != std::string::npos
+                                            ? binding
+                                            : std::string{};
         std::string label = binding;
         if (const std::size_t slash = label.find_last_of('/'); slash != std::string::npos) label.erase(0, slash + 1);
         for (std::size_t pos = 0; (pos = label.find("%20", pos)) != std::string::npos; pos += 1)
@@ -7161,6 +7186,20 @@ int runApp(const LaunchOptions& options) {
         if (autoEqWorker && state.requestAutoEqSearch) {
             state.requestAutoEqSearch = false;
             autoEqWorker->setQuery(ot::core::toUtf8(state.autoEqSearchQuery));
+            handled = true;
+        }
+        if (state.requestOpenAutoEqProfilePage) {
+            state.requestOpenAutoEqProfilePage = false;
+            if (isSafeAutoEqPagePath(state.autoEqActiveProfilePath)) {
+                ot::audio::AutoEqEntry entry;
+                entry.path = state.autoEqActiveProfilePath;
+                const std::wstring url = ot::core::toWide(ot::audio::AutoEqCatalog::pageUrl(entry));
+                const auto result = reinterpret_cast<INT_PTR>(::ShellExecuteW(window.hwnd(), L"open", url.c_str(),
+                                                                               nullptr, nullptr, SW_SHOWNORMAL));
+                if (result <= 32) state.autoEqStatus = L"Windows could not open the AutoEq measurement page.";
+            } else {
+                state.autoEqStatus = L"No AutoEq measurement page is available for this profile.";
+            }
             handled = true;
         }
         if (autoEqWorker && !state.requestAutoEqProfilePath.empty()) {

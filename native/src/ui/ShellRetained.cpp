@@ -10,6 +10,7 @@
 #include "ui/PodcastsSocialProfilePage.h"
 #include "ui/StatsReleasesPage.h"
 #include "ui/RadioSmartPages.h"
+#include "ui/SettingsStudioPages.h"
 #include "ui/CollectionPage.h"
 #include "ui/PageHost.h"
 #include "ui/ShelfTrack.h"
@@ -968,6 +969,8 @@ public:
             layoutPageHost();
             rebuildTree();
         }
+        if (studioPage_ && studioPage_->visible() && studioPage_->route() == state_->route)
+            studioPage_->syncFromState();
         syncScrollFromState();
         syncTextBoxFocusFromState();
         syncTextBoxFocusFlags();
@@ -978,7 +981,15 @@ public:
         if (!state_) return;
         if (sidebarScroll_->visible()) state_->sidebarScrollOffset = sidebarScroll_->scrollY();
         const ScrollSurface surface = scrollSurfaceForRouteImpl(*state_, state_->route);
-        if (surface != ScrollSurface::Count && routeScroll_->visible()) {
+        if (studioPage_ && studioPage_->visible() && surface != ScrollSurface::Count &&
+            state_->scrolls[scrollIndexFor(surface)].pendingRestore < 0.0f) {
+            auto& sc = state_->scrolls[scrollIndexFor(surface)];
+            sc.offset = studioPage_->scrollY();
+            sc.targetOffset = studioPage_->scrollTarget();
+            sc.velocity = studioPage_->scrolling() ? 1.0f : 0.0f;
+            state_->scrollThumbDragging = studioPage_->dragging();
+            if (studioPage_->dragging()) state_->scrollDragSurface = surface;
+        } else if (surface != ScrollSurface::Count && routeScroll_->visible()) {
             auto& sc = state_->scrolls[scrollIndexFor(surface)];
             sc.offset = routeScroll_->scrollY();
             sc.targetOffset = routeScroll_->scrollTarget();
@@ -1339,7 +1350,7 @@ private:
         auto* wnd = window();
         if (!wnd || wnd->hasModal()) return;
         for (std::size_t i = 0; i < kFieldSpecs.size(); ++i) {
-            TextBox* tb = retainedCollectionTextBox(kFieldSpecs[i].id);
+            TextBox* tb = retainedPageTextBox(kFieldSpecs[i].id);
             if (!tb) tb = fieldPtr(kFieldSpecs[i].id);
             if (!tb || !tb->visible() || !tb->parent()) continue;
             const bool wantFocus = (*state_).*kFieldSpecs[i].focusedMember;
@@ -1350,10 +1361,19 @@ private:
         }
     }
 
-    TextBox* retainedCollectionTextBox(FieldId id) const {
+    TextBox* retainedPageTextBox(FieldId id) const {
         if (!state_) return nullptr;
         const wchar_t* tooltip = nullptr;
-        if (state_->route == Route::Radio && id == FieldId::RadioSearch) {
+        if (state_->route == Route::Settings) {
+            if (id == FieldId::ProxyHost) tooltip = L"settings.proxy-host";
+            else if (id == FieldId::ProxyPort) tooltip = L"settings.proxy-port";
+            else if (id == FieldId::ProxyUser) tooltip = L"settings.proxy-user";
+            else if (id == FieldId::ProxyPassword) tooltip = L"settings.proxy-password";
+        } else if (state_->route == Route::Equalizer && id == FieldId::AutoEqSearch) {
+            tooltip = L"equalizer.autoeq-search";
+        } else if (state_->route == Route::SyncStudio && id == FieldId::LyricsText) {
+            tooltip = L"sync-studio.lyric-text";
+        } else if (state_->route == Route::Radio && id == FieldId::RadioSearch) {
             tooltip = L"radio.search";
         } else if (state_->route == Route::SmartLists) {
             if (id == FieldId::SmartListName) tooltip = L"smartlist.name";
@@ -1401,7 +1421,7 @@ private:
     void syncTextBoxFocusFlags() {
         if (!state_) return;
         for (std::size_t i = 0; i < kFieldSpecs.size(); ++i) {
-            TextBox* tb = retainedCollectionTextBox(kFieldSpecs[i].id);
+            TextBox* tb = retainedPageTextBox(kFieldSpecs[i].id);
             if (!tb) tb = fieldPtr(kFieldSpecs[i].id);
             (*state_).*kFieldSpecs[i].focusedMember = tb && tb->visible() && tb->focused();
         }
@@ -1410,6 +1430,30 @@ private:
     void syncScrollFromState() {
         if (!state_) return;
         const ScrollSurface surface = scrollSurfaceForRouteImpl(*state_, state_->route);
+        if (studioPage_ && studioPage_->visible() && surface != ScrollSurface::Count) {
+            studioPage_->layout();
+            studioPage_->body().layout();
+            auto& sc = state_->scrolls[scrollIndexFor(surface)];
+            if (sc.pendingRestore >= 0.0f) {
+                if (studioPage_->maxScroll() + 0.01f >= sc.pendingRestore) {
+                    studioPage_->scrollTo(sc.pendingRestore, false);
+                    sc.offset = sc.targetOffset = studioPage_->scrollY();
+                    sc.pendingRestore = -1.0f;
+                    lastSyncedStudioOffset_ = sc.offset;
+                    lastSyncedStudioTarget_ = sc.targetOffset;
+                }
+            }
+            if (sc.pendingRestore < 0.0f) {
+                if (std::abs(sc.offset - lastSyncedStudioOffset_) > 0.01f) {
+                    studioPage_->scrollTo(sc.offset, false);
+                    lastSyncedStudioOffset_ = studioPage_->scrollY();
+                    lastSyncedStudioTarget_ = studioPage_->scrollTarget();
+                } else if (std::abs(sc.targetOffset - lastSyncedStudioTarget_) > 0.01f) {
+                    studioPage_->scrollTo(sc.targetOffset, !state_->reduceMotion);
+                    lastSyncedStudioTarget_ = studioPage_->scrollTarget();
+                }
+            }
+        }
         if (surface != ScrollSurface::Count && routeScroll_->visible()) {
             auto& sc = state_->scrolls[scrollIndexFor(surface)];
             if (sc.pendingRestore >= 0.0f && routeScroll_->maxScroll() + 0.01f >= sc.pendingRestore) {
@@ -1487,6 +1531,7 @@ private:
              state_->route == Route::NewReleases || state_->route == Route::YearReview ||
              state_->route == Route::Podcasts || state_->route == Route::Social ||
              state_->route == Route::Profile ||
+             isSettingsStudioRoute(state_->route) ||
              isCollectionPageRoute(state_->route));
         if (sameRetainedPage) {
             Widget* child = prevFocus;
@@ -1551,6 +1596,7 @@ private:
         // Clear route slots (keep routeScroll_ alive).
         if (wnd && hasPressedWidget(routeContainer_)) wnd->cancelPointerCapture();
         artistPage_ = nullptr;
+        studioPage_ = nullptr;
         auto clearNonScroll = [](Widget* parent, Widget* keep) {
             std::vector<Widget*> drop;
             for (const auto& c : parent->children()) {
@@ -1577,10 +1623,12 @@ private:
                                   state_->route == Route::Podcasts || state_->route == Route::Social ||
                                   state_->route == Route::Profile ||
                                   state_->route == Route::YearReview ||
+                                  isSettingsStudioRoute(state_->route) ||
                                   isCollectionPageRoute(state_->route);
         const bool retainedHeaderPage = state_->route == Route::LocalFiles || state_->route == Route::Downloads;
+        const bool retainedStudioRoute = isSettingsStudioRoute(state_->route);
         const bool retainedFlowPage = retainedPage && state_->route != Route::Artist &&
-                                      state_->route != Route::YearReview && !retainedHeaderPage;
+                                      state_->route != Route::YearReview && !retainedHeaderPage && !retainedStudioRoute;
         const Rect host = shellPageHostRect(*state_);
         const Rect content = shellContentRect(*state_);
         const auto margins = PageMargins::forWidth(static_cast<float>(state_->windowWidth));
@@ -1651,6 +1699,11 @@ private:
             }
             pageHeight = pageBody->preferredHeight(listWidth);
             pageBody->setRect(gfx::makeRect(0, 0, listWidth, pageHeight));
+        } else if (retainedStudioRoute) {
+            studioPage_ = routeContainer_->add<SettingsStudioPage>(state_->route, *state_);
+            studioPage_->setClientWidth(host.width());
+            studioPage_->setRect({host.left, host.top, host.right, host.bottom});
+            studioPage_->syncFromState();
         }
 
         if (state_->route == Route::Artist) {
@@ -1690,7 +1743,30 @@ private:
             configuredSurface_ = rSurface;
         }
         ScrollLayoutInfo rInfo{};
-        if (rSurface != ScrollSurface::Count) {
+        if (retainedStudioRoute) {
+            routeScroll_->setVisible(false);
+            const auto index = scrollIndexFor(rSurface);
+            auto& scroll = state_->scrolls[index];
+            studioPage_->scrollTo(scroll.offset, false);
+            if (scroll.pendingRestore >= 0.0f && studioPage_->maxScroll() + 0.01f >= scroll.pendingRestore) {
+                studioPage_->scrollTo(scroll.pendingRestore, false);
+                scroll.offset = scroll.targetOffset = studioPage_->scrollY();
+                scroll.pendingRestore = -1.0f;
+            }
+            studioPage_->onScroll = [this, rSurface](float y) {
+                if (!state_ || state_->route == Route::NowPlaying ||
+                    scrollSurfaceForRouteImpl(*state_, state_->route) != rSurface) return;
+                auto& sc = state_->scrolls[scrollIndexFor(rSurface)];
+                sc.offset = y;
+                sc.targetOffset = studioPage_ ? studioPage_->scrollTarget() : y;
+                sc.velocity = studioPage_ && studioPage_->scrolling() ? 1.0f : 0.0f;
+                sc.pendingRestore = -1.0f;
+                lastSyncedStudioOffset_ = sc.offset;
+                lastSyncedStudioTarget_ = sc.targetOffset;
+            };
+            lastSyncedStudioOffset_ = studioPage_->scrollY();
+            lastSyncedStudioTarget_ = studioPage_->scrollTarget();
+        } else if (rSurface != ScrollSurface::Count) {
             rInfo = scrollLayoutInfo(*state_, rSurface);
             if (retainedFlowPage) {
                 rInfo.viewport = host;
@@ -1971,6 +2047,8 @@ private:
     float lastSyncedRouteTarget_ = 0.0f;
     float lastSyncedArtistOffset_ = 0.0f;
     float lastSyncedArtistTarget_ = 0.0f;
+    float lastSyncedStudioOffset_ = 0.0f;
+    float lastSyncedStudioTarget_ = 0.0f;
     float lastSyncedQueueOffset_ = 0.0f;
     float lastSyncedQueueTarget_ = 0.0f;
 
@@ -1983,6 +2061,7 @@ private:
     ContainerBox* titleBarContainer_ = nullptr;
     ContainerBox* queueContainer_ = nullptr;
     ShellScrollView* routeScroll_ = nullptr;
+    SettingsStudioPage* studioPage_ = nullptr;
     CollapsingHeader* artistPage_ = nullptr;
     ShellScrollView* queueScroll_ = nullptr;
     ShellScrollView* sidebarScroll_ = nullptr;
