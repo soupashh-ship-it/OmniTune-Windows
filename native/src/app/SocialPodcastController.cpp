@@ -405,14 +405,17 @@ struct SocialPodcastController::Impl {
         state.jamBroker = ot::core::toWide(snap.activeBroker);
         state.jamSyncStatus = ot::core::toWide(snap.syncStatusText);
         state.jamGuestsCanControl = snap.guestsCanControl;
+        auto previousMembers = std::move(state.jamMembers);
         state.jamMembers.clear();
         for (const auto& m : snap.members) {
             state.jamMembers.push_back({m.deviceId, ot::core::toWide(m.name), m.online, m.host});
         }
+        if (state.jamMembers != previousMembers) ++state.socialDataRevision;
     }
 
     void syncBlendUi(ot::ui::ShellState& state) {
         const auto list = svc->blend.blends();
+        auto previousBlends = std::move(state.blendRecords);
         state.blendRecords.clear();
         for (const auto& b : list) {
             ot::ui::ShellState::BlendRecordUiState uiRec;
@@ -442,6 +445,7 @@ struct SocialPodcastController::Impl {
             }
             state.blendRecords.push_back(std::move(uiRec));
         }
+        if (state.blendRecords != previousBlends) ++state.socialDataRevision;
         if (!state.blendRecords.empty()) {
             const bool found = std::any_of(state.blendRecords.begin(), state.blendRecords.end(),
                                            [&](const auto& r) { return r.id == state.selectedBlendId; });
@@ -482,6 +486,16 @@ struct SocialPodcastController::Impl {
     }
 
     void syncPodcastsUi(ot::ui::ShellState& state) {
+        struct ChangeGuard {
+            ot::ui::ShellState& state;
+            std::vector<ot::ui::ShellState::PodcastShowUiState> shows, discover;
+            std::vector<ot::ui::ShellState::PodcastEpisodeUiState> episodes;
+            ~ChangeGuard() {
+                if (shows != state.podcastShows || discover != state.podcastDiscoverShows ||
+                    episodes != state.podcastEpisodes) ++state.podcastDataRevision;
+            }
+        } previous{state, std::move(state.podcastShows), std::move(state.podcastDiscoverShows),
+                   std::move(state.podcastEpisodes)};
         const auto subs = svc->podcasts.subscriptions();
         state.podcastShows.clear();
         for (const auto& s : subs) state.podcastShows.push_back(toShowUi(s));
@@ -886,11 +900,13 @@ bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM wparam, L
             _impl->syncPodcastsUi(state);
         } else if (p->kind == PodcastMsgPayload::Kind::ChaptersDone) {
             for (auto& ep : state.podcastEpisodes) {
-                if (ep.id == p->targetId) {
-                    ep.chapters.clear();
-                    for (const auto& ch : p->chapters) {
-                        ep.chapters.push_back({ot::core::toWide(ch.title), ch.startMs, ch.endMs});
-                    }
+                if (ep.id != p->targetId) continue;
+                std::vector<ot::ui::ShellState::PodcastChapterUiState> chapters;
+                for (const auto& ch : p->chapters)
+                    chapters.push_back({ot::core::toWide(ch.title), ch.startMs, ch.endMs});
+                if (ep.chapters != chapters) {
+                    ep.chapters = std::move(chapters);
+                    ++state.podcastDataRevision;
                 }
             }
             {

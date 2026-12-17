@@ -17,6 +17,15 @@ Widget* Widget::adopt(std::unique_ptr<Widget> child) {
     return children_.back().get();
 }
 
+void Widget::moveChildBefore(Widget* child, Widget* before) {
+    auto find = [&](Widget* w) {
+        return std::find_if(children_.begin(), children_.end(), [w](const auto& p) { return p.get() == w; });
+    };
+    auto from = find(child), to = find(before);
+    if (from != children_.end() && to != children_.end() && to < from)
+        std::rotate(to, from, from + 1);
+}
+
 std::unique_ptr<Widget> Widget::release(Widget* child) {
     auto it = std::find_if(children_.begin(), children_.end(), [&](const auto& c) { return c.get() == child; });
     if (it == children_.end()) return nullptr;

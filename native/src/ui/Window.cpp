@@ -308,6 +308,10 @@ bool Window::inScope(const Widget* w) const {
 bool Window::moveFocus(bool forward) {
     Widget* scope = focusScope();
     if (!scope) return false;
+    for (Widget* w = inScope(_focus) ? _focus->parent() : nullptr; w; w = w->parent()) {
+        if (w->advanceVirtualFocus(_focus, forward)) return true;
+        if (w == scope) break;
+    }
     const Widget* anchor = inScope(_focus) ? _focus : inScope(_navStart) ? _navStart : nullptr;
     std::vector<Widget*> stops;
     int anchorPos = -1;

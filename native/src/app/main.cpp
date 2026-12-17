@@ -1488,6 +1488,10 @@ bool refreshLocalPlaylistRows(ot::ui::ShellState& state, const ot::core::LocalPl
     }
     if (rows == state.localPlaylists) return false;
     state.localPlaylists = std::move(rows);
+    const auto selected = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+        [&](const auto& playlist) { return playlist.id == state.selectedPlaylistId; });
+    state.selectedPlaylistIndex = selected == state.localPlaylists.end()
+        ? 0 : static_cast<std::size_t>(selected - state.localPlaylists.begin());
     ++state.collectionDataRevision;
     return true;
 }
@@ -5648,10 +5652,13 @@ int runApp(const LaunchOptions& options) {
         };
         paletteHost.onPlaylistAction = [&](const std::string& playlistId, bool play) {
             state.selectedPlaylistId = playlistId;
+            state.selectedPlaylistIndex = 0;
             state.route = ot::ui::Route::Playlists;
-            if (!play) return;
-            for (const auto& p : state.localPlaylists) {
+            for (std::size_t i = 0; i < state.localPlaylists.size(); ++i) {
+                const auto& p = state.localPlaylists[i];
                 if (p.id != playlistId) continue;
+                state.selectedPlaylistIndex = i;
+                if (!play) return;
                 std::vector<ot::core::QueueItem> items;
                 items.reserve(p.tracks.size());
                 for (const auto& t : p.tracks)
@@ -6670,6 +6677,7 @@ int runApp(const LaunchOptions& options) {
             state.homeShelvesLoading = false;
             if (completion && !completion->shelves.empty()) {
                 state.homeShelves = std::move(completion->shelves);
+                ++state.homeShelvesRevision;
             }
             return true;
         }
@@ -7506,6 +7514,7 @@ int runApp(const LaunchOptions& options) {
             const std::string deletedId = state.selectedPlaylistId;
             if (localPlaylists.deletePlaylist(deletedId)) {
                 state.selectedPlaylistId.clear();
+                state.selectedPlaylistIndex = 0;
                 state.playlistNameInput.clear();
                 state.playlistDescriptionInput.clear();
                 state.playlistStatus = L"Playlist deleted.";

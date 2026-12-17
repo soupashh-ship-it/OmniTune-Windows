@@ -21,6 +21,7 @@
 #include "ui/ShelfTrack.h"
 #include "ui/TrackTable.h"
 #include "ui/HomeSearchPage.h"
+#include "ui/PodcastsSocialProfilePage.h"
 #include "TestHarness.h"
 
 #include <algorithm>
@@ -3465,6 +3466,67 @@ void testCastPodcastsAndSocialRoutes() {
 
 }
 
+void testVirtualPodcastRowsAndRevisions() {
+    using namespace ot::ui;
+    ShellState state;
+    state.windowWidth = 1280;
+    state.windowHeight = 700;
+    state.route = Route::Podcasts;
+    for (int i = 0; i < 2200; ++i) {
+        ShellState::PodcastEpisodeUiState ep;
+        ep.id = "episode-" + std::to_string(i);
+        ep.title = L"Episode " + std::to_wstring(i);
+        state.podcastEpisodes.push_back(std::move(ep));
+    }
+    auto* window = shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (!window) return;
+    window->runLayout();
+    auto* list = findPageControl<detail::PodcastEpisodeList>(state, [](const auto&) { return true; });
+    EXPECT(list && !list->children().empty() && list->children().size() < 12);
+    if (!list || list->children().empty()) return;
+    // At this width all three actions fit on one line.
+    EXPECT(std::abs(list->rect().height() - (2200.f * 153.f + 2199.f * 16.f)) < 1.f);
+    std::vector<Widget*> stops;
+    collectRetainedFocusStops(list->children().front().get(), true, stops);
+    EXPECT(stops.size() == 3);
+    if (stops.empty()) return;
+    window->focusByKeyboard(stops.back());
+    EXPECT(window->keyDown(VK_TAB));
+    Widget* next = window->focusedWidget();
+    EXPECT(next && next != stops.back());
+    EXPECT(next && next->parent() != stops.back()->parent());
+
+    ScrollView* scroll = nullptr;
+    for (auto* p = list->parent(); p; p = p->parent())
+        if (auto* candidate = dynamic_cast<ScrollView*>(p)) { scroll = candidate; break; }
+    EXPECT(scroll != nullptr);
+    if (!scroll) return;
+    scroll->scrollTo(scroll->maxScroll() * 0.5f, false);
+    syncShellWindow(*window, state);
+    EXPECT(window->focusedWidget() == next);
+    EXPECT(list->children().size() < 14);
+    EXPECT(scroll->scrollY() > 10000.f);
+    EXPECT(scroll->maxScroll() >= list->rect().height() - scroll->rect().height());
+    EXPECT(window->keyDown(VK_TAB));
+    EXPECT(window->focusedWidget() != next);
+
+    // A same-size edit must invalidate the retained route immediately.
+    state.podcastEpisodes[1000].title = L"Updated episode";
+    ++state.podcastDataRevision;
+    syncShellWindow(*window, state);
+    list = findPageControl<detail::PodcastEpisodeList>(state, [](const auto&) { return true; });
+    EXPECT(list && list->children().size() < 14);
+    // Return to the first row and verify an in-place update is rendered.
+    state.podcastEpisodes[0].title = L"Updated first episode";
+    ++state.podcastDataRevision;
+    scroll->scrollTo(0.f, false);
+    auto& sc = state.scrolls[static_cast<std::size_t>(ScrollSurface::Podcasts)];
+    sc.offset = sc.targetOffset = 0.f;
+    syncShellWindow(*window, state);
+    EXPECT(findPageControl<Label>(state, [](const auto& l) { return l.text() == L"Updated first episode"; }) != nullptr);
+}
+
 void testRetainedPodcastsSocialProfilePages() {
     using namespace ot::ui;
     frame::begin(43'000.0);
@@ -3565,6 +3627,7 @@ void testRetainedPodcastsSocialProfilePages() {
     podcasts.podcastEpisodes[0].downloaded = true;
     podcasts.podcastEpisodes[0].completed = true;
     podcasts.podcastEpisodes[0].progressMs = 0;
+    ++podcasts.podcastDataRevision;
     syncShellWindow(*podcastWindow, podcasts);
     EXPECT(findPageControl<Button>(podcasts, [](const auto& button) {
         return button.label() == L"Delete download";
@@ -3583,6 +3646,7 @@ void testRetainedPodcastsSocialProfilePages() {
     discover.feedUrl = "https://feeds.example.com/charts.xml";
     discover.name = L"Chart Leader";
     podcasts.podcastDiscoverShows.push_back(discover);
+    ++podcasts.podcastDataRevision;
     EXPECT(findPageControl<Button>(podcasts, [](const auto& button) {
         return button.label() == L"Subscribe";
     }) != nullptr);
@@ -3596,6 +3660,7 @@ void testRetainedPodcastsSocialProfilePages() {
         extra.chaptersUrl.clear();
         podcasts.podcastEpisodes.push_back(std::move(extra));
     }
+    ++podcasts.podcastDataRevision;
     syncShellWindow(*podcastWindow, podcasts);
     EXPECT(handleShellTestInput(podcasts,
         {ShellInputKind::Wheel, 900, 460, 0, ShellKey::Other, false, -120}));
@@ -4713,6 +4778,7 @@ void testRetainedCollectionRoutesAndActions() {
         {"local-track-1", L"C:\\Music\\one.flac", L"First Track", L"Artist", L"Road Trip", 180000},
         {"cloud-track-2", {}, L"Second Track", L"Artist", L"Road Trip", 190000}
     };
+    ++state.collectionDataRevision;
     syncShellWindow(*window, state);
     EXPECT(findPageControl<TextBox>(state, [](const auto& box) { return box.text() == L"Road Trip"; }) != nullptr);
     auto* playlistTable = findPageControl<TrackTable>(state, [](const auto&) { return true; });
@@ -4810,6 +4876,7 @@ int main() {
     testRadioOverlaysAreWindowModals();
     testCastPodcastsAndSocialRoutes();
     testRetainedPodcastsSocialProfilePages();
+    testVirtualPodcastRowsAndRevisions();
     testLibraryLikedSongsNavigation();
     testLocalPlaylistsCollectionAndEditor();
     testPlaylistListScrollSurface();

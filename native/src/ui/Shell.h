@@ -597,7 +597,11 @@ struct ShellState {
     SavedStationMixUiState stationMixDraft;
     std::vector<LikedTrackRowState> likedTracks;
     std::vector<LocalPlaylistRowState> localPlaylists;
+    // Increment at the point where the corresponding UI data changes, including same-size edits.
     std::uint64_t collectionDataRevision = 0;
+    std::uint64_t homeShelvesRevision = 0;
+    std::uint64_t podcastDataRevision = 0;
+    std::uint64_t socialDataRevision = 0;
     std::vector<PlaybackChapterState> playbackChapters;
     std::vector<AutoEqSearchResultState> autoEqResults;
     std::array<ScrollState, static_cast<std::size_t>(ScrollSurface::Count)> scrolls{};
@@ -862,6 +866,7 @@ struct ShellState {
     bool lyricsTextFocused = false;
     bool requestLyricsSave = false;
     std::string selectedPlaylistId;
+    std::size_t selectedPlaylistIndex = 0;
     std::size_t selectedPlaylistTrack = 0;
     bool playlistStoreReady = true;
     bool playlistNameFocused = false;

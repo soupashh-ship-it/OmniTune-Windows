@@ -42,7 +42,7 @@ struct Group {
     int count = 0;
 };
 
-void openPlaylistDetail(ShellState& state, const LocalPlaylistRowState& playlist, Rect art);
+void openPlaylistDetail(ShellState& state, const LocalPlaylistRowState& playlist, std::size_t index, Rect art);
 
 bool matchesFilter(const ShellState& state, std::wstring_view a, std::wstring_view b = {},
                    std::wstring_view c = {}) {
@@ -374,7 +374,7 @@ void addLibraryPage(Column& body, ShellState& state) {
             opens.push_back([&state, i](Rect art) {
                 if (i >= state.localPlaylists.size()) return;
                 const auto& selected = state.localPlaylists[i];
-                openPlaylistDetail(state, selected, art);
+                openPlaylistDetail(state, selected, i, art);
                 state.route = Route::Playlists;
             });
         }
@@ -752,9 +752,10 @@ void addAlbumPage(Column& body, ShellState& state) {
     };
 }
 
-void openPlaylistDetail(ShellState& state, const LocalPlaylistRowState& playlist, Rect art) {
+void openPlaylistDetail(ShellState& state, const LocalPlaylistRowState& playlist, std::size_t index, Rect art) {
     armCollectionCoverFlight(state, Route::Playlists, art, playlist.coverPath, 6.f);
     state.selectedPlaylistId = playlist.id;
+    state.selectedPlaylistIndex = index;
     state.playlistNameInput = playlist.name;
     state.playlistDescriptionInput = playlist.description;
     state.selectedPlaylistTrack = 0;
@@ -866,7 +867,7 @@ void addPlaylistList(Column& body, ShellState& state) {
         if (view) view->onOpen = [&state, view](uint32_t i) {
             if (i >= state.localPlaylists.size()) return;
             const Rect art = view->toWindow(view->artRect(i));
-            openPlaylistDetail(state, state.localPlaylists[i], art);
+            openPlaylistDetail(state, state.localPlaylists[i], i, art);
         };
     }
 }
@@ -879,6 +880,7 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
             state.coverFlightStartedAtMs = 0;
         }
         state.selectedPlaylistId.clear();
+        state.selectedPlaylistIndex = 0;
         state.playlistNameFocused = state.playlistDescriptionFocused = false;
         state.scrolls[scrollIndexFor(ScrollSurface::Playlists)] = {};
     }, ButtonKind::Ghost, true, "arrow-back"}});

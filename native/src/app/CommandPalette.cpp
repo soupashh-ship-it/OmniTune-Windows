@@ -359,6 +359,11 @@ Item playlistItem(const std::string& id, const std::wstring& name, const std::ws
                 host().onPlaylistAction(id, alt);
             } else if (host().state) {
                 host().state->selectedPlaylistId = id;
+                const auto selected = std::find_if(host().state->localPlaylists.begin(),
+                    host().state->localPlaylists.end(),
+                    [&](const auto& playlist) { return playlist.id == id; });
+                host().state->selectedPlaylistIndex = selected == host().state->localPlaylists.end()
+                    ? 0 : static_cast<std::size_t>(selected - host().state->localPlaylists.begin());
                 host().state->route = ui::Route::Playlists;
             }
         }

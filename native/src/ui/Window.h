@@ -108,6 +108,7 @@ public:
     void mouseUp(gfx::Point pos, MouseButton button = MouseButton::Left);
     void mouseMove(gfx::Point pos);
     bool hasPointerCapture() const { return _capture != nullptr; }
+    Widget* capturedWidget() const { return _capture; }
     void cancelPointerCapture();
     bool wheel(gfx::Point pos, float dy, float dx = 0, bool shift = false);
 

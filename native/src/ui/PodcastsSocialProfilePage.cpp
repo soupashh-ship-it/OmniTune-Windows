@@ -3,12 +3,15 @@
 #include "ui/Controls.h"
 #include "ui/ShellInternal.h"
 #include "ui/TextBox.h"
+#include "ui/Window.h"
 #include "ui/Tokens.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <vector>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -72,7 +75,10 @@ public:
         open_->onClick = [state = state_, feed] {
             if (feed.empty()) return;
             state->selectedPodcastFeedUrl = feed;
-            state->expandedChaptersEpisodeId.clear();
+            if (!state->expandedChaptersEpisodeId.empty()) {
+                state->expandedChaptersEpisodeId.clear();
+                ++state->podcastDataRevision;
+            }
             state->scrolls[scrollIndexFor(ScrollSurface::Podcasts)] = {};
             state->requestPodcastOpenFeedUrl = feed;
         };
@@ -125,17 +131,66 @@ private:
     float ratio_;
 };
 
+// Fixed line slots keep row heights independent of text measurement for offscreen episodes.
+class EpisodeStack final : public Widget {
+public:
+    EpisodeStack() { hitTestVisible = false; }
+    template<class T, class... Args> T* slot(float height, Args&&... args) {
+        auto* child = add<T>(std::forward<Args>(args)...);
+        slots_.push_back({child, height});
+        return child;
+    }
+    float preferredHeight(float width) override {
+        float h = 23.0f;
+        for (std::size_t i = 0; i < slots_.size(); ++i) {
+            if (i) h += 7.0f;
+            h += slots_[i].second > 0 ? slots_[i].second : slots_[i].first->preferredHeight((std::max)(0.f, width - 26.f));
+        }
+        return h;
+    }
+    void layout() override {
+        const float width = (std::max)(0.f, rect().width() - 26.f);
+        float y = 11.f;
+        for (auto [child, fixed] : slots_) {
+            const float h = fixed > 0 ? fixed : child->preferredHeight(width);
+            child->setRect({13.f, y, 13.f + width, y + h});
+            y += h + 7.f;
+        }
+    }
+private:
+    std::vector<std::pair<Widget*, float>> slots_;
+};
+
+float episodeHeight(const ShellState::PodcastEpisodeUiState& ep, bool expanded, float width) {
+    const float inner = (std::max)(0.f, width - 26.f);
+    const int columns = (std::max)(1, static_cast<int>((inner + 8.f) / 134.f));
+    const int actions = (!ep.chapters.empty() || !ep.chaptersUrl.empty()) ? 4 : 3;
+    const float actionHeight = ((actions + columns - 1) / columns) * 36.f +
+                               ((actions + columns - 1) / columns - 1) * 8.f;
+    int slots = 3;
+    float height = 23.f + 44.f + 36.f + actionHeight;
+    if (ep.progressMs > 0 || ep.completed) { ++slots; height += 22.f; }
+    if (ep.durationMs > 0 && ep.progressMs > 0) { ++slots; height += 4.f; }
+    if (expanded) {
+        ++slots; height += 22.f;
+        if (ep.chapters.empty()) { ++slots; height += 36.f; }
+        else { slots += static_cast<int>(ep.chapters.size()); height += 34.f * static_cast<float>(ep.chapters.size()); }
+    }
+    height += 7.f * static_cast<float>(slots - 1);
+    return height;
+}
+
 class PodcastEpisodeCard final : public Widget {
 public:
     PodcastEpisodeCard(ShellState& state, const ShellState::PodcastEpisodeUiState& episode)
-        : state_(&state), episode_(episode), content_(add<Column>(7.0f, 13.0f, 11.0f, 12.0f)) {
+        : state_(&state), episode_(episode), content_(add<EpisodeStack>()) {
         hitTestVisible = false;
-        auto* title = content_->add<Label>(episode_.title, gfx::type::sectionTitle);
+        auto* title = content_->slot<Label>(44.f, episode_.title, gfx::type::sectionTitle);
         title->setWrap(true, 2);
         std::wstring meta = episode_.showName;
         if (!episode_.dateLabel.empty()) meta += (meta.empty() ? L"" : L"  ·  ") + episode_.dateLabel;
         if (!episode_.durationLabel.empty()) meta += (meta.empty() ? L"" : L"  ·  ") + episode_.durationLabel;
-        auto* details = content_->add<Label>(std::move(meta), gfx::type::caption, Tone::Tertiary);
+        auto* details = content_->slot<Label>(36.f, std::move(meta), gfx::type::caption, Tone::Tertiary);
         details->setWrap(true, 2);
 
         if (episode_.progressMs > 0 || episode_.completed) {
@@ -143,15 +198,15 @@ public:
                 ? L"Played"
                 : L"Resume at " + formatPlaybackTime(episode_.progressMs) +
                       (episode_.durationMs > 0 ? L" of " + formatPlaybackTime(episode_.durationMs) : L"");
-            content_->add<Label>(progress, gfx::type::caption, episode_.completed ? Tone::Accent : Tone::Secondary);
+            content_->slot<Label>(22.f, progress, gfx::type::caption, episode_.completed ? Tone::Accent : Tone::Secondary);
         }
         if (episode_.durationMs > 0 && episode_.progressMs > 0) {
             const double ratio = static_cast<double>(episode_.progressMs) /
                                  static_cast<double>(episode_.durationMs);
-            content_->add<PlaybackProgress>(static_cast<float>(std::clamp(ratio, 0.0, 1.0)));
+            content_->slot<PlaybackProgress>(4.f, static_cast<float>(std::clamp(ratio, 0.0, 1.0)));
         }
 
-        auto* actions = content_->add<Grid>(126.0f, 8.0f, [](float) { return 36.0f; });
+        auto* actions = content_->slot<Grid>(0.f, 126.0f, 8.0f, [](float) { return 36.0f; });
         auto* play = actions->add<Button>(ButtonKind::Primary, episode_.progressMs > 0 ? L"Resume" : L"Play");
         play->onClick = [state = state_, id = episode_.id, start = episode_.progressMs] {
             state->requestPodcastPlayEpisodeId = id;
@@ -173,9 +228,11 @@ public:
             chapters->onClick = [state = state_, id = episode_.id, url = episode_.chaptersUrl] {
                 if (state->expandedChaptersEpisodeId == id) {
                     state->expandedChaptersEpisodeId.clear();
+                    ++state->podcastDataRevision;
                     return;
                 }
                 state->expandedChaptersEpisodeId = id;
+                ++state->podcastDataRevision;
                 for (const auto& current : state->podcastEpisodes) {
                     if (current.id == id && current.chapters.empty() && !url.empty()) {
                         state->requestPodcastLoadChaptersEpisodeId = id;
@@ -186,12 +243,12 @@ public:
         }
 
         if (state.expandedChaptersEpisodeId == episode_.id) {
-            content_->add<Label>(L"Chapters · select a timestamp to seek", gfx::type::monoLabel, Tone::Tertiary);
+            content_->slot<Label>(22.f, L"Chapters · select a timestamp to seek", gfx::type::monoLabel, Tone::Tertiary);
             if (episode_.chapters.empty()) {
-                addMessage(*content_, L"No chapter timestamps were found for this episode.", Tone::Tertiary);
+                content_->slot<Label>(36.f, L"No chapter timestamps were found for this episode.", gfx::type::secondary, Tone::Tertiary);
             } else {
                 for (const auto& chapter : episode_.chapters) {
-                    auto* jump = content_->add<Button>(ButtonKind::Ghost,
+                    auto* jump = content_->slot<Button>(34.f, ButtonKind::Ghost,
                         formatPlaybackTime(chapter.startMs) + L"  ·  " + chapter.title);
                     jump->setRect({0.0f, 0.0f, 0.0f, 34.0f});
                     jump->onClick = [state = state_, id = episode_.id, start = chapter.startMs] {
@@ -213,7 +270,94 @@ public:
 private:
     ShellState* state_;
     ShellState::PodcastEpisodeUiState episode_;
-    Column* content_;
+    EpisodeStack* content_;
+};
+
+class VirtualEpisodes final : public PodcastEpisodeList {
+public:
+    explicit VirtualEpisodes(ShellState& state) : state_(state) { hitTestVisible = false; }
+
+    float preferredHeight(float width) override {
+        if (width != width_ || offsets_.empty()) {
+            width_ = width;
+            offsets_.assign(1, 0.f);
+            for (const auto& ep : state_.podcastEpisodes) {
+                const float h = episodeHeight(ep, state_.expandedChaptersEpisodeId == ep.id, width);
+                offsets_.push_back(offsets_.back() + h + 16.f);
+            }
+        }
+        return offsets_.size() > 1 ? offsets_.back() - 16.f : 0.f;
+    }
+
+    void layout() override {
+        preferredHeight(rect().width());
+        updateViewport(top_, bottom_);
+    }
+
+    void updateViewport(float top, float bottom) override {
+        top_ = top; bottom_ = bottom;
+        if (offsets_.size() < 2) return;
+        const std::size_t n = offsets_.size() - 1;
+        auto locate = [&](float y) {
+            const auto it = std::upper_bound(offsets_.begin(), offsets_.end(), (std::max)(0.f, y));
+            return (std::min)(n - 1, static_cast<std::size_t>(it - offsets_.begin() - 1));
+        };
+        const std::size_t first = locate(top - 240.f), last = locate(bottom + 240.f);
+        Widget* focus = window() ? window()->focusedWidget() : nullptr;
+        Widget* capture = window() ? window()->capturedWidget() : nullptr;
+        auto contains = [](Widget* card, Widget* target) {
+            for (Widget* w = target; w; w = w->parent()) if (w == card) return true;
+            return false;
+        };
+        // Preserve both keyboard focus and an active pointer gesture during scrolling.
+        for (auto it = cards_.begin(); it != cards_.end();) {
+            if ((it->first < first || it->first > last) &&
+                !contains(it->second, focus) && !contains(it->second, capture)) {
+                removeChild(it->second);
+                it = cards_.erase(it);
+            } else ++it;
+        }
+        for (std::size_t i = first; i <= last; ++i) materialize(i);
+    }
+
+    bool advanceVirtualFocus(Widget* from, bool forward) override {
+        for (const auto& [index, card] : cards_) {
+            std::vector<Widget*> stops;
+            collect(card, stops);
+            auto it = std::find(stops.begin(), stops.end(), from);
+            if (it == stops.end()) continue;
+            if (forward && it + 1 != stops.end()) return false;
+            if (!forward && it != stops.begin()) return false;
+            if ((forward && index + 1 >= state_.podcastEpisodes.size()) || (!forward && index == 0)) return false;
+            auto* next = materialize(forward ? index + 1 : index - 1);
+            stops.clear();
+            collect(next, stops);
+            if (stops.empty() || !window()) return false;
+            window()->focusByKeyboard(forward ? stops.front() : stops.back());
+            return true;
+        }
+        return false;
+    }
+
+private:
+    static void collect(Widget* node, std::vector<Widget*>& stops) {
+        if (!node->visible() || !node->enabled()) return;
+        if (node->focusable) stops.push_back(node);
+        for (const auto& child : node->children()) collect(child.get(), stops);
+    }
+    Widget* materialize(std::size_t i) {
+        if (auto it = cards_.find(i); it != cards_.end()) return it->second;
+        auto next = cards_.lower_bound(i);
+        auto* card = add<PodcastEpisodeCard>(state_, state_.podcastEpisodes[i]);
+        if (next != cards_.end()) moveChildBefore(card, next->second);
+        cards_[i] = card;
+        card->setRect({0.f, offsets_[i], width_, offsets_[i + 1] - 16.f});
+        return card;
+    }
+    ShellState& state_;
+    float width_ = -1.f, top_ = 0.f, bottom_ = 0.f;
+    std::vector<float> offsets_;
+    std::map<std::size_t, Widget*> cards_;
 };
 
 void addJamPanel(Panel& panel, ShellState& state) {
@@ -547,7 +691,10 @@ void populatePodcastsPage(Column& body, ShellState& state) {
         button->setActive(state.podcastTab == tab);
         button->onClick = [&state, tab] {
             state.podcastTab = tab;
-            state.expandedChaptersEpisodeId.clear();
+            if (!state.expandedChaptersEpisodeId.empty()) {
+                state.expandedChaptersEpisodeId.clear();
+                ++state.podcastDataRevision;
+            }
             state.scrolls[scrollIndexFor(ScrollSurface::Podcasts)] = {};
         };
     }
@@ -576,8 +723,7 @@ void populatePodcastsPage(Column& body, ShellState& state) {
                 : L"No episodes are available for this show.";
         addMessage(body, empty);
     } else {
-        for (const auto& episode : state.podcastEpisodes)
-            body.add<PodcastEpisodeCard>(state, episode);
+        body.add<VirtualEpisodes>(state);
     }
 }
 

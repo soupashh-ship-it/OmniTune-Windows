@@ -945,38 +945,7 @@ uint64_t computeTopologySignature(const ShellState& s) {
         h = hashMix(h, static_cast<uint64_t>(s.podcastSavedTimeMs));
         h = hashMix(h, s.podcastMeteredConnection ? 1ULL : 0ULL);
         h = hashMix(h, std::hash<std::string>{}(s.expandedChaptersEpisodeId));
-        const auto hashShows = [&](const auto& shows) {
-            for (const auto& show : shows) {
-                h = hashMix(h, std::hash<std::string>{}(show.feedUrl));
-                h = hashMix(h, std::hash<std::wstring>{}(show.name));
-                h = hashMix(h, std::hash<std::wstring>{}(show.publisher));
-                h = hashMix(h, std::hash<std::wstring>{}(show.description));
-                h = hashMix(h, std::hash<std::wstring>{}(show.imageUrl));
-                h = hashMix(h, show.subscribed ? 1ULL : 0ULL);
-                h = hashMix(h, static_cast<uint64_t>(show.savedTimeMs));
-            }
-        };
-        hashShows(s.podcastShows);
-        hashShows(s.podcastDiscoverShows);
-        for (const auto& episode : s.podcastEpisodes) {
-            h = hashMix(h, std::hash<std::string>{}(episode.id));
-            h = hashMix(h, std::hash<std::string>{}(episode.showId));
-            h = hashMix(h, std::hash<std::wstring>{}(episode.showName));
-            h = hashMix(h, std::hash<std::wstring>{}(episode.title));
-            h = hashMix(h, std::hash<std::wstring>{}(episode.dateLabel));
-            h = hashMix(h, std::hash<std::wstring>{}(episode.durationLabel));
-            h = hashMix(h, static_cast<uint64_t>(episode.durationMs));
-            h = hashMix(h, static_cast<uint64_t>(episode.progressMs));
-            h = hashMix(h, episode.completed ? 1ULL : 0ULL);
-            h = hashMix(h, episode.downloaded ? 1ULL : 0ULL);
-            h = hashMix(h, std::hash<std::wstring>{}(episode.localPath));
-            h = hashMix(h, std::hash<std::wstring>{}(episode.chaptersUrl));
-            for (const auto& chapter : episode.chapters) {
-                h = hashMix(h, std::hash<std::wstring>{}(chapter.title));
-                h = hashMix(h, static_cast<uint64_t>(chapter.startMs));
-                h = hashMix(h, static_cast<uint64_t>(chapter.endMs));
-            }
-        }
+        h = hashMix(h, s.podcastDataRevision);
     }
     if (s.route == Route::Social) {
         h = hashMix(h, s.jamActive ? 1ULL : 0ULL);
@@ -986,29 +955,10 @@ uint64_t computeTopologySignature(const ShellState& s) {
         h = hashMix(h, std::hash<std::wstring>{}(s.jamInviteLink));
         h = hashMix(h, std::hash<std::wstring>{}(s.jamSyncStatus));
         h = hashMix(h, s.jamGuestsCanControl ? 1ULL : 0ULL);
-        for (const auto& member : s.jamMembers) {
-            h = hashMix(h, std::hash<std::string>{}(member.deviceId));
-            h = hashMix(h, std::hash<std::wstring>{}(member.name));
-            h = hashMix(h, member.online ? 1ULL : 0ULL);
-            h = hashMix(h, member.host ? 1ULL : 0ULL);
-        }
+        h = hashMix(h, s.socialDataRevision);
         h = hashMix(h, s.blendBusy ? 1ULL : 0ULL);
         h = hashMix(h, std::hash<std::string>{}(s.selectedBlendId));
-        for (const auto& blend : s.blendRecords) {
-            h = hashMix(h, std::hash<std::string>{}(blend.id));
-            h = hashMix(h, std::hash<std::wstring>{}(blend.link));
-            h = hashMix(h, std::hash<std::wstring>{}(blend.membersLabel));
-            h = hashMix(h, static_cast<uint64_t>(blend.matchPercent + 2));
-            h = hashMix(h, static_cast<uint64_t>(blend.sharedCount));
-            for (const auto& track : blend.rows) {
-                h = hashMix(h, std::hash<std::string>{}(track.id));
-                h = hashMix(h, std::hash<std::wstring>{}(track.title));
-                h = hashMix(h, std::hash<std::wstring>{}(track.artist));
-                h = hashMix(h, std::hash<std::wstring>{}(track.subtitle));
-                h = hashMix(h, track.shared ? 1ULL : 0ULL);
-                h = hashMix(h, static_cast<uint64_t>(track.durationMs));
-            }
-        }
+
     }
     if (s.route == Route::Profile) {
         h = hashMix(h, std::hash<std::string>{}(s.profileId));
@@ -1032,25 +982,12 @@ uint64_t computeTopologySignature(const ShellState& s) {
     if (s.route == Route::Home) {
         h = hashMix(h, static_cast<uint64_t>(s.nowUnixSeconds / 3600));
         h = hashMix(h, s.homeShelvesLoading ? 1ULL : 0ULL);
-        for (const auto& playlist : s.localPlaylists) {
-            h = hashMix(h, std::hash<std::wstring>{}(playlist.name));
-            h = hashMix(h, std::hash<std::wstring>{}(playlist.coverPath));
-        }
+        h = hashMix(h, s.collectionDataRevision);
+        h = hashMix(h, s.homeShelvesRevision);
         h = hashMix(h, std::hash<std::wstring>{}(s.nowPlayingTitle));
         h = hashMix(h, std::hash<std::wstring>{}(s.nowPlayingArtist));
         h = hashMix(h, std::hash<std::wstring>{}(s.nowPlayingCoverSource));
-        for (const auto& row : s.libraryHistory) {
-            h = hashMix(h, std::hash<std::wstring>{}(row.track));
-            h = hashMix(h, std::hash<std::string>{}(row.id));
-        }
-        for (const auto& shelf : s.homeShelves) {
-            h = hashMix(h, std::hash<std::wstring>{}(shelf.title));
-            for (const auto& row : shelf.items) {
-                h = hashMix(h, std::hash<std::wstring>{}(row.title));
-                h = hashMix(h, std::hash<std::string>{}(row.id));
-                h = hashMix(h, std::hash<std::wstring>{}(row.coverSource));
-            }
-        }
+
     }
     if (s.route == Route::Search) {
         for (const auto& result : s.searchResults) {
@@ -1066,25 +1003,17 @@ uint64_t computeTopologySignature(const ShellState& s) {
         h = hashMix(h, std::hash<std::wstring>{}(s.playlistStatus));
         h = hashMix(h, s.playlistImportBusy ? 1ULL : 0ULL);
         h = hashMix(h, static_cast<uint64_t>(s.selectedPlaylistTrack));
-    }
-    if (s.route == Route::Playlists && !s.selectedPlaylistId.empty()) {
-        const auto selected = std::find_if(s.localPlaylists.begin(), s.localPlaylists.end(),
-            [&](const auto& playlist) { return playlist.id == s.selectedPlaylistId; });
-        if (selected != s.localPlaylists.end()) {
-            h = hashMix(h, selected->tracks.size());
-            h = hashMix(h, selected->coverPath.empty() ? 0ULL : 1ULL);
-            h = hashMix(h, std::hash<std::wstring>{}(selected->name));
-            h = hashMix(h, std::hash<std::wstring>{}(selected->description));
-        }
-    }
-    if (s.route == Route::Library || (s.route == Route::Playlists && s.selectedPlaylistId.empty())) {
-        for (const auto& playlist : s.localPlaylists) {
-            h = hashMix(h, std::hash<std::string>{}(playlist.id));
-            h = hashMix(h, std::hash<std::wstring>{}(playlist.name));
-            h = hashMix(h, std::hash<std::wstring>{}(playlist.description));
-            h = hashMix(h, std::hash<std::wstring>{}(playlist.coverPath));
-            h = hashMix(h, playlist.tracks.size());
-            h = hashMix(h, playlist.coverPath.empty() ? 0ULL : 1ULL);
+        h = hashMix(h, static_cast<uint64_t>(s.selectedPlaylistIndex));
+        h = hashMix(h, s.playlistUndoAvailable ? 1ULL : 0ULL);
+        if (!s.selectedPlaylistId.empty() && s.selectedPlaylistIndex < s.localPlaylists.size()) {
+            const auto& selected = s.localPlaylists[s.selectedPlaylistIndex];
+            h = hashMix(h, selected.id == s.selectedPlaylistId ? 1ULL : 0ULL);
+            if (selected.id == s.selectedPlaylistId) {
+                h = hashMix(h, selected.coverPath.empty() ? 0ULL : 1ULL);
+                h = hashMix(h, selected.tracks.size());
+                h = hashMix(h, std::hash<std::wstring>{}(selected.name));
+                h = hashMix(h, std::hash<std::wstring>{}(selected.description));
+            }
         }
     }
     if (s.route == Route::Downloads) {
@@ -1176,11 +1105,7 @@ uint64_t computeTopologySignature(const ShellState& s) {
         hashStatsRows(stats.topTracks);
         hashStatsRows(stats.topArtists);
         hashStatsRows(stats.topAlbums);
-        for (const auto& row : s.libraryHistory) {
-            h = hashMix(h, std::hash<std::wstring>{}(row.track));
-            h = hashMix(h, std::hash<std::wstring>{}(row.artist));
-            h = hashMix(h, std::hash<std::wstring>{}(row.album));
-        }
+        h = hashMix(h, s.collectionDataRevision);
     }
     if (s.route == Route::NewReleases) {
         h = hashMix(h, s.newReleasesLoading ? 1ULL : 0ULL);
@@ -1229,6 +1154,7 @@ public:
         queueContainer_ = add<ContainerBox>();
         sidebarEdge_ = add<SidebarEdge>(state_);
         routeScroll_ = routeContainer_->add<ShellScrollView>();
+        routeScroll_->onScroll = [this](float) { updatePodcastViewport(); };
         routeScroll_->onUserScroll = [this] {
             if (!state_) return;
             const auto surface = scrollSurfaceForRouteImpl(*state_, state_->route);
@@ -1313,6 +1239,7 @@ public:
         if (studioPage_ && studioPage_->visible() && studioPage_->route() == state_->route)
             studioPage_->syncFromState();
         syncScrollFromState();
+        updatePodcastViewport();
         syncTextBoxFocusFromState();
         syncTextBoxFocusFlags();
         if (auto* wnd = window()) syncShellOverlays(*wnd, *state_);
@@ -1320,6 +1247,7 @@ public:
 
     void syncScrollStateFromPhysics() {
         if (!state_) return;
+        updatePodcastViewport();
         if (sidebarScroll_->visible()) state_->sidebarScrollOffset = sidebarScroll_->scrollY();
         const ScrollSurface surface = scrollSurfaceForRouteImpl(*state_, state_->route);
         if (studioPage_ && studioPage_->visible() && surface != ScrollSurface::Count &&
@@ -1425,6 +1353,13 @@ public:
     }
 
 private:
+    void updatePodcastViewport() {
+        if (!podcastList_ || !routeScroll_->visible()) return;
+        const auto view = routeScroll_->toWindow(routeScroll_->rect());
+        const auto origin = podcastList_->toWindow(podcastList_->rect());
+        podcastList_->updateViewport(view.top - origin.top, view.bottom - origin.top);
+    }
+
     static void pageStops(Widget* node, std::vector<Widget*>& stops) {
         if (!node || !node->visible() || !node->enabled()) return;
         if (node->focusable) stops.push_back(node);
@@ -1802,6 +1737,7 @@ private:
 
         // Clear route slots (keep routeScroll_ alive).
         if (wnd && hasPressedWidget(routeContainer_)) wnd->cancelPointerCapture();
+        podcastList_ = nullptr;
         artistPage_ = nullptr;
         studioPage_ = nullptr;
         nowPlayingPage_ = nullptr;
@@ -1868,6 +1804,7 @@ private:
             pageHeight = pageBody->preferredHeight(host.width());
             pageBody->setRect(gfx::makeRect(0, 0, host.width(), pageHeight));
             std::function<void(Widget*)> connectTables = [&](Widget* w) {
+                if (auto* list = dynamic_cast<PodcastEpisodeList*>(w)) podcastList_ = list;
                 if (auto* table = dynamic_cast<TrackTable*>(w))
                     table->onEdge = [this, table](int dir) {
                         if (dir < 0 && state_ && state_->route == Route::Search && window()) {
@@ -2241,6 +2178,7 @@ private:
     ContainerBox* titleBarContainer_ = nullptr;
     ContainerBox* queueContainer_ = nullptr;
     ShellScrollView* routeScroll_ = nullptr;
+    PodcastEpisodeList* podcastList_ = nullptr;
     SettingsStudioPage* studioPage_ = nullptr;
     NowPlayingPage* nowPlayingPage_ = nullptr;
     CollapsingHeader* artistPage_ = nullptr;

@@ -4886,6 +4886,7 @@ void collectSidebarControls(ShellState& state, std::vector<ControlSlotDesc>& out
                [&state, i](const ShellInput&, const Rect&) {
             if (i >= state.localPlaylists.size()) return;
             state.selectedPlaylistId = state.localPlaylists[i].id;
+            state.selectedPlaylistIndex = i;
             state.playlistNameInput = state.localPlaylists[i].name;
             state.playlistDescriptionInput = state.localPlaylists[i].description;
             state.selectedPlaylistTrack = 0;
@@ -5366,6 +5367,7 @@ bool handleShellFallbackRouteKey(ShellState& state, const ShellInput& input) {
     if (state.route == Route::Playlists) {
         if (input.virtualKey == VK_ESCAPE && !state.selectedPlaylistId.empty()) {
             state.selectedPlaylistId.clear();
+            state.selectedPlaylistIndex = 0;
             state.playlistNameFocused = false;
             state.playlistDescriptionFocused = false;
             state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Playlists)] = {};
@@ -5512,6 +5514,8 @@ std::vector<std::function<void()>> makeHomeSearchActions(ShellState& state) {
                         [&](const LocalPlaylistRowState& row) { return row.id == shortcut.playlistId; });
                     if (playlist != state.localPlaylists.end()) {
                         state.selectedPlaylistId = playlist->id;
+                        state.selectedPlaylistIndex = static_cast<std::size_t>(
+                            playlist - state.localPlaylists.begin());
                         state.playlistNameInput = playlist->name;
                         state.playlistDescriptionInput = playlist->description;
                         state.selectedPlaylistTrack = 0;
@@ -5579,6 +5583,8 @@ std::vector<std::function<void()>> makeHomeSearchActions(ShellState& state) {
                     if (playlist == state.localPlaylists.end()) return;
                     state.route = Route::Playlists;
                     state.selectedPlaylistId = playlist->id;
+                    state.selectedPlaylistIndex = static_cast<std::size_t>(
+                        playlist - state.localPlaylists.begin());
                     state.playlistNameInput = playlist->name;
                     state.playlistDescriptionInput = playlist->description;
                     state.selectedPlaylistTrack = 0;

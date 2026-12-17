@@ -68,6 +68,7 @@ public:
         return raw;
     }
     Widget* adopt(std::unique_ptr<Widget> child);
+    void moveChildBefore(Widget* child, Widget* before);
     std::unique_ptr<Widget> release(Widget* child);
     void removeChild(Widget* child);   // destroyed (deferred to end of the current event if needed)
     void clearChildren();
@@ -119,6 +120,8 @@ public:
     virtual void onMouseMove(const MouseEvent&) {}
     virtual bool onWheel(float deltaY, float deltaX, const MouseEvent&) { return false; }
     virtual bool onKeyDown(const KeyEvent&) { return false; }
+    // Virtualized containers can materialize the next focus stop before Tab traversal.
+    virtual bool advanceVirtualFocus(Widget*, bool) { return false; }
     virtual bool onChar(wchar_t) { return false; }
     virtual void onFocusChanged(bool) {}
     virtual LPCWSTR cursor() const { return IDC_ARROW; }
