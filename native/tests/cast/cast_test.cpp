@@ -99,6 +99,21 @@ void testCastProtocolSsdpUpnpSoapAndDidl() {
         "location: http://192.168.1.50:1400/xml/device_description.xml\r\n"
         "ST: urn:schemas-upnp-org:device:ZonePlayer:1\r\n"
         "USN: uuid:RINCON_AAA::urn:schemas-upnp-org:device:ZonePlayer:1\r\n\r\n";
+    EXPECT(isApprovedSsdpLocation("http://192.168.1.50:1400/xml", "192.168.1.50"));
+    EXPECT(!isApprovedSsdpLocation("http://192.168.1.51/xml", "192.168.1.50"));
+    EXPECT(!isApprovedSsdpLocation("http://127.0.0.1/xml", "127.0.0.1"));
+    EXPECT(!isApprovedSsdpLocation("http://169.254.1.1/xml", "169.254.1.1"));
+    EXPECT(!isSameReceiverOrigin("http://192.168.1.50:1400/", "http://192.168.1.50:80/control"));
+    EXPECT(!isSameReceiverOrigin("http://192.168.1.50/", "http://192.168.1.51/control"));
+    const std::string pin(64, 'a');
+    EXPECT(matchesCastCertificatePin(pin, pin));
+    EXPECT(!matchesCastCertificatePin(pin, std::string(64, 'b')));
+    EXPECT(!matchesCastCertificatePin({}, {}));
+    EXPECT(!matchesCastCertificatePin(std::string(64, 'z'), std::string(64, 'z')));
+    EXPECT(!isValidCastStatusMessage(R"({"type":42})"));
+    EXPECT(!isValidCastStatusMessage(R"({"type":"MEDIA_STATUS","status":[{"currentTime":"bad"}]})"));
+    EXPECT(!isValidCastStatusMessage(R"({"type":"RECEIVER_STATUS","status":{"volume":{"level":1e100}}})"));
+    EXPECT(isValidCastStatusMessage(R"({"type":"MEDIA_STATUS","status":[{"currentTime":2.5,"playerState":"PLAYING"}]})"));
     const auto ssdp = parseSsdpReply(reply);
     EXPECT(ssdp.has_value());
     EXPECT_EQ(ssdp->location, std::string("http://192.168.1.50:1400/xml/device_description.xml"));

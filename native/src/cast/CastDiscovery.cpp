@@ -84,6 +84,15 @@ LanHttpResponse lanHttpRequest(std::string_view method, std::string_view url, st
         return out;
     }
 
+    DWORD disable = WINHTTP_DISABLE_REDIRECTS;
+    if (!::WinHttpSetOption(hReq, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable))) {
+        out.error = "Cannot disable LAN HTTP redirects";
+        ::WinHttpCloseHandle(hReq);
+        ::WinHttpCloseHandle(hConn);
+        ::WinHttpCloseHandle(hSession);
+        return out;
+    }
+
     std::wstring hdrs;
     if (!contentType.empty()) hdrs += L"Content-Type: " + ot::core::toWide(contentType) + L"\r\n";
     if (!soapAction.empty()) hdrs += L"SOAPACTION: \"" + ot::core::toWide(soapAction) + L"\"\r\n";
@@ -239,7 +248,7 @@ std::vector<CastDevice> CastDiscoveryService::discover(int timeoutMs, const std:
             ::inet_ntop(AF_INET, &peer.sin_addr, ipBuf, sizeof(ipBuf));
             if (sockets[i].kind == SockKind::Ssdp) {
                 const auto rep = parseSsdpReply(std::string_view(reinterpret_cast<const char*>(buf), static_cast<std::size_t>(n)));
-                if (rep && seenLocations.insert(lowerAscii(rep->location)).second) {
+                if (rep && isApprovedSsdpLocation(rep->location, ipBuf) && seenLocations.insert(lowerAscii(rep->location)).second) {
                     pendingLocations.push_back(rep->location);
                 }
             } else {

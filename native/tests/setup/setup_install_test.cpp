@@ -69,6 +69,9 @@ void testInstallAndOwnedCleanup() {
     EXPECT(writeText(install / L"assets" / L"retired.dat", "old-asset"));
     EXPECT(writeText(install / L"plugins" / L"readme.txt", "user note"));
     EXPECT(writeText(install / L"favorite.mp3", "user audio"));
+    for (const auto& name : {L"other.dll", L"other.json", L"other.pdb", L"assets/user_file.txt"})
+        EXPECT(writeText(install / name, "unrelated"));
+
 
     ot::setup::InstallFilesResult result;
     std::string error;
@@ -118,13 +121,13 @@ void testInstallAndOwnedCleanup() {
     EXPECT(error.empty());
     EXPECT_EQ(result.copiedFiles, 2u);
     EXPECT_EQ(result.replacedFiles, 2u);
-    EXPECT_EQ(result.removedStaleFiles, 2u);
+    EXPECT_EQ(result.removedStaleFiles, 0u);
     EXPECT_EQ(readText(install / L"OmniTune.exe"), std::string("native-v2"));
     EXPECT_EQ(readText(install / L"OmniTuneSetup.exe"), std::string("setup-stub"));
     EXPECT_EQ(readText(install / L"omnitune.dll"), std::string("new-dll"));
     EXPECT_EQ(readText(install / L"assets" / L"tokens" / L"tokens.dark.json"), std::string("new-theme"));
-    EXPECT(!fs::exists(install / L"stale.dll"));
-    EXPECT(!fs::exists(install / L"assets" / L"retired.dat"));
+    EXPECT_EQ(readText(install / L"stale.dll"), std::string("old-dll"));
+    EXPECT_EQ(readText(install / L"assets" / L"retired.dat"), std::string("old-asset"));
     EXPECT_EQ(readText(install / L"plugins" / L"readme.txt"), std::string("user note"));
     EXPECT_EQ(readText(install / L"favorite.mp3"), std::string("user audio"));
 
@@ -146,6 +149,9 @@ void testInstallAndOwnedCleanup() {
     EXPECT(!fs::exists(install / L"omnitune.dll"));
     EXPECT(!fs::exists(install / L"assets" / L"tokens" / L"tokens.dark.json"));
     EXPECT_EQ(readText(linkTarget), std::string("outside user file"));
+    for (const auto& name : {L"other.dll", L"other.json", L"other.pdb", L"assets/user_file.txt"})
+        EXPECT_EQ(readText(install / name), std::string("unrelated"));
+
     if (linked) {
         EXPECT(fs::exists(linkDirectory));
         fs::remove(linkDirectory, ec);
@@ -154,6 +160,11 @@ void testInstallAndOwnedCleanup() {
 
     fs::remove(install / L"plugins" / L"readme.txt", ec);
     EXPECT(!ec);
+    for (const auto& name : {L"other.dll", L"other.json", L"other.pdb", L"assets/user_file.txt",
+                             L"stale.dll", L"assets/retired.dat"}) {
+        fs::remove(install / name, ec);
+        EXPECT(!ec);
+    }
     fs::remove(install / L"favorite.mp3", ec);
     EXPECT(!ec);
     EXPECT(ot::setup::removeOwnedInstallFiles(install, true, removed, error));

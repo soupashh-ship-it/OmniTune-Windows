@@ -66,6 +66,8 @@ inline constexpr const char* kConnectionManagerService = "urn:schemas-upnp-org:s
 
 std::string buildSsdpSearch(std::string_view searchTarget, int mxSeconds = 2);
 std::optional<SsdpReply> parseSsdpReply(std::string_view datagram);
+bool isApprovedSsdpLocation(std::string_view url, std::string_view senderIp);
+bool isSameReceiverOrigin(std::string_view location, std::string_view url);
 std::optional<CastDevice> parseUpnpDescription(std::string_view xmlText, std::string_view location);
 std::string resolveUrl(std::string_view baseUrl, std::string_view reference);
 

@@ -7,6 +7,9 @@
 #endif
 #include <security.h>
 #include <schannel.h>
+#include <wincrypt.h>
+#include <bcrypt.h>
+#pragma comment(lib, "crypt32.lib")
 
 #include "cast/CastRenderer.h"
 
@@ -20,6 +23,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <cmath>
+#include <fstream>
+#include <limits>
 
 namespace ot::cast {
 
@@ -46,6 +52,51 @@ std::string mimeFromExt(const fs::path& p) {
     if (ext == ".ogg" || ext == ".opus") return "audio/ogg";
     if (ext == ".webm") return "audio/webm";
     return "audio/mp4";
+}
+
+bool validStringField(const json& obj, const char* key) {
+    return !obj.contains(key) || obj.at(key).is_string();
+}
+
+bool validStatus(const json& doc) {
+    if (!doc.is_object() || !doc.contains("type") || !doc["type"].is_string()) return false;
+    const auto& type = doc["type"].get_ref<const std::string&>();
+    if (type == "RECEIVER_STATUS") {
+        if (!doc.contains("status") || !doc["status"].is_object()) return false;
+        const auto& st = doc["status"];
+        if (st.contains("volume")) {
+            const auto& v = st["volume"];
+            if (!v.is_object()) return false;
+            if (v.contains("level")) {
+                if (!v["level"].is_number()) return false;
+                const double level = v["level"].get<double>();
+                if (!std::isfinite(level) || level < 0 || level > 1) return false;
+            }
+        }
+        if (st.contains("applications")) {
+            if (!st["applications"].is_array()) return false;
+            for (const auto& app : st["applications"])
+                if (!app.is_object() || !validStringField(app, "appId") || !validStringField(app, "transportId"))
+                    return false;
+        }
+    } else if (type == "MEDIA_STATUS") {
+        if (!doc.contains("status") || !doc["status"].is_array()) return false;
+        for (const auto& ms : doc["status"]) {
+            if (!ms.is_object() || !validStringField(ms, "playerState") || !validStringField(ms, "idleReason"))
+                return false;
+            if (ms.contains("mediaSessionId")) {
+                const auto& id = ms["mediaSessionId"];
+                if (!id.is_number_integer() || (id.is_number_unsigned() &&
+                    id.get<uint64_t>() > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()))) return false;
+            }
+            if (ms.contains("currentTime")) {
+                if (!ms["currentTime"].is_number()) return false;
+                const double seconds = ms["currentTime"].get<double>();
+                if (!std::isfinite(seconds) || seconds < 0 || seconds > 1e12) return false;
+            }
+        }
+    }
+    return true;
 }
 
 // Minimal Schannel TLS client wrapper over WinSock2 supporting self-signed Chromecast device certificates.
@@ -107,6 +158,22 @@ public:
             return false;
         }
         return true;
+    }
+
+    std::string peerFingerprint() const {
+        PCCERT_CONTEXT cert = nullptr;
+        if (::QueryContextAttributesW(const_cast<CtxtHandle*>(&_ctx), SECPKG_ATTR_REMOTE_CERT_CONTEXT, &cert) != SEC_E_OK ||
+            !cert) return {};
+        BYTE digest[32]{};
+        DWORD size = sizeof(digest);
+        const BOOL ok = ::CryptHashCertificate2(BCRYPT_SHA256_ALGORITHM, 0, nullptr, cert->pbCertEncoded,
+                                                 cert->cbCertEncoded, digest, &size);
+        ::CertFreeCertificateContext(cert);
+        if (!ok || size != sizeof(digest)) return {};
+        constexpr char hex[] = "0123456789abcdef";
+        std::string result;
+        for (BYTE byte : digest) { result += hex[byte >> 4]; result += hex[byte & 15]; }
+        return result;
     }
 
     bool writePlain(const uint8_t* data, std::size_t size) {
@@ -310,6 +377,18 @@ private:
 
 } // namespace
 
+bool matchesCastCertificatePin(std::string_view fingerprint, std::string_view approved) {
+    if (fingerprint.size() != 64 || fingerprint != approved) return false;
+    return std::all_of(fingerprint.begin(), fingerprint.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+}
+
+bool isValidCastStatusMessage(std::string_view payload) {
+    const auto doc = json::parse(payload, nullptr, false);
+    return validStatus(doc);
+}
+
 struct CastingService::Impl {
     fs::path cacheDir;
     mutable std::mutex mu;
@@ -428,6 +507,38 @@ bool CastingService::connect(const CastDevice& device, const CastTrack* initialT
             if (onToast) onToast(msg, true);
             return false;
         }
+        // Cast v2 uses rotating self-signed leaves. Until DeviceAuth is supported,
+        // require explicit per-device fingerprint approval on first use and on
+        // every rotation. Never send commands on an unapproved connection.
+        const std::string fingerprint = tls->peerFingerprint();
+        const std::string deviceHash = ot::remote::sha256Hex(device.id);
+        const fs::path pinDir = _impl->cacheDir / L"cast-trust";
+        const fs::path pinPath = pinDir / (deviceHash.size() == 64 ? ot::core::toWide(deviceHash) : L"invalid");
+        std::string previous;
+        if (deviceHash.size() == 64 && !_impl->cacheDir.empty()) {
+            std::ifstream input(pinPath);
+            std::getline(input, previous);
+        }
+        bool trusted = !fingerprint.empty() && deviceHash.size() == 64 && !_impl->cacheDir.empty() &&
+                       matchesCastCertificatePin(fingerprint, previous);
+        if (!trusted && !fingerprint.empty() && deviceHash.size() == 64 && !_impl->cacheDir.empty() &&
+            onTrustCertificate && onTrustCertificate(device, fingerprint, !previous.empty())) {
+            std::error_code ec;
+            fs::create_directories(pinDir, ec);
+            if (!ec) {
+                std::ofstream output(pinPath, std::ios::trunc);
+                output << fingerprint << '\n';
+                output.close();
+                trusted = output.good();
+            }
+        }
+        if (!trusted) {
+            disconnect(false);
+            const std::string msg = "Cast certificate is untrusted or changed. Re-pair to approve its fingerprint.";
+            if (errorOut) *errorOut = msg;
+            if (onToast) onToast(msg, true);
+            return false;
+        }
         {
             std::scoped_lock lock(_impl->sendMu);
             _impl->tls = std::move(tls);
@@ -445,6 +556,7 @@ bool CastingService::connect(const CastDevice& device, const CastTrack* initialT
         });
 
         _impl->readerThread = std::thread([this] {
+          try {
             uint8_t hdr[4]{};
             while (!_impl->cancel.load()) {
                 CastTlsSocket* rawTls = nullptr;
@@ -462,7 +574,7 @@ bool CastingService::connect(const CastDevice& device, const CastTrack* initialT
                 if (!msg) continue;
 
                 const json doc = json::parse(msg->payload, nullptr, false);
-                if (!doc.is_object()) continue;
+                if (!validStatus(doc)) continue;
                 const std::string type = doc.value("type", std::string{});
                 if (msg->ns == kNsHeartbeat && type == "PING") {
                     _impl->sendCast("sender-0", "receiver-0", kNsHeartbeat, "{\"type\":\"PONG\"}");
@@ -512,6 +624,19 @@ bool CastingService::connect(const CastDevice& device, const CastTrack* initialT
                     if (onChanged) onChanged();
                 }
             }
+          } catch (...) {
+            try { ot::core::Log::warn(kTag, "Cast reader failed"); } catch (...) {}
+          }
+          _impl->cancel.store(true);
+          {
+              std::scoped_lock lock(_impl->sendMu);
+              if (_impl->tls) _impl->tls->shutdownIo();
+          }
+          {
+              std::scoped_lock lock(_impl->mu);
+              _impl->status.connected = false;
+          }
+          if (onChanged) onChanged();
         });
     } else {
         if (!device.renderingControlUrl.empty()) {

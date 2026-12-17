@@ -3,6 +3,9 @@
 #include "core/Util.h"
 
 #include <commdlg.h>
+#include <commctrl.h>
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 #include <algorithm>
 #include <array>
@@ -18,6 +21,13 @@ namespace ot::app {
 namespace fs = std::filesystem;
 
 namespace {
+
+struct CastTrustRequest {
+    std::wstring name;
+    std::wstring fingerprint;
+    bool changed = false;
+    bool accepted = false;
+};
 
 bool copyTextToClipboard(HWND hwnd, std::wstring_view text) {
     if (!hwnd || text.empty() || !::OpenClipboard(hwnd)) return false;
@@ -523,6 +533,14 @@ SocialPodcastController::SocialPodcastController(HWND hwnd, const ot::core::AppP
     auto shared = _impl->svc;
     HWND target = _impl->hwnd;
 
+    shared->cast.onTrustCertificate = [shared, target](const ot::cast::CastDevice& device,
+                                                        std::string_view fingerprint, bool changed) {
+        if (!target || shared->shuttingDown.load(std::memory_order_acquire)) return false;
+        CastTrustRequest request{ot::core::toWide(device.name), ot::core::toWide(fingerprint), changed, false};
+        ::SendMessageW(target, kCastMessage, 1, reinterpret_cast<LPARAM>(&request));
+        return request.accepted;
+    };
+
     shared->cast.onChanged = [shared, target] {
         if (!target || shared->shuttingDown.load(std::memory_order_relaxed)) return;
         auto msg = std::make_unique<CastMsgPayload>();
@@ -699,8 +717,25 @@ void SocialPodcastController::onLocalTrackStarted(const ot::ui::ShellState& stat
     }
 }
 
-bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM, LPARAM lparam, ot::ui::ShellState& state,
+bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM wparam, LPARAM lparam, ot::ui::ShellState& state,
                                                   const SocialPlaybackActions& actions) {
+    if (message == kCastMessage && wparam == 1) {
+        auto* request = reinterpret_cast<CastTrustRequest*>(lparam);
+        if (!request || _impl->svc->shuttingDown.load(std::memory_order_acquire)) return true;
+        const std::wstring body = L"Receiver: " + request->name + L"\n\nVerify this SHA-256 certificate fingerprint with the receiver before trusting it.\n\n" +
+                                  request->fingerprint + L"\n\nA changed certificate requires re-pairing.";
+        TASKDIALOGCONFIG config{};
+        config.cbSize = sizeof(config);
+        config.hwndParent = _impl->hwnd;
+        config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
+        config.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
+        config.pszWindowTitle = L"Cast certificate trust";
+        config.pszMainInstruction = request->changed ? L"Re-pair this Cast receiver?" : L"Trust this Cast receiver?";
+        config.pszContent = body.c_str();
+        int button = IDNO;
+        request->accepted = SUCCEEDED(::TaskDialogIndirect(&config, &button, nullptr, nullptr)) && button == IDYES;
+        return true;
+    }
     if (message == kCastMessage) {
         std::unique_ptr<CastMsgPayload> p(reinterpret_cast<CastMsgPayload*>(lparam));
         if (!p) return true;

@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -64,6 +65,48 @@ bool parseHostPort(std::string_view url, std::string& hostOut, int& portOut) {
     hostOut = ot::core::toUtf8(host);
     portOut = uc.nPort > 0 ? static_cast<int>(uc.nPort) : 80;
     return !hostOut.empty();
+}
+
+// Only numeric private IPv4 addresses are accepted for SSDP. Avoid DNS and
+// alternative address spellings that could resolve differently at connection time.
+bool privateReceiverIp(std::string_view ip) {
+    unsigned octets[4]{};
+    for (int i = 0; i < 4; ++i) {
+        const auto dot = ip.find('.');
+        const auto part = ip.substr(0, dot);
+        if (part.empty() || (part.size() > 1 && part.front() == '0')) return false;
+        const auto result = std::from_chars(part.data(), part.data() + part.size(), octets[i]);
+        if (result.ec != std::errc{} || result.ptr != part.data() + part.size() || octets[i] > 255) return false;
+        if (i < 3 && dot == std::string_view::npos) return false;
+        if (i == 3 && dot != std::string_view::npos) return false;
+        if (dot != std::string_view::npos) ip.remove_prefix(dot + 1);
+    }
+    return octets[0] == 10 || (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31) ||
+           (octets[0] == 192 && octets[1] == 168);
+}
+
+struct ReceiverOrigin {
+    std::string host;
+    INTERNET_SCHEME scheme{};
+    INTERNET_PORT port{};
+};
+
+std::optional<ReceiverOrigin> receiverOrigin(std::string_view url) {
+    if (url.empty() || url.find_first_of("\r\n\\") != std::string_view::npos ||
+        url.find('\0') != std::string_view::npos) return std::nullopt;
+    const std::wstring wide = ot::core::toWide(url);
+    URL_COMPONENTSW uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256]{}, user[256]{}, password[256]{};
+    uc.lpszHostName = host; uc.dwHostNameLength = 255;
+    uc.lpszUserName = user; uc.dwUserNameLength = 255;
+    uc.lpszPassword = password; uc.dwPasswordLength = 255;
+    if (!::WinHttpCrackUrl(wide.c_str(), static_cast<DWORD>(wide.size()), 0, &uc) ||
+        (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) ||
+        uc.dwUserNameLength || uc.dwPasswordLength) return std::nullopt;
+    std::string ip = ot::core::toUtf8(std::wstring_view(host, uc.dwHostNameLength));
+    if (!privateReceiverIp(ip)) return std::nullopt;
+    return ReceiverOrigin{std::move(ip), uc.nScheme, uc.nPort};
 }
 
 // Generic minimal XML node tree built from IXmlReader for UPnP descriptions and SOAP responses.
@@ -263,6 +306,17 @@ std::optional<SsdpReply> parseSsdpReply(std::string_view datagram) {
     return out;
 }
 
+bool isApprovedSsdpLocation(std::string_view url, std::string_view senderIp) {
+    const auto origin = receiverOrigin(url);
+    return origin && privateReceiverIp(senderIp) && origin->host == senderIp;
+}
+
+bool isSameReceiverOrigin(std::string_view location, std::string_view url) {
+    const auto a = receiverOrigin(location);
+    const auto b = receiverOrigin(url);
+    return a && b && a->host == b->host && a->scheme == b->scheme && a->port == b->port;
+}
+
 std::string resolveUrl(std::string_view baseUrl, std::string_view reference) {
     if (reference.rfind("http://", 0) == 0 || reference.rfind("https://", 0) == 0) return std::string(reference);
     const std::wstring wBase = ot::core::toWide(baseUrl);
@@ -282,6 +336,7 @@ std::optional<CastDevice> parseUpnpDescription(std::string_view xmlText, std::st
     std::string baseUrl;
     if (const auto* ub = tree->findFirstDescendant("URLBase")) baseUrl = std::string(trim(ub->text));
     if (baseUrl.empty()) baseUrl = std::string(location);
+    if (!isSameReceiverOrigin(location, baseUrl)) return std::nullopt;
 
     std::vector<const XmlNode*> devices;
     tree->collect("device", devices);
@@ -298,6 +353,7 @@ std::optional<CastDevice> parseUpnpDescription(std::string_view xmlText, std::st
                 const std::string ctrlUrl = svc.childText("controlURL");
                 if (ctrlUrl.empty()) continue;
                 const std::string abs = resolveUrl(baseUrl, ctrlUrl);
+                if (!isSameReceiverOrigin(location, abs)) return std::nullopt;
                 if (icontains(svcType, "AVTransport")) foundAv = abs;
                 else if (icontains(svcType, "RenderingControl")) foundRc = abs;
                 else if (icontains(svcType, "ConnectionManager")) foundCm = abs;

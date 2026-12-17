@@ -47,6 +47,9 @@ struct CastTrack {
     bool isRadio = false;
 };
 
+bool isValidCastStatusMessage(std::string_view payload);
+bool matchesCastCertificatePin(std::string_view fingerprint, std::string_view approved);
+
 class CastingService {
 public:
     struct ResolvedAudio {
@@ -80,6 +83,9 @@ public:
     std::optional<CastDevice> activeDevice() const;
     CastStatus status() const;
 
+    // Called on first use or certificate change. The caller must obtain explicit
+    // approval after displaying the SHA-256 fingerprint. No callback means reject.
+    std::function<bool(const CastDevice&, std::string_view fingerprint, bool changed)> onTrustCertificate;
     std::function<void()> onChanged;
     std::function<void()> onTrackEnded;
     std::function<void(std::string, bool)> onToast;

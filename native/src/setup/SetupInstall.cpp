@@ -76,7 +76,7 @@ bool validRelativePath(const fs::path& relative) {
     return true;
 }
 
-bool collectOwnedFiles(const fs::path& root, std::vector<FileEntry>& files, std::string& error,
+bool collectPayloadFiles(const fs::path& root, std::vector<FileEntry>& files, std::string& error,
                        bool rejectUnownedFiles = false) {
     files.clear();
     std::error_code ec;
@@ -313,6 +313,72 @@ bool isOwnedInstallFile(const fs::path& relativePath) {
     return extension == L".dll" || extension == L".pdb" || extension == L".json";
 }
 
+namespace {
+const fs::path kManifest = L".omnitune-owned-files";
+
+bool validManifestPath(const fs::path& path) {
+    if (!validRelativePath(path) || _wcsicmp(path.c_str(), kManifest.c_str()) == 0) return false;
+    const auto text = path.generic_wstring();
+    return text.find_first_of(L"\r\n:") == std::wstring::npos;
+}
+
+bool readOwnership(const fs::path& root, std::vector<FileEntry>& files, std::string& error) {
+    files.clear();
+    const fs::path manifest = root / kManifest;
+    std::error_code ec;
+    if (!fs::exists(manifest, ec) && !ec) return true;
+    if (ec || !noReparseComponents(manifest) || !fs::is_regular_file(manifest, ec) || ec) {
+        error = "Install ownership manifest is unsafe.";
+        return false;
+    }
+    std::ifstream input(manifest, std::ios::binary);
+    if (!input) { error = "Cannot read install ownership manifest."; return false; }
+    std::string line;
+    std::vector<fs::path> seen;
+    while (std::getline(input, line)) {
+        if (line.size() > 32768 || seen.size() >= 100000 || line.find('\0') != std::string::npos) {
+            error = "Invalid install ownership manifest."; return false;
+        }
+        const int wideLength = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line.data(),
+                                                       static_cast<int>(line.size()), nullptr, 0);
+        if (wideLength <= 0) { error = "Invalid install ownership encoding."; return false; }
+        std::wstring wide(static_cast<std::size_t>(wideLength), L'\0');
+        if (!::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line.data(), static_cast<int>(line.size()),
+                                   wide.data(), wideLength)) {
+            error = "Invalid install ownership encoding."; return false;
+        }
+        fs::path relative(wide);
+        if (!validManifestPath(relative) || !noReparseComponents(root / relative) ||
+            std::any_of(seen.begin(), seen.end(), [&](const fs::path& p) {
+                return _wcsicmp(p.c_str(), relative.c_str()) == 0;
+            })) { error = "Invalid install ownership path."; return false; }
+        seen.push_back(relative);
+        const fs::path full = root / relative;
+        ec.clear();
+        if (fs::is_regular_file(full, ec)) files.push_back({relative, full});
+        else if (ec && ec != std::errc::no_such_file_or_directory) {
+            error = "Cannot inspect an owned file."; return false;
+        }
+    }
+    if (input.bad()) { error = "Cannot read install ownership manifest."; return false; }
+    files.push_back({kManifest, manifest});
+    return true;
+}
+
+bool writeOwnership(const fs::path& path, const std::vector<FileEntry>& files, std::string& error) {
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    for (const auto& entry : files) {
+        if (!validManifestPath(entry.relative)) { error = "Invalid payload ownership path."; return false; }
+        const auto utf8 = entry.relative.generic_u8string();
+        output.write(reinterpret_cast<const char*>(utf8.data()), static_cast<std::streamsize>(utf8.size()));
+        output.put('\n');
+    }
+    output.close();
+    if (!output) { error = "Cannot write install ownership manifest."; return false; }
+    return true;
+}
+} // namespace
+
 bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& installDirectory,
                         InstallFilesResult& result, std::string& error,
                         const SetupIoProgressFn& progress) {
@@ -333,8 +399,26 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
 
     std::vector<FileEntry> newFiles;
     std::vector<FileEntry> oldFiles;
-    if (!collectOwnedFiles(stageRoot, newFiles, error, true) ||
-        !collectOwnedFiles(installRoot, oldFiles, error)) return false;
+    if (!collectPayloadFiles(stageRoot, newFiles, error, true) ||
+        !readOwnership(installRoot, oldFiles, error)) return false;
+    // Legacy installations have no manifest. Only replace paths present in the
+    // verified new payload, leaving all other files untouched.
+    for (const auto& entry : newFiles) {
+        const fs::path destination = installRoot / entry.relative;
+        if (!noReparseComponents(destination)) { error = "Unsafe install destination."; return false; }
+        std::error_code ec;
+        const bool exists = fs::exists(destination, ec);
+        if (ec || (exists && !fs::is_regular_file(destination, ec))) {
+            error = "Invalid install destination."; return false;
+        }
+        if (exists && std::none_of(oldFiles.begin(), oldFiles.end(), [&](const FileEntry& old) {
+            return _wcsicmp(old.relative.c_str(), entry.relative.c_str()) == 0;
+        })) {
+            // Do not overwrite an unrelated file in a manifest-managed installation.
+            if (fs::exists(installRoot / kManifest)) { error = "An unowned file conflicts with the payload."; return false; }
+            oldFiles.push_back({entry.relative, destination});
+        }
+    }
     if (newFiles.empty()) {
         error = "Verified setup payload contains no installable OmniTune files.";
         return false;
@@ -390,6 +474,17 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
         }
     }
 
+    if (!writeOwnership(stagedRoot / kManifest, newFiles, error)) {
+        std::string ignored;
+        discardTransaction(transaction, installRoot.parent_path(), ignored);
+        return false;
+    }
+    const std::size_t payloadCount = newFiles.size();
+    const bool hadManifest = std::any_of(oldFiles.begin(), oldFiles.end(), [](const FileEntry& e) {
+        return e.relative == kManifest;
+    });
+    newFiles.push_back({kManifest, stagedRoot / kManifest});
+
     std::vector<fs::path> movedBackups;
     movedBackups.reserve(oldFiles.size());
     for (const auto& entry : oldFiles) {
@@ -419,14 +514,15 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
         installedFiles.push_back(entry.relative);
     }
 
-    for (const auto& entry : newFiles) {
+    for (std::size_t i = 0; i < payloadCount; ++i) {
+        const auto& entry = newFiles[i];
         const bool existed = std::any_of(oldFiles.begin(), oldFiles.end(), [&](const FileEntry& old) {
             return _wcsicmp(old.relative.c_str(), entry.relative.c_str()) == 0;
         });
         if (existed) ++result.replacedFiles;
         else ++result.copiedFiles;
     }
-    result.removedStaleFiles = oldFiles.size() - result.replacedFiles;
+    result.removedStaleFiles = oldFiles.size() - result.replacedFiles - (hadManifest ? 1 : 0);
     if (!discardTransaction(transaction, installRoot.parent_path(), result.cleanupWarning))
         result.cleanupWarning = "Install succeeded, but temporary backup cleanup failed: " + result.cleanupWarning;
     pruneEmptyDirectories(installRoot, false);
@@ -442,7 +538,7 @@ bool removeOwnedInstallFiles(const fs::path& installDirectory, bool removeRootWh
     fs::path installRoot;
     if (!validInstallRoot(installDirectory, installRoot, error)) return false;
     std::vector<FileEntry> files;
-    if (!collectOwnedFiles(installRoot, files, error)) return false;
+    if (!readOwnership(installRoot, files, error)) return false;
     if (!excludedRelativeFile.empty()) {
         files.erase(std::remove_if(files.begin(), files.end(), [&](const FileEntry& entry) {
             return _wcsicmp(entry.relative.c_str(), excludedRelativeFile.c_str()) == 0;
@@ -479,7 +575,9 @@ bool removeOwnedInstallFiles(const fs::path& installDirectory, bool removeRootWh
         if (!restored) error += " Uninstall rollback was incomplete.";
         return false;
     }
-    removedFiles = files.size();
+    removedFiles = static_cast<std::size_t>(std::count_if(files.begin(), files.end(), [](const FileEntry& e) {
+        return e.relative != kManifest;
+    }));
     pruneEmptyDirectories(installRoot, removeRootWhenEmpty);
     return true;
 }
