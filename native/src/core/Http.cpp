@@ -1,10 +1,12 @@
 #include "core/Http.h"
+#include "core/DownloadLimit.h"
 
 #include "core/Log.h"
 #include "core/Secret.h"
 #include "core/Settings.h"
 #include "core/Util.h"
 
+#include <winsock2.h>
 #include <windows.h>
 #include <winhttp.h>
 #include <ws2tcpip.h>
@@ -311,6 +313,7 @@ void applyRequestProxyCredentials(HINTERNET request, const ProxyConfig& proxy) {
 }
 
 struct OpenedRequest {
+    WinHttpHandle directSession;
     WinHttpHandle connection;
     WinHttpHandle request;
     DWORD status = 0;
@@ -319,6 +322,35 @@ struct OpenedRequest {
     std::wstring etag;
     std::wstring retryAfter;
 };
+
+// Resolve once, reject every non-public answer, then give WinHTTP a numeric
+// resolution target while retaining the original URL host for TLS and Host.
+std::optional<std::wstring> resolvePublicAddress(const ParsedUrl& parsed) {
+    std::wstring host = parsed.host;
+    if (host.size() >= 2 && host.front() == L'[' && host.back() == L']') host = host.substr(1, host.size() - 2);
+    ADDRINFOW hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    ADDRINFOW* result = nullptr;
+    const auto port = std::to_wstring(parsed.port ? parsed.port : (parsed.scheme == L"https" ? 443 : 80));
+    if (::GetAddrInfoW(host.c_str(), port.c_str(), &hints, &result) != 0 || !result) return std::nullopt;
+    std::optional<std::wstring> address;
+    bool safe = true;
+    for (auto* entry = result; entry; entry = entry->ai_next) {
+        wchar_t buf[INET6_ADDRSTRLEN]{};
+        if (entry->ai_family == AF_INET && entry->ai_addrlen >= sizeof(sockaddr_in)) {
+            const auto* sa = reinterpret_cast<const sockaddr_in*>(entry->ai_addr);
+            if (PublicHostGuard::isPrivateOrReservedIp(ntohl(sa->sin_addr.S_un.S_addr))) { safe = false; break; }
+            if (!address && ::InetNtopW(AF_INET, const_cast<IN_ADDR*>(&sa->sin_addr), buf, INET6_ADDRSTRLEN)) address = buf;
+        } else if (entry->ai_family == AF_INET6 && entry->ai_addrlen >= sizeof(sockaddr_in6)) {
+            const auto* sa = reinterpret_cast<const sockaddr_in6*>(entry->ai_addr);
+            if (isPrivateOrReservedV6(sa->sin6_addr)) { safe = false; break; }
+            if (!address && ::InetNtopW(AF_INET6, const_cast<IN6_ADDR*>(&sa->sin6_addr), buf, INET6_ADDRSTRLEN)) address = buf;
+        } else { safe = false; break; }
+    }
+    ::FreeAddrInfoW(result);
+    return safe ? address : std::nullopt;
+}
 
 bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_view method, std::wstring currentUrl,
                      const std::wstring& headers, std::string_view body, OpenedRequest& opened, std::string& error) {
@@ -339,7 +371,27 @@ bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_vi
             error = "invalid URL or credentials in URL are blocked";
             return false;
         }
-        WinHttpHandle connection(::WinHttpConnect(session, parsed.host.c_str(), parsed.port, 0));
+        const auto pinnedAddress = resolvePublicAddress(parsed);
+        if (!pinnedAddress) { error = "could not resolve a public address"; return false; }
+        // A forward proxy resolves hostnames independently. Use a direct session
+        // for names so the locally validated address controls the connection.
+        // Numeric public destinations can safely retain the configured proxy.
+        IN_ADDR literal4{};
+        IN6_ADDR literal6{};
+        std::wstring host = parsed.host;
+        if (host.size() >= 2 && host.front() == L'[' && host.back() == L']') host = host.substr(1, host.size() - 2);
+        const bool literal = ::InetPtonW(AF_INET, host.c_str(), &literal4) == 1 ||
+                             ::InetPtonW(AF_INET6, host.c_str(), &literal6) == 1;
+        WinHttpHandle direct;
+        HINTERNET requestSession = session;
+        if (!literal) {
+            direct = WinHttpHandle(::WinHttpOpen(L"OmniTune/0.2.1", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+            if (!direct.handle) { error = "could not open pinned direct session"; return false; }
+            ::WinHttpSetTimeouts(direct.handle, 15000, 15000, 30000, 30000);
+            requestSession = direct.handle;
+        }
+        WinHttpHandle connection(::WinHttpConnect(requestSession, parsed.host.c_str(), parsed.port, 0));
         if (!connection.handle) {
             error = "WinHttpConnect failed";
             return false;
@@ -352,12 +404,18 @@ bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_vi
             error = "WinHttpOpenRequest failed";
             return false;
         }
+        if (!::WinHttpSetOption(request.handle, WINHTTP_OPTION_RESOLUTION_HOSTNAME,
+                                const_cast<wchar_t*>(pinnedAddress->c_str()),
+                                static_cast<DWORD>((pinnedAddress->size() + 1) * sizeof(wchar_t)))) {
+            error = "could not pin the HTTP destination";
+            return false;
+        }
         DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         if (!::WinHttpSetOption(request.handle, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy))) {
             error = "could not disable automatic HTTP redirects";
             return false;
         }
-        applyRequestProxyCredentials(request.handle, proxy);
+        if (literal) applyRequestProxyCredentials(request.handle, proxy);
         const void* payload = activeBody.empty() ? WINHTTP_NO_REQUEST_DATA : activeBody.data();
         const DWORD payloadBytes = static_cast<DWORD>(activeBody.size());
         if (!::WinHttpSendRequest(request.handle, requestHeaders.c_str(), static_cast<DWORD>(-1),
@@ -399,6 +457,7 @@ bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_vi
                 continue;
             }
         }
+        opened.directSession = std::move(direct);
         opened.connection = std::move(connection);
         opened.request = std::move(request);
         opened.status = status;
@@ -616,8 +675,7 @@ HttpResponse HttpClient::request(std::string_view method, std::string_view url,
                                  std::string_view body) {
     HttpResponse response;
     const ProxyConfig proxy = readProxyConfig();
-    WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
-                                                                          : WINHTTP_ACCESS_TYPE_NO_PROXY,
+    WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY,
                                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.handle) {
         response.error = "WinHttpOpen failed";
@@ -670,8 +728,7 @@ bool HttpClient::stream(std::string_view url,
     if (!onHeaders || !onChunk) return fail("stream response callbacks are required");
 
     const ProxyConfig proxy = readProxyConfig();
-    WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
-                                                                          : WINHTTP_ACCESS_TYPE_NO_PROXY,
+    WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY,
                                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.handle) return fail("WinHttpOpen failed");
     ::WinHttpSetTimeouts(session.handle, 15000, 15000, 30000, 1000);
@@ -764,8 +821,7 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
     };
 
     const ProxyConfig proxy = readProxyConfig();
-    WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
-                                                                          : WINHTTP_ACCESS_TYPE_NO_PROXY,
+    WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY,
                                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.handle) return fail("WinHttpOpen failed");
     ::WinHttpSetTimeouts(session.handle, 15000, 15000, 30000, 30000);
@@ -792,8 +848,18 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
     int64_t total = -1;
     if (::WinHttpQueryHeaders(opened.request.handle, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, lengthText,
                               &lengthSize, WINHTTP_NO_HEADER_INDEX))
-        total = _wtoi64(lengthText);
+    {
+        int64_t value = 0;
+        for (wchar_t c : lengthText) {
+            if (!c) break;
+            if (c < L'0' || c > L'9' || value > (INT64_MAX - (c - L'0')) / 10)
+                return fail("invalid content length");
+            value = value * 10 + (c - L'0');
+        }
+        total = value;
+    }
 
+    if (total > detail::kMaxDownloadBytes) return fail("download exceeds size limit");
     std::error_code ec;
     if (dest.has_parent_path()) fs::create_directories(dest.parent_path(), ec);
     HANDLE file = ::CreateFileW(dest.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
@@ -801,15 +867,16 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
     if (file == INVALID_HANDLE_VALUE) return fail("could not create the destination file");
 
     int64_t done = 0;
-    bool ok = true;
+    bool ok = total <= detail::kMaxDownloadBytes;
     char buffer[65536];
-    for (;;) {
+    while (ok) {
         DWORD read = 0;
         if (!::WinHttpReadData(opened.request.handle, buffer, sizeof buffer, &read)) {
             ok = false;
             break;
         }
         if (read == 0) break;
+        if (!detail::fitsDownload(done, read)) { ok = false; break; }
         DWORD written = 0;
         if (!::WriteFile(file, buffer, read, &written, nullptr) || written != read) {
             ok = false;

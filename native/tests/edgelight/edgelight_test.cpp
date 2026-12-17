@@ -351,7 +351,7 @@ void testLight() {
     std::printf("light\n");
     const double kFrame = kFrameMs;
     const int kFadeFrames = static_cast<int>(kFadeMs / kFrame);
-    CHECK(kLapMs == 24'000 && kFrameMs == 50 && kFadeFrames == 10);
+    static_assert(kLapMs == 24'000 && kFrameMs == 50 && static_cast<int>(kFadeMs / kFrameMs) == 10);
     {
         Light l;
         l.step(1000, Mode::Off);

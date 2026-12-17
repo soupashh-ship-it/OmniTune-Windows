@@ -4,6 +4,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <limits>
 #include <initializer_list>
 #include <optional>
 #include <regex>
@@ -527,7 +528,8 @@ Playlist toPlaylist(const Item& it) {
     p.name = it.title;
     p.images = it.images;
     p.ownerName = !it.artists.empty() ? it.artists[0].name : it.owner;
-    if (isTrackCount(it.countWord)) p.totalTracks = static_cast<int>(it.count);
+    if (isTrackCount(it.countWord) && it.count <= (std::numeric_limits<int>::max)())
+        p.totalTracks = static_cast<int>(it.count);
     else p.countKnown = false;
     return p;
 }
@@ -638,7 +640,8 @@ std::string text(const Json* node) {
 int parseDurationMs(std::string_view s) {
     const std::string t = trim(s);
     if (t.empty() || t.size() > 9) return 0;
-    int parts[3] = {}, n = 0, cur = 0;
+    int64_t parts[3] = {}, cur = 0;
+    int n = 0;
     bool digit = false;
     for (char c : t) {
         if (c >= '0' && c <= '9') {
@@ -648,15 +651,13 @@ int parseDurationMs(std::string_view s) {
             parts[n++] = cur;
             cur = 0;
             digit = false;
-        } else {
-            return 0;
-        }
+        } else return 0;
     }
     if (!digit || n == 0) return 0;
     parts[n++] = cur;
-    int sec = 0;
+    int64_t sec = 0;
     for (int i = 0; i < n; ++i) sec = sec * 60 + parts[i];
-    return sec * 1000;
+    return sec <= (std::numeric_limits<int>::max)() / 1000 ? static_cast<int>(sec * 1000) : 0;
 }
 
 int64_t parseCount(std::string_view s) {
@@ -690,6 +691,7 @@ int64_t parseCount(std::string_view s) {
         else if (m == 'M') value *= 1e6;
         else if (m == 'B') value *= 1e9;
     }
+    if (!std::isfinite(value) || value < 0 || value >= 9223372036854775808.0) return 0;
     return static_cast<int64_t>(std::llround(value));
 }
 
@@ -995,8 +997,11 @@ PlaylistPage parsePlaylist(const Json& response, std::string_view id) {
             const std::string s = joined(seg);
             const size_t sp = s.find(' ');
             if (sp != std::string::npos && isTrackCount(lower(s.substr(sp + 1)))) {
-                p.totalTracks = static_cast<int>(parseCount(s));
-                p.countKnown = true;
+                const int64_t count = parseCount(s);
+                if (count <= (std::numeric_limits<int>::max)()) {
+                    p.totalTracks = static_cast<int>(count);
+                    p.countKnown = true;
+                }
             }
         }
     }

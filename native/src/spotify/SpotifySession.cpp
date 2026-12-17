@@ -1,8 +1,22 @@
 #include "spotify/SpotifySession.h"
 
 #include "core/Util.h"
+#include <windows.h>
 
 namespace ot::spotify {
+
+namespace {
+void wipeToken(std::string& token) {
+    if (!token.empty()) ::SecureZeroMemory(token.data(), token.size());
+    token.clear();
+}
+}
+
+SpotifySession::~SpotifySession() {
+    wipeToken(_accessToken);
+    wipeToken(_anonToken);
+    if (_activeAccount) wipeToken(_activeAccount->spDcCookie);
+}
 
 SpotifySession::SpotifySession() {
     _api.setTokenRenewer([this](const std::string& staleToken) {
@@ -39,20 +53,27 @@ std::string SpotifySession::accessToken() const {
 void SpotifySession::applyValidatedAccount(const AccountInfo& account, std::string accessToken, int64_t expiresAtUnix) {
     {
         std::lock_guard lock(_mutex);
+        if (_activeAccount) wipeToken(_activeAccount->spDcCookie);
         _activeAccount = account;
+        wipeToken(_accessToken);
         _accessToken = accessToken;
         _tokenExpiresAtUnix = expiresAtUnix;
         _state = SessionState::Connected;
     }
-    _api.setCredentials(std::move(accessToken), account.spDcCookie);
+    _api.setCredentials(accessToken, account.spDcCookie);
+    wipeToken(accessToken);
     _api.setUsername(account.username.empty() ? account.accountId : account.username);
 }
 
 void SpotifySession::clearSession() {
+    std::lock_guard tokenLock(_tokenMutex);
     {
         std::lock_guard lock(_mutex);
+        if (_activeAccount) wipeToken(_activeAccount->spDcCookie);
         _activeAccount.reset();
-        _accessToken.clear();
+        wipeToken(_accessToken);
+        wipeToken(_anonToken);
+        _anonExpiresAtUnix = 0;
         _tokenExpiresAtUnix = 0;
         _state = SessionState::Disconnected;
     }
@@ -114,6 +135,7 @@ std::string SpotifySession::validAccessToken(bool forceRefresh, const SpotifyAut
     {
         std::lock_guard lock(_mutex);
         if (_activeAccount && _activeAccount->accountId == active->accountId) {
+            wipeToken(_accessToken);
             _accessToken = minted.token;
             _tokenExpiresAtUnix = minted.expiresAtUnix;
             _state = SessionState::Connected;
@@ -131,6 +153,7 @@ std::string SpotifySession::anonymousAccessToken(bool forceRefresh, const Spotif
 
     const TokenMintResult minted = SpotifyAuth::mintAnonymousToken(requester);
     if (!minted.ok) return {};
+    wipeToken(_anonToken);
     _anonToken = minted.token;
     _anonExpiresAtUnix = minted.expiresAtUnix;
     return _anonToken;

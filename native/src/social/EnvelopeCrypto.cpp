@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 
 namespace ot::social {
 
@@ -58,18 +59,20 @@ bool gcmOp(bool encrypt, const uint8_t key[32], const uint8_t nonce[12], const u
 } // namespace
 
 std::vector<uint8_t> randomBytes(std::size_t n) {
+    if (n > (std::numeric_limits<ULONG>::max)()) return {};
     std::vector<uint8_t> out(n);
-    if (n > 0) {
-        (void)::BCryptGenRandom(nullptr, out.data(), static_cast<ULONG>(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    }
+    if (n > 0 && !BCRYPT_SUCCESS(::BCryptGenRandom(nullptr, out.data(), static_cast<ULONG>(n),
+                                                   BCRYPT_USE_SYSTEM_PREFERRED_RNG))) return {};
     return out;
 }
 
 std::vector<uint8_t> sha256Bytes(const uint8_t* data, std::size_t size) {
     std::vector<uint8_t> out(32);
     uint8_t dummy = 0;
-    (void)::BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
-                       size > 0 ? const_cast<PUCHAR>(data) : &dummy, static_cast<ULONG>(size), out.data(), 32);
+    if (size > (std::numeric_limits<ULONG>::max)() ||
+        !BCRYPT_SUCCESS(::BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+                         size > 0 ? const_cast<PUCHAR>(data) : &dummy, static_cast<ULONG>(size), out.data(), 32)))
+        return {};
     return out;
 }
 
@@ -159,6 +162,7 @@ bool aesGcmDecrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8_t
 
 std::vector<uint8_t> sealJamEnvelope(const uint8_t key[32], std::string_view topic, std::string_view plaintext) {
     const auto nonce = randomBytes(12);
+    if (nonce.size() != 12) return {};
     std::vector<uint8_t> ct;
     uint8_t tag[16]{};
     if (!aesGcmEncrypt(key, nonce.data(), reinterpret_cast<const uint8_t*>(topic.data()), topic.size(),
@@ -191,6 +195,7 @@ std::optional<std::string> openJamEnvelope(const uint8_t key[32], std::string_vi
 
 std::vector<uint8_t> sealBlendPayload(const uint8_t key[32], std::string_view topic, std::string_view plaintext) {
     const auto nonce = randomBytes(12);
+    if (nonce.size() != 12) return {};
     std::vector<uint8_t> ct;
     uint8_t tag[16]{};
     if (!aesGcmEncrypt(key, nonce.data(), reinterpret_cast<const uint8_t*>(topic.data()), topic.size(),

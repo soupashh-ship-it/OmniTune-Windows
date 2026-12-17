@@ -520,6 +520,10 @@ void testSearchBoundedTimeoutPartialFailAndCancel() {
 } // namespace
 
 int main() {
+    EXPECT(parseDurationMs("999999999999999:59") == 0);
+    EXPECT(parseDurationMs("999999:59") == 0);
+    EXPECT(parseCount("999999999999999999999999999999999999B") == 0);
+
     testIdPrefixesAndPieces();
     testSearchFixtures();
     testPagesAndShelvesFixtures();

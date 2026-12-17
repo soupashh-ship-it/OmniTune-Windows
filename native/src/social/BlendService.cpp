@@ -546,6 +546,7 @@ BlendMix BlendService::buildMix(const std::vector<BlendProfile>& inputProfiles) 
 BlendRecord BlendService::createBlend(BlendProfile myProfile, int syncWaitMs) {
     const auto blendId = randomBytes(12);
     const auto blendKey = randomBytes(32);
+    if (blendId.size() != 12 || blendKey.size() != 32) return {};
     std::string broker;
     {
         std::scoped_lock lock(_impl->mu);
@@ -553,6 +554,7 @@ BlendRecord BlendService::createBlend(BlendProfile myProfile, int syncWaitMs) {
     }
     const std::string link = replaceFirst(ListenTogetherService::formatInvite(blendId, blendKey, broker), "://jam/", "://blend/");
     const auto idHash = sha256Bytes(blendId.data(), blendId.size());
+    if (idHash.size() != 32) return {};
     const std::string topicId = hexLower(idHash.data(), idHash.size()).substr(0, 24);
 
     BlendRecord rec;
@@ -579,6 +581,7 @@ std::optional<BlendRecord> BlendService::joinOrSyncInvite(std::string_view invit
     std::string broker;
     if (!ListenTogetherService::tryParseInvite(clean, idBytes, keyBytes, broker)) return std::nullopt;
     const auto idHash = sha256Bytes(idBytes.data(), idBytes.size());
+    if (idHash.size() != 32) return std::nullopt;
     const std::string topicId = hexLower(idHash.data(), idHash.size()).substr(0, 24);
 
     BlendRecord recCopy;

@@ -5,6 +5,8 @@
 #include <ws2tcpip.h>
 
 #include "TestHarness.h"
+#include "social/JamValidation.h"
+#include <limits>
 #include "social/BlendService.h"
 #include "social/EnvelopeCrypto.h"
 #include "social/ListenTogether.h"
@@ -274,6 +276,25 @@ private:
     std::unordered_map<std::string, std::vector<uint8_t>> _retained;
 };
 
+void testJamValidationBounds() {
+    using namespace ot::social;
+    using nlohmann::json;
+    EXPECT(detail::validMessageBody("hello", {{"name", "Guest"}}));
+    EXPECT(!detail::validMessageBody("state", {{"playing", "yes"}}));
+    EXPECT(!detail::validMessageBody("state", {{"q", json::array({42})}}));
+    EXPECT(!detail::validMessageBody("req", {{"tr", "{\"durationMs\":18446744073709551615}"}}));
+    EXPECT(!detail::validMessageBody("state", {{"members", json::array({false})}}));
+    std::unordered_map<std::string, ListenTogetherService::ReplayWindow> replay;
+    for (std::size_t i = 0; i < detail::kMaxMembers; ++i)
+        EXPECT(detail::acceptReplay(replay, std::to_string(i), 1));
+    EXPECT(!detail::acceptReplay(replay, "overflow", 1));
+    EXPECT(!detail::acceptReplay(replay, "0", 1));
+    EXPECT(detail::acceptReplay(replay, "0", 2));
+    const auto oversized = static_cast<std::size_t>((std::numeric_limits<ULONG>::max)()) + 1;
+    EXPECT(randomBytes(oversized).empty());
+    EXPECT(sha256Bytes(nullptr, oversized).empty());
+}
+
 void testEnvelopeCryptoInvitesAndReplay() {
     using namespace ot::social;
 
@@ -492,6 +513,7 @@ void testBlendMatchMixAndLoopbackSync() {
 } // namespace
 
 int main() {
+    testJamValidationBounds();
     testEnvelopeCryptoInvitesAndReplay();
     testLoopbackListenTogetherAndResume();
     testBlendMatchMixAndLoopbackSync();

@@ -1,5 +1,5 @@
-// Application shell: frameless title bar, sidebar navigation, content area and now-playing bar. Pages are drawn by
-// the shell for now; each route is a separate painter so the real page widgets can replace them one at a time.
+// Application shell: retained route pages with shared title bar, navigation,
+// now-playing bar and other shell chrome.
 #pragma once
 
 #include "gfx/Renderer.h"

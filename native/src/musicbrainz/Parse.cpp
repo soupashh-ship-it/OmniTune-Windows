@@ -6,6 +6,8 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <charconv>
+#include <limits>
 #include <limits>
 #include <unordered_set>
 
@@ -120,13 +122,21 @@ std::string str(const json& j, std::string_view key) {
 
 int64_t num(const json& j, std::string_view key, int64_t def) {
     const json& v = get(j, key);
+    if (v.is_number_unsigned()) {
+        const auto n = v.get<uint64_t>();
+        return n <= static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()) ? static_cast<int64_t>(n) : def;
+    }
     if (v.is_number_integer()) return v.get<int64_t>();
-    if (v.is_number()) return static_cast<int64_t>(v.get<double>());
+    if (v.is_number()) {
+        const double n = v.get<double>();
+        return std::isfinite(n) && n >= -9223372036854775808.0 && n < 9223372036854775808.0
+                   ? static_cast<int64_t>(n) : def;
+    }
     if (v.is_string()) {
-        try {
-            return std::stoll(v.get<std::string>());
-        } catch (...) {
-        }
+        const auto& text = v.get_ref<const std::string&>();
+        int64_t n = 0;
+        const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), n);
+        if (ec == std::errc{} && end == text.data() + text.size()) return n;
     }
     return def;
 }
@@ -232,7 +242,7 @@ std::vector<std::string> parseGenres(const json& entity, size_t max) {
     std::stable_sort(genres.begin(), genres.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     std::vector<std::string> out;
     for (auto& [c, n] : genres) {
-        if (out.size() >= max || c * 4 < genres.front().first) break;
+        if (out.size() >= max || c < genres.front().first / 4 + (genres.front().first % 4 != 0)) break;
         out.push_back(std::move(n));
     }
     return out;
@@ -412,7 +422,7 @@ std::vector<Album> parseReleaseGroupSearch(const json& root, bool freeText, int 
         const std::string pt = asciiLower(a.primaryType);
         if (freeText && pt != "album" && pt != "ep" && pt != "single") continue;
         double rank = static_cast<double>(num(rg, "score"));
-        rank += 6.0 * std::log2(1.0 + static_cast<double>(num(rg, "count")));
+        rank += 6.0 * std::log2(1.0 + static_cast<double>((std::max<int64_t>)(0, num(rg, "count"))));
         if (!a.secondaryTypes.empty()) rank -= 8.0;
         ranked.push_back({std::move(a), rank});
     }
@@ -455,7 +465,7 @@ std::vector<RecordingHit> parseRecordingHits(const json& root) {
         h.track.id = str(r, "id");
         h.track.name = str(r, "title");
         if (h.track.id.empty() || h.track.name.empty()) continue;
-        h.track.durationMs = static_cast<int>(num(r, "length"));
+        h.track.durationMs = static_cast<int>(std::clamp<int64_t>(num(r, "length"), 0, (std::numeric_limits<int>::max)()));
         h.track.artists = parseArtistCredit(get(r, "artist-credit"));
         h.score = static_cast<double>(num(r, "score"));
         for (const auto& isrc : arr(r, "isrcs"))
@@ -825,8 +835,8 @@ void applyRelease(Album& album, const json& release) {
             if (tr.name.empty()) tr.name = str(rec, "title");
             int64_t len = num(t, "length");
             if (len <= 0) len = num(rec, "length");
-            tr.durationMs = static_cast<int>(len);
-            tr.trackNumber = static_cast<int>(num(t, "position"));
+            tr.durationMs = static_cast<int>(std::clamp<int64_t>(len, 0, (std::numeric_limits<int>::max)()));
+            tr.trackNumber = static_cast<int>(std::clamp<int64_t>(num(t, "position"), 0, (std::numeric_limits<int>::max)()));
             tr.artists = parseArtistCredit(get(t, "artist-credit"));
             if (tr.artists.empty()) tr.artists = parseArtistCredit(get(rec, "artist-credit"));
             if (tr.artists.empty()) tr.artists = album.artists;
@@ -896,7 +906,7 @@ std::vector<Track> parseLbRecordings(const json& root, int limit) {
         t.name = str(row, "track_name");
         if (t.name.empty()) t.name = str(row, "recording_name");
         t.artists = lbArtists(row, "artist_name");
-        t.durationMs = static_cast<int>(num(row, "length"));
+        t.durationMs = static_cast<int>(std::clamp<int64_t>(num(row, "length"), 0, (std::numeric_limits<int>::max)()));
         t.listenCount = num(row, "listen_count", num(row, "total_listen_count"));
         t.album.id = str(row, "release_group_mbid");
         t.album.name = str(row, "release_group_name");
@@ -956,7 +966,7 @@ RelatedRecording relatedRecording(const json& rec) {
     RelatedRecording r;
     r.id = str(rec, "id");
     r.title = str(rec, "title");
-    r.durationMs = static_cast<int>(num(rec, "length"));
+    r.durationMs = static_cast<int>(std::clamp<int64_t>(num(rec, "length"), 0, (std::numeric_limits<int>::max)()));
     const auto credit = parseArtistCredit(get(rec, "artist-credit"));
     for (const auto& c : arr(rec, "artist-credit")) r.artist += str(c, "name") + str(c, "joinphrase");
     if (!credit.empty()) r.mainArtist = credit[0].name;

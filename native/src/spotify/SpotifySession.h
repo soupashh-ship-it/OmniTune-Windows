@@ -21,6 +21,7 @@ public:
     using AccountPersister = std::function<bool(const AccountInfo& account)>;
 
     SpotifySession();
+    ~SpotifySession();
 
     SessionState state() const;
     bool hasActiveAccount() const;

@@ -9,6 +9,8 @@
 #include "remote/RemoteAuth.h"
 
 #include <windows.h>
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -32,9 +34,13 @@ namespace {
 
 SOCKET sockOf(std::uintptr_t v) { return static_cast<SOCKET>(v); }
 
-std::string randomHex16() {
-    const std::string raw = ot::remote::sha256Hex(ot::remote::randomToken(16));
-    return raw.size() >= 16 ? raw.substr(0, 16) : std::string("0123456789abcdef");
+std::string randomMediaToken() {
+    uint8_t bytes[16]{};
+    if (!BCRYPT_SUCCESS(::BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) return {};
+    constexpr char hex[] = "0123456789abcdef";
+    std::string token;
+    for (uint8_t b : bytes) { token += hex[b >> 4]; token += hex[b & 15]; }
+    return token;
 }
 
 std::string trimExt(std::string_view ext) {
@@ -185,9 +191,10 @@ bool CastMediaServer::start(std::string_view targetDeviceIp, uint16_t preferredP
     if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
     _wsa = true;
 
-    _token = randomHex16();
+    _token = randomMediaToken();
     _hostIp = selectHostIp(targetDeviceIp);
-    const char* bindIp = (targetDeviceIp == "127.0.0.1") ? "127.0.0.1" : "0.0.0.0";
+    if (_token.empty() || _hostIp.empty()) { ::WSACleanup(); _wsa = false; return false; }
+    const char* bindIp = _hostIp.c_str();
 
     SOCKET s = INVALID_SOCKET;
     uint16_t boundPort = 0;
@@ -201,7 +208,9 @@ bool CastMediaServer::start(std::string_view targetDeviceIp, uint16_t preferredP
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_port = ::htons(p);
-        ::inet_pton(AF_INET, bindIp, &addr.sin_addr);
+        if (::inet_pton(AF_INET, bindIp, &addr.sin_addr) != 1) {
+            ::closesocket(s); s = INVALID_SOCKET; break;
+        }
         if (::bind(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0 && ::listen(s, 16) == 0) {
             boundPort = p;
             break;
@@ -248,6 +257,11 @@ std::string CastMediaServer::hostIp() const {
     return _hostIp;
 }
 
+void CastMediaServer::retireItems() {
+    std::scoped_lock lock(_mutex);
+    _items.clear();
+}
+
 std::string CastMediaServer::publishFile(const fs::path& localPath, std::string_view mime, std::string_view ext) {
     const std::string key = std::to_string(_nextId.fetch_add(1)) + "." + trimExt(ext);
     PublishedItem item;
@@ -256,6 +270,8 @@ std::string CastMediaServer::publishFile(const fs::path& localPath, std::string_
     item.isLocal = true;
     {
         std::scoped_lock lock(_mutex);
+        // Only the current track needs a published URL.
+        _items.clear();
         _items[key] = std::move(item);
     }
     return "http://" + hostIp() + ":" + std::to_string(_port.load()) + "/" + _token + "/" + key;
@@ -272,6 +288,8 @@ bool CastMediaServer::publishTranscodedWav(const fs::path& sourcePath, const fs:
     item.isTranscodedWav = true;
     {
         std::scoped_lock lock(_mutex);
+        // Only the current track needs a published URL.
+        _items.clear();
         _items[key] = std::move(item);
     }
     if (urlOut) *urlOut = "http://" + hostIp() + ":" + std::to_string(_port.load()) + "/" + _token + "/" + key;
@@ -286,6 +304,8 @@ std::string CastMediaServer::publishRemoteProxy(std::string_view remoteUrl, std:
     item.isLocal = false;
     {
         std::scoped_lock lock(_mutex);
+        // Only the current track needs a published URL.
+        _items.clear();
         _items[key] = std::move(item);
     }
     return "http://" + hostIp() + ":" + std::to_string(_port.load()) + "/" + _token + "/" + key;

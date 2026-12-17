@@ -19,6 +19,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -62,8 +63,16 @@ int64_t jsonInt(const json& obj, const char* key, int64_t fallback = 0) {
     if (!obj.is_object()) return fallback;
     const auto it = obj.find(key);
     if (it == obj.end()) return fallback;
+    if (it->is_number_unsigned()) {
+        const auto n = it->get<uint64_t>();
+        return n <= static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()) ? static_cast<int64_t>(n) : fallback;
+    }
     if (it->is_number_integer()) return it->get<int64_t>();
-    if (it->is_number()) return static_cast<int64_t>(std::llround(it->get<double>()));
+    if (it->is_number()) {
+        const double n = it->get<double>();
+        if (std::isfinite(n) && n >= -9223372036854775808.0 && n < 9223372036854775808.0)
+            return static_cast<int64_t>(std::llround(n));
+    }
     return fallback;
 }
 
@@ -160,29 +169,22 @@ std::string decodeXmlEntities(std::string_view s) {
 int64_t parseTtmlClockMs(std::string_view raw) {
     raw = trimAscii(raw);
     if (raw.empty()) return -1;
-    if (raw.ends_with('s') || raw.ends_with('S')) {
-        double sec = 0.0;
-        if (std::from_chars(raw.data(), raw.data() + raw.size() - 1, sec).ec == std::errc{}) {
-            return static_cast<int64_t>(std::llround(sec * 1000.0));
-        }
-        return -1;
-    }
+    if (raw.ends_with('s') || raw.ends_with('S')) raw.remove_suffix(1);
     const auto c1 = raw.find(':');
     if (c1 == std::string_view::npos) {
         double sec = 0.0;
-        if (std::from_chars(raw.data(), raw.data() + raw.size(), sec).ec == std::errc{}) {
-            return static_cast<int64_t>(std::llround(sec * 1000.0));
-        }
-        return -1;
+        const auto [end, ec] = std::from_chars(raw.data(), raw.data() + raw.size(), sec);
+        if (ec != std::errc{} || end != raw.data() + raw.size() || !std::isfinite(sec) ||
+            sec < 0 || sec >= 9223372036854775808.0 / 1000.0) return -1;
+        return static_cast<int64_t>(std::llround(sec * 1000.0));
     }
     const auto c2 = raw.find(':', c1 + 1);
-    if (c2 == std::string_view::npos) {
-        return parseTimestampTagMs(raw);
-    }
+    if (c2 == std::string_view::npos) return parseTimestampTagMs(raw);
     int64_t hrs = 0;
-    if (std::from_chars(raw.data(), raw.data() + c1, hrs).ec != std::errc{}) return -1;
+    const auto [end, ec] = std::from_chars(raw.data(), raw.data() + c1, hrs);
+    if (ec != std::errc{} || end != raw.data() + c1 || hrs < 0) return -1;
     const int64_t rest = parseTimestampTagMs(raw.substr(c1 + 1));
-    if (rest < 0) return -1;
+    if (rest < 0 || hrs > ((std::numeric_limits<int64_t>::max)() - rest) / 3'600'000) return -1;
     return hrs * 3'600'000 + rest;
 }
 
@@ -626,7 +628,7 @@ std::optional<RichLyrics> parseTtml(std::string_view xml, std::string source, in
     if (const auto bodyPos = xml.find("<body"); bodyPos != std::string_view::npos) {
         if (const auto gt = xml.find('>', bodyPos); gt != std::string_view::npos) {
             const int64_t dur = parseTtmlClockMs(getAttr(xml.substr(bodyPos + 5, gt - bodyPos - 5), "dur"));
-            if (dur > 0 && durationMs) *durationMs = static_cast<int>(dur);
+            if (dur > 0 && dur <= (std::numeric_limits<int>::max)() && durationMs) *durationMs = static_cast<int>(dur);
         }
     }
 
@@ -1355,8 +1357,8 @@ std::vector<GeniusMatch> parseGeniusLyricSearch(std::string_view body) {
             }
             m.imageUrl = jsonStr(r, "song_art_image_thumbnail_url");
             if (m.imageUrl.find("default_cover") != std::string::npos) m.imageUrl.clear();
-            m.exactWords = static_cast<int>(jsonInt(h, "nb_exact_words"));
-            m.typos = static_cast<int>(jsonInt(h, "nb_typos"));
+            m.exactWords = static_cast<int>(std::clamp<int64_t>(jsonInt(h, "nb_exact_words"), 0, 1000000));
+            m.typos = static_cast<int>(std::clamp<int64_t>(jsonInt(h, "nb_typos"), 0, 1000000));
             if (const auto st = r.find("stats"); st != r.end() && st->is_object())
                 m.popularity = jsonInt(*st, "pageviews");
             if (const auto hl = h.find("highlights"); hl != h.end() && hl->is_array()) {
@@ -1367,7 +1369,7 @@ std::vector<GeniusMatch> parseGeniusLyricSearch(std::string_view body) {
                         for (const auto& y : *rgs) {
                             const int64_t a = jsonInt(y, "start", -1);
                             const int64_t b = jsonInt(y, "end", -1);
-                            if (a >= 0 && b > a) ranges.push_back({static_cast<uint32_t>(a), static_cast<uint32_t>(b)});
+                            if (a >= 0 && b > a && b <= UINT32_MAX) ranges.push_back({static_cast<uint32_t>(a), static_cast<uint32_t>(b)});
                         }
                     }
                     auto [text, marks] = bestLyricsSnippet(ot::core::toWide(jsonStr(x, "value")), ranges);
@@ -1411,7 +1413,9 @@ std::vector<LyricsHit> parseLrclibSearch(std::string_view body) {
         h.title = jsonStr(item, "trackName");
         h.artist = jsonStr(item, "artistName");
         h.album = jsonStr(item, "albumName");
-        h.durationSec = static_cast<int>(std::llround(jsonNum(item, "duration")));
+        const double duration = jsonNum(item, "duration");
+        h.durationSec = std::isfinite(duration) && duration >= 0 && duration <= (std::numeric_limits<int>::max)()
+                            ? static_cast<int>(std::llround(duration)) : 0;
         h.instrumental = jsonFlag(item, "instrumental");
         h.source = kSourceLrclib;
         const std::string synced = jsonStr(item, "syncedLyrics");

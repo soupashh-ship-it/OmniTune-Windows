@@ -1,6 +1,8 @@
 #include "app/SpotifyLoginWindow.h"
 
 #include <windows.h>
+#include <shellapi.h>
+#include <winhttp.h>
 #include <wrl.h>
 // <wrl.h> must precede <WebView2.h>.
 #include <WebView2.h>
@@ -34,6 +36,23 @@ std::string takeUtf8(LPWSTR text) {
     }
     ::CoTaskMemFree(text);
     return result;
+}
+
+bool allowedSpotifyOrigin(const wchar_t* uri, bool& webUrl) {
+    webUrl = false;
+    if (!uri) return false;
+    URL_COMPONENTSW parts{};
+    parts.dwStructSize = sizeof(parts);
+    wchar_t host[256]{}, user[256]{}, password[256]{};
+    parts.lpszHostName = host; parts.dwHostNameLength = 255;
+    parts.lpszUserName = user; parts.dwUserNameLength = 255;
+    parts.lpszPassword = password; parts.dwPasswordLength = 255;
+    if (!::WinHttpCrackUrl(uri, 0, 0, &parts) || parts.dwUserNameLength || parts.dwPasswordLength) return false;
+    webUrl = parts.nScheme == INTERNET_SCHEME_HTTP || parts.nScheme == INTERNET_SCHEME_HTTPS;
+    if (!webUrl || parts.nScheme != INTERNET_SCHEME_HTTPS || parts.nPort != INTERNET_DEFAULT_HTTPS_PORT) return false;
+    const std::wstring_view name(host, parts.dwHostNameLength);
+    return _wcsicmp(std::wstring(name).c_str(), L"accounts.spotify.com") == 0 ||
+           _wcsicmp(std::wstring(name).c_str(), L"open.spotify.com") == 0;
 }
 
 class Impl : public std::enable_shared_from_this<Impl> {
@@ -166,7 +185,9 @@ private:
                     LPWSTR uri = nullptr;
                     args->get_Uri(&uri);
                     args->put_Handled(TRUE);
-                    if (uri && *uri) sender->Navigate(uri);
+                    bool webUrl = false;
+                    if (allowedSpotifyOrigin(uri, webUrl)) sender->Navigate(uri);
+                    else if (webUrl) ::ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
                     if (uri) ::CoTaskMemFree(uri);
                     return S_OK;
                 })

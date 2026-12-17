@@ -2,6 +2,7 @@
 #include <ws2tcpip.h>
 
 #include "social/MqttLite.h"
+#include "core/Log.h"
 
 #include <algorithm>
 #include <chrono>
@@ -320,7 +321,10 @@ void MqttClient::readerLoop(int keepAliveSec) {
                     std::scoped_lock lock(_cbMu);
                     cb = _onMessage;
                 }
-                if (cb) cb(topic, body.data() + pos, remLen - pos);
+                if (cb) {
+                    try { cb(topic, body.data() + pos, remLen - pos); }
+                    catch (...) { try { ot::core::Log::warn("MQTT", "Invalid message discarded"); } catch (...) {} }
+                }
             }
         }
     }

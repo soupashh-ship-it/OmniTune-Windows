@@ -4,6 +4,7 @@
 #include "core/Secret.h"
 #include "core/Settings.h"
 #include "TestHarness.h"
+#include "core/DownloadLimit.h"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -178,6 +179,11 @@ void testMockHttpProxyWithAuth() {
 } // namespace
 
 int main() {
+    constexpr auto cap = ot::core::detail::kMaxDownloadBytes;
+    EXPECT(ot::core::detail::fitsDownload(cap - 1, 1));
+    EXPECT(!ot::core::detail::fitsDownload(cap, 1));
+    EXPECT(!ot::core::detail::fitsDownload(-1, 1));
+
     const fs::path isolatedDir = createIsolatedTestDir();
     WSADATA data{};
     ::WSAStartup(MAKEWORD(2, 2), &data);

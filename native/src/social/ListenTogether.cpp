@@ -5,6 +5,7 @@
 #include "core/Secret.h"
 #include "core/Util.h"
 #include "social/EnvelopeCrypto.h"
+#include "social/JamValidation.h"
 #include "social/MqttLite.h"
 
 #include <nlohmann/json.hpp>
@@ -28,7 +29,7 @@ namespace {
 
 constexpr const char* kTag = "ListenTogether";
 constexpr int64_t kResumeWindowSec = 10 * 60;
-constexpr std::size_t kMaxMembers = 10;
+constexpr std::size_t kMaxMembers = detail::kMaxMembers;
 constexpr std::array<const char*, 3> kBuiltInBrokers = {"broker.emqx.io", "broker.hivemq.com", "test.mosquitto.org"};
 
 std::string trimAscii(std::string_view s) {
@@ -112,6 +113,7 @@ std::string loadOrCreateDeviceId(const fs::path& jamFile) {
         }
     }
     const auto bytes = randomBytes(8);
+    if (bytes.size() != 8) return {};
     const std::string id = hexLower(bytes.data(), bytes.size());
     if (!jamFile.empty()) {
         std::error_code ec;
@@ -160,6 +162,7 @@ struct ListenTogetherService::Impl {
     uint64_t seqEpoch = 0;
     uint64_t seqCounter = 0;
     std::unordered_map<std::string, ReplayWindow> replay;
+    std::string hostSender;
     std::unordered_set<std::string> bans;
     std::vector<JamMember> members;
 
@@ -191,7 +194,6 @@ struct ListenTogetherService::Impl {
     ~Impl() {
         alive->store(false, std::memory_order_release);
         stopTimers();
-        if (client) client->disconnect();
         std::vector<std::thread> moves;
         {
             std::scoped_lock lock(moveMu);
@@ -200,6 +202,19 @@ struct ListenTogetherService::Impl {
         for (auto& t : moves) {
             if (t.joinable()) t.join();
         }
+        if (client) client->disconnect();
+    }
+
+    // MQTT callbacks run on the reader. Disconnecting there would join itself.
+    void leaveFromReader(std::string message) {
+        std::scoped_lock lock(moveMu);
+        if (!alive->load(std::memory_order_acquire) || moveThreads.size() >= 8) return;
+        auto flag = alive;
+        moveThreads.emplace_back([this, flag, message = std::move(message)] {
+            if (!flag->load(std::memory_order_acquire)) return;
+            owner->leaveSession(false);
+            if (owner->onToast) owner->onToast(message);
+        });
     }
 
     std::string defaultUserName() const {
@@ -232,16 +247,13 @@ struct ListenTogetherService::Impl {
 
     void updateTopicsLocked() {
         const auto h = sha256Bytes(roomId.data(), roomId.size());
-        topicBase = "omnitune/jam/v1/" + hexLower(h.data(), h.size()).substr(0, 24);
+        topicBase = h.size() == 32 ? "omnitune/jam/v1/" + hexLower(h.data(), h.size()).substr(0, 24) : "";
     }
 
     std::vector<uint8_t> sealLocked(std::string_view topic, std::string_view type, const json& body, bool will) {
         const uint64_t seq = will ? ((seqEpoch << 24) | 0x800000ULL) : ((seqEpoch << 24) | (++seqCounter & 0x7FFFFFULL));
         const json env = {{"v", 1}, {"t", type}, {"d", deviceId}, {"s", seq}, {"b", body}};
-        if (roomKey.size() != 32) {
-            const auto defKey = sha256Bytes("omnitune-default");
-            return sealJamEnvelope(defKey.data(), topic, env.dump());
-        }
+        if (roomKey.size() != 32) return {};
         return sealJamEnvelope(roomKey.data(), topic, env.dump());
     }
 
@@ -270,6 +282,7 @@ struct ListenTogetherService::Impl {
         members.clear();
         bans.clear();
         replay.clear();
+        hostSender.clear();
         hasClockOffset = false;
         clockOffsetMs = 0;
         syncStatusText.clear();
@@ -322,6 +335,7 @@ struct ListenTogetherService::Impl {
         {
             std::scoped_lock lock(mu);
             updateTopicsLocked();
+            if (topicBase.empty()) { connected = false; return; }
             topicAll = topicBase + "/#";
             seqEpoch = static_cast<uint64_t>(ot::core::nowUnixSeconds());
             seqCounter = 0;
@@ -337,6 +351,7 @@ struct ListenTogetherService::Impl {
             MqttClient::ConnectOptions opt;
             opt.broker = broker;
             const auto rnd = randomBytes(2);
+            if (rnd.size() != 2 || willPayload.empty()) continue;
             opt.clientId = "ot_" + deviceId.substr(0, (std::min<std::size_t>)(10, deviceId.size())) + "_" +
                            hexLower(rnd.data(), rnd.size());
             opt.willTopic = willTopic;
@@ -370,16 +385,33 @@ struct ListenTogetherService::Impl {
         const auto plain = openJamEnvelope(keyCopy.data(), topic, wire, size);
         if (!plain) return;
         const json doc = json::parse(*plain, nullptr, false);
-        if (!doc.is_object() || doc.value("v", 0) != 1) return;
+        if (!doc.is_object() || !doc.contains("v") || !doc["v"].is_number_integer() ||
+            doc["v"] != 1 || !doc.contains("t") || !doc["t"].is_string() ||
+            !doc.contains("d") || !doc["d"].is_string() || !doc.contains("s") ||
+            !doc["s"].is_number_unsigned() || !doc.contains("b") || !doc["b"].is_object()) return;
         const std::string type = doc.value("t", std::string{});
         const std::string sender = doc.value("d", std::string{});
         const uint64_t seq = doc.value("s", uint64_t{0});
-        const json body = doc.contains("b") ? doc["b"] : json::object();
-        if (type.empty() || sender.empty() || sender == deviceId) return;
+        const json body = doc["b"];
+        if (!detail::validMessageBody(type, body)) return;
+        if (type.empty() || sender.empty() || sender.size() > 64 || sender == deviceId) return;
 
         {
             std::scoped_lock lock(mu);
-            if (bans.find(sender) != bans.end() || !replay[sender].accept(seq)) return;
+            if (bans.contains(sender)) return;
+            const bool registered = std::any_of(members.begin(), members.end(),
+                [&](const JamMember& m) { return m.deviceId == sender; });
+            // A host admits new guests only through hello. Guests learn the host
+            // and other members from the authenticated state announcement.
+            const bool admission = currentlyHost ? (type == "hello" && members.size() < kMaxMembers &&
+                topic == topicBase + "/g") : (type == "state" && topic == topicBase + "/state");
+            if (!registered && !admission) return;
+            if (!currentlyHost && topic == topicBase + "/h" && sender != hostSender) return;
+            if (!currentlyHost && topic == topicBase + "/state") {
+                if (!hostSender.empty() && hostSender != sender) return;
+                if (hostSender.empty()) hostSender = sender;
+            }
+            if (!detail::acceptReplay(replay, sender, seq)) return;
         }
 
         const int64_t nowMs = static_cast<int64_t>(::GetTickCount64());
@@ -445,8 +477,7 @@ struct ListenTogetherService::Impl {
                 }
             }
             if (kicked) {
-                owner->leaveSession(false);
-                if (owner->onToast) owner->onToast("You were removed from the Listen Together session");
+                leaveFromReader("You were removed from the Listen Together session");
                 return;
             }
             (void)publishEnvelope(pingTopic, "ping", {{"t", nowMs}});
@@ -466,11 +497,9 @@ struct ListenTogetherService::Impl {
                     if (owner->onChanged) owner->onChanged();
                 }
             } else if (type == "kick" && body.value("d", std::string{}) == deviceId) {
-                owner->leaveSession(false);
-                if (owner->onToast) owner->onToast("Removed from session");
+                leaveFromReader("Removed from session");
             } else if (type == "end") {
-                owner->leaveSession(false);
-                if (owner->onToast) owner->onToast("Host ended the Listen Together session");
+                leaveFromReader("Host ended the Listen Together session");
             } else if (type == "move" && body.contains("invite")) {
                 const std::string nextInv = body.value("invite", std::string{});
                 if (!nextInv.empty() && alive->load(std::memory_order_acquire)) {
@@ -629,6 +658,7 @@ bool ListenTogetherService::tryParseInvite(std::string_view input, std::vector<u
 
 bool ListenTogetherService::startHostSession(std::string hostName, const ot::catalog::Track* current,
                                            const std::vector<ot::catalog::Track>& queue, int64_t posMs, bool playing) {
+    if (_impl->deviceId.empty()) return false;
     leaveSession(false);
     std::vector<std::string> brokers;
     {
@@ -636,6 +666,11 @@ bool ListenTogetherService::startHostSession(std::string hostName, const ot::cat
         _impl->resetRoomLocked();
         _impl->roomId = randomBytes(12);
         _impl->roomKey = randomBytes(32);
+        if (_impl->roomId.size() != 12 || _impl->roomKey.size() != 32) {
+            _impl->roomId.clear();
+            _impl->roomKey.clear();
+            return false;
+        }
         _impl->roomCode = upperAscii(hexLower(_impl->roomId.data(), 4));
         _impl->hostName = trimAscii(hostName).empty() ? _impl->defaultUserName() : trimAscii(hostName);
         _impl->isHost = true;
@@ -658,7 +693,7 @@ bool ListenTogetherService::startHostSession(std::string hostName, const ot::cat
 
 bool ListenTogetherService::joinSession(std::string_view inviteOrCode, std::string guestName) {
     const std::string raw = trimAscii(inviteOrCode);
-    if (raw.empty()) return false;
+    if (raw.empty() || _impl->deviceId.empty()) return false;
     leaveSession(false);
 
     std::string preferredBroker;
@@ -677,8 +712,10 @@ bool ListenTogetherService::joinSession(std::string_view inviteOrCode, std::stri
             code = upperAscii(trimAscii(code));
             _impl->roomCode = code;
             const auto ridFull = sha256Bytes("omnitune-jam-id-" + code);
+            if (ridFull.size() != 32) return false;
             _impl->roomId.assign(ridFull.begin(), ridFull.begin() + 12);
             _impl->roomKey = sha256Bytes("omnitune-jam-" + code);
+            if (_impl->roomKey.size() != 32) return false;
             _impl->inviteLink = "omnitune://jam/" + code;
         }
         _impl->isHost = false;
@@ -839,6 +876,7 @@ std::string ListenTogetherService::rotateInvite(const ot::catalog::Track* curren
                                                 bool playing) {
     std::vector<uint8_t> nextId = randomBytes(12);
     std::vector<uint8_t> nextKey = randomBytes(32);
+    if (nextId.size() != 12 || nextKey.size() != 32) return {};
     std::string oldHTopic;
     std::string newInvite;
     std::string subAll;

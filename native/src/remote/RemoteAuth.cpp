@@ -94,7 +94,7 @@ std::string randomToken(std::size_t bytes) {
 
 std::string sha256Hex(std::string_view data) {
     uint8_t digest[32]{};
-    (void)computeSha256(data, digest);
+    if (!computeSha256(data, digest)) return {};
     static constexpr char kDigits[] = "0123456789abcdef";
     std::string out;
     out.reserve(64);
@@ -250,6 +250,10 @@ std::optional<DeviceStore::Paired> DeviceStore::pair(std::string_view secret, st
     p.device.id = hexId(8);
     p.device.name = name.substr(0, (std::min<std::size_t>)(name.size(), 80));
     p.device.tokenHash = sha256Hex(p.token);
+    if (p.device.id.empty() || p.device.tokenHash.empty()) {
+        wipe(p.token);
+        return std::nullopt;
+    }
     p.device.pairedAt = nowUnix;
     p.device.lastSeen = nowUnix;
     if (_devices.size() >= kMaxDevices) {
@@ -265,6 +269,7 @@ std::optional<DeviceStore::Paired> DeviceStore::pair(std::string_view secret, st
 std::optional<Device> DeviceStore::authenticate(std::string_view token, int64_t nowUnix) {
     if (token.empty() || token.size() > 128) return std::nullopt;
     const std::string hash = sha256Hex(token);
+    if (hash.empty()) return std::nullopt;
     std::scoped_lock lock(_mutex);
     Device* found = nullptr;
     for (auto& d : _devices) {

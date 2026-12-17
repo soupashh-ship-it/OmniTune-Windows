@@ -835,15 +835,20 @@ TranscodeResult transcodeToMp3(const std::filesystem::path& sourcePath,
                                const std::filesystem::path& destination,
                                const TranscodeOptions& options) {
     TranscodeResult result;
-    const auto partPath = std::filesystem::path(destination.wstring() + L".part.mp3");
-    const auto taggedPath = std::filesystem::path(destination.wstring() + L".tagged.part.mp3");
     const auto lrcDestination = destination.parent_path() / (destination.stem().wstring() + L".lrc");
-    const auto lrcPartPath = std::filesystem::path(lrcDestination.wstring() + L".part");
+    std::filesystem::path staging, partPath, taggedPath, lrcPartPath;
     auto cleanStaging = [&] {
+        if (staging.empty()) return;
         removeFile(partPath);
         removeFile(taggedPath);
         removeFile(lrcPartPath);
+        std::error_code ignored;
+        std::filesystem::remove(staging, ignored);
     };
+    struct Cleanup {
+        decltype(cleanStaging)& run;
+        ~Cleanup() { run(); }
+    } cleanup{cleanStaging};
 
     try {
         if (cancelled(options)) {
@@ -860,7 +865,21 @@ TranscodeResult transcodeToMp3(const std::filesystem::path& sourcePath,
             result.error = "could not create the MP3 destination directory";
             return result;
         }
-        cleanStaging();
+        GUID id{};
+        wchar_t guid[40]{};
+        if (FAILED(::CoCreateGuid(&id)) || !::StringFromGUID2(id, guid, 40)) {
+            result.error = "could not reserve a staging directory";
+            return result;
+        }
+        const auto candidate = destination.parent_path() / (std::wstring(L".omnitune-") + guid);
+        if (!::CreateDirectoryW(candidate.c_str(), nullptr)) {
+            result.error = "could not reserve a staging directory";
+            return result;
+        }
+        staging = candidate;
+        partPath = staging / L"audio.mp3";
+        taggedPath = staging / L"tagged.mp3";
+        lrcPartPath = staging / L"lyrics.lrc";
 
         MfRuntime runtime;
         if (!runtime.start(result.error)) return result;

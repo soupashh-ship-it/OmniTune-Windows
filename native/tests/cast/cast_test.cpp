@@ -276,6 +276,9 @@ void testCastMediaServerRangeAndHeadLoopback() {
     const std::string url = server.publishFile(audioFile, "audio/mpeg", ".mp3");
     const std::size_t slash3 = url.find('/', url.find("://") + 3);
     const std::string pathPart = url.substr(slash3);
+    const auto tokenEnd = pathPart.find('/', 1);
+    EXPECT(tokenEnd == 33);
+    EXPECT(pathPart.substr(1, 32).find_first_not_of("0123456789abcdef") == std::string::npos);
 
     const std::string r404 = httpGetSimple(port, "GET /badtoken/1.mp3 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     EXPECT(r404.find("404 Not Found") != std::string::npos);
@@ -293,6 +296,11 @@ void testCastMediaServerRangeAndHeadLoopback() {
     const std::size_t bodyPos = rangeResp.find("\r\n\r\n");
     EXPECT(bodyPos != std::string::npos);
     EXPECT_EQ(rangeResp.substr(bodyPos + 4), std::string("ABCDEF"));
+
+    const auto nextUrl = server.publishFile(audioFile, "audio/mpeg", ".mp3");
+    EXPECT(!nextUrl.empty() && nextUrl != url);
+    const auto retired = httpGetSimple(port, "HEAD " + pathPart + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    EXPECT(retired.find("404 Not Found") != std::string::npos);
 
     server.stop();
     EXPECT(!server.running());

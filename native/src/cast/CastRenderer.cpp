@@ -692,6 +692,7 @@ bool CastingService::playTrack(const CastTrack& track, int64_t startMs, bool aut
     const auto dev = activeDevice();
     if (!dev || !_server.running()) return false;
     const int gen = _impl->loadedGen.fetch_add(1) + 1;
+    _server.retireItems();
     {
         std::scoped_lock lock(_impl->mu);
         _impl->status.state = CastPlayState::Loading;

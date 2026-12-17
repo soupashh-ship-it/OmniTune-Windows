@@ -23,6 +23,7 @@ public:
 
     bool start(std::string_view targetDeviceIp = {}, uint16_t preferredPort = 49100);
     void stop();
+    void retireItems();
     bool running() const noexcept { return _running.load(); }
     std::string hostIp() const;
     uint16_t port() const noexcept { return _port.load(); }
