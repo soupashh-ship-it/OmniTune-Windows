@@ -644,7 +644,6 @@ struct ShellState {
     bool requestDeleteStationMix = false;
     bool requestAnalyseNow = false;
     int smartListSelectedIndex = -1;
-    int smartListRemoveRuleIndex = -1;
     bool smartListNameFocused = false;
     bool smartListValueFocused = false;
     bool stationMixArtistFocused = false;
@@ -677,7 +676,6 @@ struct ShellState {
     int analyseNowCompleted = 0;
     int analyseNowTotal = 0;
     bool analyseNowBusy = false;
-    bool analyseNowCancel = false;
     std::wstring analyseNowStatus;
     std::string requestOpenArtistId;
     std::string requestOpenAlbumId;
@@ -708,8 +706,6 @@ struct ShellState {
     std::wstring trackInfoAlbum;
     std::wstring trackInfoProvider;
     std::wstring trackInfoStatus;
-    bool requestYearReviewPrevious = false;
-    bool requestYearReviewNext = false;
     bool requestYearReviewLocalExport = false;
     bool requestYearReviewSpotifyExport = false;
     int yearReviewYear = 0;
@@ -823,7 +819,6 @@ struct ShellState {
     float pointerPressY = 0.0f;
     Route pointerPressRoute = Route::Home;
     uint64_t pointerPressReleasedAtMs = 0;
-    uint64_t pointerPressAnimationUntilMs = 0;
     int autoEqSelection = 0;
     bool scrollThumbDragging = false;
     bool volumeDragging = false;
@@ -874,13 +869,6 @@ struct ShellState {
     bool playlistImportUrlFocused = false;
     bool playlistImportBusy = false;
     bool playlistUndoAvailable = false;
-    bool playlistTrackPressActive = false;
-    bool playlistTrackDragging = false;
-    float playlistDragStartX = 0.0f;
-    float playlistDragStartY = 0.0f;
-    float playlistDragX = 0.0f;
-    float playlistDragY = 0.0f;
-    std::size_t playlistDragSource = 0;
     std::size_t playlistReorderSource = 0;
     std::size_t playlistReorderTarget = 0;
     bool requestCreatePlaylist = false;

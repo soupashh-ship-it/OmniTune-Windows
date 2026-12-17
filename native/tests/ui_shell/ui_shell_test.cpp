@@ -4765,12 +4765,40 @@ void testRetainedCollectionRoutesAndActions() {
     frame::begin(32016);
 }
 
+void testEveryShellRouteUsesRetainedPages() {
+    using namespace ot::ui;
+    constexpr std::array<Route, 24> routes{{
+        Route::Home, Route::Search, Route::Library, Route::Album, Route::LocalFiles, Route::Stats,
+        Route::NewReleases, Route::YearReview, Route::Artist, Route::TrackInfo, Route::SmartLists,
+        Route::StationMix, Route::Radio, Route::LikedSongs, Route::Playlists, Route::Downloads,
+        Route::Settings, Route::NowPlaying, Route::Equalizer, Route::ThemeStudio, Route::SyncStudio,
+        Route::Podcasts, Route::Social, Route::Profile,
+    }};
+    for (const Route route : routes) EXPECT(detail::isRetainedShellPageRoute(route));
+    EXPECT(!detail::isRetainedShellPageRoute(static_cast<Route>(routes.size())));
+
+    ShellState state;
+    auto* window = shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (!window) return;
+    frame::begin(32017);
+    for (const Route route : routes) {
+        state.route = route;
+        syncShellWindow(*window, state);
+        window->runLayout();
+        EXPECT(window->root() != nullptr);
+        const bool hasScrollSurface = detail::scrollSurfaceForRouteImpl(state, route) != ScrollSurface::Count;
+        EXPECT_EQ(hasScrollSurface, route != Route::YearReview && route != Route::NowPlaying);
+    }
+}
+
 } // namespace
 
 int main() {
     testFullscreenNowPlayingLayoutAndOwnership();
     testRetainedCollectionRoutesAndActions();
     testNowPlayingFocusAndVirtualMotion();
+    testEveryShellRouteUsesRetainedPages();
     testDockedQueuePanel();
     testPageHostGeometryAndHistory();
     testPageHostClippingAndDeferredRestore();

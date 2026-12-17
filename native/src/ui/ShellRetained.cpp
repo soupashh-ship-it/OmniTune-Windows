@@ -7,6 +7,7 @@
 #include "ui/CollapsingHeader.h"
 #include "ui/HomeSearchPage.h"
 #include "ui/LocalDownloadsPage.h"
+#include "ui/NowPlayingLayout.h"
 #include "ui/PodcastsSocialProfilePage.h"
 #include "ui/StatsReleasesPage.h"
 #include "ui/RadioSmartPages.h"
@@ -153,6 +154,206 @@ private:
     ScrollContentBox* contentBox_ = nullptr;
 };
 
+class ShellActionButton final : public Button {
+public:
+    explicit ShellActionButton(std::string key, std::wstring tip = {})
+        : Button(ButtonKind::Icon), key_(std::move(key)) {
+        if (!tip.empty()) setTooltip(std::move(tip));
+    }
+    const std::string& focusKey() const { return key_; }
+    std::function<bool(const KeyEvent&)> onKey;
+    FocusShape shape = FocusShape::Rect;
+    void paint(Canvas& c) override { paintChildren(c); }
+    bool onKeyDown(const KeyEvent& e) override {
+        return (onKey && onKey(e)) || Button::onKeyDown(e);
+    }
+    FocusShape focusShape() const override { return shape; }
+private:
+    std::string key_;
+};
+
+class ShellSeekControl final : public Widget {
+public:
+    ShellSeekControl(ShellState& state, bool inPlayerBar) : state_(state), inPlayerBar_(inPlayerBar) {
+        focusable = true;
+        setTooltip(inPlayerBar ? L"Seek" : L"Now Playing seek");
+    }
+    FocusShape focusShape() const override { return FocusShape::Pill; }
+    LPCWSTR cursor() const override { return IDC_HAND; }
+    bool onMouseDown(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left) return false;
+        apply(e.windowPos.x);
+        return true;
+    }
+    void onMouseMove(const MouseEvent& e) override { if (pressed()) apply(e.windowPos.x); }
+    void onMouseUp(const MouseEvent& e) override { if (e.button == MouseButton::Left) apply(e.windowPos.x); }
+    bool activatable() const override { return true; }
+    bool onActivate() override {
+        state_.seekFocused = true;
+        state_.seekFocusedInPlayerBar = inPlayerBar_;
+        return true;
+    }
+    bool onKeyDown(const KeyEvent& e) override {
+        if (e.ctrl || e.alt) return false;
+        if (e.vk == VK_RETURN) return onActivate();
+        if (state_.playbackDurationMs <= 0) return false;
+        int64_t target = state_.playbackPositionMs;
+        switch (e.vk) {
+        case VK_LEFT: target -= 5'000; break;
+        case VK_RIGHT: target += 5'000; break;
+        case VK_PRIOR: target -= 30'000; break;
+        case VK_NEXT: target += 30'000; break;
+        case VK_HOME: target = 0; break;
+        case VK_END: target = state_.playbackDurationMs; break;
+        default: return false;
+        }
+        state_.seekFocused = true;
+        state_.seekFocusedInPlayerBar = inPlayerBar_;
+        state_.requestSeekMs = std::clamp<int64_t>(target, 0, state_.playbackDurationMs);
+        return true;
+    }
+private:
+    void apply(float x) {
+        if (state_.playbackDurationMs <= 0 || rect().width() <= 0.0f) return;
+        const Rect bounds = toWindow(rect());
+        const float ratio = std::clamp((x - bounds.left) / bounds.width(), 0.0f, 1.0f);
+        state_.requestSeekMs = static_cast<int64_t>(ratio * static_cast<float>(state_.playbackDurationMs));
+        state_.seekFocused = true;
+        state_.seekFocusedInPlayerBar = inPlayerBar_;
+    }
+    ShellState& state_;
+    bool inPlayerBar_ = false;
+};
+
+class ShellVolumeControl final : public Widget {
+public:
+    explicit ShellVolumeControl(ShellState& state) : state_(state) {
+        focusable = true;
+        setTooltip(L"Volume");
+    }
+    FocusShape focusShape() const override { return FocusShape::Pill; }
+    LPCWSTR cursor() const override { return IDC_HAND; }
+    bool onMouseDown(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left) return false;
+        if (e.windowPos.x >= toWindow(rect()).left + 30.0f) state_.volumeDragging = true;
+        apply(e.windowPos.x, true);
+        return true;
+    }
+    void onMouseMove(const MouseEvent& e) override { if (pressed() && state_.volumeDragging) apply(e.windowPos.x, false); }
+    void onMouseUp(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left) return;
+        const bool wasDragging = state_.volumeDragging;
+        state_.volumeDragging = false;
+        apply(e.windowPos.x, !wasDragging);
+    }
+    void onPointerCancel() override { state_.volumeDragging = false; }
+    bool activatable() const override { return true; }
+    bool onActivate() override {
+        if (state_.volumePercent > 0) {
+            state_.volumeBeforeMute = state_.volumePercent;
+            state_.volumePercent = 0;
+        } else state_.volumePercent = (std::max)(1, state_.volumeBeforeMute);
+        state_.requestAudioSettingsChange = true;
+        return true;
+    }
+    bool onKeyDown(const KeyEvent& e) override {
+        if (e.ctrl || e.alt) return false;
+        int value = state_.volumePercent;
+        if (e.vk == VK_HOME) value = 0;
+        else if (e.vk == VK_END) value = 100;
+        else if (e.vk == VK_LEFT || e.vk == VK_DOWN) value -= 5;
+        else if (e.vk == VK_RIGHT || e.vk == VK_UP) value += 5;
+        else return false;
+        state_.volumePercent = std::clamp(value, 0, 100);
+        if (state_.volumePercent > 0) state_.volumeBeforeMute = state_.volumePercent;
+        state_.requestAudioSettingsChange = true;
+        return true;
+    }
+private:
+    void apply(float x, bool allowMuteIcon) {
+        const Rect bounds = toWindow(rect());
+        const float sliderLeft = bounds.left + 30.0f;
+        const float sliderRight = bounds.width() < 144.0f ? bounds.right - 6.0f : bounds.left + 108.0f;
+        if (allowMuteIcon && x < sliderLeft) {
+            if (state_.volumePercent > 0) {
+                state_.volumeBeforeMute = state_.volumePercent;
+                state_.volumePercent = 0;
+            } else state_.volumePercent = (std::max)(1, state_.volumeBeforeMute);
+        } else if (sliderRight > sliderLeft) {
+            state_.volumePercent = std::clamp(
+                static_cast<int>(std::lround(((x - sliderLeft) / (sliderRight - sliderLeft)) * 100.0f)), 0, 100);
+            if (state_.volumePercent > 0) state_.volumeBeforeMute = state_.volumePercent;
+        }
+        state_.requestAudioSettingsChange = true;
+    }
+    ShellState& state_;
+};
+
+class QueueRowControl final : public Widget {
+public:
+    QueueRowControl(ShellState& state, int index) : state_(state), index_(index) {
+        focusable = true;
+        setTooltip(L"Play queued track");
+    }
+    FocusShape focusShape() const override { return FocusShape::Rect; }
+    LPCWSTR cursor() const override { return IDC_HAND; }
+    bool onMouseDown(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left) return false;
+        state_.queueDragSource = index_;
+        state_.queueDragStartY = state_.queueDragY = e.windowPos.y;
+        state_.queueDragging = false;
+        return true;
+    }
+    void onMouseMove(const MouseEvent& e) override {
+        if (state_.queueDragSource != index_) return;
+        state_.queueDragY = e.windowPos.y;
+        if (std::abs(e.windowPos.y - state_.queueDragStartY) >= 6.0f) state_.queueDragging = true;
+    }
+    void onMouseUp(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left || state_.queueDragSource != index_) return;
+        const int first = detail::queueFirstUpcoming(state_);
+        const QueuePanelLayout layout = detail::queuePanelLayout(state_);
+        if (state_.queueDragging && layout.viewport.contains(e.windowPos)) {
+            const float offset = state_.scrolls[scrollIndexFor(ScrollSurface::Queue)].offset;
+            const int target = first + static_cast<int>(std::floor(
+                (e.windowPos.y - layout.viewport.top + offset) / QueuePanelLayout::rowHeight));
+            const int to = std::clamp(target, first, static_cast<int>(state_.queueRows.size()) - 1);
+            if (index_ != to) {
+                state_.requestMoveQueueFrom = index_;
+                state_.requestMoveQueueTo = to;
+            }
+        } else if (layout.viewport.contains(e.windowPos) &&
+                   std::abs(e.windowPos.y - state_.queueDragStartY) < 6.0f) {
+            state_.requestPlayQueueIndex = index_;
+        }
+        reset();
+    }
+    void onPointerCancel() override { reset(); }
+    bool activatable() const override { return true; }
+    bool onActivate() override { state_.requestPlayQueueIndex = index_; return true; }
+    bool onKeyDown(const KeyEvent& e) override {
+        if (e.ctrl) return false;
+        if (e.vk == VK_DELETE && !e.alt) {
+            if (!e.repeat) state_.requestRemoveQueueIndex = index_;
+            return true;
+        }
+        if (e.alt && (e.vk == VK_UP || e.vk == VK_DOWN)) {
+            const int first = detail::queueFirstUpcoming(state_);
+            const int to = index_ + (e.vk == VK_UP ? -1 : 1);
+            if (to >= first && to < static_cast<int>(state_.queueRows.size())) {
+                state_.requestMoveQueueFrom = index_;
+                state_.requestMoveQueueTo = to;
+            }
+            return true;
+        }
+        return false;
+    }
+private:
+    void reset() { state_.queueDragSource = -1; state_.queueDragging = false; }
+    ShellState& state_;
+    int index_ = -1;
+};
+
 class PageHost final : public Widget {
 public:
     PageHost() { clipsChildren = true; hitTestVisible = false; }
@@ -168,6 +369,154 @@ public:
         if (!l.identity()) { c.popLayer(); c.popTransform(); }
         c.popClip();
     }
+};
+
+class NowPlayingPage final : public Widget {
+public:
+    explicit NowPlayingPage(ShellState& state) : state_(state) {
+        focusable = false;
+        hitTestVisible = false;
+        addAction("now.close", [this] { detail::activateNowPlayingBack(state_); });
+        if (state_.playbackActive || state_.playbackConnecting) {
+            if (state_.playbackActive && !state_.playbackIsRadio && !state_.nowPlayingArtist.empty()) {
+                addAction("now.artist", [this] {
+                    state_.requestOpenArtistName = state_.nowPlayingArtist;
+                    state_.artistBackRoute = Route::NowPlaying;
+                    state_.artistName = state_.nowPlayingArtist;
+                    state_.artistId.clear();
+                    state_.artistLoading = true;
+                    state_.artistStatus = L"Loading artist details...";
+                    state_.route = Route::Artist;
+                });
+            }
+            addAction("now.transport.0", [this] { state_.requestShuffleToggle = true; });
+            addAction("now.transport.1", [this] { state_.requestPreviousTrack = true; });
+            addAction("now.transport.2", [this] { state_.requestTogglePlayback = true; }, FocusShape::Circle);
+            addAction("now.transport.3", [this] { state_.requestNextTrack = true; });
+            addAction("now.transport.4", [this] { state_.requestRepeatCycle = true; });
+            addAction("now.transport.5", [this] { state_.requestStopPlayback = true; });
+            addAction("now.tool.0", [this] {
+                state_.requestToggleLike = true;
+                state_.requestLikeFromPlayerBar = false;
+            });
+            addAction("now.tool.1", [this] { state_.queueDrawerOpen = !state_.queueDrawerOpen; });
+            addAction("now.tool.2", [this] {
+                openShellOverlay(state_, ShellOverlayId::CastPicker);
+                state_.requestCastDiscover = true;
+            });
+            addAction("now.tool.3", [this] { state_.requestMiniPlayer = true; });
+            if (!state_.playbackIsRadio) {
+                addAction("now.action.0", [this] {
+                    toggleShellOverlay(state_, ShellOverlayId::LyricsFullscreen);
+                    state_.lyricsFullscreenScrollOffset = 0;
+                    state_.requestToggleLyricsFullscreen = true;
+                });
+                addAction("now.action.1", [this] { state_.requestOpenLyricsPicker = true; });
+                addAction("now.action.2", [this] {
+                    state_.lyricsRomanize = !state_.lyricsRomanize;
+                    state_.requestToggleLyricsRomanize = true;
+                    state_.requestLyricsSettingsChange = true;
+                });
+                addAction("now.action.3", [this] { state_.requestLyricsOffsetDeltaMs -= 250; });
+                addAction("now.action.4", [this] { state_.requestLyricsOffsetDeltaMs += 250; });
+                addAction("now.action.5", [this] { state_.requestLyricsResetOffset = true; });
+                addAction("now.action.6", [this] { state_.requestToggleVideoMode = true; });
+                addAction("now.action.7", [this] { state_.requestToggleVideoWindow = true; });
+                addAction("now.action.8", [this] { state_.requestOpenVideoPicker = true; });
+                addAction("now.action.9", [this] {
+                    state_.trackInfoBackRoute = Route::NowPlaying;
+                    state_.trackInfoTitle = state_.nowPlayingTitle;
+                    state_.trackInfoArtist = state_.nowPlayingArtist;
+                    state_.trackInfoAlbum = state_.nowPlayingAlbum;
+                    state_.trackInfoLoading = true;
+                    state_.trackInfoStatus.clear();
+                    state_.trackCredits.clear();
+                    state_.geniusFacts.clear();
+                    state_.requestOpenTrackInfo = true;
+                    state_.route = Route::TrackInfo;
+                });
+            }
+            if (state_.playbackActive && !state_.playbackIsRadio && state_.playbackDurationMs > 0)
+                seek_ = add<ShellSeekControl>(state_, false);
+            if (state_.playbackActive || state_.playbackConnecting)
+                volume_ = add<ShellVolumeControl>(state_);
+            if (state_.playbackActive && !state_.playbackIsRadio && state_.playbackDurationMs > 0 &&
+                state_.lyricsEnabled && !state_.lyricsLoading && !state_.lyricsNoneChosen &&
+                !state_.activeRichLyrics.instrumental && state_.activeRichLyrics.synced &&
+                !state_.activeRichLyrics.lines.empty()) {
+                const int count = static_cast<int>(state_.activeRichLyrics.lines.size());
+                const int shown = (std::min)({5, count, (std::max)(1, static_cast<int>(
+                    NowPlayingLayout(static_cast<float>(state_.windowWidth),
+                                     static_cast<float>(state_.windowHeight)).stage.height() / 32))});
+                lineButtons_ = static_cast<std::size_t>(shown);
+                for (int i = 0; i < shown; ++i) {
+                    const int slot = i;
+                    addAction("now.lyric." + std::to_string(i), [this, slot, shown] {
+                        const int countNow = static_cast<int>(state_.activeRichLyrics.lines.size());
+                        if (state_.playbackDurationMs <= 0 || countNow < shown || !state_.activeRichLyrics.synced) return;
+                        const int activeNow = ot::lyrics::activeRichLineIndex(state_.activeRichLyrics,
+                            state_.playbackPositionMs - static_cast<int64_t>(state_.lyricsOffsetMs));
+                        const int firstNow = (std::clamp)(activeNow - shown / 2, 0, countNow - shown);
+                        const int64_t time = state_.activeRichLyrics.lines[static_cast<std::size_t>(firstNow + slot)].timeMs;
+                        if (time >= 0) state_.requestSeekMs = (std::clamp<int64_t>)(
+                            time + state_.lyricsOffsetMs, 0, state_.playbackDurationMs);
+                    });
+                }
+            }
+        }
+    }
+
+    void layout() override {
+        const NowPlayingLayout l(static_cast<float>(state_.windowWidth), static_cast<float>(state_.windowHeight));
+        placeAction("now.close", l.close);
+        placeAction("now.artist", l.artist);
+        for (std::size_t i = 0; i < l.transport.size(); ++i)
+            placeAction("now.transport." + std::to_string(i), l.transport[i]);
+        for (std::size_t i = 0; i < l.tools.size(); ++i)
+            placeAction("now.tool." + std::to_string(i), l.tools[i]);
+        for (std::size_t i = 0; i < l.actions.size(); ++i)
+            placeAction("now.action." + std::to_string(i), l.actions[i]);
+        if (seek_) seek_->setRect(l.seek);
+        if (volume_) volume_->setRect(l.volume);
+        int lineIndex = 0;
+        for (const auto& child : children()) {
+            auto* action = dynamic_cast<ShellActionButton*>(child.get());
+            if (!action || !action->focusKey().starts_with("now.lyric.")) continue;
+            action->setRect(lyricRow(l, lineIndex++, static_cast<int>(lineButtons_)));
+        }
+    }
+
+    void paint(Canvas& c) override {
+        detail::paintNowPlayingSurface(c.renderer(), state_);
+        paintChildren(c);
+    }
+
+private:
+    static Rect lyricRow(const NowPlayingLayout& layout, int slot, int count) {
+        const float h = (std::min)(44.0f, layout.stage.height() / (std::max)(1, count));
+        return {layout.stage.left + 8.0f, layout.stage.top + slot * h,
+                layout.stage.right - 8.0f, layout.stage.top + (slot + 1) * h};
+    }
+    ShellActionButton* addAction(std::string key, std::function<void()> fn,
+                                 FocusShape shape = FocusShape::Rect) {
+        auto* button = add<ShellActionButton>(std::move(key));
+        button->shape = shape;
+        button->onClick = std::move(fn);
+        return button;
+    }
+    void placeAction(std::string_view key, const Rect& r) {
+        for (const auto& child : children()) {
+            auto* action = dynamic_cast<ShellActionButton*>(child.get());
+            if (action && action->focusKey() == key) {
+                action->setRect(r);
+                return;
+            }
+        }
+    }
+    ShellState& state_;
+    ShellSeekControl* seek_ = nullptr;
+    ShellVolumeControl* volume_ = nullptr;
+    std::size_t lineButtons_ = 0;
 };
 
 // Kept alive across slot rebuilds so pointer capture survives a resize.
@@ -298,10 +647,6 @@ public:
             }
         }
         return Widget::onKeyDown(e);
-    }
-
-    void setOnKeyOverride(std::function<bool(const KeyEvent&, Window&, Widget*)> fn) {
-        desc_.onKey = std::move(fn);
     }
 
     void onMouseEnter() override { invalidate(); }
@@ -927,10 +1272,6 @@ public:
             tb->onBlur = [this, id] {
                 if (!state_) return;
                 (*state_).*kFieldSpecs[static_cast<std::size_t>(id)].focusedMember = false;
-                if (id == FieldId::AutoEqSearch) {
-                    const auto* slot = dynamic_cast<const ShellSlotWidget*>(window() ? window()->focusedWidget() : nullptr);
-                    state_->autoEqSuggestionsOpen = slot && slot->desc().groupTag == "autoeq-result";
-                }
             };
             tb->onKey = [this, id](const KeyEvent& e) -> bool {
                 if (e.vk == VK_RETURN && !e.ctrl && !e.alt) lastEnterShift_ = e.shift;
@@ -1040,8 +1381,11 @@ public:
         syncScrollStateFromPhysics();
         ot::ui::setUiTheme(state_->theme);
         const ShellState* txFrom = transitionSource_ ? transitionSource_(transitionUser_) : nullptr;
-        paintShellChromeAndRoute(c.renderer(), *state_, txFrom);
+        advanceRetainedShellTransitions(*state_);
+        c.fillRect(rect(), state_->theme.bgBase);
         paintChildren(c);
+        paintNowPlayingTransition(c.renderer(), *state_, txFrom);
+        paintRetainedShellChrome(c.renderer(), *state_);
         paintRetainedCoverFlight(c.renderer(), *state_);
     }
 
@@ -1194,146 +1538,10 @@ private:
                 return true;
             }
         }
-        if (id == FieldId::AutoEqSearch && (e.vk == VK_DOWN || e.vk == VK_UP) && !e.ctrl && !e.alt && !e.shift) {
-            if (e.vk == VK_DOWN) {
-                if (Widget* first = findSlot("autoeq-result", 0)) {
-                    window()->focusByKeyboard(first);
-                    return true;
-                }
-            }
-            if (!state_->autoEqResults.empty()) {
-                const int count = static_cast<int>((std::min<std::size_t>)(3, state_->autoEqResults.size()));
-                state_->autoEqSelection = (state_->autoEqSelection + (e.vk == VK_UP ? count - 1 : 1)) % count;
-                return true;
-            }
-        }
         return false;
     }
 
-    Widget* findSlot(std::string_view tag, std::size_t idx) const {
-        Widget* found = nullptr;
-        auto scan = [&](const Widget* parent) {
-            for (const auto& c : parent->children()) {
-                if (auto* s = dynamic_cast<ShellSlotWidget*>(c.get())) {
-                    if (s->visible() && s->desc().groupTag == tag && s->desc().groupIndex == idx) {
-                        found = s;
-                        return true;
-                    }
-                }
-            }
-            return false;
-        };
-        if (scan(routeContainer_)) return found;
-        scan(routeScroll_->contentBox());
-        return found;
-    }
 
-    void installDirectionalGridHandler(ShellSlotWidget* w) {
-        const auto tag = w->desc().groupTag;
-        if (tag.empty()) return;
-        const std::size_t idx = w->desc().groupIndex;
-        const auto oldOnKey = w->desc().onKey;
-        w->setOnKeyOverride([this, tag, idx, oldOnKey](const KeyEvent& e, Window& win, Widget* self) -> bool {
-            if (oldOnKey && oldOnKey(e, win, self)) return true;
-            if (e.ctrl || e.alt) return false;
-            const Rect content = shellContentRect(*state_);
-            if (tag == "search-result") {
-                if (e.vk == VK_UP && idx == 0) {
-                    if (TextBox* sb = fieldPtr(FieldId::SearchQuery)) {
-                        win.focusByKeyboard(sb);
-                        return true;
-                    }
-                }
-                if (e.vk == VK_UP || e.vk == VK_DOWN) {
-                    const std::size_t want = e.vk == VK_UP ? (idx > 0 ? idx - 1 : 0) : idx + 1;
-                    if (Widget* next = findSlot("search-result", want)) {
-                        win.focusByKeyboard(next);
-                        return true;
-                    }
-                }
-            } else if (tag == "autoeq-result") {
-                if (e.vk == VK_UP && idx == 0) {
-                    if (TextBox* eq = fieldPtr(FieldId::AutoEqSearch)) {
-                        win.focusByKeyboard(eq);
-                        return true;
-                    }
-                }
-                if (e.vk == VK_UP || e.vk == VK_DOWN) {
-                    const std::size_t want = e.vk == VK_UP ? (idx > 0 ? idx - 1 : 0) : idx + 1;
-                    if (Widget* next = findSlot("autoeq-result", want)) {
-                        win.focusByKeyboard(next);
-                        return true;
-                    }
-                }
-            } else if (tag == "library-track") {
-                const bool grid = state_->libraryViewMode == LibraryViewMode::Grid;
-                if (e.vk == VK_UP || e.vk == VK_DOWN || (grid && (e.vk == VK_LEFT || e.vk == VK_RIGHT))) {
-                    int delta = e.vk == VK_UP ? -1 : 1;
-                    if (grid) {
-                        if (e.vk == VK_UP) delta = -3;
-                        else if (e.vk == VK_DOWN) delta = 3;
-                        else if (e.vk == VK_LEFT) delta = (idx % 3 > 0) ? -1 : 0;
-                        else if (e.vk == VK_RIGHT) delta = (idx % 3 < 2) ? 1 : 0;
-                    }
-                    const int desired = static_cast<int>(idx) + delta;
-                    if (desired >= 0) {
-                        if (Widget* next = findSlot("library-track", static_cast<std::size_t>(desired))) {
-                            win.focusByKeyboard(next);
-                            return true;
-                        }
-                    }
-                }
-            } else if (tag == "local-group") {
-                int delta = e.vk == VK_UP ? -3 : e.vk == VK_DOWN ? 3 : e.vk == VK_LEFT ? -1 : e.vk == VK_RIGHT ? 1 : 0;
-                if (e.vk == VK_LEFT && idx % 3 == 0) delta = 0;
-                if (e.vk == VK_RIGHT && idx % 3 == 2) delta = 0;
-                const int desired = static_cast<int>(idx) + delta;
-                if (delta != 0 && desired >= 0) {
-                    if (Widget* next = findSlot("local-group", static_cast<std::size_t>(desired))) {
-                        win.focusByKeyboard(next);
-                        return true;
-                    }
-                }
-            } else if (tag == "local-track" || tag == "download-action" || tag == "lyrics-line" ||
-                       tag == "liked-track") {
-                if (e.vk == VK_UP || e.vk == VK_DOWN) {
-                    const int desired = static_cast<int>(idx) + (e.vk == VK_UP ? -1 : 1);
-                    if (desired >= 0) {
-                        if (Widget* next = findSlot(tag, static_cast<std::size_t>(desired))) {
-                            win.focusByKeyboard(next);
-                            return true;
-                        }
-                    }
-                }
-            } else if (tag == "radio-station") {
-                const int cols = (std::max)(1, static_cast<int>((content.width() + 12.0f) / 272.0f));
-                int desired = static_cast<int>(idx);
-                if (e.vk == VK_LEFT && idx % static_cast<std::size_t>(cols) > 0) --desired;
-                else if (e.vk == VK_RIGHT) ++desired;
-                else if (e.vk == VK_UP) desired -= cols;
-                else if (e.vk == VK_DOWN) desired += cols;
-                else return false;
-                if (desired >= 0) {
-                    if (Widget* next = findSlot("radio-station", static_cast<std::size_t>(desired))) {
-                        win.focusByKeyboard(next);
-                        return true;
-                    }
-                }
-            } else if (tag == "eq-band" && !e.shift) {
-                int adj = static_cast<int>(idx);
-                if (e.vk == VK_LEFT && idx % 5 > 0) --adj;
-                else if (e.vk == VK_RIGHT && idx % 5 < 4) ++adj;
-                else if (e.vk == VK_UP && idx >= 5) adj -= 5;
-                else if (e.vk == VK_DOWN && idx < 5) adj += 5;
-                else return false;
-                if (Widget* next = findSlot("eq-band", static_cast<std::size_t>(adj))) {
-                    win.focusByKeyboard(next);
-                    return true;
-                }
-            }
-            return false;
-        });
-    }
 
     void syncTextBoxValues() {
         suppressingTextChange_ = true;
@@ -1518,7 +1726,6 @@ private:
         Rect previousFocusRect{};
         FocusShape previousFocusShape = FocusShape::None;
         int previousFocusRegion = -1;
-        bool previousInRouteScroll = false;
         bool previousInQueueScroll = false;
         std::vector<size_t> pageFocusPath;
         const std::type_info* pageFocusType = nullptr;
@@ -1528,6 +1735,7 @@ private:
             (state_->route == Route::Home || state_->route == Route::Search || state_->route == Route::Artist ||
              state_->route == Route::TrackInfo || state_->route == Route::LocalFiles ||
              state_->route == Route::Downloads || state_->route == Route::Stats ||
+             state_->route == Route::NowPlaying ||
              state_->route == Route::NewReleases || state_->route == Route::YearReview ||
              state_->route == Route::Podcasts || state_->route == Route::Social ||
              state_->route == Route::Profile ||
@@ -1577,7 +1785,6 @@ private:
             previousFocusRect = slot->desc().rect;
             previousFocusShape = slot->desc().focusShape;
             previousFocusRegion = regionForWidget(prevFocus);
-            previousInRouteScroll = slot->desc().inRouteScroll;
             previousInQueueScroll = slot->desc().inQueueScroll;
         }
 
@@ -1597,6 +1804,7 @@ private:
         if (wnd && hasPressedWidget(routeContainer_)) wnd->cancelPointerCapture();
         artistPage_ = nullptr;
         studioPage_ = nullptr;
+        nowPlayingPage_ = nullptr;
         auto clearNonScroll = [](Widget* parent, Widget* keep) {
             std::vector<Widget*> drop;
             for (const auto& c : parent->children()) {
@@ -1614,21 +1822,12 @@ private:
         clearNonScroll(queueContainer_, queueScroll_);
         queueScroll_->contentBox()->clearChildren();
 
-        const bool retainedPage = state_->route == Route::Home || state_->route == Route::Search ||
-                                  state_->route == Route::Artist || state_->route == Route::TrackInfo ||
-                                  state_->route == Route::LocalFiles || state_->route == Route::Downloads ||
-                                  state_->route == Route::Stats || state_->route == Route::NewReleases ||
-                                  state_->route == Route::Radio || state_->route == Route::SmartLists ||
-                                  state_->route == Route::StationMix ||
-                                  state_->route == Route::Podcasts || state_->route == Route::Social ||
-                                  state_->route == Route::Profile ||
-                                  state_->route == Route::YearReview ||
-                                  isSettingsStudioRoute(state_->route) ||
-                                  isCollectionPageRoute(state_->route);
+        const bool retainedPage = isRetainedShellPageRoute(state_->route);
         const bool retainedHeaderPage = state_->route == Route::LocalFiles || state_->route == Route::Downloads;
         const bool retainedStudioRoute = isSettingsStudioRoute(state_->route);
         const bool retainedFlowPage = retainedPage && state_->route != Route::Artist &&
-                                      state_->route != Route::YearReview && !retainedHeaderPage && !retainedStudioRoute;
+                                      state_->route != Route::YearReview && state_->route != Route::NowPlaying &&
+                                      !retainedHeaderPage && !retainedStudioRoute;
         const Rect host = shellPageHostRect(*state_);
         const Rect content = shellContentRect(*state_);
         const auto margins = PageMargins::forWidth(static_cast<float>(state_->windowWidth));
@@ -1704,6 +1903,10 @@ private:
             studioPage_->setClientWidth(host.width());
             studioPage_->setRect({host.left, host.top, host.right, host.bottom});
             studioPage_->syncFromState();
+        } else if (state_->route == Route::NowPlaying) {
+            nowPlayingPage_ = routeContainer_->add<NowPlayingPage>(*state_);
+            nowPlayingPage_->setRect({0.0f, 0.0f, static_cast<float>(state_->windowWidth),
+                                      static_cast<float>(state_->windowHeight)});
         }
 
         if (state_->route == Route::Artist) {
@@ -1817,7 +2020,7 @@ private:
             queueScroll_->setVisible(false);
         }
 
-        std::vector<ControlSlotDesc> sidebarDescs, routeDescs, playerDescs, titleDescs, queueDescs;
+        std::vector<ControlSlotDesc> sidebarDescs, playerDescs, titleDescs, queueDescs;
         const bool fullscreen = state_->route == Route::NowPlaying;
         if (!fullscreen) collectSidebarControls(*state_, sidebarDescs);
         const SidebarLayout sidebar(static_cast<float>(state_->windowWidth), state_->sidebarWidth, state_->sidebarCollapsed);
@@ -1837,7 +2040,7 @@ private:
         sidebarScroll_->setRect(sidebarViewport);
         sidebarScroll_->scrollTo(state_->sidebarScrollOffset, false);
         state_->sidebarScrollOffset = sidebarScroll_->scrollY();
-        if (!retainedPage) collectRouteControls(*state_, routeDescs);
+        // Route content and interaction are composed from retained widgets above.
         if (!fullscreen) collectPlayerBarControls(*state_, playerDescs);
         collectTitleBarControls(*state_, titleDescs);
         if (state_->queueDrawerOpen) collectQueueDrawerControls(*state_, queueDescs);
@@ -1852,7 +2055,6 @@ private:
             ShellSlotWidget* raw = slot.get();
             parent->adopt(std::move(slot));
             rebuiltSlots.push_back({raw, regionForWidget(parent)});
-            installSlotKeyHandler(raw);
             return raw;
         };
 
@@ -1877,26 +2079,6 @@ private:
                 button->onClick = filter.open;
                 const Rect r = rects[i];
                 button->setRect({x + r.left, host.top + 92 + r.top, x + r.right, host.top + 92 + r.bottom});
-            }
-        }
-
-        const float routeOff = rSurface != ScrollSurface::Count ? state_->scrolls[scrollIndexFor(rSurface)].offset : 0.0f;
-        for (const auto& d : routeDescs) {
-            if (d.inRouteScroll && rSurface != ScrollSurface::Count) {
-                const Rect local{d.rect.left - rInfo.viewport.left, (d.rect.top + routeOff) - rInfo.viewport.top,
-                                 d.rect.right - rInfo.viewport.left, (d.rect.bottom + routeOff) - rInfo.viewport.top};
-                if (d.isTextField && d.fieldId != FieldId::Count) {
-                    attachFieldTo(routeScroll_->contentBox(), d.fieldId, local);
-                } else {
-                    addSlot(routeScroll_->contentBox(), local, d);
-                }
-            } else {
-                if (!d.rect.intersects(shellPageHostRect(*state_))) continue;
-                if (d.isTextField && d.fieldId != FieldId::Count) {
-                    attachFieldTo(routeContainer_, d.fieldId, d.rect);
-                } else {
-                    addSlot(routeContainer_, d.rect, d);
-                }
             }
         }
 
@@ -1971,7 +2153,7 @@ private:
                     if (!item.widget->focusable || item.region != previousFocusRegion) return false;
                     const auto& desc = item.widget->desc();
                     if (!previousFocusKey.empty()) return desc.focusKey == previousFocusKey;
-                    return desc.focusShape == previousFocusShape && desc.inRouteScroll == previousInRouteScroll &&
+                    return desc.focusShape == previousFocusShape &&
                            desc.inQueueScroll == previousInQueueScroll && sameRect(desc.rect, previousFocusRect);
                 });
                 if (match != rebuiltSlots.end()) {
@@ -2035,8 +2217,6 @@ private:
         }
     }
 
-    void installSlotKeyHandler(ShellSlotWidget* slot);
-
     ShellState* state_ = nullptr;
     TransitionSourceFn transitionSource_ = nullptr;
     void* transitionUser_ = nullptr;
@@ -2062,6 +2242,7 @@ private:
     ContainerBox* queueContainer_ = nullptr;
     ShellScrollView* routeScroll_ = nullptr;
     SettingsStudioPage* studioPage_ = nullptr;
+    NowPlayingPage* nowPlayingPage_ = nullptr;
     CollapsingHeader* artistPage_ = nullptr;
     ShellScrollView* queueScroll_ = nullptr;
     ShellScrollView* sidebarScroll_ = nullptr;
@@ -2069,10 +2250,6 @@ private:
     std::array<std::unique_ptr<TextBox>, static_cast<std::size_t>(FieldId::Count)> fieldBoxes_{};
     std::array<TextBox*, static_cast<std::size_t>(FieldId::Count)> fieldRaw_{};
 };
-
-void ShellRoot::installSlotKeyHandler(ShellSlotWidget* slot) {
-    installDirectionalGridHandler(slot);
-}
 
 namespace {
 

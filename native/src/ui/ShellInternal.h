@@ -3,6 +3,7 @@
 #include "gfx/Renderer.h"
 #include "ui/Shell.h"
 #include "ui/PageMotion.h"
+#include "ui/QueuePanelLayout.h"
 #include "ui/Widget.h"
 
 #include <array>
@@ -56,20 +57,14 @@ enum class FieldId : std::size_t {
 };
 
 struct ControlSlotDesc {
-    Rect rect{};                     // window DIP coords (or unscrolled window DIP coords if inRouteScroll)
+    Rect rect{};
     FocusShape focusShape = FocusShape::Rect;
     bool focusable = true;
-    bool inRouteScroll = false;
     bool inQueueScroll = false;
     bool inSidebarScroll = false;
     bool draggable = false;
-    bool isTextField = false;
-    FieldId fieldId = FieldId::Count;
     std::wstring tooltip;
     std::string focusKey;
-    // Key / navigation tag for arrow-grid handlers
-    std::string groupTag;            // "search-result", "eq-band", "library-grid", "local-group", "local-track", "radio-station", "download-action", "autoeq-result", "lyrics-line"
-    std::size_t groupIndex = 0;
 
     std::function<void(const ShellInput&, const Rect& windowBounds)> onClick;
     std::function<void(const ShellInput&, const Rect& windowBounds)> onDragStart;
@@ -159,12 +154,45 @@ Rect lyricsFullscreenSeekRect(int w, int h);
 Rect lyricsFullscreenLineRect(int w, int h, std::size_t slot, std::size_t visibleCount);
 
 // Retained widget builders + paint hook implemented in Shell.cpp
-void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, const ShellState* transitionFrom);
+bool isRetainedShellPageRoute(Route route);
+void advanceRetainedShellTransitions(const ShellState& state);
+void paintRetainedShellChrome(ot::gfx::Renderer& r, const ShellState& state);
+void paintNowPlayingSurface(ot::gfx::Renderer& r, const ShellState& state);
+void paintNowPlayingTransition(ot::gfx::Renderer& r, const ShellState& state, const ShellState* transitionFrom);
+void activateNavigationRoute(ShellState& state, Route route);
+void activateNowPlayingBack(ShellState& state);
+Rect playerBarTrackRect(const ShellState& state);
+Rect playerBarSeekRect(const ShellState& state);
+Rect playerBarToggleRect(const ShellState& state);
+Rect playerBarShuffleRect(const ShellState& state);
+Rect playerBarPreviousRect(const ShellState& state);
+Rect playerBarNextRect(const ShellState& state);
+Rect playerBarRepeatRect(const ShellState& state);
+Rect playerBarLikeRect(const ShellState& state);
+Rect playerBarExpandRect(const ShellState& state);
+Rect playerBarMiniPlayerRect(const ShellState& state);
+Rect playerBarVolumeRect(const ShellState& state);
+Rect playerBarVisualizerRect(const ShellState& state);
+Rect playerBarQueueRect(const ShellState& state);
+Rect playerBarLyricsRect(const ShellState& state);
+Rect playerBarVideoRect(const ShellState& state);
+Rect playerBarCastRect(const ShellState& state);
+Rect playerBarSocialRect(const ShellState& state);
+Rect queueDrawerPanelRect(const ShellState& state);
+Rect queueDrawerCloseRect(const Rect& panel);
+Rect queueDrawerAddButtonRect(const Rect& panel);
+Rect queueDrawerTabRect(const Rect& panel, std::size_t index);
+Rect queueDrawerSmartOrderRect(const Rect& panel);
+Rect queueDrawerClearRect(const Rect& panel);
+Rect queueDrawerRowUpRect(const Rect& row);
+Rect queueDrawerRowDownRect(const Rect& row);
+Rect queueDrawerRowRemoveRect(const Rect& row);
+int queueFirstUpcoming(const ShellState& state);
+QueuePanelLayout queuePanelLayout(const ShellState& state);
 void collectSidebarControls(ShellState& state, std::vector<ControlSlotDesc>& out);
 void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& out);
 PageLayer retainedPageLayer(const ShellState& state);
 void paintRetainedCoverFlight(ot::gfx::Renderer& renderer, const ShellState& state);
-void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out);
 void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& out);
 void collectQueueDrawerControls(ShellState& state, std::vector<ControlSlotDesc>& out);
 bool handleShellFallbackPointerMove(ShellState& state, const ShellInput& input);
