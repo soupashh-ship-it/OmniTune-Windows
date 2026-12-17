@@ -61,6 +61,7 @@ public:
 
     uint64_t enqueue(DownloadJobRequest request, const ot::core::Settings& settings);
     bool cancel(uint64_t id);
+    bool retry(uint64_t id);
     std::vector<DownloadQueueItem> snapshot() const;
     bool waitUntilIdle(std::chrono::milliseconds timeout);
 

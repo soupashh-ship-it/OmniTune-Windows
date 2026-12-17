@@ -92,6 +92,7 @@ struct DownloadRowState {
     std::wstring filePath;
     std::wstring artist;
     int64_t durationMs = 0;
+    bool canRetry = false;
 
     friend bool operator==(const DownloadRowState&, const DownloadRowState&) = default;
 };
@@ -163,6 +164,7 @@ struct LocalFileTrackState {
     std::wstring title;
     std::wstring artist;
     std::wstring album;
+    std::wstring albumArtist;
     std::wstring coverSource;
     int64_t durationMs = 0;
     uint64_t sizeBytes = 0;
@@ -548,10 +550,12 @@ struct ShellState {
     std::wstring localFilesFilter;
     std::wstring localFilesCurrentFolder;
     std::wstring localFilesSelectedGroup;
+    std::wstring localFilesSelectedGroupArtist;
     std::wstring localFilesStatus;
     LocalFilesTab localFilesTab = LocalFilesTab::Songs;
     bool localFilesLoading = false;
     bool localFilesLoaded = false;
+    uint64_t localFilesRevision = 0;
     bool localFilesFilterFocused = false;
     bool requestChooseLocalFilesFolder = false;
     bool requestRescanLocalFiles = false;
@@ -716,6 +720,7 @@ struct ShellState {
     bool youtubeUrlFocused = false;
     bool requestAddDownload = false;
     bool requestYouTubeDownload = false;
+    uint64_t retryDownloadId = 0;
     std::string requestQueueVideoId;
     std::wstring requestQueueVideoTitle;
     std::wstring requestQueueVideoArtist;

@@ -641,6 +641,7 @@ bool refreshDownloadRows(ot::ui::ShellState& state, ot::audio::downloads::Downlo
         row.status = queueStatusName(item.status);
         row.progress = static_cast<float>(std::round(std::clamp(item.progress, 0.0, 1.0) * 100.0) / 100.0);
         row.canCancel = item.status == DownloadQueueStatus::Queued || item.status == DownloadQueueStatus::Running;
+        row.canRetry = item.status == DownloadQueueStatus::Failed;
         row.artist = ot::core::toWide(item.artist);
         row.durationMs = item.result.transcode.outputDurationMs > 0 ? item.result.transcode.outputDurationMs
                                                                     : item.durationMs;
@@ -1799,6 +1800,7 @@ std::vector<ot::ui::LocalFileTrackState> loadLocalFileCache(const fs::path& cach
             track.title = ot::core::toWide(item.value("title", std::string{}));
             track.artist = ot::core::toWide(item.value("artist", std::string{}));
             track.album = ot::core::toWide(item.value("album", std::string{}));
+            track.albumArtist = ot::core::toWide(item.value("albumArtist", std::string{}));
             track.coverSource = ot::core::toWide(item.value("cover", std::string{}));
             track.durationMs = item.value("durationMs", int64_t{});
             track.sizeBytes = item.value("sizeBytes", uint64_t{});
@@ -1896,9 +1898,11 @@ ot::ui::LocalFileTrackState readLocalFileMetadata(const fs::path& path, uint64_t
         const std::wstring title = localShellString(store.Get(), PKEY_Title);
         const std::wstring artist = localShellString(store.Get(), PKEY_Music_Artist);
         const std::wstring album = localShellString(store.Get(), PKEY_Music_AlbumTitle);
+        const std::wstring albumArtist = localShellString(store.Get(), PKEY_Music_AlbumArtist);
         if (!title.empty()) track.title = title;
         if (!artist.empty()) track.artist = artist;
         if (!album.empty()) track.album = album;
+        if (!albumArtist.empty()) track.albumArtist = albumArtist;
         track.trackNumber = localShellUnsigned(store.Get(), PKEY_Music_TrackNumber);
         track.year = localShellUnsigned(store.Get(), PKEY_Media_Year);
         PROPVARIANT duration{};
@@ -2016,7 +2020,9 @@ LocalFilesCompletion scanLocalFiles(const std::vector<std::wstring>& roots, cons
     for (const auto& track : completion.tracks) {
         document.push_back({{"id", track.id}, {"path", ot::core::toUtf8(track.path)},
                             {"title", ot::core::toUtf8(track.title)}, {"artist", ot::core::toUtf8(track.artist)},
-                            {"album", ot::core::toUtf8(track.album)}, {"cover", ot::core::toUtf8(track.coverSource)},
+                            {"album", ot::core::toUtf8(track.album)},
+                            {"albumArtist", ot::core::toUtf8(track.albumArtist)},
+                            {"cover", ot::core::toUtf8(track.coverSource)},
                             {"durationMs", track.durationMs}, {"sizeBytes", track.sizeBytes},
                             {"lastWriteTicks", track.lastWriteTicks}, {"trackNumber", track.trackNumber},
                             {"year", track.year}});
@@ -6657,6 +6663,7 @@ int runApp(const LaunchOptions& options) {
                 state.localFileTracks = std::move(completion->tracks);
                 state.localFilesMissingFolders = std::move(completion->missingFolders);
                 state.localFilesStatus = std::move(completion->status);
+                ++state.localFilesRevision;
                 state.localFilesScanReused = completion->reused;
                 state.localFilesScanRead = completion->read;
                 state.localFilesScanFailed = completion->failed;
@@ -9156,6 +9163,11 @@ int runApp(const LaunchOptions& options) {
         if (state.cancelDownloadId != 0) {
             if (downloadQueue) downloadQueue->cancel(state.cancelDownloadId);
             state.cancelDownloadId = 0;
+            handled = true;
+        }
+        if (state.retryDownloadId != 0) {
+            if (downloadQueue) downloadQueue->retry(state.retryDownloadId);
+            state.retryDownloadId = 0;
             handled = true;
         }
         if (downloadQueue) handled = refreshDownloadRows(state, *downloadQueue) || handled;

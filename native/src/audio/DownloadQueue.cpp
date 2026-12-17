@@ -79,6 +79,26 @@ bool DownloadQueue::cancel(uint64_t id) {
     return true;
 }
 
+bool DownloadQueue::retry(uint64_t id) {
+    std::shared_ptr<Entry> entry;
+    {
+        std::lock_guard lock(_mutex);
+        if (_stopping) return false;
+        const auto found = std::find_if(_entries.begin(), _entries.end(), [id](const auto& item) {
+            return item->id == id;
+        });
+        if (found == _entries.end() || (*found)->status != DownloadQueueStatus::Failed) return false;
+        entry = *found;
+        entry->cancel.store(false, std::memory_order_relaxed);
+        entry->progress = 0.0;
+        entry->result = {};
+        entry->status = DownloadQueueStatus::Queued;
+        _pending.push_back(entry);
+    }
+    _wake.notify_one();
+    return true;
+}
+
 std::vector<DownloadQueueItem> DownloadQueue::snapshot() const {
     std::lock_guard lock(_mutex);
     std::vector<DownloadQueueItem> result;

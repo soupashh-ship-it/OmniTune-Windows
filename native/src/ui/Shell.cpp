@@ -9195,7 +9195,8 @@ void paintRouteContent(ot::gfx::Renderer& r, const ShellState& state, const Rect
 
 bool hasRetainedShellPage(Route route) {
     return route == Route::Home || route == Route::Search || route == Route::Artist ||
-           route == Route::TrackInfo || detail::isCollectionPageRoute(route);
+           route == Route::TrackInfo || route == Route::LocalFiles || route == Route::Downloads ||
+           detail::isCollectionPageRoute(route);
 }
 
 } // namespace
@@ -10425,117 +10426,6 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
             out.push_back(makeButtonSlot(listeningStatsListenBrainzClearRect(content), [&state](const ShellInput&, const Rect&) {
                 if (state.listenBrainzImportedCount > 0) state.requestClearListenBrainzHistory = true;
             }));
-            break;
-        }
-        case Route::LocalFiles: {
-            const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)].offset;
-            out.push_back(makeButtonSlot(localFilesAddFolderRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestChooseLocalFilesFolder = true;
-            }));
-            out.push_back(makeButtonSlot(localFilesRescanRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestRescanLocalFiles = true;
-            }));
-            out.push_back(makeFieldSlot(FieldId::LocalFilesFilter, localFilesFilterRect(content)));
-            constexpr std::array<LocalFilesTab, 4> tabs{{LocalFilesTab::Songs, LocalFilesTab::Albums,
-                                                         LocalFilesTab::Artists, LocalFilesTab::Folders}};
-            for (std::size_t tab = 0; tab < tabs.size(); ++tab) {
-                out.push_back(makeButtonSlot(localFilesTabRect(content, tab), [&state, tabVal = tabs[tab]](const ShellInput&, const Rect&) {
-                    if (state.localFilesTab != tabVal) {
-                        state.localFilesTab = tabVal;
-                        state.localFilesSelectedGroup.clear();
-                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
-                        state.requestLocalFilesPreferencesChange = true;
-                    }
-                }));
-            }
-            for (std::size_t i = 0; i < state.localFilesFolders.size() && i < 3; ++i) {
-                const Rect chip = localFilesFolderChipRect(content, i);
-                out.push_back(makeButtonSlot(chip, [&state, i](const ShellInput&, const Rect&) {
-                    if (i >= state.localFilesFolders.size()) return;
-                    state.localFilesTab = LocalFilesTab::Folders;
-                    state.localFilesCurrentFolder = state.localFilesFolders[i];
-                    state.localFilesSelectedGroup.clear();
-                    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
-                    state.requestLocalFilesPreferencesChange = true;
-                }));
-                out.push_back(makeButtonSlot({chip.right - 30.0f, chip.top, chip.right, chip.bottom},
-                    [&state, i](const ShellInput&, const Rect&) {
-                        if (i < state.localFilesFolders.size())
-                            state.requestRemoveLocalFilesFolder = state.localFilesFolders[i];
-                    }, FocusShape::Rect, false));
-            }
-            if (!state.localFilesSelectedGroup.empty()) {
-                out.push_back(makeButtonSlot({content.left, content.top + 218.0f, content.left + 220.0f, content.top + 244.0f},
-                    [&state](const ShellInput&, const Rect&) {
-                        state.localFilesSelectedGroup.clear();
-                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
-                    }));
-            } else if (state.localFilesTab == LocalFilesTab::Folders) {
-                out.push_back(makeButtonSlot({content.left, content.top + 218.0f, content.left + 220.0f, content.top + 244.0f},
-                    [&state](const ShellInput&, const Rect&) {
-                        state.localFilesCurrentFolder.clear();
-                        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
-                        state.requestLocalFilesPreferencesChange = true;
-                    }));
-            }
-            const bool groupPage = (state.localFilesTab == LocalFilesTab::Albums ||
-                                    state.localFilesTab == LocalFilesTab::Artists) &&
-                                   state.localFilesSelectedGroup.empty();
-            if (groupPage) {
-                const auto groups = buildLocalFileGroups(state, state.localFilesTab == LocalFilesTab::Albums);
-                for (std::size_t i = 0; i < groups.size(); ++i) {
-                    const std::wstring groupName = groups[i].name;
-                    ControlSlotDesc d = makeButtonSlot(localFilesCardRect(content, static_cast<int>(i), offset),
-                        [&state, groupName](const ShellInput&, const Rect&) {
-                            state.localFilesSelectedGroup = groupName;
-                            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
-                        }, FocusShape::Rect, true, true);
-                    d.groupTag = "local-group";
-                    d.groupIndex = i;
-                    out.push_back(std::move(d));
-                }
-            }
-            int rowOffset = 0;
-            std::size_t seqIdx = 0;
-            if (state.localFilesTab == LocalFilesTab::Folders) {
-                const auto folders = localFileChildFolders(state);
-                for (std::size_t i = 0; i < folders.size(); ++i) {
-                    const std::wstring folder = folders[i];
-                    ControlSlotDesc d = makeButtonSlot(localFilesRowRect(content, static_cast<int>(i), offset),
-                        [&state, folder](const ShellInput&, const Rect&) {
-                            state.localFilesCurrentFolder = folder;
-                            state.localFilesSelectedGroup.clear();
-                            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::LocalFiles)] = {};
-                            state.requestLocalFilesPreferencesChange = true;
-                        }, FocusShape::Rect, true, true);
-                    d.groupTag = "local-track";
-                    d.groupIndex = seqIdx++;
-                    out.push_back(std::move(d));
-                }
-                rowOffset = static_cast<int>(folders.size());
-            }
-            const auto tracks = visibleLocalFileTrackIndices(state);
-            for (std::size_t i = 0; i < tracks.size(); ++i) {
-                const std::size_t trackIdx = tracks[i];
-                const Rect r = groupPage ? localFilesCardRect(content, static_cast<int>(i), offset)
-                                         : localFilesRowRect(content, rowOffset + static_cast<int>(i), offset);
-                ControlSlotDesc d = makeButtonSlot(r, [&state, trackIdx](const ShellInput&, const Rect&) {
-                    if (trackIdx >= state.localFileTracks.size()) return;
-                    const auto& track = state.localFileTracks[trackIdx];
-                    state.requestPlaybackPath = track.path;
-                    state.requestPlaybackTitle = track.title;
-                    state.requestPlaybackArtist = track.artist;
-                    state.requestPlaybackDurationMs = track.durationMs;
-                }, FocusShape::Rect, true, true);
-                if (groupPage) {
-                    d.groupTag = "local-group";
-                    d.groupIndex = i;
-                } else {
-                    d.groupTag = "local-track";
-                    d.groupIndex = seqIdx++;
-                }
-                out.push_back(std::move(d));
-            }
             break;
         }
         case Route::Radio: {
@@ -11923,38 +11813,6 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                 out.push_back(makeButtonSlot(autoEqClearButtonRect(content), [&state](const ShellInput&, const Rect&) {
                     state.requestClearAutoEqProfile = true;
                 }));
-            }
-            break;
-        }
-        case Route::Downloads: {
-            out.push_back(makeFieldSlot(FieldId::DownloadsUrl, youtubeUrlRect(content)));
-            out.push_back(makeButtonSlot(queueVideoButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestYouTubeDownload = true;
-            }));
-            out.push_back(makeButtonSlot(addDownloadButtonRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestAddDownload = true;
-            }));
-            const float scrollOffset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Downloads)].offset;
-            for (std::size_t i = 0; i < state.downloads.size(); ++i) {
-                const auto& item = state.downloads[i];
-                if (!item.canCancel && !item.canPlay) continue;
-                ControlSlotDesc d = makeButtonSlot(
-                    downloadActionRect(downloadRowRect(content, static_cast<int>(i), scrollOffset)),
-                    [&state, i](const ShellInput&, const Rect&) {
-                        if (i >= state.downloads.size()) return;
-                        const auto& row = state.downloads[i];
-                        if (row.canCancel) {
-                            state.cancelDownloadId = row.id;
-                        } else if (row.canPlay && !row.filePath.empty()) {
-                            state.requestPlaybackPath = row.filePath;
-                            state.requestPlaybackTitle = row.title;
-                            state.requestPlaybackArtist = row.artist;
-                            state.requestPlaybackDurationMs = row.durationMs;
-                        }
-                    }, FocusShape::Rect, true, true);
-                d.groupTag = "download-action";
-                d.groupIndex = i;
-                out.push_back(std::move(d));
             }
             break;
         }

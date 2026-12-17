@@ -2,6 +2,7 @@ add_library(ot_ui STATIC
     ArtistTrackInfoPage.cpp
     CollectionPage.cpp
     HomeSearchPage.cpp
+    LocalDownloadsPage.cpp
     Shell.cpp
     ShellOverlays.cpp
     ShellRetained.cpp

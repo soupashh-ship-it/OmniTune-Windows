@@ -410,6 +410,74 @@ void testDownloadQueueCallsJobsInBackground() {
     EXPECT(!ec);
 }
 
+void testDownloadQueueRetriesFailedRemoteJob() {
+    const auto root = fs::temp_directory_path() /
+                      ("OmniTune-download-retry-" + std::to_string(::GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    ec.clear();
+    fs::create_directories(root, ec);
+    EXPECT(!ec);
+    const auto source = root / "retry-source.wav";
+    EXPECT(writeWave(source, 2));
+
+    std::atomic<int> attempts{0};
+    ot::audio::downloads::DownloadQueue::RemoteSourceResolver resolver =
+        [&](std::string_view videoId, bool, const std::atomic<bool>*,
+            const std::function<void(double)>& onProgress, std::string& error)
+            -> std::optional<ot::audio::downloads::ResolvedDownloadSource> {
+            if (videoId != "dQw4w9WgXcQ") {
+                error = "unexpected video id";
+                return std::nullopt;
+            }
+            if (attempts.fetch_add(1, std::memory_order_relaxed) == 0) {
+                error = "temporary resolver failure";
+                return std::nullopt;
+            }
+            onProgress(0.5);
+            return ot::audio::downloads::ResolvedDownloadSource{source, 140, "Retry title", "Retry artist", 2'000};
+        };
+
+    ot::core::Settings settings;
+    settings.set("downloadMp3Kbps", 0);
+    settings.set("sponsorBlockEnabled", false);
+    settings.set("downloadsDir", ot::core::toUtf8((root / "downloads").wstring()));
+    ot::audio::downloads::DownloadJobRequest request;
+    request.videoId = "dQw4w9WgXcQ";
+    request.title = request.videoId;
+    request.metadata.title = request.videoId;
+
+    {
+        ot::audio::downloads::DownloadQueue queue(nullptr, std::move(resolver));
+        const uint64_t id = queue.enqueue(std::move(request), settings);
+        EXPECT(id != 0);
+        EXPECT(queue.waitUntilIdle(std::chrono::seconds(10)));
+        auto items = queue.snapshot();
+        EXPECT_EQ(items.size(), static_cast<size_t>(1));
+        if (!items.empty()) {
+            EXPECT(items[0].status == ot::audio::downloads::DownloadQueueStatus::Failed);
+            EXPECT_EQ(items[0].result.error, std::string("temporary resolver failure"));
+        }
+        EXPECT(queue.retry(id));
+        EXPECT(!queue.retry(id));
+        EXPECT(queue.waitUntilIdle(std::chrono::seconds(10)));
+        items = queue.snapshot();
+        EXPECT_EQ(items.size(), static_cast<size_t>(1));
+        if (!items.empty()) {
+            EXPECT_EQ(items[0].id, id);
+            EXPECT(items[0].status == ot::audio::downloads::DownloadQueueStatus::Completed);
+            EXPECT(items[0].result.ok);
+            EXPECT_EQ(items[0].title, std::string("Retry title"));
+            EXPECT_EQ(items[0].result.outputPath,
+                      root / "downloads" / "Retry artist" / "Singles" / "Retry title.wav");
+        }
+    }
+    EXPECT_EQ(attempts.load(std::memory_order_relaxed), 2);
+    EXPECT(fs::exists(root / "downloads" / "Retry artist" / "Singles" / "Retry title.wav"));
+    fs::remove_all(root, ec);
+    EXPECT(!ec);
+}
+
 void testDownloadQueueResolvesRemoteSourceInBackground() {
     const auto root = fs::temp_directory_path() /
                       ("OmniTune-download-remote-queue-" + std::to_string(::GetCurrentProcessId()));
@@ -528,6 +596,7 @@ int main() {
     testMp3TranscodeTagsAndCacheReuse();
     testDownloadJobSettingsAndVerifiedCache();
     testDownloadQueueCallsJobsInBackground();
+    testDownloadQueueRetriesFailedRemoteJob();
     testDownloadQueueResolvesRemoteSourceInBackground();
     return ottest::report("transcoder_test");
 }

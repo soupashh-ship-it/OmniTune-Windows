@@ -16,6 +16,7 @@
 #include "ui/ShellInternal.h"
 #include "ui/Window.h"
 #include "ui/Controls.h"
+#include "ui/Layout.h"
 #include "ui/CollapsingHeader.h"
 #include "ui/ShelfTrack.h"
 #include "ui/TrackTable.h"
@@ -729,6 +730,236 @@ void testDownloadsKeyboardInputField() {
     EXPECT(state.youtubeUrlFocused);
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, L'x', ot::ui::ShellKey::Other}));
     EXPECT(state.youtubeUrl == L"x");
+}
+
+void testLocalFilesRetainedBrowsingFilteringPlaybackAndFocus() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::LocalFiles;
+    state.localFilesLoaded = true;
+    state.localFilesFolders = {L"C:\\Music"};
+    for (int i = 0; i < 24; ++i) {
+        ot::ui::LocalFileTrackState track;
+        track.id = "local-" + std::to_string(i);
+        track.path = i < 12
+            ? L"C:\\Music\\Sub\\Track " + std::to_wstring(i) + L".mp3"
+            : L"C:\\Music\\Track " + std::to_wstring(i) + L".mp3";
+        track.title = L"Track " + std::to_wstring(i);
+        track.artist = i % 2 == 0 ? L"Artist A" : L"Artist B";
+        track.album = i < 12 ? L"Album A" : L"Album B";
+        track.durationMs = 180'000;
+        state.localFileTracks.push_back(std::move(track));
+    }
+
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (!window) return;
+    window->runLayout();
+    EXPECT(focusFirstRetainedTextBox(state));
+    EXPECT(state.localFilesFilterFocused);
+    for (wchar_t ch : std::wstring_view(L"Track"))
+        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
+    EXPECT_EQ(state.localFilesFilter, std::wstring(L"Track"));
+    EXPECT(retainedTextInputFocused(state));
+
+    EXPECT(clickPageButton(state, L"Albums"));
+    EXPECT(state.localFilesTab == ot::ui::LocalFilesTab::Albums);
+    auto* groups = findPageControl<ot::ui::Grid>(state, [](const auto&) { return true; });
+    EXPECT(groups != nullptr);
+    EXPECT(groups && groups->children().size() >= 2);
+    if (groups && !groups->children().empty()) {
+        auto* first = groups->children().front().get();
+        EXPECT(first->rect().width() > 0.0f && first->rect().height() > 0.0f);
+        EXPECT(clickRetainedRect(state, first, {0, 0, first->rect().width(), first->rect().height()}));
+        EXPECT(!state.localFilesSelectedGroup.empty());
+        EXPECT(clickTrackTableRow(state, 0));
+        EXPECT(!state.requestPlaybackPath.empty());
+    }
+
+    EXPECT(clickPageButton(state, L"Folders"));
+    EXPECT(state.localFilesTab == ot::ui::LocalFilesTab::Folders);
+    EXPECT(clickPageButton(state, L"Music"));
+    EXPECT_EQ(state.localFilesCurrentFolder, std::wstring(L"C:\\Music"));
+    EXPECT(clickPageButton(state, L"sub"));
+    EXPECT_EQ(state.localFilesCurrentFolder, std::wstring(L"C:\\Music\\sub"));
+    EXPECT(clickTrackTableRow(state, 0));
+    EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Music\\Sub\\Track 0.mp3"));
+
+    EXPECT(clickPageButton(state, L"Songs"));
+    auto* table = findPageControl<ot::ui::TrackTable>(state, [](const auto&) { return true; });
+    EXPECT(table != nullptr);
+    EXPECT(table && table->model().size() == 24);
+    if (table) window->focusByKeyboard(table);
+    for (int i = 0; i < 14; ++i)
+        EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
+    EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::LocalFiles)].targetOffset > 0.0f);
+    for (int i = 0; i < 60; ++i) ot::ui::advanceScrollAnimations(state, 1.0f / 60.0f);
+    EXPECT(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::LocalFiles)].offset > 0.0f);
+}
+
+void testLocalFilesUnknownAlbumAndArtistGroupsRemainPlayable() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::LocalFiles;
+    ot::ui::LocalFileTrackState track;
+    track.id = "local-unknown-metadata";
+    track.path = L"C:\\Music\\Unknown.mp3";
+    track.title = L"Unknown metadata track";
+    state.localFileTracks.push_back(std::move(track));
+
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (!window) return;
+    window->runLayout();
+
+    EXPECT(clickPageButton(state, L"Albums"));
+    EXPECT(clickPageButton(state, L"Unknown Album"));
+    auto* albumTable = findPageControl<ot::ui::TrackTable>(state, [](const auto&) { return true; });
+    EXPECT(albumTable != nullptr);
+    EXPECT(albumTable && albumTable->model().size() == 1);
+
+    EXPECT(clickPageButton(state, L"Artists"));
+    EXPECT(clickPageButton(state, L"Unknown Artist"));
+    auto* artistTable = findPageControl<ot::ui::TrackTable>(state, [](const auto&) { return true; });
+    EXPECT(artistTable != nullptr);
+    EXPECT(artistTable && artistTable->model().size() == 1);
+}
+
+void testLocalFilesGroupGridCapsAndFiltersLargeLibraries() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::LocalFiles;
+    state.localFilesTab = ot::ui::LocalFilesTab::Albums;
+    for (int i = 0; i < 305; ++i) {
+        ot::ui::LocalFileTrackState track;
+        track.id = "local-album-" + std::to_string(i);
+        track.path = L"C:\\Music\\Album " + std::to_wstring(i) + L".mp3";
+        track.title = L"Track " + std::to_wstring(i);
+        track.artist = L"Artist " + std::to_wstring(i);
+        track.album = L"Album " + std::to_wstring(i);
+        state.localFileTracks.push_back(std::move(track));
+    }
+
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (!window) return;
+    window->runLayout();
+    auto* groups = findPageControl<ot::ui::Grid>(state, [](const auto&) { return true; });
+    EXPECT(groups != nullptr);
+    EXPECT(groups && groups->children().size() == 300);
+    EXPECT(findPageControl<ot::ui::Label>(state, [](const auto& label) {
+        return label.text() == L"First 300 groups shown. Narrow the filter to find more.";
+    }) != nullptr);
+
+    state.localFilesFilter = L"Album 304";
+    ot::ui::syncShellWindow(*window, state);
+    groups = findPageControl<ot::ui::Grid>(state, [](const auto&) { return true; });
+    EXPECT(groups != nullptr);
+    EXPECT(groups && groups->children().size() == 1);
+    EXPECT(clickPageButton(state, L"Album 304"));
+    auto* table = findPageControl<ot::ui::TrackTable>(state, [](const auto&) { return true; });
+    EXPECT(table != nullptr);
+    EXPECT(table && table->model().size() == 1);
+}
+
+void testLocalFilesAlbumGroupsUseAlbumArtistIdentity() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::LocalFiles;
+    state.localFilesTab = ot::ui::LocalFilesTab::Albums;
+    for (int i = 0; i < 2; ++i) {
+        ot::ui::LocalFileTrackState track;
+        track.id = i == 0 ? "local-compilation-a" : "local-compilation-b";
+        track.path = i == 0 ? L"C:\\Music\\A.mp3" : L"C:\\Music\\B.mp3";
+        track.title = i == 0 ? L"Song A" : L"Song B";
+        track.artist = i == 0 ? L"Performer A" : L"Performer B";
+        track.album = L"Shared Album Title";
+        track.albumArtist = i == 0 ? L"Album Artist A" : L"Album Artist B";
+        state.localFileTracks.push_back(std::move(track));
+    }
+
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (!window) return;
+    window->runLayout();
+    auto* groups = findPageControl<ot::ui::Grid>(state, [](const auto&) { return true; });
+    EXPECT(groups && groups->children().size() == 2);
+    if (!groups || groups->children().size() != 2) return;
+
+    auto* second = groups->children()[1].get();
+    EXPECT(clickRetainedRect(state, second, second->rect()));
+    EXPECT_EQ(state.localFilesSelectedGroupArtist, std::wstring(L"Album Artist B"));
+    auto* table = findPageControl<ot::ui::TrackTable>(state, [](const auto&) { return true; });
+    EXPECT(table && table->model().size() == 1);
+    EXPECT(table && table->model().row(0) && table->model().row(0)->id == "local-compilation-b");
+}
+
+void testCompactLocalFilesAndDownloadsHeaderGeometry() {
+    ot::ui::ShellState local;
+    local.windowWidth = 540;
+    local.windowHeight = 720;
+    local.route = ot::ui::Route::LocalFiles;
+    local.localFilesLoaded = true;
+    local.localFilesFolders = {L"C:\\Music"};
+    auto* localWindow = ot::ui::shellUiWindow(local);
+    EXPECT(localWindow != nullptr);
+    if (localWindow) localWindow->runLayout();
+    auto* addFolder = findPageControl<ot::ui::Button>(local, [](const auto& b) { return b.label() == L"+  Add Music Folder"; });
+    auto* rescan = findPageControl<ot::ui::Button>(local, [](const auto& b) { return b.label() == L"Rescan"; });
+    auto* filter = findPageControl<ot::ui::TextBox>(local, [](const auto&) { return true; });
+    EXPECT(addFolder && rescan && filter);
+    if (addFolder && rescan && filter) {
+        EXPECT(addFolder->rect().width() > 0.0f && addFolder->rect().height() > 0.0f);
+        EXPECT(rescan->rect().width() > 0.0f && rescan->rect().height() > 0.0f);
+        EXPECT(addFolder->rect().right <= rescan->rect().left);
+        EXPECT(filter->rect().width() > 0.0f && filter->rect().height() > 0.0f);
+    }
+
+    ot::ui::ShellState downloads;
+    downloads.windowWidth = 540;
+    downloads.windowHeight = 720;
+    downloads.route = ot::ui::Route::Downloads;
+    auto* downloadsWindow = ot::ui::shellUiWindow(downloads);
+    EXPECT(downloadsWindow != nullptr);
+    if (downloadsWindow) downloadsWindow->runLayout();
+    auto* queue = findPageControl<ot::ui::Button>(downloads, [](const auto& b) { return b.label() == L"Queue link"; });
+    auto* addFile = findPageControl<ot::ui::Button>(downloads, [](const auto& b) { return b.label() == L"Add local file"; });
+    auto* url = findPageControl<ot::ui::TextBox>(downloads, [](const auto&) { return true; });
+    EXPECT(queue && addFile && url);
+    if (queue && addFile && url) {
+        EXPECT(queue->rect().width() > 0.0f && addFile->rect().width() > 0.0f);
+        EXPECT(queue->rect().right <= addFile->rect().left);
+        EXPECT(url->rect().width() > 0.0f && url->rect().height() > 0.0f);
+        EXPECT(url->rect().bottom <= queue->rect().top);
+    }
+}
+
+void testDownloadsRetryAndCompletedPlaybackActions() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Downloads;
+    ot::ui::DownloadRowState failed;
+    failed.id = 81;
+    failed.title = L"Retry me";
+    failed.status = L"Failed";
+    failed.detail = L"Temporary source error";
+    failed.canRetry = true;
+    state.downloads.push_back(failed);
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (window) window->runLayout();
+    auto* retry = findPageControl<ot::ui::Button>(state, [](const auto& b) { return b.label() == L"Retry"; });
+    EXPECT(retry && retry->focusable && retry->rect().height() > 0.0f);
+    EXPECT(clickPageButton(state, L"Retry"));
+    EXPECT_EQ(state.retryDownloadId, static_cast<uint64_t>(81));
+
+    state.retryDownloadId = 0;
+    state.downloads[0].canRetry = false;
+    state.downloads[0].status = L"Completed";
+    state.downloads[0].canPlay = true;
+    state.downloads[0].filePath = L"C:\\Downloads\\Retry me.mp3";
+    state.downloads[0].artist = L"Test artist";
+    state.downloads[0].durationMs = 180'000;
+    ot::ui::syncShellWindow(*window, state);
+    EXPECT(clickPageButton(state, L"Play"));
+    EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Downloads\\Retry me.mp3"));
+    EXPECT_EQ(state.requestPlaybackTitle, std::wstring(L"Retry me"));
+    EXPECT_EQ(state.requestPlaybackArtist, std::wstring(L"Test artist"));
 }
 
 void testRetainedTextBoxImeCommitAndCaret() {
@@ -3731,6 +3962,12 @@ int main() {
     testShellRetainedHostLifetime();
     testDragCaptureCancellationKeepsLastValue();
     testEqualizerKeyboardFocusGridAndGain();
+    testLocalFilesRetainedBrowsingFilteringPlaybackAndFocus();
+    testLocalFilesUnknownAlbumAndArtistGroupsRemainPlayable();
+    testLocalFilesGroupGridCapsAndFiltersLargeLibraries();
+    testLocalFilesAlbumGroupsUseAlbumArtistIdentity();
+    testCompactLocalFilesAndDownloadsHeaderGeometry();
+    testDownloadsRetryAndCompletedPlaybackActions();
     testDownloadKeyboardFocusRows();
     testKeyboardFocusScrollsSearchLibraryAndDownloads();
     testDownloadsKeyboardInputField();

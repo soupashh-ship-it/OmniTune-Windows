@@ -6,6 +6,7 @@
 #include "ui/ArtistTrackInfoPage.h"
 #include "ui/CollapsingHeader.h"
 #include "ui/HomeSearchPage.h"
+#include "ui/LocalDownloadsPage.h"
 #include "ui/CollectionPage.h"
 #include "ui/PageHost.h"
 #include "ui/ShelfTrack.h"
@@ -385,10 +386,23 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.smartRuleLists.size());
     h = hashMix(h, static_cast<uint64_t>(s.localFilesTab));
     h = hashMix(h, s.localFilesSelectedGroup.size());
+    h = hashMix(h, std::hash<std::wstring>{}(s.localFilesSelectedGroup));
+    h = hashMix(h, std::hash<std::wstring>{}(s.localFilesSelectedGroupArtist));
     h = hashMix(h, s.localFilesCurrentFolder.size());
     h = hashMix(h, std::hash<std::wstring>{}(s.localFilesFilter));
     h = hashMix(h, s.localFilesFolders.size());
     h = hashMix(h, s.localFileTracks.size());
+    if (s.route == Route::LocalFiles) {
+        h = hashMix(h, s.localFilesRevision);
+        h = hashMix(h, s.localFilesLoading ? 1ULL : 0ULL);
+        h = hashMix(h, s.localFilesLoaded ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::wstring>{}(s.localFilesStatus));
+        h = hashMix(h, static_cast<uint64_t>(s.localFilesScanRead));
+        h = hashMix(h, static_cast<uint64_t>(s.localFilesScanReused));
+        h = hashMix(h, static_cast<uint64_t>(s.localFilesScanFailed));
+        for (const auto& folder : s.localFilesFolders) h = hashMix(h, std::hash<std::wstring>{}(folder));
+        for (const auto& folder : s.localFilesMissingFolders) h = hashMix(h, std::hash<std::wstring>{}(folder));
+    }
     h = hashMix(h, s.albumTracks.size());
     h = hashMix(h, s.albumIsPlaylist ? 1ULL : 0ULL);
     h = hashMix(h, s.newReleases.size());
@@ -532,8 +546,10 @@ uint64_t computeTopologySignature(const ShellState& s) {
     if (s.route == Route::Downloads) {
         for (const auto& d : s.downloads) {
             h = hashMix(h, d.id);
-            h = hashMix(h, (d.canCancel ? 1ULL : 0ULL) | (d.canPlay ? 2ULL : 0ULL));
+            h = hashMix(h, (d.canCancel ? 1ULL : 0ULL) | (d.canPlay ? 2ULL : 0ULL) |
+                             (d.canRetry ? 4ULL : 0ULL));
         }
+        h = hashMix(h, std::hash<std::wstring>{}(s.downloadInputError));
     }
     if (s.route == Route::Artist) {
         h = hashMix(h, std::hash<std::string>{}(s.artistId));
@@ -1191,7 +1207,8 @@ private:
         std::vector<ShelfPosition> shelfPositions;
         const bool sameRetainedPage = configuredRoute_ && *configuredRoute_ == state_->route &&
             (state_->route == Route::Home || state_->route == Route::Search || state_->route == Route::Artist ||
-             state_->route == Route::TrackInfo || isCollectionPageRoute(state_->route));
+             state_->route == Route::TrackInfo || state_->route == Route::LocalFiles ||
+             state_->route == Route::Downloads || isCollectionPageRoute(state_->route));
         if (sameRetainedPage) {
             Widget* child = prevFocus;
             while (child && child != routeContainer_) {
@@ -1274,14 +1291,19 @@ private:
 
         const bool retainedPage = state_->route == Route::Home || state_->route == Route::Search ||
                                   state_->route == Route::Artist || state_->route == Route::TrackInfo ||
+                                  state_->route == Route::LocalFiles || state_->route == Route::Downloads ||
                                   isCollectionPageRoute(state_->route);
-        const bool retainedFlowPage = retainedPage && state_->route != Route::Artist;
+        const bool retainedHeaderPage = state_->route == Route::LocalFiles || state_->route == Route::Downloads;
+        const bool retainedFlowPage = retainedPage && state_->route != Route::Artist && !retainedHeaderPage;
         const Rect host = shellPageHostRect(*state_);
+        const Rect content = shellContentRect(*state_);
         const auto margins = PageMargins::forWidth(static_cast<float>(state_->windowWidth));
         const float bodyWidth = (std::max)(0.f, host.width() - 2 * margins.x);
         HomeSearchModel pageModel;
         float pageHeight = 0;
         Column* pageBody = nullptr;
+        LocalFilesHeaderLayout localFilesHeader;
+        DownloadsHeaderLayout downloadsHeader;
         if (retainedFlowPage) {
             pageBody = routeScroll_->contentBox()->add<Column>(16.f, margins.x,
                 state_->route == Route::Home ? margins.top : state_->route == Route::Search ? 12.f : margins.top,
@@ -1310,6 +1332,21 @@ private:
                 for (const auto& ch : w->children()) connectTables(ch.get());
             };
             connectTables(pageBody);
+        } else if (retainedHeaderPage) {
+            const float listWidth = content.width();
+            pageBody = routeScroll_->contentBox()->add<Column>(state_->route == Route::Downloads ? 10.f : 8.f,
+                                                               0.0f, 0.0f, 8.0f);
+            if (state_->route == Route::LocalFiles) {
+                localFilesHeader = populateLocalFilesHeader(*routeContainer_, *state_, content);
+                attachFieldTo(routeContainer_, FieldId::LocalFilesFilter, localFilesHeader.filter);
+                populateLocalFilesBody(*pageBody, *state_);
+            } else {
+                downloadsHeader = populateDownloadsHeader(*routeContainer_, *state_, content);
+                attachFieldTo(routeContainer_, FieldId::DownloadsUrl, downloadsHeader.url);
+                populateDownloadsBody(*pageBody, *state_);
+            }
+            pageHeight = pageBody->preferredHeight(listWidth);
+            pageBody->setRect(gfx::makeRect(0, 0, listWidth, pageHeight));
         }
 
         if (state_->route == Route::Artist) {
@@ -1358,6 +1395,11 @@ private:
                 rInfo.contentHeight = pageHeight;
                 rInfo.maxOffset = (std::max)(0.f, pageHeight - rInfo.viewport.height());
                 rInfo.wheelStep = 192;
+            } else if (retainedHeaderPage) {
+                rInfo.viewport.top = state_->route == Route::LocalFiles
+                    ? localFilesHeader.viewportTop : downloadsHeader.viewportTop;
+                rInfo.contentHeight = pageHeight;
+                rInfo.maxOffset = (std::max)(0.f, pageHeight - rInfo.viewport.height());
             }
             const float gutterPad = retainedFlowPage || rSurface == ScrollSurface::Social ? 0.0f : 22.0f;
             routeScroll_->gutterRightPad = gutterPad;
