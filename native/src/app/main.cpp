@@ -2315,14 +2315,31 @@ int runApp(const LaunchOptions& options) {
     ot::core::HistoryStore history;
     history.load(appPaths.history);
     const auto refreshListeningStats = [&] {
-        std::array<ot::ui::ListeningStatsRangeState, 3> ranges{};
+        std::array<ot::ui::ListeningStatsRangeState, 4> ranges{};
         struct Aggregate {
             std::wstring title;
             std::wstring detail;
             int streams = 0;
             int64_t listenedMs = 0;
+            std::string id;
+            std::wstring artist;
+            std::wstring album;
+            std::wstring coverSource;
         };
         const int64_t nowSeconds = static_cast<int64_t>(std::time(nullptr));
+        std::time_t nowStamp = static_cast<std::time_t>(nowSeconds);
+        std::tm yearStart{};
+        int64_t yearStartUnix = 0;
+        if (::localtime_s(&yearStart, &nowStamp) == 0) {
+            yearStart.tm_mon = 0;
+            yearStart.tm_mday = 1;
+            yearStart.tm_hour = 0;
+            yearStart.tm_min = 0;
+            yearStart.tm_sec = 0;
+            const std::time_t localYearStart = std::mktime(&yearStart);
+            if (localYearStart != static_cast<std::time_t>(-1))
+                yearStartUnix = static_cast<int64_t>(localYearStart);
+        }
         const auto normalizedKey = [](std::string_view value) {
             const std::string key = ot::core::foldForSearch(value);
             return key.empty() ? std::string("unknown") : key;
@@ -2340,14 +2357,15 @@ int runApp(const LaunchOptions& options) {
         for (std::size_t period = 0; period < ranges.size(); ++period) {
             auto& output = ranges[period];
             const int64_t cutoff = period == 0 ? nowSeconds - 7 * 86'400
-                                : period == 1 ? nowSeconds - 30 * 86'400 : 0;
+                                : period == 1 ? nowSeconds - 30 * 86'400
+                                : period == 3 ? yearStartUnix : 0;
             std::unordered_set<std::string> distinctTracks;
             std::unordered_set<std::string> distinctArtists;
             std::unordered_map<std::string, Aggregate> tracks;
             std::unordered_map<std::string, Aggregate> artists;
             std::unordered_map<std::string, Aggregate> albums;
             for (const auto& entry : history.entries()) {
-                if (period < 2 && (entry.startedAtUnix <= 0 || entry.startedAtUnix < cutoff)) continue;
+                if (period != 2 && (entry.startedAtUnix <= 0 || entry.startedAtUnix < cutoff)) continue;
                 const std::string trackTitle = entry.trackName.empty() ? "Unknown track" : entry.trackName;
                 const std::string artistName = entry.artistName.empty() ? "Unknown artist" : entry.artistName;
                 const std::string trackKey = !entry.trackId.empty()
@@ -2364,11 +2382,19 @@ int runApp(const LaunchOptions& options) {
                     track.title = ot::core::toWide(trackTitle);
                     track.detail = ot::core::toWide(artistName);
                 }
+                if (track.id.empty()) track.id = entry.trackId;
+                if (track.artist.empty()) track.artist = ot::core::toWide(artistName);
+                if (track.album.empty()) track.album = ot::core::toWide(entry.albumName);
+                if (track.coverSource.empty()) track.coverSource = ot::core::toWide(entry.coverUrl);
                 ++track.streams;
                 track.listenedMs += listenedMs;
 
                 auto& artist = artists[artistKey];
-                if (artist.title.empty()) artist.title = ot::core::toWide(artistName);
+                if (artist.title.empty()) {
+                    artist.title = ot::core::toWide(artistName);
+                }
+                if (artist.id.empty()) artist.id = entry.artistId;
+                if (artist.artist.empty()) artist.artist = ot::core::toWide(artistName);
                 ++artist.streams;
                 artist.listenedMs += listenedMs;
 
@@ -2379,6 +2405,10 @@ int runApp(const LaunchOptions& options) {
                         album.title = ot::core::toWide(entry.albumName);
                         album.detail = ot::core::toWide(artistName);
                     }
+                    if (album.id.empty()) album.id = entry.albumId;
+                    if (album.artist.empty()) album.artist = ot::core::toWide(artistName);
+                    if (album.album.empty()) album.album = ot::core::toWide(entry.albumName);
+                    if (album.coverSource.empty()) album.coverSource = ot::core::toWide(entry.coverUrl);
                     ++album.streams;
                     album.listenedMs += listenedMs;
                 }
@@ -2401,7 +2431,8 @@ int runApp(const LaunchOptions& options) {
                     std::wstring detail = aggregate.detail;
                     if (!detail.empty()) detail += L" · ";
                     detail += std::to_wstring(aggregate.streams) + L" plays";
-                    rows.push_back({aggregate.title, std::move(detail), aggregate.streams, aggregate.listenedMs});
+                    rows.push_back({aggregate.title, std::move(detail), aggregate.streams, aggregate.listenedMs,
+                                    aggregate.id, aggregate.artist, aggregate.album, aggregate.coverSource});
                 }
             };
             collectRows(tracks, output.topTracks);

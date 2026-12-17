@@ -299,6 +299,10 @@ struct ListeningStatsRowState {
     std::wstring detail;
     int streams = 0;
     int64_t listenedMs = 0;
+    std::string id;
+    std::wstring artist;
+    std::wstring album;
+    std::wstring coverSource;
 };
 
 struct ListeningStatsRangeState {
@@ -567,8 +571,9 @@ struct ShellState {
     int localFilesScanCarried = 0;
     std::vector<YearReviewSlideState> yearReviewSlides;
     std::vector<PlaylistTrackRowState> yearReviewTracks;
-    std::array<ListeningStatsRangeState, 3> listeningStats;
+    std::array<ListeningStatsRangeState, 4> listeningStats;
     int listeningStatsRange = 1;
+    int listeningStatsHeatmapCursor = 0;
     std::vector<ArtistTrackUiState> artistTopTracks;
     std::vector<ArtistReleaseUiState> artistAlbums;
     std::vector<ArtistReleaseUiState> artistSingles;

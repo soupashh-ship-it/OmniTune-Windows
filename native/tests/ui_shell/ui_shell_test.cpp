@@ -1157,6 +1157,7 @@ void testLibraryAnalyticsImportControls() {
 }
 
 void testYearReviewSlideNavigationAndExports() {
+    ot::ui::frame::begin(15000);
     ot::ui::ShellState state;
     state.route = ot::ui::Route::YearReview;
     state.yearReviewYear = 2026;
@@ -1164,20 +1165,219 @@ void testYearReviewSlideNavigationAndExports() {
         state.yearReviewSlides.push_back({L"SLIDE", L"Headline", L"Details"});
     state.yearReviewTracks.push_back({"spotify:track:0123456789012345678901", L"", L"Track", L"Artist", L"Album", 180'000});
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 993.0f, 664.0f, 0, ot::ui::ShellKey::Other}));
+    auto* window = ot::ui::shellUiWindow(state);
+    if (window) window->runLayout();
+    auto* next = findPageControl<ot::ui::Button>(state, [](const auto& button) {
+        return button.label() == L"Next";
+    });
+    EXPECT(next && next->focusable && next->rect().height() == 40.0f);
+    EXPECT(activatePageButtonByKeyboard(state, L"Next"));
     EXPECT_EQ(state.yearReviewSlide, 1);
+    EXPECT(retainedKeyboardFocus(state));
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Left}));
     EXPECT_EQ(state.yearReviewSlide, 0);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1097.0f, 664.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::End}));
+    EXPECT_EQ(state.yearReviewSlide, 9);
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::PageUp}));
+    EXPECT_EQ(state.yearReviewSlide, 8);
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Home}));
+    EXPECT_EQ(state.yearReviewSlide, 0);
+    EXPECT(clickPageButton(state, L"Save local list"));
     EXPECT(state.requestYearReviewLocalExport);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1202.0f, 664.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Spotify"));
     EXPECT(state.requestYearReviewSpotifyExport);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 341.0f, 664.0f, 0, ot::ui::ShellKey::Other}));
+    state.requestYearReviewSpotifyExport = false;
+    state.yearReviewExportBusy = true;
+    if (window) ot::ui::syncShellWindow(*window, state);
+    auto* spotify = findPageControl<ot::ui::Button>(state, [](const auto& button) {
+        return button.label() == L"Saving…";
+    });
+    EXPECT(spotify && !spotify->enabled());
+    EXPECT(!clickPageButton(state, L"Saving…"));
+    EXPECT(!state.requestYearReviewSpotifyExport);
+    EXPECT(handleShellTestInput(state,
+        {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Escape}));
     EXPECT(state.route == ot::ui::Route::Library);
+}
+
+void testStatsAndNewReleasesRetainedPages() {
+    ot::ui::frame::begin(16000);
+    ot::ui::ShellState stats;
+    stats.windowWidth = 1440;
+    stats.windowHeight = 1000;
+    stats.route = ot::ui::Route::Stats;
+    stats.listeningStatsRange = 2;
+    stats.lastfmImportedCount = 2;
+    stats.listenBrainzImportedCount = 3;
+    stats.listeningStats[3].streams = 12;
+    stats.listeningStats[3].topTracks.push_back(
+        {L"Track A", L"Artist A", 8, 420'000, "track-a", L"Artist A", L"Album A", L"cover-a"});
+    stats.listeningStats[3].topArtists.push_back(
+        {L"Artist A", L"8 plays", 8, 420'000, "artist-a", L"Artist A", {}, {}});
+    stats.listeningStats[3].topAlbums.push_back(
+        {L"Album A", L"Artist A", 8, 420'000, "album-a", L"Artist A", L"Album A", L"cover-a"});
+
+    EXPECT(activatePageButtonByKeyboard(stats, L"This Year"));
+    EXPECT_EQ(stats.listeningStatsRange, 3);
+    EXPECT(retainedKeyboardFocus(stats));
+    auto* window = ot::ui::shellUiWindow(stats);
+    auto* selectedRange = findPageControl<ot::ui::Button>(stats, [](const auto& button) {
+        return button.label() == L"This Year";
+    });
+    EXPECT(window && selectedRange && window->focusedWidget() == selectedRange && selectedRange->active());
+    EXPECT(clickPageButton(stats, L"Import Last.fm files"));
+    EXPECT(stats.requestImportLastfmHistory);
+    EXPECT(clickPageButton(stats, L"Clear ListenBrainz · 3"));
+    EXPECT(stats.requestClearListenBrainzHistory);
+    stats.requestImportLastfmHistory = false;
+    stats.analyticsImportBusy = true;
+    if (window) ot::ui::syncShellWindow(*window, stats);
+    auto* busyImport = findPageControl<ot::ui::Button>(stats, [](const auto& button) {
+        return button.label() == L"Import Last.fm files";
+    });
+    EXPECT(busyImport && !busyImport->enabled());
+    EXPECT(!clickPageButton(stats, L"Import Last.fm files"));
+    EXPECT(!stats.requestImportLastfmHistory);
+    stats.analyticsImportBusy = false;
+    if (window) ot::ui::syncShellWindow(*window, stats);
+    EXPECT(stats.route == ot::ui::Route::Stats);
+    EXPECT(findPageControl<ot::ui::Label>(stats, [](const auto& label) {
+        return label.text() == L"Listening Stats";
+    }) != nullptr);
+
+    auto* heatmap = findPageControl<ot::ui::Widget>(stats, [](const auto& widget) {
+        return widget.focusable && widget.tooltip().find(L" min") != std::wstring::npos;
+    });
+    EXPECT(heatmap && heatmap->focusable);
+    if (window && heatmap) {
+        EXPECT_EQ(heatmap->focusRect().height(), 22.0f);
+        window->focusByKeyboard(heatmap);
+        EXPECT(handleShellTestInput(stats,
+            {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
+        EXPECT_EQ(stats.listeningStatsHeatmapCursor, 1);
+        EXPECT(handleShellTestInput(stats,
+            {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
+        EXPECT_EQ(stats.listeningStatsHeatmapCursor, 25);
+        EXPECT(handleShellTestInput(stats,
+            {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Home}));
+        EXPECT_EQ(stats.listeningStatsHeatmapCursor, 24);
+        EXPECT(handleShellTestInput(stats,
+            {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::End}));
+        EXPECT_EQ(stats.listeningStatsHeatmapCursor, 47);
+        const auto cell = heatmap->focusRect();
+        EXPECT(clickRetainedRect(stats, heatmap, cell));
+        EXPECT_EQ(stats.listeningStatsHeatmapCursor, 47);
+        EXPECT(!window->hasPointerCapture());
+    }
+
+    auto* track = findPageControl<ot::ui::Button>(stats, [](const auto& button) {
+        return button.label().find(L"Track A") != std::wstring::npos;
+    });
+    auto* wideArtist = findPageControl<ot::ui::Button>(stats, [](const auto& button) {
+        return button.label().find(L"Artist A") != std::wstring::npos;
+    });
+    auto* wideAlbum = findPageControl<ot::ui::Button>(stats, [](const auto& button) {
+        return button.label().find(L"Album A") != std::wstring::npos;
+    });
+    EXPECT(track && track->parent());
+    EXPECT(wideArtist && wideAlbum && wideArtist->parent() && wideAlbum->parent());
+    if (wideArtist && wideAlbum)
+        EXPECT(wideAlbum->parent()->rect().left > wideArtist->parent()->rect().left);
+    if (track) {
+        EXPECT_EQ(track->rect().height(), 64.0f);
+        window->focusByKeyboard(track);
+        EXPECT(ot::ui::handleInput(stats,
+            {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+        EXPECT(stats.requestPlayTrack.active);
+        EXPECT_EQ(stats.requestPlayTrack.trackId, std::string("track-a"));
+        EXPECT_EQ(stats.requestPlayTrack.coverSource, std::wstring(L"cover-a"));
+    }
+    auto* artist = findPageControl<ot::ui::Button>(stats, [](const auto& button) {
+        return button.label().find(L"Artist A") != std::wstring::npos;
+    });
+    EXPECT(artist && clickRetainedRect(stats, artist, artist->rect()));
+    EXPECT(stats.route == ot::ui::Route::Artist);
+    EXPECT_EQ(stats.requestOpenArtistId, std::string("artist-a"));
+    EXPECT(stats.artistBackRoute == ot::ui::Route::Stats);
+
+    ot::ui::ShellState narrowStats;
+    narrowStats.windowWidth = 1180;
+    narrowStats.windowHeight = 900;
+    narrowStats.route = ot::ui::Route::Stats;
+    narrowStats.listeningStats[1].topArtists.push_back(
+        {L"Artist", L"1 play", 1, 60'000, "artist", L"Artist", {}, {}});
+    narrowStats.listeningStats[1].topAlbums.push_back(
+        {L"Album", L"Artist", 1, 60'000, "album", L"Artist", L"Album", {}});
+    auto* narrowWindow = ot::ui::shellUiWindow(narrowStats);
+    if (narrowWindow) narrowWindow->runLayout();
+    auto* narrowArtist = findPageControl<ot::ui::Button>(narrowStats, [](const auto& button) {
+        return button.label().find(L"Artist") != std::wstring::npos;
+    });
+    auto* narrowAlbum = findPageControl<ot::ui::Button>(narrowStats, [](const auto& button) {
+        return button.label().find(L"Album") != std::wstring::npos;
+    });
+    EXPECT(narrowArtist && narrowAlbum && narrowArtist->parent() && narrowAlbum->parent());
+    if (narrowArtist && narrowAlbum)
+        EXPECT_EQ(narrowArtist->parent()->rect().left, narrowAlbum->parent()->rect().left);
+
+    ot::ui::ShellState releases;
+    releases.windowWidth = 1280;
+    releases.windowHeight = 900;
+    releases.route = ot::ui::Route::NewReleases;
+    releases.newReleasesLoaded = true;
+    releases.newReleases = {
+        {"spotify:album:0123456789012345678901", "album", L"Album Release", L"Artist A", L"cover", {}},
+        {"artist-b", "artist", L"Artist Release", L"New artist", {}, L"Artist Release"},
+    };
+    auto* releaseWindow = ot::ui::shellUiWindow(releases);
+    EXPECT(releaseWindow != nullptr);
+    if (releaseWindow) releaseWindow->runLayout();
+    auto* albumCard = findPageControl<ot::ui::Widget>(releases, [](const auto& widget) {
+        return widget.tooltip().find(L"Album Release") != std::wstring::npos;
+    });
+    EXPECT(albumCard && albumCard->focusable && albumCard->rect().height() >= 276.0f);
+    auto* artistCard = findPageControl<ot::ui::Widget>(releases, [](const auto& widget) {
+        return widget.tooltip().find(L"Artist Release") != std::wstring::npos;
+    });
+    EXPECT(artistCard && artistCard->rect().height() >= 276.0f);
+    if (albumCard && artistCard) {
+        EXPECT_EQ(albumCard->rect().top, artistCard->rect().top);
+        EXPECT(artistCard->rect().left > albumCard->rect().left);
+    }
+    if (albumCard) {
+        releaseWindow->focusByKeyboard(albumCard);
+        EXPECT(ot::ui::handleInput(releases,
+            {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+        EXPECT(releases.route == ot::ui::Route::Album);
+        EXPECT_EQ(releases.requestOpenAlbumId, std::string("spotify:album:0123456789012345678901"));
+        EXPECT(releases.albumBackRoute == ot::ui::Route::NewReleases);
+        EXPECT(!releaseWindow->hasPointerCapture());
+    }
+    releases.route = ot::ui::Route::NewReleases;
+    ot::ui::syncShellWindow(*releaseWindow, releases);
+    artistCard = findPageControl<ot::ui::Widget>(releases, [](const auto& widget) {
+        return widget.tooltip().find(L"Artist Release") != std::wstring::npos;
+    });
+    EXPECT(artistCard && clickRetainedRect(releases, artistCard, artistCard->rect()));
+    EXPECT(releases.route == ot::ui::Route::Search);
+    EXPECT_EQ(releases.query, std::wstring(L"Artist Release"));
+    EXPECT(releases.searchFilter == ot::ui::SearchFilterMode::YouTubeArtists);
+
+    ot::ui::ShellState loading;
+    loading.route = ot::ui::Route::NewReleases;
+    loading.newReleasesLoading = true;
+    auto* loadingWindow = ot::ui::shellUiWindow(loading);
+    if (loadingWindow) loadingWindow->runLayout();
+    EXPECT(findPageControl<ot::ui::Spinner>(loading, [](const auto&) { return true; }) != nullptr);
+    EXPECT(findPageControl<ot::ui::Label>(loading, [](const auto& label) {
+        return label.text() == L"Finding new releases…";
+    }) != nullptr);
+    loading.newReleasesLoading = false;
+    loading.newReleasesStatus = L"Catalog unavailable";
+    if (loadingWindow) ot::ui::syncShellWindow(*loadingWindow, loading);
+    EXPECT(findPageControl<ot::ui::Label>(loading, [](const auto& label) {
+        return label.text() == L"Catalog unavailable";
+    }) != nullptr);
 }
 
 void testArtistPageNavigationAndQueueAction() {
@@ -3979,6 +4179,7 @@ int main() {
     testShiftEnterQueuesFirstSearchResult();
     testLibraryRecentSortToggle();
     testLibraryAnalyticsImportControls();
+    testStatsAndNewReleasesRetainedPages();
     testYearReviewSlideNavigationAndExports();
     testArtistPageNavigationAndQueueAction();
     testProfileRouteLoadsAndOpensPlaylist();

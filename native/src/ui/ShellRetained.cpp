@@ -7,6 +7,7 @@
 #include "ui/CollapsingHeader.h"
 #include "ui/HomeSearchPage.h"
 #include "ui/LocalDownloadsPage.h"
+#include "ui/StatsReleasesPage.h"
 #include "ui/CollectionPage.h"
 #include "ui/PageHost.h"
 #include "ui/ShelfTrack.h"
@@ -603,6 +604,66 @@ uint64_t computeTopologySignature(const ShellState& s) {
             h = hashMix(h, std::hash<std::wstring>{}(fact.artist));
             h = hashMix(h, std::hash<std::wstring>{}(fact.snippet));
         }
+    }
+    if (s.route == Route::Stats) {
+        h = hashMix(h, static_cast<uint64_t>(s.listeningStatsRange));
+        h = hashMix(h, static_cast<uint64_t>(s.lastfmImportedCount));
+        h = hashMix(h, static_cast<uint64_t>(s.listenBrainzImportedCount));
+        h = hashMix(h, s.analyticsImportBusy ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::wstring>{}(s.analyticsImportStatus));
+        const int selected = std::clamp(s.listeningStatsRange, 0, 3);
+        const auto& stats = s.listeningStats[static_cast<std::size_t>(selected)];
+        h = hashMix(h, static_cast<uint64_t>(stats.totalPlayedMs));
+        h = hashMix(h, static_cast<uint64_t>(stats.streams));
+        h = hashMix(h, static_cast<uint64_t>(stats.distinctTracks));
+        h = hashMix(h, static_cast<uint64_t>(stats.distinctArtists));
+        for (const int64_t value : stats.heatmapMs) h = hashMix(h, static_cast<uint64_t>(value));
+        const auto hashStatsRows = [&](const auto& rows) {
+            for (const auto& row : rows) {
+                h = hashMix(h, std::hash<std::wstring>{}(row.title));
+                h = hashMix(h, std::hash<std::wstring>{}(row.detail));
+                h = hashMix(h, std::hash<std::string>{}(row.id));
+                h = hashMix(h, std::hash<std::wstring>{}(row.artist));
+                h = hashMix(h, std::hash<std::wstring>{}(row.album));
+                h = hashMix(h, std::hash<std::wstring>{}(row.coverSource));
+                h = hashMix(h, static_cast<uint64_t>(row.streams));
+                h = hashMix(h, static_cast<uint64_t>(row.listenedMs));
+            }
+        };
+        hashStatsRows(stats.topTracks);
+        hashStatsRows(stats.topArtists);
+        hashStatsRows(stats.topAlbums);
+        for (const auto& row : s.libraryHistory) {
+            h = hashMix(h, std::hash<std::wstring>{}(row.track));
+            h = hashMix(h, std::hash<std::wstring>{}(row.artist));
+            h = hashMix(h, std::hash<std::wstring>{}(row.album));
+        }
+    }
+    if (s.route == Route::NewReleases) {
+        h = hashMix(h, s.newReleasesLoading ? 1ULL : 0ULL);
+        h = hashMix(h, s.newReleasesLoaded ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::wstring>{}(s.newReleasesStatus));
+        for (const auto& release : s.newReleases) {
+            h = hashMix(h, std::hash<std::string>{}(release.id));
+            h = hashMix(h, std::hash<std::string>{}(release.kind));
+            h = hashMix(h, std::hash<std::wstring>{}(release.title));
+            h = hashMix(h, std::hash<std::wstring>{}(release.subtitle));
+            h = hashMix(h, std::hash<std::wstring>{}(release.coverSource));
+            h = hashMix(h, std::hash<std::wstring>{}(release.searchQuery));
+        }
+    }
+    if (s.route == Route::YearReview) {
+        h = hashMix(h, static_cast<uint64_t>(s.yearReviewYear));
+        h = hashMix(h, static_cast<uint64_t>(s.yearReviewSlide));
+        h = hashMix(h, s.yearReviewExportBusy ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::wstring>{}(s.yearReviewStatus));
+        h = hashMix(h, s.yearReviewSlides.size());
+        for (const auto& slide : s.yearReviewSlides) {
+            h = hashMix(h, std::hash<std::wstring>{}(slide.eyebrow));
+            h = hashMix(h, std::hash<std::wstring>{}(slide.headline));
+            h = hashMix(h, std::hash<std::wstring>{}(slide.detail));
+        }
+        h = hashMix(h, s.yearReviewTracks.size());
     }
     return h;
 }
@@ -1208,7 +1269,9 @@ private:
         const bool sameRetainedPage = configuredRoute_ && *configuredRoute_ == state_->route &&
             (state_->route == Route::Home || state_->route == Route::Search || state_->route == Route::Artist ||
              state_->route == Route::TrackInfo || state_->route == Route::LocalFiles ||
-             state_->route == Route::Downloads || isCollectionPageRoute(state_->route));
+             state_->route == Route::Downloads || state_->route == Route::Stats ||
+             state_->route == Route::NewReleases || state_->route == Route::YearReview ||
+             isCollectionPageRoute(state_->route));
         if (sameRetainedPage) {
             Widget* child = prevFocus;
             while (child && child != routeContainer_) {
@@ -1292,9 +1355,12 @@ private:
         const bool retainedPage = state_->route == Route::Home || state_->route == Route::Search ||
                                   state_->route == Route::Artist || state_->route == Route::TrackInfo ||
                                   state_->route == Route::LocalFiles || state_->route == Route::Downloads ||
+                                  state_->route == Route::Stats || state_->route == Route::NewReleases ||
+                                  state_->route == Route::YearReview ||
                                   isCollectionPageRoute(state_->route);
         const bool retainedHeaderPage = state_->route == Route::LocalFiles || state_->route == Route::Downloads;
-        const bool retainedFlowPage = retainedPage && state_->route != Route::Artist && !retainedHeaderPage;
+        const bool retainedFlowPage = retainedPage && state_->route != Route::Artist &&
+                                      state_->route != Route::YearReview && !retainedHeaderPage;
         const Rect host = shellPageHostRect(*state_);
         const Rect content = shellContentRect(*state_);
         const auto margins = PageMargins::forWidth(static_cast<float>(state_->windowWidth));
@@ -1313,6 +1379,10 @@ private:
                 populateHomeSearchPage(*pageBody, pageModel, state_->route == Route::Home);
             } else if (state_->route == Route::TrackInfo) {
                 populateTrackInfoPage(*pageBody, *state_);
+            } else if (state_->route == Route::Stats) {
+                populateListeningStatsPage(*pageBody, *state_);
+            } else if (state_->route == Route::NewReleases) {
+                populateNewReleasesPage(*pageBody, *state_);
             } else {
                 populateCollectionPage(*pageBody, *state_);
             }
@@ -1332,6 +1402,8 @@ private:
                 for (const auto& ch : w->children()) connectTables(ch.get());
             };
             connectTables(pageBody);
+        } else if (state_->route == Route::YearReview) {
+            populateYearReviewPage(*routeContainer_, *state_, content);
         } else if (retainedHeaderPage) {
             const float listWidth = content.width();
             pageBody = routeScroll_->contentBox()->add<Column>(state_->route == Route::Downloads ? 10.f : 8.f,

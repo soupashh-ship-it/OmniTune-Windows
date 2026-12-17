@@ -9196,6 +9196,7 @@ void paintRouteContent(ot::gfx::Renderer& r, const ShellState& state, const Rect
 bool hasRetainedShellPage(Route route) {
     return route == Route::Home || route == Route::Search || route == Route::Artist ||
            route == Route::TrackInfo || route == Route::LocalFiles || route == Route::Downloads ||
+           route == Route::Stats || route == Route::NewReleases || route == Route::YearReview ||
            detail::isCollectionPageRoute(route);
 }
 
@@ -10405,29 +10406,6 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
             }
             break;
         }
-        case Route::Stats: {
-            for (std::size_t index = 0; index < 3; ++index) {
-                out.push_back(makeButtonSlot(listeningStatsRangeRect(content, index), [&state, index](const ShellInput&, const Rect&) {
-                    state.listeningStatsRange = static_cast<int>(index);
-                }));
-            }
-            out.push_back(makeButtonSlot(listeningStatsYearReviewRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestOpenYearReview = true;
-            }));
-            out.push_back(makeButtonSlot(listeningStatsLastfmImportRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestImportLastfmHistory = true;
-            }));
-            out.push_back(makeButtonSlot(listeningStatsLastfmClearRect(content), [&state](const ShellInput&, const Rect&) {
-                if (state.lastfmImportedCount > 0) state.requestClearLastfmHistory = true;
-            }));
-            out.push_back(makeButtonSlot(listeningStatsListenBrainzImportRect(content), [&state](const ShellInput&, const Rect&) {
-                state.requestImportListenBrainzHistory = true;
-            }));
-            out.push_back(makeButtonSlot(listeningStatsListenBrainzClearRect(content), [&state](const ShellInput&, const Rect&) {
-                if (state.listenBrainzImportedCount > 0) state.requestClearListenBrainzHistory = true;
-            }));
-            break;
-        }
         case Route::Radio: {
             if (!state.savedStationMixes.empty()) {
                 const int columns = radioStationMixColumnCount(content);
@@ -10580,58 +10558,6 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                         }
                     }, FocusShape::Rect, true, true));
             }
-            break;
-        }
-        case Route::NewReleases: {
-            const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::NewReleases)].offset;
-            for (std::size_t i = 0; i < state.newReleases.size(); ++i) {
-                out.push_back(makeButtonSlot(newReleaseCardRect(content, i, offset),
-                    [&state, i, content, offset](const ShellInput&, const Rect&) {
-                        if (i >= state.newReleases.size()) return;
-                        const auto& release = state.newReleases[i];
-                        if (release.kind == "album") {
-                            openAlbumRoute(state, release.id, Route::NewReleases,
-                                           newReleaseArtRect(content, i, offset), release.coverSource);
-                        } else {
-                            state.query = release.searchQuery.empty() ? release.title : release.searchQuery;
-                            state.searchFilter = release.kind == "artist" ? SearchFilterMode::YouTubeArtists
-                                               : release.kind == "playlist" ? SearchFilterMode::YouTubePlaylists
-                                                                              : SearchFilterMode::YouTubeSongs;
-                            state.searchResults.clear();
-                            state.searchError.clear();
-                            state.searchHasMore = false;
-                            state.route = Route::Search;
-                        }
-                    }, FocusShape::Rect, true, true));
-            }
-            break;
-        }
-        case Route::YearReview: {
-            out.push_back(makeButtonSlot(yearReviewBackRect(content), [&state](const ShellInput&, const Rect&) {
-                markRouteBackNavigation(state);
-                state.route = Route::Library;
-            }));
-            out.push_back(makeButtonSlot(yearReviewPreviousRect(content), [&state](const ShellInput&, const Rect&) {
-                if (!state.yearReviewSlides.empty()) {
-                    const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
-                    state.yearReviewSlide = (state.yearReviewSlide + last) % (last + 1);
-                    state.yearReviewSlideStartedAtMs = state.animationTimeMs;
-                }
-            }));
-            out.push_back(makeButtonSlot(yearReviewNextRect(content), [&state](const ShellInput&, const Rect&) {
-                if (!state.yearReviewSlides.empty()) {
-                    const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
-                    state.yearReviewSlide = (state.yearReviewSlide + 1) % (last + 1);
-                    state.yearReviewSlideStartedAtMs = state.animationTimeMs;
-                }
-            }));
-            out.push_back(makeButtonSlot(yearReviewLocalExportRect(content), [&state](const ShellInput&, const Rect&) {
-                if (!state.yearReviewTracks.empty()) state.requestYearReviewLocalExport = true;
-            }));
-            out.push_back(makeButtonSlot(yearReviewSpotifyExportRect(content), [&state](const ShellInput&, const Rect&) {
-                if (!state.yearReviewTracks.empty() && !state.yearReviewExportBusy)
-                    state.requestYearReviewSpotifyExport = true;
-            }));
             break;
         }
         case Route::SmartLists: {
@@ -12345,18 +12271,29 @@ bool handleShellFallbackRouteKey(ShellState& state, const ShellInput& input) {
     if (state.route == Route::Stats && !input.controlPressed && !input.altPressed &&
         (input.virtualKey == VK_LEFT || input.virtualKey == VK_RIGHT)) {
         state.listeningStatsRange =
-            std::clamp(state.listeningStatsRange + (input.virtualKey == VK_RIGHT ? 1 : -1), 0, 2);
+            std::clamp(state.listeningStatsRange + (input.virtualKey == VK_RIGHT ? 1 : -1), 0, 3);
         return true;
     }
-    if (state.route == Route::YearReview && !input.controlPressed && !input.altPressed &&
-        (input.virtualKey == VK_LEFT || input.virtualKey == VK_RIGHT)) {
-        if (!state.yearReviewSlides.empty()) {
-            const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
-            state.yearReviewSlide =
-                std::clamp(state.yearReviewSlide + (input.virtualKey == VK_RIGHT ? 1 : -1), 0, last);
-            state.yearReviewSlideStartedAtMs = state.animationTimeMs;
+    if (state.route == Route::YearReview && !input.controlPressed && !input.altPressed) {
+        if (input.virtualKey == VK_ESCAPE) {
+            state.routeTransitionDirection = -1;
+            state.routeTransitionDirectionExplicit = true;
+            state.route = Route::Library;
+            return true;
         }
-        return true;
+        if (!state.yearReviewSlides.empty() &&
+            (input.virtualKey == VK_LEFT || input.virtualKey == VK_RIGHT || input.virtualKey == VK_PRIOR ||
+             input.virtualKey == VK_NEXT || input.virtualKey == VK_HOME || input.virtualKey == VK_END)) {
+            const int last = static_cast<int>(state.yearReviewSlides.size()) - 1;
+            if (input.virtualKey == VK_HOME) state.yearReviewSlide = 0;
+            else if (input.virtualKey == VK_END) state.yearReviewSlide = last;
+            else {
+                const int delta = input.virtualKey == VK_LEFT || input.virtualKey == VK_PRIOR ? -1 : 1;
+                state.yearReviewSlide = std::clamp(state.yearReviewSlide + delta, 0, last);
+            }
+            state.yearReviewSlideStartedAtMs = state.animationTimeMs;
+            return true;
+        }
     }
     if (state.route == Route::Playlists) {
         if (input.virtualKey == VK_ESCAPE && !state.selectedPlaylistId.empty()) {
