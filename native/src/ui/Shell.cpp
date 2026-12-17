@@ -4542,6 +4542,11 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             metrics.contentHeight = 220.0f + static_cast<float>((std::min<std::size_t>)(13, state.trackCredits.size())) * 72.0f +
                 static_cast<float>((std::min<std::size_t>)(4, state.geniusFacts.size())) * 150.0f;
             break;
+        case ScrollSurface::SmartLists:
+        case ScrollSurface::StationMix:
+            metrics.viewport = shellPageHostRect(state);
+            metrics.contentHeight = 640.0f;
+            break;
         case ScrollSurface::Count:
             return metrics;
     }
@@ -4613,8 +4618,8 @@ ScrollSurface scrollSurfaceForRoute(const ShellState& state, Route route) {
         case Route::YearReview: return ScrollSurface::Count;
         case Route::Artist: return ScrollSurface::Artist;
         case Route::TrackInfo: return ScrollSurface::TrackInfo;
-        case Route::SmartLists: return ScrollSurface::Count;
-        case Route::StationMix: return ScrollSurface::Count;
+        case Route::SmartLists: return ScrollSurface::SmartLists;
+        case Route::StationMix: return ScrollSurface::StationMix;
         case Route::Profile: return ScrollSurface::Count;
         case Route::LikedSongs: return ScrollSurface::LikedSongs;
         case Route::Playlists:
@@ -9197,6 +9202,7 @@ bool hasRetainedShellPage(Route route) {
     return route == Route::Home || route == Route::Search || route == Route::Artist ||
            route == Route::TrackInfo || route == Route::LocalFiles || route == Route::Downloads ||
            route == Route::Stats || route == Route::NewReleases || route == Route::YearReview ||
+           route == Route::Radio || route == Route::SmartLists || route == Route::StationMix ||
            detail::isCollectionPageRoute(route);
 }
 

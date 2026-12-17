@@ -1643,6 +1643,7 @@ void testRetainedArtistAndTrackInfoPages() {
 }
 
 void testSmartListsAndStationMixInputs() {
+    ot::ui::frame::begin(42'200.0);
     bool recognized = false;
     EXPECT(ot::ui::routeFromName("smart-lists", &recognized) == ot::ui::Route::SmartLists && recognized);
     EXPECT(ot::ui::routeFromName("station-mix", &recognized) == ot::ui::Route::StationMix && recognized);
@@ -1659,19 +1660,36 @@ void testSmartListsAndStationMixInputs() {
     EXPECT(clickPageButton(library, L"Smart Lists"));
     EXPECT(library.route == ot::ui::Route::SmartLists);
 
+    ot::ui::ShellState radioNavigation;
+    radioNavigation.route = ot::ui::Route::Radio;
+    EXPECT(clickPageButton(radioNavigation, L"Smart Lists"));
+    EXPECT(radioNavigation.route == ot::ui::Route::SmartLists);
+    EXPECT(!radioNavigation.routeTransitionDirectionExplicit);
+
+    ot::ui::ShellState loadingRadio;
+    loadingRadio.route = ot::ui::Route::Radio;
+    loadingRadio.radioLoading = true;
+    EXPECT(clickPageButton(loadingRadio, L"Rock"));
+    EXPECT_EQ(loadingRadio.radioActiveTag, std::wstring(L"rock"));
+    EXPECT(!loadingRadio.requestRadioSearch);
+
     ot::ui::ShellState rules;
     rules.route = ot::ui::Route::SmartLists;
     rules.smartRuleLists.push_back(ot::core::makeDefault("repeat", "Repeated tracks"));
     rules.smartListSelectedIndex = 0;
-    EXPECT(handleShellTestInput(rules,
-        {ot::ui::ShellInputKind::PointerUp, 400.0f, 130.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(rules, L"Create smart list"));
     EXPECT(rules.requestSmartListAdd);
-    EXPECT(handleShellTestInput(rules,
-        {ot::ui::ShellInputKind::PointerUp, 1090.0f, 130.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(rules, L"Add All group"));
+    EXPECT(rules.requestSmartListToggleGroup);
+    EXPECT(!rules.smartListAnyGroup);
+    rules.requestSmartListToggleGroup = false;
+    EXPECT(clickPageButton(rules, L"Add Any group"));
     EXPECT(rules.requestSmartListToggleGroup);
     EXPECT(rules.smartListAnyGroup);
-    EXPECT(handleShellTestInput(rules,
-        {ot::ui::ShellInputKind::PointerUp, 1000.0f, 185.0f, 0, ot::ui::ShellKey::Other}));
+    auto* ruleValue = findPageControl<ot::ui::TextBox>(rules, [](const auto& box) {
+        return box.tooltip() == L"smartlist.value";
+    });
+    EXPECT(ruleValue && clickRetainedRect(rules, ruleValue, ruleValue->rect()));
     EXPECT(rules.smartListValueFocused);
     for (wchar_t ch : std::wstring_view(L"3"))
         EXPECT(handleShellTestInput(rules, {ot::ui::ShellInputKind::Character, 0, 0, ch,
@@ -1681,18 +1699,243 @@ void testSmartListsAndStationMixInputs() {
 
     ot::ui::ShellState station;
     station.route = ot::ui::Route::StationMix;
-    EXPECT(handleShellTestInput(station,
-        {ot::ui::ShellInputKind::PointerUp, 400.0f, 220.0f, 0, ot::ui::ShellKey::Other}));
+    auto* stationArtist = findPageControl<ot::ui::TextBox>(station, [](const auto& box) {
+        return box.tooltip() == L"stationmix.artist";
+    });
+    EXPECT(stationArtist && clickRetainedRect(station, stationArtist, stationArtist->rect()));
     for (wchar_t ch : std::wstring_view(L"Radiohead"))
         EXPECT(handleShellTestInput(station, {ot::ui::ShellInputKind::Character, 0, 0, ch,
                                              ot::ui::ShellKey::Other}));
     EXPECT_EQ(station.stationMixArtist, std::wstring(L"Radiohead"));
-    EXPECT(handleShellTestInput(station,
-        {ot::ui::ShellInputKind::PointerUp, 588.0f, 433.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(station, L"Find"));
+    EXPECT(station.requestStationMixSearch);
+    auto* discovery = findPageControl<ot::ui::Slider>(station, [](const auto&) { return true; });
+    EXPECT(discovery != nullptr);
+    if (discovery) {
+        EXPECT(clickRetainedRect(station, discovery, discovery->rect()));
+        auto bounds = discovery->toWindow(discovery->rect());
+        const ot::ui::Point target{bounds.left + bounds.width() * 0.82f, bounds.cy()};
+        EXPECT(retainedPointer(station, target, ot::ui::ShellInputKind::PointerDown));
+        EXPECT(retainedPointer(station, target, ot::ui::ShellInputKind::PointerUp));
+    }
     EXPECT(station.stationMixDiscovery > 45);
-    EXPECT(handleShellTestInput(station,
-        {ot::ui::ShellInputKind::PointerUp, 1140.0f, 486.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(station, L"Generate station"));
     EXPECT(station.requestStationMixGenerate);
+
+    auto* eraFrom = findPageControl<ot::ui::TextBox>(station, [](const auto& box) {
+        return box.tooltip() == L"stationmix.era-from";
+    });
+    auto* eraTo = findPageControl<ot::ui::TextBox>(station, [](const auto& box) {
+        return box.tooltip() == L"stationmix.era-to";
+    });
+    auto* stationWindow = shellUiWindow(station);
+    EXPECT(eraFrom && eraTo && stationWindow);
+    if (eraFrom && eraTo && stationWindow) {
+        stationWindow->focusByKeyboard(eraFrom);
+        EXPECT(station.stationMixEraFromFocused);
+        EXPECT(stationWindow->keyDown(VK_RETURN));
+        EXPECT(stationWindow->focusedWidget() == eraTo);
+        EXPECT(!station.stationMixEraFromFocused);
+        EXPECT(station.stationMixEraToFocused);
+    }
+
+    ot::ui::ShellState editedMix;
+    editedMix.route = ot::ui::Route::StationMix;
+    editedMix.stationMixDraft.id = "saved-mix";
+    editedMix.stationMixDraft.seeds.push_back({2, {}, {}, L"dream pop", {}, {}});
+    editedMix.stationMixTags = L"dream pop";
+    auto* savedTags = findPageControl<ot::ui::TextBox>(editedMix, [](const auto& box) {
+        return box.tooltip() == L"stationmix.tags";
+    });
+    auto* editedMixWindow = shellUiWindow(editedMix);
+    EXPECT(savedTags && editedMixWindow);
+    if (savedTags && editedMixWindow) {
+        EXPECT(clickRetainedRect(editedMix, savedTags, savedTags->rect()));
+        EXPECT(editedMixWindow->keyDown('A', true));
+        for (wchar_t ch : std::wstring_view(L"ambient"))
+            EXPECT(handleShellTestInput(editedMix, {ot::ui::ShellInputKind::Character, 0, 0, ch,
+                                                    ot::ui::ShellKey::Other}));
+        EXPECT_EQ(editedMix.stationMixTags, std::wstring(L"ambient"));
+        EXPECT(editedMix.stationMixDraftSeedsDirty);
+    }
+    ot::ui::frame::begin(42'216.0);
+}
+
+void testRetainedRadioSmartListsAndStationMixPages() {
+    using namespace ot::ui;
+    frame::begin(49'000.0);
+
+    ShellState radio;
+    radio.windowWidth = 1440;
+    radio.windowHeight = 900;
+    radio.route = Route::Radio;
+    for (int i = 0; i < 20; ++i) {
+        RadioStationUiState station;
+        station.id = "retained-radio-" + std::to_string(i);
+        station.name = L"Retained station " + std::to_wstring(i);
+        station.country = L"United States";
+        station.tags = L"jazz · live";
+        station.streamUrl = "https://stream.example.test/" + std::to_string(i);
+        radio.radioStations.push_back(std::move(station));
+    }
+    SavedStationMixUiState savedMix;
+    savedMix.id = "retained-mix";
+    savedMix.name = L"Night Drive";
+    savedMix.seeds.push_back({2, {}, {}, L"dream pop", {}, {}});
+    radio.savedStationMixes.push_back(savedMix);
+    auto* radioWindow = shellUiWindow(radio);
+    EXPECT(radioWindow != nullptr);
+    if (!radioWindow) return;
+    syncShellWindow(*radioWindow, radio);
+    radio.savedStationMixes[0].name = L"Bright Ride";
+    radio.savedStationMixes[0].seeds[0].name = L"ambient";
+    syncShellWindow(*radioWindow, radio);
+    EXPECT(findPageControl<Label>(radio, [](const auto& label) {
+        return label.text() == L"Bright Ride";
+    }) != nullptr);
+
+    EXPECT(clickPageButton(radio, L"Search stations"));
+    EXPECT(radio.requestRadioSearch);
+    radio.requestRadioSearch = false;
+    EXPECT(clickPageButton(radio, L"All Countries"));
+    EXPECT(shellOverlayOpen(radio, ShellOverlayId::RadioCountryMenu));
+    EXPECT(handleShellTestInput(radio, {ShellInputKind::Key, 0, 0, 0, ShellKey::Escape}));
+    EXPECT(!shellOverlayOpen(radio, ShellOverlayId::RadioCountryMenu));
+    EXPECT(clickPageButton(radio, L"Add custom stream"));
+    EXPECT(shellOverlayOpen(radio, ShellOverlayId::RadioCustomDialog));
+    EXPECT(handleShellTestInput(radio, {ShellInputKind::Key, 0, 0, 0, ShellKey::Escape}));
+    EXPECT(!shellOverlayOpen(radio, ShellOverlayId::RadioCustomDialog));
+    auto* favorite = findPageControl<Button>(radio, [](const auto& button) {
+        return button.label() == L"Favorite";
+    });
+    EXPECT(favorite && clickRetainedRect(radio, favorite, favorite->rect()));
+    EXPECT_EQ(radio.requestToggleRadioFavoriteIndex, 0);
+    radio.requestToggleRadioFavoriteIndex = -1;
+    radio.radioHasMore = true;
+    syncShellWindow(*radioWindow, radio);
+    EXPECT(clickPageButton(radio, L"Load more stations"));
+    EXPECT(radio.requestRadioLoadMore);
+
+    auto* radioSearch = findPageControl<TextBox>(radio, [](const auto& box) {
+        return box.tooltip() == L"radio.search";
+    });
+    EXPECT(radioSearch != nullptr);
+    EXPECT(radioSearch && clickRetainedRect(radio, radioSearch, radioSearch->rect()));
+    for (wchar_t ch : std::wstring_view(L"KEXP"))
+        EXPECT(handleShellTestInput(radio, {ShellInputKind::Character, 0, 0, ch, ShellKey::Other}));
+    EXPECT_EQ(radio.radioSearchQuery, std::wstring(L"KEXP"));
+    EXPECT(handleShellTestInput(radio, {ShellInputKind::Key, 0, 0, 0, ShellKey::Enter}));
+    EXPECT(radio.requestRadioSearch);
+    auto* pop = findPageControl<Button>(radio, [](const auto& button) { return button.label() == L"Pop"; });
+    auto* rock = findPageControl<Button>(radio, [](const auto& button) { return button.label() == L"Rock"; });
+    EXPECT(pop && rock && pop->focusable && !rock->focusable);
+    if (pop && rock) {
+        radioWindow->focusByKeyboard(pop);
+        EXPECT(radioWindow->keyDown(VK_RIGHT));
+        EXPECT_EQ(radio.radioGenreFocusIndex, 1);
+        EXPECT(radioWindow->focusedWidget() == rock);
+        EXPECT(radioWindow->keyDown(VK_RETURN));
+        EXPECT_EQ(radio.radioActiveTag, std::wstring(L"rock"));
+        EXPECT(radio.requestRadioSearch);
+    }
+    syncShellWindow(*radioWindow, radio);
+    auto* radioScroll = findPageControl<ScrollView>(radio, [](const auto& view) {
+        return view.rect().width() > 500.0f && view.maxScroll() > 0.0f;
+    });
+    EXPECT(radioScroll && radioScroll->maxScroll() > 100.0f);
+    if (radioScroll) {
+        radioScroll->scrollTo(150.0f, false);
+        EXPECT(radioScroll->scrollY() > 100.0f);
+    }
+    auto* latePlay = findPageControl<Button>(radio, [](const auto& button) {
+        return button.label() == L"Play station";
+    }, 15);
+    EXPECT(latePlay && clickRetainedRect(radio, latePlay, latePlay->rect()));
+    EXPECT_EQ(radio.requestPlayRadioIndex, 15);
+    EXPECT(radio.radioSearchFocused == false);
+    radio.savedStationMixes[0].seeds[0].mbid = "saved-artist-mbid";
+    syncShellWindow(*radioWindow, radio);
+    EXPECT(clickPageButton(radio, L"Edit station"));
+    EXPECT(radio.route == Route::StationMix);
+    EXPECT_EQ(radio.stationMixDraft.seeds[0].mbid, std::string("saved-artist-mbid"));
+
+    ShellState rules;
+    rules.windowWidth = 1280;
+    rules.windowHeight = 800;
+    rules.route = Route::SmartLists;
+    auto ruleList = ot::core::makeDefault("retained-rule", "Focus Rule List");
+    ruleList.groups.push_back({false, {{"plays", "gt", "2", {}}}});
+    rules.smartRuleLists.push_back(ruleList);
+    rules.smartListSelectedIndex = 0;
+    rules.smartListResults.push_back({"track-1", "Preview track", "Preview artist"});
+    auto* rulesWindow = shellUiWindow(rules);
+    EXPECT(rulesWindow != nullptr);
+    if (!rulesWindow) return;
+    syncShellWindow(*rulesWindow, rules);
+    EXPECT(clickPageButton(rules, L"Import JSON"));
+    EXPECT(rules.requestSmartListImport);
+    rules.requestSmartListImport = false;
+    EXPECT(clickPageButton(rules, L"Export JSON"));
+    EXPECT(rules.requestSmartListExport);
+    EXPECT(findPageControl<Label>(rules, [](const auto& label) {
+        return label.text().find(L"Preview track") != std::wstring::npos;
+    }) != nullptr);
+    auto* ruleName = findPageControl<TextBox>(rules, [](const auto& box) {
+        return box.tooltip() == L"smartlist.name";
+    });
+    auto* ruleValue = findPageControl<TextBox>(rules, [](const auto& box) {
+        return box.tooltip() == L"smartlist.value";
+    });
+    EXPECT(ruleName && ruleValue);
+    rules.windowWidth = 720;
+    syncShellWindow(*rulesWindow, rules);
+    EXPECT(findPageControl<TextBox>(rules, [](const auto& box) {
+        return box.tooltip() == L"smartlist.value";
+    }) != nullptr);
+
+    ShellState stationMix;
+    stationMix.windowWidth = 1180;
+    stationMix.windowHeight = 760;
+    stationMix.route = Route::StationMix;
+    StationMixSeedUiState artistResult;
+    artistResult.kind = 0;
+    artistResult.id = "artist-result-id";
+    artistResult.name = L"Payload Artist";
+    artistResult.mbid = "payload-mbid-v1";
+    artistResult.imageUrl = L"https://images.example.test/v1.jpg";
+    stationMix.stationMixSearchResults.push_back(artistResult);
+    auto* mixWindow = shellUiWindow(stationMix);
+    EXPECT(mixWindow != nullptr);
+    if (!mixWindow) return;
+    syncShellWindow(*mixWindow, stationMix);
+    stationMix.stationMixSearchResults[0].mbid = "payload-mbid-v2";
+    stationMix.stationMixSearchResults[0].imageUrl = L"https://images.example.test/v2.jpg";
+    syncShellWindow(*mixWindow, stationMix);
+    EXPECT(clickPageButton(stationMix, L"Payload Artist"));
+    EXPECT_EQ(stationMix.stationMixDraft.seeds[0].mbid, std::string("payload-mbid-v2"));
+    EXPECT_EQ(stationMix.stationMixDraft.seeds[0].imageUrl, std::wstring(L"https://images.example.test/v2.jpg"));
+    auto* discovery = findPageControl<Slider>(stationMix, [](const auto&) { return true; });
+    EXPECT(discovery != nullptr);
+    if (discovery) {
+        EXPECT(discovery->rect().height() >= 24.0f);
+        EXPECT(clickRetainedRect(stationMix, discovery, discovery->rect()));
+        auto bounds = discovery->toWindow(discovery->rect());
+        const Point target{bounds.left + bounds.width() * 0.84f, bounds.cy()};
+        EXPECT(retainedPointer(stationMix, target, ShellInputKind::PointerDown));
+        EXPECT(mixWindow->hasPointerCapture());
+        const Point moved{bounds.left + bounds.width() * 0.92f, bounds.cy()};
+        EXPECT(retainedPointer(stationMix, moved, ShellInputKind::PointerMove));
+        EXPECT(mixWindow->hasPointerCapture());
+        EXPECT(findPageControl<Slider>(stationMix, [](const auto&) { return true; }) == discovery);
+        EXPECT(stationMix.stationMixDiscovery > 60);
+        mixWindow->cancelPointerCapture();
+        EXPECT(!mixWindow->hasPointerCapture());
+        EXPECT(!discovery->dragging());
+    }
+    EXPECT(clickPageButton(stationMix, L"Generate station"));
+    EXPECT(stationMix.requestStationMixGenerate);
+
+    frame::begin(49'016.0);
 }
 
 void testServicePlaylistImportInput() {
@@ -3437,16 +3680,19 @@ void testNarrowWindowResponsiveBounds() {
     EXPECT(clickPageButton(state, L"Smart Lists"));
     EXPECT(state.route == ot::ui::Route::SmartLists);
 
-    // SmartLists at 960x600: list pane, toolbar, Value field, and Delete stay inside content bounds.
+    // SmartLists at 960x600: the retained rule field and Delete stay inside the page host.
     ot::core::SmartRuleList list;
     list.id = "list-1";
     list.name = "Chill";
     list.matchAll = true;
     state.smartRuleLists.push_back(list);
     state.smartListSelectedIndex = 0;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 820.0f, 220.0f, 0, ot::ui::ShellKey::Other}));
+    auto* smartValue = findPageControl<ot::ui::TextBox>(state, [](const auto& box) {
+        return box.tooltip() == L"smartlist.value";
+    });
+    EXPECT(smartValue && clickRetainedRect(state, smartValue, smartValue->rect()));
     EXPECT(state.smartListValueFocused);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 850.0f, 178.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Delete list"));
     EXPECT(state.requestSmartListDelete);
 
     // Playlists detail 5-button toolbar fits inside [288..912] with Remove Cover on the right edge.
@@ -3462,15 +3708,39 @@ void testNarrowWindowResponsiveBounds() {
     EXPECT(clickPageButton(state, L"Delete"));
     EXPECT(state.requestDeletePlaylist);
 
-    // StationMix at 960x600 (compact height): Tags and Queue button fit inside [288..912, 48..496].
+    // StationMix at 960x600: retained tags input and queue action remain reachable.
     state.route = ot::ui::Route::StationMix;
     ot::ui::StationMixRowUiState mixRow;
     mixRow.title = L"Seed Song";
     mixRow.artist = L"Seed Artist";
     state.stationMixRecordings.push_back(mixRow);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 800.0f, 196.0f, 0, ot::ui::ShellKey::Other}));
+    auto* stationTags = findPageControl<ot::ui::TextBox>(state, [](const auto& box) {
+        return box.tooltip() == L"stationmix.tags";
+    });
+    EXPECT(stationTags && clickRetainedRect(state, stationTags, stationTags->rect()));
     EXPECT(state.stationMixTagsFocused);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 820.0f, 476.0f, 0, ot::ui::ShellKey::Other}));
+    auto* retainedQueue = findPageControl<ot::ui::Button>(state, [](const auto& button) {
+        return button.label() == L"Queue generated tracks";
+    });
+    EXPECT(retainedQueue && retainedQueue->enabled());
+    EXPECT(!state.stationMixRecordings.empty());
+    EXPECT(retainedQueue && retainedQueue->focusable);
+    if (retainedQueue) {
+        auto queueBounds = retainedQueue->toWindow(retainedQueue->rect());
+        auto* pageScroll = findPageControl<ot::ui::ScrollView>(state, [](const auto& view) {
+            return view.rect().width() > 500.0f;
+        });
+        if (pageScroll) {
+            const auto viewport = pageScroll->toWindow(pageScroll->rect());
+            if (queueBounds.bottom > viewport.bottom || queueBounds.top < viewport.top)
+                pageScroll->scrollTo(pageScroll->scrollY() + queueBounds.cy() - viewport.cy(), false);
+        }
+        queueBounds = retainedQueue->toWindow(retainedQueue->rect());
+        const ot::ui::Point queuePoint{queueBounds.cx(), queueBounds.cy()};
+        EXPECT(ot::ui::shellUiWindow(state)->hitTest(queuePoint) == retainedQueue);
+        EXPECT(retainedPointer(state, queuePoint, ot::ui::ShellInputKind::PointerDown));
+        EXPECT(retainedPointer(state, queuePoint, ot::ui::ShellInputKind::PointerUp));
+    }
     EXPECT(state.requestStationMixQueue);
 
     // Settings compact 2-row header clears Sidebar and Title.
@@ -3660,11 +3930,13 @@ void testReviewRegressionsRadioGridLyricsButtonAndTextFocus() {
         st.streamUrl = "https://stream.example.com/" + std::to_string(i);
         radio.radioStations.push_back(std::move(st));
     }
-    // 2nd row cards (index >= 4) must be hit-testable even though visibleRows returns row count (~3).
-    // At 1440x900, radioGridTop ~ 422 and strideY = 170 -> row 1 is y=[592..750], col 1 (index 5) is x~[532..792].
+    // A later card remains actionable after the retained ScrollView reveals its row.
     radio.requestPlayRadioIndex = -1;
-    EXPECT(handleShellTestInput(radio, {ot::ui::ShellInputKind::PointerUp, 580.0f, 650.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(radio.requestPlayRadioIndex >= 4 && radio.requestPlayRadioIndex < 8);
+    auto* lateRadioPlay = findPageControl<ot::ui::Button>(radio, [](const auto& button) {
+        return button.label() == L"Play station";
+    }, 5);
+    EXPECT(lateRadioPlay && clickRetainedRect(radio, lateRadioPlay, lateRadioPlay->rect()));
+    EXPECT_EQ(radio.requestPlayRadioIndex, 5);
 
     // PlayerBar Lyrics icon toggles the retained fullscreen overlay cleanly.
     ot::ui::ShellState lyricsBar;
@@ -4186,6 +4458,7 @@ int main() {
     testTrackCreditsRouteFromNowPlaying();
     testRetainedArtistAndTrackInfoPages();
     testSmartListsAndStationMixInputs();
+    testRetainedRadioSmartListsAndStationMixPages();
     testServicePlaylistImportInput();
     testLibraryPreferencesPersistInKnownMaps();
     testLibraryGridListAndDirectionalFocus();

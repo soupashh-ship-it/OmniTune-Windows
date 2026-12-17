@@ -8,6 +8,7 @@
 #include "ui/HomeSearchPage.h"
 #include "ui/LocalDownloadsPage.h"
 #include "ui/StatsReleasesPage.h"
+#include "ui/RadioSmartPages.h"
 #include "ui/CollectionPage.h"
 #include "ui/PageHost.h"
 #include "ui/ShelfTrack.h"
@@ -408,16 +409,119 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.albumIsPlaylist ? 1ULL : 0ULL);
     h = hashMix(h, s.newReleases.size());
     h = hashMix(h, static_cast<uint64_t>(s.radioTab));
+    h = hashMix(h, std::hash<std::wstring>{}(s.radioActiveTag));
+    h = hashMix(h, std::hash<std::string>{}(s.radioCountryCode));
     h = hashMix(h, s.radioHasMore ? 1ULL : 0ULL);
+    h = hashMix(h, s.radioLoading ? 1ULL : 0ULL);
+    h = hashMix(h, !s.radioSearchStatus.empty() ? 1ULL : 0ULL);
     h = hashMix(h, s.radioStations.size());
     h = hashMix(h, s.radioFavorites.size());
     h = hashMix(h, s.radioRecent.size());
+    if (s.route == Route::Radio) {
+        const auto hashStations = [&](const auto& stations) {
+            for (const auto& station : stations) {
+                h = hashMix(h, std::hash<std::string>{}(station.id));
+                h = hashMix(h, std::hash<std::wstring>{}(station.name));
+                h = hashMix(h, std::hash<std::wstring>{}(station.country));
+                h = hashMix(h, std::hash<std::wstring>{}(station.tags));
+                h = hashMix(h, std::hash<std::string>{}(station.codec));
+                h = hashMix(h, static_cast<uint64_t>(station.bitrate));
+            }
+        };
+        hashStations(s.radioStations);
+        hashStations(s.radioFavorites);
+        hashStations(s.radioRecent);
+        h = hashMix(h, std::hash<std::wstring>{}(s.radioSearchStatus));
+        const std::size_t savedMixCount = (std::min<std::size_t>)(50, s.savedStationMixes.size());
+        for (std::size_t i = 0; i < savedMixCount; ++i) {
+            const auto& mix = s.savedStationMixes[i];
+            h = hashMix(h, std::hash<std::string>{}(mix.id));
+            h = hashMix(h, std::hash<std::wstring>{}(mix.name));
+            h = hashMix(h, static_cast<uint64_t>(mix.discovery));
+            h = hashMix(h, static_cast<uint64_t>(mix.eraFrom));
+            h = hashMix(h, static_cast<uint64_t>(mix.eraTo));
+            h = hashMix(h, static_cast<uint64_t>(mix.createdUnix));
+            h = hashMix(h, static_cast<uint64_t>(mix.updatedUnix));
+            for (const auto& seed : mix.seeds) {
+                h = hashMix(h, static_cast<uint64_t>(seed.kind));
+                h = hashMix(h, std::hash<std::string>{}(seed.id));
+                h = hashMix(h, std::hash<std::string>{}(seed.mbid));
+                h = hashMix(h, std::hash<std::wstring>{}(seed.name));
+                h = hashMix(h, std::hash<std::wstring>{}(seed.artistName));
+                h = hashMix(h, std::hash<std::wstring>{}(seed.imageUrl));
+            }
+            for (const auto& cover : mix.covers)
+                h = hashMix(h, std::hash<std::wstring>{}(cover));
+        }
+    }
     h = hashMix(h, s.savedStationMixes.size());
     h = hashMix(h, static_cast<uint64_t>(s.stationMixCarouselPage));
     h = hashMix(h, s.stationMixSearchResults.size());
     h = hashMix(h, s.stationMixDraft.seeds.size());
     h = hashMix(h, s.stationMixDraft.id.size());
     h = hashMix(h, static_cast<uint64_t>(s.smartListSelectedIndex + 10));
+    if (s.route == Route::SmartLists) {
+        h = hashMix(h, std::hash<std::string>{}(s.smartListField));
+        h = hashMix(h, std::hash<std::string>{}(s.smartListOperator));
+        h = hashMix(h, s.smartListAnyGroup ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::wstring>{}(s.smartListStatus));
+        for (const auto& list : s.smartRuleLists) {
+            h = hashMix(h, std::hash<std::string>{}(list.id));
+            h = hashMix(h, std::hash<std::string>{}(list.name));
+            h = hashMix(h, static_cast<uint64_t>(list.lastCount));
+            h = hashMix(h, list.groups.size());
+            h = hashMix(h, list.rules.size());
+            for (const auto& group : list.groups) {
+                h = hashMix(h, group.matchAny ? 1ULL : 0ULL);
+                h = hashMix(h, group.rules.size());
+                for (const auto& rule : group.rules) {
+                    h = hashMix(h, std::hash<std::string>{}(rule.field));
+                    h = hashMix(h, std::hash<std::string>{}(rule.op));
+                    h = hashMix(h, std::hash<std::string>{}(rule.value1));
+                    h = hashMix(h, std::hash<std::string>{}(rule.value2));
+                }
+            }
+            for (const auto& rule : list.rules) {
+                h = hashMix(h, std::hash<std::string>{}(rule.field));
+                h = hashMix(h, std::hash<std::string>{}(rule.op));
+                h = hashMix(h, std::hash<std::string>{}(rule.value1));
+                h = hashMix(h, std::hash<std::string>{}(rule.value2));
+            }
+        }
+        h = hashMix(h, s.smartListResults.size());
+        for (const auto& track : s.smartListResults) {
+            h = hashMix(h, std::hash<std::string>{}(track.id));
+            h = hashMix(h, std::hash<std::string>{}(track.title));
+            h = hashMix(h, std::hash<std::string>{}(track.artist));
+        }
+    }
+    if (s.route == Route::StationMix) {
+        h = hashMix(h, s.stationMixLoading ? 1ULL : 0ULL);
+        h = hashMix(h, s.stationMixSearchLoading ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::wstring>{}(s.stationMixStatus));
+        h = hashMix(h, std::hash<std::wstring>{}(s.stationMixDraft.name));
+        h = hashMix(h, s.stationMixSeedRevision);
+        for (const auto& seed : s.stationMixDraft.seeds) {
+            h = hashMix(h, static_cast<uint64_t>(seed.kind));
+            h = hashMix(h, std::hash<std::string>{}(seed.id));
+            h = hashMix(h, std::hash<std::string>{}(seed.mbid));
+            h = hashMix(h, std::hash<std::wstring>{}(seed.name));
+            h = hashMix(h, std::hash<std::wstring>{}(seed.artistName));
+            h = hashMix(h, std::hash<std::wstring>{}(seed.imageUrl));
+        }
+        for (const auto& seed : s.stationMixSearchResults) {
+            h = hashMix(h, std::hash<std::string>{}(seed.id));
+            h = hashMix(h, std::hash<std::string>{}(seed.mbid));
+            h = hashMix(h, std::hash<std::wstring>{}(seed.name));
+            h = hashMix(h, std::hash<std::wstring>{}(seed.artistName));
+            h = hashMix(h, std::hash<std::wstring>{}(seed.imageUrl));
+        }
+        h = hashMix(h, s.stationMixRecordings.size());
+        for (const auto& track : s.stationMixRecordings) {
+            h = hashMix(h, std::hash<std::wstring>{}(track.title));
+            h = hashMix(h, std::hash<std::wstring>{}(track.artist));
+        }
+    }
     if (s.route == Route::Downloads) h = hashMix(h, s.downloads.size());
     h = hashMix(h, s.selectedPlaylistId.size());
     h = hashMix(h, std::hash<std::string>{}(s.selectedPlaylistId));
@@ -1142,7 +1246,8 @@ private:
         auto* wnd = window();
         if (!wnd || wnd->hasModal()) return;
         for (std::size_t i = 0; i < kFieldSpecs.size(); ++i) {
-            TextBox* tb = fieldPtr(kFieldSpecs[i].id);
+            TextBox* tb = retainedCollectionTextBox(kFieldSpecs[i].id);
+            if (!tb) tb = fieldPtr(kFieldSpecs[i].id);
             if (!tb || !tb->visible() || !tb->parent()) continue;
             const bool wantFocus = (*state_).*kFieldSpecs[i].focusedMember;
             if (wantFocus && wnd->focusedWidget() != tb) {
@@ -1155,7 +1260,18 @@ private:
     TextBox* retainedCollectionTextBox(FieldId id) const {
         if (!state_) return nullptr;
         const wchar_t* tooltip = nullptr;
-        if (state_->route == Route::Library) {
+        if (state_->route == Route::Radio && id == FieldId::RadioSearch) {
+            tooltip = L"radio.search";
+        } else if (state_->route == Route::SmartLists) {
+            if (id == FieldId::SmartListName) tooltip = L"smartlist.name";
+            else if (id == FieldId::SmartListValue) tooltip = L"smartlist.value";
+        } else if (state_->route == Route::StationMix) {
+            if (id == FieldId::StationMixName) tooltip = L"stationmix.name";
+            else if (id == FieldId::StationMixArtist) tooltip = L"stationmix.artist";
+            else if (id == FieldId::StationMixTags) tooltip = L"stationmix.tags";
+            else if (id == FieldId::StationMixEraFrom) tooltip = L"stationmix.era-from";
+            else if (id == FieldId::StationMixEraTo) tooltip = L"stationmix.era-to";
+        } else if (state_->route == Route::Library) {
             if (id == FieldId::LibraryFilter) tooltip = L"collection.library-filter";
             else if (id == FieldId::ListenBrainzUsername && state_->libraryTab == LibraryTab::History)
                 tooltip = L"collection.listenbrainz-username";
@@ -1356,6 +1472,8 @@ private:
                                   state_->route == Route::Artist || state_->route == Route::TrackInfo ||
                                   state_->route == Route::LocalFiles || state_->route == Route::Downloads ||
                                   state_->route == Route::Stats || state_->route == Route::NewReleases ||
+                                  state_->route == Route::Radio || state_->route == Route::SmartLists ||
+                                  state_->route == Route::StationMix ||
                                   state_->route == Route::YearReview ||
                                   isCollectionPageRoute(state_->route);
         const bool retainedHeaderPage = state_->route == Route::LocalFiles || state_->route == Route::Downloads;
@@ -1383,6 +1501,12 @@ private:
                 populateListeningStatsPage(*pageBody, *state_);
             } else if (state_->route == Route::NewReleases) {
                 populateNewReleasesPage(*pageBody, *state_);
+            } else if (state_->route == Route::Radio) {
+                populateRadioPage(*pageBody, *state_);
+            } else if (state_->route == Route::SmartLists) {
+                populateSmartListsPage(*pageBody, *state_);
+            } else if (state_->route == Route::StationMix) {
+                populateStationMixPage(*pageBody, *state_);
             } else {
                 populateCollectionPage(*pageBody, *state_);
             }

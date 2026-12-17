@@ -434,6 +434,8 @@ enum class ScrollSurface : std::size_t {
     Social,
     Artist,
     TrackInfo,
+    SmartLists,
+    StationMix,
     Count
 };
 
@@ -547,6 +549,7 @@ struct ShellState {
     int requestToggleRadioFavoriteIndex = -1;
     int requestPlayRadioIndex = -1;
     int radioSearchOffset = 0;
+    int radioGenreFocusIndex = 0;
     std::wstring radioCustomName;
     std::wstring radioCustomUrl;
     std::vector<std::wstring> localFilesFolders;
@@ -648,6 +651,7 @@ struct ShellState {
     uint64_t stationMixSearchRequestId = 0;
     uint64_t stationMixSearchScheduledAtMs = 0;
     bool stationMixDraftSeedsDirty = false;
+    uint64_t stationMixSeedRevision = 0;
     bool stationMixQueueOnComplete = false;
     bool smartListAnyGroup = false;
     std::wstring smartListNameInput;

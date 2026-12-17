@@ -3,6 +3,7 @@ add_library(ot_ui STATIC
     CollectionPage.cpp
     HomeSearchPage.cpp
     LocalDownloadsPage.cpp
+    RadioSmartPages.cpp
     StatsReleasesPage.cpp
     Shell.cpp
     ShellOverlays.cpp
