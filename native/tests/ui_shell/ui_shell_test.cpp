@@ -16,6 +16,7 @@
 #include "ui/ShellInternal.h"
 #include "ui/Window.h"
 #include "ui/Controls.h"
+#include "ui/CollapsingHeader.h"
 #include "ui/ShelfTrack.h"
 #include "ui/TrackTable.h"
 #include "ui/HomeSearchPage.h"
@@ -161,7 +162,16 @@ T* findPageControl(ot::ui::ShellState& state, Pred pred, size_t index = 0) {
     return found;
 }
 
-bool clickRetainedRect(ot::ui::ShellState& state, ot::ui::Widget* widget, ot::ui::Rect local) {
+bool retainedPointer(ot::ui::ShellState& state, ot::ui::Point point, ot::ui::ShellInputKind kind,
+                     bool control = false, bool shift = false) {
+    ot::ui::ShellInput input{kind, point.x, point.y};
+    input.controlPressed = control;
+    input.shiftPressed = shift;
+    return ot::ui::handleInput(state, input);
+}
+
+bool clickRetainedRect(ot::ui::ShellState& state, ot::ui::Widget* widget, ot::ui::Rect local,
+                       bool control = false, bool shift = false) {
     if (!widget) return false;
     for (auto* p = widget->parent(); p; p = p->parent()) {
         auto* scroll = dynamic_cast<ot::ui::ScrollView*>(p);
@@ -172,16 +182,39 @@ bool clickRetainedRect(ot::ui::ShellState& state, ot::ui::Widget* widget, ot::ui
             scroll->scrollTo(scroll->scrollY() + r.cy() - view.cy(), false);
     }
     const auto r = widget->toWindow(local);
-    const ot::ui::ShellInput down{ot::ui::ShellInputKind::PointerDown, r.cx(), r.cy()};
-    auto up = down; up.kind = ot::ui::ShellInputKind::PointerUp;
-    const bool a = ot::ui::handleInput(state, down);
-    const bool b = ot::ui::handleInput(state, up);
+    const ot::ui::Point point{r.cx(), r.cy()};
+    const bool a = retainedPointer(state, point, ot::ui::ShellInputKind::PointerDown, control, shift);
+    const bool b = retainedPointer(state, point, ot::ui::ShellInputKind::PointerUp, control, shift);
     return a || b;
 }
 
 bool clickPageButton(ot::ui::ShellState& s, const std::wstring& label) {
     auto* b = findPageControl<ot::ui::Button>(s, [&](const auto& w) { return w.label() == label; });
     return b && clickRetainedRect(s, b, b->rect());
+}
+bool clickLibraryCell(ot::ui::ShellState& s, size_t index, bool play = false) {
+    auto* view = findPageControl<ot::ui::LibraryView>(s, [](const auto&) { return true; });
+    if (!view || index >= view->count()) return false;
+    return clickRetainedRect(s, view, play ? view->playRect(index) : view->cellRect(index));
+}
+bool clickTrackTableRow(ot::ui::ShellState& s, size_t index, bool control = false, bool shift = false) {
+    auto* table = findPageControl<ot::ui::TrackTable>(s, [](const auto&) { return true; });
+    if (!table || index >= table->model().size()) return false;
+    const auto row = table->rowRect(index);
+    const auto columns = table->columnLayout();
+    const float x = columns.title + (std::min)(20.0f, columns.titleW * 0.5f);
+    return clickRetainedRect(s, table, {x - 2, row.top + 1, x + 2, row.bottom - 1}, control, shift);
+}
+bool clickTrackTableHeader(ot::ui::ShellState& s, float xOffset) {
+    auto* table = findPageControl<ot::ui::TrackTable>(s, [](const auto&) { return true; });
+    if (!table) return false;
+    const auto bounds = table->toWindow(table->rect());
+    const auto columns = table->columnLayout();
+    const float x = bounds.left + (columns.title - table->rect().left) + xOffset;
+    const ot::ui::Point point{x, bounds.top + 10.0f};
+    const bool down = retainedPointer(s, point, ot::ui::ShellInputKind::PointerDown);
+    const bool up = retainedPointer(s, point, ot::ui::ShellInputKind::PointerUp);
+    return down || up;
 }
 bool clickHero(ot::ui::ShellState& s) {
     auto* b = findPageControl<ot::ui::PlayButton>(s, [](const auto&) { return true; });
@@ -292,11 +325,9 @@ void testSidebarNavigation() {
 void testLibraryLikedSongsNavigation() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Library;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 360.0f, 500.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickLibraryCell(state, 0));
     EXPECT(state.route == ot::ui::Route::LikedSongs);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1150.0f, 88.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Back to Library"));
     EXPECT(state.route == ot::ui::Route::Library);
 }
 
@@ -308,11 +339,9 @@ void testLocalPlaylistsCollectionAndEditor() {
 
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Library;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1036.0f, 92.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Import Playlist"));
     EXPECT(state.route == ot::ui::Route::Playlists);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1170.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Create Playlist"));
     EXPECT(state.requestCreatePlaylist);
     EXPECT_EQ(state.playlistNameInput, std::wstring(L"Playlist 1"));
     state.requestCreatePlaylist = false;
@@ -322,87 +351,108 @@ void testLocalPlaylistsCollectionAndEditor() {
         {"local:two", L"C:\\Music\\two.mp3", L"Second Song", L"Singer", L"Album", 200'000}}});
     state.selectedPlaylistId = "local:mix";
     state.playlistNameInput = L"Road Mix";
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 400.0f, 148.0f, 0, ot::ui::ShellKey::Other}));
+    auto* name = findPageControl<ot::ui::TextBox>(state, [](const auto& box) {
+        return box.tooltip() == L"collection.playlist-name";
+    });
+    EXPECT(name && clickRetainedRect(state, name, name->rect()));
+    if (auto* window = ot::ui::shellUiWindow(state)) {
+        ot::ui::syncShellWindow(*window, state);
+        EXPECT(name && window->focusedWidget() == name);
+    }
     EXPECT(state.playlistNameFocused);
     for (wchar_t ch : std::wstring_view(L" Session"))
         EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
     EXPECT(retainedKeyboardFocus(state));
     EXPECT(!state.playlistNameFocused);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(clickPageButton(state, L"Save"));
     EXPECT(state.requestSavePlaylistDetails);
     state.requestSavePlaylistDetails = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 400.0f, 200.0f, 0, ot::ui::ShellKey::Other}));
+    auto* description = findPageControl<ot::ui::TextBox>(state, [](const auto& box) {
+        return box.tooltip() == L"collection.playlist-description";
+    });
+    EXPECT(description && clickRetainedRect(state, description, description->rect()));
+    if (auto* window = ot::ui::shellUiWindow(state)) {
+        ot::ui::syncShellWindow(*window, state);
+        EXPECT(description && window->focusedWidget() == description);
+    }
     EXPECT(state.playlistDescriptionFocused);
     for (wchar_t ch : std::wstring_view(L"Driving songs"))
         EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(clickPageButton(state, L"Save"));
     EXPECT(state.requestSavePlaylistDetails);
     EXPECT_EQ(state.playlistNameInput, std::wstring(L"Road Mix Session"));
     EXPECT_EQ(state.playlistDescriptionInput, std::wstring(L"Driving songs"));
     state.requestSavePlaylistDetails = false;
 
     state.playbackActive = true;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 500.0f, 258.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Add Current Track"));
     EXPECT(state.requestAddCurrentTrackToPlaylist);
     state.requestAddCurrentTrackToPlaylist = false;
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 500.0f, 345.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickTrackTableRow(state, 0));
     EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Music\\one.mp3"));
     state.requestPlaybackPath.clear();
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1130.0f, 345.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Move Down"));
     EXPECT(state.requestMovePlaylistTrackDown);
     state.requestMovePlaylistTrackDown = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerDown, 360.0f, 345.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerMove, 360.0f, 407.0f, 0, ot::ui::ShellKey::Other}));
-    EXPECT(state.playlistTrackDragging);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 360.0f, 407.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickTrackTableRow(state, 1));
+    EXPECT_EQ(state.selectedPlaylistTrack, static_cast<std::size_t>(1));
+    auto* moveDown = findPageControl<ot::ui::Button>(state, [](const auto& button) {
+        return button.label() == L"Move Down";
+    });
+    EXPECT(moveDown && !moveDown->enabled());
+    EXPECT(clickTrackTableRow(state, 0));
+    auto* table = findPageControl<ot::ui::TrackTable>(state, [](const auto&) { return true; });
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(table && window);
+    if (table && window && table->model().size() > 1) {
+        const auto source = table->toWindow(table->rowRect(0));
+        const auto target = table->toWindow(table->rowRect(1));
+        const auto columns = table->columnLayout();
+        const ot::ui::Point from{source.left + (columns.title - table->rect().left) + 20, source.cy()};
+        const ot::ui::Point to{target.left + (columns.title - table->rect().left) + 20, target.cy()};
+        EXPECT(retainedPointer(state, from, ot::ui::ShellInputKind::PointerDown));
+        EXPECT(retainedPointer(state, to, ot::ui::ShellInputKind::PointerMove));
+        EXPECT(window->hasPointerCapture());
+        EXPECT(retainedPointer(state, to, ot::ui::ShellInputKind::PointerUp));
+    }
     EXPECT(state.requestReorderPlaylistTrack);
     EXPECT_EQ(state.playlistReorderSource, static_cast<std::size_t>(0));
     EXPECT_EQ(state.playlistReorderTarget, static_cast<std::size_t>(1));
     state.requestReorderPlaylistTrack = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1190.0f, 345.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Remove Track"));
     EXPECT(state.requestRemovePlaylistTrack);
     state.requestRemovePlaylistTrack = false;
     state.playlistUndoAvailable = true;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 654.0f, 258.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Undo"));
     EXPECT(state.requestUndoPlaylistEdit);
     state.requestUndoPlaylistEdit = false;
     EXPECT(handleShellTestInput(
         state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Undo, false, 0, true}));
     EXPECT(state.requestUndoPlaylistEdit);
     state.requestUndoPlaylistEdit = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 800.0f, 258.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Choose Cover"));
     EXPECT(state.requestChoosePlaylistCover);
     state.requestChoosePlaylistCover = false;
-    // The remove-cover control is absent until a cover exists, so a click in its old location is unhandled.
-    EXPECT(!handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 950.0f, 258.0f, 0, ot::ui::ShellKey::Other}));
+    auto* removeCover = findPageControl<ot::ui::Button>(state, [](const auto& button) {
+        return button.label() == L"Remove Cover";
+    });
+    EXPECT(removeCover && !removeCover->enabled());
     EXPECT(!state.requestRemovePlaylistCover);
     state.localPlaylists[0].coverPath = L"C:\\OmniTune\\playlist-covers\\mix.jpg";
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 950.0f, 258.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Remove Cover"));
     EXPECT(state.requestRemovePlaylistCover);
     state.requestRemovePlaylistCover = false;
 
     state.playlistStoreReady = false;
     state.requestCreatePlaylist = false;
     state.selectedPlaylistId.clear();
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1170.0f, 190.0f, 0, ot::ui::ShellKey::Other}));
+    auto* create = findPageControl<ot::ui::Button>(state, [](const auto& button) {
+        return button.label() == L"Create Playlist";
+    });
+    EXPECT(create && !create->enabled());
     EXPECT(!state.requestCreatePlaylist);
-    EXPECT(!state.playlistStatus.empty());
 }
 
 void testPlaylistListScrollSurface() {
@@ -439,13 +489,16 @@ void testLikedSongsRowsPlayAndScroll() {
         state.likedTracks.push_back({"local:" + std::to_string(i), title, L"Artist", L"Album",
                                      L"C:\\Music\\Track " + std::to_wstring(i) + L".mp3", 180'000});
     }
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 205.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickTrackTableRow(state, 0));
     EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Music\\Track 0.mp3"));
     EXPECT_EQ(state.requestPlaybackTitle, std::wstring(L"Liked track 0"));
 
     state.requestPlaybackPath.clear();
-    EXPECT(focusRetainedAt(state, 350.0f, 205.0f));
+    auto* table = findPageControl<ot::ui::TrackTable>(state, [](const auto&) { return true; });
+    auto* window = ot::ui::shellUiWindow(state);
+    EXPECT(table && window);
+    if (table && window) window->focusByKeyboard(table);
+    EXPECT(window && window->focusedWidget() == table);
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Music\\Track 0.mp3"));
 
@@ -750,6 +803,7 @@ void testLibraryAndDownloadsScrollTargets() {
 
     ot::ui::ShellState library;
     library.route = ot::ui::Route::Library;
+    library.libraryTab = ot::ui::LibraryTab::History;
     for (int i = 0; i < 20; ++i) library.libraryHistory.push_back({L"Track", L"Artist", L"Album"});
     EXPECT(handleShellTestInput(library, wheel));
     EXPECT(library.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Library)].targetOffset > 0.0f);
@@ -804,17 +858,18 @@ void testLibraryRecentSortToggle() {
     state.libraryHistory.push_back({L"Cherry", L"A Artist", L"Album"});
     EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Recent);
     EXPECT(ot::ui::libraryHistoryOrder(state) == std::vector<std::size_t>({2, 1, 0}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1050.0f, 200.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Sort"));
     EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Track);
     EXPECT(state.requestLibraryPreferencesChange);
     EXPECT(ot::ui::libraryHistoryOrder(state) == std::vector<std::size_t>({1, 2, 0}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1050.0f, 200.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickLibraryCell(state, 0));
+    EXPECT_EQ(state.libraryHighlightTrack, std::wstring(L"Apple"));
+    EXPECT(clickPageButton(state, L"Sort"));
     EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Artist);
     EXPECT(ot::ui::libraryHistoryOrder(state) == std::vector<std::size_t>({2, 0, 1}));
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1050.0f, 200.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickLibraryCell(state, 0));
+    EXPECT_EQ(state.libraryHighlightTrack, std::wstring(L"Cherry"));
+    EXPECT(clickPageButton(state, L"Sort"));
     EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Recent);
 }
 
@@ -825,21 +880,23 @@ void testLibraryAnalyticsImportControls() {
     state.lastfmImportedCount = 5;
     state.listenBrainzImportedCount = 7;
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 340.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Import Last.fm"));
     EXPECT(state.requestImportLastfmHistory);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 490.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Clear Last.fm"));
     EXPECT(state.requestClearLastfmHistory);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 650.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Import ListenBrainz"));
     EXPECT(state.requestImportListenBrainzHistory);
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 840.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Clear ListenBrainz"));
     EXPECT(state.requestClearListenBrainzHistory);
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 400.0f, 286.0f, 0, ot::ui::ShellKey::Other}));
+    auto* username = findPageControl<ot::ui::TextBox>(state, [](const auto& box) {
+        return box.tooltip() == L"collection.listenbrainz-username";
+    });
+    EXPECT(username && clickRetainedRect(state, username, username->rect()));
+    if (auto* window = ot::ui::shellUiWindow(state)) {
+        ot::ui::syncShellWindow(*window, state);
+        EXPECT(username && window->focusedWidget() == username);
+    }
     EXPECT(state.listenBrainzUsernameFocused);
     for (wchar_t ch : std::wstring_view(L"testuser"))
         EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Character, 0, 0, ch,
@@ -850,8 +907,7 @@ void testLibraryAnalyticsImportControls() {
     EXPECT(!state.listenBrainzUsernameFocused);
     EXPECT(state.requestImportListenBrainzUsername);
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1160.0f, 240.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Year Review"));
     EXPECT(state.requestOpenYearReview);
 }
 
@@ -906,8 +962,7 @@ void testArtistPageNavigationAndQueueAction() {
     library.route = ot::ui::Route::Library;
     library.libraryTab = ot::ui::LibraryTab::Artists;
     library.libraryHistory.push_back({.track = L"Everything in Its Right Place", .artist = L"Radiohead"});
-    EXPECT(handleShellTestInput(library,
-        {ot::ui::ShellInputKind::PointerUp, 500.0f, 340.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickLibraryCell(library, 0));
     EXPECT(library.route == ot::ui::Route::Artist);
     EXPECT_EQ(library.requestOpenArtistName, std::wstring(L"Radiohead"));
     EXPECT(library.artistBackRoute == ot::ui::Route::Library);
@@ -984,8 +1039,7 @@ void testSmartListsAndStationMixInputs() {
     ot::ui::ShellState library;
     library.route = ot::ui::Route::Library;
     library.libraryTab = ot::ui::LibraryTab::History;
-    EXPECT(handleShellTestInput(library,
-        {ot::ui::ShellInputKind::PointerUp, 1170.0f, 280.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(library, L"Smart Lists"));
     EXPECT(library.route == ot::ui::Route::SmartLists);
 
     ot::ui::ShellState rules;
@@ -1072,16 +1126,19 @@ void testLibraryGridListAndDirectionalFocus() {
     for (int i = 0; i < 24; ++i)
         grid.libraryHistory.push_back({L"Track " + std::to_wstring(i), L"Artist", L"Album"});
 
-    for (int i = 0; i < 27; ++i)
-        EXPECT(handleShellTestInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
+    auto* view = findPageControl<ot::ui::LibraryView>(grid, [](const auto&) { return true; });
+    auto* window = ot::ui::shellUiWindow(grid);
+    EXPECT(view && window && view->focusable);
+    if (view && window) window->focusByKeyboard(view);
     EXPECT(handleShellTestInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Right}));
-    EXPECT_EQ(retainedFocusIndex(grid), 27);
+    EXPECT(view && view->cursorIndex() == 1);
+    const int columns = view ? view->columns(view->rect().width()) : 1;
     EXPECT(handleShellTestInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Down}));
-    EXPECT_EQ(retainedFocusIndex(grid), 30);
+    EXPECT(view && view->cursorIndex() == 1 + columns);
     EXPECT(handleShellTestInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Left}));
-    EXPECT_EQ(retainedFocusIndex(grid), 29);
+    EXPECT(view && view->cursorIndex() == columns);
     EXPECT(handleShellTestInput(grid, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Up}));
-    EXPECT_EQ(retainedFocusIndex(grid), 26);
+    EXPECT(view && view->cursorIndex() == 0);
 
     ot::ui::ShellState toggle;
     toggle.route = ot::ui::Route::Library;
@@ -1089,14 +1146,12 @@ void testLibraryGridListAndDirectionalFocus() {
     toggle.libraryViewMode = ot::ui::LibraryViewMode::List;
     toggle.libraryHistory = grid.libraryHistory;
     EXPECT(toggle.libraryViewMode == ot::ui::LibraryViewMode::List);
-    EXPECT(handleShellTestInput(toggle,
-        {ot::ui::ShellInputKind::PointerUp, 1176.0f, 200.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(toggle, L"List"));
     EXPECT(toggle.libraryViewMode == ot::ui::LibraryViewMode::Grid);
     EXPECT(handleShellTestInput(toggle,
         {ot::ui::ShellInputKind::Wheel, 700.0f, 380.0f, 0, ot::ui::ShellKey::Other, false, -120}));
     EXPECT(toggle.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Library)].targetOffset > 0.0f);
-    EXPECT(handleShellTestInput(toggle,
-        {ot::ui::ShellInputKind::PointerUp, 1176.0f, 200.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(toggle, L"Grid"));
     EXPECT(toggle.libraryViewMode == ot::ui::LibraryViewMode::List);
     EXPECT_EQ(toggle.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Library)].targetOffset, 0.0f);
 }
@@ -2040,49 +2095,50 @@ void testRichTrackTableColumnsSortBpmMultiSelectAndSnooze() {
     EXPECT(!t3.isLocal());
     state.likedTracks = {t1, t2, t3};
 
-    // Cols pill cycles trackColumnsMask (x=272..344, y=128..150)
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 308.0f, 138.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Cols"));
     EXPECT(state.requestTrackColumnsChange);
     EXPECT_EQ(state.trackColumnsMask, 1u | 16u | 32u);
 
-    // Key notation cycles camelot -> musical (x=484..586)
+    // Key notation cycles camelot to musical.
     state.requestTrackColumnsChange = false;
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 535.0f, 138.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Key: Camelot"));
     EXPECT(state.requestTrackColumnsChange);
     EXPECT_EQ(state.keyNotation, std::string("musical"));
 
-    // BPM preset filter cycles All -> Calm (75) (x=350..478)
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 414.0f, 138.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"BPM: All"));
     EXPECT(state.bpmPresetFilter == ot::ui::BpmPresetFilter::Calm);
     EXPECT_EQ(ot::ui::visibleLikedTrackIndices(state).size(), static_cast<std::size_t>(1));
     EXPECT_EQ(ot::ui::visibleLikedTrackIndices(state)[0], static_cast<std::size_t>(0));
     state.bpmPresetFilter = ot::ui::BpmPresetFilter::All;
 
-    // Sort by TITLE ascending then toggle descending
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 350.0f, 166.0f, 0, ot::ui::ShellKey::Other}));
+    // Sort by TITLE ascending through the live table header.
+    EXPECT(clickTrackTableHeader(state, 12.0f));
     EXPECT(state.trackSortColumn == ot::ui::TrackSortColumn::Title);
     const auto sortedAsc = ot::ui::visibleLikedTrackIndices(state);
     EXPECT_EQ(state.likedTracks[sortedAsc[0]].title, std::wstring(L"Alpha"));
 
-    // Ctrl+Click selects row 0 (id-2 "Alpha"), Shift+Click row 2 selects all 3
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 420.0f, 205.0f, 0, ot::ui::ShellKey::Other, false, 0, true}));
+    // Ctrl+Click selects row 0 (id-2 "Alpha"), Shift+Click row 2 selects all 3.
+    EXPECT(clickTrackTableRow(state, 0, true, false));
     EXPECT_EQ(state.selectedTrackIds.size(), static_cast<std::size_t>(1));
     EXPECT(state.requestPlaybackPath.empty());
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 420.0f, 336.0f, 0, ot::ui::ShellKey::Other, true, 0, false}));
+    EXPECT(clickTrackTableRow(state, 2, false, true));
     EXPECT_EQ(state.selectedTrackIds.size(), static_cast<std::size_t>(3));
 
-    // Batch Snooze button (index 2 at x = 272 + 324 + 2*74 = 744..814, y = 138)
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 780.0f, 138.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Play Next"));
+    EXPECT(state.requestBatchPlayNext);
+    state.requestBatchPlayNext = false;
+    EXPECT(clickPageButton(state, L"Queue"));
+    EXPECT(state.requestBatchQueue);
+    state.requestBatchQueue = false;
+    EXPECT(clickPageButton(state, L"Snooze"));
     EXPECT(state.requestBatchSnooze);
     EXPECT(ot::ui::isTrackSnoozed(state, "id-1"));
     EXPECT(ot::ui::isTrackSnoozed(state, "id-2"));
+    state.requestBatchSnooze = false;
+    EXPECT(clickPageButton(state, L"Unsnooze"));
+    EXPECT(state.requestBatchUnsnooze);
+    EXPECT(!ot::ui::isTrackSnoozed(state, "id-1"));
+    EXPECT(!ot::ui::isTrackSnoozed(state, "id-2"));
 }
 
 void testLibraryTabsAndUnifiedTrackPlayback() {
@@ -2091,19 +2147,13 @@ void testLibraryTabsAndUnifiedTrackPlayback() {
     state.likedTracks.push_back({"local:1", L"Local Song", L"Artist One", L"Album One", L"C:\\Music\\one.mp3", 180'000});
     state.likedTracks.push_back({"cloud:1", L"Cloud Song", L"Artist Two", L"Album Two", L"", 200'000});
 
-    // Click Tracks tab (index 4).
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 635.0f, 148.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Tracks"));
     EXPECT(state.libraryTab == ot::ui::LibraryTab::Tracks);
 
-    // Click item 0 in Grid view -> starts playback.
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 400.0f, 320.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickLibraryCell(state, 0, true));
     EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Music\\one.mp3"));
 
-    // Switch to Albums tab (index 1) -> Tracks stays safe on cloud items.
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 400.0f, 148.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Albums"));
     EXPECT(state.libraryTab == ot::ui::LibraryTab::Albums);
 }
 
@@ -2751,7 +2801,7 @@ void testNarrowWindowResponsiveBounds() {
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 780.0f, 148.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.searchFilter == ot::ui::SearchFilterMode::MusicBrainz);
 
-    // Library History analytics row at 960x600: buttons clear each other inside [288..912].
+    // Library History actions remain usable at 960x600.
     state.route = ot::ui::Route::Library;
     state.libraryTab = ot::ui::LibraryTab::History;
     state.listenBrainzImportedCount = 5;
@@ -2761,13 +2811,13 @@ void testNarrowWindowResponsiveBounds() {
     hist.album = L"Album A";
     hist.durationMs = 180'000;
     state.libraryHistory.push_back(hist);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 680.0f, 286.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Analyse Now"));
     EXPECT(state.requestAnalyseNow);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 700.0f, 242.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Clear ListenBrainz"));
     EXPECT(state.requestClearListenBrainzHistory);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 830.0f, 242.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Year Review"));
     EXPECT(state.requestOpenYearReview);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 830.0f, 286.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Smart Lists"));
     EXPECT(state.route == ot::ui::Route::SmartLists);
 
     // SmartLists at 960x600: list pane, toolbar, Value field, and Delete stay inside content bounds.
@@ -2790,9 +2840,9 @@ void testNarrowWindowResponsiveBounds() {
     playlist.coverPath = L"cover.jpg";
     state.localPlaylists.push_back(playlist);
     state.selectedPlaylistId = "pl-1";
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 850.0f, 258.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Remove Cover"));
     EXPECT(state.requestRemovePlaylistCover);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 340.0f, 258.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Delete"));
     EXPECT(state.requestDeletePlaylist);
 
     // StationMix at 960x600 (compact height): Tags and Queue button fit inside [288..912, 48..496].
@@ -2852,7 +2902,7 @@ void testMotionTransitionsAndCoverFlights() {
     playlist.name = L"Flight Mix";
     playlist.coverPath = L"cover.jpg";
     state.localPlaylists.push_back(playlist);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 420.0f, 250.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickLibraryCell(state, 0));
     EXPECT_EQ(state.selectedPlaylistId, std::string("pl-flight"));
     EXPECT(state.coverFlightArmed);
     EXPECT(!state.coverFlightReverse);
@@ -2860,7 +2910,7 @@ void testMotionTransitionsAndCoverFlights() {
     EXPECT(state.coverFlightSource == L"cover.jpg");
 
     // Back from playlist detail arms reverse cover flight.
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1160.0f, 88.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Back to Playlists"));
     EXPECT(state.selectedPlaylistId.empty());
     EXPECT(state.coverFlightArmed);
     EXPECT(state.coverFlightReverse);
@@ -2916,7 +2966,7 @@ void testCloudTrackPlaybackRequests() {
     row.album = L"Hurry Up, We're Dreaming";
     row.durationMs = 243'000;
     liked.likedTracks.push_back(row);
-    EXPECT(handleShellTestInput(liked, {ot::ui::ShellInputKind::PointerUp, 360.0f, 185.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickTrackTableRow(liked, 0));
     EXPECT(liked.requestPlayTrack.active);
     EXPECT_EQ(liked.requestPlayTrack.trackId, std::string("sp:cloud123"));
     EXPECT_EQ(liked.requestPlayTrack.title, std::wstring(L"Midnight City"));
@@ -2945,7 +2995,7 @@ void testCloudTrackPlaybackRequests() {
     track.artist = L"Rick Astley";
     track.durationMs = 213'000;
     album.albumTracks.push_back(track);
-    EXPECT(handleShellTestInput(album, {ot::ui::ShellInputKind::PointerUp, 400.0f, 390.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickTrackTableRow(album, 0));
     EXPECT_EQ(album.requestPlayAlbumTrackIndex, 0);
 
     // Search song row body click (outside Queue button) plays immediately via requestPlayTrack.
@@ -3343,10 +3393,134 @@ void testNowPlayingFocusAndVirtualMotion() {
     frame::begin();
 }
 
+void testRetainedCollectionRoutesAndActions() {
+    using namespace ot::ui;
+    frame::begin(32000);
+    ShellState state;
+    state.windowWidth = 1280;
+    state.windowHeight = 800;
+    state.route = Route::Library;
+    state.libraryTab = LibraryTab::Playlists;
+    state.localPlaylists.push_back({"local-road", L"Road Trip", L"Local favourites", {}, L"C:\\covers\\road.jpg"});
+    auto* window = shellUiWindow(state);
+    EXPECT(window != nullptr);
+    if (!window) return;
+    syncShellWindow(*window, state);
+    auto* libraryFilter = findPageControl<TextBox>(state, [](const auto& box) {
+        return box.tooltip() == L"collection.library-filter";
+    });
+    EXPECT(libraryFilter && clickRetainedRect(state, libraryFilter, libraryFilter->rect()));
+    syncShellWindow(*window, state);
+    EXPECT(state.libraryFilterFocused && window->focusedWidget() == libraryFilter);
+    window->setFocus(nullptr);
+    syncShellWindow(*window, state);
+    EXPECT(!state.libraryFilterFocused);
+    auto* collections = findPageControl<LibraryView>(state, [](const auto&) { return true; });
+    EXPECT(collections != nullptr && collections->count() == 2);
+    if (!collections) return;
+    EXPECT(clickRetainedRect(state, collections, collections->cellRect(0)));
+    EXPECT(state.route == Route::LikedSongs);
+
+    LikedTrackRowState calm{"liked-calm", L"Calm Track", L"Artist A", L"Album A", L"C:\\Music\\calm.flac", 180000};
+    calm.bpm = 75;
+    calm.camelotKey = L"8A";
+    calm.musicalKey = L"Am";
+    LikedTrackRowState upbeat{"liked-upbeat", L"Upbeat Track", L"Artist B", L"Album B", {}, 210000};
+    upbeat.bpm = 135;
+    upbeat.camelotKey = L"5B";
+    upbeat.musicalKey = L"C";
+    state.likedTracks = {calm, upbeat};
+    syncShellWindow(*window, state);
+    auto* liked = findPageControl<TrackTable>(state, [](const auto&) { return true; });
+    EXPECT(liked && liked->rowMetrics().height == 56 && liked->model().size() == 2);
+    if (!liked) return;
+    window->focusByKeyboard(liked);
+    EXPECT(window->keyDown(VK_HOME));
+    EXPECT(state.selectedTrackIds.size() == 1 && state.selectedTrackIds.front() == "liked-calm");
+    EXPECT(window->keyDown(VK_DOWN, false, true));
+    EXPECT(state.selectedTrackIds.size() == 2);
+    syncShellWindow(*window, state);
+    auto* restoredLiked = dynamic_cast<TrackTable*>(window->focusedWidget());
+    EXPECT(restoredLiked && restoredLiked->model().selectionCount() == 2);
+    EXPECT(clickPageButton(state, L"BPM: All"));
+    EXPECT(state.bpmPresetFilter == BpmPresetFilter::Calm);
+    syncShellWindow(*window, state);
+    liked = findPageControl<TrackTable>(state, [](const auto&) { return true; });
+    EXPECT(liked && liked->model().size() == 1);
+    EXPECT(clickPageButton(state, L"Cols"));
+    EXPECT(state.requestTrackColumnsChange && state.trackColumnsMask == (1u | 16u | 32u));
+    EXPECT(clickPageButton(state, L"Back to Library"));
+    EXPECT(state.route == Route::Library && state.selectedTrackIds.empty());
+
+    syncShellWindow(*window, state);
+    collections = findPageControl<LibraryView>(state, [](const auto&) { return true; });
+    EXPECT(collections && collections->count() == 2);
+    if (collections) {
+        EXPECT(clickRetainedRect(state, collections, collections->cellRect(1)));
+        EXPECT(state.route == Route::Playlists && state.selectedPlaylistId == "local-road");
+        EXPECT(state.coverFlightArmed);
+    }
+    state.localPlaylists[0].tracks = {
+        {"local-track-1", L"C:\\Music\\one.flac", L"First Track", L"Artist", L"Road Trip", 180000},
+        {"cloud-track-2", {}, L"Second Track", L"Artist", L"Road Trip", 190000}
+    };
+    syncShellWindow(*window, state);
+    EXPECT(findPageControl<TextBox>(state, [](const auto& box) { return box.text() == L"Road Trip"; }) != nullptr);
+    auto* playlistTable = findPageControl<TrackTable>(state, [](const auto&) { return true; });
+    EXPECT(playlistTable && playlistTable->model().size() == 2);
+    state.localPlaylists[0].tracks[1].title = L"Updated Second Track";
+    ++state.collectionDataRevision;
+    syncShellWindow(*window, state);
+    playlistTable = findPageControl<TrackTable>(state, [](const auto&) { return true; });
+    EXPECT(playlistTable && playlistTable->model().row(1) &&
+           playlistTable->model().row(1)->title == L"Updated Second Track");
+    if (playlistTable) {
+        EXPECT(playlistTable->rowMetrics().height == 56);
+        window->focusByKeyboard(playlistTable);
+        EXPECT(window->keyDown(VK_RETURN));
+        EXPECT(state.requestPlaybackPath == L"C:\\Music\\one.flac");
+    }
+    EXPECT(clickPageButton(state, L"Move Down"));
+    EXPECT(state.requestMovePlaylistTrackDown);
+    EXPECT(clickPageButton(state, L"Back to Playlists"));
+    EXPECT(state.route == Route::Playlists && state.selectedPlaylistId.empty());
+    syncShellWindow(*window, state);
+    EXPECT(findPageControl<LibraryView>(state, [](const auto&) { return true; }) != nullptr);
+
+    ShellState album;
+    album.windowWidth = 1280;
+    album.windowHeight = 800;
+    album.route = Route::Album;
+    album.albumName = L"Retained Album";
+    album.albumArtist = L"An Artist";
+    album.albumCover = L"C:\\covers\\album.jpg";
+    album.albumTracks.push_back({"yt:one", "one", {}, L"Opening Track", L"An Artist", 202000, 1});
+    auto* albumWindow = shellUiWindow(album);
+    EXPECT(albumWindow != nullptr);
+    if (!albumWindow) return;
+    syncShellWindow(*albumWindow, album);
+    auto* header = findPageControl<DetailHeader>(album, [](const auto&) { return true; });
+    EXPECT(header && header->coverSlot().width() == 232);
+    auto* albumTable = findPageControl<TrackTable>(album, [](const auto&) { return true; });
+    EXPECT(albumTable && albumTable->rowMetrics().height == 56);
+    if (header && header->actionButton(0)) {
+        auto* play = header->actionButton(0);
+        EXPECT(clickRetainedRect(album, play, play->rect()));
+        EXPECT(album.requestPlayAlbumTrackIndex == 0);
+    }
+    album.albumTracks.clear();
+    album.albumLoading = true;
+    syncShellWindow(*albumWindow, album);
+    albumTable = findPageControl<TrackTable>(album, [](const auto&) { return true; });
+    EXPECT(albumTable && albumTable->model().size() == 0 && albumTable->preferredHeight(900) > 0);
+    frame::begin(32016);
+}
+
 } // namespace
 
 int main() {
     testFullscreenNowPlayingLayoutAndOwnership();
+    testRetainedCollectionRoutesAndActions();
     testNowPlayingFocusAndVirtualMotion();
     testDockedQueuePanel();
     testPageHostGeometryAndHistory();

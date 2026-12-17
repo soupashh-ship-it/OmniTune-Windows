@@ -85,6 +85,12 @@ void TrackTable::selectRows(const std::vector<size_t>& indices) {
         first = false;
     }
     invalidate();
+    notifySelectionChanged();
+}
+
+void TrackTable::notifySelectionChanged() {
+    const auto fn = onSelectionChanged;
+    if (fn) fn(model_.selectedRows());
 }
 
 TrackTable::RowMetrics TrackTable::rowMetrics() const {
@@ -349,7 +355,10 @@ void TrackTable::action(TrackAction kind, size_t index, bool selection) {
 
 void TrackTable::trackMenu(size_t index, Point pos) {
     if (!model_.row(index)) return;
-    if (!model_.selected(index)) model_.select(static_cast<int>(index));
+    if (!model_.selected(index)) {
+        model_.select(static_cast<int>(index));
+        notifySelectionChanged();
+    }
     invalidate();
     const auto fn = onTrackMenu;
     if (fn) {
@@ -364,6 +373,8 @@ bool TrackTable::canReorder() const {
 bool TrackTable::onMouseDown(const MouseEvent& e) {
     pressedRow_ = -1;
     pressedClicks_ = e.clicks;
+    pressedCtrl_ = e.ctrl;
+    pressedShift_ = e.shift;
     collapse_ = drop_ = -1;
     dragging_ = false;
     if (!docked_ && headerSpace() && e.pos.y >= headerY() && e.pos.y < headerY() + headerLineHeight) {
@@ -408,6 +419,8 @@ void TrackTable::onMouseLeave() { hover_ = -1; invalidate(); }
 void TrackTable::onPointerCancel() {
     pressedRow_ = drop_ = collapse_ = -1;
     dragging_ = false;
+    pressedCtrl_ = pressedShift_ = false;
+    notifySelectionChanged();
     invalidate();
 }
 
@@ -415,6 +428,7 @@ void TrackTable::onMouseUp(const MouseEvent& e) {
     const int i = pressedRow_, drop = drop_, collapse = collapse_;
     const bool drag = dragging_;
     const Hit hit = pressedHit_;
+    const bool modifiedSelection = pressedCtrl_ || pressedShift_;
     onPointerCancel();
     if (i == -2) {
         if (headerSpace() && e.pos.y >= headerY() && e.pos.y < headerY() + headerLineHeight)
@@ -439,6 +453,7 @@ void TrackTable::onMouseUp(const MouseEvent& e) {
     case Hit::Number:
         if (model_.selectionCount() > 1 && model_.selected(i)) {
             model_.select(i, false, true);
+            notifySelectionChanged();
             invalidate();
         } else if (model_.row(i)->playable) {
             action(isCurrent(*model_.row(i)) ? TrackAction::TogglePlayback : TrackAction::Play, i, false);
@@ -454,8 +469,9 @@ void TrackTable::onMouseUp(const MouseEvent& e) {
         break;
     case Hit::More: trackMenu(i, e.windowPos); break;
     case Hit::Body:
-        if ((pressedClicks_ == 2 || options_.singleClickPlay) && model_.row(i)->playable) action(TrackAction::Play, i, false);
-        else if (collapse >= 0) model_.select(collapse);
+        if ((pressedClicks_ == 2 || (options_.singleClickPlay && !modifiedSelection)) &&
+            model_.row(i)->playable) action(TrackAction::Play, i, false);
+        else if (collapse >= 0) { model_.select(collapse); notifySelectionChanged(); }
         break;
     }
 }
@@ -466,10 +482,10 @@ Rect TrackTable::focusRect() const {
 bool TrackTable::onKeyDown(const KeyEvent& e) {
     if (!model_.size() || e.alt) return false;
     const int n = static_cast<int>(model_.size()), cur = model_.cursor();
-    if (e.ctrl && e.vk == 'A') { model_.selectAll(); invalidate(); return true; }
+    if (e.ctrl && e.vk == 'A') { model_.selectAll(); notifySelectionChanged(); invalidate(); return true; }
     if (e.vk == VK_ESCAPE) {
         if (dragging_) { if (window()) window()->cancelPointerCapture(); else onPointerCancel(); return true; }
-        if (model_.selectionCount() > 1) { model_.collapseSelection(); invalidate(); return true; }
+        if (model_.selectionCount() > 1) { model_.collapseSelection(); notifySelectionChanged(); invalidate(); return true; }
         return false;
     }
     if (options_.shiftEnterQueues && e.shift && !e.ctrl && e.vk == VK_RETURN && !e.repeat) {
@@ -519,6 +535,7 @@ bool TrackTable::onKeyDown(const KeyEvent& e) {
     default: return false;
     }
     model_.select(next, e.shift);
+    notifySelectionChanged();
     scrollIntoView(rowRect(static_cast<size_t>(next)));
     invalidate();
     return true;

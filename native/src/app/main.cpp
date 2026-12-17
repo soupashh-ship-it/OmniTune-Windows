@@ -1424,6 +1424,7 @@ bool refreshLikedTrackRows(ot::ui::ShellState& state, const ot::core::LikedTrack
     }
     if (rows == state.likedTracks) return false;
     state.likedTracks = std::move(rows);
+    ++state.collectionDataRevision;
     return true;
 }
 
@@ -1486,6 +1487,7 @@ bool refreshLocalPlaylistRows(ot::ui::ShellState& state, const ot::core::LocalPl
     }
     if (rows == state.localPlaylists) return false;
     state.localPlaylists = std::move(rows);
+    ++state.collectionDataRevision;
     return true;
 }
 
@@ -2412,13 +2414,17 @@ int runApp(const LaunchOptions& options) {
         });
         if (recentHistory.size() > 50)
             recentHistory.erase(recentHistory.begin(), recentHistory.end() - 50);
-        state.libraryHistory.clear();
-        state.libraryHistory.reserve(recentHistory.size());
+        std::vector<ot::ui::LibraryHistoryRowState> rows;
+        rows.reserve(recentHistory.size());
         for (const auto& item : recentHistory) {
             const std::string title = !item.trackName.empty() ? item.trackName
                                       : (!item.trackId.empty() ? item.trackId : "Unknown track");
-            state.libraryHistory.push_back(
+            rows.push_back(
                 {ot::core::toWide(title), ot::core::toWide(item.artistName), ot::core::toWide(item.albumName)});
+        }
+        if (rows != state.libraryHistory) {
+            state.libraryHistory = std::move(rows);
+            ++state.collectionDataRevision;
         }
         state.lastfmImportedCount = static_cast<int>(history.importedCount("lastfm-import"));
         state.listenBrainzImportedCount = static_cast<int>(history.importedCount("listenbrainz-import"));
@@ -6277,6 +6283,7 @@ int runApp(const LaunchOptions& options) {
             if (!completion || completion->id != state.albumId) return true;
             state.albumLoading = false;
             state.albumTracks.clear();
+            ++state.collectionDataRevision;
             if (!completion->error.empty()) {
                 state.albumStatus = ot::core::toWide(completion->error);
                 return true;

@@ -4,6 +4,7 @@
 #include "ui/Canvas.h"
 #include "ui/Controls.h"
 #include "ui/HomeSearchPage.h"
+#include "ui/CollectionPage.h"
 #include "ui/PageHost.h"
 #include "ui/ShelfTrack.h"
 #include "ui/TrackTable.h"
@@ -373,6 +374,7 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.searchMoodShelves.size());
     h = hashMix(h, static_cast<uint64_t>(s.libraryTab));
     h = hashMix(h, static_cast<uint64_t>(s.libraryViewMode));
+    h = hashMix(h, static_cast<uint64_t>(s.librarySortMode));
     h = hashMix(h, s.libraryFilter.size());
     h = hashMix(h, std::hash<std::wstring>{}(s.libraryFilter));
     h = hashMix(h, s.libraryHistory.size());
@@ -409,6 +411,31 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, static_cast<uint64_t>(s.trackSortColumn));
     h = hashMix(h, s.trackSortAscending ? 1ULL : 0ULL);
     h = hashMix(h, static_cast<uint64_t>(s.bpmPresetFilter));
+    if (s.route == Route::LikedSongs)
+        h = hashMix(h, std::hash<std::string>{}(s.keyNotation));
+    if (s.route == Route::LikedSongs) {
+        for (const auto& id : s.snoozedTrackIds) h = hashMix(h, std::hash<std::string>{}(id));
+    }
+    if (s.route == Route::Library || s.route == Route::Album || s.route == Route::LikedSongs ||
+        s.route == Route::Playlists)
+        h = hashMix(h, s.collectionDataRevision);
+    if (s.route == Route::Album) {
+        h = hashMix(h, std::hash<std::wstring>{}(s.albumName));
+        h = hashMix(h, std::hash<std::wstring>{}(s.albumArtist));
+        h = hashMix(h, std::hash<std::wstring>{}(s.albumDate));
+        h = hashMix(h, std::hash<std::wstring>{}(s.albumLabel));
+        h = hashMix(h, std::hash<std::wstring>{}(s.albumCover));
+        h = hashMix(h, std::hash<std::wstring>{}(s.albumStatus));
+        h = hashMix(h, s.albumLoading ? 1ULL : 0ULL);
+    }
+    if (s.route == Route::Library && s.libraryTab == LibraryTab::History) {
+        h = hashMix(h, static_cast<uint64_t>(s.lastfmImportedCount));
+        h = hashMix(h, static_cast<uint64_t>(s.listenBrainzImportedCount));
+        h = hashMix(h, s.analyticsImportBusy ? 1ULL : 0ULL);
+        h = hashMix(h, s.analyseNowBusy ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::wstring>{}(s.analyticsImportStatus));
+        h = hashMix(h, std::hash<std::wstring>{}(s.analyseNowStatus));
+    }
     h = hashMix(h, isCustomProxyModeState(s.proxyMode) ? 1ULL : 0ULL);
     h = hashMix(h, (s.proxyPasswordSaved || !s.proxyPassword.empty()) ? 1ULL : 0ULL);
     h = hashMix(h, s.remotePairedDevices.size());
@@ -475,17 +502,27 @@ uint64_t computeTopologySignature(const ShellState& s) {
             h = hashMix(h, result.videoId.empty() ? 0ULL : 1ULL);
         }
     }
+    if (s.route == Route::Playlists) {
+        h = hashMix(h, std::hash<std::wstring>{}(s.playlistStatus));
+        h = hashMix(h, s.playlistImportBusy ? 1ULL : 0ULL);
+        h = hashMix(h, static_cast<uint64_t>(s.selectedPlaylistTrack));
+    }
     if (s.route == Route::Playlists && !s.selectedPlaylistId.empty()) {
         const auto selected = std::find_if(s.localPlaylists.begin(), s.localPlaylists.end(),
             [&](const auto& playlist) { return playlist.id == s.selectedPlaylistId; });
         if (selected != s.localPlaylists.end()) {
             h = hashMix(h, selected->tracks.size());
             h = hashMix(h, selected->coverPath.empty() ? 0ULL : 1ULL);
+            h = hashMix(h, std::hash<std::wstring>{}(selected->name));
+            h = hashMix(h, std::hash<std::wstring>{}(selected->description));
         }
     }
-    if (s.route == Route::Library) {
+    if (s.route == Route::Library || (s.route == Route::Playlists && s.selectedPlaylistId.empty())) {
         for (const auto& playlist : s.localPlaylists) {
             h = hashMix(h, std::hash<std::string>{}(playlist.id));
+            h = hashMix(h, std::hash<std::wstring>{}(playlist.name));
+            h = hashMix(h, std::hash<std::wstring>{}(playlist.description));
+            h = hashMix(h, std::hash<std::wstring>{}(playlist.coverPath));
             h = hashMix(h, playlist.tracks.size());
             h = hashMix(h, playlist.coverPath.empty() ? 0ULL : 1ULL);
         }
@@ -962,10 +999,43 @@ private:
         }
     }
 
+    TextBox* retainedCollectionTextBox(FieldId id) const {
+        if (!state_) return nullptr;
+        const wchar_t* tooltip = nullptr;
+        if (state_->route == Route::Library) {
+            if (id == FieldId::LibraryFilter) tooltip = L"collection.library-filter";
+            else if (id == FieldId::ListenBrainzUsername && state_->libraryTab == LibraryTab::History)
+                tooltip = L"collection.listenbrainz-username";
+        } else if (state_->route == Route::Playlists) {
+            if (id == FieldId::PlaylistImportUrl && state_->selectedPlaylistId.empty())
+                tooltip = L"collection.playlist-import";
+            else if ((id == FieldId::PlaylistName || id == FieldId::PlaylistDescription) &&
+                     std::any_of(state_->localPlaylists.begin(), state_->localPlaylists.end(), [&](const auto& item) {
+                         return item.id == state_->selectedPlaylistId;
+                     })) {
+                tooltip = id == FieldId::PlaylistName ? L"collection.playlist-name" :
+                                                       L"collection.playlist-description";
+            }
+        }
+        if (!tooltip) return nullptr;
+        TextBox* found = nullptr;
+        std::function<void(Widget*)> find = [&](Widget* node) {
+            if (!node || found) return;
+            if (auto* box = dynamic_cast<TextBox*>(node); box && box->tooltip() == tooltip) {
+                found = box;
+                return;
+            }
+            for (const auto& child : node->children()) find(child.get());
+        };
+        find(routeContainer_);
+        return found;
+    }
+
     void syncTextBoxFocusFlags() {
         if (!state_) return;
         for (std::size_t i = 0; i < kFieldSpecs.size(); ++i) {
-            TextBox* tb = fieldPtr(kFieldSpecs[i].id);
+            TextBox* tb = retainedCollectionTextBox(kFieldSpecs[i].id);
+            if (!tb) tb = fieldPtr(kFieldSpecs[i].id);
             (*state_).*kFieldSpecs[i].focusedMember = tb && tb->visible() && tb->focused();
         }
     }
@@ -1017,7 +1087,7 @@ private:
         struct ShelfPosition { float offset; int cursor; };
         std::vector<ShelfPosition> shelfPositions;
         const bool sameRetainedPage = configuredRoute_ && *configuredRoute_ == state_->route &&
-            (state_->route == Route::Home || state_->route == Route::Search);
+            (state_->route == Route::Home || state_->route == Route::Search || isCollectionPageRoute(state_->route));
         if (sameRetainedPage) {
             Widget* child = prevFocus;
             while (child && child != routeContainer_) {
@@ -1096,7 +1166,8 @@ private:
         clearNonScroll(queueContainer_, queueScroll_);
         queueScroll_->contentBox()->clearChildren();
 
-        const bool retainedPage = state_->route == Route::Home || state_->route == Route::Search;
+        const bool retainedPage = state_->route == Route::Home || state_->route == Route::Search ||
+                                  isCollectionPageRoute(state_->route);
         const Rect host = shellPageHostRect(*state_);
         const auto margins = PageMargins::forWidth(static_cast<float>(state_->windowWidth));
         const float bodyWidth = (std::max)(0.f, host.width() - 2 * margins.x);
@@ -1104,10 +1175,15 @@ private:
         float pageHeight = 0;
         Column* pageBody = nullptr;
         if (retainedPage) {
-            pageModel = makeHomeSearchModel(*state_);
             pageBody = routeScroll_->contentBox()->add<Column>(16.f, margins.x,
-                state_->route == Route::Home ? margins.top : 12, PageHostLayout::bottomMargin);
-            populateHomeSearchPage(*pageBody, pageModel, state_->route == Route::Home);
+                state_->route == Route::Home ? margins.top : state_->route == Route::Search ? 12.f : margins.top,
+                PageHostLayout::bottomMargin);
+            if (state_->route == Route::Home || state_->route == Route::Search) {
+                pageModel = makeHomeSearchModel(*state_);
+                populateHomeSearchPage(*pageBody, pageModel, state_->route == Route::Home);
+            } else {
+                populateCollectionPage(*pageBody, *state_);
+            }
             pageHeight = pageBody->preferredHeight(host.width());
             pageBody->setRect(gfx::makeRect(0, 0, host.width(), pageHeight));
             std::function<void(Widget*)> connectTables = [&](Widget* w) {
@@ -1293,6 +1369,7 @@ private:
             restoreShelves(routeScroll_->contentBox());
         }
         // Restore focus safely after rebuild
+        bool retainedPageFocusRestored = false;
         if (wnd && pageFocusType && !pageFocusPath.empty()) {
             Widget* target = routeContainer_;
             for (size_t i : pageFocusPath) {
@@ -1302,6 +1379,23 @@ private:
             if (target && target->focusable && target->visible() && typeid(*target) == *pageFocusType) {
                 if (prevFocusVis) wnd->focusByKeyboard(target);
                 else wnd->setFocus(target);
+                retainedPageFocusRestored = true;
+            }
+        }
+        if (wnd && sameRetainedPage && pageFocusType && !retainedPageFocusRestored) {
+            Widget* onlyMatch = nullptr;
+            bool ambiguous = false;
+            std::function<void(Widget*)> findSameType = [&](Widget* node) {
+                if (node->focusable && node->visible() && typeid(*node) == *pageFocusType) {
+                    if (onlyMatch) ambiguous = true;
+                    else onlyMatch = node;
+                }
+                for (const auto& child : node->children()) findSameType(child.get());
+            };
+            findSameType(routeContainer_);
+            if (onlyMatch && !ambiguous) {
+                if (prevFocusVis) wnd->focusByKeyboard(onlyMatch);
+                else wnd->setFocus(onlyMatch);
             }
         }
         if (wnd) {
@@ -1350,6 +1444,33 @@ private:
                         else wnd->setFocus(play->widget);
                     }
                 }
+            }
+        }
+        if (wnd && retainedPage) {
+            const wchar_t* wantedTooltip = nullptr;
+            if (state_->route == Route::Library) {
+                if (state_->listenBrainzUsernameFocused && state_->libraryTab == LibraryTab::History)
+                    wantedTooltip = L"collection.listenbrainz-username";
+                else if (state_->libraryFilterFocused) wantedTooltip = L"collection.library-filter";
+            } else if (state_->route == Route::Playlists) {
+                if (state_->selectedPlaylistId.empty() && state_->playlistImportUrlFocused)
+                    wantedTooltip = L"collection.playlist-import";
+                else if (!state_->selectedPlaylistId.empty() && state_->playlistNameFocused)
+                    wantedTooltip = L"collection.playlist-name";
+                else if (!state_->selectedPlaylistId.empty() && state_->playlistDescriptionFocused)
+                    wantedTooltip = L"collection.playlist-description";
+            }
+            if (wantedTooltip) {
+                TextBox* target = nullptr;
+                std::function<void(Widget*)> findTextBox = [&](Widget* node) {
+                    if (!target) {
+                        if (auto* box = dynamic_cast<TextBox*>(node); box && box->tooltip() == wantedTooltip)
+                            target = box;
+                    }
+                    if (!target) for (const auto& child : node->children()) findTextBox(child.get());
+                };
+                findTextBox(routeContainer_);
+                if (target && target->visible()) wnd->focusByKeyboard(target);
             }
         }
     }

@@ -579,6 +579,7 @@ struct ShellState {
     SavedStationMixUiState stationMixDraft;
     std::vector<LikedTrackRowState> likedTracks;
     std::vector<LocalPlaylistRowState> localPlaylists;
+    std::uint64_t collectionDataRevision = 0;
     std::vector<PlaybackChapterState> playbackChapters;
     std::vector<AutoEqSearchResultState> autoEqResults;
     std::array<ScrollState, static_cast<std::size_t>(ScrollSurface::Count)> scrolls{};

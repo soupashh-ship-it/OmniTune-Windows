@@ -110,6 +110,8 @@ std::wstring lyricsSourceUpperBadge(std::string_view source);
 std::wstring formatPlaybackTime(int64_t ms);
 std::wstring formatLyricsOffsetShort(int ms);
 void ensureRemoteQrMatrix(ShellState& state);
+void armCollectionCoverFlight(ShellState& state, Route targetRoute, Rect coverOrigin,
+                              std::wstring coverSource, float originRadius = 6.0f, bool reverse = false);
 
 // Modal geometry helpers implemented in Shell.cpp
 Rect radioCountryRect(const ShellState& state, const Rect& content);

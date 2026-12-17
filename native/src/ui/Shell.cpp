@@ -1,6 +1,7 @@
 #include "ui/Shell.h"
 #include "ui/ShellInternal.h"
 #include "ui/HomeSearchPage.h"
+#include "ui/CollectionPage.h"
 #include <ctime>
 #include "ui/ShellOverlays.h"
 #include "ui/ShellRetained.h"
@@ -9172,6 +9173,10 @@ void paintRouteContent(ot::gfx::Renderer& r, const ShellState& state, const Rect
     }
 }
 
+bool hasRetainedShellPage(Route route) {
+    return route == Route::Home || route == Route::Search || detail::isCollectionPageRoute(route);
+}
+
 } // namespace
 
 void mountShellWindow(Window& window, ShellState& state,
@@ -12668,12 +12673,12 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
         }
         if (inLayer.identity()) {
             r.popClip();
-            if (state.route != Route::Home && state.route != Route::Search) paintRouteContent(r, state, content);
+            if (!hasRetainedShellPage(state.route)) paintRouteContent(r, state, content);
             r.pushClip(content);
         } else if (inLayer.alpha > 0.004f) {
             r.pushTranslation(inLayer.dx, inLayer.dy);
             r.pushOpacityLayer(content, inLayer.alpha);
-            if (state.route != Route::Home && state.route != Route::Search) paintRouteContent(r, state, content);
+            if (!hasRetainedShellPage(state.route)) paintRouteContent(r, state, content);
             r.popOpacityLayer();
             r.popTransform();
         }
@@ -12682,15 +12687,15 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
         const float alpha = g_pageTransition.incoming(nowMs).alpha;
         if (alpha > .004f) {
             r.pushOpacityLayer(shellPageHostRect(state), alpha);
-            if (state.route != Route::Home && state.route != Route::Search) paintRouteContent(r, state, content);
+            if (!hasRetainedShellPage(state.route)) paintRouteContent(r, state, content);
             r.popOpacityLayer();
         }
     } else {
-        if (state.route != Route::Home && state.route != Route::Search) paintRouteContent(r, state, content);
+        if (!hasRetainedShellPage(state.route)) paintRouteContent(r, state, content);
     }
     r.popClip();
 
-    if (g_pageTransition.flightActive() && state.route != Route::Home && state.route != Route::Search) {
+    if (g_pageTransition.flightActive() && !hasRetainedShellPage(state.route)) {
         g_pageTransition.drawFlight(r, {0.0f, kTitleBarHeight, content.right, content.bottom}, state.theme);
     }
     if (g_pageTransition.pagesRunning(nowMs) || g_pageTransition.flightAnimating()) {
@@ -12726,17 +12731,22 @@ void paintShellChromeAndRoute(ot::gfx::Renderer& r, const ShellState& state, con
 }
 
 void paintRetainedCoverFlight(ot::gfx::Renderer& renderer, const ShellState& state) {
-    if ((state.route == Route::Home || state.route == Route::Search) && g_pageTransition.flightActive()) {
+    if (hasRetainedShellPage(state.route) && g_pageTransition.flightActive()) {
         const Rect content = shellContentRect(state);
         g_pageTransition.drawFlight(renderer, {0, kTitleBarHeight, content.right, content.bottom}, state.theme);
     }
 }
 
 PageLayer retainedPageLayer(const ShellState& state) {
-    if ((state.route != Route::Home && state.route != Route::Search) || state.reduceMotion ||
+    if (!hasRetainedShellPage(state.route) || state.reduceMotion ||
         !ot::app::pagetx::enabled(state.pageTransitionsEnabled)) return {};
     const double now = g_shellWindow ? frame::now() : static_cast<double>(state.animationTimeMs);
     return g_pageTransition.pagesRunning(now) ? g_pageTransition.incoming(now) : PageLayer{};
+}
+
+void armCollectionCoverFlight(ShellState& state, Route targetRoute, Rect coverOrigin,
+                              std::wstring coverSource, float originRadius, bool reverse) {
+    armSharedCoverFlight(state, targetRoute, coverOrigin, std::move(coverSource), originRadius, reverse);
 }
 
 HomeSearchModel makeHomeSearchModel(ShellState& s) {

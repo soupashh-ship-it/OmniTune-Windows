@@ -44,6 +44,7 @@ public:
 
     // Callbacks receive snapshots, so a handler can replace the table's rows.
     std::function<void(TrackAction, const std::vector<TrackTableRow>&)> onAction;
+    std::function<void(const std::vector<TrackTableRow>&)> onSelectionChanged;
     std::function<void(core::TrackSortKey, bool)> onSortChanged;
     std::function<void(Point)> onColumnMenu;
     std::function<void(Point, const std::vector<TrackTableRow>&)> onTrackMenu;
@@ -74,6 +75,7 @@ private:
     core::TrackSortKey columnAt(float x) const;
     void sortColumn(core::TrackSortKey key);
     void action(TrackAction kind, size_t index, bool selection);
+    void notifySelectionChanged();
     void trackMenu(size_t index, Point windowPos);
     bool isCurrent(const TrackTableRow& row) const;
     void changed(bool clearText);
@@ -92,6 +94,7 @@ private:
     Point pressPos_{};
     MouseButton pressedButton_ = MouseButton::Left;
     int pressedClicks_ = 1;
+    bool pressedCtrl_ = false, pressedShift_ = false;
     bool dragging_ = false;
 };
 
