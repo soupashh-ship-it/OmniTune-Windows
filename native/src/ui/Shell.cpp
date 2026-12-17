@@ -4522,6 +4522,26 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             metrics.itemCount = active ? static_cast<int>(active->rows.size()) : 0;
             break;
         }
+        case ScrollSurface::Artist: {
+            const Rect host = shellPageHostRect(state);
+            const auto margins = PageMargins::forWidth(static_cast<float>(state.windowWidth));
+            metrics.viewport = {host.left + margins.x,
+                                (std::min)(host.bottom, host.top + margins.top + 52.0f),
+                                host.right - margins.x,
+                                (std::max)(host.top + margins.top + 52.0f, host.bottom - PageHostLayout::bottomMargin)};
+            metrics.contentHeight = 380.0f + static_cast<float>((std::max<std::size_t>)(state.artistTopTracks.size(),
+                state.artistLoading ? 5u : 0u)) * 56.0f +
+                static_cast<float>(state.artistAlbums.size() + state.artistSingles.size()) * 224.0f +
+                (state.artistBio.empty() ? 0.0f : 120.0f) +
+                (state.artistSimilar.empty() ? 0.0f : 224.0f) +
+                static_cast<float>(state.artistEvents.size()) * 48.0f;
+            break;
+        }
+        case ScrollSurface::TrackInfo:
+            metrics.viewport = shellPageHostRect(state);
+            metrics.contentHeight = 220.0f + static_cast<float>((std::min<std::size_t>)(13, state.trackCredits.size())) * 72.0f +
+                static_cast<float>((std::min<std::size_t>)(4, state.geniusFacts.size())) * 150.0f;
+            break;
         case ScrollSurface::Count:
             return metrics;
     }
@@ -4591,8 +4611,8 @@ ScrollSurface scrollSurfaceForRoute(const ShellState& state, Route route) {
         case Route::NewReleases: return ScrollSurface::NewReleases;
         case Route::Radio: return ScrollSurface::Radio;
         case Route::YearReview: return ScrollSurface::Count;
-        case Route::Artist: return ScrollSurface::Count;
-        case Route::TrackInfo: return ScrollSurface::Count;
+        case Route::Artist: return ScrollSurface::Artist;
+        case Route::TrackInfo: return ScrollSurface::TrackInfo;
         case Route::SmartLists: return ScrollSurface::Count;
         case Route::StationMix: return ScrollSurface::Count;
         case Route::Profile: return ScrollSurface::Count;
@@ -9174,7 +9194,8 @@ void paintRouteContent(ot::gfx::Renderer& r, const ShellState& state, const Rect
 }
 
 bool hasRetainedShellPage(Route route) {
-    return route == Route::Home || route == Route::Search || detail::isCollectionPageRoute(route);
+    return route == Route::Home || route == Route::Search || route == Route::Artist ||
+           route == Route::TrackInfo || detail::isCollectionPageRoute(route);
 }
 
 } // namespace
@@ -10369,44 +10390,6 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                         state.requestDismissSupportCard = true;
                         state.supportCardHiddenAt = state.nowUnixSeconds > 0 ? state.nowUnixSeconds : 1;
                     }, FocusShape::Rect, true, true));
-            }
-            break;
-        }
-        case Route::Artist: {
-            out.push_back(makeButtonSlot(artistBackRect(content), [&state](const ShellInput&, const Rect&) {
-                markRouteBackNavigation(state);
-                state.route = state.artistBackRoute;
-            }));
-            out.push_back(makeButtonSlot(artistQueueTopTracksRect(content), [&state](const ShellInput&, const Rect&) {
-                if (!state.artistTopTracks.empty()) state.requestArtistQueueTopTracks = true;
-            }));
-            for (std::size_t index = 0; index < state.artistAlbums.size() && index < 3; ++index) {
-                if (state.artistAlbums[index].id.empty()) continue;
-                const Rect rel = artistReleaseRect(content, index, false, state.artistAlbums.size());
-                out.push_back(makeButtonSlot(rel, [&state, index, rel](const ShellInput&, const Rect&) {
-                    if (index >= state.artistAlbums.size()) return;
-                    const auto& release = state.artistAlbums[index];
-                    openAlbumRoute(state, release.id, Route::Artist, artistReleaseCoverRect(rel), release.cover, 3.0f);
-                }));
-            }
-            for (std::size_t index = 0; index < state.artistSingles.size() && index < 3; ++index) {
-                if (state.artistSingles[index].id.empty()) continue;
-                const Rect rel = artistReleaseRect(content, index, true, state.artistAlbums.size());
-                out.push_back(makeButtonSlot(rel, [&state, index, rel](const ShellInput&, const Rect&) {
-                    if (index >= state.artistSingles.size()) return;
-                    const auto& release = state.artistSingles[index];
-                    openAlbumRoute(state, release.id, Route::Artist, artistReleaseCoverRect(rel), release.cover, 3.0f);
-                }));
-            }
-            for (std::size_t index = 0; index < state.artistSimilar.size() && index < 4; ++index) {
-                out.push_back(makeButtonSlot(artistSimilarRect(content, index), [&state, index](const ShellInput&, const Rect&) {
-                    if (index >= state.artistSimilar.size()) return;
-                    state.requestOpenArtistName = state.artistSimilar[index];
-                    state.artistName = state.artistSimilar[index];
-                    state.artistId.clear();
-                    state.artistLoading = true;
-                    state.artistStatus = L"Loading artist details…";
-                }));
             }
             break;
         }
@@ -12173,13 +12156,6 @@ void collectRouteControls(ShellState& state, std::vector<ControlSlotDesc>& out) 
                 const auto key = keyFor(slot.rect);
                 if (!key.empty()) slot.focusKey = key;
             }
-            break;
-        }
-        case Route::TrackInfo: {
-            out.push_back(makeButtonSlot(trackInfoBackRect(content), [&state](const ShellInput&, const Rect&) {
-                markRouteBackNavigation(state);
-                state.route = state.trackInfoBackRoute;
-            }));
             break;
         }
         case Route::SyncStudio: {

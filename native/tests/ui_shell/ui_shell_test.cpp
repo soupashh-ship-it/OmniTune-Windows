@@ -189,8 +189,22 @@ bool clickRetainedRect(ot::ui::ShellState& state, ot::ui::Widget* widget, ot::ui
 }
 
 bool clickPageButton(ot::ui::ShellState& s, const std::wstring& label) {
+    auto* window = ot::ui::shellUiWindow(s);
+    if (!window) return false;
+    window->runLayout();
     auto* b = findPageControl<ot::ui::Button>(s, [&](const auto& w) { return w.label() == label; });
     return b && clickRetainedRect(s, b, b->rect());
+}
+bool activatePageButtonByKeyboard(ot::ui::ShellState& s, const std::wstring& label) {
+    auto* window = ot::ui::shellUiWindow(s);
+    if (!window) return false;
+    window->runLayout();
+    auto* button = findPageControl<ot::ui::Button>(s, [&](const auto& w) { return w.label() == label; });
+    if (!button || !button->focusable || button->rect().width() <= 0.0f || button->rect().height() <= 0.0f)
+        return false;
+    window->focusByKeyboard(button);
+    return ot::ui::handleInput(s,
+        {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter});
 }
 bool clickLibraryCell(ot::ui::ShellState& s, size_t index, bool play = false) {
     auto* view = findPageControl<ot::ui::LibraryView>(s, [](const auto&) { return true; });
@@ -948,14 +962,16 @@ void testArtistPageNavigationAndQueueAction() {
     EXPECT(search.artistBackRoute == ot::ui::Route::Search);
 
     ot::ui::ShellState artist;
+    artist.windowWidth = 1280;
+    artist.windowHeight = 900;
     artist.route = ot::ui::Route::Artist;
     artist.artistBackRoute = ot::ui::Route::Library;
+    artist.artistId = "UC-artist";
+    artist.artistName = L"Artist";
     artist.artistTopTracks.push_back({"yt:video", "video", L"Track", L"Album", 180'000});
-    EXPECT(handleShellTestInput(artist,
-        {ot::ui::ShellInputKind::PointerUp, 1150.0f, 80.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(artist, L"Queue top tracks"));
     EXPECT(artist.requestArtistQueueTopTracks);
-    EXPECT(handleShellTestInput(artist,
-        {ot::ui::ShellInputKind::PointerUp, 300.0f, 80.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(artist, L"Back"));
     EXPECT(artist.route == ot::ui::Route::Library);
 
     ot::ui::ShellState library;
@@ -978,12 +994,13 @@ void testArtistPageNavigationAndQueueAction() {
     EXPECT(nowPlaying.artistBackRoute == ot::ui::Route::NowPlaying);
 
     ot::ui::ShellState similar;
+    similar.windowWidth = 1280;
+    similar.windowHeight = 900;
     similar.route = ot::ui::Route::Artist;
     similar.artistId = "UC-current";
     similar.artistBackRoute = ot::ui::Route::Search;
     similar.artistSimilar.push_back(L"Air");
-    EXPECT(handleShellTestInput(similar,
-        {ot::ui::ShellInputKind::PointerUp, 850.0f, 541.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickShelf(similar, 0));
     EXPECT_EQ(similar.requestOpenArtistName, std::wstring(L"Air"));
     EXPECT(similar.artistBackRoute == ot::ui::Route::Search);
 }
@@ -1020,9 +1037,178 @@ void testTrackCreditsRouteFromNowPlaying() {
     EXPECT(state.trackInfoLoading);
     EXPECT_EQ(state.trackInfoBackRoute, ot::ui::Route::NowPlaying);
     EXPECT_EQ(state.trackInfoTitle, std::wstring(L"Fixture Song"));
-    EXPECT(handleShellTestInput(state,
-        {ot::ui::ShellInputKind::PointerUp, 300.0f, 72.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickPageButton(state, L"Back"));
     EXPECT(state.route == ot::ui::Route::NowPlaying);
+}
+
+void testRetainedArtistAndTrackInfoPages() {
+    using namespace ot::ui;
+    frame::begin(42'000.0);
+
+    ShellState artist;
+    artist.windowWidth = 1280;
+    artist.windowHeight = 900;
+    artist.route = Route::Artist;
+    artist.artistId = "UC-retained-artist";
+    artist.artistName = L"Retained Artist";
+    artist.artistCountry = L"United Kingdom";
+    artist.artistMonthlyListeners = 123456;
+    artist.artistBio = L"A source-backed biography used to verify retained wrapping and scrolling.";
+    for (int i = 0; i < 32; ++i) {
+        artist.artistTopTracks.push_back({"yt:id-" + std::to_string(i), "video-" + std::to_string(i),
+            L"Track " + std::to_wstring(i), L"Album " + std::to_wstring(i % 4), 180'000 + i * 1000});
+    }
+    artist.artistAlbums.push_back({"album-id-1234567890123456", L"First Album", L"2024", L""});
+    artist.artistSingles.push_back({"single-id", L"First Single", L"2025", L""});
+    artist.artistSimilar = {L"Similar One", L"Similar Two"};
+    artist.artistEvents = {L"London · 2026-06-01", L"Manchester · 2026-06-03"};
+
+    auto* artistWindow = shellUiWindow(artist);
+    EXPECT(artistWindow != nullptr);
+    if (!artistWindow) return;
+    artistWindow->runLayout();
+    auto* artistHeader = findPageControl<CollapsingHeader>(artist, [](const auto&) { return true; });
+    auto* artistTable = findPageControl<TrackTable>(artist, [](const auto&) { return true; });
+    EXPECT(artistHeader != nullptr);
+    EXPECT(artistTable && artistTable->model().size() == 32);
+    EXPECT(pageScrollSurface(artist, Route::Artist) == ScrollSurface::Artist);
+    EXPECT(artistHeader && artistHeader->header().coverSlot().width() == DetailHeader::coverSize);
+    EXPECT(artistHeader && artistHeader->page().maxScroll() > 0.0f);
+    EXPECT(clickPageButton(artist, L"Queue top tracks"));
+    EXPECT(artist.requestArtistQueueTopTracks);
+    artist.requestArtistQueueTopTracks = false;
+    EXPECT(clickTrackTableRow(artist, 0));
+    EXPECT(artist.requestPlayTrack.active);
+    EXPECT_EQ(artist.requestPlayTrack.videoId, std::string("video-0"));
+
+    // Same-count artist updates rebuild the table while preserving focus and the current scroll position.
+    artist.requestPlayTrack = {};
+    artistTable = findPageControl<TrackTable>(artist, [](const auto&) { return true; });
+    if (artistHeader) artistHeader->page().scrollTo(180.0f, false);
+    syncShellWindow(*artistWindow, artist);
+    EXPECT(artist.scrolls[static_cast<std::size_t>(ScrollSurface::Artist)].offset > 0.0f);
+    auto* tableToFocus = findPageControl<TrackTable>(artist, [](const auto&) { return true; });
+    EXPECT(tableToFocus != nullptr);
+    if (tableToFocus) artistWindow->focusByKeyboard(tableToFocus);
+    artist.artistTopTracks[0].title = L"Updated Track 0";
+    syncShellWindow(*artistWindow, artist);
+    artistTable = findPageControl<TrackTable>(artist, [](const auto&) { return true; });
+    EXPECT(artistTable && artistTable->model().row(0) && artistTable->model().row(0)->title == L"Updated Track 0");
+    EXPECT(artistWindow->focusedWidget() == artistTable);
+    artist.scrolls[static_cast<std::size_t>(ScrollSurface::Artist)].offset = 96.0f;
+    artist.scrolls[static_cast<std::size_t>(ScrollSurface::Artist)].targetOffset = 96.0f;
+    syncShellWindow(*artistWindow, artist);
+    artistHeader = findPageControl<CollapsingHeader>(artist, [](const auto&) { return true; });
+    EXPECT(artistHeader && std::abs(artistHeader->page().scrollY() - 96.0f) < 0.01f);
+
+    // A data refresh during a captured row press cancels capture before replacing that widget.
+    artistTable = findPageControl<TrackTable>(artist, [](const auto&) { return true; });
+    if (artistTable) {
+        const auto row = artistTable->rowRect(0);
+        const auto cols = artistTable->columnLayout();
+        const float x = cols.title + (std::min)(20.0f, cols.titleW * 0.5f);
+        const Rect pressRect = artistTable->toWindow({x - 2, row.top + 1, x + 2, row.bottom - 1});
+        const Point down{pressRect.cx(), pressRect.cy()};
+        EXPECT(retainedPointer(artist, down, ShellInputKind::PointerDown));
+        EXPECT(artistWindow->hasPointerCapture());
+        artist.artistTopTracks[0].title = L"Refresh during press";
+        syncShellWindow(*artistWindow, artist);
+        EXPECT(!artistWindow->hasPointerCapture());
+        retainedPointer(artist, {down.x, down.y}, ShellInputKind::PointerUp);
+        EXPECT(!artist.requestPlayTrack.active);
+    }
+
+    ShellState release;
+    release.windowWidth = 1280;
+    release.windowHeight = 900;
+    release.route = Route::Artist;
+    release.artistId = "UC-release";
+    release.artistName = L"Release Artist";
+    release.artistAlbums.push_back({"album-id-1234567890123456", L"Open Album", L"2024", L""});
+    EXPECT(clickShelf(release, 0));
+    EXPECT(release.route == Route::Album);
+    EXPECT_EQ(release.requestOpenAlbumId, std::string("album-id-1234567890123456"));
+    EXPECT_EQ(release.albumBackRoute, Route::Artist);
+
+    ShellState failedArtist;
+    failedArtist.windowWidth = 1280;
+    failedArtist.windowHeight = 900;
+    failedArtist.route = Route::Artist;
+    failedArtist.artistId = "lookup:Air";
+    failedArtist.artistName = L"Air";
+    failedArtist.artistStatus = L"No matching artist was found.";
+    EXPECT(clickPageButton(failedArtist, L"Retry"));
+    EXPECT_EQ(failedArtist.requestOpenArtistName, std::wstring(L"Air"));
+    EXPECT(failedArtist.artistLoading);
+
+    ShellState keyboardArtistRetry;
+    keyboardArtistRetry.windowWidth = 1280;
+    keyboardArtistRetry.windowHeight = 900;
+    keyboardArtistRetry.route = Route::Artist;
+    keyboardArtistRetry.artistId = "UC-keyboard-failure";
+    keyboardArtistRetry.artistName = L"Keyboard Artist";
+    keyboardArtistRetry.artistLoading = false;
+    keyboardArtistRetry.artistStatus = L"Artist lookup failed.";
+    EXPECT(activatePageButtonByKeyboard(keyboardArtistRetry, L"Retry"));
+    EXPECT_EQ(keyboardArtistRetry.requestOpenArtistId, std::string("UC-keyboard-failure"));
+    EXPECT(keyboardArtistRetry.artistLoading);
+
+    ShellState trackInfo;
+    trackInfo.windowWidth = 1280;
+    trackInfo.windowHeight = 900;
+    trackInfo.route = Route::TrackInfo;
+    trackInfo.trackInfoBackRoute = Route::NowPlaying;
+    trackInfo.trackInfoTitle = L"Fixture Song";
+    trackInfo.trackInfoArtist = L"Fixture Artist";
+    trackInfo.trackInfoAlbum = L"Fixture Album";
+    trackInfo.trackInfoLoading = true;
+    auto* trackInfoWindow = shellUiWindow(trackInfo);
+    EXPECT(trackInfoWindow != nullptr);
+    if (!trackInfoWindow) return;
+    EXPECT(findPageControl<Spinner>(trackInfo, [](const auto&) { return true; }) != nullptr);
+    EXPECT(pageScrollSurface(trackInfo, Route::TrackInfo) == ScrollSurface::TrackInfo);
+    trackInfo.trackInfoLoading = false;
+    trackInfo.trackInfoProvider = L"MusicBrainz";
+    for (int i = 0; i < 13; ++i)
+        trackInfo.trackCredits.push_back({L"PERFORMER", L"Credit " + std::to_wstring(i), L"vocals"});
+    for (int i = 0; i < 4; ++i)
+        trackInfo.geniusFacts.push_back({L"Fact " + std::to_wstring(i), L"Fixture Artist", L"A lyric snippet for the retained facts page."});
+    syncShellWindow(*trackInfoWindow, trackInfo);
+    trackInfoWindow->runLayout();
+    EXPECT(findPageControl<Label>(trackInfo, [](const auto& label) { return label.text() == L"Credit 0"; }) != nullptr);
+    EXPECT(findPageControl<Label>(trackInfo, [](const auto& label) { return label.text() == L"Fact 0"; }) != nullptr);
+    trackInfo.trackCredits[0].name = L"Updated Credit";
+    trackInfo.geniusFacts[0].snippet = L"Updated Genius snippet";
+    syncShellWindow(*trackInfoWindow, trackInfo);
+    EXPECT(findPageControl<Label>(trackInfo, [](const auto& label) { return label.text() == L"Updated Credit"; }) != nullptr);
+    EXPECT(findPageControl<Label>(trackInfo, [](const auto& label) { return label.text() == L"Updated Genius snippet"; }) != nullptr);
+    trackInfo.trackInfoStatus = L"Credits lookup: temporary catalog failure";
+    syncShellWindow(*trackInfoWindow, trackInfo);
+    EXPECT(clickPageButton(trackInfo, L"Retry"));
+    EXPECT(trackInfo.requestOpenTrackInfo && trackInfo.trackInfoLoading);
+    trackInfo.requestOpenTrackInfo = false;
+    EXPECT(clickPageButton(trackInfo, L"Back"));
+    EXPECT(trackInfo.route == Route::NowPlaying);
+
+    ShellState keyboardTrackInfoRetry;
+    keyboardTrackInfoRetry.windowWidth = 1280;
+    keyboardTrackInfoRetry.windowHeight = 900;
+    keyboardTrackInfoRetry.route = Route::TrackInfo;
+    keyboardTrackInfoRetry.trackInfoTitle = L"Keyboard Fixture";
+    keyboardTrackInfoRetry.trackInfoStatus = L"Credits request failed.";
+    EXPECT(activatePageButtonByKeyboard(keyboardTrackInfoRetry, L"Retry"));
+    EXPECT(keyboardTrackInfoRetry.requestOpenTrackInfo && keyboardTrackInfoRetry.trackInfoLoading);
+
+    ShellState keyboardTrackInfoBack;
+    keyboardTrackInfoBack.windowWidth = 1280;
+    keyboardTrackInfoBack.windowHeight = 900;
+    keyboardTrackInfoBack.route = Route::TrackInfo;
+    keyboardTrackInfoBack.trackInfoBackRoute = Route::Search;
+    keyboardTrackInfoBack.trackInfoTitle = L"Keyboard Fixture";
+    EXPECT(activatePageButtonByKeyboard(keyboardTrackInfoBack, L"Back"));
+    EXPECT(keyboardTrackInfoBack.route == Route::Search);
+
+    frame::begin(42'100.0);
 }
 
 void testSmartListsAndStationMixInputs() {
@@ -3560,6 +3746,7 @@ int main() {
     testArtistPageNavigationAndQueueAction();
     testProfileRouteLoadsAndOpensPlaylist();
     testTrackCreditsRouteFromNowPlaying();
+    testRetainedArtistAndTrackInfoPages();
     testSmartListsAndStationMixInputs();
     testServicePlaylistImportInput();
     testLibraryPreferencesPersistInKnownMaps();

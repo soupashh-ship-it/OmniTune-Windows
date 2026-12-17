@@ -3,6 +3,8 @@
 #include "ui/Anim.h"
 #include "ui/Canvas.h"
 #include "ui/Controls.h"
+#include "ui/ArtistTrackInfoPage.h"
+#include "ui/CollapsingHeader.h"
 #include "ui/HomeSearchPage.h"
 #include "ui/CollectionPage.h"
 #include "ui/PageHost.h"
@@ -533,6 +535,59 @@ uint64_t computeTopologySignature(const ShellState& s) {
             h = hashMix(h, (d.canCancel ? 1ULL : 0ULL) | (d.canPlay ? 2ULL : 0ULL));
         }
     }
+    if (s.route == Route::Artist) {
+        h = hashMix(h, std::hash<std::string>{}(s.artistId));
+        h = hashMix(h, static_cast<uint64_t>(s.artistBackRoute));
+        h = hashMix(h, s.artistLoading ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::wstring>{}(s.artistName));
+        h = hashMix(h, std::hash<std::wstring>{}(s.artistBio));
+        h = hashMix(h, std::hash<std::wstring>{}(s.artistCountry));
+        h = hashMix(h, std::hash<std::wstring>{}(s.artistImage));
+        h = hashMix(h, std::hash<std::wstring>{}(s.artistStatus));
+        h = hashMix(h, static_cast<uint64_t>(s.artistMonthlyListeners));
+        h = hashMix(h, std::hash<std::string>{}(s.currentTrackId));
+        h = hashMix(h, s.playbackPlaying ? 1ULL : 0ULL);
+        for (const auto& track : s.artistTopTracks) {
+            h = hashMix(h, std::hash<std::string>{}(track.id));
+            h = hashMix(h, std::hash<std::string>{}(track.videoId));
+            h = hashMix(h, std::hash<std::wstring>{}(track.title));
+            h = hashMix(h, std::hash<std::wstring>{}(track.album));
+            h = hashMix(h, static_cast<uint64_t>(track.durationMs));
+        }
+        for (const auto& release : s.artistAlbums) {
+            h = hashMix(h, std::hash<std::string>{}(release.id));
+            h = hashMix(h, std::hash<std::wstring>{}(release.title));
+            h = hashMix(h, std::hash<std::wstring>{}(release.year));
+            h = hashMix(h, std::hash<std::wstring>{}(release.cover));
+        }
+        for (const auto& release : s.artistSingles) {
+            h = hashMix(h, std::hash<std::string>{}(release.id));
+            h = hashMix(h, std::hash<std::wstring>{}(release.title));
+            h = hashMix(h, std::hash<std::wstring>{}(release.year));
+            h = hashMix(h, std::hash<std::wstring>{}(release.cover));
+        }
+        for (const auto& name : s.artistSimilar) h = hashMix(h, std::hash<std::wstring>{}(name));
+        for (const auto& event : s.artistEvents) h = hashMix(h, std::hash<std::wstring>{}(event));
+    }
+    if (s.route == Route::TrackInfo) {
+        h = hashMix(h, static_cast<uint64_t>(s.trackInfoBackRoute));
+        h = hashMix(h, s.trackInfoLoading ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::wstring>{}(s.trackInfoTitle));
+        h = hashMix(h, std::hash<std::wstring>{}(s.trackInfoArtist));
+        h = hashMix(h, std::hash<std::wstring>{}(s.trackInfoAlbum));
+        h = hashMix(h, std::hash<std::wstring>{}(s.trackInfoProvider));
+        h = hashMix(h, std::hash<std::wstring>{}(s.trackInfoStatus));
+        for (const auto& credit : s.trackCredits) {
+            h = hashMix(h, std::hash<std::wstring>{}(credit.group));
+            h = hashMix(h, std::hash<std::wstring>{}(credit.name));
+            h = hashMix(h, std::hash<std::wstring>{}(credit.roles));
+        }
+        for (const auto& fact : s.geniusFacts) {
+            h = hashMix(h, std::hash<std::wstring>{}(fact.title));
+            h = hashMix(h, std::hash<std::wstring>{}(fact.artist));
+            h = hashMix(h, std::hash<std::wstring>{}(fact.snippet));
+        }
+    }
     return h;
 }
 
@@ -659,6 +714,19 @@ public:
             state_->scrollThumbDragging = routeScroll_->dragging();
             if (state_->scrollThumbDragging) state_->scrollDragSurface = surface;
         }
+        if (state_->route == Route::Artist && artistPage_ && artistPage_->visible()) {
+            auto& sc = state_->scrolls[scrollIndexFor(ScrollSurface::Artist)];
+            if (sc.pendingRestore < 0.0f) {
+                auto& page = artistPage_->page();
+                sc.offset = page.scrollY();
+                sc.targetOffset = page.scrollTarget();
+                sc.velocity = page.scrolling() ? 1.0f : 0.0f;
+                lastSyncedArtistOffset_ = sc.offset;
+                lastSyncedArtistTarget_ = sc.targetOffset;
+                state_->scrollThumbDragging = page.dragging();
+                if (page.dragging()) state_->scrollDragSurface = ScrollSurface::Artist;
+            }
+        }
         if (state_->queueDrawerOpen && queueScroll_->visible()) {
             auto& sc = state_->scrolls[scrollIndexFor(ScrollSurface::Queue)];
             sc.offset = queueScroll_->scrollY();
@@ -732,6 +800,14 @@ private:
         if (!node || !node->visible() || !node->enabled()) return;
         if (node->focusable) stops.push_back(node);
         for (const auto& child : node->children()) pageStops(child.get(), stops);
+    }
+
+    static bool hasPressedWidget(const Widget* node) {
+        if (!node) return false;
+        if (node->pressed()) return true;
+        for (const auto& child : node->children())
+            if (hasPressedWidget(child.get())) return true;
+        return false;
     }
 
     bool movePageFocus(Widget* from, UINT key) {
@@ -1061,6 +1137,33 @@ private:
                 lastSyncedRouteTarget_ = routeScroll_->scrollTarget();
             }
         }
+        if (state_->route == Route::Artist && artistPage_ && artistPage_->visible()) {
+            artistPage_->layout();
+            artistPage_->page().layout();
+            artistPage_->page().body().layout();
+            artistPage_->layout();
+            auto& page = artistPage_->page();
+            auto& sc = state_->scrolls[scrollIndexFor(ScrollSurface::Artist)];
+            if (sc.pendingRestore >= 0.0f) {
+                if (page.maxScroll() + 0.01f >= sc.pendingRestore || !state_->artistLoading) {
+                    page.scrollTo(sc.pendingRestore, false);
+                    sc.offset = sc.targetOffset = page.scrollY();
+                    sc.pendingRestore = -1.0f;
+                    lastSyncedArtistOffset_ = sc.offset;
+                    lastSyncedArtistTarget_ = sc.targetOffset;
+                }
+            }
+            if (sc.pendingRestore < 0.0f) {
+                if (std::abs(sc.offset - lastSyncedArtistOffset_) > 0.01f) {
+                    page.scrollTo(sc.offset, false);
+                    lastSyncedArtistOffset_ = page.scrollY();
+                    lastSyncedArtistTarget_ = page.scrollTarget();
+                } else if (std::abs(sc.targetOffset - lastSyncedArtistTarget_) > 0.01f) {
+                    page.scrollTo(sc.targetOffset, !state_->reduceMotion);
+                    lastSyncedArtistTarget_ = page.scrollTarget();
+                }
+            }
+        }
         if (state_->queueDrawerOpen && queueScroll_->visible()) {
             const auto& sc = state_->scrolls[scrollIndexFor(ScrollSurface::Queue)];
             if (std::abs(sc.offset - lastSyncedQueueOffset_) > 0.01f) {
@@ -1087,7 +1190,8 @@ private:
         struct ShelfPosition { float offset; int cursor; };
         std::vector<ShelfPosition> shelfPositions;
         const bool sameRetainedPage = configuredRoute_ && *configuredRoute_ == state_->route &&
-            (state_->route == Route::Home || state_->route == Route::Search || isCollectionPageRoute(state_->route));
+            (state_->route == Route::Home || state_->route == Route::Search || state_->route == Route::Artist ||
+             state_->route == Route::TrackInfo || isCollectionPageRoute(state_->route));
         if (sameRetainedPage) {
             Widget* child = prevFocus;
             while (child && child != routeContainer_) {
@@ -1109,7 +1213,7 @@ private:
                     shelfPositions.push_back({shelf->scrollTarget(), shelf->cursorIndex()});
                 for (const auto& ch : w->children()) saveShelves(ch.get());
             };
-            saveShelves(routeScroll_->contentBox());
+            saveShelves(routeContainer_);
         }
         const auto regionForWidget = [&](const Widget* widget) {
             const Widget* top = widget;
@@ -1149,6 +1253,8 @@ private:
         titleBarContainer_->clearChildren();
 
         // Clear route slots (keep routeScroll_ alive).
+        if (wnd && hasPressedWidget(routeContainer_)) wnd->cancelPointerCapture();
+        artistPage_ = nullptr;
         auto clearNonScroll = [](Widget* parent, Widget* keep) {
             std::vector<Widget*> drop;
             for (const auto& c : parent->children()) {
@@ -1167,20 +1273,24 @@ private:
         queueScroll_->contentBox()->clearChildren();
 
         const bool retainedPage = state_->route == Route::Home || state_->route == Route::Search ||
+                                  state_->route == Route::Artist || state_->route == Route::TrackInfo ||
                                   isCollectionPageRoute(state_->route);
+        const bool retainedFlowPage = retainedPage && state_->route != Route::Artist;
         const Rect host = shellPageHostRect(*state_);
         const auto margins = PageMargins::forWidth(static_cast<float>(state_->windowWidth));
         const float bodyWidth = (std::max)(0.f, host.width() - 2 * margins.x);
         HomeSearchModel pageModel;
         float pageHeight = 0;
         Column* pageBody = nullptr;
-        if (retainedPage) {
+        if (retainedFlowPage) {
             pageBody = routeScroll_->contentBox()->add<Column>(16.f, margins.x,
                 state_->route == Route::Home ? margins.top : state_->route == Route::Search ? 12.f : margins.top,
                 PageHostLayout::bottomMargin);
             if (state_->route == Route::Home || state_->route == Route::Search) {
                 pageModel = makeHomeSearchModel(*state_);
                 populateHomeSearchPage(*pageBody, pageModel, state_->route == Route::Home);
+            } else if (state_->route == Route::TrackInfo) {
+                populateTrackInfoPage(*pageBody, *state_);
             } else {
                 populateCollectionPage(*pageBody, *state_);
             }
@@ -1202,8 +1312,36 @@ private:
             connectTables(pageBody);
         }
 
+        if (state_->route == Route::Artist) {
+            const float backTop = host.top + 4.0f;
+            auto* back = routeContainer_->add<Button>(ButtonKind::Ghost, L"Back");
+            back->setRect({host.left + margins.x, backTop, host.left + margins.x + 84.0f, backTop + 36.0f});
+            back->onClick = [this] {
+                if (!state_) return;
+                state_->routeTransitionDirection = -1;
+                state_->routeTransitionDirectionExplicit = true;
+                state_->route = state_->artistBackRoute;
+            };
+            artistPage_ = routeContainer_->add<CollapsingHeader>();
+            artistPage_->setClientWidth(host.width());
+            artistPage_->setRect({host.left, host.top + 48.0f, host.right, host.bottom});
+            populateArtistPage(*artistPage_, *state_);
+            artistPage_->page().onScroll = [this](float y) {
+                if (!state_ || state_->route != Route::Artist || !artistPage_) return;
+                auto& sc = state_->scrolls[scrollIndexFor(ScrollSurface::Artist)];
+                if (sc.pendingRestore >= 0.0f) return;
+                sc.offset = y;
+                sc.targetOffset = artistPage_->page().scrollTarget();
+                sc.velocity = artistPage_->page().scrolling() ? 1.0f : 0.0f;
+                lastSyncedArtistOffset_ = sc.offset;
+                lastSyncedArtistTarget_ = sc.targetOffset;
+            };
+        }
+
         // Configure routeScroll_ for active route
-        const ScrollSurface rSurface = scrollSurfaceForRouteImpl(*state_, state_->route);
+        const ScrollSurface rSurface = state_->route == Route::Artist
+                                           ? ScrollSurface::Count
+                                           : scrollSurfaceForRouteImpl(*state_, state_->route);
         if (configuredRoute_ != state_->route || configuredSurface_ != rSurface) {
             if (window() && (routeScroll_->pressed() || routeScroll_->dragging()))
                 window()->cancelPointerCapture();
@@ -1213,7 +1351,7 @@ private:
         ScrollLayoutInfo rInfo{};
         if (rSurface != ScrollSurface::Count) {
             rInfo = scrollLayoutInfo(*state_, rSurface);
-            if (retainedPage) {
+            if (retainedFlowPage) {
                 rInfo.viewport = host;
                 if (state_->route == Route::Search)
                     rInfo.viewport.top = (std::min)(host.bottom, host.top + searchHeaderHeight(bodyWidth));
@@ -1221,7 +1359,7 @@ private:
                 rInfo.maxOffset = (std::max)(0.f, pageHeight - rInfo.viewport.height());
                 rInfo.wheelStep = 192;
             }
-            const float gutterPad = retainedPage || rSurface == ScrollSurface::Social ? 0.0f : 22.0f;
+            const float gutterPad = retainedFlowPage || rSurface == ScrollSurface::Social ? 0.0f : 22.0f;
             routeScroll_->gutterRightPad = gutterPad;
             routeScroll_->notchDip = rInfo.wheelStep;
             routeScroll_->contentBox()->preferredH = rInfo.contentHeight;
@@ -1366,7 +1504,7 @@ private:
                 }
                 for (const auto& ch : w->children()) restoreShelves(ch.get());
             };
-            restoreShelves(routeScroll_->contentBox());
+            restoreShelves(routeContainer_);
         }
         // Restore focus safely after rebuild
         bool retainedPageFocusRestored = false;
@@ -1485,6 +1623,8 @@ private:
     bool lastEnterShift_ = false;
     float lastSyncedRouteOffset_ = 0.0f;
     float lastSyncedRouteTarget_ = 0.0f;
+    float lastSyncedArtistOffset_ = 0.0f;
+    float lastSyncedArtistTarget_ = 0.0f;
     float lastSyncedQueueOffset_ = 0.0f;
     float lastSyncedQueueTarget_ = 0.0f;
 
@@ -1497,6 +1637,7 @@ private:
     ContainerBox* titleBarContainer_ = nullptr;
     ContainerBox* queueContainer_ = nullptr;
     ShellScrollView* routeScroll_ = nullptr;
+    CollapsingHeader* artistPage_ = nullptr;
     ShellScrollView* queueScroll_ = nullptr;
     ShellScrollView* sidebarScroll_ = nullptr;
     SidebarEdge* sidebarEdge_ = nullptr;

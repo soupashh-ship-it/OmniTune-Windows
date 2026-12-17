@@ -426,6 +426,8 @@ enum class ScrollSurface : std::size_t {
     Queue,
     Podcasts,
     Social,
+    Artist,
+    TrackInfo,
     Count
 };
 
