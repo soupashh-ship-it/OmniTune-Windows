@@ -98,7 +98,8 @@ struct DownloadRowState {
 };
 
 enum class SearchFilterMode {
-    YouTubeAll, YouTubeSongs, YouTubeAlbums, YouTubeArtists, YouTubePlaylists, SpotifyUsers, MusicBrainz, Lyrics
+    YouTubeAll, YouTubeSongs, YouTubeArtists, YouTubeAlbums, YouTubePlaylists, YouTubeVideos, Podcasts, Local,
+    SpotifyUsers, MusicBrainz, Lyrics
 };
 
 enum class LibraryTab { Playlists, Albums, Artists, History, Tracks };
@@ -199,7 +200,7 @@ struct SearchResultRowState {
     std::wstring duration;
     int64_t durationMs = 0;
     std::string artistId;
-    std::string kind = "song"; // song, video, album, artist, playlist, musicbrainz
+    std::string kind = "song"; // song, video, album, artist, playlist, podcast, musicbrainz
     std::string browseId;
     std::wstring album;
     std::wstring coverSource;

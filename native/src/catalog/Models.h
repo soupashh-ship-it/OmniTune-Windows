@@ -201,13 +201,14 @@ struct SearchResults {
     std::vector<Artist> artists;
     std::vector<Album> albums;
     std::vector<Track> tracks;
+    std::vector<Track> videos;
     std::vector<Playlist> playlists;
     std::vector<PodcastShow> shows;
     std::vector<Profile> profiles;
     std::string topResult;
 
     bool empty() const {
-        return artists.empty() && albums.empty() && tracks.empty() && playlists.empty() && shows.empty() &&
+        return artists.empty() && albums.empty() && tracks.empty() && videos.empty() && playlists.empty() && shows.empty() &&
                profiles.empty();
     }
 };

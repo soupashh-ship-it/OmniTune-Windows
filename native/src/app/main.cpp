@@ -54,6 +54,7 @@
 #include "lyrics/LyricsLrc.h"
 #include "musicbrainz/MusicBrainz.h"
 #include "musicbrainz/LbRadio.h"
+#include "podcasts/PodcastService.h"
 #include "spotify/SpotifyAuth.h"
 #include "spotify/SpotifySession.h"
 #include "ui/Anim.h"
@@ -1179,7 +1180,7 @@ std::vector<ot::ui::SearchResultRowState> mapCatalogSearchResults(
         return rows;
     }
     if (mode == ot::ui::SearchFilterMode::YouTubeAll) {
-        rows.reserve(results.tracks.size() + results.artists.size() + results.albums.size() +
+        rows.reserve(results.tracks.size() + results.videos.size() + results.artists.size() + results.albums.size() +
                      results.playlists.size() + results.profiles.size());
         for (const auto& track : results.tracks) {
             ot::ui::SearchResultRowState row;
@@ -1195,6 +1196,23 @@ std::vector<ot::ui::SearchResultRowState> mapCatalogSearchResults(
             row.durationMs = track.durationMs;
             row.duration = formatDurationMs(track.durationMs);
             row.coverSource = firstCatalogImageUrl(track.album.images);
+            row.isAiMarked = isAi(artistId, artistName);
+            rows.push_back(std::move(row));
+        }
+        for (const auto& video : results.videos) {
+            ot::ui::SearchResultRowState row;
+            row.videoId = video.videoId;
+            row.kind = "video";
+            row.browseId = video.id;
+            row.title = ot::core::toWide(video.name);
+            const std::string artistName = catalogArtistsText(video.artists);
+            const std::string artistId = video.artists.empty() ? std::string{} : video.artists.front().id;
+            row.artistId = artistId;
+            row.artist = ot::core::toWide(artistName);
+            row.album = ot::core::toWide(video.album.name);
+            row.durationMs = video.durationMs;
+            row.duration = formatDurationMs(video.durationMs);
+            row.coverSource = firstCatalogImageUrl(video.album.images);
             row.isAiMarked = isAi(artistId, artistName);
             rows.push_back(std::move(row));
         }
@@ -1240,6 +1258,27 @@ std::vector<ot::ui::SearchResultRowState> mapCatalogSearchResults(
             row.title = ot::core::toWide(profile.name.empty() ? profile.username : profile.name);
             row.artist = ot::core::toWide(profile.username.empty() ? "Spotify profile" : "@" + profile.username);
             row.coverSource = firstCatalogImageUrl(profile.images);
+            rows.push_back(std::move(row));
+        }
+        return rows;
+    }
+    if (mode == ot::ui::SearchFilterMode::YouTubeVideos) {
+        rows.reserve(results.videos.size());
+        for (const auto& video : results.videos) {
+            ot::ui::SearchResultRowState row;
+            row.videoId = video.videoId;
+            row.kind = "video";
+            row.browseId = video.id;
+            row.title = ot::core::toWide(video.name);
+            const std::string artistName = catalogArtistsText(video.artists);
+            const std::string artistId = video.artists.empty() ? std::string{} : video.artists.front().id;
+            row.artistId = artistId;
+            row.artist = ot::core::toWide(artistName);
+            row.album = ot::core::toWide(video.album.name);
+            row.durationMs = video.durationMs;
+            row.duration = formatDurationMs(video.durationMs);
+            row.coverSource = firstCatalogImageUrl(video.album.images);
+            row.isAiMarked = isAi(artistId, artistName);
             rows.push_back(std::move(row));
         }
         return rows;
@@ -1319,6 +1358,50 @@ std::vector<ot::ui::SearchResultRowState> mapCatalogSearchResults(
             row.album = ot::core::toWide(a.year());
             rows.push_back(std::move(row));
         }
+    }
+    return rows;
+}
+
+std::vector<ot::ui::SearchResultRowState> searchLocalResults(const ot::ui::ShellState& state,
+                                                             std::wstring_view query) {
+    const auto fold = [](std::wstring value) {
+        std::transform(value.begin(), value.end(), value.begin(), [](wchar_t c) {
+            return static_cast<wchar_t>(std::towlower(c));
+        });
+        return value;
+    };
+    const std::wstring needle = fold(std::wstring(query));
+    std::vector<ot::ui::SearchResultRowState> rows;
+    std::unordered_set<std::wstring> seen;
+    const auto append = [&](std::wstring id, std::wstring path, std::wstring title, std::wstring artist,
+                            std::wstring album, std::wstring cover, int64_t durationMs) {
+        if (path.empty()) return;
+        const std::wstring key = fold(path);
+        const std::wstring haystack = fold(title + L"\n" + artist + L"\n" + album + L"\n" + path);
+        if (haystack.find(needle) == std::wstring::npos) return;
+        if (!seen.insert(key).second) return;
+        ot::ui::SearchResultRowState row;
+        row.kind = "song";
+        row.browseId = ot::core::toUtf8(id.empty() ? path : id);
+        row.title = std::move(title);
+        row.artist = std::move(artist);
+        row.album = std::move(album);
+        row.localPath = std::move(path);
+        row.coverSource = std::move(cover);
+        row.durationMs = durationMs;
+        row.duration = formatDurationMs(durationMs);
+        rows.push_back(std::move(row));
+    };
+    for (const auto& track : state.likedTracks)
+        append(ot::core::toWide(track.id), track.localPath, track.title, track.artist, track.album,
+               track.coverSource, track.durationMs);
+    for (const auto& track : state.localFileTracks)
+        append(ot::core::toWide(track.id), track.path, track.title, track.artist, track.album,
+               track.coverSource, track.durationMs);
+    for (const auto& download : state.downloads) {
+        if (!download.canPlay) continue;
+        append(std::to_wstring(download.id), download.filePath, download.title, download.artist, L"",
+               download.filePath, download.durationMs);
     }
     return rows;
 }
@@ -3171,11 +3254,21 @@ int runApp(const LaunchOptions& options) {
             state.searchHasMore = false;
             return;
         }
+        const ot::ui::SearchFilterMode mode = state.searchFilter;
+        if (mode == ot::ui::SearchFilterMode::Local) {
+            cancelCatalogSearch();
+            state.searchResults = searchLocalResults(state, activeQuery);
+            state.searchError.clear();
+            state.searchInProgress = false;
+            state.searchLoadingMore = false;
+            state.searchContinuation.clear();
+            state.searchHasMore = false;
+            return;
+        }
         if (catalogSearchCts) catalogSearchCts->cancel();
         catalogSearchCts = std::make_shared<YoutubeExplode::CancellationTokenSource>();
         const auto ct = catalogSearchCts->token();
         const uint64_t seq = ++catalogSearchSeq;
-        const ot::ui::SearchFilterMode mode = state.searchFilter;
         const int offset = append ? static_cast<int>(state.searchResults.size()) : 0;
         if (append) state.searchLoadingMore = true;
         else {
@@ -3183,10 +3276,15 @@ int runApp(const LaunchOptions& options) {
             state.searchError.clear();
         }
         const HWND parent = window.hwnd();
-        const UINT searchTimeoutMs = mode == ot::ui::SearchFilterMode::MusicBrainz ? 15000u : 7000u;
+        const UINT searchTimeoutMs = mode == ot::ui::SearchFilterMode::MusicBrainz ||
+                                     mode == ot::ui::SearchFilterMode::Podcasts ? 15000u : 7000u;
         if (parent) ::SetTimer(parent, kCatalogSearchTimeoutTimer, searchTimeoutMs, nullptr);
+        const fs::path podcastStatePath = appPaths.podcastsState;
+        const fs::path podcastCachePath = appPaths.podcastCache;
+        const std::string podcastRegion = settings.text("region").empty() ? "US" : settings.text("region");
         try {
-            std::thread([parent, seq, append, mode, offset, queryUtf8, contentFilter, spotifySessionPtr, ct] {
+            std::thread([parent, seq, append, mode, offset, queryUtf8, contentFilter, spotifySessionPtr, ct,
+                         podcastStatePath, podcastCachePath, podcastRegion] {
                 auto completion = std::make_unique<CatalogSearchCompletion>();
                 completion->seq = seq;
                 completion->append = append;
@@ -3221,6 +3319,21 @@ int runApp(const LaunchOptions& options) {
                             } catch (...) {
                                 // Keep the mixed YouTube Music results useful if Spotify profile search fails.
                             }
+                        }
+                        completion->hasMore = false;
+                    } else if (mode == ot::ui::SearchFilterMode::Podcasts) {
+                        ot::podcasts::PodcastService service(podcastStatePath, podcastCachePath);
+                        const auto shows = service.searchDirectory(queryUtf8, podcastRegion);
+                        completion->rows.reserve(shows.size());
+                        for (const auto& show : shows) {
+                            if (show.feedUrl.empty()) continue;
+                            ot::ui::SearchResultRowState row;
+                            row.kind = "podcast";
+                            row.browseId = show.feedUrl;
+                            row.title = ot::core::toWide(show.name);
+                            row.artist = ot::core::toWide(show.publisher);
+                            row.coverSource = ot::core::toWide(show.imageUrl);
+                            completion->rows.push_back(std::move(row));
                         }
                         completion->hasMore = false;
                     } else if (mode == ot::ui::SearchFilterMode::SpotifyUsers) {
@@ -3275,6 +3388,7 @@ int runApp(const LaunchOptions& options) {
                         if (mode == ot::ui::SearchFilterMode::YouTubeAlbums) kind = ot::ytm::SearchKind::Albums;
                         else if (mode == ot::ui::SearchFilterMode::YouTubeArtists) kind = ot::ytm::SearchKind::Artists;
                         else if (mode == ot::ui::SearchFilterMode::YouTubePlaylists) kind = ot::ytm::SearchKind::Playlists;
+                        else if (mode == ot::ui::SearchFilterMode::YouTubeVideos) kind = ot::ytm::SearchKind::Videos;
                         const auto batch = ot::ytm::searchMore(queryUtf8, kind, offset, 20, ct);
                         completion->rows = mapCatalogSearchResults(batch.results, mode, contentFilter);
                         completion->hasMore = batch.hasMore;

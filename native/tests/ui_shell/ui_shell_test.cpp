@@ -208,6 +208,19 @@ bool clickPageButton(ot::ui::ShellState& s, const std::wstring& label) {
     return b && clickRetainedRect(s, b, b->rect());
 }
 
+bool clickSearchAdvancedOption(ot::ui::ShellState& state, size_t index) {
+    auto* window = ot::ui::shellUiWindow(state);
+    if (!window || !clickPageButton(state, L"More")) return false;
+    auto* menu = window->findOverlay<ot::ui::Menu>();
+    if (!menu) return false;
+    window->runLayout();
+    const auto rect = menu->itemRect(0, static_cast<int>(index));
+    const auto point = ot::ui::Point{rect.cx(), rect.cy()};
+    const bool down = retainedPointer(state, point, ot::ui::ShellInputKind::PointerDown);
+    const bool up = retainedPointer(state, point, ot::ui::ShellInputKind::PointerUp);
+    return down || up;
+}
+
 template<class T>
 T* findControlByTooltip(ot::ui::ShellState& state, std::wstring_view tooltip) {
     return findPageControl<T>(state, [&](const auto& widget) { return widget.tooltip() == tooltip; });
@@ -374,6 +387,11 @@ void testHomeSearchRetainedGeometryAndStates() {
     search.searchMoodsLoading = true;
     auto loading = detail::makeHomeSearchModel(search);
     EXPECT(loading.filters.size() == 8);
+    if (loading.filters.size() == 8) {
+        const std::vector<std::wstring> labels{L"All", L"Songs", L"Artists", L"Albums", L"Playlists",
+                                               L"Videos", L"Podcasts", L"Local"};
+        for (size_t i = 0; i < labels.size(); ++i) EXPECT_EQ(loading.filters[i].cell.title, labels[i]);
+    }
     EXPECT(!loading.sections.empty() && loading.sections.back().subtitle == L"Loading moods\u2026");
     search.searchMoodsLoading = false;
     search.searchMoodsError = L"Offline";
@@ -388,8 +406,49 @@ void testHomeSearchRetainedGeometryAndStates() {
     EXPECT(clickPageButton(search, L"Albums"));
     EXPECT(search.searchFilter == SearchFilterMode::YouTubeAlbums);
     EXPECT(wnd->focusVisible() == false || wnd->focusedWidget() != nullptr);
-    EXPECT(clickPageButton(search, L"Find by Lyric Line"));
+    EXPECT(clickPageButton(search, L"Videos"));
+    EXPECT(search.searchFilter == SearchFilterMode::YouTubeVideos);
+    EXPECT(clickPageButton(search, L"Podcasts"));
+    EXPECT(search.searchFilter == SearchFilterMode::Podcasts);
+    EXPECT(clickPageButton(search, L"Local"));
+    EXPECT(search.searchFilter == SearchFilterMode::Local);
+    detail::setSearchFilter(search, SearchFilterMode::Lyrics);
     EXPECT(search.searchFilter == SearchFilterMode::Lyrics);
+
+    ShellState localResult;
+    localResult.route = Route::Search;
+    localResult.searchFilter = SearchFilterMode::Local;
+    localResult.query = L"Chromatic";
+    SearchResultRowState localRow;
+    localRow.title = L"Chromatic Current";
+    localRow.artist = L"Fixture Artist";
+    localRow.localPath = L"C:\\fixture\\chromatic-current.flac";
+    localRow.durationMs = 60'000;
+    localResult.searchResults.push_back(localRow);
+    const auto localModel = detail::makeHomeSearchModel(localResult);
+    const auto localSection = std::find_if(localModel.sections.begin(), localModel.sections.end(),
+        [](const auto& sec) { return sec.title == L"Songs"; });
+    EXPECT(localSection != localModel.sections.end() && !localSection->items.empty());
+    if (localSection != localModel.sections.end() && !localSection->items.empty()) localSection->items.front().open();
+    EXPECT_EQ(localResult.requestPlaybackPath, std::wstring(L"C:\\fixture\\chromatic-current.flac"));
+
+    ShellState podcastResult;
+    podcastResult.route = Route::Search;
+    podcastResult.searchFilter = SearchFilterMode::Podcasts;
+    podcastResult.query = L"design";
+    SearchResultRowState podcastRow;
+    podcastRow.kind = "podcast";
+    podcastRow.browseId = "https://example.test/feed.xml";
+    podcastRow.title = L"Design Talks";
+    podcastResult.searchResults.push_back(podcastRow);
+    const auto podcastModel = detail::makeHomeSearchModel(podcastResult);
+    const auto podcastSection = std::find_if(podcastModel.sections.begin(), podcastModel.sections.end(),
+        [](const auto& sec) { return sec.title == L"Podcasts"; });
+    EXPECT(podcastSection != podcastModel.sections.end() && !podcastSection->items.empty());
+    if (podcastSection != podcastModel.sections.end() && !podcastSection->items.empty())
+        podcastSection->items.front().open();
+    EXPECT_EQ(podcastResult.route, Route::Podcasts);
+    EXPECT_EQ(podcastResult.requestPodcastOpenFeedUrl, std::string("https://example.test/feed.xml"));
 
     ShellState suggestions;
     suggestions.route = Route::Search;
@@ -674,12 +733,17 @@ void testSearchFilterFocusSurvivesTopologyRebuild() {
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Search;
     state.query = L"keep this query";
-    EXPECT(focusRetainedAt(state, 898.0f, 148.0f));
     auto* window = ot::ui::shellUiWindow(state);
+    auto* localPill = findPageControl<ot::ui::Button>(state,
+        [](const auto& button) { return button.label() == L"Local"; });
+    EXPECT(localPill != nullptr);
+    if (window && localPill) {
+        window->focusByKeyboard(localPill);
+        ot::ui::syncShellWindow(*window, state);
+    }
     EXPECT(window && !dynamic_cast<ot::ui::TextBox*>(window->focusedWidget()));
 
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 898.0f, 148.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickSearchAdvancedOption(state, 2));
     EXPECT(state.searchFilter == ot::ui::SearchFilterMode::Lyrics);
     EXPECT(!state.searchFocused);
     EXPECT(window && !dynamic_cast<ot::ui::TextBox*>(window->focusedWidget()));
@@ -3289,8 +3353,7 @@ void testLyricsSettingsOverlayPickerSearchAndSyncPreview() {
     ot::ui::ShellState search;
     search.route = ot::ui::Route::Search;
     search.query = L"neon skyline";
-    EXPECT(handleShellTestInput(
-        search, {ot::ui::ShellInputKind::PointerUp, 898.0f, 148.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickSearchAdvancedOption(search, 2));
     EXPECT(search.searchFilter == ot::ui::SearchFilterMode::Lyrics);
     EXPECT(search.requestSearchRefresh);
     ot::ui::SearchResultRowState lrcRow;
@@ -4126,11 +4189,11 @@ void testNarrowWindowResponsiveBounds() {
     EXPECT(state.route == ot::ui::Route::NowPlaying);
     state.route = ot::ui::Route::Home;
 
-    // Search at 960x600: 8th pill ("Find by Lyric Line") wraps onto row 2 within [288..424, 170..202].
+    // Search at 960x600 retains legacy provider search in More.
     state.route = ot::ui::Route::Search;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 340.0f, 186.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickSearchAdvancedOption(state, 2));
     EXPECT(state.searchFilter == ot::ui::SearchFilterMode::Lyrics);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 780.0f, 148.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(clickSearchAdvancedOption(state, 1));
     EXPECT(state.searchFilter == ot::ui::SearchFilterMode::MusicBrainz);
 
     // Library History actions remain usable at 960x600.

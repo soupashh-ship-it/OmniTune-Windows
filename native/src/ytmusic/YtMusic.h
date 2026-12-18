@@ -34,7 +34,7 @@ void setClient(YoutubeExplode::YoutubeClient client);
 void setTransport(MusicTransport transport);   // empty restores default YoutubeClient::music()
 void setDiskCacheDir(const std::filesystem::path& dir);
 
-enum class SearchKind { Songs, Albums, Artists, Playlists };
+enum class SearchKind { Songs, Albums, Artists, Playlists, Videos };
 
 using SearchProgressCallback = std::function<void(const catalog::SearchResults&)>;
 catalog::SearchResults search(const std::string& query, int limit = 20, const CT& ct = {},

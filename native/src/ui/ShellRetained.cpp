@@ -2036,6 +2036,25 @@ private:
                 const Rect r = rects[i];
                 button->setRect({x + r.left, host.top + 92 + r.top, x + r.right, host.top + 92 + r.bottom});
             }
+            const Rect more = searchAdvancedRect(bodyWidth);
+            auto* moreButton = routeContainer_->add<Button>(ButtonKind::Chip, L"More");
+            moreButton->setRect({x + more.left, host.top + 92 + more.top,
+                                 x + more.right, host.top + 92 + more.bottom});
+            moreButton->onClick = [this, more, x, host] {
+                if (!state_) return;
+                std::vector<MenuItem> items;
+                const auto addSource = [&](std::wstring label, const char* icon, SearchFilterMode mode) {
+                    MenuItem item{std::move(label), icon, L"", [this, mode] {
+                                      if (state_) setSearchFilter(*state_, mode);
+                                  }};
+                    item.checked = state_->searchFilter == mode;
+                    items.push_back(std::move(item));
+                };
+                addSource(L"Spotify Profiles", "users", SearchFilterMode::SpotifyUsers);
+                addSource(L"MusicBrainz Catalog", "music-note", SearchFilterMode::MusicBrainz);
+                addSource(L"Find by Lyric Line", "lyrics", SearchFilterMode::Lyrics);
+                Menu::open(window(), {x + more.left, host.top + 92 + more.bottom + 4.0f}, std::move(items));
+            };
             if (state_->searchSuggestionsOpen && !state_->query.empty() && state_->query.size() <= 3) {
                 const std::size_t recentCount = (std::min<std::size_t>)(3, state_->recentSearches.size());
                 const std::size_t count = recentCount + 1;

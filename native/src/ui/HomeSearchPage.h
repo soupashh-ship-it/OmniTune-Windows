@@ -39,7 +39,9 @@ struct HomeSearchModel {
 HomeSearchModel makeHomeSearchModel(ShellState& state);
 void populateHomeSearchPage(Column& body, HomeSearchModel model, bool home);
 std::vector<Rect> searchFilterRects(float width);
+Rect searchAdvancedRect(float width);
 float searchHeaderHeight(float width);
+void setSearchFilter(ShellState& state, SearchFilterMode mode);
 
 struct HomeSearchGeometry {
     static constexpr float quickGap = 12, searchHeight = 48, searchTop = 28;

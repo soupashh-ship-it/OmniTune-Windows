@@ -789,6 +789,12 @@ catalog::SearchResults parseSearch(const Json& response) {
                 if (seen.insert(t->id).second) out.tracks.push_back(std::move(*t));
             }
             break;
+        case Kind::Video:
+            if (auto t = toTrack(it)) {
+                id = t->id;
+                if (seen.insert(t->id).second) out.videos.push_back(std::move(*t));
+            }
+            break;
         case Kind::Album:
             if (auto a = toAlbum(it); !it.to.browseId.empty()) {
                 id = a.id;
@@ -809,7 +815,7 @@ catalog::SearchResults parseSearch(const Json& response) {
             break;
         default: break;
         }
-        if (i == topCard) out.topResult = id;   // "" when the card is something the lists leave out (a video)
+        if (i == topCard) out.topResult = id;
     }
     return out;
 }

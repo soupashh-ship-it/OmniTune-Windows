@@ -317,6 +317,7 @@ size_t countOf(const catalog::SearchResults& r, SearchKind kind) {
     case SearchKind::Albums: return r.albums.size();
     case SearchKind::Artists: return r.artists.size();
     case SearchKind::Playlists: return r.playlists.size();
+    case SearchKind::Videos: return r.videos.size();
     }
     return 0;
 }
@@ -327,6 +328,7 @@ const char* paramsOf(SearchKind kind, int phase) {
     case SearchKind::Albums: return kAlbums;
     case SearchKind::Artists: return kArtists;
     case SearchKind::Playlists: return phase == 0 ? kFeaturedPlaylists : kCommunityPlaylists;
+    case SearchKind::Videos: return "";
     }
     return kSongs;
 }
@@ -342,6 +344,7 @@ void appendKind(catalog::SearchResults& into, catalog::SearchResults& from, Sear
     case SearchKind::Albums: merge(into.albums, from.albums); break;
     case SearchKind::Artists: merge(into.artists, from.artists); break;
     case SearchKind::Playlists: merge(into.playlists, from.playlists); break;
+    case SearchKind::Videos: merge(into.videos, from.videos); break;
     }
 }
 
@@ -416,6 +419,7 @@ std::vector<catalog::Track> watchQueue(const std::string& videoId, const std::st
 
 void trimTo(catalog::SearchResults& r, size_t n) {
     if (r.tracks.size() > n) r.tracks.resize(n);
+    if (r.videos.size() > n) r.videos.resize(n);
     if (r.albums.size() > n) r.albums.resize(n);
     if (r.artists.size() > n) r.artists.resize(n);
     if (r.playlists.size() > n) r.playlists.resize(n);
@@ -454,7 +458,8 @@ SearchBatch searchMore(const std::string& query, SearchKind kind, int offset, in
     for (int guard = 0; guard < 12 && countOf(l.results, kind) < want && !l.done; ++guard) {
         Json r;
         if (!l.started) {
-            r = send("search", {{"query", query}, {"params", paramsOf(kind, l.phase)}}, ct);
+            if (kind == SearchKind::Videos) r = send("search", {{"query", query}}, ct);
+            else r = send("search", {{"query", query}, {"params", paramsOf(kind, l.phase)}}, ct);
             l.started = true;
         } else if (!l.continuation.empty()) {
             r = send("search", Json::object(), ct, Lang::Parse, continuationQuery(l.continuation));
@@ -479,6 +484,7 @@ SearchBatch searchMore(const std::string& query, SearchKind kind, int offset, in
     SearchBatch b;
     const size_t from = static_cast<size_t>(std::max(0, offset)), n = static_cast<size_t>(std::max(1, count));
     b.results.tracks = sliceOf(l.results.tracks, from, n);
+    b.results.videos = sliceOf(l.results.videos, from, n);
     b.results.albums = sliceOf(l.results.albums, from, n);
     b.results.artists = sliceOf(l.results.artists, from, n);
     b.results.playlists = sliceOf(l.results.playlists, from, n);
@@ -508,6 +514,7 @@ struct SearchCoord {
 
 catalog::SearchResults assembleSearchResults(const SearchCoord& c, const std::array<SearchKind, 4>& kinds, bool finalizing) {
     catalog::SearchResults out;
+    if (c.overviewOk) out.videos = c.overview.videos;
     for (std::size_t i = 0; i < 4; ++i) {
         if (c.kindOk[i]) {
             catalog::SearchResults copy = c.kindResults[i];
@@ -528,7 +535,8 @@ catalog::SearchResults assembleSearchResults(const SearchCoord& c, const std::ar
                 return true;
             };
             if (!front(out.artists, c.overview.artists) && !front(out.albums, c.overview.albums) &&
-                !front(out.tracks, c.overview.tracks) && !front(out.playlists, c.overview.playlists))
+                !front(out.tracks, c.overview.tracks) && !front(out.videos, c.overview.videos) &&
+                !front(out.playlists, c.overview.playlists))
                 out.topResult.clear();
         }
     }
@@ -536,7 +544,8 @@ catalog::SearchResults assembleSearchResults(const SearchCoord& c, const std::ar
 }
 
 bool hasAnyResults(const catalog::SearchResults& r) {
-    return !r.tracks.empty() || !r.albums.empty() || !r.artists.empty() || !r.playlists.empty();
+    return !r.tracks.empty() || !r.videos.empty() || !r.albums.empty() || !r.artists.empty() ||
+           !r.playlists.empty();
 }
 
 } // namespace
@@ -679,6 +688,7 @@ catalog::SearchResults search(const std::string& query, int limit, const CT& ct,
 }
 
 catalog::SearchResults searchKind(const std::string& query, SearchKind kind, const CT& ct) {
+    if (kind == SearchKind::Videos) return parseSearch(send("search", {{"query", query}}, ct));
     return parseSearch(send("search", {{"query", query}, {"params", paramsOf(kind, 0)}}, ct));
 }
 

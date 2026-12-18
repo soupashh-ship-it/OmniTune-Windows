@@ -1220,14 +1220,14 @@ constexpr std::array<std::pair<SearchFilterMode, const wchar_t*>, 8> kSearchFilt
     {SearchFilterMode::YouTubeArtists, L"Artists"},
     {SearchFilterMode::YouTubeAlbums, L"Albums"},
     {SearchFilterMode::YouTubePlaylists, L"Playlists"},
-    {SearchFilterMode::SpotifyUsers, L"Users"},
-    {SearchFilterMode::MusicBrainz, L"Catalog"},
-    {SearchFilterMode::Lyrics, L"Find by Lyric Line"},
+    {SearchFilterMode::YouTubeVideos, L"Videos"},
+    {SearchFilterMode::Podcasts, L"Podcasts"},
+    {SearchFilterMode::Local, L"Local"},
 }};
 
 Rect searchFilterPillRect(const Rect& content, std::size_t index) {
     const Rect box = searchBoxRect(content);
-    constexpr std::array<float, 8> widths{{54.0f, 66.0f, 68.0f, 68.0f, 88.0f, 66.0f, 76.0f, 136.0f}};
+    constexpr std::array<float, 8> widths{{56.0f, 64.0f, 70.0f, 68.0f, 86.0f, 64.0f, 80.0f, 58.0f}};
     constexpr float gap = 8.0f;
     float left = box.left;
     float top = box.bottom + 16.0f;
@@ -4712,6 +4712,21 @@ void playCardItem(ShellState& state, const HomeShelfCard& cardItem, Route backRo
 
 } // namespace
 
+void setSearchFilter(ShellState& state, SearchFilterMode mode) {
+    if (state.searchFilter == mode) return;
+    state.searchFilter = mode;
+    state.searchFocused = false;
+    state.searchSuggestionsOpen = false;
+    state.searchResults.clear();
+    state.searchError.clear();
+    state.searchInProgress = false;
+    state.searchLoadingMore = false;
+    state.searchContinuation.clear();
+    state.searchHasMore = false;
+    state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)] = {};
+    if (!state.query.empty()) state.requestSearchRefresh = true;
+}
+
 void applyTextFieldChange(ShellState& state, FieldId id) {
     switch (id) {
         case FieldId::SearchQuery:
@@ -5646,20 +5661,8 @@ std::vector<std::function<void()>> makeHomeSearchActions(ShellState& state) {
     if (state.route != Route::Search) return actions;
 
     add([] {}); // SearchQuery is represented by the retained TextBox.
-    for (const auto& filter : kSearchFilterModes) {
-        add([&state, mode = filter.first] {
-            if (state.searchFilter == mode) return;
-            state.searchFilter = mode;
-            state.searchResults.clear();
-            state.searchError.clear();
-            state.searchInProgress = false;
-            state.searchLoadingMore = false;
-            state.searchContinuation.clear();
-            state.searchHasMore = false;
-            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Search)] = {};
-            if (!state.query.empty()) state.requestSearchRefresh = true;
-        });
-    }
+    for (const auto& filter : kSearchFilterModes)
+        add([&state, mode = filter.first] { setSearchFilter(state, mode); });
     if (state.searchMoodPageActive) {
         add([&state] {
             state.searchMoodPageActive = false;
@@ -5774,6 +5777,15 @@ std::vector<std::function<void()>> makeHomeSearchActions(ShellState& state) {
             } else if (result.kind == "playlist") {
                 state.requestOpenSearchBrowseId = result.browseId;
                 state.requestOpenSearchBrowseKind = result.kind;
+            } else if (result.kind == "podcast") {
+                state.requestPodcastOpenFeedUrl = result.browseId;
+                state.route = Route::Podcasts;
+                state.podcastTab = 1;
+            } else if (!result.localPath.empty()) {
+                state.requestPlaybackPath = result.localPath;
+                state.requestPlaybackTitle = result.title;
+                state.requestPlaybackArtist = result.artist;
+                state.requestPlaybackDurationMs = result.durationMs;
             } else if (!result.videoId.empty()) {
                 state.requestPlayTrack = {};
                 state.requestPlayTrack.active = true;
@@ -5792,6 +5804,15 @@ std::vector<std::function<void()>> makeHomeSearchActions(ShellState& state) {
             if (result.kind == "album" || result.kind == "playlist") {
                 state.requestOpenSearchBrowseId = result.browseId;
                 state.requestOpenSearchBrowseKind = result.kind;
+            } else if (result.kind == "podcast") {
+                state.requestPodcastOpenFeedUrl = result.browseId;
+                state.route = Route::Podcasts;
+                state.podcastTab = 1;
+            } else if (!result.localPath.empty()) {
+                state.requestPlaybackPath = result.localPath;
+                state.requestPlaybackTitle = result.title;
+                state.requestPlaybackArtist = result.artist;
+                state.requestPlaybackDurationMs = result.durationMs;
             } else if (result.kind == "artist") {
                 state.requestOpenArtistId = result.artistId.empty() ? result.browseId : result.artistId;
                 state.artistBackRoute = Route::Search;
@@ -6003,7 +6024,9 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
         const auto& r = s.searchResults[i];
         auto open = action(n++); auto play = action(n++);
         auto a = item(r.title, r.artist.empty() ? r.album : r.artist, r.coverSource,
-                      r.kind == "artist" ? "user" : "album", std::move(open), std::move(play));
+                      r.kind == "artist" ? "user" : r.kind == "podcast" ? "podcast" : "album",
+                      std::move(open), std::move(play));
+        if (!r.localPath.empty()) a.play = a.open;
         if (r.kind == "lyrics" || r.kind == "musicbrainz") a.open = a.play;
         a.artist = r.artist;
         a.album = r.album;
@@ -6033,7 +6056,8 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
         const bool tracks = kind == "song" || kind == "video";
         const std::wstring title = kind == "song" ? L"Songs" : kind == "video" ? L"Videos"
             : kind == "artist" ? L"Artists" : kind == "album" ? L"Albums" : kind == "playlist" ? L"Playlists"
-            : kind == "user" ? L"Profiles" : kind == "lyrics" ? L"Lyric matches" : L"Catalog results";
+            : kind == "podcast" ? L"Podcasts" : kind == "user" ? L"Profiles"
+            : kind == "lyrics" ? L"Lyric matches" : L"Catalog results";
         const bool otherRows = kind == "lyrics" || kind == "musicbrainz" || kind == "user";
         auto& sec = section(tracks ? Kind::Tracks : otherRows ? Kind::Results : Kind::Shelf, title);
         for (auto& entry : entries) if (entry.first == kind) sec.items.push_back(std::move(entry.second));

@@ -192,9 +192,15 @@ void testSearchFixtures() {
         EXPECT(!r.tracks.empty() && r.tracks[0].videoId == "khnokW3Mw24");
         EXPECT_EQ(r.topResult, std::string("ytm:artist:UCRr1xG_2WIDs18a6cIiCxeA"));
         EXPECT(!r.artists.empty() && r.artists[0].id == r.topResult);
+        EXPECT(std::any_of(r.videos.begin(), r.videos.end(),
+                           [](const Track& t) { return t.videoId == "yydNF8tuVmU"; }));
         for (const auto& t : r.tracks) {
             EXPECT(t.videoId != "GMKkPLUwWO4");   // podcast episode excluded
             EXPECT(t.videoId != "yydNF8tuVmU");   // music video excluded
+            EXPECT(!t.isLocallyPlayable());
+        }
+        for (const auto& t : r.videos) {
+            EXPECT(t.videoId != "GMKkPLUwWO4");   // podcast episode excluded
             EXPECT(!t.isLocallyPlayable());
         }
         for (const auto& a : r.artists) EXPECT(a.id != "ytm:artist:UCGrU_BTtdEEmK4Kl6WD1R3g");

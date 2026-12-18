@@ -237,7 +237,7 @@ void tracks(Column& body, const std::vector<PageAction>& items, bool header) {
 }
 
 std::vector<Rect> searchFilterRects(float width) {
-    constexpr std::array<float, 8> widths{54, 66, 68, 68, 88, 66, 76, 136};
+    constexpr std::array<float, 8> widths{56, 64, 70, 68, 86, 64, 80, 58};
     std::vector<Rect> result;
     float x = 0, y = 0;
     for (float w : widths) {
@@ -249,9 +249,24 @@ std::vector<Rect> searchFilterRects(float width) {
     return result;
 }
 
+Rect searchAdvancedRect(float width) {
+    const auto rects = searchFilterRects(width);
+    if (rects.empty()) return box(0, 0, 68, 32);
+    const Rect last = rects.back();
+    float left = last.right + 8.0f;
+    float top = last.top;
+    if (left + 68.0f > width && left > 0.0f) {
+        left = 0.0f;
+        top += 40.0f;
+    }
+    return box(left, top, (std::min)(68.0f, (std::max)(0.0f, width - left)), 32.0f);
+}
+
 float searchHeaderHeight(float width) {
     const auto rects = searchFilterRects(width);
-    return HomeSearchGeometry::searchTop + HomeSearchGeometry::searchHeight + 16 + rects.back().bottom + 12;
+    const Rect advanced = searchAdvancedRect(width);
+    const float bottom = rects.empty() ? advanced.bottom : (std::max)(rects.back().bottom, advanced.bottom);
+    return HomeSearchGeometry::searchTop + HomeSearchGeometry::searchHeight + 16 + bottom + 12;
 }
 
 void populateHomeSearchPage(Column& body, HomeSearchModel model, bool home) {
