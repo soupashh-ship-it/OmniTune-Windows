@@ -3,7 +3,7 @@
 #include "core/Util.h"
 #include "gfx/Device.h"
 
-#include <dwrite_1.h>
+#include <dwrite_3.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -26,13 +26,26 @@ ComPtr<IDWriteTextLayout> makeLayout(const std::wstring& text, const TextStyle& 
     if (fonts.available()) family = style.mono ? fonts.monospaceFamily() : fonts.interfaceFamily();
     else if (style.mono) family = fontFallback::monospaceFamily;
     ComPtr<IDWriteTextFormat> format;
-    if (FAILED(dw->CreateTextFormat(family, fonts.available() ? fonts.collection() : nullptr,
-                                    static_cast<DWRITE_FONT_WEIGHT>(
-                                        std::clamp(static_cast<int>(std::lround(style.weight)), 100, 900)),
+    const float clampedWeight = static_cast<float>(std::clamp(static_cast<int>(std::lround(style.weight)), 100, 900));
+    const float clampedOpsz = style.opsz > 0.0f ? style.opsz : std::clamp(style.size, 12.0f, 96.0f);
+    ComPtr<IDWriteFactory6> dw6;
+    if (SUCCEEDED(dw->QueryInterface(IID_PPV_ARGS(&dw6))) && dw6) {
+        const DWRITE_FONT_AXIS_VALUE axes[3] = {
+            {DWRITE_FONT_AXIS_TAG_WEIGHT, clampedWeight},
+            {DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, clampedOpsz},
+            {DWRITE_FONT_AXIS_TAG_ITALIC, style.italic ? 1.0f : 0.0f},
+        };
+        ComPtr<IDWriteTextFormat3> f3;
+        if (SUCCEEDED(dw6->CreateTextFormat(family, fonts.available() ? fonts.collection() : nullptr,
+                                            axes, 3, style.size, L"en-us", &f3)) && f3) {
+            format = f3;
+        }
+    }
+    if (!format && (FAILED(dw->CreateTextFormat(family, fonts.available() ? fonts.collection() : nullptr,
+                                    static_cast<DWRITE_FONT_WEIGHT>(static_cast<int>(clampedWeight)),
                                     style.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
                                     DWRITE_FONT_STRETCH_NORMAL, style.size, L"en-us",
-                                    &format)) ||
-        !format)
+                                    &format)) || !format))
         return {};
     format->SetWordWrapping(options.wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
     format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, style.size * style.lineHeight,

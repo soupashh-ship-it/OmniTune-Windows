@@ -2482,7 +2482,7 @@ float playerBarCenterX(const ShellState& state) {
 float playerBarSeekHalfWidth(const ShellState& state) {
     const float flexibleWidth = (std::max)(0.0f, static_cast<float>(state.windowWidth) - 40.0f - playerBarRightClusterWidth(state));
     const float centerColumnWidth = flexibleWidth * (5.0f / 9.0f);
-    const float seekGridWidth = (std::min)(540.0f, centerColumnWidth);
+    const float seekGridWidth = (std::min)(560.0f, centerColumnWidth);
     return (std::max)(0.0f, (seekGridWidth - 92.0f) * 0.5f);
 }
 

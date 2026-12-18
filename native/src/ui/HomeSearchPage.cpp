@@ -50,7 +50,8 @@ void heading(Column& body, std::wstring title, std::wstring sub = {},
 
 class QuickTile final : public Button {
 public:
-    explicit QuickTile(const LibraryCell& cell) : Button(ButtonKind::Secondary, cell.title, cell.icon), cell_(cell) {}
+    QuickTile(const LibraryCell& cell, bool hasRemove)
+        : Button(ButtonKind::Secondary, cell.title, cell.icon), cell_(cell), hasRemove_(hasRemove) {}
     void paint(Canvas& c) override {
         const Rect r = rect();
         const auto& col = colors();
@@ -69,18 +70,21 @@ public:
                    cell_.icon == "heart-filled" ? accent().onAccent : col.fgSecondary);
             if (cell_.icon != "heart-filled") c.strokeRounded(art, 6, col.hairSubtle);
         }
-        const float playReserve = (hovered() && cell_.playable) ? 40.f : 0.f;
+        const float rightPad = hasRemove_ ? 40.f : 16.f;
+        const float playReserve = (hovered() && cell_.playable) ? 36.f : 0.f;
         c.text(cell_.title, gfx::type::body,
-               box(art.right + 12, r.top, (std::max)(0.f, r.right - art.right - 20 - playReserve), r.height()),
+               box(art.right + 12, r.top, (std::max)(0.f, r.right - art.right - 12 - rightPad - playReserve), r.height()),
                col.fgPrimary, gfx::VAlign::Center);
         if (hovered() && cell_.playable) {
-            const Rect p = box(r.right - 38, r.cy() - 14, 28, 28);
+            const float px = hasRemove_ ? (r.right - 68.f) : (r.right - 38.f);
+            const Rect p = box(px, r.cy() - 14, 28, 28);
             c.fillCircle({p.cx(), p.cy()}, 14, accent().base);
             c.icon("play", box(p.cx() - 6, p.cy() - 6, 12, 12), accent().onAccent);
         }
     }
 private:
     LibraryCell cell_;
+    bool hasRemove_ = false;
 };
 
 class MoodCard final : public Button {
@@ -92,15 +96,16 @@ public:
         const auto& col = colors();
         const uint32_t fallbackTints[6] = {0x2E3F42, 0x3D352B, 0x453528, 0x382F3D, 0x293242, 0x3A3229};
         const uint32_t rgb = action_.tintRgb ? action_.tintRgb : fallbackTints[index_ % 6];
-        const gfx::Color baseTint = gfx::Color::lerp(col.bgRaised, gfx::Color::rgb(rgb), 0.24f);
-        c.fillRounded(r, 10, baseTint);
+        const gfx::Color baseTint = gfx::Color::lerp(col.bgRaised, gfx::Color::rgb(rgb), 0.28f);
+        const gfx::Color endTint = gfx::Color::lerp(col.bgRaised, gfx::Color::rgb(rgb), 0.08f);
+        c.renderer().fillHorizontalGradient(r, baseTint, endTint, 10);
         if (hovered()) c.fillRounded(r, 10, col.overlayHover);
         if (pressed()) c.fillRounded(r, 10, col.overlayPressed);
         c.strokeRounded(r, 10, hovered() ? col.hairStrong : col.hairDefault);
         // Subtle ShadeTube-style corner arc geometry (clipped inside card).
         c.pushClip(r);
         const float radius = (std::max)(44.f, r.height() * 0.72f);
-        c.strokeCircle({r.right - 8.f, r.bottom + 8.f}, radius, accent().base.withAlpha(hovered() ? 0.34f : 0.20f));
+        c.strokeCircle({r.right - 8.f, r.bottom + 8.f}, radius, accent().base.withAlpha(hovered() ? 0.36f : 0.22f));
         c.popClip();
         wchar_t num[8]{};
         std::swprintf(num, 8, L"%02zu", index_ + 1);
@@ -121,20 +126,29 @@ void tiles(Column& body, std::vector<PageAction> items, bool quick) {
     for (size_t i = 0; i < items.size(); ++i) {
         auto& item = items[i];
         auto* tile = grid->add<Box>();
-        Button* open = quick ? static_cast<Button*>(tile->add<QuickTile>(item.cell))
+        Button* open = quick ? static_cast<Button*>(tile->add<QuickTile>(item.cell, static_cast<bool>(item.play)))
                              : moodGrid ? static_cast<Button*>(tile->add<MoodCard>(item, i))
                              : tile->add<Button>(ButtonKind::Secondary, item.cell.title, item.cell.icon);
         open->onClick = std::move(item.open);
         Button* remove = nullptr;
         if (item.play) {
             remove = tile->add<Button>(ButtonKind::Icon, L"", "close");
-            remove->setTooltip(L"Remove recent search");
+            remove->setTooltip(quick ? L"Remove from Home" : L"Remove recent search");
             remove->onClick = std::move(item.play);
         }
-        tile->onLayout = [open, remove](Box& b) {
-            const float w = b.rect().width(), h = b.rect().height(), rw = remove ? 36.f : 0.f;
-            open->setRect(box(0, 0, (std::max)(0.f, w - rw), h));
-            if (remove) remove->setRect(box(w - rw, 0, rw, h));
+        tile->onLayout = [open, remove, quick](Box& b) {
+            const float w = b.rect().width(), h = b.rect().height();
+            if (quick) {
+                open->setRect(box(0, 0, w, h));
+                if (remove) {
+                    const float rs = 26.f;
+                    remove->setRect(box((std::max)(0.f, w - rs - 8.f), (h - rs) * 0.5f, rs, rs));
+                }
+            } else {
+                const float rw = remove ? 36.f : 0.f;
+                open->setRect(box(0, 0, (std::max)(0.f, w - rw), h));
+                if (remove) remove->setRect(box(w - rw, 0, rw, h));
+            }
         };
     }
     const size_t count = items.size();
@@ -191,19 +205,26 @@ void hero(Column& body, const HomeSearchSection& sec, const HomeSearchModel& mod
         gfx::Text g(greetingText, gfx::type::displayM.withSize(fs));
         gfx::Text p(promptText, gfx::type::displayM.withSize(fs).withWeight(300));
         const float w1 = std::ceil(g.measure().w);
-        c.text(g, box(r.left, r.top, w, lh + 6.f), colors().fgPrimary, gfx::VAlign::Center);
+        const float greetGap = 10.f;
+        c.text(g, box(r.left, r.top, (std::min)(w, w1 + 4.f), lh + 6.f), colors().fgPrimary, gfx::VAlign::Center);
         if (one) {
-            c.text(p, box(r.left + w1 + 10.f, r.top, (std::max)(0.f, w - w1 - 10.f), lh + 6.f),
-                   colors().fgPrimary, gfx::VAlign::Center);
+            c.text(p, box(r.left + w1 + greetGap, r.top, (std::max)(0.f, w - w1 - greetGap), lh + 6.f),
+                   colors().fgSecondary, gfx::VAlign::Center);
         } else {
             c.text(p, box(r.left, r.top + lh, w, lh + 6.f), colors().fgSecondary, gfx::VAlign::Center);
         }
+        const float bottom = r.top + (one ? lh : 2.f * lh);
         if (telemetry) {
-            const float bottom = r.top + (one ? lh : 2.f * lh);
             c.text(telemetryDate, gfx::type::monoLabel, box(r.right - 300.f, bottom - 34.f, 300.f, 16.f),
                    colors().fgTertiary, gfx::VAlign::Center, gfx::TextAlign::Right);
             c.text(librarySummary, gfx::type::monoLabel, box(r.right - 300.f, bottom - 16.f, 300.f, 16.f),
                    colors().fgTertiary, gfx::VAlign::Center, gfx::TextAlign::Right);
+        } else {
+            const std::wstring compactMeta = (!telemetryDate.empty() && !librarySummary.empty())
+                ? (telemetryDate + L"  \u00b7  " + librarySummary)
+                : (telemetryDate + librarySummary);
+            c.text(compactMeta, gfx::type::monoLabel, box(r.left, bottom + 8.f, w, 16.f),
+                   colors().fgTertiary, gfx::VAlign::Center, gfx::TextAlign::Left);
         }
     };
     auto* card = body.add<Box>();
@@ -217,7 +238,7 @@ void hero(Column& body, const HomeSearchSection& sec, const HomeSearchModel& mod
         const Rect art = box(r.left + pad, r.cy() - artSize / 2, artSize, artSize);
         c.fillRounded(r, 12, colors().bgRaised);
         if (const auto hue = gfx::CoverImageCache::get().accentOf(cover)) {
-            const auto wash = gfx::Color::lerp(colors().bgRaised, *hue, 0.09f);
+            const auto wash = gfx::Color::lerp(colors().bgRaised, *hue, 0.16f);
             c.renderer().fillHorizontalGradient(r, wash, colors().bgRaised, 12);
         }
         c.strokeRounded(r, 12, colors().hairDefault);
@@ -366,9 +387,9 @@ void populateHomeSearchPage(Column& body, HomeSearchModel model, bool home) {
                     c.icon("album", box(art.cx() - 16, art.cy() - 16, 32, 32), colors().fgTertiary);
                 }
                 c.text(top.cell.title, gfx::type::displayS.withSize(26),
-                       box(r.left + 20, r.top + 132, r.width() - 80, 34), colors().fgPrimary);
+                       box(r.left + 20, r.top + 130, (std::max)(0.f, r.width() - 88), 36), colors().fgPrimary);
                 c.text(top.cell.gridSubtitle, gfx::type::caption,
-                       box(r.left + 20, r.top + 170, r.width() - 80, 22), colors().fgSecondary);
+                       box(r.left + 20, r.top + 170, (std::max)(0.f, r.width() - 88), 22), colors().fgSecondary);
             };
             auto* open = card->add<PlayButton>();
             open->onClick = [top, card] {
@@ -377,7 +398,7 @@ void populateHomeSearchPage(Column& body, HomeSearchModel model, bool home) {
                     top.openAt(card->toWindow(box(r.left + 16, r.top + 16, 96, 96)));
                 } else if (top.open) top.open();
             };
-            card->onLayout = [open](Box& b) { open->setRect(box(b.rect().width() - 52, 152, 36, 36)); };
+            card->onLayout = [open](Box& b) { open->setRect(box(b.rect().width() - 56, 152, 40, 40)); };
             Column* right = nullptr;
             if (sec.items.size() > 1) {
                 right = row->add<Column>(8.f);
