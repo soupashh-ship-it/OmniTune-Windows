@@ -153,13 +153,15 @@ float Anim::value() const {
     return _from + (_to - _from) * ease(_ease, static_cast<float>(t));
 }
 
-float wheel::step(float notchDip, float page) {
+float wheel::step(float notchDip, float page, float speedMultiplier) {
     UINT lines = 3;
     if (!::SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0)) lines = 3;
     if (lines == 0) return 0.0f;
     const float fullPage = page > 0.0f ? page : 1e9f;
     if (lines == WHEEL_PAGESCROLL) return page > 0.0f ? page : notchDip;
-    return (std::min)(fullPage, notchDip * static_cast<float>(lines) / 3.0f);
+    const float configuredStep = notchDip * static_cast<float>(lines) / 3.0f;
+    const float scale = std::isfinite(speedMultiplier) ? (std::max)(0.0f, speedMultiplier) : 1.0f;
+    return (std::min)(fullPage, configuredStep * scale);
 }
 
 float SmoothScroll::value() const {
@@ -175,8 +177,8 @@ bool SmoothScroll::moving() const {
 
 void SmoothScroll::setBounds(float lo, float hi) { _p.setBounds(lo, hi, frame::now()); }
 
-bool SmoothScroll::wheel(float notches, float notchDip, float page) {
-    const float step = wheel::step(notchDip, page);
+bool SmoothScroll::wheel(float notches, float notchDip, float page, float speedMultiplier) {
+    const float step = wheel::step(notchDip, page, speedMultiplier);
     _p.setInstant(!motion::micro());
     const bool moved = _p.wheel(notches, step, frame::realNow());
     if (_p.moving()) frame::requestNext();

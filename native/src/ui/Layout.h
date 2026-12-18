@@ -111,6 +111,7 @@ public:
     float topInset = 0;
     bool barAlways = false;
     float notchDip = 120;
+    float wheelSpeedMultiplier = wheel::kDefaultSpeedMultiplier;
 
 protected:
     void childReleased(Widget* child) override { if (child == content_) content_ = nullptr; }

@@ -89,20 +89,20 @@ struct NavItem {
 constexpr std::array<NavItem, 3> kPrimaryNav{{
     {Route::Home, L"Home", ShellIcon::Home},
     {Route::Search, L"Search", ShellIcon::Search},
-    {Route::Library, L"Library", ShellIcon::Library},
+    {Route::Library, L"Your Library", ShellIcon::Library},
 }};
 
 constexpr std::array<NavItem, 13> kMoreNav{{
     {Route::Downloads, L"Downloads", ShellIcon::Downloads},
     {Route::LocalFiles, L"Local Files", ShellIcon::MusicNote},
+    {Route::Radio, L"Radio", ShellIcon::Radio},
+    {Route::Podcasts, L"Podcasts", ShellIcon::Podcasts},
+    {Route::Stats, L"Stats", ShellIcon::Stats},
+    {Route::NewReleases, L"New Releases", ShellIcon::Sparkle},
     {Route::NowPlaying, L"Now Playing", ShellIcon::NowPlaying},
     {Route::Equalizer, L"Equalizer", ShellIcon::Equalizer},
     {Route::ThemeStudio, L"Theme Studio", ShellIcon::Theme},
     {Route::SyncStudio, L"Sync Studio", ShellIcon::Sync},
-    {Route::Podcasts, L"Podcasts", ShellIcon::Podcasts},
-    {Route::Radio, L"Radio", ShellIcon::Radio},
-    {Route::NewReleases, L"New Releases", ShellIcon::Sparkle},
-    {Route::Stats, L"Listening Stats", ShellIcon::Stats},
     {Route::Social, L"Social", ShellIcon::Social},
     {Route::StationMix, L"Station Mix", ShellIcon::StationMix},
     {Route::SmartLists, L"Smart Lists", ShellIcon::Rules},
@@ -946,8 +946,11 @@ void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
     const float catalogHover = pointerHoverOpacity(s, catalog);
     if (!catalog.empty()) paintHoverFill(r, s, catalog, s.theme.overlayHover, 1.5f, 8.0f);
     if (!catalog.empty()) paintPressFill(r, s, catalog, 8.0f);
+    const std::wstring catalogTag = s.openCatalog == "mb"
+                                        ? L"OPEN DATA \u00B7 MUSICBRAINZ \u25BE"
+                                        : L"OPEN DATA \u00B7 YOUTUBE MUSIC \u25BE";
     const std::wstring account = s.spotifyAccountName.empty()
-                                     ? L"ACCOUNT \u25BE"
+                                     ? catalogTag
                                      : L"SPOTIFY \u00B7 " + upper(s.spotifyAccountName) + L" \u25BE";
     if (!catalog.empty()) {
         r.drawText(account, {catalog.left + 10.0f, catalog.top + 5.0f, catalog.right - 8.0f, catalog.bottom - 5.0f},
@@ -1118,15 +1121,30 @@ struct HomeShortcut {
 };
 
 std::vector<HomeShortcut> homeShortcuts(const ShellState& state) {
-    (void)state;
     std::vector<HomeShortcut> shortcuts;
     shortcuts.push_back({L"Liked Songs", ShellIcon::Heart, Route::LikedSongs, {}, {}});
-    shortcuts.push_back({L"Local files", ShellIcon::MusicNote, Route::LocalFiles, {}, {}});
+    if (!state.libraryHistory.empty()) {
+        const auto& recent = state.libraryHistory.front();
+        shortcuts.push_back({recent.track, ShellIcon::MusicNote, Route::Library, {}, recent.coverSource});
+    } else if (!state.localPlaylists.empty()) {
+        const auto& pl = state.localPlaylists.front();
+        std::wstring cover = pl.coverPath;
+        if (cover.empty()) {
+            for (const auto& tr : pl.tracks) {
+                if (!tr.cover.empty()) { cover = tr.cover; break; }
+            }
+        }
+        shortcuts.push_back({pl.name, ShellIcon::Playlist, Route::Playlists, pl.id, std::move(cover)});
+    }
     shortcuts.push_back({L"Radio", ShellIcon::Radio, Route::Radio, {}, {}});
     shortcuts.push_back({L"Podcasts", ShellIcon::Podcasts, Route::Podcasts, {}, {}});
+    shortcuts.push_back({L"Local files", ShellIcon::MusicNote, Route::LocalFiles, {}, {}});
     shortcuts.push_back({L"Downloads", ShellIcon::Downloads, Route::Downloads, {}, {}});
-    shortcuts.push_back({L"Listening Stats", ShellIcon::Stats, Route::Stats, {}, {}});
+    shortcuts.push_back({L"Stats", ShellIcon::Stats, Route::Stats, {}, {}});
     shortcuts.push_back({L"Search", ShellIcon::Search, Route::Search, {}, {}});
+    if (shortcuts.size() < 8) {
+        shortcuts.push_back({L"New Releases", ShellIcon::Sparkle, Route::NewReleases, {}, {}});
+    }
     return shortcuts;
 }
 
@@ -2725,6 +2743,7 @@ int queueCurrentIndex(const ShellState& s) {
 int queueFirstUpcoming(const ShellState& s) { return queueCurrentIndex(s) + 1; }
 Rect queueDrawerPanelRect(const ShellState& s) { return queuePanelLayout(s).panel; }
 Rect queueDrawerCloseRect(const Rect& p) { return {p.right - 48, p.top + 12, p.right - 16, p.top + 44}; }
+Rect queueDrawerHistoryRect(const Rect& p) { return {p.right - 112, p.top + 12, p.right - 54, p.top + 44}; }
 Rect queueDrawerAddButtonRect(const Rect& p) { return {p.right - 60, p.top + 52, p.right - 16, p.top + 80}; }
 Rect queueDrawerTabRect(const Rect& p, std::size_t index) {
     const float x = p.left + 16 + static_cast<float>(index) * 80;
@@ -3160,7 +3179,8 @@ ScrollMetrics scrollMetrics(const ShellState& state, ScrollSurface surface) {
             metrics.viewport = queuePanelLayout(state).viewport;
             metrics.rowHeight = QueuePanelLayout::rowHeight;
             metrics.rowGap = 0;
-            metrics.itemCount = static_cast<int>(state.queueRows.size()) - queueFirstUpcoming(state);
+            metrics.itemCount = state.queueHistoryView ? static_cast<int>(state.libraryHistory.size())
+                : (std::max)(0, static_cast<int>(state.queueRows.size()) - queueFirstUpcoming(state));
             break;
         }
         case ScrollSurface::Podcasts:
@@ -3425,7 +3445,7 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
         g_nowPlayingBackdropActive = true;
         g_nowPlayingBackdrop.paint(r, g_shellWindow, l.host, s.nowPlayingCoverSource,
                                    s.playbackPlaying && !s.reduceMotion, s.grainEnabled, s.theme);
-        r.fillRect(l.host, s.theme.bgBase.withAlpha(.55f));
+        r.fillRect(l.host, s.theme.bgBase.withAlpha(.92f));
     }
     paintControlSurface(r, s, l.close, 8, false, false, false);
     paintIcon(r, ShellIcon::ChevronDown, {l.close.left + 4, l.close.top + 4, l.close.left + 28, l.close.bottom - 4},
@@ -3722,19 +3742,23 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
 
 void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     const Rect panel = queueDrawerPanelRect(s);
-    r.fillRect(panel, s.theme.bgRaised);
-    r.fillRect({panel.left, panel.top, panel.left + 1, panel.bottom}, s.theme.hairlineSubtle);
-    r.drawText(L"Queue", {panel.left + 16, panel.top + 12, panel.right - 64, panel.top + 44},
+    r.fillRect(panel, s.theme.bgOverlay);
+    r.fillRect({panel.left, panel.top, panel.left + 1, panel.bottom}, s.theme.hairlineStrong);
+    r.drawText(L"Queue", {panel.left + 16, panel.top + 12, panel.right - 126, panel.top + 44},
                18, s.theme.fgPrimary, TextAlign::Left, true);
+    const Rect history = queueDrawerHistoryRect(panel);
+    paintControlSurface(r, s, history, 7, s.queueHistoryView, false, false);
+    paintButtonLabel(r, L"History", history, 10.5f,
+                     s.queueHistoryView ? s.theme.accent : s.theme.fgSecondary, s.queueHistoryView);
     const Rect close = queueDrawerCloseRect(panel);
     paintControlSurface(r, s, close, 7, false, false, false);
     paintButtonLabel(r, L"\u00D7", close, 16, s.theme.fgSecondary, true);
     const auto tabs = (std::min<std::size_t>)(3, s.queueNames.size());
     for (std::size_t i = 0; i < tabs; ++i) {
         const Rect tab = queueDrawerTabRect(panel, i);
-        const bool active = static_cast<int>(i) == s.activeQueueIndex;
-        paintControlSurface(r, s, tab, 7, active, false, false);
+        const bool active = !s.queueHistoryView && static_cast<int>(i) == s.activeQueueIndex;
         const auto& name = s.queueNames[i];
+        paintControlSurface(r, s, tab, 7, active, false, false);
         paintButtonLabel(r, std::wstring(name.begin(), name.end()), tab, 10.5f,
                          active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
     }
@@ -3757,6 +3781,24 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
                                        : 1 - 0.5f * std::sin((t - 0.62f) / 0.38f * halfPi);
         r.fillCircle(arcLeft + (arcRight - arcLeft) * t, panel.top + 111 - energy * 11,
                      2.3f, s.theme.accent.withAlpha(0.55f + energy * 0.45f));
+    }
+    if (s.queueHistoryView) {
+        const auto range = visibleRows(s, ScrollSurface::Queue);
+        const auto layout = queuePanelLayout(s);
+        const float offset = s.scrolls[scrollIndex(ScrollSurface::Queue)].offset;
+        r.pushClip(layout.viewport);
+        if (s.libraryHistory.empty())
+            r.drawText(L"No listening history yet.", layout.viewport, 12, s.theme.fgSecondary);
+        for (int k=range.first; k<range.first+range.count && k<static_cast<int>(s.libraryHistory.size()); ++k) {
+            const auto& item = s.libraryHistory[k];
+            const Rect row=layout.row(k, offset);
+            paintRowSurface(r, s, row, 7, false, true);
+            paintCoverArt(r, s, {row.left+4,row.top+8,row.left+40,row.top+44}, item.coverSource, 6);
+            r.drawText(item.track, {row.left+48,row.top+5,row.right-8,row.top+26}, 12, s.theme.fgPrimary);
+            r.drawText(item.artist, {row.left+48,row.top+27,row.right-8,row.bottom-5}, 10, s.theme.fgSecondary);
+        }
+        r.popClip();
+        return;
     }
     const int current = queueCurrentIndex(s);
     if (current >= 0) {
@@ -4163,7 +4205,12 @@ std::wstring formatSavedTimeLabel(int64_t savedMs) {
 
 bool scrollSettingsToCard(ShellState& state, std::string_view card) {
     std::size_t index = 0;
-    if (card == "account") index = 0;
+    if (card == "general" || card == "startup") index = 10;
+    else if (card == "appearance" || card == "motion") index = 11;
+    else if (card == "library" || card == "local") index = 12;
+    else if (card == "shortcuts" || card == "keybindings") index = 13;
+    else if (card == "privacy" || card == "diagnostics") index = 3;
+    else if (card == "account") index = 0;
     else if (card == "downloads") index = 1;
     else if (card == "playback" || card == "audio") index = 2;
     else if (card == "proxy" || card == "connections") index = 3;
@@ -4536,6 +4583,7 @@ Rect playerBarCastRect(const ShellState& state) { return ::ot::ui::playerBarCast
 Rect playerBarSocialRect(const ShellState& state) { return ::ot::ui::playerBarSocialRect(state); }
 Rect queueDrawerPanelRect(const ShellState& state) { return ::ot::ui::queueDrawerPanelRect(state); }
 Rect queueDrawerCloseRect(const Rect& panel) { return ::ot::ui::queueDrawerCloseRect(panel); }
+Rect queueDrawerHistoryRect(const Rect& panel) { return ::ot::ui::queueDrawerHistoryRect(panel); }
 Rect queueDrawerAddButtonRect(const Rect& panel) { return ::ot::ui::queueDrawerAddButtonRect(panel); }
 Rect queueDrawerTabRect(const Rect& panel, std::size_t index) { return ::ot::ui::queueDrawerTabRect(panel, index); }
 Rect queueDrawerSmartOrderRect(const Rect& panel) { return ::ot::ui::queueDrawerSmartOrderRect(panel); }
@@ -5001,6 +5049,19 @@ void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& ou
             items.push_back(std::move(connect));
         }
         items.push_back(MenuItem::sep());
+        {
+            MenuItem ytm{L"Open Data \u00B7 YouTube Music", "music-note",
+                         state.openCatalog != "mb" ? L"\u2713" : L"", [&state] {
+                             state.requestSwitchCatalog = "ytm";
+                         }};
+            items.push_back(std::move(ytm));
+            MenuItem mb{L"Open Data \u00B7 MusicBrainz", "radio",
+                        state.openCatalog == "mb" ? L"\u2713" : L"", [&state] {
+                            state.requestSwitchCatalog = "mb";
+                        }};
+            items.push_back(std::move(mb));
+        }
+        items.push_back(MenuItem::sep());
         items.push_back({L"Account settings", "settings", L"", [navigate] { navigate(Route::Settings); }});
         Menu::open(shellUiWindow(state), {bounds.left, bounds.bottom + 4.0f}, std::move(items));
     }, FocusShape::Pill));
@@ -5237,12 +5298,38 @@ void collectQueueDrawerControls(ShellState& state, std::vector<ControlSlotDesc>&
         state.queueDragging = false;
         state.queueDragSource = -1;
     }));
+    out.push_back(makeButtonSlot(queueDrawerHistoryRect(panel), [&state](const ShellInput&, const Rect&) {
+        state.queueHistoryView = !state.queueHistoryView;
+        state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)] = {};
+    }));
     const auto tabs = (std::min<std::size_t>)(3, state.queueNames.size());
-    for (std::size_t q = 0; q < tabs; ++q) {
-        out.push_back(makeButtonSlot(queueDrawerTabRect(panel, q), [&state, q](const ShellInput&, const Rect&) {
+    for (std::size_t q=0; q<tabs; ++q) {
+        out.push_back(makeButtonSlot(queueDrawerTabRect(panel, q), [&state,q](const ShellInput&, const Rect&) {
             state.requestSwitchQueueIndex = static_cast<int>(q);
+            state.queueHistoryView = false;
             state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)] = {};
         }));
+    }
+    if (state.queueHistoryView) {
+        const auto layout=queuePanelLayout(state);
+        const float offset=state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)].offset;
+        for (std::size_t i=0; i<state.libraryHistory.size(); ++i) {
+            auto slot=makeButtonSlot(layout.row(static_cast<int>(i),offset), [&state,i](const ShellInput&,const Rect&) {
+                if (i>=state.libraryHistory.size()) return;
+                const auto& row=state.libraryHistory[i];
+                if (row.isLocal()) {
+                    state.requestPlaybackPath=row.localPath; state.requestPlaybackTitle=row.track;
+                    state.requestPlaybackArtist=row.artist; state.requestPlaybackDurationMs=row.durationMs;
+                } else {
+                    state.requestPlayTrack={}; state.requestPlayTrack.active=true; state.requestPlayTrack.trackId=row.id;
+                    state.requestPlayTrack.title=row.track; state.requestPlayTrack.artist=row.artist;
+                    state.requestPlayTrack.album=row.album; state.requestPlayTrack.coverSource=row.coverSource;
+                    state.requestPlayTrack.durationMs=row.durationMs;
+                }
+            }, FocusShape::Rect, true);
+            slot.inQueueScroll=true; out.push_back(std::move(slot));
+        }
+        return;
     }
     out.push_back(makeButtonSlot(queueDrawerAddButtonRect(panel), [&state](const ShellInput&, const Rect&) {
         state.requestCreateQueue = true;
@@ -5576,6 +5663,12 @@ std::vector<std::function<void()>> makeHomeSearchActions(ShellState& state) {
                 } else if (shortcut.route == Route::Search) state.searchFocused = true;
             });
         }
+        for (std::size_t ci = 0; ci < state.homeUpcomingReleases.size(); ++ci) {
+            add([&state, ci] {
+                if (ci < state.homeUpcomingReleases.size())
+                    playCardItem(state, state.homeUpcomingReleases[ci], Route::Home);
+            });
+        }
         if (!state.libraryHistory.empty()) {
             add([&state] {
                 state.route = Route::Library;
@@ -5604,8 +5697,14 @@ std::vector<std::function<void()>> makeHomeSearchActions(ShellState& state) {
                 });
             }
         }
-        add([&state] { state.route = Route::SmartLists; });
-        add([&state] { state.route = Route::Social; });
+        for (std::size_t si = 0; si < state.homeShelves.size(); ++si) {
+            for (std::size_t ci = 0; ci < state.homeShelves[si].items.size(); ++ci) {
+                add([&state, si, ci] {
+                    if (si < state.homeShelves.size() && ci < state.homeShelves[si].items.size())
+                        playCardItem(state, state.homeShelves[si].items[ci], Route::Home);
+                });
+            }
+        }
         const std::size_t playlistCards = homePlaylistCardCount(state);
         if (playlistCards > 0) {
             add([&state] {
@@ -5641,15 +5740,9 @@ std::vector<std::function<void()>> makeHomeSearchActions(ShellState& state) {
                 });
             }
         }
-        for (std::size_t si = 0; si < state.homeShelves.size(); ++si) {
-            for (std::size_t ci = 0; ci < state.homeShelves[si].items.size(); ++ci) {
-                add([&state, si, ci] {
-                    if (si < state.homeShelves.size() && ci < state.homeShelves[si].items.size())
-                        playCardItem(state, state.homeShelves[si].items[ci], Route::Home);
-                });
-            }
-        }
-        if (isSupportCardVisible(state)) {
+        add([&state] { state.route = Route::SmartLists; });
+        add([&state] { state.route = Route::Social; });
+        if (state.route == Route::Home && false) {
             add([&state] { state.requestOpenGitHub = true; });
             add([&state] {
                 state.requestDismissSupportCard = true;
@@ -5885,8 +5978,8 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
                                      std::to_wstring(local.tm_mday);
         } else model.greeting = L"Welcome home,";
         model.prompt = L"what should we play?";
-        model.librarySummary = std::to_wstring(s.localPlaylists.size()) + L" PLAYLISTS · " +
-                               std::to_wstring(s.likedTracks.size()) + L" LIKED SONGS";
+        model.librarySummary = std::to_wstring(s.localPlaylists.size()) + (s.localPlaylists.size() == 1 ? L" PLAYLIST · " : L" PLAYLISTS · ") +
+                               std::to_wstring(s.likedTracks.size()) + (s.likedTracks.size() == 1 ? L" LIKED SONG" : L" LIKED SONGS");
         const bool current = s.playbackActive && !s.nowPlayingTitle.empty();
         std::wstring title = L"Explore YouTube Music", sub = L"Discover trending releases, artists, radio & local lossless files.", cover;
         if (current) { title = s.nowPlayingTitle; sub = s.nowPlayingArtist; cover = s.nowPlayingCoverSource; }
@@ -5905,7 +5998,15 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
                 : shortcut.route == Route::Playlists ? "playlist" : shortcut.route == Route::Radio ? "radio"
                 : shortcut.route == Route::Podcasts ? "podcast" : shortcut.route == Route::Search ? "search"
                 : shortcut.route == Route::Downloads ? "download" : shortcut.route == Route::Stats ? "stats" : "music-note";
-            tiles.items.push_back(item(shortcut.label, {}, shortcut.coverSource, icon, action(n++)));
+            auto scFn = action(n++); tiles.items.push_back(item(shortcut.label, {}, shortcut.coverSource, icon, scFn, shortcut.coverSource.empty() ? std::function<void()>{} : scFn));
+        }
+        if (!s.homeUpcomingReleases.empty()) {
+            auto& sec = section(Kind::Shelf, L"Coming soon", L"ANNOUNCED RELEASES");
+            for (const auto& r : s.homeUpcomingReleases) {
+                auto fn = action(n++);
+                sec.items.push_back(item(r.title, r.subtitle, r.coverSource, "album", fn, fn));
+                sec.items.back().cell.badge = r.badge;
+            }
         }
         if (!s.libraryHistory.empty()) {
             auto& sec = section(Kind::Shelf, L"Recently played");
@@ -5915,10 +6016,19 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
                 sec.items.push_back(item(r.track, r.artist, r.coverSource, "album", fn, fn));
             }
         }
-        auto& made = section(Kind::Shelf, L"Made for you", L"REFRESHED DAILY");
-        made.action = action(n++); made.actionLabel = L"Show all";
-        made.items.push_back(item(L"Create a Blend", L"A shared list with a friend", {}, "plus", action(n++)));
-        made.items.back().cell.context = "create-blend";
+        if (s.homeShelves.empty() && s.homeShelvesLoading) {
+            auto& loading = section(Kind::Loading, L"Discover", s.openCatalog == "mb" ? L"MUSICBRAINZ" : L"YOUTUBE MUSIC");
+            (void)loading;
+        }
+        for (const auto& shelf : s.homeShelves) {
+            auto& sec = section(Kind::Shelf, shelf.title, shelf.eyebrow);
+            for (const auto& r : shelf.items) {
+                auto fn = action(n++);
+                sec.items.push_back(item(r.title, r.subtitle, r.coverSource, r.kind == "artist" ? "user" : "album", fn, fn));
+                sec.items.back().cell.circle = r.kind == "artist";
+                sec.items.back().cell.badge = r.badge;
+            }
+        }
         const size_t count = homePlaylistCardCount(s);
         if (count) {
             auto& sec = section(Kind::Shelf, L"Your playlists");
@@ -5926,12 +6036,14 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
             const bool liked = !s.likedTracks.empty() || s.localPlaylists.empty();
             for (size_t i = 0; i < count; ++i) {
                 if (liked && i == 0) {
-                    sec.items.push_back(item(L"Liked Songs", std::to_wstring(s.likedTracks.size()) + L" songs",
+                    sec.items.push_back(item(L"Liked Songs",
+                        std::to_wstring(s.likedTracks.size()) + (s.likedTracks.size() == 1 ? L" song" : L" songs"),
                         s.likedTracks.empty() ? L"" : s.likedTracks.front().coverSource, "heart-filled", action(n++)));
                 } else {
                     const auto& p = s.localPlaylists[i - (liked ? 1 : 0)];
-                    sec.items.push_back(item(p.name, std::to_wstring(p.tracks.size()) + L" songs", playlistCoverSource(p),
-                                             "playlist", action(n++)));
+                    sec.items.push_back(item(p.name,
+                        std::to_wstring(p.tracks.size()) + (p.tracks.size() == 1 ? L" song" : L" songs"),
+                        playlistCoverSource(p), "playlist", action(n++)));
                     auto& card = sec.items.back();
                     const auto open = card.open;
                     const auto cardCover = card.cell.cover;
@@ -5942,15 +6054,11 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
                 }
             }
         }
-        for (const auto& shelf : s.homeShelves) {
-            auto& sec = section(Kind::Shelf, shelf.title);
-            for (const auto& r : shelf.items) {
-                auto fn = action(n++);
-                sec.items.push_back(item(r.title, r.subtitle, r.coverSource, r.kind == "artist" ? "user" : "album", fn, fn));
-                sec.items.back().cell.circle = r.kind == "artist";
-            }
-        }
-        if (isSupportCardVisible(s)) {
+        auto& made = section(Kind::Shelf, L"Made for you", L"REFRESHED DAILY");
+        made.action = action(n++); made.actionLabel = L"Show all";
+        made.items.push_back(item(L"Create a Blend", L"A shared list with a friend", {}, "plus", action(n++)));
+        made.items.back().cell.context = "create-blend";
+        if (s.route == Route::Home && false) {
             auto& sec = section(Kind::Message, L"OmniTune is free & open source",
                                 L"Star the project on GitHub or dismiss this reminder for 30 days.");
             sec.action = action(n++); sec.actionLabel = L"View on GitHub";
@@ -5991,15 +6099,17 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
                 sec.items.push_back(item(r.title, r.subtitle, {}, "search", std::move(open), std::move(remove)));
             }
         }
-        auto& moods = section(Kind::Tiles, L"Moods & genres");
+        auto& moods = section(Kind::Tiles, L"Moods & moments", L"YOUTUBE MUSIC");
         if (!s.searchMoodsError.empty()) {
             moods.subtitle = s.searchMoodsError; moods.action = action(n++); moods.actionLabel = L"Try again";
         } else if (s.searchMoods.empty() && (s.searchMoodsLoading || !s.searchMoodsLoaded)) {
             moods.kind = Kind::Loading;
             moods.subtitle = L"Loading moods\u2026";
         } else if (s.searchMoods.empty()) moods.subtitle = L"No moods or genres are available right now.";
-        else for (const auto& r : s.searchMoods)
+        else for (const auto& r : s.searchMoods) {
             moods.items.push_back(item(r.title, r.section, {}, "music-note", action(n++)));
+            moods.items.back().tintRgb = r.color;
+        }
         return model;
     }
     if (s.searchInProgress) { section(Kind::Loading, L"Searching…"); return model; }

@@ -90,16 +90,16 @@ public:
         subscribe_->onClick = [state = state_, feed] { state->requestPodcastToggleSubscribeUrl = feed; };
     }
 
-    float preferredHeight(float) override { return 196.0f; }
+    float preferredHeight(float) override { return 128.0f; }
     void layout() override {
         const float width = rect().width();
-        title_->setRect({76.0f, 10.0f, width - 12.0f, 44.0f});
-        publisher_->setRect({76.0f, 46.0f, width - 12.0f, 66.0f});
-        description_->setRect({12.0f, 68.0f, width - 12.0f, 144.0f});
-        const float buttonTop = rect().height() - 42.0f;
-        open_->setRect({12.0f, buttonTop, width * 0.56f - 6.0f, rect().height() - 8.0f});
+        title_->setRect({76.0f, 12.0f, width - 12.0f, 52.0f});
+        publisher_->setRect({76.0f, 54.0f, width - 12.0f, 74.0f});
+        description_->setLayoutVisible(false);
+        const float buttonTop = rect().height() - 44.0f;
+        open_->setRect({12.0f, buttonTop, width * 0.56f - 6.0f, rect().height() - 10.0f});
         subscribe_->setRect({width * 0.56f + 4.0f, buttonTop,
-                             width - 12.0f, rect().height() - 8.0f});
+                             width - 12.0f, rect().height() - 10.0f});
     }
     void paint(Canvas& c) override {
         c.fillRounded(rect(), 8.0f, colors().bgRaised);
@@ -677,7 +677,8 @@ void openProfileRetry(ShellState& state, bool connect) {
 
 void populatePodcastsPage(Column& body, ShellState& state) {
     if (state.selectedPodcastFeedUrl.empty()) {
-    body.add<Label>(L"Podcasts", gfx::type::title);
+    body.add<Label>(L"APPLE PODCASTS \u00B7 RSS", gfx::type::monoLabel, Tone::Tertiary);
+    body.add<Label>(L"Podcasts", gfx::type::displayM.withSize(40));
     std::wstring subtitle = L"Subscriptions, chapters, and offline downloads";
     if (state.podcastSavedTimeMs > 0)
         subtitle += L" · " + formatPlaybackTime(state.podcastSavedTimeMs) + L" saved by silence trimming";
@@ -745,14 +746,14 @@ void populatePodcastsPage(Column& body, ShellState& state) {
             header->setData(std::move(data));
         }
     }
-    if (state.selectedPodcastFeedUrl.empty()) body.add<Label>(state.podcastTab == 1 ? L"Discover shows" : L"Your shows", gfx::type::sectionTitle);
+    if (state.selectedPodcastFeedUrl.empty()) body.add<Label>(state.podcastTab == 1 ? L"Popular podcasts \u00B7 APPLE PODCASTS CHART" : L"Your subscriptions", gfx::type::sectionTitle);
     if (shows.empty()) {
         const std::wstring empty = state.podcastTab == 1
             ? L"Search for a show or open Top Charts to browse podcasts."
             : L"No podcast subscriptions yet. Search or import an OPML file to get started.";
         addMessage(body, empty);
     } else if (state.selectedPodcastFeedUrl.empty()) {
-        auto* showGrid = body.add<Grid>(260.0f, 12.0f, [](float) { return 196.0f; });
+        auto* showGrid = body.add<Grid>(260.0f, 12.0f, [](float) { return 128.0f; });
         for (const auto& show : shows) showGrid->add<PodcastShowCard>(state, show);
     }
 

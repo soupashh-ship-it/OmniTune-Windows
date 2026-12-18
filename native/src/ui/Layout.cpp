@@ -163,7 +163,7 @@ bool ScrollView::onWheel(float dy, float, const MouseEvent&) {
     if (dy == 0) return false;
     if (maxScroll() <= 0) return false;
     clampOffset();
-    if (!offset_.wheel(dy, notchDip, pageStep())) return false;
+    if (!offset_.wheel(dy, notchDip, pageStep(), wheelSpeedMultiplier)) return false;
     showScrollbar();
     invalidate();
     return true;

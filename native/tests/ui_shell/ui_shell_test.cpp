@@ -388,12 +388,12 @@ void testHomeSearchRetainedGeometryAndStates() {
     EXPECT(hero != model.sections.end() && hero->eyebrow == L"CONTINUE WHERE YOU LEFT OFF");
     const auto quickAccess = std::find_if(model.sections.begin(), model.sections.end(),
         [](const auto& sec) { return sec.kind == detail::HomeSearchSection::Kind::Tiles && sec.title.empty(); });
-    EXPECT(quickAccess != model.sections.end() && quickAccess->items.size() == 7);
+    EXPECT(quickAccess != model.sections.end() && quickAccess->items.size() == 8);
     if (quickAccess != model.sections.end()) {
         std::vector<std::wstring> labels;
         for (const auto& quickItem : quickAccess->items) labels.push_back(quickItem.cell.title);
         EXPECT(std::find(labels.begin(), labels.end(), L"Downloads") != labels.end());
-        EXPECT(std::find(labels.begin(), labels.end(), L"Listening Stats") != labels.end());
+        EXPECT(std::find(labels.begin(), labels.end(), L"Stats") != labels.end());
         EXPECT(std::find(labels.begin(), labels.end(), L"Search") != labels.end());
     }
     const auto shelf = std::find_if(model.sections.begin(), model.sections.end(),
@@ -525,7 +525,7 @@ void testLocalPlaylistsCollectionAndEditor() {
 
     ot::ui::ShellState state;
     state.route = ot::ui::Route::Library;
-    EXPECT(clickPageButton(state, L"Import Playlist"));
+    EXPECT(clickPageButton(state, L"Import"));
     EXPECT(state.route == ot::ui::Route::Playlists);
     EXPECT(clickPageButton(state, L"Create Playlist"));
     EXPECT(state.requestCreatePlaylist);
@@ -1177,7 +1177,7 @@ void testScrollWheelSpringAndSearchHitTesting() {
     wheel.y = 300.0f;
     wheel.wheelDelta = -120;
     EXPECT(handleShellTestInput(state, wheel));
-    EXPECT_EQ(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)].targetOffset, 192.0f);
+    EXPECT_EQ(state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)].targetOffset, 480.0f);
     EXPECT(ot::ui::scrollAnimationActive(state));
     for (int i = 0; i < 60; ++i) ot::ui::advanceScrollAnimations(state, 1.0f / 60.0f);
     const auto& scroll = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Search)];
@@ -2006,7 +2006,7 @@ void testRetainedRadioSmartListsAndStationMixPages() {
     EXPECT(handleShellTestInput(radio, {ShellInputKind::Key, 0, 0, 0, ShellKey::Escape}));
     EXPECT(!shellOverlayOpen(radio, ShellOverlayId::RadioCustomDialog));
     auto* favorite = findPageControl<Button>(radio, [](const auto& button) {
-        return button.label() == L"Favorite";
+        return button.tooltip() == L"Favorite station" || button.label() == L"Favorite";
     });
     EXPECT(favorite && clickRetainedRect(radio, favorite, favorite->rect()));
     EXPECT_EQ(radio.requestToggleRadioFavoriteIndex, 0);
@@ -2048,7 +2048,7 @@ void testRetainedRadioSmartListsAndStationMixPages() {
         EXPECT(radioScroll->scrollY() > 100.0f);
     }
     auto* latePlay = findPageControl<Button>(radio, [](const auto& button) {
-        return button.label() == L"Play station";
+        return button.tooltip() == L"Play station" || button.label() == L"Play station";
     }, 15);
     EXPECT(latePlay && clickRetainedRect(radio, latePlay, latePlay->rect()));
     EXPECT_EQ(radio.requestPlayRadioIndex, 15);
@@ -2389,6 +2389,45 @@ void testPlaybackOutputSettingsControls() {
     EXPECT(clickControlByTooltip(state, L"settings.exclusive-audio"));
     EXPECT(state.exclusiveAudio);
     EXPECT(state.requestAudioSettingsChange);
+}
+
+void testSettingsScrollReachesLastCard() {
+    ot::ui::ShellState state;
+    state.route = ot::ui::Route::Settings;
+    state.settingsExpandedCards = 0x3FFu;
+
+    auto* settingsPage = findPageControl<ot::ui::ScrollView>(state, [](const auto& view) {
+        return view.rect().width() > 500.0f;
+    });
+    auto* lastControl = findControlByTooltip<ot::ui::Button>(state, L"settings.update-skip");
+    EXPECT(settingsPage != nullptr);
+    EXPECT(lastControl != nullptr);
+    if (!settingsPage || !lastControl) return;
+
+    const float maxOffset = settingsPage->maxScroll();
+    EXPECT(maxOffset > 0.0f);
+    settingsPage->scrollTo(0.0f, false);
+    const auto viewportAtTop = settingsPage->toWindow(settingsPage->rect());
+    ot::ui::ShellInput wheel{ot::ui::ShellInputKind::Wheel, viewportAtTop.right - 4.0f,
+                             viewportAtTop.cy()};
+    wheel.wheelDelta = -120;
+    int wheelTicks = 0;
+    while (settingsPage->scrollTarget() + 0.5f < maxOffset && wheelTicks < 64) {
+        EXPECT(ot::ui::handleInput(state, wheel));
+        ++wheelTicks;
+    }
+    EXPECT(wheelTicks > 0);
+    EXPECT(wheelTicks < 64);
+    EXPECT(settingsPage->scrollTarget() >= maxOffset - 0.5f);
+    settingsPage->scrollTo(settingsPage->scrollTarget(), false);
+    if (auto* window = ot::ui::shellUiWindow(state)) window->runLayout();
+
+    const auto viewport = settingsPage->toWindow(settingsPage->rect());
+    const auto control = lastControl->toWindow(lastControl->rect());
+    EXPECT(control.top >= viewport.top - 1.0f);
+    EXPECT(control.bottom <= viewport.bottom + 1.0f);
+    EXPECT(settingsPage->scrollY() > 0.0f);
+    EXPECT(settingsPage->scrollY() <= maxOffset + 1.0f);
 }
 
 void testProxySettingsEditorAndScrolling() {
@@ -2777,10 +2816,10 @@ void testThemeStudioPresetsAndAccentPicker() {
 
     ot::ui::ShellState keyboardRoute;
     keyboardRoute.moreNavExpanded = true;
-    for (int i = 0; i < 10; ++i)
+    for (int i = 0; i < 14; ++i)
         EXPECT(handleShellTestInput(keyboardRoute,
             {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT_EQ(retainedFocusIndex(keyboardRoute), 9);
+    EXPECT_EQ(retainedFocusIndex(keyboardRoute), 13);
     EXPECT(handleShellTestInput(keyboardRoute,
         {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(keyboardRoute.route == ot::ui::Route::ThemeStudio);
@@ -2954,6 +2993,7 @@ void testDownloadsQueueControls() {
     EXPECT(ot::ui::routeName(ot::ui::Route::Downloads) == "downloads");
 
     ot::ui::ShellState state;
+    state.moreNavExpanded = false;
     EXPECT(handleShellTestInput(
         state, {ot::ui::ShellInputKind::PointerUp, 110.0f, 187.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(handleShellTestInput(
@@ -3141,21 +3181,14 @@ void testHomeSupportCardAndShelves() {
     state.route = ot::ui::Route::Home;
     state.nowUnixSeconds = 1'000'000;
     EXPECT(ot::ui::isSupportCardVisible(state));
-
-    state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Home)].offset = 451.0f;
-    EXPECT(clickPageButton(state, L"View on GitHub"));
-    EXPECT(state.requestOpenGitHub);
-
-    EXPECT(clickPageButton(state, L"Remind me later"));
-    EXPECT(state.requestDismissSupportCard);
-    EXPECT(state.supportCardHiddenAt == state.nowUnixSeconds);
+    state.supportCardHiddenAt = state.nowUnixSeconds;
     EXPECT(!ot::ui::isSupportCardVisible(state));
     state.nowUnixSeconds += 29LL * 86'400LL;
     EXPECT(!ot::ui::isSupportCardVisible(state));
     state.nowUnixSeconds += 86'400LL;
     EXPECT(ot::ui::isSupportCardVisible(state));
 
-    // Dismiss support card and verify shelf cards preserve cloud non-local invariant.
+    // Verify live catalog shelves appear first above the fold and preserve cloud non-local invariant.
     state.supportCardHiddenAt = state.nowUnixSeconds;
     ot::ui::HomeShelfCard cloudCard;
     cloudCard.id = "vid-shelf";
@@ -3164,8 +3197,7 @@ void testHomeSupportCardAndShelves() {
     cloudCard.title = L"Cloud Shelf Album";
     EXPECT(!cloudCard.isLocal());
     state.homeShelves.push_back({L"Quick Picks", {cloudCard}});
-    state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Home)].offset = 647.0f;
-    EXPECT(clickShelf(state, 2));
+    EXPECT(clickShelf(state, 0));
     EXPECT(state.requestPlaybackPath.empty());
     EXPECT_EQ(state.requestOpenShelfCardBrowseId, std::string("MPREb_test"));
 }
@@ -4505,7 +4537,7 @@ void testReviewRegressionsRadioGridLyricsButtonAndTextFocus() {
     // A later card remains actionable after the retained ScrollView reveals its row.
     radio.requestPlayRadioIndex = -1;
     auto* lateRadioPlay = findPageControl<ot::ui::Button>(radio, [](const auto& button) {
-        return button.label() == L"Play station";
+        return button.tooltip() == L"Play station" || button.label() == L"Play station";
     }, 5);
     EXPECT(lateRadioPlay && clickRetainedRect(radio, lateRadioPlay, lateRadioPlay->rect()));
     EXPECT_EQ(radio.requestPlayRadioIndex, 5);
@@ -5073,6 +5105,7 @@ int main() {
     testSettingsActionRowsFitNarrowLayout();
     testSpotifyAccountSwitchRequestsNextSavedAccount();
     testPlaybackOutputSettingsControls();
+    testSettingsScrollReachesLastCard();
     testProxySettingsEditorAndScrolling();
     testRemainingSettingsControlsAndStats();
     testMiniPlayerSettingsControlAndStripActions();

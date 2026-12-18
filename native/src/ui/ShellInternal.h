@@ -181,6 +181,7 @@ Rect playerBarCastRect(const ShellState& state);
 Rect playerBarSocialRect(const ShellState& state);
 Rect queueDrawerPanelRect(const ShellState& state);
 Rect queueDrawerCloseRect(const Rect& panel);
+Rect queueDrawerHistoryRect(const Rect& panel);
 Rect queueDrawerAddButtonRect(const Rect& panel);
 Rect queueDrawerTabRect(const Rect& panel, std::size_t index);
 Rect queueDrawerSmartOrderRect(const Rect& panel);

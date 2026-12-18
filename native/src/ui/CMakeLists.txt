@@ -5,6 +5,7 @@ add_library(ot_ui STATIC
     LocalDownloadsPage.cpp
     RadioSmartPages.cpp
     PodcastsSocialProfilePage.cpp
+    ../app/Shortcuts.cpp
     SettingsStudioPages.cpp
     StatsReleasesPage.cpp
     Shell.cpp

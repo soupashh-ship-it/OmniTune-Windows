@@ -16,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -38,6 +39,7 @@ enum class ShellOverlayId {
     RadioCountryMenu,
     RadioCustomDialog,
     LyricsFullscreen,
+    ShortcutSheet,
 };
 
 namespace detail {
@@ -120,6 +122,7 @@ struct HomeShelfCard {
     std::wstring coverSource;
     std::wstring localPath;
     int64_t durationMs = 0;
+    std::wstring badge;
 
     bool isLocal() const { return !localPath.empty(); }
 
@@ -129,6 +132,7 @@ struct HomeShelfCard {
 struct HomeShelfState {
     std::wstring title;
     std::vector<HomeShelfCard> items;
+    std::wstring eyebrow;
 
     friend bool operator==(const HomeShelfState&, const HomeShelfState&) = default;
 };
@@ -608,7 +612,10 @@ struct ShellState {
     // Increment at the point where the corresponding UI data changes, including same-size edits.
     std::uint64_t collectionDataRevision = 0;
     std::uint64_t homeShelvesRevision = 0;
+    std::uint64_t homeUpcomingRevision = 0;
     std::uint64_t podcastDataRevision = 0;
+    std::string openCatalog = "ytm"; // "ytm" or "mb"
+    std::string requestSwitchCatalog;
     std::uint64_t socialDataRevision = 0;
     std::vector<PlaybackChapterState> playbackChapters;
     std::vector<AutoEqSearchResultState> autoEqResults;
@@ -775,6 +782,10 @@ struct ShellState {
     // Retained Settings-page query and card expansion state. Each bit maps to one stable SettingsCard.
     std::wstring settingsSearchQuery;
     uint32_t settingsExpandedCards = 0xFFFFFFFFu;
+    bool startInTray = false;
+    bool closeToTray = false;
+    bool requestStartupSettingsChange = false;
+    std::map<std::string, std::string> shortcutOverrides;
     bool grainEnabled = true;
     bool reduceMotion = false;
     bool pageTransitionsEnabled = true;
@@ -825,7 +836,7 @@ struct ShellState {
     int windowWidth = 1280;
     int windowHeight = 800;
     WindowAction requestWindowAction = WindowAction::None;
-    bool moreNavExpanded = false;
+    bool moreNavExpanded = true;
     float sidebarWidth = 240.0f;
     bool sidebarCollapsed = false;
     bool requestSidebarPreferencesChange = false;
@@ -989,7 +1000,10 @@ struct ShellState {
     std::string requestSelectOfficialVideoId;
     bool requestVideoSettingsChange = false;
     bool homeShelvesLoading = false;
+    std::wstring homeShelvesError;
     std::vector<HomeShelfState> homeShelves;
+    std::vector<HomeShelfCard> homeUpcomingReleases;
+    bool podcastChartsAutoLoaded = false;
     bool newReleasesLoading = false;
     bool newReleasesLoaded = false;
     std::wstring newReleasesStatus;
@@ -1031,6 +1045,7 @@ struct ShellState {
     bool requestBatchSnooze = false;
     bool requestBatchUnsnooze = false;
     bool queueDrawerOpen = false;
+    bool queueHistoryView = false;
     int queueDragSource = -1;
     float queueDragStartY = 0, queueDragY = 0;
     bool queueDragging = false;

@@ -59,3 +59,9 @@ add_subdirectory(ytmusic)
 add_subdirectory(updater)
 add_subdirectory(track_table)
 add_subdirectory(library_shelf)
+
+
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME ui_contrast COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/../tools/qa/verify_contrast.py")
+endif()

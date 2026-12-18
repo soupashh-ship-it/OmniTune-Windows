@@ -72,7 +72,8 @@ private:
 };
 
 namespace wheel {
-float step(float notchDip, float page = 0.0f);
+inline constexpr float kDefaultSpeedMultiplier = 2.5f;
+float step(float notchDip, float page = 0.0f, float speedMultiplier = kDefaultSpeedMultiplier);
 }
 
 class SmoothScroll {
@@ -86,7 +87,8 @@ public:
     float velocity() const { return _p.velocity(); }
     ScrollFeel feel() const { return _p.feel(); }
     void setBounds(float lo, float hi);
-    bool wheel(float notches, float notchDip, float page = 0.0f);
+    bool wheel(float notches, float notchDip, float page = 0.0f,
+               float speedMultiplier = wheel::kDefaultSpeedMultiplier);
     void glideTo(float y, ScrollFeel feel = ScrollFeel::Glide);
     void scrollBy(float dy, ScrollFeel feel = ScrollFeel::Glide) { glideTo(target() + dy, feel); }
     void snap(float y) { _p.snap(y); }

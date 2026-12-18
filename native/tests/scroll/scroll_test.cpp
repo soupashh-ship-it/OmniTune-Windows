@@ -401,8 +401,11 @@ void testFrames() {
     UINT lines = 3;
     SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
     const float step = wheel::step(120, 500);
+    const float standardStep = wheel::step(120, 500, 1.0f);
     if (lines == WHEEL_PAGESCROLL) CHECK(step == 500.0f);
-    else CHECK(std::abs(step - std::min(500.0f, 40.0f * static_cast<float>(lines))) < 1e-3f);
+    else CHECK(std::abs(step - std::min(500.0f, 100.0f * static_cast<float>(lines))) < 1e-3f);
+    if (lines == WHEEL_PAGESCROLL) CHECK(standardStep == 500.0f);
+    else CHECK(std::abs(standardStep - std::min(500.0f, 40.0f * static_cast<float>(lines))) < 1e-3f);
 }
 
 } // namespace

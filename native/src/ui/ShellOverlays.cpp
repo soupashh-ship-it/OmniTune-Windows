@@ -1,4 +1,5 @@
 #include "ui/ShellOverlays.h"
+#include "app/Shortcuts.h"
 
 #include "ui/Acrylic.h"
 #include "ui/Anim.h"
@@ -160,6 +161,60 @@ protected:
     bool scrimPress_ = false;
     bool layoutKeyValid_ = false;
     uint64_t layoutKey_ = 0;
+};
+
+class ShortcutSheetOverlay final : public ModalPanelOverlay {
+public:
+    explicit ShortcutSheetOverlay(ShellState& state) : ModalPanelOverlay(state) {
+        close_ = add<ModalSlot>(L"Close shortcuts");
+        close_->onClick = [this] { closeFromUi(); };
+    }
+    bool coversWindow() const override { return true; }
+    void layout() override {
+        const auto r = rect();
+        const float w = (std::min)(960.f, (std::max)(1.f, r.width()-32));
+        const float h = (std::min)(570.f, (std::max)(1.f, r.height()-32));
+        panel_ = {(r.width()-w)/2, (r.height()-h)/2, (r.width()+w)/2, (r.height()+h)/2};
+        close_->place({panel_.right-88, panel_.top+12, panel_.right-16, panel_.top+44});
+    }
+protected:
+    void paintPanelContent(ot::gfx::Renderer& r) override {
+        using namespace ot::app::shortcuts;
+        r.drawText(L"Keyboard shortcuts", {panel_.left+20, panel_.top+10, panel_.right-100, panel_.top+42},
+                   21, state_.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"Close", {panel_.right-88, panel_.top+12, panel_.right-16, panel_.top+44},
+                   12, state_.theme.accent, TextAlign::Center, true);
+        r.fillRect({panel_.left+20, panel_.top+49, panel_.right-20, panel_.top+50}, state_.theme.hairlineStrong);
+        std::vector<const Action*> list;
+        for (auto cat : {Category::Playback, Category::Navigation, Category::View})
+            for (const auto& a : actions()) if (a.category == cat) list.push_back(&a);
+        const size_t perCol = (list.size()+2)/3;
+        const float cw = (panel_.width()-48)/3;
+        const float rowH = (std::min)(23.f, (panel_.height()-76)/(float)(perCol+2));
+        for (size_t col=0; col<3; ++col) {
+            float y=panel_.top+60;
+            const float x=panel_.left+16+col*(cw+8);
+            const size_t end=(std::min)(list.size(), (col+1)*perCol);
+            for (size_t i=col*perCol; i<end; ++i) {
+                if (i==col*perCol || list[i]->category != list[i-1]->category) {
+                    r.drawText(categoryName(list[i]->category), {x,y,x+cw,y+rowH}, 10,
+                               state_.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
+                    y+=rowH;
+                }
+                auto key=display(binding(state_.shortcutOverrides, list[i]->id, false));
+                if (key.empty()) key=L"—";
+                const float kw=(std::min)(cw*0.46f, (std::max)(27.f, 12.f+key.size()*6.f));
+                const Rect badge{x+cw-kw,y+2,x+cw,y+rowH-2};
+                r.fillRect(badge,state_.theme.bgElevated,4);
+                r.strokeRect(badge,state_.theme.hairlineStrong,1,4);
+                r.drawText(key,badge,10,state_.theme.fgSecondary,TextAlign::Center,false,false,TextFont::Monospace);
+                r.drawText(list[i]->name(),{x,y,x+cw-kw-5,y+rowH},11,state_.theme.fgPrimary);
+                y+=rowH;
+            }
+        }
+    }
+private:
+    ModalSlot* close_ = nullptr;
 };
 
 class CastPickerOverlay final : public ModalPanelOverlay {
@@ -821,9 +876,9 @@ public:
         const float phase = state_.reduceMotion ? 0.0f : static_cast<float>(state_.animationTimeMs) * 0.00025f;
         const Color halo = state_.coverAccentAvailable ? state_.coverAccent : state_.theme.accent;
         r.fillCircle(w * (0.28f + 0.07f * std::sin(phase)), h * (0.34f + 0.05f * std::cos(phase * 0.8f)),
-                     (std::max)(w, h) * 0.42f, halo.withAlpha(state_.theme.light ? 0.16f : 0.22f));
+                     (std::max)(w, h) * 0.42f, halo.withAlpha(state_.theme.light ? 0.10f : 0.08f));
         r.fillCircle(w * (0.72f + 0.06f * std::cos(phase * 1.1f)), h * (0.64f + 0.06f * std::sin(phase * 0.7f)),
-                     (std::max)(w, h) * 0.36f, state_.theme.accent.withAlpha(state_.theme.light ? 0.12f : 0.16f));
+                     (std::max)(w, h) * 0.36f, state_.theme.accent.withAlpha(state_.theme.light ? 0.08f : 0.06f));
 
         const Rect coverBox{28.0f, 28.0f, 76.0f, 76.0f};
         if (!state_.nowPlayingCoverSource.empty()) paintCoverArt(r, state_, coverBox, state_.nowPlayingCoverSource, 8.0f);
@@ -1018,6 +1073,7 @@ void closeOverlay(Window& window) {
 
 bool shellOverlayOpenImpl(const Window& window, ShellOverlayId overlay) {
     switch (overlay) {
+    case ShellOverlayId::ShortcutSheet: return window.findOverlay<ShortcutSheetOverlay>() != nullptr;
     case ShellOverlayId::CastPicker: return window.findOverlay<CastPickerOverlay>() != nullptr;
     case ShellOverlayId::RemoteQr: return window.findOverlay<RemoteQrOverlay>() != nullptr;
     case ShellOverlayId::VideoPicker: return window.findOverlay<VideoPickerOverlay>() != nullptr;
@@ -1031,6 +1087,7 @@ bool shellOverlayOpenImpl(const Window& window, ShellOverlayId overlay) {
 
 void openShellOverlayImpl(Window& window, ShellState& state, ShellOverlayId overlay) {
     switch (overlay) {
+    case ShellOverlayId::ShortcutSheet: openOverlayIfMissing<ShortcutSheetOverlay>(window, state); break;
     case ShellOverlayId::CastPicker: openOverlayIfMissing<CastPickerOverlay>(window, state); break;
     case ShellOverlayId::RemoteQr: openOverlayIfMissing<RemoteQrOverlay>(window, state); break;
     case ShellOverlayId::VideoPicker: openOverlayIfMissing<VideoPickerOverlay>(window, state); break;
@@ -1043,6 +1100,7 @@ void openShellOverlayImpl(Window& window, ShellState& state, ShellOverlayId over
 
 void closeShellOverlayImpl(Window& window, ShellState&, ShellOverlayId overlay) {
     switch (overlay) {
+    case ShellOverlayId::ShortcutSheet: closeOverlay<ShortcutSheetOverlay>(window); break;
     case ShellOverlayId::CastPicker: closeOverlay<CastPickerOverlay>(window); break;
     case ShellOverlayId::RemoteQr: closeOverlay<RemoteQrOverlay>(window); break;
     case ShellOverlayId::VideoPicker: closeOverlay<VideoPickerOverlay>(window); break;

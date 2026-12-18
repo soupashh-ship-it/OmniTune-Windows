@@ -24,7 +24,7 @@ struct TitleBarLayout {
             forward = {170, 7, 196, 33};
         }
         const float accountLeft = compact ? 132.0f : 204.0f;
-        const float accountRight = (std::min)(accountLeft + 230.0f, captionLeft - 8.0f);
+        const float accountRight = (std::min)(accountLeft + 260.0f, captionLeft - 8.0f);
         if (accountRight >= accountLeft + 32.0f) account = {accountLeft, 6, accountRight, 34};
     }
 

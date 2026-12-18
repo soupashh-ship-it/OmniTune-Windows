@@ -336,55 +336,95 @@ void addLibraryHistoryTools(Column& body, ShellState& state) {
 }
 
 void addLibraryPage(Column& body, ShellState& state) {
-    addTitle(body, L"Library", std::to_wstring(state.likedTracks.size() + state.libraryHistory.size()) + L" tracks and collections");
-    std::vector<ActionButton> tabs;
-    const std::array<std::pair<LibraryTab, const wchar_t*>, 5> values{{
-        {LibraryTab::Playlists, L"Playlists"}, {LibraryTab::Albums, L"Albums"},
-        {LibraryTab::Artists, L"Artists"}, {LibraryTab::History, L"History"},
-        {LibraryTab::Tracks, L"Tracks"}}};
-    for (const auto& [tab, label] : values) {
-        tabs.push_back({label, [&state, tab] {
-            if (state.libraryTab == tab) return;
-            state.libraryTab = tab;
-            state.scrolls[scrollIndexFor(ScrollSurface::Library)] = {};
-        }, ButtonKind::Chip, true, {}, state.libraryTab == tab});
+    // ShadeTube-style header: Your Library on left, Import + New playlist cleanly on right.
+    {
+        auto* header = body.add<Box>();
+        header->onPreferredHeight = [](float) { return 56.f; };
+        auto* title = header->add<Label>(L"Your Library", gfx::type::displayM.withSize(40));
+        auto* importBtn = header->add<Button>(ButtonKind::Secondary, L"Import", "playlist");
+        importBtn->onClick = [&state] {
+            state.route = Route::Playlists;
+            state.selectedPlaylistId.clear();
+            state.playlistImportUrlFocused = true;
+            state.playlistNameFocused = false;
+            state.playlistDescriptionFocused = false;
+            state.scrolls[scrollIndexFor(ScrollSurface::Playlists)] = {};
+        };
+        auto* newBtn = header->add<Button>(ButtonKind::Primary, L"New playlist", "plus");
+        newBtn->setEnabled(state.playlistStoreReady);
+        newBtn->onClick = [&state] {
+            if (!state.playlistStoreReady) state.playlistStatus = L"Playlist storage is read-only.";
+            else {
+                state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
+                state.playlistDescriptionInput.clear();
+                state.requestCreatePlaylist = true;
+            }
+        };
+        header->onLayout = [title, importBtn, newBtn](Box& b) {
+            const float w = b.rect().width();
+            const float nw = (std::min)(156.f, newBtn->naturalWidth() + 16.f);
+            const float iw = (std::min)(118.f, importBtn->naturalWidth() + 16.f);
+            const bool showActions = w >= 520.f;
+            importBtn->setLayoutVisible(showActions);
+            newBtn->setLayoutVisible(showActions);
+            if (showActions) {
+                title->setRect(box(0, 0, (std::max)(0.f, w - nw - iw - 24.f), 50));
+                importBtn->setRect(box(w - nw - iw - 10.f, 8, iw, 36));
+                newBtn->setRect(box(w - nw, 8, nw, 36));
+            } else {
+                title->setRect(box(0, 0, w, 50));
+            }
+        };
     }
-    tabs.push_back({L"Liked Songs", [&state] {
-        state.route = Route::LikedSongs;
-        state.scrolls[scrollIndexFor(ScrollSurface::LikedSongs)] = {};
-    }, ButtonKind::Chip});
-    tabs.push_back({L"Podcasts", [&state] { state.route = Route::Podcasts; }, ButtonKind::Chip});
-    tabs.push_back({L"Downloads", [&state] { state.route = Route::Downloads; }, ButtonKind::Chip});
-    tabs.push_back({L"Local Files", [&state] { state.route = Route::LocalFiles; }, ButtonKind::Chip});
-    addButtonFlow(body, std::move(tabs), 36.f);
+    // Clean ShadeTube underline tab strip (no clipped pills).
+    {
+        auto* strip = body.add<Box>();
+        strip->onPreferredHeight = [](float) { return 40.f; };
+        const std::array<std::pair<LibraryTab, const wchar_t*>, 5> values{{
+            {LibraryTab::Playlists, L"Playlists"}, {LibraryTab::Albums, L"Albums"},
+            {LibraryTab::Artists, L"Artists"}, {LibraryTab::History, L"History"},
+            {LibraryTab::Tracks, L"Tracks"}}};
+        struct TabEntry { Button* btn; bool active; };
+        auto entries = std::make_shared<std::vector<TabEntry>>();
+        for (const auto& [tab, label] : values) {
+            const bool active = state.libraryTab == tab;
+            auto* b = strip->add<Button>(ButtonKind::Ghost, label);
+            b->setActive(active);
+            b->onClick = [&state, tab] {
+                if (state.libraryTab == tab) return;
+                state.libraryTab = tab;
+                state.scrolls[scrollIndexFor(ScrollSurface::Library)] = {};
+            };
+            entries->push_back({b, active});
+        }
+        strip->onLayout = [entries](Box& owner) {
+            float x = 0.f;
+            for (const auto& entry : *entries) {
+                const float tw = entry.btn->naturalWidth() + 8.f;
+                entry.btn->setRect(box(x, 0, tw, 36));
+                x += tw + 16.f;
+            }
+        };
+        strip->onPaint = [entries](Box& owner, Canvas& c) {
+            const Rect r = owner.rect();
+            c.hline(r.left, r.right, r.bottom - 1.f, colors().hairSubtle);
+            for (const auto& entry : *entries) {
+                if (!entry.active) continue;
+                const Rect br = entry.btn->rect();
+                c.fillRounded(box(r.left + br.left, r.bottom - 2.f, br.width(), 2.f), 1.f, accent().base);
+            }
+        };
+    }
     addLibraryFilterToolbar(body, state);
 
     if (state.libraryTab == LibraryTab::History) addLibraryHistoryTools(body, state);
     if (state.libraryTab == LibraryTab::Playlists) {
-        addButtonFlow(body, {
-            {L"Import Playlist", [&state] {
-                state.route = Route::Playlists;
-                state.selectedPlaylistId.clear();
-                state.playlistImportUrlFocused = true;
-                state.playlistNameFocused = false;
-                state.playlistDescriptionFocused = false;
-                state.scrolls[scrollIndexFor(ScrollSurface::Playlists)] = {};
-            }},
-            {L"New Playlist", [&state] {
-                if (!state.playlistStoreReady) state.playlistStatus = L"Playlist storage is read-only.";
-                else {
-                    state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
-                    state.playlistDescriptionInput.clear();
-                    state.requestCreatePlaylist = true;
-                }
-            }, ButtonKind::Primary, state.playlistStoreReady},
-            {L"Smart Mixes", [&state] { state.route = Route::SmartLists; }}
-        });
         std::vector<LibraryCell> cells;
         std::vector<std::function<void(Rect)>> opens;
         LibraryCell liked;
-        liked.key = "liked"; liked.title = L"Liked Songs"; liked.gridSubtitle = L"Local and saved tracks";
-        liked.listSubtitle = std::to_wstring(state.likedTracks.size()) + L" tracks";
+        liked.key = "liked"; liked.title = L"Liked Songs";
+        liked.gridSubtitle = std::to_wstring(state.likedTracks.size()) + (state.likedTracks.size() == 1 ? L" song" : L" songs");
+        liked.listSubtitle = liked.gridSubtitle;
         liked.icon = "heart-filled"; liked.likedTile = true; liked.playable = false; liked.context = "liked";
         if (matchesFilter(state, liked.title, liked.listSubtitle)) {
             cells.push_back(std::move(liked));
@@ -394,9 +434,17 @@ void addLibraryPage(Column& body, ShellState& state) {
             const auto& playlist = state.localPlaylists[i];
             if (!matchesFilter(state, playlist.name, playlist.description)) continue;
             LibraryCell cell;
-            cell.key = playlist.id; cell.title = playlist.name; cell.gridSubtitle = playlist.description;
-            cell.listSubtitle = std::to_wstring(playlist.tracks.size()) + L" tracks";
-            cell.cover = playlist.coverPath; cell.icon = "playlist"; cell.playable = false; cell.context = playlist.id;
+            cell.key = playlist.id; cell.title = playlist.name;
+            cell.gridSubtitle = playlist.description.empty()
+                ? (std::to_wstring(playlist.tracks.size()) + L" songs") : playlist.description;
+            cell.listSubtitle = std::to_wstring(playlist.tracks.size()) + L" songs";
+            cell.cover = playlist.coverPath;
+            if (cell.cover.empty()) {
+                for (const auto& tr : playlist.tracks) {
+                    if (!tr.cover.empty()) { cell.cover = tr.cover; break; }
+                }
+            }
+            cell.icon = "playlist"; cell.playable = false; cell.context = playlist.id;
             cells.push_back(std::move(cell));
             opens.push_back([&state, i](Rect art) {
                 if (i >= state.localPlaylists.size()) return;
@@ -414,19 +462,6 @@ void addLibraryPage(Column& body, ShellState& state) {
                 opens[i](art);
             };
             if (view) view->setCurrent(state.currentTrackId, state.playbackPlaying);
-        }
-        if (state.libraryFilter.empty() && !state.smartRuleLists.empty()) {
-            addButtonFlow(body, {{L"Smart Lists", [&state] { state.route = Route::SmartLists; }},
-                                 {L"Create Smart Mix", [&state] { state.route = Route::SmartLists; }}});
-            std::vector<ActionButton> rules;
-            for (size_t i = 0; i < state.smartRuleLists.size(); ++i) {
-                const auto name = core::toWide(state.smartRuleLists[i].name);
-                rules.push_back({name, [&state, i] {
-                    state.smartListSelectedIndex = static_cast<int>(i);
-                    state.route = Route::SmartLists;
-                }});
-            }
-            addButtonFlow(body, std::move(rules));
         }
         return;
     }

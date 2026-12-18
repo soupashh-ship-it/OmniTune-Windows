@@ -52,6 +52,7 @@ const char* kDefaultJson = R"json({
   "themeLight": "light",
   "cornerStyle": "default",
   "uiFont": "",
+  "openCatalog": "ytm",
   "downloadsDir": "",
   "downloadMp3Kbps": 320,
   "syncPaused": false,

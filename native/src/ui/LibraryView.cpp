@@ -3,6 +3,7 @@
 #include "core/Util.h"
 #include "core/Fuzzy.h"
 #include "ui/Layout.h"
+#include "ui/Popups.h"
 #include "ui/Tokens.h"
 #include "ui/Window.h"
 
@@ -123,6 +124,13 @@ void LibraryCardPainter::paint(Canvas& c, uint32_t index, const LibraryCell& cel
         c.fillRounded(art, cell.circle ? art.width() / 2 : radii().art, col.bgRaised);
         const float s = (std::min)(24.f, art.width() * 0.4f);
         c.icon(cell.icon.empty() ? "playlist" : cell.icon, box(art.cx() - s / 2, art.cy() - s / 2, s, s), col.fgSecondary);
+    }
+    if (!list && !cell.badge.empty() && !cell.circle) {
+        gfx::Text badgeText(cell.badge, gfx::type::monoBadge);
+        const float bw = (std::min)(art.width() - 16.f, badgeText.measure().w + 14.f);
+        const Rect br = box(art.left + 8.f, art.top + 8.f, bw, 20.f);
+        c.fillRounded(br, 5.f, acc.base);
+        c.text(badgeText, box(br.left + 7.f, br.top, bw - 14.f, br.height()), acc.onAccent, gfx::VAlign::Center);
     }
     if (!list && hover > 0 && !cell.circle && cell.playable) {
         const Rect p = box(art.right - 60, art.bottom - 60, 48, 48);
@@ -292,7 +300,21 @@ void LibraryView::context(int i, Point pos) {
     if (i < 0 || static_cast<size_t>(i) >= count()) return;
     const uint32_t index = order_[i];
     const auto fn = onContext;
-    if (fn) fn(index, pos);
+    if (fn) {
+        fn(index, pos);
+        return;
+    }
+    if (!window()) return;
+    std::vector<MenuItem> items;
+    if (cell(i).playable && onPlay) {
+        const auto play = onPlay;
+        items.push_back({L"Play", "play", L"", [play, index] { play(index); }});
+    }
+    if (onOpen) {
+        const auto open = onOpen;
+        items.push_back({L"Open", "open", L"", [open, index] { open(index); }});
+    }
+    if (!items.empty()) Menu::open(window(), pos, std::move(items));
 }
 bool LibraryView::onMouseDown(const MouseEvent& e) {
     const int i = cellAt(e.pos);
