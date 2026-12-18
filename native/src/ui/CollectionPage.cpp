@@ -436,8 +436,8 @@ void addLibraryPage(Column& body, ShellState& state) {
             LibraryCell cell;
             cell.key = playlist.id; cell.title = playlist.name;
             cell.gridSubtitle = playlist.description.empty()
-                ? (std::to_wstring(playlist.tracks.size()) + L" songs") : playlist.description;
-            cell.listSubtitle = std::to_wstring(playlist.tracks.size()) + L" songs";
+                ? (std::to_wstring(playlist.tracks.size()) + (playlist.tracks.size() == 1 ? L" song" : L" songs")) : playlist.description;
+            cell.listSubtitle = std::to_wstring(playlist.tracks.size()) + (playlist.tracks.size() == 1 ? L" song" : L" songs");
             cell.cover = playlist.coverPath;
             if (cell.cover.empty()) {
                 for (const auto& tr : playlist.tracks) {
@@ -642,7 +642,7 @@ void addLikedPage(Column& body, ShellState& state) {
     data.title = L"Liked Songs";
     int64_t duration = 0;
     for (const auto& track : state.likedTracks) duration += (std::max)(int64_t{0}, track.durationMs);
-    data.metadata = std::to_wstring(state.likedTracks.size()) + L" SONGS · " +
+    data.metadata = std::to_wstring(state.likedTracks.size()) + (state.likedTracks.size() == 1 ? L" SONG · " : L" SONGS · ") +
                     std::to_wstring((duration + 59'999) / 60'000) + L" MIN";
     data.actions.push_back({L"Play", "play", true, !state.likedTracks.empty(), [&state] {
         if (!state.likedTracks.empty()) requestLikedPlayback(state, likedRow(state.likedTracks.front(), 0, state));
@@ -998,7 +998,7 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
     data.cover = playlist.coverPath; data.stacked = state.windowWidth < 600;
     int64_t duration = 0;
     for (const auto& track : playlist.tracks) duration += (std::max)(int64_t{0}, track.durationMs);
-    data.metadata = std::to_wstring(playlist.tracks.size()) + L" SONGS · " +
+    data.metadata = std::to_wstring(playlist.tracks.size()) + (playlist.tracks.size() == 1 ? L" SONG · " : L" SONGS · ") +
                     std::to_wstring((duration + 59'999) / 60'000) + L" MIN";
     data.actions.push_back({L"Play", "play", true, !playlist.tracks.empty(), [&state, playlistId] {
         if (auto* current = playlistById(state, playlistId); current && !current->tracks.empty())

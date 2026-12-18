@@ -90,22 +90,22 @@ public:
         subscribe_->onClick = [state = state_, feed] { state->requestPodcastToggleSubscribeUrl = feed; };
     }
 
-    float preferredHeight(float) override { return 128.0f; }
+    float preferredHeight(float) override { return 142.0f; }
     void layout() override {
         const float width = rect().width();
-        title_->setRect({76.0f, 12.0f, width - 12.0f, 52.0f});
-        publisher_->setRect({76.0f, 54.0f, width - 12.0f, 74.0f});
+        title_->setRect({82.0f, 14.0f, width - 14.0f, 58.0f});
+        publisher_->setRect({82.0f, 66.0f, width - 14.0f, 84.0f});
         description_->setLayoutVisible(false);
-        const float buttonTop = rect().height() - 44.0f;
-        open_->setRect({12.0f, buttonTop, width * 0.56f - 6.0f, rect().height() - 10.0f});
+        const float buttonTop = rect().height() - 46.0f;
+        open_->setRect({12.0f, buttonTop, width * 0.56f - 6.0f, rect().height() - 12.0f});
         subscribe_->setRect({width * 0.56f + 4.0f, buttonTop,
-                             width - 12.0f, rect().height() - 10.0f});
+                             width - 12.0f, rect().height() - 12.0f});
     }
     void paint(Canvas& c) override {
         c.fillRounded(rect(), 8.0f, colors().bgRaised);
         c.strokeRounded(rect(), 8.0f, colors().hairDefault);
-        const Rect art{rect().left + 12, rect().top + 10, rect().left + 64, rect().top + 62};
-        if (image_.empty() || !c.renderer().drawCachedCover(image_, art, 1, 4)) c.fillRounded(art, 4, colors().bgElevated);
+        const Rect art{rect().left + 12, rect().top + 14, rect().left + 72, rect().top + 74};
+        if (image_.empty() || !c.renderer().drawCachedCover(image_, art, 1, 6)) c.fillRounded(art, 6, colors().bgElevated);
         paintChildren(c);
     }
 
@@ -753,7 +753,7 @@ void populatePodcastsPage(Column& body, ShellState& state) {
             : L"No podcast subscriptions yet. Search or import an OPML file to get started.";
         addMessage(body, empty);
     } else if (state.selectedPodcastFeedUrl.empty()) {
-        auto* showGrid = body.add<Grid>(260.0f, 12.0f, [](float) { return 128.0f; });
+        auto* showGrid = body.add<Grid>(260.0f, 12.0f, [](float) { return 142.0f; });
         for (const auto& show : shows) showGrid->add<PodcastShowCard>(state, show);
     }
 

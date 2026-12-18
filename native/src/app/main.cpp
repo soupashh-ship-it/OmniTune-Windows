@@ -2940,6 +2940,7 @@ int runApp(const LaunchOptions& options) {
     }
 
     ot::gfx::WindowOptions windowOptions;
+    windowOptions.closeOnEscape = false;
     windowOptions.dragRegionHeight = 40;
     windowOptions.dragRegionWidth = 0;
     // The title bar owns its caption buttons in client DIPs, including at non-default UI zoom.

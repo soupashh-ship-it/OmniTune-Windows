@@ -214,19 +214,48 @@ std::vector<uint8_t> extractFlacCover(const fs::path& file) {
     return best;
 }
 
-std::string upgradeThumbUrlForTarget(std::string_view url, int targetPx) {
+bool asciiEqualsInsensitive(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const unsigned char ca = static_cast<unsigned char>(a[i]);
+        const unsigned char cb = static_cast<unsigned char>(b[i]);
+        if (std::tolower(ca) != std::tolower(cb)) return false;
+    }
+    return true;
+}
+
+std::string upgradeThumbUrlImpl(std::string_view url, int targetPx) {
     if (targetPx <= 128) return std::string(url);
-    const bool isGoogleThumb = url.find("lh3.googleusercontent.com/") != std::string_view::npos ||
-                               url.find("yt3.ggpht.com/") != std::string_view::npos;
-    if (!isGoogleThumb) return std::string(url);
-    const size_t eq = url.rfind('=');
+    std::string_view rest;
+    if (url.starts_with("https://")) rest = url.substr(8);
+    else if (url.starts_with("http://")) rest = url.substr(7);
+    else return std::string(url);
+
+    const size_t authEnd = rest.find_first_of("/?#");
+    if (authEnd == std::string_view::npos) return std::string(url);
+    const std::string_view authority = rest.substr(0, authEnd);
+    const std::string_view pathAndRest = rest.substr(authEnd);
+    // Reject embedded userinfo ("@") and non-path queries/fragments without path boundary.
+    if (authority.find('@') != std::string_view::npos) return std::string(url);
+    const size_t portSep = authority.find(':');
+    const std::string_view host = portSep == std::string_view::npos ? authority : authority.substr(0, portSep);
+    const bool isGoogleThumb = asciiEqualsInsensitive(host, "lh3.googleusercontent.com") ||
+                               asciiEqualsInsensitive(host, "yt3.ggpht.com");
+    if (!isGoogleThumb || !pathAndRest.starts_with("/")) return std::string(url);
+
+    // Strip query/fragment when checking the trailing size modifier on the path segment.
+    const size_t qf = pathAndRest.find_first_of("?#");
+    const std::string_view path = qf == std::string_view::npos ? pathAndRest : pathAndRest.substr(0, qf);
+    const size_t eq = path.rfind('=');
     if (eq == std::string_view::npos) return std::string(url);
-    std::string_view spec = url.substr(eq + 1);
+    const std::string_view spec = path.substr(eq + 1);
     const int desired = targetPx >= 512 ? 768 : 544;
     if (spec.starts_with("w60-h60") || spec.starts_with("w120-h120") || spec.starts_with("w180-h180") ||
         spec.starts_with("w226-h226") || spec.starts_with("s60") || spec.starts_with("s120")) {
-        return std::string(url.substr(0, eq + 1)) + "w" + std::to_string(desired) + "-h" +
-               std::to_string(desired) + "-l90-rj";
+        const size_t schemeAndHostLen = url.size() - rest.size() + authEnd;
+        const std::string_view tail = qf == std::string_view::npos ? std::string_view{} : pathAndRest.substr(qf);
+        return std::string(url.substr(0, schemeAndHostLen + eq + 1)) + "w" + std::to_string(desired) + "-h" +
+               std::to_string(desired) + "-l90-rj" + std::string(tail);
     }
     return std::string(url);
 }
@@ -679,7 +708,7 @@ struct CoverImageCache::Impl {
                 fetcher = testFetcher;
             }
             const std::string rawUrlUtf8 = core::toUtf8(source);
-            const std::string urlUtf8 = fetcher ? rawUrlUtf8 : upgradeThumbUrlForTarget(rawUrlUtf8, targetPx);
+            const std::string urlUtf8 = fetcher ? rawUrlUtf8 : upgradeThumbUrlImpl(rawUrlUtf8, targetPx);
             core::HttpResponse resp =
                 fetcher ? fetcher(urlUtf8) : core::HttpClient::get().request("GET", urlUtf8, {}, {});
             if (!fetcher && urlUtf8 != rawUrlUtf8 && (!resp.ok() || resp.body.empty())) {
@@ -698,14 +727,23 @@ struct CoverImageCache::Impl {
             std::error_code ec;
             fs::create_directories(cacheDir, ec);
             const uint64_t seq = tmpSeq.fetch_add(1, std::memory_order_relaxed);
-            const fs::path tmp = diskPath.wstring() + L"." + std::to_wstring(seq) + L".tmp";
+            const fs::path tmp = diskPath.wstring() + L"." + std::to_wstring(::GetCurrentThreadId()) + L"." +
+                                 std::to_wstring(seq) + L".tmp";
+            bool wroteOk = false;
             {
                 std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-                if (out) out.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
+                if (out) {
+                    out.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
+                    out.flush();
+                    wroteOk = out.good();
+                }
             }
-            fs::rename(tmp, diskPath, ec);
-            if (ec) fs::remove(tmp, ec);
-            else pruneDiskCache(cacheDir, kMaxDiskBytes);
+            if (wroteOk && ::MoveFileExW(tmp.c_str(), diskPath.c_str(),
+                                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                pruneDiskCache(cacheDir, kMaxDiskBytes);
+            } else {
+                fs::remove(tmp, ec);
+            }
             return {std::vector<uint8_t>(resp.body.begin(), resp.body.end()), diskPath, false};
         }
         const std::wstring localPath = parseFileUriOrPath(source);
@@ -827,6 +865,10 @@ int CoverImageCache::normalizeBucket(int px) {
         if (px <= b) return b;
     }
     return 1280;
+}
+
+std::string CoverImageCache::upgradeThumbUrlForTarget(std::string_view url, int targetPx) {
+    return upgradeThumbUrlImpl(url, targetPx);
 }
 
 void CoverImageCache::beginFrame() {
