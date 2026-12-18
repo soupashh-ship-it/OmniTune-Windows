@@ -67,11 +67,10 @@ ot::app::EdgeLightView g_edgeLight;
 constexpr uint64_t kOriginCoverOwnerId = 1;
 constexpr uint64_t kTargetCoverOwnerId = 2;
 
-constexpr float kTitleBarHeight = 40.0f;
-constexpr float kPlayerHeight = 88.0f;
+constexpr float kTitleBarHeight = metrics::titleBarH;
+constexpr float kPlayerHeight = metrics::playerBarH;
 static_assert(kTitleBarHeight == PageHostLayout::titleHeight && kPlayerHeight == PageHostLayout::playerHeight &&
               kPlayerHeight == PlayerBarLayout::desktopHeight);
-constexpr Color kErrorColor{0.94f, 0.35f, 0.35f, 1.0f};
 
 enum class ShellIcon {
     Home, Search, Library, Downloads, NowPlaying, Equalizer, Theme, Sync, Podcasts, Social,
@@ -103,7 +102,7 @@ constexpr std::array<NavItem, 13> kMoreNav{{
     {Route::Podcasts, L"Podcasts", ShellIcon::Podcasts},
     {Route::Radio, L"Radio", ShellIcon::Radio},
     {Route::NewReleases, L"New Releases", ShellIcon::Sparkle},
-    {Route::Stats, L"Stats", ShellIcon::Stats},
+    {Route::Stats, L"Listening Stats", ShellIcon::Stats},
     {Route::Social, L"Social", ShellIcon::Social},
     {Route::StationMix, L"Station Mix", ShellIcon::StationMix},
     {Route::SmartLists, L"Smart Lists", ShellIcon::Rules},
@@ -147,7 +146,7 @@ constexpr float kSearchRowHeight = 56.0f;
 constexpr float kSearchRowGap = 8.0f;
 constexpr float kSearchRowsTop = 142.0f;
 
-constexpr uint64_t kHoverAnimationDurationMs = 120;
+constexpr uint64_t kHoverAnimationDurationMs = static_cast<uint64_t>(timing::hoverMs);
 
 struct HoverAnimationState {
     bool targetHovered = false;
@@ -199,7 +198,7 @@ float pointerHoverOpacity(const ShellState& state, const Rect& bounds) {
     animation.lastSeenAtMs = state.animationTimeMs;
     if (animation.targetHovered != hovered) {
         animation.targetHovered = hovered;
-        animation.anim.to(hovered ? 1.0f : 0.0f, ot::ui::motion::microMs(ot::ui::motion::fast),
+        animation.anim.to(hovered ? 1.0f : 0.0f, ot::ui::motion::microMs(timing::hoverMs),
                           ot::ui::Ease::Standard);
     }
     const float value = animation.anim.value();
@@ -242,7 +241,9 @@ float pointerPressOpacity(const ShellState& state, const Rect& bounds) {
         nowMs < static_cast<double>(state.pointerPressReleasedAtMs))
         return 0.0f;
     const float progress = std::clamp(
-        static_cast<float>(nowMs - static_cast<double>(state.pointerPressReleasedAtMs)) / 140.0f, 0.0f, 1.0f);
+        static_cast<float>(nowMs - static_cast<double>(state.pointerPressReleasedAtMs)) /
+            static_cast<float>(timing::pressMs),
+        0.0f, 1.0f);
     if (progress < 1.0f) ot::ui::frame::requestNext();
     return 1.0f - ot::ui::ease(ot::ui::Ease::Standard, progress);
 }
@@ -288,7 +289,7 @@ void paintSurfaceCard(ot::gfx::Renderer& r, const ShellState& s, const Rect& bou
     if (highlighted) {
         r.strokeRect(bounds, s.theme.accent.withAlpha(0.70f), 1.25f, radius);
     } else if (s.theme.light) {
-        r.strokeRect(bounds, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * 0.85f), 0.75f, radius);
+        r.strokeRect(bounds, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * 0.85f), shape::hairlinePx, radius);
     }
 }
 
@@ -400,7 +401,7 @@ void paintControlSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& 
                          bool active = false, bool primary = false, bool disabled = false) {
     if (disabled) {
         r.fillRect(bounds, mixColor(s.theme.bgBase, s.theme.bgRaised, 0.55f), radius);
-        r.strokeRect(bounds, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * 0.65f), 0.75f, radius);
+        r.strokeRect(bounds, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * 0.65f), shape::hairlinePx, radius);
         return;
     }
     const float hover = pointerHoverOpacity(s, bounds);
@@ -411,7 +412,7 @@ void paintControlSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& 
         r.fillRect(bounds, fill, radius);
         if (bounds.width() > radius * 2.0f + 6.0f) {
             r.fillRect({bounds.left + radius * 0.6f, bounds.top, bounds.right - radius * 0.6f, bounds.top + 1.0f},
-                       Color{1.0f, 1.0f, 1.0f, s.theme.light ? 0.24f : 0.28f});
+                       s.theme.surfaceTopHighlight.withAlpha(s.theme.light ? 0.24f : 0.28f));
         }
         return;
     }
@@ -427,7 +428,7 @@ void paintControlSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& 
     const Color target = s.theme.light ? mixColor(s.theme.bgElevated, s.theme.bgSunken, 0.45f) : s.theme.bgElevated;
     r.fillRect(bounds, mixColor(rest, target, hover), radius);
     paintPressFill(r, s, bounds, radius);
-    r.strokeRect(bounds, mixColor(s.theme.hairlineSubtle, s.theme.hairlineDefault, hover), 0.85f, radius);
+    r.strokeRect(bounds, mixColor(s.theme.hairlineSubtle, s.theme.hairlineDefault, hover), shape::hairlinePx, radius);
 }
 
 void paintRowSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 8.0f,
@@ -446,7 +447,7 @@ void paintRowSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& boun
     r.fillRect(bounds, mixColor(rest, hovered, hover), radius);
     if (interactive) paintPressFill(r, s, bounds, radius);
     if (hover > 0.01f)
-        r.strokeRect(bounds, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * hover * 0.9f), 0.8f, radius);
+        r.strokeRect(bounds, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * hover * 0.9f), shape::hairlinePx, radius);
 }
 
 std::wstring upper(std::wstring value) {
@@ -956,12 +957,12 @@ void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
     const Rect minimize = layout.minimize, maximize = layout.maximize, close = layout.close;
     paintHoverFill(r, s, minimize, s.theme.overlayHover, 1.7f, 4.0f);
     paintHoverFill(r, s, maximize, s.theme.overlayHover, 1.7f, 4.0f);
-    paintHoverFill(r, s, close, Color{0.78f, 0.14f, 0.11f, 1.0f}, 1.0f, 4.0f);
+    paintHoverFill(r, s, close, s.theme.statusError, 1.0f, 4.0f);
     paintIcon(r, ShellIcon::Minimize, minimize, s.theme.fgSecondary, 1.25f, 12.0f);
     paintIcon(r, g_shellWindow && g_shellWindow->isMaximized() ? ShellIcon::Restore : ShellIcon::Maximize,
               maximize, s.theme.fgSecondary, 1.25f, 12.0f);
     paintIcon(r, ShellIcon::Close, close,
-              mixColor(s.theme.fgSecondary, Color{1.0f, 1.0f, 1.0f, 1.0f}, pointerHoverOpacity(s, close)),
+              mixColor(s.theme.fgSecondary, s.theme.fgPrimary, pointerHoverOpacity(s, close)),
               1.25f, 12.0f);
 }
 
@@ -2724,6 +2725,7 @@ QueuePanelLayout queuePanelLayout(const ShellState& s) {
     return {static_cast<float>(s.windowWidth), static_cast<float>(s.windowHeight), s.route == Route::NowPlaying};
 }
 int queueCurrentIndex(const ShellState& s) {
+    if (!s.playbackActive && !s.playbackConnecting) return -1;
     for (int i = 0; i < static_cast<int>(s.queueRows.size()); ++i)
         if (s.queueRows[static_cast<std::size_t>(i)].current) return i;
     return -1;
@@ -3497,7 +3499,7 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
     paintSurfaceCard(r, s, l.stage, 12);
     r.pushClip(l.stage);
     if (s.videoModeActive && !s.videoWindowOpen) {
-        r.fillRect(l.stage, Color{.03f, .03f, .04f, 1}, 12);
+        r.fillRect(l.stage, s.theme.bgSunken, 12);
         if (s.videoBitmap) r.drawBitmapRect(s.videoBitmap, l.stage, s.videoBitmapSrc, true, 1, 12);
         else r.drawText(s.videoStatusText.empty() ? L"Preparing video..." : s.videoStatusText,
                         l.stage, 14, s.theme.fgSecondary, TextAlign::Center);
@@ -3507,7 +3509,7 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
             static_cast<std::size_t>(active) < s.activeRichLyrics.lines.size()) {
             const Rect caption{l.stage.left + 8, (std::max)(l.stage.top, l.stage.bottom - 40),
                                l.stage.right - 8, l.stage.bottom};
-            r.fillRect(caption, Color{.04f, .04f, .06f, .8f}, 6);
+            r.fillRect(caption, s.theme.bgSunken.withAlpha(0.8f), 6);
             paintRichLyricLine(r, caption, s.activeRichLyrics, static_cast<std::size_t>(active), pos,
                                s.lyricsRomanize, !s.reduceMotion, s.theme, 15, true);
         }
@@ -3590,15 +3592,34 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
                    s.theme.fgPrimary, TextAlign::Left, true);
         r.drawText(playerArtist, {textX, textTop + 23, textRight, textTop + 43}, 12.0f, s.theme.fgSecondary);
         if (!compact) paintLikeButton(r, s, playerBarLikeRect(s), true);
+    } else {
+        const Rect trackBox = playerBarTrackRect(s);
+        const Rect coverRect = narrow ? layout.art : Rect{20.0f, top + 16.0f, 76.0f, top + 72.0f};
+        r.fillElevationShadow(coverRect, 8.0f, s.theme.surfaceShadow.withAlpha(0.35f), 4.0f, 1.0f);
+        r.fillRect(coverRect, mixColor(s.theme.bgRaised, s.theme.accent, 0.10f), 8.0f);
+        r.strokeRect(coverRect, s.theme.hairlineSubtle, shape::hairlinePx, 8.0f);
+        paintIcon(r, ShellIcon::MusicNote,
+                  {coverRect.left + 15.0f, coverRect.top + 15.0f, coverRect.right - 15.0f, coverRect.bottom - 15.0f},
+                  s.theme.accent.withAlpha(0.72f), 1.4f, 18.0f);
+        const float textX = coverRect.right + (narrow ? 10.0f : 14.0f);
+        const float textRight = (std::max)(textX, trackBox.right - 2.0f);
+        const float textTop = narrow ? (coverRect.top + coverRect.bottom) * 0.5f - 16 : top + 23;
+        r.drawText(L"Nothing playing", {textX, textTop, textRight, textTop + 21}, 13.0f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        if (!narrow)
+            r.drawText(L"Choose a track to start", {textX, textTop + 22, textRight, textTop + 41},
+                       11.0f, s.theme.fgTertiary, TextAlign::Left);
     }
 
     const auto paintPlayerControl = [&](const Rect& bounds, ShellIcon icon, bool active = false) {
         if (bounds.width() <= 0 || bounds.height() <= 0) return;
-        paintHoverFill(r, s, bounds, s.theme.bgElevated, 1.0f, 17.0f);
+        if (active) r.fillRect(bounds, s.theme.accent.withAlpha(0.12f), 17.0f);
+        else paintHoverFill(r, s, bounds, s.theme.bgElevated, 1.0f, 17.0f);
         paintPressFill(r, s, bounds, 17.0f);
         const float hover = pointerHoverOpacity(s, bounds);
         const Color color = active ? s.theme.accent : mixColor(s.theme.fgSecondary, s.theme.fgPrimary, hover);
         paintIcon(r, icon, bounds, color, 1.5f, 16.0f);
+        if (active) r.fillCircle((bounds.left + bounds.right) * 0.5f, bounds.bottom - 2.5f, 1.5f, s.theme.accent);
     };
     paintPlayerControl(playerBarShuffleRect(s), ShellIcon::Shuffle, s.queueShuffle);
     paintPlayerControl(playerBarPreviousRect(s), ShellIcon::Previous);
@@ -3617,9 +3638,10 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
     if (s.playbackConnecting) {
         r.strokeCircle(centerX, playCy, playRadius - 0.25f, s.theme.accent, 1.5f);
     } else {
-        r.strokeCircle(centerX, playCy, playRadius - 0.25f, mixColor(s.theme.fgPrimary, s.theme.accent, playHover), 1.5f);
+        r.fillCircle(centerX, playCy, playRadius, mixColor(s.theme.accent, s.theme.accentHover, playHover));
     }
-    paintIcon(r, s.playbackPlaying ? ShellIcon::Pause : ShellIcon::Play, playBounds, s.theme.fgPrimary, 1.6f, 16.0f);
+    paintIcon(r, s.playbackPlaying ? ShellIcon::Pause : ShellIcon::Play, playBounds,
+              s.playbackConnecting ? s.theme.accent : s.theme.onAccent, 1.6f, 16.0f);
 
     const Rect seek = playerBarSeekRect(s);
     if (s.playbackIsRadio) {
@@ -3669,7 +3691,8 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
         const std::wstring countLabel =
             s.queueRows.size() > 99 ? L"99+" : std::to_wstring(s.queueRows.size());
         const float badgeW = countLabel.size() >= 3 ? 20.0f : (countLabel.size() == 2 ? 16.0f : 13.0f);
-        const Rect badge{queueBtn.right - badgeW + 2.0f, queueBtn.top - 1.0f, queueBtn.right + 2.0f, queueBtn.top + 11.0f};
+        const Rect badge{queueBtn.right - badgeW - 1.0f, queueBtn.top + 1.0f,
+                         queueBtn.right - 1.0f, queueBtn.top + 13.0f};
         r.fillRect(badge, s.theme.accent, 5.5f);
         r.drawText(countLabel, badge, 7.5f, s.theme.onAccent, TextAlign::Center, true, false, TextFont::Monospace);
     }

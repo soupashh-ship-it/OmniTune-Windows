@@ -30,6 +30,14 @@ void testAllEmbeddedThemeTokens() {
     const auto embeddedLight = ot::gfx::Theme::loadEmbedded(true);
     EXPECT(embeddedDark.name == "dark");
     EXPECT(embeddedLight.name == "light");
+    EXPECT(same(embeddedDark.bgBase, ot::gfx::Color::rgb(0x0B0C0E)));
+    EXPECT(same(embeddedDark.bgRaised, ot::gfx::Color::rgb(0x121316)));
+    EXPECT(same(embeddedDark.bgOverlay, ot::gfx::Color::rgb(0x191B1F)));
+    EXPECT(same(embeddedDark.bgSunken, ot::gfx::Color::rgb(0x070709)));
+    EXPECT(same(embeddedDark.bgElevated, ot::gfx::Color::rgb(0x22242A)));
+    EXPECT(same(embeddedDark.accent, ot::gfx::Color::rgb(0xD1AE70)));
+    EXPECT(std::abs(embeddedDark.accentSubtle.a - 0.12f) < 0.001f);
+    EXPECT(std::abs(embeddedDark.focusRing.a - 0.90f) < 0.001f);
     EXPECT(ot::gfx::Theme::contrastRatio(embeddedDark.accent, embeddedDark.onAccent) >= 4.5);
     EXPECT(ot::gfx::Theme::contrastRatio(embeddedLight.accent, embeddedLight.onAccent) >= 4.5);
 

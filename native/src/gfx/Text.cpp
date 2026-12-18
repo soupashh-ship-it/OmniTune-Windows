@@ -22,9 +22,9 @@ ComPtr<IDWriteTextLayout> makeLayout(const std::wstring& text, const TextStyle& 
     IDWriteFactory* dw = Device::get().dwriteFactory();
     if (!dw) return {};
     const EmbeddedFonts& fonts = Device::get().fonts();
-    const wchar_t* family = L"Segoe UI";
+    const wchar_t* family = fontFallback::interfaceFamily;
     if (fonts.available()) family = style.mono ? fonts.monospaceFamily() : fonts.interfaceFamily();
-    else if (style.mono) family = L"Consolas";
+    else if (style.mono) family = fontFallback::monospaceFamily;
     ComPtr<IDWriteTextFormat> format;
     if (FAILED(dw->CreateTextFormat(family, fonts.available() ? fonts.collection() : nullptr,
                                     static_cast<DWRITE_FONT_WEIGHT>(
@@ -36,6 +36,11 @@ ComPtr<IDWriteTextLayout> makeLayout(const std::wstring& text, const TextStyle& 
     format->SetWordWrapping(options.wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
     format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, style.size * style.lineHeight,
                            style.size * style.lineHeight * 0.8f);
+    ComPtr<IDWriteInlineObject> trimmingSign;
+    if (options.ellipsis && !options.wrap && SUCCEEDED(dw->CreateEllipsisTrimmingSign(format.Get(), &trimmingSign))) {
+        const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        format->SetTrimming(&trimming, trimmingSign.Get());
+    }
     ComPtr<IDWriteTextLayout> layout;
     const float w = std::max(1.f, maxWidth);
     const float h = maxHeight > 0 ? maxHeight : 100000.f;

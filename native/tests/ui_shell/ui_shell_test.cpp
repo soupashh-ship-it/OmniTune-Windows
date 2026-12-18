@@ -4456,6 +4456,7 @@ void testDockedQueuePanel() {
     state.windowWidth = 1280;
     state.windowHeight = 800;
     state.route = Route::Home;
+    state.playbackActive = true;
     const auto closed = detail::shellPageHostRect(state);
     state.queueDrawerOpen = true;
     const QueuePanelLayout layout(1280, 800);

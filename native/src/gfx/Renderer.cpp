@@ -410,11 +410,22 @@ void Renderer::fillElevationShadow(const Rect& rect, float radius, const Color& 
 
 void Renderer::strokeRect(const Rect& rect, const Color& color, float thickness, float radius) {
     if (!_d2d || !_brush || thickness <= 0.0f) return;
+    float dpiX = 96.0f, dpiY = 96.0f;
+    _d2d->GetDpi(&dpiX, &dpiY);
+    const float scaleX = (std::max)(0.5f, dpiX / 96.0f);
+    const float scaleY = (std::max)(0.5f, dpiY / 96.0f);
+    const auto snap = [](float value, float scale) { return std::round(value * scale) / scale; };
+    const Rect pixelAligned{snap(rect.left, scaleX), snap(rect.top, scaleY),
+                            snap(rect.right, scaleX), snap(rect.bottom, scaleY)};
+    if (thickness * (std::min)(scaleX, scaleY) < 1.25f) thickness = 1.0f / (std::min)(scaleX, scaleY);
     _brush->SetColor(toD2D(color));
-    const D2D1_RECT_F target = D2D1::RectF(rect.left + thickness * 0.5f, rect.top + thickness * 0.5f,
-                                           rect.right - thickness * 0.5f, rect.bottom - thickness * 0.5f);
+    // The aligned outer bounds and half-stroke inset put a 1px border on the device-pixel grid.
+    const D2D1_RECT_F target = D2D1::RectF(pixelAligned.left + thickness * 0.5f,
+                                           pixelAligned.top + thickness * 0.5f,
+                                           pixelAligned.right - thickness * 0.5f,
+                                           pixelAligned.bottom - thickness * 0.5f);
     if (radius > 0.5f) {
-        const float r = (std::min)(radius, (std::min)(rect.width(), rect.height()) * 0.5f);
+        const float r = (std::min)(radius, (std::min)(pixelAligned.width(), pixelAligned.height()) * 0.5f);
         _d2d->DrawRoundedRectangle(D2D1::RoundedRect(target, r, r), _brush.Get(), thickness);
     } else {
         _d2d->DrawRectangle(target, _brush.Get(), thickness);
@@ -1064,7 +1075,7 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, int wei
     if (const auto found = _formats.find(key); found != _formats.end()) return found->second.Get();
     if (_formats.size() >= 512) _formats.clear();
 
-    const wchar_t* family = L"Segoe UI Variable Display";
+    const wchar_t* family = fontFallback::interfaceFamily;
     const EmbeddedFonts& fonts = Device::get().fonts();
     if (fonts.available()) {
         if (font == TextFont::Monospace) family = fonts.monospaceFamily();
@@ -1072,7 +1083,7 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, int wei
             family = fonts.interfaceFamily();
         else family = _interfaceFontOverride.c_str();
     } else if (font == TextFont::Monospace) {
-        family = L"Consolas";
+        family = fontFallback::monospaceFamily;
     }
 
     ComPtr<IDWriteTextFormat> format;
@@ -1104,6 +1115,11 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, int wei
     }
     format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+    ComPtr<IDWriteInlineObject> trimmingSign;
+    if (!wrap && SUCCEEDED(dw->CreateEllipsisTrimmingSign(format.Get(), &trimmingSign))) {
+        const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        format->SetTrimming(&trimming, trimmingSign.Get());
+    }
     if (lineHeight > 0.0f) {
         format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lineHeight, lineHeight * 0.8f);
     }
@@ -1123,6 +1139,12 @@ void Renderer::drawTextStyled(std::wstring_view text, const Rect& rect, float fo
     IDWriteTextFormat* format = textFormat(fontSize, align, weight, lineHeight, wrap, font, opsz);
     if (!format) return;
     _brush->SetColor(toD2D(color));
+    float dpiX = 96.0f, dpiY = 96.0f;
+    _d2d->GetDpi(&dpiX, &dpiY);
+    const float scaleX = (std::max)(0.5f, dpiX / 96.0f);
+    const float scaleY = (std::max)(0.5f, dpiY / 96.0f);
+    const float textLeft = std::round(rect.left * scaleX) / scaleX;
+    const float textTop = std::round(rect.top * scaleY) / scaleY;
     if (std::fabs(tracking) > 0.001f) {
         IDWriteFactory* dw = Device::get().dwriteFactory();
         ComPtr<IDWriteTextLayout> layout;
@@ -1135,13 +1157,13 @@ void Renderer::drawTextStyled(std::wstring_view text, const Rect& rect, float fo
                 const float half = tracking * fontSize * 0.5f;
                 l1->SetCharacterSpacing(half, half, 0.0f, {0u, static_cast<UINT32>(text.size())});
             }
-            _d2d->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), _brush.Get(),
+            _d2d->DrawTextLayout(D2D1::Point2F(textLeft, textTop), layout.Get(), _brush.Get(),
                                  D2D1_DRAW_TEXT_OPTIONS_CLIP);
             return;
         }
     }
     _d2d->DrawTextW(text.data(), static_cast<UINT32>(text.size()), format,
-                    D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom), _brush.Get(),
+                    D2D1::RectF(textLeft, textTop, rect.right, rect.bottom), _brush.Get(),
                     D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 

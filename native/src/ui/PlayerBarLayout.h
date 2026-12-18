@@ -8,7 +8,7 @@ namespace ot::ui {
 
 // Narrow layouts use the same bounds for painting, focus and input.
 struct PlayerBarLayout {
-    static constexpr float desktopHeight = 88, compactHeight = 64;
+    static constexpr float desktopHeight = metrics::playerBarH, compactHeight = 64;
     static constexpr float narrowBreakpoint = 960;
     static float height(float width) { return width < SidebarLayout::compactBreakpoint ? compactHeight : desktopHeight; }
     static bool narrow(float width) { return width < narrowBreakpoint; }

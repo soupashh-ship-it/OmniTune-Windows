@@ -623,7 +623,7 @@ struct ShellState {
     std::wstring uiFont;
     std::string themeDark = "dark";
     std::string themeLight = "light";
-    std::string fixedAccent = "#E8E8EB";
+    std::string fixedAccent = "#D1AE70";
     std::string activeSpotifyAccountId;
     std::string requestSpotifySwitchAccountId;
     LibrarySortMode librarySortMode = LibrarySortMode::Recent;
@@ -748,7 +748,7 @@ struct ShellState {
     int volumePercent = 70;
     int volumeBeforeMute = 70;
     int themeMode = 0;
-    int accentMode = 0;
+    int accentMode = 1;
     bool sponsorBlockEnabled = true;
     bool requestDownloadSettingsChange = false;
     bool exclusiveAudio = false;

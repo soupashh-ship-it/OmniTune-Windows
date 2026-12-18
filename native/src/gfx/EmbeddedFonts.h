@@ -8,6 +8,11 @@
 
 namespace ot::gfx {
 
+namespace fontFallback {
+inline constexpr wchar_t interfaceFamily[] = L"Segoe UI Variable";
+inline constexpr wchar_t monospaceFamily[] = L"Cascadia Mono";
+} // namespace fontFallback
+
 // Builds a DirectWrite collection from the executable's in-memory font resources. The loader is
 // registered only while this owner retains the font files and collection.
 class EmbeddedFonts {

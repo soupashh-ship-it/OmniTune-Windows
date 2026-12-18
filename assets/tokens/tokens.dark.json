@@ -3,46 +3,46 @@
   "theme": "dark",
   "color": {
     "bg": {
-      "base": "#0E1015",
-      "raised": "#171A21",
-      "overlay": "#20242E",
-      "sunken": "#08090C",
-      "elevated": "#2A2F3C"
+      "base": "#0B0C0E",
+      "raised": "#121316",
+      "overlay": "#191B1F",
+      "sunken": "#070709",
+      "elevated": "#22242A"
     },
     "fg": {
       "primary": "#F4F6FA",
       "secondary": "#B7BEC9",
       "tertiary": "#9199A8",
       "disabled": "#666E7D",
-      "inverse": "#08090C"
+      "inverse": "#0B0C0E"
     },
     "hairline": {
-      "subtle": "rgba(244,246,250,0.065)",
-      "default": "rgba(244,246,250,0.11)",
-      "strong": "rgba(244,246,250,0.18)",
-      "control": "rgba(244,246,250,0.24)"
+      "subtle": "rgba(244,246,250,0.06)",
+      "default": "rgba(244,246,250,0.10)",
+      "strong": "rgba(244,246,250,0.16)",
+      "control": "rgba(244,246,250,0.22)"
     },
     "overlay": {
       "hover": "rgba(244,246,250,0.06)",
       "pressed": "rgba(244,246,250,0.11)",
-      "selected": "rgba(244,246,250,0.09)",
-      "scrim": "rgba(8,9,12,0.64)",
-      "scrimHeavy": "rgba(8,9,12,0.86)"
+      "selected": "rgba(209,174,112,0.12)",
+      "scrim": "rgba(7,7,9,0.64)",
+      "scrimHeavy": "rgba(7,7,9,0.86)"
     },
     "accent": {
-      "name": "Platinum",
-      "base": "#DCE4F2",
-      "onAccent": "#0B0D11",
-      "hover": "#F2F6FF",
-      "pressed": "#BCC7DB",
-      "muted": "#949FB5",
-      "subtle": "#5A6375",
-      "glowRgba": "rgba(220,228,242,0.18)",
-      "tint06": "rgba(220,228,242,0.07)",
-      "tint12": "rgba(220,228,242,0.14)",
-      "tint25": "rgba(220,228,242,0.26)",
-      "bufferedRgba": "rgba(220,228,242,0.26)",
-      "headerWash": "rgba(220,228,242,0.09)"
+      "name": "Aged Brass",
+      "base": "#D1AE70",
+      "onAccent": "#0B0C0E",
+      "hover": "#D8B77E",
+      "pressed": "#B8914F",
+      "muted": "#C0B392",
+      "subtle": "rgba(209,174,112,0.12)",
+      "glowRgba": "rgba(209,174,112,0.18)",
+      "tint06": "rgba(209,174,112,0.06)",
+      "tint12": "rgba(209,174,112,0.12)",
+      "tint25": "rgba(209,174,112,0.25)",
+      "bufferedRgba": "rgba(209,174,112,0.26)",
+      "headerWash": "rgba(209,174,112,0.09)"
     },
     "status": {
       "error": "#FF5C5C",
@@ -59,15 +59,17 @@
     },
     "chrome": {
       "captionHover": "rgba(243,237,228,0.08)",
-      "closeHover": "#C42B1C",
-      "closeHoverFg": "#FFFFFF"
+      "closeHover": "#FF5C5C",
+      "closeHoverFg": "#0B0C0E"
     }
   },
   "typography": {
     "families": {
       "display": "Bricolage Grotesque",
       "ui": "Bricolage Grotesque",
-      "mono": "JetBrains Mono"
+      "mono": "JetBrains Mono",
+      "fallbackUi": "Segoe UI Variable",
+      "fallbackMono": "Cascadia Mono"
     },
     "scale": {
       "hero": {
@@ -230,17 +232,17 @@
     "rowPadX": 12
   },
   "radius": {
-    "surface": 2,
-    "art": 2,
-    "field": 2,
-    "control": 999,
+    "surface": 12,
+    "art": 10,
+    "field": 8,
+    "control": 8,
     "circle": 9999,
-    "badge": 2,
-    "tooltip": 2,
-    "menu": 2,
-    "dialog": 2,
-    "toast": 2,
-    "scrollbarThumb": 1,
+    "badge": 999,
+    "tooltip": 8,
+    "menu": 12,
+    "dialog": 12,
+    "toast": 10,
+    "scrollbarThumb": 3,
     "none": 0
   },
   "sizes": {
@@ -260,6 +262,8 @@
     },
     "sidebar": {
       "width": 240,
+      "railWidth": 72,
+      "compactBreakpoint": 600,
       "navItemHeight": 36,
       "navItemPadX": 12,
       "navIcon": 18,
@@ -424,12 +428,12 @@
   },
   "opacity": {
     "disabled": 0.38,
-    "hoverOverlay": 0.05,
-    "pressedOverlay": 0.09,
-    "selectedOverlay": 0.08,
+    "hoverOverlay": 0.06,
+    "pressedOverlay": 0.11,
+    "selectedOverlay": 0.12,
     "dimPast": 0.35,
     "dimFuture": 0.22,
-    "backdropScrim": 0.55,
+    "backdropScrim": 0.64,
     "skeletonBase": 0.06,
     "skeletonShine": 0.12,
     "scrollbarIdle": 0,
@@ -533,9 +537,9 @@
     "duration": {
       "instant": 0,
       "fast": 120,
-      "normal": 180,
-      "medium": 240,
-      "slow": 320,
+      "normal": 140,
+      "medium": 160,
+      "slow": 160,
       "page": 360,
       "lyrics": 420,
       "equalizerFrame": 66,

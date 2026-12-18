@@ -2,6 +2,7 @@
 // Internal declarations shared within ot_ui (Shell.cpp, ShellOverlays.cpp, ShellRetained.cpp).
 #include "gfx/Renderer.h"
 #include "ui/Shell.h"
+#include "ui/Tokens.h"
 #include "ui/PageMotion.h"
 #include "ui/QueuePanelLayout.h"
 #include "ui/Widget.h"
@@ -24,8 +25,8 @@ using ot::gfx::Rect;
 using ot::gfx::TextAlign;
 using ot::gfx::TextFont;
 
-inline constexpr float kTitleBarHeight = 40.0f;
-inline constexpr float kPlayerHeight = 88.0f;
+inline constexpr float kTitleBarHeight = metrics::titleBarH;
+inline constexpr float kPlayerHeight = metrics::playerBarH;
 
 enum class FieldId : std::size_t {
     SearchQuery,

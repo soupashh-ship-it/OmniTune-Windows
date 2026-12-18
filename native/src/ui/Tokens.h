@@ -17,22 +17,34 @@ struct Palette {
 };
 
 struct Accent {
-    gfx::Color base, onAccent, hover, pressed, muted, subtle;
+    gfx::Color base, onAccent, hover, pressed, muted, subtle, focusRing;
     gfx::Color glow, tint06, tint12, tint25, headerWash;
 };
 
 struct Radii {
-    float surface = 2, art = 2, badge = 2, tooltip = 2, menu = 2, dialog = 2, toast = 2, field = 2,
-          scrollbarThumb = 1;
+    float surface = 12, art = 10, badge = 999, tooltip = 8, menu = 12, dialog = 12, toast = 10, field = 8,
+          scrollbarThumb = 3;
 };
 
 namespace metrics {
 inline constexpr float titleBarH = 40, captionW = 40, sidebarW = 240, playerBarH = 88;
+inline constexpr float sidebarRailW = 72, compactBreakpoint = 600;
 inline constexpr float sectionGap = 32, cardGap = 16, gridGap = 12;
 inline constexpr float pillH = 40, pillPadX = 18, ghostH = 36, navIcon = 18, navItemH = 36;
 inline constexpr float playlistItemH = 30;
+inline constexpr float space1 = 4, space2 = 8, space3 = 12, space4 = 16;
+inline constexpr float space6 = 24, space8 = 32, space9 = 40, space10 = 48;
 bool compact();
 } // namespace metrics
+
+namespace shape {
+inline constexpr float cardRadius = 12, controlRadius = 8, pillRadius = 999, hairlinePx = 1;
+inline constexpr float focusStrokePx = 2, focusOffsetPx = 2;
+} // namespace shape
+
+namespace timing {
+inline constexpr double hoverMs = 120, pressMs = 140, transitionMs = 160;
+} // namespace timing
 
 // The theme the controls paint with (Stage 3 sets it when the window paints; defaults to the built-in dark palette).
 const gfx::Theme& currentTheme();

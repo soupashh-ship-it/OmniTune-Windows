@@ -594,19 +594,21 @@ std::optional<FocusRingCommand> Window::focusRingCommand() const {
     for (const Widget* p = f->parent(); p; p = p->parent())
         if (p->clipsChildren) clip = clip.intersect(p->toWindow(p->rect()));
     if (!fr.intersects(clip)) return std::nullopt;
-    constexpr float kOffset = 2, kWidth = 2;
-    constexpr float mid = kOffset + kWidth * 0.5f;
+    constexpr float kOffset = shape::focusOffsetPx;
+    constexpr float kWidth = shape::focusStrokePx;
+    constexpr float centerOffset = kOffset + kWidth * 0.5f;
+    constexpr float outerOffset = kOffset + kWidth;
     FocusRingCommand command;
     command.shape = shape;
     command.widgetRect = fr;
-    command.strokeRect = fr.inset(-mid);
+    command.strokeRect = fr.inset(-outerOffset);
     command.center = {fr.cx(), fr.cy()};
-    command.color = accent().base.mulAlpha(_ringAlpha.value());
+    command.color = accent().focusRing.mulAlpha(_ringAlpha.value());
     command.strokeWidth = kWidth;
     command.gap = kOffset;
     const float rr = radii().surface;
-    command.cornerRadius = rr > 2 ? rr + mid : rr;
-    command.circleRadius = std::min(fr.width(), fr.height()) * 0.5f + mid;
+    command.cornerRadius = rr > 2 ? rr + outerOffset : rr;
+    command.circleRadius = std::min(fr.width(), fr.height()) * 0.5f + centerOffset;
     gfx::Rect strokeBounds = command.strokeRect.inset(-kWidth * 0.5f);
     if (shape == FocusShape::Circle) {
         strokeBounds = {command.center.x - command.circleRadius - kWidth * 0.5f,

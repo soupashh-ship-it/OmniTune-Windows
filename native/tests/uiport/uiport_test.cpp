@@ -475,14 +475,14 @@ void testFocusRingGeometryAndClipping() {
     CHECK(command->shape == FocusShape::Rect);
     CHECK(approx(command->strokeWidth, 2.0f) && approx(command->gap, 2.0f));
     CHECK(same(command->widgetRect, {20, 30, 70, 60}));
-    CHECK(same(command->strokeRect, {17, 27, 73, 63}));
+    CHECK(same(command->strokeRect, {16, 26, 74, 64}));
     CHECK(approx(command->clipRect.left, 20.0f));   // stroke is clipped at the scrolling ancestor edge
-    CHECK(sameColor(command->color, accent().base));
+    CHECK(sameColor(command->color, accent().focusRing));
 
     win.focusByKeyboard(pill);
     command = win.focusRingCommand();
     CHECK(command && command->shape == FocusShape::Pill);
-    CHECK(command && same(command->strokeRect, {77, 27, 133, 63}));
+    CHECK(command && same(command->strokeRect, {76, 26, 134, 64}));
 
     win.focusByKeyboard(circle);
     command = win.focusRingCommand();

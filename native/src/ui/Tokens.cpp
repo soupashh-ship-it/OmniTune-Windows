@@ -53,6 +53,7 @@ void rebuild() {
     a.pressed = t.accentPressed;
     a.muted = t.accentMuted;
     a.subtle = t.accentSubtle;
+    a.focusRing = t.focusRing;
     a.glow = t.accent.withAlpha(0.18f);
     a.tint06 = t.accent.withAlpha(0.06f);
     a.tint12 = t.accent.withAlpha(0.12f);
@@ -60,14 +61,14 @@ void rebuild() {
     a.headerWash = t.headerWash;
 
     Radii& r = g_radii;
-    r.surface = 14.0f;
-    r.art = 12.0f;
-    r.badge = 6.0f;
-    r.tooltip = 10.0f;
-    r.menu = 14.0f;
-    r.dialog = 16.0f;
-    r.toast = 14.0f;
-    r.field = 9.0f;
+    r.surface = shape::cardRadius;
+    r.art = 10.0f;
+    r.badge = shape::pillRadius;
+    r.tooltip = 8.0f;
+    r.menu = 12.0f;
+    r.dialog = 12.0f;
+    r.toast = 10.0f;
+    r.field = shape::controlRadius;
     r.scrollbarThumb = 3.0f;
 }
 

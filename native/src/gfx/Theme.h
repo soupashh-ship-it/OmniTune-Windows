@@ -42,43 +42,43 @@ struct Theme {
     bool light = false;
     std::string name = "dark";
 
-    Color bgBase{0.055f, 0.063f, 0.082f, 1.0f};
-    Color bgRaised{0.090f, 0.102f, 0.129f, 1.0f};
-    Color bgOverlay{0.125f, 0.141f, 0.180f, 1.0f};
-    Color bgSunken{0.031f, 0.035f, 0.047f, 1.0f};
-    Color bgElevated{0.165f, 0.184f, 0.235f, 1.0f};
+    Color bgBase{0.043137f, 0.047059f, 0.054902f, 1.0f};       // #0B0C0E
+    Color bgRaised{0.070588f, 0.074510f, 0.086275f, 1.0f};    // #121316
+    Color bgOverlay{0.098039f, 0.105882f, 0.121569f, 1.0f};   // #191B1F
+    Color bgSunken{0.027451f, 0.027451f, 0.035294f, 1.0f};    // #070709
+    Color bgElevated{0.133333f, 0.141176f, 0.164706f, 1.0f};  // #22242A
 
     Color fgPrimary{0.957f, 0.965f, 0.980f, 1.0f};
     Color fgSecondary{0.718f, 0.745f, 0.788f, 1.0f};
     Color fgTertiary{0.569f, 0.600f, 0.659f, 1.0f};
     Color fgDisabled{0.400f, 0.431f, 0.490f, 1.0f};
-    Color fgInverse{0.055f, 0.063f, 0.082f, 1.0f};
+    Color fgInverse{0.043137f, 0.047059f, 0.054902f, 1.0f};
 
     Color skeletonBase{0.957f, 0.929f, 0.894f, 0.06f};
     Color skeletonShine{0.957f, 0.929f, 0.894f, 0.12f};
 
-    Color hairlineSubtle{0.957f, 0.965f, 0.980f, 0.065f};
-    Color hairlineDefault{0.957f, 0.965f, 0.980f, 0.11f};
-    Color hairlineStrong{0.957f, 0.965f, 0.980f, 0.18f};
-    Color hairlineControl{0.957f, 0.965f, 0.980f, 0.24f};
+    Color hairlineSubtle{0.957f, 0.965f, 0.980f, 0.06f};
+    Color hairlineDefault{0.957f, 0.965f, 0.980f, 0.10f};
+    Color hairlineStrong{0.957f, 0.965f, 0.980f, 0.16f};
+    Color hairlineControl{0.957f, 0.965f, 0.980f, 0.22f};
 
     Color overlayHover{0.957f, 0.965f, 0.980f, 0.06f};
     Color overlayPressed{0.957f, 0.965f, 0.980f, 0.11f};
-    Color overlaySelected{0.957f, 0.965f, 0.980f, 0.09f};
-    Color scrim{0.031f, 0.035f, 0.047f, 0.64f};
-    Color scrimHeavy{0.031f, 0.035f, 0.047f, 0.86f};
+    Color overlaySelected{0.820f, 0.682f, 0.439f, 0.12f};
+    Color scrim{0.027f, 0.027f, 0.035f, 0.64f};
+    Color scrimHeavy{0.027f, 0.027f, 0.035f, 0.86f};
 
-    Color accent{0.863f, 0.894f, 0.949f, 1.0f};
-    Color accentHover{0.949f, 0.965f, 0.992f, 1.0f};
-    Color accentPressed{0.737f, 0.776f, 0.855f, 1.0f};
-    Color accentMuted{0.580f, 0.620f, 0.698f, 1.0f};
-    Color accentSubtle{0.863f, 0.894f, 0.949f, 0.14f};
-    Color headerWash{0.863f, 0.894f, 0.949f, 0.10f};
-    Color onAccent{0.043f, 0.051f, 0.067f, 1.0f};
+    Color accent{0.819608f, 0.682353f, 0.439216f, 1.0f};
+    Color accentHover{0.847059f, 0.717647f, 0.494118f, 1.0f};
+    Color accentPressed{0.721569f, 0.568627f, 0.309804f, 1.0f};
+    Color accentMuted{0.753f, 0.702f, 0.561f, 1.0f};
+    Color accentSubtle{0.819608f, 0.682353f, 0.439216f, 0.12f};
+    Color headerWash{0.819608f, 0.682353f, 0.439216f, 0.09f};
+    Color onAccent{0.043137f, 0.047059f, 0.054902f, 1.0f};
 
     Color surfaceTopHighlight{1.0f, 1.0f, 1.0f, 0.055f};
     Color surfaceShadow{0.0f, 0.0f, 0.0f, 0.42f};
-    Color focusRing{0.863f, 0.894f, 0.949f, 0.90f};
+    Color focusRing{0.819608f, 0.682353f, 0.439216f, 0.90f};
 
     Color statusError{1.0f, 0.361f, 0.361f, 1.0f};
     Color statusWarning{1.0f, 0.710f, 0.278f, 1.0f};

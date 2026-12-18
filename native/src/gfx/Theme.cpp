@@ -216,13 +216,13 @@ Theme themeFromText(std::string_view text, bool lightTheme, std::string_view fix
     if (derived || !hasAccentMuted)
         theme.accentMuted = blendColors(theme.accent, theme.fgSecondary, 0.45f);
     if (derived || !hasAccentSubtle)
-        theme.accentSubtle = theme.accent.withAlpha(lightTheme ? 0.12f : 0.15f);
+        theme.accentSubtle = theme.accent.withAlpha(0.12f);
     if (derived || !hasHeaderWash)
         theme.headerWash = theme.accent.withAlpha(lightTheme ? 0.07f : 0.09f);
     if (derived || !hasOnAccent || Theme::contrastRatio(theme.accent, theme.onAccent) < 4.5)
         theme.onAccent = bestContrastText(theme.accent);
 
-    theme.focusRing = theme.accent.withAlpha(0.92f);
+    theme.focusRing = theme.accent.withAlpha(0.90f);
     ensureReadableTextOn(theme.bgRaised, theme.fgPrimary, theme.fgTertiary, 4.5);
     ensureReadableTextOn(theme.bgBase, theme.fgPrimary, theme.fgTertiary, 4.5);
     ensureReadableTextOn(theme.bgRaised, theme.fgPrimary, theme.fgSecondary, 6.0);

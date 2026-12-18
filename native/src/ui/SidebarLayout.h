@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gfx/Renderer.h"
+#include "ui/Tokens.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,11 +10,11 @@ namespace ot::ui {
 
 // Client DIPs. The stored width is independent of temporary window constraints.
 struct SidebarLayout {
-    static constexpr float compactBreakpoint = 600.0f;
-    static constexpr float railWidth = 72.0f;
+    static constexpr float compactBreakpoint = metrics::compactBreakpoint;
+    static constexpr float railWidth = metrics::sidebarRailW;
     static constexpr float minWidth = 200.0f;
     static constexpr float maxWidth = 420.0f;
-    static constexpr float defaultWidth = 240.0f;
+    static constexpr float defaultWidth = metrics::sidebarW;
     static constexpr float minPageWidth = 400.0f;
     static constexpr float collapseThreshold = 150.0f;
     static constexpr float expandThreshold = 160.0f;
@@ -46,7 +47,8 @@ struct SidebarLayout {
         preferredWidth = (std::min)(validWidth(pointerX), availableWidth(windowWidth));
     }
     static ot::gfx::Rect scrollViewport(float sidebarWidth, float windowHeight) {
-        return {0.0f, 40.0f, sidebarWidth, (std::max)(40.0f, windowHeight - 146.0f)};
+        return {0.0f, metrics::titleBarH, sidebarWidth,
+                (std::max)(metrics::titleBarH, windowHeight - metrics::playerBarH - 58.0f)};
     }
 };
 

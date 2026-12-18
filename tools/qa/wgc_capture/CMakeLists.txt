@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.24)
+project(omnitune_wgc_capture LANGUAGES CXX)
+
+add_executable(omnitune_wgc_capture main.cpp)
+target_compile_features(omnitune_wgc_capture PRIVATE cxx_std_20)
+target_compile_definitions(omnitune_wgc_capture PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(omnitune_wgc_capture PRIVATE d3d11 dxgi windowsapp windowscodecs)

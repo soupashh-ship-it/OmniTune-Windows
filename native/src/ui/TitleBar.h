@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gfx/Renderer.h"
+#include "ui/Tokens.h"
 
 #include <algorithm>
 
@@ -8,7 +9,7 @@ namespace ot::ui {
 
 // All coordinates are client DIPs. Painting, retained input and non-client hit testing share these bounds.
 struct TitleBarLayout {
-    static constexpr float height = 40.0f;
+    static constexpr float height = metrics::titleBarH;
     ot::gfx::Rect back{}, forward{}, account{}, minimize{}, maximize{}, close{};
 
     explicit TitleBarLayout(float width) {
@@ -17,7 +18,7 @@ struct TitleBarLayout {
         minimize = {(std::max)(0.0f, width - 120.0f), 6, (std::max)(0.0f, width - 80.0f), 34};
         maximize = {(std::max)(0.0f, width - 80.0f), 6, (std::max)(0.0f, width - 40.0f), 34};
         close = {(std::max)(0.0f, width - 40.0f), 6, width, 34};
-        const bool compact = width < 600.0f;
+        const bool compact = width < metrics::compactBreakpoint;
         if (!compact) {
             back = {142, 7, 168, 33};
             forward = {170, 7, 196, 33};

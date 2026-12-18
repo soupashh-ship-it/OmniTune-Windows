@@ -418,7 +418,8 @@ bool WindowTarget::createSwapChain() {
         return false;
     }
     _dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    _dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    _dc->SetTextAntialiasMode(_composition ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+                                          : D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
     _dc.As(&_dc5);
 
     ComPtr<IDXGIDevice> dxgi;
@@ -506,7 +507,8 @@ ID2D1DeviceContext* WindowTarget::begin() {
 
     _dc->SetTarget(_targetBitmap.Get());
     _dc->SetDpi(_dpi, _dpi);
-    _dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    _dc->SetTextAntialiasMode(_composition ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+                                          : D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
     _dc->BeginDraw();
     return _dc.Get();
 }
