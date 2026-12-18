@@ -273,6 +273,8 @@ struct PlaylistTrackRowState {
     std::wstring artist;
     std::wstring album;
     int64_t durationMs = 0;
+    std::wstring cover;
+    bool explicitContent = false;
 
     friend bool operator==(const PlaylistTrackRowState&, const PlaylistTrackRowState&) = default;
 };
@@ -314,7 +316,7 @@ struct ListeningStatsRangeState {
     std::array<int64_t, 7 * 24> heatmapMs{};
     std::vector<ListeningStatsRowState> topTracks;
     std::vector<ListeningStatsRowState> topArtists;
-    std::vector<ListeningStatsRowState> topAlbums;
+    std::vector<ListeningStatsRowState> topAlbums, topGenres;
 };
 
 struct ArtistTrackUiState {
@@ -322,7 +324,9 @@ struct ArtistTrackUiState {
     std::string videoId;
     std::wstring title;
     std::wstring album;
-    int64_t durationMs = 0;
+    int64_t durationMs = 0, plays = 0;
+    bool explicitContent = false;
+    std::wstring cover;
 };
 
 struct ArtistReleaseUiState {
@@ -340,6 +344,9 @@ struct AlbumTrackUiState {
     std::wstring artist;
     int64_t durationMs = 0;
     int trackNumber = 0;
+    bool explicitContent = false;
+    std::wstring cover;
+    std::wstring album;
 };
 
 struct RadioStationUiState {
@@ -584,7 +591,7 @@ struct ShellState {
     int listeningStatsHeatmapCursor = 0;
     std::vector<ArtistTrackUiState> artistTopTracks;
     std::vector<ArtistReleaseUiState> artistAlbums;
-    std::vector<ArtistReleaseUiState> artistSingles;
+    std::vector<ArtistReleaseUiState> artistSingles, artistCompilations;
     std::vector<std::wstring> artistSimilar;
     std::vector<std::wstring> artistEvents;
     std::vector<ProfilePlaylistUiState> profilePlaylists;
@@ -689,10 +696,12 @@ struct ShellState {
     std::wstring artistName;
     std::wstring artistBio;
     std::wstring artistCountry;
-    std::wstring artistImage;
+    std::wstring artistImage, artistBanner;
     std::wstring artistStatus;
     Route artistBackRoute = Route::Search;
     bool artistLoading = false;
+    bool artistFollowAvailable = false, artistFollowed = false, requestArtistFollow = false;
+    bool requestArtistShuffle = false;
     int64_t artistMonthlyListeners = 0;
     std::string profileId;
     std::wstring profileName;
@@ -709,6 +718,10 @@ struct ShellState {
     std::wstring trackInfoTitle;
     std::wstring trackInfoArtist;
     std::wstring trackInfoAlbum;
+    bool trackInfoSelected = false;
+    std::wstring trackInfoCover, trackInfoPath;
+    int64_t trackInfoDurationMs = 0;
+    double trackInfoBpm = 0;
     std::wstring trackInfoProvider;
     std::wstring trackInfoStatus;
     bool requestYearReviewLocalExport = false;

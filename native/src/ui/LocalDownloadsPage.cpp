@@ -333,9 +333,9 @@ LocalFilesHeaderLayout populateLocalFilesHeader(Widget& parent, ShellState& stat
     const float actionTop = content.top + (narrow ? 84.0f : 24.0f);
     const float tabsTop = content.top + (narrow ? 136.0f : 82.0f);
     const float filterTop = content.top + (narrow ? 186.0f : 136.0f);
-    const float rootsTop = content.top + (narrow ? 246.0f : 184.0f);
-    const float footerTop = content.top + (narrow ? 290.0f : 218.0f);
-    const float listTop = content.top + (narrow ? 320.0f : 250.0f);
+    const float rootsTop = content.top + (narrow ? 264.0f : 202.0f);
+    const float footerTop = content.top + (narrow ? 304.0f : 236.0f);
+    const float listTop = content.top + (narrow ? 334.0f : 268.0f);
 
     addLabel(parent, L"LOCAL FILES  ·  INCREMENTAL INDEX  ·  FOLDER TREE",
              {content.left, content.top, content.right, content.top + 18}, gfx::type::monoLabel, Tone::Tertiary);
@@ -359,6 +359,9 @@ LocalFilesHeaderLayout populateLocalFilesHeader(Widget& parent, ShellState& stat
     addButton(parent, state.localFilesLoading ? L"Scanning…" : L"Rescan", rescanRect, ButtonKind::Secondary, [&state] {
         state.requestRescanLocalFiles = true;
     });
+
+    if (state.localFilesFolders.empty() && state.localFileTracks.empty() && !state.localFilesLoading)
+        return {{}, content.top + (narrow ? 142.0f : 104.0f)};
 
     constexpr LocalFilesTab tabs[] = {LocalFilesTab::Songs, LocalFilesTab::Albums,
                                       LocalFilesTab::Artists, LocalFilesTab::Folders};
@@ -495,6 +498,23 @@ DownloadsHeaderLayout populateDownloadsHeader(Widget& parent, ShellState& state,
 }
 
 void populateLocalFilesBody(Column& body, ShellState& state) {
+    if (state.localFilesFolders.empty() && state.localFileTracks.empty() && !state.localFilesLoading) {
+        auto* title = body.add<Label>(L"Add music from your computer", gfx::type::sectionTitle);
+        title->setAlign(gfx::TextAlign::Center);
+        auto* description = body.add<Label>(L"Choose a folder to index your songs and artwork for offline listening.",
+                                            gfx::type::bodyRegular, Tone::Secondary);
+        description->setAlign(gfx::TextAlign::Center);
+        description->setWrap(true, 2);
+        auto* actions = body.add<Box>();
+        actions->onPreferredHeight = [](float) { return 48.f; };
+        auto* add = actions->add<Button>(ButtonKind::Primary, L"Add Music Folder");
+        add->onClick = [&state] { state.requestChooseLocalFilesFolder = true; };
+        actions->onLayout = [add](Box& owner) {
+            const float width = (std::min)(190.f, owner.rect().width());
+            add->setRect({(owner.rect().width()-width)*.5f, 0, (owner.rect().width()+width)*.5f, 42});
+        };
+        return;
+    }
     if (state.localFilesTab == LocalFilesTab::Albums || state.localFilesTab == LocalFilesTab::Artists) {
         const bool album = state.localFilesTab == LocalFilesTab::Albums;
         if (state.localFilesSelectedGroup.empty()) {
@@ -569,13 +589,29 @@ void populateLocalFilesBody(Column& body, ShellState& state) {
 }
 
 void populateDownloadsBody(Column& body, ShellState& state) {
+    if (!state.downloads.empty()) {
+        const auto active = std::count_if(state.downloads.begin(), state.downloads.end(),
+            [](const auto& item) { return item.status == L"Running" || item.status == L"Queued"; });
+        body.add<Label>(std::to_wstring(active) + L" IN QUEUE  ·  " +
+            std::to_wstring(state.downloads.size() - active) + L" FINISHED", gfx::type::monoLabel, Tone::Tertiary);
+    }
     if (state.downloads.empty()) {
-        addLabel(body, L"Your queue is clear. Queue a YouTube link or add a local audio file to transcode it.",
+        body.add<Label>(L"Your downloads will appear here", gfx::type::sectionTitle);
+        addLabel(body, L"Queue a YouTube link or add a local audio file to transcode it.",
                  {0, 0, 0, 48}, gfx::type::bodyRegular, Tone::Secondary)->setWrap(true, 2);
         return;
     }
 
-    for (size_t index = 0; index < state.downloads.size(); ++index) {
+    bool activeHeading = false, finishedHeading = false;
+    std::vector<size_t> order;
+    for (size_t i = 0; i < state.downloads.size(); ++i)
+        if (state.downloads[i].status == L"Running" || state.downloads[i].status == L"Queued") order.push_back(i);
+    for (size_t i = 0; i < state.downloads.size(); ++i)
+        if (state.downloads[i].status != L"Running" && state.downloads[i].status != L"Queued") order.push_back(i);
+    for (size_t index : order) {
+        const bool active = state.downloads[index].status == L"Running" || state.downloads[index].status == L"Queued";
+        if (active && !activeHeading) { body.add<Label>(L"In progress", gfx::type::sectionTitle); activeHeading = true; }
+        if (!active && !finishedHeading) { body.add<Label>(L"Completed and recent", gfx::type::sectionTitle); finishedHeading = true; }
         const auto item = state.downloads[index];
         auto* row = body.add<Box>();
         row->onPreferredHeight = [](float) { return 82.0f; };

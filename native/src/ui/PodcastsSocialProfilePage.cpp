@@ -1,6 +1,7 @@
 #include "ui/PodcastsSocialProfilePage.h"
 
 #include "ui/Controls.h"
+#include "ui/CollapsingHeader.h"
 #include "ui/ShellInternal.h"
 #include "ui/TextBox.h"
 #include "ui/Window.h"
@@ -67,6 +68,7 @@ public:
                                 gfx::type::caption, Tone::Tertiary)),
           description_(add<Label>(show_.description, gfx::type::secondary, Tone::Secondary)) {
         hitTestVisible = false;
+        image_ = show_.imageUrl;
         title_->setWrap(true, 2);
         description_->setWrap(true, 2);
         open_ = add<Button>(ButtonKind::Secondary, L"Open show");
@@ -91,8 +93,8 @@ public:
     float preferredHeight(float) override { return 196.0f; }
     void layout() override {
         const float width = rect().width();
-        title_->setRect({12.0f, 8.0f, width - 12.0f, 44.0f});
-        publisher_->setRect({12.0f, 46.0f, width - 12.0f, 66.0f});
+        title_->setRect({76.0f, 10.0f, width - 12.0f, 44.0f});
+        publisher_->setRect({76.0f, 46.0f, width - 12.0f, 66.0f});
         description_->setRect({12.0f, 68.0f, width - 12.0f, 144.0f});
         const float buttonTop = rect().height() - 42.0f;
         open_->setRect({12.0f, buttonTop, width * 0.56f - 6.0f, rect().height() - 8.0f});
@@ -100,11 +102,15 @@ public:
                              width - 12.0f, rect().height() - 8.0f});
     }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 11.0f, colors().bgRaised);
+        c.fillRounded(rect(), 8.0f, colors().bgRaised);
+        c.strokeRounded(rect(), 8.0f, colors().hairDefault);
+        const Rect art{rect().left + 12, rect().top + 10, rect().left + 64, rect().top + 62};
+        if (image_.empty() || !c.renderer().drawCachedCover(image_, art, 1, 4)) c.fillRounded(art, 4, colors().bgElevated);
         paintChildren(c);
     }
 
 private:
+    std::wstring image_;
     ShellState* state_;
     ShellState::PodcastShowUiState show_;
     Label *title_, *publisher_, *description_;
@@ -469,6 +475,18 @@ void addBlendPanel(Panel& panel, ShellState& state) {
         if (blend.rows.empty()) {
             addMessage(body, L"No shared playlist rows are available yet.");
         } else {
+            addAction(body, ButtonKind::Secondary, L"Open Blend playlist", [&state, blend] {
+                state.albumId = "blend:" + blend.id;
+                state.albumName = blend.membersLabel.empty() ? L"Taste Blend" : blend.membersLabel;
+                state.albumArtist = L"Taste Blend";
+                state.albumIsPlaylist = true; state.albumBackRoute = Route::Social;
+                state.albumCover.clear(); state.albumDate.clear(); state.albumLabel.clear(); state.albumStatus.clear();
+                state.albumTracks.clear();
+                for (const auto& row : blend.rows)
+                    state.albumTracks.push_back({row.id, {}, {}, row.title, row.artist, row.durationMs,
+                                                 static_cast<int>(state.albumTracks.size() + 1)});
+                state.route = Route::Album;
+            });
             body.add<Label>(L"Blend tracks", gfx::type::monoLabel, Tone::Tertiary);
             for (const auto& track : blend.rows) {
                 std::wstring line = track.title;
@@ -658,6 +676,7 @@ void openProfileRetry(ShellState& state, bool connect) {
 } // namespace
 
 void populatePodcastsPage(Column& body, ShellState& state) {
+    if (state.selectedPodcastFeedUrl.empty()) {
     body.add<Label>(L"Podcasts", gfx::type::title);
     std::wstring subtitle = L"Subscriptions, chapters, and offline downloads";
     if (state.podcastSavedTimeMs > 0)
@@ -701,14 +720,38 @@ void populatePodcastsPage(Column& body, ShellState& state) {
     if (!state.podcastStatus.empty()) addMessage(body, state.podcastStatus,
         state.podcastLoading ? Tone::Tertiary : Tone::Secondary, 2);
 
+    }
+
     const auto& shows = state.podcastTab == 1 ? state.podcastDiscoverShows : state.podcastShows;
-    body.add<Label>(state.podcastTab == 1 ? L"Discover shows" : L"Your shows", gfx::type::sectionTitle);
+    if (!state.selectedPodcastFeedUrl.empty()) {
+        const auto show = std::find_if(shows.begin(), shows.end(), [&](const auto& s) { return s.feedUrl == state.selectedPodcastFeedUrl; });
+        if (show != shows.end()) {
+            auto* header = body.add<DetailHeader>();
+            DetailHeaderData data;
+            data.standalone = true;
+            data.stacked = state.windowWidth < 600;
+            data.label = L"PODCAST SHOW";
+            data.title = show->name;
+            data.description = show->description;
+            data.metadata = show->publisher;
+            data.cover = show->imageUrl;
+            const auto feed = show->feedUrl;
+            data.actions.push_back({show->subscribed ? L"Subscribed" : L"Subscribe", "plus", true, true,
+                [&state, feed] { state.requestPodcastToggleSubscribeUrl = feed; }});
+            data.actions.push_back({L"All shows", "arrow-back", false, true, [&state] {
+                state.selectedPodcastFeedUrl.clear();
+                state.scrolls[scrollIndexFor(ScrollSurface::Podcasts)] = {};
+            }});
+            header->setData(std::move(data));
+        }
+    }
+    if (state.selectedPodcastFeedUrl.empty()) body.add<Label>(state.podcastTab == 1 ? L"Discover shows" : L"Your shows", gfx::type::sectionTitle);
     if (shows.empty()) {
         const std::wstring empty = state.podcastTab == 1
             ? L"Search for a show or open Top Charts to browse podcasts."
             : L"No podcast subscriptions yet. Search or import an OPML file to get started.";
         addMessage(body, empty);
-    } else {
+    } else if (state.selectedPodcastFeedUrl.empty()) {
         auto* showGrid = body.add<Grid>(260.0f, 12.0f, [](float) { return 196.0f; });
         for (const auto& show : shows) showGrid->add<PodcastShowCard>(state, show);
     }

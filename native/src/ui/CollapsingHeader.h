@@ -23,7 +23,8 @@ struct HeaderAction {
 
 struct DetailHeaderData {
     std::wstring label, title, description, metadata;
-    std::wstring cover;
+    std::wstring cover, banner;
+    bool cinematic = false, standalone = false;
     std::optional<gfx::Color> tint;
     bool stacked = false;
     bool editable = false;

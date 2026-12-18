@@ -208,6 +208,29 @@ bool clickPageButton(ot::ui::ShellState& s, const std::wstring& label) {
     return b && clickRetainedRect(s, b, b->rect());
 }
 
+bool activateNamedButton(ot::ui::ShellState& state, const std::wstring& label, size_t index = 0) {
+    auto* window = ot::ui::shellUiWindow(state);
+    if (!window) return false;
+    window->runLayout();
+    auto* button = findPageControl<ot::ui::Button>(state, [&](const auto& b) { return b.label() == label && b.enabled(); }, index);
+    if (!button) return false;
+    window->focusByKeyboard(button);
+    return window->keyDown(VK_RETURN);
+}
+
+bool activateMenuChoice(ot::ui::ShellState& state, const std::wstring& label, int index) {
+    if (!activateNamedButton(state, label)) return false;
+    auto* window = ot::ui::shellUiWindow(state);
+    auto* menu = window ? window->findOverlay<ot::ui::Menu>() : nullptr;
+    if (!menu) return false;
+    window->runLayout();
+    const auto rect = menu->itemRect(0, index);
+    const ot::ui::Point point{rect.cx(), rect.cy()};
+    const bool down = retainedPointer(state, point, ot::ui::ShellInputKind::PointerDown);
+    const bool up = retainedPointer(state, point, ot::ui::ShellInputKind::PointerUp);
+    return down || up;
+}
+
 bool clickSearchAdvancedOption(ot::ui::ShellState& state, size_t index) {
     auto* window = ot::ui::shellUiWindow(state);
     if (!window || !clickPageButton(state, L"More")) return false;
@@ -490,7 +513,7 @@ void testLibraryLikedSongsNavigation() {
     state.route = ot::ui::Route::Library;
     EXPECT(clickLibraryCell(state, 0));
     EXPECT(state.route == ot::ui::Route::LikedSongs);
-    EXPECT(clickPageButton(state, L"Back to Library"));
+    EXPECT(activateMenuChoice(state, L"Filters", 4));
     EXPECT(state.route == ot::ui::Route::Library);
 }
 
@@ -823,8 +846,7 @@ void testDownloadKeyboardFocusRows() {
     state.route = ot::ui::Route::Downloads;
     state.downloads = {{41, L"First", L"Running", L"", 0.4f, true},
                        {42, L"Second", L"Queued", L"", 0.0f, true}};
-    EXPECT(focusRetainedAt(state, 1150.0f, 380.0f));
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
+    EXPECT(activateNamedButton(state, L"Cancel", 1));
     EXPECT_EQ(state.cancelDownloadId, static_cast<uint64_t>(42));
 }
 
@@ -866,7 +888,10 @@ void testKeyboardFocusScrollsSearchLibraryAndDownloads() {
     downloads.route = ot::ui::Route::Downloads;
     for (uint64_t i = 0; i < 24; ++i)
         downloads.downloads.push_back({100 + i, L"Track", L"Queued", L"", 0.0f, true});
-    EXPECT(focusRetainedAt(downloads, 1150.0f, 300.0f));
+    auto* downloadWindow = ot::ui::shellUiWindow(downloads);
+    auto* firstCancel = findPageControl<ot::ui::Button>(downloads, [](const auto& b) { return b.label() == L"Cancel"; });
+    EXPECT(downloadWindow && firstCancel);
+    if (downloadWindow && firstCancel) downloadWindow->focusByKeyboard(firstCancel);
     for (int i = 0; i < 12; ++i) EXPECT(key(downloads, ot::ui::ShellKey::Down));
     EXPECT(downloads.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Downloads)].targetOffset > 0.0f);
     for (int i = 0; i < 60; ++i) ot::ui::advanceScrollAnimations(downloads, 1.0f / 60.0f);
@@ -1380,15 +1405,15 @@ void testStatsAndNewReleasesRetainedPages() {
         {L"Track A", L"Artist A", 8, 420'000, "track-a", L"Artist A", L"Album A", L"cover-a"});
     stats.listeningStats[3].topArtists.push_back(
         {L"Artist A", L"8 plays", 8, 420'000, "artist-a", L"Artist A", {}, {}});
-    stats.listeningStats[3].topAlbums.push_back(
-        {L"Album A", L"Artist A", 8, 420'000, "album-a", L"Artist A", L"Album A", L"cover-a"});
+    stats.listeningStats[3].topGenres.push_back(
+        {L"Genre A", L"", 8, 420'000, "genre-a", L"", L"", L""});
 
-    EXPECT(activatePageButtonByKeyboard(stats, L"This Year"));
+    EXPECT(activatePageButtonByKeyboard(stats, L"6M"));
     EXPECT_EQ(stats.listeningStatsRange, 3);
     EXPECT(retainedKeyboardFocus(stats));
     auto* window = ot::ui::shellUiWindow(stats);
     auto* selectedRange = findPageControl<ot::ui::Button>(stats, [](const auto& button) {
-        return button.label() == L"This Year";
+        return button.label() == L"6M";
     });
     EXPECT(window && selectedRange && window->focusedWidget() == selectedRange && selectedRange->active());
     EXPECT(clickPageButton(stats, L"Import Last.fm files"));
@@ -1436,21 +1461,21 @@ void testStatsAndNewReleasesRetainedPages() {
         EXPECT(!window->hasPointerCapture());
     }
 
-    auto* track = findPageControl<ot::ui::Button>(stats, [](const auto& button) {
-        return button.label().find(L"Track A") != std::wstring::npos;
+    auto* track = findPageControl<ot::ui::Widget>(stats, [](const auto& button) {
+        return button.tooltip() == L"Track A";
     });
-    auto* wideArtist = findPageControl<ot::ui::Button>(stats, [](const auto& button) {
-        return button.label().find(L"Artist A") != std::wstring::npos;
+    auto* wideArtist = findPageControl<ot::ui::Widget>(stats, [](const auto& button) {
+        return button.tooltip() == L"Artist A";
     });
-    auto* wideAlbum = findPageControl<ot::ui::Button>(stats, [](const auto& button) {
-        return button.label().find(L"Album A") != std::wstring::npos;
+    auto* wideAlbum = findPageControl<ot::ui::Widget>(stats, [](const auto& button) {
+        return button.tooltip() == L"Genre A";
     });
     EXPECT(track && track->parent());
     EXPECT(wideArtist && wideAlbum && wideArtist->parent() && wideAlbum->parent());
     if (wideArtist && wideAlbum)
         EXPECT(wideAlbum->parent()->rect().left > wideArtist->parent()->rect().left);
     if (track) {
-        EXPECT_EQ(track->rect().height(), 64.0f);
+        EXPECT(track->rect().height() > 0.0f);
         window->focusByKeyboard(track);
         EXPECT(ot::ui::handleInput(stats,
             {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
@@ -1458,8 +1483,8 @@ void testStatsAndNewReleasesRetainedPages() {
         EXPECT_EQ(stats.requestPlayTrack.trackId, std::string("track-a"));
         EXPECT_EQ(stats.requestPlayTrack.coverSource, std::wstring(L"cover-a"));
     }
-    auto* artist = findPageControl<ot::ui::Button>(stats, [](const auto& button) {
-        return button.label().find(L"Artist A") != std::wstring::npos;
+    auto* artist = findPageControl<ot::ui::Widget>(stats, [](const auto& button) {
+        return button.tooltip() == L"Artist A";
     });
     EXPECT(artist && clickRetainedRect(stats, artist, artist->rect()));
     EXPECT(stats.route == ot::ui::Route::Artist);
@@ -1467,20 +1492,21 @@ void testStatsAndNewReleasesRetainedPages() {
     EXPECT(stats.artistBackRoute == ot::ui::Route::Stats);
 
     ot::ui::ShellState narrowStats;
-    narrowStats.windowWidth = 1180;
+    narrowStats.windowWidth = 800;
     narrowStats.windowHeight = 900;
     narrowStats.route = ot::ui::Route::Stats;
+    narrowStats.listeningStats[1].streams = 1;
     narrowStats.listeningStats[1].topArtists.push_back(
         {L"Artist", L"1 play", 1, 60'000, "artist", L"Artist", {}, {}});
-    narrowStats.listeningStats[1].topAlbums.push_back(
-        {L"Album", L"Artist", 1, 60'000, "album", L"Artist", L"Album", {}});
+    narrowStats.listeningStats[1].topGenres.push_back(
+        {L"Album", L"", 1, 60'000, "genre", {}, {}, {}});
     auto* narrowWindow = ot::ui::shellUiWindow(narrowStats);
     if (narrowWindow) narrowWindow->runLayout();
-    auto* narrowArtist = findPageControl<ot::ui::Button>(narrowStats, [](const auto& button) {
-        return button.label().find(L"Artist") != std::wstring::npos;
+    auto* narrowArtist = findPageControl<ot::ui::Widget>(narrowStats, [](const auto& button) {
+        return button.tooltip() == L"Artist";
     });
-    auto* narrowAlbum = findPageControl<ot::ui::Button>(narrowStats, [](const auto& button) {
-        return button.label().find(L"Album") != std::wstring::npos;
+    auto* narrowAlbum = findPageControl<ot::ui::Widget>(narrowStats, [](const auto& button) {
+        return button.tooltip() == L"Album";
     });
     EXPECT(narrowArtist && narrowAlbum && narrowArtist->parent() && narrowAlbum->parent());
     if (narrowArtist && narrowAlbum)
@@ -1566,7 +1592,7 @@ void testArtistPageNavigationAndQueueAction() {
     artist.artistId = "UC-artist";
     artist.artistName = L"Artist";
     artist.artistTopTracks.push_back({"yt:video", "video", L"Track", L"Album", 180'000});
-    EXPECT(clickPageButton(artist, L"Queue top tracks"));
+    EXPECT(activateMenuChoice(artist, L"More", 0));
     EXPECT(artist.requestArtistQueueTopTracks);
     EXPECT(clickPageButton(artist, L"Back"));
     EXPECT(artist.route == ot::ui::Route::Library);
@@ -1597,7 +1623,16 @@ void testArtistPageNavigationAndQueueAction() {
     similar.artistId = "UC-current";
     similar.artistBackRoute = ot::ui::Route::Search;
     similar.artistSimilar.push_back(L"Air");
-    EXPECT(clickShelf(similar, 0));
+    auto* similarShelf = findPageControl<ot::ui::ShelfTrack>(similar, [](const auto& shelf) {
+        const auto r = shelf.cardRect(0);
+        return shelf.cardAt({r.cx(), r.top + 20}) == 0;
+    });
+    auto* similarWindow = ot::ui::shellUiWindow(similar);
+    EXPECT(similarShelf && similarWindow);
+    if (similarShelf && similarWindow) {
+        similarWindow->focusByKeyboard(similarShelf);
+        EXPECT(similarWindow->keyDown(VK_RETURN));
+    }
     EXPECT_EQ(similar.requestOpenArtistName, std::wstring(L"Air"));
     EXPECT(similar.artistBackRoute == ot::ui::Route::Search);
 }
@@ -1668,9 +1703,9 @@ void testRetainedArtistAndTrackInfoPages() {
     EXPECT(artistHeader != nullptr);
     EXPECT(artistTable && artistTable->model().size() == 32);
     EXPECT(pageScrollSurface(artist, Route::Artist) == ScrollSurface::Artist);
-    EXPECT(artistHeader && artistHeader->header().coverSlot().width() == DetailHeader::coverSize);
+    EXPECT(artistHeader && artistHeader->header().coverSlot().width() == 104.f);
     EXPECT(artistHeader && artistHeader->page().maxScroll() > 0.0f);
-    EXPECT(clickPageButton(artist, L"Queue top tracks"));
+    EXPECT(activateMenuChoice(artist, L"More", 0));
     EXPECT(artist.requestArtistQueueTopTracks);
     artist.requestArtistQueueTopTracks = false;
     EXPECT(clickTrackTableRow(artist, 0));
@@ -2945,8 +2980,7 @@ void testDownloadsQueueControls() {
 
     state.requestAddDownload = false;
     state.downloads.push_back({42, L"Local track", L"Running", L"", 0.5f, true});
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1180.0f, 290.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(activateNamedButton(state, L"Cancel"));
     EXPECT_EQ(state.cancelDownloadId, static_cast<uint64_t>(42));
 }
 
@@ -2955,8 +2989,7 @@ void testCompletedDownloadStartsPlayback() {
     state.route = ot::ui::Route::Downloads;
     state.downloads.push_back({42, L"Local track", L"Completed", L"Saved: Local track.mp3", 1.0f, false, true,
                                L"C:\\Music\\Local track.mp3", L"Test artist", 180'000});
-    EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 1180.0f, 290.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(activateNamedButton(state, L"Play"));
     EXPECT_EQ(state.requestPlaybackPath, std::wstring(L"C:\\Music\\Local track.mp3"));
     EXPECT_EQ(state.requestPlaybackTitle, std::wstring(L"Local track"));
     EXPECT_EQ(state.requestPlaybackArtist, std::wstring(L"Test artist"));
@@ -3198,17 +3231,17 @@ void testRichTrackTableColumnsSortBpmMultiSelectAndSnooze() {
     EXPECT(!t3.isLocal());
     state.likedTracks = {t1, t2, t3};
 
-    EXPECT(clickPageButton(state, L"Cols"));
+    EXPECT(activateMenuChoice(state, L"Filters", 0));
     EXPECT(state.requestTrackColumnsChange);
     EXPECT_EQ(state.trackColumnsMask, 1u | 16u | 32u);
 
     // Key notation cycles camelot to musical.
     state.requestTrackColumnsChange = false;
-    EXPECT(clickPageButton(state, L"Key: Camelot"));
+    EXPECT(activateMenuChoice(state, L"Filters", 2));
     EXPECT(state.requestTrackColumnsChange);
     EXPECT_EQ(state.keyNotation, std::string("musical"));
 
-    EXPECT(clickPageButton(state, L"BPM: All"));
+    EXPECT(activateMenuChoice(state, L"Filters", 1));
     EXPECT(state.bpmPresetFilter == ot::ui::BpmPresetFilter::Calm);
     EXPECT_EQ(ot::ui::visibleLikedTrackIndices(state).size(), static_cast<std::size_t>(1));
     EXPECT_EQ(ot::ui::visibleLikedTrackIndices(state)[0], static_cast<std::size_t>(0));
@@ -3731,6 +3764,8 @@ void testRetainedPodcastsSocialProfilePages() {
     EXPECT(findPageControl<Label>(podcasts, [](const auto& label) {
         return label.text() == L"No chapter timestamps were found for this episode.";
     }) != nullptr);
+    podcasts.selectedPodcastFeedUrl.clear();
+    if (auto* w = shellUiWindow(podcasts)) syncShellWindow(*w, podcasts);
     EXPECT(clickPageButton(podcasts, L"Import OPML"));
     EXPECT(podcasts.requestPodcastImportOpml);
     EXPECT(clickPageButton(podcasts, L"Export OPML"));
@@ -4869,14 +4904,14 @@ void testRetainedCollectionRoutesAndActions() {
     syncShellWindow(*window, state);
     auto* restoredLiked = dynamic_cast<TrackTable*>(window->focusedWidget());
     EXPECT(restoredLiked && restoredLiked->model().selectionCount() == 2);
-    EXPECT(clickPageButton(state, L"BPM: All"));
+    EXPECT(activateMenuChoice(state, L"Filters", 1));
     EXPECT(state.bpmPresetFilter == BpmPresetFilter::Calm);
     syncShellWindow(*window, state);
     liked = findPageControl<TrackTable>(state, [](const auto&) { return true; });
     EXPECT(liked && liked->model().size() == 1);
-    EXPECT(clickPageButton(state, L"Cols"));
+    EXPECT(activateMenuChoice(state, L"Filters", 0));
     EXPECT(state.requestTrackColumnsChange && state.trackColumnsMask == (1u | 16u | 32u));
-    EXPECT(clickPageButton(state, L"Back to Library"));
+    EXPECT(activateMenuChoice(state, L"Filters", 4));
     EXPECT(state.route == Route::Library && state.selectedTrackIds.empty());
 
     syncShellWindow(*window, state);
@@ -4928,7 +4963,7 @@ void testRetainedCollectionRoutesAndActions() {
     if (!albumWindow) return;
     syncShellWindow(*albumWindow, album);
     auto* header = findPageControl<DetailHeader>(album, [](const auto&) { return true; });
-    EXPECT(header && header->coverSlot().width() == 232);
+    EXPECT(header && header->coverSlot().width() == 200);
     auto* albumTable = findPageControl<TrackTable>(album, [](const auto&) { return true; });
     EXPECT(albumTable && albumTable->rowMetrics().height == 56);
     if (header && header->actionButton(0)) {

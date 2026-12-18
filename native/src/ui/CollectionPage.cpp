@@ -4,6 +4,7 @@
 #include "core/Util.h"
 #include "ui/CollapsingHeader.h"
 #include "ui/Controls.h"
+#include "ui/DetailActions.h"
 #include "ui/LibraryView.h"
 #include "ui/ShellInternal.h"
 #include "ui/TrackTable.h"
@@ -19,6 +20,7 @@
 #include <cstdlib>
 #include <memory>
 #include <set>
+#include <random>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -512,7 +514,7 @@ TrackTableRow likedRow(const LikedTrackRowState& track, size_t index, const Shel
     row.key = "liked:" + std::to_string(index);
     row.title = track.title;
     if (isTrackSnoozed(state, track.id)) row.title += L"  [SNOOZED]";
-    row.artist = track.artist; row.album = track.album; row.cover = track.coverSource;
+    row.artist = track.artist; row.album = track.album; row.cover = track.coverSource; row.localPath = track.localPath;
     row.durationMs = track.durationMs; row.addedAt = track.addedAtUnix;
     row.year = track.releaseYear; row.plays = track.playCount; row.bpm = track.bpm;
     row.musicalKey = state.keyNotation == "musical" ? track.musicalKey : track.camelotKey;
@@ -597,42 +599,65 @@ void setBatchAction(ShellState& state, int action) {
 }
 
 void addLikedPage(Column& body, ShellState& state) {
-    const std::wstring subtitle = std::to_wstring(state.likedTracks.size()) + L" saved tracks · Local files play here";
-    addTitle(body, L"Liked Songs", subtitle);
-    addButtonFlow(body, {
-        {L"Back to Library", [&state] {
-            state.selectedTrackIds.clear(); state.selectionAnchorTrackId.clear();
-            state.routeTransitionDirection = -1; state.routeTransitionDirectionExplicit = true;
-            state.route = Route::Library;
-        }},
-        {L"Cols", [&state] {
-            if (state.trackColumnsMask == (1u | 2u | 8u)) state.trackColumnsMask = 1u | 16u | 32u;
-            else if (state.trackColumnsMask == (1u | 16u | 32u)) state.trackColumnsMask = 63u;
-            else if (state.trackColumnsMask == 63u) state.trackColumnsMask = 0u;
-            else state.trackColumnsMask = 1u | 2u | 8u;
-            state.requestTrackColumnsChange = true;
-        }},
-        {state.bpmPresetFilter == BpmPresetFilter::All ? L"BPM: All" :
-         state.bpmPresetFilter == BpmPresetFilter::Calm ? L"BPM: Calm 60–90" :
-         state.bpmPresetFilter == BpmPresetFilter::Walk ? L"BPM: Walk 100–125" :
-         state.bpmPresetFilter == BpmPresetFilter::Upbeat ? L"BPM: Upbeat 125–145" : L"BPM: Run 150–175",
-         [&state] {
-            switch (state.bpmPresetFilter) {
-            case BpmPresetFilter::All: state.bpmPresetFilter = BpmPresetFilter::Calm; break;
-            case BpmPresetFilter::Calm: state.bpmPresetFilter = BpmPresetFilter::Walk; break;
-            case BpmPresetFilter::Walk: state.bpmPresetFilter = BpmPresetFilter::Upbeat; break;
-            case BpmPresetFilter::Upbeat: state.bpmPresetFilter = BpmPresetFilter::Run; break;
-            case BpmPresetFilter::Run: state.bpmPresetFilter = BpmPresetFilter::All; break;
-            }
-            state.scrolls[scrollIndexFor(ScrollSurface::LikedSongs)] = {};
-        }, ButtonKind::Chip, true},
-        {state.keyNotation == "musical" ? L"Key: Musical" : state.keyNotation == "both" ? L"Key: Both" : L"Key: Camelot",
-         [&state] {
-            state.keyNotation = state.keyNotation == "camelot" ? "musical" :
-                state.keyNotation == "musical" ? "both" : "camelot";
-            state.requestTrackColumnsChange = true;
-        }, ButtonKind::Chip}
-    });
+    auto* header = body.add<DetailHeader>();
+    DetailHeaderData data;
+    data.standalone = true;
+    data.stacked = state.windowWidth < 600;
+    data.label = L"LIKED SONGS";
+    data.title = L"Liked Songs";
+    int64_t duration = 0;
+    for (const auto& track : state.likedTracks) duration += (std::max)(int64_t{0}, track.durationMs);
+    data.metadata = std::to_wstring(state.likedTracks.size()) + L" SONGS · " +
+                    std::to_wstring((duration + 59'999) / 60'000) + L" MIN";
+    data.actions.push_back({L"Play", "play", true, !state.likedTracks.empty(), [&state] {
+        if (!state.likedTracks.empty()) requestLikedPlayback(state, likedRow(state.likedTracks.front(), 0, state));
+    }});
+    data.actions.push_back({L"Queue all", "queue", false, !state.likedTracks.empty(), [&state] {
+        state.requestBatchTrackIds.clear();
+        for (const auto& track : state.likedTracks) if (!track.id.empty()) state.requestBatchTrackIds.push_back(track.id);
+        state.requestBatchQueue = !state.requestBatchTrackIds.empty();
+    }});
+    data.actions.push_back({L"Shuffle", "shuffle", false, !state.likedTracks.empty(), [&state] {
+        if (state.likedTracks.empty()) return;
+        std::mt19937 random(std::random_device{}());
+        std::uniform_int_distribution<size_t> pick(0, state.likedTracks.size()-1);
+        const size_t first = pick(random);
+        requestLikedPlayback(state, likedRow(state.likedTracks[first], first, state));
+        if (!state.queueShuffle) state.requestShuffleToggle = true;
+    }});
+    header->setData(std::move(data));
+    auto* filters = body.add<Box>();
+    filters->onPreferredHeight = [](float) { return 40.f; };
+    auto* filterButton = filters->add<Button>(ButtonKind::Secondary, L"Filters", "filter");
+    filterButton->setDropdown(true);
+    filters->onLayout = [filterButton](Box&) { filterButton->setRect(gfx::makeRect(0,0,120,40)); };
+    filterButton->onClick = [filterButton, &state] {
+        if (!filterButton->window()) return;
+        const Rect r = filterButton->toWindow(filterButton->rect());
+        Menu::open(filterButton->window(), {r.left, r.bottom+4}, {
+            {L"Cycle columns", "grid", {}, [&state] {
+                state.trackColumnsMask = state.trackColumnsMask == 11u ? 49u : state.trackColumnsMask == 49u ? 63u :
+                    state.trackColumnsMask == 63u ? 0u : 11u;
+                state.requestTrackColumnsChange = true;
+            }},
+            {L"Cycle BPM preset", "sliders", {}, [&state] {
+                switch (state.bpmPresetFilter) {
+                case BpmPresetFilter::All: state.bpmPresetFilter = BpmPresetFilter::Calm; break;
+                case BpmPresetFilter::Calm: state.bpmPresetFilter = BpmPresetFilter::Walk; break;
+                case BpmPresetFilter::Walk: state.bpmPresetFilter = BpmPresetFilter::Upbeat; break;
+                case BpmPresetFilter::Upbeat: state.bpmPresetFilter = BpmPresetFilter::Run; break;
+                case BpmPresetFilter::Run: state.bpmPresetFilter = BpmPresetFilter::All; break;
+                }
+                state.scrolls[scrollIndexFor(ScrollSurface::LikedSongs)] = {};
+            }},
+            {L"Cycle key notation", "music-note", {}, [&state] {
+                state.keyNotation = state.keyNotation == "camelot" ? "musical" : state.keyNotation == "musical" ? "both" : "camelot";
+                state.requestTrackColumnsChange = true;
+            }},
+            MenuItem::sep(),
+            {L"Back to Library", "arrow-back", {}, [&state] { state.selectedTrackIds.clear(); state.selectionAnchorTrackId.clear(); state.route = Route::Library; }}
+        });
+    };
     if (!state.selectedTrackIds.empty()) {
         addButtonFlow(body, {
             {L"Play Next", [&state] { setBatchAction(state, 0); }, ButtonKind::Primary},
@@ -649,6 +674,8 @@ void addLikedPage(Column& body, ShellState& state) {
     options.showLike = false; options.showMenu = false; options.singleClickPlay = true;
     options.shiftEnterQueues = true; options.columns = state.trackColumnsMask;
     auto* table = body.add<TrackTable>(options);
+    table->enableContextMenu(true, true);
+    enableDetailInfo(*table, state);
     table->setCompactRows(state.windowWidth < 600);
     table->setRows([&state] {
         std::vector<TrackTableRow> rows;
@@ -706,7 +733,7 @@ int rowIndex(const TrackTableRow& row, std::string_view prefix) {
 TrackTableRow albumRow(const AlbumTrackUiState& track, size_t i) {
     TrackTableRow row;
     row.id = track.id; row.key = "album:" + std::to_string(i); row.title = track.title;
-    row.artist = track.artist; row.durationMs = track.durationMs; row.number = track.trackNumber > 0
+    row.artist = track.artist; row.localPath = track.localPath; row.cover = track.cover; row.album = track.album; row.explicitContent = track.explicitContent; row.durationMs = track.durationMs; row.number = track.trackNumber > 0
         ? track.trackNumber : static_cast<int>(i + 1);
     row.playable = !track.title.empty() || !track.id.empty() || !track.localPath.empty();
     return row;
@@ -724,7 +751,8 @@ void addAlbumPage(Column& body, ShellState& state) {
     }, ButtonKind::Ghost, true, "arrow-back"}});
     auto* header = body.add<DetailHeader>();
     DetailHeaderData data;
-    data.label = state.albumIsPlaylist ? L"PLAYLIST" : L"ALBUM";
+    data.standalone = true;
+    data.label = state.albumId.starts_with("blend:") ? L"BLEND" : state.albumIsPlaylist ? L"PLAYLIST" : L"ALBUM";
     data.title = state.albumName.empty() ? (state.albumLoading ? L"Loading collection…" : L"Album") : state.albumName;
     data.description = state.albumArtist;
     data.cover = state.albumCover;
@@ -740,6 +768,14 @@ void addAlbumPage(Column& body, ShellState& state) {
         if (!state.albumLoading && !state.albumTracks.empty()) state.requestQueueAlbumAll = true;
     }});
     if (state.albumIsPlaylist)
+        data.actions.push_back({L"Shuffle", "shuffle", false, !state.albumLoading && !state.albumTracks.empty(), [&state] {
+            if (state.albumLoading || state.albumTracks.empty()) return;
+            std::mt19937 random(std::random_device{}());
+            std::uniform_int_distribution<int> pick(0, static_cast<int>(state.albumTracks.size()) - 1);
+            state.requestPlayAlbumTrackIndex = pick(random);
+            if (!state.queueShuffle) state.requestShuffleToggle = true;
+        }});
+    if (state.albumIsPlaylist && state.albumId.starts_with("spotify:playlist:"))
         data.actions.push_back({L"Open in Spotify", "spotify-link", false, true, [&state] {
             state.requestOpenSpotifyPlaylistId = state.albumId;
         }});
@@ -753,13 +789,19 @@ void addAlbumPage(Column& body, ShellState& state) {
         return;
     }
     TrackTable::Options options;
-    options.albumNumbering = true; options.showLike = false; options.showMenu = false;
+    options.albumNumbering = !state.albumIsPlaylist; options.showArt = state.albumIsPlaylist; options.showLike = false; options.showMenu = false;
     options.singleClickPlay = true; options.shiftEnterQueues = true;
     auto* table = body.add<TrackTable>(options);
+    table->enableContextMenu(true, false);
+    enableDetailInfo(*table, state);
     table->setCompactRows(state.windowWidth < 600);
     std::vector<TrackTableRow> rows;
     rows.reserve(state.albumTracks.size());
-    for (size_t i = 0; i < state.albumTracks.size(); ++i) rows.push_back(albumRow(state.albumTracks[i], i));
+    for (size_t i = 0; i < state.albumTracks.size(); ++i) {
+        auto row = albumRow(state.albumTracks[i], i);
+        if (!state.albumIsPlaylist) { row.album = state.albumName; if (row.cover.empty()) row.cover = state.albumCover; }
+        rows.push_back(std::move(row));
+    }
     table->setRows(std::move(rows));
     table->setLoadingRows(state.albumLoading ? 5 : 0);
     table->onAction = [&state](TrackAction action, const std::vector<TrackTableRow>& selected) {
@@ -775,6 +817,10 @@ void addAlbumPage(Column& body, ShellState& state) {
             } else state.requestPlayAlbumTrackIndex = index;
         }
     };
+    auto* footer = body.add<Label>(L"RELEASE  ·  " + (state.albumDate.empty() ? L"Date unavailable" : state.albumDate) +
+        (state.albumLabel.empty() ? L"" : L"  ·  " + state.albumLabel), gfx::type::monoLabel, Tone::Tertiary);
+    footer->setWrap(true, 2);
+
 }
 
 void openPlaylistDetail(ShellState& state, const LocalPlaylistRowState& playlist, std::size_t index, Rect art) {
@@ -797,7 +843,8 @@ LocalPlaylistRowState* playlistById(ShellState& state, std::string_view id) {
 TrackTableRow playlistRow(const PlaylistTrackRowState& track, size_t index) {
     TrackTableRow row;
     row.id = track.id; row.key = "playlist:" + std::to_string(index); row.title = track.title;
-    row.artist = track.artist; row.album = track.album; row.durationMs = track.durationMs;
+    row.artist = track.artist; row.album = track.album; row.localPath = track.localPath; row.durationMs = track.durationMs;
+    row.cover = track.cover; row.explicitContent = track.explicitContent;
     row.number = static_cast<int>(index + 1); row.playable = !track.localPath.empty() || !track.id.empty() || !track.title.empty();
     return row;
 }
@@ -911,9 +958,13 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
     }, ButtonKind::Ghost, true, "arrow-back"}});
     auto* header = body.add<DetailHeader>();
     DetailHeaderData data;
-    data.label = L"LOCAL PLAYLIST"; data.title = playlist.name; data.description = playlist.description;
+    data.standalone = true;
+    data.label = L"PLAYLIST"; data.title = playlist.name; data.description = playlist.description;
     data.cover = playlist.coverPath; data.stacked = state.windowWidth < 600;
-    data.metadata = std::to_wstring(playlist.tracks.size()) + L" tracks";
+    int64_t duration = 0;
+    for (const auto& track : playlist.tracks) duration += (std::max)(int64_t{0}, track.durationMs);
+    data.metadata = std::to_wstring(playlist.tracks.size()) + L" SONGS · " +
+                    std::to_wstring((duration + 59'999) / 60'000) + L" MIN";
     data.actions.push_back({L"Play", "play", true, !playlist.tracks.empty(), [&state, playlistId] {
         if (auto* current = playlistById(state, playlistId); current && !current->tracks.empty())
             playPlaylistTrack(state, current->tracks.front());
@@ -923,70 +974,82 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
         else if (state.playlistStoreReady) state.requestAddCurrentTrackToPlaylist = true;
         else state.playlistStatus = L"Playlist storage is read-only.";
     }});
+    data.actions.push_back({L"Shuffle", "shuffle", false, !playlist.tracks.empty(), [&state, playlistId] {
+        auto* current = playlistById(state, playlistId);
+        if (!current || current->tracks.empty()) return;
+        std::mt19937 random(std::random_device{}());
+        std::uniform_int_distribution<size_t> pick(0, current->tracks.size()-1);
+        playPlaylistTrack(state, current->tracks[pick(random)]);
+        if (!state.queueShuffle) state.requestShuffleToggle = true;
+    }});
     header->setData(std::move(data));
-    auto* fields = body.add<Box>();
-    fields->onPreferredHeight = [](float width) { return width < 600.f ? 96.f : 44.f; };
-    auto* name = fields->add<TextBox>(TextBox::Look::Field, L"Playlist name");
-    name->setTooltip(L"collection.playlist-name");
-    name->setConfig({100, false, false, false, false}); name->setText(state.playlistNameInput);
-    name->onChange = [&state](const std::wstring& text) { state.playlistNameInput = text; };
-    name->onFocus = [&state] { state.playlistNameFocused = true; };
-    name->onBlur = [&state] { state.playlistNameFocused = false; };
-    name->onEscape = [name] { if (auto* window = name->window()) window->setFocus(nullptr); };
-    auto* description = fields->add<TextBox>(TextBox::Look::Field, L"Description");
-    description->setTooltip(L"collection.playlist-description");
-    description->setConfig({500, false, false, false, false}); description->setText(state.playlistDescriptionInput);
-    description->onChange = [&state](const std::wstring& text) { state.playlistDescriptionInput = text; };
-    description->onFocus = [&state] { state.playlistDescriptionFocused = true; };
-    description->onBlur = [&state] { state.playlistDescriptionFocused = false; };
-    description->onEscape = [description] { if (auto* window = description->window()) window->setFocus(nullptr); };
-    fields->onLayout = [name, description](Box& owner) {
-        const float w = owner.rect().width();
-        if (w < 600.f) { name->setRect(box(0, 0, w, 44)); description->setRect(box(0, 52, w, 44)); }
-        else { const float half = (w - 12.f) / 2; name->setRect(box(0, 0, half, 44)); description->setRect(box(half + 12, 0, half, 44)); }
+    const auto addEditor = [&] {
+        body.add<Label>(L"Playlist management", gfx::type::sectionTitle);
+        auto* fields = body.add<Box>();
+        fields->onPreferredHeight = [](float width) { return width < 600.f ? 96.f : 44.f; };
+        auto* name = fields->add<TextBox>(TextBox::Look::Field, L"Playlist name");
+        name->setTooltip(L"collection.playlist-name");
+        name->setConfig({100, false, false, false, false}); name->setText(state.playlistNameInput);
+        name->onChange = [&state](const std::wstring& text) { state.playlistNameInput = text; };
+        name->onFocus = [&state] { state.playlistNameFocused = true; };
+        name->onBlur = [&state] { state.playlistNameFocused = false; };
+        name->onEscape = [name] { if (auto* window = name->window()) window->setFocus(nullptr); };
+        auto* description = fields->add<TextBox>(TextBox::Look::Field, L"Description");
+        description->setTooltip(L"collection.playlist-description");
+        description->setConfig({500, false, false, false, false}); description->setText(state.playlistDescriptionInput);
+        description->onChange = [&state](const std::wstring& text) { state.playlistDescriptionInput = text; };
+        description->onFocus = [&state] { state.playlistDescriptionFocused = true; };
+        description->onBlur = [&state] { state.playlistDescriptionFocused = false; };
+        description->onEscape = [description] { if (auto* window = description->window()) window->setFocus(nullptr); };
+        fields->onLayout = [name, description](Box& owner) {
+            const float w = owner.rect().width();
+            if (w < 600.f) { name->setRect(box(0, 0, w, 44)); description->setRect(box(0, 52, w, 44)); }
+            else { const float half = (w - 12.f) / 2; name->setRect(box(0, 0, half, 44)); description->setRect(box(half + 12, 0, half, 44)); }
+        };
+        addButtonFlow(body, {
+            {L"Save", [&state] {
+                if (state.playlistStoreReady) state.requestSavePlaylistDetails = true;
+                else state.playlistStatus = L"Playlist storage is read-only.";
+            }, ButtonKind::Primary, state.playlistStoreReady},
+            {L"Delete", [&state] {
+                if (state.playlistStoreReady) state.requestDeletePlaylist = true;
+                else state.playlistStatus = L"Playlist storage is read-only.";
+            }, ButtonKind::Secondary, state.playlistStoreReady},
+            {L"Choose Cover", [&state] {
+                if (state.playlistStoreReady) state.requestChoosePlaylistCover = true;
+                else state.playlistStatus = L"Playlist storage is read-only.";
+            }, ButtonKind::Secondary, state.playlistStoreReady},
+            {L"Remove Cover", [&state] {
+                if (state.playlistStoreReady) state.requestRemovePlaylistCover = true;
+            }, ButtonKind::Secondary, state.playlistStoreReady && !playlist.coverPath.empty()},
+            {L"Add Current Track", [&state] {
+                if (!state.playbackActive) state.playlistStatus = L"Start a local track before adding it.";
+                else if (state.playlistStoreReady) state.requestAddCurrentTrackToPlaylist = true;
+                else state.playlistStatus = L"Playlist storage is read-only.";
+            }, ButtonKind::Secondary, state.playlistStoreReady},
+            {L"Move Up", [&state] {
+                if (state.playlistStoreReady && state.selectedPlaylistTrack > 0) state.requestMovePlaylistTrackUp = true;
+            }, ButtonKind::Secondary, state.playlistStoreReady && state.selectedPlaylistTrack > 0},
+            {L"Move Down", [&state, playlistId] {
+                const auto* current = playlistById(state, playlistId);
+                if (state.playlistStoreReady && current && state.selectedPlaylistTrack + 1 < current->tracks.size())
+                    state.requestMovePlaylistTrackDown = true;
+            }, ButtonKind::Secondary, state.playlistStoreReady && state.selectedPlaylistTrack + 1 < playlist.tracks.size()},
+            {L"Remove Track", [&state] {
+                if (state.playlistStoreReady) state.requestRemovePlaylistTrack = true;
+            }, ButtonKind::Secondary, state.playlistStoreReady && !playlist.tracks.empty()},
+            {L"Undo", [&state] {
+                if (state.playlistUndoAvailable && state.playlistStoreReady) state.requestUndoPlaylistEdit = true;
+            }, ButtonKind::Secondary, state.playlistUndoAvailable && state.playlistStoreReady}
+        });
     };
-    addButtonFlow(body, {
-        {L"Save", [&state] {
-            if (state.playlistStoreReady) state.requestSavePlaylistDetails = true;
-            else state.playlistStatus = L"Playlist storage is read-only.";
-        }, ButtonKind::Primary, state.playlistStoreReady},
-        {L"Delete", [&state] {
-            if (state.playlistStoreReady) state.requestDeletePlaylist = true;
-            else state.playlistStatus = L"Playlist storage is read-only.";
-        }, ButtonKind::Secondary, state.playlistStoreReady},
-        {L"Choose Cover", [&state] {
-            if (state.playlistStoreReady) state.requestChoosePlaylistCover = true;
-            else state.playlistStatus = L"Playlist storage is read-only.";
-        }, ButtonKind::Secondary, state.playlistStoreReady},
-        {L"Remove Cover", [&state] {
-            if (state.playlistStoreReady) state.requestRemovePlaylistCover = true;
-        }, ButtonKind::Secondary, state.playlistStoreReady && !playlist.coverPath.empty()},
-        {L"Add Current Track", [&state] {
-            if (!state.playbackActive) state.playlistStatus = L"Start a local track before adding it.";
-            else if (state.playlistStoreReady) state.requestAddCurrentTrackToPlaylist = true;
-            else state.playlistStatus = L"Playlist storage is read-only.";
-        }, ButtonKind::Secondary, state.playlistStoreReady},
-        {L"Move Up", [&state] {
-            if (state.playlistStoreReady && state.selectedPlaylistTrack > 0) state.requestMovePlaylistTrackUp = true;
-        }, ButtonKind::Secondary, state.playlistStoreReady && state.selectedPlaylistTrack > 0},
-        {L"Move Down", [&state, playlistId] {
-            const auto* current = playlistById(state, playlistId);
-            if (state.playlistStoreReady && current && state.selectedPlaylistTrack + 1 < current->tracks.size())
-                state.requestMovePlaylistTrackDown = true;
-        }, ButtonKind::Secondary, state.playlistStoreReady && state.selectedPlaylistTrack + 1 < playlist.tracks.size()},
-        {L"Remove Track", [&state] {
-            if (state.playlistStoreReady) state.requestRemovePlaylistTrack = true;
-        }, ButtonKind::Secondary, state.playlistStoreReady && !playlist.tracks.empty()},
-        {L"Undo", [&state] {
-            if (state.playlistUndoAvailable && state.playlistStoreReady) state.requestUndoPlaylistEdit = true;
-        }, ButtonKind::Secondary, state.playlistUndoAvailable && state.playlistStoreReady}
-    });
     if (!state.playlistStatus.empty()) {
         auto* status = body.add<Label>(state.playlistStatus, gfx::type::secondary, Tone::Secondary);
         status->setWrap(true, 2);
     }
     if (playlist.tracks.empty()) {
         addMessage(body, L"This playlist is empty", L"Add the current track or drag tracks here after importing.");
+        addEditor();
         return;
     }
     TrackTable::Options options;
@@ -994,10 +1057,23 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
     options.columns = app::trackcols::kDefault;
     auto* table = body.add<TrackTable>(options);
     table->setCompactRows(state.windowWidth < 600);
+    table->enableContextMenu(false, false, state.playlistStoreReady);
+    enableDetailInfo(*table, state);
     table->setReorderable(state.playlistStoreReady);
     std::vector<TrackTableRow> rows;
     rows.reserve(playlist.tracks.size());
-    for (size_t i = 0; i < playlist.tracks.size(); ++i) rows.push_back(playlistRow(playlist.tracks[i], i));
+    std::unordered_map<std::string, std::wstring> covers;
+    for (const auto& track : state.likedTracks)
+        if (!track.id.empty() && !track.coverSource.empty()) covers.emplace(track.id, track.coverSource);
+    for (const auto& track : state.localFileTracks)
+        if (!track.id.empty() && !track.coverSource.empty()) covers.emplace(track.id, track.coverSource);
+    for (size_t i = 0; i < playlist.tracks.size(); ++i) {
+        auto row = playlistRow(playlist.tracks[i], i);
+        if (row.cover.empty()) {
+            if (const auto found = covers.find(row.id); found != covers.end()) row.cover = found->second;
+        }
+        rows.push_back(std::move(row));
+    }
     table->setRows(std::move(rows));
     if (state.selectedPlaylistTrack < playlist.tracks.size()) table->selectRows({state.selectedPlaylistTrack});
     table->onSelectionChanged = [&state](const std::vector<TrackTableRow>& selected) {
@@ -1028,6 +1104,7 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
         state.selectedPlaylistTrack = target;
         state.requestReorderPlaylistTrack = true;
     };
+    addEditor();
 }
 
 void addPlaylistsPage(Column& body, ShellState& state) {

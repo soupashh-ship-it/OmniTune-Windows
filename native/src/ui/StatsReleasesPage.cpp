@@ -19,7 +19,8 @@ namespace {
 using gfx::Rect;
 
 constexpr std::array<std::wstring_view, 4> kRangeLabels{
-    L"Last 7 Days", L"Last 30 Days", L"All Time", L"This Year"};
+    L"7D", L"30D", L"6M", L"ALL TIME"};
+constexpr std::array<int, 4> kRangeIndices{0, 1, 3, 2};
 constexpr std::array<const wchar_t*, 7> kDayLabels{
     L"MON", L"TUE", L"WED", L"THU", L"FRI", L"SAT", L"SUN"};
 
@@ -35,6 +36,7 @@ void openSearch(ShellState& state, std::wstring query, SearchFilterMode filter) 
 }
 
 void openRankedItem(ShellState& state, const ListeningStatsRowState& row, int kind) {
+    if (kind == 3) { openSearch(state, row.title, SearchFilterMode::YouTubeAll); return; }
     if (kind == 0 && !row.id.empty()) {
         state.requestPlayTrack = {};
         state.requestPlayTrack.active = true;
@@ -84,15 +86,16 @@ void openRankedItem(ShellState& state, const ListeningStatsRowState& row, int ki
 class MetricCard final : public Widget {
 public:
     MetricCard(std::wstring label, std::wstring value)
-        : label_(std::move(label), gfx::type::monoLabel), value_(std::move(value), gfx::type::title) {
+        : label_(std::move(label), gfx::type::monoLabel), value_(std::move(value), gfx::type::displayS.withSize(32)) {
         hitTestVisible = false;
     }
-    float preferredHeight(float) override { return 82.0f; }
+    float preferredHeight(float) override { return 96.0f; }
     void paint(Canvas& c) override {
         const Rect r = rect();
-        c.fillRounded(r, 12.0f, colors().bgRaised);
+        c.fillRounded(r, 8.0f, colors().bgRaised);
+        c.strokeRounded(r, 8.0f, colors().hairDefault);
         c.text(label_, {r.left + 14.0f, r.top + 12.0f, r.right - 12.0f, r.top + 28.0f},
-               colors().fgTertiary, gfx::VAlign::Center);
+               colors().fgSecondary, gfx::VAlign::Center);
         c.text(value_, {r.left + 14.0f, r.top + 34.0f, r.right - 12.0f, r.bottom - 8.0f},
                accent().base, gfx::VAlign::Center);
     }
@@ -107,7 +110,7 @@ public:
     float preferredHeight(float width) override {
         const int columns = columnsFor(width);
         const int rows = (static_cast<int>(children().size()) + columns - 1) / columns;
-        return rows * 82.0f + (std::max)(0, rows - 1) * 12.0f;
+        return rows * 96.0f + (std::max)(0, rows - 1) * 12.0f;
     }
     void layout() override {
         constexpr float gap = 12.0f;
@@ -117,13 +120,13 @@ public:
             const int row = static_cast<int>(i) / columns;
             const int column = static_cast<int>(i) % columns;
             const float x = column * (cellWidth + gap);
-            const float y = row * (82.0f + gap);
-            children()[i]->setRect({x, y, x + cellWidth, y + 82.0f});
+            const float y = row * (96.0f + gap);
+            children()[i]->setRect({x, y, x + cellWidth, y + 96.0f});
         }
     }
 
 private:
-    static int columnsFor(float width) { return std::clamp(static_cast<int>((width + 12.0f) / 180.0f), 1, 4); }
+    static int columnsFor(float width) { return width >= 850 ? 4 : width >= 340 ? 2 : 1; }
 };
 
 class StatsHeatmap final : public Widget {
@@ -288,102 +291,108 @@ private:
     int hot_ = -1;
 };
 
+class StatsRankRow final : public Widget {
+public:
+    StatsRankRow(ShellState& state, ListeningStatsRowState row, int kind, size_t rank, float ratio)
+        : state_(state), row_(std::move(row)), kind_(kind), rank_(rank), ratio_(ratio) { focusable = true; setTooltip(row_.title); }
+    bool activatable() const override { return true; }
+    bool onActivate() override { openRankedItem(state_, row_, kind_); return true; }
+    bool onMouseDown(const MouseEvent& e) override { return e.button == MouseButton::Left; }
+    void onMouseUp(const MouseEvent& e) override { if (rect().contains(e.pos)) onActivate(); }
+    void paint(Canvas& c) override {
+        const Rect r = rect();
+        if (hovered()) c.fillRounded(r, 4, colors().overlayHover);
+        c.text(std::to_wstring(rank_ + 1), gfx::type::monoDuration, {r.left+8,r.top,r.left+34,r.bottom-6},
+               colors().fgTertiary, gfx::VAlign::Center);
+        c.text(row_.title, gfx::type::body, {r.left+40,r.top,r.right-72,r.bottom-6},
+               colors().fgPrimary, gfx::VAlign::Center);
+        c.text(std::to_wstring(row_.streams), gfx::type::monoDuration, {r.right-64,r.top,r.right-8,r.bottom-6},
+               colors().fgSecondary, gfx::VAlign::Center);
+        const float y = r.bottom-5;
+        c.fillRect({r.left+40,y,r.right-8,y+2}, colors().hairSubtle);
+        c.fillRect({r.left+40,y,r.left+40+(r.width()-48)*ratio_,y+2}, accent().base);
+    }
+private:
+    ShellState& state_;
+    ListeningStatsRowState row_;
+    int kind_;
+    size_t rank_;
+    float ratio_;
+};
+
 class StatsRankPanel final : public Widget {
 public:
-    StatsRankPanel(ShellState& state, std::wstring title,
-                   const std::vector<ListeningStatsRowState>& rows, int kind)
+    StatsRankPanel(ShellState& state, std::wstring title, const std::vector<ListeningStatsRowState>& rows, int kind)
         : title_(add<Label>(std::move(title), gfx::type::sectionTitle)),
           rowCount_((std::min)(rows.size(), std::size_t{5})) {
-        for (std::size_t i = 0; i < rowCount_; ++i) {
-            const auto row = rows[i];
-            std::wstring label = std::to_wstring(i + 1) + L"  " + row.title;
-            auto* button = add<Button>(ButtonKind::Ghost, std::move(label));
-            button->setTrailing(std::to_wstring(row.streams) + L" plays");
-            button->setTooltip(row.detail);
-            button->onClick = [&state, row, kind] { openRankedItem(state, row, kind); };
-        }
-        if (rowCount_ == 0) empty_ = add<Label>(L"No plays in this period.", gfx::type::secondary, Tone::Tertiary);
+        for (size_t i = 0; i < rowCount_; ++i)
+            add<StatsRankRow>(state, rows[i], kind, i, rows.front().streams > 0 ? float(rows[i].streams)/rows.front().streams : 0);
+        if (!rowCount_) empty_ = add<Label>(L"No tagged plays in this period.", gfx::type::secondary, Tone::Tertiary);
         hitTestVisible = false;
     }
-    float preferredHeight(float) override { return 52.0f + rowCount_ * kRowHeight; }
+    float preferredHeight(float) override { return 82.f + static_cast<float>(rowCount_) * 44.f; }
     void layout() override {
-        const float width = rect().width();
-        title_->setRect({16.0f, 10.0f, width - 16.0f, 36.0f});
-        if (empty_) {
-            empty_->setRect({16.0f, 50.0f, width - 24.0f, 76.0f});
-            return;
-        }
-        for (std::size_t i = 1; i < children().size(); ++i) {
-            const float top = 44.0f + static_cast<float>(i - 1) * kRowHeight;
-            children()[i]->setRect({8.0f, top, width - 8.0f, top + kRowHeight});
-        }
+        const float w = rect().width();
+        title_->setRect({16,10,w-16,36});
+        if (empty_) { empty_->setRect({16,42,w-16,70}); return; }
+        for (size_t i = 0; i < rowCount_; ++i)
+            children()[i+1]->setRect({8, 42+float(i)*44, w-8, 86+float(i)*44});
     }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 12.0f, colors().bgRaised);
+        c.fillRounded(rect(), 8, colors().bgRaised);
+        c.strokeRounded(rect(), 8, colors().hairDefault);
         paintChildren(c);
     }
-
 private:
-    static constexpr float kRowHeight = 64.0f;
-    Label* title_ = nullptr;
+    Label* title_;
     Label* empty_ = nullptr;
-    std::size_t rowCount_ = 0;
+    size_t rowCount_;
 };
 
 class StatsRankColumns final : public Widget {
 public:
     StatsRankColumns(ShellState& state, const ListeningStatsRangeState& stats) {
         panels_[0] = add<StatsRankPanel>(state, L"Top Artists", stats.topArtists, 1);
-        panels_[1] = add<StatsRankPanel>(state, L"Top Songs", stats.topTracks, 0);
-        panels_[2] = add<StatsRankPanel>(state, L"Top Albums", stats.topAlbums, 2);
+        panels_[1] = add<StatsRankPanel>(state, L"Top Tracks", stats.topTracks, 0);
+        panels_[2] = add<StatsRankPanel>(state, L"Top Genres", stats.topGenres, 3);
         hitTestVisible = false;
     }
     float preferredHeight(float width) override {
-        const int columns = width >= 880.0f ? 2 : 1;
-        const int rows = (3 + columns - 1) / columns;
-        const float panelHeight = (std::max)({panels_[0]->preferredHeight(0), panels_[1]->preferredHeight(0),
-                                               panels_[2]->preferredHeight(0)});
-        return rows * panelHeight + (rows - 1) * kGap;
+        const int cols = columns(width), rows = (3 + cols - 1) / cols;
+        return rows * 302.f + (rows-1)*12;
     }
     void layout() override {
-        const float width = rect().width();
-        const int columns = width >= 880.0f ? 2 : 1;
-        const int rows = (3 + columns - 1) / columns;
-        const float panelWidth = columns == 2 ? (width - kGap) * 0.5f : width;
-        const float panelHeight = (std::max)({panels_[0]->preferredHeight(panelWidth),
-                                               panels_[1]->preferredHeight(panelWidth),
-                                               panels_[2]->preferredHeight(panelWidth)});
-        for (int i = 0; i < 3; ++i) {
-            const int column = i / rows;
-            const int row = i % rows;
-            const float x = column * (panelWidth + kGap);
-            const float y = row * (panelHeight + kGap);
-            panels_[static_cast<std::size_t>(i)]->setRect({x, y, x + panelWidth, y + panelHeight});
+        const int cols = columns(rect().width());
+        const float width = (rect().width() - (cols-1)*12) / cols;
+        for (int i=0;i<3;++i) {
+            const float x = (i%cols)*(width+12), y = (i/cols)*314.f;
+            panels_[i]->setRect({x,y,x+width,y+302});
         }
     }
-
 private:
-    static constexpr float kGap = 48.0f;
-    std::array<StatsRankPanel*, 3> panels_{};
+    static int columns(float width) { return width >= 1000 ? 3 : width >= 680 ? 2 : 1; }
+    StatsRankPanel* panels_[3]{};
 };
 
 class RangeStrip final : public Widget {
 public:
     explicit RangeStrip(ShellState& state) {
         for (std::size_t i = 0; i < kRangeLabels.size(); ++i) {
-            auto* button = add<Button>(ButtonKind::Tab, std::wstring(kRangeLabels[i]));
-            button->setActive(state.listeningStatsRange == static_cast<int>(i));
-            button->onClick = [&state, i] { state.listeningStatsRange = static_cast<int>(i); };
+            auto* button = add<Button>(ButtonKind::Chip, std::wstring(kRangeLabels[i]));
+            button->setActive(state.listeningStatsRange == kRangeIndices[i]);
+            button->onClick = [&state, i] { state.listeningStatsRange = kRangeIndices[i]; };
         }
         hitTestVisible = false;
     }
     float preferredHeight(float) override { return 38.0f; }
     void layout() override {
         constexpr float gap = 6.0f;
-        const float width = (rect().width() - gap * 3.0f) / 4.0f;
-        for (std::size_t i = 0; i < children().size(); ++i) {
-            const float left = static_cast<float>(i) * (width + gap);
-            children()[i]->setRect({left, 0.0f, left + width, 38.0f});
+        float left = 0.0f;
+        for (const auto& child : children()) {
+            auto* button = static_cast<Button*>(child.get());
+            const float width = (std::min)(button->naturalWidth(), (rect().width() - gap * 3) / 4);
+            child->setRect({left, 0.0f, left + width, 36.0f});
+            left += width + gap;
         }
     }
 
@@ -657,11 +666,8 @@ void populateListeningStatsPage(Column& body, ShellState& state) {
     body.add<Label>(L"Listening Stats", gfx::type::displayS.withSize(36.0f));
 
     body.add<RangeStrip>(state);
-    auto* yearReview = body.add<Button>(ButtonKind::Primary, L"Open Year Review →");
-    yearReview->onClick = [&state] { state.requestOpenYearReview = true; };
-    yearReview->setRect({0.0f, 0.0f, 190.0f, 38.0f});
 
-    body.add<ImportButtons>(state);
+
     if (!state.analyticsImportStatus.empty())
         body.add<Label>(state.analyticsImportStatus, gfx::type::secondary, Tone::Tertiary)->setWrap(true, 2);
 
@@ -678,8 +684,14 @@ void populateListeningStatsPage(Column& body, ShellState& state) {
     if (stats.streams == 0)
         body.add<Label>(L"No plays in this period. Import listening history or choose a longer period.",
                         gfx::type::secondary, Tone::Tertiary)->setWrap(true, 2);
-    body.add<StatsHeatmap>(state);
-    body.add<StatsRankColumns>(state, stats);
+    if (stats.streams > 0) {
+        body.add<StatsHeatmap>(state);
+        body.add<StatsRankColumns>(state, stats);
+    }
+    auto* yearReview = body.add<Button>(ButtonKind::Secondary, L"Open Year Review →");
+    yearReview->onClick = [&state] { state.requestOpenYearReview = true; };
+    body.add<Label>(L"History sources", gfx::type::sectionTitle);
+    body.add<ImportButtons>(state);
 
     if (!state.libraryHistory.empty()) {
         body.add<Label>(L"Recent Plays", gfx::type::sectionTitle);

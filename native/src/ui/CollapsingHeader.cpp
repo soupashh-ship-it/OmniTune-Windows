@@ -4,6 +4,7 @@
 #include "ui/Window.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -79,12 +80,14 @@ void DetailHeader::setContentOpacity(float opacity) {
 void DetailHeader::measure(float width) {
     width = (std::max)(0.f, width);
     const bool stacked = data_.stacked;
+    const float coverSize = data_.standalone ? (width < 850 ? 160.f : 200.f) : DetailHeader::coverSize;
     const float tx = stacked ? 0.f : coverSize + 32.f;
     const float tw = (std::max)(0.f, width - tx);
     const float sizes[] = {88, 72, 56, 44, 36};
     float th = 0;
     for (float size : sizes) {
         if (stacked && size > 44) continue;
+        if (data_.standalone && size > 56) continue;
         titleText_.setStyle(gfx::type::displayXL.withSize(size));
         th = titleText_.measure((std::max)(1.f, tw)).h;
         if (size > 56 ? th <= size * 1.05f : th <= size * 2.1f) break;
@@ -93,6 +96,30 @@ void DetailHeader::measure(float width) {
     titleInkWidth_ = titleText_.measure((std::max)(1.f, tw)).w;
     const float dh = description_.empty() ? 0.f : std::ceil(description_.measure((std::max)(1.f, (std::min)(tw, 640.f))).h);
     const float ty = stacked ? coverSize + 26 + 24 : (std::max)(26.f, coverSize - th - 30 - (dh > 0 ? dh + 6 : 0));
+    if (data_.cinematic && !stacked) {
+        constexpr float hero = 300.f, avatar = 104.f, inset = 24.f;
+        titleText_.setStyle(gfx::type::displayXL.withSize(56));
+        compactTitle_.setStyle(titleText_.style());
+        const float hx = inset + avatar + 20;
+        const float hw = (std::max)(1.f, width - hx - inset);
+        const float hh = (std::min)(112.f, titleText_.measure(hw).h);
+        cover_ = box(inset, hero - avatar - inset, avatar, avatar);
+        title_ = box(hx, hero - inset - hh, hw, hh);
+        contentTop_ = title_.top - 22;
+        labelRect_ = box(hx, contentTop_, hw, 16);
+        descriptionRect_ = {};
+        metadataRect_ = box(inset, hero + 12, width - inset * 2, 22);
+        rowY_ = hero + 44;
+        float x = 0, y = rowY_;
+        for (size_t i = 0; i < actions_.size(); ++i) {
+            const float w = (std::max)(40.f, actions_[i]->naturalWidth());
+            if (x > 0 && x + w > width) { x = 0; y += 48; }
+            actions_[i]->setRect(box(x, y, (std::min)(w, width), 40));
+            x += w + 12;
+        }
+        height_ = y + 60;
+        return;
+    }
     cover_ = box(stacked ? (width - coverSize) * 0.5f : 0.f, 0, coverSize, coverSize);
     title_ = box(tx - titleSize() * 0.04f, ty, tw, th);
     contentTop_ = ty - 26;
@@ -123,6 +150,14 @@ void DetailHeader::layout() { measure(rect().width()); }
 void DetailHeader::paintCover(Canvas& c, const Rect& bounds) const {
     if (bounds.width() <= 0 || bounds.height() <= 0) return;
     if (!data_.cover.empty() && c.renderer().drawCachedCover(data_.cover, bounds, 1.f, 4.f)) return;
+    if (data_.label == L"LIKED SONGS") {
+        c.fillRounded(bounds, 4, colors().bgSunken);
+        c.renderer().fillLinearGradient(bounds, {bounds.left, bounds.top}, {bounds.right, bounds.bottom},
+            std::array<std::pair<float, gfx::Color>, 2>{{{0.f, accent().base}, {1.f, colors().bgSunken}}}.data(), 2);
+        const float d = bounds.width() * .48f;
+        c.icon("heart-filled", box(bounds.cx() - d / 2, bounds.cy() - d / 2, d, d), accent().onAccent);
+        return;
+    }
     c.fillRounded(bounds, 4, accent().base);
     c.text(L"\u266B", gfx::type::title, bounds, accent().onAccent, gfx::VAlign::Center, gfx::TextAlign::Center);
 }
@@ -132,6 +167,17 @@ void DetailHeader::paint(Canvas& c) {
     const Rect r = rect();
     const float x = r.left, y = r.top;
     c.pushOpacity(r, opacity_);
+    if (data_.cinematic && !data_.stacked) {
+        const Rect hero = box(x, y, r.width(), 300);
+        c.fillRect(hero, colors().bgBase);
+        const auto& banner = data_.banner.empty() ? data_.cover : data_.banner;
+        if (!banner.empty()) c.renderer().drawCachedCover(banner, hero);
+        c.renderer().fillVerticalGradient(hero, colors().bgBase.mulAlpha(.12f), colors().bgBase);
+    }
+    if (data_.standalone) {
+        paintCover(c, moved(cover_, x, y));
+        c.text(titleText_, moved(title_, x, y), colors().fgPrimary);
+    }
     c.text(label_, moved(labelRect_, x, y), colors().fgSecondary);
     c.text(description_, moved(descriptionRect_, x, y), colors().fgSecondary);
     c.text(metadata_, moved(metadataRect_, x, y), colors().fgPrimary);

@@ -16,12 +16,12 @@ namespace ot::ui {
 // number identify the row. Supply keys when duplicate tracks can be reordered.
 struct TrackTableRow {
     std::string id, key;
-    std::wstring title, artist, album, cover;
+    std::wstring title, artist, album, cover, localPath;
     int64_t durationMs = 0, addedAt = 0, plays = 0;
     int year = 0, number = 0;
     double bpm = 0;
     std::wstring musicalKey;
-    bool liked = false, playable = true, recommended = false;
+    bool liked = false, playable = true, recommended = false, explicitContent = false;
     std::wstring provider;
     std::vector<std::pair<uint32_t, uint32_t>> subtitleHighlights;
 };

@@ -1,6 +1,8 @@
 // OmniTune entry point. Phase 1 is a headless diagnostic host (console subsystem); Phase 2 turns the default path
 // into the Win32 window and keeps these flags scriptable.
 #include "app/CommandPalette.h"
+#include "app/Batch3Fixture.h"
+#include "musicbrainz/ArtistGenresStore.h"
 #include "app/RemoteController.h"
 #include <YoutubeExplode/Exceptions.hpp>
 #include "app/PlaylistImport.h"
@@ -93,6 +95,8 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <random>
+#include <numeric>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -614,6 +618,7 @@ constexpr UINT kSearchMoodsLoadedMessage = WM_APP + 0x261;
 constexpr UINT kSearchMoodShelvesLoadedMessage = WM_APP + 0x262;
 constexpr UINT kAnalyseNowProgressMessage = WM_APP + 0x263;
 constexpr UINT kPaletteSearchLoadedMessage = WM_APP + 0x264;
+constexpr UINT kArtistFollowFinishedMessage = WM_APP + 0x265;
 constexpr WPARAM kVideoMenuAlwaysOnTop = 1;
 constexpr WPARAM kVideoMenuClose = 2;
 constexpr WPARAM kMiniModeStrip = 1;
@@ -633,6 +638,7 @@ std::wstring queueStatusName(ot::audio::downloads::DownloadQueueStatus status) {
 }
 
 bool refreshDownloadRows(ot::ui::ShellState& state, ot::audio::downloads::DownloadQueue& queue) {
+    if (!ot::app::qa::fixtureRoot().empty()) return false;
     using ot::audio::downloads::DownloadQueueStatus;
     std::vector<ot::ui::DownloadRowState> rows;
     for (const auto& item : queue.snapshot()) {
@@ -1562,8 +1568,14 @@ bool refreshLocalPlaylistRows(ot::ui::ShellState& state, const ot::core::LocalPl
                     }
                 }
                 const auto album = track.find("album");
-                if (album != track.end() && album->is_object())
+                if (album != track.end() && album->is_object()) {
                     item.album = ot::core::toWide(stringField(*album, "name"));
+                    const auto trackImages = album->find("images");
+                    if (trackImages != album->end() && trackImages->is_array() && !trackImages->empty() && trackImages->front().is_object())
+                        item.cover = ot::core::toWide(stringField(trackImages->front(), "url"));
+                }
+                const auto explicitValue = track.find("explicit");
+                if (explicitValue != track.end() && explicitValue->is_boolean()) item.explicitContent = explicitValue->get<bool>();
                 row.tracks.push_back(std::move(item));
             }
         }
@@ -1632,6 +1644,8 @@ bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackControll
     const std::string trackPath = snapshot.active && !snapshot.file.empty()
                                       ? ot::core::toUtf8(snapshot.file.wstring())
                                       : std::string();
+    if (const wchar_t* mode = _wgetenv(L"OMNITUNE_BATCH3_FIXTURE");
+        mode && std::wstring_view(mode) == L"radio-active" && !ot::app::qa::fixtureRoot().empty()) return false;
     const bool activeRadio = snapshot.active && snapshot.radio;
     const std::string trackId = !snapshot.trackId.empty()
                                     ? snapshot.trackId
@@ -2445,7 +2459,7 @@ int runApp(const LaunchOptions& options) {
             auto& output = ranges[period];
             const int64_t cutoff = period == 0 ? nowSeconds - 7 * 86'400
                                 : period == 1 ? nowSeconds - 30 * 86'400
-                                : period == 3 ? yearStartUnix : 0;
+                                : period == 3 ? nowSeconds - 183 * 86'400 : 0;
             std::unordered_set<std::string> distinctTracks;
             std::unordered_set<std::string> distinctArtists;
             std::unordered_map<std::string, Aggregate> tracks;
@@ -2530,6 +2544,34 @@ int runApp(const LaunchOptions& options) {
             sortRows(output.topAlbums);
         }
         state.listeningStats = std::move(ranges);
+    };
+    const auto refreshStatsGenres = [&] {
+        // Read the existing genre cache only when Insights is opened.
+        std::unordered_map<std::string, std::vector<std::string>> cached;
+        std::array<std::unordered_map<std::string, int>, 4> counts;
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        const int64_t cutoffs[] = {now - 7 * 86400, now - 30 * 86400, 0, now - 183 * 86400};
+        for (const auto& entry : history.entries()) {
+            if (entry.artistName.empty()) continue;
+            auto [it, inserted] = cached.try_emplace(entry.artistName);
+            if (inserted) it->second = ot::mb::ArtistGenresStore::instance().getCached(entry.artistName);
+            for (int p = 0; p < 4; ++p) {
+                if (p != 2 && entry.startedAtUnix < cutoffs[p]) continue;
+                for (const auto& genre : it->second) ++counts[p][genre];
+            }
+        }
+        for (int p = 0; p < 4; ++p) {
+            auto& rows = state.listeningStats[p].topGenres;
+            rows.clear();
+            for (const auto& [genre, count] : counts[p]) {
+                ot::ui::ListeningStatsRowState row;
+                row.title = ot::core::toWide(genre); row.streams = count; rows.push_back(std::move(row));
+            }
+            std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+                return a.streams != b.streams ? a.streams > b.streams : a.title < b.title;
+            });
+            if (rows.size() > 5) rows.resize(5);
+        }
     };
     const auto refreshHistoryView = [&] {
         std::vector<ot::core::HistoryEntry> recentHistory = history.entries();
@@ -4001,7 +4043,7 @@ int runApp(const LaunchOptions& options) {
             state.analyseNowStatus = ot::core::toWide(ex.what());
         }
     };
-    if (options.screenshot.empty() && !options.perf && !options.benchUi) {
+    if (options.screenshot.empty() && !options.perf && !options.benchUi && ot::app::qa::fixtureRoot().empty()) {
         startHomeShelvesFetch();
         if (state.route == ot::ui::Route::Search) startSearchMoodsFetch();
         if (state.route == ot::ui::Route::NewReleases) startNewReleasesFetch();
@@ -4950,6 +4992,8 @@ int runApp(const LaunchOptions& options) {
         auto* opt = static_cast<std::optional<ot::ui::ShellState>*>(user);
         return opt && *opt ? &**opt : nullptr;
     };
+    if (state.route == ot::ui::Route::Stats && ot::app::qa::fixtureRoot().empty()) refreshStatsGenres();
+    ot::app::qa::seedBatch3(state);
     ot::ui::mountShellWindow(uiWindow, state, transitionSourceFn, &routeTransitionFrom);
     auto retainedPopupInput = [](ot::ui::Window& host, ot::gfx::Window& gw, UINT message, WPARAM wparam,
                                  LPARAM lparam) -> bool {
@@ -6495,6 +6539,9 @@ int runApp(const LaunchOptions& options) {
                 row.artist = ot::core::toWide(track.artistLine());
                 row.durationMs = track.durationMs;
                 row.trackNumber = track.trackNumber;
+                row.explicitContent = track.explicitContent;
+                row.cover = firstCatalogImageUrl(track.album.images);
+                row.album = ot::core::toWide(track.album.name);
                 state.albumTracks.push_back(std::move(row));
             }
             state.albumStatus = album.tracks.empty() ? L"No playable tracks listed." : L"";
@@ -6504,9 +6551,13 @@ int runApp(const LaunchOptions& options) {
             std::unique_ptr<ArtistPageCompletion> completion(reinterpret_cast<ArtistPageCompletion*>(lparam));
             if (!completion || completion->id != state.artistId) return true;
             state.artistLoading = false;
+            state.artistFollowAvailable = spotifySessionPtr->hasActiveAccount() &&
+                (state.artistId.starts_with("spotify:artist:") || state.artistId.size() == 22);
             state.artistTopTracks.clear();
             state.artistAlbums.clear();
+            state.artistCompilations.clear();
             state.artistSingles.clear();
+            state.artistCompilations.clear();
             state.artistSimilar.clear();
             state.artistEvents.clear();
             if (!completion->error.empty()) {
@@ -6519,10 +6570,11 @@ int runApp(const LaunchOptions& options) {
                 state.artistCountry = ot::core::toWide(!page.artist.country.empty() ? page.artist.country
                                                                                      : page.artist.disambiguation);
                 state.artistMonthlyListeners = page.monthlyListeners;
-                state.artistImage = firstCatalogImageUrl(!page.banner.empty() ? page.banner : page.artist.images);
+                state.artistImage = firstCatalogImageUrl(page.artist.images);
+                state.artistBanner = firstCatalogImageUrl(page.banner);
                 for (const auto& track : page.topTracks) {
                     state.artistTopTracks.push_back({track.id, track.videoId, ot::core::toWide(track.name),
-                                                      ot::core::toWide(track.album.name), track.durationMs});
+                                                      ot::core::toWide(track.album.name), track.durationMs, track.listenCount, track.explicitContent, firstCatalogImageUrl(track.album.images)});
                 }
                 const auto appendReleases = [](std::vector<ot::ui::ArtistReleaseUiState>& dest,
                                                const std::vector<ot::catalog::Album>& source) {
@@ -6531,7 +6583,12 @@ int runApp(const LaunchOptions& options) {
                                         firstCatalogImageUrl(release.images)});
                     }
                 };
-                appendReleases(state.artistAlbums, page.albums);
+                for (const auto& release : page.albums) {
+                    const bool compilation = std::find(release.secondaryTypes.begin(), release.secondaryTypes.end(),
+                        "Compilation") != release.secondaryTypes.end();
+                    if (compilation) appendReleases(state.artistCompilations, {release});
+                    else appendReleases(state.artistAlbums, {release});
+                }
                 appendReleases(state.artistSingles, page.singles);
                 for (const auto& artist : page.similar) state.artistSimilar.push_back(ot::core::toWide(artist.name));
                 for (const auto& event : page.concerts) {
@@ -6919,7 +6976,7 @@ int runApp(const LaunchOptions& options) {
             }
             return true;
         }
-        if (message == kPaletteSearchLoadedMessage) {
+        if (message == kPaletteSearchLoadedMessage || message == kArtistFollowFinishedMessage) {
             std::unique_ptr<std::function<void()>> fn(reinterpret_cast<std::function<void()>*>(lparam));
             if (fn && *fn) (*fn)();
             ::InvalidateRect(window.hwnd(), nullptr, FALSE);
@@ -7092,7 +7149,7 @@ int runApp(const LaunchOptions& options) {
                 changed = refreshPlaybackState(state, *playback, likedTracks) || changed;
             }
             changed = pollRadioPlaybackStart() || changed;
-            if (socialPodcastController) socialPodcastController->syncPeriodic(state, nowMs, state.currentTrackId);
+            if (socialPodcastController && ot::app::qa::fixtureRoot().empty()) socialPodcastController->syncPeriodic(state, nowMs, state.currentTrackId);
             syncRichLyricsForTrack();
             syncShellIntegrations(false);
             if (changed && miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
@@ -8815,7 +8872,7 @@ int runApp(const LaunchOptions& options) {
             settings.save();
             handled = true;
         }
-        if (socialPodcastController && socialPodcastController->drainRequests(state, makeSocialPlaybackActions())) {
+        if (socialPodcastController && ot::app::qa::fixtureRoot().empty() && socialPodcastController->drainRequests(state, makeSocialPlaybackActions())) {
             handled = true;
         }
         if (state.requestTrackColumnsChange) {
@@ -9061,14 +9118,17 @@ int runApp(const LaunchOptions& options) {
             std::string artistId = std::move(state.requestOpenArtistId);
             state.requestOpenArtistId.clear();
             state.artistId = artistId;
+            state.artistFollowed = false; state.artistFollowAvailable = false;
             state.artistName.clear();
             state.artistBio.clear();
             state.artistCountry.clear();
             state.artistImage.clear();
+            state.artistBanner.clear();
             state.artistMonthlyListeners = 0;
             state.artistTopTracks.clear();
             state.artistAlbums.clear();
             state.artistSingles.clear();
+            state.artistCompilations.clear();
             state.artistSimilar.clear();
             state.artistEvents.clear();
             state.artistLoading = true;
@@ -9081,14 +9141,17 @@ int runApp(const LaunchOptions& options) {
             state.requestOpenArtistName.clear();
             const std::string requestKey = "lookup:" + ot::core::toUtf8(artistName);
             state.artistId = requestKey;
+            state.artistFollowed = false; state.artistFollowAvailable = false;
             state.artistName = artistName;
             state.artistBio.clear();
             state.artistCountry.clear();
             state.artistImage.clear();
+            state.artistBanner.clear();
             state.artistMonthlyListeners = 0;
             state.artistTopTracks.clear();
             state.artistAlbums.clear();
             state.artistSingles.clear();
+            state.artistCompilations.clear();
             state.artistSimilar.clear();
             state.artistEvents.clear();
             state.artistLoading = true;
@@ -9109,9 +9172,16 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestOpenTrackInfo) {
             state.requestOpenTrackInfo = false;
-            state.trackInfoTitle = state.nowPlayingTitle;
-            state.trackInfoArtist = state.nowPlayingArtist;
-            state.trackInfoAlbum = state.nowPlayingAlbum;
+            if (!state.trackInfoSelected) {
+                state.trackInfoTitle = state.nowPlayingTitle;
+                state.trackInfoArtist = state.nowPlayingArtist;
+                state.trackInfoAlbum = state.nowPlayingAlbum;
+                state.trackInfoCover = state.nowPlayingCoverSource;
+                state.trackInfoPath = ot::core::toWide(state.currentTrackPath);
+                state.trackInfoDurationMs = state.playbackDurationMs;
+                state.trackInfoBpm = 0;
+            }
+            state.trackInfoSelected = false;
             state.trackInfoLoading = true;
             state.trackInfoStatus.clear();
             state.trackCredits.clear();
@@ -9131,11 +9201,37 @@ int runApp(const LaunchOptions& options) {
                                              : L"Windows could not open the Spotify playlist.";
             handled = true;
         }
+        if (state.requestArtistFollow) {
+            state.requestArtistFollow = false;
+            const auto id = state.artistId;
+            const bool follow = !state.artistFollowed;
+            const auto session = spotifySessionPtr;
+            const HWND parent = window.hwnd();
+            if (state.artistFollowAvailable) {
+                std::thread([id, follow, session, parent, &state] {
+                    const bool ok = session->api().setArtistsFollowed({id}, follow);
+                    auto callback = std::make_unique<std::function<void()>>([id, follow, ok, &state] {
+                        if (state.artistId != id) return;
+                        if (ok) state.artistFollowed = follow;
+                        else state.artistStatus = L"Could not update artist follow status.";
+                    });
+                    if (::PostMessageW(parent, kArtistFollowFinishedMessage, 0, reinterpret_cast<LPARAM>(callback.get())))
+                        callback.release();
+                }).detach();
+            }
+            handled = true;
+        }
+        const bool shuffleArtist = state.requestArtistShuffle;
+        if (shuffleArtist) { state.requestArtistShuffle = false; state.requestArtistQueueTopTracks = true; }
         if (state.requestArtistQueueTopTracks) {
             state.requestArtistQueueTopTracks = false;
             const int firstAddedOrder = static_cast<int>(queueStore.activeQueue().order.size());
             int added = 0;
-            for (const auto& track : state.artistTopTracks) {
+            std::vector<size_t> order(state.artistTopTracks.size());
+            std::iota(order.begin(), order.end(), size_t{0});
+            if (shuffleArtist) { std::mt19937 random(std::random_device{}()); std::shuffle(order.begin(), order.end(), random); }
+            for (size_t index : order) {
+                const auto& track = state.artistTopTracks[index];
                 if (track.videoId.empty()) continue;
                 ot::core::QueueItem item;
                 item.id = track.id;
@@ -9151,7 +9247,7 @@ int runApp(const LaunchOptions& options) {
                 queueStore.save(appPaths.queues);
                 syncQueueUi(state, queueStore);
                 state.queueDrawerOpen = true;
-                if (!state.playbackActive && firstAddedOrder < static_cast<int>(queueStore.activeQueue().order.size()))
+                if ((shuffleArtist || !state.playbackActive) && firstAddedOrder < static_cast<int>(queueStore.activeQueue().order.size()))
                     playQueueOrderSlot(firstAddedOrder, true);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success,
                                   L"Queued " + std::to_wstring(added) + L" top tracks.", ot::core::nowUnixMs());
@@ -9426,6 +9522,7 @@ int runApp(const LaunchOptions& options) {
             }
             ot::ui::beginShellPageTransition(true, observedRoute, state.route, explicitBack, isForwardHistory, state,
                                              outgoingSlot);
+            if (state.route == ot::ui::Route::Stats && ot::app::qa::fixtureRoot().empty()) refreshStatsGenres();
             observedRoute = state.route;
         } else {
             state.routeTransitionDirectionExplicit = false;
@@ -9591,7 +9688,7 @@ int runApp(const LaunchOptions& options) {
         remoteController->applySettings(state, options.screenshot.empty() && !options.perf && !options.benchUi);
         if (options.openCard == "remote-qr") ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::RemoteQr);
     }
-    if (socialPodcastController) {
+    if (socialPodcastController && ot::app::qa::fixtureRoot().empty()) {
         socialPodcastController->initialize(state, options.screenshot.empty() && !options.perf && !options.benchUi);
         if (options.openCard == "cast") ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::CastPicker);
     }

@@ -361,10 +361,12 @@ void RadioGenreChip::onFocusChanged(bool focused) {
 class RadioStationCard final : public Widget {
 public:
     RadioStationCard(ShellState& state, RadioStationUiState station, int index, bool favorite)
-        : state_(&state), index_(index), title_(add<Label>(std::move(station.name), gfx::type::sectionTitle)),
+        : state_(&state), index_(index), cover_(core::toWide(station.favicon)), title_(add<Label>(std::move(station.name), gfx::type::sectionTitle)),
           details_(add<Label>(std::move(station.country), gfx::type::secondary, Tone::Tertiary)),
           tags_(add<Label>(std::move(station.tags), gfx::type::caption, Tone::Secondary)),
           play_(add<Button>(ButtonKind::Primary, L"Play station")), favorite_(add<Button>(ButtonKind::Secondary, L"Favorite")) {
+        active_ = state.playbackIsRadio && state.nowPlayingTitle == title_->text();
+        if (active_) play_->setLabel(L"On air");
         play_->onClick = [this] { state_->requestPlayRadioIndex = index_; };
         favorite_->setActive(favorite);
         favorite_->onClick = [this] { state_->requestToggleRadioFavoriteIndex = index_; };
@@ -372,20 +374,28 @@ public:
     float preferredHeight(float) override { return 166.0f; }
     void layout() override {
         const float width = rect().width();
-        title_->setRect({12.0f, 10.0f, width - 12.0f, 34.0f});
+        title_->setRect({52.0f, 12.0f, width - 12.0f, 36.0f});
         details_->setRect({12.0f, 42.0f, width - 12.0f, 62.0f});
         tags_->setRect({12.0f, 66.0f, width - 12.0f, 94.0f});
         play_->setRect({12.0f, 110.0f, width * 0.58f - 4.0f, 150.0f});
         favorite_->setRect({width * 0.58f + 4.0f, 110.0f, width - 12.0f, 150.0f});
     }
     void paint(Canvas& canvas) override {
-        canvas.fillRounded(rect(), 12.0f, colors().bgRaised);
-        canvas.strokeRounded(rect(), 12.0f, colors().hairDefault);
+        canvas.fillRounded(rect(), 8.0f, colors().bgRaised);
+        const Rect r = rect();
+        canvas.fillRounded({r.left+12,r.top+10,r.left+44,r.top+42}, 6, accent().tint12);
+        const Rect art{r.left+12,r.top+10,r.left+44,r.top+42};
+        if (cover_.empty() || !canvas.renderer().drawCachedCover(cover_, art, 1.f, 6.f))
+            canvas.icon("radio", {r.left+19,r.top+17,r.left+37,r.top+35}, accent().base);
+        if (active_) canvas.strokeRounded(r, 8, accent().base);
+        canvas.strokeRounded(rect(), 8.0f, colors().hairDefault);
         paintChildren(canvas);
     }
 private:
     ShellState* state_;
     int index_;
+    bool active_ = false;
+    std::wstring cover_;
     Label* title_;
     Label* details_;
     Label* tags_;
@@ -555,22 +565,21 @@ void addSmartListEditor(PaneCard& pane, ShellState& state) {
 } // namespace
 
 void populateRadioPage(Column& body, ShellState& state) {
-    auto* heading = body.add<Label>(L"Radio", gfx::type::title);
+    auto* heading = body.add<Label>(L"Radio", gfx::type::displayS.withSize(36));
     heading->setWrap(false);
     body.add<Label>(L"Discover live stations, manage favorites, and build ListenBrainz mixes.",
                     gfx::type::secondary, Tone::Tertiary);
 
-    body.add<Label>(L"Your stations", gfx::type::sectionTitle);
+    if (state.playbackIsRadio)
+        body.add<Label>(L"ON AIR  ·  " + state.nowPlayingTitle, gfx::type::monoLabel, Tone::Accent);
+    if (!state.savedStationMixes.empty()) body.add<Label>(L"Your stations", gfx::type::sectionTitle);
     auto* createMix = body.add<Grid>(176.0f, 10.0f, [](float) { return 42.0f; });
     auto* create = createMix->add<Button>(ButtonKind::Primary, L"Create custom station");
     create->onClick = [&state] { startNewStationMix(state, Route::Radio); };
     auto* openSmartLists = createMix->add<Button>(ButtonKind::Secondary, L"Smart Lists");
     openSmartLists->onClick = [&state] { state.route = Route::SmartLists; };
 
-    if (state.savedStationMixes.empty()) {
-        body.add<Label>(L"Create a station from an artist, track, genre, or mood, then tune familiar tracks against deeper discoveries.",
-                        gfx::type::secondary, Tone::Tertiary);
-    } else {
+    if (!state.savedStationMixes.empty()) {
         auto* mixes = body.add<Grid>(196.0f, 12.0f, [](float) { return 212.0f; });
         const std::size_t count = (std::min<std::size_t>)(state.savedStationMixes.size(), 50);
         for (std::size_t i = 0; i < count; ++i) mixes->add<SavedStationCard>(state, state.savedStationMixes[i]);

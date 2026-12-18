@@ -2,7 +2,9 @@
 
 #include "ui/CollapsingHeader.h"
 #include "ui/Controls.h"
+#include "ui/DetailActions.h"
 #include "ui/LibraryView.h"
+#include "ui/Popups.h"
 #include "ui/ShelfTrack.h"
 #include "ui/Shell.h"
 #include "ui/ShellInternal.h"
@@ -11,6 +13,8 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <fstream>
+#include <array>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -47,16 +51,19 @@ Button* addFlowButton(Column& body, ButtonKind kind, std::wstring label) {
 
 void openArtistByName(ShellState& state, std::wstring name) {
     if (name.empty()) return;
+    if (state.route != Route::Artist) state.artistBackRoute = state.route;
     state.requestOpenArtistName = name;
     state.artistName = std::move(name);
     state.artistId.clear();
     state.artistBio.clear();
     state.artistCountry.clear();
     state.artistImage.clear();
+    state.artistBanner.clear();
     state.artistMonthlyListeners = 0;
     state.artistTopTracks.clear();
     state.artistAlbums.clear();
     state.artistSingles.clear();
+    state.artistCompilations.clear();
     state.artistSimilar.clear();
     state.artistEvents.clear();
     state.artistLoading = true;
@@ -120,15 +127,67 @@ void addReleaseShelf(CollapsingHeader& page, ShellState& state,
     };
 }
 
-void setArtistTrackTable(CollapsingHeader& page, ShellState& state) {
-    Column& body = page.page().body();
+class DiscographyTabs final : public Widget {
+public:
+    explicit DiscographyTabs(ShellState& state) : state_(state) {
+        constexpr const wchar_t* names[] = {L"Albums", L"Singles", L"Compilations"};
+        for (int i = 0; i < 3; ++i) {
+            tabs_[i] = add<Button>(ButtonKind::Tab, names[i]);
+            tabs_[i]->setActive(i == 0);
+            tabs_[i]->onClick = [this, i] { select(i); };
+            shelves_[i] = add<ShelfTrack>(state.windowWidth < 600);
+            const auto& list = releases(i);
+            std::vector<LibraryCell> cells;
+            for (size_t n = 0; n < list.size(); ++n) cells.push_back(releaseCell(list[n], n, i == 1));
+            shelves_[i]->setCells(std::move(cells));
+            shelves_[i]->onOpen = [this, i](uint32_t n) {
+                const auto& list = releases(i);
+                if (n < list.size()) openArtistRelease(state_, list[n], shelves_[i]->toWindow(shelves_[i]->cardRect(n)));
+            };
+            shelves_[i]->setVisible(i == 0);
+        }
+    }
+    float preferredHeight(float width) override {
+        return 48 + (releases(active_).empty() ? 44 : shelves_[active_]->preferredHeight(width));
+    }
+    void layout() override {
+        const float w = (std::min)(128.f, (rect().width() - 16) / 3);
+        for (int i = 0; i < 3; ++i) {
+            tabs_[i]->setRect(gfx::makeRect(i * (w + 8), 0, w, 36));
+            shelves_[i]->setRect(gfx::makeRect(0, 48, rect().width(), shelves_[i]->preferredHeight(rect().width())));
+        }
+    }
+    void paint(Canvas& c) override {
+        if (releases(active_).empty())
+            c.text(L"No releases available in this category.", gfx::type::secondary,
+                gfx::makeRect(0, rect().top + 48, rect().width(), 36), colors().fgTertiary);
+        paintChildren(c);
+    }
+private:
+    const std::vector<ArtistReleaseUiState>& releases(int i) const {
+        return i == 0 ? state_.artistAlbums : i == 1 ? state_.artistSingles : state_.artistCompilations;
+    }
+    void select(int i) {
+        active_ = i;
+        for (int n = 0; n < 3; ++n) { tabs_[n]->setActive(n == i); shelves_[n]->setVisible(n == i); }
+        requestLayout(); invalidate();
+    }
+    ShellState& state_;
+    int active_ = 0;
+    Button* tabs_[3]{};
+    ShelfTrack* shelves_[3]{};
+};
+
+TrackTable* setArtistTrackTable(Widget& body, ShellState& state) {
     TrackTable::Options options;
-    options.showArt = false;
+    options.showArt = true;
     options.showLike = false;
     options.showMenu = false;
     options.singleClickPlay = true;
     options.shiftEnterQueues = true;
     auto* table = body.add<TrackTable>(options);
+    table->enableContextMenu(true, false);
+    enableDetailInfo(*table, state);
     table->setCompactRows(state.windowWidth < 600);
     std::vector<TrackTableRow> rows;
     rows.reserve(state.artistTopTracks.size());
@@ -140,7 +199,9 @@ void setArtistTrackTable(CollapsingHeader& page, ShellState& state) {
         row.title = track.title;
         row.artist = state.artistName;
         row.album = track.album;
+        row.cover = track.cover;
         row.durationMs = track.durationMs;
+        row.plays = track.plays; row.explicitContent = track.explicitContent;
         row.number = static_cast<int>(i + 1);
         row.playable = !track.id.empty() || !track.videoId.empty() || !track.title.empty();
         rows.push_back(std::move(row));
@@ -148,14 +209,6 @@ void setArtistTrackTable(CollapsingHeader& page, ShellState& state) {
     table->setRows(std::move(rows));
     table->setLoadingRows(state.artistLoading ? 5 : 0);
     table->setCurrentTrack(state.currentTrackId, state.playbackPlaying);
-    if (!state.artistTopTracks.empty() || state.artistLoading) {
-        table->setHeaderDocked(true);
-        page.setColumnHeaderHeight(TrackTable::headerHeight);
-        page.setDockPainter([table](Canvas& canvas, Rect bounds) { table->paintHeader(canvas, bounds); });
-        page.setDockPress([table](const MouseEvent& event) {
-            table->headerPress(event.windowPos, event.button == MouseButton::Right);
-        });
-    }
     table->onAction = [&state](TrackAction action, const std::vector<TrackTableRow>& selected) {
         if (selected.empty()) return;
         const auto& row = selected.front();
@@ -184,12 +237,71 @@ void setArtistTrackTable(CollapsingHeader& page, ShellState& state) {
             state.requestQueueVideoDurationMs = track.durationMs;
         }
     };
+    return table;
 }
+
+class LatestReleaseCard final : public Widget {
+public:
+    explicit LatestReleaseCard(ShellState& state) : state_(state) { focusable = true; }
+    bool activatable() const override { return true; }
+    bool onActivate() override {
+        if (state_.artistAlbums.empty()) return false;
+        openArtistRelease(state_, state_.artistAlbums.front(), toWindow(rect()));
+        return true;
+    }
+    bool onMouseDown(const MouseEvent& e) override { return e.button == MouseButton::Left; }
+    void onMouseUp(const MouseEvent& e) override { if (rect().contains(e.pos)) onActivate(); }
+    void paint(Canvas& c) override {
+        if (state_.artistAlbums.empty()) return;
+        const Rect r = rect();
+        const auto& release = state_.artistAlbums.front();
+        c.fillRounded(r, 8, colors().bgRaised);
+        c.strokeRounded(r, 8, hovered() ? accent().base : colors().hairDefault);
+        c.text(L"LATEST RELEASE", gfx::type::monoLabel, {r.left+14,r.top+12,r.right-14,r.top+30}, colors().fgSecondary);
+        const Rect art{r.left+14,r.top+38,r.left+110,r.top+134};
+        if (release.cover.empty() || !c.renderer().drawCachedCover(release.cover, art, 1, 4))
+            c.fillRounded(art, 4, colors().bgElevated);
+        c.text(release.title, gfx::type::body, {r.left+14,r.top+141,r.right-14,r.top+166}, colors().fgPrimary);
+        c.text(release.year, gfx::type::monoLabel, {r.left+14,r.top+168,r.right-14,r.top+188}, colors().fgSecondary);
+    }
+private:
+    ShellState& state_;
+};
+
+class ArtistOverview final : public Widget {
+public:
+    explicit ArtistOverview(ShellState& state) {
+        table_ = setArtistTrackTable(*this, state);
+        if (!state.artistAlbums.empty()) latest_ = add<LatestReleaseCard>(state);
+    }
+    float preferredHeight(float width) override {
+        const bool side = latest_ && width >= 620;
+        const float tw = side ? width - 248 : width;
+        return 36 + table_->preferredHeight(tw) + (latest_ && !side ? 210 : 0);
+    }
+    void layout() override {
+        const float w = rect().width();
+        const bool side = latest_ && w >= 620;
+        const float tw = side ? w - 248 : w;
+        const float th = table_->preferredHeight(tw);
+        table_->setRect(gfx::makeRect(0, 36, tw, th));
+        if (latest_) latest_->setRect(gfx::makeRect(side ? tw + 16 : 0, side ? 0 : 36 + th + 12,
+                                                    side ? 232 : w, 198));
+    }
+    void paint(Canvas& c) override {
+        const Rect r = rect();
+        c.text(L"Popular tracks", gfx::type::sectionTitle, {r.left,r.top,r.right,r.top+30}, colors().fgPrimary);
+        paintChildren(c);
+    }
+private:
+    TrackTable* table_ = nullptr;
+    LatestReleaseCard* latest_ = nullptr;
+};
 
 void addArtistSimilar(CollapsingHeader& page, ShellState& state) {
     if (state.artistSimilar.empty()) return;
     Column& body = page.page().body();
-    addSectionTitle(body, L"Similar artists");
+    addSectionTitle(body, L"Fans also like");
     auto* shelf = body.add<ShelfTrack>(state.windowWidth < 600);
     std::vector<LibraryCell> cells;
     cells.reserve(state.artistSimilar.size());
@@ -271,12 +383,14 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
     header.title = state.artistName.empty() ? (state.artistLoading ? L"Loading artist…" : L"Artist") : state.artistName;
     header.description = state.artistCountry;
     header.cover = state.artistImage;
+    header.banner = state.artistBanner;
+    header.cinematic = true;
     if (state.artistMonthlyListeners > 0)
         header.metadata = std::to_wstring(state.artistMonthlyListeners) + L" monthly listeners";
     else if (!state.artistId.empty())
         header.metadata = std::to_wstring(state.artistTopTracks.size()) + L" top tracks";
     header.stacked = state.windowWidth < 600;
-    header.actions.push_back({L"Play top tracks", {}, true, hasPlayableTopTrack, [&state] {
+    header.actions.push_back({L"Play", "play", true, hasPlayableTopTrack, [&state] {
         if (state.artistTopTracks.empty()) return;
         const auto& track = state.artistTopTracks.front();
         if (track.videoId.empty() && track.id.empty()) return;
@@ -289,8 +403,17 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
         state.requestPlayTrack.album = track.album;
         state.requestPlayTrack.durationMs = track.durationMs;
     }});
-    header.actions.push_back({L"Queue top tracks", {}, false, hasPlayableTopTrack, [&state] {
-        if (!state.artistTopTracks.empty()) state.requestArtistQueueTopTracks = true;
+    header.actions.push_back({state.artistFollowed ? L"Following" : L"Follow", {}, false,
+        state.artistFollowAvailable, [&state] { state.requestArtistFollow = true; }});
+    header.actions.push_back({L"Shuffle", "shuffle", false, hasPlayableTopTrack,
+        [&state] { state.requestArtistShuffle = true; }});
+    header.actions.push_back({L"More", "more", false, true, [&page, &state] {
+        auto* button = page.frame().buttons > .5f ? page.compactAction(3) : page.header().actionButton(3);
+        if (!button || !button->window()) return;
+        const Rect r = button->toWindow(button->rect());
+        Menu::open(button->window(), {r.left, r.bottom + 4}, {
+            {L"Queue top tracks", "queue", {}, [&state] { state.requestArtistQueueTopTracks = true; }}
+        });
     }});
     page.setData(std::move(header));
     page.page().body().setGap(20.f);
@@ -301,7 +424,7 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
     }
 
     if (!state.artistTopTracks.empty() || state.artistLoading) {
-        setArtistTrackTable(page, state);
+        page.page().body().add<ArtistOverview>(state);
     } else {
         addMessage(page.page().body(), L"No top tracks are available for this artist.");
     }
@@ -329,8 +452,8 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
         };
     }
 
-    addReleaseShelf(page, state, state.artistAlbums, L"Albums", false);
-    addReleaseShelf(page, state, state.artistSingles, L"Singles & EPs", true);
+    addSectionTitle(page.page().body(), L"Discography");
+    page.page().body().add<DiscographyTabs>(state);
     addArtistSimilar(page, state);
     if (!state.artistEvents.empty()) {
         addSectionTitle(page.page().body(), L"Upcoming events");
@@ -341,17 +464,69 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
     }
 }
 
+struct AudioFacts {
+    std::wstring bitrate, sampleRate;
+};
+
+AudioFacts readAudioFacts(const std::wstring& path, int64_t durationMs) {
+    AudioFacts facts;
+    if (path.empty()) return facts;
+    std::ifstream input(std::filesystem::path(path), std::ios::binary);
+    std::array<unsigned char, 64> bytes{};
+    if (!input.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) return facts;
+    const auto le32 = [&](int i) -> uint32_t {
+        return uint32_t(bytes[i]) | uint32_t(bytes[i+1])<<8 | uint32_t(bytes[i+2])<<16 | uint32_t(bytes[i+3])<<24;
+    };
+    uint32_t rate = 0, bitrate = 0;
+    if (std::string_view(reinterpret_cast<const char*>(bytes.data()), 4) == "RIFF" &&
+        std::string_view(reinterpret_cast<const char*>(bytes.data()+8), 4) == "WAVE" &&
+        std::string_view(reinterpret_cast<const char*>(bytes.data()+12), 4) == "fmt ") {
+        rate = le32(24); bitrate = le32(28) * 8 / 1000;
+    } else if (std::string_view(reinterpret_cast<const char*>(bytes.data()), 4) == "fLaC") {
+        rate = (uint32_t(bytes[18]) << 12) | (uint32_t(bytes[19]) << 4) | (bytes[20] >> 4);
+    }
+    if (!bitrate && durationMs > 0) {
+        std::error_code error;
+        const auto size = std::filesystem::file_size(path, error);
+        if (!error) bitrate = static_cast<uint32_t>(size * 8 / durationMs);
+    }
+    if (rate) facts.sampleRate = std::to_wstring(rate) + L" Hz";
+    if (bitrate) facts.bitrate = std::to_wstring(bitrate) + L" kbps";
+    return facts;
+}
+
 void populateTrackInfoPage(Column& body, ShellState& state) {
     body.setGap(16.f);
     addBackButton(body, state, state.trackInfoBackRoute);
-    auto* title = body.add<Label>(L"Credits & facts", gfx::type::displayXL.withSize(32));
-    title->setVAlign(gfx::VAlign::Center);
-    auto* metadata = body.add<Label>(
-        state.trackInfoTitle + (state.trackInfoArtist.empty() ? L"" : L"  •  " + state.trackInfoArtist) +
-            (state.trackInfoAlbum.empty() ? L"" : L"  •  " + state.trackInfoAlbum),
-        gfx::type::secondary, Tone::Secondary);
-    metadata->setWrap(true, 2);
-
+    auto* header = body.add<DetailHeader>();
+    DetailHeaderData data;
+    data.standalone = true;
+    data.stacked = state.windowWidth < 600;
+    data.label = L"TRACK INFO";
+    data.title = state.trackInfoTitle.empty() ? L"Track info" : state.trackInfoTitle;
+    data.description = state.trackInfoArtist;
+    data.cover = state.trackInfoCover;
+    data.metadata = state.trackInfoAlbum;
+    header->setData(std::move(data));
+    addSectionTitle(body, L"Audio details");
+    auto* specs = body.add<Grid>(190.f, 12.f, [](float) { return 76.f; });
+    const auto spec = [&](std::wstring label, std::wstring value) {
+        auto* card = specs->add<Column>(6.f);
+        card->add<Label>(std::move(label), gfx::type::monoLabel, Tone::Tertiary);
+        auto* text = card->add<Label>(value.empty() ? L"Unavailable" : std::move(value), gfx::type::body);
+        text->setWrap(true, 2);
+    };
+    spec(L"CODEC", state.trackInfoPath.empty() ? L"" : std::filesystem::path(state.trackInfoPath).extension().wstring());
+    const auto facts = readAudioFacts(state.trackInfoPath, state.trackInfoDurationMs);
+    spec(L"BITRATE", facts.bitrate);
+    spec(L"SAMPLE RATE", facts.sampleRate);
+    spec(L"DURATION", state.trackInfoDurationMs > 0 ? formatDuration(state.trackInfoDurationMs) : L"");
+    spec(L"BPM / AUTOMIX", state.trackInfoBpm > 0 ? std::to_wstring(static_cast<int>(state.trackInfoBpm + .5)) : L"");
+    auto* pathLabel = body.add<Label>(L"FILE PATH", gfx::type::monoLabel, Tone::Tertiary);
+    auto* path = body.add<Label>(state.trackInfoPath.empty() ? L"Unavailable" : state.trackInfoPath,
+                                 gfx::type::secondary, Tone::Secondary);
+    path->setWrap(true, 3);
+    (void)pathLabel;
     if (state.trackInfoLoading) {
         auto* status = body.add<Label>(L"Looking up credits and Genius facts…", gfx::type::secondary, Tone::Secondary);
         status->setWrap(true, 2);
@@ -364,6 +539,7 @@ void populateTrackInfoPage(Column& body, ShellState& state) {
         status->setWrap(true, 3);
         auto* retry = addFlowButton(body, ButtonKind::Secondary, L"Retry");
         retry->onClick = [&state] {
+            state.trackInfoSelected = true;
             state.requestOpenTrackInfo = true;
             state.trackInfoLoading = true;
             state.trackInfoStatus.clear();

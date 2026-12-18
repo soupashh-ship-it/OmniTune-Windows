@@ -1034,6 +1034,9 @@ uint64_t computeTopologySignature(const ShellState& s) {
         h = hashMix(h, std::hash<std::wstring>{}(s.artistBio));
         h = hashMix(h, std::hash<std::wstring>{}(s.artistCountry));
         h = hashMix(h, std::hash<std::wstring>{}(s.artistImage));
+        h = hashMix(h, std::hash<std::wstring>{}(s.artistBanner));
+        h = hashMix(h, s.artistFollowAvailable ? 1ULL : 0ULL);
+        h = hashMix(h, s.artistFollowed ? 1ULL : 0ULL);
         h = hashMix(h, std::hash<std::wstring>{}(s.artistStatus));
         h = hashMix(h, static_cast<uint64_t>(s.artistMonthlyListeners));
         h = hashMix(h, std::hash<std::string>{}(s.currentTrackId));
@@ -1055,6 +1058,11 @@ uint64_t computeTopologySignature(const ShellState& s) {
             h = hashMix(h, std::hash<std::string>{}(release.id));
             h = hashMix(h, std::hash<std::wstring>{}(release.title));
             h = hashMix(h, std::hash<std::wstring>{}(release.year));
+            h = hashMix(h, std::hash<std::wstring>{}(release.cover));
+        }
+        for (const auto& release : s.artistCompilations) {
+            h = hashMix(h, std::hash<std::string>{}(release.id));
+            h = hashMix(h, std::hash<std::wstring>{}(release.title));
             h = hashMix(h, std::hash<std::wstring>{}(release.cover));
         }
         for (const auto& name : s.artistSimilar) h = hashMix(h, std::hash<std::wstring>{}(name));
@@ -1107,6 +1115,7 @@ uint64_t computeTopologySignature(const ShellState& s) {
         hashStatsRows(stats.topTracks);
         hashStatsRows(stats.topArtists);
         hashStatsRows(stats.topAlbums);
+        hashStatsRows(stats.topGenres);
         h = hashMix(h, s.collectionDataRevision);
     }
     if (s.route == Route::NewReleases) {

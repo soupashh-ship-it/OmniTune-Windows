@@ -52,6 +52,8 @@ public:
     std::function<bool(int)> onEdge;
     std::function<void(std::vector<size_t>, size_t)> onReorder;
 
+    void enableContextMenu(bool queue, bool artist, bool remove = false);
+    std::function<void(const TrackTableRow&)> onTrackInfo;
     void paintHeader(Canvas& c, const Rect& bounds);
     bool headerPress(Point windowPos, bool right);
     void paint(Canvas& c) override;

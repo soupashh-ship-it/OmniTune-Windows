@@ -1,4 +1,5 @@
 #include "ui/TrackTable.h"
+#include "ui/Popups.h"
 
 #include "ui/Controls.h"
 #include "ui/Layout.h"
@@ -280,7 +281,13 @@ void TrackTable::paintRow(Canvas& c, size_t i, Rect r, const app::trackcols::Lay
         if (row.cover.empty() || !c.renderer().drawCachedCover(row.cover, art, alpha, 2)) c.fillRounded(art, 2, ink.bgRaised);
         x += m.art + m.artGap;
     }
-    const float width = (std::max)(0.f, col.title + col.titleW - x);
+    float width = (std::max)(0.f, col.title + col.titleW - x);
+    if (row.explicitContent && width > 36) {
+        const Rect badge = box(x + width - 18, r.cy() - 8, 16, 16);
+        c.strokeRounded(badge, 3, ink.hairDefault);
+        c.text(L"E", gfx::type::monoLabel, badge, ink.fgSecondary, gfx::VAlign::Center, gfx::TextAlign::Center);
+        width -= 24;
+    }
     const bool alone = row.artist.empty();
     c.text(t.title, box(x, alone ? r.top : r.top + m.titleY, width, alone ? r.height() : m.titleH),
            (isCurrent(row) ? accent().base : ink.fgPrimary).mulAlpha(alpha), alone ? gfx::VAlign::Center : gfx::VAlign::Top);
@@ -351,6 +358,28 @@ void TrackTable::action(TrackAction kind, size_t index, bool selection) {
         std::erase_if(rows, [](const auto& r) { return r.recommended; });
     const auto fn = onAction;
     if (!rows.empty()) fn(kind, rows);
+}
+
+void TrackTable::enableContextMenu(bool queue, bool artist, bool remove) {
+    onTrackMenu = [this, queue, artist, remove](Point pos, const std::vector<TrackTableRow>& rows) {
+        if (!window() || !onAction || rows.empty()) return;
+        const auto dispatch = onAction;
+        std::vector<MenuItem> items;
+        const auto add = [&](const wchar_t* label, const char* icon, TrackAction action, bool destructive = false) {
+            MenuItem item{label, icon, {}, [dispatch, rows, action] { dispatch(action, rows); }};
+            item.destructive = destructive;
+            items.push_back(std::move(item));
+        };
+        if (rows.front().playable) add(L"Play", "play", TrackAction::Play);
+        if (queue && rows.front().playable) add(L"Add to queue", "queue", TrackAction::Queue);
+        if (artist && !rows.front().artist.empty()) add(L"Go to artist", "artist", TrackAction::Artist);
+        if (onTrackInfo) {
+            const auto info = onTrackInfo;
+            items.push_back({L"Track info", "info", {}, [info, row = rows.front()] { info(row); }});
+        }
+        if (remove) { items.push_back(MenuItem::sep()); add(L"Remove from playlist", "trash", TrackAction::Remove, true); }
+        if (!items.empty()) Menu::open(window(), pos, std::move(items));
+    };
 }
 
 void TrackTable::trackMenu(size_t index, Point pos) {
@@ -448,7 +477,7 @@ void TrackTable::onMouseUp(const MouseEvent& e) {
         return;
     }
     if (rowAt(e.pos.y) != i || hitAt(i, e.pos) != hit) return;
-    if (e.button == MouseButton::Right) { if (options_.showMenu) trackMenu(i, e.windowPos); return; }
+    if (e.button == MouseButton::Right) { if (options_.showMenu || onTrackMenu) trackMenu(i, e.windowPos); return; }
     switch (hit) {
     case Hit::Number:
         if (model_.selectionCount() > 1 && model_.selected(i)) {
@@ -516,7 +545,7 @@ bool TrackTable::onKeyDown(const KeyEvent& e) {
         if (model_.row(next)->playable) action(TrackAction::Play, next, false);
         return true;
     case VK_APPS: case VK_F10: {
-        if (!options_.showMenu || (e.vk == VK_F10 && !e.shift)) return false;
+        if ((!options_.showMenu && !onTrackMenu) || (e.vk == VK_F10 && !e.shift)) return false;
         next = (std::max)(0, cur);
         if (!model_.selected(next)) model_.select(next);
         const Rect r = toWindow(rowRect(next));

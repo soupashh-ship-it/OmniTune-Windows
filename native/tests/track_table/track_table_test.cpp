@@ -200,6 +200,7 @@ void states() {
     window.setClientRect({0, 0, 900, 400});
     TrackTable::Options options;
     options.recommendations = true;
+    options.showMenu = false; // Detail tables hide the inline menu icon.
     auto root = std::make_unique<TrackTable>(options);
     auto* table = root.get();
     auto rows = makeRows(4);
