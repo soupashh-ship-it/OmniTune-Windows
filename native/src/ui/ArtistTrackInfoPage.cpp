@@ -331,7 +331,8 @@ void addArtistSimilar(CollapsingHeader& page, ShellState& state) {
 }
 
 void addBackButton(Column& body, ShellState& state, Route backRoute) {
-    auto* back = addFlowButton(body, ButtonKind::Ghost, L"\u2190  Back");
+    auto* back = addFlowButton(body, ButtonKind::Ghost, L"Back");
+    back->setIcon("arrow-back");
     back->onClick = [&state, backRoute] {
         state.routeTransitionDirection = -1;
         state.routeTransitionDirectionExplicit = true;

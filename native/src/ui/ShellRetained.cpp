@@ -1879,7 +1879,8 @@ private:
         if (state_->route == Route::Artist) {
             const float backTop = host.top + 4.0f;
             auto* back = routeContainer_->add<Button>(ButtonKind::Ghost, L"Back");
-            back->setRect({host.left + margins.x, backTop, host.left + margins.x + 84.0f, backTop + 36.0f});
+            back->setIcon("arrow-back");
+            back->setRect({host.left + margins.x, backTop, host.left + margins.x + 96.0f, backTop + 36.0f});
             back->onClick = [this] {
                 if (!state_) return;
                 state_->routeTransitionDirection = -1;

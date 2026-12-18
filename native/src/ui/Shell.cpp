@@ -3838,8 +3838,8 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
         for (const auto& [rect, label] : std::array<std::pair<Rect, const wchar_t*>, 3>{{
                  {queueDrawerRowUpRect(row), L"\u2191"}, {queueDrawerRowDownRect(row), L"\u2193"},
                  {queueDrawerRowRemoveRect(row), L"\u00D7"}}}) {
-            r.fillRect(rect, s.theme.bgElevated, 5);
-            r.drawText(label, rect, 11, s.theme.fgSecondary, TextAlign::Center, true);
+            r.fillRect(rect, s.theme.bgOverlay.withAlpha(0.55f), 5);
+            r.drawText(label, rect, 11, s.theme.fgTertiary, TextAlign::Center, false);
         }
     }
     if (s.queueDragging && layout.viewport.height() > 2) {

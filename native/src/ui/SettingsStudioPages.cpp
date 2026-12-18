@@ -223,9 +223,9 @@ public:
     void paint(Canvas& c) override {
         const Rect r = rect();
         if (hovered() || pressed()) c.fillRounded(r, 8, colors().overlayHover);
-        c.text(L"SETTINGS", gfx::type::monoLabel, {r.left+14, r.top+4, r.right-42, r.top+20}, colors().fgTertiary);
-        c.text(title_, gfx::type::body, {r.left+14, r.top+21, r.right-42, r.bottom-2}, colors().fgPrimary);
-        c.text(open_ ? L"⌄" : L"›", gfx::type::body, {r.right-38, r.top, r.right-10, r.bottom},
+        c.text(title_, gfx::type::body, {r.left+16, r.top, r.right-44, r.bottom},
+               colors().fgPrimary, gfx::VAlign::Center);
+        c.text(open_ ? L"\u2304" : L"\u203A", gfx::type::body, {r.right-38, r.top, r.right-10, r.bottom},
                open_ ? accent().base : colors().fgSecondary, gfx::VAlign::Center, gfx::TextAlign::Center);
     }
 private:

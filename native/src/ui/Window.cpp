@@ -621,12 +621,27 @@ std::optional<FocusRingCommand> Window::focusRingCommand() const {
     return command;
 }
 
+namespace {
+// Suppress dotted internal selector IDs (used by tests/automation) from user-facing hover tooltips.
+bool isInternalTooltipId(std::wstring_view text) {
+    if (text.empty()) return false;
+    bool hasDot = false;
+    for (wchar_t ch : text) {
+        if (ch == L'.') { hasDot = true; continue; }
+        if ((ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'_') continue;
+        return false;
+    }
+    return hasDot;
+}
+} // namespace
+
 void Window::paintTooltip(Canvas& c) {
     const double now = frame::realNow();
     std::wstring text;
     float in = 1;
     if (_tipWidget && !_capture && now - _tipHoverStart >= kTooltipDelay) {
-        text = _tipWidget->tooltip();
+        const std::wstring& raw = _tipWidget->tooltip();
+        if (!isInternalTooltipId(raw)) text = raw;
         const double d = overlay::duration(kTooltipIn);
         in = d > 0 ? std::min(1.f, static_cast<float>((now - _tipHoverStart - kTooltipDelay) / d)) : 1.f;
     }

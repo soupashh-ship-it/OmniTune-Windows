@@ -172,28 +172,31 @@ public:
     bool coversWindow() const override { return true; }
     void layout() override {
         const auto r = rect();
-        const float w = (std::min)(960.f, (std::max)(1.f, r.width()-32));
-        const float h = (std::min)(570.f, (std::max)(1.f, r.height()-32));
+        const float w = (std::min)(1060.f, (std::max)(1.f, r.width()-32));
+        const float h = (std::min)(580.f, (std::max)(1.f, r.height()-32));
         panel_ = {(r.width()-w)/2, (r.height()-h)/2, (r.width()+w)/2, (r.height()+h)/2};
-        close_->place({panel_.right-88, panel_.top+12, panel_.right-16, panel_.top+44});
+        close_->place({panel_.right-96, panel_.top+12, panel_.right-20, panel_.top+42});
     }
 protected:
     void paintPanelContent(ot::gfx::Renderer& r) override {
         using namespace ot::app::shortcuts;
-        r.drawText(L"Keyboard shortcuts", {panel_.left+20, panel_.top+10, panel_.right-100, panel_.top+42},
+        r.drawText(L"Keyboard shortcuts", {panel_.left+24, panel_.top+11, panel_.right-116, panel_.top+43},
                    21, state_.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(L"Close", {panel_.right-88, panel_.top+12, panel_.right-16, panel_.top+44},
-                   12, state_.theme.accent, TextAlign::Center, true);
-        r.fillRect({panel_.left+20, panel_.top+49, panel_.right-20, panel_.top+50}, state_.theme.hairlineStrong);
+        const Rect cb{panel_.right-96, panel_.top+12, panel_.right-20, panel_.top+42};
+        r.fillRect(cb, state_.theme.bgRaised, 15.f);
+        r.strokeRect(cb, state_.theme.hairlineStrong, 1.f, 15.f);
+        r.drawText(L"Close", {cb.left, cb.top + 7.5f, cb.right, cb.bottom}, 11.5f, state_.theme.fgPrimary, TextAlign::Center, true);
+        r.fillRect({panel_.left+24, panel_.top+51, panel_.right-24, panel_.top+52}, state_.theme.hairlineStrong);
         std::vector<const Action*> list;
         for (auto cat : {Category::Playback, Category::Navigation, Category::View})
             for (const auto& a : actions()) if (a.category == cat) list.push_back(&a);
         const size_t perCol = (list.size()+2)/3;
-        const float cw = (panel_.width()-48)/3;
-        const float rowH = (std::min)(23.f, (panel_.height()-76)/(float)(perCol+2));
+        constexpr float kColGap = 28.f;
+        const float cw = (panel_.width()-48.f-kColGap*2.f)/3.f;
+        const float rowH = (std::min)(23.f, (panel_.height()-78.f)/(float)(perCol+2));
         for (size_t col=0; col<3; ++col) {
-            float y=panel_.top+60;
-            const float x=panel_.left+16+col*(cw+8);
+            float y=panel_.top+62.f;
+            const float x=panel_.left+24.f+col*(cw+kColGap);
             const size_t end=(std::min)(list.size(), (col+1)*perCol);
             for (size_t i=col*perCol; i<end; ++i) {
                 if (i==col*perCol || list[i]->category != list[i-1]->category) {
@@ -202,13 +205,13 @@ protected:
                     y+=rowH;
                 }
                 auto key=display(binding(state_.shortcutOverrides, list[i]->id, false));
-                if (key.empty()) key=L"—";
-                const float kw=(std::min)(cw*0.46f, (std::max)(27.f, 12.f+key.size()*6.f));
+                if (key.empty()) key=L"\u2014";
+                const float kw=(std::min)(cw*0.44f, (std::max)(28.f, 12.f+key.size()*6.f));
                 const Rect badge{x+cw-kw,y+2,x+cw,y+rowH-2};
                 r.fillRect(badge,state_.theme.bgElevated,4);
                 r.strokeRect(badge,state_.theme.hairlineStrong,1,4);
-                r.drawText(key,badge,10,state_.theme.fgSecondary,TextAlign::Center,false,false,TextFont::Monospace);
-                r.drawText(list[i]->name(),{x,y,x+cw-kw-5,y+rowH},11,state_.theme.fgPrimary);
+                r.drawText(key,badge,9.5f,state_.theme.fgSecondary,TextAlign::Center,false,false,TextFont::Monospace);
+                r.drawText(list[i]->name(),{x,y,x+cw-kw-8.f,y+rowH},11,state_.theme.fgPrimary);
                 y+=rowH;
             }
         }
@@ -300,8 +303,17 @@ protected:
                        TextFont::Monospace);
         }
         if (state_.castDevices.empty() && !state_.castDiscovering) {
-            r.drawText(L"No cast speakers discovered on local adapters yet.",
-                       {panel_.left + 20.0f, panel_.top + 170.0f, panel_.right - 20.0f, panel_.top + 204.0f}, 12.5f,
+            const Rect localRow{panel_.left + 20.0f, panel_.top + 96.0f, panel_.right - 20.0f, panel_.top + 150.0f};
+            r.fillRect(localRow, state_.theme.accent.withAlpha(0.14f), 9.0f);
+            r.strokeRect(localRow, state_.theme.accent.withAlpha(0.65f), 1.0f, 9.0f);
+            r.drawText(L"This computer", {localRow.left + 14.0f, localRow.top + 8.0f, localRow.right - 108.0f, localRow.top + 28.0f},
+                       13.0f, state_.theme.fgPrimary, TextAlign::Left, true);
+            r.drawText(L"System default audio output", {localRow.left + 14.0f, localRow.top + 28.0f, localRow.right - 108.0f, localRow.bottom - 6.0f},
+                       11.0f, state_.theme.fgSecondary);
+            r.drawText(L"ACTIVE", {localRow.right - 96.0f, localRow.top + 18.0f, localRow.right - 14.0f, localRow.bottom - 10.0f},
+                       10.0f, state_.theme.accent, TextAlign::Right, true, false, TextFont::Monospace);
+            r.drawText(L"No Chromecast, Sonos, or DLNA speakers discovered on local adapters yet.",
+                       {panel_.left + 20.0f, panel_.top + 178.0f, panel_.right - 20.0f, panel_.top + 214.0f}, 12.0f,
                        state_.theme.fgTertiary, TextAlign::Center);
         }
 
@@ -873,12 +885,9 @@ public:
         const int ih = static_cast<int>(h);
 
         r.fillRect({0.0f, 0.0f, w, h}, state_.theme.bgBase);
-        const float phase = state_.reduceMotion ? 0.0f : static_cast<float>(state_.animationTimeMs) * 0.00025f;
         const Color halo = state_.coverAccentAvailable ? state_.coverAccent : state_.theme.accent;
-        r.fillCircle(w * (0.28f + 0.07f * std::sin(phase)), h * (0.34f + 0.05f * std::cos(phase * 0.8f)),
-                     (std::max)(w, h) * 0.42f, halo.withAlpha(state_.theme.light ? 0.10f : 0.08f));
-        r.fillCircle(w * (0.72f + 0.06f * std::cos(phase * 1.1f)), h * (0.64f + 0.06f * std::sin(phase * 0.7f)),
-                     (std::max)(w, h) * 0.36f, state_.theme.accent.withAlpha(state_.theme.light ? 0.08f : 0.06f));
+        const Color topTint = gfx::Color::lerp(state_.theme.bgBase, halo, state_.theme.light ? 0.14f : 0.12f);
+        r.fillVerticalGradient({0.0f, 0.0f, w, h}, topTint, state_.theme.bgBase, 0.0f);
 
         const Rect coverBox{28.0f, 28.0f, 76.0f, 76.0f};
         if (!state_.nowPlayingCoverSource.empty()) paintCoverArt(r, state_, coverBox, state_.nowPlayingCoverSource, 8.0f);
