@@ -375,6 +375,21 @@ void addGeniusFacts(Column& body, const ShellState& state) {
 
 } // namespace
 
+std::wstring formatCompactListeners(int64_t count) {
+    if (count <= 0) return {};
+    auto formatScaled = [](int64_t value, int64_t unit, const wchar_t* suffix) {
+        const int64_t whole = value / unit;
+        const int64_t tenth = ((value % unit) * 10 + unit / 2) / unit;
+        if (tenth >= 10) return std::to_wstring(whole + 1) + suffix;
+        if (whole >= 100 || tenth == 0) return std::to_wstring(whole) + suffix;
+        return std::to_wstring(whole) + L"." + std::to_wstring(tenth) + suffix;
+    };
+    if (count >= 1'000'000'000) return formatScaled(count, 1'000'000'000, L"B");
+    if (count >= 1'000'000) return formatScaled(count, 1'000'000, L"M");
+    if (count >= 1'000) return formatScaled(count, 1'000, L"K");
+    return std::to_wstring(count);
+}
+
 void populateArtistPage(CollapsingHeader& page, ShellState& state) {
     const bool hasPlayableTopTrack = std::any_of(state.artistTopTracks.begin(), state.artistTopTracks.end(),
         [](const ArtistTrackUiState& track) { return !track.videoId.empty(); });
@@ -386,7 +401,7 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
     header.banner = state.artistBanner;
     header.cinematic = true;
     if (state.artistMonthlyListeners > 0)
-        header.metadata = std::to_wstring(state.artistMonthlyListeners) + L" monthly listeners";
+        header.metadata = formatCompactListeners(state.artistMonthlyListeners) + L" monthly listeners";
     else if (!state.artistId.empty())
         header.metadata = std::to_wstring(state.artistTopTracks.size()) + L" top tracks";
     header.stacked = state.windowWidth < 600;

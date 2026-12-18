@@ -986,6 +986,8 @@ uint64_t computeTopologySignature(const ShellState& s) {
         h = hashMix(h, s.homeShelvesLoading ? 1ULL : 0ULL);
         h = hashMix(h, s.collectionDataRevision);
         h = hashMix(h, s.homeShelvesRevision);
+        h = hashMix(h, s.homeUpcomingRevision);
+        h = hashMix(h, std::hash<std::string>{}(s.openCatalog));
         h = hashMix(h, std::hash<std::wstring>{}(s.nowPlayingTitle));
         h = hashMix(h, std::hash<std::wstring>{}(s.nowPlayingArtist));
         h = hashMix(h, std::hash<std::wstring>{}(s.nowPlayingCoverSource));
@@ -1974,6 +1976,7 @@ private:
             qInfo = scrollLayoutInfo(*state_, ScrollSurface::Queue);
             queueScroll_->gutterRightPad = 0.0f;
             queueScroll_->notchDip = qInfo.wheelStep;
+            queueScroll_->wheelSpeedMultiplier = 1.0f;
             queueScroll_->contentBox()->preferredH = qInfo.contentHeight;
             queueScroll_->contentChanged();
             queueScroll_->setRect(qInfo.viewport);

@@ -847,7 +847,9 @@ bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM wparam, L
             state.podcastStatus = p->shows.empty()
                                       ? L"No podcasts found."
                                       : std::to_wstring(p->shows.size()) + L" show(s) found";
-            if (!p->shows.empty()) {
+            if (p->kind == PodcastMsgPayload::Kind::ChartsDone) {
+                state.selectedPodcastFeedUrl.clear();
+            } else if (!p->shows.empty()) {
                 const std::string feed = p->shows.front().feedUrl;
                 state.selectedPodcastFeedUrl = feed;
                 if (!feed.empty()) state.requestPodcastOpenFeedUrl = feed;

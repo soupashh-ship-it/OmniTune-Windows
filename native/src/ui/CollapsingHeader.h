@@ -52,6 +52,7 @@ public:
     void setCompactActions(bool compact);
     void setContentOpacity(float opacity);
     void paintCover(Canvas& c, const Rect& bounds) const;
+    bool cinematic() const { return data_.cinematic && !data_.stacked; }
     const gfx::Text& titleText() const { return titleText_; }
     const gfx::Text& compactTitle() const { return compactTitle_; }
 

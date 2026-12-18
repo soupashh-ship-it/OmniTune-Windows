@@ -212,11 +212,32 @@ private:
     TextBox* field_;
 };
 
+class SettingsSectionHeader final : public Button {
+public:
+    SettingsSectionHeader() : Button(ButtonKind::Ghost) {}
+    void setSection(std::wstring title, bool open) {
+        title_ = std::move(title);
+        open_ = open;
+        invalidate();
+    }
+    void paint(Canvas& c) override {
+        const Rect r = rect();
+        if (hovered() || pressed()) c.fillRounded(r, 8, colors().overlayHover);
+        c.text(L"SETTINGS", gfx::type::monoLabel, {r.left+14, r.top+4, r.right-42, r.top+20}, colors().fgTertiary);
+        c.text(title_, gfx::type::body, {r.left+14, r.top+21, r.right-42, r.bottom-2}, colors().fgPrimary);
+        c.text(open_ ? L"⌄" : L"›", gfx::type::body, {r.right-38, r.top, r.right-10, r.bottom},
+               open_ ? accent().base : colors().fgSecondary, gfx::VAlign::Center, gfx::TextAlign::Center);
+    }
+private:
+    std::wstring title_;
+    bool open_ = false;
+};
+
 class SettingsCard final : public Widget {
 public:
     SettingsCard(ShellState& state, std::size_t index, std::wstring title, std::wstring keywords)
         : state_(&state), index_(index), titleText_(std::move(title)), keywords_(std::move(keywords)),
-          header_(add<Button>(ButtonKind::Ghost)), body_(add<Column>(10.0f)),
+          header_(add<SettingsSectionHeader>()), body_(add<Column>(10.0f)),
           openTarget_((state.settingsExpandedCards & (1u << index)) != 0) {
         focusable = false;
         clipsChildren = true;
@@ -225,7 +246,7 @@ public:
         const bool open = (state_->settingsExpandedCards & (1u << index_)) != 0;
         reveal_.snap(open ? 1.0f : 0.0f);
         body_->setVisible(open);
-        header_->setLabel(titleText_ + (open ? L"    ⌄" : L"    ›"));
+        header_->setSection(titleText_, open);
     }
 
     Column& body() { return *body_; }
@@ -239,7 +260,7 @@ public:
         return haystack.find(needle) != std::wstring::npos;
     }
     void setMatched(bool matched) { setLayoutVisible(matched); }
-    void syncExpansion() {
+    void syncExpansion(bool immediate = false) {
         if (!state_) return;
         const bool open = (state_->settingsExpandedCards & (1u << index_)) != 0;
         if (open == openTarget_) {
@@ -251,14 +272,21 @@ public:
             return;
         }
         openTarget_ = open;
+        if (state_->reduceMotion) reveal_.snap(open ? 1.0f : 0.0f);
         if (open) body_->setVisible(true);
         else {
             if (auto* wnd = window(); wnd && wnd->hasPointerCapture()) wnd->cancelPointerCapture();
             restoreFocusToHeader();
         }
         setBodyInteractionBlocked(true);
-        reveal_.to(open ? 1.0f : 0.0f, motion::normal);
-        header_->setLabel(titleText_ + (open ? L"    ⌄" : L"    ›"));
+        if (state_->reduceMotion || immediate) {
+            reveal_.snap(open ? 1.0f : 0.0f);
+            setBodyInteractionBlocked(false);
+            if (!open) body_->setVisible(false);
+        } else {
+            reveal_.to(open ? 1.0f : 0.0f, motion::normal);
+        }
+        header_->setSection(titleText_, open);
         requestLayout();
         invalidate();
     }
@@ -266,13 +294,13 @@ public:
         if (!visible()) return 0.0f;
         const float bodyHeight = body_->preferredHeight(width);
         const float openAmount = std::clamp(reveal_.value(), 0.0f, 1.0f);
-        return 64.0f + (bodyHeight > 0.0f && openAmount > 0.001f ? 8.0f + bodyHeight * openAmount : 0.0f);
+        return 48.0f + (bodyHeight > 0.0f && openAmount > 0.001f ? 8.0f + bodyHeight * openAmount : 0.0f);
     }
     void layout() override {
         const Rect r = rect();
-        header_->setRect({0.0f, 0.0f, r.width(), 64.0f});
+        header_->setRect({0.0f, 0.0f, r.width(), 48.0f});
         const float bodyHeight = body_->preferredHeight(r.width());
-        body_->setRect({0.0f, 72.0f, r.width(), 72.0f + bodyHeight});
+        body_->setRect({0.0f, 56.0f, r.width(), 56.0f + bodyHeight});
         if (!reveal_.running() && reveal_.target() < 0.5f) {
             setBodyInteractionBlocked(false);
             body_->setVisible(false);
@@ -334,7 +362,7 @@ private:
     ShellState* state_;
     std::size_t index_;
     std::wstring titleText_, keywords_;
-    Button* header_;
+    SettingsSectionHeader* header_;
     Column* body_;
     struct InteractionState {
         Widget* widget = nullptr;
@@ -1047,12 +1075,37 @@ struct SettingsStudioPage::Impl {
 
     void buildSettings() {
         settingsHeader = page->body().add<SettingsHeader>(*state, [this] {
-            for (auto* card : cards) card->syncExpansion();
+            for (auto* card : cards) card->syncExpansion(true);
             page->body().requestLayout();
             page->contentChanged();
         });
 
-        auto* account = addCard(0, L"Account and quick access", L"spotify account profile mini player theme equalizer");
+        auto* general = addCard(10, L"General / Startup & Tray", L"startup tray mini player");
+        addToggle(general->body(), L"Start in tray", L"Keep the main window hidden when launching.",
+                  "settings.start-in-tray", [this] { return state->startInTray; }, [this](bool value) {
+            state->startInTray = value; state->requestStartupSettingsChange = true;
+        });
+        addToggle(general->body(), L"Close to tray", L"Keep playback running when the main window closes.",
+                  "settings.close-to-tray", [this] { return state->closeToTray; }, [this](bool value) {
+            state->closeToTray = value; state->requestStartupSettingsChange = true;
+        });
+        addAction(general->body(), L"Mini player", L"Open the separate compact player window.", L"Open mini player",
+                  "settings.mini-player", [this] { state->requestMiniPlayer = true; });
+        auto* appearance = addCard(11, L"Appearance & Motion", L"theme accent animation reduced motion");
+        addToggle(appearance->body(), L"Reduced motion", L"Limit decorative movement and page transitions.",
+                  "settings.reduce-motion", [this] { return state->reduceMotion; }, [this](bool value) {
+            state->reduceMotion = value; state->requestThemeChange = true;
+        });
+        auto* library = addCard(12, L"Library & Local Folders", L"local files music folders scan library");
+        addAction(library->body(), L"Music folders", L"Add a folder to the local music library.", L"Add folder",
+                  "settings.local-folder", [this] { state->requestChooseLocalFilesFolder = true; });
+        addAction(library->body(), L"Local files", L"Browse indexed songs and manage folders.", L"Open local files",
+                  "settings.local-files", [this] { state->route = Route::LocalFiles; });
+        auto* shortcuts = addCard(13, L"Keyboard Shortcuts / Keybindings", L"keyboard keys shortcuts cheat sheet bindings");
+        addAction(shortcuts->body(), L"Shortcut reference", L"View the current keyboard bindings by category.", L"View shortcuts",
+                  "settings.shortcuts", [this] { openShellOverlay(*state, ShellOverlayId::ShortcutSheet); });
+
+        auto* account = addCard(0, L"Account & Integrations", L"spotify account profile");
         addAction(account->body(), L"Spotify profile", L"View your connected account and public playlists.", L"My Profile",
                   "settings.profile", [this] {
             state->route = Route::Profile;
@@ -1060,8 +1113,6 @@ struct SettingsStudioPage::Impl {
             state->profileImage.clear(); state->profilePlaylists.clear(); state->profileLoading = true;
             state->profileStatus = L"Loading Spotify profile…"; state->requestLoadProfile = true;
         });
-        addAction(account->body(), L"Mini player", L"Open the separate compact player window.", L"Open mini player",
-                  "settings.mini-player", [this] { state->requestMiniPlayer = true; });
         addAction(account->body(), L"Spotify", L"Connect another account or finish sign-in in the browser.", L"Connect Spotify",
                   "settings.spotify-login", [this] {
             if (!state->spotifyLoginBusy && !state->spotifySwitchBusy) state->requestSpotifyLogin = true;
@@ -1078,20 +1129,23 @@ struct SettingsStudioPage::Impl {
             state->requestSpotifySwitchAccountId = state->spotifyAccounts[(current + 1) % state->spotifyAccounts.size()].id;
         }, [this] { return state->spotifySwitchBusy ? L"Verifying…" : L"Switch account"; },
              [this] { return state->spotifyAccounts.size() > 1 && !state->spotifyLoginBusy && !state->spotifySwitchBusy; });
-        addAction(account->body(), L"Theme", L"Choose a theme mode and adjust its palette.", L"Theme mode",
+        addAction(appearance->body(), L"Theme", L"Choose a theme mode and adjust its palette.", L"Theme mode",
                   "settings.theme-mode", [this] {
             state->themeMode = (std::clamp(state->themeMode, 0, 2) + 1) % 3;
             state->requestThemeChange = true;
         }, [this] {
             return state->themeMode == 1 ? L"Light" : state->themeMode == 2 ? L"System" : L"Dark";
         });
-        addAction(account->body(), L"Theme Studio", L"Presets, custom accent, font and motion settings.", L"Open Theme Studio",
+        addAction(appearance->body(), L"Theme Studio", L"Presets, custom accent, font and motion settings.", L"Open Theme Studio",
                   "settings.open-theme-studio", [this] { state->route = Route::ThemeStudio; });
-        addAction(account->body(), L"Equalizer", L"Ten bands, output-specific gains and headphone correction.", L"Open Equalizer",
-                  "settings.open-equalizer", [this] { state->route = Route::Equalizer; });
+        addAction(account->body(), L"Catalog without Spotify",
+                  L"Choose where Home, Search, albums, and artists load when signed out.",
+                  L"YouTube Music", "settings.open-catalog", [this] {
+            state->requestSwitchCatalog = state->openCatalog == "mb" ? "ytm" : "mb";
+        }, [this] { return state->openCatalog == "mb" ? L"MusicBrainz" : L"YouTube Music"; });
         addStatus(account->body(), L"Spotify status will appear here when account activity changes.");
 
-        auto* downloads = addCard(1, L"Downloads", L"mp3 bitrate quality sponsorblock folder transcoding");
+        auto* downloads = addCard(1, L"Downloads & Cache", L"mp3 bitrate quality sponsorblock folder transcoding");
         addAction(downloads->body(), L"MP3 output quality", L"Applies to the next download.", L"320 kbps",
                   "settings.download-quality", [this] {
             auto it = std::find(kBitrates.begin(), kBitrates.end(), state->downloadMp3Kbps);
@@ -1107,7 +1161,9 @@ struct SettingsStudioPage::Impl {
             return state->downloadsDirectory.empty() ? L"Choose folder" : state->downloadsDirectory;
         });
 
-        auto* playback = addCard(2, L"Playback and audio output", L"volume output device wasapi exclusive audio format");
+        auto* playback = addCard(2, L"Audio, Playback & Output", L"volume output device wasapi exclusive audio format");
+        addAction(playback->body(), L"Equalizer", L"Ten bands, output-specific gains and headphone correction.", L"Open Equalizer",
+                  "settings.open-equalizer", [this] { state->route = Route::Equalizer; });
         addAction(playback->body(), L"Output device", L"Used the next time playback starts.", L"System default",
                   "settings.output-device", [this] {
             const std::size_t optionCount = state->audioOutputDevices.size() + 1;
@@ -1127,7 +1183,7 @@ struct SettingsStudioPage::Impl {
             state->exclusiveAudio = value; state->requestAudioSettingsChange = true;
         });
 
-        auto* proxy = addCard(3, L"Proxy connection", L"proxy host port credentials password http socks5 system bypass test");
+        auto* proxy = addCard(3, L"Privacy & Diagnostics / Network", L"proxy host port credentials password http socks5 system bypass test");
         addAction(proxy->body(), L"Proxy mode", L"System, off, HTTP or SOCKS5.", L"System",
                   "settings.proxy-mode", [this] {
             const auto current = std::find(kProxyModes.begin(), kProxyModes.end(), state->proxyMode);
@@ -1332,7 +1388,7 @@ struct SettingsStudioPage::Impl {
             return state->remoteRunning ? std::wstring(L"Phone remote is running.") : std::wstring(L"Phone remote is stopped.");
         });
 
-        auto* updates = addCard(9, L"Updates", L"application version update check download cancel skip release notes");
+        auto* updates = addCard(9, L"About & Updates", L"application version update check download cancel skip release notes");
         addToggle(updates->body(), L"Check for updates", L"Notify when a newer release is available.",
                   "settings.update-enabled", [this] { return state->updateCheckEnabled; }, [this](bool value) {
             state->updateCheckEnabled = value; state->requestUpdateCheckSettingChange = true;

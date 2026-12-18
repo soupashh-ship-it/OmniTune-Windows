@@ -242,7 +242,7 @@ void Menu::layout() {
             float rowW = kPadX * 2 + t.measure(600).w;
             if (!m.icon.empty() || m.checked) rowW += kIcon + kIconGap;
             if (!m.shortcut.empty()) {
-                gfx::Text s(m.shortcut, gfx::type::caption);
+                gfx::Text s(m.shortcut, gfx::type::monoMeta);
                 rowW += s.measure(200).w + kHintGap;
             }
             if (m.submenu) rowW += kTrail + kTrailGap;
@@ -766,7 +766,7 @@ void Menu::paint(Canvas& c) {
                     c.icon("chevron-right", cr, m.enabled ? col.fgSecondary : col.fgDisabled);
                     rx -= kTrail + kTrailGap;
                 } else if (!m.shortcut.empty()) {
-                    gfx::Text sc(m.shortcut, gfx::type::caption);
+                    gfx::Text sc(m.shortcut, gfx::type::monoMeta);
                     const float sw = std::ceil(sc.measure(200).w);
                     c.text(sc, makeRect(rx - sw, rowY, sw, kItemH), m.enabled ? col.fgTertiary : col.fgDisabled,
                            gfx::VAlign::Center);
@@ -1136,7 +1136,7 @@ void Dialog::paint(Canvas& c) {
     const auto& col = colors();
     const float t = open_.value();
     const float x = closing_ ? exit_.value() : 0.f;
-    const float scrim = (closing_ ? 1.f - x : static_cast<float>(ease(Ease::Decelerate, t))) * 0.55f;
+    const float scrim = (closing_ ? 1.f - x : static_cast<float>(ease(Ease::Decelerate, t)));
     const gfx::Rect all = rect();
     c.fillRect(all, col.scrim.mulAlpha(scrim));
     const float eased = closing_ ? 1.f - static_cast<float>(ease(Ease::Accelerate, x))

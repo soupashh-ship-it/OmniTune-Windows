@@ -97,7 +97,7 @@ public:
         c.text(label_, {r.left + 14.0f, r.top + 12.0f, r.right - 12.0f, r.top + 28.0f},
                colors().fgSecondary, gfx::VAlign::Center);
         c.text(value_, {r.left + 14.0f, r.top + 34.0f, r.right - 12.0f, r.bottom - 8.0f},
-               accent().base, gfx::VAlign::Center);
+               colors().fgPrimary, gfx::VAlign::Center);
     }
 
 private:
@@ -688,8 +688,16 @@ void populateListeningStatsPage(Column& body, ShellState& state) {
         body.add<StatsHeatmap>(state);
         body.add<StatsRankColumns>(state, stats);
     }
-    auto* yearReview = body.add<Button>(ButtonKind::Secondary, L"Open Year Review →");
-    yearReview->onClick = [&state] { state.requestOpenYearReview = true; };
+    {
+        auto* yrRow = body.add<Box>();
+        yrRow->onPreferredHeight = [](float) { return 40.0f; };
+        auto* yearReview = yrRow->add<Button>(ButtonKind::Secondary, L"Open Year Review \u2192");
+        yearReview->onClick = [&state] { state.requestOpenYearReview = true; };
+        yrRow->onLayout = [yearReview](Box& b) {
+            const float bw = (std::min)(b.rect().width(), (std::max)(180.0f, yearReview->naturalWidth() + 24.0f));
+            yearReview->setRect({0.0f, 0.0f, bw, 38.0f});
+        };
+    }
     body.add<Label>(L"History sources", gfx::type::sectionTitle);
     body.add<ImportButtons>(state);
 

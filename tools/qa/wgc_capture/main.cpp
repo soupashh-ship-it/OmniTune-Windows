@@ -40,13 +40,18 @@ void fail(const wchar_t* message, HRESULT hr = E_FAIL) {
     ExitProcess(2);
 }
 
-HWND windowForProcess(DWORD processId) {
-    struct Search { DWORD processId; HWND result; } search{processId, nullptr};
+HWND windowForProcess(DWORD processId, const wchar_t* title) {
+    struct Search { DWORD processId; const wchar_t* title; HWND result; } search{processId, title, nullptr};
     EnumWindows([](HWND hwnd, LPARAM value) -> BOOL {
         auto& search = *reinterpret_cast<Search*>(value);
         DWORD owner = 0;
         GetWindowThreadProcessId(hwnd, &owner);
         if (owner == search.processId && IsWindowVisible(hwnd) && GetWindow(hwnd, GW_OWNER) == nullptr) {
+            if (search.title) {
+                wchar_t text[256]{};
+                GetWindowTextW(hwnd, text, 256);
+                if (wcscmp(text, search.title) != 0) return TRUE;
+            }
             search.result = hwnd;
             return FALSE;
         }
@@ -80,26 +85,35 @@ void savePng(IWICImagingFactory* factory, const std::wstring& path, UINT width, 
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 3) {
-        std::fwprintf(stderr, L"usage: omnitune_wgc_capture <pid> <output.png>\n");
+    if (argc != 3 && argc != 4) {
+        std::fwprintf(stderr, L"usage: omnitune_wgc_capture <pid> <output.png> [window-title]\n");
         return 64;
     }
     const DWORD processId = static_cast<DWORD>(_wtoi(argv[1]));
     if (processId == 0) return 64;
 
     init_apartment(apartment_type::multi_threaded);
-    const HWND hwnd = windowForProcess(processId);
+    const HWND hwnd = windowForProcess(processId, argc == 4 ? argv[3] : nullptr);
     if (!hwnd) fail(L"visible top-level process window not found");
     if (IsIconic(hwnd)) fail(L"target window is minimized");
 
     RECT client{};
     POINT clientOrigin{0, 0};
     RECT window{};
-    if (!GetClientRect(hwnd, &client) || !ClientToScreen(hwnd, &clientOrigin) || !GetWindowRect(hwnd, &window))
+    bool hasClientArea = false;
+    for (int attempt = 0; attempt < 40; ++attempt) {
+        if (GetClientRect(hwnd, &client) && client.right > client.left && client.bottom > client.top) {
+            hasClientArea = true;
+            break;
+        }
+        Sleep(25);
+    }
+    if (!hasClientArea) fail(L"empty client area after waiting for window layout");
+    if (!ClientToScreen(hwnd, &clientOrigin) || !GetWindowRect(hwnd, &window))
         fail(L"could not read target window bounds", HRESULT_FROM_WIN32(GetLastError()));
     const UINT clientWidth = static_cast<UINT>(client.right - client.left);
     const UINT clientHeight = static_cast<UINT>(client.bottom - client.top);
-    if (clientWidth == 0 || clientHeight == 0) fail(L"empty client area");
+    if (clientWidth == 0 || clientHeight == 0) fail(L"empty client area after waiting for window layout");
 
     auto interop = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
     GraphicsCaptureItem item{nullptr};
@@ -187,6 +201,6 @@ int wmain(int argc, wchar_t** argv) {
     if (FAILED(hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                     IID_PPV_ARGS(&wic)))) fail(L"create WIC factory", hr);
     savePng(wic.Get(), argv[2], clientWidth, clientHeight, stride, pixels);
-    std::wprintf(L"PNG %u x %u, client bounds, cursor excluded, WIC lossless encoding\n", clientWidth, clientHeight);
+    std::wprintf(L"PNG %u x %u, DPI %u, client bounds, cursor excluded, WIC lossless encoding\n", clientWidth, clientHeight, GetDpiForWindow(hwnd));
     return 0;
 }

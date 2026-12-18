@@ -31,13 +31,14 @@ void heading(Column& body, std::wstring title, std::wstring sub = {},
     }
     row->onLayout = [label, meta, button](Box& b) {
         const float w = b.rect().width();
-        const float bw = button ? (std::min)(button->naturalWidth(), w * .4f) : 0;
-        const float tw = (std::min)(label->naturalWidth() + 3, (std::max)(0.f, w - bw));
+        const float bw = button ? (std::min)(button->naturalWidth() + 4.f, w * .35f) : 0;
+        const float tw = (std::min)(label->naturalWidth() + 6.f, (std::max)(0.f, w - bw));
         label->setRect(box(0, 0, tw, 36));
         if (meta) {
-            const bool fits = tw + 16 + meta->naturalWidth() + bw < w;
+            const float mw = meta->naturalWidth() + 6.f;
+            const bool fits = tw + 16 + mw + bw < w;
             meta->setLayoutVisible(fits);
-            if (fits) meta->setRect(box(tw + 12, 0, meta->naturalWidth(), 36));
+            if (fits) meta->setRect(box(tw + 12, 5, mw, 30));
         }
         if (button) button->setRect(box(w - bw, 0, bw, 36));
     };
@@ -57,28 +58,71 @@ public:
         if (hovered()) c.fillRounded(r, 9, col.overlayHover);
         if (pressed()) c.fillRounded(r, 9, col.overlayPressed);
         c.strokeRounded(r, 9, col.hairDefault);
-        const float a = (std::min)(40.f, r.height() - 12);
+        const float a = (std::min)(44.f, r.height() - 10);
         const Rect art = box(r.left + 6, r.cy() - a / 2, a, a);
-        if (cell_.cover.empty() || !c.renderer().drawCachedCover(cell_.cover, art, 1, 6)) {
-            c.fillRounded(art, 6, cell_.icon == "heart-filled" ? accent().tint12 : col.bgOverlay);
+        if (cell_.icon == "heart-filled" && cell_.cover.empty()) {
+            c.fillRounded(art, 6, accent().base);
+            c.icon(cell_.icon, box(art.cx() - 10, art.cy() - 10, 20, 20), accent().onAccent);
+        } else if (cell_.cover.empty() || !c.renderer().drawCachedCover(cell_.cover, art, 1, 6)) {
+            c.fillRounded(art, 6, cell_.icon == "heart-filled" ? accent().base : col.bgOverlay);
             c.icon(cell_.icon, box(art.cx() - 10, art.cy() - 10, 20, 20),
-                   cell_.icon == "heart-filled" ? accent().base : col.fgSecondary);
-            c.strokeRounded(art, 6, cell_.icon == "heart-filled" ? accent().base.withAlpha(0.24f) : col.hairSubtle);
+                   cell_.icon == "heart-filled" ? accent().onAccent : col.fgSecondary);
+            if (cell_.icon != "heart-filled") c.strokeRounded(art, 6, col.hairSubtle);
         }
-        c.text(cell_.title, gfx::type::body, box(art.right + 12, r.top, (std::max)(0.f, r.right - art.right - 20), r.height()),
+        const float playReserve = (hovered() && cell_.playable) ? 40.f : 0.f;
+        c.text(cell_.title, gfx::type::body,
+               box(art.right + 12, r.top, (std::max)(0.f, r.right - art.right - 20 - playReserve), r.height()),
                col.fgPrimary, gfx::VAlign::Center);
+        if (hovered() && cell_.playable) {
+            const Rect p = box(r.right - 38, r.cy() - 14, 28, 28);
+            c.fillCircle({p.cx(), p.cy()}, 14, accent().base);
+            c.icon("play", box(p.cx() - 6, p.cy() - 6, 12, 12), accent().onAccent);
+        }
     }
 private:
     LibraryCell cell_;
 };
 
+class MoodCard final : public Button {
+public:
+    MoodCard(const PageAction& action, size_t index)
+        : Button(ButtonKind::Secondary, action.cell.title), action_(action), index_(index) {}
+    void paint(Canvas& c) override {
+        const Rect r = rect();
+        const auto& col = colors();
+        const uint32_t fallbackTints[6] = {0x2E3F42, 0x3D352B, 0x453528, 0x382F3D, 0x293242, 0x3A3229};
+        const uint32_t rgb = action_.tintRgb ? action_.tintRgb : fallbackTints[index_ % 6];
+        const gfx::Color baseTint = gfx::Color::lerp(col.bgRaised, gfx::Color::rgb(rgb), 0.24f);
+        c.fillRounded(r, 10, baseTint);
+        if (hovered()) c.fillRounded(r, 10, col.overlayHover);
+        if (pressed()) c.fillRounded(r, 10, col.overlayPressed);
+        c.strokeRounded(r, 10, hovered() ? col.hairStrong : col.hairDefault);
+        // Subtle ShadeTube-style corner arc geometry (clipped inside card).
+        c.pushClip(r);
+        const float radius = (std::max)(44.f, r.height() * 0.72f);
+        c.strokeCircle({r.right - 8.f, r.bottom + 8.f}, radius, accent().base.withAlpha(hovered() ? 0.34f : 0.20f));
+        c.popClip();
+        wchar_t num[8]{};
+        std::swprintf(num, 8, L"%02zu", index_ + 1);
+        c.text(num, gfx::type::monoLabel, box(r.left + 14, r.top + 12, r.width() - 28, 16), col.fgTertiary);
+        c.text(action_.cell.title, gfx::type::body.withSize(15),
+               box(r.left + 14, r.bottom - 34, r.width() - 28, 22), col.fgPrimary, gfx::VAlign::Center);
+    }
+private:
+    PageAction action_;
+    size_t index_ = 0;
+};
+
 void tiles(Column& body, std::vector<PageAction> items, bool quick) {
     if (items.empty()) return;
     const bool recent = !quick && !items.empty() && static_cast<bool>(items.front().play);
+    const bool moodGrid = !quick && !recent;
     auto* grid = body.add<Box>();
-    for (auto& item : items) {
+    for (size_t i = 0; i < items.size(); ++i) {
+        auto& item = items[i];
         auto* tile = grid->add<Box>();
         Button* open = quick ? static_cast<Button*>(tile->add<QuickTile>(item.cell))
+                             : moodGrid ? static_cast<Button*>(tile->add<MoodCard>(item, i))
                              : tile->add<Button>(ButtonKind::Secondary, item.cell.title, item.cell.icon);
         open->onClick = std::move(item.open);
         Button* remove = nullptr;
@@ -99,7 +143,7 @@ void tiles(Column& body, std::vector<PageAction> items, bool quick) {
         if (recent) return w >= 1080 ? 4 : w >= 720 ? 3 : w >= 420 ? 2 : 1;
         return Grid(180, 12, {}).columnsFor(w);
     };
-    auto height = [quick, recent](float w) { return quick ? (w < 600 ? 48.f : 56.f) : recent ? 64.f : 104.f; };
+    auto height = [quick, recent](float w) { return quick ? (w < 600 ? 48.f : 56.f) : recent ? 44.f : 96.f; };
     grid->onPreferredHeight = [count, columns, height](float w) {
         const int n = columns(w);
         return static_cast<float>((count + n - 1) / n) * height(w) +
@@ -119,23 +163,47 @@ void tiles(Column& body, std::vector<PageAction> items, bool quick) {
 
 void hero(Column& body, const HomeSearchSection& sec, const HomeSearchModel& model) {
     auto* greeting = body.add<Box>();
-    greeting->onPreferredHeight = [](float w) { return w >= 900.f ? 84.f : 72.f; };
     const auto greetingText = model.greeting, promptText = model.prompt, telemetryDate = model.telemetryDate;
     const auto librarySummary = model.librarySummary;
-    greeting->onPaint = [greetingText, promptText, telemetryDate, librarySummary](Box& b, Canvas& c) {
+    auto fitsOneLine = [greetingText, promptText, telemetryDate, librarySummary](float w) {
+        const float fs = w >= 900.f ? 42.f : w >= 640.f ? 32.f : 26.f;
+        gfx::Text g(greetingText, gfx::type::displayM.withSize(fs));
+        gfx::Text p(promptText, gfx::type::displayM.withSize(fs).withWeight(300));
+        gfx::Text d(telemetryDate, gfx::type::monoLabel);
+        gfx::Text s(librarySummary, gfx::type::monoLabel);
+        const float metaW = w >= 900.f ? (std::max)(d.measure().w, s.measure().w) + 32.f : 0.f;
+        return g.measure().w + 8.f + p.measure().w <= w - metaW;
+    };
+    greeting->onPreferredHeight = [fitsOneLine](float w) {
+        const float fs = w >= 900.f ? 42.f : w >= 640.f ? 32.f : 26.f;
+        const bool one = fitsOneLine(w);
+        const float lines = one ? 1.f : 2.f;
+        const float metaBelow = w >= 900.f ? 0.f : 32.f;
+        return std::ceil(lines * fs * 1.1f + 8.f + metaBelow);
+    };
+    greeting->onPaint = [greetingText, promptText, telemetryDate, librarySummary, fitsOneLine](Box& b, Canvas& c) {
         const Rect r = b.rect();
-        const bool telemetry = r.width() >= 900.f;
-        const float textWidth = telemetry ? r.width() - 340.f : r.width();
-        c.text(greetingText, gfx::type::displayS.withSize(34), box(r.left, r.top + 2, textWidth, 39),
-               colors().fgPrimary, gfx::VAlign::Center);
-        c.text(promptText, gfx::type::headline.withSize(23).withItalic(),
-               box(r.left, r.top + 41, textWidth, 32), colors().fgSecondary, gfx::VAlign::Center);
+        const float w = r.width();
+        const float fs = w >= 900.f ? 42.f : w >= 640.f ? 32.f : 26.f;
+        const bool telemetry = w >= 900.f;
+        const bool one = fitsOneLine(w);
+        const float lh = std::ceil(fs * 1.1f);
+        gfx::Text g(greetingText, gfx::type::displayM.withSize(fs));
+        gfx::Text p(promptText, gfx::type::displayM.withSize(fs).withWeight(300));
+        const float w1 = std::ceil(g.measure().w);
+        c.text(g, box(r.left, r.top, w, lh + 6.f), colors().fgPrimary, gfx::VAlign::Center);
+        if (one) {
+            c.text(p, box(r.left + w1 + 10.f, r.top, (std::max)(0.f, w - w1 - 10.f), lh + 6.f),
+                   colors().fgPrimary, gfx::VAlign::Center);
+        } else {
+            c.text(p, box(r.left, r.top + lh, w, lh + 6.f), colors().fgSecondary, gfx::VAlign::Center);
+        }
         if (telemetry) {
-            const float left = r.right - 320.f;
-            c.text(telemetryDate, gfx::type::monoLabel, box(left, r.top + 12, 320, 18),
+            const float bottom = r.top + (one ? lh : 2.f * lh);
+            c.text(telemetryDate, gfx::type::monoLabel, box(r.right - 300.f, bottom - 34.f, 300.f, 16.f),
                    colors().fgTertiary, gfx::VAlign::Center, gfx::TextAlign::Right);
-            c.text(librarySummary, gfx::type::monoLabel, box(left, r.top + 42, 320, 18),
-                   colors().fgSecondary, gfx::VAlign::Center, gfx::TextAlign::Right);
+            c.text(librarySummary, gfx::type::monoLabel, box(r.right - 300.f, bottom - 16.f, 300.f, 16.f),
+                   colors().fgTertiary, gfx::VAlign::Center, gfx::TextAlign::Right);
         }
     };
     auto* card = body.add<Box>();
@@ -149,29 +217,21 @@ void hero(Column& body, const HomeSearchSection& sec, const HomeSearchModel& mod
         const Rect art = box(r.left + pad, r.cy() - artSize / 2, artSize, artSize);
         c.fillRounded(r, 12, colors().bgRaised);
         if (const auto hue = gfx::CoverImageCache::get().accentOf(cover)) {
-            const auto wash = gfx::Color::lerp(colors().bgRaised, *hue, 0.08f);
+            const auto wash = gfx::Color::lerp(colors().bgRaised, *hue, 0.09f);
             c.renderer().fillHorizontalGradient(r, wash, colors().bgRaised, 12);
         }
         c.strokeRounded(r, 12, colors().hairDefault);
         if (cover.empty() || !c.renderer().drawCachedCover(cover, art, 1, 8)) {
             c.fillRounded(art, 8, colors().bgOverlay);
-            c.renderer().fillHorizontalGradient(art, accent().tint12, colors().bgRaised, 8);
-            const Rect inset = art.inset(5);
-            c.strokeRounded(inset, 5, colors().hairStrong);
-            for (float x = inset.left + 12; x < inset.right - 4; x += 12) {
-                c.line({x, inset.top}, {x + 4, inset.top}, accent().base.withAlpha(0.5f));
-                c.line({x, inset.bottom}, {x + 4, inset.bottom}, accent().base.withAlpha(0.5f));
-            }
-            c.line({art.cx(), art.top + 20}, {art.cx(), art.bottom - 20}, colors().hairSubtle);
-            c.text(L"OT", gfx::type::displayS.withSize(42), box(art.left, art.cy() - 25, art.width(), 54),
-                   accent().base, gfx::VAlign::Center, gfx::TextAlign::Center);
-            c.text(L"OMNITUNE", gfx::type::monoBadge, box(art.left, art.bottom - 28, art.width(), 14),
-                   colors().fgTertiary, gfx::VAlign::Center, gfx::TextAlign::Center);
+            c.strokeRounded(art, 8, colors().hairSubtle);
+            const float g = (std::min)(44.f, art.width() * 0.32f);
+            c.icon("music-note", box(art.cx() - g * 0.5f, art.cy() - g * 0.5f, g, g), colors().fgTertiary);
         }
         const float x = art.right + 28, w = (std::max)(0.f, r.right - 108 - x);
-        c.text(eyebrow, gfx::type::monoLabel, box(x, r.top + 47, w, 18), accent().base);
-        c.text(title, gfx::type::title.withSize(24), box(x, r.top + 76, w, 36), colors().fgPrimary);
-        c.text(subtitle, gfx::type::bodyRegular, box(x, r.top + 118, w, 24), colors().fgSecondary);
+        const float textTop = r.cy() - 48.f;
+        c.text(eyebrow, gfx::type::monoLabel, box(x, textTop, w, 18), colors().fgTertiary);
+        c.text(title, gfx::type::displayS.withSize(28), box(x, textTop + 26, w, 40), colors().fgPrimary);
+        c.text(subtitle, gfx::type::bodyRegular, box(x, textTop + 70, w, 24), colors().fgSecondary);
     };
     auto* play = card->add<PlayButton>();
     play->onClick = sec.items.front().open;
@@ -294,14 +354,21 @@ void populateHomeSearchPage(Column& body, HomeSearchModel model, bool home) {
             const auto top = sec.items.front();
             card->onPaint = [top](Box& b, Canvas& c) {
                 const Rect r = b.rect();
-                c.fillRounded(r, 10, colors().bgRaised);
-                const Rect art = box(r.left + 16, r.top + 16, 96, 96);
-                if (top.cell.cover.empty() || !c.renderer().drawCachedCover(top.cell.cover, art, 1, 8)) {
-                    c.fillRounded(art, 8, accent().tint25);
-                    c.icon("album", box(art.cx() - 16, art.cy() - 16, 32, 32), accent().base);
+                c.fillRounded(r, 12, colors().bgRaised);
+                if (const auto hue = gfx::CoverImageCache::get().accentOf(top.cell.cover)) {
+                    const auto wash = gfx::Color::lerp(colors().bgRaised, *hue, 0.14f);
+                    c.renderer().fillHorizontalGradient(r, wash, colors().bgRaised, 12);
                 }
-                c.text(top.cell.title, gfx::type::title, box(r.left + 16, r.top + 126, r.width() - 72, 28), colors().fgPrimary);
-                c.text(top.cell.gridSubtitle, gfx::type::caption, box(r.left + 16, r.top + 158, r.width() - 72, 24), colors().fgSecondary);
+                c.strokeRounded(r, 12, colors().hairDefault);
+                const Rect art = box(r.left + 20, r.top + 20, 100, 100);
+                if (top.cell.cover.empty() || !c.renderer().drawCachedCover(top.cell.cover, art, 1, 8)) {
+                    c.fillRounded(art, 8, colors().bgOverlay);
+                    c.icon("album", box(art.cx() - 16, art.cy() - 16, 32, 32), colors().fgTertiary);
+                }
+                c.text(top.cell.title, gfx::type::displayS.withSize(26),
+                       box(r.left + 20, r.top + 132, r.width() - 80, 34), colors().fgPrimary);
+                c.text(top.cell.gridSubtitle, gfx::type::caption,
+                       box(r.left + 20, r.top + 170, r.width() - 80, 22), colors().fgSecondary);
             };
             auto* open = card->add<PlayButton>();
             open->onClick = [top, card] {

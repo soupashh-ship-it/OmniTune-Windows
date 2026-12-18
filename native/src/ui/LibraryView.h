@@ -16,6 +16,7 @@ struct LibraryCell {
     std::string key; // Stable identity across filtering, sorting and refreshes.
     std::wstring title, gridSubtitle, listSubtitle, meta, cover;
     std::wstring creator;
+    std::wstring badge;
     std::string context, icon = "playlist";
     int64_t recent = 0, added = 0;
     std::string released;

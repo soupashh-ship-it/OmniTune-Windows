@@ -16,6 +16,7 @@ struct PageAction {
     std::wstring artist, album, provider;
     std::vector<std::pair<uint32_t, uint32_t>> highlights;
     int64_t durationMs = 0;
+    uint32_t tintRgb = 0;
 };
 
 struct HomeSearchSection {

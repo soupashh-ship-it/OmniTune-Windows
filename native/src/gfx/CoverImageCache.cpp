@@ -140,8 +140,124 @@ std::vector<uint8_t> extractId3Cover(const std::vector<uint8_t>& fileBytes) {
             }
             pos = bodyStart + frameSize;
         }
+    } else if (verMajor == 2) {
+        while (pos + 6 <= tagEnd) {
+            const uint8_t* fh = fileBytes.data() + pos;
+            if (fh[0] == 0) break;
+            const uint32_t frameSize = (static_cast<uint32_t>(fh[3]) << 16) |
+                                       (static_cast<uint32_t>(fh[4]) << 8) | static_cast<uint32_t>(fh[5]);
+            const size_t bodyStart = pos + 6;
+            if (frameSize == 0 || bodyStart + frameSize > tagEnd) break;
+            if (std::memcmp(fh, "PIC", 3) == 0 && frameSize > 6) {
+                const uint8_t* d = fileBytes.data() + bodyStart;
+                const uint8_t enc = d[0];
+                size_t p = 5; // encoding (1) + image format (3) + picture type (1)
+                if (enc == 1 || enc == 2) {
+                    while (p + 1 < frameSize && (d[p] != 0 || d[p + 1] != 0)) p += 2;
+                    if (p + 1 < frameSize) p += 2;
+                } else {
+                    while (p < frameSize && d[p] != 0) ++p;
+                    if (p < frameSize) ++p;
+                }
+                if (p < frameSize && hasImageSignature(d + p, frameSize - p)) {
+                    return std::vector<uint8_t>(d + p, d + frameSize);
+                }
+            }
+            pos = bodyStart + frameSize;
+        }
     }
     return {};
+}
+
+std::vector<uint8_t> extractFlacCover(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return {};
+    char magic[4]{};
+    if (!in.read(magic, 4) || std::memcmp(magic, "fLaC", 4) != 0) return {};
+    std::vector<uint8_t> best;
+    for (;;) {
+        uint8_t header[4]{};
+        if (!in.read(reinterpret_cast<char*>(header), 4)) break;
+        const bool isLast = (header[0] & 0x80u) != 0;
+        const uint8_t blockType = header[0] & 0x7Fu;
+        const uint32_t blockLen = (static_cast<uint32_t>(header[1]) << 16) |
+                                  (static_cast<uint32_t>(header[2]) << 8) | static_cast<uint32_t>(header[3]);
+        if (blockType == 6 && blockLen >= 32 && blockLen <= kMaxDownloadBytes) {
+            std::vector<uint8_t> body(blockLen);
+            if (!in.read(reinterpret_cast<char*>(body.data()), static_cast<std::streamsize>(blockLen))) break;
+            size_t p = 0;
+            const auto readU32 = [&](uint32_t& out) -> bool {
+                if (p + 4 > body.size()) return false;
+                out = readBe32(body.data() + p);
+                p += 4;
+                return true;
+            };
+            uint32_t picType = 0, mimeLen = 0, descLen = 0, w = 0, h = 0, depth = 0, colors = 0, dataLen = 0;
+            if (readU32(picType) && readU32(mimeLen) && p + mimeLen <= body.size()) {
+                p += mimeLen;
+                if (readU32(descLen) && p + descLen <= body.size()) {
+                    p += descLen;
+                    if (readU32(w) && readU32(h) && readU32(depth) && readU32(colors) && readU32(dataLen) &&
+                        p + dataLen <= body.size() && hasImageSignature(body.data() + p, dataLen)) {
+                        std::vector<uint8_t> img(body.data() + p, body.data() + p + dataLen);
+                        if (picType == 3) return img; // front cover
+                        if (best.empty()) best = std::move(img);
+                    }
+                }
+            }
+        } else {
+            in.seekg(static_cast<std::streamoff>(blockLen), std::ios::cur);
+            if (!in) break;
+        }
+        if (isLast) break;
+    }
+    return best;
+}
+
+bool asciiEqualsInsensitive(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const unsigned char ca = static_cast<unsigned char>(a[i]);
+        const unsigned char cb = static_cast<unsigned char>(b[i]);
+        if (std::tolower(ca) != std::tolower(cb)) return false;
+    }
+    return true;
+}
+
+std::string upgradeThumbUrlImpl(std::string_view url, int targetPx) {
+    if (targetPx <= 128) return std::string(url);
+    std::string_view rest;
+    if (url.starts_with("https://")) rest = url.substr(8);
+    else if (url.starts_with("http://")) rest = url.substr(7);
+    else return std::string(url);
+
+    const size_t authEnd = rest.find_first_of("/?#");
+    if (authEnd == std::string_view::npos) return std::string(url);
+    const std::string_view authority = rest.substr(0, authEnd);
+    const std::string_view pathAndRest = rest.substr(authEnd);
+    // Reject embedded userinfo ("@") and non-path queries/fragments without path boundary.
+    if (authority.find('@') != std::string_view::npos) return std::string(url);
+    const size_t portSep = authority.find(':');
+    const std::string_view host = portSep == std::string_view::npos ? authority : authority.substr(0, portSep);
+    const bool isGoogleThumb = asciiEqualsInsensitive(host, "lh3.googleusercontent.com") ||
+                               asciiEqualsInsensitive(host, "yt3.ggpht.com");
+    if (!isGoogleThumb || !pathAndRest.starts_with("/")) return std::string(url);
+
+    // Strip query/fragment when checking the trailing size modifier on the path segment.
+    const size_t qf = pathAndRest.find_first_of("?#");
+    const std::string_view path = qf == std::string_view::npos ? pathAndRest : pathAndRest.substr(0, qf);
+    const size_t eq = path.rfind('=');
+    if (eq == std::string_view::npos) return std::string(url);
+    const std::string_view spec = path.substr(eq + 1);
+    const int desired = targetPx >= 512 ? 768 : 544;
+    if (spec.starts_with("w60-h60") || spec.starts_with("w120-h120") || spec.starts_with("w180-h180") ||
+        spec.starts_with("w226-h226") || spec.starts_with("s60") || spec.starts_with("s120")) {
+        const size_t schemeAndHostLen = url.size() - rest.size() + authEnd;
+        const std::string_view tail = qf == std::string_view::npos ? std::string_view{} : pathAndRest.substr(qf);
+        return std::string(url.substr(0, schemeAndHostLen + eq + 1)) + "w" + std::to_string(desired) + "-h" +
+               std::to_string(desired) + "-l90-rj" + std::string(tail);
+    }
+    return std::string(url);
 }
 
 std::vector<uint8_t> extractMp4Cover(const std::vector<uint8_t>& bytes) {
@@ -428,6 +544,8 @@ std::vector<uint8_t> readLocalArtworkBytes(const fs::path& file) {
     } else if (ext == L".m4a" || ext == L".mp4") {
         auto bytes = readWholeBounded(file, kMaxLocalFileBytes);
         if (auto art = extractMp4Cover(bytes); !art.empty()) return art;
+    } else if (ext == L".flac") {
+        if (auto art = extractFlacCover(file); !art.empty()) return art;
     }
 
     if (file.has_parent_path()) {
@@ -447,7 +565,8 @@ struct CoverImageCache::Impl {
     mutable std::mutex mutex;
     std::condition_variable cv;
     bool stopping = false;
-    std::thread worker;
+    static constexpr size_t kWorkerCount = 4;
+    std::vector<std::thread> workers;
     std::deque<std::pair<std::wstring, int>> queue;
     std::unordered_set<std::wstring> pendingKeys;
 
@@ -483,7 +602,10 @@ struct CoverImageCache::Impl {
 
     Impl() {
         registerConnectivityHook();
-        worker = std::thread([this] { workerLoop(); });
+        workers.reserve(kWorkerCount);
+        for (size_t i = 0; i < kWorkerCount; ++i) {
+            workers.emplace_back([this] { workerLoop(); });
+        }
     }
 
     ~Impl() {
@@ -504,11 +626,21 @@ struct CoverImageCache::Impl {
     static void __stdcall connectivityChanged(PVOID ctx, NetConnectivityHint hint) {
         if (hint.connectivityLevel == 0) return;
         auto* self = static_cast<Impl*>(ctx);
-        std::lock_guard lock(self->mutex);
-        for (auto it = self->failedMap.begin(); it != self->failedMap.end();) {
-            if (!it->second.permanent) it = self->failedMap.erase(it);
-            else ++it;
+        std::function<void()> cb;
+        {
+            std::lock_guard lock(self->mutex);
+            bool cleared = false;
+            for (auto it = self->failedMap.begin(); it != self->failedMap.end();) {
+                if (!it->second.permanent) {
+                    it = self->failedMap.erase(it);
+                    cleared = true;
+                } else {
+                    ++it;
+                }
+            }
+            if (cleared) cb = self->onLoaded;
         }
+        if (cb) cb();
     }
 
     void registerConnectivityHook() {
@@ -540,7 +672,10 @@ struct CoverImageCache::Impl {
             queue.clear();
         }
         cv.notify_all();
-        if (worker.joinable()) worker.join();
+        for (auto& w : workers) {
+            if (w.joinable()) w.join();
+        }
+        workers.clear();
     }
 
     fs::path resolvedCacheDir() const {
@@ -555,7 +690,7 @@ struct CoverImageCache::Impl {
         bool permanentFailure = false;
     };
 
-    FetchOutcome fetchBytes(std::wstring_view source) {
+    FetchOutcome fetchBytes(std::wstring_view source, int targetPx = 256) {
         if (isHttpUrl(source)) {
             const fs::path cacheDir = resolvedCacheDir();
             const fs::path diskPath = cacheDir / (fnv1aHex(source) + ".img");
@@ -572,9 +707,13 @@ struct CoverImageCache::Impl {
                 std::lock_guard lock(mutex);
                 fetcher = testFetcher;
             }
-            const std::string urlUtf8 = core::toUtf8(source);
-            const core::HttpResponse resp =
+            const std::string rawUrlUtf8 = core::toUtf8(source);
+            const std::string urlUtf8 = fetcher ? rawUrlUtf8 : upgradeThumbUrlImpl(rawUrlUtf8, targetPx);
+            core::HttpResponse resp =
                 fetcher ? fetcher(urlUtf8) : core::HttpClient::get().request("GET", urlUtf8, {}, {});
+            if (!fetcher && urlUtf8 != rawUrlUtf8 && (!resp.ok() || resp.body.empty())) {
+                resp = core::HttpClient::get().request("GET", rawUrlUtf8, {}, {});
+            }
             const bool validSig =
                 !resp.body.empty() &&
                 hasImageSignature(reinterpret_cast<const uint8_t*>(resp.body.data()), resp.body.size());
@@ -588,14 +727,23 @@ struct CoverImageCache::Impl {
             std::error_code ec;
             fs::create_directories(cacheDir, ec);
             const uint64_t seq = tmpSeq.fetch_add(1, std::memory_order_relaxed);
-            const fs::path tmp = diskPath.wstring() + L"." + std::to_wstring(seq) + L".tmp";
+            const fs::path tmp = diskPath.wstring() + L"." + std::to_wstring(::GetCurrentThreadId()) + L"." +
+                                 std::to_wstring(seq) + L".tmp";
+            bool wroteOk = false;
             {
                 std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-                if (out) out.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
+                if (out) {
+                    out.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
+                    out.flush();
+                    wroteOk = out.good();
+                }
             }
-            fs::rename(tmp, diskPath, ec);
-            if (ec) fs::remove(tmp, ec);
-            else pruneDiskCache(cacheDir, kMaxDiskBytes);
+            if (wroteOk && ::MoveFileExW(tmp.c_str(), diskPath.c_str(),
+                                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                pruneDiskCache(cacheDir, kMaxDiskBytes);
+            } else {
+                fs::remove(tmp, ec);
+            }
             return {std::vector<uint8_t>(resp.body.begin(), resp.body.end()), diskPath, false};
         }
         const std::wstring localPath = parseFileUriOrPath(source);
@@ -675,7 +823,7 @@ struct CoverImageCache::Impl {
                 jobEpoch = clearEpoch;
             }
 
-            const FetchOutcome fetched = fetchBytes(job.first);
+            const FetchOutcome fetched = fetchBytes(job.first, job.second);
             auto decoded = decodeWicBytes(fetched.bytes, job.second, key);
             if (!decoded && !fetched.diskCachePath.empty()) {
                 std::error_code ec;
@@ -717,6 +865,10 @@ int CoverImageCache::normalizeBucket(int px) {
         if (px <= b) return b;
     }
     return 1280;
+}
+
+std::string CoverImageCache::upgradeThumbUrlForTarget(std::string_view url, int targetPx) {
+    return upgradeThumbUrlImpl(url, targetPx);
 }
 
 void CoverImageCache::beginFrame() {
@@ -808,7 +960,7 @@ std::shared_ptr<const DecodedCover> CoverImageCache::decodeNow(std::wstring_view
             return it->second->cover;
         }
     }
-    const auto fetched = _impl->fetchBytes(source);
+    const auto fetched = _impl->fetchBytes(source, bucket);
     auto decoded = decodeWicBytes(fetched.bytes, bucket, key);
     if (!decoded && !fetched.diskCachePath.empty()) {
         std::error_code ec;

@@ -361,34 +361,45 @@ void RadioGenreChip::onFocusChanged(bool focused) {
 class RadioStationCard final : public Widget {
 public:
     RadioStationCard(ShellState& state, RadioStationUiState station, int index, bool favorite)
-        : state_(&state), index_(index), cover_(core::toWide(station.favicon)), title_(add<Label>(std::move(station.name), gfx::type::sectionTitle)),
-          details_(add<Label>(std::move(station.country), gfx::type::secondary, Tone::Tertiary)),
-          tags_(add<Label>(std::move(station.tags), gfx::type::caption, Tone::Secondary)),
-          play_(add<Button>(ButtonKind::Primary, L"Play station")), favorite_(add<Button>(ButtonKind::Secondary, L"Favorite")) {
+        : state_(&state), index_(index), cover_(core::toWide(station.favicon)),
+          title_(add<Label>(std::move(station.name), gfx::type::body)),
+          details_(add<Label>(std::move(station.country), gfx::type::caption, Tone::Tertiary)),
+          badge_(station.codec.empty() ? L"" : core::toWide(station.codec) +
+                 (station.bitrate > 0 ? L" \u00B7 " + std::to_wstring(station.bitrate) : L"")),
+          play_(add<Button>(ButtonKind::Icon, L"", active_ ? "pause" : "play")),
+          favorite_(add<Button>(ButtonKind::Icon, L"", favorite ? "heart-filled" : "heart")) {
         active_ = state.playbackIsRadio && state.nowPlayingTitle == title_->text();
-        if (active_) play_->setLabel(L"On air");
+        play_->setTooltip(active_ ? L"On air" : L"Play station");
+        play_->setActive(active_);
         play_->onClick = [this] { state_->requestPlayRadioIndex = index_; };
+        favorite_->setTooltip(favorite ? L"Remove from favorites" : L"Favorite station");
         favorite_->setActive(favorite);
         favorite_->onClick = [this] { state_->requestToggleRadioFavoriteIndex = index_; };
     }
-    float preferredHeight(float) override { return 166.0f; }
+    float preferredHeight(float) override { return 64.0f; }
     void layout() override {
         const float width = rect().width();
-        title_->setRect({52.0f, 12.0f, width - 12.0f, 36.0f});
-        details_->setRect({12.0f, 42.0f, width - 12.0f, 62.0f});
-        tags_->setRect({12.0f, 66.0f, width - 12.0f, 94.0f});
-        play_->setRect({12.0f, 110.0f, width * 0.58f - 4.0f, 150.0f});
-        favorite_->setRect({width * 0.58f + 4.0f, 110.0f, width - 12.0f, 150.0f});
+        const float badgeW = badge_.empty() ? 0.0f : 92.0f;
+        const float rightEdge = width - 84.0f - badgeW;
+        title_->setRect({64.0f, 12.0f, (std::max)(80.0f, rightEdge), 34.0f});
+        details_->setRect({64.0f, 34.0f, (std::max)(80.0f, rightEdge), 54.0f});
+        play_->setRect({width - 72.0f, 16.0f, width - 40.0f, 48.0f});
+        favorite_->setRect({width - 38.0f, 16.0f, width - 6.0f, 48.0f});
     }
     void paint(Canvas& canvas) override {
-        canvas.fillRounded(rect(), 8.0f, colors().bgRaised);
         const Rect r = rect();
-        canvas.fillRounded({r.left+12,r.top+10,r.left+44,r.top+42}, 6, accent().tint12);
-        const Rect art{r.left+12,r.top+10,r.left+44,r.top+42};
+        canvas.fillRounded(r, 8.0f, active_ ? accent().tint06 : colors().bgRaised);
+        const Rect art{r.left + 10.0f, r.cy() - 22.0f, r.left + 54.0f, r.cy() + 22.0f};
+        canvas.fillRounded(art, 6.0f, colors().bgOverlay);
         if (cover_.empty() || !canvas.renderer().drawCachedCover(cover_, art, 1.f, 6.f))
-            canvas.icon("radio", {r.left+19,r.top+17,r.left+37,r.top+35}, accent().base);
-        if (active_) canvas.strokeRounded(r, 8, accent().base);
-        canvas.strokeRounded(rect(), 8.0f, colors().hairDefault);
+            canvas.icon("radio", {art.cx() - 9.0f, art.cy() - 9.0f, art.cx() + 9.0f, art.cy() + 9.0f}, colors().fgSecondary);
+        if (!badge_.empty()) {
+            const Rect pill{r.right - 166.0f, r.cy() - 10.0f, r.right - 82.0f, r.cy() + 10.0f};
+            canvas.fillRounded(pill, 4.0f, colors().bgOverlay);
+            canvas.strokeRounded(pill, 4.0f, colors().hairSubtle);
+            canvas.text(badge_, gfx::type::monoBadge, pill, colors().fgTertiary, gfx::VAlign::Center, gfx::TextAlign::Center);
+        }
+        canvas.strokeRounded(r, 8.0f, active_ ? accent().base : colors().hairSubtle);
         paintChildren(canvas);
     }
 private:
@@ -398,7 +409,7 @@ private:
     std::wstring cover_;
     Label* title_;
     Label* details_;
-    Label* tags_;
+    std::wstring badge_;
     Button* play_;
     Button* favorite_;
 };
@@ -565,10 +576,9 @@ void addSmartListEditor(PaneCard& pane, ShellState& state) {
 } // namespace
 
 void populateRadioPage(Column& body, ShellState& state) {
-    auto* heading = body.add<Label>(L"Radio", gfx::type::displayS.withSize(36));
+    body.add<Label>(L"LIVE RADIO \u00B7 RADIO-BROWSER.INFO", gfx::type::monoLabel, Tone::Tertiary);
+    auto* heading = body.add<Label>(L"Radio", gfx::type::displayM.withSize(40));
     heading->setWrap(false);
-    body.add<Label>(L"Discover live stations, manage favorites, and build ListenBrainz mixes.",
-                    gfx::type::secondary, Tone::Tertiary);
 
     if (state.playbackIsRadio)
         body.add<Label>(L"ON AIR  ·  " + state.nowPlayingTitle, gfx::type::monoLabel, Tone::Accent);
@@ -640,7 +650,7 @@ void populateRadioPage(Column& body, ShellState& state) {
             L"Choose a genre or search for a station to begin browsing.";
         body.add<Label>(empty, gfx::type::secondary, Tone::Tertiary);
     } else {
-        auto* stationGrid = body.add<Grid>(320.0f, 12.0f, [](float) { return 166.0f; });
+        auto* stationGrid = body.add<Grid>(360.0f, 12.0f, [](float) { return 64.0f; });
         for (std::size_t i = 0; i < stations.size(); ++i) {
             const auto& station = stations[i];
             const bool favorite = std::any_of(state.radioFavorites.begin(), state.radioFavorites.end(),

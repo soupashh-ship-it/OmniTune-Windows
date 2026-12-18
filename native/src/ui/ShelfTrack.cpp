@@ -1,6 +1,7 @@
 #include "ui/ShelfTrack.h"
 
 #include "ui/Tokens.h"
+#include "ui/Popups.h"
 #include "ui/Window.h"
 
 #include <algorithm>
@@ -164,7 +165,22 @@ void ShelfTrack::activate(int i, bool play) {
 void ShelfTrack::context(int i, Point p) {
     if (i < 0 || static_cast<size_t>(i) >= cells_.size()) return;
     const auto fn = onContext;
-    if (fn) fn(static_cast<uint32_t>(i), p);
+    const uint32_t index = static_cast<uint32_t>(i);
+    if (fn) {
+        fn(index, p);
+        return;
+    }
+    if (!window()) return;
+    std::vector<MenuItem> items;
+    if (cells_[i].playable && onPlay) {
+        const auto play = onPlay;
+        items.push_back({L"Play", "play", L"", [play, index] { play(index); }});
+    }
+    if (onOpen) {
+        const auto open = onOpen;
+        items.push_back({L"Open", "open", L"", [open, index] { open(index); }});
+    }
+    if (!items.empty()) Menu::open(window(), p, std::move(items));
 }
 bool ShelfTrack::onMouseDown(const MouseEvent& e) {
     if (e.button != MouseButton::Left && e.button != MouseButton::Right) return false;

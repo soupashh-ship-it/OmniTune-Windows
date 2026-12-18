@@ -79,6 +79,7 @@ public:
     void shutdown();
 
     static int normalizeBucket(int px);
+    static std::string upgradeThumbUrlForTarget(std::string_view url, int targetPx);
 
 private:
     CoverImageCache();

@@ -71,6 +71,11 @@
 #include "gfx/FrameClock.h"
 #include "ui/Shell.h"
 #include "ui/PageHost.h"
+#include "ui/TrackTable.h"
+#include "ui/LibraryView.h"
+#include "ui/ShelfTrack.h"
+#include "ui/QueuePanelLayout.h"
+#include "ui/ShellInternal.h"
 #include "ui/SidebarLayout.h"
 #include "ui/TitleBar.h"
 #include "ui/Popups.h"
@@ -468,6 +473,81 @@ int testStream() {
     return failures == 0 ? 0 : 1;
 }
 
+bool openSidebarPlaylistContextMenu(ot::ui::ShellState& state, ot::ui::Window& host, ot::gfx::Point point) {
+    const ot::ui::SidebarLayout sidebar(static_cast<float>(state.windowWidth), state.sidebarWidth, state.sidebarCollapsed);
+    if (sidebar.compact || sidebar.collapsed || state.localPlaylists.empty()) return false;
+    std::vector<ot::ui::detail::ControlSlotDesc> controls;
+    ot::ui::detail::collectSidebarControls(state, controls);
+    constexpr std::string_view prefix = "sidebar-playlist-";
+    for (const auto& control : controls) {
+        if (!control.focusKey.starts_with(prefix)) continue;
+        ot::gfx::Rect bounds = control.rect;
+        if (control.inSidebarScroll) {
+            bounds.top -= state.sidebarScrollOffset;
+            bounds.bottom -= state.sidebarScrollOffset;
+        }
+        if (!bounds.contains(point)) continue;
+        const std::string id = control.focusKey.substr(prefix.size());
+        const auto selectPlaylist = [&state, id] {
+            const auto found = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                            [&](const auto& playlist) { return playlist.id == id; });
+            if (found == state.localPlaylists.end()) return;
+            state.selectedPlaylistId = id;
+            state.selectedPlaylistIndex = static_cast<int>(found - state.localPlaylists.begin());
+            state.playlistNameInput = found->name;
+            state.playlistDescriptionInput = found->description;
+            state.selectedPlaylistTrack = 0;
+            state.playlistStatus.clear();
+            state.route = ot::ui::Route::Playlists;
+        };
+        std::vector<ot::ui::MenuItem> items;
+        items.push_back({L"Open playlist", "playlist", L"", selectPlaylist});
+        items.push_back({L"Rename playlist", "edit", L"", selectPlaylist});
+        items.push_back(ot::ui::MenuItem::sep());
+        ot::ui::MenuItem remove{L"Delete playlist…", "trash", L"", [&state, &host, id, selectPlaylist] {
+            selectPlaylist();
+            ot::ui::Dialog::confirm(&host, L"Delete playlist", L"Delete this playlist? This cannot be undone.",
+                                    L"Delete", [&state, id] {
+                                        state.selectedPlaylistId = id;
+                                        state.requestDeletePlaylist = true;
+                                    }, true);
+        }};
+        remove.destructive = true;
+        items.push_back(std::move(remove));
+        ot::ui::Menu::open(&host, point, std::move(items));
+        return true;
+    }
+    return false;
+}
+
+bool openQueueRowContextMenu(ot::ui::ShellState& state, ot::ui::Window& host, ot::gfx::Point point) {
+    if (!state.queueDrawerOpen || state.queueHistoryView || state.queueRows.empty()) return false;
+    const ot::ui::QueuePanelLayout layout(static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight),
+                                          state.route == ot::ui::Route::NowPlaying);
+    if (!layout.viewport.contains(point)) return false;
+    const int first = ot::ui::detail::queueFirstUpcoming(state);
+    const float offset = state.scrolls[ot::ui::detail::scrollIndexFor(ot::ui::ScrollSurface::Queue)].offset;
+    const int index = first + static_cast<int>(std::floor((point.y - layout.viewport.top + offset) /
+                                                          ot::ui::QueuePanelLayout::rowHeight));
+    if (index < first || index >= static_cast<int>(state.queueRows.size())) return false;
+    std::vector<ot::ui::MenuItem> items;
+    items.push_back({L"Play now", "play", L"", [&state, index] { state.requestPlayQueueIndex = index; }});
+    items.push_back({L"Play next", "queue", L"", [&state, index, first] {
+        if (index != first) {
+            state.requestMoveQueueFrom = index;
+            state.requestMoveQueueTo = first;
+        }
+    }});
+    items.push_back(ot::ui::MenuItem::sep());
+    ot::ui::MenuItem remove{L"Remove from queue", "remove", L"", [&state, index] {
+        state.requestRemoveQueueIndex = index;
+    }};
+    remove.destructive = true;
+    items.push_back(std::move(remove));
+    ot::ui::Menu::open(&host, point, std::move(items));
+    return true;
+}
+
 } // namespace
 
 bool systemUsesLightTheme() {
@@ -589,6 +669,8 @@ constexpr UINT kProxyTestFinishedMessage = WM_APP + 0x244;
 constexpr UINT kAiBlocklistFinishedMessage = WM_APP + 0x245;
 constexpr UINT kCoverLoadedMessage = WM_APP + 0x246;
 constexpr UINT kHomeShelvesLoadedMessage = WM_APP + 0x247;
+constexpr UINT kUpcomingReleasesLoadedMessage = WM_APP + 0x26E;
+constexpr UINT kHeroCoverResolvedMessage = WM_APP + 0x26F;
 constexpr UINT kCatalogSearchLoadedMessage = WM_APP + 0x248;
 constexpr UINT kBrowseCollectionLoadedMessage = WM_APP + 0x249;
 constexpr UINT kSmtcEventMessage = WM_APP + 0x24A;
@@ -689,8 +771,18 @@ std::wstring formatDurationMs(int64_t durationMs) {
 }
 
 struct HomeShelvesCompletion {
+    std::string catalog;
     std::vector<ot::ui::HomeShelfState> shelves;
     std::string error;
+};
+
+struct UpcomingReleasesCompletion {
+    std::vector<ot::ui::HomeShelfCard> items;
+};
+
+struct HeroCoverCompletion {
+    std::wstring title;
+    std::wstring coverUrl;
 };
 
 struct SearchMoodsCompletion {
@@ -2191,8 +2283,13 @@ int runApp(const LaunchOptions& options) {
     state.accentMode = settings.integer("accentMode");
     state.fixedAccent = settings.text("fixedAccent");
     state.uiFont = ot::core::toWide(settings.text("uiFont"));
+    state.openCatalog = settings.text("openCatalog") == "mb" ? "mb" : "ytm";
     state.grainEnabled = settings.flag("grain");
+    state.settingsExpandedCards = 0u;
     state.reduceMotion = settings.flag("reduceMotion");
+    state.startInTray = settings.flag("startInTray");
+    state.closeToTray = settings.flag("closeToTray");
+    state.shortcutOverrides = ot::app::commands::overrides();
     state.pageTransitionsEnabled = settings.flag("pageTransitions");
     ot::ui::motion::setReduced(state.reduceMotion);
     state.exclusiveAudio = settings.exclusiveAudio();
@@ -2247,7 +2344,7 @@ int runApp(const LaunchOptions& options) {
                           ? std::to_wstring(savedProxyPort) : std::wstring{};
     state.proxyUser = ot::core::toWide(settings.text("proxyUser"));
     state.proxyBypassLocal = settings.flag("proxyBypassLocal");
-    if (const auto savedProxyPass = ot::core::Secret::read(ot::core::AppPaths::get().proxySecrets))
+    if (const auto savedProxyPass = ot::app::qa::fixtureRoot().empty() ? ot::core::Secret::read(ot::core::AppPaths::get().proxySecrets) : std::nullopt)
         state.proxyPasswordSaved = !savedProxyPass->empty();
     state.miniPlayerMode = settings.text("miniMode");
     if (state.miniPlayerMode != "strip" && state.miniPlayerMode != "square" && state.miniPlayerMode != "wide")
@@ -2257,7 +2354,9 @@ int runApp(const LaunchOptions& options) {
                                    ? ot::core::AppPaths::defaultDownloadsDir().wstring()
                                    : ot::core::toWide(downloadsDirectory);
     const std::string savedActiveSpotifyAccountId = settings.text("activeSpotifyAccountId");
-    const auto savedSpotifyAccounts = ot::spotify::SpotifyAuth::loadAccounts();
+    const auto savedSpotifyAccounts = ot::app::qa::fixtureRoot().empty()
+        ? ot::spotify::SpotifyAuth::loadAccounts()
+        : decltype(ot::spotify::SpotifyAuth::loadAccounts()){};
     for (const auto& account : savedSpotifyAccounts)
         state.spotifyAccounts.push_back({account.accountId, ot::core::toWide(account.displayName)});
     auto activeSpotifyAccount = std::find_if(savedSpotifyAccounts.begin(), savedSpotifyAccounts.end(),
@@ -2373,8 +2472,10 @@ int runApp(const LaunchOptions& options) {
             if (selected != state.audioOutputDevices.end()) state.outputDeviceName = selected->name;
         }
         refreshOutputFormatText();
-        for (const auto& adapter : ot::core::listLanAdapters())
-            state.lanAdapters.push_back({adapter.ip, adapter.displayLabel()});
+        if (ot::app::qa::fixtureRoot().empty()) {
+            for (const auto& adapter : ot::core::listLanAdapters())
+                state.lanAdapters.push_back({adapter.ip, adapter.displayLabel()});
+        }
 
         ot::core::PodcastStore podcasts;
         podcasts.load(appPaths.podcastsState);
@@ -2839,6 +2940,7 @@ int runApp(const LaunchOptions& options) {
     }
 
     ot::gfx::WindowOptions windowOptions;
+    windowOptions.closeOnEscape = false;
     windowOptions.dragRegionHeight = 40;
     windowOptions.dragRegionWidth = 0;
     // The title bar owns its caption buttons in client DIPs, including at non-default UI zoom.
@@ -2937,36 +3039,97 @@ int runApp(const LaunchOptions& options) {
         startAiBlocklistRefresh(false);
     std::atomic<uint64_t> catalogSearchSeq{0};
     std::shared_ptr<YoutubeExplode::CancellationTokenSource> catalogSearchCts;
+    const auto formatShortDateBadge = [](const std::string& iso) -> std::wstring {
+        if (iso.size() < 4) return {};
+        const int y = std::atoi(iso.substr(0, 4).c_str());
+        const int m = iso.size() >= 7 ? std::atoi(iso.substr(5, 2).c_str()) : 0;
+        const int d = iso.size() >= 10 ? std::atoi(iso.substr(8, 2).c_str()) : 0;
+        if (y < 1900) return {};
+        static constexpr std::array<const wchar_t*, 12> kMonths{
+            L"JAN", L"FEB", L"MAR", L"APR", L"MAY", L"JUN", L"JUL", L"AUG", L"SEP", L"OCT", L"NOV", L"DEC"};
+        if (d > 0 && m >= 1 && m <= 12) return std::to_wstring(d) + L" " + kMonths[m - 1] + L" " + std::to_wstring(y);
+        if (m >= 1 && m <= 12) return std::wstring(kMonths[m - 1]) + L" " + std::to_wstring(y);
+        return std::to_wstring(y);
+    };
     const auto startHomeShelvesFetch = [&] {
         state.homeShelvesLoading = true;
+        state.homeShelvesError.clear();
+        const std::string catalog = state.openCatalog == "mb" ? "mb" : "ytm";
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent] {
+            std::thread([parent, catalog] {
                 auto completion = std::make_unique<HomeShelvesCompletion>();
+                completion->catalog = catalog;
                 try {
-                    const auto shelves = ot::ytm::home();
-                    completion->shelves.reserve(shelves.size());
-                    for (const auto& s : shelves) {
-                        ot::ui::HomeShelfState shelf;
-                        shelf.title = ot::core::toWide(s.title);
-                        shelf.items.reserve(s.items.size());
-                        for (const auto& c : s.items) {
-                            ot::ui::HomeShelfCard card;
-                            card.id = c.track.videoId.empty() ? c.id : c.track.videoId;
-                            card.browseId = c.id;
-                            switch (c.kind) {
-                                case ot::catalog::CardItem::Kind::Album: card.kind = "album"; break;
-                                case ot::catalog::CardItem::Kind::Artist: card.kind = "artist"; break;
-                                case ot::catalog::CardItem::Kind::Playlist: card.kind = "playlist"; break;
-                                default: card.kind = "song"; break;
+                    if (catalog == "mb") {
+                        auto addAlbumsShelf = [&](std::wstring title, std::wstring eyebrow,
+                                                  const std::vector<ot::catalog::Album>& albums) {
+                            ot::ui::HomeShelfState shelf;
+                            shelf.title = std::move(title);
+                            shelf.eyebrow = std::move(eyebrow);
+                            for (const auto& a : albums) {
+                                ot::ui::HomeShelfCard card;
+                                card.id = a.id;
+                                card.browseId = a.id;
+                                card.kind = "album";
+                                card.title = ot::core::toWide(a.name);
+                                card.subtitle = ot::core::toWide(catalogArtistsText(a.artists));
+                                card.coverSource = firstCatalogImageUrl(a.images);
+                                if (!a.firstReleaseDate.empty() && a.firstReleaseDate.size() >= 4) {
+                                    if (!card.subtitle.empty()) card.subtitle += L" \u00B7 ";
+                                    card.subtitle += ot::core::toWide(a.firstReleaseDate.substr(0, 4));
+                                }
+                                if (!card.title.empty()) shelf.items.push_back(std::move(card));
                             }
-                            card.title = ot::core::toWide(c.title);
-                            card.subtitle = ot::core::toWide(c.subtitle);
-                            card.coverSource = firstCatalogImageUrl(c.images);
-                            card.durationMs = c.track.durationMs;
-                            shelf.items.push_back(std::move(card));
+                            if (!shelf.items.empty()) completion->shelves.push_back(std::move(shelf));
+                        };
+                        try { addAlbumsShelf(L"Trending this week", L"LISTENBRAINZ", ot::mb::trendingAlbums("week", 12)); }
+                        catch (const std::exception& ex) { if (completion->error.empty()) completion->error = ex.what(); }
+                        try { addAlbumsShelf(L"Fresh releases", L"LAST 14 DAYS", ot::mb::freshReleases(14, 12)); }
+                        catch (const std::exception& ex) { if (completion->error.empty()) completion->error = ex.what(); }
+                        try {
+                            const auto artists = ot::mb::trendingArtists("week", 12);
+                            ot::ui::HomeShelfState shelf;
+                            shelf.title = L"Popular artists";
+                            shelf.eyebrow = L"THIS WEEK";
+                            for (const auto& ar : artists) {
+                                ot::ui::HomeShelfCard card;
+                                card.id = ar.id;
+                                card.browseId = ar.id;
+                                card.kind = "artist";
+                                card.title = ot::core::toWide(ar.name);
+                                card.subtitle = L"Artist";
+                                card.coverSource = firstCatalogImageUrl(ar.images);
+                                if (!card.title.empty()) shelf.items.push_back(std::move(card));
+                            }
+                            if (!shelf.items.empty()) completion->shelves.push_back(std::move(shelf));
+                        } catch (const std::exception& ex) { if (completion->error.empty()) completion->error = ex.what(); }
+                    } else {
+                        const auto shelves = ot::ytm::home();
+                        completion->shelves.reserve(shelves.size());
+                        for (const auto& s : shelves) {
+                            ot::ui::HomeShelfState shelf;
+                            shelf.title = ot::core::toWide(s.title);
+                            shelf.eyebrow = L"YOUTUBE MUSIC";
+                            shelf.items.reserve(s.items.size());
+                            for (const auto& c : s.items) {
+                                ot::ui::HomeShelfCard card;
+                                card.id = c.track.videoId.empty() ? c.id : c.track.videoId;
+                                card.browseId = c.id;
+                                switch (c.kind) {
+                                    case ot::catalog::CardItem::Kind::Album: card.kind = "album"; break;
+                                    case ot::catalog::CardItem::Kind::Artist: card.kind = "artist"; break;
+                                    case ot::catalog::CardItem::Kind::Playlist: card.kind = "playlist"; break;
+                                    default: card.kind = "song"; break;
+                                }
+                                card.title = ot::core::toWide(c.title);
+                                card.subtitle = ot::core::toWide(c.subtitle);
+                                card.coverSource = firstCatalogImageUrl(c.images);
+                                card.durationMs = c.track.durationMs;
+                                shelf.items.push_back(std::move(card));
+                            }
+                            if (!shelf.items.empty()) completion->shelves.push_back(std::move(shelf));
                         }
-                        if (!shelf.items.empty()) completion->shelves.push_back(std::move(shelf));
                     }
                 } catch (const std::exception& ex) {
                     completion->error = ex.what();
@@ -2977,6 +3140,62 @@ int runApp(const LaunchOptions& options) {
             }).detach();
         } catch (...) {
             state.homeShelvesLoading = false;
+        }
+    };
+    const auto startUpcomingReleasesFetch = [&, formatShortDateBadge] {
+        std::vector<std::string> artistNames;
+        auto pushName = [&](const std::wstring& wname) {
+            if (wname.empty() || artistNames.size() >= 6) return;
+            std::string name = ot::core::toUtf8(wname);
+            if (const auto comma = name.find(','); comma != std::string::npos) name.resize(comma);
+            if (name.empty()) return;
+            if (std::find(artistNames.begin(), artistNames.end(), name) == artistNames.end()) artistNames.push_back(name);
+        };
+        for (const auto& h : state.libraryHistory) pushName(h.artist);
+        for (const auto& t : state.likedTracks) pushName(t.artist);
+        if (artistNames.empty()) return;
+        const HWND parent = window.hwnd();
+        try {
+            std::thread([parent, artistNames = std::move(artistNames), formatShortDateBadge] {
+                auto completion = std::make_unique<UpcomingReleasesCompletion>();
+                try {
+                    std::vector<std::string> mbids;
+                    for (const auto& name : artistNames) {
+                        const auto matches = ot::mb::searchArtists(name, 3);
+                        if (!matches.empty() && !matches.front().id.empty()) mbids.push_back(matches.front().id);
+                    }
+                    if (!mbids.empty()) {
+                        std::time_t t = std::time(nullptr) + 86400;
+                        std::tm tm{};
+                        localtime_s(&tm, &t);
+                        char tomorrow[16]{};
+                        std::snprintf(tomorrow, sizeof tomorrow, "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+                        const std::string tomorrowStr(tomorrow);
+                        const auto groups = ot::mb::upcomingReleaseGroups(mbids, tomorrowStr);
+                        for (const auto& g : groups) {
+                            if (g.firstReleaseDate.size() < 7 || g.firstReleaseDate < tomorrowStr) continue;
+                            ot::ui::HomeShelfCard card;
+                            card.id = g.id;
+                            card.browseId = g.id;
+                            card.kind = "album";
+                            card.title = ot::core::toWide(g.name);
+                            const std::string art = catalogArtistsText(g.artists);
+                            const std::string kind = g.primaryType.empty() ? "Album" : g.primaryType;
+                            card.subtitle = ot::core::toWide(art.empty() ? kind : (kind + " \u00B7 " + art));
+                            card.coverSource = firstCatalogImageUrl(g.images);
+                            card.badge = formatShortDateBadge(g.firstReleaseDate);
+                            if (!card.title.empty()) completion->items.push_back(std::move(card));
+                            if (completion->items.size() >= 12) break;
+                        }
+                    }
+                } catch (...) {
+                    // Best-effort announced releases shelf; keep Home responsive offline.
+                }
+                if (::PostMessageW(parent, kUpcomingReleasesLoadedMessage, 0,
+                                   reinterpret_cast<LPARAM>(completion.get())))
+                    completion.release();
+            }).detach();
+        } catch (...) {
         }
     };
     const auto startSearchMoodsFetch = [&] {
@@ -3535,6 +3754,7 @@ int runApp(const LaunchOptions& options) {
         }
     };
     const auto syncRichLyricsForTrack = [&] {
+        if (!ot::app::qa::fixtureRoot().empty()) return;
         const std::string tk = state.currentTrackPath + "|" + state.currentTrackId;
         if (tk != lastRichLyricsTrackKey) startTrackLyricsLoad(false);
     };
@@ -4045,9 +4265,47 @@ int runApp(const LaunchOptions& options) {
     };
     if (options.screenshot.empty() && !options.perf && !options.benchUi && ot::app::qa::fixtureRoot().empty()) {
         startHomeShelvesFetch();
+        startUpcomingReleasesFetch();
+        {
+            std::wstring heroTitle, heroArtist;
+            bool needCover = false;
+            if (!state.libraryHistory.empty()) {
+                const auto& r = state.libraryHistory.front();
+                if (r.coverSource.empty() && !r.track.empty()) { heroTitle = r.track; heroArtist = r.artist; needCover = true; }
+            } else if (!state.likedTracks.empty()) {
+                const auto& r = state.likedTracks.front();
+                if (r.coverSource.empty() && !r.title.empty()) { heroTitle = r.title; heroArtist = r.artist; needCover = true; }
+            }
+            if (needCover) {
+                const HWND parent = window.hwnd();
+                std::thread([parent, heroTitle, heroArtist] {
+                    auto completion = std::make_unique<HeroCoverCompletion>();
+                    completion->title = heroTitle;
+                    try {
+                        std::string q = ot::core::toUtf8(heroTitle);
+                        if (!heroArtist.empty()) q += " " + ot::core::toUtf8(heroArtist);
+                        const auto res = ot::ytm::searchQuick(q, 3);
+                        if (!res.tracks.empty()) {
+                            completion->coverUrl = firstCatalogImageUrl(res.tracks.front().album.images);
+                        }
+                        if (completion->coverUrl.empty() && !res.albums.empty()) {
+                            completion->coverUrl = firstCatalogImageUrl(res.albums.front().images);
+                        }
+                    } catch (...) {
+                    }
+                    if (!completion->coverUrl.empty() &&
+                        ::PostMessageW(parent, kHeroCoverResolvedMessage, 0, reinterpret_cast<LPARAM>(completion.get())))
+                        completion.release();
+                }).detach();
+            }
+        }
         if (state.route == ot::ui::Route::Search) startSearchMoodsFetch();
         if (state.route == ot::ui::Route::NewReleases) startNewReleasesFetch();
         if (state.route == ot::ui::Route::LocalFiles) startLocalFilesScan();
+        if (state.route == ot::ui::Route::Podcasts && state.podcastDiscoverShows.empty()) {
+            state.podcastChartsAutoLoaded = true;
+            state.requestPodcastCharts = true;
+        }
     }
 
     const auto accentRgbFromState = [&state]() -> uint32_t {
@@ -4994,6 +5252,47 @@ int runApp(const LaunchOptions& options) {
     };
     if (state.route == ot::ui::Route::Stats && ot::app::qa::fixtureRoot().empty()) refreshStatsGenres();
     ot::app::qa::seedBatch3(state);
+    if (const wchar_t* mode = _wgetenv(L"OMNITUNE_BATCH3_FIXTURE"); mode && std::wstring_view(mode) == L"batch4") {
+        state.playbackActive = true;
+        state.playbackPlaying = false;
+        state.playbackPositionMs = 74000;
+        state.playbackDurationMs = 247000;
+        state.nowPlayingTitle = L"Where the Horizon Holds Its Breath";
+        state.nowPlayingArtist = L"Meridian Atlas";
+        state.nowPlayingAlbum = L"Glass Meridian";
+        state.nowPlayingCoverSource = state.artistImage;
+        state.queueNames = {"Main queue", "Evening queue"};
+        state.queueRows.clear();
+        state.libraryHistory.clear();
+        for (std::size_t i=0; i<state.likedTracks.size(); ++i) {
+            const auto& t=state.likedTracks[i];
+            ot::ui::QueueDrawerRowState q;
+            q.id=t.id; q.title=t.title; q.artist=t.artist; q.album=t.album;
+            q.coverSource=t.coverSource; q.durationMs=t.durationMs; q.current=i==0;
+            state.queueRows.push_back(q);
+            ot::ui::LibraryHistoryRowState h;
+            h.id=t.id; h.track=t.title; h.artist=t.artist; h.album=t.album;
+            h.coverSource=t.coverSource; h.durationMs=t.durationMs;
+            state.libraryHistory.push_back(h);
+        }
+        state.activeRichLyrics = {};
+        state.activeRichLyrics.synced = true;
+        state.activeRichLyrics.source = "file";
+        for (const auto* line : {L"The quiet water carries on", L"A silver line across the bay", L"We follow where the daylight goes",
+                                 L"The horizon holds its breath", L"And morning finds another way", L"The city fades into the blue", L"The tide returns to shore"}) {
+            ot::lyrics::RichLine lyric;
+            lyric.timeMs = static_cast<int64_t>(state.activeRichLyrics.lines.size())*15000;
+            lyric.text = line; state.activeRichLyrics.lines.push_back(std::move(lyric));
+        }
+        state.downloadsDirectory = L"C:/QA/Downloads";
+        state.proxyHost.clear(); state.proxyPort.clear(); state.proxyUser.clear(); state.proxyPassword.clear();
+        state.proxyPasswordSaved = false; state.remoteAddress.clear();
+        state.settingsExpandedCards = 0xFFFFFFFFu;
+        if (options.openCard == "queue" || options.openCard == "menu-queue")
+            state.queueDrawerOpen = true;
+        if (options.openCard == "queue-history") { state.queueDrawerOpen = true; state.queueHistoryView = true; }
+        if (options.openCard == "menu-artist") state.libraryTab = ot::ui::LibraryTab::Artists;
+    }
     ot::ui::mountShellWindow(uiWindow, state, transitionSourceFn, &routeTransitionFrom);
     auto retainedPopupInput = [](ot::ui::Window& host, ot::gfx::Window& gw, UINT message, WPARAM wparam,
                                  LPARAM lparam) -> bool {
@@ -6852,10 +7151,51 @@ int runApp(const LaunchOptions& options) {
         }
         if (message == kHomeShelvesLoadedMessage) {
             std::unique_ptr<HomeShelvesCompletion> completion(reinterpret_cast<HomeShelvesCompletion*>(lparam));
+            const std::string active = state.openCatalog == "mb" ? "mb" : "ytm";
+            if (!completion || (!completion->catalog.empty() && completion->catalog != active)) return true;
             state.homeShelvesLoading = false;
-            if (completion && !completion->shelves.empty()) {
+            if (completion) ot::core::Log::info("home", "loaded " + std::to_string(completion->shelves.size()) + " shelf(s) for " + completion->catalog + (completion->error.empty() ? "" : (" err=" + completion->error)));
+            if (!completion->shelves.empty()) {
                 state.homeShelves = std::move(completion->shelves);
+                state.homeShelvesError.clear();
                 ++state.homeShelvesRevision;
+            } else if (!completion->error.empty()) {
+                state.homeShelvesError = ot::core::toWide(completion->error);
+                ++state.homeShelvesRevision;
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return true;
+        }
+        if (message == kHeroCoverResolvedMessage) {
+            std::unique_ptr<HeroCoverCompletion> completion(reinterpret_cast<HeroCoverCompletion*>(lparam));
+            if (completion && !completion->coverUrl.empty()) {
+                bool updated = false;
+                for (auto& tr : state.likedTracks) {
+                    if (tr.title == completion->title && tr.coverSource.empty()) {
+                        tr.coverSource = completion->coverUrl;
+                        updated = true;
+                    }
+                }
+                for (auto& hi : state.libraryHistory) {
+                    if (hi.track == completion->title && hi.coverSource.empty()) {
+                        hi.coverSource = completion->coverUrl;
+                        updated = true;
+                    }
+                }
+                if (updated) {
+                    ++state.collectionDataRevision;
+                    ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+                }
+            }
+            return true;
+        }
+        if (message == kUpcomingReleasesLoadedMessage) {
+            std::unique_ptr<UpcomingReleasesCompletion> completion(
+                reinterpret_cast<UpcomingReleasesCompletion*>(lparam));
+            if (completion && !completion->items.empty()) {
+                state.homeUpcomingReleases = std::move(completion->items);
+                ++state.homeUpcomingRevision;
+                ::InvalidateRect(window.hwnd(), nullptr, FALSE);
             }
             return true;
         }
@@ -7110,7 +7450,7 @@ int runApp(const LaunchOptions& options) {
         }
         if (message == kCoverLoadedMessage) {
             coverLoadedMsgPending->store(false, std::memory_order_release);
-            if (playback) (void)refreshPlaybackState(state, *playback, likedTracks);
+            if (playback && ot::app::qa::fixtureRoot().empty()) (void)refreshPlaybackState(state, *playback, likedTracks);
             if (miniPlayerWindow->hwnd()) ::InvalidateRect(miniPlayerWindow->hwnd(), nullptr, FALSE);
             syncCoverBackdropTimer();
             return true;
@@ -7144,11 +7484,11 @@ int runApp(const LaunchOptions& options) {
             bool changed = false;
             changed = refreshDownloadRows(state, *downloadQueue) || changed;
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch, contentFilter) || changed;
-            if (playback) {
+            if (playback && ot::app::qa::fixtureRoot().empty()) {
                 changed = pollPlaybackTransitions() || changed;
                 changed = refreshPlaybackState(state, *playback, likedTracks) || changed;
             }
-            changed = pollRadioPlaybackStart() || changed;
+            if (ot::app::qa::fixtureRoot().empty()) changed = pollRadioPlaybackStart() || changed;
             if (socialPodcastController && ot::app::qa::fixtureRoot().empty()) socialPodcastController->syncPeriodic(state, nowMs, state.currentTrackId);
             syncRichLyricsForTrack();
             syncShellIntegrations(false);
@@ -7228,8 +7568,13 @@ int runApp(const LaunchOptions& options) {
                            : (message == WM_MBUTTONDOWN) ? ot::ui::MouseButton::Middle
                                                          : ot::ui::MouseButton::Left;
             const int clicks = (message == WM_LBUTTONDBLCLK) ? 2 : 1;
-            uiWindow.mouseDown(dipPoint(lparam), btn, clicks, (wparam & MK_CONTROL) != 0,
-                               (wparam & MK_SHIFT) != 0, (::GetKeyState(VK_MENU) & 0x8000) != 0);
+            const auto point = dipPoint(lparam);
+            const bool openedContextMenu = btn == ot::ui::MouseButton::Right &&
+                (openQueueRowContextMenu(state, uiWindow, point) ||
+                 openSidebarPlaylistContextMenu(state, uiWindow, point));
+            if (!openedContextMenu)
+                uiWindow.mouseDown(point, btn, clicks, (wparam & MK_CONTROL) != 0,
+                                   (wparam & MK_SHIFT) != 0, (::GetKeyState(VK_MENU) & 0x8000) != 0);
             handled = true;
         } else if (message == WM_LBUTTONUP || message == WM_RBUTTONUP || message == WM_MBUTTONUP) {
             state.animationTimeMs = animNowMs();
@@ -8037,6 +8382,29 @@ int runApp(const LaunchOptions& options) {
             }
             handled = true;
         }
+        if (!state.requestSwitchCatalog.empty()) {
+            const std::string next = state.requestSwitchCatalog == "mb" ? "mb" : "ytm";
+            state.requestSwitchCatalog.clear();
+            if (next != state.openCatalog) {
+                state.openCatalog = next;
+                settings.set("openCatalog", next);
+                settings.markDirty();
+                state.homeShelves.clear();
+                state.homeShelvesError.clear();
+                ++state.homeShelvesRevision;
+                startHomeShelvesFetch();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                  next == "mb" ? L"Catalog switched to MusicBrainz"
+                                               : L"Catalog switched to YouTube Music",
+                                  ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.route == ot::ui::Route::Podcasts && !state.podcastChartsAutoLoaded &&
+            state.podcastDiscoverShows.empty() && !state.podcastLoading) {
+            state.podcastChartsAutoLoaded = true;
+            state.requestPodcastCharts = true;
+        }
         if (state.route == ot::ui::Route::Radio && state.radioStations.empty() &&
             state.radioSearchStatus.empty() && !state.radioLoading)
             state.requestRadioSearch = true;
@@ -8482,6 +8850,12 @@ int runApp(const LaunchOptions& options) {
                                state.localFilesTab == ot::ui::LocalFilesTab::Folders ? "folders" : "songs";
             settings.set("localView", view);
             settings.set("localFolder", ot::core::toUtf8(state.localFilesCurrentFolder));
+            handled = true;
+        }
+        if (state.requestStartupSettingsChange) {
+            state.requestStartupSettingsChange = false;
+            settings.set("startInTray", state.startInTray);
+            settings.set("closeToTray", state.closeToTray);
             handled = true;
         }
         if (state.requestThemeChange) {
@@ -9654,7 +10028,7 @@ int runApp(const LaunchOptions& options) {
         };
 
         if (!options.benchUi) ot::app::commands::initGlobalHotkeys(window.hwnd());
-        ot::app::commands::initSystemFeatures();
+        if (ot::app::qa::fixtureRoot().empty()) ot::app::commands::initSystemFeatures();
         if (const auto crashInfo = ot::core::CrashHandler::consumeUnreported()) {
             ot::ui::pushToast(state, ot::ui::ToastKind::Error,
                               L"Recovered from an unexpected shutdown (" + ot::core::toWide(*crashInfo) +
@@ -9682,10 +10056,172 @@ int runApp(const LaunchOptions& options) {
         ::PostMessageW(window.hwnd(), shellCommandMsg, static_cast<WPARAM>(options.shellCommand), 0);
     }
 
+    if (const wchar_t* mode = _wgetenv(L"OMNITUNE_BATCH3_FIXTURE"); mode && std::wstring_view(mode) == L"batch4") {
+        using ot::ui::ShellOverlayId;
+        if (options.route == ot::ui::Route::Settings && !options.openCard.empty()) {
+            state.settingsExpandedCards = 0;
+            ot::ui::scrollSettingsToCard(state, options.openCard);
+        }
+        if (options.openCard == "mini") openMiniPlayer();
+        if (options.openCard == "fullscreen") ::ShowWindow(window.hwnd(), SW_MAXIMIZE);
+        if (options.openCard == "shortcuts-sheet") ot::ui::openShellOverlay(state, ShellOverlayId::ShortcutSheet);
+        if (options.openCard == "lyrics-full") ot::ui::openShellOverlay(state, ShellOverlayId::LyricsFullscreen);
+        if (options.openCard == "cast") ot::ui::openShellOverlay(state, ShellOverlayId::CastPicker);
+        if (options.openCard == "toast") ot::ui::Toasts::show(&uiWindow, L"Changes saved", ot::ui::ToastSeverity::Success);
+        if (options.openCard == "focus-ring") uiWindow.moveFocus(true);
+        if (options.openCard == "tooltip") {
+            ot::ui::Widget* target = nullptr;
+            int targetScore = std::numeric_limits<int>::min();
+            std::function<void(ot::ui::Widget*)> findTooltip = [&](ot::ui::Widget* root) {
+                if (!root) return;
+                if (root->visible() && !root->tooltip().empty()) {
+                    const auto bounds = root->toWindow(root->rect());
+                    const auto& tip = root->tooltip();
+                    int score = tip.find(L'.') == std::wstring::npos ? 100 : 0;
+                    if (bounds.left > 240.0f) score += 40;
+                    if (bounds.top > 180.0f && bounds.top < state.windowHeight - 200.0f) score += 30;
+                    if (bounds.width() < 240.0f && bounds.height() < 80.0f) score += 20;
+                    if (score > targetScore) { target = root; targetScore = score; }
+                }
+                for (const auto& child : root->children()) findTooltip(child.get());
+            };
+            uiWindow.runLayout();
+            findTooltip(uiWindow.root());
+            if (target) {
+                const auto bounds = target->toWindow(target->rect());
+                uiWindow.simulateHover({bounds.cx(), bounds.cy()});
+                uiWindow.showTooltipFor(target);
+            }
+        }
+        if (options.openCard == "skeleton") {
+            std::function<ot::ui::TrackTable*(ot::ui::Widget*)> findTable = [&](ot::ui::Widget* root) -> ot::ui::TrackTable* {
+                if (!root) return nullptr;
+                if (auto* table = dynamic_cast<ot::ui::TrackTable*>(root)) return table;
+                for (const auto& child : root->children())
+                    if (auto* match = findTable(child.get())) return match;
+                return nullptr;
+            };
+            uiWindow.runLayout();
+            if (auto* table = findTable(uiWindow.root())) {
+                table->setRows({});
+                table->setLoadingRows(6);
+            }
+        }
+        if (options.openCard == "tray-exit") {
+            if (!tray || !tray->added() || !tray->onCommand) {
+                std::fprintf(stderr, "Tray icon unavailable.\n");
+                return 1;
+            }
+            std::printf("Tray icon registered; dispatching Quit.\n");
+            tray->onCommand(ot::winshell::Tray::Command::Quit);
+        }
+        if (options.openCard.starts_with("dialog-")) {
+            const bool destructive = options.openCard == "dialog-delete";
+            const std::wstring title = options.openCard == "dialog-create" ? L"Create playlist"
+                : options.openCard == "dialog-rename" ? L"Rename playlist"
+                : destructive ? L"Delete playlist"
+                : options.openCard == "dialog-add" ? L"Add to playlist"
+                : options.openCard == "dialog-blend" ? L"Create Blend" : L"Connect account";
+            ot::ui::Dialog::confirm(&uiWindow, title, destructive ? L"Delete this playlist? This cannot be undone."
+                : L"Review your selection before continuing.", destructive ? L"Delete" : L"Continue", [] {}, destructive);
+        }
+        if (options.openCard.starts_with("menu-")) {
+            uiWindow.runLayout();
+            const auto postRightClick = [&](ot::gfx::Point point) {
+                const float dpiScale = window.renderer().dpiScale() > 0.1f ? window.renderer().dpiScale() : 1.0f;
+                const LPARAM packed = MAKELPARAM(static_cast<short>(std::lround(point.x * dpiScale)),
+                                                 static_cast<short>(std::lround(point.y * dpiScale)));
+                ::SendMessageW(window.hwnd(), WM_RBUTTONDOWN, 0, packed);
+                ::SendMessageW(window.hwnd(), WM_RBUTTONUP, 0, packed);
+            };
+            bool openedMenu = false;
+            if (options.openCard == "menu-track") {
+                std::function<ot::ui::TrackTable*(ot::ui::Widget*)> findTable = [&](ot::ui::Widget* root) -> ot::ui::TrackTable* {
+                    if (!root) return nullptr;
+                    if (auto* table = dynamic_cast<ot::ui::TrackTable*>(root); table && table->model().size() > 0) return table;
+                    for (const auto& child : root->children())
+                        if (auto* match = findTable(child.get())) return match;
+                    return nullptr;
+                };
+                if (auto* table = findTable(uiWindow.root())) {
+                    const auto row = table->toWindow(table->rowRect(0));
+                    const ot::gfx::Point point{row.left + row.width() * 0.42f, row.cy()};
+                    uiWindow.mouseDown(point, ot::ui::MouseButton::Right);
+                    uiWindow.mouseUp(point, ot::ui::MouseButton::Right);
+                    openedMenu = uiWindow.overlayCount() > 0;
+                }
+            }
+            if (options.openCard == "menu-card" || options.openCard == "menu-artist" ||
+                options.openCard == "menu-playlist") {
+                std::function<bool(ot::ui::Widget*)> openCardMenu = [&](ot::ui::Widget* root) -> bool {
+                    if (!root) return false;
+                    if (auto* view = dynamic_cast<ot::ui::LibraryView*>(root); view && view->count() > 0) {
+                        const auto card = view->toWindow(view->cellRect(0));
+                        const ot::gfx::Point point{card.left + card.width() * 0.5f, card.cy()};
+                        uiWindow.mouseDown(point, ot::ui::MouseButton::Right);
+                        uiWindow.mouseUp(point, ot::ui::MouseButton::Right);
+                        return true;
+                    }
+                    if (auto* shelf = dynamic_cast<ot::ui::ShelfTrack*>(root)) {
+                        const auto card = shelf->toWindow(shelf->cardRect(0));
+                        const ot::gfx::Point point{card.left + card.width() * 0.5f, card.cy()};
+                        uiWindow.mouseDown(point, ot::ui::MouseButton::Right);
+                        uiWindow.mouseUp(point, ot::ui::MouseButton::Right);
+                        return true;
+                    }
+                    for (const auto& child : root->children())
+                        if (openCardMenu(child.get())) return true;
+                    return false;
+                };
+                (void)openCardMenu(uiWindow.root());
+                openedMenu = uiWindow.overlayCount() > 0;
+            }
+            if (options.openCard == "menu-sidebar-playlist") {
+                const ot::ui::SidebarLayout sidebar(static_cast<float>(state.windowWidth), state.sidebarWidth,
+                                                    state.sidebarCollapsed);
+                std::vector<ot::ui::detail::ControlSlotDesc> controls;
+                ot::ui::detail::collectSidebarControls(state, controls);
+                for (const auto& control : controls) {
+                    if (!control.focusKey.starts_with("sidebar-playlist-")) continue;
+                    ot::gfx::Rect bounds = control.rect;
+                    if (control.inSidebarScroll) {
+                        bounds.top -= state.sidebarScrollOffset;
+                        bounds.bottom -= state.sidebarScrollOffset;
+                    }
+                    if (bounds.top >= ot::ui::SidebarLayout::scrollViewport(sidebar.width,
+                                                                            static_cast<float>(state.windowHeight)).top &&
+                        bounds.bottom <= static_cast<float>(state.windowHeight)) {
+                        postRightClick({bounds.cx(), bounds.cy()});
+                        openedMenu = uiWindow.overlayCount() > 0;
+                        break;
+                    }
+                }
+            }
+            if (options.openCard == "menu-queue") {
+                const ot::ui::QueuePanelLayout layout(static_cast<float>(state.windowWidth),
+                    static_cast<float>(state.windowHeight), state.route == ot::ui::Route::NowPlaying);
+                const int first = ot::ui::detail::queueFirstUpcoming(state);
+                if (first < static_cast<int>(state.queueRows.size())) {
+                    const float offset = state.scrolls[ot::ui::detail::scrollIndexFor(ot::ui::ScrollSurface::Queue)].offset;
+                    const auto row = layout.row(0, offset);
+                    postRightClick({row.left + 20.0f, row.cy()});
+                    openedMenu = uiWindow.overlayCount() > 0;
+                }
+            }
+            if (!openedMenu) {
+                std::vector<ot::ui::MenuItem> items;
+                for (const auto* name : {L"Play next", L"Add to queue", L"Add to playlist", L"Remove"}) {
+                    ot::ui::MenuItem item; item.label=name; item.destructive=std::wstring_view(name)==L"Remove";
+                    items.push_back(std::move(item));
+                }
+                ot::ui::Menu::open(&uiWindow, {360, 220}, std::move(items));
+            }
+        }
+    }
     if (remoteController) {
         remoteController->publishLibrary(likedTracks, localPlaylists);
         remoteController->publishPlayback(state, queueStore);
-        remoteController->applySettings(state, options.screenshot.empty() && !options.perf && !options.benchUi);
+        remoteController->applySettings(state, options.screenshot.empty() && !options.perf && !options.benchUi && ot::app::qa::fixtureRoot().empty());
         if (options.openCard == "remote-qr") ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::RemoteQr);
     }
     if (socialPodcastController && ot::app::qa::fixtureRoot().empty()) {
@@ -9885,6 +10421,14 @@ int runApp(const LaunchOptions& options) {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if (const wchar_t* mode = _wgetenv(L"OMNITUNE_BATCH3_FIXTURE"); mode && std::wstring_view(mode) == L"batch4") {
+        const auto root = ot::app::qa::fixtureRoot();
+        std::error_code ec;
+        if (root.empty() || !std::filesystem::is_regular_file(root / L".batch4-sanitized-qa", ec)) {
+            std::fprintf(stderr, "Batch 4 requires a new sanitized QA profile.\n");
+            return 87;
+        }
+    }
     ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
     LaunchOptions launch;

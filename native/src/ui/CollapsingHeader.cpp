@@ -1,4 +1,5 @@
 #include "ui/CollapsingHeader.h"
+#include "ui/ArtistBannerScrim.h"
 
 #include "ui/Tokens.h"
 #include "ui/Window.h"
@@ -172,13 +173,19 @@ void DetailHeader::paint(Canvas& c) {
         c.fillRect(hero, colors().bgBase);
         const auto& banner = data_.banner.empty() ? data_.cover : data_.banner;
         if (!banner.empty()) c.renderer().drawCachedCover(banner, hero);
-        c.renderer().fillVerticalGradient(hero, colors().bgBase.mulAlpha(.12f), colors().bgBase);
+        const auto base = gfx::Color::rgb(artistBanner::baseRgb);
+        const float split = y + artistBanner::textStart;
+        c.renderer().fillVerticalGradient({hero.left, hero.top, hero.right, split},
+            base.withAlpha(artistBanner::topAlpha), base.withAlpha(artistBanner::textAlpha));
+        c.renderer().fillVerticalGradient({hero.left, split, hero.right, hero.bottom},
+            base.withAlpha(artistBanner::textAlpha), base);
     }
     if (data_.standalone) {
         paintCover(c, moved(cover_, x, y));
         c.text(titleText_, moved(title_, x, y), colors().fgPrimary);
     }
-    c.text(label_, moved(labelRect_, x, y), colors().fgSecondary);
+    c.text(label_, moved(labelRect_, x, y), data_.cinematic && !data_.stacked
+        ? gfx::Color::rgb(artistBanner::secondaryRgb) : colors().fgSecondary);
     c.text(description_, moved(descriptionRect_, x, y), colors().fgSecondary);
     c.text(metadata_, moved(metadataRect_, x, y), colors().fgPrimary);
     paintChildren(c);
@@ -377,21 +384,21 @@ void CollapsingHeader::update() {
 
 void CollapsingHeader::paint(Canvas& c) {
     update();
-    tint_.paintTint(c.renderer(), box(0, 0, rect().width(), rect().height()), frame_, 1.f, currentTheme());
+    tint_.paintTint(c.renderer(), rect(), frame_, 1.f, currentTheme());
     paintChildren(c);
 }
 
 void CollapsingHeader::paintBar(Canvas& c) {
-    const Rect page = box(0, 0, rect().width(), rect().height());
+    const Rect page = rect();
     if (frame_.docked) {
-        const Rect bar = box(0, 0, page.width(), frame_.barBottom);
+        const Rect bar = box(page.left, page.top, page.width(), frame_.barBottom);
         c.fillRect(bar, colors().bgBase);
         c.pushClip(bar);
         tint_.paintTint(c.renderer(), bar, frame_, 1.f, currentTheme());
         c.popClip();
         if (columnHeight_ > 0 && dockPaint_) dockPaint_(c, box(0, app::collapse::kBarH, page.width(), columnHeight_));
         if (frame_.hairline > 0.001f)
-            c.hline(0, page.width(), frame_.barBottom - 1, colors().hairDefault.mulAlpha(frame_.hairline));
+            c.hline(page.left, page.right, page.top + frame_.barBottom - 1, colors().hairDefault.mulAlpha(frame_.hairline));
     }
     const float shadow = 1 - frame_.coverProgress;
     if (shadow > 0.01f) c.shadow(frame_.cover, 4, 18 * shadow, 4 * shadow, colors().shadowCard.mulAlpha(shadow));
@@ -409,7 +416,8 @@ void CollapsingHeader::paintBar(Canvas& c) {
     const Rect title = box(a.x, a.y - spec_.title.height() * 0.5f, w, spec_.title.height());
     c.pushScale(k, a);
     const float mix = frame_.titleMix;
-    if (mix < 0.999f) c.text(header_->titleText(), title, colors().fgPrimary.mulAlpha(1 - mix));
+    const auto titleColor = header_->cinematic() ? gfx::Color::rgb(artistBanner::textRgb) : colors().fgPrimary;
+    if (mix < 0.999f) c.text(header_->titleText(), title, titleColor.mulAlpha(1 - mix));
     if (mix > 0.001f) c.text(header_->compactTitle(), title, colors().fgPrimary.mulAlpha(mix), gfx::VAlign::Center);
     c.popTransform();
 }

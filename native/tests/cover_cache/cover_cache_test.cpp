@@ -201,6 +201,108 @@ void testFrameClockAndLocalId3PlusHttpCoverCache() {
     cache.setHttpFetcherForTests({});
     EXPECT(cache.decodeNow(L"http://127.0.0.1/secret.png", 128) == nullptr);
 
+    // 4. FLAC METADATA_BLOCK_PICTURE (type 6) embedded cover extraction.
+    if (!png.empty()) {
+        std::vector<uint8_t> pic;
+        writeBe32(pic, 3); // front cover
+        const char mime[] = "image/png";
+        writeBe32(pic, static_cast<uint32_t>(sizeof(mime) - 1));
+        pic.insert(pic.end(), mime, mime + sizeof(mime) - 1);
+        writeBe32(pic, 0); // description len
+        writeBe32(pic, 24); writeBe32(pic, 24); writeBe32(pic, 32); writeBe32(pic, 0);
+        writeBe32(pic, static_cast<uint32_t>(png.size()));
+        pic.insert(pic.end(), png.begin(), png.end());
+
+        std::vector<uint8_t> flac = {'f', 'L', 'a', 'C'};
+        flac.push_back(0x80 | 6); // last block + PICTURE
+        flac.push_back(static_cast<uint8_t>((pic.size() >> 16) & 0xFF));
+        flac.push_back(static_cast<uint8_t>((pic.size() >> 8) & 0xFF));
+        flac.push_back(static_cast<uint8_t>(pic.size() & 0xFF));
+        flac.insert(flac.end(), pic.begin(), pic.end());
+
+        const fs::path flacPath = root / L"song.flac";
+        std::ofstream out(flacPath, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(flac.data()), static_cast<std::streamsize>(flac.size()));
+        out.close();
+
+        const auto flacDecoded = cache.decodeNow(flacPath.wstring(), 128);
+        EXPECT(flacDecoded != nullptr);
+        if (flacDecoded) {
+            EXPECT_EQ(flacDecoded->width, 24);
+            EXPECT_EQ(flacDecoded->height, 24);
+        }
+    }
+
+    // 5. ID3v2.2 PIC frame extraction.
+    if (!png.empty()) {
+        std::vector<uint8_t> picBody;
+        picBody.push_back(0x00); // ISO-8859-1
+        picBody.insert(picBody.end(), {'P', 'N', 'G'});
+        picBody.push_back(0x03); // front cover
+        picBody.push_back(0x00); // empty description
+        picBody.insert(picBody.end(), png.begin(), png.end());
+
+        std::vector<uint8_t> mp3v22 = {'I', 'D', '3', 2, 0, 0};
+        writeSynchsafe(mp3v22, static_cast<uint32_t>(6 + picBody.size()));
+        mp3v22.insert(mp3v22.end(), {'P', 'I', 'C'});
+        mp3v22.push_back(static_cast<uint8_t>((picBody.size() >> 16) & 0xFF));
+        mp3v22.push_back(static_cast<uint8_t>((picBody.size() >> 8) & 0xFF));
+        mp3v22.push_back(static_cast<uint8_t>(picBody.size() & 0xFF));
+        mp3v22.insert(mp3v22.end(), picBody.begin(), picBody.end());
+
+        const fs::path v22Path = root / L"song22.mp3";
+        std::ofstream out(v22Path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(mp3v22.data()), static_cast<std::streamsize>(mp3v22.size()));
+        out.close();
+
+        EXPECT(cache.decodeNow(v22Path.wstring(), 128) != nullptr);
+    }
+
+    // 6. Strict host boundary validation for high-res thumbnail URL upgrade (S1/S2 hardening).
+    EXPECT_EQ(CoverImageCache::upgradeThumbUrlForTarget(
+                  "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj", 256),
+              std::string("https://lh3.googleusercontent.com/abc=w544-h544-l90-rj"));
+    EXPECT_EQ(CoverImageCache::upgradeThumbUrlForTarget(
+                  "https://yt3.ggpht.com/abc=s120", 512),
+              std::string("https://yt3.ggpht.com/abc=w768-h768-l90-rj"));
+    EXPECT_EQ(CoverImageCache::upgradeThumbUrlForTarget(
+                  "https://LH3.GOOGLEUSERCONTENT.COM/abc=w60-h60?foo=1", 256),
+              std::string("https://LH3.GOOGLEUSERCONTENT.COM/abc=w544-h544-l90-rj?foo=1"));
+    // Substring / lookalike / userinfo / non-http hosts MUST be left untouched.
+    const std::string hostile1 = "https://evil.example/lh3.googleusercontent.com/abc=w120-h120";
+    const std::string hostile2 = "https://lh3.googleusercontent.com.evil.example/abc=w120-h120";
+    const std::string hostile3 = "https://user@lh3.googleusercontent.com/abc=w120-h120";
+    const std::string hostile4 = "https://evil.example/?x=yt3.ggpht.com/abc=w120-h120";
+    const std::string hostile5 = "file://lh3.googleusercontent.com/abc=w120-h120";
+    EXPECT_EQ(CoverImageCache::upgradeThumbUrlForTarget(hostile1, 512), hostile1);
+    EXPECT_EQ(CoverImageCache::upgradeThumbUrlForTarget(hostile2, 512), hostile2);
+    EXPECT_EQ(CoverImageCache::upgradeThumbUrlForTarget(hostile3, 512), hostile3);
+    EXPECT_EQ(CoverImageCache::upgradeThumbUrlForTarget(hostile4, 512), hostile4);
+    EXPECT_EQ(CoverImageCache::upgradeThumbUrlForTarget(hostile5, 512), hostile5);
+
+    // 7. Concurrent 4-worker atomic disk write & clean multi-bucket fetch (no corruption/hang).
+    std::atomic<int> concurrentCalls{0};
+    cache.setHttpFetcherForTests([&](std::string_view) -> ot::core::HttpResponse {
+        ++concurrentCalls;
+        ::Sleep(15);
+        ot::core::HttpResponse r;
+        r.status = 200;
+        r.contentType = "image/png";
+        r.body.assign(reinterpret_cast<const char*>(remotePng.data()), remotePng.size());
+        return r;
+    });
+    cache.clear();
+    const std::wstring raceUrl = L"https://i.scdn.co/image/concurrent_race";
+    EXPECT(cache.request(raceUrl, 64) == nullptr);
+    EXPECT(cache.request(raceUrl, 128) == nullptr);
+    EXPECT(cache.request(raceUrl, 256) == nullptr);
+    EXPECT(cache.request(raceUrl, 512) == nullptr);
+    for (int i = 0; i < 60 && cache.entryCount() < 4; ++i) ::Sleep(20);
+    EXPECT_EQ(cache.entryCount(), static_cast<size_t>(4));
+    EXPECT(concurrentCalls.load() >= 1);
+    cache.clear();
+    cache.setHttpFetcherForTests({});
+
     cache.clear();
     cache.setDiskCacheDirForTests({});
     std::error_code ec;
