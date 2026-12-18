@@ -3,7 +3,7 @@
 #include "core/Util.h"
 #include "gfx/Device.h"
 
-#include <dwrite.h>
+#include <dwrite_1.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -29,7 +29,8 @@ ComPtr<IDWriteTextLayout> makeLayout(const std::wstring& text, const TextStyle& 
     if (FAILED(dw->CreateTextFormat(family, fonts.available() ? fonts.collection() : nullptr,
                                     static_cast<DWRITE_FONT_WEIGHT>(
                                         std::clamp(static_cast<int>(std::lround(style.weight)), 100, 900)),
-                                    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, style.size, L"en-us",
+                                    style.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+                                    DWRITE_FONT_STRETCH_NORMAL, style.size, L"en-us",
                                     &format)) ||
         !format)
         return {};
@@ -47,6 +48,13 @@ ComPtr<IDWriteTextLayout> makeLayout(const std::wstring& text, const TextStyle& 
     if (FAILED(dw->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format.Get(), w, h, &layout)) ||
         !layout)
         return {};
+    if (std::fabs(style.tracking) > 0.001f) {
+        ComPtr<IDWriteTextLayout1> layout1;
+        if (SUCCEEDED(layout.As(&layout1)) && layout1) {
+            const float spacing = style.tracking * style.size * 0.5f;
+            layout1->SetCharacterSpacing(spacing, spacing, 0.0f, {0u, static_cast<UINT32>(text.size())});
+        }
+    }
     if (formatOut) {
         if (formatStore) *formatStore = format;
         *formatOut = format.Get();
@@ -66,7 +74,7 @@ Size Text::measure(float maxWidth, float maxHeight) const {
         DWRITE_TEXT_METRICS m{};
         if (SUCCEEDED(layout->GetMetrics(&m))) return {m.width, m.height};
     }
-    const float approx = static_cast<float>(_text.size()) * _style.size * 0.55f;
+    const float approx = static_cast<float>(_text.size()) * _style.size * (0.55f + _style.tracking);
     const int lines = _options.wrap && maxWidth > 0 ? std::max(1, static_cast<int>(std::ceil(approx / maxWidth))) : 1;
     return {std::min(approx, maxWidth > 0 ? maxWidth : approx), lines * _style.size * _style.lineHeight};
 }
@@ -82,7 +90,7 @@ uint32_t Text::hitTest(float x, float y, bool* trailing) const {
             return m.textPosition + (isTrailing ? m.length : 0);
         }
     }
-    const float advance = std::max(1.f, _style.size * 0.55f);
+    const float advance = std::max(1.f, _style.size * (0.55f + _style.tracking));
     return static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(x / advance)), 0,
                                             static_cast<int>(_text.size())));
 }
@@ -119,7 +127,7 @@ std::vector<TextRangeRect> Text::rangeRects(size_t start, size_t length) const {
             }
         }
     }
-    const float advance = _style.size * 0.55f;
+    const float advance = _style.size * (0.55f + _style.tracking);
     out.push_back({static_cast<float>(start) * advance, 0, static_cast<float>(length) * advance,
                    _style.size * _style.lineHeight});
     return out;

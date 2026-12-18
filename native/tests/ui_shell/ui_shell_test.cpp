@@ -323,6 +323,15 @@ void testHomeSearchRetainedGeometryAndStates() {
     EXPECT_EQ(G::greetingSize(559), 36.f);
     EXPECT_EQ(G::greetingSize(560), 44.f);
     EXPECT_EQ(G::greetingSize(900), 56.f);
+    EXPECT(!G::wideSearchResults(856));
+    EXPECT(G::wideSearchResults(1104));
+    ot::gfx::Text monoLabel(L"REFRESHED DAILY", ot::gfx::type::monoLabel);
+    auto plainStyle = ot::gfx::type::monoLabel;
+    plainStyle.tracking = 0;
+    ot::gfx::Text plainLabel(L"REFRESHED DAILY", plainStyle);
+    EXPECT(monoLabel.measure().w > plainLabel.measure().w);
+    Label refreshedLabel(L"REFRESHED DAILY", ot::gfx::type::monoLabel, Tone::Tertiary);
+    EXPECT(refreshedLabel.naturalWidth() >= monoLabel.measure().w - 1.f);
     const auto wide = detail::searchFilterRects(944);
     const auto narrow = detail::searchFilterRects(468);
     EXPECT(wide.size() == 8 && wide.back().top == 0);
@@ -335,6 +344,22 @@ void testHomeSearchRetainedGeometryAndStates() {
     for (int i = 0; i < 20; ++i)
         home.homeShelves[0].items.push_back({std::to_string(i), "album-id", "album", L"Album", L"Artist"});
     auto model = detail::makeHomeSearchModel(home);
+    EXPECT(!model.greeting.empty() && !model.telemetryDate.empty());
+    EXPECT_EQ(model.prompt, std::wstring(L"what should we play?"));
+    EXPECT(model.librarySummary.find(L"PLAYLISTS") != std::wstring::npos);
+    const auto hero = std::find_if(model.sections.begin(), model.sections.end(),
+        [](const auto& sec) { return sec.kind == detail::HomeSearchSection::Kind::Hero; });
+    EXPECT(hero != model.sections.end() && hero->eyebrow == L"CONTINUE WHERE YOU LEFT OFF");
+    const auto quickAccess = std::find_if(model.sections.begin(), model.sections.end(),
+        [](const auto& sec) { return sec.kind == detail::HomeSearchSection::Kind::Tiles && sec.title.empty(); });
+    EXPECT(quickAccess != model.sections.end() && quickAccess->items.size() == 7);
+    if (quickAccess != model.sections.end()) {
+        std::vector<std::wstring> labels;
+        for (const auto& quickItem : quickAccess->items) labels.push_back(quickItem.cell.title);
+        EXPECT(std::find(labels.begin(), labels.end(), L"Downloads") != labels.end());
+        EXPECT(std::find(labels.begin(), labels.end(), L"Listening Stats") != labels.end());
+        EXPECT(std::find(labels.begin(), labels.end(), L"Search") != labels.end());
+    }
     const auto shelf = std::find_if(model.sections.begin(), model.sections.end(),
         [](const auto& sec) { return sec.title == L"Recommendations"; });
     EXPECT(shelf != model.sections.end() && shelf->items.size() == 20);
@@ -365,6 +390,17 @@ void testHomeSearchRetainedGeometryAndStates() {
     EXPECT(wnd->focusVisible() == false || wnd->focusedWidget() != nullptr);
     EXPECT(clickPageButton(search, L"Find by Lyric Line"));
     EXPECT(search.searchFilter == SearchFilterMode::Lyrics);
+
+    ShellState suggestions;
+    suggestions.route = Route::Search;
+    suggestions.searchFocused = true;
+    suggestions.query = L"D";
+    suggestions.recentSearches.push_back({"query", "recent-daft-punk", L"Daft Punk", L"Recent search", 1});
+    detail::applyTextFieldChange(suggestions, detail::FieldId::SearchQuery);
+    EXPECT(suggestions.searchSuggestionsOpen);
+    EXPECT(detail::submitTextField(suggestions, detail::FieldId::SearchQuery, false));
+    EXPECT_EQ(suggestions.query, std::wstring(L"Daft Punk"));
+    EXPECT(!suggestions.searchSuggestionsOpen && suggestions.requestSearchRefresh);
     frame::begin(13000);
 }
 
@@ -1156,18 +1192,31 @@ void testLibraryRecentSortToggle() {
     state.libraryHistory.push_back({L"Cherry", L"A Artist", L"Album"});
     EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Recent);
     EXPECT(ot::ui::libraryHistoryOrder(state) == std::vector<std::size_t>({2, 1, 0}));
-    EXPECT(clickPageButton(state, L"Sort"));
+    const auto chooseSort = [&](int item) {
+        auto* window = ot::ui::shellUiWindow(state);
+        EXPECT(clickPageButton(state, L"Sort"));
+        window = ot::ui::shellUiWindow(state);
+        auto* menu = window ? window->findOverlay<ot::ui::Menu>() : nullptr;
+        EXPECT(menu != nullptr);
+        if (!window || !menu) return;
+        EXPECT(menu->listedItems(0) == 3);
+        const auto bounds = menu->itemRect(0, item);
+        const ot::ui::Point point{bounds.cx(), bounds.cy()};
+        EXPECT(retainedPointer(state, point, ot::ui::ShellInputKind::PointerDown));
+        EXPECT(retainedPointer(state, point, ot::ui::ShellInputKind::PointerUp));
+    };
+    chooseSort(1);
     EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Track);
     EXPECT(state.requestLibraryPreferencesChange);
     EXPECT(ot::ui::libraryHistoryOrder(state) == std::vector<std::size_t>({1, 2, 0}));
     EXPECT(clickLibraryCell(state, 0));
     EXPECT_EQ(state.libraryHighlightTrack, std::wstring(L"Apple"));
-    EXPECT(clickPageButton(state, L"Sort"));
+    chooseSort(2);
     EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Artist);
     EXPECT(ot::ui::libraryHistoryOrder(state) == std::vector<std::size_t>({2, 0, 1}));
     EXPECT(clickLibraryCell(state, 0));
     EXPECT_EQ(state.libraryHighlightTrack, std::wstring(L"Cherry"));
-    EXPECT(clickPageButton(state, L"Sort"));
+    chooseSort(0);
     EXPECT(state.librarySortMode == ot::ui::LibrarySortMode::Recent);
 }
 

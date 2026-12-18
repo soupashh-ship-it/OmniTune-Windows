@@ -9,6 +9,7 @@
 #include "ui/TrackTable.h"
 #include "ui/TextBox.h"
 #include "ui/Window.h"
+#include "ui/Popups.h"
 
 #include <algorithm>
 #include <array>
@@ -88,6 +89,7 @@ struct ActionButton {
     ButtonKind kind = ButtonKind::Secondary;
     bool enabled = true;
     std::string icon;
+    bool active = false;
 };
 
 void addButtonFlow(Column& body, std::vector<ActionButton> actions, float buttonHeight = 40.f) {
@@ -100,6 +102,7 @@ void addButtonFlow(Column& body, std::vector<ActionButton> actions, float button
         if (!action.icon.empty()) button->setIcon(std::move(action.icon));
         button->onClick = std::move(action.invoke);
         button->setEnabled(action.enabled);
+        button->setActive(action.active);
         buttons.push_back(button);
     }
     const auto measure = [buttons, buttonHeight](float width, bool apply, Box* owner) {
@@ -132,13 +135,28 @@ void addLibraryFilterToolbar(Column& body, ShellState& state) {
     filter->onBlur = [&state] { state.libraryFilterFocused = false; };
     filter->onEscape = [filter] { if (auto* window = filter->window()) window->setFocus(nullptr); };
     auto* sort = row->add<Button>(ButtonKind::Secondary, L"Sort");
-    sort->onClick = [&state] {
-        switch (state.librarySortMode) {
-        case LibrarySortMode::Recent: state.librarySortMode = LibrarySortMode::Track; break;
-        case LibrarySortMode::Track: state.librarySortMode = LibrarySortMode::Artist; break;
-        case LibrarySortMode::Artist: state.librarySortMode = LibrarySortMode::Recent; break;
-        }
-        state.requestLibraryPreferencesChange = true;
+    sort->setDropdown(true);
+    sort->onClick = [sort, &state] {
+        auto* window = sort->window();
+        if (!window) return;
+        const Rect bounds = sort->toWindow(sort->rect());
+        std::vector<MenuItem> items;
+        items.push_back({L"Recently added", "clock", {}, [&state] {
+            state.librarySortMode = LibrarySortMode::Recent;
+            state.requestLibraryPreferencesChange = true;
+        }});
+        items.back().checked = state.librarySortMode == LibrarySortMode::Recent;
+        items.push_back({L"Track A–Z", "music-note", {}, [&state] {
+            state.librarySortMode = LibrarySortMode::Track;
+            state.requestLibraryPreferencesChange = true;
+        }});
+        items.back().checked = state.librarySortMode == LibrarySortMode::Track;
+        items.push_back({L"Artist A–Z", "artist", {}, [&state] {
+            state.librarySortMode = LibrarySortMode::Artist;
+            state.requestLibraryPreferencesChange = true;
+        }});
+        items.back().checked = state.librarySortMode == LibrarySortMode::Artist;
+        Menu::open(window, {bounds.left, bounds.bottom + 4}, std::move(items));
     };
     sort->setTrailing(state.librarySortMode == LibrarySortMode::Recent ? L"Recent" :
                       state.librarySortMode == LibrarySortMode::Track ? L"Track A–Z" : L"Artist A–Z");
@@ -327,8 +345,15 @@ void addLibraryPage(Column& body, ShellState& state) {
             if (state.libraryTab == tab) return;
             state.libraryTab = tab;
             state.scrolls[scrollIndexFor(ScrollSurface::Library)] = {};
-        }, ButtonKind::Tab});
+        }, ButtonKind::Chip, true, {}, state.libraryTab == tab});
     }
+    tabs.push_back({L"Liked Songs", [&state] {
+        state.route = Route::LikedSongs;
+        state.scrolls[scrollIndexFor(ScrollSurface::LikedSongs)] = {};
+    }, ButtonKind::Chip});
+    tabs.push_back({L"Podcasts", [&state] { state.route = Route::Podcasts; }, ButtonKind::Chip});
+    tabs.push_back({L"Downloads", [&state] { state.route = Route::Downloads; }, ButtonKind::Chip});
+    tabs.push_back({L"Local Files", [&state] { state.route = Route::LocalFiles; }, ButtonKind::Chip});
     addButtonFlow(body, std::move(tabs), 36.f);
     addLibraryFilterToolbar(body, state);
 

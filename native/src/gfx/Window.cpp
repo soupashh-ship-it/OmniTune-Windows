@@ -169,6 +169,9 @@ Window::~Window() {
         _sessionNotify = false;
     }
     if (_hwnd) ::KillTimer(_hwnd, kFrameGuardTimerId);
+    // DestroyWindow can synchronously dispatch focus/input messages. Callbacks may
+    // capture owners whose lifetime ended before this native window was destroyed.
+    _input = {};
     _renderer.shutdown();
     if (_hwnd) ::DestroyWindow(_hwnd);
 }

@@ -729,6 +729,8 @@ struct ShellState {
     std::wstring listenBrainzUsername;
     std::wstring analyticsImportStatus;
     bool searchFocused = false;
+    bool searchSuggestionsOpen = false;
+    std::size_t searchSuggestionIndex = 0;
     bool libraryFilterFocused = false;
     bool searchInProgress = false;
     bool youtubeUrlFocused = false;

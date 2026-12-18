@@ -94,7 +94,7 @@ void Canvas::text(const gfx::Text& t, const Rect& r, const Color& c, gfx::VAlign
     else if (valign == gfx::VAlign::Bottom) y = r.bottom - lineH;
     const Rect box{r.left, y, r.right, y + (o.wrap ? r.height() : lineH)};
     _r.drawTextStyled(t.text(), box, s.size, c, o.align, static_cast<int>(std::lround(s.weight)), lineH, s.tracking,
-                      o.wrap, s.mono ? gfx::TextFont::Monospace : gfx::TextFont::Interface, s.opsz);
+                      o.wrap, s.mono ? gfx::TextFont::Monospace : gfx::TextFont::Interface, s.opsz, s.italic);
 }
 
 void Canvas::text(std::wstring_view s, const gfx::TextStyle& style, const Rect& r, const Color& c,

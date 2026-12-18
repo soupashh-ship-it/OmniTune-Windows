@@ -711,6 +711,8 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.searchMoodsLoaded ? 1ULL : 0ULL);
     h = hashMix(h, s.searchMoodsLoading ? 1ULL : 0ULL);
     h = hashMix(h, s.searchLoadingMore ? 1ULL : 0ULL);
+    h = hashMix(h, s.searchSuggestionsOpen ? 1ULL : 0ULL);
+    if (s.searchSuggestionsOpen) h = hashMix(h, std::hash<std::wstring>{}(s.query));
     h = hashMix(h, std::hash<std::string>{}(s.aiFilter));
 
     h = hashMix(h, s.searchInProgress ? 1ULL : 0ULL);
@@ -1187,9 +1189,14 @@ public:
                 if (!state_) return;
                 if (window()) window()->setFocus(nullptr);
                 (*state_).*kFieldSpecs[static_cast<std::size_t>(id)].focusedMember = false;
+                if (id == FieldId::SearchQuery) state_->searchSuggestionsOpen = false;
                 syncTextBoxFocusFlags();
             };
             tb->onFocus = [this, id] {
+                if (state_ && id == FieldId::SearchQuery) {
+                    state_->searchSuggestionsOpen = !state_->query.empty() && state_->query.size() <= 3;
+                    state_->searchSuggestionIndex = 0;
+                }
                 if (state_ && id == FieldId::AutoEqSearch) {
                     state_->autoEqSuggestionsOpen = true;
                     state_->requestAutoEqSearch = true;
@@ -1198,6 +1205,7 @@ public:
             tb->onBlur = [this, id] {
                 if (!state_) return;
                 (*state_).*kFieldSpecs[static_cast<std::size_t>(id)].focusedMember = false;
+                if (id == FieldId::SearchQuery) state_->searchSuggestionsOpen = false;
             };
             tb->onKey = [this, id](const KeyEvent& e) -> bool {
                 if (e.vk == VK_RETURN && !e.ctrl && !e.alt) lastEnterShift_ = e.shift;
@@ -1459,6 +1467,16 @@ private:
 
     bool handleTextFieldKey(FieldId id, const KeyEvent& e) {
         if (!state_ || !window()) return false;
+        if (id == FieldId::SearchQuery && state_->searchSuggestionsOpen &&
+            (e.vk == VK_DOWN || e.vk == VK_UP) && !e.ctrl && !e.alt && !e.shift) {
+            const std::size_t count = (std::min<std::size_t>)(3, state_->recentSearches.size()) + 1;
+            if (e.vk == VK_DOWN) state_->searchSuggestionIndex = (state_->searchSuggestionIndex + 1) % count;
+            else state_->searchSuggestionIndex = (state_->searchSuggestionIndex + count - 1) % count;
+            for (std::size_t i = 0; i < searchSuggestionOptions_.size(); ++i)
+                searchSuggestionOptions_[i]->setActive(i == state_->searchSuggestionIndex);
+            invalidate();
+            return true;
+        }
         if (id == FieldId::SearchQuery && e.vk == VK_DOWN && !e.ctrl && !e.alt && !e.shift) {
             std::vector<Widget*> stops;
             pageStops(routeScroll_->contentBox(), stops);
@@ -1725,6 +1743,7 @@ private:
 
         // Preserve persistent TextBoxes before clearing route slots.
         detachAllFields();
+        searchSuggestionOptions_.clear();
 
         sidebarScroll_->contentBox()->clearChildren();
         std::vector<Widget*> oldSidebarSlots;
@@ -2017,6 +2036,49 @@ private:
                 const Rect r = rects[i];
                 button->setRect({x + r.left, host.top + 92 + r.top, x + r.right, host.top + 92 + r.bottom});
             }
+            if (state_->searchSuggestionsOpen && !state_->query.empty() && state_->query.size() <= 3) {
+                const std::size_t recentCount = (std::min<std::size_t>)(3, state_->recentSearches.size());
+                const std::size_t count = recentCount + 1;
+                const float panelY = host.top + HomeSearchGeometry::searchTop +
+                                     HomeSearchGeometry::searchHeight + 8.0f;
+                const float panelWidth = (std::min)(720.0f, bodyWidth);
+                const float panelHeight = 42.0f + static_cast<float>(count) * 40.0f;
+                auto* panel = routeContainer_->add<Box>();
+                panel->setRect(gfx::makeRect(x, panelY, panelWidth, panelHeight));
+                panel->onPaint = [](Box& b, Canvas& c) {
+                    c.fillRounded(b.rect(), 10.0f, colors().bgOverlay);
+                    c.strokeRounded(b.rect(), 10.0f, colors().hairStrong);
+                    c.text(L"SUGGESTIONS", gfx::type::monoBadge,
+                           gfx::makeRect(b.rect().left + 12, b.rect().top + 8, 180, 16),
+                           colors().fgTertiary);
+                    c.text(L"↑  ↓  ENTER", gfx::type::monoBadge,
+                           gfx::makeRect(b.rect().right - 108, b.rect().top + 8, 96, 16),
+                           colors().fgTertiary, gfx::VAlign::Center, gfx::TextAlign::Right);
+                };
+                for (std::size_t i = 0; i < count; ++i) {
+                    const bool recent = i < recentCount;
+                    const std::wstring label = recent ? state_->recentSearches[i].title
+                        : L"Search for “" + state_->query + L"”";
+                    auto* option = panel->add<Button>(ButtonKind::Secondary, label, "search");
+                    option->setActive(i == state_->searchSuggestionIndex);
+                    option->setRect(gfx::makeRect(8.0f,
+                        30.0f + static_cast<float>(i) * 40.0f, panelWidth - 16.0f, 36.0f));
+                    searchSuggestionOptions_.push_back(option);
+                    option->onClick = [this, i, recent] {
+                        if (!state_) return;
+                        if (recent && i < state_->recentSearches.size()) {
+                            state_->query = state_->recentSearches[i].title;
+                            state_->searchFilter = SearchFilterMode::YouTubeSongs;
+                            state_->searchResults.clear();
+                            state_->searchError.clear();
+                            state_->searchContinuation.clear();
+                            state_->searchHasMore = false;
+                        }
+                        state_->searchSuggestionsOpen = false;
+                        state_->requestSearchRefresh = true;
+                    };
+                }
+            }
         }
 
         for (const auto& d : playerDescs) {
@@ -2187,6 +2249,7 @@ private:
     SidebarEdge* sidebarEdge_ = nullptr;
     std::array<std::unique_ptr<TextBox>, static_cast<std::size_t>(FieldId::Count)> fieldBoxes_{};
     std::array<TextBox*, static_cast<std::size_t>(FieldId::Count)> fieldRaw_{};
+    std::vector<Button*> searchSuggestionOptions_;
 };
 
 namespace {

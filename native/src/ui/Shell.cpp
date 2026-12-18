@@ -1118,23 +1118,15 @@ struct HomeShortcut {
 };
 
 std::vector<HomeShortcut> homeShortcuts(const ShellState& state) {
+    (void)state;
     std::vector<HomeShortcut> shortcuts;
     shortcuts.push_back({L"Liked Songs", ShellIcon::Heart, Route::LikedSongs, {}, {}});
-
-    const std::size_t playlistCount = (std::min<std::size_t>)(state.localPlaylists.size(), 3);
-    for (std::size_t i = 0; i < playlistCount; ++i) {
-        const auto& playlist = state.localPlaylists[i];
-        std::wstring cover = playlist.coverPath;
-        if (cover.empty() && !playlist.tracks.empty()) cover = playlist.tracks.front().localPath;
-        shortcuts.push_back({playlist.name, ShellIcon::Playlist, Route::Playlists, playlist.id, std::move(cover)});
-    }
-
     shortcuts.push_back({L"Local files", ShellIcon::MusicNote, Route::LocalFiles, {}, {}});
     shortcuts.push_back({L"Radio", ShellIcon::Radio, Route::Radio, {}, {}});
     shortcuts.push_back({L"Podcasts", ShellIcon::Podcasts, Route::Podcasts, {}, {}});
-    if (playlistCount < 3) shortcuts.push_back({L"Downloads", ShellIcon::Downloads, Route::Downloads, {}, {}});
-    if (playlistCount < 2) shortcuts.push_back({L"Listening Stats", ShellIcon::Equalizer, Route::Stats, {}, {}});
-    if (playlistCount < 1) shortcuts.push_back({L"Search", ShellIcon::Search, Route::Search, {}, {}});
+    shortcuts.push_back({L"Downloads", ShellIcon::Downloads, Route::Downloads, {}, {}});
+    shortcuts.push_back({L"Listening Stats", ShellIcon::Stats, Route::Stats, {}, {}});
+    shortcuts.push_back({L"Search", ShellIcon::Search, Route::Search, {}, {}});
     return shortcuts;
 }
 
@@ -4663,6 +4655,8 @@ void activateNavRoute(ShellState& state, Route route) {
     if (state.route == Route::Profile && state.profileName.empty() && !state.profileLoading)
         state.requestLoadProfile = true;
     state.searchFocused = state.route == Route::Search;
+    state.searchSuggestionsOpen = state.searchFocused && !state.query.empty() && state.query.size() <= 3;
+    state.searchSuggestionIndex = 0;
     state.libraryFilterFocused = false;
     state.localFilesFilterFocused = false;
     state.youtubeUrlFocused = false;
@@ -4725,6 +4719,8 @@ void applyTextFieldChange(ShellState& state, FieldId id) {
             state.searchMoodPageActive = false;
             state.searchMoodShelves.clear();
             state.searchMoodError.clear();
+            state.searchSuggestionsOpen = state.searchFocused && !state.query.empty() && state.query.size() <= 3;
+            state.searchSuggestionIndex = 0;
             break;
         case FieldId::LibraryFilter:
             state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Library)] = {};
@@ -4765,6 +4761,20 @@ void applyTextFieldChange(ShellState& state, FieldId id) {
 bool submitTextField(ShellState& state, FieldId id, bool shiftPressed) {
     switch (id) {
         case FieldId::SearchQuery:
+            if (state.searchSuggestionsOpen) {
+                const std::size_t recentCount = (std::min<std::size_t>)(3, state.recentSearches.size());
+                if (state.searchSuggestionIndex < recentCount) {
+                    state.query = state.recentSearches[state.searchSuggestionIndex].title;
+                    state.searchFilter = SearchFilterMode::YouTubeSongs;
+                    state.searchResults.clear();
+                    state.searchError.clear();
+                    state.searchContinuation.clear();
+                    state.searchHasMore = false;
+                }
+                state.searchSuggestionsOpen = false;
+                state.requestSearchRefresh = true;
+                return true;
+            }
             if (shiftPressed && !state.searchResults.empty()) {
                 queueSearchResult(state, 0);
                 return false;
@@ -5840,11 +5850,22 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
     };
     size_t n = 0;
     if (s.route == Route::Home) {
-        std::time_t now = static_cast<std::time_t>(s.nowUnixSeconds);
+        std::time_t now = s.nowUnixSeconds > 0 ? static_cast<std::time_t>(s.nowUnixSeconds) : std::time(nullptr);
         std::tm local{};
-        if (now > 0 && localtime_s(&local, &now) == 0)
-            model.greeting = local.tm_hour < 12 ? L"Good morning" : local.tm_hour < 18 ? L"Good afternoon" : L"Good evening";
-        else model.greeting = L"Home";
+        if (now > 0 && localtime_s(&local, &now) == 0) {
+            model.greeting = local.tm_hour < 12 ? L"Good morning," : local.tm_hour < 18 ? L"Good afternoon," : L"Good evening,";
+            static constexpr std::array<const wchar_t*, 7> weekdays{
+                L"SUNDAY", L"MONDAY", L"TUESDAY", L"WEDNESDAY", L"THURSDAY", L"FRIDAY", L"SATURDAY"};
+            static constexpr std::array<const wchar_t*, 12> months{
+                L"JAN", L"FEB", L"MAR", L"APR", L"MAY", L"JUN", L"JUL", L"AUG", L"SEP", L"OCT", L"NOV", L"DEC"};
+            if (local.tm_wday >= 0 && local.tm_wday < static_cast<int>(weekdays.size()) &&
+                local.tm_mon >= 0 && local.tm_mon < static_cast<int>(months.size()))
+                model.telemetryDate = std::wstring(weekdays[local.tm_wday]) + L" · " + months[local.tm_mon] + L" " +
+                                     std::to_wstring(local.tm_mday);
+        } else model.greeting = L"Welcome home,";
+        model.prompt = L"what should we play?";
+        model.librarySummary = std::to_wstring(s.localPlaylists.size()) + L" PLAYLISTS · " +
+                               std::to_wstring(s.likedTracks.size()) + L" LIKED SONGS";
         const bool current = s.playbackActive && !s.nowPlayingTitle.empty();
         std::wstring title = L"Explore YouTube Music", sub = L"Discover trending releases, artists, radio & local lossless files.", cover;
         if (current) { title = s.nowPlayingTitle; sub = s.nowPlayingArtist; cover = s.nowPlayingCoverSource; }
@@ -5852,6 +5873,9 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
         else if (!s.likedTracks.empty()) { const auto& r = s.likedTracks.front(); title = r.title; sub = r.artist; cover = r.coverSource; }
         else if (!s.queueRows.empty()) { const auto& r = s.queueRows.front(); title = r.title; sub = r.artist; cover = r.coverSource; }
         auto& hero = section(Kind::Hero, std::move(title), current ? L"Now playing" : std::move(sub));
+        hero.eyebrow = L"CONTINUE WHERE YOU LEFT OFF";
+        hero.currentPlayback = current;
+        hero.playbackPlaying = current && s.playbackPlaying;
         hero.items.push_back(item({}, {}, std::move(cover), "album", action(n++)));
         const auto shortcuts = homeShortcuts(s);
         auto& tiles = section(Kind::Tiles, L"");
@@ -5859,7 +5883,7 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
             const std::string icon = shortcut.route == Route::LikedSongs ? "heart-filled"
                 : shortcut.route == Route::Playlists ? "playlist" : shortcut.route == Route::Radio ? "radio"
                 : shortcut.route == Route::Podcasts ? "podcast" : shortcut.route == Route::Search ? "search"
-                : shortcut.route == Route::Downloads ? "download" : "music-note";
+                : shortcut.route == Route::Downloads ? "download" : shortcut.route == Route::Stats ? "stats" : "music-note";
             tiles.items.push_back(item(shortcut.label, {}, shortcut.coverSource, icon, action(n++)));
         }
         if (!s.libraryHistory.empty()) {
@@ -5873,6 +5897,7 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
         auto& made = section(Kind::Shelf, L"Made for you", L"REFRESHED DAILY");
         made.action = action(n++); made.actionLabel = L"Show all";
         made.items.push_back(item(L"Create a Blend", L"A shared list with a friend", {}, "plus", action(n++)));
+        made.items.back().cell.context = "create-blend";
         const size_t count = homePlaylistCardCount(s);
         if (count) {
             auto& sec = section(Kind::Shelf, L"Your playlists");

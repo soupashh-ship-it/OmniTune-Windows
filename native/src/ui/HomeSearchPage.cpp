@@ -2,6 +2,7 @@
 
 #include "ui/Controls.h"
 #include "ui/Layout.h"
+#include "gfx/CoverImageCache.h"
 #include "ui/ShelfTrack.h"
 #include "ui/Tokens.h"
 #include "ui/TrackTable.h"
@@ -31,7 +32,7 @@ void heading(Column& body, std::wstring title, std::wstring sub = {},
     row->onLayout = [label, meta, button](Box& b) {
         const float w = b.rect().width();
         const float bw = button ? (std::min)(button->naturalWidth(), w * .4f) : 0;
-        const float tw = (std::min)(label->naturalWidth() + 2, (std::max)(0.f, w - bw));
+        const float tw = (std::min)(label->naturalWidth() + 3, (std::max)(0.f, w - bw));
         label->setRect(box(0, 0, tw, 36));
         if (meta) {
             const bool fits = tw + 16 + meta->naturalWidth() + bw < w;
@@ -52,13 +53,17 @@ public:
     void paint(Canvas& c) override {
         const Rect r = rect();
         const auto& col = colors();
-        c.fillRounded(r, 8, pressed() ? col.overlayPressed : hovered() ? col.overlayHover : col.bgRaised);
+        c.fillRounded(r, 9, col.bgRaised);
+        if (hovered()) c.fillRounded(r, 9, col.overlayHover);
+        if (pressed()) c.fillRounded(r, 9, col.overlayPressed);
+        c.strokeRounded(r, 9, col.hairDefault);
         const float a = (std::min)(40.f, r.height() - 12);
         const Rect art = box(r.left + 6, r.cy() - a / 2, a, a);
         if (cell_.cover.empty() || !c.renderer().drawCachedCover(cell_.cover, art, 1, 6)) {
-            c.fillRounded(art, 6, cell_.icon == "heart-filled" ? accent().tint25 : col.bgOverlay);
+            c.fillRounded(art, 6, cell_.icon == "heart-filled" ? accent().tint12 : col.bgOverlay);
             c.icon(cell_.icon, box(art.cx() - 10, art.cy() - 10, 20, 20),
                    cell_.icon == "heart-filled" ? accent().base : col.fgSecondary);
+            c.strokeRounded(art, 6, cell_.icon == "heart-filled" ? accent().base.withAlpha(0.24f) : col.hairSubtle);
         }
         c.text(cell_.title, gfx::type::body, box(art.right + 12, r.top, (std::max)(0.f, r.right - art.right - 20), r.height()),
                col.fgPrimary, gfx::VAlign::Center);
@@ -112,37 +117,68 @@ void tiles(Column& body, std::vector<PageAction> items, bool quick) {
     };
 }
 
-void hero(Column& body, const HomeSearchSection& sec, const std::wstring& greetingText) {
+void hero(Column& body, const HomeSearchSection& sec, const HomeSearchModel& model) {
     auto* greeting = body.add<Box>();
-    greeting->onPreferredHeight = [](float w) { return HomeSearchGeometry::greetingSize(w) + 12; };
-    greeting->onPaint = [greetingText](Box& b, Canvas& c) {
-        c.text(greetingText, gfx::type::title.withSize(HomeSearchGeometry::greetingSize(b.rect().width())),
-               b.rect(), colors().fgPrimary, gfx::VAlign::Center);
+    greeting->onPreferredHeight = [](float w) { return w >= 900.f ? 84.f : 72.f; };
+    const auto greetingText = model.greeting, promptText = model.prompt, telemetryDate = model.telemetryDate;
+    const auto librarySummary = model.librarySummary;
+    greeting->onPaint = [greetingText, promptText, telemetryDate, librarySummary](Box& b, Canvas& c) {
+        const Rect r = b.rect();
+        const bool telemetry = r.width() >= 900.f;
+        const float textWidth = telemetry ? r.width() - 340.f : r.width();
+        c.text(greetingText, gfx::type::displayS.withSize(34), box(r.left, r.top + 2, textWidth, 39),
+               colors().fgPrimary, gfx::VAlign::Center);
+        c.text(promptText, gfx::type::headline.withSize(23).withItalic(),
+               box(r.left, r.top + 41, textWidth, 32), colors().fgSecondary, gfx::VAlign::Center);
+        if (telemetry) {
+            const float left = r.right - 320.f;
+            c.text(telemetryDate, gfx::type::monoLabel, box(left, r.top + 12, 320, 18),
+                   colors().fgTertiary, gfx::VAlign::Center, gfx::TextAlign::Right);
+            c.text(librarySummary, gfx::type::monoLabel, box(left, r.top + 42, 320, 18),
+                   colors().fgSecondary, gfx::VAlign::Center, gfx::TextAlign::Right);
+        }
     };
     auto* card = body.add<Box>();
     const auto cover = sec.items.front().cell.cover;
-    const auto title = sec.title, subtitle = sec.subtitle;
+    const auto title = sec.title, subtitle = sec.subtitle, eyebrow = sec.eyebrow;
     card->onPreferredHeight = [](float w) { return HomeSearchGeometry::heroHeight(w); };
-    card->onPaint = [cover, title, subtitle](Box& b, Canvas& c) {
+    card->onPaint = [cover, title, subtitle, eyebrow](Box& b, Canvas& c) {
         const Rect r = b.rect();
         const float pad = r.width() >= 720 ? 24.f : 20.f;
         const float artSize = (std::min)(r.height() - 2 * pad, (std::max)(40.f, r.width() * .24f));
         const Rect art = box(r.left + pad, r.cy() - artSize / 2, artSize, artSize);
         c.fillRounded(r, 12, colors().bgRaised);
+        if (const auto hue = gfx::CoverImageCache::get().accentOf(cover)) {
+            const auto wash = gfx::Color::lerp(colors().bgRaised, *hue, 0.08f);
+            c.renderer().fillHorizontalGradient(r, wash, colors().bgRaised, 12);
+        }
         c.strokeRounded(r, 12, colors().hairDefault);
         if (cover.empty() || !c.renderer().drawCachedCover(cover, art, 1, 8)) {
-            c.fillRounded(art, 8, accent().tint25);
-            c.icon("album", box(art.cx() - 20, art.cy() - 20, 40, 40), accent().base);
+            c.fillRounded(art, 8, colors().bgOverlay);
+            c.renderer().fillHorizontalGradient(art, accent().tint12, colors().bgRaised, 8);
+            const Rect inset = art.inset(5);
+            c.strokeRounded(inset, 5, colors().hairStrong);
+            for (float x = inset.left + 12; x < inset.right - 4; x += 12) {
+                c.line({x, inset.top}, {x + 4, inset.top}, accent().base.withAlpha(0.5f));
+                c.line({x, inset.bottom}, {x + 4, inset.bottom}, accent().base.withAlpha(0.5f));
+            }
+            c.line({art.cx(), art.top + 20}, {art.cx(), art.bottom - 20}, colors().hairSubtle);
+            c.text(L"OT", gfx::type::displayS.withSize(42), box(art.left, art.cy() - 25, art.width(), 54),
+                   accent().base, gfx::VAlign::Center, gfx::TextAlign::Center);
+            c.text(L"OMNITUNE", gfx::type::monoBadge, box(art.left, art.bottom - 28, art.width(), 14),
+                   colors().fgTertiary, gfx::VAlign::Center, gfx::TextAlign::Center);
         }
-        const float x = art.right + 16, w = (std::max)(0.f, r.right - 60 - x);
-        c.text(subtitle, gfx::type::caption, box(x, r.cy() - 36, w, 20), colors().fgSecondary);
-        c.text(title, gfx::type::title, box(x, r.cy() - 12, w, 34), colors().fgPrimary);
+        const float x = art.right + 28, w = (std::max)(0.f, r.right - 108 - x);
+        c.text(eyebrow, gfx::type::monoLabel, box(x, r.top + 47, w, 18), accent().base);
+        c.text(title, gfx::type::title.withSize(24), box(x, r.top + 76, w, 36), colors().fgPrimary);
+        c.text(subtitle, gfx::type::bodyRegular, box(x, r.top + 118, w, 24), colors().fgSecondary);
     };
     auto* play = card->add<PlayButton>();
     play->onClick = sec.items.front().open;
+    play->setPlaying(sec.playbackPlaying);
     card->onLayout = [play](Box& b) {
         const Rect r = b.rect();
-        play->setRect(box(r.width() - 52, r.height() / 2 - 20, 40, 40));
+        play->setRect(box(r.width() - 80, r.height() / 2 - 28, 56, 56));
     };
 }
 
@@ -222,7 +258,7 @@ void populateHomeSearchPage(Column& body, HomeSearchModel model, bool home) {
     using Kind = HomeSearchSection::Kind;
     for (const auto& sec : model.sections) {
         switch (sec.kind) {
-        case Kind::Hero: if (!sec.items.empty()) hero(body, sec, model.greeting); break;
+        case Kind::Hero: if (!sec.items.empty()) hero(body, sec, model); break;
         case Kind::Tiles:
             if (!sec.title.empty()) heading(body, sec.title, sec.subtitle, sec.actionLabel, sec.action);
             tiles(body, sec.items, home);
@@ -267,7 +303,7 @@ void populateHomeSearchPage(Column& body, HomeSearchModel model, bool home) {
                 tracks(*right, {sec.items.begin() + 1, sec.items.end()}, false);
             }
             auto place = [left, right](float w, bool apply) {
-                const bool wide = w >= 760 && right;
+                const bool wide = HomeSearchGeometry::wideSearchResults(w) && right;
                 const float lw = wide ? (std::clamp)(w * .4f, 300.f, 460.f) : (std::min)(w, 520.f);
                 const float lh = left->preferredHeight(lw);
                 const float rx = wide ? lw + 24 : 0, ry = wide ? 0 : lh + 24;

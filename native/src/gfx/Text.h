@@ -20,9 +20,11 @@ struct TextStyle {
     bool mono = false;
     bool uppercase = false;
     float opsz = 0;
+    bool italic = false;
 
     TextStyle withWeight(float w) const { TextStyle s = *this; s.weight = w; return s; }
     TextStyle withSize(float px) const { TextStyle s = *this; s.size = px; return s; }
+    TextStyle withItalic(bool on = true) const { TextStyle s = *this; s.italic = on; return s; }
     bool operator==(const TextStyle&) const = default;
 };
 

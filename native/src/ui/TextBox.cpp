@@ -462,6 +462,7 @@ void TextBox::paint(Canvas& c) {
         c.fillPill(r, col.bgRaised);
         c.fillPill(r, acc.tint06.mulAlpha(f));
         c.strokePill(r, Color::lerp(Color::lerp(col.hairSubtle, col.hairStrong, h), acc.base, f));
+        if (f > 0.01f) c.strokePill(r.inset(-2, -2), acc.focusRing.mulAlpha(f), 2.f);
         c.icon("search", {r.left + 20, r.cy() - 9, r.left + 38, r.cy() + 9},
                Color::lerp(col.fgTertiary, col.fgSecondary, f));
         if (!text_.empty()) {
@@ -496,7 +497,7 @@ void TextBox::paint(Canvas& c) {
         c.text(placeholder_, {tr.left, r.top, tr.right, r.bottom}, col.fgTertiary, gfx::VAlign::Center);
     } else {
         c.pushTransform(tr.left - scrollX_, ty);
-        c.text(shown_, {0, r.top, 100000, lineH}, col.fgPrimary, gfx::VAlign::Top);
+        c.text(shown_, {0, 0, 100000, lineH}, col.fgPrimary, gfx::VAlign::Top);
         c.popTransform();
     }
     const Rect caret{tr.left + caretX - scrollX_, ty + 1, tr.left + caretX - scrollX_ + 1.5f, ty + lineH - 1};

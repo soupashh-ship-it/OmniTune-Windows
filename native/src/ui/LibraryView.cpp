@@ -100,7 +100,22 @@ void LibraryCardPainter::paint(Canvas& c, uint32_t index, const LibraryCell& cel
     const Rect art = list ? box(r.left + 8, r.cy() - artSize / 2, artSize, artSize)
                           : box(r.left, r.top, r.width(), r.width());
     if (list && hover > 0) c.fillRounded(r, radii().surface, col.overlayHover.mulAlpha(hover));
-    if (cell.likedTile && cell.cover.empty()) {
+    if (cell.context == "create-blend") {
+        c.fillRounded(art, radii().art, col.bgOverlay);
+        c.renderer().fillHorizontalGradient(art, Color::lerp(col.bgOverlay, acc.base, 0.08f), col.bgRaised,
+                                            radii().art);
+        const Rect frame = art.inset(5);
+        for (float x = frame.left + 6; x < frame.right - 2; x += 12) {
+            c.line({x, frame.top}, {std::min(x + 6, frame.right), frame.top}, col.hairStrong);
+            c.line({x, frame.bottom}, {std::min(x + 6, frame.right), frame.bottom}, col.hairStrong);
+        }
+        for (float y = frame.top + 6; y < frame.bottom - 2; y += 12) {
+            c.line({frame.left, y}, {frame.left, std::min(y + 6, frame.bottom)}, col.hairStrong);
+            c.line({frame.right, y}, {frame.right, std::min(y + 6, frame.bottom)}, col.hairStrong);
+        }
+        c.strokeCircle({art.cx(), art.cy()}, 22, acc.base.withAlpha(0.24f));
+        c.icon("plus", box(art.cx() - 11, art.cy() - 11, 22, 22), acc.base);
+    } else if (cell.likedTile && cell.cover.empty()) {
         c.fillRounded(art, cell.circle ? art.width() / 2 : radii().art, acc.base);
         const float s = (std::max)(12.f, art.width() * 0.3f);
         c.icon("heart-filled", box(art.cx() - s / 2, art.cy() - s / 2, s, s), acc.onAccent);
@@ -135,6 +150,10 @@ void LibraryCardPainter::paint(Canvas& c, uint32_t index, const LibraryCell& cel
         else c.strokeRounded(art, radii().art, col.hairStrong.mulAlpha(hover));
     }
     if (list) {
+        if (current) {
+            c.fillRounded(r, radii().surface, acc.tint06);
+            c.fillRounded(box(r.left, r.top + 9, 2, r.height() - 18), 1, acc.base);
+        }
         const float x = art.right + 14;
         float right = r.right - 12;
         if (!cell.meta.empty()) {
@@ -149,6 +168,10 @@ void LibraryCardPainter::paint(Canvas& c, uint32_t index, const LibraryCell& cel
         c.text(t.sub, box(sx, r.cy() + 1, (std::max)(0.f, right - sx), 18), col.fgSecondary, gfx::VAlign::Center);
         c.hline(x, r.right, r.bottom - 1, col.hairSubtle);
     } else {
+        if (current) {
+            if (cell.circle) c.strokeCircle({art.cx(), art.cy()}, art.width() / 2 - 0.5f, acc.base);
+            else c.strokeRounded(art, radii().art, acc.base);
+        }
         c.text(t.title, box(r.left, art.bottom + 10, r.width(), 18), current ? acc.base : col.fgPrimary, gfx::VAlign::Center);
         float x = r.left;
         if (!cell.circle && cell.pinned) { c.icon("pin", box(x, art.bottom + 32, 12, 12), acc.base); x += 16; }

@@ -32,12 +32,13 @@ uint64_t packColorKey(const Color& c) {
 }
 
 uint64_t formatKey(float fontSize, TextAlign align, int weight, float lineHeight, bool wrap, TextFont font,
-                   float opsz) {
+                   float opsz, bool italic) {
     const auto sz = static_cast<uint64_t>(std::lround(fontSize * 10.0f));
     const auto lh = static_cast<uint64_t>(std::lround(lineHeight * 10.0f));
     const auto ox = static_cast<uint64_t>(std::lround(opsz * 10.0f));
     uint64_t h = sz | (static_cast<uint64_t>(align) << 14) | (static_cast<uint64_t>(weight) << 17) |
-                 (static_cast<uint64_t>(wrap ? 1 : 0) << 28) | (static_cast<uint64_t>(font) << 29);
+                 (static_cast<uint64_t>(wrap ? 1 : 0) << 28) | (static_cast<uint64_t>(font) << 29) |
+                 (static_cast<uint64_t>(italic ? 1 : 0) << 31);
     h ^= (lh * 0x9E3779B97F4A7C15ULL) ^ (ox << 33);
     return h;
 }
@@ -1067,11 +1068,11 @@ void Renderer::strokeCircle(float cx, float cy, float radius, const Color& color
 }
 
 IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, int weight, float lineHeight, bool wrap,
-                                        TextFont font, float opsz) {
+                                        TextFont font, float opsz, bool italic) {
     IDWriteFactory* dw = Device::get().dwriteFactory();
     if (!dw) return nullptr;
     const float clampedOpsz = opsz > 0.0f ? opsz : std::clamp(fontSize, 12.0f, 96.0f);
-    const uint64_t key = formatKey(fontSize, align, weight, lineHeight, wrap, font, clampedOpsz);
+    const uint64_t key = formatKey(fontSize, align, weight, lineHeight, wrap, font, clampedOpsz, italic);
     if (const auto found = _formats.find(key); found != _formats.end()) return found->second.Get();
     if (_formats.size() >= 512) _formats.clear();
 
@@ -1089,12 +1090,13 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, int wei
     ComPtr<IDWriteTextFormat> format;
     ComPtr<IDWriteFactory6> dw6;
     if (SUCCEEDED(dw->QueryInterface(IID_PPV_ARGS(&dw6))) && dw6) {
-        const DWRITE_FONT_AXIS_VALUE axes[2] = {
+        const DWRITE_FONT_AXIS_VALUE axes[3] = {
             {DWRITE_FONT_AXIS_TAG_WEIGHT, static_cast<FLOAT>(std::clamp(weight, 100, 900))},
             {DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, clampedOpsz},
+            {DWRITE_FONT_AXIS_TAG_ITALIC, italic ? 1.0f : 0.0f},
         };
         ComPtr<IDWriteTextFormat3> f3;
-        if (SUCCEEDED(dw6->CreateTextFormat(family, fonts.collection(), axes, 2, fontSize, L"en-us", &f3)) && f3) {
+        if (SUCCEEDED(dw6->CreateTextFormat(family, fonts.collection(), axes, 3, fontSize, L"en-us", &f3)) && f3) {
             format = f3;
         }
     }
@@ -1102,7 +1104,8 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, int wei
         const DWRITE_FONT_WEIGHT dwWeight =
             weight <= 320 ? DWRITE_FONT_WEIGHT_LIGHT
                           : (weight >= 580 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL);
-        if (FAILED(dw->CreateTextFormat(family, fonts.collection(), dwWeight, DWRITE_FONT_STYLE_NORMAL,
+        if (FAILED(dw->CreateTextFormat(family, fonts.collection(), dwWeight,
+                                        italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
                                         DWRITE_FONT_STRETCH_NORMAL, fontSize, L"en-us", &format))) {
             return nullptr;
         }
@@ -1134,9 +1137,9 @@ void Renderer::drawText(std::wstring_view text, const Rect& rect, float fontSize
 
 void Renderer::drawTextStyled(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
                               TextAlign align, int weight, float lineHeight, float tracking, bool wrap,
-                              TextFont font, float opsz) {
+                              TextFont font, float opsz, bool italic) {
     if (!_d2d || !_brush || text.empty()) return;
-    IDWriteTextFormat* format = textFormat(fontSize, align, weight, lineHeight, wrap, font, opsz);
+    IDWriteTextFormat* format = textFormat(fontSize, align, weight, lineHeight, wrap, font, opsz, italic);
     if (!format) return;
     _brush->SetColor(toD2D(color));
     float dpiX = 96.0f, dpiY = 96.0f;

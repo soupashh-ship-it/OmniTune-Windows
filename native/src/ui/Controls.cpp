@@ -466,7 +466,7 @@ void PlayButton::setLoading(bool loading) {
 
 bool PlayButton::onMouseDown(const MouseEvent& e) {
     if (e.button != MouseButton::Left) return false;
-    press_.to(1, motion::microMs(80), Ease::Accelerate);
+    press_.to(1, motion::microMs(motion::fast), Ease::Accelerate);
     return true;
 }
 
@@ -544,7 +544,8 @@ void PlayButton::paint(Canvas& c) {
         c.popTransform();
         return;
     }
-    const Color bg = Color::lerp(acc.base, acc.hover, hover_).mulAlpha(alpha);
+    const Color hovered = Color::lerp(acc.base, acc.hover, hover_);
+    const Color bg = Color::lerp(hovered, acc.pressed, press_).mulAlpha(alpha);
     const Color fg = acc.onAccent;
     c.pushScale(s, {r.cx(), r.cy()});
     c.fillCircle({r.cx(), r.cy()}, d * 0.5f, bg);

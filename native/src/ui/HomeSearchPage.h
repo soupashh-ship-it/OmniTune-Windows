@@ -25,10 +25,12 @@ struct HomeSearchSection {
     std::function<void()> action;
     std::wstring actionLabel;
     std::vector<PageAction> items;
+    std::wstring eyebrow;
+    bool currentPlayback = false, playbackPlaying = false;
 };
 
 struct HomeSearchModel {
-    std::wstring greeting;
+    std::wstring greeting, prompt, telemetryDate, librarySummary;
     std::vector<HomeSearchSection> sections;
     std::vector<PageAction> filters;
 };
@@ -42,6 +44,7 @@ float searchHeaderHeight(float width);
 struct HomeSearchGeometry {
     static constexpr float quickGap = 12, searchHeight = 48, searchTop = 28;
     static int quickColumns(float width) { return width >= 880 ? 4 : width >= 600 ? 3 : 2; }
+    static bool wideSearchResults(float width) { return width >= 920; }
     static float heroHeight(float width) { return width >= 720 ? 216.f : width >= 480 ? 176.f : 148.f; }
     static float greetingSize(float width) { return width >= 900 ? 56.f : width >= 560 ? 44.f : 36.f; }
 };

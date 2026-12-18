@@ -148,7 +148,7 @@ public:
     void drawTextStyled(std::wstring_view text, const Rect& rect, float fontSize, const Color& color,
                         TextAlign align = TextAlign::Left, int weight = 400, float lineHeight = 0.0f,
                         float tracking = 0.0f, bool wrap = false, TextFont font = TextFont::Interface,
-                        float opsz = 0.0f);
+                        float opsz = 0.0f, bool italic = false);
     bool drawKaraokeLine(std::wstring_view text, const Rect& rect, float fontSize, const Color& sungColor,
                          const Color& restColor, float sweepCharProgress, TextAlign align = TextAlign::Center,
                          bool bold = true, bool wrap = true, TextFont font = TextFont::Interface);
@@ -175,7 +175,7 @@ private:
     void clearDeviceCaches();
     void ensureBrush();
     IDWriteTextFormat* textFormat(float fontSize, TextAlign align, int weight, float lineHeight, bool wrap,
-                                  TextFont font, float opsz);
+                                  TextFont font, float opsz, bool italic = false);
     ID2D1Bitmap1* embeddedBitmap(std::wstring_view resourceName);
     ID2D1Bitmap1* fileBitmap(std::wstring_view filePath);
     ID2D1SvgDocument* embeddedSvgDocument(std::wstring_view resourceName);

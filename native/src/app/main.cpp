@@ -2460,8 +2460,15 @@ int runApp(const LaunchOptions& options) {
         for (const auto& item : recentHistory) {
             const std::string title = !item.trackName.empty() ? item.trackName
                                       : (!item.trackId.empty() ? item.trackId : "Unknown track");
-            rows.push_back(
-                {ot::core::toWide(title), ot::core::toWide(item.artistName), ot::core::toWide(item.albumName)});
+            ot::ui::LibraryHistoryRowState row;
+            row.track = ot::core::toWide(title);
+            row.artist = ot::core::toWide(item.artistName);
+            row.album = ot::core::toWide(item.albumName);
+            row.id = item.trackId;
+            row.coverSource = ot::core::toWide(item.coverUrl);
+            row.durationMs = item.durationMs;
+            row.addedAtUnix = item.startedAtUnix;
+            rows.push_back(std::move(row));
         }
         if (rows != state.libraryHistory) {
             state.libraryHistory = std::move(rows);
