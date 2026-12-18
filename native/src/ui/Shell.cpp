@@ -1958,7 +1958,7 @@ Rect miniPlayerPlayRect(std::string_view mode, float width = 288.0f, float heigh
         const float top = (std::max)(80.0f, height - (width < 210.0f ? 42.0f : 50.0f));
         return {cx - halfW, top, cx + halfW, top + (width < 210.0f ? 34.0f : 44.0f)};
     }
-    if (mode == "wide") return {406.0f, 34.0f, 452.0f, 78.0f};
+    if (mode == "wide") return {406.0f, 40.0f, 452.0f, 78.0f};
     return miniPlayerPlayRect();
 }
 Rect miniPlayerLikeRect(std::string_view mode, float width = 288.0f, float height = 288.0f) {
@@ -1969,12 +1969,12 @@ Rect miniPlayerLikeRect(std::string_view mode, float width = 288.0f, float heigh
         const float left = (std::max)(8.0f, play.left - gap - w);
         return {left, play.top + 3.0f, left + w, play.bottom};
     }
-    if (mode == "wide") return {460.0f, 34.0f, 506.0f, 78.0f};
+    if (mode == "wide") return {460.0f, 40.0f, 506.0f, 78.0f};
     return miniPlayerLikeRect();
 }
 Rect miniPlayerCloseRect(std::string_view mode, float width = 288.0f, float /*height*/ = 288.0f) {
     if (mode == "square") return {(std::max)(8.0f, width - 40.0f), 8.0f, (std::max)(36.0f, width - 8.0f), 40.0f};
-    if (mode == "wide") return {488.0f, 4.0f, 516.0f, 32.0f};
+    if (mode == "wide") return {482.0f, 8.0f, 506.0f, 32.0f};
     return miniPlayerCloseRect();
 }
 
