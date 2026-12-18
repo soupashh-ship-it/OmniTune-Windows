@@ -224,8 +224,7 @@ public:
             if (downloaded) state->requestPodcastDeleteDownloadEpisodeId = id;
             else state->requestPodcastDownloadEpisodeId = id;
         };
-        auto* played = actions->add<Button>(ButtonKind::Chip, episode_.completed ? L"Mark unplayed" : L"Mark done");
-        played->setActive(episode_.completed);
+        auto* played = actions->add<Button>(ButtonKind::Secondary, episode_.completed ? L"Mark unplayed" : L"Mark done");
         played->onClick = [state = state_, id = episode_.id] { state->requestPodcastTogglePlayedEpisodeId = id; };
         if (!episode_.chapters.empty() || !episode_.chaptersUrl.empty()) {
             auto* chapters = actions->add<Button>(ButtonKind::Chip,
@@ -737,7 +736,8 @@ void populatePodcastsPage(Column& body, ShellState& state) {
             data.metadata = show->publisher;
             data.cover = show->imageUrl;
             const auto feed = show->feedUrl;
-            data.actions.push_back({show->subscribed ? L"Subscribed" : L"Subscribe", "plus", true, true,
+            data.actions.push_back({show->subscribed ? L"Subscribed" : L"Subscribe",
+                            show->subscribed ? "check" : "plus", true, true,
                 [&state, feed] { state.requestPodcastToggleSubscribeUrl = feed; }});
             data.actions.push_back({L"All shows", "arrow-back", false, true, [&state] {
                 state.selectedPodcastFeedUrl.clear();

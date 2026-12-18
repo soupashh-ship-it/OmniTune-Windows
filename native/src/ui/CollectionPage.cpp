@@ -826,6 +826,7 @@ void addAlbumPage(Column& body, ShellState& state) {
     TrackTable::Options options;
     options.albumNumbering = !state.albumIsPlaylist; options.showArt = state.albumIsPlaylist; options.showLike = false; options.showMenu = false;
     options.singleClickPlay = true; options.shiftEnterQueues = true;
+    if (!state.albumIsPlaylist) options.columns = 0;
     auto* table = body.add<TrackTable>(options);
     table->enableContextMenu(true, false);
     enableDetailInfo(*table, state);

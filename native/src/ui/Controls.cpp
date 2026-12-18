@@ -413,7 +413,7 @@ void Button::paint(Canvas& c) {
         if (p > 0) c.fillPill(r, col.overlayPressed.mulAlpha(p * (1 - a)));
         c.strokePill(r, Color::lerp(col.hairControl, col.fgSecondary.withAlpha(0.5f), h * 0.6f).mulAlpha(1 - a));
         const Color fg = Color::lerp(Color::lerp(col.fgSecondary, col.fgPrimary, h), acc.onAccent, a);
-        c.text(label_, r.inset(12, 0), fg, VAlign::Center);
+        drawContent(fg, 12, TextAlign::Center);
         c.popTransform();
         break;
     }

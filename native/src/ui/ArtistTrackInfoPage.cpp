@@ -185,6 +185,7 @@ TrackTable* setArtistTrackTable(Widget& body, ShellState& state) {
     options.showMenu = false;
     options.singleClickPlay = true;
     options.shiftEnterQueues = true;
+    options.columns = 0;
     auto* table = body.add<TrackTable>(options);
     table->enableContextMenu(true, false);
     enableDetailInfo(*table, state);
@@ -255,14 +256,21 @@ public:
         if (state_.artistAlbums.empty()) return;
         const Rect r = rect();
         const auto& release = state_.artistAlbums.front();
-        c.fillRounded(r, 8, colors().bgRaised);
-        c.strokeRounded(r, 8, hovered() ? accent().base : colors().hairDefault);
-        c.text(L"LATEST RELEASE", gfx::type::monoLabel, {r.left+14,r.top+12,r.right-14,r.top+30}, colors().fgSecondary);
-        const Rect art{r.left+14,r.top+38,r.left+110,r.top+134};
-        if (release.cover.empty() || !c.renderer().drawCachedCover(release.cover, art, 1, 4))
-            c.fillRounded(art, 4, colors().bgElevated);
-        c.text(release.title, gfx::type::body, {r.left+14,r.top+141,r.right-14,r.top+166}, colors().fgPrimary);
-        c.text(release.year, gfx::type::monoLabel, {r.left+14,r.top+168,r.right-14,r.top+188}, colors().fgSecondary);
+        c.fillRounded(r, 10, colors().bgRaised);
+        if (hovered()) c.fillRounded(r, 10, colors().overlayHover);
+        c.strokeRounded(r, 10, hovered() ? accent().base : colors().hairDefault);
+        const float artSize = (std::min)(84.f, (std::max)(48.f, r.height() - 28.f));
+        const Rect art{r.left + 14.f, r.cy() - artSize * 0.5f, r.left + 14.f + artSize, r.cy() + artSize * 0.5f};
+        if (release.cover.empty() || !c.renderer().drawCachedCover(release.cover, art, 1, 6)) {
+            c.fillRounded(art, 6, colors().bgOverlay);
+            c.strokeRounded(art, 6, colors().hairSubtle);
+        }
+        const float tx = art.right + 14.f;
+        const float tw = (std::max)(0.f, r.right - 14.f - tx);
+        const std::wstring eyebrow = release.year.empty() ? L"LATEST RELEASE" : (L"LATEST RELEASE \u00b7 " + release.year);
+        c.text(eyebrow, gfx::type::monoLabel, {tx, r.cy() - 30.f, tx + tw, r.cy() - 12.f}, colors().fgTertiary);
+        c.text(release.title, gfx::type::body.withSize(15), {tx, r.cy() - 10.f, tx + tw, r.cy() + 14.f}, colors().fgPrimary);
+        c.text(L"Album", gfx::type::caption, {tx, r.cy() + 14.f, tx + tw, r.cy() + 32.f}, colors().fgSecondary);
     }
 private:
     ShellState& state_;
@@ -275,18 +283,18 @@ public:
         if (!state.artistAlbums.empty()) latest_ = add<LatestReleaseCard>(state);
     }
     float preferredHeight(float width) override {
-        const bool side = latest_ && width >= 620;
-        const float tw = side ? width - 248 : width;
-        return 36 + table_->preferredHeight(tw) + (latest_ && !side ? 210 : 0);
+        const bool side = latest_ && width >= 720;
+        const float tw = side ? width - 328 : width;
+        return (std::max)(36 + table_->preferredHeight(tw), side ? 152.f : 0.f) + (latest_ && !side ? 132.f : 0.f);
     }
     void layout() override {
         const float w = rect().width();
-        const bool side = latest_ && w >= 620;
-        const float tw = side ? w - 248 : w;
+        const bool side = latest_ && w >= 720;
+        const float tw = side ? w - 328 : w;
         const float th = table_->preferredHeight(tw);
         table_->setRect(gfx::makeRect(0, 36, tw, th));
-        if (latest_) latest_->setRect(gfx::makeRect(side ? tw + 16 : 0, side ? 0 : 36 + th + 12,
-                                                    side ? 232 : w, 198));
+        if (latest_) latest_->setRect(gfx::makeRect(side ? tw + 20 : 0, side ? 36 : 36 + th + 16,
+                                                    side ? 308 : (std::min)(w, 420.f), 112));
     }
     void paint(Canvas& c) override {
         const Rect r = rect();
@@ -323,7 +331,7 @@ void addArtistSimilar(CollapsingHeader& page, ShellState& state) {
 }
 
 void addBackButton(Column& body, ShellState& state, Route backRoute) {
-    auto* back = addFlowButton(body, ButtonKind::Ghost, L"Back");
+    auto* back = addFlowButton(body, ButtonKind::Ghost, L"\u2190  Back");
     back->onClick = [&state, backRoute] {
         state.routeTransitionDirection = -1;
         state.routeTransitionDirectionExplicit = true;

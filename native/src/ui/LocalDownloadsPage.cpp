@@ -223,8 +223,8 @@ public:
         if (!detail.empty())
             c.text(detail, gfx::type::tiny, {r.left + 16, r.top + 48, right, r.top + 65},
                    palette.fgTertiary, gfx::VAlign::Center);
-        const Rect bar{r.left + 16, r.bottom - 7, right, r.bottom - 5};
-        c.fillRounded(bar, 1, palette.hairDefault);
+        const Rect bar{r.left + 16, r.bottom - 10, right, r.bottom - 7};
+        c.fillRounded(bar, 1.5f, palette.hairDefault);
         const float progress = std::clamp(item->progress, 0.0f, 1.0f);
         const float progressRight = bar.left + bar.width() * progress;
         if (progressRight > bar.left)
@@ -366,11 +366,10 @@ LocalFilesHeaderLayout populateLocalFilesHeader(Widget& parent, ShellState& stat
     constexpr LocalFilesTab tabs[] = {LocalFilesTab::Songs, LocalFilesTab::Albums,
                                       LocalFilesTab::Artists, LocalFilesTab::Folders};
     constexpr const wchar_t* labels[] = {L"Songs", L"Albums", L"Artists", L"Folders"};
-    const float tabGap = 8.0f;
-    const float tabWidth = (std::max)(0.0f, (content.width() - tabGap * 3.0f) / 4.0f);
+    float tabX = content.left;
     for (size_t i = 0; i < 4; ++i) {
-        const Rect rect{content.left + static_cast<float>(i) * (tabWidth + tabGap), tabsTop,
-                        content.left + static_cast<float>(i) * (tabWidth + tabGap) + tabWidth, tabsTop + 38};
+        const float tw = std::ceil(gfx::Text(labels[i], gfx::type::body).measure().w) + 8.0f;
+        const Rect rect{tabX, tabsTop, tabX + tw, tabsTop + 36};
         addButton(parent, labels[i], rect, ButtonKind::Tab, [&state, tab = tabs[i]] {
             if (state.localFilesTab == tab) return;
             state.localFilesTab = tab;
@@ -379,6 +378,7 @@ LocalFilesHeaderLayout populateLocalFilesHeader(Widget& parent, ShellState& stat
             resetLocalFilesScroll(state);
             state.requestLocalFilesPreferencesChange = true;
         }, state.localFilesTab == tabs[i]);
+        tabX += tw + 24.0f;
     }
 
     const float filterWidth = narrow ? (std::min)(280.0f, content.width() * 0.55f) : 280.0f;
@@ -392,13 +392,16 @@ LocalFilesHeaderLayout populateLocalFilesHeader(Widget& parent, ShellState& stat
 
     addLabel(parent, L"WATCHED FOLDERS", {content.left, rootsTop - 18, content.left + 180, rootsTop},
              gfx::type::monoLabel, Tone::Tertiary);
-    const size_t visibleRoots = (std::min<size_t>)(state.localFilesFolders.size(), 3);
-    const float rootWidth = (std::max)(0.0f, (content.width() - gap * 2.0f) / 3.0f);
+    const size_t visibleRoots = (std::min<size_t>)(state.localFilesFolders.size(), 5);
+    float chipX = content.left;
     for (size_t i = 0; i < visibleRoots; ++i) {
-        const Rect root{content.left + static_cast<float>(i) * (rootWidth + gap), rootsTop,
-                        content.left + static_cast<float>(i) * (rootWidth + gap) + rootWidth, rootsTop + 32};
         const std::wstring folder = state.localFilesFolders[i];
-        auto* open = addButton(parent, std::filesystem::path(folder).filename().wstring(), root,
+        const std::wstring folderName = std::filesystem::path(folder).filename().wstring();
+        const float textW = std::ceil(gfx::Text(folderName, gfx::type::caption).measure().w);
+        const float chipW = std::clamp(textW + 68.0f, 112.0f, (std::min)(260.0f, content.width() * 0.4f));
+        if (chipX > content.left && chipX + chipW > content.right) break;
+        const Rect root{chipX, rootsTop, chipX + chipW, rootsTop + 32};
+        auto* open = addButton(parent, folderName, {root.left, root.top, root.right - 30.0f, root.bottom},
                                ButtonKind::Secondary, [&state, folder] {
             state.localFilesTab = LocalFilesTab::Folders;
             state.localFilesCurrentFolder = folder;
@@ -407,17 +410,18 @@ LocalFilesHeaderLayout populateLocalFilesHeader(Widget& parent, ShellState& stat
             resetLocalFilesScroll(state);
             state.requestLocalFilesPreferencesChange = true;
         });
-        open->setTrailing(L"›");
         open->setTooltip(folder);
-        const Rect remove{root.right - 34, root.top, root.right, root.bottom};
-        addButton(parent, L"×", remove, ButtonKind::Secondary, [&state, folder] {
+        const Rect remove{root.right - 28.0f, root.top + 2.0f, root.right, root.bottom - 2.0f};
+        auto* rm = addButton(parent, L"", remove, ButtonKind::Icon, [&state, folder] {
             state.requestRemoveLocalFilesFolder = folder;
         });
+        rm->setIcon("close");
+        rm->setTooltip(L"Remove folder");
+        chipX += chipW + 10.0f;
     }
     if (state.localFilesFolders.size() > visibleRoots) {
         addLabel(parent, L"+ " + std::to_wstring(state.localFilesFolders.size() - visibleRoots) + L" more",
-                 {content.left + static_cast<float>(visibleRoots) * (rootWidth + gap), rootsTop,
-                  content.right, rootsTop + 32}, gfx::type::tiny, Tone::Tertiary);
+                 {chipX, rootsTop, content.right, rootsTop + 32}, gfx::type::tiny, Tone::Tertiary);
     }
 
     if (!state.localFilesMissingFolders.empty()) {
@@ -497,8 +501,23 @@ DownloadsHeaderLayout populateDownloadsHeader(Widget& parent, ShellState& state,
     return {url, content.top + 214};
 }
 
+void addEmptyEmblem(Column& body, std::string_view iconName) {
+    auto* emblem = body.add<Box>();
+    emblem->onPreferredHeight = [](float) { return 88.f; };
+    const std::string icon(iconName);
+    emblem->onPaint = [icon](Box& b, Canvas& c) {
+        const Rect r = b.rect();
+        const float cx = r.cx(), cy = r.cy() + 8.f;
+        c.fillCircle({cx, cy}, 34.f, colors().bgRaised);
+        c.strokeCircle({cx, cy}, 34.f, colors().hairDefault, 1.5f);
+        c.strokeCircle({cx, cy}, 25.f, colors().hairSubtle, 1.0f);
+        c.icon(icon, {cx - 12.f, cy - 12.f, cx + 12.f, cy + 12.f}, colors().fgSecondary);
+    };
+}
+
 void populateLocalFilesBody(Column& body, ShellState& state) {
     if (state.localFilesFolders.empty() && state.localFileTracks.empty() && !state.localFilesLoading) {
+        addEmptyEmblem(body, "folder");
         auto* title = body.add<Label>(L"Add music from your computer", gfx::type::sectionTitle);
         title->setAlign(gfx::TextAlign::Center);
         auto* description = body.add<Label>(L"Choose a folder to index your songs and artwork for offline listening.",
@@ -596,9 +615,13 @@ void populateDownloadsBody(Column& body, ShellState& state) {
             std::to_wstring(state.downloads.size() - active) + L" FINISHED", gfx::type::monoLabel, Tone::Tertiary);
     }
     if (state.downloads.empty()) {
-        body.add<Label>(L"Your downloads will appear here", gfx::type::sectionTitle);
-        addLabel(body, L"Queue a YouTube link or add a local audio file to transcode it.",
-                 {0, 0, 0, 48}, gfx::type::bodyRegular, Tone::Secondary)->setWrap(true, 2);
+        addEmptyEmblem(body, "download");
+        auto* title = body.add<Label>(L"No downloads yet", gfx::type::sectionTitle);
+        title->setAlign(gfx::TextAlign::Center);
+        auto* desc = addLabel(body, L"Queue a YouTube link above or add a local audio file to transcode it.",
+                              {0, 0, 0, 40}, gfx::type::bodyRegular, Tone::Secondary);
+        desc->setAlign(gfx::TextAlign::Center);
+        desc->setWrap(true, 2);
         return;
     }
 
