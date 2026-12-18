@@ -384,21 +384,21 @@ void CollapsingHeader::update() {
 
 void CollapsingHeader::paint(Canvas& c) {
     update();
-    tint_.paintTint(c.renderer(), box(0, 0, rect().width(), rect().height()), frame_, 1.f, currentTheme());
+    tint_.paintTint(c.renderer(), rect(), frame_, 1.f, currentTheme());
     paintChildren(c);
 }
 
 void CollapsingHeader::paintBar(Canvas& c) {
-    const Rect page = box(0, 0, rect().width(), rect().height());
+    const Rect page = rect();
     if (frame_.docked) {
-        const Rect bar = box(0, 0, page.width(), frame_.barBottom);
+        const Rect bar = box(page.left, page.top, page.width(), frame_.barBottom);
         c.fillRect(bar, colors().bgBase);
         c.pushClip(bar);
         tint_.paintTint(c.renderer(), bar, frame_, 1.f, currentTheme());
         c.popClip();
         if (columnHeight_ > 0 && dockPaint_) dockPaint_(c, box(0, app::collapse::kBarH, page.width(), columnHeight_));
         if (frame_.hairline > 0.001f)
-            c.hline(0, page.width(), frame_.barBottom - 1, colors().hairDefault.mulAlpha(frame_.hairline));
+            c.hline(page.left, page.right, page.top + frame_.barBottom - 1, colors().hairDefault.mulAlpha(frame_.hairline));
     }
     const float shadow = 1 - frame_.coverProgress;
     if (shadow > 0.01f) c.shadow(frame_.cover, 4, 18 * shadow, 4 * shadow, colors().shadowCard.mulAlpha(shadow));

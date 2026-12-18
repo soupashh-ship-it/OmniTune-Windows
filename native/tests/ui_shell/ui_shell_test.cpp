@@ -17,6 +17,7 @@
 #include "ui/Window.h"
 #include "ui/Controls.h"
 #include "ui/Layout.h"
+#include "ui/ArtistTrackInfoPage.h"
 #include "ui/CollapsingHeader.h"
 #include "ui/ShelfTrack.h"
 #include "ui/TrackTable.h"
@@ -5089,6 +5090,14 @@ int main() {
     testLibraryAnalyticsImportControls();
     testStatsAndNewReleasesRetainedPages();
     testYearReviewSlideNavigationAndExports();
+    EXPECT_EQ(ot::ui::detail::formatCompactListeners(0), std::wstring(L""));
+    EXPECT_EQ(ot::ui::detail::formatCompactListeners(999), std::wstring(L"999"));
+    EXPECT_EQ(ot::ui::detail::formatCompactListeners(1500), std::wstring(L"1.5K"));
+    EXPECT_EQ(ot::ui::detail::formatCompactListeners(450000), std::wstring(L"450K"));
+    EXPECT_EQ(ot::ui::detail::formatCompactListeners(1000000), std::wstring(L"1M"));
+    EXPECT_EQ(ot::ui::detail::formatCompactListeners(1200000), std::wstring(L"1.2M"));
+    EXPECT_EQ(ot::ui::detail::formatCompactListeners(75000000), std::wstring(L"75M"));
+    EXPECT_EQ(ot::ui::detail::formatCompactListeners(2300000000LL), std::wstring(L"2.3B"));
     testArtistPageNavigationAndQueueAction();
     testProfileRouteLoadsAndOpensPlaylist();
     testTrackCreditsRouteFromNowPlaying();

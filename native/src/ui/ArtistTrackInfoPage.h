@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdint>
+#include <string>
+
 namespace ot::ui {
 
 class CollapsingHeader;
@@ -8,6 +11,7 @@ struct ShellState;
 
 namespace detail {
 
+std::wstring formatCompactListeners(int64_t count);
 void populateArtistPage(CollapsingHeader& page, ShellState& state);
 void populateTrackInfoPage(Column& body, ShellState& state);
 
