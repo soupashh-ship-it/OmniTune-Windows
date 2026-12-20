@@ -1,4 +1,5 @@
 #include "ui/ShellOverlays.h"
+#include "core/ShareCard.h"
 #include "app/Shortcuts.h"
 
 #include "ui/Acrylic.h"
@@ -1269,6 +1270,15 @@ public:
         };
         pickerBtn_ = add<ModalSlot>();
         pickerBtn_->onClick = [&] { state_.requestOpenLyricsPicker = true; };
+        translateBtn_ = add<ModalSlot>();
+        translateBtn_->onClick = [&] {
+            state_.lyricsTranslateEnabled = !state_.lyricsTranslateEnabled;
+            if (state_.lyricsTranslateEnabled) state_.requestTranslateLyrics = true;
+        };
+        shareBtn_ = add<ModalSlot>();
+        shareBtn_->onClick = [&] { state_.requestOpenShareCard = true; };
+        factsBtn_ = add<ModalSlot>();
+        factsBtn_->onClick = [&] { state_.requestLoadSongFacts = true; };
         closeBtn_ = add<ModalSlot>();
         closeBtn_->onClick = [&] { closeFromUi(); };
         playBtn_ = add<ModalSlot>();
@@ -1300,6 +1310,9 @@ public:
         romBtn_->place(lyricsFullscreenRomanizeRect(iw));
         pickerBtn_->place(lyricsFullscreenPickerRect(iw));
         closeBtn_->place(lyricsFullscreenCloseRect(iw));
+        translateBtn_->place({static_cast<float>(iw) - 344.0f, 68.0f, static_cast<float>(iw) - 244.0f, 96.0f});
+        shareBtn_->place({static_cast<float>(iw) - 236.0f, 68.0f, static_cast<float>(iw) - 132.0f, 96.0f});
+        factsBtn_->place({static_cast<float>(iw) - 124.0f, 68.0f, static_cast<float>(iw) - 20.0f, 96.0f});
         playBtn_->place(lyricsFullscreenToggleRect(ih));
 
         const bool hasLines = state_.lyricsEnabled && !state_.lyricsNoneChosen && state_.activeRichLyrics.synced &&
@@ -1371,6 +1384,9 @@ public:
         drawFsButton(lyricsFullscreenRomanizeRect(iw), L"Romanize", state_.lyricsRomanize);
         drawFsButton(lyricsFullscreenPickerRect(iw), L"Wrong lyrics?", false);
         drawFsButton(lyricsFullscreenCloseRect(iw), L"Close (Esc)", false);
+        drawFsButton(translateBtn_->rect(), state_.lyricsTranslateEnabled ? L"Translated" : L"Translate", state_.lyricsTranslateEnabled);
+        drawFsButton(shareBtn_->rect(), L"Share Card", false);
+        drawFsButton(factsBtn_->rect(), L"About Song", !state_.songFactsDescription.empty());
 
         const int64_t adjPos = state_.playbackPositionMs - static_cast<int64_t>(state_.lyricsOffsetMs);
         if (!state_.lyricsEnabled) {
@@ -1406,7 +1422,26 @@ public:
                 const bool isActive = activeIdx >= 0 && lineIdx == static_cast<std::size_t>(activeIdx);
                 paintRichLyricLine(r, row, state_.activeRichLyrics, lineIdx, adjPos, state_.lyricsRomanize,
                                    !state_.reduceMotion, state_.theme, 26.0f, isActive);
+                if (state_.lyricsTranslateEnabled && lineIdx < state_.lyricsTranslatedLines.size() &&
+                    !state_.lyricsTranslatedLines[lineIdx].empty()) {
+                    r.drawText(state_.lyricsTranslatedLines[lineIdx],
+                               {row.left, row.bottom - 20.0f, row.right, row.bottom},
+                               13.5f, isActive ? state_.theme.accent : state_.theme.fgSecondary.withAlpha(0.75f),
+                               TextAlign::Center, false, true);
+                }
             }
+        }
+        if (!state_.songFactsDescription.empty()) {
+            const float cardW = (std::min)(520.0f, w - 56.0f);
+            const Rect factBox{28.0f, h - 156.0f, 28.0f + cardW, h - 72.0f};
+            r.fillRect(factBox, state_.theme.bgRaised.withAlpha(0.92f), 10.0f);
+            r.strokeRect(factBox, state_.theme.accent.withAlpha(0.45f), 1.0f, 10.0f);
+            r.drawText(L"ABOUT THE SONG" + (state_.songFactsMeta.empty() ? L"" : L"  \u2022  " + state_.songFactsMeta),
+                       {factBox.left + 12.0f, factBox.top + 6.0f, factBox.right - 12.0f, factBox.top + 22.0f},
+                       10.5f, state_.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
+            r.drawText(state_.songFactsDescription,
+                       {factBox.left + 12.0f, factBox.top + 24.0f, factBox.right - 12.0f, factBox.bottom - 8.0f},
+                       12.0f, state_.theme.fgSecondary, TextAlign::Left, false, true);
         }
 
         const Rect playBtn = lyricsFullscreenToggleRect(ih);
@@ -1508,9 +1543,253 @@ private:
     ModalSlot* syncBtn_ = nullptr;
     ModalSlot* romBtn_ = nullptr;
     ModalSlot* pickerBtn_ = nullptr;
+    ModalSlot* translateBtn_ = nullptr;
+    ModalSlot* shareBtn_ = nullptr;
+    ModalSlot* factsBtn_ = nullptr;
     ModalSlot* closeBtn_ = nullptr;
     ModalSlot* playBtn_ = nullptr;
     ModalSlot* lineBtns_[7]{};
+};
+
+// Wave 2C (D4-21, D5-11): Share Card & Lyrics Share Card Overlay (1080px PNG export + clipboard)
+class ShareCardOverlay final : public Widget, public OverlayLayer {
+public:
+    explicit ShareCardOverlay(ShellState& state) : state_(state) {
+        focusable = false;
+        hitTestVisible = true;
+        for (int i = 0; i < 3; ++i) {
+            ratioBtns_[i] = add<ModalSlot>();
+            ratioBtns_[i]->onClick = [&, i] { state_.shareCardRatio = i; };
+        }
+        for (int i = 0; i < 4; ++i) {
+            styleBtns_[i] = add<ModalSlot>();
+            styleBtns_[i]->onClick = [&, i] { state_.shareCardStyle = i; };
+        }
+        alignBtn_ = add<ModalSlot>();
+        alignBtn_->onClick = [&] { state_.shareCardCentered = !state_.shareCardCentered; };
+        copyBtn_ = add<ModalSlot>();
+        copyBtn_->onClick = [&] { state_.requestCopyShareCard = true; };
+        saveBtn_ = add<ModalSlot>();
+        saveBtn_->onClick = [&] { state_.requestSaveShareCard = true; };
+        closeBtn_ = add<ModalSlot>();
+        closeBtn_->onClick = [&] { closeFromUi(); };
+    }
+    bool coversWindow() const override { return true; }
+    void closeFromUi() {
+        if (closing_) return;
+        closing_ = true;
+        if (auto* w = window()) w->removeOverlay(this);
+    }
+    void layout() override {
+        const Rect p = panelRect();
+        float x = p.left + 24.0f;
+        for (int i = 0; i < 3; ++i) {
+            ratioBtns_[i]->place({x, p.top + 60.0f, x + 98.0f, p.top + 90.0f});
+            x += 106.0f;
+        }
+        x = p.left + 24.0f;
+        for (int i = 0; i < 4; ++i) {
+            styleBtns_[i]->place({x, p.top + 98.0f, x + 86.0f, p.top + 128.0f});
+            x += 94.0f;
+        }
+        alignBtn_->place({p.right - 134.0f, p.top + 98.0f, p.right - 24.0f, p.top + 128.0f});
+        copyBtn_->place({p.left + 24.0f, p.bottom - 52.0f, p.left + 160.0f, p.bottom - 18.0f});
+        saveBtn_->place({p.left + 170.0f, p.bottom - 52.0f, p.left + 306.0f, p.bottom - 18.0f});
+        closeBtn_->place({p.right - 114.0f, p.bottom - 52.0f, p.right - 24.0f, p.bottom - 18.0f});
+    }
+    void paint(Canvas& c) override {
+        layout();
+        auto& r = c.renderer();
+        const float w = rect().width() > 1.f ? rect().width() : static_cast<float>(state_.windowWidth);
+        const float h = rect().height() > 1.f ? rect().height() : static_cast<float>(state_.windowHeight);
+        r.fillRect({0, 0, w, h}, Color::rgb(0x090A0C, 0.78f));
+        const Rect p = panelRect();
+        r.fillRect(p, state_.theme.bgRaised, 14.0f);
+        r.strokeRect(p, state_.theme.hairlineDefault, 1.0f, 14.0f);
+        r.drawText(L"Share Lyrics & Track Card (1080px PNG)",
+                   {p.left + 24.0f, p.top + 18.0f, p.right - 24.0f, p.top + 48.0f},
+                   18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
+
+        auto drawPill = [&](const Rect& br, std::wstring_view lbl, bool active) {
+            r.fillRect(br, active ? state_.theme.accent.withAlpha(0.22f) : state_.theme.bgBase, 8.0f);
+            r.strokeRect(br, active ? state_.theme.accent : state_.theme.hairlineDefault, 1.0f, 8.0f);
+            r.drawText(lbl, {br.left + 4.0f, br.top + 6.0f, br.right - 4.0f, br.bottom - 4.0f},
+                       12.0f, active ? state_.theme.accent : state_.theme.fgSecondary, TextAlign::Center, active);
+        };
+        static constexpr const wchar_t* kRatios[3] = {L"Square 1:1", L"Story 9:16", L"Wide 16:9"};
+        static constexpr const wchar_t* kStyles[4] = {L"Gradient", L"Blurred", L"Dark", L"Light"};
+        for (int i = 0; i < 3; ++i) drawPill(ratioBtns_[i]->rect(), kRatios[i], state_.shareCardRatio == i);
+        for (int i = 0; i < 4; ++i) drawPill(styleBtns_[i]->rect(), kStyles[i], state_.shareCardStyle == i);
+        drawPill(alignBtn_->rect(), state_.shareCardCentered ? L"Align: Center" : L"Align: Left", state_.shareCardCentered);
+
+        // Live card preview plate
+        const auto ink = ot::core::resolveShareCardInk(
+            static_cast<ot::core::ShareCardStyle>(std::clamp(state_.shareCardStyle, 0, 3)), 0xC8A96B);
+        const Rect pv{p.left + 24.0f, p.top + 144.0f, p.right - 24.0f, p.bottom - 76.0f};
+        r.fillRect(pv, Color::rgb(ink.bgRgb, 1.0f), 12.0f);
+        r.fillRect(pv.inset(14.0f), Color::rgb(ink.cardRgb, 0.92f), 10.0f);
+        r.strokeRect(pv.inset(14.0f), Color::rgb(ink.primaryTextRgb, 0.16f), 1.0f, 10.0f);
+        const std::wstring title = state_.nowPlayingTitle.empty() ? L"So What" : state_.nowPlayingTitle;
+        const std::wstring artist = state_.nowPlayingArtist.empty() ? L"Miles Davis" : state_.nowPlayingArtist;
+        r.drawText(title + L"  \u2022  " + artist,
+                   {pv.left + 28.0f, pv.top + 26.0f, pv.right - 28.0f, pv.top + 52.0f},
+                   14.0f, Color::rgb(ink.secondaryTextRgb, 1.0f), TextAlign::Left, true);
+        std::wstring quote;
+        if (!state_.activeRichLyrics.lines.empty()) {
+            const std::size_t n = (std::min<std::size_t>)(state_.activeRichLyrics.lines.size(), 4);
+            for (std::size_t i = 0; i < n; ++i) {
+                if (i > 0) quote += L"\n";
+                quote += state_.activeRichLyrics.lines[i].text;
+            }
+        } else {
+            quote = L"\u201C" + title + L"\u201D\n" + artist;
+        }
+        r.drawText(quote, {pv.left + 28.0f, pv.top + 60.0f, pv.right - 28.0f, pv.bottom - 44.0f},
+                   18.0f, Color::rgb(ink.primaryTextRgb, 1.0f),
+                   state_.shareCardCentered ? TextAlign::Center : TextAlign::Left, true, true);
+        r.drawText(L"OMNITUNE  \u2022  1080PX PNG",
+                   {pv.left + 28.0f, pv.bottom - 34.0f, pv.right - 28.0f, pv.bottom - 14.0f},
+                   10.5f, Color::rgb(ink.accentRgb, 1.0f), TextAlign::Left, true, false, TextFont::Monospace);
+
+        if (!state_.shareCardStatus.empty()) {
+            r.drawText(state_.shareCardStatus, {p.left + 318.0f, p.bottom - 46.0f, p.right - 122.0f, p.bottom - 20.0f},
+                       11.5f, state_.theme.fgSecondary, TextAlign::Left);
+        }
+        drawPill(copyBtn_->rect(), L"Copy PNG", true);
+        drawPill(saveBtn_->rect(), L"Save PNG", false);
+        drawPill(closeBtn_->rect(), L"Close", false);
+        paintChildren(c);
+    }
+    bool onKeyDown(const KeyEvent& e) override {
+        if (e.vk == VK_ESCAPE) { closeFromUi(); return true; }
+        return false;
+    }
+    bool onMouseDown(const MouseEvent&) override { return true; }
+private:
+    Rect panelRect() const {
+        const float w = rect().width() > 1.f ? rect().width() : static_cast<float>(state_.windowWidth);
+        const float h = rect().height() > 1.f ? rect().height() : static_cast<float>(state_.windowHeight);
+        const float pw = (std::min)(640.0f, (std::max)(440.0f, w - 80.0f));
+        const float ph = (std::min)(520.0f, (std::max)(380.0f, h - 80.0f));
+        return {(w - pw) * 0.5f, (h - ph) * 0.5f, (w + pw) * 0.5f, (h + ph) * 0.5f};
+    }
+    ShellState& state_;
+    bool closing_ = false;
+    ModalSlot* ratioBtns_[3]{};
+    ModalSlot* styleBtns_[4]{};
+    ModalSlot* alignBtn_ = nullptr;
+    ModalSlot* copyBtn_ = nullptr;
+    ModalSlot* saveBtn_ = nullptr;
+    ModalSlot* closeBtn_ = nullptr;
+};
+
+// Wave 2C (D4-22): Song Recognition / Shazam Overlay
+class RecognizeSongOverlay final : public Widget, public OverlayLayer {
+public:
+    explicit RecognizeSongOverlay(ShellState& state) : state_(state) {
+        focusable = false;
+        hitTestVisible = true;
+        sourceBtn_ = add<ModalSlot>();
+        sourceBtn_->onClick = [&] { state_.recognizeUseMic = !state_.recognizeUseMic; };
+        listenBtn_ = add<ModalSlot>();
+        listenBtn_->onClick = [&] { state_.requestStartRecognize = true; };
+        playBtn_ = add<ModalSlot>();
+        playBtn_->onClick = [&] { state_.requestPlayRecognizedTrack = true; };
+        closeBtn_ = add<ModalSlot>();
+        closeBtn_->onClick = [&] { closeFromUi(); };
+    }
+    bool coversWindow() const override { return true; }
+    void closeFromUi() {
+        if (closing_) return;
+        closing_ = true;
+        if (auto* w = window()) w->removeOverlay(this);
+    }
+    void layout() override {
+        const Rect p = panelRect();
+        sourceBtn_->place({p.left + 24.0f, p.top + 64.0f, p.left + 220.0f, p.top + 96.0f});
+        listenBtn_->place({p.left + 230.0f, p.top + 64.0f, p.left + 380.0f, p.top + 96.0f});
+        playBtn_->place({p.right - 150.0f, p.top + 132.0f, p.right - 24.0f, p.top + 166.0f},
+                        !state_.recognizeMatchTitle.empty());
+        closeBtn_->place({p.right - 114.0f, p.bottom - 52.0f, p.right - 24.0f, p.bottom - 18.0f});
+    }
+    void paint(Canvas& c) override {
+        layout();
+        auto& r = c.renderer();
+        const float w = rect().width() > 1.f ? rect().width() : static_cast<float>(state_.windowWidth);
+        const float h = rect().height() > 1.f ? rect().height() : static_cast<float>(state_.windowHeight);
+        r.fillRect({0, 0, w, h}, Color::rgb(0x090A0C, 0.78f));
+        const Rect p = panelRect();
+        r.fillRect(p, state_.theme.bgRaised, 14.0f);
+        r.strokeRect(p, state_.theme.hairlineDefault, 1.0f, 14.0f);
+        r.drawText(L"Song Recognition (Shazam)",
+                   {p.left + 24.0f, p.top + 18.0f, p.right - 24.0f, p.top + 48.0f},
+                   18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
+
+        auto drawBtn = [&](const Rect& br, std::wstring_view lbl, bool primary) {
+            r.fillRect(br, primary ? state_.theme.accent.withAlpha(0.22f) : state_.theme.bgBase, 8.0f);
+            r.strokeRect(br, primary ? state_.theme.accent : state_.theme.hairlineDefault, 1.0f, 8.0f);
+            r.drawText(lbl, {br.left + 6.0f, br.top + 7.0f, br.right - 6.0f, br.bottom - 5.0f},
+                       12.0f, primary ? state_.theme.accent : state_.theme.fgSecondary, TextAlign::Center, primary);
+        };
+        drawBtn(sourceBtn_->rect(), state_.recognizeUseMic ? L"Source: Microphone" : L"Source: System Audio", false);
+        drawBtn(listenBtn_->rect(), state_.recognizeListening ? L"Listening..." : L"Listen Now", true);
+
+        const Rect matchCard{p.left + 24.0f, p.top + 114.0f, p.right - 24.0f, p.top + 194.0f};
+        r.fillRect(matchCard, state_.theme.bgBase, 10.0f);
+        r.strokeRect(matchCard, state_.theme.hairlineSubtle, 1.0f, 10.0f);
+        if (!state_.recognizeMatchTitle.empty()) {
+            r.drawText(state_.recognizeMatchTitle,
+                       {matchCard.left + 16.0f, matchCard.top + 14.0f, matchCard.right - 148.0f, matchCard.top + 40.0f},
+                       16.0f, state_.theme.fgPrimary, TextAlign::Left, true);
+            std::wstring sub = state_.recognizeMatchArtist;
+            if (!state_.recognizeMatchAlbum.empty()) sub += L"  \u2022  " + state_.recognizeMatchAlbum;
+            r.drawText(sub, {matchCard.left + 16.0f, matchCard.top + 44.0f, matchCard.right - 148.0f, matchCard.bottom - 12.0f},
+                       12.5f, state_.theme.fgSecondary, TextAlign::Left);
+            drawBtn(playBtn_->rect(), L"Play Match", true);
+        } else {
+            const std::wstring msg = state_.recognizeStatus.empty()
+                ? L"Identify music playing on your PC or nearby microphone. Only acoustic signatures are sent."
+                : state_.recognizeStatus;
+            r.drawText(msg, {matchCard.left + 16.0f, matchCard.top + 20.0f, matchCard.right - 16.0f, matchCard.bottom - 14.0f},
+                       12.5f, state_.theme.fgSecondary, TextAlign::Left, false, true);
+        }
+
+        r.drawText(L"RECENT RECOGNITIONS", {p.left + 24.0f, p.top + 210.0f, p.right - 24.0f, p.top + 228.0f},
+                   10.5f, state_.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        float y = p.top + 234.0f;
+        const std::size_t maxHist = (std::min<std::size_t>)(state_.recognizeHistory.size(), 5);
+        for (std::size_t i = 0; i < maxHist; ++i) {
+            r.drawText(state_.recognizeHistory[i].first + L"  —  " + state_.recognizeHistory[i].second,
+                       {p.left + 24.0f, y, p.right - 24.0f, y + 24.0f},
+                       12.5f, state_.theme.fgSecondary, TextAlign::Left);
+            y += 28.0f;
+        }
+        if (state_.recognizeHistory.empty()) {
+            r.drawText(L"No recognized tracks yet.", {p.left + 24.0f, y, p.right - 24.0f, y + 24.0f},
+                       12.0f, state_.theme.fgTertiary, TextAlign::Left);
+        }
+        drawBtn(closeBtn_->rect(), L"Close", false);
+        paintChildren(c);
+    }
+    bool onKeyDown(const KeyEvent& e) override {
+        if (e.vk == VK_ESCAPE) { closeFromUi(); return true; }
+        return false;
+    }
+    bool onMouseDown(const MouseEvent&) override { return true; }
+private:
+    Rect panelRect() const {
+        const float w = rect().width() > 1.f ? rect().width() : static_cast<float>(state_.windowWidth);
+        const float h = rect().height() > 1.f ? rect().height() : static_cast<float>(state_.windowHeight);
+        const float pw = (std::min)(580.0f, (std::max)(420.0f, w - 80.0f));
+        const float ph = (std::min)(440.0f, (std::max)(340.0f, h - 80.0f));
+        return {(w - pw) * 0.5f, (h - ph) * 0.5f, (w + pw) * 0.5f, (h + ph) * 0.5f};
+    }
+    ShellState& state_;
+    bool closing_ = false;
+    ModalSlot* sourceBtn_ = nullptr;
+    ModalSlot* listenBtn_ = nullptr;
+    ModalSlot* playBtn_ = nullptr;
+    ModalSlot* closeBtn_ = nullptr;
 };
 
 template <class OverlayT>
@@ -1917,6 +2196,8 @@ bool shellOverlayOpenImpl(const Window& window, ShellOverlayId overlay) {
     case ShellOverlayId::RadioCustomDialog: return window.findOverlay<RadioCustomDialogOverlay>() != nullptr;
     case ShellOverlayId::LyricsFullscreen: return window.findOverlay<LyricsFullscreenOverlay>() != nullptr;
     case ShellOverlayId::Visualizer: return window.findOverlay<VisualizerOverlay>() != nullptr;
+    case ShellOverlayId::ShareCard: return window.findOverlay<ShareCardOverlay>() != nullptr;
+    case ShellOverlayId::RecognizeSong: return window.findOverlay<RecognizeSongOverlay>() != nullptr;
     }
     return false;
 }
@@ -1935,6 +2216,8 @@ void openShellOverlayImpl(Window& window, ShellState& state, ShellOverlayId over
     case ShellOverlayId::RadioCustomDialog: openOverlayIfMissing<RadioCustomDialogOverlay>(window, state); break;
     case ShellOverlayId::LyricsFullscreen: openOverlayIfMissing<LyricsFullscreenOverlay>(window, state); break;
     case ShellOverlayId::Visualizer: openOverlayIfMissing<VisualizerOverlay>(window, state); break;
+    case ShellOverlayId::ShareCard: openOverlayIfMissing<ShareCardOverlay>(window, state); break;
+    case ShellOverlayId::RecognizeSong: openOverlayIfMissing<RecognizeSongOverlay>(window, state); break;
     }
 }
 
@@ -1952,6 +2235,8 @@ void closeShellOverlayImpl(Window& window, ShellState&, ShellOverlayId overlay) 
     case ShellOverlayId::RadioCustomDialog: closeOverlay<RadioCustomDialogOverlay>(window); break;
     case ShellOverlayId::LyricsFullscreen: closeOverlay<LyricsFullscreenOverlay>(window); break;
     case ShellOverlayId::Visualizer: closeOverlay<VisualizerOverlay>(window); break;
+    case ShellOverlayId::ShareCard: closeOverlay<ShareCardOverlay>(window); break;
+    case ShellOverlayId::RecognizeSong: closeOverlay<RecognizeSongOverlay>(window); break;
     }
 }
 

@@ -572,6 +572,14 @@ void TrackTable::enableFullContextMenu(ShellState& state, bool allowRemove) {
                 state.requestMenuTrack = frontConverted;
                 state.requestMenuWhyPicked = true;
             }});
+            items.push_back({L"Share lyrics card", "share", {}, [&state, frontConverted] {
+                state.requestMenuTrack = frontConverted;
+                state.requestMenuShareLyricsCard = true;
+            }});
+            items.push_back({L"Translate lyrics", "lyrics", {}, [&state, frontConverted] {
+                state.requestMenuTrack = frontConverted;
+                state.requestMenuTranslateLyrics = true;
+            }});
         }
 
         items.push_back(MenuItem::sep());

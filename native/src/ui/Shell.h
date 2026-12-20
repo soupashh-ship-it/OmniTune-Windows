@@ -44,6 +44,8 @@ enum class ShellOverlayId {
     LyricsFullscreen,
     Visualizer,
     ShortcutSheet,
+    ShareCard,
+    RecognizeSong,
 };
 
 namespace detail {
@@ -100,6 +102,8 @@ struct DownloadRowState {
     std::wstring artist;
     int64_t durationMs = 0;
     bool canRetry = false;
+    bool paused = false;
+    bool canPause = false;
 
     friend bool operator==(const DownloadRowState&, const DownloadRowState&) = default;
 };
@@ -1576,6 +1580,80 @@ struct ShellState {
     bool requestAddAlbumToPlaylist = false;
     bool requestUrlImportPreview = false;
     std::vector<PlaylistTrackRowState> urlImportPreviewTracks;
+
+    // Wave 2C: Lyrics Translation, About the Song, Share/Lyrics Cards, Shazam Recognition,
+    //          Podcast Chapters/Transcripts/SpeechDsp, Download Pause/Storage/Auto-Sync, World Map.
+    bool lyricsTranslateEnabled = false;
+    std::string lyricsTranslateTarget = "en";
+    std::vector<std::wstring> lyricsTranslatedLines;
+    std::wstring lyricsTranslateStatus;
+    bool requestTranslateLyrics = false;
+
+    bool songFactsLoading = false;
+    std::wstring songFactsDescription;
+    std::wstring songFactsMeta;
+    std::vector<std::pair<std::wstring, std::wstring>> songFactsRelations;
+    bool requestLoadSongFacts = false;
+
+    int shareCardRatio = 0;  // 0=Square, 1=Story, 2=Wide
+    int shareCardStyle = 0;  // 0=Gradient, 1=Blurred, 2=Dark, 3=Light
+    bool shareCardCentered = false;
+    std::size_t shareCardLyricStart = 0;
+    std::size_t shareCardLyricCount = 3;
+    std::wstring shareCardStatus;
+    bool requestCopyShareCard = false;
+    bool requestSaveShareCard = false;
+    bool requestOpenShareCard = false;
+
+    bool recognizeListening = false;
+    bool recognizeUseMic = false;
+    std::wstring recognizeStatus;
+    std::wstring recognizeMatchTitle;
+    std::wstring recognizeMatchArtist;
+    std::wstring recognizeMatchAlbum;
+    std::vector<std::pair<std::wstring, std::wstring>> recognizeHistory;
+    bool requestStartRecognize = false;
+    bool requestPlayRecognizedTrack = false;
+
+    int64_t requestPodcastSkipDeltaMs = 0;
+    int requestPodcastChapterDelta = 0;
+    bool podcastShowSilenceTrim = false;
+    bool podcastShowVoiceBoost = false;
+    bool requestPodcastShowSpeechSave = false;
+    std::vector<std::pair<int64_t, std::wstring>> podcastTranscriptCues;
+    bool requestPodcastLoadTranscript = false;
+
+    uint64_t pauseResumeDownloadId = 0;
+    bool downloadsAllPaused = false;
+    bool requestTogglePauseAllDownloads = false;
+    struct StorageCategoryUi {
+        std::string id;
+        std::wstring label;
+        std::wstring sizeText;
+        uint64_t fileCount = 0;
+    };
+    std::vector<StorageCategoryUi> storageCategories;
+    std::wstring storageTotalText;
+    std::string requestClearStorageCategoryId;
+    bool requestRefreshStorageUsage = false;
+    bool autoSyncLikedSongs = false;
+    uint64_t autoSyncStorageCapMb = 2048;
+    bool requestAutoSyncSettingsChange = false;
+
+    struct WorldMapCountryUi {
+        std::string code;
+        std::wstring name;
+        int playCount = 0;
+        float latDeg = 0.0f;
+        float lonDeg = 0.0f;
+        std::wstring topArtists;
+    };
+    std::vector<WorldMapCountryUi> worldMapCountries;
+    std::string selectedWorldMapCountryCode;
+    bool requestOpenWorldMapCountry = false;
+
+    bool requestMenuShareLyricsCard = false;
+    bool requestMenuTranslateLyrics = false;
 
     RetainedSessionSlot retained;
 };

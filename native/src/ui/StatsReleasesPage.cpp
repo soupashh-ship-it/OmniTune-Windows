@@ -1,4 +1,5 @@
 #include "ui/StatsReleasesPage.h"
+#include "core/WorldMap.h"
 
 #include "ui/Anim.h"
 #include "ui/Controls.h"
@@ -658,6 +659,101 @@ private:
     Label* status_ = nullptr;
 };
 
+// Wave 2C (D7-30): Native Direct2D Artist Geography World Map (Equal Earth projection)
+class WorldMapPanel final : public Widget {
+public:
+    explicit WorldMapPanel(ShellState& state) : state_(&state) { focusable = true; }
+    float preferredHeight(float) override { return 300.0f; }
+    bool onMouseDown(const MouseEvent& e) override { return e.button == MouseButton::Left; }
+    void onMouseUp(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left || !state_) return;
+        const int hit = countryAt(e.pos);
+        if (hit >= 0 && static_cast<std::size_t>(hit) < state_->worldMapCountries.size()) {
+            state_->selectedWorldMapCountryCode = state_->worldMapCountries[static_cast<std::size_t>(hit)].code;
+            state_->requestOpenWorldMapCountry = true;
+            invalidate();
+        }
+    }
+    void paint(Canvas& c) override {
+        if (!state_) return;
+        const Rect r = rect();
+        c.fillRounded(r, 12.0f, colors().bgRaised);
+        c.text(L"Artist World Map", gfx::type::sectionTitle,
+               {r.left + 16.0f, r.top + 10.0f, r.right - 16.0f, r.top + 32.0f},
+               colors().fgPrimary, gfx::VAlign::Center);
+        c.text(L"Equal Earth projection · Click a country marker to discover artists", gfx::type::monoLabel,
+               {r.left + 16.0f, r.top + 32.0f, r.right - 16.0f, r.top + 48.0f},
+               colors().fgTertiary, gfx::VAlign::Center);
+
+        const Rect map{r.left + 16.0f, r.top + 54.0f, r.right - 16.0f, r.bottom - 44.0f};
+        c.fillRounded(map, 10.0f, colors().bgBase);
+        c.strokeRounded(map, 10.0f, colors().hairSubtle, 1.0f);
+
+        // Subtle latitude/longitude graticule
+        for (int lat = -60; lat <= 60; lat += 30) {
+            const auto pL = mapPoint(map, static_cast<double>(lat), -180.0);
+            const auto pR = mapPoint(map, static_cast<double>(lat), 180.0);
+            c.renderer().fillRect({pL.first, pL.second, pR.first, pL.second + 1.0f}, colors().hairSubtle.mulAlpha(0.35f), 0.0f);
+        }
+        // Faint baseline dots for known world regions
+        for (const auto& geo : ot::core::knownWorldMapCountries()) {
+            const auto pt = mapPoint(map, geo.latDeg, geo.lonDeg);
+            c.renderer().fillCircle(pt.first, pt.second, 3.0f, colors().fgTertiary.mulAlpha(0.18f));
+        }
+
+        int maxPlays = 1;
+        for (const auto& item : state_->worldMapCountries) maxPlays = (std::max)(maxPlays, item.playCount);
+        for (const auto& item : state_->worldMapCountries) {
+            const auto pt = mapPoint(map, item.latDeg, item.lonDeg);
+            const float ratio = std::sqrt(static_cast<float>(item.playCount) / static_cast<float>(maxPlays));
+            const float radius = 6.0f + 13.0f * ratio;
+            const bool selected = (item.code == state_->selectedWorldMapCountryCode);
+            c.renderer().fillCircle(pt.first, pt.second, radius, accent().base.mulAlpha(selected ? 0.92f : 0.62f));
+            if (selected) {
+                c.renderer().fillCircle(pt.first, pt.second, radius + 3.0f, accent().base.mulAlpha(0.24f));
+            }
+            const std::wstring codeW(item.code.begin(), item.code.end());
+            c.text(codeW, gfx::type::monoLabel,
+                   {pt.first - 14.0f, pt.second - 8.0f, pt.first + 14.0f, pt.second + 8.0f},
+                   colors().bgBase, gfx::VAlign::Center, gfx::TextAlign::Center);
+        }
+
+        std::wstring footer = L"Play or import music to map artist origins across the globe.";
+        if (!state_->worldMapCountries.empty()) {
+            const auto* shown = &state_->worldMapCountries.front();
+            for (const auto& item : state_->worldMapCountries) {
+                if (item.code == state_->selectedWorldMapCountryCode) { shown = &item; break; }
+            }
+            footer = shown->name + L" (" + std::to_wstring(shown->playCount) + L" plays)";
+            if (!shown->topArtists.empty()) footer += L"  ·  Top: " + shown->topArtists;
+        }
+        c.text(footer, gfx::type::secondary,
+               {r.left + 16.0f, r.bottom - 34.0f, r.right - 16.0f, r.bottom - 10.0f},
+               colors().fgSecondary, gfx::VAlign::Center);
+    }
+
+private:
+    static std::pair<float, float> mapPoint(const Rect& map, double latDeg, double lonDeg) {
+        const auto p = ot::core::projectEqualEarth(latDeg, lonDeg);
+        const float nx = (p.x + 2.71f) / 5.42f;
+        const float ny = (1.32f - p.y) / 2.64f;
+        return {map.left + 12.0f + nx * (map.width() - 24.0f),
+                map.top + 10.0f + ny * (map.height() - 20.0f)};
+    }
+    int countryAt(Point pos) const {
+        const Rect r = rect();
+        const Rect map{r.left + 16.0f, r.top + 54.0f, r.right - 16.0f, r.bottom - 44.0f};
+        for (std::size_t i = 0; i < state_->worldMapCountries.size(); ++i) {
+            const auto& item = state_->worldMapCountries[i];
+            const auto pt = mapPoint(map, item.latDeg, item.lonDeg);
+            const float dx = pos.x - pt.first, dy = pos.y - pt.second;
+            if (dx * dx + dy * dy <= 22.0f * 22.0f) return static_cast<int>(i);
+        }
+        return -1;
+    }
+    ShellState* state_;
+};
+
 } // namespace
 
 void populateListeningStatsPage(Column& body, ShellState& state) {
@@ -688,6 +784,7 @@ void populateListeningStatsPage(Column& body, ShellState& state) {
         body.add<StatsHeatmap>(state);
         body.add<StatsRankColumns>(state, stats);
     }
+    body.add<WorldMapPanel>(state);
     {
         auto* yrRow = body.add<Box>();
         yrRow->onPreferredHeight = [](float) { return 40.0f; };

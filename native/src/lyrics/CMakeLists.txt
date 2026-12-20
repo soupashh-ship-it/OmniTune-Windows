@@ -1,4 +1,4 @@
-add_library(ot_lyrics STATIC LyricsLanguage.cpp LyricsSync.cpp LyricsLrc.cpp LyricsProvider.cpp LyricsCache.cpp)
+add_library(ot_lyrics STATIC LyricsLanguage.cpp LyricsSync.cpp LyricsLrc.cpp LyricsProvider.cpp LyricsCache.cpp Translate.cpp SongFacts.cpp)
 get_filename_component(_windows_sdk_bin_dir "${CMAKE_MT}" DIRECTORY)
 get_filename_component(_windows_sdk_version_dir "${_windows_sdk_bin_dir}" DIRECTORY)
 get_filename_component(_windows_sdk_version "${_windows_sdk_version_dir}" NAME)

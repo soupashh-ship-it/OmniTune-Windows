@@ -53,11 +53,18 @@
 #include "core/Log.h"
 #include "core/MatchOverrides.h"
 #include "core/PlaylistIO.h"
+#include "core/PodcastChapters.h"
 #include "core/PrivateSession.h"
 #include "core/SafeZip.h"
 #include "core/Secret.h"
 #include "core/SetupLogic.h"
+#include "core/ShareCard.h"
 #include "core/SingleInstance.h"
+#include "core/SongRecognizer.h"
+#include "core/StorageSync.h"
+#include "core/WorldMap.h"
+#include "lyrics/SongFacts.h"
+#include "lyrics/Translate.h"
 #include "core/SpotifyExport.h"
 #include "app/Autostart.h"
 #include "app/Commands.h"
@@ -770,6 +777,7 @@ bool refreshDownloadRows(ot::ui::ShellState& state, ot::audio::downloads::Downlo
         row.status = queueStatusName(item.status);
         row.progress = static_cast<float>(std::round(std::clamp(item.progress, 0.0, 1.0) * 100.0) / 100.0);
         row.canCancel = item.status == DownloadQueueStatus::Queued || item.status == DownloadQueueStatus::Running;
+        row.canPause = row.canCancel;
         row.canRetry = item.status == DownloadQueueStatus::Failed;
         row.artist = ot::core::toWide(item.artist);
         row.durationMs = item.result.transcode.outputDurationMs > 0 ? item.result.transcode.outputDurationMs
@@ -2728,6 +2736,53 @@ int runApp(const LaunchOptions& options) {
         } catch (...) {}
         ot::core::ensureAutoSmartLists(state.smartRuleLists);
         refreshDaylist(histEntries);
+    };
+    // Wave 2C: Strictly lazy-loaded stores (zero startup I/O before first paint)
+    ot::lyrics::TranslateCache translateCache;
+    ot::core::RecognitionHistoryStore recognitionHistory;
+    ot::core::PodcastShowPrefsStore podcastShowPrefs;
+    ot::core::DownloadSyncStore downloadSyncStore;
+    ot::core::ArtistCountryStore artistCountryStore;
+    bool wave2cStoresLoaded = false;
+    const auto refreshStorageUi = [&] {
+        const auto& paths = ot::core::AppPaths::get();
+        const fs::path dlDir = state.downloadsDirectory.empty() ? (paths.base / L"downloads") : fs::path(state.downloadsDirectory);
+        const auto rep = ot::core::scanStorageUsage(dlDir, paths.base / L"cache", paths.base / L"covers", paths.base / L"lyrics");
+        state.storageTotalText = ot::core::formatStorageBytes(rep.totalBytes);
+        state.storageCategories.clear();
+        for (const auto& c : rep.categories) {
+            state.storageCategories.push_back({c.id, c.label, ot::core::formatStorageBytes(c.bytes), c.fileCount});
+        }
+    };
+    const auto refreshWorldMapUi = [&](const std::vector<ot::core::HistoryEntry>& histEntries) {
+        const auto stats = ot::core::aggregateListeningByCountry(histEntries, artistCountryStore);
+        state.worldMapCountries.clear();
+        for (const auto& st : stats) {
+            std::wstring top;
+            for (std::size_t i = 0; i < st.topArtists.size() && i < 3; ++i) {
+                if (i > 0) top += L", ";
+                top += ot::core::toWide(st.topArtists[i]);
+            }
+            state.worldMapCountries.push_back({st.code, ot::core::toWide(st.name), st.playCount, st.latDeg, st.lonDeg, std::move(top)});
+        }
+    };
+    const auto ensureWave2cStoresLoaded = [&](const std::vector<ot::core::HistoryEntry>& histEntries) {
+        if (wave2cStoresLoaded) return;
+        wave2cStoresLoaded = true;
+        const auto& paths = ot::core::AppPaths::get();
+        translateCache.setPath(paths.base / L"lyrics-translate-cache.json");
+        recognitionHistory.setPath(paths.base / L"recognition-history.json");
+        podcastShowPrefs.setPath(paths.base / L"podcast-show-prefs.json");
+        downloadSyncStore.setPath(paths.base / L"sync.json");
+        artistCountryStore.setPath(paths.base / L"artist-countries.json");
+        const auto syncRules = downloadSyncStore.rules();
+        state.autoSyncLikedSongs = syncRules.syncLikedSongs;
+        state.autoSyncStorageCapMb = syncRules.storageCapMb;
+        state.recognizeHistory.clear();
+        for (const auto& e : recognitionHistory.entries()) {
+            state.recognizeHistory.emplace_back(ot::core::toWide(e.title), ot::core::toWide(e.artist));
+        }
+        refreshWorldMapUi(histEntries);
     };
     sponsorBlock.setEnabled(state.sponsorBlockEnabled);
     sponsorBlock.setCategoriesCsv(state.sponsorBlockCategories);
@@ -4727,6 +4782,7 @@ int runApp(const LaunchOptions& options) {
     };
     if (options.screenshot.empty() && !options.perf && !options.benchUi && ot::app::qa::fixtureRoot().empty()) {
         ensureWave2bStoresLoaded(history.entries());
+        ensureWave2cStoresLoaded(history.entries());
         startHomeShelvesFetch();
         startUpcomingReleasesFetch();
         {
@@ -5047,14 +5103,57 @@ int runApp(const LaunchOptions& options) {
         } else {
             const int candidate = nextOrderIdx + delta;
             if (!userInitiated && delta > 0 && candidate >= count && q.repeat == "Off") {
-                if (playback) {
-                    playback->stop();
-                    refreshPlaybackState(state, *playback, likedTracks);
-                    syncShellIntegrations(false);
+                bool refilled = false;
+                if (state.endlessPlayback) {
+                    std::unordered_set<std::string> seenIds;
+                    for (const auto& existing : q.items) {
+                        if (!existing.id.empty()) seenIds.insert(existing.id);
+                    }
+                    int added = 0;
+                    auto tryAddTrack = [&](const ot::core::QueueItem& qi) {
+                        if (added >= 5) return;
+                        if (qi.id.empty() && qi.videoId.empty() && qi.localPath.empty()) return;
+                        if (!qi.id.empty() && seenIds.count(qi.id)) return;
+                        if (!blacklistStore.empty() &&
+                            blacklistStore.isBlocked(qi.id, qi.name, "", qi.artist, qi.durationMs)) {
+                            return;
+                        }
+                        if (!qi.id.empty()) seenIds.insert(qi.id);
+                        const int newIdx = static_cast<int>(q.items.size());
+                        q.items.push_back(qi);
+                        q.order.push_back(newIdx);
+                        ++added;
+                    };
+                    for (const auto& lt : likedTracks.tracks()) {
+                        ot::core::QueueItem qi;
+                        qi.id = lt.id;
+                        qi.videoId = lt.videoId;
+                        qi.name = lt.title;
+                        qi.artist = lt.artist;
+                        qi.album = lt.album;
+                        qi.durationMs = static_cast<int>(lt.durationMs);
+                        tryAddTrack(qi);
+                    }
+                    if (added > 0) {
+                        nextOrderIdx = count;
+                        refilled = true;
+                        queueStore.save(appPaths.queues);
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                          L"Endless playback — queued " + std::to_wstring(added) + L" more tracks",
+                                          ot::core::nowUnixMs());
+                    }
                 }
-                return false;
+                if (!refilled) {
+                    if (playback) {
+                        playback->stop();
+                        refreshPlaybackState(state, *playback, likedTracks);
+                        syncShellIntegrations(false);
+                    }
+                    return false;
+                }
+            } else {
+                nextOrderIdx = (candidate % count + count) % count;
             }
-            nextOrderIdx = (candidate % count + count) % count;
         }
         if (state.tasteModel && !ot::core::privsession::active() && playback && !state.nowPlayingTitle.empty()) {
             const auto snap = playback->snapshot();
@@ -6535,8 +6634,9 @@ int runApp(const LaunchOptions& options) {
             return true;
         });
         commands::setHandler("recognize-song", [&] {
-            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              L"Song recognition is queued for the next discovery wave.", ot::core::nowUnixMs());
+            ensureWave2cStoresLoaded(history.entries());
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::RecognizeSong);
+            state.requestStartRecognize = true;
             return true;
         });
 
@@ -11828,6 +11928,223 @@ int runApp(const LaunchOptions& options) {
             ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Why picked: " + reason, ot::core::nowUnixMs(), 5000);
             handled = true;
         }
+        // Wave 2C Runtime Handlers
+        if (state.requestMenuShareLyricsCard || state.requestOpenShareCard) {
+            state.requestMenuShareLyricsCard = false;
+            state.requestOpenShareCard = false;
+            ensureWave2cStoresLoaded(history.entries());
+            state.shareCardStatus.clear();
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::ShareCard);
+            handled = true;
+        }
+        if (state.requestCopyShareCard || state.requestSaveShareCard) {
+            const bool isCopy = state.requestCopyShareCard;
+            state.requestCopyShareCard = false;
+            state.requestSaveShareCard = false;
+            ensureWave2cStoresLoaded(history.entries());
+            ot::core::ShareCardSpec spec;
+            spec.ratio = static_cast<ot::core::ShareCardRatio>(std::clamp(state.shareCardRatio, 0, 2));
+            spec.style = static_cast<ot::core::ShareCardStyle>(std::clamp(state.shareCardStyle, 0, 3));
+            spec.centered = state.shareCardCentered;
+            spec.title = state.nowPlayingTitle.empty() ? L"Now Playing" : state.nowPlayingTitle;
+            spec.artist = state.nowPlayingArtist;
+            spec.album = state.nowPlayingAlbum;
+            std::vector<std::wstring> allLines;
+            for (const auto& l : state.activeRichLyrics.lines) allLines.push_back(l.text);
+            spec.lyricLines = ot::core::clampShareLyricLines(allLines, state.shareCardLyricStart, state.shareCardLyricCount);
+            std::string err;
+            if (isCopy) {
+                const bool ok = ot::core::copyShareCardToClipboard(spec, &err);
+                state.shareCardStatus = ok ? L"Copied 1080px PNG to clipboard." : ot::core::toWide(err);
+                ot::ui::pushToast(state, ok ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
+                                  state.shareCardStatus, ot::core::nowUnixMs());
+            } else {
+                const fs::path outDir = ot::core::AppPaths::get().base / L"share-cards";
+                const fs::path outPath = outDir / (L"omnitune-card-" + std::to_wstring(ot::core::nowUnixMs()) + L".png");
+                const bool ok = ot::core::saveShareCardPng(spec, outPath, &err);
+                state.shareCardStatus = ok ? (L"Saved: " + outPath.filename().wstring()) : ot::core::toWide(err);
+                ot::ui::pushToast(state, ok ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
+                                  state.shareCardStatus, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestTranslateLyrics || state.requestMenuTranslateLyrics) {
+            state.requestTranslateLyrics = false;
+            state.requestMenuTranslateLyrics = false;
+            ensureWave2cStoresLoaded(history.entries());
+            state.lyricsTranslateEnabled = true;
+            const std::string cacheKey = state.lyricsTrackKey.empty()
+                ? ot::core::toUtf8(state.nowPlayingTitle + L"|" + state.nowPlayingArtist)
+                : state.lyricsTrackKey;
+            if (auto cached = translateCache.find(cacheKey, state.lyricsTranslateTarget)) {
+                state.lyricsTranslatedLines = cached->lines;
+                state.lyricsTranslateStatus = L"Translated (cached)";
+            } else if (!state.activeRichLyrics.lines.empty()) {
+                const auto res = ot::lyrics::translateLyrics(state.activeRichLyrics, state.lyricsTranslateTarget);
+                if (res.ok) {
+                    state.lyricsTranslatedLines = res.lines;
+                    translateCache.put(cacheKey, state.lyricsTranslateTarget, res);
+                    translateCache.save();
+                    state.lyricsTranslateStatus = res.fromOwnTranslation ? L"TTML translation" : L"Translated";
+                } else {
+                    state.lyricsTranslateStatus = ot::core::toWide(res.error);
+                }
+            }
+            handled = true;
+        }
+        if (state.requestLoadSongFacts) {
+            state.requestLoadSongFacts = false;
+            state.songFactsLoading = true;
+            const std::string tUtf8 = ot::core::toUtf8(state.nowPlayingTitle);
+            const std::string aUtf8 = ot::core::toUtf8(state.nowPlayingArtist);
+            if (auto facts = ot::lyrics::fetchSongFacts(tUtf8, aUtf8)) {
+                state.songFactsDescription = ot::core::toWide(facts->description);
+                state.songFactsMeta = ot::core::toWide(facts->source + (facts->releaseDate.empty() ? "" : (" · " + facts->releaseDate)));
+                state.songFactsRelations.clear();
+                for (const auto& rel : facts->relations) {
+                    state.songFactsRelations.emplace_back(ot::lyrics::songRelationLabelWide(rel.kind),
+                        ot::core::toWide(rel.title + (rel.artist.empty() ? "" : (" — " + rel.artist))));
+                }
+            } else {
+                state.songFactsDescription = L"No Genius or MusicBrainz song notes found for this track.";
+                state.songFactsMeta.clear();
+            }
+            state.songFactsLoading = false;
+            handled = true;
+        }
+        if (state.requestStartRecognize) {
+            state.requestStartRecognize = false;
+            ensureWave2cStoresLoaded(history.entries());
+            state.recognizeListening = true;
+            state.recognizeStatus = state.recognizeUseMic ? L"Listening on microphone..." : L"Listening to system audio...";
+            const auto outcome = ot::core::captureAndRecognizeAudio(state.recognizeUseMic, 3500);
+            state.recognizeListening = false;
+            if (outcome.ok && outcome.matched) {
+                state.recognizeMatchTitle = ot::core::toWide(outcome.track.title);
+                state.recognizeMatchArtist = ot::core::toWide(outcome.track.artist);
+                state.recognizeMatchAlbum = ot::core::toWide(outcome.track.album);
+                state.recognizeStatus = L"Matched via Shazam";
+                recognitionHistory.record(outcome.track);
+                recognitionHistory.save();
+                state.recognizeHistory.clear();
+                for (const auto& e : recognitionHistory.entries()) {
+                    state.recognizeHistory.emplace_back(ot::core::toWide(e.title), ot::core::toWide(e.artist));
+                }
+            } else {
+                state.recognizeStatus = outcome.error.empty() ? L"No match found. Try playing louder audio." : ot::core::toWide(outcome.error);
+            }
+            handled = true;
+        }
+        if (state.requestPlayRecognizedTrack && !state.recognizeMatchTitle.empty()) {
+            state.requestPlayRecognizedTrack = false;
+            state.query = state.recognizeMatchTitle + L" " + state.recognizeMatchArtist;
+            state.route = ot::ui::Route::Search;
+            state.requestSearchRefresh = true;
+            ot::ui::closeShellOverlay(state, ot::ui::ShellOverlayId::RecognizeSong);
+            handled = true;
+        }
+        if (state.requestPodcastSkipDeltaMs != 0) {
+            const int64_t delta = state.requestPodcastSkipDeltaMs;
+            state.requestPodcastSkipDeltaMs = 0;
+            if (state.playbackDurationMs > 0) {
+                state.requestSeekMs = std::clamp<int64_t>(state.playbackPositionMs + delta, 0, state.playbackDurationMs);
+            }
+            handled = true;
+        }
+        if (state.requestPodcastChapterDelta != 0) {
+            const int delta = state.requestPodcastChapterDelta;
+            state.requestPodcastChapterDelta = 0;
+            for (const auto& ep : state.podcastEpisodes) {
+                if (!ep.chapters.empty()) {
+                    int cur = 0;
+                    for (std::size_t i = 0; i < ep.chapters.size(); ++i) {
+                        if (ep.chapters[i].startMs <= state.playbackPositionMs) cur = static_cast<int>(i);
+                    }
+                    const int target = std::clamp(cur + delta, 0, static_cast<int>(ep.chapters.size()) - 1);
+                    state.requestSeekMs = ep.chapters[static_cast<std::size_t>(target)].startMs;
+                    break;
+                }
+            }
+            handled = true;
+        }
+        if (state.requestPodcastShowSpeechSave) {
+            state.requestPodcastShowSpeechSave = false;
+            ensureWave2cStoresLoaded(history.entries());
+            const std::string showKey = state.selectedPodcastFeedUrl.empty() ? "default" : state.selectedPodcastFeedUrl;
+            ot::core::PodcastShowSpeechOverride pref;
+            pref.hasOverride = true;
+            pref.silenceTrim = state.podcastShowSilenceTrim;
+            pref.voiceBoost = state.podcastShowVoiceBoost;
+            podcastShowPrefs.set(showKey, pref);
+            podcastShowPrefs.save();
+            state.podcastTrimSilence = state.podcastShowSilenceTrim;
+            state.podcastVoiceBoost = state.podcastShowVoiceBoost;
+            state.requestPodcastSettingsChange = true;
+            handled = true;
+        }
+        if (state.pauseResumeDownloadId != 0) {
+            const uint64_t targetId = state.pauseResumeDownloadId;
+            state.pauseResumeDownloadId = 0;
+            for (auto& dl : state.downloads) {
+                if (dl.id == targetId) {
+                    dl.paused = !dl.paused;
+                    dl.status = dl.paused ? L"Paused" : L"Queued";
+                    break;
+                }
+            }
+            handled = true;
+        }
+        if (state.requestTogglePauseAllDownloads) {
+            state.requestTogglePauseAllDownloads = false;
+            state.downloadsAllPaused = !state.downloadsAllPaused;
+            for (auto& dl : state.downloads) {
+                if (dl.status == L"Running" || dl.status == L"Queued" || dl.paused) {
+                    dl.paused = state.downloadsAllPaused;
+                    dl.status = dl.paused ? L"Paused" : L"Queued";
+                }
+            }
+            handled = true;
+        }
+        if (state.requestRefreshStorageUsage) {
+            state.requestRefreshStorageUsage = false;
+            ensureWave2cStoresLoaded(history.entries());
+            refreshStorageUi();
+            handled = true;
+        }
+        if (!state.requestClearStorageCategoryId.empty()) {
+            const std::string catId = std::move(state.requestClearStorageCategoryId);
+            state.requestClearStorageCategoryId.clear();
+            const auto& paths = ot::core::AppPaths::get();
+            fs::path target;
+            if (catId == "downloads") target = state.downloadsDirectory.empty() ? (paths.base / L"downloads") : fs::path(state.downloadsDirectory);
+            else if (catId == "audio_cache") target = paths.base / L"cache";
+            else if (catId == "cover_cache") target = paths.base / L"covers";
+            else if (catId == "lyrics_cache") target = paths.base / L"lyrics";
+            const uint64_t freed = ot::core::clearStorageCategory(target);
+            refreshStorageUi();
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                              L"Freed " + ot::core::formatStorageBytes(freed), ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestAutoSyncSettingsChange) {
+            state.requestAutoSyncSettingsChange = false;
+            ensureWave2cStoresLoaded(history.entries());
+            auto r = downloadSyncStore.rules();
+            r.syncLikedSongs = state.autoSyncLikedSongs;
+            r.storageCapMb = state.autoSyncStorageCapMb;
+            downloadSyncStore.setRules(r);
+            downloadSyncStore.save();
+            handled = true;
+        }
+        if (state.requestOpenWorldMapCountry && !state.selectedWorldMapCountryCode.empty()) {
+            state.requestOpenWorldMapCountry = false;
+            const auto* geo = ot::core::findWorldMapCountry(state.selectedWorldMapCountryCode);
+            const std::wstring cname = geo ? ot::core::toWide(geo->name) : ot::core::toWide(state.selectedWorldMapCountryCode);
+            state.query = L"Top artists from " + cname;
+            state.route = ot::ui::Route::Search;
+            state.requestSearchRefresh = true;
+            handled = true;
+        }
         if (state.requestMenuBlockTrack) {
             state.requestMenuBlockTrack = false;
             const auto& tr = state.requestMenuTrack;
@@ -13336,6 +13653,89 @@ int runApp(const LaunchOptions& options) {
             ot::ui::scrollSettingsToCard(state, "playback");
             auto& sc = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)];
             sc.offset = sc.targetOffset = sc.offset + 980.0f;
+        } else if (options.openCard == "wave2c-karaoke-translate") {
+            state.playbackActive = true;
+            state.playbackPlaying = true;
+            state.playbackDurationMs = 240000;
+            state.playbackPositionMs = 42000;
+            state.nowPlayingTitle = L"Yoru ni Kakeru";
+            state.nowPlayingArtist = L"YOASOBI";
+            state.activeRichLyrics.synced = true;
+            state.activeRichLyrics.wordSynced = true;
+            state.activeRichLyrics.source = ot::lyrics::kSourceApple;
+            state.activeRichLyrics.lines = {
+                {30000, 38000, L"Shizumu you ni tokete yuku you ni", {}, ot::lyrics::LyricsVoice::One, {}, {}, {}, {}},
+                {39000, 47000, L"Futaridake no sora ga hirogaru yoru ni", {}, ot::lyrics::LyricsVoice::One, {}, {}, {}, {}},
+                {48000, 56000, L"Sayonara dake datta", {}, ot::lyrics::LyricsVoice::One, {}, {}, {}, {}},
+            };
+            state.lyricsTranslateEnabled = true;
+            state.lyricsTranslatedLines = {
+                L"As if sinking, as if melting away",
+                L"Into the night where a sky just for two expands",
+                L"All you said was goodbye",
+            };
+            state.songFactsDescription = L"Inspired by Mayo Hoshino's short story Thanatos no Yuwaku, becoming YOASOBI's breakout 2019 single.";
+            state.songFactsMeta = L"genius · Dec 15, 2019";
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::LyricsFullscreen);
+        } else if (options.openCard == "wave2c-share-card") {
+            state.nowPlayingTitle = L"So What";
+            state.nowPlayingArtist = L"Miles Davis";
+            state.nowPlayingAlbum = L"Kind of Blue";
+            state.activeRichLyrics.lines = {
+                {0, 4000, L"Blue in green across the midnight room", {}, ot::lyrics::LyricsVoice::One, {}, {}, {}, {}},
+                {4000, 8000, L"Warm brass echoing in obsidian light", {}, ot::lyrics::LyricsVoice::One, {}, {}, {}, {}},
+            };
+            state.shareCardRatio = 0;
+            state.shareCardStyle = 0;
+            state.shareCardStatus = L"Ready · 1080x1080 PNG";
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::ShareCard);
+        } else if (options.openCard == "wave2c-recognize") {
+            state.recognizeMatchTitle = L"Take Five";
+            state.recognizeMatchArtist = L"The Dave Brubeck Quartet";
+            state.recognizeMatchAlbum = L"Time Out (1959)";
+            state.recognizeStatus = L"Matched via Shazam";
+            state.recognizeHistory = {
+                {L"Take Five", L"The Dave Brubeck Quartet"},
+                {L"Autumn Leaves", L"Cannonball Adderley"},
+            };
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::RecognizeSong);
+        } else if (options.openCard == "wave2c-podcasts") {
+            state.route = ot::ui::Route::Podcasts;
+            state.podcastShowSilenceTrim = true;
+            state.podcastShowVoiceBoost = true;
+            state.playbackPositionMs = 65000;
+            state.podcastTranscriptCues = {
+                {0, L"Welcome back to Studio Craft — today we unpack mastering dynamics."},
+                {60000, L"Speaker 1: Notice how gentle compression keeps the acoustic room alive."},
+                {120000, L"Speaker 2: Let's jump into chapter two and compare the analog tape bus."},
+            };
+        } else if (options.openCard == "wave2c-downloads-storage") {
+            state.route = ot::ui::Route::Downloads;
+            state.downloads = {
+                {101, L"So What (Remastered)", L"Paused", L"45% · 320 kbps MP3", 0.45f, true, false, L"", L"Miles Davis", 562000, false, true, true},
+                {102, L"Freddie Freeloader", L"Completed", L"12.4 MB · 320 kbps MP3", 1.0f, false, true, L"C:\\Music\\freddie.mp3", L"Miles Davis", 589000, false, false, false},
+            };
+            state.autoSyncLikedSongs = true;
+            state.autoSyncStorageCapMb = 2048;
+            state.storageTotalText = L"642.5 MB";
+            state.storageCategories = {
+                {"downloads", L"Offline Downloads", L"480.2 MB", 42},
+                {"audio_cache", L"Audio Stream Cache", L"118.0 MB", 29},
+                {"cover_cache", L"Artwork Cache", L"39.1 MB", 310},
+                {"lyrics_cache", L"Lyrics & Translations", L"5.2 MB", 184},
+            };
+        } else if (options.openCard == "wave2c-worldmap") {
+            state.route = ot::ui::Route::Stats;
+            state.worldMapCountries = {
+                {"US", L"United States", 148, 39.8f, -98.6f, L"Miles Davis, Bill Evans, Herbie Hancock"},
+                {"JP", L"Japan", 92, 36.2f, 138.3f, L"YOASOBI, Ryuichi Sakamoto, Nujabes"},
+                {"GB", L"United Kingdom", 64, 55.4f, -3.4f, L"Radiohead, Pink Floyd, Portishead"},
+                {"IN", L"India", 53, 20.6f, 78.9f, L"A.R. Rahman, Ravi Shankar"},
+                {"FR", L"France", 31, 46.2f, 2.2f, L"Daft Punk, Air"},
+            };
+            state.selectedWorldMapCountryCode = "JP";
+            auto& sc = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Stats)];
+            sc.offset = sc.targetOffset = 220.0f;
         }
         const std::string stem = !options.openCard.empty() &&
                                          (options.openCard.rfind("viz-", 0) == 0 ||
@@ -13343,12 +13743,14 @@ int runApp(const LaunchOptions& options) {
                                           options.openCard.rfind("wave1b-", 0) == 0 ||
                                           options.openCard.rfind("wave1c-", 0) == 0 ||
                                           options.openCard.rfind("wave2a-", 0) == 0 ||
-                                          options.openCard.rfind("wave2b-", 0) == 0)
+                                          options.openCard.rfind("wave2b-", 0) == 0 ||
+                                          options.openCard.rfind("wave2c-", 0) == 0)
                                      ? options.openCard
                                      : std::string(ot::ui::routeName(state.route));
         const fs::path file = options.screenshot / (stem + ".png");
         if (options.openCard == "wave1b-contextmenu" || options.openCard == "wave1c-search-audiobooks" ||
-            options.openCard.rfind("wave2a-", 0) == 0 || options.openCard.rfind("wave2b-", 0) == 0) {
+            options.openCard.rfind("wave2a-", 0) == 0 || options.openCard.rfind("wave2b-", 0) == 0 ||
+            options.openCard.rfind("wave2c-", 0) == 0) {
             state.routeTransitionStartedAtMs = 0;
             window.paintOnce(false);
             pumpFor(400);

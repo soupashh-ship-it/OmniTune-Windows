@@ -1,0 +1,289 @@
+#include "lyrics/SongFacts.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <map>
+
+namespace ot::lyrics {
+namespace {
+
+using Json = nlohmann::json;
+
+constexpr std::size_t kMaxFactsResponseBytes = 2 * 1024 * 1024;
+constexpr std::size_t kMaxRelationsPerKind = 12;
+
+std::string toLowerAscii(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
+    return out;
+}
+
+std::string urlEncode(std::string_view s) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(s.size() * 3 / 2);
+    for (unsigned char c : s) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[(c >> 4) & 0xF]);
+            out.push_back(kHex[c & 0xF]);
+        }
+    }
+    return out;
+}
+
+std::optional<SongRelationKind> mapGeniusRelationshipType(std::string_view type) {
+    const std::string t = toLowerAscii(type);
+    if (t == "samples") return SongRelationKind::Samples;
+    if (t == "sampled_in") return SongRelationKind::SampledIn;
+    if (t == "interpolates") return SongRelationKind::Interpolates;
+    if (t == "interpolated_by") return SongRelationKind::InterpolatedBy;
+    if (t == "cover_of") return SongRelationKind::CoverOf;
+    if (t == "covered_by") return SongRelationKind::CoveredBy;
+    if (t == "remix_of") return SongRelationKind::RemixOf;
+    if (t == "remixed_by") return SongRelationKind::RemixedBy;
+    if (t == "live_version_of") return SongRelationKind::LiveVersionOf;
+    if (t == "performed_live_as") return SongRelationKind::PerformedLiveAs;
+    return std::nullopt;
+}
+
+std::string trimWhitespace(std::string_view s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+    return std::string(s);
+}
+
+} // namespace
+
+const char* songRelationLabel(SongRelationKind kind) {
+    switch (kind) {
+        case SongRelationKind::Samples: return "Samples";
+        case SongRelationKind::SampledIn: return "Sampled in";
+        case SongRelationKind::Interpolates: return "Interpolates";
+        case SongRelationKind::InterpolatedBy: return "Interpolated by";
+        case SongRelationKind::CoverOf: return "Cover of";
+        case SongRelationKind::CoveredBy: return "Covered by";
+        case SongRelationKind::RemixOf: return "Remix of";
+        case SongRelationKind::RemixedBy: return "Remixed by";
+        case SongRelationKind::LiveVersionOf: return "Live version of";
+        case SongRelationKind::PerformedLiveAs: return "Performed live as";
+    }
+    return "Related";
+}
+
+std::wstring songRelationLabelWide(SongRelationKind kind) {
+    const char* s = songRelationLabel(kind);
+    return std::wstring(s, s + std::char_traits<char>::length(s));
+}
+
+bool isAllowedSongFactsUrl(std::string_view url) {
+    constexpr std::string_view kPrefix = "https://";
+    if (url.size() <= kPrefix.size()) return false;
+    if (toLowerAscii(url.substr(0, kPrefix.size())) != kPrefix) return false;
+    const std::size_t hostStart = kPrefix.size();
+    const std::size_t hostEnd = url.find_first_of("/?#", hostStart);
+    const std::string_view authority =
+        (hostEnd == std::string_view::npos) ? url.substr(hostStart) : url.substr(hostStart, hostEnd - hostStart);
+    if (authority.empty() || authority.find('@') != std::string_view::npos) return false;
+    std::string host = toLowerAscii(authority);
+    if (auto colon = host.find(':'); colon != std::string::npos) {
+        if (host.substr(colon) != ":443") return false;
+        host.resize(colon);
+    }
+    return host == "genius.com" || host == "api.genius.com" || host == "musicbrainz.org";
+}
+
+std::optional<int64_t> parseGeniusSongSearchId(std::string_view jsonBody,
+                                               std::string_view expectedTitle,
+                                               std::string_view expectedArtist) {
+    if (jsonBody.empty() || jsonBody.size() > kMaxFactsResponseBytes) return std::nullopt;
+    const Json root = Json::parse(jsonBody, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) return std::nullopt;
+    if (!root.contains("response") || !root["response"].is_object()) return std::nullopt;
+    const auto& resp = root["response"];
+
+    std::vector<const Json*> hits;
+    if (resp.contains("sections") && resp["sections"].is_array()) {
+        for (const auto& sec : resp["sections"]) {
+            if (sec.is_object() && sec.contains("hits") && sec["hits"].is_array()) {
+                for (const auto& h : sec["hits"]) hits.push_back(&h);
+            }
+        }
+    } else if (resp.contains("hits") && resp["hits"].is_array()) {
+        for (const auto& h : resp["hits"]) hits.push_back(&h);
+    }
+
+    const std::string wantTitle = foldLyricsTitle(expectedTitle);
+    const std::string wantArtist = toLowerAscii(expectedArtist);
+    int64_t bestId = 0;
+    int bestScore = -1;
+
+    for (const Json* hit : hits) {
+        if (!hit->is_object() || !hit->contains("result") || !(*hit)["result"].is_object()) continue;
+        const auto& r = (*hit)["result"];
+        const int64_t id = r.value("id", int64_t{0});
+        if (id <= 0) continue;
+        const std::string t = foldLyricsTitle(r.value("title", ""));
+        const std::string a = toLowerAscii(r.value("artist_names", r.contains("primary_artist") && r["primary_artist"].is_object()
+                                                                       ? r["primary_artist"].value("name", "")
+                                                                       : ""));
+        int score = 0;
+        if (!wantTitle.empty() && t == wantTitle) score += 10;
+        else if (!wantTitle.empty() && (t.find(wantTitle) != std::string::npos || wantTitle.find(t) != std::string::npos)) score += 5;
+        if (!wantArtist.empty() && (a.find(wantArtist) != std::string::npos || wantArtist.find(a) != std::string::npos)) score += 6;
+        if (score > bestScore) {
+            bestScore = score;
+            bestId = id;
+        }
+    }
+    return bestId > 0 ? std::optional<int64_t>(bestId) : std::nullopt;
+}
+
+std::optional<SongFacts> parseGeniusSongDetails(std::string_view jsonBody) {
+    if (jsonBody.empty() || jsonBody.size() > kMaxFactsResponseBytes) return std::nullopt;
+    const Json root = Json::parse(jsonBody, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) return std::nullopt;
+    if (!root.contains("response") || !root["response"].is_object()) return std::nullopt;
+    const auto& resp = root["response"];
+    if (!resp.contains("song") || !resp["song"].is_object()) return std::nullopt;
+    const auto& song = resp["song"];
+
+    SongFacts facts;
+    facts.source = "genius";
+    facts.title = song.value("title", "");
+    facts.artist = song.value("artist_names", "");
+    if (facts.artist.empty() && song.contains("primary_artist") && song["primary_artist"].is_object()) {
+        facts.artist = song["primary_artist"].value("name", "");
+    }
+    facts.releaseDate = song.value("release_date_for_display", song.value("release_date", ""));
+    facts.url = song.value("url", "");
+    if (song.contains("album") && song["album"].is_object()) {
+        facts.album = song["album"].value("name", "");
+    }
+    if (song.contains("description") && song["description"].is_object()) {
+        std::string plain = trimWhitespace(song["description"].value("plain", ""));
+        if (plain != "?" && plain != "N/A") {
+            facts.description = std::move(plain);
+        }
+    }
+
+    if (song.contains("song_relationships") && song["song_relationships"].is_array()) {
+        std::map<SongRelationKind, std::size_t> perKind;
+        for (const auto& group : song["song_relationships"]) {
+            if (!group.is_object()) continue;
+            auto kind = mapGeniusRelationshipType(group.value("relationship_type", ""));
+            if (!kind) continue;
+            if (!group.contains("songs") || !group["songs"].is_array()) continue;
+            for (const auto& rel : group["songs"]) {
+                if (perKind[*kind] >= kMaxRelationsPerKind) break;
+                if (!rel.is_object()) continue;
+                SongRelation item;
+                item.kind = *kind;
+                item.title = rel.value("title", "");
+                item.artist = rel.value("artist_names", "");
+                if (item.artist.empty() && rel.contains("primary_artist") && rel["primary_artist"].is_object()) {
+                    item.artist = rel["primary_artist"].value("name", "");
+                }
+                item.url = rel.value("url", "");
+                if (!item.title.empty()) {
+                    facts.relations.push_back(std::move(item));
+                    ++perKind[*kind];
+                }
+            }
+        }
+    }
+
+    if (facts.description.empty() && facts.relations.empty() && facts.releaseDate.empty()) {
+        return std::nullopt;
+    }
+    return facts;
+}
+
+std::optional<SongFacts> parseMusicBrainzRecordingFacts(std::string_view jsonBody) {
+    if (jsonBody.empty() || jsonBody.size() > kMaxFactsResponseBytes) return std::nullopt;
+    const Json root = Json::parse(jsonBody, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) return std::nullopt;
+    if (!root.contains("recordings") || !root["recordings"].is_array() || root["recordings"].empty()) {
+        return std::nullopt;
+    }
+    const auto& rec = root["recordings"][0];
+    if (!rec.is_object()) return std::nullopt;
+
+    SongFacts facts;
+    facts.source = "musicbrainz";
+    facts.title = rec.value("title", "");
+    if (rec.contains("artist-credit") && rec["artist-credit"].is_array() && !rec["artist-credit"].empty()) {
+        const auto& ac = rec["artist-credit"][0];
+        if (ac.is_object()) facts.artist = ac.value("name", "");
+    }
+    facts.releaseDate = rec.value("first-release-date", "");
+    if (rec.contains("releases") && rec["releases"].is_array() && !rec["releases"].empty()) {
+        const auto& rel = rec["releases"][0];
+        if (rel.is_object()) facts.album = rel.value("title", "");
+    }
+    const std::string disambig = trimWhitespace(rec.value("disambiguation", ""));
+    if (!disambig.empty()) {
+        facts.description = disambig;
+    } else if (!facts.album.empty() || !facts.releaseDate.empty()) {
+        facts.description = "Recorded by " + facts.artist;
+        if (!facts.album.empty()) facts.description += " on " + facts.album;
+        if (!facts.releaseDate.empty()) facts.description += " (" + facts.releaseDate + ")";
+        facts.description += ".";
+    }
+    const std::string mbid = rec.value("id", "");
+    if (!mbid.empty()) facts.url = "https://musicbrainz.org/recording/" + mbid;
+    return facts.description.empty() ? std::nullopt : std::optional<SongFacts>(std::move(facts));
+}
+
+std::optional<SongFacts> fetchSongFacts(std::string_view title,
+                                        std::string_view artist,
+                                        const HttpGetFn& transport) {
+    if (title.empty()) return std::nullopt;
+    const auto doGet = [&](std::string_view url, const std::vector<std::pair<std::string, std::string>>& headers) {
+        if (!isAllowedSongFactsUrl(url)) {
+            ot::core::HttpResponse blocked;
+            blocked.error = "Blocked song facts URL";
+            return blocked;
+        }
+        return transport ? transport(url, headers) : ot::core::HttpClient::get().get(url, headers);
+    };
+
+    const std::string q = std::string(artist) + (artist.empty() ? "" : " ") + std::string(title);
+    const std::string searchUrl = "https://genius.com/api/search/song?q=" + urlEncode(q);
+    const std::vector<std::pair<std::string, std::string>> geniusHeaders = {{"Accept", "application/json"}};
+    auto searchResp = doGet(searchUrl, geniusHeaders);
+    if (searchResp.ok()) {
+        if (auto songId = parseGeniusSongSearchId(searchResp.body, title, artist)) {
+            const std::string detailsUrl =
+                "https://genius.com/api/songs/" + std::to_string(*songId) + "?text_format=plain";
+            auto detailsResp = doGet(detailsUrl, geniusHeaders);
+            if (detailsResp.ok()) {
+                if (auto facts = parseGeniusSongDetails(detailsResp.body)) {
+                    return facts;
+                }
+            }
+        }
+    }
+
+    std::string mbQuery = "recording:\"" + std::string(title) + "\"";
+    if (!artist.empty()) mbQuery += " AND artist:\"" + std::string(artist) + "\"";
+    const std::string mbUrl =
+        "https://musicbrainz.org/ws/2/recording/?fmt=json&limit=1&query=" + urlEncode(mbQuery);
+    const std::vector<std::pair<std::string, std::string>> mbHeaders = {
+        {"Accept", "application/json"},
+        {"User-Agent", "OmniTune/0.3.0"},
+    };
+    auto mbResp = doGet(mbUrl, mbHeaders);
+    if (mbResp.ok()) {
+        return parseMusicBrainzRecordingFacts(mbResp.body);
+    }
+    return std::nullopt;
+}
+
+} // namespace ot::lyrics

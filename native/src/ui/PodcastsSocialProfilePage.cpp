@@ -757,6 +757,44 @@ void populatePodcastsPage(Column& body, ShellState& state) {
         for (const auto& show : shows) showGrid->add<PodcastShowCard>(state, show);
     }
 
+    // Wave 2C (D7-06, D7-07, D7-09): Podcast Skip Controls, Per-Show SpeechDsp Overrides & Synced Transcript
+    {
+        auto* ctrlPanel = body.add<Panel>();
+        auto* strip = ctrlPanel->content().add<Grid>(128.0f, 8.0f, [](float) { return 36.0f; });
+        auto* back15 = strip->add<Button>(ButtonKind::Secondary, L"-15s");
+        back15->onClick = [&state] { state.requestPodcastSkipDeltaMs = -15'000; };
+        auto* fwd30 = strip->add<Button>(ButtonKind::Secondary, L"+30s");
+        fwd30->onClick = [&state] { state.requestPodcastSkipDeltaMs = 30'000; };
+        auto* prevCh = strip->add<Button>(ButtonKind::Secondary, L"Prev Chapter");
+        prevCh->onClick = [&state] { state.requestPodcastChapterDelta = -1; };
+        auto* nextCh = strip->add<Button>(ButtonKind::Secondary, L"Next Chapter");
+        nextCh->onClick = [&state] { state.requestPodcastChapterDelta = 1; };
+        auto* trimBtn = strip->add<Button>(state.podcastShowSilenceTrim ? ButtonKind::Primary : ButtonKind::Secondary,
+            state.podcastShowSilenceTrim ? L"Silence Trim: ON" : L"Silence Trim");
+        trimBtn->onClick = [&state] {
+            state.podcastShowSilenceTrim = !state.podcastShowSilenceTrim;
+            state.requestPodcastShowSpeechSave = true;
+        };
+        auto* boostBtn = strip->add<Button>(state.podcastShowVoiceBoost ? ButtonKind::Primary : ButtonKind::Secondary,
+            state.podcastShowVoiceBoost ? L"Voice Boost: ON" : L"Voice Boost");
+        boostBtn->onClick = [&state] {
+            state.podcastShowVoiceBoost = !state.podcastShowVoiceBoost;
+            state.requestPodcastShowSpeechSave = true;
+        };
+        if (!state.podcastTranscriptCues.empty()) {
+            ctrlPanel->content().add<Label>(L"SYNCED TRANSCRIPT", gfx::type::monoLabel, Tone::Tertiary);
+            const std::size_t maxShown = (std::min<std::size_t>)(state.podcastTranscriptCues.size(), 6);
+            for (std::size_t i = 0; i < maxShown; ++i) {
+                const auto& [ms, line] = state.podcastTranscriptCues[i];
+                const bool active = state.playbackPositionMs >= ms &&
+                    (i + 1 >= state.podcastTranscriptCues.size() || state.playbackPositionMs < state.podcastTranscriptCues[i + 1].first);
+                auto* cueBtn = ctrlPanel->content().add<Button>(active ? ButtonKind::Primary : ButtonKind::Ghost,
+                    formatPlaybackTime(ms) + L"  " + line);
+                cueBtn->onClick = [&state, ms] { state.requestSeekMs = ms; };
+            }
+        }
+    }
+
     std::wstring episodeHeading = state.podcastTab == 2 ? L"Downloaded episodes" : L"Episodes";
     body.add<Label>(std::move(episodeHeading), gfx::type::sectionTitle);
     if (state.podcastEpisodes.empty()) {

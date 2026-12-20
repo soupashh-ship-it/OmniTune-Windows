@@ -29,14 +29,18 @@ add_library(ot_core STATIC
     Secret.cpp
     Settings.cpp
     SetupLogic.cpp
+    ShareCard.cpp
     SingleInstance.cpp
     SmartShuffleLogic.cpp
     SnoozeStore.cpp
+    SongRecognizer.cpp
     SponsorBlock.cpp
     SpotifyExport.cpp
+    StorageSync.cpp
     TasteModel.cpp
     TrackColumns.cpp
     Util.cpp
+    WorldMap.cpp
 )
 target_link_libraries(ot_core PUBLIC ot_options
     PRIVATE crypt32    # DPAPI
@@ -44,4 +48,5 @@ target_link_libraries(ot_core PUBLIC ot_options
             winhttp    # proxy-aware HTTP
             ws2_32 iphlpapi   # PublicHostGuard address checks + DNS
             shell32 ole32 bcrypt   # SHGetKnownFolderPath, SHA-256 local track IDs
+            d2d1 dwrite windowscodecs   # ShareCard offscreen WIC/D2D PNG renderer
             ot_miniz)              # deflate decoder for compressed analytics exports

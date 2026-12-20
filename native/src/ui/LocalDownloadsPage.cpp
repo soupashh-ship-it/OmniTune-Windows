@@ -612,9 +612,20 @@ void populateLocalFilesBody(Column& body, ShellState& state) {
 void populateDownloadsBody(Column& body, ShellState& state) {
     if (!state.downloads.empty()) {
         const auto active = std::count_if(state.downloads.begin(), state.downloads.end(),
-            [](const auto& item) { return item.status == L"Running" || item.status == L"Queued"; });
-        body.add<Label>(std::to_wstring(active) + L" IN QUEUE  ·  " +
+            [](const auto& item) { return item.status == L"Running" || item.status == L"Queued" || item.paused; });
+        auto* bar = body.add<Box>();
+        bar->onPreferredHeight = [](float) { return 36.0f; };
+        auto* countLbl = bar->add<Label>(std::to_wstring(active) + L" IN QUEUE  ·  " +
             std::to_wstring(state.downloads.size() - active) + L" FINISHED", gfx::type::monoLabel, Tone::Tertiary);
+        auto* pauseAllBtn = bar->add<Button>(ButtonKind::Secondary,
+            state.downloadsAllPaused ? L"Resume Queue" : L"Pause Queue");
+        pauseAllBtn->onClick = [&state] { state.requestTogglePauseAllDownloads = true; };
+        bar->onLayout = [countLbl, pauseAllBtn](Box& b) {
+            const float w = b.rect().width();
+            const float bw = 132.0f;
+            countLbl->setRect({0.0f, 8.0f, (std::max)(0.0f, w - bw - 12.0f), 28.0f});
+            pauseAllBtn->setRect({(std::max)(0.0f, w - bw), 0.0f, w, 34.0f});
+        };
     }
     if (state.downloads.empty()) {
         addEmptyEmblem(body, "download");
@@ -624,47 +635,116 @@ void populateDownloadsBody(Column& body, ShellState& state) {
                               {0, 0, 0, 40}, gfx::type::bodyRegular, Tone::Secondary);
         desc->setAlign(gfx::TextAlign::Center);
         desc->setWrap(true, 2);
-        return;
+    } else {
+        bool activeHeading = false, finishedHeading = false;
+        std::vector<size_t> order;
+        for (size_t i = 0; i < state.downloads.size(); ++i)
+            if (state.downloads[i].status == L"Running" || state.downloads[i].status == L"Queued" || state.downloads[i].paused)
+                order.push_back(i);
+        for (size_t i = 0; i < state.downloads.size(); ++i)
+            if (state.downloads[i].status != L"Running" && state.downloads[i].status != L"Queued" && !state.downloads[i].paused)
+                order.push_back(i);
+        for (size_t index : order) {
+            const bool active = state.downloads[index].status == L"Running" || state.downloads[index].status == L"Queued" || state.downloads[index].paused;
+            if (active && !activeHeading) { body.add<Label>(L"In progress", gfx::type::sectionTitle); activeHeading = true; }
+            if (!active && !finishedHeading) { body.add<Label>(L"Completed and recent", gfx::type::sectionTitle); finishedHeading = true; }
+            const auto item = state.downloads[index];
+            auto* row = body.add<Box>();
+            row->onPreferredHeight = [](float) { return 82.0f; };
+            auto* info = row->add<DownloadRowInfo>(state, index, item.id);
+            const bool showPause = item.canPause || item.paused;
+            DownloadActionButton* pauseBtn = nullptr;
+            if (showPause) {
+                pauseBtn = row->add<DownloadActionButton>(item.paused ? L"Resume" : L"Pause", true);
+                pauseBtn->onClick = [&state, id = item.id] { state.pauseResumeDownloadId = id; };
+            }
+            const bool canAct = item.canCancel || item.canRetry || item.canPlay;
+            const std::wstring label = item.canCancel ? L"Cancel" : item.canRetry ? L"Retry" : item.canPlay ? L"Play" : L"—";
+            auto* action = row->add<DownloadActionButton>(label, canAct);
+            action->onClick = [&state, id = item.id] {
+                const auto found = std::find_if(state.downloads.begin(), state.downloads.end(), [id](const auto& row) {
+                    return row.id == id;
+                });
+                if (found == state.downloads.end()) return;
+                if (found->canCancel) state.cancelDownloadId = id;
+                else if (found->canRetry) state.retryDownloadId = id;
+                else if (found->canPlay && !found->filePath.empty()) {
+                    state.requestPlaybackPath = found->filePath;
+                    state.requestPlaybackTitle = found->title;
+                    state.requestPlaybackArtist = found->artist;
+                    state.requestPlaybackDurationMs = found->durationMs;
+                }
+            };
+            row->onLayout = [info, action, pauseBtn](Box& box) {
+                const Rect r = box.rect();
+                info->setRect({0, 0, r.width(), r.height()});
+                const float width = 96.0f;
+                const float right = r.width() - 12.0f;
+                action->setRect({(std::max)(0.0f, right - width), (r.height() - 38.0f) * 0.5f,
+                                 right, (r.height() + 38.0f) * 0.5f});
+                if (pauseBtn) {
+                    const float pRight = (std::max)(0.0f, right - width - 8.0f);
+                    pauseBtn->setRect({(std::max)(0.0f, pRight - width), (r.height() - 38.0f) * 0.5f,
+                                       pRight, (r.height() + 38.0f) * 0.5f});
+                }
+            };
+        }
     }
 
-    bool activeHeading = false, finishedHeading = false;
-    std::vector<size_t> order;
-    for (size_t i = 0; i < state.downloads.size(); ++i)
-        if (state.downloads[i].status == L"Running" || state.downloads[i].status == L"Queued") order.push_back(i);
-    for (size_t i = 0; i < state.downloads.size(); ++i)
-        if (state.downloads[i].status != L"Running" && state.downloads[i].status != L"Queued") order.push_back(i);
-    for (size_t index : order) {
-        const bool active = state.downloads[index].status == L"Running" || state.downloads[index].status == L"Queued";
-        if (active && !activeHeading) { body.add<Label>(L"In progress", gfx::type::sectionTitle); activeHeading = true; }
-        if (!active && !finishedHeading) { body.add<Label>(L"Completed and recent", gfx::type::sectionTitle); finishedHeading = true; }
-        const auto item = state.downloads[index];
+    // Wave 2C (D7-24): Storage Management & Auto-Sync Rules
+    body.add<Label>(L"Storage & Auto-Sync", gfx::type::sectionTitle);
+    {
         auto* row = body.add<Box>();
-        row->onPreferredHeight = [](float) { return 82.0f; };
-        auto* info = row->add<DownloadRowInfo>(state, index, item.id);
-        const bool canAct = item.canCancel || item.canRetry || item.canPlay;
-        const std::wstring label = item.canCancel ? L"Cancel" : item.canRetry ? L"Retry" : item.canPlay ? L"Play" : L"—";
-        auto* action = row->add<DownloadActionButton>(label, canAct);
-        action->onClick = [&state, id = item.id] {
-            const auto found = std::find_if(state.downloads.begin(), state.downloads.end(), [id](const auto& row) {
-                return row.id == id;
-            });
-            if (found == state.downloads.end()) return;
-            if (found->canCancel) state.cancelDownloadId = id;
-            else if (found->canRetry) state.retryDownloadId = id;
-            else if (found->canPlay && !found->filePath.empty()) {
-                state.requestPlaybackPath = found->filePath;
-                state.requestPlaybackTitle = found->title;
-                state.requestPlaybackArtist = found->artist;
-                state.requestPlaybackDurationMs = found->durationMs;
-            }
+        row->onPreferredHeight = [](float) { return 38.0f; };
+        auto* likedBtn = row->add<Button>(state.autoSyncLikedSongs ? ButtonKind::Primary : ButtonKind::Secondary,
+            state.autoSyncLikedSongs ? L"Auto-Sync Liked Songs: ON" : L"Auto-Sync Liked Songs: OFF");
+        likedBtn->onClick = [&state] {
+            state.autoSyncLikedSongs = !state.autoSyncLikedSongs;
+            state.requestAutoSyncSettingsChange = true;
         };
-        row->onLayout = [info, action](Box& box) {
-            const Rect r = box.rect();
-            info->setRect({0, 0, r.width(), r.height()});
-            const float width = 104.0f;
-            action->setRect({(std::max)(0.0f, r.width() - width - 12), (r.height() - 38.0f) * 0.5f,
-                             r.width() - 12, (r.height() + 38.0f) * 0.5f});
+        const std::wstring capLabel = L"Storage Cap: " +
+            (state.autoSyncStorageCapMb >= 1024
+                ? std::to_wstring(state.autoSyncStorageCapMb / 1024) + L" GB"
+                : std::to_wstring(state.autoSyncStorageCapMb) + L" MB");
+        auto* capBtn = row->add<Button>(ButtonKind::Secondary, capLabel);
+        capBtn->onClick = [&state] {
+            static constexpr uint64_t kCaps[] = {512, 2048, 5120, 10240};
+            std::size_t idx = 0;
+            for (std::size_t i = 0; i < 4; ++i) if (kCaps[i] == state.autoSyncStorageCapMb) { idx = (i + 1) % 4; break; }
+            state.autoSyncStorageCapMb = kCaps[idx];
+            state.requestAutoSyncSettingsChange = true;
         };
+        auto* refreshBtn = row->add<Button>(ButtonKind::Ghost, L"Scan Storage");
+        refreshBtn->onClick = [&state] { state.requestRefreshStorageUsage = true; };
+        row->onLayout = [likedBtn, capBtn, refreshBtn](Box& b) {
+            const float w = b.rect().width();
+            const float gap = 8.0f;
+            const float w1 = (std::min)(230.0f, w * 0.42f);
+            const float w2 = (std::min)(175.0f, w * 0.32f);
+            const float w3 = (std::min)(124.0f, (std::max)(80.0f, w - w1 - w2 - gap * 2));
+            likedBtn->setRect({0.0f, 0.0f, w1, 36.0f});
+            capBtn->setRect({w1 + gap, 0.0f, w1 + gap + w2, 36.0f});
+            refreshBtn->setRect({w1 + gap + w2 + gap, 0.0f, (std::min)(w, w1 + gap + w2 + gap + w3), 36.0f});
+        };
+
+        if (!state.storageTotalText.empty()) {
+            (void)body.add<Label>(L"TOTAL DISK USAGE  ·  " + state.storageTotalText,
+                gfx::type::monoLabel, Tone::Tertiary);
+        }
+        for (const auto& cat : state.storageCategories) {
+            auto* crow = body.add<Box>();
+            crow->onPreferredHeight = [](float) { return 36.0f; };
+            auto* lbl = crow->add<Label>(cat.label + L"  ·  " + cat.sizeText + L" (" +
+                std::to_wstring(cat.fileCount) + L" files)", gfx::type::secondary, Tone::Secondary);
+            auto* clr = crow->add<Button>(ButtonKind::Ghost, L"Clear");
+            clr->onClick = [&state, id = cat.id] { state.requestClearStorageCategoryId = id; };
+            crow->onLayout = [lbl, clr](Box& b) {
+                const float w = b.rect().width();
+                const float bw = 76.0f;
+                lbl->setRect({0.0f, 6.0f, (std::max)(0.0f, w - bw - 8.0f), 28.0f});
+                clr->setRect({(std::max)(0.0f, w - bw), 2.0f, w, 32.0f});
+            };
+        }
     }
 }
 
