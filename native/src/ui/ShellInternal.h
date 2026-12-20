@@ -68,6 +68,7 @@ struct ControlSlotDesc {
     std::string focusKey;
 
     std::function<void(const ShellInput&, const Rect& windowBounds)> onClick;
+    std::function<void(const ShellInput&, const Rect& windowBounds)> onRightClick;
     std::function<void(const ShellInput&, const Rect& windowBounds)> onDragStart;
     std::function<void(const ShellInput&, const Rect& windowBounds)> onDragMove;
     std::function<void(const ShellInput&, const Rect& windowBounds)> onDragEnd;

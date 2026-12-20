@@ -29,6 +29,7 @@ const char* kDefaultJson = R"json({
   "eqPreset": "flat",
   "eqGains": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   "eqPreampDb": 0,
+  "crossfeed": "off",
   "crossfadeSec": 0,
   "transition": "smart",
   "outputDeviceId": "",

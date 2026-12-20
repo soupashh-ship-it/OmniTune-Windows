@@ -869,6 +869,9 @@ struct SidebarGeometry {
     Rect add() const { const Rect r = header(); return {r.right - 26, r.top + 2, r.right, r.bottom - 2}; }
     Rect liked() const { return row(header().bottom, 34.0f); }
     Rect playlist(std::size_t i) const { return row(liked().bottom + 1 + static_cast<float>(i) * 34.0f, 32.0f); }
+    Rect smartList(std::size_t i, std::size_t playlistCount) const {
+        return row(liked().bottom + 1 + static_cast<float>(playlistCount + i) * 34.0f + (playlistCount > 0 ? 6.0f : 0.0f), 32.0f);
+    }
     Rect viewport() const { return SidebarLayout::scrollViewport(layout.width, playerTop + kPlayerHeight); }
 };
 
@@ -959,6 +962,18 @@ void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
                    10.0f, mixColor(s.theme.fgTertiary, s.theme.fgPrimary, catalogHover),
                    TextAlign::Left, false, false, TextFont::Monospace);
     }
+    // Wave 2A (D1-05): Persistent Private Session status chip beside the catalog switcher.
+    if (s.privateSessionActive && width >= 760.0f) {
+        const float chipW = 92.0f;
+        const Rect chip{catalog.right + 10.0f, 9.0f, catalog.right + 10.0f + chipW, 31.0f};
+        if (chip.right + 12.0f < layout.minimize.left) {
+            r.fillRect(chip, s.theme.accent.withAlpha(0.18f), 11.0f);
+            r.strokeRect(chip, s.theme.accent.withAlpha(0.70f), 1.0f, 11.0f);
+            paintHoverFill(r, s, chip, s.theme.accent, 0.10f, 11.0f);
+            r.drawText(L"PRIVATE \u00D7", {chip.left + 6.0f, chip.top + 4.0f, chip.right - 6.0f, chip.bottom - 4.0f},
+                       9.5f, s.theme.accent, TextAlign::Center, true, false, TextFont::Monospace);
+        }
+    }
     const Rect minimize = layout.minimize, maximize = layout.maximize, close = layout.close;
     paintHoverFill(r, s, minimize, s.theme.overlayHover, 1.7f, 4.0f);
     paintHoverFill(r, s, maximize, s.theme.overlayHover, 1.7f, 4.0f);
@@ -1043,9 +1058,22 @@ void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
         paintHoverFill(r, s, screen(g.add()), s.theme.overlayHover, 1.5f, 6);
         paintIcon(r, ShellIcon::Add, screen(g.add()), s.theme.fgSecondary, 1.25f, 13);
     }
+    auto paintEqBars = [&](float rightX, float cy, Color color) {
+        const double t = s.reduceMotion ? 0.0 : static_cast<double>(s.animationTimeMs) * 0.008;
+        const float heights[3]{
+            s.playbackPlaying ? (4.0f + 7.0f * std::fabs(static_cast<float>(std::sin(t)))) : 4.0f,
+            s.playbackPlaying ? (5.0f + 8.0f * std::fabs(static_cast<float>(std::sin(t + 1.4)))) : 7.0f,
+            s.playbackPlaying ? (3.5f + 6.5f * std::fabs(static_cast<float>(std::sin(t + 2.7)))) : 5.0f,
+        };
+        for (int b = 0; b < 3; ++b) {
+            const float x = rightX - static_cast<float>(3 - b) * 4.0f;
+            r.fillRect({x, cy - heights[b] * 0.5f, x + 2.2f, cy + heights[b] * 0.5f}, color, 1.0f);
+        }
+    };
     auto paintCollection = [&](Rect row, const std::wstring& name, std::size_t count, bool active, bool liked,
-                               const std::string& dropId) {
+                               const std::string& dropId, bool smart = false) {
         const bool isDropTarget = s.trackDragActive && !dropId.empty() && s.trackDragHoverTargetId == dropId;
+        const bool isPlayingRow = !dropId.empty() && s.activePlaylistContextId == dropId && s.playbackActive;
         if (isDropTarget) {
             r.fillRect(row, s.theme.accent.withAlpha(0.22f), 9);
             r.strokeRect(row, s.theme.accent, 1.5f, 9);
@@ -1055,16 +1083,25 @@ void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
         } else paintHoverFill(r, s, row, s.theme.overlayHover, 1.5f, 9);
         paintPressFill(r, s, row, 9);
         if (g.layout.collapsed) {
-            paintIcon(r, liked ? ShellIcon::Heart : ShellIcon::Playlist, row,
-                      (active || isDropTarget) ? s.theme.accent : s.theme.fgSecondary, 1.5f, 16);
+            paintIcon(r, liked ? ShellIcon::Heart : (smart ? ShellIcon::Sparkle : ShellIcon::Playlist), row,
+                      (active || isDropTarget || isPlayingRow) ? s.theme.accent : s.theme.fgSecondary, 1.5f, 16);
         } else {
-            r.drawText(name, {row.left + 12, row.top + 7, row.right - 34, row.bottom - 5},
-                       13, (active || isDropTarget) ? s.theme.fgPrimary : s.theme.fgSecondary,
-                       TextAlign::Left, active || isDropTarget);
-            r.drawText(isDropTarget ? L"+ DROP" : std::to_wstring(count),
-                       {row.right - (isDropTarget ? 54.f : 30.f), row.top + 8, row.right - 8, row.bottom - 5},
-                       isDropTarget ? 9.5f : 10.5f, isDropTarget ? s.theme.accent : s.theme.fgTertiary,
-                       TextAlign::Right, isDropTarget, false, TextFont::Monospace);
+            r.drawText(name, {row.left + 12, row.top + 7, row.right - (isPlayingRow ? 38.f : 34.f), row.bottom - 5},
+                       13, (active || isDropTarget || isPlayingRow) ? s.theme.fgPrimary : s.theme.fgSecondary,
+                       TextAlign::Left, active || isDropTarget || isPlayingRow);
+            if (isDropTarget) {
+                r.drawText(L"+ DROP", {row.right - 54.f, row.top + 8, row.right - 8, row.bottom - 5},
+                           9.5f, s.theme.accent, TextAlign::Right, true, false, TextFont::Monospace);
+            } else if (isPlayingRow) {
+                paintEqBars(row.right - 8.f, (row.top + row.bottom) * 0.5f, s.theme.accent);
+            } else if (smart) {
+                paintIcon(r, ShellIcon::Sparkle, {row.right - 22.f, row.top + 9, row.right - 8, row.bottom - 9},
+                          s.theme.accent.withAlpha(0.75f), 1.3f, 12);
+            } else {
+                r.drawText(std::to_wstring(count),
+                           {row.right - 30.f, row.top + 8, row.right - 8, row.bottom - 5},
+                           10.5f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+            }
         }
     };
     if (screen(g.liked()).intersects(viewport))
@@ -1076,6 +1113,14 @@ void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
         const auto& playlist = s.localPlaylists[i];
         paintCollection(screen(row), playlist.name, playlist.tracks.size(),
                         s.route == Route::Playlists && s.selectedPlaylistId == playlist.id, false, playlist.id);
+    }
+    for (std::size_t i = 0; i < s.sidebarSmartLists.size(); ++i) {
+        const Rect row = g.smartList(i, s.localPlaylists.size());
+        if (row.top - s.sidebarScrollOffset >= viewport.bottom) break;
+        if (row.bottom - s.sidebarScrollOffset <= viewport.top) continue;
+        paintCollection(screen(row), s.sidebarSmartLists[i].second, 0,
+                        s.route == Route::SmartLists && s.activePlaylistContextId == s.sidebarSmartLists[i].first,
+                        false, s.sidebarSmartLists[i].first, true);
     }
     r.popClip();
     const Rect settings = g.settings();
@@ -2493,10 +2538,20 @@ float playerBarSpeedWidth(const ShellState& state) {
     return playerBarSpeedVisible(state) ? 44.0f : 0.0f;
 }
 
+bool playerBarCodecVisible(const ShellState& state) {
+    return state.playbackActive && !state.audioBadgeText.empty() && state.windowWidth >= 1180;
+}
+
+float playerBarCodecWidth(const ShellState& state) {
+    if (!playerBarCodecVisible(state)) return 0.0f;
+    return state.audioBadgeText.size() > 7 ? 74.0f : 48.0f;
+}
+
 float playerBarRightClusterWidth(const ShellState& state) {
     const float base = playerBarVideoVisible(state) ? 403.0f : 373.0f;
     return base + (playerBarSleepVisible(state) ? (playerBarSleepWidth(state) + 4.0f) : 0.0f) +
-           (playerBarSpeedVisible(state) ? (playerBarSpeedWidth(state) + 4.0f) : 0.0f);
+           (playerBarSpeedVisible(state) ? (playerBarSpeedWidth(state) + 4.0f) : 0.0f) +
+           (playerBarCodecVisible(state) ? (playerBarCodecWidth(state) + 4.0f) : 0.0f);
 }
 
 float playerBarCenterX(const ShellState& state) {
@@ -2693,6 +2748,13 @@ Rect playerBarSpeedRect(const ShellState& state) {
     const Rect sleep = playerBarSleepRect(state);
     const float spw = playerBarSpeedWidth(state);
     return {sleep.left - 4.0f - spw, sleep.top + 3.0f, sleep.left - 4.0f, sleep.bottom - 3.0f};
+}
+
+Rect playerBarCodecRectImpl(const ShellState& state) {
+    if (!playerBarCodecVisible(state)) return {};
+    const Rect anchor = playerBarSpeedRect(state).width() > 0.0f ? playerBarSpeedRect(state) : playerBarSleepRect(state);
+    const float cw = playerBarCodecWidth(state);
+    return {anchor.left - 6.0f - cw, anchor.top, anchor.left - 6.0f, anchor.bottom};
 }
 
 Rect castPickerPanelRect(int windowWidth, int windowHeight) {
@@ -3668,8 +3730,17 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
     if (s.playbackActive || s.playbackConnecting) {
         const Rect trackBox = playerBarTrackRect(s);
         const Rect coverRect = narrow ? layout.art : Rect{20.0f, top + 16.0f, 76.0f, top + 72.0f};
+        float swapAlpha = 1.0f;
+        if (!s.reduceMotion && s.trackSwapStartMs > 0 && s.animationTimeMs >= s.trackSwapStartMs) {
+            const float elapsed = static_cast<float>(s.animationTimeMs - s.trackSwapStartMs);
+            if (elapsed < 150.0f) {
+                swapAlpha = std::clamp(elapsed / 150.0f, 0.0f, 1.0f);
+                if (!s.trackSwapPrevCover.empty())
+                    paintCoverArt(r, s, coverRect, s.trackSwapPrevCover, 8.0f, L"\u266A", 1.0f - swapAlpha);
+            }
+        }
         r.fillElevationShadow(coverRect, 8.0f, s.theme.surfaceShadow, 6.0f, 2.0f);
-        paintCoverArt(r, s, coverRect, s.nowPlayingCoverSource, 8.0f);
+        paintCoverArt(r, s, coverRect, s.nowPlayingCoverSource, 8.0f, L"\u266A", swapAlpha);
         const std::wstring playerTitle = s.playbackConnecting
             ? (s.playbackIsRadio ? L"Connecting to radio\u2026"
                                  : (s.nowPlayingTitle.empty() ? L"Loading track\u2026" : s.nowPlayingTitle))
@@ -3682,8 +3753,12 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
         const float textRight = (std::max)(textX, trackBox.right - 2.0f);
         const float textTop = narrow ? (coverRect.top + coverRect.bottom) * 0.5f - 22 : top + 20;
         r.drawText(playerTitle, {textX, textTop, textRight, textTop + 23}, 14.0f,
-                   s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(playerArtist, {textX, textTop + 23, textRight, textTop + 43}, 12.0f, s.theme.fgSecondary);
+                   s.theme.fgPrimary.withAlpha(0.35f + 0.65f * swapAlpha), TextAlign::Left, true);
+        const std::wstring subLine =
+            (!playerBarCodecVisible(s) && !s.audioBadgeText.empty() && !s.playbackIsRadio && w >= 900.0f && !playerArtist.empty())
+                ? (playerArtist + L"  \u00B7  " + s.audioBadgeText)
+                : playerArtist;
+        r.drawText(subLine, {textX, textTop + 23, textRight, textTop + 43}, 12.0f, s.theme.fgSecondary);
         if (!compact) paintLikeButton(r, s, playerBarLikeRect(s), true);
     } else {
         const Rect trackBox = playerBarTrackRect(s);
@@ -3785,6 +3860,15 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
         else std::swprintf(buf, 16, L"%.2fx", spd);
         return std::wstring(buf);
     };
+    const Rect codecBtn = playerBarCodecRectImpl(s);
+    if (codecBtn.width() > 0.0f) {
+        const bool isMax = s.audioBitrateKbps >= 220 || s.audioBadgeText.find(L"FLAC") != std::wstring::npos;
+        r.fillRect(codecBtn, isMax ? s.theme.accent.withAlpha(0.16f) : s.theme.bgElevated.withAlpha(0.65f), 11.0f);
+        r.strokeRect(codecBtn, isMax ? s.theme.accent.withAlpha(0.55f) : s.theme.hairlineDefault, 1.0f, 11.0f);
+        r.drawText(s.audioBadgeText, centerTextInPill(codecBtn, 9.0f), 9.0f,
+                   isMax ? s.theme.accent : s.theme.fgSecondary,
+                   TextAlign::Center, isMax, false, TextFont::Monospace);
+    }
     const Rect speedBtn = playerBarSpeedRect(s);
     if (speedBtn.width() > 0.0f) {
         const float activeSpd = s.playbackIsRadio ? 1.0f : s.musicSpeed;
@@ -3807,7 +3891,7 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
             paintTool(sleepBtn, ShellIcon::Clock, false);
         }
     }
-    if (s.autoMixActive && showTimes) {
+    if (s.autoMixActive && showTimes && w >= 1220.0f) {
         const Rect repeatBtn = playerBarRepeatRect(s);
         const Rect mixBadge{repeatBtn.right + 12.0f, repeatBtn.top + 8.0f, repeatBtn.right + 66.0f, repeatBtn.bottom - 8.0f};
         r.fillRect(mixBadge, s.theme.accent.withAlpha(0.16f), 9.0f);
@@ -5092,21 +5176,14 @@ void collectSidebarControls(ShellState& state, std::vector<ControlSlotDesc>& out
                    [&state, i](const ShellInput&, const Rect&) { activateNavRoute(state, kMoreNav[i].route); },
                    true, kMoreNav[i].label);
     }
-    button(g.add(), "sidebar-add", [&state](const ShellInput&, const Rect&) {
-        if (!state.playlistStoreReady) state.playlistStatus = L"Playlist storage is read-only.";
-        else {
-            state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
-            state.playlistDescriptionInput.clear();
-            state.requestCreatePlaylist = true;
-            state.route = Route::Playlists;
-        }
-    }, true, L"Create playlist");
+    button(g.add(), "sidebar-add", [&state](const ShellInput&, const Rect& bounds) {
+        Menu::open(shellUiWindow(state), {bounds.left, bounds.bottom + 4.0f}, buildSidebarPlusMenuItems(state));
+    }, true, L"Create or import playlist");
     button(g.liked(), "sidebar-liked", [&state](const ShellInput&, const Rect&) {
         activateNavRoute(state, Route::LikedSongs);
     }, true, L"Liked Songs");
     for (std::size_t i = 0; i < state.localPlaylists.size(); ++i) {
-        button(g.playlist(i), "sidebar-playlist-" + state.localPlaylists[i].id,
-               [&state, i](const ShellInput&, const Rect&) {
+        auto slot = makeButtonSlot(g.playlist(i), [&state, i](const ShellInput&, const Rect&) {
             if (i >= state.localPlaylists.size()) return;
             state.selectedPlaylistId = state.localPlaylists[i].id;
             state.selectedPlaylistIndex = i;
@@ -5116,7 +5193,22 @@ void collectSidebarControls(ShellState& state, std::vector<ControlSlotDesc>& out
             state.playlistStatus.clear();
             state.scrolls[DetailBridge::scrollIndex(ScrollSurface::PlaylistTracks)] = {};
             activateNavRoute(state, Route::Playlists);
-        }, true, state.localPlaylists[i].name);
+        });
+        slot.focusKey = "sidebar-playlist-" + state.localPlaylists[i].id;
+        slot.inSidebarScroll = true;
+        slot.tooltip = state.localPlaylists[i].name;
+        slot.onRightClick = [&state, i](const ShellInput& in, const Rect&) {
+            if (i >= state.localPlaylists.size()) return;
+            Menu::open(shellUiWindow(state), {in.x, in.y}, buildSidebarPlaylistMenuItems(state, i));
+        };
+        out.push_back(std::move(slot));
+    }
+    for (std::size_t i = 0; i < state.sidebarSmartLists.size(); ++i) {
+        button(g.smartList(i, state.localPlaylists.size()), "sidebar-smart-" + state.sidebarSmartLists[i].first,
+               [&state, id = state.sidebarSmartLists[i].first](const ShellInput&, const Rect&) {
+                   state.activePlaylistContextId = id;
+                   activateNavRoute(state, Route::SmartLists);
+               }, true, state.sidebarSmartLists[i].second);
     }
     button(g.settings(), "sidebar-settings", [&state](const ShellInput&, const Rect&) {
         activateNavRoute(state, Route::Settings);
@@ -5143,55 +5235,18 @@ void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& ou
         }
     }, FocusShape::Rect, !state.routeForwardStack.empty()));
     if (!layout.account.empty()) out.push_back(makeButtonSlot(layout.account, [&state](const ShellInput&, const Rect& bounds) {
-        auto navigate = [&state](Route route) {
-            if (route == Route::Profile) {
-                state.profileId.clear();
-                state.profileName.clear();
-                state.profileUsername.clear();
-                state.profileImage.clear();
-                state.profilePlaylists.clear();
-                state.profileLoading = true;
-                state.profileStatus = L"Loading Spotify profile…";
-                state.requestLoadProfile = true;
-            }
-            if (state.route == route) return;
-            activateNavRoute(state, route);
-        };
-        std::vector<MenuItem> items;
-        if (!state.activeSpotifyAccountId.empty() || !state.spotifyAccountName.empty()) {
-            items.push_back({L"Spotify profile", "user", L"", [navigate] { navigate(Route::Profile); }});
-            for (const auto& account : state.spotifyAccounts) {
-                if (account.id == state.activeSpotifyAccountId) continue;
-                MenuItem item{L"Switch to " + account.displayName, "users", L"", [&state, id = account.id] {
-                    if (!state.spotifyLoginBusy && !state.spotifySwitchBusy) state.requestSpotifySwitchAccountId = id;
-                }};
-                item.enabled = !state.spotifyLoginBusy && !state.spotifySwitchBusy;
-                items.push_back(std::move(item));
-            }
-        } else {
-            MenuItem connect{L"Connect Spotify", "user", L"", [&state] {
-                if (!state.spotifyLoginBusy && !state.spotifySwitchBusy) state.requestSpotifyLogin = true;
-            }};
-            connect.enabled = !state.spotifyLoginBusy && !state.spotifySwitchBusy;
-            items.push_back(std::move(connect));
-        }
-        items.push_back(MenuItem::sep());
-        {
-            MenuItem ytm{L"Open Data \u00B7 YouTube Music", "music-note",
-                         state.openCatalog != "mb" ? L"\u2713" : L"", [&state] {
-                             state.requestSwitchCatalog = "ytm";
-                         }};
-            items.push_back(std::move(ytm));
-            MenuItem mb{L"Open Data \u00B7 MusicBrainz", "radio",
-                        state.openCatalog == "mb" ? L"\u2713" : L"", [&state] {
-                            state.requestSwitchCatalog = "mb";
-                        }};
-            items.push_back(std::move(mb));
-        }
-        items.push_back(MenuItem::sep());
-        items.push_back({L"Account settings", "settings", L"", [navigate] { navigate(Route::Settings); }});
-        Menu::open(shellUiWindow(state), {bounds.left, bounds.bottom + 4.0f}, std::move(items));
+        Menu::open(shellUiWindow(state), {bounds.left, bounds.bottom + 4.0f}, buildCatalogMenuItems(state));
     }, FocusShape::Pill));
+    if (state.privateSessionActive && state.windowWidth >= 760) {
+        const Rect chip{layout.account.right + 10.0f, 9.0f, layout.account.right + 102.0f, 31.0f};
+        if (chip.right + 12.0f < layout.minimize.left) {
+            auto ps = makeButtonSlot(chip, [&state](const ShellInput&, const Rect&) {
+                state.requestTogglePrivateSession = true;
+            }, FocusShape::Pill);
+            ps.tooltip = L"Private session active — click to end";
+            out.push_back(std::move(ps));
+        }
+    }
     out.push_back(makeButtonSlot(layout.minimize,
                                  [&state](const ShellInput&, const Rect&) {
                                      state.requestWindowAction = WindowAction::Minimize;
@@ -5293,6 +5348,14 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
         openShellOverlay(state, ShellOverlayId::CastPicker);
         state.requestCastDiscover = true;
     }));
+    if (const Rect codecBtn = playerBarCodecRectImpl(state); codecBtn.width() > 0.0f) {
+        auto slot = makeButtonSlot(codecBtn, [&state](const ShellInput&, const Rect& bounds) {
+            Menu::open(shellUiWindow(state), {bounds.left, bounds.top - 160.0f}, buildQualityMenuItems(state));
+        }, FocusShape::Pill);
+        slot.tooltip = L"Audio quality & codec — click to switch tier";
+        slot.focusKey = "player.codec";
+        out.push_back(std::move(slot));
+    }
     if (const Rect speedBtn = playerBarSpeedRect(state); speedBtn.width() > 0.0f) {
         out.push_back(makeButtonSlot(speedBtn, [&state](const ShellInput&, const Rect&) {
             state.requestCyclePlaybackSpeed = true;
@@ -5399,28 +5462,41 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
     out.erase(std::remove_if(out.begin() + first, out.end(), [](const ControlSlotDesc& d) {
         return d.rect.width() <= 0 || d.rect.height() <= 0;
     }), out.end());
-    const std::array<std::pair<Rect, const char*>, 16> keys{{
-        {playerBarTrackRect(state), "player.track"}, {playerBarShuffleRect(state), "player.shuffle"},
-        {playerBarPreviousRect(state), "player.previous"}, {playerBarToggleRect(state), "player.play"},
-        {playerBarNextRect(state), "player.next"}, {playerBarRepeatRect(state), "player.repeat"},
-        {playerBarSeekRect(state), "player.seek"}, {playerBarLikeRect(state), "player.like"},
-        {playerBarQueueRect(state), "player.queue"}, {playerBarCastRect(state), "player.cast"},
-        {playerBarSocialRect(state), "player.social"}, {playerBarVideoRect(state), "player.video"},
-        {playerBarLyricsRect(state), "player.lyrics"}, {playerBarVisualizerRect(state), "player.visualizer"},
-        {playerBarExpandRect(state), "player.expand"}, {playerBarMiniPlayerRect(state), "player.mini"}
+    const std::array<std::tuple<Rect, const char*, const wchar_t*>, 18> keys{{
+        {playerBarTrackRect(state), "player.track", L"Open Now Playing"},
+        {playerBarShuffleRect(state), "player.shuffle", L"Shuffle (S)"},
+        {playerBarPreviousRect(state), "player.previous", L"Previous track"},
+        {playerBarToggleRect(state), "player.play", L"Play / Pause (Space)"},
+        {playerBarNextRect(state), "player.next", L"Next track"},
+        {playerBarRepeatRect(state), "player.repeat", L"Repeat (R)"},
+        {playerBarSeekRect(state), "player.seek", L"Seek position"},
+        {playerBarLikeRect(state), "player.like", L"Save to Liked Songs (L)"},
+        {playerBarQueueRect(state), "player.queue", L"Toggle Queue"},
+        {playerBarCastRect(state), "player.cast", L"Cast to device"},
+        {playerBarSocialRect(state), "player.social", L"Listen together"},
+        {playerBarVideoRect(state), "player.video", L"Toggle Video mode"},
+        {playerBarLyricsRect(state), "player.lyrics", L"Fullscreen Lyrics"},
+        {playerBarVisualizerRect(state), "player.visualizer", L"Audio Visualizer (V)"},
+        {playerBarExpandRect(state), "player.expand", L"Expand Now Playing"},
+        {playerBarMiniPlayerRect(state), "player.mini", L"Mini-player"},
+        {playerBarSpeedRect(state), "player.speed", L"Playback speed"},
+        {playerBarSleepRect(state), "player.sleep", L"Sleep timer"}
     }};
     for (auto i = first; i < out.size(); ++i) {
         auto& d = out[i];
-        for (const auto& [rect, key] : keys)
+        for (const auto& [rect, key, tip] : keys)
             if (d.rect.left == rect.left && d.rect.top == rect.top &&
                 d.rect.right == rect.right && d.rect.bottom == rect.bottom) {
                 d.focusKey = key;
+                if (d.tooltip.empty()) d.tooltip = tip;
                 break;
             }
         const Rect volume = playerBarVolumeRect(state);
         if (d.rect.left == volume.left && d.rect.top == volume.top &&
-            d.rect.right == volume.right && d.rect.bottom == volume.bottom)
+            d.rect.right == volume.right && d.rect.bottom == volume.bottom) {
             d.focusKey = "player.volume";
+            if (d.tooltip.empty()) d.tooltip = L"Volume (click icon to mute)";
+        }
     }
 }
 
@@ -5488,6 +5564,10 @@ void collectQueueDrawerControls(ShellState& state, std::vector<ControlSlotDesc>&
         slot.inQueueScroll = true;
         slot.focusKey = "queue.row." + std::to_string(i);
         slot.draggable = true;
+        slot.onRightClick = [&state, i](const ShellInput& in, const Rect&) {
+            if (i < 0 || i >= static_cast<int>(state.queueRows.size())) return;
+            Menu::open(shellUiWindow(state), {in.x, in.y}, buildQueueItemMenuItems(state, i));
+        };
         slot.onDragStart = [&state, i](const ShellInput& in, const Rect&) {
             state.queueDragSource = i;
             state.queueDragStartY = state.queueDragY = in.y;
@@ -6170,6 +6250,18 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
                 sec.items.push_back(item(r.title, r.subtitle, r.coverSource, r.kind == "artist" ? "user" : "album", fn, fn));
                 sec.items.back().cell.circle = r.kind == "artist";
                 sec.items.back().cell.badge = r.badge;
+                CardMenuTarget tgt;
+                tgt.id = r.id.empty() ? r.browseId : r.id;
+                tgt.kind = r.kind.empty() ? "song" : r.kind;
+                tgt.title = r.title;
+                tgt.subtitle = r.subtitle;
+                tgt.coverSource = r.coverSource;
+                tgt.localPath = r.localPath;
+                tgt.durationMs = r.durationMs;
+                tgt.playable = r.isLocal() || r.kind == "song" || r.kind == "video" || r.kind == "album" || r.kind == "playlist";
+                sec.items.back().context = [&s, tgt](ot::gfx::Point p) {
+                    openCardContextMenu(s, p.x, p.y, tgt);
+                };
             }
         }
         const size_t count = homePlaylistCardCount(s);
@@ -6658,5 +6750,300 @@ struct DetailBridge {
         return ::ot::ui::lyricsFullscreenLineRect(w, h, slot, shown);
     }
 };
+
+// ---- Wave 2A: Reusable context-menu builders (single source of truth for UI + tests) ----
+
+ot::gfx::Rect playerBarCodecRect(const ShellState& state) {
+    return ::ot::ui::playerBarCodecRectImpl(state);
+}
+
+std::vector<MenuItem> buildCatalogMenuItems(ShellState& state) {
+    auto navigate = [&state](Route route) {
+        if (route == Route::Profile) {
+            state.profileId.clear();
+            state.profileName.clear();
+            state.profileUsername.clear();
+            state.profileImage.clear();
+            state.profilePlaylists.clear();
+            state.profileLoading = true;
+            state.profileStatus = L"Loading Spotify profile…";
+            state.requestLoadProfile = true;
+        }
+        if (state.route == route) return;
+        state.route = route;
+        if (route == Route::Profile) state.requestLoadProfile = true;
+    };
+    std::vector<MenuItem> items;
+    if (!state.activeSpotifyAccountId.empty() || !state.spotifyAccountName.empty()) {
+        items.push_back({L"Spotify profile", "user", L"", [navigate] { navigate(Route::Profile); }});
+        for (const auto& account : state.spotifyAccounts) {
+            if (account.id == state.activeSpotifyAccountId) continue;
+            MenuItem item{L"Switch to " + account.displayName, "users", L"", [&state, id = account.id] {
+                if (!state.spotifyLoginBusy && !state.spotifySwitchBusy) state.requestSpotifySwitchAccountId = id;
+            }};
+            item.enabled = !state.spotifyLoginBusy && !state.spotifySwitchBusy;
+            items.push_back(std::move(item));
+        }
+    } else {
+        MenuItem connect{L"Connect Spotify", "user", L"", [&state] {
+            if (!state.spotifyLoginBusy && !state.spotifySwitchBusy) state.requestSpotifyLogin = true;
+        }};
+        connect.enabled = !state.spotifyLoginBusy && !state.spotifySwitchBusy;
+        items.push_back(std::move(connect));
+    }
+    items.push_back(MenuItem::sep());
+    {
+        MenuItem ytm{L"Open Data \u00B7 YouTube Music", "music-note",
+                     state.openCatalog != "mb" ? L"\u2713" : L"", [&state] {
+                         state.requestSwitchCatalog = "ytm";
+                     }};
+        items.push_back(std::move(ytm));
+        MenuItem mb{L"Open Data \u00B7 MusicBrainz", "radio",
+                    state.openCatalog == "mb" ? L"\u2713" : L"", [&state] {
+                        state.requestSwitchCatalog = "mb";
+                    }};
+        items.push_back(std::move(mb));
+    }
+    items.push_back(MenuItem::sep());
+    items.push_back({L"Import Spotify ZIP\u2026", "spotify-link", L"", [&state] {
+        state.requestImportSpotifyZip = true;
+    }});
+    items.push_back({L"Import playlist file\u2026", "folder", L"", [&state] {
+        state.requestImportPlaylistFile = true;
+    }});
+    {
+        MenuItem priv{state.privateSessionActive ? L"End private session" : L"Private session",
+                      "lock", L"", [&state] {
+                          state.requestTogglePrivateSession = true;
+                      }};
+        priv.checked = state.privateSessionActive;
+        items.push_back(std::move(priv));
+    }
+    items.push_back(MenuItem::sep());
+    items.push_back({L"Account settings", "settings", L"", [navigate] { navigate(Route::Settings); }});
+    return items;
+}
+
+std::vector<MenuItem> buildSidebarPlusMenuItems(ShellState& state) {
+    std::vector<MenuItem> items;
+    MenuItem np{L"New playlist", "playlist", L"", [&state] {
+        if (!state.playlistStoreReady) state.playlistStatus = L"Playlist storage is read-only.";
+        else {
+            state.playlistNameInput = L"Playlist " + std::to_wstring(state.localPlaylists.size() + 1);
+            state.playlistDescriptionInput.clear();
+            state.requestCreatePlaylist = true;
+            state.route = Route::Playlists;
+        }
+    }};
+    np.enabled = state.playlistStoreReady;
+    items.push_back(std::move(np));
+    items.push_back({L"New smart / rule list", "sparkle", L"", [&state] {
+        state.route = Route::SmartLists;
+    }});
+    items.push_back(MenuItem::sep());
+    items.push_back({L"Import playlist file\u2026", "folder", L"", [&state] {
+        state.requestImportPlaylistFile = true;
+    }});
+    items.push_back({L"Import Spotify ZIP\u2026", "spotify-link", L"", [&state] {
+        state.requestImportSpotifyZip = true;
+    }});
+    return items;
+}
+
+std::vector<MenuItem> buildSidebarPlaylistMenuItems(ShellState& state, std::size_t index) {
+    if (index >= state.localPlaylists.size()) return {};
+    const std::string pid = state.localPlaylists[index].id;
+    auto fire = [&state, pid](std::string action) {
+        state.requestSidebarPlaylistId = pid;
+        state.requestSidebarPlaylistAction = std::move(action);
+        state.requestSidebarPlaylistMenuAction = true;
+    };
+    std::vector<MenuItem> items;
+    items.push_back({L"Play", "play", L"", [fire] { fire("play"); }});
+    items.push_back({L"Play next", "play", L"", [fire] { fire("play-next"); }});
+    items.push_back({L"Add to queue", "queue", L"", [fire] { fire("queue"); }});
+    items.push_back(MenuItem::sep());
+    items.push_back({L"Rename", "edit", L"", [fire] { fire("rename"); }});
+    items.push_back({L"Edit details", "settings", L"", [fire] { fire("edit"); }});
+    items.push_back({L"Export playlist\u2026", "share", L"", [fire] { fire("export"); }});
+    items.push_back({L"Download all offline", "download", L"", [fire] { fire("download"); }});
+    items.push_back({L"Copy link", "link", L"", [fire] { fire("copy-link"); }});
+    items.push_back(MenuItem::sep());
+    MenuItem del{L"Delete playlist", "trash", L"", [fire] { fire("delete"); }};
+    del.destructive = true;
+    items.push_back(std::move(del));
+    return items;
+}
+
+std::vector<MenuItem> buildQueueItemMenuItems(ShellState& state, int index) {
+    if (index < 0 || index >= static_cast<int>(state.queueRows.size())) return {};
+    const auto& qr = state.queueRows[static_cast<std::size_t>(index)];
+    PlaylistTrackRowState tr;
+    tr.id = !qr.id.empty() ? qr.id : qr.videoId;
+    tr.localPath = qr.localPath;
+    tr.title = qr.title;
+    tr.artist = qr.artist;
+    tr.album = qr.album;
+    tr.durationMs = qr.durationMs;
+    tr.cover = qr.coverSource;
+    const bool isLiked = std::any_of(state.likedTracks.begin(), state.likedTracks.end(),
+                                     [&](const auto& l) { return !tr.id.empty() && l.id == tr.id; });
+    std::vector<MenuItem> items;
+    items.push_back({L"Play now", "play", L"", [&state, index] { state.requestPlayQueueIndex = index; }});
+    items.push_back({L"Move to top", "arrow-up-right", L"", [&state, index] {
+        state.requestQueueMoveToTopIndex = index;
+        state.requestQueueMoveToTop = true;
+    }});
+    items.push_back({L"Preview (20s)", "sparkle", L"P", [&state, tr] {
+        state.requestMenuTrack = tr;
+        state.requestMenuPreview = true;
+    }});
+    items.push_back(MenuItem::sep());
+    MenuItem like{isLiked ? L"Remove from Liked Songs" : L"Save to Liked Songs", "heart", L"L",
+                  [&state, tr] {
+                      state.requestMenuTrack = tr;
+                      state.requestMenuToggleLike = true;
+                  }};
+    like.checked = isLiked;
+    items.push_back(std::move(like));
+    items.push_back({L"Add to playlist", "playlist", L"", {}, false, false, true, false, {},
+                     [&state, tr]() -> std::vector<MenuItem> {
+                         std::vector<MenuItem> sub;
+                         sub.push_back({L"New playlist\u2026", "plus", L"", [&state, tr] {
+                             state.requestMenuTracks = {tr};
+                             state.requestMenuCreatePlaylistAndAdd = true;
+                         }});
+                         if (!state.localPlaylists.empty()) sub.push_back(MenuItem::sep());
+                         for (const auto& pl : state.localPlaylists) {
+                             const std::string pid = pl.id;
+                             sub.push_back({pl.name.empty() ? L"Untitled playlist" : pl.name, "playlist",
+                                            std::to_wstring(pl.tracks.size()), [&state, pid, tr] {
+                                                state.requestMenuTracks = {tr};
+                                                state.requestMenuAddPlaylistId = pid;
+                                            }});
+                         }
+                         return sub;
+                     }});
+    if (!qr.artist.empty()) {
+        items.push_back({L"Go to artist", "artist", L"", [&state, tr] {
+            state.requestMenuTrack = tr;
+            state.requestMenuGoToArtist = true;
+        }});
+    }
+    if (!qr.album.empty()) {
+        items.push_back({L"Go to album", "album", L"", [&state, tr] {
+            state.requestMenuTrack = tr;
+            state.requestMenuGoToAlbum = true;
+        }});
+    }
+    if (qr.localPath.empty()) {
+        items.push_back({L"Change YouTube source", "swap-match", L"", [&state, tr] {
+            state.requestMenuTrack = tr;
+            state.requestMenuOpenMatchPicker = true;
+        }});
+    }
+    items.push_back(MenuItem::sep());
+    MenuItem rem{L"Remove from queue", "trash", L"Del", [&state, index] { state.requestRemoveQueueIndex = index; }};
+    rem.destructive = true;
+    items.push_back(std::move(rem));
+    return items;
+}
+
+std::vector<MenuItem> buildCardContextMenuItems(ShellState& state, const CardMenuTarget& target) {
+    auto fire = [&state, target](std::string action) {
+        state.requestCardAction = std::move(action);
+        state.requestCardId = target.id;
+        state.requestCardKind = target.kind;
+        state.requestCardTitle = target.title;
+        state.requestCardSubtitle = target.subtitle;
+        state.requestCardCover = target.coverSource;
+        state.requestCardLocalPath = target.localPath;
+        state.requestCardDurationMs = target.durationMs;
+        state.requestCardMenuAction = true;
+    };
+    const bool isArtist = target.kind == "artist";
+    const bool isAlbum = target.kind == "album";
+    const bool isPlaylist = target.kind == "playlist";
+    std::vector<MenuItem> items;
+    if (target.playable || isAlbum || isPlaylist) {
+        items.push_back({L"Play", "play", L"", [fire] { fire("play"); }});
+        items.push_back({L"Play next", "play", L"", [fire] { fire("play-next"); }});
+        items.push_back({L"Add to queue", "queue", L"", [fire] { fire("queue"); }});
+    }
+    if (!isArtist && !isPlaylist) {
+        items.push_back({L"Preview (20s)", "sparkle", L"P", [fire] { fire("preview"); }});
+    }
+    items.push_back(MenuItem::sep());
+    items.push_back({isArtist ? L"Follow / Save" : L"Save to library", "heart", L"", [fire] { fire("save"); }});
+    if (isAlbum || isPlaylist) {
+        items.push_back({L"Download all offline", "download", L"", [fire] { fire("download"); }});
+        items.push_back({isPlaylist ? L"Export playlist\u2026" : L"Export album\u2026", "share", L"", [fire] { fire("export"); }});
+    } else if (!isArtist && target.localPath.empty()) {
+        items.push_back({L"Download offline", "download", L"", [fire] { fire("download"); }});
+    }
+    if (!isArtist && !isPlaylist) {
+        items.push_back({L"Add to playlist", "playlist", L"", {}, false, false, true, false, {},
+                         [&state, target]() -> std::vector<MenuItem> {
+                             PlaylistTrackRowState tr;
+                             tr.id = target.id;
+                             tr.localPath = target.localPath;
+                             tr.title = target.title;
+                             tr.artist = target.subtitle;
+                             tr.cover = target.coverSource;
+                             tr.durationMs = target.durationMs;
+                             std::vector<MenuItem> sub;
+                             sub.push_back({L"New playlist\u2026", "plus", L"", [&state, tr] {
+                                 state.requestMenuTracks = {tr};
+                                 state.requestMenuCreatePlaylistAndAdd = true;
+                             }});
+                             if (!state.localPlaylists.empty()) sub.push_back(MenuItem::sep());
+                             for (const auto& pl : state.localPlaylists) {
+                                 const std::string pid = pl.id;
+                                 sub.push_back({pl.name.empty() ? L"Untitled playlist" : pl.name, "playlist",
+                                                std::to_wstring(pl.tracks.size()), [&state, pid, tr] {
+                                                    state.requestMenuTracks = {tr};
+                                                    state.requestMenuAddPlaylistId = pid;
+                                                }});
+                             }
+                             return sub;
+                         }});
+    }
+    if (!isArtist) {
+        items.push_back({L"Go to artist", "artist", L"", [fire] { fire("go-artist"); }});
+    }
+    if (!isAlbum && !isPlaylist && !isArtist) {
+        items.push_back({L"Go to album", "album", L"", [fire] { fire("go-album"); }});
+    }
+    items.push_back({L"Copy link", "link", L"", [fire] { fire("copy-link"); }});
+    return items;
+}
+
+std::vector<MenuItem> buildQualityMenuItems(ShellState& state) {
+    std::vector<MenuItem> items;
+    if (!state.audioBadgeText.empty()) {
+        MenuItem info{L"Playing: " + state.audioBadgeText, "equalizer",
+                      ot::core::toWide(state.audioSourceLabel), {}};
+        info.enabled = false;
+        items.push_back(std::move(info));
+        items.push_back(MenuItem::sep());
+    }
+    auto tierItem = [&](int tier, std::wstring label, std::wstring hint) {
+        MenuItem m{std::move(label), "", std::move(hint), [&state, tier] {
+            state.audioQualityTier = tier;
+            state.requestAudioSettingsChange = true;
+        }};
+        m.checked = state.audioQualityTier == tier;
+        return m;
+    };
+    items.push_back(tierItem(2, L"Max (best available)", L"AAC / Opus 256"));
+    items.push_back(tierItem(0, L"High", L"Opus 160 / AAC 128"));
+    items.push_back(tierItem(1, L"Low / Data saver", L"AAC \u2264 128"));
+    return items;
+}
+
+void openCardContextMenu(ShellState& state, float x, float y, const CardMenuTarget& target) {
+    auto items = buildCardContextMenuItems(state, target);
+    if (!items.empty()) Menu::open(shellUiWindow(state), {x, y}, std::move(items));
+}
 
 } // namespace ot::ui

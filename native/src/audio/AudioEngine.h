@@ -11,6 +11,7 @@
 // mixed main stream, and a seek re-opens the container and skips packets by timestamp before the ring is refilled.
 #pragma once
 
+#include "audio/Crossfeed.h"
 #include "audio/Dsp.h"
 #include "audio/Equalizer.h"
 #include "audio/MixGains.h"
@@ -123,6 +124,8 @@ public:
     // 10-band and parametric EQ run on the mixed main output (after speech processing).
     void setEqualizer(const EqSettings& settings);
     void setParametricEq(const PeqProfile& profile);
+    void setCrossfeed(CrossfeedPreset preset);
+    CrossfeedPreset crossfeed() const;
     // Called by the output owner after its selected WASAPI device changes. Empty selects the Windows-default profile.
     void setOutputDeviceId(std::wstring_view deviceId);
     // Replaces the per-endpoint AutoEq profiles; the currently selected device is applied on the next read.
@@ -166,6 +169,8 @@ private:
     mutable std::mutex _dspMutex;
     Equalizer _equalizer;
     ParametricEq _parametric;
+    Crossfeed _crossfeed;
+    CrossfeedPreset _crossfeedPreset = CrossfeedPreset::Off;
     EqSettings _eqSettings;
     PeqProfile _peqProfile;
     PeqProfile _manualPeqProfile;

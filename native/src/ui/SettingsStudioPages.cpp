@@ -1166,6 +1166,20 @@ struct SettingsStudioPage::Impl {
             L"transition sponsorblock quality preload endless shuffle taste preview headphone disconnect call sleep timer");
         addAction(playback->body(), L"Equalizer", L"Ten bands, output-specific gains and headphone correction.", L"Open Equalizer",
                   "settings.open-equalizer", [this] { state->route = Route::Equalizer; });
+        addAction(playback->body(), L"Headphone crossfeed",
+                  L"Bauer stereophonic-to-binaural filter reduces hard-panned fatigue on headphones.",
+                  L"Off", "settings.crossfeed", [this] {
+            static constexpr std::array<std::string_view, 4> kModes{"off", "light", "medium", "strong"};
+            auto it = std::find(kModes.begin(), kModes.end(), state->crossfeedPreset);
+            const std::size_t next = it == kModes.end() ? 1 : (static_cast<std::size_t>(it - kModes.begin()) + 1) % kModes.size();
+            state->crossfeedPreset = std::string(kModes[next]);
+            state->requestAudioSettingsChange = true;
+        }, [this] {
+            if (state->crossfeedPreset == "light") return std::wstring(L"Light (Meier)");
+            if (state->crossfeedPreset == "medium") return std::wstring(L"Medium (Chu Moy)");
+            if (state->crossfeedPreset == "strong") return std::wstring(L"Strong (bs2b)");
+            return std::wstring(L"Off");
+        });
         addAction(playback->body(), L"Streaming audio quality", L"Preferred bitrate tier for online playback.", L"High",
                   "settings.audio-quality", [this] {
             state->audioQualityTier = (state->audioQualityTier + 1) % 3;

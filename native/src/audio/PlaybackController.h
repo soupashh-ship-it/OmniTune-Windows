@@ -31,11 +31,15 @@ struct CloudTrackRequest {
     int64_t durationHintMs = -1;
     int64_t startMs = 0;
     bool highQuality = true;
+    int qualityTier = 0; // 0 = High, 1 = Low (<=128 kbps), 2 = Max (best available)
     bool allowWebm = true;
     bool bypassCache = false;
     bool autoplay = true;
     bool normalizeVolume = false;
     int loudnessTarget = -14;
+    std::string altSource;
+    std::string altSourceInstance;
+    bool altSoundCloud = true;
 };
 
 struct PlaybackSnapshot {
@@ -63,6 +67,15 @@ struct PlaybackSnapshot {
     bool crossfading = false;
     bool autoMixing = false;
     float playbackSpeed = 1.0f;
+    // Wave 2A: Live audio codec/bitrate telemetry (D1-11) & preview state (D2-17)
+    std::string audioCodec;
+    int audioBitrateKbps = 0;
+    std::string audioSource;
+    int audioItag = 0;
+    bool previewActive = false;
+    std::string previewTrackId;
+    bool preloading = false;
+    std::string preloadedTrackId;
 };
 
 // Owns the decoder engine, stream resolver bridge, and WASAPI render client for local, online cloud, and live radio.
@@ -90,20 +103,34 @@ public:
     void setVolume(float volume);
     void setSpeech(SpeechDsp speech);
     void setEqualizer(const EqSettings& settings);
+    void setCrossfeed(CrossfeedPreset preset);
     void setDeviceEqProfiles(std::map<std::wstring, PeqProfile> profiles);
+    void setAltSource(std::string kind, std::string instance, bool soundCloud);
     void setPlaybackSpeed(float speed);
     float playbackSpeed() const;
     void setLoudnessSettings(bool normalizeVolume, int targetLufs);
     void setFadeOutGain(float gain01);
     bool beginTransition(const std::filesystem::path& incomingFile, std::string_view mode, int crossfadeSec,
                          std::string* error = nullptr);
+    // Wave 2A (D6-04): Off-thread next-track preloading with cancellation.
+    void preloadTrack(CloudTrackRequest request);
+    void cancelPreload();
+    bool isTrackPreloaded(std::string_view trackId) const;
+    // Wave 2A (D2-17): 20-second song preview (local file or cached/resolved).
+    bool startPreviewFile(const std::filesystem::path& file, std::string trackId, int64_t startMs, float gain = 1.0f,
+                          std::string* error = nullptr);
+    void stopPreview();
+    bool previewActive() const { return _engine.previewActive(); }
     const Spectrum& spectrum() const { return _engine.spectrum(); }
     PlaybackSnapshot snapshot();
     uint64_t generation() const { return _generation.load(std::memory_order_acquire); }
 
-    // Exposed for unit tests: safe UTF-8/Latin-1 ICY metadata sanitizer and "Artist - Title" splitter.
+    // Exposed for unit tests: safe UTF-8/Latin-1 ICY metadata sanitizer, "Artist - Title" splitter, and badge formatter.
     static std::string sanitizeIcyText(std::string_view raw);
     static std::pair<std::string, std::string> parseIcyTitle(std::string_view raw);
+    static std::wstring formatAudioBadge(std::string_view codec, int bitrateKbps);
+    static std::string detectLocalCodec(const std::filesystem::path& file);
+    static int estimateLocalBitrateKbps(const std::filesystem::path& file, int64_t durationMs);
 
 private:
     std::size_t render(float* stereo, std::size_t frames);
@@ -132,7 +159,11 @@ private:
 
     mutable std::mutex _settingsMutex;
     EqSettings _equalizer{};
+    CrossfeedPreset _crossfeedPreset = CrossfeedPreset::Off;
     std::map<std::wstring, PeqProfile> _deviceEqProfiles;
+    std::string _altSourceKind = "off";
+    std::string _altSourceInstance;
+    bool _altSoundCloud = true;
     float _volume = 1.0f;
     std::filesystem::path _file;
     std::string _title;
@@ -140,6 +171,11 @@ private:
     std::string _trackId;
     std::string _videoId;
     std::wstring _coverSource;
+    std::string _audioCodec;
+    int _audioBitrateKbps = 0;
+    std::string _audioSource;
+    int _audioItag = 0;
+    std::string _previewTrackId;
     std::string _radioTrackId;
     std::wstring _radioCoverSource;
     std::string _radioStationName;
@@ -155,6 +191,14 @@ private:
     float _playbackSpeed = 1.0f;
     SpeechDsp _speech{};
     std::vector<float> _sourceBuffer;
+
+    // Off-thread next-track preloader (Wave 2A, D6-04).
+    std::thread _preloadThread;
+    std::atomic<bool> _preloadCancel{false};
+    std::atomic<bool> _preloadBusy{false};
+    std::string _preloadedTrackId;
+    std::string _preloadingTrackId;
+    ResolvedAudioStream _preloadedStream;
 };
 
 } // namespace ot::audio

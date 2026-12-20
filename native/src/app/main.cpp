@@ -9,12 +9,15 @@
 #include "app/SocialPodcastController.h"
 #include "app/SpotifyLoginWindow.h"
 #include "audio/AudioCache.h"
+#include "audio/AudioFocus.h"
 #include "audio/AutoEq.h"
 #include "audio/AutoEqWorker.h"
+#include "audio/Crossfeed.h"
 #include "audio/Equalizer.h"
 #include "audio/ProgressiveBuffer.h"
 #include "audio/StreamResolver.h"
 #include "audio/TagWriter.h"
+#include "audio/TrackPreview.h"
 #include "audio/YouTubeCatalogSearch.h"
 #include "audio/Wasapi.h"
 #include "audio/WasapiMath.h"
@@ -43,9 +46,11 @@
 #include "core/Log.h"
 #include "core/MatchOverrides.h"
 #include "core/PlaylistIO.h"
+#include "core/PrivateSession.h"
 #include "core/SafeZip.h"
 #include "core/Secret.h"
 #include "core/SetupLogic.h"
+#include "core/SingleInstance.h"
 #include "core/SpotifyExport.h"
 #include "app/Autostart.h"
 #include "app/Commands.h"
@@ -625,6 +630,10 @@ struct LaunchOptions {
     bool installed = false;
     bool connect = false;
     bool autostart = false;
+    std::string openLink;
+    bool playOnLaunch = false;
+    bool miniOnLaunch = false;
+    uint32_t restartAfterPid = 0;
 };
 
 struct ProxyTestCompletion {
@@ -1823,6 +1832,24 @@ bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackControll
     state.radioStreamTitle = radioStreamTitle;
     state.transitionActive = snapshot.crossfading;
     state.autoMixActive = snapshot.autoMixing;
+    state.audioBadgeText = activeRadio ? L"LIVE"
+                                       : ot::audio::PlaybackController::formatAudioBadge(
+                                             snapshot.audioCodec, snapshot.audioBitrateKbps);
+    state.audioSourceLabel = snapshot.audioSource;
+    state.audioBitrateKbps = snapshot.audioBitrateKbps;
+    state.previewActive = snapshot.previewActive;
+    state.previewTrackId = snapshot.previewTrackId;
+    {
+        const std::string displayKey = !trackId.empty() ? trackId : ot::core::toUtf8(title);
+        if (!displayKey.empty() && displayKey != state.lastDisplayedTrackKey) {
+            if (!state.lastDisplayedTrackKey.empty()) {
+                state.trackSwapPrevTitle = state.nowPlayingTitle;
+                state.trackSwapPrevCover = state.nowPlayingCoverSource;
+                state.trackSwapStartMs = state.animationTimeMs;
+            }
+            state.lastDisplayedTrackKey = displayKey;
+        }
+    }
     state.playbackError = error;
     state.playbackPositionMs = snapshot.positionMs;
     state.playbackDurationMs = snapshot.durationMs;
@@ -2597,6 +2624,17 @@ int runApp(const LaunchOptions& options) {
     state.altSource = settings.text("altSource").empty() ? "off" : settings.text("altSource");
     state.altSoundCloud = settings.flag("altSoundCloud");
     state.previewMode = settings.text("previewMode").empty() ? "hold" : settings.text("previewMode");
+    state.crossfeedPreset = settings.text("crossfeed").empty() ? "off" : settings.text("crossfeed");
+    {
+        int64_t savedUntil = 0;
+        if (const auto it = settings.raw().find("privateSessionUntil");
+            it != settings.raw().end() && it->is_number_integer()) {
+            savedUntil = it->get<int64_t>();
+        }
+        ot::core::privsession::init(savedUntil);
+        state.privateSessionActive = ot::core::privsession::active();
+        state.privateSessionLabel = state.privateSessionActive ? L"PRIVATE" : L"";
+    }
     state.pauseOnDeviceLoss = settings.flag("pauseOnDeviceLoss");
     state.resumeOnDeviceReturn = settings.flag("resumeOnDeviceReturn");
     state.callAction = settings.text("callAction").empty() ? "none" : settings.text("callAction");
@@ -6360,8 +6398,26 @@ int runApp(const LaunchOptions& options) {
             return true;
         });
         commands::setHandler("preview", [&] {
+            if (playback && playback->previewActive()) {
+                playback->stopPreview();
+                state.previewActive = false;
+                state.previewTrackId.clear();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Preview stopped.", ot::core::nowUnixMs());
+                return true;
+            }
+            if (!state.currentTrackPath.empty()) {
+                const fs::path p = ot::core::toWide(state.currentTrackPath);
+                const int64_t startMs = ot::audio::computePreviewStartMs(state.playbackDurationMs, {});
+                std::string err;
+                if (playback && playback->startPreviewFile(p, state.currentTrackId, startMs, 1.0f, &err)) {
+                    state.previewActive = true;
+                    state.previewTrackId = state.currentTrackId;
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Previewing 20s (press P to stop).", ot::core::nowUnixMs());
+                    return true;
+                }
+            }
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              L"Song preview is queued for the next playback wave.", ot::core::nowUnixMs());
+                              L"Select a local or cached track to preview 20s.", ot::core::nowUnixMs());
             return true;
         });
         commands::setHandler("recognize-song", [&] {
@@ -7527,6 +7583,22 @@ int runApp(const LaunchOptions& options) {
                               state.proxyTestStatus, ot::core::nowUnixMs());
             return true;
         }
+        if (message == WM_COPYDATA) {
+            const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+            if (cds && cds->dwData == ot::core::SingleInstance::kCopyDataTag) {
+                if (const auto cmd = ot::core::SingleInstance::deserialize(cds->lpData, cds->cbData)) {
+                    if (cmd->focus) restoreMainWindow();
+                    if (cmd->mini) openMiniPlayer();
+                    if (cmd->play && playback) playback->toggle();
+                    if (!cmd->openLink.empty()) {
+                        state.playlistImportUrl = ot::core::toWide(cmd->openLink);
+                        state.route = ot::ui::Route::Playlists;
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
         if (message == WM_DROPFILES) {
             HDROP hDrop = reinterpret_cast<HDROP>(wparam);
             const UINT count = ::DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
@@ -8342,6 +8414,45 @@ int runApp(const LaunchOptions& options) {
                     state.visualizerTreble = tSum / 32.0f;
                     changed = true;
                 }
+            }
+            // Wave 2A (D6-04): Preload next track off-thread ~18s before end of current track.
+            if (state.preloadNext && playback && state.playbackPlaying && !state.playbackIsRadio &&
+                state.playbackDurationMs > 25'000 && state.playbackPositionMs > 0) {
+                const int64_t remainingMs = state.playbackDurationMs - state.playbackPositionMs;
+                if (remainingMs > 2'000 && remainingMs <= 18'000) {
+                    const auto& q = queueStore.activeQueue();
+                    const int nextOrder = q.currentOrderIndex + 1;
+                    if (nextOrder >= 0 && nextOrder < static_cast<int>(q.order.size())) {
+                        const int itemIdx = q.order[static_cast<std::size_t>(nextOrder)];
+                        if (itemIdx >= 0 && itemIdx < static_cast<int>(q.items.size())) {
+                            const auto& nextItem = q.items[static_cast<std::size_t>(itemIdx)];
+                            if (!nextItem.isLocallyPlayable() && !nextItem.id.empty() &&
+                                !playback->isTrackPreloaded(nextItem.id)) {
+                                ot::audio::CloudTrackRequest preReq;
+                                preReq.trackId = nextItem.id;
+                                preReq.videoId = nextItem.id.rfind("yt:", 0) == 0 ? nextItem.id.substr(3) : std::string{};
+                                preReq.title = nextItem.name;
+                                preReq.artist = nextItem.artist;
+                                preReq.album = nextItem.album;
+                                preReq.durationHintMs = nextItem.durationMs;
+                                preReq.qualityTier = state.audioQualityTier;
+                                preReq.highQuality = state.audioQualityTier != 1;
+                                preReq.altSource = state.altSource;
+                                preReq.altSourceInstance = settings.text("altSourceInstance");
+                                preReq.altSoundCloud = state.altSoundCloud;
+                                playback->preloadTrack(std::move(preReq));
+                            }
+                        }
+                    }
+                }
+            }
+            // Wave 2A (D1-05): Private session auto-expiry check.
+            if (ot::core::privsession::tick()) {
+                state.privateSessionActive = false;
+                state.privateSessionLabel.clear();
+                settings.set("privateSessionUntil", 0);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Private session expired.", nowMs);
+                changed = true;
             }
             if (ot::app::qa::fixtureRoot().empty()) changed = pollRadioPlaybackStart() || changed;
             if (socialPodcastController && ot::app::qa::fixtureRoot().empty()) socialPodcastController->syncPeriodic(state, nowMs, state.currentTrackId);
@@ -9739,6 +9850,7 @@ int runApp(const LaunchOptions& options) {
             settings.set("loudnessTarget", state.loudnessTarget);
             settings.set("transition", state.transitionMode);
             settings.set("crossfadeSec", state.crossfadeSec);
+            settings.set("crossfeed", state.crossfeedPreset);
             settings.set("musicSpeed", state.musicSpeed);
             settings.set("podcastSpeed", state.podcastSpeed);
             settings.set("quality", state.audioQualityTier);
@@ -9750,6 +9862,7 @@ int runApp(const LaunchOptions& options) {
                 playback->setVolume(volume);
                 playback->setLoudnessSettings(state.normalizeVolume, state.loudnessTarget);
                 playback->setPlaybackSpeed(state.musicSpeed);
+                playback->setCrossfeed(ot::audio::crossfeedFromId(state.crossfeedPreset));
             }
             refreshOutputFormatText();
             refreshAutoEqProfileView();
@@ -9900,6 +10013,9 @@ int runApp(const LaunchOptions& options) {
             settings.set("tasteModel", state.tasteModel);
             settings.set("altSource", state.altSource);
             settings.set("altSoundCloud", state.altSoundCloud);
+            if (playback) {
+                playback->setAltSource(state.altSource, settings.text("altSourceInstance"), state.altSoundCloud);
+            }
             settings.set("previewMode", state.previewMode);
             settings.set("pauseOnDeviceLoss", state.pauseOnDeviceLoss);
             settings.set("resumeOnDeviceReturn", state.resumeOnDeviceReturn);
@@ -11286,6 +11402,198 @@ int runApp(const LaunchOptions& options) {
             }
             handled = true;
         }
+        // ---- Wave 2A dispatch: Private Session, Sidebar Playlist Menu, Queue Move-to-Top, Card Menu, Preview ----
+        if (state.requestTogglePrivateSession) {
+            state.requestTogglePrivateSession = false;
+            const auto ends = ot::core::privsession::endsFromSetting(settings.text("privateSessionEnds"));
+            ot::core::privsession::toggle(ends);
+            state.privateSessionActive = ot::core::privsession::active();
+            state.privateSessionLabel = state.privateSessionActive ? L"PRIVATE" : L"";
+            settings.set("privateSessionUntil", ot::core::privsession::persistValue());
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              state.privateSessionActive
+                                  ? L"Private session started — history & stats paused."
+                                  : L"Private session ended.",
+                              ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestQueueMoveToTop) {
+            state.requestQueueMoveToTop = false;
+            const int fromIdx = state.requestQueueMoveToTopIndex;
+            state.requestQueueMoveToTopIndex = -1;
+            const int currentIdx = queueStore.activeQueue().currentOrderIndex;
+            const int topIdx = (std::max)(0, currentIdx + 1);
+            if (fromIdx > topIdx && fromIdx < static_cast<int>(queueStore.activeQueue().order.size())) {
+                queueStore.moveOrderItem(fromIdx, topIdx);
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Moved to top of queue.", ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestMenuPreview) {
+            state.requestMenuPreview = false;
+            const auto tr = state.requestMenuTrack;
+            if (!tr.localPath.empty() && playback) {
+                const int64_t startMs = ot::audio::computePreviewStartMs(tr.durationMs, {});
+                std::string err;
+                if (playback->startPreviewFile(tr.localPath, tr.id, startMs, 1.0f, &err)) {
+                    state.previewActive = true;
+                    state.previewTrackId = tr.id;
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Previewing 20s: " + tr.title, ot::core::nowUnixMs());
+                } else {
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error,
+                                      L"Preview unavailable: " + ot::core::toWide(err), ot::core::nowUnixMs());
+                }
+            } else {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                  L"Preview needs a local or cached audio file.", ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestSidebarPlaylistMenuAction) {
+            state.requestSidebarPlaylistMenuAction = false;
+            const std::string pid = state.requestSidebarPlaylistId;
+            const std::string act = state.requestSidebarPlaylistAction;
+            state.requestSidebarPlaylistAction.clear();
+            auto makeQi = [](const std::string& id, const std::wstring& title, const std::wstring& artist,
+                             const std::wstring& album, const std::wstring& localPath, const std::wstring& cover,
+                             int64_t durationMs) {
+                ot::core::QueueItem qi;
+                qi.id = id;
+                if (id.rfind("yt:", 0) == 0) qi.videoId = id.substr(3);
+                qi.name = ot::core::toUtf8(title);
+                qi.artist = ot::core::toUtf8(artist);
+                qi.album = ot::core::toUtf8(album);
+                qi.localPath = ot::core::toUtf8(localPath);
+                qi.coverUrl = ot::core::toUtf8(cover);
+                qi.durationMs = static_cast<int>(durationMs);
+                return qi;
+            };
+            auto it = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                   [&](const auto& pl) { return pl.id == pid; });
+            if (it != state.localPlaylists.end()) {
+                state.selectedPlaylistId = it->id;
+                state.selectedPlaylistIndex = static_cast<std::size_t>(it - state.localPlaylists.begin());
+                state.playlistNameInput = it->name;
+                state.playlistDescriptionInput = it->description;
+                if (act == "play" && !it->tracks.empty()) {
+                    const int firstAddedOrder = static_cast<int>(queueStore.activeQueue().order.size());
+                    for (const auto& t : it->tracks)
+                        queueStore.enqueue(makeQi(t.id, t.title, t.artist, t.album, t.localPath, t.cover, t.durationMs));
+                    queueStore.save(appPaths.queues);
+                    syncQueueUi(state, queueStore);
+                    state.activePlaylistContextId = pid;
+                    playQueueOrderSlot(firstAddedOrder, true);
+                } else if (act == "play-next" || act == "queue") {
+                    for (const auto& t : it->tracks)
+                        queueStore.enqueue(makeQi(t.id, t.title, t.artist, t.album, t.localPath, t.cover, t.durationMs));
+                    queueStore.save(appPaths.queues);
+                    syncQueueUi(state, queueStore);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Added playlist to queue.", ot::core::nowUnixMs());
+                } else if (act == "rename" || act == "edit") {
+                    state.route = ot::ui::Route::Playlists;
+                    state.playlistNameFocused = (act == "rename");
+                } else if (act == "export") {
+                    state.requestExportSource = "playlist";
+                    state.requestExportPlaylist = true;
+                } else if (act == "download") {
+                    state.requestDownloadPlaylistAll = true;
+                } else if (act == "copy-link") {
+                    ot::ui::clipboard::setText(window.hwnd(), L"omnitune://playlist/" + ot::core::toWide(pid));
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Playlist link copied.", ot::core::nowUnixMs());
+                } else if (act == "delete") {
+                    ot::ui::Dialog::confirm(&uiWindow, L"Delete playlist",
+                        L"Delete \"" + it->name + L"\"? This cannot be undone.", L"Delete",
+                        [&state, &localPlaylists, pid] {
+                            localPlaylists.deletePlaylist(pid);
+                            localPlaylists.save();
+                            state.localPlaylists.erase(
+                                std::remove_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                               [&](const auto& pl) { return pl.id == pid; }),
+                                state.localPlaylists.end());
+                            if (state.selectedPlaylistId == pid) state.selectedPlaylistId.clear();
+                            if (state.route == ot::ui::Route::Playlists) state.route = ot::ui::Route::Library;
+                            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Playlist deleted.", ot::core::nowUnixMs());
+                        }, true);
+                }
+            }
+            handled = true;
+        }
+        if (state.requestCardMenuAction) {
+            state.requestCardMenuAction = false;
+            const std::string act = state.requestCardAction;
+            if (act == "play") {
+                if (!state.requestCardLocalPath.empty()) {
+                    state.requestPlaybackPath = state.requestCardLocalPath;
+                    state.requestPlaybackTitle = state.requestCardTitle;
+                    state.requestPlaybackArtist = state.requestCardSubtitle;
+                    state.requestPlaybackDurationMs = state.requestCardDurationMs;
+                } else if (state.requestCardKind == "playlist") {
+                    state.requestSidebarPlaylistId = state.requestCardId;
+                    state.requestSidebarPlaylistAction = "play";
+                    state.requestSidebarPlaylistMenuAction = true;
+                } else if (!state.requestCardId.empty()) {
+                    state.requestPlayTrack = {};
+                    state.requestPlayTrack.active = true;
+                    state.requestPlayTrack.trackId = state.requestCardId;
+                    state.requestPlayTrack.title = state.requestCardTitle;
+                    state.requestPlayTrack.artist = state.requestCardSubtitle;
+                    state.requestPlayTrack.coverSource = state.requestCardCover;
+                    state.requestPlayTrack.durationMs = state.requestCardDurationMs;
+                }
+            } else if (act == "play-next" || act == "queue") {
+                ot::core::QueueItem qi;
+                qi.id = state.requestCardId;
+                if (qi.id.rfind("yt:", 0) == 0) qi.videoId = qi.id.substr(3);
+                qi.name = ot::core::toUtf8(state.requestCardTitle);
+                qi.artist = ot::core::toUtf8(state.requestCardSubtitle);
+                qi.localPath = ot::core::toUtf8(state.requestCardLocalPath);
+                qi.coverUrl = ot::core::toUtf8(state.requestCardCover);
+                qi.durationMs = static_cast<int>(state.requestCardDurationMs);
+                queueStore.enqueue(std::move(qi));
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Added to queue.", ot::core::nowUnixMs());
+            } else if (act == "preview") {
+                state.requestMenuTrack = {state.requestCardId, state.requestCardLocalPath, state.requestCardTitle,
+                                          state.requestCardSubtitle, L"", state.requestCardDurationMs,
+                                          state.requestCardCover, false};
+                state.requestMenuPreview = true;
+            } else if (act == "save") {
+                state.requestMenuTrack = {state.requestCardId, state.requestCardLocalPath, state.requestCardTitle,
+                                          state.requestCardSubtitle, L"", state.requestCardDurationMs,
+                                          state.requestCardCover, false};
+                state.requestMenuToggleLike = true;
+            } else if (act == "download") {
+                if (state.requestCardKind == "album") state.requestDownloadAlbumAll = true;
+                else if (state.requestCardKind == "playlist") state.requestDownloadPlaylistAll = true;
+                else {
+                    state.requestDownloadTrackId = state.requestCardId;
+                    state.requestDownloadTitle = state.requestCardTitle;
+                    state.requestDownloadArtist = state.requestCardSubtitle;
+                    state.requestDownloadDurationMs = state.requestCardDurationMs;
+                    state.requestDownloadTrack = true;
+                }
+            } else if (act == "export") {
+                state.requestExportSource = state.requestCardKind == "album" ? "album" : "playlist";
+                state.requestExportPlaylist = true;
+            } else if (act == "go-artist") {
+                state.requestOpenArtistName = state.requestCardKind == "artist"
+                                                  ? state.requestCardTitle : state.requestCardSubtitle;
+                state.route = ot::ui::Route::Artist;
+            } else if (act == "go-album") {
+                state.albumName = state.requestCardTitle;
+                state.route = ot::ui::Route::Album;
+            } else if (act == "copy-link") {
+                const std::wstring url = state.requestCardId.rfind("yt:", 0) == 0
+                                             ? L"https://music.youtube.com/watch?v=" + ot::core::toWide(state.requestCardId.substr(3))
+                                             : L"omnitune://" + ot::core::toWide(state.requestCardKind) + L"/" + ot::core::toWide(state.requestCardId);
+                ot::ui::clipboard::setText(window.hwnd(), url);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Link copied.", ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
         if (state.requestExportPlaylist || state.requestMenuExportTrack) {
             const bool fromMenu = state.requestMenuExportTrack;
             state.requestExportPlaylist = false;
@@ -11870,6 +12178,54 @@ int runApp(const LaunchOptions& options) {
                                      options.route == ot::ui::Route::Home && settings.flag("startInTray") &&
                                      tray && tray->added();
     if (!suppressShowForTray) window.show();
+    // Wave 2A (D1-17): Tag HWND with profile-scoped mutex name so secondary launches hand off via WM_COPYDATA.
+    std::wstring instancePropName;
+    if (window.hwnd()) {
+        const wchar_t* envDir = _wgetenv(L"OMNITUNE_DATA_DIR");
+        instancePropName = ot::core::SingleInstance::mutexNameForProfile(envDir ? std::wstring_view(envDir) : std::wstring_view{});
+        ::SetPropW(window.hwnd(), instancePropName.c_str(), reinterpret_cast<HANDLE>(1));
+    }
+    // Wave 2A (D6-14): Lazy post-paint Windows AudioFocus WASAPI watcher (skipped during --perf / --screenshot / --bench-ui).
+    std::unique_ptr<ot::audio::focus::Watcher> audioFocusWatcher;
+    ot::audio::focus::Rules audioFocusRules;
+    audioFocusRules.options.pauseOnLoss = state.pauseOnDeviceLoss;
+    audioFocusRules.options.resumeOnReturn = state.resumeOnDeviceReturn;
+    audioFocusRules.options.calls = ot::audio::focus::callModeFromSetting(state.callAction);
+    if (playback) {
+        playback->setCrossfeed(ot::audio::crossfeedFromId(state.crossfeedPreset));
+        playback->setAltSource(state.altSource, settings.text("altSourceInstance"), state.altSoundCloud);
+    }
+    if (options.screenshot.empty() && !options.perf && !options.benchUi && window.hwnd()) {
+        const bool optOut = audioFocusRules.options.calls != ot::audio::focus::CallMode::Nothing;
+        audioFocusWatcher = std::make_unique<ot::audio::focus::Watcher>(
+            [&audioFocusRules, &playback, &state](const ot::audio::focus::Watcher::Event& ev) {
+                if (!playback) return;
+                audioFocusRules.options.pauseOnLoss = state.pauseOnDeviceLoss;
+                audioFocusRules.options.resumeOnReturn = state.resumeOnDeviceReturn;
+                audioFocusRules.options.calls = ot::audio::focus::callModeFromSetting(state.callAction);
+                const auto snap = playback->snapshot();
+                const int64_t nowMs = ot::core::nowUnixMs();
+                using K = ot::audio::focus::Watcher::Event::Kind;
+                using A = ot::audio::focus::Action;
+                A action = A::None;
+                if (ev.kind == K::Init) {
+                    audioFocusRules.init(ev.device, state.outputDeviceId, ev.active);
+                } else if (ev.kind == K::DefaultChanged) {
+                    action = audioFocusRules.defaultChanged(ev.device, snap.playing, snap.active && !snap.playing, nowMs);
+                } else if (ev.kind == K::StateChanged) {
+                    action = audioFocusRules.deviceState(ev.device, ev.active, snap.playing, snap.active && !snap.playing, nowMs);
+                } else if (ev.kind == K::CallStarted) {
+                    action = audioFocusRules.callStarted(snap.playing);
+                } else if (ev.kind == K::CallEnded) {
+                    action = audioFocusRules.callEnded(snap.active && !snap.playing);
+                }
+                if (action == A::Pause) playback->pause();
+                else if (action == A::Resume && !snap.playing) playback->toggle();
+                else if (action == A::Duck) playback->setFadeOutGain(0.25f);
+                else if (action == A::Unduck) playback->setFadeOutGain(1.0f);
+            },
+            state.outputDeviceId, optOut);
+    }
     if (options.screenshot.empty() && !options.perf &&
         (state.requestSpotifyLogin || state.requestLoadProfile || !state.requestOpenArtistId.empty()))
         ::PostMessageW(window.hwnd(), kInitialLaunchRequestMessage, 0, 0);
@@ -12287,16 +12643,91 @@ int runApp(const LaunchOptions& options) {
             state.tagEditor.genre = L"Modal Jazz";
             state.tagEditor.comment = L"<keep existing>";
             ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::TagEditor);
+        } else if (options.openCard == "wave2a-catalog-menu") {
+            state.privateSessionActive = true;
+            state.privateSessionLabel = L"PRIVATE";
+            state.playbackActive = true;
+            state.playbackPlaying = true;
+            state.nowPlayingTitle = L"Midnight Brass";
+            state.nowPlayingArtist = L"OmniTune Quartet";
+            state.audioBadgeText = L"OPUS \u00B7 160";
+            state.audioSourceLabel = "youtube";
+            state.audioBitrateKbps = 160;
+            ot::ui::Menu::open(&uiWindow, {240.0f, 44.0f}, ot::ui::buildCatalogMenuItems(state));
+        } else if (options.openCard == "wave2a-sidebar-plus") {
+            state.activePlaylistContextId = state.localPlaylists.empty() ? "liked" : state.localPlaylists.front().id;
+            state.playbackActive = true;
+            state.playbackPlaying = true;
+            state.sidebarSmartLists = {{"rule:late-night", L"Late Night Brass"}, {"rule:high-energy", L"High Energy"}};
+            state.nowPlayingTitle = L"Blue in Green";
+            state.nowPlayingArtist = L"Miles Davis";
+            state.audioBadgeText = L"FLAC \u00B7 940";
+            state.audioBitrateKbps = 940;
+            ot::ui::Menu::open(&uiWindow, {206.0f, 240.0f}, ot::ui::buildSidebarPlusMenuItems(state));
+        } else if (options.openCard == "wave2a-playerbar") {
+            state.playbackActive = true;
+            state.playbackPlaying = true;
+            state.playbackDurationMs = 242'000;
+            state.playbackPositionMs = 88'000;
+            state.nowPlayingTitle = L"Nocturne in Aged Brass";
+            state.nowPlayingArtist = L"OmniTune Reference Ensemble";
+            state.audioBadgeText = L"OPUS \u00B7 160";
+            state.audioSourceLabel = "youtube";
+            state.audioBitrateKbps = 160;
+            state.musicSpeed = 1.25f;
+            state.sleepTimerActive = true;
+            state.sleepTimerLabel = L"14:52";
+            state.autoMixActive = true;
+            state.privateSessionActive = true;
+            const auto cr = ot::ui::playerBarCodecRect(state);
+            if (cr.width() > 0.0f) {
+                ot::ui::Menu::open(&uiWindow, {cr.left, cr.top - 165.0f}, ot::ui::buildQualityMenuItems(state));
+            }
+        } else if (options.openCard == "wave2a-card-menu") {
+            state.route = ot::ui::Route::Home;
+            state.playbackActive = true;
+            state.audioBadgeText = L"OPUS \u00B7 160";
+            ot::ui::CardMenuTarget t;
+            t.id = "yt:dQw4w9WgXcQ";
+            t.kind = "album";
+            t.title = L"Midnight Brass Sessions";
+            t.subtitle = L"The Obsidian Quartet";
+            t.playable = true;
+            ot::ui::openCardContextMenu(state, 420.0f, 300.0f, t);
+        } else if (options.openCard == "wave2a-queue-menu") {
+            state.queueDrawerOpen = true;
+            if (state.queueRows.empty()) {
+                state.queueRows.push_back({"yt:abc123def45", "abc123def45", L"Blue in Green", L"Miles Davis",
+                                           L"Kind of Blue", L"", L"", 327'000, 92.0, true});
+                state.queueRows.push_back({"yt:xyz789ghi12", "xyz789ghi12", L"So What", L"Miles Davis",
+                                           L"Kind of Blue", L"", L"", 562'000, 136.0, false});
+            }
+            const float px = static_cast<float>(state.windowWidth) - 240.0f;
+            ot::ui::Menu::open(&uiWindow, {px, 260.0f}, ot::ui::buildQueueItemMenuItems(state, state.queueRows.size() > 1 ? 1 : 0));
+        } else if (options.openCard == "wave2a-sidebar-menu") {
+            if (state.localPlaylists.empty()) {
+                state.localPlaylists.push_back({"pl-qa-1", L"Late Night Brass", L"QA Fixture", {}, L"", 0, 0});
+            }
+            ot::ui::Menu::open(&uiWindow, {180.0f, 320.0f}, ot::ui::buildSidebarPlaylistMenuItems(state, 0));
+        } else if (options.openCard == "wave2a-settings") {
+            state.route = ot::ui::Route::Settings;
+            state.settingsExpandedCards = 1u << 2;
+            state.crossfeedPreset = "medium";
+            state.preloadNext = true;
+            state.audioQualityTier = 2;
+            ot::ui::scrollSettingsToCard(state, "playback");
         }
         const std::string stem = !options.openCard.empty() &&
                                          (options.openCard.rfind("viz-", 0) == 0 ||
                                           options.openCard.rfind("wave1a-", 0) == 0 ||
                                           options.openCard.rfind("wave1b-", 0) == 0 ||
-                                          options.openCard.rfind("wave1c-", 0) == 0)
+                                          options.openCard.rfind("wave1c-", 0) == 0 ||
+                                          options.openCard.rfind("wave2a-", 0) == 0)
                                      ? options.openCard
                                      : std::string(ot::ui::routeName(state.route));
         const fs::path file = options.screenshot / (stem + ".png");
-        if (options.openCard == "wave1b-contextmenu" || options.openCard == "wave1c-search-audiobooks") {
+        if (options.openCard == "wave1b-contextmenu" || options.openCard == "wave1c-search-audiobooks" ||
+            options.openCard.rfind("wave2a-", 0) == 0) {
             window.paintOnce(false);
             pumpFor(320);
         }
@@ -12471,6 +12902,8 @@ int runApp(const LaunchOptions& options) {
     songNotifier.reset();
     smtc.reset();
     thumbBar.reset();
+    audioFocusWatcher.reset();
+    if (window.hwnd() && !instancePropName.empty()) ::RemovePropW(window.hwnd(), instancePropName.c_str());
     tray.reset();
     windowIcon.reset();
     ot::winshell::clearWindowIdentity(window.hwnd());
@@ -12535,6 +12968,31 @@ int wmain(int argc, wchar_t** argv) {
         if (arg == L"--open-card" && i + 1 < argc) {
             launch.openCard = ot::core::toUtf8(argv[++i]);
             if (!launchRequested) launch.route = ot::ui::Route::Settings;
+            launchRequested = true;
+            continue;
+        }
+        if (arg == L"--open-link" && i + 1 < argc) {
+            const std::string link = ot::core::toUtf8(argv[++i]);
+            if (!ot::core::SingleInstance::isAllowedOpenLink(link)) {
+                std::fprintf(stderr, "Rejected disallowed --open-link URL.\n");
+                return 87;
+            }
+            launch.openLink = link;
+            launchRequested = true;
+            continue;
+        }
+        if (arg == L"--play") {
+            launch.playOnLaunch = true;
+            launchRequested = true;
+            continue;
+        }
+        if (arg == L"--mini") {
+            launch.miniOnLaunch = true;
+            launchRequested = true;
+            continue;
+        }
+        if (arg == L"--restart-after" && i + 1 < argc) {
+            try { launch.restartAfterPid = static_cast<uint32_t>(std::stoul(argv[++i])); } catch (...) {}
             launchRequested = true;
             continue;
         }
@@ -12617,6 +13075,32 @@ int wmain(int argc, wchar_t** argv) {
         }
         std::wprintf(L"unknown argument: %ls\n", arg.c_str());
         return 87;
+    }
+
+    // Wave 2A (D1-17): Single-instance mutex (scoped cleanly by OMNITUNE_DATA_DIR for isolated QA/perf runs).
+    std::wstring customProfileDir;
+    if (const wchar_t* envDir = _wgetenv(L"OMNITUNE_DATA_DIR"); envDir && *envDir) customProfileDir = envDir;
+    ot::core::SingleInstance singleInstance(customProfileDir);
+    if (launch.restartAfterPid > 0) {
+        if (HANDLE prev = ::OpenProcess(SYNCHRONIZE, FALSE, launch.restartAfterPid)) {
+            ::WaitForSingleObject(prev, 10'000);
+            ::CloseHandle(prev);
+        }
+    }
+    if (!singleInstance.isPrimary() && launch.screenshot.empty() && !launch.perf && !launch.benchUi) {
+        ot::core::InstanceCommand cmd;
+        cmd.openLink = launch.openLink;
+        cmd.play = launch.playOnLaunch;
+        cmd.mini = launch.miniOnLaunch;
+        cmd.focus = true;
+        cmd.restartAfterPid = launch.restartAfterPid;
+        const std::wstring propKey = singleInstance.mutexName();
+        if (HWND existing = ot::core::SingleInstance::findExistingWindow(L"OmniTune.MainWindow", propKey)) {
+            ot::core::SingleInstance::forwardCommand(existing, cmd);
+            ::SetForegroundWindow(existing);
+            ::CoUninitialize();
+            return 0;
+        }
     }
 
     if (launchRequested) {

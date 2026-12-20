@@ -583,7 +583,9 @@ public:
     }
 
     bool onMouseDown(const MouseEvent& e) override {
-        if (!enabled() || e.button != MouseButton::Left) return false;
+        if (!enabled()) return false;
+        if (e.button == MouseButton::Right) return desc_.onRightClick != nullptr;
+        if (e.button != MouseButton::Left) return false;
         if (desc_.draggable && desc_.onDragStart) {
             ShellInput in;
             in.kind = ShellInputKind::PointerDown;
@@ -607,6 +609,17 @@ public:
     }
 
     void onMouseUp(const MouseEvent& e) override {
+        if (enabled() && e.button == MouseButton::Right && rect().contains(e.pos) && desc_.onRightClick) {
+            ShellInput in;
+            in.kind = ShellInputKind::PointerUp;
+            in.mouseButton = 1;
+            in.x = e.windowPos.x;
+            in.y = e.windowPos.y;
+            copyPointerModifiers(in);
+            desc_.onRightClick(in, winRect_);
+            invalidate();
+            return;
+        }
         const bool inside = enabled() && e.button == MouseButton::Left && rect().contains(e.pos);
         if (desc_.draggable && desc_.onDragEnd) {
             ShellInput in;
@@ -745,6 +758,11 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.libraryHistory.size());
     h = hashMix(h, s.likedTracks.size());
     h = hashMix(h, s.localPlaylists.size());
+    h = hashMix(h, s.sidebarSmartLists.size());
+    h = hashMix(h, s.privateSessionActive ? 1ULL : 0ULL);
+    h = hashMix(h, std::hash<std::wstring>{}(s.audioBadgeText));
+    h = hashMix(h, std::hash<std::string>{}(s.activePlaylistContextId));
+    h = hashMix(h, s.previewActive ? 1ULL : 0ULL);
     h = hashMix(h, s.smartRuleLists.size());
     h = hashMix(h, static_cast<uint64_t>(s.localFilesTab));
     h = hashMix(h, s.localFilesSelectedGroup.size());

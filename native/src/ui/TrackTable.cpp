@@ -489,6 +489,10 @@ void TrackTable::enableFullContextMenu(ShellState& state, bool allowRemove) {
                     state.requestMenuAddToQueue = true;
                 }
             }});
+            items.push_back({L"Preview (20s)", "sparkle", L"P", [&state, frontConverted] {
+                state.requestMenuTrack = frontConverted;
+                state.requestMenuPreview = true;
+            }});
             items.push_back(MenuItem::sep());
         }
 

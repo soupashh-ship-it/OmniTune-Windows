@@ -270,6 +270,22 @@ LibraryView* addLibraryView(Column& body, ShellState& state, std::vector<Library
     view->setCurrent(state.currentTrackId, state.playbackPlaying);
     view->onOpen = std::move(open);
     view->onPlay = std::move(play);
+    view->onContext = [&state, shared](uint32_t i, gfx::Point pos) {
+        if (i >= shared->size()) return;
+        const auto& cell = (*shared)[i];
+        CardMenuTarget target;
+        target.id = cell.context.empty() ? cell.key : cell.context;
+        if (cell.circle) target.kind = "artist";
+        else if (cell.icon == "playlist" || cell.likedTile) target.kind = "playlist";
+        else if (cell.key.rfind("album:", 0) == 0) target.kind = "album";
+        else if (cell.key.rfind("artist:", 0) == 0) target.kind = "artist";
+        else target.kind = "song";
+        target.title = cell.title;
+        target.subtitle = cell.gridSubtitle;
+        target.coverSource = cell.cover;
+        target.playable = cell.playable || target.kind == "album" || target.kind == "playlist";
+        openCardContextMenu(state, pos.x, pos.y, target);
+    };
     return view;
 }
 

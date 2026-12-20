@@ -1466,6 +1466,46 @@ struct ShellState {
     bool requestTagEditorRemoveCover = false;
     bool requestTagEditorSave = false;
 
+    // Wave 2A: Shell chrome, Private Session, Audio Codec Badge, Crossfeed, Preview & Context Menus
+    bool privateSessionActive = false;
+    std::wstring privateSessionLabel;
+    bool requestTogglePrivateSession = false;
+    std::wstring audioBadgeText;
+    std::string audioSourceLabel;
+    int audioBitrateKbps = 0;
+    std::string crossfeedPreset = "off";
+    bool requestOpenQualityMenu = false;
+    bool requestTogglePreview = false;
+    bool previewActive = false;
+    std::string previewTrackId;
+    std::wstring trackSwapPrevTitle;
+    std::wstring trackSwapPrevCover;
+    uint64_t trackSwapStartMs = 0;
+    std::string lastDisplayedTrackKey;
+    std::vector<std::pair<std::string, std::wstring>> sidebarSmartLists;
+    std::string activePlaylistContextId;
+    bool requestSidebarPlaylistMenuAction = false;
+    std::string requestSidebarPlaylistAction;
+    std::string requestSidebarPlaylistId;
+    bool requestQueueMoveToTop = false;
+    int requestQueueMoveToTopIndex = -1;
+    bool requestCardMenuAction = false;
+    std::string requestCardAction;
+    std::string requestCardId;
+    std::string requestCardKind;
+    std::wstring requestCardTitle;
+    std::wstring requestCardSubtitle;
+    std::wstring requestCardCover;
+    std::wstring requestCardLocalPath;
+    int64_t requestCardDurationMs = 0;
+    bool requestMenuPreview = false;
+    // QA automation flags to open live menus for lossless screenshot verification
+    bool qaOpenCatalogMenu = false;
+    bool qaOpenSidebarPlusMenu = false;
+    bool qaOpenCardMenu = false;
+    bool qaOpenQueueMenu = false;
+    bool qaOpenSidebarPlaylistMenu = false;
+
     RetainedSessionSlot retained;
 };
 
@@ -1535,5 +1575,26 @@ MiniPlayerSize miniPlayerSize(std::string_view mode);
 MiniPlayerAction miniPlayerActionAt(float x, float y, std::string_view mode = "strip",
                                       float width = 288.0f, float height = 288.0f);
 bool adjustMiniPlayerVolume(ShellState& state, int wheelDelta);
+
+// Wave 2A: Reusable context-menu builders (single source of truth for UI + wave2a_test).
+struct MenuItem;
+struct CardMenuTarget {
+    std::string id;
+    std::string kind; // "song", "video", "album", "artist", "playlist"
+    std::wstring title;
+    std::wstring subtitle;
+    std::wstring coverSource;
+    std::wstring localPath;
+    int64_t durationMs = 0;
+    bool playable = true;
+};
+std::vector<MenuItem> buildCatalogMenuItems(ShellState& state);
+std::vector<MenuItem> buildSidebarPlusMenuItems(ShellState& state);
+std::vector<MenuItem> buildSidebarPlaylistMenuItems(ShellState& state, std::size_t index);
+std::vector<MenuItem> buildQueueItemMenuItems(ShellState& state, int index);
+std::vector<MenuItem> buildCardContextMenuItems(ShellState& state, const CardMenuTarget& target);
+std::vector<MenuItem> buildQualityMenuItems(ShellState& state);
+void openCardContextMenu(ShellState& state, float x, float y, const CardMenuTarget& target);
+ot::gfx::Rect playerBarCodecRect(const ShellState& state);
 
 } // namespace ot::ui

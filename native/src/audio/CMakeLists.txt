@@ -1,4 +1,5 @@
 add_library(ot_audio STATIC
+    AltSource.cpp
     AutoEq.cpp
     AutoEqWorker.cpp
     AutoMix.cpp
@@ -7,6 +8,7 @@ add_library(ot_audio STATIC
     AudioFocus.cpp
     AudioFocusWin.cpp
     AudioInfo.cpp
+    Crossfeed.cpp
     Dsp.cpp
     DownloadJob.cpp
     DownloadQueue.cpp

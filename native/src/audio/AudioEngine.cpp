@@ -768,6 +768,18 @@ void AudioEngine::setDeviceEqProfiles(std::map<std::wstring, PeqProfile> profile
     _peqDirty = true;
 }
 
+void AudioEngine::setCrossfeed(CrossfeedPreset preset) {
+    std::lock_guard lock(_dspMutex);
+    _crossfeedPreset = preset;
+    _crossfeed.configure(_sampleRate, _channels);
+    _crossfeed.setPreset(preset);
+}
+
+CrossfeedPreset AudioEngine::crossfeed() const {
+    std::lock_guard lock(_dspMutex);
+    return _crossfeedPreset;
+}
+
 void AudioEngine::configureDsp(uint32_t sampleRate, uint32_t channels) {
     std::lock_guard lock(_dspMutex);
     if (_eqDirty) {
@@ -778,6 +790,8 @@ void AudioEngine::configureDsp(uint32_t sampleRate, uint32_t channels) {
         _parametric.configure(_peqProfile, sampleRate, channels);
         _peqDirty = false;
     }
+    _crossfeed.configure(sampleRate, channels);
+    _crossfeed.setPreset(_crossfeedPreset);
 }
 
 bool AudioEngine::restartAt(Slot& slot, int64_t ms) {
@@ -1210,6 +1224,7 @@ size_t AudioEngine::read(float* out, size_t frames) {
         if (mixed > 0) {
             _equalizer.process(out, mixed);
             _parametric.process(out, mixed);
+            if (_crossfeed.active()) _crossfeed.process(out, mixed);
         }
     }
 

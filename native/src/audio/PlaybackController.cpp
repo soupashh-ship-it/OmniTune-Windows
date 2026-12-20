@@ -1,5 +1,6 @@
 #include "audio/PlaybackController.h"
 
+#include "audio/AltSource.h"
 #include "audio/HttpMediaBuffer.h"
 #include "audio/MixGains.h"
 #include "core/Log.h"
@@ -8,6 +9,7 @@
 #include <objbase.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <exception>
 #include <utility>
@@ -123,7 +125,58 @@ std::pair<std::string, std::string> PlaybackController::parseIcyTitle(std::strin
     return {{}, clean};
 }
 
-PlaybackController::~PlaybackController() { stop(); }
+std::wstring PlaybackController::formatAudioBadge(std::string_view codec, int bitrateKbps) {
+    std::string c(codec);
+    std::transform(c.begin(), c.end(), c.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    std::wstring label;
+    if (c.find("opus") != std::string::npos) label = L"OPUS";
+    else if (c.find("flac") != std::string::npos) label = L"FLAC";
+    else if (c.find("mp4a") != std::string::npos || c.find("aac") != std::string::npos || c == "m4a") label = L"AAC";
+    else if (c.find("mp3") != std::string::npos || c.find("mpeg") != std::string::npos) label = L"MP3";
+    else if (c.find("vorbis") != std::string::npos || c == "ogg") label = L"OGG";
+    else if (c.find("alac") != std::string::npos) label = L"ALAC";
+    else if (c.find("wav") != std::string::npos || c.find("pcm") != std::string::npos) label = L"WAV";
+    else if (!c.empty()) {
+        std::string up = c;
+        std::transform(up.begin(), up.end(), up.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+        if (up.size() > 8) up.resize(8);
+        label = ot::core::toWide(up);
+    }
+    if (label.empty()) return {};
+    if (bitrateKbps > 0) return label + L" \u00B7 " + std::to_wstring(bitrateKbps);
+    return label;
+}
+
+std::string PlaybackController::detectLocalCodec(const std::filesystem::path& file) {
+    std::string ext = file.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (ext == ".flac") return "flac";
+    if (ext == ".mp3") return "mp3";
+    if (ext == ".m4a" || ext == ".aac" || ext == ".mp4") return "aac";
+    if (ext == ".opus" || ext == ".webm") return "opus";
+    if (ext == ".ogg" || ext == ".oga") return "vorbis";
+    if (ext == ".wav") return "wav";
+    if (ext == ".alac") return "alac";
+    return {};
+}
+
+int PlaybackController::estimateLocalBitrateKbps(const std::filesystem::path& file, int64_t durationMs) {
+    if (durationMs <= 1000) return 0;
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(file, ec);
+    if (ec || sz == 0) return 0;
+    const double kbps = (static_cast<double>(sz) * 8.0) / static_cast<double>(durationMs);
+    const int rounded = static_cast<int>(std::lround(kbps));
+    return (rounded >= 16 && rounded <= 4000) ? rounded : 0;
+}
+
+PlaybackController::~PlaybackController() {
+    cancelPreload();
+    stop();
+}
 
 void PlaybackController::setStreamDependencies(std::shared_ptr<StreamResolver> resolver, AudioCacheStore* cache) {
     std::lock_guard lock(_settingsMutex);
@@ -162,11 +215,17 @@ bool PlaybackController::playFile(const std::filesystem::path& file, std::string
     _durationHintMs = durationHintMs;
     _streamIsWebm = false;
     _fromCache = false;
+    _audioCodec = detectLocalCodec(file);
+    const int64_t durForRate = _engine.durationMs() > 0 ? _engine.durationMs() : durationHintMs;
+    _audioBitrateKbps = estimateLocalBitrateKbps(file, durForRate);
+    _audioSource = "local";
+    _audioItag = 0;
     {
         std::lock_guard lock(_settingsMutex);
         _volume = volume;
         _engine.setSpeech(_speech);
         _engine.setEqualizer(_equalizer);
+        _engine.setCrossfeed(_crossfeedPreset);
         _engine.setDeviceEqProfiles(_deviceEqProfiles);
         _engine.setVolume(_volume);
         _engine.setReplayGain(0.0f, 1.0f);
@@ -205,6 +264,10 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
         _volume = volume;
     }
 
+    std::string altKindCfg;
+    std::string altInstCfg;
+    bool altScCfg = true;
+    ResolvedAudioStream preloadedHit;
     {
         std::lock_guard lock(_settingsMutex);
         _trackId = request.trackId;
@@ -215,6 +278,19 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
         _durationHintMs = request.durationHintMs;
         _streamIsWebm = false;
         _fromCache = false;
+        _audioCodec.clear();
+        _audioBitrateKbps = 0;
+        _audioSource.clear();
+        _audioItag = 0;
+        altKindCfg = !request.altSource.empty() ? request.altSource : _altSourceKind;
+        altInstCfg = !request.altSourceInstance.empty() ? request.altSourceInstance : _altSourceInstance;
+        altScCfg = request.altSoundCloud && _altSoundCloud;
+        if (!request.trackId.empty() && _preloadedTrackId == request.trackId && _preloadedStream.ok &&
+            !request.bypassCache) {
+            preloadedHit = std::move(_preloadedStream);
+            _preloadedTrackId.clear();
+            _preloadedStream = {};
+        }
     }
 
     _cloudCancel.store(false, std::memory_order_release);
@@ -228,7 +304,8 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
     const std::wstring deviceId(outputDeviceId);
     try {
         _cloudStartThread = std::thread([this, req = std::move(request), resolver = std::move(resolver), cache,
-                                         deviceId, exclusive]() mutable {
+                                         deviceId, exclusive, altKindCfg, altInstCfg, altScCfg,
+                                         preloadedHit = std::move(preloadedHit)]() mutable {
             const HRESULT com = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             auto failWorker = [&](EngineErrorKind kind, std::string message) {
                 std::lock_guard lock(_settingsMutex);
@@ -260,16 +337,65 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
                                     " cache=" + (cachedPath.empty() ? "miss" : ot::core::toUtf8(cachedPath.filename().wstring())));
 
             ResolvedAudioStream resolved;
+            std::string activeSourceLabel = "youtube";
             if (cachedPath.empty()) {
-                TrackResolveRequest treq;
-                treq.trackId = req.trackId;
-                treq.videoId = !knownVideoId.empty() ? knownVideoId : req.videoId;
-                treq.title = req.title;
-                treq.artist = req.artist;
-                treq.album = req.album;
-                treq.durationMs = req.durationHintMs > 0 ? req.durationHintMs : 0;
+                if (preloadedHit.ok) {
+                    resolved = std::move(preloadedHit);
+                    activeSourceLabel = "preload";
+                } else {
+                    TrackResolveRequest treq;
+                    treq.trackId = req.trackId;
+                    treq.videoId = !knownVideoId.empty() ? knownVideoId : req.videoId;
+                    treq.title = req.title;
+                    treq.artist = req.artist;
+                    treq.album = req.album;
+                    treq.durationMs = req.durationHintMs > 0 ? req.durationHintMs : 0;
 
-                resolved = resolver->resolveTrack(treq, req.highQuality, req.allowWebm, req.bypassCache, &_cloudCancel);
+                    const bool wantHigh = req.qualityTier != 1 && req.highQuality;
+                    resolved = resolver->resolveTrack(treq, wantHigh, req.allowWebm, req.bypassCache, &_cloudCancel);
+                    if (_cloudCancel.load(std::memory_order_acquire)) {
+                        ::CoUninitialize();
+                        _cloudStarting.store(false, std::memory_order_release);
+                        return;
+                    }
+                    // Wave 2A (D2-16): AltSource fallback (Piped / Invidious + SoundCloud) when primary YouTube fails.
+                    if (!resolved.ok) {
+                        const auto altKind = alt::parseKind(altKindCfg);
+                        const std::string fallbackVid = !knownVideoId.empty() ? knownVideoId : req.videoId;
+                        if (altKind != alt::Kind::Off && fallbackVid.size() == 11) {
+                            const auto served = alt::AltSourceClient::resolveVideo(
+                                altKind, altInstCfg, fallbackVid, req.allowWebm, req.qualityTier == 1, &_cloudCancel);
+                            if (served.ok) {
+                                resolved.ok = true;
+                                resolved.videoId = fallbackVid;
+                                resolved.url = served.stream.url;
+                                resolved.mimeType = served.stream.mimeType;
+                                resolved.audioCodec = served.stream.codec;
+                                resolved.itag = served.stream.itag;
+                                resolved.sizeBytes = served.stream.contentLength;
+                                resolved.extension =
+                                    served.stream.mimeType.find("webm") != std::string::npos ? ".webm" : ".m4a";
+                                resolved.matchedTitle = served.title;
+                                resolved.matchedArtist = served.artist;
+                                activeSourceLabel = served.sourceLabel;
+                            }
+                        }
+                        if (!resolved.ok && altScCfg && !req.title.empty()) {
+                            const auto sc = alt::AltSourceClient::resolveSoundCloud(
+                                req.title, req.artist, req.durationHintMs, &_cloudCancel);
+                            if (sc.ok) {
+                                resolved.ok = true;
+                                resolved.url = sc.stream.url;
+                                resolved.mimeType = sc.stream.mimeType;
+                                resolved.audioCodec = sc.stream.codec;
+                                resolved.extension = ".mp3";
+                                resolved.matchedTitle = sc.title;
+                                resolved.matchedArtist = sc.artist;
+                                activeSourceLabel = "soundcloud";
+                            }
+                        }
+                    }
+                }
                 if (_cloudCancel.load(std::memory_order_acquire)) {
                     ::CoUninitialize();
                     _cloudStarting.store(false, std::memory_order_release);
@@ -289,7 +415,7 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
                         _cloudStarting.store(false, std::memory_order_release);
                         return;
                     }
-                } else if (!req.bypassCache && cache && !resolved.videoId.empty()) {
+                } else if (!req.bypassCache && cache && !resolved.videoId.empty() && activeSourceLabel == "youtube") {
                     if (auto hit = cache->tryGet(resolved.videoId, resolved.itag)) {
                         cachedPath = *hit;
                     }
@@ -307,6 +433,7 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
                 std::lock_guard lock(_settingsMutex);
                 _engine.setSpeech(_speech);
                 _engine.setEqualizer(_equalizer);
+                _engine.setCrossfeed(_crossfeedPreset);
                 _engine.setDeviceEqProfiles(_deviceEqProfiles);
                 _engine.setVolume(_volume);
                 _engine.setPlaybackSpeed(_playbackSpeed);
@@ -325,6 +452,28 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
                 _streamIsWebm = cachedPath.empty() ? (resolved.extension == ".webm")
                                                    : (cachedPath.extension() == L".webm");
                 _fromCache = !cachedPath.empty();
+                _audioItag = resolved.itag;
+                _audioSource = _fromCache ? "cache" : activeSourceLabel;
+                if (!_fromCache) {
+                    _audioCodec = !resolved.audioCodec.empty() ? resolved.audioCodec
+                                                               : (_streamIsWebm ? "opus" : "aac");
+                    if (resolved.itag == 141 || resolved.itag == 774) _audioBitrateKbps = 256;
+                    else if (resolved.itag == 251) _audioBitrateKbps = 160;
+                    else if (resolved.itag == 250) _audioBitrateKbps = 70;
+                    else if (resolved.itag == 249) _audioBitrateKbps = 50;
+                    else if (resolved.itag == 140) _audioBitrateKbps = 128;
+                    else if (resolved.itag == 139) _audioBitrateKbps = 48;
+                    else if (resolved.sizeBytes > 0 && req.durationHintMs > 1000) {
+                        _audioBitrateKbps = static_cast<int>(
+                            std::lround((static_cast<double>(resolved.sizeBytes) * 8.0) /
+                                        static_cast<double>(req.durationHintMs)));
+                    } else {
+                        _audioBitrateKbps = 0;
+                    }
+                } else {
+                    _audioCodec = detectLocalCodec(cachedPath);
+                    _audioBitrateKbps = estimateLocalBitrateKbps(cachedPath, req.durationHintMs);
+                }
             }
 
             bool opened = false;
@@ -396,7 +545,12 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
                 _file = cachedPath;
                 if (_title.empty() && !resolved.matchedTitle.empty()) _title = resolved.matchedTitle;
                 if (_artist.empty() && !resolved.matchedArtist.empty()) _artist = resolved.matchedArtist;
-                _error.clear();
+                _audioCodec.clear();
+        _audioBitrateKbps = 0;
+        _audioSource.clear();
+        _audioItag = 0;
+        _previewTrackId.clear();
+        _error.clear();
             }
 
             const int64_t seekTarget = _pendingSeekMs.exchange(-1, std::memory_order_acq_rel);
@@ -497,7 +651,12 @@ bool PlaybackController::playRadio(std::string stationId, std::string stationUrl
                         _error = "could not start the radio audio output thread";
                     } else {
                         _radioActive.store(true, std::memory_order_release);
-                        _error.clear();
+                        _audioCodec.clear();
+        _audioBitrateKbps = 0;
+        _audioSource.clear();
+        _audioItag = 0;
+        _previewTrackId.clear();
+        _error.clear();
                     }
                 }
                 if (!_radioActive.load(std::memory_order_acquire)) {
@@ -607,6 +766,11 @@ void PlaybackController::stop() {
         _radioCoverSource.clear();
         _radioStationName.clear();
         _radioStreamTitle.clear();
+        _audioCodec.clear();
+        _audioBitrateKbps = 0;
+        _audioSource.clear();
+        _audioItag = 0;
+        _previewTrackId.clear();
         _error.clear();
         _durationHintMs = -1;
         _streamIsWebm = false;
@@ -638,6 +802,96 @@ void PlaybackController::setEqualizer(const EqSettings& settings) {
     std::lock_guard lock(_settingsMutex);
     _equalizer = settings;
     if (!_radioStarting.load(std::memory_order_acquire)) _engine.setEqualizer(settings);
+}
+
+void PlaybackController::setCrossfeed(CrossfeedPreset preset) {
+    std::lock_guard lock(_settingsMutex);
+    _crossfeedPreset = preset;
+    _engine.setCrossfeed(preset);
+}
+
+void PlaybackController::setAltSource(std::string kind, std::string instance, bool soundCloud) {
+    std::lock_guard lock(_settingsMutex);
+    _altSourceKind = kind.empty() ? "off" : std::move(kind);
+    _altSourceInstance = std::move(instance);
+    _altSoundCloud = soundCloud;
+}
+
+void PlaybackController::preloadTrack(CloudTrackRequest request) {
+    if (request.trackId.empty() && request.videoId.empty()) return;
+    std::shared_ptr<StreamResolver> resolver;
+    {
+        std::lock_guard lock(_settingsMutex);
+        if (_preloadedTrackId == request.trackId && _preloadedStream.ok) return;
+        if (_preloadBusy.load(std::memory_order_acquire) && _preloadingTrackId == request.trackId) return;
+        if (!_resolver) _resolver = std::make_shared<StreamResolver>();
+        resolver = _resolver;
+    }
+    cancelPreload();
+    _preloadCancel.store(false, std::memory_order_release);
+    _preloadBusy.store(true, std::memory_order_release);
+    {
+        std::lock_guard lock(_settingsMutex);
+        _preloadingTrackId = request.trackId;
+    }
+    try {
+        _preloadThread = std::thread([this, req = std::move(request), resolver = std::move(resolver)]() {
+            const HRESULT com = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            if (SUCCEEDED(com)) {
+                TrackResolveRequest treq;
+                treq.trackId = req.trackId;
+                treq.videoId = req.videoId;
+                treq.title = req.title;
+                treq.artist = req.artist;
+                treq.album = req.album;
+                treq.durationMs = req.durationHintMs > 0 ? req.durationHintMs : 0;
+                const bool wantHigh = req.qualityTier != 1 && req.highQuality;
+                auto res = resolver->resolveTrack(treq, wantHigh, req.allowWebm, false, &_preloadCancel);
+                if (!_preloadCancel.load(std::memory_order_acquire) && res.ok) {
+                    std::lock_guard lock(_settingsMutex);
+                    _preloadedTrackId = req.trackId;
+                    _preloadedStream = std::move(res);
+                }
+                ::CoUninitialize();
+            }
+            {
+                std::lock_guard lock(_settingsMutex);
+                _preloadingTrackId.clear();
+            }
+            _preloadBusy.store(false, std::memory_order_release);
+        });
+    } catch (const std::exception&) {
+        std::lock_guard lock(_settingsMutex);
+        _preloadingTrackId.clear();
+        _preloadBusy.store(false, std::memory_order_release);
+    }
+}
+
+void PlaybackController::cancelPreload() {
+    _preloadCancel.store(true, std::memory_order_release);
+    if (_preloadThread.joinable()) _preloadThread.join();
+    _preloadBusy.store(false, std::memory_order_release);
+    std::lock_guard lock(_settingsMutex);
+    _preloadingTrackId.clear();
+}
+
+bool PlaybackController::isTrackPreloaded(std::string_view trackId) const {
+    std::lock_guard lock(_settingsMutex);
+    return !trackId.empty() && _preloadedTrackId == trackId && _preloadedStream.ok;
+}
+
+bool PlaybackController::startPreviewFile(const std::filesystem::path& file, std::string trackId, int64_t startMs,
+                                          float gain, std::string* error) {
+    if (!_engine.startPreview(file, startMs, gain, error)) return false;
+    std::lock_guard lock(_settingsMutex);
+    _previewTrackId = std::move(trackId);
+    return true;
+}
+
+void PlaybackController::stopPreview() {
+    _engine.stopPreview();
+    std::lock_guard lock(_settingsMutex);
+    _previewTrackId.clear();
 }
 
 void PlaybackController::setDeviceEqProfiles(std::map<std::wstring, PeqProfile> profiles) {
@@ -697,7 +951,8 @@ PlaybackSnapshot PlaybackController::snapshot() {
         std::lock_guard lock(_settingsMutex);
         return {{}, _title, _artist, {}, 0, -1, false, true, true, true, _radioTrackId, _radioCoverSource, {}, gen,
                 false, false, EngineErrorKind::None, false, false, _radioStationName, _radioStreamTitle, false, false,
-                1.0f};
+                1.0f, {}, 0, "radio", 0, _engine.previewActive(), _previewTrackId,
+                _preloadBusy.load(std::memory_order_relaxed), _preloadedTrackId};
     }
 
     if (_cloudStarting.load(std::memory_order_acquire)) {
@@ -705,7 +960,9 @@ PlaybackSnapshot PlaybackController::snapshot() {
         const int64_t pendingSeek = _pendingSeekMs.load(std::memory_order_acquire);
         return {{}, _title, _artist, {}, pendingSeek > 0 ? pendingSeek : 0, _durationHintMs, false, true, true, false,
                 _trackId, _coverSource, _videoId, gen, false, false, EngineErrorKind::None, false, false, {}, {},
-                false, false, _playbackSpeed};
+                false, false, _playbackSpeed, _audioCodec, _audioBitrateKbps, _audioSource, _audioItag,
+                _engine.previewActive(), _previewTrackId,
+                _preloadBusy.load(std::memory_order_relaxed), _preloadedTrackId};
     }
 
     const bool radio = _radioActive.load(std::memory_order_acquire);
@@ -752,7 +1009,15 @@ PlaybackSnapshot PlaybackController::snapshot() {
             radio ? _radioStreamTitle : std::string{},
             _engine.crossfading(),
             _engine.autoMixing(),
-            radio ? 1.0f : _playbackSpeed};
+            radio ? 1.0f : _playbackSpeed,
+            radio ? std::string("live") : _audioCodec,
+            radio ? 0 : _audioBitrateKbps,
+            radio ? std::string("radio") : _audioSource,
+            radio ? 0 : _audioItag,
+            _engine.previewActive(),
+            _previewTrackId,
+            _preloadBusy.load(std::memory_order_relaxed),
+            _preloadedTrackId};
 }
 
 std::size_t PlaybackController::render(float* stereo, std::size_t frames) {

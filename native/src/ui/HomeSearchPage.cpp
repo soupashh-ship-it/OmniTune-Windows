@@ -282,6 +282,9 @@ void shelf(Column& body, const HomeSearchSection& sec) {
         } else if (action.open) action.open();
     };
     row->onPlay = [actions](uint32_t i) { if (i < actions.size() && actions[i].play) actions[i].play(); };
+    row->onContext = [actions](uint32_t i, ot::gfx::Point p) {
+        if (i < actions.size() && actions[i].context) actions[i].context(p);
+    };
 }
 
 void tracks(Column& body, const std::vector<PageAction>& items, bool header) {

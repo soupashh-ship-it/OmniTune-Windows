@@ -13,6 +13,7 @@ struct PageAction {
     LibraryCell cell;
     std::function<void()> open, play;
     std::function<void(Rect)> openAt;
+    std::function<void(ot::gfx::Point)> context;
     std::wstring artist, album, provider;
     std::vector<std::pair<uint32_t, uint32_t>> highlights;
     int64_t durationMs = 0;

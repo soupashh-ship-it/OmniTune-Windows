@@ -18,11 +18,13 @@ add_library(ot_core STATIC
     Log.cpp
     MatchOverrides.cpp
     PlaylistIO.cpp
+    PrivateSession.cpp
     Resources.cpp
     SafeZip.cpp
     Secret.cpp
     Settings.cpp
     SetupLogic.cpp
+    SingleInstance.cpp
     SnoozeStore.cpp
     SponsorBlock.cpp
     SpotifyExport.cpp
