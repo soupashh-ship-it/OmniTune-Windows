@@ -1,10 +1,15 @@
 add_library(ot_core STATIC
     AppPaths.cpp
     Audiobooks.cpp
+    AutoSmartLists.cpp
+    BlacklistStore.cpp
     ContentFilter.cpp
     CrashHandler.cpp
+    Daylist.cpp
     Fuzzy.cpp
+    HistoryPaging.cpp
     HistoryStore.cpp
+    HomeLayout.cpp
     LikedTracksStore.cpp
     LocalPlaylistStore.cpp
     PlaylistLink.cpp
@@ -25,9 +30,11 @@ add_library(ot_core STATIC
     Settings.cpp
     SetupLogic.cpp
     SingleInstance.cpp
+    SmartShuffleLogic.cpp
     SnoozeStore.cpp
     SponsorBlock.cpp
     SpotifyExport.cpp
+    TasteModel.cpp
     TrackColumns.cpp
     Util.cpp
 )

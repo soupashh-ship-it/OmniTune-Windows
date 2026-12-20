@@ -824,29 +824,56 @@ void addAlbumPage(Column& body, ShellState& state) {
     data.actions.push_back({L"Play", "play", true, !state.albumLoading && !state.albumTracks.empty(), [&state] {
         if (!state.albumLoading && !state.albumTracks.empty()) state.requestPlayAlbumTrackIndex = 0;
     }});
-    data.actions.push_back({L"Queue all", "queue", false, !state.albumLoading && !state.albumTracks.empty(), [&state] {
-        if (!state.albumLoading && !state.albumTracks.empty()) state.requestQueueAlbumAll = true;
+    data.actions.push_back({L"Shuffle", "shuffle", false, !state.albumLoading && !state.albumTracks.empty(), [&state] {
+        if (state.albumLoading || state.albumTracks.empty()) return;
+        std::mt19937 random(std::random_device{}());
+        std::uniform_int_distribution<int> pick(0, static_cast<int>(state.albumTracks.size()) - 1);
+        state.requestPlayAlbumTrackIndex = pick(random);
+        if (!state.queueShuffle) state.requestShuffleToggle = true;
     }});
-    if (state.albumIsPlaylist)
-        data.actions.push_back({L"Shuffle", "shuffle", false, !state.albumLoading && !state.albumTracks.empty(), [&state] {
-            if (state.albumLoading || state.albumTracks.empty()) return;
-            std::mt19937 random(std::random_device{}());
-            std::uniform_int_distribution<int> pick(0, static_cast<int>(state.albumTracks.size()) - 1);
-            state.requestPlayAlbumTrackIndex = pick(random);
-            if (!state.queueShuffle) state.requestShuffleToggle = true;
-        }});
-    if (state.albumIsPlaylist && state.albumId.starts_with("spotify:playlist:"))
-        data.actions.push_back({L"Open in Spotify", "spotify-link", false, true, [&state] {
-            state.requestOpenSpotifyPlaylistId = state.albumId;
-        }});
-    data.actions.push_back({L"Download All", "download", false, !state.albumLoading && !state.albumTracks.empty(), [&state] {
+    if (!state.albumIsPlaylist) {
+        data.actions.push_back({state.albumSaved ? L"Saved" : L"Save", "heart", false,
+            !state.albumLoading && !state.albumId.empty(), [&state] {
+                state.requestToggleSaveAlbum = true;
+            }});
+    }
+    data.actions.push_back({L"Offline", "download", false, !state.albumLoading && !state.albumTracks.empty(), [&state] {
         if (!state.albumLoading && !state.albumTracks.empty()) state.requestDownloadAlbumAll = true;
     }});
-    data.actions.push_back({L"Export", "share", false, !state.albumLoading && !state.albumTracks.empty(), [&state] {
-        if (!state.albumLoading && !state.albumTracks.empty()) {
+    data.actions.push_back({L"Add to playlist", "playlist", false,
+        !state.albumLoading && !state.albumTracks.empty() && state.playlistStoreReady, [&state] {
+            state.requestAddAlbumToPlaylist = true;
+        }});
+    data.actions.push_back({L"More", "more", false, true, [header, &state] {
+        auto* btn = header->actionButton(state.albumIsPlaylist ? 4 : 5);
+        if (!btn || !btn->window()) return;
+        const Rect r = btn->toWindow(btn->rect());
+        const std::string pKind = state.albumIsPlaylist ? "playlist" : "album";
+        const bool pinned = std::any_of(state.homePins.begin(), state.homePins.end(),
+                                        [&](const auto& p) { return p.kind == pKind && p.id == state.albumId; });
+        std::vector<MenuItem> items;
+        items.push_back({L"Queue all", "queue", {}, [&state] { state.requestQueueAlbumAll = true; }});
+        items.push_back({pinned ? L"Unpin from Home" : L"Pin to Home", "pin", {}, [&state, pKind] {
+            state.requestPinTarget = {pKind, state.albumId, state.albumName, state.albumArtist, state.albumCover};
+            state.requestTogglePin = true;
+        }});
+        items.push_back({L"Export\u2026", "share", {}, [&state] {
             state.requestExportSource = "album";
             state.requestExportPlaylist = true;
+        }});
+        if (!state.albumArtist.empty()) {
+            items.push_back({L"Go to artist", "artist", {}, [&state] {
+                state.requestOpenArtistName = state.albumArtist;
+                state.route = Route::Artist;
+            }});
         }
+        items.push_back({L"Copy link", "link", {}, [&state, pKind] {
+            state.requestCardId = state.albumId;
+            state.requestCardKind = pKind;
+            state.requestCardAction = "copy-link";
+            state.requestCardMenuAction = true;
+        }});
+        Menu::open(btn->window(), {r.left, r.bottom + 4}, std::move(items));
     }});
     header->setData(std::move(data));
     if (!state.albumStatus.empty()) {
@@ -857,36 +884,68 @@ void addAlbumPage(Column& body, ShellState& state) {
         addMessage(body, state.albumStatus.empty() ? L"No tracks available" : state.albumStatus);
         return;
     }
-    TrackTable::Options options;
-    options.albumNumbering = !state.albumIsPlaylist; options.showArt = state.albumIsPlaylist; options.showLike = false; options.showMenu = false;
-    options.singleClickPlay = true; options.shiftEnterQueues = true;
-    if (!state.albumIsPlaylist) options.columns = 0;
-    auto* table = body.add<TrackTable>(options);
-    table->enableFullContextMenu(state, false);
-    enableDetailInfo(*table, state);
-    table->setCompactRows(state.windowWidth < 600);
-    std::vector<TrackTableRow> rows;
-    rows.reserve(state.albumTracks.size());
-    for (size_t i = 0; i < state.albumTracks.size(); ++i) {
-        auto row = albumRow(state.albumTracks[i], i);
-        if (!state.albumIsPlaylist) { row.album = state.albumName; if (row.cover.empty()) row.cover = state.albumCover; }
-        rows.push_back(std::move(row));
-    }
-    table->setRows(std::move(rows));
-    table->setLoadingRows(state.albumLoading ? 5 : 0);
-    table->onAction = [&state](TrackAction action, const std::vector<TrackTableRow>& selected) {
-        if (selected.empty()) return;
-        const int index = rowIndex(selected.front(), "album:");
-        if (index < 0 || static_cast<size_t>(index) >= state.albumTracks.size()) return;
-        const auto& track = state.albumTracks[static_cast<size_t>(index)];
-        if (action == TrackAction::Queue) state.requestQueueAlbumTrackIndex = index;
-        else if (action == TrackAction::Play || action == TrackAction::TogglePlayback) {
-            if (!track.localPath.empty()) {
-                state.requestPlaybackPath = track.localPath; state.requestPlaybackTitle = track.title;
-                state.requestPlaybackArtist = track.artist; state.requestPlaybackDurationMs = track.durationMs;
-            } else state.requestPlayAlbumTrackIndex = index;
+    std::vector<int> discs;
+    if (!state.albumIsPlaylist) {
+        for (const auto& t : state.albumTracks) {
+            const int d = t.discNumber > 0 ? t.discNumber : 1;
+            if (std::find(discs.begin(), discs.end(), d) == discs.end()) discs.push_back(d);
         }
+        std::sort(discs.begin(), discs.end());
+    }
+    const bool multiDisc = discs.size() > 1;
+    auto buildDiscTable = [&](int filterDisc, bool showDiscHeader) {
+        if (showDiscHeader) {
+            auto* hdr = body.add<Box>();
+            hdr->hitTestVisible = false;
+            hdr->onPreferredHeight = [](float) { return 30.f; };
+            hdr->onPaint = [filterDisc](Box& b, Canvas& c) {
+                const Rect r = b.rect();
+                c.fillRect({r.left, r.bottom - 1.f, r.right, r.bottom}, colors().hairSubtle);
+                c.text(L"DISC " + std::to_wstring(filterDisc), gfx::type::monoLabel,
+                       {r.left + 4.f, r.top + 6.f, r.right, r.bottom - 4.f}, accent().base);
+            };
+        }
+        TrackTable::Options options;
+        options.albumNumbering = !state.albumIsPlaylist; options.showArt = state.albumIsPlaylist;
+        options.showLike = false; options.showMenu = false;
+        options.singleClickPlay = true; options.shiftEnterQueues = true;
+        if (!state.albumIsPlaylist) options.columns = 0;
+        auto* table = body.add<TrackTable>(options);
+        table->enableFullContextMenu(state, false);
+        enableDetailInfo(*table, state);
+        table->setCompactRows(state.windowWidth < 600);
+        std::vector<TrackTableRow> rows;
+        int discOrdinal = 1;
+        for (size_t i = 0; i < state.albumTracks.size(); ++i) {
+            const int d = state.albumTracks[i].discNumber > 0 ? state.albumTracks[i].discNumber : 1;
+            if (filterDisc > 0 && d != filterDisc) continue;
+            auto row = albumRow(state.albumTracks[i], i);
+            if (multiDisc && row.number <= 0) row.number = discOrdinal;
+            ++discOrdinal;
+            if (!state.albumIsPlaylist) { row.album = state.albumName; if (row.cover.empty()) row.cover = state.albumCover; }
+            rows.push_back(std::move(row));
+        }
+        table->setRows(std::move(rows));
+        table->setLoadingRows(state.albumLoading ? 5 : 0);
+        table->onAction = [&state](TrackAction action, const std::vector<TrackTableRow>& selected) {
+            if (selected.empty()) return;
+            const int index = rowIndex(selected.front(), "album:");
+            if (index < 0 || static_cast<size_t>(index) >= state.albumTracks.size()) return;
+            const auto& track = state.albumTracks[static_cast<size_t>(index)];
+            if (action == TrackAction::Queue) state.requestQueueAlbumTrackIndex = index;
+            else if (action == TrackAction::Play || action == TrackAction::TogglePlayback) {
+                if (!track.localPath.empty()) {
+                    state.requestPlaybackPath = track.localPath; state.requestPlaybackTitle = track.title;
+                    state.requestPlaybackArtist = track.artist; state.requestPlaybackDurationMs = track.durationMs;
+                } else state.requestPlayAlbumTrackIndex = index;
+            }
+        };
     };
+    if (multiDisc) {
+        for (int d : discs) buildDiscTable(d, true);
+    } else {
+        buildDiscTable(0, false);
+    }
     auto* footer = body.add<Label>(L"RELEASE  ·  " + (state.albumDate.empty() ? L"Date unavailable" : state.albumDate) +
         (state.albumLabel.empty() ? L"" : L"  ·  " + state.albumLabel), gfx::type::monoLabel, Tone::Tertiary);
     footer->setWrap(true, 2);
@@ -1068,7 +1127,50 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
         state.requestExportSource = "playlist";
         state.requestExportPlaylist = true;
     }});
+    const bool isEnhanced = std::find(state.enhancedPlaylistIds.begin(), state.enhancedPlaylistIds.end(),
+                                      playlistId) != state.enhancedPlaylistIds.end();
+    data.actions.push_back({isEnhanced ? L"Enhanced" : L"Enhance", "sparkle", false, !playlist.tracks.empty(),
+        [&state] { state.requestToggleEnhancePlaylist = true; }});
+    data.actions.push_back({L"Smart reorder", "sort", false, playlist.tracks.size() >= 3,
+        [&state] { state.requestOpenSmartReorder = true; }});
+    if (state.smartReorderUndoPlaylistId == playlistId && !state.smartReorderUndoBackup.empty()) {
+        data.actions.push_back({L"Undo reorder", "refresh", false, true,
+            [&state] { state.requestUndoSmartReorder = true; }});
+    }
     header->setData(std::move(data));
+    if (state.smartReorderPreviewOpen && state.selectedPlaylistId == playlistId) {
+        auto* card = body.add<Box>();
+        card->onPreferredHeight = [](float) { return 188.f; };
+        card->onPaint = [&state](Box& b, Canvas& c) {
+            const Rect r = b.rect();
+            c.fillRounded(r, 12.f, colors().bgRaised);
+            c.strokeRounded(r, 12.f, accent().base.withAlpha(0.55f));
+            c.text(L"SMART REORDER PREVIEW", gfx::type::monoLabel, {r.left + 16, r.top + 12, r.right - 16, r.top + 28}, accent().base);
+            c.text(state.smartReorderSummary, gfx::type::secondary, {r.left + 16, r.top + 30, r.right - 16, r.top + 48}, colors().fgSecondary);
+            const float half = (r.width() - 48.f) * 0.5f;
+            c.text(L"BEFORE", gfx::type::monoLabel, {r.left + 16, r.top + 56, r.left + 16 + half, r.top + 72}, colors().fgTertiary);
+            c.text(L"AFTER", gfx::type::monoLabel, {r.left + 32 + half, r.top + 56, r.right - 16, r.top + 72}, accent().base);
+            const std::size_t maxRows = (std::min<std::size_t>)(4, (std::max)(state.smartReorderBefore.size(), state.smartReorderAfter.size()));
+            for (std::size_t i = 0; i < maxRows; ++i) {
+                const float y = r.top + 76.f + static_cast<float>(i) * 20.f;
+                if (i < state.smartReorderBefore.size())
+                    c.text(std::to_wstring(i + 1) + L". " + state.smartReorderBefore[i], gfx::type::caption,
+                           {r.left + 16, y, r.left + 16 + half, y + 18}, colors().fgSecondary);
+                if (i < state.smartReorderAfter.size())
+                    c.text(std::to_wstring(i + 1) + L". " + state.smartReorderAfter[i], gfx::type::caption,
+                           {r.left + 32 + half, y, r.right - 16, y + 18}, colors().fgPrimary);
+            }
+        };
+        auto* applyBtn = card->add<Button>(ButtonKind::Primary, L"Apply order");
+        auto* cancelBtn = card->add<Button>(ButtonKind::Secondary, L"Cancel");
+        applyBtn->onClick = [&state] { state.requestApplySmartReorder = true; };
+        cancelBtn->onClick = [&state] { state.smartReorderPreviewOpen = false; };
+        card->onLayout = [applyBtn, cancelBtn](Box& b) {
+            const Rect r = b.rect();
+            applyBtn->setRect(box(r.width() - 224.f, r.height() - 44.f, 114.f, 32.f));
+            cancelBtn->setRect(box(r.width() - 100.f, r.height() - 44.f, 84.f, 32.f));
+        };
+    }
     const auto addEditor = [&] {
         body.add<Label>(L"Playlist management", gfx::type::sectionTitle);
         auto* fields = body.add<Box>();

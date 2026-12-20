@@ -58,6 +58,8 @@ PlaylistPage playlistMore(const PlaylistPage& previous, const CT& ct = {});
 std::vector<catalog::Track> playlistTracks(const std::string& id, size_t maxTracks = 5000, const CT& ct = {});
 
 std::vector<catalog::Shelf> home(const CT& ct = {});
+std::vector<catalog::Shelf> charts(const CT& ct = {});
+std::vector<catalog::Shelf> newReleases(const CT& ct = {});
 std::vector<Mood> moods(const CT& ct = {});
 std::vector<catalog::Shelf> moodShelves(const std::string& params, const CT& ct = {});
 std::vector<catalog::Track> radio(const std::string& seedId, size_t maxTracks = 100, const CT& ct = {});

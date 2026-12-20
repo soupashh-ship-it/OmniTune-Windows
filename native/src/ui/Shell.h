@@ -356,6 +356,7 @@ struct AlbumTrackUiState {
     bool explicitContent = false;
     std::wstring cover;
     std::wstring album;
+    int discNumber = 1;
 };
 
 struct RadioStationUiState {
@@ -1505,6 +1506,76 @@ struct ShellState {
     bool qaOpenCardMenu = false;
     bool qaOpenQueueMenu = false;
     bool qaOpenSidebarPlaylistMenu = false;
+
+    // Wave 2B: Discovery, Home Pins/Customize, Daylist, Autocomplete, TasteModel, Blacklist,
+    //          SmartLists, Smart Reorder Preview/Undo, Smart Shuffle/Enhance, Artist/Album completeness.
+    struct HomePinUi {
+        std::string kind;
+        std::string id;
+        std::wstring title;
+        std::wstring subtitle;
+        std::wstring cover;
+    };
+    std::vector<HomePinUi> homePins;
+    std::vector<std::string> homeShelfOrder{"pins", "coming-soon", "recent", "discover", "playlists", "daylist"};
+    std::vector<std::string> homeHiddenShelves;
+    bool homeCustomizeOpen = false;
+    bool requestTogglePin = false;
+    HomePinUi requestPinTarget;
+    bool requestHomeLayoutSave = false;
+
+    std::wstring daylistTitle;
+    std::wstring daylistSubtitle;
+    std::vector<PlaylistTrackRowState> daylistTracks;
+    bool requestPlayDaylist = false;
+    bool requestSaveDaylistPlaylist = false;
+
+    std::vector<std::wstring> searchAutocompleteItems;
+    int searchAutocompleteIndex = -1;
+    bool requestSearchAutocomplete = false;
+
+    bool requestMenuWhyPicked = false;
+    bool requestMenuBlockTrack = false;
+    bool requestMenuBlockArtist = false;
+    bool requestMenuSnoozeTrack = false;
+    std::vector<std::pair<std::string, std::wstring>> blacklistTracks;
+    std::vector<std::pair<std::string, std::wstring>> blacklistArtists;
+    bool requestRemoveBlacklistTrack = false;
+    std::string requestRemoveBlacklistId;
+    std::wstring requestRemoveBlacklistName;
+    bool requestRemoveBlacklistArtist = false;
+    bool requestBlacklistChanged = false;
+
+    bool smartShuffleActive = false;
+    std::vector<std::string> enhancedPlaylistIds;
+    bool requestToggleEnhancePlaylist = false;
+    bool smartReorderPreviewOpen = false;
+    std::wstring smartReorderSummary;
+    std::vector<std::wstring> smartReorderBefore;
+    std::vector<std::wstring> smartReorderAfter;
+    std::vector<std::size_t> smartReorderProposedOrder;
+    std::vector<PlaylistTrackRowState> smartReorderUndoBackup;
+    std::string smartReorderUndoPlaylistId;
+    bool requestOpenSmartReorder = false;
+    bool requestApplySmartReorder = false;
+    bool requestUndoSmartReorder = false;
+
+    std::vector<ArtistReleaseUiState> artistAppearsOn;
+    std::vector<ArtistReleaseUiState> artistUpcomingReleases;
+    bool artistAppearsOnLoaded = false;
+    bool artistDiscographySortAlpha = false;
+    bool artistDiscographyViewAll = false;
+    bool requestArtistAppearsOn = false;
+    bool requestArtistStartRadio = false;
+    bool requestArtistBlock = false;
+    bool requestArtistShare = false;
+
+    std::vector<std::string> savedAlbumIds;
+    bool albumSaved = false;
+    bool requestToggleSaveAlbum = false;
+    bool requestAddAlbumToPlaylist = false;
+    bool requestUrlImportPreview = false;
+    std::vector<PlaylistTrackRowState> urlImportPreviewTracks;
 
     RetainedSessionSlot retained;
 };

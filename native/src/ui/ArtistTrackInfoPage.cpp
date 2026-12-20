@@ -64,6 +64,9 @@ void openArtistByName(ShellState& state, std::wstring name) {
     state.artistAlbums.clear();
     state.artistSingles.clear();
     state.artistCompilations.clear();
+    state.artistAppearsOn.clear();
+    state.artistUpcomingReleases.clear();
+    state.artistAppearsOnLoaded = false;
     state.artistSimilar.clear();
     state.artistEvents.clear();
     state.artistLoading = true;
@@ -130,52 +133,93 @@ void addReleaseShelf(CollapsingHeader& page, ShellState& state,
 class DiscographyTabs final : public Widget {
 public:
     explicit DiscographyTabs(ShellState& state) : state_(state) {
-        constexpr const wchar_t* names[] = {L"Albums", L"Singles", L"Compilations"};
-        for (int i = 0; i < 3; ++i) {
+        constexpr const wchar_t* names[] = {L"Albums", L"Singles", L"Compilations", L"Appears On"};
+        for (int i = 0; i < 4; ++i) {
             tabs_[i] = add<Button>(ButtonKind::Tab, names[i]);
             tabs_[i]->setActive(i == 0);
             tabs_[i]->onClick = [this, i] { select(i); };
             shelves_[i] = add<ShelfTrack>(state.windowWidth < 600);
-            const auto& list = releases(i);
-            std::vector<LibraryCell> cells;
-            for (size_t n = 0; n < list.size(); ++n) cells.push_back(releaseCell(list[n], n, i == 1));
-            shelves_[i]->setCells(std::move(cells));
-            shelves_[i]->onOpen = [this, i](uint32_t n) {
-                const auto& list = releases(i);
-                if (n < list.size()) openArtistRelease(state_, list[n], shelves_[i]->toWindow(shelves_[i]->cardRect(n)));
-            };
+            rebuildShelf(i);
             shelves_[i]->setVisible(i == 0);
         }
+        sortBtn_ = add<Button>(ButtonKind::Ghost, state_.artistDiscographySortAlpha ? L"Sort: A\u2013Z" : L"Sort: Newest");
+        sortBtn_->onClick = [this] {
+            state_.artistDiscographySortAlpha = !state_.artistDiscographySortAlpha;
+            sortBtn_->setLabel(state_.artistDiscographySortAlpha ? L"Sort: A\u2013Z" : L"Sort: Newest");
+            for (int n = 0; n < 4; ++n) rebuildShelf(n);
+            requestLayout(); invalidate();
+        };
+        viewAllBtn_ = add<Button>(ButtonKind::Ghost, state_.artistDiscographyViewAll ? L"Show fewer" : L"View all");
+        viewAllBtn_->onClick = [this] {
+            state_.artistDiscographyViewAll = !state_.artistDiscographyViewAll;
+            viewAllBtn_->setLabel(state_.artistDiscographyViewAll ? L"Show fewer" : L"View all");
+            for (int n = 0; n < 4; ++n) rebuildShelf(n);
+            requestLayout(); invalidate();
+        };
     }
     float preferredHeight(float width) override {
         return 48 + (releases(active_).empty() ? 44 : shelves_[active_]->preferredHeight(width));
     }
     void layout() override {
-        const float w = (std::min)(128.f, (rect().width() - 16) / 3);
-        for (int i = 0; i < 3; ++i) {
-            tabs_[i]->setRect(gfx::makeRect(i * (w + 8), 0, w, 36));
-            shelves_[i]->setRect(gfx::makeRect(0, 48, rect().width(), shelves_[i]->preferredHeight(rect().width())));
+        const float w = rect().width();
+        const float tabW = (std::min)(124.f, (std::max)(74.f, (w - 220.f) / 4.f));
+        for (int i = 0; i < 4; ++i) {
+            tabs_[i]->setRect(gfx::makeRect(i * (tabW + 6.f), 0, tabW, 34));
+            shelves_[i]->setRect(gfx::makeRect(0, 48, w, shelves_[i]->preferredHeight(w)));
+        }
+        if (w >= 640.f) {
+            viewAllBtn_->setRect(gfx::makeRect(w - 92.f, 1, 92.f, 32));
+            sortBtn_->setRect(gfx::makeRect(w - 208.f, 1, 108.f, 32));
+        } else {
+            sortBtn_->setRect({});
+            viewAllBtn_->setRect({});
         }
     }
     void paint(Canvas& c) override {
         if (releases(active_).empty())
-            c.text(L"No releases available in this category.", gfx::type::secondary,
-                gfx::makeRect(0, rect().top + 48, rect().width(), 36), colors().fgTertiary);
+            c.text(active_ == 3 && !state_.artistAppearsOnLoaded
+                       ? L"Fetching appearances\u2026"
+                       : L"No releases available in this category.",
+                   gfx::type::secondary, gfx::makeRect(0, rect().top + 48, rect().width(), 36), colors().fgTertiary);
         paintChildren(c);
     }
 private:
     const std::vector<ArtistReleaseUiState>& releases(int i) const {
-        return i == 0 ? state_.artistAlbums : i == 1 ? state_.artistSingles : state_.artistCompilations;
+        if (i == 0) return state_.artistAlbums;
+        if (i == 1) return state_.artistSingles;
+        if (i == 2) return state_.artistCompilations;
+        return state_.artistAppearsOn;
+    }
+    void rebuildShelf(int i) {
+        std::vector<ArtistReleaseUiState> copy = releases(i);
+        if (state_.artistDiscographySortAlpha) {
+            std::sort(copy.begin(), copy.end(), [](const auto& a, const auto& b) { return a.title < b.title; });
+        } else {
+            std::sort(copy.begin(), copy.end(), [](const auto& a, const auto& b) { return a.year > b.year; });
+        }
+        if (!state_.artistDiscographyViewAll && copy.size() > 12) copy.resize(12);
+        std::vector<LibraryCell> cells;
+        cells.reserve(copy.size());
+        for (size_t n = 0; n < copy.size(); ++n) cells.push_back(releaseCell(copy[n], n, i == 1));
+        shelves_[i]->setCells(std::move(cells));
+        shelves_[i]->onOpen = [this, copy, i](uint32_t n) {
+            if (n < copy.size()) openArtistRelease(state_, copy[n], shelves_[i]->toWindow(shelves_[i]->cardRect(n)));
+        };
     }
     void select(int i) {
         active_ = i;
-        for (int n = 0; n < 3; ++n) { tabs_[n]->setActive(n == i); shelves_[n]->setVisible(n == i); }
+        if (i == 3 && !state_.artistAppearsOnLoaded && !state_.artistId.empty()) {
+            state_.requestArtistAppearsOn = true; // lazy fetch on tab click
+        }
+        for (int n = 0; n < 4; ++n) { tabs_[n]->setActive(n == i); shelves_[n]->setVisible(n == i); }
         requestLayout(); invalidate();
     }
     ShellState& state_;
     int active_ = 0;
-    Button* tabs_[3]{};
-    ShelfTrack* shelves_[3]{};
+    Button* tabs_[4]{};
+    ShelfTrack* shelves_[4]{};
+    Button* sortBtn_ = nullptr;
+    Button* viewAllBtn_ = nullptr;
 };
 
 TrackTable* setArtistTrackTable(Widget& body, ShellState& state) {
@@ -431,13 +475,38 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
         state.artistFollowAvailable, [&state] { state.requestArtistFollow = true; }});
     header.actions.push_back({L"Shuffle", "shuffle", false, hasPlayableTopTrack,
         [&state] { state.requestArtistShuffle = true; }});
+    header.actions.push_back({L"Radio", "radio", false, !state.artistId.empty(),
+        [&state] { state.requestArtistStartRadio = true; }});
     header.actions.push_back({L"More", "more", false, true, [&page, &state] {
-        auto* button = page.frame().buttons > .5f ? page.compactAction(3) : page.header().actionButton(3);
+        auto* button = page.frame().buttons > .5f ? page.compactAction(4) : page.header().actionButton(4);
         if (!button || !button->window()) return;
         const Rect r = button->toWindow(button->rect());
-        Menu::open(button->window(), {r.left, r.bottom + 4}, {
-            {L"Queue top tracks", "queue", {}, [&state] { state.requestArtistQueueTopTracks = true; }}
-        });
+        const bool pinned = std::any_of(state.homePins.begin(), state.homePins.end(),
+                                        [&](const auto& p) { return p.kind == "artist" && p.id == state.artistId; });
+        std::vector<MenuItem> items;
+        items.push_back({L"Play next", "play", {}, [&state] { state.requestArtistQueueTopTracks = true; }});
+        items.push_back({L"Add to queue", "queue", {}, [&state] { state.requestArtistQueueTopTracks = true; }});
+        items.push_back({L"Start artist radio", "radio", {}, [&state] { state.requestArtistStartRadio = true; }});
+        items.push_back(MenuItem::sep());
+        items.push_back({pinned ? L"Unpin from Home" : L"Pin to Home", "pin", {}, [&state] {
+            state.requestPinTarget = {"artist", state.artistId, state.artistName, state.artistCountry, state.artistImage};
+            state.requestTogglePin = true;
+        }});
+        items.push_back({state.artistFollowed ? L"Unfollow artist" : L"Follow artist", "heart", {}, [&state] {
+            state.requestArtistFollow = true;
+        }});
+        items.push_back(MenuItem::sep());
+        items.push_back({L"Copy artist link", "link", {}, [&state] {
+            state.requestCardId = state.artistId;
+            state.requestCardKind = "artist";
+            state.requestCardAction = "copy-link";
+            state.requestCardMenuAction = true;
+        }});
+        items.push_back({L"Share artist", "share", {}, [&state] { state.requestArtistShare = true; }});
+        MenuItem block{L"Block artist", "stop", {}, [&state] { state.requestArtistBlock = true; }};
+        block.destructive = true;
+        items.push_back(std::move(block));
+        Menu::open(button->window(), {r.left, r.bottom + 4}, std::move(items));
     }});
     page.setData(std::move(header));
     page.page().body().setGap(20.f);
@@ -474,6 +543,25 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
             state.artistLoading = true;
             state.artistStatus = state.artistId.starts_with("lookup:") ? L"Finding artist details…" : L"Loading artist details…";
         };
+    }
+
+    if (!state.artistUpcomingReleases.empty()) {
+        addSectionTitle(page.page().body(), L"Coming soon");
+        auto* shelf = page.page().body().add<ShelfTrack>(state.windowWidth < 600);
+        std::vector<LibraryCell> cells;
+        for (size_t i = 0; i < state.artistUpcomingReleases.size(); ++i) {
+            const auto& u = state.artistUpcomingReleases[i];
+            LibraryCell c;
+            c.key = "artist-upcoming:" + std::to_string(i);
+            c.title = u.title;
+            c.gridSubtitle = L"Announced release";
+            c.listSubtitle = u.year;
+            c.badge = u.year; // Aged Brass countdown badge (e.g. "7 JAN 2027")
+            c.cover = u.cover;
+            c.playable = false;
+            cells.push_back(std::move(c));
+        }
+        shelf->setCells(std::move(cells));
     }
 
     addSectionTitle(page.page().body(), L"Discography");

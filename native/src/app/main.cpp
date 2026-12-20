@@ -31,6 +31,13 @@
 #include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
 #include "core/Audiobooks.h"
+#include "core/AutoSmartLists.h"
+#include "core/BlacklistStore.h"
+#include "core/Daylist.h"
+#include "core/HistoryPaging.h"
+#include "core/HomeLayout.h"
+#include "core/SmartShuffleLogic.h"
+#include "core/TasteModel.h"
 #include "core/Version.h"
 #include "core/ContentFilter.h"
 #include "core/CrashHandler.h"
@@ -730,6 +737,10 @@ constexpr UINT kAudiobooksBrowseLoadedMessage = WM_APP + 0x274;
 constexpr UINT kAudiobooksSearchLoadedMessage = WM_APP + 0x275;
 constexpr UINT kAudiobookDetailLoadedMessage = WM_APP + 0x276;
 constexpr UINT kTagEditorSaveFinishedMessage = WM_APP + 0x277;
+constexpr UINT kSearchAutocompleteLoadedMessage = WM_APP + 0x278;
+constexpr UINT kArtistAppearsOnLoadedMessage = WM_APP + 0x279;
+struct SearchAutocompleteCompletion { uint64_t gen = 0; std::vector<std::wstring> items; };
+struct ArtistAppearsOnCompletion { std::string artistId; std::vector<ot::ui::ArtistReleaseUiState> releases; };
 constexpr WPARAM kVideoMenuAlwaysOnTop = 1;
 constexpr WPARAM kVideoMenuClose = 2;
 constexpr WPARAM kMiniModeStrip = 1;
@@ -2646,6 +2657,78 @@ int runApp(const LaunchOptions& options) {
     state.visualizerLyrics = settings.flag("visualizerLyrics");
     ot::core::SleepTimer sleepTimer;
     ot::core::SponsorBlock sponsorBlock;
+    ot::core::TasteModel tasteModel;
+    ot::core::BlacklistStore blacklistStore;
+    ot::core::HomeLayoutConfig homeLayout;
+    bool wave2bStoresLoaded = false;
+    std::atomic<uint64_t> autocompleteGen{0};
+    std::wstring lastAutocompleteQuery;
+    int64_t autocompleteDirtyAtMs = 0;
+    const fs::path tastePath = ot::core::AppPaths::get().base / L"taste.json";
+    const fs::path blacklistPath = ot::core::AppPaths::get().base / L"blacklist.json";
+    const fs::path homeLayoutPath = ot::core::AppPaths::get().base / L"home-layout.json";
+    const fs::path savedAlbumsPath = ot::core::AppPaths::get().base / L"saved-albums.json";
+    const auto saveSavedAlbumsAtomic = [&] {
+        std::error_code ec;
+        fs::create_directories(savedAlbumsPath.parent_path(), ec);
+        const fs::path tmp = savedAlbumsPath.wstring() + L".tmp";
+        { std::ofstream out(tmp, std::ios::binary | std::ios::trunc); if (!out) return; out << nlohmann::json(state.savedAlbumIds).dump(); }
+        ::MoveFileExW(tmp.c_str(), savedAlbumsPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    };
+    const auto refreshDaylist = [&](const std::vector<ot::core::HistoryEntry>& histEntries) {
+        std::time_t now = std::time(nullptr);
+        std::tm local{};
+        int hour = 19, wday = 5;
+        if (localtime_s(&local, &now) == 0) { hour = local.tm_hour; wday = local.tm_wday; }
+        const auto mix = ot::core::buildDaylistMix(histEntries, tasteModel, hour, wday, 25);
+        state.daylistTitle = mix.title;
+        state.daylistSubtitle = mix.subtitle;
+        state.daylistTracks.clear();
+        for (const auto& t : mix.tracks) {
+            if (blacklistStore.isBlocked(t.id, t.title, "", t.artist, static_cast<int>(t.durationMs))) continue;
+            state.daylistTracks.push_back({t.id, ot::core::toWide(t.title), ot::core::toWide(t.artist),
+                                           ot::core::toWide(t.album), {}, t.durationMs});
+        }
+        if (state.daylistTracks.empty()) {
+            for (const auto& t : state.likedTracks) {
+                if (state.daylistTracks.size() >= 15) break;
+                if (blacklistStore.isBlocked(t.id, ot::core::toUtf8(t.title), "", ot::core::toUtf8(t.artist), static_cast<int>(t.durationMs))) continue;
+                state.daylistTracks.push_back({t.id, t.title, t.artist, t.album, t.localPath, t.durationMs});
+            }
+        }
+    };
+    const auto ensureWave2bStoresLoaded = [&](const std::vector<ot::core::HistoryEntry>& histEntries) {
+        if (wave2bStoresLoaded) return;
+        wave2bStoresLoaded = true;
+        tasteModel.load(tastePath);
+        blacklistStore.load(blacklistPath);
+        homeLayout.load(homeLayoutPath);
+        state.homeShelfOrder = homeLayout.shelfOrder;
+        state.homeHiddenShelves = homeLayout.hiddenShelves;
+        state.homePins.clear();
+        for (const auto& p : homeLayout.pins) {
+            state.homePins.push_back({p.kind, p.id, ot::core::toWide(p.title),
+                                      ot::core::toWide(p.subtitle), ot::core::toWide(p.cover)});
+        }
+        state.blacklistTracks.clear();
+        state.blacklistArtists.clear();
+        for (const auto& e : blacklistStore.tracks())
+            state.blacklistTracks.emplace_back(e.id, ot::core::toWide(e.name));
+        for (const auto& e : blacklistStore.artists())
+            state.blacklistArtists.emplace_back(e.id, ot::core::toWide(e.name));
+        try {
+            std::ifstream in(savedAlbumsPath);
+            if (in) {
+                const auto j = nlohmann::json::parse(in, nullptr, false);
+                if (j.is_array()) {
+                    state.savedAlbumIds.clear();
+                    for (const auto& v : j) if (v.is_string()) state.savedAlbumIds.push_back(v.get<std::string>());
+                }
+            }
+        } catch (...) {}
+        ot::core::ensureAutoSmartLists(state.smartRuleLists);
+        refreshDaylist(histEntries);
+    };
     sponsorBlock.setEnabled(state.sponsorBlockEnabled);
     sponsorBlock.setCategoriesCsv(state.sponsorBlockCategories);
     uint64_t lastTransitionGen = 0;
@@ -3460,31 +3543,37 @@ int runApp(const LaunchOptions& options) {
                             if (!shelf.items.empty()) completion->shelves.push_back(std::move(shelf));
                         } catch (const std::exception& ex) { if (completion->error.empty()) completion->error = ex.what(); }
                     } else {
-                        const auto shelves = ot::ytm::home();
-                        completion->shelves.reserve(shelves.size());
-                        for (const auto& s : shelves) {
-                            ot::ui::HomeShelfState shelf;
-                            shelf.title = ot::core::toWide(s.title);
-                            shelf.eyebrow = L"YOUTUBE MUSIC";
-                            shelf.items.reserve(s.items.size());
-                            for (const auto& c : s.items) {
-                                ot::ui::HomeShelfCard card;
-                                card.id = c.track.videoId.empty() ? c.id : c.track.videoId;
-                                card.browseId = c.id;
-                                switch (c.kind) {
-                                    case ot::catalog::CardItem::Kind::Album: card.kind = "album"; break;
-                                    case ot::catalog::CardItem::Kind::Artist: card.kind = "artist"; break;
-                                    case ot::catalog::CardItem::Kind::Playlist: card.kind = "playlist"; break;
-                                    default: card.kind = "song"; break;
+                        auto appendYtmShelves = [&](const std::vector<ot::catalog::Shelf>& src, std::wstring eyebrow) {
+                            for (const auto& s : src) {
+                                ot::ui::HomeShelfState shelf;
+                                shelf.title = ot::core::toWide(s.title);
+                                shelf.eyebrow = eyebrow;
+                                shelf.items.reserve(s.items.size());
+                                for (const auto& c : s.items) {
+                                    ot::ui::HomeShelfCard card;
+                                    card.id = c.track.videoId.empty() ? c.id : c.track.videoId;
+                                    card.browseId = c.id;
+                                    switch (c.kind) {
+                                        case ot::catalog::CardItem::Kind::Album: card.kind = "album"; break;
+                                        case ot::catalog::CardItem::Kind::Artist: card.kind = "artist"; break;
+                                        case ot::catalog::CardItem::Kind::Playlist: card.kind = "playlist"; break;
+                                        default: card.kind = "song"; break;
+                                    }
+                                    card.title = ot::core::toWide(c.title);
+                                    card.subtitle = ot::core::toWide(c.subtitle);
+                                    card.coverSource = firstCatalogImageUrl(c.images);
+                                    card.durationMs = c.track.durationMs;
+                                    shelf.items.push_back(std::move(card));
                                 }
-                                card.title = ot::core::toWide(c.title);
-                                card.subtitle = ot::core::toWide(c.subtitle);
-                                card.coverSource = firstCatalogImageUrl(c.images);
-                                card.durationMs = c.track.durationMs;
-                                shelf.items.push_back(std::move(card));
+                                if (!shelf.items.empty()) completion->shelves.push_back(std::move(shelf));
                             }
-                            if (!shelf.items.empty()) completion->shelves.push_back(std::move(shelf));
-                        }
+                        };
+                        try { appendYtmShelves(ot::ytm::home(), L"YOUTUBE MUSIC"); }
+                        catch (const std::exception& ex) { if (completion->error.empty()) completion->error = ex.what(); }
+                        try { appendYtmShelves(ot::ytm::charts(), L"CHARTS"); }
+                        catch (const std::exception&) {}
+                        try { appendYtmShelves(ot::ytm::newReleases(), L"NEW RELEASES"); }
+                        catch (const std::exception&) {}
                     }
                 } catch (const std::exception& ex) {
                     completion->error = ex.what();
@@ -4637,6 +4726,7 @@ int runApp(const LaunchOptions& options) {
         }
     };
     if (options.screenshot.empty() && !options.perf && !options.benchUi && ot::app::qa::fixtureRoot().empty()) {
+        ensureWave2bStoresLoaded(history.entries());
         startHomeShelvesFetch();
         startUpcomingReleasesFetch();
         {
@@ -4852,14 +4942,16 @@ int runApp(const LaunchOptions& options) {
         const auto station = *pendingRadioStation;
         pendingRadioStation.reset();
         if (snapshot.active && snapshot.radio && snapshot.trackId == "radio:" + station.id) {
-            auto& recent = state.radioRecent;
-            recent.erase(std::remove_if(recent.begin(), recent.end(), [&](const auto& item) {
-                             return item.id == station.id;
-                         }), recent.end());
-            recent.insert(recent.begin(), station);
-            if (recent.size() > 50) recent.resize(50);
             state.radioSearchStatus = L"Playing " + station.name + L".";
-            if (!saveRadioState(appPaths.radio, state)) state.radioSearchStatus += L" Could not save recent stations.";
+            if (!ot::core::privsession::active()) {
+                auto& recent = state.radioRecent;
+                recent.erase(std::remove_if(recent.begin(), recent.end(), [&](const auto& item) {
+                                 return item.id == station.id;
+                             }), recent.end());
+                recent.insert(recent.begin(), station);
+                if (recent.size() > 50) recent.resize(50);
+                if (!saveRadioState(appPaths.radio, state)) state.radioSearchStatus += L" Could not save recent stations.";
+            }
             ot::ui::pushToast(state, state.radioSearchStatus.find(L"Could not") == std::wstring::npos
                                           ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
                               state.radioSearchStatus, ot::core::nowUnixMs());
@@ -4964,8 +5056,26 @@ int runApp(const LaunchOptions& options) {
             }
             nextOrderIdx = (candidate % count + count) % count;
         }
+        if (state.tasteModel && !ot::core::privsession::active() && playback && !state.nowPlayingTitle.empty()) {
+            const auto snap = playback->snapshot();
+            const bool isSkip = userInitiated && delta > 0 && snap.durationMs > 15000 && snap.positionMs * 10 < snap.durationMs * 3;
+            const bool isComplete = !userInitiated || (snap.durationMs > 0 && snap.positionMs * 10 >= snap.durationMs * 6);
+            if (isSkip || isComplete) {
+                tasteModel.record(ot::core::toUtf8(state.nowPlayingTitle), ot::core::toUtf8(state.nowPlayingArtist),
+                                  isSkip ? ot::core::TasteOutcome::Skip : ot::core::TasteOutcome::Complete);
+                tasteModel.save(tastePath);
+            }
+        }
         for (int tried = 0; tried < count; ++tried) {
             const int slotIdx = ((nextOrderIdx + (delta >= 0 ? tried : -tried)) % count + count) % count;
+            const int itemIdx = q.order[static_cast<std::size_t>(slotIdx)];
+            if (itemIdx >= 0 && itemIdx < static_cast<int>(q.items.size())) {
+                const auto& cand = q.items[static_cast<std::size_t>(itemIdx)];
+                if (!blacklistStore.empty() &&
+                    blacklistStore.isBlocked(cand.id, cand.name, "", cand.artist, cand.durationMs)) {
+                    continue;
+                }
+            }
             if (playQueueOrderSlot(slotIdx, userInitiated)) return true;
         }
         return false;
@@ -6391,9 +6501,13 @@ int runApp(const LaunchOptions& options) {
         });
         commands::setHandler("smart-shuffle", [&] {
             state.smartShuffle = !state.smartShuffle;
+            state.smartShuffleActive = state.smartShuffle;
+            if (state.smartShuffle && !state.queueShuffle) state.queueShuffle = true;
             state.requestBehaviorSettingsChange = true;
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              state.smartShuffle ? L"Smart shuffle preference enabled." : L"Smart shuffle disabled.",
+                              state.smartShuffle
+                                  ? L"Smart shuffle active — interleaving TasteModel picks."
+                                  : L"Smart shuffle disabled.",
                               ot::core::nowUnixMs());
             return true;
         });
@@ -7245,10 +7359,13 @@ int runApp(const LaunchOptions& options) {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.analyticsImportStatus,
                                   ot::core::nowUnixMs());
             } else {
-                const std::size_t count = history.importListenBrainzJson(completion->body);
+                std::unordered_set<std::string> seenKeys;
+                const auto streamRes = ot::core::importListenBrainzPageStreaming(completion->body, history, seenKeys);
+                const std::size_t count = streamRes.added > 0 ? streamRes.added : history.importListenBrainzJson(completion->body);
                 const bool saved = history.save(appPaths.history);
                 refreshHistoryView();
                 refreshSmartListResults();
+                refreshDaylist(history.entries());
                 state.analyticsImportStatus = count > 0
                                                   ? L"Imported " + std::to_wstring(count) + L" recent listens."
                                                   : L"No new listens were found for that username.";
@@ -8048,6 +8165,32 @@ int runApp(const LaunchOptions& options) {
             state.searchMoodShelves = std::move(completion->shelves);
             state.searchMoodError = ot::core::toWide(completion->error);
             ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return true;
+        }
+        if (message == kSearchAutocompleteLoadedMessage) {
+            std::unique_ptr<SearchAutocompleteCompletion> completion(
+                reinterpret_cast<SearchAutocompleteCompletion*>(lparam));
+            if (completion && completion->gen == autocompleteGen.load() && state.route == ot::ui::Route::Search &&
+                state.searchFocused && !state.query.empty()) {
+                for (auto& s : completion->items) {
+                    if (state.searchAutocompleteItems.size() >= 8) break;
+                    if (std::find(state.searchAutocompleteItems.begin(), state.searchAutocompleteItems.end(), s) ==
+                        state.searchAutocompleteItems.end()) {
+                        state.searchAutocompleteItems.push_back(std::move(s));
+                    }
+                }
+                ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            }
+            return true;
+        }
+        if (message == kArtistAppearsOnLoadedMessage) {
+            std::unique_ptr<ArtistAppearsOnCompletion> completion(
+                reinterpret_cast<ArtistAppearsOnCompletion*>(lparam));
+            if (completion && completion->artistId == state.artistId) {
+                state.artistAppearsOn = std::move(completion->releases);
+                state.artistAppearsOnLoaded = true;
+                ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            }
             return true;
         }
         if (message == kNewReleasesLoadedMessage) {
@@ -8916,11 +9059,14 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestImportPlaylistLink) {
             state.requestImportPlaylistLink = false;
-            if (!state.playlistImportBusy) {
+            const std::string url = ot::core::toUtf8(state.playlistImportUrl);
+            if (!ot::core::isAllowedImportPlaylistUrl(url)) {
+                state.playlistStatus = L"Unsupported or unsafe playlist URL (HTTPS YouTube/Spotify/Apple/Deezer/Tidal only).";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.playlistStatus, ot::core::nowUnixMs());
+            } else if (!state.playlistImportBusy) {
                 state.playlistImportBusy = true;
                 state.playlistStatus = L"Fetching playlist details and tracks…";
                 const HWND parent = window.hwnd();
-                const std::string url = ot::core::toUtf8(state.playlistImportUrl);
                 std::thread([parent, url] {
                     auto completion = std::make_unique<PlaylistImportCompletion>();
                     completion->result = ot::app::fetchPlaylistImport(url);
@@ -10499,6 +10645,7 @@ int runApp(const LaunchOptions& options) {
             std::string albumId = std::move(state.requestOpenAlbumId);
             state.requestOpenAlbumId.clear();
             state.albumId = albumId;
+            state.albumSaved = std::find(state.savedAlbumIds.begin(), state.savedAlbumIds.end(), albumId) != state.savedAlbumIds.end();
             state.route = ot::ui::Route::Album;
             state.albumLoading = true;
             state.albumIsPlaylist = albumId.rfind("spotify:playlist:", 0) == 0;
@@ -11591,6 +11738,384 @@ int runApp(const LaunchOptions& options) {
                                              : L"omnitune://" + ot::core::toWide(state.requestCardKind) + L"/" + ot::core::toWide(state.requestCardId);
                 ot::ui::clipboard::setText(window.hwnd(), url);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Link copied.", ot::core::nowUnixMs());
+            } else if (act == "block-artist") {
+                blacklistStore.blockArtist({state.requestCardId, ot::core::toUtf8(state.requestCardTitle), {}, 0, 0});
+                blacklistStore.save(blacklistPath);
+                state.blacklistArtists.clear();
+                for (const auto& e : blacklistStore.artists())
+                    state.blacklistArtists.emplace_back(e.id, ot::core::toWide(e.name));
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                  L"Blocked artist: " + state.requestCardTitle, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        // ---- Wave 2B dispatch: Pins, Home Layout, Daylist, TasteModel, Blacklist, Smart Reorder, Artist/Album ----
+        auto syncBlacklistUi = [&] {
+            state.blacklistTracks.clear();
+            state.blacklistArtists.clear();
+            for (const auto& e : blacklistStore.tracks())
+                state.blacklistTracks.emplace_back(e.id, ot::core::toWide(e.name));
+            for (const auto& e : blacklistStore.artists())
+                state.blacklistArtists.emplace_back(e.id, ot::core::toWide(e.name));
+        };
+        if (state.requestTogglePin) {
+            state.requestTogglePin = false;
+            const auto& t = state.requestPinTarget;
+            const bool pinned = homeLayout.togglePin(
+                {t.kind, t.id, ot::core::toUtf8(t.title), ot::core::toUtf8(t.subtitle), ot::core::toUtf8(t.cover)});
+            homeLayout.save(homeLayoutPath);
+            state.homePins.clear();
+            for (const auto& p : homeLayout.pins) {
+                state.homePins.push_back({p.kind, p.id, ot::core::toWide(p.title),
+                                          ot::core::toWide(p.subtitle), ot::core::toWide(p.cover)});
+            }
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                              pinned ? (L"Pinned to Home: " + t.title) : (L"Unpinned from Home: " + t.title),
+                              ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestHomeLayoutSave) {
+            state.requestHomeLayoutSave = false;
+            homeLayout.shelfOrder = state.homeShelfOrder;
+            homeLayout.hiddenShelves = state.homeHiddenShelves;
+            homeLayout.save(homeLayoutPath);
+            handled = true;
+        }
+        if (state.requestPlayDaylist) {
+            state.requestPlayDaylist = false;
+            if (!state.daylistTracks.empty()) {
+                const int firstOrder = static_cast<int>(queueStore.activeQueue().order.size());
+                for (const auto& tr : state.daylistTracks) {
+                    ot::core::QueueItem qi;
+                    qi.id = tr.id;
+                    if (qi.id.rfind("yt:", 0) == 0) qi.videoId = qi.id.substr(3);
+                    qi.name = ot::core::toUtf8(tr.title);
+                    qi.artist = ot::core::toUtf8(tr.artist);
+                    qi.album = ot::core::toUtf8(tr.album);
+                    qi.localPath = ot::core::toUtf8(tr.localPath);
+                    qi.durationMs = static_cast<int>(tr.durationMs);
+                    queueStore.enqueue(std::move(qi));
+                }
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+                playQueueOrderSlot(firstOrder, true);
+            }
+            handled = true;
+        }
+        if (state.requestSaveDaylistPlaylist) {
+            state.requestSaveDaylistPlaylist = false;
+            if (localPlaylists.ready() && !state.daylistTracks.empty()) {
+                std::vector<nlohmann::json> items;
+                for (const auto& tr : state.daylistTracks) {
+                    items.push_back({{"id", tr.id}, {"title", ot::core::toUtf8(tr.title)},
+                                     {"artist", ot::core::toUtf8(tr.artist)}, {"album", ot::core::toUtf8(tr.album)},
+                                     {"durationMs", tr.durationMs}});
+                }
+                const std::string name = state.daylistTitle.empty() ? "Daylist" : ot::core::toUtf8(state.daylistTitle);
+                if (auto pid = localPlaylists.create(name, items)) {
+                    localPlaylists.save();
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                      L"Saved Daylist as playlist.", ot::core::nowUnixMs());
+                }
+            }
+            handled = true;
+        }
+        if (state.requestMenuWhyPicked) {
+            state.requestMenuWhyPicked = false;
+            const auto& tr = state.requestMenuTrack;
+            const std::wstring reason = tasteModel.explainTrack(
+                ot::core::toUtf8(tr.title), ot::core::toUtf8(tr.artist), -1, false);
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Why picked: " + reason, ot::core::nowUnixMs(), 5000);
+            handled = true;
+        }
+        if (state.requestMenuBlockTrack) {
+            state.requestMenuBlockTrack = false;
+            const auto& tr = state.requestMenuTrack;
+            blacklistStore.blockTrack({tr.id, ot::core::toUtf8(tr.title), ot::core::toUtf8(tr.artist),
+                                       static_cast<int>(tr.durationMs), 0});
+            blacklistStore.save(blacklistPath);
+            tasteModel.record(ot::core::toUtf8(tr.title), ot::core::toUtf8(tr.artist),
+                              ot::core::TasteOutcome::Block);
+            tasteModel.save(tastePath);
+            syncBlacklistUi();
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Blocked track: " + tr.title, ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestMenuBlockArtist || state.requestArtistBlock) {
+            const bool fromArtistPage = state.requestArtistBlock;
+            state.requestMenuBlockArtist = false;
+            state.requestArtistBlock = false;
+            const std::string aid = fromArtistPage ? state.artistId : std::string{};
+            const std::wstring aName = fromArtistPage ? state.artistName : state.requestMenuTrack.artist;
+            if (!aName.empty()) {
+                blacklistStore.blockArtist({aid, ot::core::toUtf8(aName), {}, 0, 0});
+                blacklistStore.save(blacklistPath);
+                syncBlacklistUi();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Blocked artist: " + aName, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestMenuSnoozeTrack) {
+            state.requestMenuSnoozeTrack = false;
+            const auto& tr = state.requestMenuTrack;
+            ot::core::SnoozeEntry se;
+            se.id = tr.id;
+            se.name = ot::core::toUtf8(tr.title);
+            se.artistLine = ot::core::toUtf8(tr.artist);
+            se.firstArtist = se.artistLine;
+            se.durationMs = static_cast<int>(tr.durationMs);
+            snoozeStore.snooze(std::move(se), 30);
+            snoozeStore.save();
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              L"Snoozed for 30 days: " + tr.title, ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestRemoveBlacklistTrack) {
+            state.requestRemoveBlacklistTrack = false;
+            blacklistStore.removeTrack(state.requestRemoveBlacklistId, ot::core::toUtf8(state.requestRemoveBlacklistName));
+            blacklistStore.save(blacklistPath);
+            syncBlacklistUi();
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Removed track from blacklist.", ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestRemoveBlacklistArtist) {
+            state.requestRemoveBlacklistArtist = false;
+            blacklistStore.removeArtist(state.requestRemoveBlacklistId, ot::core::toUtf8(state.requestRemoveBlacklistName));
+            blacklistStore.save(blacklistPath);
+            syncBlacklistUi();
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Removed artist from blacklist.", ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestToggleEnhancePlaylist) {
+            state.requestToggleEnhancePlaylist = false;
+            const std::string pid = state.selectedPlaylistId;
+            if (!pid.empty()) {
+                auto it = std::find(state.enhancedPlaylistIds.begin(), state.enhancedPlaylistIds.end(), pid);
+                const bool on = (it == state.enhancedPlaylistIds.end());
+                if (on) state.enhancedPlaylistIds.push_back(pid);
+                else state.enhancedPlaylistIds.erase(it);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                  on ? L"Playlist Enhance enabled." : L"Playlist Enhance disabled.",
+                                  ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestOpenSmartReorder) {
+            state.requestOpenSmartReorder = false;
+            auto it = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                   [&](const auto& pl) { return pl.id == state.selectedPlaylistId; });
+            if (it != state.localPlaylists.end() && it->tracks.size() >= 3) {
+                std::vector<ot::core::ReorderCandidate> cands;
+                cands.reserve(it->tracks.size());
+                for (std::size_t i = 0; i < it->tracks.size(); ++i) {
+                    const auto& t = it->tracks[i];
+                    cands.push_back({t.id, ot::core::toUtf8(t.title), ot::core::toUtf8(t.artist),
+                                     0.0, 0.35 + 0.55 * static_cast<double>((i * 37) % 10) / 10.0, 0});
+                }
+                const auto preview = ot::core::computeSmartReorderPreview(cands);
+                state.smartReorderSummary = preview.summary;
+                state.smartReorderProposedOrder = preview.proposedOrder;
+                state.smartReorderBefore.clear();
+                state.smartReorderAfter.clear();
+                for (std::size_t i = 0; i < it->tracks.size(); ++i)
+                    state.smartReorderBefore.push_back(it->tracks[i].title + L" \u2014 " + it->tracks[i].artist);
+                for (std::size_t idx : preview.proposedOrder)
+                    if (idx < it->tracks.size())
+                        state.smartReorderAfter.push_back(it->tracks[idx].title + L" \u2014 " + it->tracks[idx].artist);
+                state.smartReorderPreviewOpen = true;
+            }
+            handled = true;
+        }
+        if (state.requestApplySmartReorder) {
+            state.requestApplySmartReorder = false;
+            auto it = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                   [&](const auto& pl) { return pl.id == state.selectedPlaylistId; });
+            if (it != state.localPlaylists.end() &&
+                state.smartReorderProposedOrder.size() == it->tracks.size()) {
+                state.smartReorderUndoBackup = it->tracks;
+                state.smartReorderUndoPlaylistId = it->id;
+                std::vector<ot::ui::PlaylistTrackRowState> next;
+                next.reserve(it->tracks.size());
+                for (std::size_t idx : state.smartReorderProposedOrder) {
+                    if (idx < it->tracks.size()) next.push_back(it->tracks[idx]);
+                }
+                it->tracks = std::move(next);
+                localPlaylists.reorderTracks(it->id, state.smartReorderProposedOrder);
+                localPlaylists.save();
+                state.smartReorderPreviewOpen = false;
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                  L"Smart reorder applied — Undo available.", ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestUndoSmartReorder) {
+            state.requestUndoSmartReorder = false;
+            auto it = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                   [&](const auto& pl) { return pl.id == state.smartReorderUndoPlaylistId; });
+            if (it != state.localPlaylists.end() && !state.smartReorderUndoBackup.empty()) {
+                std::vector<std::size_t> inverseOrder;
+                if (state.smartReorderProposedOrder.size() == it->tracks.size()) {
+                    inverseOrder.resize(it->tracks.size(), 0);
+                    for (std::size_t newPos = 0; newPos < state.smartReorderProposedOrder.size(); ++newPos) {
+                        const std::size_t origPos = state.smartReorderProposedOrder[newPos];
+                        if (origPos < inverseOrder.size()) inverseOrder[origPos] = newPos;
+                    }
+                    localPlaylists.reorderTracks(it->id, inverseOrder);
+                    localPlaylists.save();
+                }
+                it->tracks = std::move(state.smartReorderUndoBackup);
+                state.smartReorderUndoBackup.clear();
+                state.smartReorderUndoPlaylistId.clear();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Restored previous track order.", ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestArtistStartRadio) {
+            state.requestArtistStartRadio = false;
+            if (!state.artistTopTracks.empty()) {
+                const int firstOrder = static_cast<int>(queueStore.activeQueue().order.size());
+                for (const auto& t : state.artistTopTracks) {
+                    if (blacklistStore.isBlocked(t.id, ot::core::toUtf8(t.title), state.artistId,
+                                                 ot::core::toUtf8(state.artistName), static_cast<int>(t.durationMs)))
+                        continue;
+                    ot::core::QueueItem qi;
+                    qi.id = t.id.empty() && !t.videoId.empty() ? "yt:" + t.videoId : t.id;
+                    qi.videoId = t.videoId;
+                    qi.name = ot::core::toUtf8(t.title);
+                    qi.artist = ot::core::toUtf8(state.artistName);
+                    qi.album = ot::core::toUtf8(t.album);
+                    qi.durationMs = static_cast<int>(t.durationMs);
+                    queueStore.enqueue(std::move(qi));
+                }
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+                playQueueOrderSlot(firstOrder, true);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                  L"Started radio: " + state.artistName, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestArtistShare) {
+            state.requestArtistShare = false;
+            const std::wstring url = L"omnitune://artist/" + ot::core::toWide(state.artistId);
+            ot::ui::clipboard::setText(window.hwnd(), url);
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Artist share link copied.", ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestArtistAppearsOn) {
+            state.requestArtistAppearsOn = false;
+            const HWND parent = window.hwnd();
+            const std::string aid = state.artistId;
+            const std::string qName = ot::core::toUtf8(state.artistName);
+            if (!qName.empty() && parent) {
+                std::thread([parent, aid, qName] {
+                    auto completion = std::make_unique<ArtistAppearsOnCompletion>();
+                    completion->artistId = aid;
+                    try {
+                        const auto res = ot::ytm::searchQuick(qName + " feat compilation", 8);
+                        for (const auto& al : res.albums) {
+                            ot::ui::ArtistReleaseUiState rel;
+                            rel.id = al.id;
+                            rel.title = ot::core::toWide(al.name);
+                            rel.year = ot::core::toWide(al.firstReleaseDate.size() >= 4 ? al.firstReleaseDate.substr(0, 4) : "");
+                            rel.cover = firstCatalogImageUrl(al.images);
+                            if (!rel.title.empty()) completion->releases.push_back(std::move(rel));
+                        }
+                    } catch (...) {}
+                    if (::PostMessageW(parent, kArtistAppearsOnLoadedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get())))
+                        completion.release();
+                }).detach();
+            } else {
+                state.artistAppearsOnLoaded = true;
+            }
+            handled = true;
+        }
+        if (state.requestToggleSaveAlbum) {
+            state.requestToggleSaveAlbum = false;
+            if (!state.albumId.empty()) {
+                auto it = std::find(state.savedAlbumIds.begin(), state.savedAlbumIds.end(), state.albumId);
+                if (it == state.savedAlbumIds.end()) {
+                    state.savedAlbumIds.push_back(state.albumId);
+                    state.albumSaved = true;
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Album saved to Library.", ot::core::nowUnixMs());
+                } else {
+                    state.savedAlbumIds.erase(it);
+                    state.albumSaved = false;
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Album removed from Library.", ot::core::nowUnixMs());
+                }
+                saveSavedAlbumsAtomic();
+            }
+            handled = true;
+        }
+        // Live debounced (~200ms) Search Autocomplete with stale-request generation guard (Wave 2B D2-10).
+        if (state.route == ot::ui::Route::Search && state.searchFocused) {
+            if (state.query != lastAutocompleteQuery) {
+                lastAutocompleteQuery = state.query;
+                state.searchAutocompleteIndex = -1;
+                if (state.query.size() < 2) {
+                    autocompleteGen.fetch_add(1);
+                    state.searchAutocompleteItems.clear();
+                    autocompleteDirtyAtMs = 0;
+                } else {
+                    autocompleteDirtyAtMs = ot::core::nowUnixMs();
+                }
+            } else if (autocompleteDirtyAtMs > 0 && ot::core::nowUnixMs() - autocompleteDirtyAtMs >= 200) {
+                autocompleteDirtyAtMs = 0;
+                const uint64_t gen = autocompleteGen.fetch_add(1) + 1;
+                state.searchAutocompleteItems.clear();
+                std::wstring qLower = state.query;
+                std::transform(qLower.begin(), qLower.end(), qLower.begin(), ::towlower);
+                auto tryAddLocal = [&](const std::wstring& cand) {
+                    if (cand.empty() || state.searchAutocompleteItems.size() >= 4) return;
+                    std::wstring low = cand;
+                    std::transform(low.begin(), low.end(), low.begin(), ::towlower);
+                    if (low.find(qLower) != std::wstring::npos &&
+                        std::find(state.searchAutocompleteItems.begin(), state.searchAutocompleteItems.end(), cand) ==
+                            state.searchAutocompleteItems.end()) {
+                        state.searchAutocompleteItems.push_back(cand);
+                    }
+                };
+                for (const auto& r : state.recentSearches) tryAddLocal(r.title);
+                for (const auto& h : state.libraryHistory) { tryAddLocal(h.track); tryAddLocal(h.artist); }
+                for (const auto& t : state.likedTracks) { tryAddLocal(t.title); tryAddLocal(t.artist); }
+                const HWND parent = window.hwnd();
+                const std::string qUtf8 = ot::core::toUtf8(state.query);
+                if (parent && !qUtf8.empty()) {
+                    std::thread([parent, gen, qUtf8] {
+                        auto completion = std::make_unique<SearchAutocompleteCompletion>();
+                        completion->gen = gen;
+                        try {
+                            const auto res = ot::ytm::searchQuick(qUtf8, 6);
+                            for (const auto& t : res.tracks) {
+                                if (!t.name.empty()) completion->items.push_back(ot::core::toWide(t.name));
+                            }
+                            for (const auto& a : res.artists) {
+                                if (!a.name.empty()) completion->items.push_back(ot::core::toWide(a.name));
+                            }
+                        } catch (...) {}
+                        if (::PostMessageW(parent, kSearchAutocompleteLoadedMessage, 0,
+                                           reinterpret_cast<LPARAM>(completion.get())))
+                            completion.release();
+                    }).detach();
+                }
+            }
+        }
+        if (state.requestAddAlbumToPlaylist) {
+            state.requestAddAlbumToPlaylist = false;
+            if (localPlaylists.ready() && !state.albumTracks.empty()) {
+                std::vector<nlohmann::json> items;
+                for (const auto& t : state.albumTracks) {
+                    items.push_back({{"id", t.id}, {"title", ot::core::toUtf8(t.title)},
+                                     {"artist", ot::core::toUtf8(t.artist)}, {"album", ot::core::toUtf8(state.albumName)},
+                                     {"durationMs", t.durationMs}});
+                }
+                const std::string pName = state.albumName.empty() ? "Saved Album" : ot::core::toUtf8(state.albumName);
+                if (auto pid = localPlaylists.create(pName, items)) {
+                    localPlaylists.save();
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                      L"Added album to new playlist.", ot::core::nowUnixMs());
+                }
             }
             handled = true;
         }
@@ -12716,20 +13241,117 @@ int runApp(const LaunchOptions& options) {
             state.preloadNext = true;
             state.audioQualityTier = 2;
             ot::ui::scrollSettingsToCard(state, "playback");
+        } else if (options.openCard == "wave2b-home") {
+            state.route = ot::ui::Route::Home;
+            state.homePins = {
+                {"playlist", "p1", L"Late Night Brass", L"14 tracks", L""},
+                {"album", "a1", L"Kind of Blue", L"Miles Davis", L""},
+                {"artist", "ar1", L"M83", L"Artist", L""}};
+            state.daylistTitle = L"Sunday evening";
+            state.daylistSubtitle = L"Weekend rotation \u00B7 18:00\u201302:00";
+            state.homeUpcomingReleases = {{"u1", "mb:1", "album", L"Nocturne Vol. II", L"The Obsidian Quartet", L"", L"", 0, L"7 JAN 2027"}};
+        } else if (options.openCard == "wave2b-autocomplete") {
+            state.route = ot::ui::Route::Search;
+            state.query = L"miles";
+            state.searchFocused = true;
+            state.searchAutocompleteItems = {
+                L"miles davis",
+                L"miles davis kind of blue",
+                L"miles davis blue in green",
+                L"miles davis so what",
+                L"miles davis sketches of spain"};
+            state.searchAutocompleteIndex = 1;
+        } else if (options.openCard == "wave2b-smartlists") {
+            state.route = ot::ui::Route::SmartLists;
+            ot::core::ensureAutoSmartLists(state.smartRuleLists);
+            state.smartListSelectedIndex = 0;
+            state.smartListValueInput = L"5";
+        } else if (options.openCard == "wave2b-playlist-reorder") {
+            if (state.localPlaylists.empty()) {
+                state.localPlaylists.push_back({"pl-qa-1", L"Late Night Brass", L"QA smart reorder preview", {
+                    {"t1", L"", L"So What", L"Miles Davis", L"Kind of Blue", 562000, L"", false},
+                    {"t2", L"", L"Blue in Green", L"Miles Davis", L"Kind of Blue", 327000, L"", false},
+                    {"t3", L"", L"Midnight City", L"M83", L"HUWD", 243000, L"", false},
+                    {"t4", L"", L"Flamenco Sketches", L"Miles Davis", L"Kind of Blue", 566000, L"", false},
+                }, L"", 0, 0});
+            }
+            state.route = ot::ui::Route::Playlists;
+            state.selectedPlaylistId = state.localPlaylists.front().id;
+            state.selectedPlaylistIndex = 0;
+            state.enhancedPlaylistIds = {state.selectedPlaylistId};
+            state.smartReorderPreviewOpen = true;
+            state.smartReorderSummary = L"Smooth transitions: 1 \u2192 3  \u00B7  4 tracks";
+            state.smartReorderBefore = {L"So What \u2014 Miles Davis", L"Blue in Green \u2014 Miles Davis",
+                                        L"Midnight City \u2014 M83", L"Flamenco Sketches \u2014 Miles Davis"};
+            state.smartReorderAfter = {L"Blue in Green \u2014 Miles Davis", L"Midnight City \u2014 M83",
+                                       L"So What \u2014 Miles Davis", L"Flamenco Sketches \u2014 Miles Davis"};
+        } else if (options.openCard == "wave2b-artist") {
+            state.route = ot::ui::Route::Artist;
+            state.artistId = "ar-qa-1";
+            state.artistName = L"Miles Davis";
+            state.artistCountry = L"United States";
+            state.artistMonthlyListeners = 6400000;
+            state.artistTopTracks = {
+                {"t1", "v1", L"So What", L"Kind of Blue", 562000, 120000000, false, L""},
+                {"t2", "v2", L"Blue in Green", L"Kind of Blue", 327000, 84000000, false, L""}};
+            state.artistAlbums = {{"al1", L"Kind of Blue", L"1959", L""}, {"al2", L"Bitches Brew", L"1970", L""}};
+            state.artistAppearsOn = {{"ao1", L"Cannonball Adderley: Somethin' Else", L"1958", L""}};
+            state.artistAppearsOnLoaded = true;
+            state.artistUpcomingReleases = {{"up1", L"Bootleg Series Vol. 9", L"7 JAN 2027", L""}};
+        } else if (options.openCard == "wave2b-album-multidisc") {
+            state.route = ot::ui::Route::Album;
+            state.albumId = "alb-qa-md";
+            state.albumIsPlaylist = false;
+            state.albumSaved = true;
+            state.albumName = L"Kind of Blue (Legacy Edition)";
+            state.albumArtist = L"Miles Davis";
+            state.albumDate = L"1959";
+            state.albumLabel = L"Columbia";
+            state.albumTracks = {
+                {"d1t1", "v1", L"", L"So What", L"Miles Davis", 562000, 1, false, L"", L"Kind of Blue", 1},
+                {"d1t2", "v2", L"", L"Freddie Freeloader", L"Miles Davis", 589000, 2, false, L"", L"Kind of Blue", 1},
+                {"d1t3", "v3", L"", L"Blue in Green", L"Miles Davis", 327000, 3, false, L"", L"Kind of Blue", 1},
+                {"d2t1", "v4", L"", L"On Green Dolphin Street", L"Miles Davis", 588000, 1, false, L"", L"Kind of Blue", 2},
+                {"d2t2", "v5", L"", L"Stella by Starlight", L"Miles Davis", 286000, 2, false, L"", L"Kind of Blue", 2}};
+        } else if (options.openCard == "wave2b-artist-discog") {
+            state.route = ot::ui::Route::Artist;
+            state.artistId = "ar-qa-1";
+            state.artistName = L"Miles Davis";
+            state.artistCountry = L"United States";
+            state.artistMonthlyListeners = 6400000;
+            state.artistTopTracks = {
+                {"t1", "v1", L"So What", L"Kind of Blue", 562000, 120000000, false, L""},
+                {"t2", "v2", L"Blue in Green", L"Kind of Blue", 327000, 84000000, false, L""}};
+            state.artistAlbums = {{"al1", L"Kind of Blue", L"1959", L""}, {"al2", L"Bitches Brew", L"1970", L""}};
+            state.artistAppearsOn = {{"ao1", L"Cannonball Adderley: Somethin' Else", L"1958", L""}};
+            state.artistAppearsOnLoaded = true;
+            state.artistUpcomingReleases = {{"up1", L"Bootleg Series Vol. 9", L"7 JAN 2027", L""}};
+            auto& sc = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Artist)];
+            sc.offset = sc.targetOffset = 720.0f;
+        } else if (options.openCard == "wave2b-blacklist-settings") {
+            state.route = ot::ui::Route::Settings;
+            state.settingsExpandedCards = 1u << 2;
+            state.blacklistTracks = {{"t-b1", L"Blocked Track Example"}};
+            state.blacklistArtists = {{"a-b1", L"Blocked Artist Example"}};
+            ot::ui::scrollSettingsToCard(state, "playback");
+            auto& sc = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Settings)];
+            sc.offset = sc.targetOffset = sc.offset + 980.0f;
         }
         const std::string stem = !options.openCard.empty() &&
                                          (options.openCard.rfind("viz-", 0) == 0 ||
                                           options.openCard.rfind("wave1a-", 0) == 0 ||
                                           options.openCard.rfind("wave1b-", 0) == 0 ||
                                           options.openCard.rfind("wave1c-", 0) == 0 ||
-                                          options.openCard.rfind("wave2a-", 0) == 0)
+                                          options.openCard.rfind("wave2a-", 0) == 0 ||
+                                          options.openCard.rfind("wave2b-", 0) == 0)
                                      ? options.openCard
                                      : std::string(ot::ui::routeName(state.route));
         const fs::path file = options.screenshot / (stem + ".png");
         if (options.openCard == "wave1b-contextmenu" || options.openCard == "wave1c-search-audiobooks" ||
-            options.openCard.rfind("wave2a-", 0) == 0) {
+            options.openCard.rfind("wave2a-", 0) == 0 || options.openCard.rfind("wave2b-", 0) == 0) {
+            state.routeTransitionStartedAtMs = 0;
             window.paintOnce(false);
-            pumpFor(320);
+            pumpFor(400);
         }
         const bool ok = window.paintOnce(true, file);
         std::printf("screenshot %s %ls\n", ok ? "OK  " : "FAIL", file.c_str());

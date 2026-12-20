@@ -221,7 +221,7 @@ public:
     PaneCard() : content_(add<Column>(10.0f, 12.0f, 12.0f, 12.0f)) { hitTestVisible = false; }
     Column& content() { return *content_; }
     float preferredHeight(float width) override { return content_->preferredHeight((std::max)(0.0f, width - 24.0f)) + 24.0f; }
-    void layout() override { content_->setRect({12.0f, 12.0f, rect().right - 12.0f, rect().bottom - 12.0f}); }
+    void layout() override { content_->setRect({12.0f, 12.0f, rect().width() - 12.0f, rect().height() - 12.0f}); }
     void paint(Canvas& canvas) override {
         canvas.fillRounded(rect(), 14.0f, colors().bgRaised);
         canvas.strokeRounded(rect(), 14.0f, colors().hairDefault);
@@ -480,11 +480,12 @@ std::wstring stationMeta(const RadioStationUiState& station) {
     return value;
 }
 
-class SmartListRuleControls final : public Grid {
+class SmartListRuleControls final : public Widget {
 public:
-    explicit SmartListRuleControls(ShellState& state)
-        : Grid(138.0f, 8.0f, [](float) { return 38.0f; }), state_(&state) {
-        static constexpr std::array<std::string_view, 6> fields{"plays", "title", "artist", "album", "year", "bpm"};
+    explicit SmartListRuleControls(ShellState& state) : state_(&state) {
+        hitTestVisible = false;
+        static constexpr std::array<std::string_view, 10> fields{
+            "plays", "title", "artist", "album", "year", "bpm", "duration", "genre", "liked", "downloaded"};
         static constexpr std::array<std::string_view, 6> operators{"gt", "lt", "eq", "contains", "is", "known"};
         auto* field = add<Button>(ButtonKind::Secondary, L"Field: " + core::toWide(state.smartListField));
         field->onClick = [this] {
@@ -493,34 +494,58 @@ public:
                 (static_cast<std::size_t>(found - fields.begin()) + 1) % fields.size();
             state_->smartListField = fields[next];
         };
-        auto* op = add<Button>(ButtonKind::Secondary, L"Operator: " + core::toWide(state.smartListOperator));
+        buttons_.push_back(field);
+        auto* op = add<Button>(ButtonKind::Secondary, L"Op: " + core::toWide(state.smartListOperator));
         op->onClick = [this] {
             const auto found = std::find(operators.begin(), operators.end(), state_->smartListOperator);
             const std::size_t next = found == operators.end() ? 0 :
                 (static_cast<std::size_t>(found - operators.begin()) + 1) % operators.size();
             state_->smartListOperator = operators[next];
         };
+        buttons_.push_back(op);
         auto* allGroup = add<Button>(ButtonKind::Secondary, L"Add All group");
         allGroup->onClick = [this] {
             state_->smartListAnyGroup = false;
             state_->requestSmartListToggleGroup = true;
         };
+        buttons_.push_back(allGroup);
         auto* anyGroup = add<Button>(ButtonKind::Secondary, L"Add Any group");
         anyGroup->onClick = [this] {
             state_->smartListAnyGroup = true;
             state_->requestSmartListToggleGroup = true;
         };
+        buttons_.push_back(anyGroup);
         auto* addRule = add<Button>(ButtonKind::Primary, L"Add rule");
         addRule->onClick = [this] {
             if (state_->smartListSelectedIndex >= 0) state_->requestSmartListAddRule = true;
         };
+        buttons_.push_back(addRule);
         auto* remove = add<Button>(ButtonKind::Secondary, L"Delete list");
         remove->setDestructive(true);
         remove->setEnabled(state.smartListSelectedIndex >= 0);
         remove->onClick = [this] { if (state_->smartListSelectedIndex >= 0) state_->requestSmartListDelete = true; };
+        buttons_.push_back(remove);
     }
+    float preferredHeight(float width) override { return place(width, false); }
+    void layout() override { (void)place(rect().width(), true); }
 private:
+    float place(float width, bool apply) {
+        constexpr float kH = 36.0f, kGap = 8.0f;
+        float x = 0.0f, y = 0.0f;
+        const float maxW = (std::max)(120.0f, width);
+        for (auto* btn : buttons_) {
+            const float bw = (std::min)(maxW, (std::max)(78.0f, btn->naturalWidth() + 4.0f));
+            if (x > 0.0f && x + bw > maxW) {
+                x = 0.0f;
+                y += kH + kGap;
+            }
+            if (apply) btn->setRect(gfx::makeRect(x, y, bw, kH));
+            x += bw + kGap;
+        }
+        return y + kH;
+    }
     ShellState* state_;
+    std::vector<Button*> buttons_;
 };
 
 void addSmartListEditor(PaneCard& pane, ShellState& state) {

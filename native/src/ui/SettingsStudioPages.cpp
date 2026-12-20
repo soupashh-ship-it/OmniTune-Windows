@@ -1362,6 +1362,32 @@ struct SettingsStudioPage::Impl {
                   "settings.compact-lists", [this] { return state->compactLists; }, [this](bool value) {
             state->compactLists = value; state->requestBehaviorSettingsChange = true;
         });
+        addAction(playback->body(), L"Blocked tracks",
+                  L"Tracks skipped automatically during queue, radio, and smart shuffle playback.",
+                  L"None", "settings.blacklist-tracks", [this] {
+            if (!state->blacklistTracks.empty()) {
+                state->requestRemoveBlacklistId = state->blacklistTracks.front().first;
+                state->requestRemoveBlacklistName = state->blacklistTracks.front().second;
+                state->requestRemoveBlacklistTrack = true;
+            }
+        }, [this] {
+            return state->blacklistTracks.empty()
+                       ? std::wstring(L"None")
+                       : (std::to_wstring(state->blacklistTracks.size()) + L" blocked (remove latest)");
+        });
+        addAction(playback->body(), L"Blocked artists",
+                  L"Artists excluded automatically from queue, radio, and recommendations.",
+                  L"None", "settings.blacklist-artists", [this] {
+            if (!state->blacklistArtists.empty()) {
+                state->requestRemoveBlacklistId = state->blacklistArtists.front().first;
+                state->requestRemoveBlacklistName = state->blacklistArtists.front().second;
+                state->requestRemoveBlacklistArtist = true;
+            }
+        }, [this] {
+            return state->blacklistArtists.empty()
+                       ? std::wstring(L"None")
+                       : (std::to_wstring(state->blacklistArtists.size()) + L" blocked (remove latest)");
+        });
         addAction(playback->body(), L"Output device", L"Used the next time playback starts.", L"System default",
                   "settings.output-device", [this] {
             const std::size_t optionCount = state->audioOutputDevices.size() + 1;

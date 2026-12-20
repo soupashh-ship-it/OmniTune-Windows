@@ -6223,76 +6223,204 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
                 : shortcut.route == Route::Downloads ? "download" : shortcut.route == Route::Stats ? "stats" : "music-note";
             auto scFn = action(n++); tiles.items.push_back(item(shortcut.label, {}, shortcut.coverSource, icon, scFn, shortcut.coverSource.empty() ? std::function<void()>{} : scFn));
         }
-        if (!s.homeUpcomingReleases.empty()) {
-            auto& sec = section(Kind::Shelf, L"Coming soon", L"ANNOUNCED RELEASES");
-            for (const auto& r : s.homeUpcomingReleases) {
-                auto fn = action(n++);
-                sec.items.push_back(item(r.title, r.subtitle, r.coverSource, "album", fn, fn));
-                sec.items.back().cell.badge = r.badge;
-            }
-        }
+        const auto shelfVisible = [&](std::string_view id) {
+            return std::find(s.homeHiddenShelves.begin(), s.homeHiddenShelves.end(), id) == s.homeHiddenShelves.end();
+        };
+        // Pre-bind action(n++) slots in exact makeHomeSearchActions(s) order so shelf visibility/reordering never drifts indices.
+        std::vector<std::function<void()>> upcomingActions;
+        upcomingActions.reserve(s.homeUpcomingReleases.size());
+        for (size_t i = 0; i < s.homeUpcomingReleases.size(); ++i) upcomingActions.push_back(action(n++));
+
+        std::function<void()> recentShowAllAction;
+        std::vector<std::function<void()>> recentItemActions;
         if (!s.libraryHistory.empty()) {
-            auto& sec = section(Kind::Shelf, L"Recently played");
-            sec.action = action(n++); sec.actionLabel = L"Show all";
-            for (const auto& r : s.libraryHistory) {
-                auto fn = action(n++);
-                sec.items.push_back(item(r.track, r.artist, r.coverSource, "album", fn, fn));
-            }
+            recentShowAllAction = action(n++);
+            recentItemActions.reserve(s.libraryHistory.size());
+            for (size_t i = 0; i < s.libraryHistory.size(); ++i) recentItemActions.push_back(action(n++));
         }
-        if (s.homeShelves.empty() && s.homeShelvesLoading) {
-            auto& loading = section(Kind::Loading, L"Discover", s.openCatalog == "mb" ? L"MUSICBRAINZ" : L"YOUTUBE MUSIC");
-            (void)loading;
+
+        std::vector<std::vector<std::function<void()>>> discoverActions(s.homeShelves.size());
+        for (size_t si = 0; si < s.homeShelves.size(); ++si) {
+            discoverActions[si].reserve(s.homeShelves[si].items.size());
+            for (size_t ci = 0; ci < s.homeShelves[si].items.size(); ++ci) discoverActions[si].push_back(action(n++));
         }
-        for (const auto& shelf : s.homeShelves) {
-            auto& sec = section(Kind::Shelf, shelf.title, shelf.eyebrow);
-            for (const auto& r : shelf.items) {
-                auto fn = action(n++);
-                sec.items.push_back(item(r.title, r.subtitle, r.coverSource, r.kind == "artist" ? "user" : "album", fn, fn));
-                sec.items.back().cell.circle = r.kind == "artist";
-                sec.items.back().cell.badge = r.badge;
-                CardMenuTarget tgt;
-                tgt.id = r.id.empty() ? r.browseId : r.id;
-                tgt.kind = r.kind.empty() ? "song" : r.kind;
-                tgt.title = r.title;
-                tgt.subtitle = r.subtitle;
-                tgt.coverSource = r.coverSource;
-                tgt.localPath = r.localPath;
-                tgt.durationMs = r.durationMs;
-                tgt.playable = r.isLocal() || r.kind == "song" || r.kind == "video" || r.kind == "album" || r.kind == "playlist";
-                sec.items.back().context = [&s, tgt](ot::gfx::Point p) {
-                    openCardContextMenu(s, p.x, p.y, tgt);
+
+        const size_t playlistCount = homePlaylistCardCount(s);
+        std::function<void()> playlistShowAllAction;
+        std::vector<std::function<void()>> playlistItemActions;
+        if (playlistCount) {
+            playlistShowAllAction = action(n++);
+            playlistItemActions.reserve(playlistCount);
+            for (size_t i = 0; i < playlistCount; ++i) playlistItemActions.push_back(action(n++));
+        }
+        (void)action(n++); // SmartLists
+        auto blendAction = action(n++);
+
+        std::vector<std::string> order = s.homeShelfOrder;
+        static constexpr std::array<const char*, 6> kDefaultOrder{
+            "pins", "coming-soon", "recent", "discover", "playlists", "daylist"};
+        for (const char* def : kDefaultOrder) {
+            if (std::find(order.begin(), order.end(), def) == order.end()) order.emplace_back(def);
+        }
+
+        auto emitShelf = [&](std::string_view id) {
+            if (id == "pins") {
+                if (!s.homePins.empty() && shelfVisible("pins")) {
+                    auto& pinned = section(Kind::Shelf, L"Pinned", L"YOUR SHORTCUTS");
+                    for (const auto& p : s.homePins) {
+                        auto openPin = [&s, p] {
+                            if (p.kind == "playlist") {
+                                s.selectedPlaylistId = p.id;
+                                s.route = Route::Playlists;
+                            } else if (p.kind == "album") {
+                                s.albumId = p.id;
+                                s.albumName = p.title;
+                                s.requestOpenAlbumId = p.id;
+                                s.route = Route::Album;
+                            } else if (p.kind == "artist") {
+                                s.artistId = p.id;
+                                s.artistName = p.title;
+                                s.requestOpenArtistId = p.id;
+                                s.route = Route::Artist;
+                            } else if (p.kind == "station") {
+                                s.route = Route::Radio;
+                            } else {
+                                s.route = Route::LikedSongs;
+                            }
+                        };
+                        pinned.items.push_back(item(p.title, p.subtitle, p.cover,
+                                                    p.kind == "artist" ? "user" : (p.kind == "playlist" ? "playlist" : "album"),
+                                                    openPin, openPin));
+                        pinned.items.back().cell.circle = (p.kind == "artist");
+                        pinned.items.back().cell.badge = L"PIN";
+                        CardMenuTarget tgt{p.id, p.kind, p.title, p.subtitle, p.cover, {}, 0, true};
+                        pinned.items.back().context = [&s, tgt](ot::gfx::Point pt) { openCardContextMenu(s, pt.x, pt.y, tgt); };
+                    }
+                }
+            } else if (id == "daylist") {
+                auto& made = section(Kind::Shelf, L"Made for you", L"REFRESHED DAILY");
+                made.action = [&s] {
+                    std::vector<MenuItem> items;
+                    static constexpr std::pair<const char*, const wchar_t*> kShelves[]{
+                        {"pins", L"Pinned shelf"}, {"daylist", L"Daylist"}, {"coming-soon", L"Coming soon"},
+                        {"recent", L"Recently played"}, {"discover", L"Discover shelves"}, {"playlists", L"Your playlists"}};
+                    for (const auto& [sid, label] : kShelves) {
+                        const bool vis = std::find(s.homeHiddenShelves.begin(), s.homeHiddenShelves.end(), sid) ==
+                                         s.homeHiddenShelves.end();
+                        MenuItem m{label, "", L"", [&s, sid, vis] {
+                            if (vis) s.homeHiddenShelves.emplace_back(sid);
+                            else s.homeHiddenShelves.erase(std::remove(s.homeHiddenShelves.begin(), s.homeHiddenShelves.end(), sid),
+                                                            s.homeHiddenShelves.end());
+                            s.requestHomeLayoutSave = true;
+                        }};
+                        m.checked = vis;
+                        m.keepOpen = true;
+                        items.push_back(std::move(m));
+                    }
+                    items.push_back(MenuItem::sep());
+                    items.push_back({L"Move Discover to top", "arrow-up", L"", [&s] {
+                        s.homeShelfOrder = {"discover", "pins", "daylist", "coming-soon", "recent", "playlists"};
+                        s.requestHomeLayoutSave = true;
+                    }});
+                    items.push_back({L"Reset Home order", "refresh", L"", [&s] {
+                        s.homeShelfOrder = {"pins", "daylist", "coming-soon", "recent", "discover", "playlists"};
+                        s.homeHiddenShelves.clear();
+                        s.requestHomeLayoutSave = true;
+                    }});
+                    Menu::open(shellUiWindow(s), {static_cast<float>(s.windowWidth) - 280.0f, 220.0f}, std::move(items));
                 };
-            }
-        }
-        const size_t count = homePlaylistCardCount(s);
-        if (count) {
-            auto& sec = section(Kind::Shelf, L"Your playlists");
-            sec.action = action(n++); sec.actionLabel = L"Show all";
-            const bool liked = !s.likedTracks.empty() || s.localPlaylists.empty();
-            for (size_t i = 0; i < count; ++i) {
-                if (liked && i == 0) {
-                    sec.items.push_back(item(L"Liked Songs",
-                        std::to_wstring(s.likedTracks.size()) + (s.likedTracks.size() == 1 ? L" song" : L" songs"),
-                        s.likedTracks.empty() ? L"" : s.likedTracks.front().coverSource, "heart-filled", action(n++)));
-                } else {
-                    const auto& p = s.localPlaylists[i - (liked ? 1 : 0)];
-                    sec.items.push_back(item(p.name,
-                        std::to_wstring(p.tracks.size()) + (p.tracks.size() == 1 ? L" song" : L" songs"),
-                        playlistCoverSource(p), "playlist", action(n++)));
-                    auto& card = sec.items.back();
-                    const auto open = card.open;
-                    const auto cardCover = card.cell.cover;
-                    card.openAt = [&s, open, cardCover](Rect art) {
-                        if (open) open();
-                        if (s.route == Route::Playlists) armSharedCoverFlight(s, Route::Playlists, art, cardCover);
+                made.actionLabel = L"Customize Home";
+                if (shelfVisible("daylist") && !s.daylistTitle.empty()) {
+                    auto playDl = [&s] { s.requestPlayDaylist = true; };
+                    made.items.push_back(item(s.daylistTitle, s.daylistSubtitle, {}, "sparkle", playDl, playDl));
+                    made.items.back().cell.badge = L"DAYLIST";
+                    made.items.back().context = [&s](ot::gfx::Point pt) {
+                        std::vector<MenuItem> items;
+                        items.push_back({L"Play Daylist", "play", L"", [&s] { s.requestPlayDaylist = true; }});
+                        items.push_back({L"Save as playlist", "plus", L"", [&s] { s.requestSaveDaylistPlaylist = true; }});
+                        Menu::open(shellUiWindow(s), pt, std::move(items));
                     };
                 }
+                made.items.push_back(item(L"Create a Blend", L"A shared list with a friend", {}, "plus", blendAction));
+                made.items.back().cell.context = "create-blend";
+            } else if (id == "coming-soon") {
+                if (!s.homeUpcomingReleases.empty() && shelfVisible("coming-soon")) {
+                    auto& sec = section(Kind::Shelf, L"Coming soon", L"ANNOUNCED RELEASES");
+                    for (size_t i = 0; i < s.homeUpcomingReleases.size(); ++i) {
+                        const auto& r = s.homeUpcomingReleases[i];
+                        auto fn = upcomingActions[i];
+                        sec.items.push_back(item(r.title, r.subtitle, r.coverSource, "album", fn, fn));
+                        sec.items.back().cell.badge = r.badge;
+                    }
+                }
+            } else if (id == "recent") {
+                if (!s.libraryHistory.empty() && shelfVisible("recent")) {
+                    auto& sec = section(Kind::Shelf, L"Recently played");
+                    sec.action = recentShowAllAction; sec.actionLabel = L"Show all";
+                    for (size_t i = 0; i < s.libraryHistory.size(); ++i) {
+                        const auto& r = s.libraryHistory[i];
+                        auto fn = recentItemActions[i];
+                        sec.items.push_back(item(r.track, r.artist, r.coverSource, "album", fn, fn));
+                    }
+                }
+            } else if (id == "discover") {
+                if (shelfVisible("discover")) {
+                    if (s.homeShelves.empty() && s.homeShelvesLoading) {
+                        auto& loading = section(Kind::Loading, L"Discover", s.openCatalog == "mb" ? L"MUSICBRAINZ" : L"YOUTUBE MUSIC");
+                        (void)loading;
+                    }
+                    for (size_t si = 0; si < s.homeShelves.size(); ++si) {
+                        const auto& shelf = s.homeShelves[si];
+                        auto& sec = section(Kind::Shelf, shelf.title, shelf.eyebrow);
+                        for (size_t ci = 0; ci < shelf.items.size(); ++ci) {
+                            const auto& r = shelf.items[ci];
+                            auto fn = discoverActions[si][ci];
+                            sec.items.push_back(item(r.title, r.subtitle, r.coverSource, r.kind == "artist" ? "user" : "album", fn, fn));
+                            sec.items.back().cell.circle = r.kind == "artist";
+                            sec.items.back().cell.badge = r.badge;
+                            CardMenuTarget tgt;
+                            tgt.id = r.id.empty() ? r.browseId : r.id;
+                            tgt.kind = r.kind.empty() ? "song" : r.kind;
+                            tgt.title = r.title;
+                            tgt.subtitle = r.subtitle;
+                            tgt.coverSource = r.coverSource;
+                            tgt.localPath = r.localPath;
+                            tgt.durationMs = r.durationMs;
+                            tgt.playable = r.isLocal() || r.kind == "song" || r.kind == "video" || r.kind == "album" || r.kind == "playlist";
+                            sec.items.back().context = [&s, tgt](ot::gfx::Point p) {
+                                openCardContextMenu(s, p.x, p.y, tgt);
+                            };
+                        }
+                    }
+                }
+            } else if (id == "playlists") {
+                if (playlistCount && shelfVisible("playlists")) {
+                    auto& sec = section(Kind::Shelf, L"Your playlists");
+                    sec.action = playlistShowAllAction; sec.actionLabel = L"Show all";
+                    const bool liked = !s.likedTracks.empty() || s.localPlaylists.empty();
+                    for (size_t i = 0; i < playlistCount; ++i) {
+                        if (liked && i == 0) {
+                            sec.items.push_back(item(L"Liked Songs",
+                                std::to_wstring(s.likedTracks.size()) + (s.likedTracks.size() == 1 ? L" song" : L" songs"),
+                                s.likedTracks.empty() ? L"" : s.likedTracks.front().coverSource, "heart-filled", playlistItemActions[i]));
+                        } else {
+                            const auto& p = s.localPlaylists[i - (liked ? 1 : 0)];
+                            sec.items.push_back(item(p.name,
+                                std::to_wstring(p.tracks.size()) + (p.tracks.size() == 1 ? L" song" : L" songs"),
+                                playlistCoverSource(p), "playlist", playlistItemActions[i]));
+                            auto& card = sec.items.back();
+                            const auto open = card.open;
+                            const auto cardCover = card.cell.cover;
+                            card.openAt = [&s, open, cardCover](Rect art) {
+                                if (open) open();
+                                if (s.route == Route::Playlists) armSharedCoverFlight(s, Route::Playlists, art, cardCover);
+                            };
+                        }
+                    }
+                }
             }
-        }
-        auto& made = section(Kind::Shelf, L"Made for you", L"REFRESHED DAILY");
-        made.action = action(n++); made.actionLabel = L"Show all";
-        made.items.push_back(item(L"Create a Blend", L"A shared list with a friend", {}, "plus", action(n++)));
-        made.items.back().cell.context = "create-blend";
+        };
+        for (const auto& sid : order) emitShelf(sid);
         if (s.route == Route::Home && false) {
             auto& sec = section(Kind::Message, L"OmniTune is free & open source",
                                 L"Star the project on GitHub or dismiss this reminder for 30 days.");
@@ -6975,6 +7103,14 @@ std::vector<MenuItem> buildCardContextMenuItems(ShellState& state, const CardMen
     }
     items.push_back(MenuItem::sep());
     items.push_back({isArtist ? L"Follow / Save" : L"Save to library", "heart", L"", [fire] { fire("save"); }});
+    {
+        const bool isPinned = std::any_of(state.homePins.begin(), state.homePins.end(),
+                                          [&](const auto& p) { return p.kind == target.kind && p.id == target.id; });
+        items.push_back({isPinned ? L"Unpin from Home" : L"Pin to Home", "pin", L"", [&state, target] {
+            state.requestPinTarget = {target.kind, target.id, target.title, target.subtitle, target.coverSource};
+            state.requestTogglePin = true;
+        }});
+    }
     if (isAlbum || isPlaylist) {
         items.push_back({L"Download all offline", "download", L"", [fire] { fire("download"); }});
         items.push_back({isPlaylist ? L"Export playlist\u2026" : L"Export album\u2026", "share", L"", [fire] { fire("export"); }});
@@ -7015,6 +7151,11 @@ std::vector<MenuItem> buildCardContextMenuItems(ShellState& state, const CardMen
         items.push_back({L"Go to album", "album", L"", [fire] { fire("go-album"); }});
     }
     items.push_back({L"Copy link", "link", L"", [fire] { fire("copy-link"); }});
+    if (isArtist) {
+        MenuItem blk{L"Block artist", "stop", L"", [fire] { fire("block-artist"); }};
+        blk.destructive = true;
+        items.push_back(std::move(blk));
+    }
     return items;
 }
 

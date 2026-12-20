@@ -568,6 +568,32 @@ void TrackTable::enableFullContextMenu(ShellState& state, bool allowRemove) {
                 state.requestMenuTrack = frontConverted;
                 state.requestMenuOpenMatchPicker = true;
             }});
+            items.push_back({L"Why picked?", "info", {}, [&state, frontConverted] {
+                state.requestMenuTrack = frontConverted;
+                state.requestMenuWhyPicked = true;
+            }});
+        }
+
+        items.push_back(MenuItem::sep());
+        items.push_back({L"Snooze for 30 days", "clock", {}, [&state, frontConverted] {
+            state.requestMenuTrack = frontConverted;
+            state.requestMenuSnoozeTrack = true;
+        }});
+        {
+            MenuItem blockTr{L"Block track", "stop", {}, [&state, frontConverted] {
+                state.requestMenuTrack = frontConverted;
+                state.requestMenuBlockTrack = true;
+            }};
+            blockTr.destructive = true;
+            items.push_back(std::move(blockTr));
+            if (!front.artist.empty()) {
+                MenuItem blockAr{L"Block artist", "stop", {}, [&state, frontConverted] {
+                    state.requestMenuTrack = frontConverted;
+                    state.requestMenuBlockArtist = true;
+                }};
+                blockAr.destructive = true;
+                items.push_back(std::move(blockAr));
+            }
         }
 
         items.push_back(MenuItem::sep());

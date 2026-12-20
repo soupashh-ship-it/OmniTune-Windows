@@ -761,8 +761,19 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.sidebarSmartLists.size());
     h = hashMix(h, s.privateSessionActive ? 1ULL : 0ULL);
     h = hashMix(h, std::hash<std::wstring>{}(s.audioBadgeText));
-    h = hashMix(h, std::hash<std::string>{}(s.activePlaylistContextId));
+    h = hashMix(h, s.activePlaylistContextId.size());
     h = hashMix(h, s.previewActive ? 1ULL : 0ULL);
+    h = hashMix(h, s.homePins.size());
+    h = hashMix(h, s.homeHiddenShelves.size());
+    for (const auto& sid : s.homeShelfOrder) h = hashMix(h, std::hash<std::string>{}(sid));
+    h = hashMix(h, std::hash<std::wstring>{}(s.daylistTitle));
+    h = hashMix(h, s.searchAutocompleteItems.size());
+    h = hashMix(h, static_cast<uint64_t>(s.searchAutocompleteIndex + 2));
+    h = hashMix(h, s.artistUpcomingReleases.size());
+    h = hashMix(h, s.artistAppearsOn.size());
+    h = hashMix(h, s.albumSaved ? 1ULL : 0ULL);
+    h = hashMix(h, s.smartReorderPreviewOpen ? 1ULL : 0ULL);
+    h = hashMix(h, s.blacklistTracks.size() * 131 + s.blacklistArtists.size());
     h = hashMix(h, s.smartRuleLists.size());
     h = hashMix(h, static_cast<uint64_t>(s.localFilesTab));
     h = hashMix(h, s.localFilesSelectedGroup.size());
@@ -1363,6 +1374,29 @@ public:
         paintNowPlayingTransition(c.renderer(), *state_, txFrom);
         paintRetainedShellChrome(c.renderer(), *state_);
         paintRetainedCoverFlight(c.renderer(), *state_);
+        // Live Search Autocomplete Overlay dropdown (Wave 2B D2-10).
+        if (state_->route == Route::Search && !state_->searchAutocompleteItems.empty() && state_->searchFocused) {
+            auto& r = c.renderer();
+            const float sbLeft = (state_->sidebarCollapsed ? 72.0f : state_->sidebarWidth) + 28.0f;
+            const float sbTop = 40.0f + 28.0f + 48.0f + 6.0f;
+            const float sbW = std::clamp(static_cast<float>(state_->windowWidth) - sbLeft - 48.0f, 240.0f, 640.0f);
+            const std::size_t shown = (std::min<std::size_t>)(8, state_->searchAutocompleteItems.size());
+            const float rowH = 34.0f;
+            const Rect panel{sbLeft, sbTop, sbLeft + sbW, sbTop + 12.0f + static_cast<float>(shown) * rowH};
+            r.fillElevationShadow(panel, 10.0f, state_->theme.surfaceShadow, 14.0f, 4.0f);
+            r.fillRect(panel, state_->theme.bgOverlay.withAlpha(0.98f), 10.0f);
+            r.strokeRect(panel, state_->theme.hairlineDefault, 1.0f, 10.0f);
+            for (std::size_t i = 0; i < shown; ++i) {
+                const bool active = static_cast<int>(i) == state_->searchAutocompleteIndex;
+                const Rect row{panel.left + 6.0f, panel.top + 6.0f + static_cast<float>(i) * rowH,
+                               panel.right - 6.0f, panel.top + 6.0f + static_cast<float>(i + 1) * rowH};
+                if (active) r.fillRect(row, state_->theme.accent.withAlpha(0.18f), 6.0f);
+                r.drawText(state_->searchAutocompleteItems[i],
+                           {row.left + 12.0f, row.top + 7.0f, row.right - 12.0f, row.bottom - 5.0f},
+                           13.0f, active ? state_->theme.accent : state_->theme.fgPrimary,
+                           ot::gfx::TextAlign::Left, active);
+            }
+        }
         // Floating Aged Brass ghost pill for active internal track drag (Wave 1B D3-15).
         if (state_->trackDragActive && !state_->trackDragLabel.empty()) {
             auto& r = c.renderer();
@@ -1387,6 +1421,37 @@ public:
 
     bool onKeyDown(const KeyEvent& e) override {
         if (!state_) return false;
+        // Live Search Autocomplete keyboard navigation (Wave 2B D2-10).
+        if (state_->route == Route::Search && state_->searchFocused && !state_->searchAutocompleteItems.empty() &&
+            !e.ctrl && !e.alt) {
+            const int shown = static_cast<int>((std::min<std::size_t>)(8, state_->searchAutocompleteItems.size()));
+            if (e.vk == VK_DOWN) {
+                state_->searchAutocompleteIndex = (state_->searchAutocompleteIndex + 1) % shown;
+                invalidate();
+                return true;
+            }
+            if (e.vk == VK_UP) {
+                state_->searchAutocompleteIndex = state_->searchAutocompleteIndex <= 0
+                    ? (shown - 1) : (state_->searchAutocompleteIndex - 1);
+                invalidate();
+                return true;
+            }
+            if (e.vk == VK_RETURN && state_->searchAutocompleteIndex >= 0 &&
+                state_->searchAutocompleteIndex < shown) {
+                state_->query = state_->searchAutocompleteItems[static_cast<std::size_t>(state_->searchAutocompleteIndex)];
+                state_->searchAutocompleteItems.clear();
+                state_->searchAutocompleteIndex = -1;
+                state_->requestSearchRefresh = true;
+                invalidate();
+                return true;
+            }
+            if (e.vk == VK_ESCAPE) {
+                state_->searchAutocompleteItems.clear();
+                state_->searchAutocompleteIndex = -1;
+                invalidate();
+                return true;
+            }
+        }
         if ((state_->route == Route::Home || state_->route == Route::Search) && !e.ctrl && !e.alt &&
             (e.vk == VK_UP || e.vk == VK_DOWN || e.vk == VK_LEFT || e.vk == VK_RIGHT)) {
             if (movePageFocus(window() ? window()->focusedWidget() : nullptr, e.vk)) return true;

@@ -810,6 +810,20 @@ std::vector<catalog::Shelf> home(const CT& ct) {
     return out;
 }
 
+std::vector<catalog::Shelf> charts(const CT& ct) {
+    return parseShelves(browse("FEmusic_charts", ct, {}, Lang::Ui)).shelves;
+}
+
+std::vector<catalog::Shelf> newReleases(const CT& ct) {
+    try {
+        auto shelves = parseShelves(browse("FEmusic_new_releases_albums", ct, {}, Lang::Ui)).shelves;
+        if (!shelves.empty()) return shelves;
+    } catch (const yte::Exceptions::OperationCanceledException&) {
+        throw;
+    } catch (const std::exception&) {}
+    return parseShelves(browse("FEmusic_explore", ct, {}, Lang::Ui)).shelves;
+}
+
 std::vector<Mood> moods(const CT& ct) {
     return parseMoods(browse("FEmusic_moods_and_genres", ct, {}, Lang::Ui, kMoodsTtl));
 }
