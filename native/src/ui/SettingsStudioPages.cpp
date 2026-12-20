@@ -1091,7 +1091,29 @@ struct SettingsStudioPage::Impl {
         });
         addAction(general->body(), L"Mini player", L"Open the separate compact player window.", L"Open mini player",
                   "settings.mini-player", [this] { state->requestMiniPlayer = true; });
-        auto* appearance = addCard(11, L"Appearance & Motion", L"theme accent animation reduced motion");
+        addAction(general->body(), L"Language", L"Choose the interface language (12 languages including Simplified Chinese).", L"System",
+                  "settings.language", [this] {
+            static constexpr std::array<std::string_view, 13> kLangs{
+                "", "en", "tr", "de", "es", "fr", "pt", "ru", "uk", "id", "ja", "ko", "zh"};
+            const auto it = std::find(kLangs.begin(), kLangs.end(), state->languageCode);
+            const std::size_t next = it == kLangs.end() ? 1 : (static_cast<std::size_t>(it - kLangs.begin()) + 1) % kLangs.size();
+            state->languageCode = std::string(kLangs[next]);
+            state->languageRestartRequired = true;
+            state->requestLanguageChange = true;
+        }, [this] {
+            if (state->languageCode.empty()) return std::wstring(L"System");
+            if (state->languageCode == "zh") return std::wstring(L"简体中文 (zh)");
+            if (state->languageCode == "ja") return std::wstring(L"日本語 (ja)");
+            if (state->languageCode == "ko") return std::wstring(L"한국어 (ko)");
+            if (state->languageCode == "tr") return std::wstring(L"Türkçe (tr)");
+            return ot::core::toWide(state->languageCode);
+        });
+        auto* langRestart = general->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
+        dynamicLabels.emplace_back(langRestart, [this] {
+            return state->languageRestartRequired ? std::wstring(L"Restart required to fully apply the new language.") : std::wstring{};
+        });
+        dynamicVisibility.emplace_back(langRestart, [this] { return state->languageRestartRequired; });
+        auto* appearance = addCard(11, L"Appearance & Motion", L"theme accent animation reduced motion custom colors wcag");
         addToggle(appearance->body(), L"Reduced motion", L"Limit decorative movement and page transitions.",
                   "settings.reduce-motion", [this] { return state->reduceMotion; }, [this](bool value) {
             state->reduceMotion = value; state->requestThemeChange = true;
@@ -1101,9 +1123,24 @@ struct SettingsStudioPage::Impl {
                   "settings.local-folder", [this] { state->requestChooseLocalFilesFolder = true; });
         addAction(library->body(), L"Local files", L"Browse indexed songs and manage folders.", L"Open local files",
                   "settings.local-files", [this] { state->route = Route::LocalFiles; });
-        auto* shortcuts = addCard(13, L"Keyboard Shortcuts / Keybindings", L"keyboard keys shortcuts cheat sheet bindings");
+        auto* shortcuts = addCard(13, L"Keyboard Shortcuts / Keybindings", L"keyboard keys shortcuts cheat sheet bindings rebind global hotkey reset");
         addAction(shortcuts->body(), L"Shortcut reference", L"View the current keyboard bindings by category.", L"View shortcuts",
                   "settings.shortcuts", [this] { openShellOverlay(*state, ShellOverlayId::ShortcutSheet); });
+        addAction(shortcuts->body(), L"Rebind shortcut", L"Cycle alternate keybinding for the selected action (conflict-checked).", L"Cycle binding",
+                  "settings.shortcut-rebind", [this] { state->requestShortcutRebindCycle = true; }, [this] {
+            return L"Rebind " + ot::core::toWide(state->shortcutRebindActionId);
+        });
+        addToggle(shortcuts->body(), L"Global system hotkey", L"Register selected action as a Windows system-wide hotkey.",
+                  "settings.shortcut-global", [this] { return state->shortcutRebindGlobal; }, [this](bool value) {
+            state->shortcutRebindGlobal = value;
+            state->requestShortcutToggleGlobal = true;
+        });
+        addAction(shortcuts->body(), L"Reset all shortcuts", L"Restore all in-app shortcuts to defaults and clear global hotkeys.", L"Reset All",
+                  "settings.shortcut-reset-all", [this] { state->requestShortcutResetAll = true; });
+        auto* shortcutStatus = shortcuts->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        shortcutStatus->setWrap(true, 3);
+        dynamicLabels.emplace_back(shortcutStatus, [this] { return state->shortcutRebindStatus; });
+        dynamicVisibility.emplace_back(shortcutStatus, [this] { return !state->shortcutRebindStatus.empty(); });
 
         auto* account = addCard(0, L"Account & Integrations", L"spotify account profile");
         addAction(account->body(), L"Spotify profile", L"View your connected account and public playlists.", L"My Profile",
@@ -1180,15 +1217,31 @@ struct SettingsStudioPage::Impl {
             if (state->crossfeedPreset == "strong") return std::wstring(L"Strong (bs2b)");
             return std::wstring(L"Off");
         });
-        addAction(playback->body(), L"Streaming audio quality", L"Preferred bitrate tier for online playback.", L"High",
+        addAction(playback->body(), L"Streaming audio quality", L"Preferred bitrate tier for online playback (High, Normal, or YouTube Premium Max 256 kbps).", L"High",
                   "settings.audio-quality", [this] {
             state->audioQualityTier = (state->audioQualityTier + 1) % 3;
             state->requestAudioSettingsChange = true;
         }, [this] {
             return state->audioQualityTier == 1 ? L"Normal (<=128k)"
-                 : state->audioQualityTier == 2 ? L"Max (best available)"
+                 : state->audioQualityTier == 2 ? L"Max (256 kbps Premium)"
                                                 : L"High";
         });
+        addToggle(playback->body(), L"YouTube Premium Max cookie", L"Use authenticated YouTube cookie to unlock 256 kbps AAC/Opus streams.",
+                  "settings.yt-max-cookie", [this] { return state->youtubeMaxCookieEnabled; }, [this](bool value) {
+            state->youtubeMaxCookieEnabled = value;
+            state->requestAudioSettingsChange = true;
+        });
+        addAction(playback->body(), L"MaxCheck library scan", L"Probe queue/library tracks for 256 kbps Max format availability.", L"Run MaxCheck",
+                  "settings.max-check", [this] { state->requestRunMaxCheck = true; });
+        auto* maxStatus = playback->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        maxStatus->setWrap(true, 2);
+        dynamicLabels.emplace_back(maxStatus, [this] { return state->maxCheckStatus; });
+        dynamicVisibility.emplace_back(maxStatus, [this] { return !state->maxCheckStatus.empty(); });
+        addAction(playback->body(), L"20s Song Preview gesture", L"Trigger 20-second song preview by press-and-hold or click (local & online streams).", L"Hold",
+                  "settings.preview-mode", [this] {
+            state->previewMode = (state->previewMode == "hold") ? "click" : "hold";
+            state->requestAudioSettingsChange = true;
+        }, [this] { return state->previewMode == "click" ? std::wstring(L"Click") : std::wstring(L"Press & Hold (20s)"); });
         addToggle(playback->body(), L"Normalize volume (ReplayGain)",
                   L"Level tracks to a consistent perceived loudness using ReplayGain and YouTube loudness tags.",
                   "settings.normalize-volume", [this] { return state->normalizeVolume; }, [this](bool value) {
@@ -1582,9 +1635,15 @@ struct SettingsStudioPage::Impl {
                 state->remoteQrMatrix = ot::remote::encodeQrCode(ot::core::toUtf8(state->remotePairingUrl));
             openShellOverlay(*state, ShellOverlayId::RemoteQr);
         }, {}, [this] { return state->remoteEnabled; });
-        addAction(remote->body(), L"Pairing code", L"Rotate the secret used for new device pairing.", L"Generate new code",
-                  "settings.remote-new-code", [this] { state->requestRemoteRotateSecret = true; }, {},
-                  [this] { return state->remoteEnabled; });
+        addAction(remote->body(), L"Pairing code (8-char)", L"Human-readable 8-character code for manual entry on phone or browser.", L"Generate new code",
+                  "settings.remote-new-code", [this] { state->requestRemoteRotateSecret = true; }, [this] {
+            return state->remotePairingCode.empty() ? std::wstring(L"Generate new code") : (L"Code: " + state->remotePairingCode);
+        }, [this] { return state->remoteEnabled; });
+        addToggle(remote->body(), L"Play in this browser", L"Stream audio directly to the paired web browser client.",
+                  "settings.remote-web-player", [this] { return state->remoteWebPlayerEnabled; }, [this](bool value) {
+            state->remoteWebPlayerEnabled = value;
+            state->requestToggleRemoteWebPlayer = true;
+        });
         for (std::size_t index = 0; index < state->remotePairedDevices.size(); ++index) {
             const auto tooltip = "settings.remote-revoke." + state->remotePairedDevices[index].id;
             auto* row = remote->body().add<LabeledActionRow>(L"", L"", L"Revoke", tooltip, [this, index] {
@@ -1611,6 +1670,59 @@ struct SettingsStudioPage::Impl {
             if (!state->remoteUrl.empty()) return std::wstring(L"Remote URL: ") + state->remoteUrl;
             return state->remoteRunning ? std::wstring(L"Phone remote is running.") : std::wstring(L"Phone remote is stopped.");
         });
+
+        auto* integrations = addCard(14, L"Scrobbling, YouTube Music & Discord RPC",
+            L"lastfm listenbrainz scrobble youtube music history sync likes playlists discord rich presence rpc private session");
+        addToggle(integrations->body(), L"Last.fm scrobbling", L"Send now-playing and scrobbles via Last.fm (suppressed during Private Session).",
+                  "settings.lastfm-enabled", [this] { return state->lastfmEnabled; }, [this](bool value) {
+            state->lastfmEnabled = value; state->requestScrobbleSettingsChange = true;
+        });
+        addToggle(integrations->body(), L"ListenBrainz scrobbling", L"Submit listens to api.listenbrainz.org with offline retry queue.",
+                  "settings.listenbrainz-enabled", [this] { return state->listenBrainzEnabled; }, [this](bool value) {
+            state->listenBrainzEnabled = value; state->requestScrobbleSettingsChange = true;
+        });
+        addTextField(integrations->body(), L"ListenBrainz user token", L"Paste ListenBrainz token", {128, false, true, true, false},
+                     "settings.listenbrainz-token", [this](const std::wstring& v) { state->listenBrainzTokenInput = v; },
+                     [this] { state->requestVerifyListenBrainz = true; }, [](bool) {},
+                     [this] { return state->listenBrainzTokenInput; });
+        addAction(integrations->body(), L"Verify ListenBrainz token", L"Validate token against ListenBrainz API.", L"Verify token",
+                  "settings.listenbrainz-verify", [this] { state->requestVerifyListenBrainz = true; });
+        auto* scrobbleInfo = integrations->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        scrobbleInfo->setWrap(true, 3);
+        dynamicLabels.emplace_back(scrobbleInfo, [this] {
+            if (state->privateSessionActive) return std::wstring(L"Private Session active — scrobbling, YTM history, and Discord RPC are paused.");
+            return state->scrobbleStatus.empty() ? std::wstring(L"Offline queue: ") + std::to_wstring(state->scrobbleQueuedCount) + L" track(s)" : state->scrobbleStatus;
+        });
+        addToggle(integrations->body(), L"YouTube Music history scrobbling", L"Report plays to YouTube Music watch history using SAPISIDHASH cookie.",
+                  "settings.ytm-history", [this] { return state->ytmHistoryEnabled; }, [this](bool value) {
+            state->ytmHistoryEnabled = value; state->requestYtmSettingsChange = true;
+        });
+        addTextField(integrations->body(), L"YouTube Music auth cookie", L"Paste SAPISID cookie header", {4096, false, true, true, false},
+                     "settings.ytm-cookie", [this](const std::wstring& v) { state->ytmCookieInput = v; },
+                     [this] { state->requestYtmSettingsChange = true; }, [](bool) {},
+                     [this] { return state->ytmCookieInput; });
+        addAction(integrations->body(), L"Preview YTM likes & playlists sync", L"Inspect new likes and playlists before one-way import.", L"Preview sync",
+                  "settings.ytm-preview", [this] { state->requestYtmPreviewSync = true; });
+        addAction(integrations->body(), L"Apply YTM one-way sync", L"Import selected likes and playlists idempotently into OmniTune.", L"Sync now",
+                  "settings.ytm-apply", [this] { state->requestYtmApplySync = true; });
+        auto* ytmInfo = integrations->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        ytmInfo->setWrap(true, 3);
+        dynamicLabels.emplace_back(ytmInfo, [this] {
+            return !state->ytmPreviewSummary.empty() ? state->ytmPreviewSummary : state->ytmSyncStatus;
+        });
+        dynamicVisibility.emplace_back(ytmInfo, [this] { return !state->ytmPreviewSummary.empty() || !state->ytmSyncStatus.empty(); });
+        addToggle(integrations->body(), L"Discord Rich Presence", L"Publish current track to local Discord IPC pipe (cleared during Private Session).",
+                  "settings.discord-enabled", [this] { return state->discordEnabled; }, [this](bool value) {
+            state->discordEnabled = value; state->requestDiscordSettingsChange = true;
+        });
+        addTextField(integrations->body(), L"Discord Application ID", L"17–20 digit numeric App ID", {24, true, false, true, false},
+                     "settings.discord-appid", [this](const std::wstring& v) { state->discordAppIdInput = v; },
+                     [this] { state->requestDiscordSettingsChange = true; }, [](bool) {},
+                     [this] { return state->discordAppIdInput; });
+        auto* discordInfo = integrations->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        discordInfo->setWrap(true, 2);
+        dynamicLabels.emplace_back(discordInfo, [this] { return state->discordStatus; });
+        dynamicVisibility.emplace_back(discordInfo, [this] { return !state->discordStatus.empty(); });
 
         auto* updates = addCard(9, L"About & Updates", L"application version update check download cancel skip release notes");
         addToggle(updates->body(), L"Check for updates", L"Notify when a newer release is available.",
@@ -1789,6 +1901,42 @@ struct SettingsStudioPage::Impl {
                   [this] { return state->reduceMotion; }, [this](bool value) {
             state->reduceMotion = value; state->requestThemeChange = true;
         });
+
+        // D9-14: 5-color Custom Theme Editor with live WCAG 4.5:1 AA contrast check and JSON import/export.
+        page->body().add<Label>(L"Custom Theme Editor (5-color)", gfx::type::title, Tone::Primary);
+        addTextField(page->body(), L"Background hex", L"#0B0C0E", {7, false, false, true, false}, "theme-studio.custom-bg",
+                     [this](const std::wstring& v) { state->customThemeBg = v; }, [this] { state->requestSaveCustomTheme = true; },
+                     [](bool) {}, [this] { return state->customThemeBg; });
+        addTextField(page->body(), L"Surface hex", L"#15171C", {7, false, false, true, false}, "theme-studio.custom-surface",
+                     [this](const std::wstring& v) { state->customThemeSurface = v; }, [this] { state->requestSaveCustomTheme = true; },
+                     [](bool) {}, [this] { return state->customThemeSurface; });
+        addTextField(page->body(), L"Accent hex", L"#D1AE70", {7, false, false, true, false}, "theme-studio.custom-accent",
+                     [this](const std::wstring& v) { state->customThemeAccent = v; }, [this] { state->requestSaveCustomTheme = true; },
+                     [](bool) {}, [this] { return state->customThemeAccent; });
+        addTextField(page->body(), L"Primary text hex", L"#F3F4F6", {7, false, false, true, false}, "theme-studio.custom-text",
+                     [this](const std::wstring& v) { state->customThemeText = v; }, [this] { state->requestSaveCustomTheme = true; },
+                     [](bool) {}, [this] { return state->customThemeText; });
+        addTextField(page->body(), L"Muted text hex", L"#9CA3AF", {7, false, false, true, false}, "theme-studio.custom-muted",
+                     [this](const std::wstring& v) { state->customThemeMuted = v; }, [this] { state->requestSaveCustomTheme = true; },
+                     [](bool) {}, [this] { return state->customThemeMuted; });
+        auto* wcagLabel = page->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
+        dynamicLabels.emplace_back(wcagLabel, [this] {
+            wchar_t buf[128]{};
+            std::swprintf(buf, 128, L"WCAG AA contrast (text on background): %.2f:1 · %ls",
+                          state->customThemeContrastRatio,
+                          state->customThemeContrastPasses ? L"PASS (>= 4.5:1)" : L"FAIL (< 4.5:1)");
+            return std::wstring(buf);
+        });
+        addAction(page->body(), L"Apply & save custom theme", L"Validate hex colors and save to custom_themes.json.", L"Save theme",
+                  "theme-studio.custom-save", [this] { state->requestSaveCustomTheme = true; });
+        addAction(page->body(), L"Export theme JSON", L"Copy validated 5-color theme JSON to clipboard.", L"Export JSON",
+                  "theme-studio.custom-export", [this] { state->requestExportCustomTheme = true; });
+        addAction(page->body(), L"Import theme JSON", L"Load a 5-color custom theme JSON from clipboard.", L"Import JSON",
+                  "theme-studio.custom-import", [this] { state->requestImportCustomTheme = true; });
+        auto* customStatus = page->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        customStatus->setWrap(true, 2);
+        dynamicLabels.emplace_back(customStatus, [this] { return state->customThemeStatus; });
+        dynamicVisibility.emplace_back(customStatus, [this] { return !state->customThemeStatus.empty(); });
     }
 
     void setLyricsStep(std::size_t step) {

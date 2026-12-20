@@ -465,6 +465,31 @@ int BlendService::computeTasteMatch(const std::vector<BlendProfile>& profiles) {
     return static_cast<int>(std::llround(100.0 * (pairSum / static_cast<double>((std::max)(1, pairs)))));
 }
 
+BlendService::PrivacyPreview BlendService::buildPrivacyPreview(const BlendProfile& profile, std::size_t maxItems) {
+    PrivacyPreview preview;
+    preview.displayName = profile.name.empty() ? "You" : profile.name;
+    preview.windowDays = profile.windowDays > 0 ? profile.windowDays : kWindowDays;
+    preview.trackCount = profile.tracks.size();
+    preview.artistCount = profile.artists.size();
+    preview.consentRequired = true;
+    for (std::size_t i = 0; i < profile.tracks.size() && i < maxItems; ++i) {
+        const auto& t = profile.tracks[i];
+        std::string line = t.title;
+        if (!t.artists.empty() && !t.artists.front().name.empty()) {
+            line += " — " + t.artists.front().name;
+        }
+        preview.topTrackSummaries.push_back(std::move(line));
+    }
+    for (std::size_t i = 0; i < profile.artists.size() && i < maxItems; ++i) {
+        if (!profile.artists[i].name.empty()) preview.topArtistNames.push_back(profile.artists[i].name);
+    }
+    preview.privacyNote =
+        "Encrypted end-to-end with AES-256-GCM. Only your top " + std::to_string(preview.trackCount) +
+        " songs and " + std::to_string(preview.artistCount) + " artists from the last " +
+        std::to_string(preview.windowDays) + " days are shared—never your full history, email, or local paths.";
+    return preview;
+}
+
 BlendMix BlendService::buildMix(const std::vector<BlendProfile>& inputProfiles) {
     std::unordered_map<std::string, BlendProfile> latest;
     for (const auto& p : inputProfiles) {

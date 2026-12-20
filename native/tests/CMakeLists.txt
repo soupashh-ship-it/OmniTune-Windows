@@ -65,6 +65,7 @@ add_subdirectory(wave1c)
 add_subdirectory(wave2a)
 add_subdirectory(wave2b)
 add_subdirectory(wave2c)
+add_subdirectory(wave2d)
 
 
 find_package(Python3 COMPONENTS Interpreter QUIET)

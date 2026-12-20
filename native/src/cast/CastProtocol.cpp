@@ -436,6 +436,14 @@ std::string buildSoapEnvelope(std::string_view serviceType, std::string_view act
     return sb;
 }
 
+std::string buildSetNextAvTransportEnvelope(std::string_view nextUri, std::string_view nextMetaData,
+                                            std::string_view instanceId) {
+    return buildSoapEnvelope(kAvTransportService, "SetNextAVTransportURI",
+                             {{"InstanceID", std::string(instanceId)},
+                              {"NextURI", std::string(nextUri)},
+                              {"NextURIMetaData", std::string(nextMetaData)}});
+}
+
 SoapAnswer parseSoapAnswer(std::string_view xmlText) {
     const auto tree = parseXmlTree(xmlText);
     if (!tree) return {false, {}, "Malformed SOAP XML"};

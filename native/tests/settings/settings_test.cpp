@@ -30,8 +30,8 @@ fs::path tempDir() {
 int main() {
     const auto defaults = Settings::defaults();
 
-    // Base 128 v0.2.1 keys + 2 Wave 1A keys (sponsorBlockCategories, tasteModel) + 1 Wave 2A key (crossfeed) = 131.
-    EXPECT_EQ(defaults.size(), static_cast<size_t>(131));
+    // Base 128 v0.2.1 keys + 2 Wave 1A + 1 Wave 2A + 9 Wave 2D keys = 140.
+    EXPECT_EQ(defaults.size(), static_cast<size_t>(140));
     EXPECT_EQ(defaults["volume"].get<float>(), 0.7f);
     EXPECT_EQ(defaults["repeat"].get<int>(), 0);
     EXPECT_EQ(defaults["accentMode"].get<int>(), 1);

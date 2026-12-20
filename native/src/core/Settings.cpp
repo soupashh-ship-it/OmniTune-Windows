@@ -148,7 +148,16 @@ const char* kDefaultJson = R"json({
   "skipExplicit": false,
   "genreLookup": true,
   "firstRunCompleted": false,
-  "activeSpotifyAccountId": ""
+  "activeSpotifyAccountId": "",
+  "lastfmUser": "",
+  "lastfmEnabled": false,
+  "listenBrainzUser": "",
+  "listenBrainzEnabled": false,
+  "ytmHistoryEnabled": false,
+  "ytmSyncEnabled": false,
+  "youtubeMaxCookieEnabled": false,
+  "customThemeActive": false,
+  "remoteWebPlayerEnabled": false
 })json";
 
 // RegionInfo.CurrentRegion in v0.2.1: the OS region, not a constant.

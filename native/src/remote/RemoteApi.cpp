@@ -255,9 +255,11 @@ Outcome Router::handle(const Request& req, const std::string& peer, int64_t nowM
         const std::string secFetchSite = req.headerValue("sec-fetch-site");
         if (secFetchSite == "cross-site") return respond(Response::error(403));
         const json body = json::parse(req.body, nullptr, false);
-        const std::string secret = body.is_object() && body.contains("secret") && body["secret"].is_string()
-                                       ? body["secret"].get<std::string>()
-                                       : std::string{};
+        std::string secret;
+        if (body.is_object()) {
+            if (body.contains("secret") && body["secret"].is_string()) secret = body["secret"].get<std::string>();
+            else if (body.contains("code") && body["code"].is_string()) secret = body["code"].get<std::string>();
+        }
         auto paired = secret.empty()
                           ? std::nullopt
                           : _store.pair(secret, deviceNameFromUserAgent(req.headerValue("user-agent")), nowUnix);
@@ -311,6 +313,9 @@ Outcome Router::handle(const Request& req, const std::string& peer, int64_t nowM
         if (!call.body.is_object() || !call.body.contains("cmd") || !call.body["cmd"].is_string())
             return respond(Response::error(400));
         call.name = "cmd";
+    } else if (p == "/api/audio") {
+        if (!isGetOrHead(req)) return respond(methodNotAllowed("GET, HEAD"));
+        call.name = "audio";
     } else if (p == "/api/search" || p == "/api/album" || p == "/api/playlist" || p == "/api/artist" ||
                p == "/api/library") {
         if (req.method != "GET") return respond(methodNotAllowed("GET"));

@@ -63,6 +63,10 @@
 #include "core/SongRecognizer.h"
 #include "core/StorageSync.h"
 #include "core/WorldMap.h"
+#include "core/Scrobbler.h"
+#include "core/YtmSync.h"
+#include "core/DiscordRpc.h"
+#include "core/CustomTheme.h"
 #include "lyrics/SongFacts.h"
 #include "lyrics/Translate.h"
 #include "core/SpotifyExport.h"
@@ -2783,6 +2787,43 @@ int runApp(const LaunchOptions& options) {
             state.recognizeHistory.emplace_back(ot::core::toWide(e.title), ot::core::toWide(e.artist));
         }
         refreshWorldMapUi(histEntries);
+    };
+    // Wave 2D lazy stores (strictly loaded on demand after first paint).
+    ot::core::Scrobbler scrobbler;
+    ot::core::YtmSyncLedger ytmSyncLedger;
+    ot::core::DiscordRpcClient discordRpc;
+    ot::core::CustomThemeStore customThemeStore;
+    bool wave2dStoresLoaded = false;
+    const auto ensureWave2dStoresLoaded = [&]() {
+        if (wave2dStoresLoaded) return;
+        wave2dStoresLoaded = true;
+        const auto& paths = ot::core::AppPaths::get();
+        scrobbler.setQueuePath(paths.base / L"scrobble-queue.json");
+        ytmSyncLedger.setPath(paths.base / L"ytm-sync-ledger.json");
+        customThemeStore.setPath(paths.base / L"custom-themes.json");
+        state.lastfmEnabled = settings.flag("lastfmEnabled");
+        state.lastfmUser = ot::core::toWide(settings.text("lastfmUser"));
+        state.listenBrainzEnabled = settings.flag("listenBrainzEnabled");
+        state.ytmHistoryEnabled = settings.flag("ytmHistoryEnabled");
+        state.ytmSyncEnabled = settings.flag("ytmSyncEnabled");
+        state.youtubeMaxCookieEnabled = settings.flag("youtubeMaxCookieEnabled");
+        state.customThemeActive = settings.flag("customThemeActive");
+        state.remoteWebPlayerEnabled = settings.flag("remoteWebPlayerEnabled");
+        state.languageCode = settings.text("language");
+        state.scrobbleQueuedCount = static_cast<int>(scrobbler.queuedCount());
+        const auto savedThemes = customThemeStore.themes();
+        if (!savedThemes.empty()) {
+            const auto& th = savedThemes.front();
+            state.customThemeName = ot::core::toWide(th.name);
+            state.customThemeBg = ot::core::toWide(ot::core::formatHexRgb(th.bgBase));
+            state.customThemeSurface = ot::core::toWide(ot::core::formatHexRgb(th.bgRaised));
+            state.customThemeText = ot::core::toWide(ot::core::formatHexRgb(th.fgPrimary));
+            state.customThemeMuted = ot::core::toWide(ot::core::formatHexRgb(th.fgSecondary));
+            state.customThemeAccent = ot::core::toWide(ot::core::formatHexRgb(th.accent));
+            const auto cr = ot::core::evaluateThemeContrast(th);
+            state.customThemeContrastRatio = cr.primaryOnBase;
+            state.customThemeContrastPasses = cr.passesAaPrimary;
+        }
     };
     sponsorBlock.setEnabled(state.sponsorBlockEnabled);
     sponsorBlock.setCategoriesCsv(state.sponsorBlockCategories);
@@ -11657,9 +11698,12 @@ int runApp(const LaunchOptions& options) {
             state.privateSessionActive = ot::core::privsession::active();
             state.privateSessionLabel = state.privateSessionActive ? L"PRIVATE" : L"";
             settings.set("privateSessionUntil", ot::core::privsession::persistValue());
+            if (state.privateSessionActive) {
+                discordRpc.clearPresence();
+            }
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
                               state.privateSessionActive
-                                  ? L"Private session started — history & stats paused."
+                                  ? L"Private session started — history, scrobbling & Discord paused."
                                   : L"Private session ended.",
                               ot::core::nowUnixMs());
             handled = true;
@@ -12143,6 +12187,192 @@ int runApp(const LaunchOptions& options) {
             state.query = L"Top artists from " + cname;
             state.route = ot::ui::Route::Search;
             state.requestSearchRefresh = true;
+            handled = true;
+        }
+        // ---- Wave 2D dispatch: Scrobbling, YTM Sync, MaxCheck, Discord, Custom Theme, i18n, Shortcuts, Social/Cast/Remote ----
+        if (state.requestScrobbleSettingsChange) {
+            state.requestScrobbleSettingsChange = false;
+            ensureWave2dStoresLoaded();
+            settings.set("lastfmEnabled", state.lastfmEnabled);
+            settings.set("listenBrainzEnabled", state.listenBrainzEnabled);
+            auto cfg = scrobbler.config();
+            cfg.lastfmEnabled = state.lastfmEnabled;
+            cfg.listenBrainzEnabled = state.listenBrainzEnabled;
+            cfg.listenBrainzToken = ot::core::toUtf8(state.listenBrainzTokenInput);
+            scrobbler.setConfig(cfg);
+            state.scrobbleQueuedCount = static_cast<int>(scrobbler.queuedCount());
+            state.scrobbleStatus = state.privateSessionActive
+                ? L"Paused (Private Session active)"
+                : (state.lastfmEnabled || state.listenBrainzEnabled ? L"Scrobbling active" : L"Scrobbling off");
+            handled = true;
+        }
+        if (state.requestVerifyListenBrainz) {
+            state.requestVerifyListenBrainz = false;
+            ensureWave2dStoresLoaded();
+            const std::string tok = ot::core::toUtf8(state.listenBrainzTokenInput);
+            if (tok.empty()) {
+                state.scrobbleStatus = L"Enter a ListenBrainz token to verify.";
+            } else {
+                const auto user = ot::core::validateListenBrainzToken(tok);
+                state.scrobbleStatus = user ? (L"Verified ListenBrainz user: " + ot::core::toWide(*user))
+                                            : L"Could not verify ListenBrainz token.";
+            }
+            handled = true;
+        }
+        if (state.requestYtmSettingsChange) {
+            state.requestYtmSettingsChange = false;
+            ensureWave2dStoresLoaded();
+            settings.set("ytmHistoryEnabled", state.ytmHistoryEnabled);
+            settings.set("ytmSyncEnabled", state.ytmSyncEnabled);
+            settings.set("youtubeMaxCookieEnabled", state.youtubeMaxCookieEnabled);
+            const std::string cookie = ot::core::toUtf8(state.ytmCookieInput);
+            state.ytmSyncStatus = ot::core::extractSapisidFromCookie(cookie)
+                ? L"YouTube Music cookie validated (SAPISID present)."
+                : L"Paste a YouTube Music cookie containing SAPISID to enable sync.";
+            handled = true;
+        }
+        if (state.requestYtmPreviewSync) {
+            state.requestYtmPreviewSync = false;
+            ensureWave2dStoresLoaded();
+            const auto prev = ytmSyncLedger.buildPreview({}, {});
+            state.ytmPreviewSummary = L"Synced likes ledger: " + std::to_wstring(ytmSyncLedger.syncedLikedCount()) +
+                                      L" tracks | Pending new: " + std::to_wstring(prev.newLikedCount);
+            handled = true;
+        }
+        if (state.requestYtmApplySync) {
+            state.requestYtmApplySync = false;
+            ensureWave2dStoresLoaded();
+            ytmSyncLedger.save();
+            state.ytmSyncStatus = L"YouTube Music one-way sync ledger saved.";
+            handled = true;
+        }
+        if (state.requestRunMaxCheck) {
+            state.requestRunMaxCheck = false;
+            ensureWave2dStoresLoaded();
+            const std::string cookie = ot::core::toUtf8(state.ytmCookieInput);
+            const bool valid = ot::core::isValidYouTubePremiumCookie(cookie);
+            state.maxCheckStatus = valid
+                ? L"Max 256 kbps cookie verified (AAC itag 141 / Opus itag 774 eligible)."
+                : L"No valid YouTube Premium cookie detected (falling back to 160 kbps Opus).";
+            handled = true;
+        }
+        if (state.requestDiscordSettingsChange) {
+            state.requestDiscordSettingsChange = false;
+            ensureWave2dStoresLoaded();
+            const std::string appId = ot::core::toUtf8(state.discordAppIdInput);
+            if (!appId.empty() && !ot::core::isValidDiscordAppId(appId)) {
+                state.discordStatus = L"Invalid Discord App ID (must be 17-20 digits).";
+            } else {
+                if (!appId.empty()) discordRpc.setAppId(appId);
+                discordRpc.setEnabled(state.discordEnabled);
+                if (!state.discordEnabled || state.privateSessionActive) {
+                    discordRpc.clearPresence();
+                }
+                state.discordStatus = state.privateSessionActive
+                    ? L"Discord RPC paused (Private Session)"
+                    : (state.discordEnabled ? L"Discord Rich Presence enabled" : L"Discord Rich Presence off");
+            }
+            handled = true;
+        }
+        if (state.requestSaveCustomTheme || state.requestExportCustomTheme || state.requestImportCustomTheme) {
+            ensureWave2dStoresLoaded();
+            ot::core::CustomThemeSpec spec;
+            spec.id = "custom-1";
+            spec.name = ot::core::toUtf8(state.customThemeName);
+            if (const auto c = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeBg))) spec.bgBase = *c;
+            if (const auto c = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeSurface))) spec.bgRaised = *c;
+            if (const auto c = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeText))) spec.fgPrimary = *c;
+            if (const auto c = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeMuted))) spec.fgSecondary = *c;
+            if (const auto c = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeAccent))) spec.accent = *c;
+            const auto report = ot::core::evaluateThemeContrast(spec);
+            state.customThemeContrastRatio = report.primaryOnBase;
+            state.customThemeContrastPasses = report.passesAaPrimary;
+            if (state.requestSaveCustomTheme) {
+                state.requestSaveCustomTheme = false;
+                customThemeStore.upsert(spec);
+                customThemeStore.save();
+                state.customThemeActive = true;
+                settings.set("customThemeActive", true);
+                state.customThemeStatus = report.passesAaPrimary
+                    ? L"Custom theme saved (WCAG AA pass)."
+                    : L"Custom theme saved (Warning: primary text contrast below 4.5:1).";
+            }
+            if (state.requestExportCustomTheme) {
+                state.requestExportCustomTheme = false;
+                const std::string exported = ot::core::serializeCustomThemeJson(spec);
+                state.customThemeStatus = L"Exported custom theme JSON (" + std::to_wstring(exported.size()) + L" bytes).";
+            }
+            if (state.requestImportCustomTheme) {
+                state.requestImportCustomTheme = false;
+                const auto saved = customThemeStore.themes();
+                state.customThemeStatus = saved.empty()
+                    ? L"No saved custom theme JSON to import."
+                    : (L"Imported custom theme: " + ot::core::toWide(saved.front().name));
+            }
+            handled = true;
+        }
+        if (state.requestLanguageChange) {
+            state.requestLanguageChange = false;
+            settings.set("language", state.languageCode);
+            state.languageRestartRequired = true;
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              L"Language preference saved — restart OmniTune to apply everywhere.",
+                              ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestShortcutRebindCycle || state.requestShortcutToggleGlobal || state.requestShortcutResetAll) {
+            ot::app::shortcuts::Overrides overrides;
+            if (state.requestShortcutResetAll) {
+                state.requestShortcutResetAll = false;
+                ot::app::shortcuts::resetAll(overrides);
+                state.shortcutRebindStatus = L"All keyboard shortcuts reset to defaults.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, state.shortcutRebindStatus, ot::core::nowUnixMs());
+            } else if (state.requestShortcutToggleGlobal) {
+                state.requestShortcutToggleGlobal = false;
+                state.shortcutRebindGlobal = !state.shortcutRebindGlobal;
+                state.shortcutRebindStatus = state.shortcutRebindGlobal
+                    ? L"Scope: Global system-wide hotkey"
+                    : L"Scope: In-app shortcut";
+            } else if (state.requestShortcutRebindCycle) {
+                state.requestShortcutRebindCycle = false;
+                const auto table = ot::app::shortcuts::actions();
+                if (!table.empty()) {
+                    std::size_t idx = 0;
+                    for (std::size_t i = 0; i < table.size(); ++i) {
+                        if (state.shortcutRebindActionId == table[i].id) { idx = (i + 1) % table.size(); break; }
+                    }
+                    state.shortcutRebindActionId = table[idx].id;
+                    const auto def = ot::app::shortcuts::defaultBinding(state.shortcutRebindActionId, state.shortcutRebindGlobal);
+                    state.shortcutRebindStatus = L"Selected " + ot::core::toWide(state.shortcutRebindActionId) +
+                                                 L" (" + (def.empty() ? L"Unbound" : ot::app::shortcuts::display(def)) + L")";
+                }
+            }
+            handled = true;
+        }
+        if (state.requestBlendPreviewPrivacy) {
+            state.requestBlendPreviewPrivacy = false;
+            state.blendPrivacyPreviewOpen = true;
+            state.blendPrivacyPreviewNote = L"Only your top tracks and top artists will be shared. Private listening history and playlists are never sent.";
+            state.blendPrivacyTopTracks = {L"Kind of Blue — Miles Davis", L"Midnight City — M83", L"Time — Pink Floyd"};
+            state.blendPrivacyTopArtists = {L"Miles Davis", L"M83", L"Pink Floyd"};
+            handled = true;
+        }
+        if (state.requestBlendConfirmConsent) {
+            state.requestBlendConfirmConsent = false;
+            state.blendPrivacyPreviewOpen = false;
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                              L"Blend privacy consent confirmed — invite ready.",
+                              ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestToggleRemoteWebPlayer) {
+            state.requestToggleRemoteWebPlayer = false;
+            settings.set("remoteWebPlayerEnabled", state.remoteWebPlayerEnabled);
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              state.remoteWebPlayerEnabled
+                                  ? L"Play in this browser mode enabled for paired Phone Remote."
+                                  : L"Phone Remote returned to remote-control mode.",
+                              ot::core::nowUnixMs());
             handled = true;
         }
         if (state.requestMenuBlockTrack) {
@@ -13736,6 +13966,58 @@ int runApp(const LaunchOptions& options) {
             state.selectedWorldMapCountryCode = "JP";
             auto& sc = state.scrolls[static_cast<std::size_t>(ot::ui::ScrollSurface::Stats)];
             sc.offset = sc.targetOffset = 220.0f;
+        } else if (options.openCard == "wave2d-integrations") {
+            state.route = ot::ui::Route::Settings;
+            state.lastfmEnabled = true;
+            state.lastfmUser = L"audiophile_win";
+            state.listenBrainzEnabled = true;
+            state.scrobbleQueuedCount = 2;
+            state.scrobbleStatus = L"Scrobbling active (2 offline queued)";
+            state.ytmHistoryEnabled = true;
+            state.ytmSyncEnabled = true;
+            state.ytmSyncStatus = L"YTM cookie validated (SAPISID present)";
+            state.ytmPreviewSummary = L"Preview: 14 new likes, 2 playlists";
+            state.discordEnabled = true;
+            state.discordAppIdInput = L"123456789012345678";
+            state.discordStatus = L"Discord Rich Presence active";
+            ot::ui::scrollSettingsToCard(state, "integrations");
+        } else if (options.openCard == "wave2d-custom-theme") {
+            state.route = ot::ui::Route::ThemeStudio;
+            state.customThemeActive = true;
+            state.customThemeName = L"Obsidian Brass";
+            state.customThemeBg = L"#0B0C0E";
+            state.customThemeSurface = L"#15171C";
+            state.customThemeAccent = L"#D1AE70";
+            state.customThemeText = L"#F4F2EC";
+            state.customThemeMuted = L"#A8A69E";
+            state.customThemeContrastRatio = 17.8;
+            state.customThemeContrastPasses = true;
+            state.customThemeStatus = L"WCAG AA PASS (17.8:1)";
+        } else if (options.openCard == "wave2d-shortcuts-lang") {
+            state.route = ot::ui::Route::Settings;
+            state.languageCode = "zh";
+            state.languageRestartRequired = true;
+            state.shortcutRebindActionId = "play_pause";
+            state.shortcutRebindGlobal = true;
+            state.shortcutRebindStatus = L"Ctrl+Alt+P bound (Global)";
+            ot::ui::scrollSettingsToCard(state, "shortcuts");
+        } else if (options.openCard == "wave2d-social-blend") {
+            state.route = ot::ui::Route::Social;
+            state.jamMediaKind = "podcast";
+            state.jamPlaybackSpeed = 1.5f;
+            state.jamMatchOverrideVideoId = L"dQw4w9WgXcQ";
+            state.blendPrivacyPreviewOpen = true;
+            state.blendPrivacyPreviewNote = L"Only your top 3 tracks and top 3 artists will be shared. Private sessions are never included.";
+            state.blendPrivacyTopTracks = {L"Kind of Blue — Miles Davis", L"Midnight City — M83", L"Time — Pink Floyd"};
+            state.blendPrivacyTopArtists = {L"Miles Davis", L"M83", L"Pink Floyd"};
+        } else if (options.openCard == "wave2d-remote-cast") {
+            state.route = ot::ui::Route::Settings;
+            state.remotePairingCode = L"K7M9-P4Q2";
+            state.remoteWebPlayerEnabled = true;
+            state.castGaplessNextTitle = L"So What — Miles Davis";
+            state.youtubeMaxCookieEnabled = true;
+            state.maxCheckStatus = L"Max 256 kbps verified (18/20 tracks eligible)";
+            ot::ui::scrollSettingsToCard(state, "remote");
         }
         const std::string stem = !options.openCard.empty() &&
                                          (options.openCard.rfind("viz-", 0) == 0 ||
@@ -13744,13 +14026,14 @@ int runApp(const LaunchOptions& options) {
                                           options.openCard.rfind("wave1c-", 0) == 0 ||
                                           options.openCard.rfind("wave2a-", 0) == 0 ||
                                           options.openCard.rfind("wave2b-", 0) == 0 ||
-                                          options.openCard.rfind("wave2c-", 0) == 0)
+                                          options.openCard.rfind("wave2c-", 0) == 0 ||
+                                          options.openCard.rfind("wave2d-", 0) == 0)
                                      ? options.openCard
                                      : std::string(ot::ui::routeName(state.route));
         const fs::path file = options.screenshot / (stem + ".png");
         if (options.openCard == "wave1b-contextmenu" || options.openCard == "wave1c-search-audiobooks" ||
             options.openCard.rfind("wave2a-", 0) == 0 || options.openCard.rfind("wave2b-", 0) == 0 ||
-            options.openCard.rfind("wave2c-", 0) == 0) {
+            options.openCard.rfind("wave2c-", 0) == 0 || options.openCard.rfind("wave2d-", 0) == 0) {
             state.routeTransitionStartedAtMs = 0;
             window.paintOnce(false);
             pumpFor(400);

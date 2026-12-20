@@ -1655,6 +1655,78 @@ struct ShellState {
     bool requestMenuShareLyricsCard = false;
     bool requestMenuTranslateLyrics = false;
 
+    // Wave 2D: Social/Cast/Remote, Scrobbling/YTM/Discord, Custom Theme, i18n, Shortcuts, Partial P1 Closers.
+    bool lastfmEnabled = false;
+    std::wstring lastfmUser;
+    bool listenBrainzEnabled = false;
+    std::wstring listenBrainzTokenInput;
+    std::wstring scrobbleStatus;
+    int scrobbleQueuedCount = 0;
+    bool requestVerifyListenBrainz = false;
+    bool requestScrobbleSettingsChange = false;
+
+    bool ytmHistoryEnabled = false;
+    bool ytmSyncEnabled = false;
+    std::wstring ytmCookieInput;
+    std::wstring ytmSyncStatus;
+    std::wstring ytmPreviewSummary;
+    bool requestYtmPreviewSync = false;
+    bool requestYtmApplySync = false;
+    bool requestYtmSettingsChange = false;
+
+    bool youtubeMaxCookieEnabled = false;
+    std::wstring maxCheckStatus;
+    bool requestRunMaxCheck = false;
+
+    bool discordEnabled = false;
+    std::wstring discordAppIdInput;
+    std::wstring discordStatus;
+    bool requestDiscordSettingsChange = false;
+
+    bool customThemeActive = false;
+    std::wstring customThemeName = L"Custom Dark";
+    std::wstring customThemeBg = L"#0B0C0E";
+    std::wstring customThemeSurface = L"#15171C";
+    std::wstring customThemeAccent = L"#D1AE70";
+    std::wstring customThemeText = L"#F3F4F6";
+    std::wstring customThemeMuted = L"#9CA3AF";
+    double customThemeContrastRatio = 17.5;
+    bool customThemeContrastPasses = true;
+    std::wstring customThemeStatus;
+    bool requestSaveCustomTheme = false;
+    bool requestExportCustomTheme = false;
+    bool requestImportCustomTheme = false;
+
+    std::string languageCode; // "" = System, "en", "tr", ..., "zh"
+    bool languageRestartRequired = false;
+    bool requestLanguageChange = false;
+
+    std::string shortcutRebindActionId = "play_pause";
+    bool shortcutRebindGlobal = false;
+    std::wstring shortcutRebindStatus;
+    bool requestShortcutRebindCycle = false;
+    bool requestShortcutToggleGlobal = false;
+    bool requestShortcutResetAll = false;
+
+    std::string jamMediaKind = "music";
+    float jamPlaybackSpeed = 1.0f;
+    std::wstring jamMatchOverrideVideoId;
+    bool requestJamGuestMatchOverride = false;
+
+    bool blendPrivacyPreviewOpen = false;
+    std::wstring blendPrivacyPreviewNote;
+    std::vector<std::wstring> blendPrivacyTopTracks;
+    std::vector<std::wstring> blendPrivacyTopArtists;
+    bool requestBlendPreviewPrivacy = false;
+    bool requestBlendConfirmConsent = false;
+
+    std::wstring castGaplessNextTitle;
+    bool requestCastHandoffThisComputer = false;
+
+    std::wstring remotePairingCode;
+    bool remoteWebPlayerEnabled = false;
+    bool requestToggleRemoteWebPlayer = false;
+
     RetainedSessionSlot retained;
 };
 

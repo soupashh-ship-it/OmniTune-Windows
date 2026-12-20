@@ -179,6 +179,9 @@ struct ListenTogetherService::Impl {
     bool guestsCanControl = true;
     std::string syncStatusText;
     bool syncAligned = true;
+    std::string mediaKind = "music";
+    float playbackSpeed = 1.0f;
+    std::string matchVideoId;
 
     std::atomic<bool> hbStop{false};
     std::thread hbThread;
@@ -428,6 +431,8 @@ struct ListenTogetherService::Impl {
             bool playing = false;
             bool away = false;
             bool gcc = true;
+            float speed = 1.0f;
+            std::string kind = "music";
             std::string pingTopic;
             {
                 std::scoped_lock lock(mu);
@@ -437,6 +442,10 @@ struct ListenTogetherService::Impl {
                 const int64_t posMs = body.value("posMs", int64_t{0});
                 playing = body.value("playing", false);
                 away = body.value("away", false);
+                speed = ListenTogetherService::normalizePlaybackSpeed(body.value("speed", 1.0f));
+                kind = ListenTogetherService::normalizeMediaKind(body.value("kind", std::string{"music"}));
+                playbackSpeed = speed;
+                mediaKind = kind;
 
                 if (const auto bansEl = body.find("bans"); bansEl != body.end() && bansEl->is_array()) {
                     for (const auto& b : *bansEl) {
@@ -459,6 +468,7 @@ struct ListenTogetherService::Impl {
                         const json tj = json::parse(cEl->get<std::string>(), nullptr, false);
                         if (tj.is_object()) {
                             curTrack = trackFromDto(tj);
+                            matchVideoId = curTrack.videoId;
                             hasCur = true;
                         }
                     }
@@ -482,6 +492,7 @@ struct ListenTogetherService::Impl {
             }
             (void)publishEnvelope(pingTopic, "ping", {{"t", nowMs}});
             if (owner->onRemoteState) owner->onRemoteState(hasCur ? &curTrack : nullptr, qList, targetPos, playing && !away, gcc);
+            if (owner->onRemotePlaybackMeta) owner->onRemotePlaybackMeta(speed, kind);
             if (owner->onChanged) owner->onChanged();
         } else if (endsWith(topic, "/h") && !currentlyHost) {
             if (type == "pong" && body.contains("t")) {
@@ -584,6 +595,16 @@ struct ListenTogetherService::Impl {
                     const json tj = json::parse(body["tr"].get<std::string>(), nullptr, false);
                     if (tj.is_object() && owner->onGuestAddRequest) {
                         owner->onGuestAddRequest(trackFromDto(tj), gName);
+                    }
+                } else if (action == "match") {
+                    const std::string tid = body.value("trackId", std::string{});
+                    const std::string vid = body.value("videoId", std::string{});
+                    if (!vid.empty() && vid.size() <= 32) {
+                        {
+                            std::scoped_lock lock(mu);
+                            matchVideoId = vid;
+                        }
+                        if (owner->onGuestMatchVideoId) owner->onGuestMatchVideoId(tid, vid, gName);
                     }
                 } else if (allowCtrl &&
                            (action == "toggle" || action == "next" || action == "prev" || action == "seek")) {
@@ -792,14 +813,32 @@ bool ListenTogetherService::tryResumeSession() {
     return false;
 }
 
+float ListenTogetherService::normalizePlaybackSpeed(float speed) {
+    if (speed < 0.5f) return 0.5f;
+    if (speed > 3.0f) return 3.0f;
+    return speed;
+}
+
+std::string ListenTogetherService::normalizeMediaKind(std::string_view kind) {
+    if (kind == "podcast") return "podcast";
+    if (kind == "radio") return "radio";
+    return "music";
+}
+
 void ListenTogetherService::broadcastHostState(const ot::catalog::Track* current,
                                                const std::vector<ot::catalog::Track>& upcoming, int64_t posMs,
-                                               bool playing, bool away) {
+                                               bool playing, bool away, float playbackSpeed,
+                                               std::string_view mediaKind) {
     std::string stateTopic;
     json payload;
+    const float normSpeed = normalizePlaybackSpeed(playbackSpeed);
+    const std::string normKind = normalizeMediaKind(mediaKind);
     {
         std::scoped_lock lock(_impl->mu);
         if (!_impl->active || !_impl->isHost) return;
+        _impl->playbackSpeed = normSpeed;
+        _impl->mediaKind = normKind;
+        _impl->matchVideoId = current ? current->videoId : std::string{};
         stateTopic = _impl->topicBase + "/state";
         json qArr = json::array();
         for (std::size_t i = 0; i < upcoming.size() && i < 50; ++i) {
@@ -817,6 +856,8 @@ void ListenTogetherService::broadcastHostState(const ot::catalog::Track* current
             {"posMs", posMs},
             {"playing", playing},
             {"away", away},
+            {"speed", normSpeed},
+            {"kind", normKind},
             {"cur", current ? json(trackToDto(*current).dump()) : json(nullptr)},
             {"q", std::move(qArr)},
             {"bans", std::move(bansArr)},
@@ -844,6 +885,18 @@ void ListenTogetherService::requestGuestTransport(std::string_view action, int64
         topic = _impl->topicBase + "/g";
     }
     (void)_impl->publishEnvelope(topic, "req", {{"a", action}, {"posMs", posMs}});
+}
+
+void ListenTogetherService::requestGuestMatchVideoId(std::string_view trackId, std::string_view videoId) {
+    if (videoId.empty() || videoId.size() > 32) return;
+    std::string topic;
+    {
+        std::scoped_lock lock(_impl->mu);
+        if (!_impl->active || _impl->isHost) return;
+        _impl->matchVideoId = std::string(videoId);
+        topic = _impl->topicBase + "/g";
+    }
+    (void)_impl->publishEnvelope(topic, "req", {{"a", "match"}, {"trackId", std::string(trackId)}, {"videoId", std::string(videoId)}});
 }
 
 void ListenTogetherService::setGuestsControl(bool allow) {
@@ -921,6 +974,9 @@ JamSnapshot ListenTogetherService::snapshot() const {
     s.guestsCanControl = _impl->guestsCanControl;
     s.syncStatusText = _impl->syncStatusText;
     s.syncAligned = _impl->syncAligned;
+    s.mediaKind = _impl->mediaKind;
+    s.playbackSpeed = _impl->playbackSpeed;
+    s.matchVideoId = _impl->matchVideoId;
     s.members = _impl->members;
     return s;
 }

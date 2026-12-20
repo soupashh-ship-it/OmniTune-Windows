@@ -2,6 +2,7 @@
 
 #include "core/PlaylistIO.h"
 #include "core/SafeZip.h"
+#include "core/Util.h"
 
 #include <nlohmann/json.hpp>
 
@@ -12,6 +13,7 @@
 #include <iterator>
 #include <unordered_map>
 #include <unordered_set>
+#include <windows.h>
 
 namespace ot::core::spotify_export {
 
@@ -364,6 +366,108 @@ std::vector<Song> distinctSongs(const Library& lib, std::vector<size_t>& likedId
         playlistIdx.push_back(std::move(indices));
     }
     return out;
+}
+
+PreMatchSummary preMatchCatalog(const Library& lib, const CatalogMatcher& matcher, std::size_t maxItems) {
+    PreMatchSummary summary;
+    if (!matcher) return summary;
+    std::vector<size_t> likedIdx;
+    std::vector<std::vector<size_t>> playlistIdx;
+    const auto unique = distinctSongs(lib, likedIdx, playlistIdx);
+    const std::size_t limit = (std::min)(unique.size(), maxItems);
+    summary.total = limit;
+    summary.results.reserve(limit);
+    for (std::size_t i = 0; i < limit; ++i) {
+        if (auto res = matcher(unique[i]); res && res->matched && !res->matchedVideoId.empty()) {
+            ++summary.matched;
+            summary.results.push_back(std::move(*res));
+        } else {
+            ++summary.unmatched;
+            PreMatchResult miss;
+            miss.songId = unique[i].id;
+            miss.matched = false;
+            summary.results.push_back(std::move(miss));
+        }
+    }
+    return summary;
+}
+
+SavedLibraryCatalogStore::SavedLibraryCatalogStore(fs::path path) : _path(std::move(path)) {}
+
+void SavedLibraryCatalogStore::clear() {
+    _albums.clear();
+    _artists.clear();
+}
+
+bool SavedLibraryCatalogStore::load() {
+    clear();
+    if (_path.empty()) return false;
+    const auto text = ot::core::readFileUtf8(_path);
+    if (!text) return false;
+    const json root = json::parse(*text, nullptr, false);
+    if (!root.is_object()) return false;
+    if (const auto al = root.find("albums"); al != root.end() && al->is_array()) {
+        for (const auto& a : *al) {
+            if (!a.is_object()) continue;
+            Album item{a.value("title", std::string{}), a.value("artist", std::string{}), a.value("uri", std::string{})};
+            if (!item.title.empty() || !item.uri.empty()) _albums.push_back(std::move(item));
+        }
+    }
+    if (const auto ar = root.find("artists"); ar != root.end() && ar->is_array()) {
+        for (const auto& a : *ar) {
+            if (!a.is_object()) continue;
+            Artist item{a.value("name", std::string{}), a.value("uri", std::string{})};
+            if (!item.name.empty() || !item.uri.empty()) _artists.push_back(std::move(item));
+        }
+    }
+    return true;
+}
+
+bool SavedLibraryCatalogStore::save() const {
+    if (_path.empty()) return false;
+    json al = json::array();
+    for (const auto& a : _albums) al.push_back({{"title", a.title}, {"artist", a.artist}, {"uri", a.uri}});
+    json ar = json::array();
+    for (const auto& a : _artists) ar.push_back({{"name", a.name}, {"uri", a.uri}});
+    const json root = {{"version", 1}, {"albums", std::move(al)}, {"artists", std::move(ar)}};
+    const std::string content = root.dump(2);
+    std::error_code ec;
+    if (_path.has_parent_path()) fs::create_directories(_path.parent_path(), ec);
+    const fs::path tmp = _path.wstring() + L".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        if (!out.good()) return false;
+    }
+    return ::MoveFileExW(tmp.c_str(), _path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+}
+
+std::size_t SavedLibraryCatalogStore::mergeFrom(const Library& lib) {
+    std::unordered_set<std::string> albumKeys;
+    for (const auto& a : _albums) {
+        albumKeys.insert(!a.uri.empty() ? lowerAscii(a.uri) : lowerAscii(a.title + "|" + a.artist));
+    }
+    std::unordered_set<std::string> artistKeys;
+    for (const auto& a : _artists) {
+        artistKeys.insert(!a.uri.empty() ? lowerAscii(a.uri) : lowerAscii(a.name));
+    }
+    std::size_t added = 0;
+    for (const auto& a : lib.albums) {
+        const std::string k = !a.uri.empty() ? lowerAscii(a.uri) : lowerAscii(a.title + "|" + a.artist);
+        if (albumKeys.insert(k).second) {
+            _albums.push_back(a);
+            ++added;
+        }
+    }
+    for (const auto& a : lib.artists) {
+        const std::string k = !a.uri.empty() ? lowerAscii(a.uri) : lowerAscii(a.name);
+        if (artistKeys.insert(k).second) {
+            _artists.push_back(a);
+            ++added;
+        }
+    }
+    return added;
 }
 
 } // namespace ot::core::spotify_export

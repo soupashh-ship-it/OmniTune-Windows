@@ -77,7 +77,7 @@ void testRepresentativeResourcesAndSvgXml() {
     i18n.loadEmbedded("");
     EXPECT(i18n.catalogLoaded());
     EXPECT_EQ(i18n.keyCount(), static_cast<size_t>(2633));
-    EXPECT_EQ(ot::core::I18n::supported().size(), static_cast<size_t>(11));
+    EXPECT_EQ(ot::core::I18n::supported().size(), static_cast<size_t>(12));
 }
 
 void testEmbeddedFontCollection() {

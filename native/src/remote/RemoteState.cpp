@@ -101,6 +101,8 @@ std::string stateJson(const NowPlaying& s, const CoverMapper& covers) {
         {"context", s.contextName},
     };
     if (!s.castDevice.empty()) j["device"] = s.castDevice;
+    j["webPlayer"] = s.webPlayerMode;
+    if (s.webPlayerMode && !s.webPlayerStreamUrl.empty()) j["streamUrl"] = s.webPlayerStreamUrl;
     if (!s.accentDark.base.empty() && !s.accentLight.base.empty()) {
         j["accent"] = {
             {"dark", {{"base", s.accentDark.base}, {"on", s.accentDark.on}}},

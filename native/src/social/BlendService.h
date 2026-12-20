@@ -96,6 +96,19 @@ public:
     static int computeTasteMatch(const std::vector<BlendProfile>& profiles);
     static BlendMix buildMix(const std::vector<BlendProfile>& inputProfiles);
 
+    // D8-07: Pre-send privacy preview ("See what will be shared") before encrypting & publishing a Blend profile.
+    struct PrivacyPreview {
+        std::string displayName;
+        int windowDays = kWindowDays;
+        std::size_t trackCount = 0;
+        std::size_t artistCount = 0;
+        std::vector<std::string> topTrackSummaries;
+        std::vector<std::string> topArtistNames;
+        std::string privacyNote;
+        bool consentRequired = true;
+    };
+    static PrivacyPreview buildPrivacyPreview(const BlendProfile& profile, std::size_t maxItems = 5);
+
     BlendRecord createBlend(BlendProfile myProfile, int syncWaitMs = 1200);
     std::optional<BlendRecord> joinOrSyncInvite(std::string_view inviteLink, BlendProfile myProfile,
                                                 int syncWaitMs = 1200);

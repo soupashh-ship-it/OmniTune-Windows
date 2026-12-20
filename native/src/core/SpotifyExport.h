@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -85,5 +86,44 @@ std::vector<Song> distinctSongs(const Library& lib, std::vector<size_t>& likedId
 
 // Canonical idempotency key for deduplicating tracks on re-import.
 std::string dedupKey(const Song& song);
+
+// D3-09: Upfront catalog pre-matching before import finalization.
+struct PreMatchResult {
+    std::string songId;
+    std::string matchedVideoId;
+    std::string matchedTitle;
+    int confidence = 0; // 0..100
+    bool matched = false;
+};
+
+struct PreMatchSummary {
+    std::size_t total = 0;
+    std::size_t matched = 0;
+    std::size_t unmatched = 0;
+    std::vector<PreMatchResult> results;
+};
+
+using CatalogMatcher = std::function<std::optional<PreMatchResult>(const Song&)>;
+
+PreMatchSummary preMatchCatalog(const Library& lib, const CatalogMatcher& matcher, std::size_t maxItems = 500);
+
+// D3-09: Dedicated atomic store for imported saved albums & followed artists.
+class SavedLibraryCatalogStore {
+public:
+    explicit SavedLibraryCatalogStore(fs::path path = {});
+
+    bool load();
+    bool save() const;
+    std::size_t mergeFrom(const Library& lib);
+
+    const std::vector<Album>& albums() const { return _albums; }
+    const std::vector<Artist>& artists() const { return _artists; }
+    void clear();
+
+private:
+    fs::path _path;
+    std::vector<Album> _albums;
+    std::vector<Artist> _artists;
+};
 
 } // namespace ot::core::spotify_export

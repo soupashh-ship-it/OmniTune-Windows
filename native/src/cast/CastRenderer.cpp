@@ -394,6 +394,8 @@ struct CastingService::Impl {
     mutable std::mutex mu;
     std::optional<CastDevice> device;
     CastStatus status;
+    std::optional<CastTrack> currentTrack;
+    std::string queuedNextTrackId;
 
     std::atomic<bool> cancel{false};
     std::atomic<int> loadedGen{0};
@@ -695,6 +697,8 @@ bool CastingService::playTrack(const CastTrack& track, int64_t startMs, bool aut
     _server.retireItems();
     {
         std::scoped_lock lock(_impl->mu);
+        _impl->currentTrack = track;
+        _impl->queuedNextTrackId.clear();
         _impl->status.state = CastPlayState::Loading;
         _impl->status.positionMs = startMs;
         _impl->status.durationMs = track.durationMs;
@@ -804,6 +808,70 @@ bool CastingService::playTrack(const CastTrack& track, int64_t startMs, bool aut
     }
     if (onChanged) onChanged();
     return true;
+}
+
+bool CastingService::queueNextTrack(const CastTrack& nextTrack) {
+    const auto dev = activeDevice();
+    if (!dev || !_server.running() || dev->kind == "cast" || dev->avTransportUrl.empty()) return false;
+    if (nextTrack.isRadio) return false;
+
+    std::string mediaUrl;
+    std::string mime = "audio/mp4";
+    std::error_code ec;
+    if (!nextTrack.localPath.empty() && fs::exists(nextTrack.localPath, ec)) {
+        mime = mimeFromExt(nextTrack.localPath);
+        mediaUrl = _server.publishFile(nextTrack.localPath, mime, nextTrack.localPath.extension().string());
+    } else if (!nextTrack.videoId.empty()) {
+        ResolvedAudio res;
+        if (_impl->resolveStreamFn) {
+            res = _impl->resolveStreamFn(nextTrack.videoId);
+        } else {
+            ot::audio::StreamResolver resolver;
+            const auto r = resolver.resolve(nextTrack.videoId, true);
+            res.ok = r.ok;
+            res.url = r.url;
+            res.mimeType = r.mimeType;
+        }
+        if (!res.ok || res.url.empty()) return false;
+        mime = res.mimeType.empty() ? "audio/mp4" : res.mimeType;
+        const std::string ext = mime.find("webm") != std::string::npos ? "webm" : "m4a";
+        mediaUrl = _server.publishRemoteProxy(res.url, mime, ext);
+    } else {
+        return false;
+    }
+
+    const std::string meta = buildDidlLite(nextTrack.title, nextTrack.artist, nextTrack.album, nextTrack.coverUrl,
+                                           mediaUrl, mime, nextTrack.durationMs, false);
+    const auto ans = _impl->sendSoap(dev->avTransportUrl, kAvTransportService, "SetNextAVTransportURI",
+                                     {{"InstanceID", "0"}, {"NextURI", mediaUrl}, {"NextURIMetaData", meta}});
+    if (!ans.ok) return false;
+    {
+        std::scoped_lock lock(_impl->mu);
+        _impl->queuedNextTrackId = nextTrack.id.empty() ? nextTrack.videoId : nextTrack.id;
+    }
+    if (onChanged) onChanged();
+    return true;
+}
+
+std::string CastingService::queuedNextTrackId() const {
+    std::scoped_lock lock(_impl->mu);
+    return _impl->queuedNextTrackId;
+}
+
+CastingService::LocalHandoffState CastingService::handoffToThisComputer() {
+    LocalHandoffState handoff;
+    {
+        std::scoped_lock lock(_impl->mu);
+        if (_impl->device.has_value() && _impl->currentTrack.has_value()) {
+            handoff.active = true;
+            handoff.track = *_impl->currentTrack;
+            handoff.positionMs = (std::max<int64_t>)(0, _impl->status.positionMs);
+            handoff.wasPlaying = _impl->status.state == CastPlayState::Playing ||
+                                 _impl->status.state == CastPlayState::Loading;
+        }
+    }
+    if (handoff.active) disconnect(true);
+    return handoff;
 }
 
 bool CastingService::togglePause() {

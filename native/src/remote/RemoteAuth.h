@@ -39,12 +39,20 @@ public:
     std::string pairingSecret() const;
     void rotateSecret();
 
+    // D8-14: 8-character human-readable pairing code (XXXX-XXXX, Crockford-style unambiguous alphabet) with TTL.
+    static std::string generatePairingCode();
+    static std::string normalizePairingCode(std::string_view raw);
+    std::string pairingCode(int64_t nowUnix, int64_t ttlSec = 600);
+    std::string rotatePairingCode(int64_t nowUnix, int64_t ttlSec = 600);
+    int64_t pairingCodeExpiresAt() const;
+    bool verifyPairingCode(std::string_view code, int64_t nowUnix) const;
+
     struct Paired {
         Device device;
         std::string token;   // given to phone once on POST /api/pair
     };
 
-    std::optional<Paired> pair(std::string_view secret, std::string name, int64_t nowUnix);
+    std::optional<Paired> pair(std::string_view secretOrCode, std::string name, int64_t nowUnix);
     std::optional<Device> authenticate(std::string_view token, int64_t nowUnix);
     std::vector<Device> devices() const;
     bool revoke(std::string_view id);
@@ -58,6 +66,8 @@ private:
     std::filesystem::path _file;
     mutable std::mutex _mutex;
     std::string _secret;
+    std::string _pairingCode;
+    int64_t _pairingCodeExpiresAt = 0;
     std::vector<Device> _devices;
     bool _seenDirty = false;
     int64_t _savedAt = 0;

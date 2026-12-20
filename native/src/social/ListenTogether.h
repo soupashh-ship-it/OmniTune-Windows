@@ -39,6 +39,9 @@ struct JamSnapshot {
     bool guestsCanControl = true;
     std::string syncStatusText;
     bool syncAligned = true;
+    std::string mediaKind = "music"; // "music" | "podcast" | "radio"
+    float playbackSpeed = 1.0f;
+    std::string matchVideoId;
     std::vector<JamMember> members;
 };
 
@@ -69,9 +72,11 @@ public:
     void leaveSession(bool notifyEnd = true);
 
     void broadcastHostState(const ot::catalog::Track* current, const std::vector<ot::catalog::Track>& upcoming,
-                            int64_t posMs, bool playing, bool away = false);
+                            int64_t posMs, bool playing, bool away = false, float playbackSpeed = 1.0f,
+                            std::string_view mediaKind = "music");
     void requestGuestAdd(const ot::catalog::Track& track);
     void requestGuestTransport(std::string_view action, int64_t posMs = 0);
+    void requestGuestMatchVideoId(std::string_view trackId, std::string_view videoId);
     void setGuestsControl(bool allow);
     void removeMember(std::string_view deviceId);
     std::string rotateInvite(const ot::catalog::Track* current, const std::vector<ot::catalog::Track>& queue,
@@ -83,8 +88,10 @@ public:
     std::function<void(const ot::catalog::Track* current, const std::vector<ot::catalog::Track>& queue, int64_t posMs,
                        bool playing, bool guestsCanControl)>
         onRemoteState;
+    std::function<void(float playbackSpeed, std::string mediaKind)> onRemotePlaybackMeta;
     std::function<void(const ot::catalog::Track& track, std::string guestName)> onGuestAddRequest;
     std::function<void(std::string action, int64_t posMs)> onGuestTransportRequest;
+    std::function<void(std::string trackId, std::string videoId, std::string guestName)> onGuestMatchVideoId;
     std::function<void(std::string message)> onToast;
 
     // Pure helpers exposed for deterministic offline & interop tests.
@@ -92,6 +99,8 @@ public:
                                     std::string_view broker);
     static bool tryParseInvite(std::string_view input, std::vector<uint8_t>& roomIdOut,
                                std::vector<uint8_t>& keyOut, std::string& brokerOut);
+    static float normalizePlaybackSpeed(float speed);
+    static std::string normalizeMediaKind(std::string_view kind);
 
     struct ReplayWindow {
         uint64_t top = 0;

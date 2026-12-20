@@ -75,9 +75,20 @@ public:
     void disconnect(bool stopDevicePlayback = true);
 
     bool playTrack(const CastTrack& track, int64_t startMs = 0, bool autoplay = true);
+    bool queueNextTrack(const CastTrack& nextTrack); // D8-10: Gapless DLNA/Sonos via SetNextAVTransportURI
+    std::string queuedNextTrackId() const;
     bool togglePause();
     bool seek(int64_t ms);
     bool setVolume(int percent);
+
+    // D8-11: "This computer" handoff capturing active track + exact timestamp before disconnecting.
+    struct LocalHandoffState {
+        bool active = false;
+        CastTrack track;
+        int64_t positionMs = 0;
+        bool wasPlaying = false;
+    };
+    LocalHandoffState handoffToThisComputer();
 
     bool isConnected() const;
     std::optional<CastDevice> activeDevice() const;

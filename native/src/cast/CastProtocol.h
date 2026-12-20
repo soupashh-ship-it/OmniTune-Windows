@@ -74,6 +74,8 @@ std::string resolveUrl(std::string_view baseUrl, std::string_view reference);
 std::string xmlEscape(std::string_view s);
 std::string buildSoapEnvelope(std::string_view serviceType, std::string_view action,
                               const std::vector<std::pair<std::string, std::string>>& args);
+std::string buildSetNextAvTransportEnvelope(std::string_view nextUri, std::string_view nextMetaData,
+                                            std::string_view instanceId = "0");
 SoapAnswer parseSoapAnswer(std::string_view xmlText);
 std::string buildDidlLite(std::string_view title, std::string_view artist, std::string_view album,
                           std::string_view coverUrl, std::string_view mediaUrl, std::string_view mime,

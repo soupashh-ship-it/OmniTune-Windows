@@ -5,7 +5,9 @@ add_library(ot_core STATIC
     BlacklistStore.cpp
     ContentFilter.cpp
     CrashHandler.cpp
+    CustomTheme.cpp
     Daylist.cpp
+    DiscordRpc.cpp
     Fuzzy.cpp
     HistoryPaging.cpp
     HistoryStore.cpp
@@ -26,6 +28,7 @@ add_library(ot_core STATIC
     PrivateSession.cpp
     Resources.cpp
     SafeZip.cpp
+    Scrobbler.cpp
     Secret.cpp
     Settings.cpp
     SetupLogic.cpp
@@ -41,6 +44,7 @@ add_library(ot_core STATIC
     TrackColumns.cpp
     Util.cpp
     WorldMap.cpp
+    YtmSync.cpp
 )
 target_link_libraries(ot_core PUBLIC ot_options
     PRIVATE crypt32    # DPAPI

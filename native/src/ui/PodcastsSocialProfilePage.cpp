@@ -388,8 +388,14 @@ void addJamPanel(Panel& panel, ShellState& state) {
         return;
     }
 
+    const std::wstring kindLabel = state.jamMediaKind == "podcast" ? L"Podcast"
+                                 : state.jamMediaKind == "radio"   ? L"Live Radio"
+                                                                   : L"Music";
+    wchar_t speedBuf[24]{};
+    std::swprintf(speedBuf, 24, L"%.2gx", state.jamPlaybackSpeed);
     body.add<Label>(L"Room " + (state.jamRoomCode.empty() ? L"—" : state.jamRoomCode) +
-                        (state.jamIsHost ? L" · Host" : L" · Listening along"),
+                        (state.jamIsHost ? L" · Host" : L" · Listening along") +
+                        L" · " + kindLabel + L" · " + speedBuf,
                     gfx::type::secondary, Tone::Secondary);
     if (!state.jamInviteLink.empty()) {
         auto* link = body.add<Label>(state.jamInviteLink, gfx::type::caption, Tone::Tertiary);
@@ -401,6 +407,9 @@ void addJamPanel(Panel& panel, ShellState& state) {
         addAction(body, ButtonKind::Chip,
                   state.jamGuestsCanControl ? L"Guests control: On" : L"Guests control: Off",
                   [&state] { state.requestJamToggleGuestsControl = true; }, true, state.jamGuestsCanControl);
+    } else {
+        addAction(body, ButtonKind::Secondary, L"Wrong match? Sync videoId",
+                  [&state] { state.requestJamGuestMatchOverride = true; });
     }
     addAction(body, ButtonKind::Secondary, L"Leave Jam", [&state] { state.requestJamLeave = true; });
 
@@ -427,6 +436,29 @@ void addBlendPanel(Panel& panel, ShellState& state) {
     body.add<Label>(L"Taste Blend", gfx::type::sectionTitle);
     addAction(body, ButtonKind::Primary, state.blendBusy ? L"Creating or syncing…" : L"New Blend",
               [&state] { state.requestBlendCreate = true; }, !state.blendBusy);
+    addAction(body, ButtonKind::Secondary, L"See what will be shared",
+              [&state] { state.requestBlendPreviewPrivacy = true; }, !state.blendBusy);
+    if (state.blendPrivacyPreviewOpen) {
+        auto* note = body.add<Label>(state.blendPrivacyPreviewNote, gfx::type::caption, Tone::Accent);
+        note->setWrap(true, 4);
+        if (!state.blendPrivacyTopTracks.empty()) {
+            body.add<Label>(L"Top tracks included", gfx::type::monoLabel, Tone::Tertiary);
+            for (const auto& t : state.blendPrivacyTopTracks) {
+                body.add<Label>(L"• " + t, gfx::type::caption, Tone::Secondary);
+            }
+        }
+        if (!state.blendPrivacyTopArtists.empty()) {
+            std::wstring artistsLine = L"Top artists: ";
+            for (std::size_t i = 0; i < state.blendPrivacyTopArtists.size(); ++i) {
+                if (i > 0) artistsLine += L", ";
+                artistsLine += state.blendPrivacyTopArtists[i];
+            }
+            auto* al = body.add<Label>(artistsLine, gfx::type::caption, Tone::Secondary);
+            al->setWrap(true, 2);
+        }
+        addAction(body, ButtonKind::Primary, L"Confirm & Create Blend",
+                  [&state] { state.requestBlendConfirmConsent = true; }, !state.blendBusy);
+    }
     auto* invite = body.add<TextBox>(TextBox::Look::Field, L"Paste omnitune://blend/... invite");
     invite->setTooltip(L"social.blend-invite");
     invite->setConfig({2048, false, false, true, false});

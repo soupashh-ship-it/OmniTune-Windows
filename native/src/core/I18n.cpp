@@ -20,7 +20,7 @@ const std::vector<Language> kLanguages = {
     {"en", "English"}, {"tr", "T\u00fcrk\u00e7e"}, {"de", "Deutsch"}, {"es", "Espa\u00f1ol"},
     {"fr", "Fran\u00e7ais"}, {"pt", "Portugu\u00eas (BR)"}, {"ru", "\u0420\u0443\u0441\u0441\u043a\u0438\u0439"},
     {"uk", "\u0423\u043a\u0440\u0430\u0457\u043d\u0441\u044c\u043a\u0430"}, {"id", "Bahasa Indonesia"},
-    {"ja", "\u65e5\u672c\u8a9e"}, {"ko", "\ud55c\uad6d\uc5b4"},
+    {"ja", "\u65e5\u672c\u8a9e"}, {"ko", "\ud55c\uad6d\uc5b4"}, {"zh", "\u7b80\u4f53\u4e2d\u6587"},
 };
 
 bool isSupported(std::string_view code) {
@@ -226,7 +226,7 @@ std::string I18n::cldrCategory(std::string_view language, long long count) {
         return "many";
     }
     if (language == "fr" || language == "pt") return a <= 1 ? "one" : "other";
-    if (language == "ja" || language == "ko" || language == "id" || language == "tr") return "other";
+    if (language == "ja" || language == "ko" || language == "id" || language == "tr" || language == "zh") return "other";
     return a == 1 ? "one" : "other";
 }
 

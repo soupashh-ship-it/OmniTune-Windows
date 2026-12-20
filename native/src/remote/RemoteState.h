@@ -50,6 +50,8 @@ struct NowPlaying {
     Accent accentLight;
     std::string contextName;
     std::string castDevice;
+    bool webPlayerMode = false;          // D8-15: "Play in this browser" paired audio mode
+    std::string webPlayerStreamUrl;
 };
 
 std::string stateJson(const NowPlaying& s, const CoverMapper& covers);

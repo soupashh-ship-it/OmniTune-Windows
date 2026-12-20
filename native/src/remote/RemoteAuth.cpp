@@ -238,13 +238,86 @@ void DeviceStore::rotateSecret() {
     std::scoped_lock lock(_mutex);
     std::string old = std::exchange(_secret, randomToken(kSecretBytes));
     wipe(old);
+    wipe(_pairingCode);
+    _pairingCodeExpiresAt = 0;
     (void)saveLocked();
     ot::core::Log::info(kTag, "Pairing secret rotated");
 }
 
-std::optional<DeviceStore::Paired> DeviceStore::pair(std::string_view secret, std::string name, int64_t nowUnix) {
+std::string DeviceStore::generatePairingCode() {
+    // Unambiguous Crockford-style alphabet (32 chars -> 5 bits per char, 40 bits entropy across 8 chars).
+    static constexpr char kAlphabet[] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    uint8_t bytes[8]{};
+    if (!fillRandom(bytes, sizeof(bytes))) return {};
+    std::string out;
+    out.reserve(9);
+    for (int i = 0; i < 8; ++i) {
+        if (i == 4) out.push_back('-');
+        out.push_back(kAlphabet[bytes[i] & 31]);
+    }
+    ::SecureZeroMemory(bytes, sizeof(bytes));
+    return out;
+}
+
+std::string DeviceStore::normalizePairingCode(std::string_view raw) {
+    std::string out;
+    out.reserve(8);
+    for (char c : raw) {
+        if (c == '-' || c == ' ' || c == '\t') continue;
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+        // Normalize visually ambiguous input characters (0->O/skipped, 1->I/L skipped) strictly:
+        if ((c >= '2' && c <= '9') || (c >= 'A' && c <= 'Z' && c != 'I' && c != 'O')) {
+            out.push_back(c);
+        } else {
+            return {};
+        }
+    }
+    if (out.size() != 8) return {};
+    return out;
+}
+
+std::string DeviceStore::pairingCode(int64_t nowUnix, int64_t ttlSec) {
     std::scoped_lock lock(_mutex);
-    if (_secret.empty() || !constantTimeEquals(secret, _secret)) return std::nullopt;
+    if (_pairingCode.empty() || nowUnix >= _pairingCodeExpiresAt) {
+        _pairingCode = generatePairingCode();
+        _pairingCodeExpiresAt = nowUnix + (std::max<int64_t>)(30, ttlSec);
+    }
+    return _pairingCode;
+}
+
+std::string DeviceStore::rotatePairingCode(int64_t nowUnix, int64_t ttlSec) {
+    std::scoped_lock lock(_mutex);
+    wipe(_pairingCode);
+    _pairingCode = generatePairingCode();
+    _pairingCodeExpiresAt = nowUnix + (std::max<int64_t>)(30, ttlSec);
+    return _pairingCode;
+}
+
+int64_t DeviceStore::pairingCodeExpiresAt() const {
+    std::scoped_lock lock(_mutex);
+    return _pairingCodeExpiresAt;
+}
+
+bool DeviceStore::verifyPairingCode(std::string_view code, int64_t nowUnix) const {
+    const std::string normInput = normalizePairingCode(code);
+    if (normInput.empty()) return false;
+    std::scoped_lock lock(_mutex);
+    if (_pairingCode.empty() || nowUnix >= _pairingCodeExpiresAt) return false;
+    const std::string normStored = normalizePairingCode(_pairingCode);
+    return !normStored.empty() && constantTimeEquals(normInput, normStored);
+}
+
+std::optional<DeviceStore::Paired> DeviceStore::pair(std::string_view secretOrCode, std::string name, int64_t nowUnix) {
+    std::scoped_lock lock(_mutex);
+    bool authorized = !_secret.empty() && constantTimeEquals(secretOrCode, _secret);
+    if (!authorized && !_pairingCode.empty() && nowUnix < _pairingCodeExpiresAt) {
+        const std::string normIn = normalizePairingCode(secretOrCode);
+        const std::string normStored = normalizePairingCode(_pairingCode);
+        if (!normIn.empty() && !normStored.empty() && constantTimeEquals(normIn, normStored)) {
+            authorized = true;
+        }
+    }
+    if (!authorized) return std::nullopt;
     Paired p;
     p.token = randomToken(kTokenBytes);
     p.device.id = hexId(8);
