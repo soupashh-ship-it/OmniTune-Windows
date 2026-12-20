@@ -4428,7 +4428,8 @@ bool scrollSettingsToCard(ShellState& state, std::string_view card) {
     else if (card == "lyrics" || card == "lyrics-settings" || card == "lyrics-panel") index = 7;
     else if (card == "remote" || card == "remote-server" || card == "remote-pairing" || card == "remote-qr" || card == "phone-remote") index = 8;
     else if (card == "integrations" || card == "scrobbling" || card == "discord") index = 14;
-    else if (card == "updates") index = 9;
+    else if (card == "storage" || card == "cache" || card == "crash") index = 15;
+    else if (card == "updates" || card == "about") index = 9;
     else return false;
 
     state.route = Route::Settings;

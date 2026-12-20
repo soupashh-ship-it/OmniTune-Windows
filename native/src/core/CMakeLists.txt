@@ -31,6 +31,7 @@ add_library(ot_core STATIC
     Scrobbler.cpp
     Secret.cpp
     Settings.cpp
+    SettingsHelpers.cpp
     SetupLogic.cpp
     ShareCard.cpp
     SingleInstance.cpp

@@ -230,6 +230,107 @@ std::string I18n::cldrCategory(std::string_view language, long long count) {
     return a == 1 ? "one" : "other";
 }
 
+std::string I18n::decimalSeparator(std::string_view language) {
+    if (language == "tr" || language == "de" || language == "es" || language == "fr" ||
+        language == "pt" || language == "ru" || language == "uk" || language == "id") {
+        return ",";
+    }
+    return ".";
+}
+
+std::string I18n::monthName(std::string_view language, int month1to12) {
+    if (month1to12 < 1 || month1to12 > 12) return {};
+    const int idx = month1to12 - 1;
+    static constexpr const char* kEn[12] = {
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"};
+    static constexpr const char* kTr[12] = {
+        "Ocak", "\u015eubat", "Mart", "Nisan", "May\u0131s", "Haziran",
+        "Temmuz", "A\u011fustos", "Eyl\u00fcl", "Ekim", "Kas\u0131m", "Aral\u0131k"};
+    static constexpr const char* kDe[12] = {
+        "Januar", "Februar", "M\u00e4rz", "April", "Mai", "Juni",
+        "Juli", "August", "September", "Oktober", "November", "Dezember"};
+    static constexpr const char* kEs[12] = {
+        "enero", "febrero", "marzo", "abril", "mayo", "junio",
+        "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"};
+    static constexpr const char* kFr[12] = {
+        "janvier", "f\u00e9vrier", "mars", "avril", "mai", "juin",
+        "juillet", "ao\u00fbt", "septembre", "octobre", "novembre", "d\u00e9cembre"};
+    static constexpr const char* kPt[12] = {
+        "janeiro", "fevereiro", "mar\u00e7o", "abril", "maio", "junho",
+        "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"};
+    static constexpr const char* kRu[12] = {
+        "\u044f\u043d\u0432\u0430\u0440\u044f", "\u0444\u0435\u0432\u0440\u0430\u043b\u044f", "\u043c\u0430\u0440\u0442\u0430",
+        "\u0430\u043f\u0440\u0435\u043b\u044f", "\u043c\u0430\u044f", "\u0438\u044e\u043d\u044f",
+        "\u0438\u044e\u043b\u044f", "\u0430\u0432\u0433\u0443\u0441\u0442\u0430", "\u0441\u0435\u043d\u0442\u044f\u0431\u0440\u044f",
+        "\u043e\u043a\u0442\u044f\u0431\u0440\u044f", "\u043d\u043e\u044f\u0431\u0440\u044f", "\u0434\u0435\u043a\u0430\u0431\u0440\u044f"};
+    static constexpr const char* kUk[12] = {
+        "\u0441\u0456\u0447\u043d\u044f", "\u043b\u044e\u0442\u043e\u0433\u043e", "\u0431\u0435\u0440\u0435\u0437\u043d\u044f",
+        "\u043a\u0432\u0456\u0442\u043d\u044f", "\u0442\u0440\u0430\u0432\u043d\u044f", "\u0447\u0435\u0440\u0432\u043d\u044f",
+        "\u043b\u0438\u043f\u043d\u044f", "\u0441\u0435\u0440\u043f\u043d\u044f", "\u0432\u0435\u0440\u0435\u0441\u043d\u044f",
+        "\u0436\u043e\u0432\u0442\u043d\u044f", "\u043b\u0438\u0441\u0442\u043e\u043f\u0430\u0434\u0430", "\u0433\u0440\u0443\u0434\u043d\u044f"};
+    static constexpr const char* kId[12] = {
+        "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+        "Juli", "Agustus", "September", "Oktober", "November", "Desember"};
+    static constexpr const char* kJa[12] = {
+        "1\u6708", "2\u6708", "3\u6708", "4\u6708", "5\u6708", "6\u6708",
+        "7\u6708", "8\u6708", "9\u6708", "10\u6708", "11\u6708", "12\u6708"};
+    static constexpr const char* kKo[12] = {
+        "1\uc6d4", "2\uc6d4", "3\uc6d4", "4\uc6d4", "5\uc6d4", "6\uc6d4",
+        "7\uc6d4", "8\uc6d4", "9\uc6d4", "10\uc6d4", "11\uc6d4", "12\uc6d4"};
+    static constexpr const char* kZh[12] = {
+        "1\u6708", "2\u6708", "3\u6708", "4\u6708", "5\u6708", "6\u6708",
+        "7\u6708", "8\u6708", "9\u6708", "10\u6708", "11\u6708", "12\u6708"};
+
+    if (language == "tr") return kTr[idx];
+    if (language == "de") return kDe[idx];
+    if (language == "es") return kEs[idx];
+    if (language == "fr") return kFr[idx];
+    if (language == "pt") return kPt[idx];
+    if (language == "ru") return kRu[idx];
+    if (language == "uk") return kUk[idx];
+    if (language == "id") return kId[idx];
+    if (language == "ja") return kJa[idx];
+    if (language == "ko") return kKo[idx];
+    if (language == "zh") return kZh[idx];
+    return kEn[idx];
+}
+
+std::string I18n::formatNumber(std::string_view language, double value, int decimals) {
+    decimals = std::clamp(decimals, 0, 6);
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "%.*f", decimals, value);
+    std::string out(buf);
+    const std::string sep = decimalSeparator(language);
+    if (sep != ".") {
+        if (const auto dot = out.find('.'); dot != std::string::npos) {
+            out.replace(dot, 1, sep);
+        }
+    }
+    return out;
+}
+
+std::string I18n::longDate(std::string_view language, int year, int month1to12, int day) {
+    const std::string m = monthName(language, month1to12);
+    if (m.empty()) return std::to_string(year);
+    if (language == "ja" || language == "zh") {
+        return std::to_string(year) + "\u5e74" + m + std::to_string(day) + "\u65e5";
+    }
+    if (language == "ko") {
+        return std::to_string(year) + "\ub144 " + m + " " + std::to_string(day) + "\uc77c";
+    }
+    if (language == "de") {
+        return std::to_string(day) + ". " + m + " " + std::to_string(year);
+    }
+    if (language == "es" || language == "pt") {
+        return std::to_string(day) + " de " + m + " de " + std::to_string(year);
+    }
+    if (language == "tr" || language == "fr" || language == "ru" || language == "uk" || language == "id") {
+        return std::to_string(day) + " " + m + " " + std::to_string(year);
+    }
+    return m + " " + std::to_string(day) + ", " + std::to_string(year);
+}
+
 void I18n::load(std::string_view languageCode, const fs::path& assetsDir) {
     loadImpl(languageCode, &assetsDir);
 }

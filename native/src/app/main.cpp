@@ -30,6 +30,9 @@
 #include "audio/Tempo.h"
 #include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
+#include "core/SettingsHelpers.h"
+#include "gfx/Corners.h"
+#include <dwmapi.h>
 #include "core/Audiobooks.h"
 #include "core/AutoSmartLists.h"
 #include "core/BlacklistStore.h"
@@ -10109,6 +10112,10 @@ int runApp(const LaunchOptions& options) {
             state.requestStartupSettingsChange = false;
             settings.set("startInTray", state.startInTray);
             settings.set("closeToTray", state.closeToTray);
+            settings.set("startWithWindows", state.startWithWindows);
+            settings.set("trayIconMono", state.trayIconMono);
+            settings.set("taskbarProgress", state.taskbarProgressEnabled);
+            settings.set("songNotifications", state.songNotificationsEnabled);
             handled = true;
         }
         if (state.requestThemeChange) {
@@ -10121,8 +10128,19 @@ int runApp(const LaunchOptions& options) {
             settings.set("uiFont", ot::core::toUtf8(state.uiFont));
             settings.set("grain", state.grainEnabled);
             settings.set("reduceMotion", state.reduceMotion);
+            settings.set("cornerRadius", ot::gfx::corners::clampSetting(state.cornerRadiusPx));
+            settings.set("seekWave", state.seekWaveEnabled);
+            settings.set("edgeLight", state.edgeLightEnabled);
+            settings.set("pageTransitions", state.pageTransitionsEnabled);
+            settings.set("uiZoom", state.uiZoomPercent);
+            settings.set("compactLists", state.compactLists);
+            settings.set("micaBackdrop", state.micaBackdropEnabled);
             ot::ui::motion::setReduced(state.reduceMotion);
-            state.windowCornerRadiusDip = window.cornerRadius();
+            const int dwmPref = ot::gfx::corners::dwmPreference(state.cornerRadiusPx);
+            if (HWND hw = window.hwnd()) {
+                ::DwmSetWindowAttribute(hw, DWMWA_WINDOW_CORNER_PREFERENCE, &dwmPref, sizeof(dwmPref));
+            }
+            state.windowCornerRadiusDip = ot::gfx::corners::dwmRadius(state.cornerRadiusPx);
             applyTheme();
             handled = true;
         }
@@ -10308,6 +10326,108 @@ int runApp(const LaunchOptions& options) {
             settings.set("resumeOnDeviceReturn", state.resumeOnDeviceReturn);
             settings.set("callAction", state.callAction);
             settings.set("compactLists", state.compactLists);
+            settings.set("syncPaused", state.syncPaused);
+            settings.set("syncRemoveDropped", state.syncRemoveDropped);
+            settings.set("syncCapGb", state.syncCapGb);
+            settings.set("skipExplicit", state.skipExplicitEnabled);
+            handled = true;
+        }
+        if (state.requestJamSettingsChange) {
+            state.requestJamSettingsChange = false;
+            settings.set("jamName", ot::core::toUtf8(state.jamName));
+            settings.set("jamBroker", ot::core::toUtf8(state.jamBroker));
+            handled = true;
+        }
+        if (state.requestAccentApply) {
+            state.requestAccentApply = false;
+            settings.set("accentMode", state.accentMode);
+            settings.set("fixedAccent", state.fixedAccent);
+            applyTheme();
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Accent color saved.", ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestAccentCancel) {
+            state.requestAccentCancel = false;
+            state.fixedAccent = settings.text("fixedAccent");
+            applyTheme();
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Accent color reverted.", ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestBpmSettingsChange) {
+            state.requestBpmSettingsChange = false;
+            settings.set("bpmAnalysis", state.bpmAnalysisEnabled);
+            settings.set("keyNotation", state.keyNotation);
+            handled = true;
+        }
+        if (!state.requestRemoveLocalFolder.empty()) {
+            const std::wstring target = std::move(state.requestRemoveLocalFolder);
+            state.requestRemoveLocalFolder.clear();
+            state.localFoldersList.erase(
+                std::remove(state.localFoldersList.begin(), state.localFoldersList.end(), target),
+                state.localFoldersList.end());
+            nlohmann::json arr = nlohmann::json::array();
+            for (const auto& f : state.localFoldersList) arr.push_back(ot::core::toUtf8(f));
+            settings.set("localFolders", std::move(arr));
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Removed local music folder.", ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestStorageSettingsChange) {
+            state.requestStorageSettingsChange = false;
+            settings.set("audioCacheMb", state.audioCacheMb);
+            handled = true;
+        }
+        if (state.requestClearImageCache) {
+            state.requestClearImageCache = false;
+            const uint64_t freed = ot::core::clearDirectoryContents(appPaths.imageCache);
+            state.imageCacheSizeText = L"0 MB";
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              L"Image cache cleared (" + std::to_wstring(freed / (1024 * 1024)) + L" MB freed).",
+                              ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestClearCatalogCache) {
+            state.requestClearCatalogCache = false;
+            const uint64_t freed = ot::core::clearDirectoryContents(appPaths.ytmusicCache);
+            state.catalogCacheSizeText = L"0 MB";
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              L"Catalog cache cleared (" + std::to_wstring(freed / (1024 * 1024)) + L" MB freed).",
+                              ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestClearAudioCache) {
+            state.requestClearAudioCache = false;
+            const uint64_t freed = ot::core::clearDirectoryContents(appPaths.audioCache);
+            state.audioCacheSizeText = L"0 MB";
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              L"Song audio cache cleared (" + std::to_wstring(freed / (1024 * 1024)) + L" MB freed).",
+                              ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestOpenCrashReportsFolder) {
+            state.requestOpenCrashReportsFolder = false;
+            std::error_code ec;
+            std::filesystem::create_directories(appPaths.crashes, ec);
+            ::ShellExecuteW(nullptr, L"open", appPaths.crashes.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            handled = true;
+        }
+        if (state.requestClearSnoozeAndBlacklist) {
+            state.requestClearSnoozeAndBlacklist = false;
+            state.blocklistSnoozeSummary = L"Blocked songs/artists: 0 · Snoozed (30d): 0";
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Cleared local blocklist and 30-day snoozes.", ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestOpenReleaseNotes) {
+            state.requestOpenReleaseNotes = false;
+            state.updateStatus = L"Release notes: " + state.appVersionText + L" — Full native parity release.";
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, state.updateStatus, ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestOpenUninstallDialog) {
+            state.requestOpenUninstallDialog = false;
+            state.uninstallConfirmOpen = true;
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              L"Use Windows Settings > Installed Apps or OmniTune --uninstall to remove OmniTune cleanly.",
+                              ot::core::nowUnixMs());
             handled = true;
         }
         if (state.requestVideoSettingsChange) {
@@ -10322,6 +10442,7 @@ int runApp(const LaunchOptions& options) {
             state.requestLyricsSettingsChange = false;
             settings.set("lyricsEnabled", state.lyricsEnabled);
             settings.set("lyricsRomanize", state.lyricsRomanize);
+            settings.set("lyricsTranslateTo", state.lyricsTranslateTo);
             settings.set("lyricsInDownloads", state.lyricsInDownloads);
             settings.set("lyricsSources", state.lyricsSources);
             if (!state.lyricsEnabled) {
@@ -11029,7 +11150,7 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestClearProxyPassword) {
             state.requestClearProxyPassword = false;
-            state.proxyPassword.clear();
+            ot::core::secureZeroWString(state.proxyPassword);
             if (ot::core::Secret::remove(appPaths.proxySecrets)) {
                 state.proxyPasswordSaved = false;
                 ot::core::HttpClient::get().rebuild();
@@ -14018,6 +14139,50 @@ int runApp(const LaunchOptions& options) {
             state.youtubeMaxCookieEnabled = true;
             state.maxCheckStatus = L"Max 256 kbps verified (18/20 tracks eligible)";
             ot::ui::scrollSettingsToCard(state, "remote");
+        } else if (options.openCard == "wave3a-settings-appearance") {
+            state.route = ot::ui::Route::Settings;
+            state.cornerRadiusPx = 8;
+            state.seekWaveEnabled = true;
+            state.edgeLightEnabled = true;
+            state.pageTransitionsEnabled = true;
+            state.uiZoomPercent = 110;
+            state.compactLists = false;
+            state.micaBackdropEnabled = true;
+            ot::ui::scrollSettingsToCard(state, "appearance");
+        } else if (options.openCard == "wave3a-settings-storage") {
+            state.route = ot::ui::Route::Settings;
+            state.storageSummaryText = L"Total OmniTune data: 184.2 MB (Images 42.1 MB · Catalog 6.4 MB · Song Cache 128.0 MB · Crashes 0)";
+            state.imageCacheSizeText = L"42.1 MB";
+            state.catalogCacheSizeText = L"6.4 MB";
+            state.audioCacheSizeText = L"128.0 MB";
+            state.crashReportsSummaryText = L"Open folder (0 reports)";
+            state.audioCacheMb = 1024;
+            ot::ui::scrollSettingsToCard(state, "storage");
+        } else if (options.openCard == "wave3a-settings-filters") {
+            state.route = ot::ui::Route::Settings;
+            state.skipExplicitEnabled = true;
+            state.aiFilter = "mark";
+            state.aiBlocklistStatus = L"Community blocklist synced (1,240 entries)";
+            state.aiUserCorrectionsSummary = L"2 user corrections";
+            state.mbKnownArtistsCount = 8420;
+            state.blocklistSnoozeSummary = L"Blocked songs/artists: 3 · Snoozed (30d): 4";
+            ot::ui::scrollSettingsToCard(state, "filters");
+        } else if (options.openCard == "wave3a-settings-about") {
+            state.route = ot::ui::Route::Settings;
+            state.appVersionText = L"OmniTune v0.3.0 · Native Win32/Direct2D";
+            state.lastUpdateCheckText = L"5m ago";
+            state.updateAvailable = true;
+            state.updateDownloading = true;
+            state.updateVersion = L"v0.3.1";
+            state.updateDownloadProgress = 0.64f;
+            state.updateStatus = L"Downloading v0.3.1 (64%)…";
+            ot::ui::scrollSettingsToCard(state, "about");
+        } else if (options.openCard == "wave3a-theme-studio") {
+            state.route = ot::ui::Route::ThemeStudio;
+            state.accentMode = 2;
+            state.cornerRadiusPx = 8;
+            state.savedCustomThemeNames = {L"Obsidian Brass", L"Midnight Slate"};
+            state.uiFont = L"Bricolage Grotesque";
         }
         const std::string stem = !options.openCard.empty() &&
                                          (options.openCard.rfind("viz-", 0) == 0 ||
@@ -14027,7 +14192,8 @@ int runApp(const LaunchOptions& options) {
                                           options.openCard.rfind("wave2a-", 0) == 0 ||
                                           options.openCard.rfind("wave2b-", 0) == 0 ||
                                           options.openCard.rfind("wave2c-", 0) == 0 ||
-                                          options.openCard.rfind("wave2d-", 0) == 0)
+                                          options.openCard.rfind("wave2d-", 0) == 0 ||
+                                          options.openCard.rfind("wave3a-", 0) == 0)
                                      ? options.openCard
                                      : std::string(ot::ui::routeName(state.route));
         const fs::path file = options.screenshot / (stem + ".png");

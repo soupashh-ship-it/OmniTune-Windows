@@ -52,6 +52,9 @@ const char* kDefaultJson = R"json({
   "themeDark": "dark",
   "themeLight": "light",
   "cornerStyle": "default",
+  "cornerRadius": 2,
+  "seekWave": true,
+  "edgeLight": true,
   "uiFont": "",
   "downloadsDir": "",
   "downloadMp3Kbps": 320,
@@ -203,6 +206,17 @@ json Settings::migrate(json loaded) {
     const bool goodGains = gains != out.end() && gains->is_array() && gains->size() == 10 &&
                            std::all_of(gains->begin(), gains->end(), [](const json& v) { return v.is_number(); });
     if (!goodGains) out["eqGains"] = json::array({0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+
+    // D9-16: Migrate legacy cornerStyle string to numeric cornerRadius (0-16 px) if cornerRadius was not stored.
+    if (!loaded.contains("cornerRadius") && out.contains("cornerStyle") && out["cornerStyle"].is_string()) {
+        const std::string cs = out["cornerStyle"].get<std::string>();
+        if (cs == "sharp") out["cornerRadius"] = 0;
+        else if (cs == "round") out["cornerRadius"] = 8;
+        else out["cornerRadius"] = 2;
+    }
+    if (out.contains("cornerRadius") && out["cornerRadius"].is_number_integer()) {
+        out["cornerRadius"] = std::clamp(out["cornerRadius"].get<int>(), 0, 16);
+    }
 
     // Region is machine-derived; an empty stored value means "ask the OS".
     std::string region = out["region"].is_string() ? sanitizeRegion(out["region"].get<std::string>()) : std::string{};

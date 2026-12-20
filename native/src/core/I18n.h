@@ -32,6 +32,12 @@ public:
     static std::string cldrCategory(std::string_view language, long long count);
     static std::string applyBrand(std::string value);
 
+    // D9-28: Locale-aware date & number formatting across all 12 supported languages.
+    static std::string decimalSeparator(std::string_view language);
+    static std::string monthName(std::string_view language, int month1to12);
+    static std::string formatNumber(std::string_view language, double value, int decimals = 1);
+    static std::string longDate(std::string_view language, int year, int month1to12, int day);
+
     // languageCode empty = follow the OS (v0.2.1 ResolveSystemLanguage); unknown codes fall back to "en".
     void load(std::string_view languageCode, const fs::path& assetsDir);
     // Uses the named i18n RCDATA resources compiled into the executable.

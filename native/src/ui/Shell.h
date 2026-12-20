@@ -1727,6 +1727,59 @@ struct ShellState {
     bool remoteWebPlayerEnabled = false;
     bool requestToggleRemoteWebPlayer = false;
 
+    // Wave 3A: D9 Settings, i18n, Theme Studio & System Parity (18 items)
+    std::string requestSettingsDeepLinkCard; // D9-01: e.g. "settings:storage"
+    std::wstring jamName;                    // D9-09: Listen Together display name
+    bool requestJamSettingsChange = false;
+    std::string lyricsTranslateTo;           // D9-12: "" = off, or ISO code ("en".."zh")
+    std::wstring accentSnapshotHex;
+    bool accentDirty = false;
+    bool requestAccentApply = false;
+    bool requestAccentCancel = false;
+    std::vector<std::wstring> savedCustomThemeNames; // D9-13: user themes in gallery
+    int cornerRadiusPx = 2;                  // D9-16: 0..16 px + live DWM window corners
+    std::wstring fontSearchQuery;            // D9-17: UI font picker filter
+    bool seekWaveEnabled = true;             // D9-18: Wavy seek bar toggle
+    int uiZoomPercent = 100;                 // D9-18: 80..150%
+    bool micaBackdropEnabled = false;        // D9-18: Mica backdrop toggle
+    bool trayIconMono = false;               // D9-19: Monochrome tray icon
+    bool taskbarProgressEnabled = true;      // D9-19: Taskbar progress bar
+    bool songNotificationsEnabled = false;   // D9-19: Song change toast notifications
+    bool startWithWindows = false;           // D9-19: Windows startup registry toggle
+    bool syncPaused = false;                 // D9-20: Pause background download sync
+    bool syncRemoveDropped = false;          // D9-20: Remove dropped tracks on sync
+    int syncCapGb = 0;                       // D9-20: Download sync cap in GB (0 = unlimited)
+    std::vector<std::wstring> localFoldersList; // D9-21: Indexed local folders in Settings
+    std::wstring requestRemoveLocalFolder;
+    bool bpmAnalysisEnabled = true;          // D9-21: Background BPM analysis toggle
+    int bpmAnalyzedCount = 0;
+    bool requestBpmSettingsChange = false;
+    std::wstring storageSummaryText;         // D9-22: Storage & Cache card
+    std::wstring imageCacheSizeText;
+    std::wstring catalogCacheSizeText;
+    std::wstring audioCacheSizeText;
+    std::wstring crashReportsSummaryText;
+    int audioCacheMb = 1024;
+    bool requestClearImageCache = false;
+    bool requestClearCatalogCache = false;
+    bool requestClearAudioCache = false;
+    bool requestOpenCrashReportsFolder = false;
+    bool requestStorageSettingsChange = false;
+    bool requestRefreshStorageSummary = false;
+    std::wstring remotePortInput = L"48484"; // D9-23: Phone Remote TCP port input
+    std::wstring remotePortError;
+    bool skipExplicitEnabled = false;        // D9-24: Skip explicit tracks
+    std::wstring aiUserCorrectionsSummary;
+    int mbKnownArtistsCount = 0;
+    std::wstring blocklistSnoozeSummary;
+    bool requestClearSnoozeAndBlacklist = false;
+    std::wstring appVersionText = L"OmniTune v0.3.0 · Native Win32/Direct2D"; // D9-25
+    float updateDownloadProgress = 0.0f;
+    std::wstring lastUpdateCheckText = L"Never checked";
+    bool requestOpenReleaseNotes = false;
+    bool requestOpenUninstallDialog = false;
+    bool uninstallConfirmOpen = false;
+
     RetainedSessionSlot retained;
 };
 

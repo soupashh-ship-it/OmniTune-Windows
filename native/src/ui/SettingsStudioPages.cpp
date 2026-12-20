@@ -1,6 +1,9 @@
 #include "ui/SettingsStudioPages.h"
 
+#include "gfx/Corners.h"
 #include "gfx/Theme.h"
+#include "core/CustomTheme.h"
+#include "core/SettingsHelpers.h"
 #include "core/Util.h"
 #include "audio/EqPresets.h"
 #include "ui/Canvas.h"
@@ -260,6 +263,12 @@ public:
         return haystack.find(needle) != std::wstring::npos;
     }
     void setMatched(bool matched) { setLayoutVisible(matched); }
+    void setSearchHighlighted(bool on) {
+        if (searchHighlighted_ == on) return;
+        searchHighlighted_ = on;
+        invalidate();
+    }
+    std::size_t cardIndex() const { return index_; }
     void syncExpansion(bool immediate = false) {
         if (!state_) return;
         const bool open = (state_->settingsExpandedCards & (1u << index_)) != 0;
@@ -308,6 +317,9 @@ public:
     }
     void paint(Canvas& c) override {
         c.fillRounded(rect(), 12.0f, colors().bgRaised);
+        if (searchHighlighted_) {
+            c.strokeRounded(rect().inset(1.0f, 1.0f), 12.0f, accent().base, 1.5f);
+        }
         if (reveal_.running()) {
             requestLayout();
             invalidate();
@@ -373,6 +385,7 @@ private:
     Anim reveal_;
     bool openTarget_ = false;
     bool bodyInteractionBlocked_ = false;
+    bool searchHighlighted_ = false;
 };
 
 class DecibelControl final : public Widget {
@@ -645,6 +658,201 @@ private:
     bool dragging_ = false;
     bool draggingHue_ = false;
 };
+
+// D9-16: Interactive Corner Roundness slider (0-16 px) wired to live DWM window corners.
+class CornerRadiusSlider final : public Widget {
+public:
+    explicit CornerRadiusSlider(ShellState& state) : state_(&state) {
+        focusable = true;
+        setTooltip(L"settings.corner-radius");
+    }
+    float preferredHeight(float) override { return 58.0f; }
+    bool onMouseDown(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left) return false;
+        dragging_ = true;
+        updateFromX(e.pos.x);
+        return true;
+    }
+    void onMouseMove(const MouseEvent& e) override {
+        if (dragging_) updateFromX(e.pos.x);
+    }
+    void onMouseUp(const MouseEvent& e) override {
+        if (!dragging_) return;
+        dragging_ = false;
+        updateFromX(e.pos.x);
+    }
+    void onPointerCancel() override { dragging_ = false; }
+    bool onKeyDown(const KeyEvent& e) override {
+        if (!state_) return false;
+        int next = state_->cornerRadiusPx;
+        if (e.vk == VK_LEFT || e.vk == VK_DOWN) next = std::clamp(next - 1, 0, 16);
+        else if (e.vk == VK_RIGHT || e.vk == VK_UP) next = std::clamp(next + 1, 0, 16);
+        else return false;
+        if (next != state_->cornerRadiusPx) {
+            state_->cornerRadiusPx = next;
+            state_->windowCornerRadiusDip = ot::gfx::corners::dwmRadius(next);
+            state_->requestThemeChange = true;
+            invalidate();
+        }
+        return true;
+    }
+    void paint(Canvas& c) override {
+        const Rect r = rect();
+        const int px = state_ ? ot::gfx::corners::clampSetting(state_->cornerRadiusPx) : 2;
+        const wchar_t* dwmTag = px == 0 ? L"Sharp (DWM off)" : px <= 5 ? L"Subtle (DWM small)" : L"Rounded (DWM round)";
+        wchar_t labelBuf[96]{};
+        std::swprintf(labelBuf, 96, L"Corner roundness: %d px · %ls", px, dwmTag);
+        c.text(gfx::Text(std::wstring(labelBuf), gfx::type::body), {r.left, r.top, r.right, r.top + 22.0f}, colors().fgPrimary);
+
+        const Rect track{r.left + 4.0f, r.top + 34.0f, r.right - 4.0f, r.top + 40.0f};
+        c.fillRounded(track, 3.0f, colors().bgOverlay);
+        const float t = static_cast<float>(px) / 16.0f;
+        const float thumbX = track.left + t * (std::max)(1.0f, track.width());
+        c.fillRounded({track.left, track.top, thumbX, track.bottom}, 3.0f, accent().base);
+        c.fillRounded({thumbX - 7.0f, track.top - 4.0f, thumbX + 7.0f, track.bottom + 4.0f}, 7.0f, accent().base);
+    }
+
+private:
+    void updateFromX(float x) {
+        if (!state_) return;
+        const Rect r = rect();
+        const float left = r.left + 4.0f;
+        const float span = (std::max)(1.0f, r.width() - 8.0f);
+        const float t = std::clamp((x - left) / span, 0.0f, 1.0f);
+        const int next = ot::gfx::corners::clampSetting(static_cast<int>(std::lround(t * 16.0f)));
+        if (next != state_->cornerRadiusPx) {
+            state_->cornerRadiusPx = next;
+            state_->windowCornerRadiusDip = ot::gfx::corners::dwmRadius(next);
+            state_->requestThemeChange = true;
+            invalidate();
+        }
+    }
+    ShellState* state_;
+    bool dragging_ = false;
+};
+
+// D9-13: Visual mini-app preview tile for Theme Studio gallery.
+class ThemePreviewTile final : public Widget {
+public:
+    ThemePreviewTile(std::wstring name, gfx::Color bg, gfx::Color surface, gfx::Color accent, gfx::Color text,
+                     std::function<bool()> isActive, std::function<void()> onSelect, std::string tooltip)
+        : name_(std::move(name)), bg_(bg), surface_(surface), accent_(accent), text_(text),
+          isActive_(std::move(isActive)), onSelect_(std::move(onSelect)) {
+        focusable = true;
+        setTooltip(ot::core::toWide(tooltip));
+    }
+    float preferredHeight(float) override { return 96.0f; }
+    bool onMouseDown(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left) return false;
+        if (onSelect_) onSelect_();
+        invalidate();
+        return true;
+    }
+    bool onKeyDown(const KeyEvent& e) override {
+        if (e.vk == VK_RETURN || e.vk == VK_SPACE) {
+            if (onSelect_) onSelect_();
+            invalidate();
+            return true;
+        }
+        return false;
+    }
+    void paint(Canvas& c) override {
+        const Rect r = rect();
+        const bool active = isActive_ && isActive_();
+        c.fillRounded(r, 10.0f, bg_);
+        // Mini sidebar + topbar + content card preview
+        const Rect miniSide{r.left + 8.0f, r.top + 8.0f, r.left + 46.0f, r.bottom - 28.0f};
+        const Rect miniBody{r.left + 54.0f, r.top + 8.0f, r.right - 8.0f, r.bottom - 28.0f};
+        c.fillRounded(miniSide, 5.0f, surface_);
+        c.fillRounded(miniBody, 5.0f, surface_);
+        c.fillRounded({miniBody.left + 8.0f, miniBody.top + 8.0f, (std::min)(miniBody.right - 8.0f, miniBody.left + 72.0f), miniBody.top + 16.0f}, 4.0f, accent_);
+        c.fillRounded({miniBody.left + 8.0f, miniBody.top + 24.0f, (std::min)(miniBody.right - 16.0f, miniBody.left + 120.0f), miniBody.top + 30.0f}, 3.0f, text_);
+        // Footer name + active dot
+        c.text(gfx::Text(name_, gfx::type::caption), {r.left + 10.0f, r.bottom - 24.0f, r.right - 28.0f, r.bottom - 4.0f}, text_);
+        if (active) {
+            c.fillRounded({r.right - 20.0f, r.bottom - 18.0f, r.right - 10.0f, r.bottom - 8.0f}, 5.0f, accent_);
+            c.strokeRounded(r.inset(1.0f, 1.0f), 10.0f, accent_, 2.0f);
+        } else {
+            c.strokeRounded(r.inset(0.5f, 0.5f), 10.0f, colors().hairSubtle, 1.0f);
+        }
+    }
+
+private:
+    std::wstring name_;
+    gfx::Color bg_, surface_, accent_, text_;
+    std::function<bool()> isActive_;
+    std::function<void()> onSelect_;
+};
+
+// D9-23: Inline QR matrix preview inside Phone Remote Settings card.
+class InlineQrPreview final : public Widget {
+public:
+    explicit InlineQrPreview(ShellState& state) : state_(&state) {
+        hitTestVisible = false;
+        setTooltip(L"settings.remote-inline-qr");
+    }
+    float preferredHeight(float) override {
+        return (state_ && state_->remoteEnabled && !state_->remoteQrMatrix.empty()) ? 136.0f : 0.0f;
+    }
+    void paint(Canvas& c) override {
+        if (!state_ || !state_->remoteEnabled || state_->remoteQrMatrix.empty()) return;
+        const Rect r = rect();
+        const int n = state_->remoteQrMatrix.size;
+        const float box = 120.0f;
+        const Rect qrBg{r.left, r.top + 4.0f, r.left + box, r.top + 4.0f + box};
+        c.fillRounded(qrBg, 8.0f, gfx::Color::rgb(0xFFFFFFu));
+        const float pad = 8.0f;
+        const float cell = (box - pad * 2.0f) / static_cast<float>((std::max)(1, n));
+        const gfx::Color dark = gfx::Color::rgb(0x101216u);
+        for (int row = 0; row < n; ++row) {
+            for (int col = 0; col < n; ++col) {
+                if (state_->remoteQrMatrix.at(col, row)) {
+                    const float x = qrBg.left + pad + col * cell;
+                    const float y = qrBg.top + pad + row * cell;
+                    c.fillRect({x, y, x + cell + 0.35f, y + cell + 0.35f}, dark);
+                }
+            }
+        }
+        const Rect info{qrBg.right + 14.0f, r.top + 8.0f, r.right, r.bottom - 4.0f};
+        c.text(gfx::Text(L"Scan with phone camera", gfx::type::body), {info.left, info.top, info.right, info.top + 22.0f}, colors().fgPrimary);
+        if (!state_->remotePairingCode.empty()) {
+            c.text(gfx::Text(L"Pairing code: " + state_->remotePairingCode, gfx::type::caption), {info.left, info.top + 26.0f, info.right, info.top + 48.0f}, accent().base);
+        }
+        if (!state_->remoteUrl.empty()) {
+            c.text(gfx::Text(state_->remoteUrl, gfx::type::caption), {info.left, info.top + 52.0f, info.right, info.top + 74.0f}, colors().fgTertiary);
+        }
+    }
+
+private:
+    ShellState* state_;
+};
+
+// D9-25: Inline update download progress bar.
+class UpdateProgressBar final : public Widget {
+public:
+    explicit UpdateProgressBar(ShellState& state) : state_(&state) {
+        hitTestVisible = false;
+        setTooltip(L"settings.update-progress");
+    }
+    float preferredHeight(float) override {
+        return (state_ && state_->updateDownloading) ? 28.0f : 0.0f;
+    }
+    void paint(Canvas& c) override {
+        if (!state_ || !state_->updateDownloading) return;
+        const Rect r = rect();
+        const float p = std::clamp(state_->updateDownloadProgress, 0.0f, 1.0f);
+        const Rect track{r.left, r.top + 10.0f, r.right - 56.0f, r.top + 18.0f};
+        c.fillRounded(track, 4.0f, colors().bgOverlay);
+        c.fillRounded({track.left, track.top, track.left + track.width() * p, track.bottom}, 4.0f, accent().base);
+        wchar_t pct[16]{};
+        std::swprintf(pct, 16, L"%d%%", static_cast<int>(std::lround(p * 100.0f)));
+        c.text(gfx::Text(std::wstring(pct), gfx::type::caption), {track.right + 8.0f, r.top + 4.0f, r.right, r.bottom}, colors().fgSecondary);
+    }
+
+private:
+    ShellState* state_;
+};
+
 
 class EqResponsePlot final : public Widget {
 public:
@@ -1016,6 +1224,7 @@ struct SettingsStudioPage::Impl {
     TextBox* lyricsText = nullptr;
     TextBox* autoEqSearch = nullptr;
     LyricsLineList* lyricsList = nullptr;
+    Label* emptySearchLabel = nullptr;
     std::size_t lastLineCount = 0;
 
     void setMargins() {
@@ -1080,7 +1289,11 @@ struct SettingsStudioPage::Impl {
             page->contentChanged();
         });
 
-        auto* general = addCard(10, L"General / Startup & Tray", L"startup tray mini player");
+        auto* general = addCard(10, L"General / Startup & Tray", L"startup tray mini player windows mono taskbar notifications language");
+        addToggle(general->body(), L"Start with Windows", L"Launch OmniTune automatically when signing in to Windows.",
+                  "settings.start-with-windows", [this] { return state->startWithWindows; }, [this](bool value) {
+            state->startWithWindows = value; state->requestStartupSettingsChange = true;
+        });
         addToggle(general->body(), L"Start in tray", L"Keep the main window hidden when launching.",
                   "settings.start-in-tray", [this] { return state->startInTray; }, [this](bool value) {
             state->startInTray = value; state->requestStartupSettingsChange = true;
@@ -1088,6 +1301,18 @@ struct SettingsStudioPage::Impl {
         addToggle(general->body(), L"Close to tray", L"Keep playback running when the main window closes.",
                   "settings.close-to-tray", [this] { return state->closeToTray; }, [this](bool value) {
             state->closeToTray = value; state->requestStartupSettingsChange = true;
+        });
+        addToggle(general->body(), L"Monochrome tray icon", L"Use a monochrome system tray icon matching the Windows taskbar.",
+                  "settings.tray-mono", [this] { return state->trayIconMono; }, [this](bool value) {
+            state->trayIconMono = value; state->requestStartupSettingsChange = true;
+        });
+        addToggle(general->body(), L"Taskbar progress", L"Display playback progress on the Windows taskbar button.",
+                  "settings.taskbar-progress", [this] { return state->taskbarProgressEnabled; }, [this](bool value) {
+            state->taskbarProgressEnabled = value; state->requestStartupSettingsChange = true;
+        });
+        addToggle(general->body(), L"Song change notifications", L"Show a subtle toast notification when the playing track changes.",
+                  "settings.song-notifications", [this] { return state->songNotificationsEnabled; }, [this](bool value) {
+            state->songNotificationsEnabled = value; state->requestStartupSettingsChange = true;
         });
         addAction(general->body(), L"Mini player", L"Open the separate compact player window.", L"Open mini player",
                   "settings.mini-player", [this] { state->requestMiniPlayer = true; });
@@ -1113,14 +1338,78 @@ struct SettingsStudioPage::Impl {
             return state->languageRestartRequired ? std::wstring(L"Restart required to fully apply the new language.") : std::wstring{};
         });
         dynamicVisibility.emplace_back(langRestart, [this] { return state->languageRestartRequired; });
-        auto* appearance = addCard(11, L"Appearance & Motion", L"theme accent animation reduced motion custom colors wcag");
+        auto* appearance = addCard(11, L"Appearance & Motion", L"theme accent animation reduced motion custom colors wcag corner radius wave edge light scale zoom compact mica");
         addToggle(appearance->body(), L"Reduced motion", L"Limit decorative movement and page transitions.",
                   "settings.reduce-motion", [this] { return state->reduceMotion; }, [this](bool value) {
             state->reduceMotion = value; state->requestThemeChange = true;
         });
-        auto* library = addCard(12, L"Library & Local Folders", L"local files music folders scan library");
+        addToggle(appearance->body(), L"Wavy seek bar", L"Animate a smooth sine-wave seek bar while playing.",
+                  "settings.seek-wave", [this] { return state->seekWaveEnabled; }, [this](bool value) {
+            state->seekWaveEnabled = value; state->requestThemeChange = true;
+        });
+        addToggle(appearance->body(), L"Edge light", L"Show a subtle traveling accent glow along the window edge while playing.",
+                  "settings.edge-light", [this] { return state->edgeLightEnabled; }, [this](bool value) {
+            state->edgeLightEnabled = value; state->requestThemeChange = true;
+        });
+        addToggle(appearance->body(), L"Page transitions", L"Animate navigation transitions between routes.",
+                  "settings.page-transitions", [this] { return state->pageTransitionsEnabled; }, [this](bool value) {
+            state->pageTransitionsEnabled = value; state->requestThemeChange = true;
+        });
+        addAction(appearance->body(), L"UI scale", L"Scale interface typography and layout density (80% to 150%).", L"100%",
+                  "settings.ui-zoom", [this] {
+            static constexpr std::array<int, 8> kZooms{80, 90, 100, 110, 120, 130, 140, 150};
+            const auto it = std::find(kZooms.begin(), kZooms.end(), state->uiZoomPercent);
+            const std::size_t next = it == kZooms.end() ? 2 : (static_cast<std::size_t>(it - kZooms.begin()) + 1) % kZooms.size();
+            state->uiZoomPercent = kZooms[next];
+            state->requestThemeChange = true;
+        }, [this] { return std::to_wstring(state->uiZoomPercent) + L"%"; });
+        addToggle(appearance->body(), L"Compact lists", L"Use tighter vertical spacing for track and playlist tables.",
+                  "settings.compact-lists", [this] { return state->compactLists; }, [this](bool value) {
+            state->compactLists = value; state->requestThemeChange = true;
+        });
+        addToggle(appearance->body(), L"Mica backdrop", L"Enable Windows 11 Mica translucent window backdrop.",
+                  "settings.mica-backdrop", [this] { return state->micaBackdropEnabled; }, [this](bool value) {
+            state->micaBackdropEnabled = value; state->requestThemeChange = true;
+        });
+        appearance->body().add<CornerRadiusSlider>(*state);
+        auto* library = addCard(12, L"Library & Local Folders", L"local files music folders scan library bpm key notation camelot");
         addAction(library->body(), L"Music folders", L"Add a folder to the local music library.", L"Add folder",
                   "settings.local-folder", [this] { state->requestChooseLocalFilesFolder = true; });
+        auto* foldersSummary = library->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        foldersSummary->setWrap(true, 4);
+        dynamicLabels.emplace_back(foldersSummary, [this] {
+            if (state->localFoldersList.empty()) return std::wstring(L"No local music folders configured yet.");
+            std::wstring out = L"Configured folders (" + std::to_wstring(state->localFoldersList.size()) + L"): ";
+            for (std::size_t i = 0; i < state->localFoldersList.size(); ++i) {
+                if (i > 0) out += L" · ";
+                out += state->localFoldersList[i];
+            }
+            return out;
+        });
+        addAction(library->body(), L"Remove last folder", L"Unlink the most recently added local music folder.", L"Remove folder",
+                  "settings.local-folder-remove", [this] {
+            if (!state->localFoldersList.empty()) state->requestRemoveLocalFolder = state->localFoldersList.back();
+        }, {}, [this] { return !state->localFoldersList.empty(); });
+        addToggle(library->body(), L"Background BPM & key analysis", L"Analyze local tracks for BPM and musical key in the background.",
+                  "settings.bpm-analysis", [this] { return state->bpmAnalysisEnabled; }, [this](bool value) {
+            state->bpmAnalysisEnabled = value; state->requestBpmSettingsChange = true;
+        });
+        auto* bpmStatus = library->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        dynamicLabels.emplace_back(bpmStatus, [this] {
+            return L"Analyzed tracks: " + std::to_wstring(state->bpmAnalyzedCount);
+        });
+        addAction(library->body(), L"Key notation", L"Choose how musical keys are displayed in track lists and smart reorder.", L"Camelot",
+                  "settings.key-notation", [this] {
+            static constexpr std::array<std::string_view, 3> kNotations{"camelot", "musical", "openkey"};
+            const auto it = std::find(kNotations.begin(), kNotations.end(), state->keyNotation);
+            const std::size_t next = it == kNotations.end() ? 0 : (static_cast<std::size_t>(it - kNotations.begin()) + 1) % kNotations.size();
+            state->keyNotation = std::string(kNotations[next]);
+            state->requestBpmSettingsChange = true;
+        }, [this] {
+            if (state->keyNotation == "musical") return std::wstring(L"Musical (Am)");
+            if (state->keyNotation == "openkey") return std::wstring(L"Open Key (1m)");
+            return std::wstring(L"Camelot (8A)");
+        });
         addAction(library->body(), L"Local files", L"Browse indexed songs and manage folders.", L"Open local files",
                   "settings.local-files", [this] { state->route = Route::LocalFiles; });
         auto* shortcuts = addCard(13, L"Keyboard Shortcuts / Keybindings", L"keyboard keys shortcuts cheat sheet bindings rebind global hotkey reset");
@@ -1175,14 +1464,14 @@ struct SettingsStudioPage::Impl {
         });
         addAction(appearance->body(), L"Theme Studio", L"Presets, custom accent, font and motion settings.", L"Open Theme Studio",
                   "settings.open-theme-studio", [this] { state->route = Route::ThemeStudio; });
-        addAction(account->body(), L"Catalog without Spotify",
-                  L"Choose where Home, Search, albums, and artists load when signed out.",
+        addAction(account->body(), L"Open catalog source",
+                  L"Switch between YouTube Music and MusicBrainz for Home, Search, albums, and artists.",
                   L"YouTube Music", "settings.open-catalog", [this] {
-            state->requestSwitchCatalog = state->openCatalog == "mb" ? "ytm" : "mb";
-        }, [this] { return state->openCatalog == "mb" ? L"MusicBrainz" : L"YouTube Music"; });
+            state->requestSwitchCatalog = (state->openCatalog == "mb" || state->openCatalog == "musicbrainz") ? "ytmusic" : "musicbrainz";
+        }, [this] { return (state->openCatalog == "mb" || state->openCatalog == "musicbrainz") ? L"MusicBrainz" : L"YouTube Music"; });
         addStatus(account->body(), L"Spotify status will appear here when account activity changes.");
 
-        auto* downloads = addCard(1, L"Downloads & Cache", L"mp3 bitrate quality sponsorblock folder transcoding");
+        auto* downloads = addCard(1, L"Downloads & Sync", L"mp3 bitrate quality sponsorblock folder transcoding sync paused cap metered dropped");
         addAction(downloads->body(), L"MP3 output quality", L"Applies to the next download.", L"320 kbps",
                   "settings.download-quality", [this] {
             auto it = std::find(kBitrates.begin(), kBitrates.end(), state->downloadMp3Kbps);
@@ -1197,6 +1486,22 @@ struct SettingsStudioPage::Impl {
                   "settings.download-folder", [this] { state->requestChooseDownloadsDirectory = true; }, [this] {
             return state->downloadsDirectory.empty() ? L"Choose folder" : state->downloadsDirectory;
         });
+        addToggle(downloads->body(), L"Pause download sync", L"Temporarily pause automatic offline sync for synced playlists and albums.",
+                  "settings.sync-paused", [this] { return state->syncPaused; }, [this](bool value) {
+            state->syncPaused = value; state->requestBehaviorSettingsChange = true;
+        });
+        addToggle(downloads->body(), L"Remove dropped tracks", L"Delete local copies when a track is removed from a synced playlist.",
+                  "settings.sync-remove-dropped", [this] { return state->syncRemoveDropped; }, [this](bool value) {
+            state->syncRemoveDropped = value; state->requestBehaviorSettingsChange = true;
+        });
+        addAction(downloads->body(), L"Sync storage cap", L"Limit total disk space used by synced offline collections.", L"Unlimited",
+                  "settings.sync-cap-gb", [this] {
+            static constexpr std::array<int, 6> kCaps{0, 2, 5, 10, 25, 50};
+            const auto it = std::find(kCaps.begin(), kCaps.end(), state->syncCapGb);
+            const std::size_t next = it == kCaps.end() ? 0 : (static_cast<std::size_t>(it - kCaps.begin()) + 1) % kCaps.size();
+            state->syncCapGb = kCaps[next];
+            state->requestBehaviorSettingsChange = true;
+        }, [this] { return state->syncCapGb <= 0 ? std::wstring(L"Unlimited") : (std::to_wstring(state->syncCapGb) + L" GB"); });
 
         auto* playback = addCard(2, L"Audio, Playback & Output",
             L"volume output device wasapi exclusive audio format speed loudness replaygain lufs crossfade smart automix "
@@ -1475,18 +1780,33 @@ struct SettingsStudioPage::Impl {
                 *valuePtr = next; *dirtyPtr = true; state->proxyError.clear(); state->proxyTestStatus.clear();
             };
         };
-        const auto proxySubmit = [this] {
+        const auto proxyNormalizeAndApply = [this](bool dropFocus) {
+            const auto norm = ot::core::normalizeProxyHostPort(ot::core::toUtf8(state->proxyHost), ot::core::toUtf8(state->proxyPort));
+            state->proxyHost = ot::core::toWide(norm.host);
+            if (norm.port > 0) state->proxyPort = std::to_wstring(norm.port);
+            if (!norm.inferredScheme.empty() && (state->proxyMode == "system" || state->proxyMode == "off")) {
+                state->proxyMode = norm.inferredScheme;
+            }
             state->proxyInputsDirty = false;
             state->requestProxySettingsChange = true;
-            if (page->window()) page->window()->setFocus(nullptr);
+            if (dropFocus && page->window()) page->window()->setFocus(nullptr);
         };
+        const auto proxySubmit = [proxyNormalizeAndApply] { proxyNormalizeAndApply(true); };
         const auto proxyFocus = [this](bool on, bool& field) { field = on; };
-        auto* host = addTextField(proxy->body(), L"Proxy host", L"127.0.0.1", {256, false, false, true, false},
+        auto* host = addTextField(proxy->body(), L"Proxy host", L"127.0.0.1 (or host:port)", {256, false, false, true, false},
             "settings.proxy-host", proxyFieldChanged(state->proxyHost, state->proxyInputsDirty), proxySubmit,
-            [this](bool on) { state->proxyHostFocused = on; }, [this] { return state->proxyHost; });
+            [this, proxyNormalizeAndApply](bool on) {
+                const bool wasFocused = state->proxyHostFocused;
+                state->proxyHostFocused = on;
+                if (wasFocused && !on && state->proxyInputsDirty) proxyNormalizeAndApply(false);
+            }, [this] { return state->proxyHost; });
         auto* port = addTextField(proxy->body(), L"Proxy port", L"7890", {5, true, false, true, false},
             "settings.proxy-port", proxyFieldChanged(state->proxyPort, state->proxyInputsDirty), proxySubmit,
-            [this](bool on) { state->proxyPortFocused = on; }, [this] { return state->proxyPort; });
+            [this, proxyNormalizeAndApply](bool on) {
+                const bool wasFocused = state->proxyPortFocused;
+                state->proxyPortFocused = on;
+                if (wasFocused && !on && state->proxyInputsDirty) proxyNormalizeAndApply(false);
+            }, [this] { return state->proxyPort; });
         auto* username = addTextField(proxy->body(), L"Proxy username", L"Username (optional)", {128, false, false, true, false},
             "settings.proxy-user", proxyFieldChanged(state->proxyUser, state->proxyInputsDirty), proxySubmit,
             [this](bool on) { state->proxyUserFocused = on; }, [this] { return state->proxyUser; });
@@ -1523,7 +1843,7 @@ struct SettingsStudioPage::Impl {
                    !state->proxyError.empty() || !state->proxyTestStatus.empty() || state->proxyInputsDirty;
         });
 
-        auto* services = addCard(4, L"Podcasts and background sync", L"podcasts silence voice boost metered connection releases genre lookup");
+        auto* services = addCard(4, L"Podcasts, Listen Together & background sync", L"podcasts silence voice boost metered connection releases genre lookup listen together jam name broker");
         addToggle(services->body(), L"Podcast voice boost", L"Improve spoken-word clarity during playback.",
                   "settings.podcast-voice-boost", [this] { return state->podcastVoiceBoost; }, [this](bool value) {
             state->podcastVoiceBoost = value; state->requestPodcastSettingsChange = true;
@@ -1532,6 +1852,14 @@ struct SettingsStudioPage::Impl {
                   "settings.podcast-trim-silence", [this] { return state->podcastTrimSilence; }, [this](bool value) {
             state->podcastTrimSilence = value; state->requestPodcastSettingsChange = true;
         });
+        addTextField(services->body(), L"Listen Together display name", L"Your name in Jam sessions", {64, false, false, true, false},
+            "settings.jam-name", [this](const std::wstring& v) { state->jamName = v; },
+            [this] { state->requestJamSettingsChange = true; }, [this](bool on) { if (!on) state->requestJamSettingsChange = true; },
+            [this] { return state->jamName; });
+        addTextField(services->body(), L"Listen Together broker URL", L"Optional custom wss:// broker URL", {256, false, false, true, false},
+            "settings.jam-broker", [this](const std::wstring& v) { state->jamBroker = v; },
+            [this] { state->requestJamSettingsChange = true; }, [this](bool on) { if (!on) state->requestJamSettingsChange = true; },
+            [this] { return state->jamBroker; });
         addToggle(services->body(), L"Sync on metered networks", L"Allow library refreshes on metered connections.",
                   "settings.sync-metered", [this] { return state->syncOnMetered; }, [this](bool value) {
             state->syncOnMetered = value; state->requestBehaviorSettingsChange = true;
@@ -1545,7 +1873,11 @@ struct SettingsStudioPage::Impl {
             state->genreLookup = value; state->requestBehaviorSettingsChange = true;
         });
 
-        auto* filters = addCard(5, L"Filters and community blocklist", L"ai artist filter blocklist remote adapter lan address");
+        auto* filters = addCard(5, L"Content Filters, Blocklist & Snooze", L"ai artist filter blocklist explicit skip snooze corrections musicbrainz genre remote adapter lan address");
+        addToggle(filters->body(), L"Skip explicit tracks", L"Automatically skip tracks tagged as explicit during playback.",
+                  "settings.skip-explicit", [this] { return state->skipExplicitEnabled; }, [this](bool value) {
+            state->skipExplicitEnabled = value; state->requestBehaviorSettingsChange = true;
+        });
         addAction(filters->body(), L"Remote server address", L"Choose the local network adapter used by phone remote.", L"Automatic",
                   "settings.remote-adapter", [this] {
             const std::size_t count = state->lanAdapters.size() + 1;
@@ -1578,8 +1910,26 @@ struct SettingsStudioPage::Impl {
         }, [this] { return state->aiBlocklistBusy ? L"Refreshing…" : L"Refresh"; },
              [this] { return !state->aiBlocklistBusy; });
         auto* filterStatus = filters->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
-        filterStatus->setWrap(true, 3);
-        dynamicLabels.emplace_back(filterStatus, [this] { return state->aiBlocklistStatus; });
+        filterStatus->setWrap(true, 4);
+        dynamicLabels.emplace_back(filterStatus, [this] {
+            std::wstring out = state->aiBlocklistStatus;
+            if (!state->aiUserCorrectionsSummary.empty()) {
+                if (!out.empty()) out += L" · ";
+                out += state->aiUserCorrectionsSummary;
+            }
+            if (state->mbKnownArtistsCount > 0) {
+                if (!out.empty()) out += L" · ";
+                out += L"MusicBrainz genre index: " + std::to_wstring(state->mbKnownArtistsCount) + L" artists";
+            }
+            return out;
+        });
+        auto* snoozeBlockSummary = filters->body().add<Label>(L"", gfx::type::caption, Tone::Secondary);
+        snoozeBlockSummary->setWrap(true, 3);
+        dynamicLabels.emplace_back(snoozeBlockSummary, [this] {
+            return state->blocklistSnoozeSummary.empty() ? std::wstring(L"Blocked songs/artists: 0 · Snoozed (30d): 0") : state->blocklistSnoozeSummary;
+        });
+        addAction(filters->body(), L"Blocked & snoozed items", L"Clear all locally blocked tracks/artists and active 30-day snoozes.", L"Clear all",
+                  "settings.clear-blocklist-snooze", [this] { state->requestClearSnoozeAndBlacklist = true; });
 
         auto* video = addCard(6, L"Video preferences", L"youtube video quality official music video remember mode");
         addAction(video->body(), L"Preferred video quality", L"Used when a video is selected for the current track.", L"720p",
@@ -1607,6 +1957,19 @@ struct SettingsStudioPage::Impl {
                   "settings.lyrics-romanize", [this] { return state->lyricsRomanize; }, [this](bool value) {
             state->lyricsRomanize = value; state->requestToggleLyricsRomanize = true; state->requestLyricsSettingsChange = true;
         });
+        addAction(lyrics->body(), L"Translate lyrics to", L"Target language for inline lyrics translation.", L"Off",
+                  "settings.lyrics-translate-to", [this] {
+            static constexpr std::array<std::string_view, 13> kTargets{
+                "", "en", "tr", "de", "es", "fr", "pt", "ru", "uk", "id", "ja", "ko", "zh"};
+            const auto it = std::find(kTargets.begin(), kTargets.end(), state->lyricsTranslateTo);
+            const std::size_t next = it == kTargets.end() ? 1 : (static_cast<std::size_t>(it - kTargets.begin()) + 1) % kTargets.size();
+            state->lyricsTranslateTo = std::string(kTargets[next]);
+            state->requestLyricsSettingsChange = true;
+        }, [this] {
+            if (state->lyricsTranslateTo.empty()) return std::wstring(L"Off");
+            if (state->lyricsTranslateTo == "zh") return std::wstring(L"简体中文 (zh)");
+            return ot::core::toWide(state->lyricsTranslateTo);
+        });
         addToggle(lyrics->body(), L"Embed lyrics in downloads", L"Include available lyric metadata in saved files.",
                   "settings.lyrics-downloads", [this] { return state->lyricsInDownloads; }, [this](bool value) {
             state->lyricsInDownloads = value; state->requestLyricsSettingsChange = true;
@@ -1624,12 +1987,27 @@ struct SettingsStudioPage::Impl {
         addAction(lyrics->body(), L"Sync Studio", L"Edit timestamps, interpolate and save a local .lrc sidecar.", L"Open Sync Studio",
                   "settings.open-sync-studio", [this] { state->route = Route::SyncStudio; });
 
-        auto* remote = addCard(8, L"Phone remote and paired devices", L"remote qr code pairing revoke phone server");
+        auto* remote = addCard(8, L"Phone remote and paired devices", L"remote qr code pairing revoke phone server port");
         addToggle(remote->body(), L"Enable phone remote", L"Allow devices on your local network to control playback.",
                   "settings.remote-enabled", [this] { return state->remoteEnabled; }, [this](bool value) {
             state->remoteEnabled = value; state->requestRemoteSettingsChange = true;
         });
-        addAction(remote->body(), L"Pair a device", L"Show the QR code and pairing URL.", L"Show QR code",
+        addTextField(remote->body(), L"Remote server port", L"48484 (1024-65535)", {5, true, false, true, false},
+            "settings.remote-port", [this](const std::wstring& v) { state->remotePortInput = v; state->remotePortError.clear(); },
+            [this] {
+                if (const auto parsed = ot::core::parseValidRemotePort(ot::core::toUtf8(state->remotePortInput))) {
+                    state->remotePort = *parsed;
+                    state->remotePortError.clear();
+                    state->requestRemoteSettingsChange = true;
+                } else {
+                    state->remotePortError = L"Port must be between 1024 and 65535.";
+                }
+            }, [](bool) {}, [this] { return state->remotePortInput; });
+        auto* portErr = remote->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
+        dynamicLabels.emplace_back(portErr, [this] { return state->remotePortError; });
+        dynamicVisibility.emplace_back(portErr, [this] { return !state->remotePortError.empty(); });
+        remote->body().add<InlineQrPreview>(*state);
+        addAction(remote->body(), L"Pair a device", L"Show the enlarged QR code and pairing URL.", L"Show QR code",
                   "settings.remote-qr", [this] {
             if (state->remoteQrMatrix.empty() && !state->remotePairingUrl.empty())
                 state->remoteQrMatrix = ot::remote::encodeQrCode(ot::core::toUtf8(state->remotePairingUrl));
@@ -1724,11 +2102,44 @@ struct SettingsStudioPage::Impl {
         dynamicLabels.emplace_back(discordInfo, [this] { return state->discordStatus; });
         dynamicVisibility.emplace_back(discordInfo, [this] { return !state->discordStatus.empty(); });
 
-        auto* updates = addCard(9, L"About & Updates", L"application version update check download cancel skip release notes");
+        auto* storage = addCard(15, L"Storage & Cache", L"storage cache disk image catalog audio song cache crash reports clear");
+        auto* storageSum = storage->body().add<Label>(L"", gfx::type::caption, Tone::Secondary);
+        storageSum->setWrap(true, 3);
+        dynamicLabels.emplace_back(storageSum, [this] {
+            return state->storageSummaryText.empty() ? std::wstring(L"Calculating local cache usage…") : state->storageSummaryText;
+        });
+        addAction(storage->body(), L"Image cache", L"Cached album artwork, artist portraits, and thumbnails.", L"Clear image cache",
+                  "settings.clear-image-cache", [this] { state->requestClearImageCache = true; },
+                  [this] { return state->imageCacheSizeText.empty() ? std::wstring(L"Clear image cache") : (L"Clear (" + state->imageCacheSizeText + L")"); });
+        addAction(storage->body(), L"Catalog cache", L"Cached browse shelves, search pages, and metadata responses.", L"Clear catalog cache",
+                  "settings.clear-catalog-cache", [this] { state->requestClearCatalogCache = true; },
+                  [this] { return state->catalogCacheSizeText.empty() ? std::wstring(L"Clear catalog cache") : (L"Clear (" + state->catalogCacheSizeText + L")"); });
+        addAction(storage->body(), L"Song cache cap", L"Maximum disk size for streamed audio segments.", L"1024 MB",
+                  "settings.audio-cache-cap", [this] {
+            static constexpr std::array<int, 5> kCaps{256, 512, 1024, 2048, 4096};
+            const auto it = std::find(kCaps.begin(), kCaps.end(), state->audioCacheMb);
+            const std::size_t next = it == kCaps.end() ? 2 : (static_cast<std::size_t>(it - kCaps.begin()) + 1) % kCaps.size();
+            state->audioCacheMb = kCaps[next];
+            state->requestStorageSettingsChange = true;
+        }, [this] { return std::to_wstring(state->audioCacheMb) + L" MB"; });
+        addAction(storage->body(), L"Song audio cache", L"Delete cached streamed audio segments to reclaim disk space.", L"Clear song cache",
+                  "settings.clear-audio-cache", [this] { state->requestClearAudioCache = true; },
+                  [this] { return state->audioCacheSizeText.empty() ? std::wstring(L"Clear song cache") : (L"Clear (" + state->audioCacheSizeText + L")"); });
+        addAction(storage->body(), L"Crash reports", L"Open the local crash reports and diagnostics folder.", L"Open folder",
+                  "settings.open-crash-reports", [this] { state->requestOpenCrashReportsFolder = true; },
+                  [this] { return state->crashReportsSummaryText.empty() ? std::wstring(L"Open folder") : state->crashReportsSummaryText; });
+
+        auto* updates = addCard(9, L"About & Updates", L"application version credits update check download cancel skip release notes uninstall");
+        auto* versionRow = updates->body().add<Label>(L"", gfx::type::body, Tone::Primary);
+        dynamicLabels.emplace_back(versionRow, [this] { return state->appVersionText; });
+        addStatus(updates->body(), L"Built with native C++20, Win32, Direct2D/DirectWrite, WASAPI, and FFmpeg/miniaudio.");
+        auto* lastCheckLbl = updates->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        dynamicLabels.emplace_back(lastCheckLbl, [this] { return L"Last checked: " + state->lastUpdateCheckText; });
         addToggle(updates->body(), L"Check for updates", L"Notify when a newer release is available.",
                   "settings.update-enabled", [this] { return state->updateCheckEnabled; }, [this](bool value) {
             state->updateCheckEnabled = value; state->requestUpdateCheckSettingChange = true;
         });
+        updates->body().add<UpdateProgressBar>(*state);
         addAction(updates->body(), L"Application update", L"Check, download, or cancel an available update.", L"Check now",
                   "settings.update-action", [this] {
             if (state->updateDownloading) state->requestUpdateCancel = true;
@@ -1739,11 +2150,19 @@ struct SettingsStudioPage::Impl {
             if (state->updateAvailable) return std::wstring(L"Download ") + state->updateVersion;
             return state->updateBusy ? std::wstring(L"Checking…") : std::wstring(L"Check now");
         }, [this] { return !state->updateBusy || state->updateDownloading || state->updateAvailable; });
+        addAction(updates->body(), L"Release notes", L"Open the changelog for the latest OmniTune release.", L"View release notes",
+                  "settings.update-release-notes", [this] { state->requestOpenReleaseNotes = true; });
         addAction(updates->body(), L"Skip this release", L"Hide the currently offered version.", L"Skip version",
                   "settings.update-skip", [this] { state->requestUpdateSkip = true; }, {}, [this] { return state->updateAvailable; });
+        addAction(updates->body(), L"Uninstall OmniTune", L"Remove OmniTune cleanly with an option to keep or delete user data.", L"Uninstall…",
+                  "settings.uninstall", [this] { state->requestOpenUninstallDialog = true; });
         auto* updateStatus = updates->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         updateStatus->setWrap(true, 4);
         dynamicLabels.emplace_back(updateStatus, [this] { return state->updateStatus; });
+
+        emptySearchLabel = page->body().add<Label>(L"", gfx::type::body, Tone::Tertiary);
+        emptySearchLabel->setWrap(true, 2);
+        emptySearchLabel->setLayoutVisible(false);
     }
 
     void buildEqualizer() {
@@ -1868,31 +2287,100 @@ struct SettingsStudioPage::Impl {
         }, [this] {
             return state->themeMode == 1 ? L"Light" : state->themeMode == 2 ? L"System" : L"Dark";
         });
-        auto* paletteTitle = page->body().add<Label>(L"Color presets", gfx::type::title, Tone::Primary);
-        (void)paletteTitle;
+        // D9-13: Visual Theme Gallery with mini-app preview tiles & active dot.
+        page->body().add<Label>(L"Theme gallery", gfx::type::title, Tone::Primary);
+        struct PresetSwatch { std::wstring_view name; std::string_view key; gfx::Color bg; gfx::Color surface; gfx::Color accent; gfx::Color text; };
+        static const std::array<PresetSwatch, 6> kDarkSwatches{{
+            {L"Default", "dark", gfx::Color::rgb(0x0B0C0Eu), gfx::Color::rgb(0x15171Cu), gfx::Color::rgb(0xD1AE70u), gfx::Color::rgb(0xF3F4F6u)},
+            {L"AMOLED", "amoled", gfx::Color::rgb(0x000000u), gfx::Color::rgb(0x0E0F12u), gfx::Color::rgb(0xD1AE70u), gfx::Color::rgb(0xF5F5F7u)},
+            {L"Graphite", "graphite", gfx::Color::rgb(0x181A1Eu), gfx::Color::rgb(0x23262Cu), gfx::Color::rgb(0x8EB4E6u), gfx::Color::rgb(0xEEF0F4u)},
+            {L"Nocturne Volt", "nocturne-volt", gfx::Color::rgb(0x0A0C10u), gfx::Color::rgb(0x141820u), gfx::Color::rgb(0xC6FF33u), gfx::Color::rgb(0xF0F4F8u)},
+            {L"Nord", "nord", gfx::Color::rgb(0x2E3440u), gfx::Color::rgb(0x3B4252u), gfx::Color::rgb(0x88C0D0u), gfx::Color::rgb(0xECEFF4u)},
+            {L"Sepia", "sepia", gfx::Color::rgb(0x1C1612u), gfx::Color::rgb(0x2A221Cu), gfx::Color::rgb(0xDCA560u), gfx::Color::rgb(0xF4EBDEu)},
+        }};
+        static const std::array<PresetSwatch, 3> kLightSwatches{{
+            {L"Default", "light", gfx::Color::rgb(0xF6F7F9u), gfx::Color::rgb(0xFFFFFFu), gfx::Color::rgb(0xB08030u), gfx::Color::rgb(0x14161Au)},
+            {L"Pastel", "pastel", gfx::Color::rgb(0xF8F3F0u), gfx::Color::rgb(0xFFFBF9u), gfx::Color::rgb(0xC47286u), gfx::Color::rgb(0x201A1Eu)},
+            {L"Snow", "snow", gfx::Color::rgb(0xFCFDFFu), gfx::Color::rgb(0xF2F5FAu), gfx::Color::rgb(0x3B82F6u), gfx::Color::rgb(0x0F172Au)},
+        }};
         auto* presets = page->body().add<Column>(8.0f);
-        const std::size_t presetCount = state->theme.light ? kLightPresets.size() : kDarkPresets.size();
-        for (std::size_t i = 0; i < presetCount; ++i) {
-            const std::wstring label(state->theme.light ? kLightPresets[i] : kDarkPresets[i]);
-            addAction(*presets, label, L"Apply this theme palette.", label, "theme-studio.preset." + std::to_string(i),
-                [this, i] {
-                    if (state->theme.light && i < kLightPresetKeys.size()) state->themeLight = std::string(kLightPresetKeys[i]);
-                    else if (i < kDarkPresetKeys.size()) state->themeDark = std::string(kDarkPresetKeys[i]);
-                    state->requestThemeChange = true;
-                });
+        if (state->theme.light) {
+            for (std::size_t i = 0; i < kLightSwatches.size(); ++i) {
+                const auto& sw = kLightSwatches[i];
+                presets->add<ThemePreviewTile>(std::wstring(sw.name), sw.bg, sw.surface, sw.accent, sw.text,
+                    [this, key = std::string(sw.key)] { return state->themeLight == key; },
+                    [this, key = std::string(sw.key)] { state->themeLight = key; state->requestThemeChange = true; },
+                    "theme-studio.preset." + std::to_string(i));
+            }
+        } else {
+            for (std::size_t i = 0; i < kDarkSwatches.size(); ++i) {
+                const auto& sw = kDarkSwatches[i];
+                presets->add<ThemePreviewTile>(std::wstring(sw.name), sw.bg, sw.surface, sw.accent, sw.text,
+                    [this, key = std::string(sw.key)] { return state->themeDark == key; },
+                    [this, key = std::string(sw.key)] { state->themeDark = key; state->requestThemeChange = true; },
+                    "theme-studio.preset." + std::to_string(i));
+            }
         }
-        auto* pickerTitle = page->body().add<Label>(L"Custom accent", gfx::type::title, Tone::Primary);
-        (void)pickerTitle;
-        addStatus(page->body(), L"Use the arrow keys to adjust saturation and value. Hold Shift with Left or Right to change hue.");
-        page->body().add<AccentPicker>(*state);
-        auto* fontTitle = page->body().add<Label>(L"Font", gfx::type::title, Tone::Primary);
-        (void)fontTitle;
-        for (std::size_t index = 0; index < kFontNames.size(); ++index) {
-            addAction(page->body(), L"Interface font", L"Choose the text family for OmniTune.", std::wstring(kFontNames[index]),
-                      "theme-studio.font." + std::to_string(index), [this, index] {
-                state->uiFont = std::wstring(kFontNames[index]); state->requestThemeChange = true;
+        auto* userThemesLabel = page->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
+        dynamicLabels.emplace_back(userThemesLabel, [this] {
+            if (state->savedCustomThemeNames.empty()) return std::wstring(L"Saved custom themes: none yet (create one below).");
+            std::wstring out = L"Saved custom themes: ";
+            for (std::size_t i = 0; i < state->savedCustomThemeNames.size(); ++i) {
+                if (i > 0) out += L" · ";
+                out += state->savedCustomThemeNames[i];
+            }
+            return out;
+        });
+
+        // D9-15: Accent source (Dynamic / Theme / Fixed) + quick swatches + live contrast ratio + Apply/Cancel.
+        page->body().add<Label>(L"Accent & contrast", gfx::type::title, Tone::Primary);
+        addAction(page->body(), L"Accent source", L"Follow album artwork (Dynamic), active theme palette, or a fixed custom accent.", L"Dynamic",
+                  "theme-studio.accent-source", [this] {
+            state->accentMode = (std::clamp(state->accentMode, 0, 2) + 1) % 3;
+            state->requestThemeChange = true;
+        }, [this] {
+            if (state->accentMode == 0) return std::wstring(L"Theme");
+            if (state->accentMode == 2) return std::wstring(L"Fixed");
+            return std::wstring(L"Dynamic (Cover)");
+        });
+        static constexpr std::array<std::pair<std::wstring_view, uint32_t>, 5> kQuickAccents{{
+            {L"Warm Brass", 0xD1AE70u}, {L"Volt Lime", 0xC6FF33u}, {L"Cobalt", 0x5B9BFFu},
+            {L"Rose Coral", 0xF472B6u}, {L"Emerald", 0x34D399u}
+        }};
+        for (std::size_t i = 0; i < kQuickAccents.size(); ++i) {
+            const auto [swName, rgb] = kQuickAccents[i];
+            addAction(page->body(), L"Quick swatch", L"Apply a preset accent color in Fixed mode.", std::wstring(swName),
+                      "theme-studio.swatch." + std::to_string(i), [this, rgb] {
+                state->accentMode = 2;
+                state->theme.accent = gfx::Color::rgb(rgb);
+                state->accentDirty = true;
+                state->requestThemeChange = true;
             });
         }
+        auto* accentContrast = page->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
+        dynamicLabels.emplace_back(accentContrast, [this] {
+            const uint32_t accRgb = (static_cast<uint32_t>(std::lround(state->theme.accent.r * 255.0f)) << 16) |
+                                    (static_cast<uint32_t>(std::lround(state->theme.accent.g * 255.0f)) << 8) |
+                                    static_cast<uint32_t>(std::lround(state->theme.accent.b * 255.0f));
+            const uint32_t bgRgb = (static_cast<uint32_t>(std::lround(state->theme.bgBase.r * 255.0f)) << 16) |
+                                   (static_cast<uint32_t>(std::lround(state->theme.bgBase.g * 255.0f)) << 8) |
+                                   static_cast<uint32_t>(std::lround(state->theme.bgBase.b * 255.0f));
+            const double ratio = ot::core::wcagContrastRatio(accRgb, bgRgb);
+            wchar_t buf[96]{};
+            std::swprintf(buf, 96, L"Live accent contrast on background: %.2f:1 (%ls)",
+                          ratio, ratio >= 4.5 ? L"WCAG AA PASS" : ratio >= 3.0 ? L"Large text AA" : L"Low contrast");
+            return std::wstring(buf);
+        });
+        addStatus(page->body(), L"Use the arrow keys to adjust saturation and value. Hold Shift with Left or Right to change hue.");
+        page->body().add<AccentPicker>(*state);
+        addAction(page->body(), L"Apply accent", L"Persist the selected accent color.", L"Apply",
+                  "theme-studio.accent-apply", [this] { state->accentDirty = false; state->requestAccentApply = true; });
+        addAction(page->body(), L"Revert accent", L"Cancel unsaved accent edits and restore the previous accent.", L"Cancel",
+                  "theme-studio.accent-cancel", [this] { state->accentDirty = false; state->requestAccentCancel = true; });
+
+        // D9-16: Corner roundness slider (0-16 px + live DWM window corners).
+        page->body().add<Label>(L"Corners & motion", gfx::type::title, Tone::Primary);
+        page->body().add<CornerRadiusSlider>(*state);
         addToggle(page->body(), L"Grain texture", L"Add subtle grain to the background material.", "theme-studio.grain",
                   [this] { return state->grainEnabled; }, [this](bool value) {
             state->grainEnabled = value; state->requestThemeChange = true;
@@ -1901,6 +2389,56 @@ struct SettingsStudioPage::Impl {
                   [this] { return state->reduceMotion; }, [this](bool value) {
             state->reduceMotion = value; state->requestThemeChange = true;
         });
+        addToggle(page->body(), L"Wavy seek bar", L"Animate a smooth sine-wave seek bar while playing.", "theme-studio.seek-wave",
+                  [this] { return state->seekWaveEnabled; }, [this](bool value) {
+            state->seekWaveEnabled = value; state->requestThemeChange = true;
+        });
+        addToggle(page->body(), L"Edge light", L"Show a subtle traveling accent glow along the window edge while playing.", "theme-studio.edge-light",
+                  [this] { return state->edgeLightEnabled; }, [this](bool value) {
+            state->edgeLightEnabled = value; state->requestThemeChange = true;
+        });
+        addToggle(page->body(), L"Page transitions", L"Animate navigation transitions between routes.", "theme-studio.page-transitions",
+                  [this] { return state->pageTransitionsEnabled; }, [this](bool value) {
+            state->pageTransitionsEnabled = value; state->requestThemeChange = true;
+        });
+        addToggle(page->body(), L"Compact lists", L"Use tighter vertical spacing for track tables.", "theme-studio.compact-lists",
+                  [this] { return state->compactLists; }, [this](bool value) {
+            state->compactLists = value; state->requestThemeChange = true;
+        });
+        addToggle(page->body(), L"Mica backdrop", L"Enable Windows 11 Mica translucent window backdrop.", "theme-studio.mica-backdrop",
+                  [this] { return state->micaBackdropEnabled; }, [this](bool value) {
+            state->micaBackdropEnabled = value; state->requestThemeChange = true;
+        });
+
+        // D9-17: System + bundled UI Font picker with search and live preview.
+        page->body().add<Label>(L"Interface font", gfx::type::title, Tone::Primary);
+        addTextField(page->body(), L"Search fonts", L"Filter bundled & installed Windows fonts…", {64, false, false, false, false},
+                     "theme-studio.font-search", [this](const std::wstring& v) { state->fontSearchQuery = v; },
+                     [] {}, [](bool) {}, [this] { return state->fontSearchQuery; });
+        auto* fontPreview = page->body().add<Label>(L"", gfx::type::body, Tone::Secondary);
+        dynamicLabels.emplace_back(fontPreview, [this] {
+            const auto matches = ot::core::enumerateUiFonts(state->fontSearchQuery);
+            const std::wstring active = state->uiFont.empty() ? std::wstring(L"Bricolage Grotesque") : state->uiFont;
+            return L"Active font: " + active + L" · " + std::to_wstring(matches.size()) + L" matching fonts — The quick brown fox jumps over 123 BPM";
+        });
+        for (std::size_t slot = 0; slot < 6; ++slot) {
+            auto* btn = addAction(page->body(), L"Font choice", L"Apply this font family across OmniTune.", L"Bricolage Grotesque",
+                                  "theme-studio.font." + std::to_string(slot), [this, slot] {
+                const auto matches = ot::core::enumerateUiFonts(state->fontSearchQuery);
+                if (slot < matches.size()) {
+                    state->uiFont = matches[slot];
+                    state->requestThemeChange = true;
+                }
+            }, [this, slot] {
+                const auto matches = ot::core::enumerateUiFonts(state->fontSearchQuery);
+                return slot < matches.size() ? matches[slot] : std::wstring{};
+            }, [this, slot] {
+                return slot < ot::core::enumerateUiFonts(state->fontSearchQuery).size();
+            });
+            dynamicVisibility.emplace_back(btn->parent(), [this, slot] {
+                return slot < ot::core::enumerateUiFonts(state->fontSearchQuery).size();
+            });
+        }
 
         // D9-14: 5-color Custom Theme Editor with live WCAG 4.5:1 AA contrast check and JSON import/export.
         page->body().add<Label>(L"Custom Theme Editor (5-color)", gfx::type::title, Tone::Primary);
@@ -2118,10 +2656,35 @@ struct SettingsStudioPage::Impl {
         if (settingsHeader) {
             settingsHeader->sync();
             bool layoutChanged = false;
+            if (!state->requestSettingsDeepLinkCard.empty()) {
+                if (const auto idx = ot::core::resolveSettingsCardIndex(state->requestSettingsDeepLinkCard)) {
+                    state->settingsSearchQuery.clear();
+                    state->settingsExpandedCards = (1u << *idx);
+                    layoutChanged = true;
+                }
+                state->requestSettingsDeepLinkCard.clear();
+            }
+            const bool searching = !state->settingsSearchQuery.empty();
+            int matchedCount = 0;
             for (auto* card : cards) {
                 const bool wanted = card->matches(state->settingsSearchQuery);
+                if (wanted) ++matchedCount;
                 if (card->requestedVisible() != wanted) { card->setMatched(wanted); layoutChanged = true; }
-                card->syncExpansion();
+                card->setSearchHighlighted(searching && wanted);
+                if (searching && wanted) {
+                    state->settingsExpandedCards |= (1u << card->cardIndex());
+                }
+                card->syncExpansion(searching);
+            }
+            if (emptySearchLabel) {
+                const bool showEmpty = searching && matchedCount == 0;
+                if (showEmpty) {
+                    emptySearchLabel->setText(L"No settings match \"" + state->settingsSearchQuery + L"\". Try another keyword or press Esc to clear.");
+                }
+                if (emptySearchLabel->requestedVisible() != showEmpty) {
+                    emptySearchLabel->setLayoutVisible(showEmpty);
+                    layoutChanged = true;
+                }
             }
             if (layoutChanged) { page->body().requestLayout(); page->contentChanged(); }
         }

@@ -30,8 +30,11 @@ fs::path tempDir() {
 int main() {
     const auto defaults = Settings::defaults();
 
-    // Base 128 v0.2.1 keys + 2 Wave 1A + 1 Wave 2A + 9 Wave 2D keys = 140.
-    EXPECT_EQ(defaults.size(), static_cast<size_t>(140));
+    // Base 128 v0.2.1 keys + 2 Wave 1A + 1 Wave 2A + 9 Wave 2D + 3 Wave 3A keys = 143.
+    EXPECT_EQ(defaults.size(), static_cast<size_t>(143));
+    EXPECT_EQ(defaults["cornerRadius"].get<int>(), 2);
+    EXPECT_EQ(defaults["seekWave"].get<bool>(), true);
+    EXPECT_EQ(defaults["edgeLight"].get<bool>(), true);
     EXPECT_EQ(defaults["volume"].get<float>(), 0.7f);
     EXPECT_EQ(defaults["repeat"].get<int>(), 0);
     EXPECT_EQ(defaults["accentMode"].get<int>(), 1);
