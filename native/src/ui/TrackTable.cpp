@@ -581,6 +581,17 @@ void TrackTable::enableFullContextMenu(ShellState& state, bool allowRemove) {
                 }});
         }
         if (isLocal || isDownloaded) {
+            std::vector<std::wstring> editPaths;
+            for (const auto& r : rows) {
+                if (!r.localPath.empty()) editPaths.push_back(r.localPath);
+            }
+            if (!editPaths.empty()) {
+                items.push_back({editPaths.size() > 1 ? L"Edit tags (batch)\u2026" : L"Edit tags & cover\u2026",
+                                 "edit", {}, [&state, editPaths] {
+                                     state.requestTagEditorPaths = editPaths;
+                                     state.requestOpenTagEditor = true;
+                                 }});
+            }
             items.push_back({L"Open file location", "folder", {}, [&state, front] {
                 state.requestDownloadLocalPath = front.localPath;
                 state.requestDownloadTitle = front.title;

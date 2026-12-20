@@ -14,6 +14,7 @@
 #include "audio/Equalizer.h"
 #include "audio/ProgressiveBuffer.h"
 #include "audio/StreamResolver.h"
+#include "audio/TagWriter.h"
 #include "audio/YouTubeCatalogSearch.h"
 #include "audio/Wasapi.h"
 #include "audio/WasapiMath.h"
@@ -26,6 +27,7 @@
 #include "audio/Tempo.h"
 #include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
+#include "core/Audiobooks.h"
 #include "core/Version.h"
 #include "core/ContentFilter.h"
 #include "core/CrashHandler.h"
@@ -55,6 +57,7 @@
 #include "core/TrackColumns.h"
 #include "core/Util.h"
 #include "gfx/Theme.h"
+#include "gfx/CoverImageCache.h"
 #include "gfx/Device.h"
 #include "gfx/JpegCover.h"
 #include "gfx/Window.h"
@@ -613,6 +616,8 @@ struct LaunchOptions {
     std::string routeId;
     std::wstring routeTitle;
     fs::path screenshot;
+    int shotWidth = 1440;
+    int shotHeight = 900;
     ot::winshell::Command shellCommand = ot::winshell::Command::None;
     bool perf = false;
     bool benchUi = false;
@@ -712,6 +717,10 @@ constexpr UINT kMatchCandidatesLoadedMessage = WM_APP + 0x270;
 constexpr UINT kWave1BImportFinishedMessage = WM_APP + 0x271;
 constexpr UINT kWave1BImportProgressMessage = WM_APP + 0x272;
 constexpr UINT kWave1BDropFinishedMessage = WM_APP + 0x273;
+constexpr UINT kAudiobooksBrowseLoadedMessage = WM_APP + 0x274;
+constexpr UINT kAudiobooksSearchLoadedMessage = WM_APP + 0x275;
+constexpr UINT kAudiobookDetailLoadedMessage = WM_APP + 0x276;
+constexpr UINT kTagEditorSaveFinishedMessage = WM_APP + 0x277;
 constexpr WPARAM kVideoMenuAlwaysOnTop = 1;
 constexpr WPARAM kVideoMenuClose = 2;
 constexpr WPARAM kMiniModeStrip = 1;
@@ -2010,6 +2019,61 @@ std::wstring toLowerWide(std::wstring s) {
     return s;
 }
 
+bool chooseCoverImageFile(HWND owner, fs::path& outFile) {
+    static constexpr wchar_t filter[] =
+        L"Images (*.jpg;*.jpeg;*.png)\0*.jpg;*.jpeg;*.png\0All files (*.*)\0*.*\0";
+    std::array<wchar_t, 32768> path{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrFile = path.data();
+    dialog.nMaxFile = static_cast<DWORD>(path.size());
+    dialog.lpstrTitle = L"Choose cover artwork";
+    dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!::GetOpenFileNameW(&dialog)) return false;
+    outFile = path.data();
+    return true;
+}
+
+struct AudiobooksListCompletion {
+    std::vector<ot::core::audiobook::Summary> items;
+    std::string error;
+};
+
+struct AudiobookDetailCompletion {
+    std::string bookId;
+    std::optional<ot::core::audiobook::Book> book;
+};
+
+struct TagEditorSaveCompletion {
+    size_t succeeded = 0;
+    size_t failed = 0;
+    std::vector<std::wstring> editedPaths;
+    std::wstring lastError;
+};
+
+ot::ui::ShellState::AudiobookCardUi toAudiobookCardUi(const ot::core::audiobook::Summary& s,
+                                                      double progress = 0.0, bool saved = false) {
+    ot::ui::ShellState::AudiobookCardUi c;
+    c.id = s.id;
+    c.title = ot::core::toWide(s.title);
+    c.author = ot::core::toWide(s.author);
+    c.language = ot::core::toWide(s.language);
+    c.coverUrl = ot::core::toWide(s.effectiveCoverUrl());
+    c.totalMs = s.totalMs;
+    c.progress = progress;
+    c.saved = saved;
+    return c;
+}
+
+void refreshAudiobookSavedUi(ot::ui::ShellState& state, const ot::core::audiobook::AudiobookStore& store) {
+    state.audiobookSaved.clear();
+    for (const auto& sb : store.savedBooks()) {
+        state.audiobookSaved.push_back(toAudiobookCardUi(sb.summary, sb.progressFraction(), true));
+    }
+}
+
 bool chooseAutoEqFile(HWND owner, fs::path& profileFile) {
     static constexpr wchar_t filter[] =
         L"Equalizer APO profiles (*.txt)\0*.txt\0All files (*.*)\0*.*\0";
@@ -2713,6 +2777,16 @@ int runApp(const LaunchOptions& options) {
     syncQueueUi(state, queueStore);
     ot::core::LocalPlaylistStore localPlaylists;
     state.playlistStoreReady = localPlaylists.load(appPaths.playlists / L"local_playlists.json");
+    ot::core::audiobook::AudiobookStore audiobookStore;
+    bool audiobookStoreLoaded = false;
+    std::optional<ot::core::audiobook::Book> currentAudiobookDetail;
+    const auto ensureAudiobookStore = [&] {
+        if (!audiobookStoreLoaded) {
+            audiobookStoreLoaded = true;
+            audiobookStore.load(appPaths.base / L"audiobooks.json");
+            refreshAudiobookSavedUi(state, audiobookStore);
+        }
+    };
     refreshLocalPlaylistRows(state, localPlaylists);
     std::string removedPlaylistId;
     std::vector<ot::core::RemovedPlaylistTrack> removedPlaylistTracks;
@@ -3181,7 +3255,9 @@ int runApp(const LaunchOptions& options) {
     windowOptions.scaleInitialSizeForDpi = true;
     windowOptions.minimumClientWidthDip = 320;
     windowOptions.minimumClientHeightDip = 600;
-    if (!window.create(L"OmniTune", 1440, 900, windowOptions)) {
+    const int initW = !options.screenshot.empty() ? std::clamp(options.shotWidth, 640, 3840) : 1440;
+    const int initH = !options.screenshot.empty() ? std::clamp(options.shotHeight, 480, 2160) : 900;
+    if (!window.create(L"OmniTune", initW, initH, windowOptions)) {
         std::fprintf(stderr, "window creation failed: %ls\n", window.renderer().lastError());
         return 1;
     }
@@ -3779,7 +3855,8 @@ int runApp(const LaunchOptions& options) {
         }
         const HWND parent = window.hwnd();
         const UINT searchTimeoutMs = mode == ot::ui::SearchFilterMode::MusicBrainz ||
-                                     mode == ot::ui::SearchFilterMode::Podcasts ? 15000u : 7000u;
+                                     mode == ot::ui::SearchFilterMode::Podcasts ||
+                                     mode == ot::ui::SearchFilterMode::Audiobooks ? 15000u : 7000u;
         if (parent) ::SetTimer(parent, kCatalogSearchTimeoutTimer, searchTimeoutMs, nullptr);
         const fs::path podcastStatePath = appPaths.podcastsState;
         const fs::path podcastCachePath = appPaths.podcastCache;
@@ -3882,6 +3959,23 @@ int runApp(const LaunchOptions& options) {
                                     if (rows.size() >= 15) break;
                                 }
                             }
+                        }
+                        completion->rows = std::move(rows);
+                        completion->hasMore = false;
+                    } else if (mode == ot::ui::SearchFilterMode::Audiobooks) {
+                        const auto hits = ot::core::audiobook::searchBooks(queryUtf8, {}, 20);
+                        std::vector<ot::ui::SearchResultRowState> rows;
+                        rows.reserve(hits.size());
+                        for (const auto& h : hits) {
+                            ot::ui::SearchResultRowState row;
+                            row.kind = "audiobook";
+                            row.browseId = h.id;
+                            row.title = ot::core::toWide(h.title);
+                            row.artist = ot::core::toWide(h.author.empty() ? "LibriVox" : h.author);
+                            row.album = ot::core::toWide(h.language);
+                            row.coverSource = ot::core::toWide(h.effectiveCoverUrl());
+                            row.durationMs = h.totalMs;
+                            rows.push_back(std::move(row));
                         }
                         completion->rows = std::move(rows);
                         completion->hasMore = false;
@@ -7651,6 +7745,102 @@ int runApp(const LaunchOptions& options) {
             }
             return true;
         }
+        if (message == kAudiobooksBrowseLoadedMessage) {
+            std::unique_ptr<AudiobooksListCompletion> c(reinterpret_cast<AudiobooksListCompletion*>(lparam));
+            state.audiobooksLoading = false;
+            state.audiobooksLoaded = true;
+            state.audiobookDiscover.clear();
+            if (c) {
+                for (const auto& item : c->items) {
+                    const auto saved = audiobookStore.find(item.id);
+                    state.audiobookDiscover.push_back(toAudiobookCardUi(item, saved ? saved->progressFraction() : 0.0, saved.has_value()));
+                }
+                state.audiobooksStatus = c->items.empty()
+                                             ? L"No audiobooks returned for this genre."
+                                             : (std::to_wstring(c->items.size()) + L" public-domain audiobooks from LibriVox");
+            }
+            return true;
+        }
+        if (message == kAudiobooksSearchLoadedMessage) {
+            std::unique_ptr<AudiobooksListCompletion> c(reinterpret_cast<AudiobooksListCompletion*>(lparam));
+            state.audiobooksLoading = false;
+            state.audiobookSearchResults.clear();
+            if (c) {
+                for (const auto& item : c->items) {
+                    const auto saved = audiobookStore.find(item.id);
+                    state.audiobookSearchResults.push_back(toAudiobookCardUi(item, saved ? saved->progressFraction() : 0.0, saved.has_value()));
+                }
+                state.audiobooksStatus = c->items.empty()
+                                             ? L"No matching audiobooks found."
+                                             : (std::to_wstring(c->items.size()) + L" result(s) from LibriVox");
+            }
+            return true;
+        }
+        if (message == kAudiobookDetailLoadedMessage) {
+            std::unique_ptr<AudiobookDetailCompletion> c(reinterpret_cast<AudiobookDetailCompletion*>(lparam));
+            state.audiobookDetailLoading = false;
+            if (c && c->book) {
+                ensureAudiobookStore();
+                currentAudiobookDetail = std::move(c->book);
+                const auto& b = *currentAudiobookDetail;
+                state.selectedAudiobookId = b.id;
+                state.audiobookDetailTitle = ot::core::toWide(b.title);
+                state.audiobookDetailAuthor = ot::core::toWide(b.author);
+                state.audiobookDetailLanguage = ot::core::toWide(b.language);
+                state.audiobookDetailYear = ot::core::toWide(b.year);
+                state.audiobookDetailDescription = ot::core::toWide(b.description);
+                state.audiobookDetailCover = ot::core::toWide(b.effectiveCoverUrl());
+                state.audiobookDetailTotalMs = b.totalMs;
+                std::wstring readers;
+                for (const auto& rd : b.uniqueReaders()) {
+                    if (!readers.empty()) readers += L", ";
+                    readers += ot::core::toWide(rd);
+                }
+                state.audiobookDetailReaders = std::move(readers);
+                const auto saved = audiobookStore.find(b.id);
+                state.audiobookDetailSaved = saved.has_value();
+                state.audiobookDetailResumeChapter = saved ? saved->currentChapter : 0;
+                state.audiobookDetailResumeMs = saved ? saved->positionMs : 0;
+                state.audiobookDetailChapters.clear();
+                for (size_t i = 0; i < b.sections.size(); ++i) {
+                    const auto& s = b.sections[i];
+                    ot::ui::ShellState::AudiobookChapterUi ch;
+                    ch.number = s.number > 0 ? s.number : static_cast<int>(i + 1);
+                    ch.title = ot::core::toWide(s.title);
+                    ch.url = s.url;
+                    ch.durationMs = s.durationMs;
+                    for (const auto& rd : s.readers) {
+                        if (!ch.readers.empty()) ch.readers += L", ";
+                        ch.readers += ot::core::toWide(rd);
+                    }
+                    ch.played = saved && std::find(saved->playedChapters.begin(), saved->playedChapters.end(), static_cast<int>(i)) != saved->playedChapters.end();
+                    ch.current = saved && saved->currentChapter == static_cast<int>(i);
+                    state.audiobookDetailChapters.push_back(std::move(ch));
+                }
+            }
+            return true;
+        }
+        if (message == kTagEditorSaveFinishedMessage) {
+            std::unique_ptr<TagEditorSaveCompletion> c(reinterpret_cast<TagEditorSaveCompletion*>(lparam));
+            state.tagEditor.busy = false;
+            if (c) {
+                for (const auto& p : c->editedPaths) {
+                    ot::gfx::CoverImageCache::get().invalidate(p);
+                }
+                if (c->failed == 0 && c->succeeded > 0) {
+                    state.tagEditor.error = false;
+                    state.tagEditor.status = L"Saved " + std::to_wstring(c->succeeded) + L" file(s) atomically.";
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.tagEditor.status, ot::core::nowUnixMs());
+                    startLocalFilesScan();
+                    ot::ui::closeShellOverlay(state, ot::ui::ShellOverlayId::TagEditor);
+                } else {
+                    state.tagEditor.error = true;
+                    state.tagEditor.status = c->lastError.empty() ? L"Could not save tags." : c->lastError;
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.tagEditor.status, ot::core::nowUnixMs());
+                }
+            }
+            return true;
+        }
         if (message == kWave1BDropFinishedMessage) {
             std::unique_ptr<Wave1BDropCompletion> c(reinterpret_cast<Wave1BDropCompletion*>(lparam));
             if (!c) return true;
@@ -10622,6 +10812,269 @@ int runApp(const LaunchOptions& options) {
             wave1bImportCancel.store(true, std::memory_order_relaxed);
             handled = true;
         }
+        // ---- Wave 1C: LibriVox Audiobooks Suite & Tag Editor Dispatchers ----
+        if (state.route == ot::ui::Route::Audiobooks) {
+            ensureAudiobookStore();
+            if (!state.audiobooksLoading && !state.audiobooksLoaded && state.audiobookDiscover.empty()) {
+                state.requestAudiobooksBrowse = true;
+            }
+        }
+        if (state.requestAudiobooksBrowse) {
+            state.requestAudiobooksBrowse = false;
+            ensureAudiobookStore();
+            state.audiobooksLoading = true;
+            state.audiobooksStatus = L"Loading audiobooks from LibriVox\u2026";
+            const HWND parent = window.hwnd();
+            const std::string genre = state.audiobooksGenre;
+            std::thread([parent, genre] {
+                auto c = std::make_unique<AudiobooksListCompletion>();
+                c->items = ot::core::audiobook::fetchBrowse(genre, "English", 24);
+                if (::PostMessageW(parent, kAudiobooksBrowseLoadedMessage, 0, reinterpret_cast<LPARAM>(c.get())))
+                    c.release();
+            }).detach();
+            handled = true;
+        }
+        if (state.requestAudiobooksSearch) {
+            state.requestAudiobooksSearch = false;
+            ensureAudiobookStore();
+            const std::string q = ot::core::toUtf8(state.audiobooksSearchQuery);
+            if (!q.empty()) {
+                state.audiobooksLoading = true;
+                state.audiobooksStatus = L"Searching LibriVox\u2026";
+                const HWND parent = window.hwnd();
+                std::thread([parent, q] {
+                    auto c = std::make_unique<AudiobooksListCompletion>();
+                    c->items = ot::core::audiobook::searchBooks(q, {}, 24);
+                    if (::PostMessageW(parent, kAudiobooksSearchLoadedMessage, 0, reinterpret_cast<LPARAM>(c.get())))
+                        c.release();
+                }).detach();
+            }
+            handled = true;
+        }
+        if (!state.requestOpenAudiobookId.empty()) {
+            const std::string bookId = std::move(state.requestOpenAudiobookId);
+            state.requestOpenAudiobookId.clear();
+            ensureAudiobookStore();
+            state.selectedAudiobookId = bookId;
+            state.audiobookDetailLoading = true;
+            state.audiobookDetailChapters.clear();
+            const HWND parent = window.hwnd();
+            std::thread([parent, bookId] {
+                auto c = std::make_unique<AudiobookDetailCompletion>();
+                c->bookId = bookId;
+                c->book = ot::core::audiobook::fetchBookDetail(bookId);
+                if (::PostMessageW(parent, kAudiobookDetailLoadedMessage, 0, reinterpret_cast<LPARAM>(c.get())))
+                    c.release();
+            }).detach();
+            handled = true;
+        }
+        if (state.requestToggleSaveAudiobook && currentAudiobookDetail) {
+            state.requestToggleSaveAudiobook = false;
+            ensureAudiobookStore();
+            if (audiobookStore.find(currentAudiobookDetail->id)) {
+                audiobookStore.removeSaved(currentAudiobookDetail->id);
+                state.audiobookDetailSaved = false;
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Removed from Your Books.", ot::core::nowUnixMs());
+            } else {
+                ot::core::audiobook::SavedBook sb;
+                sb.summary = *currentAudiobookDetail;
+                sb.chapterCount = static_cast<int>(currentAudiobookDetail->sections.size());
+                sb.lastPlayedUnix = ot::core::nowUnixSeconds();
+                audiobookStore.upsertSaved(std::move(sb));
+                state.audiobookDetailSaved = true;
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Saved to Your Books.", ot::core::nowUnixMs());
+            }
+            audiobookStore.save(appPaths.base / L"audiobooks.json");
+            refreshAudiobookSavedUi(state, audiobookStore);
+            handled = true;
+        }
+        if (state.requestPlayAudiobookChapter >= 0 && currentAudiobookDetail) {
+            const int chIdx = state.requestPlayAudiobookChapter;
+            state.requestPlayAudiobookChapter = -1;
+            if (chIdx >= 0 && static_cast<size_t>(chIdx) < currentAudiobookDetail->sections.size()) {
+                const auto& sec = currentAudiobookDetail->sections[static_cast<size_t>(chIdx)];
+                ensureAudiobookStore();
+                audiobookStore.updateResume(*currentAudiobookDetail, chIdx, 0,
+                                            static_cast<int>(currentAudiobookDetail->sections.size()),
+                                            true, ot::core::nowUnixSeconds());
+                audiobookStore.save(appPaths.base / L"audiobooks.json");
+                refreshAudiobookSavedUi(state, audiobookStore);
+                state.audiobookDetailSaved = true;
+                state.audiobookDetailResumeChapter = chIdx;
+                state.playbackIsAudiobook = true;
+                state.activeAudiobookId = currentAudiobookDetail->id;
+                state.activeAudiobookChapter = chIdx;
+                for (size_t i = 0; i < state.audiobookDetailChapters.size(); ++i) {
+                    state.audiobookDetailChapters[i].current = (static_cast<int>(i) == chIdx);
+                    if (static_cast<int>(i) == chIdx) state.audiobookDetailChapters[i].played = true;
+                }
+                if (playback && !sec.url.empty()) {
+                    const std::string abId = "audiobook:" + currentAudiobookDetail->id + ":" + std::to_string(chIdx);
+                    // Audiobook stream uses radio path -> strictly excluded from music Listening Stats & scrobbles.
+                    playback->playRadio(abId, sec.url, currentAudiobookDetail->title + " — " + sec.title,
+                                        currentAudiobookDetail->author,
+                                        ot::core::toWide(currentAudiobookDetail->effectiveCoverUrl()),
+                                        ot::core::toWide(settings.text("outputDeviceId")),
+                                        settings.flag("exclusiveAudio"),
+                                        static_cast<float>(state.volumePercent) / 100.0f);
+                    state.nowPlayingTitle = ot::core::toWide(sec.title);
+                    state.nowPlayingArtist = ot::core::toWide(currentAudiobookDetail->title);
+                    state.playbackActive = true;
+                    state.playbackPlaying = true;
+                    state.playbackDurationMs = sec.durationMs;
+                }
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                  L"Playing Chapter " + std::to_wstring(chIdx + 1) + L" (excluded from music stats)",
+                                  ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if ((state.requestDownloadAudiobookChapter >= 0 || state.requestDownloadAudiobookAll) && currentAudiobookDetail && downloadQueue) {
+            const bool all = state.requestDownloadAudiobookAll;
+            const int singleIdx = state.requestDownloadAudiobookChapter;
+            state.requestDownloadAudiobookAll = false;
+            state.requestDownloadAudiobookChapter = -1;
+            std::vector<ot::audio::downloads::DownloadJobRequest> batch;
+            for (size_t i = 0; i < currentAudiobookDetail->sections.size(); ++i) {
+                if (!all && static_cast<int>(i) != singleIdx) continue;
+                const auto& sec = currentAudiobookDetail->sections[i];
+                if (sec.url.empty()) continue;
+                ot::audio::downloads::DownloadJobRequest req;
+                req.title = currentAudiobookDetail->title + " - " + sec.title;
+                req.artistLine = currentAudiobookDetail->author.empty() ? "LibriVox" : currentAudiobookDetail->author;
+                req.album = currentAudiobookDetail->title;
+                req.trackDurationMs = sec.durationMs;
+                req.writeLrcSidecar = false;
+                batch.push_back(std::move(req));
+            }
+            if (!batch.empty()) {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                  L"Queued " + std::to_wstring(batch.size()) + L" audiobook chapter(s) for download.",
+                                  ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestOpenTagEditor) {
+            state.requestOpenTagEditor = false;
+            auto paths = std::move(state.requestTagEditorPaths);
+            state.requestTagEditorPaths.clear();
+            if (!paths.empty()) {
+                state.tagEditor = {};
+                state.tagEditor.filePaths = paths;
+                state.tagEditor.batch = paths.size() > 1;
+                if (!state.tagEditor.batch) {
+                    const auto rr = ot::audio::tags::read(fs::path(paths.front()));
+                    if (rr.ok) {
+                        state.tagEditor.formatLabel = ot::audio::tags::formatName(rr.format);
+                        state.tagEditor.title = ot::core::toWide(rr.tags.title);
+                        state.tagEditor.artist = ot::core::toWide(rr.tags.artist);
+                        state.tagEditor.album = ot::core::toWide(rr.tags.album);
+                        state.tagEditor.albumArtist = ot::core::toWide(rr.tags.albumArtist);
+                        state.tagEditor.genre = ot::core::toWide(rr.tags.genre);
+                        state.tagEditor.comment = ot::core::toWide(rr.tags.comment);
+                        if (rr.tags.track > 0) state.tagEditor.track = std::to_wstring(rr.tags.track);
+                        if (rr.tags.disc > 0) state.tagEditor.disc = std::to_wstring(rr.tags.disc);
+                        if (rr.tags.year > 0) state.tagEditor.year = std::to_wstring(rr.tags.year);
+                        if (rr.tags.cover.has_value()) state.tagEditor.coverPreviewPath = paths.front();
+                    } else {
+                        state.tagEditor.error = true;
+                        state.tagEditor.status = ot::core::toWide(rr.error);
+                    }
+                } else {
+                    state.tagEditor.formatLabel = "BATCH";
+                    state.tagEditor.title = L"<keep existing>";
+                    state.tagEditor.artist = L"<keep existing>";
+                    state.tagEditor.album = L"<keep existing>";
+                    state.tagEditor.albumArtist = L"<keep existing>";
+                    state.tagEditor.track = L"";
+                    state.tagEditor.disc = L"";
+                    state.tagEditor.year = L"";
+                    state.tagEditor.genre = L"<keep existing>";
+                    state.tagEditor.comment = L"<keep existing>";
+                }
+                ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::TagEditor);
+            }
+            handled = true;
+        }
+        if (state.requestTagEditorPickCover) {
+            state.requestTagEditorPickCover = false;
+            fs::path img;
+            if (chooseCoverImageFile(window.hwnd(), img)) {
+                std::ifstream in(img, std::ios::binary);
+                std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+                std::string mime;
+                if (ot::audio::tags::validateCoverImage(bytes, mime)) {
+                    state.tagEditor.coverBytes = std::move(bytes);
+                    state.tagEditor.coverMime = std::move(mime);
+                    state.tagEditor.coverPreviewPath = img.wstring();
+                    state.tagEditor.coverChanged = true;
+                    state.tagEditor.coverRemoved = false;
+                    state.tagEditor.error = false;
+                    state.tagEditor.status = L"Cover art ready to embed on Save.";
+                } else {
+                    state.tagEditor.error = true;
+                    state.tagEditor.status = L"Invalid image (must be valid JPEG or PNG under 10 MB).";
+                }
+            }
+            handled = true;
+        }
+        if (state.requestTagEditorRemoveCover) {
+            state.requestTagEditorRemoveCover = false;
+            state.tagEditor.coverBytes.clear();
+            state.tagEditor.coverPreviewPath.clear();
+            state.tagEditor.coverChanged = false;
+            state.tagEditor.coverRemoved = true;
+            state.tagEditor.status = L"Cover art will be removed on Save.";
+            handled = true;
+        }
+        if (state.requestTagEditorSave && !state.tagEditor.filePaths.empty()) {
+            state.requestTagEditorSave = false;
+            state.tagEditor.busy = true;
+            state.tagEditor.status = L"Writing tags atomically\u2026";
+            const auto te = state.tagEditor;
+            const HWND parent = window.hwnd();
+            auto parseOptInt = [](const std::wstring& s) -> std::optional<int> {
+                if (s.empty() || s == L"<keep existing>") return std::nullopt;
+                try { return std::stoi(s); } catch (...) { return std::nullopt; }
+            };
+            auto parseOptStr = [&](const std::wstring& s) -> std::optional<std::string> {
+                if (te.batch && (s.empty() || s == L"<keep existing>")) return std::nullopt;
+                return ot::core::toUtf8(s);
+            };
+            ot::audio::tags::Edit edit;
+            edit.title = parseOptStr(te.title);
+            edit.artist = parseOptStr(te.artist);
+            edit.album = parseOptStr(te.album);
+            edit.albumArtist = parseOptStr(te.albumArtist);
+            edit.genre = parseOptStr(te.genre);
+            edit.comment = parseOptStr(te.comment);
+            edit.track = parseOptInt(te.track);
+            edit.disc = parseOptInt(te.disc);
+            edit.year = parseOptInt(te.year);
+            if (te.coverRemoved) {
+                edit.cover = ot::audio::tags::Edit::CoverMode::Remove;
+            } else if (te.coverChanged && !te.coverBytes.empty()) {
+                edit.cover = ot::audio::tags::Edit::CoverMode::Set;
+                edit.picture = {te.coverBytes, te.coverMime, 3};
+            }
+            const auto files = te.filePaths;
+            std::thread([parent, files, edit = std::move(edit)] {
+                auto c = std::make_unique<TagEditorSaveCompletion>();
+                for (const auto& wf : files) {
+                    const auto wr = ot::audio::tags::write(fs::path(wf), edit);
+                    if (wr.ok()) {
+                        ++c->succeeded;
+                        c->editedPaths.push_back(wf);
+                    } else {
+                        ++c->failed;
+                        c->lastError = ot::core::toWide(wr.error);
+                    }
+                }
+                if (::PostMessageW(parent, kTagEditorSaveFinishedMessage, 0, reinterpret_cast<LPARAM>(c.get())))
+                    c.release();
+            }).detach();
+            handled = true;
+        }
         if (state.requestOpenMatchPicker) {
             state.requestOpenMatchPicker = false;
             state.matchPickerTrackId = state.currentTrackId;
@@ -10639,6 +11092,12 @@ int runApp(const LaunchOptions& options) {
                 state.matchPickerCurrentVideoId.clear();
             }
             ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::MatchPicker);
+            if (!options.screenshot.empty()) {
+                for (const auto& c : state.matchPickerChoices) {
+                    const std::wstring url = L"https://i.ytimg.com/vi/" + ot::core::toWide(c.videoId) + L"/mqdefault.jpg";
+                    ot::gfx::CoverImageCache::get().decodeNow(url, 64);
+                }
+            }
             state.requestMatchPickerSearch = true;
             handled = true;
         }
@@ -11168,6 +11627,12 @@ int runApp(const LaunchOptions& options) {
             if (streamResolver && !state.matchPickerTrackId.empty())
                 state.matchPickerCurrentVideoId = streamResolver->pinnedMatchId(state.matchPickerTrackId).value_or("");
             ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::MatchPicker);
+            if (!options.screenshot.empty()) {
+                for (const auto& c : state.matchPickerChoices) {
+                    const std::wstring url = L"https://i.ytimg.com/vi/" + ot::core::toWide(c.videoId) + L"/mqdefault.jpg";
+                    ot::gfx::CoverImageCache::get().decodeNow(url, 64);
+                }
+            }
             state.requestMatchPickerSearch = true;
             handled = true;
         }
@@ -11651,6 +12116,12 @@ int runApp(const LaunchOptions& options) {
                 {"sD1eB2R3fK0", L"Midnight City (Slowed + Reverb)", L"Nocturne Edits", L"4:42", 0.54, false},
             };
             ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::MatchPicker);
+            if (!options.screenshot.empty()) {
+                for (const auto& c : state.matchPickerChoices) {
+                    const std::wstring url = L"https://i.ytimg.com/vi/" + ot::core::toWide(c.videoId) + L"/mqdefault.jpg";
+                    ot::gfx::CoverImageCache::get().decodeNow(url, 64);
+                }
+            }
         } else if (options.openCard == "wave1b-import") {
             state.importDialogTitle = L"Import Library & Playlists";
             state.importDialogSummary = L"All files are parsed safely in memory — nothing is uploaded.";
@@ -11730,19 +12201,102 @@ int runApp(const LaunchOptions& options) {
                 items.push_back({L"Change YouTube source", "swap-match", {}, [] {}});
                 items.push_back(MenuItem::sep());
                 items.push_back({L"Download offline", "download", {}, [] {}});
+                items.push_back({L"Edit tags & cover\u2026", "edit", {}, [] {}});
                 items.push_back({L"Copy track link", "link", {}, [] {}});
                 items.push_back({L"Export track list\u2026", "share", {}, [] {}});
-                ot::ui::Menu::open(hostWin, {490.0f, 340.0f}, std::move(items));
+                ot::ui::Menu::open(hostWin, {490.0f, 300.0f}, std::move(items));
             }
+        } else if (options.openCard == "wave1c-search-audiobooks") {
+            state.route = ot::ui::Route::Search;
+            state.searchFilter = ot::ui::SearchFilterMode::Audiobooks;
+            state.query = L"sherlock";
+            ot::ui::SearchResultRowState r1;
+            r1.kind = "audiobook"; r1.browseId = "11";
+            r1.title = L"The Adventures of Sherlock Holmes";
+            r1.artist = L"Arthur Conan Doyle";
+            r1.album = L"English";
+            r1.durationMs = 33600000;
+            ot::ui::SearchResultRowState r2;
+            r2.kind = "audiobook"; r2.browseId = "52";
+            r2.title = L"The Return of Sherlock Holmes";
+            r2.artist = L"Arthur Conan Doyle";
+            r2.album = L"English";
+            r2.durationMs = 37200000;
+            state.searchResults = {r1, r2};
+        } else if (options.openCard == "wave1c-audiobooks") {
+            state.route = ot::ui::Route::Audiobooks;
+            state.audiobooksTab = ot::ui::ShellState::AudiobooksTab::Discover;
+            state.audiobooksGenre = "Classics";
+            state.audiobooksLoaded = true;
+            state.audiobooksStatus = L"6 public-domain audiobooks from LibriVox";
+            state.audiobookDiscover = {
+                {"52", L"Pride and Prejudice", L"Jane Austen", L"English", L"", 40800000, 0.0, true},
+                {"11", L"The Adventures of Sherlock Holmes", L"Arthur Conan Doyle", L"English", L"", 33600000, 0.32, true},
+                {"64", L"Moby Dick", L"Herman Melville", L"English", L"", 84000000, 0.0, false},
+                {"47", L"Frankenstein", L"Mary Shelley", L"English", L"", 29400000, 0.0, false},
+                {"19", L"The Art of War", L"Sun Tzu", L"English", L"", 4800000, 0.78, true},
+                {"98", L"Crime and Punishment", L"Fyodor Dostoevsky", L"English", L"", 72000000, 0.0, false},
+            };
+            state.audiobookSaved = {state.audiobookDiscover[0], state.audiobookDiscover[1], state.audiobookDiscover[4]};
+        } else if (options.openCard == "wave1c-audiobook-detail") {
+            state.route = ot::ui::Route::Audiobooks;
+            state.selectedAudiobookId = "11";
+            state.audiobookDetailTitle = L"The Adventures of Sherlock Holmes";
+            state.audiobookDetailAuthor = L"Arthur Conan Doyle";
+            state.audiobookDetailReaders = L"Ruth Golding, David Clarke, Kara Shallenberg";
+            state.audiobookDetailLanguage = L"English";
+            state.audiobookDetailYear = L"1892";
+            state.audiobookDetailTotalMs = 33600000;
+            state.audiobookDetailSaved = true;
+            state.audiobookDetailResumeChapter = 2;
+            state.audiobookDetailResumeMs = 420000;
+            state.audiobookDetailDescription = L"Twelve classic detective mysteries following Sherlock Holmes and Dr. John Watson through Victorian London.";
+            state.audiobookDetailChapters = {
+                {1, L"A Scandal in Bohemia", "", 2740000, L"Ruth Golding", true, false},
+                {2, L"The Red-Headed League", "", 3120000, L"David Clarke", true, false},
+                {3, L"A Case of Identity", "", 2380000, L"Kara Shallenberg", false, true},
+                {4, L"The Boscombe Valley Mystery", "", 3420000, L"Ruth Golding", false, false},
+                {5, L"The Five Orange Pips", "", 2650000, L"David Clarke", false, false},
+            };
+        } else if (options.openCard == "wave1c-tageditor") {
+            state.route = ot::ui::Route::LocalFiles;
+            state.tagEditor.filePaths = {L"C:\\Music\\M83\\01 - Midnight City.flac"};
+            state.tagEditor.batch = false;
+            state.tagEditor.formatLabel = "FLAC";
+            state.tagEditor.title = L"Midnight City";
+            state.tagEditor.artist = L"M83";
+            state.tagEditor.albumArtist = L"M83";
+            state.tagEditor.album = L"Hurry Up, We're Dreaming";
+            state.tagEditor.track = L"1";
+            state.tagEditor.disc = L"1";
+            state.tagEditor.year = L"2011";
+            state.tagEditor.genre = L"Electronic";
+            state.tagEditor.comment = L"24-bit vinyl rip";
+            state.tagEditor.status = L"SHA-256 audio payload verification enabled.";
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::TagEditor);
+        } else if (options.openCard == "wave1c-tageditor-batch") {
+            state.route = ot::ui::Route::LocalFiles;
+            state.tagEditor.filePaths = {L"Track 1.mp3", L"Track 2.mp3", L"Track 3.mp3"};
+            state.tagEditor.batch = true;
+            state.tagEditor.formatLabel = "BATCH";
+            state.tagEditor.title = L"<keep existing>";
+            state.tagEditor.artist = L"Miles Davis";
+            state.tagEditor.albumArtist = L"Miles Davis";
+            state.tagEditor.album = L"Kind of Blue";
+            state.tagEditor.year = L"1959";
+            state.tagEditor.genre = L"Modal Jazz";
+            state.tagEditor.comment = L"<keep existing>";
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::TagEditor);
         }
         const std::string stem = !options.openCard.empty() &&
                                          (options.openCard.rfind("viz-", 0) == 0 ||
                                           options.openCard.rfind("wave1a-", 0) == 0 ||
-                                          options.openCard.rfind("wave1b-", 0) == 0)
+                                          options.openCard.rfind("wave1b-", 0) == 0 ||
+                                          options.openCard.rfind("wave1c-", 0) == 0)
                                      ? options.openCard
                                      : std::string(ot::ui::routeName(state.route));
         const fs::path file = options.screenshot / (stem + ".png");
-        if (options.openCard == "wave1b-contextmenu") {
+        if (options.openCard == "wave1b-contextmenu" || options.openCard == "wave1c-search-audiobooks") {
             window.paintOnce(false);
             pumpFor(320);
         }
@@ -11987,6 +12541,17 @@ int wmain(int argc, wchar_t** argv) {
         if (arg == L"--screenshot" && i + 1 < argc) {
             launch.screenshot = fs::path(argv[++i]);
             launchRequested = true;
+            continue;
+        }
+        if (arg == L"--size" && i + 1 < argc) {
+            const std::wstring sz = argv[++i];
+            const size_t xPos = sz.find_first_of(L"xX");
+            if (xPos != std::wstring::npos) {
+                try {
+                    launch.shotWidth = std::stoi(sz.substr(0, xPos));
+                    launch.shotHeight = std::stoi(sz.substr(xPos + 1));
+                } catch (...) {}
+            }
             continue;
         }
         if (arg == L"--perf") {

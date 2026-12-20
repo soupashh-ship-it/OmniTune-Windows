@@ -13,7 +13,7 @@ namespace ot::ui {
 
 namespace {
 
-constexpr float kMinW = 240, kMaxW = 360, kItemH = 34, kPadY = 6, kSepH = 13, kPadX = 12, kInset = 6,
+constexpr float kMinW = 240, kMaxW = 420, kItemH = 34, kPadY = 6, kSepH = 13, kPadX = 12, kInset = 6,
                 kIcon = 16, kIconGap = 10, kTrail = 16, kTrailGap = 8, kHintGap = 24, kEdge = 8, kSubGap = 2;
 constexpr double kOpenMs = 150, kCloseMs = 100, kSubOpenMs = 140, kSubCloseMs = 90, kHoverOpenMs = 200,
                  kHoverCloseMs = 300, kTypeAheadMs = 800;
@@ -239,11 +239,11 @@ void Menu::layout() {
             const MenuItem& m = p.items[p.rows[r]];
             if (m.separator) continue;
             gfx::Text t(m.label, gfx::type::body.withWeight(500));
-            float rowW = kPadX * 2 + t.measure(600).w;
+            float rowW = kPadX * 2 + std::ceil(t.measure(600).w) + 14.f;
             if (!m.icon.empty() || m.checked) rowW += kIcon + kIconGap;
             if (!m.shortcut.empty()) {
                 gfx::Text s(m.shortcut, gfx::type::monoMeta);
-                rowW += s.measure(200).w + kHintGap;
+                rowW += std::ceil(s.measure(200).w) + kHintGap;
             }
             if (m.submenu) rowW += kTrail + kTrailGap;
             contentW = std::max(contentW, rowW);

@@ -75,6 +75,7 @@ public:
     void setHttpFetcherForTests(FetchFn fn);
     void setDiskCacheDirForTests(const std::filesystem::path& dir);
     void setNowMsForTests(std::function<double()> nowFn);
+    void invalidate(std::wstring_view source);
     void clear();
     void shutdown();
 

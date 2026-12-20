@@ -1007,6 +1007,34 @@ void CoverImageCache::setNowMsForTests(std::function<double()> nowFn) {
     _impl->nowFn = std::move(nowFn);
 }
 
+void CoverImageCache::invalidate(std::wstring_view source) {
+    if (source.empty()) return;
+    std::lock_guard lock(_impl->mutex);
+    const std::wstring needle(source);
+    auto matchesKey = [&](const std::wstring& key) {
+        return key == needle || key.find(needle) != std::wstring::npos;
+    };
+    for (auto it = _impl->lru.begin(); it != _impl->lru.end();) {
+        if (matchesKey(it->key)) {
+            const size_t entryBytes = it->cover ? it->cover->pbgra.size() : 0;
+            if (_impl->lruBytes >= entryBytes) _impl->lruBytes -= entryBytes;
+            else _impl->lruBytes = 0;
+            _impl->lruMap.erase(it->key);
+            it = _impl->lru.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = _impl->failedMap.begin(); it != _impl->failedMap.end();) {
+        if (matchesKey(it->first)) it = _impl->failedMap.erase(it);
+        else ++it;
+    }
+    for (auto it = _impl->accents.begin(); it != _impl->accents.end();) {
+        if (matchesKey(it->first)) it = _impl->accents.erase(it);
+        else ++it;
+    }
+}
+
 void CoverImageCache::clear() {
     std::lock_guard lock(_impl->mutex);
     ++_impl->clearEpoch;

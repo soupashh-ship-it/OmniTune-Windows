@@ -38,6 +38,7 @@ add_library(ot_audio STATIC
     SpeechDsp.cpp
     StreamDecoder.cpp
     StreamResolver.cpp
+    TagWriter.cpp
     Tempo.cpp
     TimeStretch.cpp
     TrackPreview.cpp

@@ -4,6 +4,7 @@
 #include "ui/Canvas.h"
 #include "ui/Controls.h"
 #include "ui/ArtistTrackInfoPage.h"
+#include "ui/AudiobooksPage.h"
 #include "ui/CollapsingHeader.h"
 #include "ui/HomeSearchPage.h"
 #include "ui/LocalDownloadsPage.h"
@@ -723,6 +724,16 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, !s.searchMoodError.empty() ? 1ULL : 0ULL);
     h = hashMix(h, s.query.empty() ? 1ULL : 0ULL);
     h = hashMix(h, s.searchResults.size());
+    h = hashMix(h, static_cast<uint64_t>(s.audiobooksTab));
+    h = hashMix(h, std::hash<std::string>{}(s.audiobooksGenre));
+    h = hashMix(h, std::hash<std::string>{}(s.selectedAudiobookId));
+    h = hashMix(h, s.audiobooksLoading ? 1ULL : 0ULL);
+    h = hashMix(h, s.audiobookDetailLoading ? 1ULL : 0ULL);
+    h = hashMix(h, s.audiobookDetailSaved ? 1ULL : 0ULL);
+    h = hashMix(h, s.audiobookDiscover.size());
+    h = hashMix(h, s.audiobookSearchResults.size());
+    h = hashMix(h, s.audiobookSaved.size());
+    h = hashMix(h, s.audiobookDetailChapters.size());
     h = hashMix(h, s.recentSearches.size());
     h = hashMix(h, s.searchMoods.size());
     h = hashMix(h, s.searchMoodShelves.size());
@@ -1721,7 +1732,8 @@ private:
              state_->route == Route::Downloads || state_->route == Route::Stats ||
              state_->route == Route::NowPlaying ||
              state_->route == Route::NewReleases || state_->route == Route::YearReview ||
-             state_->route == Route::Podcasts || state_->route == Route::Social ||
+             state_->route == Route::Podcasts || state_->route == Route::Audiobooks ||
+             state_->route == Route::Social ||
              state_->route == Route::Profile ||
              isSettingsStudioRoute(state_->route) ||
              isCollectionPageRoute(state_->route));
@@ -1844,6 +1856,8 @@ private:
                 populateStationMixPage(*pageBody, *state_);
             } else if (state_->route == Route::Podcasts) {
                 populatePodcastsPage(*pageBody, *state_);
+            } else if (state_->route == Route::Audiobooks) {
+                populateAudiobooksPage(*pageBody, *state_);
             } else if (state_->route == Route::Social) {
                 populateSocialPage(*pageBody, *state_);
             } else if (state_->route == Route::Profile) {

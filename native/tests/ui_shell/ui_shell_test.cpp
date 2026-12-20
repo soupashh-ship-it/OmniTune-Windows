@@ -371,8 +371,8 @@ void testHomeSearchRetainedGeometryAndStates() {
     EXPECT(refreshedLabel.naturalWidth() >= monoLabel.measure().w - 1.f);
     const auto wide = detail::searchFilterRects(944);
     const auto narrow = detail::searchFilterRects(468);
-    EXPECT(wide.size() == 8 && wide.back().top == 0);
-    EXPECT(narrow.size() == 8 && narrow.back().top > 0);
+    EXPECT(wide.size() == 9 && wide.back().top == 0);
+    EXPECT(narrow.size() == 9 && narrow.back().top > 0);
     for (const auto& r : narrow) EXPECT(r.right <= 468 && r.height() == 32);
     EXPECT(detail::searchHeaderHeight(468) > detail::searchHeaderHeight(944));
 
@@ -410,10 +410,10 @@ void testHomeSearchRetainedGeometryAndStates() {
     search.windowWidth = 500;
     search.searchMoodsLoading = true;
     auto loading = detail::makeHomeSearchModel(search);
-    EXPECT(loading.filters.size() == 8);
-    if (loading.filters.size() == 8) {
+    EXPECT(loading.filters.size() == 9);
+    if (loading.filters.size() == 9) {
         const std::vector<std::wstring> labels{L"All", L"Songs", L"Artists", L"Albums", L"Playlists",
-                                               L"Videos", L"Podcasts", L"Local"};
+                                               L"Videos", L"Podcasts", L"Audiobooks", L"Local"};
         for (size_t i = 0; i < labels.size(); ++i) EXPECT_EQ(loading.filters[i].cell.title, labels[i]);
     }
     EXPECT(!loading.sections.empty() && loading.sections.back().subtitle == L"Loading moods\u2026");
@@ -2817,10 +2817,10 @@ void testThemeStudioPresetsAndAccentPicker() {
 
     ot::ui::ShellState keyboardRoute;
     keyboardRoute.moreNavExpanded = true;
-    for (int i = 0; i < 14; ++i)
+    for (int i = 0; i < 15; ++i)
         EXPECT(handleShellTestInput(keyboardRoute,
             {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Tab}));
-    EXPECT_EQ(retainedFocusIndex(keyboardRoute), 13);
+    EXPECT_EQ(retainedFocusIndex(keyboardRoute), 14);
     EXPECT(handleShellTestInput(keyboardRoute,
         {ot::ui::ShellInputKind::Key, 0, 0, 0, ot::ui::ShellKey::Enter}));
     EXPECT(keyboardRoute.route == ot::ui::Route::ThemeStudio);
@@ -5014,12 +5014,12 @@ void testRetainedCollectionRoutesAndActions() {
 
 void testEveryShellRouteUsesRetainedPages() {
     using namespace ot::ui;
-    constexpr std::array<Route, 24> routes{{
+    constexpr std::array<Route, 25> routes{{
         Route::Home, Route::Search, Route::Library, Route::Album, Route::LocalFiles, Route::Stats,
         Route::NewReleases, Route::YearReview, Route::Artist, Route::TrackInfo, Route::SmartLists,
         Route::StationMix, Route::Radio, Route::LikedSongs, Route::Playlists, Route::Downloads,
         Route::Settings, Route::NowPlaying, Route::Equalizer, Route::ThemeStudio, Route::SyncStudio,
-        Route::Podcasts, Route::Social, Route::Profile,
+        Route::Podcasts, Route::Audiobooks, Route::Social, Route::Profile,
     }};
     for (const Route route : routes) EXPECT(detail::isRetainedShellPageRoute(route));
     EXPECT(!detail::isRetainedShellPageRoute(static_cast<Route>(routes.size())));

@@ -37,6 +37,7 @@ enum class ShellOverlayId {
     VideoPicker,
     MatchPicker,
     ImportDialog,
+    TagEditor,
     LyricsPicker,
     RadioCountryMenu,
     RadioCustomDialog,
@@ -82,6 +83,7 @@ enum class Route {
     ThemeStudio,
     SyncStudio,
     Podcasts,
+    Audiobooks,
     Social,
     Profile
 };
@@ -103,7 +105,7 @@ struct DownloadRowState {
 };
 
 enum class SearchFilterMode {
-    YouTubeAll, YouTubeSongs, YouTubeArtists, YouTubeAlbums, YouTubePlaylists, YouTubeVideos, Podcasts, Local,
+    YouTubeAll, YouTubeSongs, YouTubeArtists, YouTubeAlbums, YouTubePlaylists, YouTubeVideos, Podcasts, Audiobooks, Local,
     SpotifyUsers, MusicBrainz, Lyrics
 };
 
@@ -449,6 +451,7 @@ enum class ScrollSurface : std::size_t {
     Home,
     Queue,
     Podcasts,
+    Audiobooks,
     Social,
     Profile,
     Artist,
@@ -1377,6 +1380,91 @@ struct ShellState {
     bool requestMenuOpenMatchPicker = false;
     bool requestMenuCopyLink = false;
     bool requestMenuExportTrack = false;
+
+    // Wave 1C: LibriVox Audiobooks Suite (D7-11, D1-07, D2-13)
+    enum class AudiobooksTab { Discover, Search, YourBooks };
+    struct AudiobookCardUi {
+        std::string id;
+        std::wstring title;
+        std::wstring author;
+        std::wstring language;
+        std::wstring coverUrl;
+        int64_t totalMs = 0;
+        double progress = 0.0;
+        bool saved = false;
+    };
+    struct AudiobookChapterUi {
+        int number = 0;
+        std::wstring title;
+        std::string url;
+        int64_t durationMs = 0;
+        std::wstring readers;
+        bool played = false;
+        bool current = false;
+    };
+    AudiobooksTab audiobooksTab = AudiobooksTab::Discover;
+    std::string audiobooksGenre = "All";
+    std::wstring audiobooksSearchQuery;
+    bool audiobooksLoading = false;
+    bool audiobooksLoaded = false;
+    std::wstring audiobooksStatus;
+    std::vector<AudiobookCardUi> audiobookDiscover;
+    std::vector<AudiobookCardUi> audiobookSearchResults;
+    std::vector<AudiobookCardUi> audiobookSaved;
+    std::string selectedAudiobookId;
+    std::wstring audiobookDetailTitle;
+    std::wstring audiobookDetailAuthor;
+    std::wstring audiobookDetailReaders;
+    std::wstring audiobookDetailLanguage;
+    std::wstring audiobookDetailYear;
+    std::wstring audiobookDetailDescription;
+    std::wstring audiobookDetailCover;
+    int64_t audiobookDetailTotalMs = 0;
+    int audiobookDetailResumeChapter = 0;
+    int64_t audiobookDetailResumeMs = 0;
+    bool audiobookDetailSaved = false;
+    bool audiobookDetailLoading = false;
+    std::vector<AudiobookChapterUi> audiobookDetailChapters;
+    bool playbackIsAudiobook = false;
+    std::string activeAudiobookId;
+    int activeAudiobookChapter = 0;
+    bool requestAudiobooksBrowse = false;
+    bool requestAudiobooksSearch = false;
+    std::string requestOpenAudiobookId;
+    int requestPlayAudiobookChapter = -1;
+    bool requestToggleSaveAudiobook = false;
+    int requestDownloadAudiobookChapter = -1;
+    bool requestDownloadAudiobookAll = false;
+
+    // Wave 1C: In-App Audio Tag & Cover Art Editor (D7-27)
+    struct TagEditorState {
+        std::vector<std::wstring> filePaths;
+        bool batch = false;
+        std::string formatLabel;
+        std::wstring title;
+        std::wstring artist;
+        std::wstring album;
+        std::wstring albumArtist;
+        std::wstring track;
+        std::wstring disc;
+        std::wstring year;
+        std::wstring genre;
+        std::wstring comment;
+        std::wstring coverPreviewPath;
+        bool coverChanged = false;
+        bool coverRemoved = false;
+        std::vector<uint8_t> coverBytes;
+        std::string coverMime;
+        std::wstring status;
+        bool busy = false;
+        bool error = false;
+    };
+    TagEditorState tagEditor;
+    bool requestOpenTagEditor = false;
+    std::vector<std::wstring> requestTagEditorPaths;
+    bool requestTagEditorPickCover = false;
+    bool requestTagEditorRemoveCover = false;
+    bool requestTagEditorSave = false;
 
     RetainedSessionSlot retained;
 };

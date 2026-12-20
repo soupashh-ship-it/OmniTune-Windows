@@ -641,20 +641,25 @@ protected:
                                              state_.matchPickerCurrentVideoId == c.videoId);
             r.fillRect(row, active ? state_.theme.accent.withAlpha(0.14f) : state_.theme.bgRaised, 8.0f);
             r.strokeRect(row, active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, 8.0f);
-            // Compact source ID thumbnail chip (Aged Brass monogram / videoId badge)
-            const Rect thumb{row.left + 8.0f, row.top + 8.0f, row.left + 68.0f, row.bottom - 8.0f};
+            // Candidate thumbnail via CoverImageCache (clean YT glyph fallback while loading/offline).
+            const Rect thumb{row.left + 8.0f, row.top + 8.0f, row.left + 72.0f, row.bottom - 8.0f};
             r.fillRect(thumb, state_.theme.bgBase, 5.0f);
-            r.strokeRect(thumb, active ? state_.theme.accent.withAlpha(0.55f) : state_.theme.hairlineSubtle, 1.0f, 5.0f);
-            r.drawText(L"YT", {thumb.left, thumb.top + 10.0f, thumb.right, thumb.bottom - 6.0f}, 10.5f,
-                       active ? state_.theme.accent : state_.theme.fgTertiary, TextAlign::Center, true, false,
-                       TextFont::Monospace);
+            const std::wstring thumbUrl = L"https://i.ytimg.com/vi/" + ot::core::toWide(c.videoId) + L"/mqdefault.jpg";
+            if (!r.drawCachedCover(thumbUrl, thumb, 1.0f, 5.0f)) {
+                r.strokeRect(thumb, active ? state_.theme.accent.withAlpha(0.55f) : state_.theme.hairlineSubtle, 1.0f, 5.0f);
+                r.drawText(L"YT", {thumb.left, thumb.top + 10.0f, thumb.right, thumb.bottom - 6.0f}, 10.5f,
+                           active ? state_.theme.accent : state_.theme.fgTertiary, TextAlign::Center, true, false,
+                           TextFont::Monospace);
+            } else {
+                r.strokeRect(thumb, active ? state_.theme.accent.withAlpha(0.65f) : state_.theme.hairlineSubtle, 1.0f, 5.0f);
+            }
 
-            r.drawText(c.title, {row.left + 78.0f, row.top + 6.0f, row.right - 102.0f, row.top + 26.0f},
+            r.drawText(c.title, {row.left + 82.0f, row.top + 6.0f, row.right - 102.0f, row.top + 26.0f},
                        12.5f, state_.theme.fgPrimary, TextAlign::Left, true);
             std::wstring meta = c.channel;
             if (!c.duration.empty()) meta += (meta.empty() ? L"" : L"  \u2022  ") + c.duration;
             meta += L"  \u2022  " + ot::core::toWide(c.videoId);
-            r.drawText(meta, {row.left + 78.0f, row.top + 27.0f, row.right - 102.0f, row.bottom - 5.0f},
+            r.drawText(meta, {row.left + 82.0f, row.top + 27.0f, row.right - 102.0f, row.bottom - 5.0f},
                        10.5f, state_.theme.fgTertiary);
 
             if (active || c.score > 0.0) {
@@ -807,6 +812,183 @@ private:
     ModalSlot* spotifyHistBtn_ = nullptr;
     ModalSlot* playlistFileBtn_ = nullptr;
     ModalSlot* closeBtn_ = nullptr;
+};
+
+class TagEditorOverlay final : public ModalPanelOverlay {
+public:
+    explicit TagEditorOverlay(ShellState& state) : ModalPanelOverlay(state) {
+        auto makeField = [&](const wchar_t* placeholder, std::wstring ShellState::TagEditorState::* member, size_t maxLen = 240) {
+            auto* tb = add<TextBox>(TextBox::Look::Field, placeholder);
+            tb->setConfig({maxLen, false, false, false, false});
+            tb->setText(state_.tagEditor.*member, false);
+            tb->onChange = [&, member](const std::wstring& val) { state_.tagEditor.*member = val; };
+            tb->onEscape = [&] { closeFromUi(); };
+            return tb;
+        };
+        titleBox_ = makeField(L"Track title", &ShellState::TagEditorState::title);
+        artistBox_ = makeField(L"Artist", &ShellState::TagEditorState::artist);
+        albumBox_ = makeField(L"Album", &ShellState::TagEditorState::album);
+        albumArtistBox_ = makeField(L"Album artist", &ShellState::TagEditorState::albumArtist);
+        trackBox_ = makeField(L"#", &ShellState::TagEditorState::track, 12);
+        discBox_ = makeField(L"#", &ShellState::TagEditorState::disc, 12);
+        yearBox_ = makeField(L"YYYY", &ShellState::TagEditorState::year, 8);
+        genreBox_ = makeField(L"Genre", &ShellState::TagEditorState::genre, 80);
+        commentBox_ = makeField(L"Comment", &ShellState::TagEditorState::comment, 500);
+
+        pickCoverBtn_ = add<ModalSlot>(L"Choose cover image (JPEG / PNG)");
+        pickCoverBtn_->onClick = [&] { state_.requestTagEditorPickCover = true; };
+        removeCoverBtn_ = add<ModalSlot>(L"Remove embedded cover art");
+        removeCoverBtn_->onClick = [&] { state_.requestTagEditorRemoveCover = true; };
+        cancelBtn_ = add<ModalSlot>(L"Cancel");
+        cancelBtn_->onClick = [&] { closeFromUi(); };
+        saveBtn_ = add<ModalSlot>(L"Save tags & cover");
+        saveBtn_->onClick = [&] {
+            if (!state_.tagEditor.busy) state_.requestTagEditorSave = true;
+        };
+    }
+
+    Widget* initialFocus(Widget*) override { return state_.tagEditor.batch ? artistBox_ : titleBox_; }
+
+    void syncFromState() override {
+        auto syncBox = [](TextBox* b, const std::wstring& v) { if (b && b->text() != v) b->setText(v, false); };
+        const auto& te = state_.tagEditor;
+        syncBox(titleBox_, te.title);
+        syncBox(artistBox_, te.artist);
+        syncBox(albumBox_, te.album);
+        syncBox(albumArtistBox_, te.albumArtist);
+        syncBox(trackBox_, te.track);
+        syncBox(discBox_, te.disc);
+        syncBox(yearBox_, te.year);
+        syncBox(genreBox_, te.genre);
+        syncBox(commentBox_, te.comment);
+    }
+
+    void layout() override {
+        const int ww = rect().width() > 1.f ? static_cast<int>(rect().width()) : state_.windowWidth;
+        const int wh = rect().height() > 1.f ? static_cast<int>(rect().height()) : state_.windowHeight;
+        const float w = (std::min)(680.0f, (std::max)(420.0f, static_cast<float>(ww) - 48.0f));
+        const float h = (std::min)(540.0f, (std::max)(420.0f, static_cast<float>(wh) - 48.0f));
+        const float left = (static_cast<float>(ww) - w) * 0.5f;
+        const float top = (static_cast<float>(wh) - h) * 0.5f;
+        panel_ = {left, top, left + w, top + h};
+
+        const float coverSide = (std::min)(148.0f, w * 0.24f);
+        const float cLeft = panel_.left + 22.0f;
+        const float cTop = panel_.top + 84.0f;
+        coverRect_ = {cLeft, cTop, cLeft + coverSide, cTop + coverSide};
+        pickCoverBtn_->place({cLeft, coverRect_.bottom + 10.0f, cLeft + coverSide, coverRect_.bottom + 42.0f});
+        removeCoverBtn_->place({cLeft, coverRect_.bottom + 48.0f, cLeft + coverSide, coverRect_.bottom + 80.0f});
+
+        const float fx = coverRect_.right + 22.0f;
+        const float fw = panel_.right - 22.0f - fx;
+        const float half = (fw - 12.0f) * 0.5f;
+        const float third = (fw - 24.0f) / 3.0f;
+        const float rH = 34.0f;
+        float y = panel_.top + 98.0f;
+        titleBox_->setRect({fx, y, fx + fw, y + rH});
+        y += 56.0f;
+        artistBox_->setRect({fx, y, fx + half, y + rH});
+        albumArtistBox_->setRect({fx + half + 12.0f, y, fx + fw, y + rH});
+        y += 56.0f;
+        albumBox_->setRect({fx, y, fx + fw, y + rH});
+        y += 56.0f;
+        trackBox_->setRect({fx, y, fx + third, y + rH});
+        discBox_->setRect({fx + third + 12.0f, y, fx + third * 2.0f + 12.0f, y + rH});
+        yearBox_->setRect({fx + third * 2.0f + 24.0f, y, fx + fw, y + rH});
+        y += 56.0f;
+        genreBox_->setRect({fx, y, fx + half, y + rH});
+        commentBox_->setRect({fx + half + 12.0f, y, fx + fw, y + rH});
+
+        cancelBtn_->place({panel_.right - 226.0f, panel_.bottom - 52.0f, panel_.right - 134.0f, panel_.bottom - 18.0f});
+        saveBtn_->place({panel_.right - 124.0f, panel_.bottom - 52.0f, panel_.right - 22.0f, panel_.bottom - 18.0f});
+    }
+
+protected:
+    void paintPanelContent(ot::gfx::Renderer& r) override {
+        syncFromState();
+        const auto& te = state_.tagEditor;
+        const auto& th = state_.theme;
+        const std::wstring heading = te.batch
+                                         ? (L"Batch Edit Tags (" + std::to_wstring(te.filePaths.size()) + L" tracks)")
+                                         : L"Edit Tags & Cover Art";
+        r.drawText(heading, {panel_.left + 22.0f, panel_.top + 18.0f, panel_.right - 120.0f, panel_.top + 44.0f},
+                   18.0f, th.fgPrimary, TextAlign::Left, true);
+        if (!te.formatLabel.empty()) {
+            const Rect badge{panel_.right - 98.0f, panel_.top + 20.0f, panel_.right - 22.0f, panel_.top + 42.0f};
+            r.fillRect(badge, th.accent.withAlpha(0.14f), 6.0f);
+            r.strokeRect(badge, th.accent.withAlpha(0.55f), 1.0f, 6.0f);
+            r.drawText(ot::core::toWide(te.formatLabel), {badge.left, badge.top + 4.0f, badge.right, badge.bottom - 2.0f},
+                       10.0f, th.accent, TextAlign::Center, true, false, TextFont::Monospace);
+        }
+        const std::wstring sub = te.batch
+                                     ? L"Leave a field blank or <keep existing> to preserve each file's own value."
+                                     : (te.filePaths.empty() ? L"" : te.filePaths.front());
+        r.drawText(sub, {panel_.left + 22.0f, panel_.top + 46.0f, panel_.right - 22.0f, panel_.top + 68.0f},
+                   11.0f, th.fgSecondary);
+
+        // Live cover preview
+        r.fillRect(coverRect_, th.bgBase, 10.0f);
+        const bool hasCover = !te.coverRemoved && !te.coverPreviewPath.empty();
+        if (!hasCover || !r.drawCachedCover(te.coverPreviewPath, coverRect_, 1.0f, 10.0f)) {
+            r.fillVerticalGradient(coverRect_, th.bgOverlay, th.bgBase, 10.0f);
+            r.strokeRect(coverRect_, th.hairlineDefault, 1.0f, 10.0f);
+            r.drawText(te.coverRemoved ? L"REMOVED" : L"NO COVER",
+                       {coverRect_.left + 8.0f, coverRect_.top + coverRect_.height() * 0.44f,
+                        coverRect_.right - 8.0f, coverRect_.bottom - 12.0f},
+                       10.0f, th.fgTertiary, TextAlign::Center, true, false, TextFont::Monospace);
+        } else {
+            r.strokeRect(coverRect_, te.coverChanged ? th.accent : th.hairlineDefault, 1.0f, 10.0f);
+        }
+
+        const Rect pickR{coverRect_.left, coverRect_.bottom + 10.0f, coverRect_.right, coverRect_.bottom + 42.0f};
+        paintControlSurface(r, state_, pickR, 8.0f, false, false, false);
+        paintButtonLabel(r, L"Choose Cover", pickR, 11.0f, th.fgPrimary, false);
+        const Rect rmR{coverRect_.left, coverRect_.bottom + 48.0f, coverRect_.right, coverRect_.bottom + 80.0f};
+        paintControlSurface(r, state_, rmR, 8.0f, false, false, false);
+        paintButtonLabel(r, L"Remove Cover", rmR, 11.0f, th.fgSecondary, false);
+
+        auto drawLabel = [&](TextBox* tb, const wchar_t* lbl) {
+            const Rect br = tb->rect();
+            r.drawText(lbl, {br.left, br.top - 16.0f, br.right, br.top - 2.0f},
+                       9.0f, th.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        };
+        drawLabel(titleBox_, L"TITLE");
+        drawLabel(artistBox_, L"ARTIST");
+        drawLabel(albumArtistBox_, L"ALBUM ARTIST");
+        drawLabel(albumBox_, L"ALBUM");
+        drawLabel(trackBox_, L"TRACK #");
+        drawLabel(discBox_, L"DISC #");
+        drawLabel(yearBox_, L"YEAR");
+        drawLabel(genreBox_, L"GENRE");
+        drawLabel(commentBox_, L"COMMENT");
+
+        if (!te.status.empty()) {
+            r.drawText(te.status, {panel_.left + 22.0f, panel_.bottom - 44.0f, panel_.right - 240.0f, panel_.bottom - 20.0f},
+                       11.0f, te.error ? th.statusError : th.accent);
+        }
+        const Rect cancelR{panel_.right - 226.0f, panel_.bottom - 52.0f, panel_.right - 134.0f, panel_.bottom - 18.0f};
+        paintControlSurface(r, state_, cancelR, 8.0f, false, false, false);
+        paintButtonLabel(r, L"Cancel", cancelR, 11.5f, th.fgSecondary, false);
+        const Rect saveR{panel_.right - 124.0f, panel_.bottom - 52.0f, panel_.right - 22.0f, panel_.bottom - 18.0f};
+        paintControlSurface(r, state_, saveR, 8.0f, false, true, te.busy);
+        paintButtonLabel(r, te.busy ? L"Saving\u2026" : L"Save", saveR, 11.5f, th.onAccent, true);
+    }
+
+private:
+    Rect coverRect_{};
+    TextBox* titleBox_ = nullptr;
+    TextBox* artistBox_ = nullptr;
+    TextBox* albumBox_ = nullptr;
+    TextBox* albumArtistBox_ = nullptr;
+    TextBox* trackBox_ = nullptr;
+    TextBox* discBox_ = nullptr;
+    TextBox* yearBox_ = nullptr;
+    TextBox* genreBox_ = nullptr;
+    TextBox* commentBox_ = nullptr;
+    ModalSlot* pickCoverBtn_ = nullptr;
+    ModalSlot* removeCoverBtn_ = nullptr;
+    ModalSlot* cancelBtn_ = nullptr;
+    ModalSlot* saveBtn_ = nullptr;
 };
 
 class LyricsPickerOverlay final : public ModalPanelOverlay {
@@ -1729,6 +1911,7 @@ bool shellOverlayOpenImpl(const Window& window, ShellOverlayId overlay) {
     case ShellOverlayId::VideoPicker: return window.findOverlay<VideoPickerOverlay>() != nullptr;
     case ShellOverlayId::MatchPicker: return window.findOverlay<MatchPickerOverlay>() != nullptr;
     case ShellOverlayId::ImportDialog: return window.findOverlay<ImportDialogOverlay>() != nullptr;
+    case ShellOverlayId::TagEditor: return window.findOverlay<TagEditorOverlay>() != nullptr;
     case ShellOverlayId::LyricsPicker: return window.findOverlay<LyricsPickerOverlay>() != nullptr;
     case ShellOverlayId::RadioCountryMenu: return window.findOverlay<RadioCountryMenuOverlay>() != nullptr;
     case ShellOverlayId::RadioCustomDialog: return window.findOverlay<RadioCustomDialogOverlay>() != nullptr;
@@ -1746,6 +1929,7 @@ void openShellOverlayImpl(Window& window, ShellState& state, ShellOverlayId over
     case ShellOverlayId::VideoPicker: openOverlayIfMissing<VideoPickerOverlay>(window, state); break;
     case ShellOverlayId::MatchPicker: openOverlayIfMissing<MatchPickerOverlay>(window, state); break;
     case ShellOverlayId::ImportDialog: openOverlayIfMissing<ImportDialogOverlay>(window, state); break;
+    case ShellOverlayId::TagEditor: openOverlayIfMissing<TagEditorOverlay>(window, state); break;
     case ShellOverlayId::LyricsPicker: openOverlayIfMissing<LyricsPickerOverlay>(window, state); break;
     case ShellOverlayId::RadioCountryMenu: openOverlayIfMissing<RadioCountryMenuOverlay>(window, state); break;
     case ShellOverlayId::RadioCustomDialog: openOverlayIfMissing<RadioCustomDialogOverlay>(window, state); break;
@@ -1762,6 +1946,7 @@ void closeShellOverlayImpl(Window& window, ShellState&, ShellOverlayId overlay) 
     case ShellOverlayId::VideoPicker: closeOverlay<VideoPickerOverlay>(window); break;
     case ShellOverlayId::MatchPicker: closeOverlay<MatchPickerOverlay>(window); break;
     case ShellOverlayId::ImportDialog: closeOverlay<ImportDialogOverlay>(window); break;
+    case ShellOverlayId::TagEditor: closeOverlay<TagEditorOverlay>(window); break;
     case ShellOverlayId::LyricsPicker: closeOverlay<LyricsPickerOverlay>(window); break;
     case ShellOverlayId::RadioCountryMenu: closeOverlay<RadioCountryMenuOverlay>(window); break;
     case ShellOverlayId::RadioCustomDialog: closeOverlay<RadioCustomDialogOverlay>(window); break;
@@ -1778,6 +1963,7 @@ void syncShellOverlays(Window& window, ShellState& state) {
     if (auto* video = window.findOverlay<VideoPickerOverlay>()) video->syncFromState();
     if (auto* match = window.findOverlay<MatchPickerOverlay>()) match->syncFromState();
     if (auto* imp = window.findOverlay<ImportDialogOverlay>()) imp->syncFromState();
+    if (auto* tag = window.findOverlay<TagEditorOverlay>()) tag->syncFromState();
     if (auto* lyrics = window.findOverlay<LyricsPickerOverlay>()) lyrics->syncFromState();
     if (auto* cast = window.findOverlay<CastPickerOverlay>()) cast->syncFromState();
     if (auto* custom = window.findOverlay<RadioCustomDialogOverlay>()) custom->syncFromState();

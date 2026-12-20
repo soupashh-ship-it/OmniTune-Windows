@@ -92,11 +92,12 @@ constexpr std::array<NavItem, 3> kPrimaryNav{{
     {Route::Library, L"Your Library", ShellIcon::Library},
 }};
 
-constexpr std::array<NavItem, 13> kMoreNav{{
+constexpr std::array<NavItem, 14> kMoreNav{{
     {Route::Downloads, L"Downloads", ShellIcon::Downloads},
     {Route::LocalFiles, L"Local Files", ShellIcon::MusicNote},
     {Route::Radio, L"Radio", ShellIcon::Radio},
     {Route::Podcasts, L"Podcasts", ShellIcon::Podcasts},
+    {Route::Audiobooks, L"Audiobooks", ShellIcon::Library},
     {Route::Stats, L"Stats", ShellIcon::Stats},
     {Route::NewReleases, L"New Releases", ShellIcon::Sparkle},
     {Route::NowPlaying, L"Now Playing", ShellIcon::NowPlaying},
@@ -108,11 +109,11 @@ constexpr std::array<NavItem, 13> kMoreNav{{
     {Route::SmartLists, L"Smart Lists", ShellIcon::Rules},
 }};
 
-constexpr std::array<NavItem, 16> kNav{{
+constexpr std::array<NavItem, 17> kNav{{
     kPrimaryNav[0], kPrimaryNav[1], kPrimaryNav[2],
     kMoreNav[0], kMoreNav[1], kMoreNav[2], kMoreNav[3], kMoreNav[4],
     kMoreNav[5], kMoreNav[6], kMoreNav[7], kMoreNav[8], kMoreNav[9], kMoreNav[10],
-    kMoreNav[11], kMoreNav[12],
+    kMoreNav[11], kMoreNav[12], kMoreNav[13],
 }};
 
 struct ThemePresetOption {
@@ -1241,7 +1242,7 @@ Rect searchBoxRect(const Rect& content) {
     return {content.left, content.top + 20.0f, content.right - 28.0f, content.top + 68.0f};
 }
 
-constexpr std::array<std::pair<SearchFilterMode, const wchar_t*>, 8> kSearchFilterModes{{
+constexpr std::array<std::pair<SearchFilterMode, const wchar_t*>, 9> kSearchFilterModes{{
     {SearchFilterMode::YouTubeAll, L"All"},
     {SearchFilterMode::YouTubeSongs, L"Songs"},
     {SearchFilterMode::YouTubeArtists, L"Artists"},
@@ -1249,12 +1250,13 @@ constexpr std::array<std::pair<SearchFilterMode, const wchar_t*>, 8> kSearchFilt
     {SearchFilterMode::YouTubePlaylists, L"Playlists"},
     {SearchFilterMode::YouTubeVideos, L"Videos"},
     {SearchFilterMode::Podcasts, L"Podcasts"},
+    {SearchFilterMode::Audiobooks, L"Audiobooks"},
     {SearchFilterMode::Local, L"Local"},
 }};
 
 Rect searchFilterPillRect(const Rect& content, std::size_t index) {
     const Rect box = searchBoxRect(content);
-    constexpr std::array<float, 8> widths{{56.0f, 64.0f, 70.0f, 68.0f, 86.0f, 64.0f, 80.0f, 58.0f}};
+    constexpr std::array<float, 9> widths{{56.0f, 64.0f, 70.0f, 68.0f, 86.0f, 64.0f, 80.0f, 92.0f, 58.0f}};
     constexpr float gap = 8.0f;
     float left = box.left;
     float top = box.bottom + 16.0f;
@@ -3375,6 +3377,7 @@ ScrollSurface scrollSurfaceForRoute(const ShellState& state, Route route) {
         case Route::ThemeStudio: return ScrollSurface::ThemeStudio;
         case Route::SyncStudio: return ScrollSurface::SyncStudio;
         case Route::Podcasts: return ScrollSurface::Podcasts;
+        case Route::Audiobooks: return ScrollSurface::Audiobooks;
         case Route::Social: return ScrollSurface::Social;
         case Route::Profile: return ScrollSurface::Profile;
         default: return ScrollSurface::Count;
@@ -4402,6 +4405,7 @@ Route routeFromName(std::string_view name, bool* recognized) {
     if (name == "theme-studio" || name == "theme") return Route::ThemeStudio;
     if (name == "sync-studio" || name == "lyrics") return Route::SyncStudio;
     if (name == "podcasts" || name == "podcast") return Route::Podcasts;
+    if (name == "audiobooks" || name == "audiobook") return Route::Audiobooks;
     if (name == "social" || name == "jam" || name == "listen-together" || name == "blend") return Route::Social;
     if (recognized) *recognized = false;
     return Route::Home;
@@ -4431,6 +4435,7 @@ std::string_view routeName(Route route) {
         case Route::ThemeStudio: return "theme-studio";
         case Route::SyncStudio: return "sync-studio";
         case Route::Podcasts: return "podcasts";
+        case Route::Audiobooks: return "audiobooks";
         case Route::Social: return "social";
         default: return "home";
     }
@@ -4584,6 +4589,7 @@ bool isRetainedShellPageRoute(Route route) {
         case Route::ThemeStudio:
         case Route::SyncStudio:
         case Route::Podcasts:
+        case Route::Audiobooks:
         case Route::Social:
         case Route::Profile:
             return true;
@@ -6005,6 +6011,9 @@ std::vector<std::function<void()>> makeHomeSearchActions(ShellState& state) {
                 state.requestPodcastOpenFeedUrl = result.browseId;
                 state.route = Route::Podcasts;
                 state.podcastTab = 1;
+            } else if (result.kind == "audiobook") {
+                state.requestOpenAudiobookId = result.browseId;
+                state.route = Route::Audiobooks;
             } else if (!result.localPath.empty()) {
                 state.requestPlaybackPath = result.localPath;
                 state.requestPlaybackTitle = result.title;
@@ -6032,6 +6041,9 @@ std::vector<std::function<void()>> makeHomeSearchActions(ShellState& state) {
                 state.requestPodcastOpenFeedUrl = result.browseId;
                 state.route = Route::Podcasts;
                 state.podcastTab = 1;
+            } else if (result.kind == "audiobook") {
+                state.requestOpenAudiobookId = result.browseId;
+                state.route = Route::Audiobooks;
             } else if (!result.localPath.empty()) {
                 state.requestPlaybackPath = result.localPath;
                 state.requestPlaybackTitle = result.title;

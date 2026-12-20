@@ -61,6 +61,7 @@ add_subdirectory(track_table)
 add_subdirectory(library_shelf)
 add_subdirectory(wave1a)
 add_subdirectory(wave1b)
+add_subdirectory(wave1c)
 
 
 find_package(Python3 COMPONENTS Interpreter QUIET)

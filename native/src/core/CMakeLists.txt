@@ -1,5 +1,6 @@
 add_library(ot_core STATIC
     AppPaths.cpp
+    Audiobooks.cpp
     ContentFilter.cpp
     CrashHandler.cpp
     Fuzzy.cpp

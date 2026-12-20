@@ -300,6 +300,7 @@ void addLocalTrackTable(Column& body, ShellState& state, const std::vector<size_
     options.showMenu = false;
     options.singleClickPlay = true;
     auto* table = body.add<TrackTable>(options);
+    table->enableFullContextMenu(state, false);
     table->setCompactRows(state.windowWidth < 600);
     std::vector<TrackTableRow> rows;
     rows.reserve(indices.size());
@@ -312,6 +313,7 @@ void addLocalTrackTable(Column& body, ShellState& state, const std::vector<size_
         row.title = track.title.empty() ? std::filesystem::path(track.path).stem().wstring() : track.title;
         row.artist = track.artist;
         row.album = track.album;
+        row.localPath = track.path;
         row.cover = track.coverSource;
         row.durationMs = track.durationMs;
         row.year = static_cast<int>(track.year);

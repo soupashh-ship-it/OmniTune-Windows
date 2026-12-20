@@ -318,7 +318,7 @@ void tracks(Column& body, const std::vector<PageAction>& items, bool header) {
 }
 
 std::vector<Rect> searchFilterRects(float width) {
-    constexpr std::array<float, 8> widths{56, 64, 70, 68, 86, 64, 80, 58};
+    constexpr std::array<float, 9> widths{56, 64, 70, 68, 86, 64, 80, 92, 58};
     std::vector<Rect> result;
     float x = 0, y = 0;
     for (float w : widths) {
