@@ -11,6 +11,7 @@
 #include <array>
 #include <cctype>
 #include <climits>
+#include <cstdio>
 #include <cwctype>
 #include <fstream>
 #include <string_view>
@@ -113,6 +114,58 @@ bool copyOriginal(const std::filesystem::path& source, const std::filesystem::pa
     return true;
 }
 
+bool writeLrcSidecarAtomic(const std::filesystem::path& audioDestination,
+                           const Mp3Metadata& metadata,
+                           const std::vector<LyricLine>& lyrics,
+                           std::string& error) {
+    if (lyrics.empty()) return true;
+    std::filesystem::path lrcDest = audioDestination;
+    lrcDest.replace_extension(L".lrc");
+    const std::filesystem::path staging(lrcDest.wstring() + L".part");
+    removeStaging(staging);
+    std::string content;
+    if (!metadata.title.empty()) content += "[ti:" + metadata.title + "]\n";
+    if (!metadata.artists.empty()) {
+        std::string joined;
+        for (const auto& a : metadata.artists) {
+            if (a.empty()) continue;
+            if (!joined.empty()) joined += ", ";
+            joined += a;
+        }
+        if (!joined.empty()) content += "[ar:" + joined + "]\n";
+    }
+    if (!metadata.album.empty()) content += "[al:" + metadata.album + "]\n";
+    for (const auto& line : lyrics) {
+        const int64_t ms = (std::max)(int64_t{0}, line.timeMs);
+        const int64_t minutes = ms / 60'000;
+        const int64_t seconds = (ms / 1'000) % 60;
+        const int64_t centis = (ms % 1'000) / 10;
+        char ts[32]{};
+        std::snprintf(ts, sizeof(ts), "[%02lld:%02lld.%02lld]",
+                      static_cast<long long>(minutes),
+                      static_cast<long long>(seconds),
+                      static_cast<long long>(centis));
+        content += ts;
+        content += line.text;
+        content.push_back('\n');
+    }
+    std::ofstream out(staging, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        error = "could not open LRC sidecar staging file";
+        return false;
+    }
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.flush();
+    out.close();
+    if (!out.good() || !::MoveFileExW(staging.c_str(), lrcDest.c_str(),
+                                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        removeStaging(staging);
+        error = "could not publish LRC sidecar file";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 DownloadJobResult runDownloadJob(const DownloadJobRequest& request, const ot::core::Settings& settings,
@@ -168,8 +221,17 @@ DownloadJobResult runDownloadJob(const DownloadJobRequest& request, const ot::co
                 return result;
             }
             result.transcodedToMp3 = true;
-        } else if (!copyOriginal(source, result.outputPath, request, result.error)) {
-            return result;
+        } else {
+            if (!copyOriginal(source, result.outputPath, request, result.error)) return result;
+            const bool embedLyrics = settings.flag("lyricsInDownloads");
+            if (request.writeLrcSidecar && embedLyrics && !request.metadata.syncedLyrics.empty()) {
+                Mp3Metadata meta = request.metadata;
+                if (meta.title.empty()) meta.title = request.title;
+                if (meta.artists.empty() && !request.artistLine.empty()) meta.artists.push_back(request.artistLine);
+                if (meta.album.empty() && !request.album.empty()) meta.album = request.album;
+                std::string lrcErr;
+                writeLrcSidecarAtomic(result.outputPath, meta, request.metadata.syncedLyrics, lrcErr);
+            }
         }
         result.ok = true;
         return result;

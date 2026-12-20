@@ -39,8 +39,12 @@
 #include "core/RuleLists.h"
 #include "core/I18n.h"
 #include "core/Log.h"
+#include "core/MatchOverrides.h"
+#include "core/PlaylistIO.h"
+#include "core/SafeZip.h"
 #include "core/Secret.h"
 #include "core/SetupLogic.h"
+#include "core/SpotifyExport.h"
 #include "app/Autostart.h"
 #include "app/Commands.h"
 #include "app/Shortcuts.h"
@@ -56,6 +60,7 @@
 #include "gfx/Window.h"
 #include "lyrics/LyricsCache.h"
 #include "lyrics/LyricsLrc.h"
+#include "lyrics/LyricsProvider.h"
 #include "musicbrainz/MusicBrainz.h"
 #include "musicbrainz/LbRadio.h"
 #include "podcasts/PodcastService.h"
@@ -703,6 +708,10 @@ constexpr UINT kSearchMoodShelvesLoadedMessage = WM_APP + 0x262;
 constexpr UINT kAnalyseNowProgressMessage = WM_APP + 0x263;
 constexpr UINT kPaletteSearchLoadedMessage = WM_APP + 0x264;
 constexpr UINT kArtistFollowFinishedMessage = WM_APP + 0x265;
+constexpr UINT kMatchCandidatesLoadedMessage = WM_APP + 0x270;
+constexpr UINT kWave1BImportFinishedMessage = WM_APP + 0x271;
+constexpr UINT kWave1BImportProgressMessage = WM_APP + 0x272;
+constexpr UINT kWave1BDropFinishedMessage = WM_APP + 0x273;
 constexpr WPARAM kVideoMenuAlwaysOnTop = 1;
 constexpr WPARAM kVideoMenuClose = 2;
 constexpr WPARAM kMiniModeStrip = 1;
@@ -1842,6 +1851,163 @@ bool chooseAudioFile(HWND owner, fs::path& source) {
     if (!::GetOpenFileNameW(&dialog)) return false;
     source = path.data();
     return true;
+}
+
+bool choosePlaylistImportFile(HWND owner, fs::path& outFile) {
+    static constexpr wchar_t filter[] =
+        L"Playlist files (*.m3u;*.m3u8;*.csv;*.tsv;*.xspf;*.json)\0"
+        L"*.m3u;*.m3u8;*.csv;*.tsv;*.xspf;*.json\0All files (*.*)\0*.*\0";
+    std::array<wchar_t, 32768> path{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrFile = path.data();
+    dialog.nMaxFile = static_cast<DWORD>(path.size());
+    dialog.lpstrTitle = L"Import playlist file";
+    dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!::GetOpenFileNameW(&dialog)) return false;
+    outFile = path.data();
+    return true;
+}
+
+bool chooseSpotifyExportFiles(HWND owner, std::vector<fs::path>& outFiles, const wchar_t* title) {
+    static constexpr wchar_t filter[] =
+        L"Spotify exports (*.zip;*.json)\0*.zip;*.json\0All files (*.*)\0*.*\0";
+    std::vector<wchar_t> buf(65536, L'\0');
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrFile = buf.data();
+    dialog.nMaxFile = static_cast<DWORD>(buf.size());
+    dialog.lpstrTitle = title;
+    dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_NOCHANGEDIR;
+    if (!::GetOpenFileNameW(&dialog)) return false;
+    outFiles.clear();
+    const wchar_t* p = buf.data();
+    const std::wstring first = p;
+    p += first.size() + 1;
+    if (*p == L'\0') {
+        outFiles.push_back(fs::path(first));
+    } else {
+        const fs::path dir(first);
+        while (*p != L'\0') {
+            const std::wstring name = p;
+            outFiles.push_back(dir / name);
+            p += name.size() + 1;
+        }
+    }
+    return !outFiles.empty();
+}
+
+bool choosePlaylistExportFile(HWND owner, std::wstring_view defaultStem, fs::path& outFile,
+                              ot::core::playlistio::Format& outFormat) {
+    using ot::core::playlistio::Format;
+    static constexpr wchar_t filter[] =
+        L"M3U8 Playlist (*.m3u8)\0*.m3u8\0CSV Spreadsheet (*.csv)\0*.csv\0"
+        L"XSPF Playlist (*.xspf)\0*.xspf\0OmniTune JSON (*.json)\0*.json\0";
+    std::array<wchar_t, 32768> path{};
+    const std::wstring safeStem = ot::core::toWide(
+        ot::core::playlistio::sanitizeWindowsFilename(ot::core::toUtf8(defaultStem)));
+    const size_t copyLen = (std::min)(safeStem.size(), path.size() - 8);
+    std::copy_n(safeStem.data(), copyLen, path.data());
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = filter;
+    dialog.nFilterIndex = 1;
+    dialog.lpstrFile = path.data();
+    dialog.nMaxFile = static_cast<DWORD>(path.size());
+    dialog.lpstrTitle = L"Export playlist";
+    dialog.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+    dialog.lpstrDefExt = L"m3u8";
+    if (!::GetSaveFileNameW(&dialog)) return false;
+    outFile = path.data();
+    if (auto fmt = ot::core::playlistio::formatFromPath(outFile)) outFormat = *fmt;
+    else if (dialog.nFilterIndex == 2) outFormat = Format::CSV;
+    else if (dialog.nFilterIndex == 3) outFormat = Format::XSPF;
+    else if (dialog.nFilterIndex == 4) outFormat = Format::JSON;
+    else outFormat = Format::M3U;
+    return true;
+}
+
+nlohmann::json makePlaylistTrackJson(const ot::ui::PlaylistTrackRowState& t) {
+    nlohmann::json obj;
+    obj["id"] = t.id.empty() ? ot::core::playlistio::importId(ot::core::toUtf8(t.title), ot::core::toUtf8(t.artist))
+                             : t.id;
+    obj["name"] = ot::core::toUtf8(t.title);
+    if (!t.localPath.empty()) obj["localPath"] = ot::core::toUtf8(t.localPath);
+    obj["durationMs"] = t.durationMs;
+    obj["explicit"] = t.explicitContent;
+    if (!t.artist.empty()) {
+        obj["artists"] = nlohmann::json::array({{{"name", ot::core::toUtf8(t.artist)}}});
+    }
+    if (!t.album.empty() || !t.cover.empty()) {
+        nlohmann::json alb = {{"name", ot::core::toUtf8(t.album)}};
+        if (!t.cover.empty()) alb["images"] = nlohmann::json::array({{{"url", ot::core::toUtf8(t.cover)}}});
+        obj["album"] = std::move(alb);
+    }
+    return obj;
+}
+
+nlohmann::json makePlaylistTrackJsonFromIo(const ot::core::playlistio::TrackRow& r) {
+    nlohmann::json obj;
+    obj["id"] = r.id;
+    obj["name"] = r.title;
+    if (!r.localPath.empty()) obj["localPath"] = r.localPath;
+    obj["durationMs"] = r.durationMs;
+    obj["explicit"] = r.explicitContent;
+    if (!r.artist.empty()) obj["artists"] = nlohmann::json::array({{{"name", r.artist}}});
+    if (!r.album.empty() || !r.coverUrl.empty()) {
+        nlohmann::json alb = {{"name", r.album}};
+        if (!r.coverUrl.empty()) alb["images"] = nlohmann::json::array({{{"url", r.coverUrl}}});
+        obj["album"] = std::move(alb);
+    }
+    return obj;
+}
+
+struct MatchCandidatesCompletion {
+    std::string trackId;
+    std::string currentVideoId;
+    std::vector<ot::audio::MatchCandidate> candidates;
+    std::string error;
+};
+
+struct Wave1BImportProgress {
+    double progress = 0.0;
+    std::wstring detail;
+};
+
+struct Wave1BImportCompletion {
+    bool ok = false;
+    bool cancelled = false;
+    std::string kind; // "spotify-zip" | "spotify-history" | "playlist-file"
+    std::wstring title;
+    std::wstring summary;
+    std::wstring detail;
+    ot::core::spotify_export::Library spotifyLib;
+    ot::core::playlistio::ParsedPlaylist parsedPlaylist;
+    std::size_t historyAdded = 0;
+};
+
+struct Wave1BDropCompletion {
+    std::vector<ot::core::QueueItem> audioItems;
+    std::vector<ot::core::playlistio::ParsedPlaylist> playlists;
+    std::vector<ot::core::spotify_export::Library> spotifyLibs;
+    std::size_t historyAdded = 0;
+    std::wstring summary;
+};
+
+bool isAudioDropExt(std::wstring extLower) {
+    return extLower == L".mp3" || extLower == L".flac" || extLower == L".m4a" || extLower == L".wav" ||
+           extLower == L".ogg" || extLower == L".opus" || extLower == L".wma" || extLower == L".aac" ||
+           extLower == L".webm";
+}
+
+std::wstring toLowerWide(std::wstring s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    return s;
 }
 
 bool chooseAutoEqFile(HWND owner, fs::path& profileFile) {
@@ -3056,6 +3222,31 @@ int runApp(const LaunchOptions& options) {
         downloadCache = std::make_unique<ot::audio::AudioCacheStore>(ot::core::AppPaths::get().audioCache);
         streamResolver = std::make_shared<ot::audio::StreamResolver>();
         downloadQueue = std::make_unique<ot::audio::downloads::DownloadQueue>(downloadCache.get());
+        downloadQueue->setPersistencePath(appPaths.base / L"downloads.json");
+        downloadQueue->load();
+        downloadQueue->setLyricsFetcher(
+            [](std::string_view title, std::string_view artist, std::string_view /*album*/,
+               int64_t durationMs, const std::atomic<bool>* cancel)
+                -> std::vector<ot::audio::downloads::LyricLine> {
+                if (cancel && cancel->load(std::memory_order_relaxed)) return {};
+                const std::string q = artist.empty() ? std::string(title)
+                                                     : (std::string(artist) + " " + std::string(title));
+                const int durSec = durationMs > 0 ? static_cast<int>((durationMs + 500) / 1000) : 0;
+                const auto hits = ot::lyrics::searchLrclib(q, durSec);
+                if (!hits || hits->empty()) return {};
+                for (const auto& h : *hits) {
+                    if (!h.synced || h.lyrics.lines.empty()) continue;
+                    std::vector<ot::audio::downloads::LyricLine> out;
+                    out.reserve(h.lyrics.lines.size());
+                    for (const auto& ln : h.lyrics.lines) {
+                        if (ln.timeMs < 0) continue;
+                        out.push_back({ln.timeMs, ln.endMs, ot::core::toUtf8(ln.text), {}});
+                    }
+                    if (!out.empty()) return out;
+                }
+                return {};
+            });
+        refreshDownloadRows(state, *downloadQueue);
         catalogSearch = std::make_unique<ot::audio::YouTubeCatalogSearch>();
         playback = std::make_unique<ot::audio::PlaybackController>();
         playback->setStreamDependencies(streamResolver, downloadCache.get());
@@ -7242,6 +7433,262 @@ int runApp(const LaunchOptions& options) {
                               state.proxyTestStatus, ot::core::nowUnixMs());
             return true;
         }
+        if (message == WM_DROPFILES) {
+            HDROP hDrop = reinterpret_cast<HDROP>(wparam);
+            const UINT count = ::DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+            std::vector<fs::path> dropped;
+            dropped.reserve((std::min<UINT>)(count, 256));
+            for (UINT i = 0; i < count && i < 256; ++i) {
+                const UINT len = ::DragQueryFileW(hDrop, i, nullptr, 0);
+                if (len == 0 || len > 4096) continue;
+                std::wstring buf(len + 1, L'\0');
+                ::DragQueryFileW(hDrop, i, buf.data(), len + 1);
+                buf.resize(len);
+                dropped.emplace_back(buf);
+            }
+            ::DragFinish(hDrop);
+            if (!dropped.empty()) {
+                const HWND parent = window.hwnd();
+                const fs::path historyPath = appPaths.history;
+                std::thread([parent, dropped = std::move(dropped), historyPath] {
+                    auto completion = std::make_unique<Wave1BDropCompletion>();
+                    size_t audioCount = 0;
+                    auto addAudioFile = [&](const fs::path& p) {
+                        if (audioCount >= 500) return;
+                        ot::core::QueueItem qi;
+                        qi.localPath = ot::core::toUtf8(p.wstring());
+                        qi.id = ot::core::localTrackId(p);
+                        qi.name = ot::core::toUtf8(p.stem().wstring());
+                        completion->audioItems.push_back(std::move(qi));
+                        ++audioCount;
+                    };
+                    for (const auto& p : dropped) {
+                        std::error_code ec;
+                        if (fs::is_directory(p, ec) && !ec) {
+                            for (fs::recursive_directory_iterator it(p, fs::directory_options::skip_permission_denied, ec), end;
+                                 it != end && audioCount < 500; it.increment(ec)) {
+                                if (ec) break;
+                                if (it->is_regular_file(ec) && isAudioDropExt(toLowerWide(it->path().extension().wstring()))) {
+                                    addAudioFile(it->path());
+                                }
+                            }
+                            continue;
+                        }
+                        const std::wstring ext = toLowerWide(p.extension().wstring());
+                        if (isAudioDropExt(ext)) {
+                            addAudioFile(p);
+                        } else if (ext == L".zip") {
+                            auto lib = ot::core::spotify_export::readFiles({p});
+                            if (lib.ok && !lib.empty()) {
+                                completion->spotifyLibs.push_back(std::move(lib));
+                            } else {
+                                ot::core::HistoryStore hs;
+                                hs.load(historyPath);
+                                const size_t added = hs.importSpotifyHistoryFiles({p});
+                                if (added > 0) {
+                                    hs.save(historyPath);
+                                    completion->historyAdded += added;
+                                }
+                            }
+                        } else if (ext == L".m3u" || ext == L".m3u8" || ext == L".csv" || ext == L".tsv" ||
+                                   ext == L".xspf" || ext == L".json") {
+                            auto parsed = ot::core::playlistio::parseFile(p);
+                            if (parsed.ok && !parsed.tracks.empty()) {
+                                completion->playlists.push_back(std::move(parsed));
+                            }
+                        }
+                    }
+                    if (::PostMessageW(parent, kWave1BDropFinishedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get())))
+                        completion.release();
+                }).detach();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Importing dropped files\u2026",
+                                  ot::core::nowUnixMs());
+            }
+            return true;
+        }
+        if (message == kMatchCandidatesLoadedMessage) {
+            std::unique_ptr<MatchCandidatesCompletion> completion(
+                reinterpret_cast<MatchCandidatesCompletion*>(lparam));
+            state.matchPickerSearching = false;
+            state.matchPickerChoices.clear();
+            if (completion) {
+                if (!completion->error.empty() && completion->candidates.empty()) {
+                    state.matchPickerError = ot::core::toWide(completion->error);
+                } else {
+                    state.matchPickerError.clear();
+                    for (const auto& c : completion->candidates) {
+                        ot::ui::ShellState::MatchPickerChoice row;
+                        row.videoId = c.videoId;
+                        row.title = ot::core::toWide(c.title);
+                        row.channel = ot::core::toWide(c.channel);
+                        if (c.durationMs > 0) {
+                            const int64_t sec = c.durationMs / 1000;
+                            row.duration = std::to_wstring(sec / 60) + L":" +
+                                           (sec % 60 < 10 ? L"0" : L"") + std::to_wstring(sec % 60);
+                        }
+                        row.score = c.score;
+                        row.pinned = c.pinned;
+                        state.matchPickerChoices.push_back(std::move(row));
+                    }
+                }
+            }
+            return true;
+        }
+        if (message == kWave1BImportProgressMessage) {
+            std::unique_ptr<Wave1BImportProgress> p(reinterpret_cast<Wave1BImportProgress*>(lparam));
+            if (p) {
+                state.importDialogProgress = p->progress;
+                state.importDialogDetail = p->detail;
+            }
+            return true;
+        }
+        if (message == kWave1BImportFinishedMessage) {
+            std::unique_ptr<Wave1BImportCompletion> c(reinterpret_cast<Wave1BImportCompletion*>(lparam));
+            state.importDialogBusy = false;
+            state.importDialogProgress = 1.0;
+            if (!c) return true;
+            if (c->cancelled) {
+                state.importDialogSummary = L"Import cancelled.";
+                state.importDialogError = false;
+                return true;
+            }
+            if (!c->ok) {
+                state.importDialogSummary = c->summary;
+                state.importDialogDetail = c->detail;
+                state.importDialogError = true;
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, c->summary, ot::core::nowUnixMs());
+                return true;
+            }
+            state.importDialogError = false;
+            if (c->kind == "spotify-zip") {
+                size_t likedAdded = 0, playlistsMerged = 0, tracksAdded = 0;
+                if (likedTracks.ready()) {
+                    for (const auto& s : c->spotifyLib.liked) {
+                        ot::core::LikedTrack lt;
+                        lt.id = s.id;
+                        lt.title = s.title;
+                        lt.artist = s.artist;
+                        lt.album = s.album;
+                        lt.durationMs = s.durationMs;
+                        lt.addedAtUnix = ot::core::nowUnixSeconds();
+                        if (!likedTracks.isLiked(lt)) {
+                            likedTracks.toggle(std::move(lt));
+                            ++likedAdded;
+                        }
+                    }
+                    if (likedAdded > 0) {
+                        likedTracks.save(appPaths.likedTracks);
+                        refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore);
+                    }
+                }
+                if (state.playlistStoreReady) {
+                    for (const auto& sp : c->spotifyLib.playlists) {
+                        std::string targetId;
+                        std::unordered_set<std::string> existingIds;
+                        for (const auto& existing : localPlaylists.playlists()) {
+                            if (existing.value("name", std::string()) == sp.name) {
+                                targetId = existing.value("id", std::string());
+                                if (const auto tr = existing.find("tracks"); tr != existing.end() && tr->is_array()) {
+                                    for (const auto& t : *tr) existingIds.insert(t.value("id", std::string()));
+                                }
+                                break;
+                            }
+                        }
+                        std::vector<nlohmann::json> toAdd;
+                        for (const auto& s : sp.songs) {
+                            if (existingIds.contains(s.id)) continue;
+                            existingIds.insert(s.id);
+                            ot::core::playlistio::TrackRow ioRow;
+                            ioRow.id = s.id; ioRow.title = s.title; ioRow.artist = s.artist;
+                            ioRow.album = s.album; ioRow.durationMs = s.durationMs;
+                            toAdd.push_back(makePlaylistTrackJsonFromIo(ioRow));
+                        }
+                        if (targetId.empty()) {
+                            if (auto id = localPlaylists.create(sp.name, toAdd)) {
+                                if (!sp.description.empty()) localPlaylists.updateDetails(*id, sp.name, sp.description);
+                                ++playlistsMerged;
+                                tracksAdded += toAdd.size();
+                            }
+                        } else if (!toAdd.empty()) {
+                            localPlaylists.addTracks(targetId, toAdd);
+                            ++playlistsMerged;
+                            tracksAdded += toAdd.size();
+                        }
+                    }
+                    refreshLocalPlaylistRows(state, localPlaylists);
+                }
+                state.importDialogTitle = L"Spotify Import Complete";
+                state.importDialogSummary = L"Added " + std::to_wstring(likedAdded) + L" liked songs, " +
+                                            std::to_wstring(tracksAdded) + L" tracks across " +
+                                            std::to_wstring(playlistsMerged) + L" playlists.";
+                state.importDialogDetail = L"Albums: " + std::to_wstring(c->spotifyLib.albums.size()) +
+                                           L"  \u2022  Followed artists: " + std::to_wstring(c->spotifyLib.artists.size()) +
+                                           L"  \u2022  Re-importing is idempotent.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.importDialogSummary, ot::core::nowUnixMs());
+            } else if (c->kind == "spotify-history") {
+                history.load(appPaths.history);
+                refreshHistoryView();
+                state.importDialogTitle = L"Spotify History Imported";
+                state.importDialogSummary = L"Added " + std::to_wstring(c->historyAdded) + L" new plays to Listening Stats.";
+                state.importDialogDetail = L"Duplicates skipped automatically.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.importDialogSummary, ot::core::nowUnixMs());
+            } else if (c->kind == "playlist-file" && state.playlistStoreReady) {
+                std::vector<nlohmann::json> tracks;
+                tracks.reserve(c->parsedPlaylist.tracks.size());
+                for (const auto& t : c->parsedPlaylist.tracks) tracks.push_back(makePlaylistTrackJsonFromIo(t));
+                const std::string pName = c->parsedPlaylist.name.empty() ? "Imported Playlist" : c->parsedPlaylist.name;
+                if (auto id = localPlaylists.create(pName, tracks)) {
+                    state.selectedPlaylistId = *id;
+                    refreshLocalPlaylistRows(state, localPlaylists);
+                    state.route = ot::ui::Route::Playlists;
+                }
+                state.importDialogTitle = L"Playlist Imported";
+                state.importDialogSummary = L"Imported " + std::to_wstring(tracks.size()) + L" tracks (" +
+                                            ot::core::toWide(c->parsedPlaylist.dialect) + L").";
+                state.importDialogDetail = ot::core::toWide(pName);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.importDialogSummary, ot::core::nowUnixMs());
+            }
+            return true;
+        }
+        if (message == kWave1BDropFinishedMessage) {
+            std::unique_ptr<Wave1BDropCompletion> c(reinterpret_cast<Wave1BDropCompletion*>(lparam));
+            if (!c) return true;
+            if (!c->audioItems.empty()) {
+                for (auto& qi : c->audioItems) queueStore.enqueue(std::move(qi));
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+            }
+            for (const auto& pl : c->playlists) {
+                if (!state.playlistStoreReady) break;
+                std::vector<nlohmann::json> tracks;
+                for (const auto& t : pl.tracks) tracks.push_back(makePlaylistTrackJsonFromIo(t));
+                localPlaylists.create(pl.name.empty() ? "Dropped Playlist" : pl.name, tracks);
+            }
+            for (const auto& lib : c->spotifyLibs) {
+                if (!state.playlistStoreReady) break;
+                for (const auto& sp : lib.playlists) {
+                    std::vector<nlohmann::json> tracks;
+                    for (const auto& s : sp.songs) {
+                        ot::core::playlistio::TrackRow ioRow;
+                        ioRow.id = s.id; ioRow.title = s.title; ioRow.artist = s.artist;
+                        ioRow.album = s.album; ioRow.durationMs = s.durationMs;
+                        tracks.push_back(makePlaylistTrackJsonFromIo(ioRow));
+                    }
+                    localPlaylists.create(sp.name, tracks);
+                }
+            }
+            if (!c->playlists.empty() || !c->spotifyLibs.empty()) refreshLocalPlaylistRows(state, localPlaylists);
+            if (c->historyAdded > 0) { history.load(appPaths.history); refreshHistoryView(); }
+            std::wstring msg;
+            if (!c->audioItems.empty()) msg += std::to_wstring(c->audioItems.size()) + L" audio queued";
+            if (!c->playlists.empty()) msg += (msg.empty() ? L"" : L", ") + std::to_wstring(c->playlists.size()) + L" playlist(s) imported";
+            if (!c->spotifyLibs.empty()) msg += (msg.empty() ? L"" : L", ") + std::wstring(L"Spotify export imported");
+            if (c->historyAdded > 0) msg += (msg.empty() ? L"" : L", ") + std::to_wstring(c->historyAdded) + L" plays added";
+            if (msg.empty()) msg = L"No supported audio or playlist files found.";
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success, msg, ot::core::nowUnixMs());
+            return true;
+        }
         if (message == kAiBlocklistFinishedMessage) {
             std::unique_ptr<AiBlocklistCompletion> completion(reinterpret_cast<AiBlocklistCompletion*>(lparam));
             state.aiBlocklistBusy = false;
@@ -10168,6 +10615,589 @@ int runApp(const LaunchOptions& options) {
             handled = true;
         }
         if (downloadQueue) handled = refreshDownloadRows(state, *downloadQueue) || handled;
+        // ---- Wave 1B Request Dispatchers (MatchPicker, Import/Export, Bulk Downloads, Drag-Drop, Context Menu) ----
+        static std::atomic<bool> wave1bImportCancel{false};
+        if (state.requestImportDialogCancel) {
+            state.requestImportDialogCancel = false;
+            wave1bImportCancel.store(true, std::memory_order_relaxed);
+            handled = true;
+        }
+        if (state.requestOpenMatchPicker) {
+            state.requestOpenMatchPicker = false;
+            state.matchPickerTrackId = state.currentTrackId;
+            state.matchPickerTrackTitle = state.nowPlayingTitle;
+            state.matchPickerTrackArtist = state.nowPlayingArtist;
+            state.matchPickerTrackAlbum.clear();
+            state.matchPickerTrackDurationMs = state.playbackDurationMs > 0 ? state.playbackDurationMs : 0;
+            state.matchPickerQuery = state.nowPlayingArtist.empty()
+                                         ? state.nowPlayingTitle
+                                         : (state.nowPlayingArtist + L" " + state.nowPlayingTitle);
+            state.matchPickerError.clear();
+            if (streamResolver && !state.matchPickerTrackId.empty()) {
+                state.matchPickerCurrentVideoId = streamResolver->pinnedMatchId(state.matchPickerTrackId).value_or("");
+            } else {
+                state.matchPickerCurrentVideoId.clear();
+            }
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::MatchPicker);
+            state.requestMatchPickerSearch = true;
+            handled = true;
+        }
+        if (state.requestMatchPickerSearch) {
+            state.requestMatchPickerSearch = false;
+            if (!streamResolver) {
+                state.matchPickerSearching = false;
+                state.matchPickerError = L"YouTube resolver is unavailable in this session.";
+            } else {
+                state.matchPickerSearching = true;
+                state.matchPickerError.clear();
+                const HWND parent = window.hwnd();
+                auto resolver = streamResolver;
+                ot::audio::TrackResolveRequest req;
+                req.trackId = state.matchPickerTrackId;
+                req.title = ot::core::toUtf8(state.matchPickerQuery.empty() ? state.matchPickerTrackTitle
+                                                                            : state.matchPickerQuery);
+                req.artist = state.matchPickerQuery.empty() ? ot::core::toUtf8(state.matchPickerTrackArtist) : "";
+                req.album = ot::core::toUtf8(state.matchPickerTrackAlbum);
+                req.durationMs = state.matchPickerTrackDurationMs;
+                const std::string curVid = state.matchPickerCurrentVideoId;
+                std::thread([parent, resolver, req = std::move(req), curVid] {
+                    auto completion = std::make_unique<MatchCandidatesCompletion>();
+                    completion->trackId = req.trackId;
+                    completion->currentVideoId = curVid;
+                    completion->candidates = resolver->findCandidates(req, 6, &completion->error);
+                    if (::PostMessageW(parent, kMatchCandidatesLoadedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get())))
+                        completion.release();
+                }).detach();
+            }
+            handled = true;
+        }
+        if (!state.requestMatchPickerSelectVideoId.empty()) {
+            const std::string vid = std::move(state.requestMatchPickerSelectVideoId);
+            const std::wstring vTitle = std::move(state.requestMatchPickerSelectTitle);
+            const std::wstring vChan = std::move(state.requestMatchPickerSelectChannel);
+            state.requestMatchPickerSelectVideoId.clear();
+            state.requestMatchPickerSelectTitle.clear();
+            state.requestMatchPickerSelectChannel.clear();
+            if (auto checked = ot::core::parseYouTubeVideoId(vid)) {
+                const std::string tid = !state.matchPickerTrackId.empty() ? state.matchPickerTrackId : ("yt:" + *checked);
+                if (streamResolver) {
+                    streamResolver->pinMatch(tid, *checked, ot::core::toUtf8(vTitle), ot::core::toUtf8(vChan));
+                }
+                state.matchPickerCurrentVideoId = *checked;
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                  L"Pinned YouTube source: " + ot::core::toWide(*checked), ot::core::nowUnixMs());
+                // Redownload automatically if this track was previously downloaded offline.
+                if (downloadQueue && downloadQueue->hasDuplicate("", ot::core::toUtf8(state.matchPickerTrackTitle),
+                                                                 ot::core::toUtf8(state.matchPickerTrackArtist))) {
+                    ot::audio::downloads::DownloadJobRequest req;
+                    req.videoId = *checked;
+                    req.title = ot::core::toUtf8(state.matchPickerTrackTitle);
+                    req.artistLine = ot::core::toUtf8(state.matchPickerTrackArtist);
+                    req.album = ot::core::toUtf8(state.matchPickerTrackAlbum);
+                    req.trackDurationMs = state.matchPickerTrackDurationMs;
+                    req.metadata.title = req.title;
+                    if (!req.artistLine.empty()) req.metadata.artists.push_back(req.artistLine);
+                    req.metadata.album = req.album;
+                    downloadQueue->enqueue(std::move(req), settings);
+                }
+                // Swap live playback cleanly if the currently playing track matches.
+                if (playback && state.playbackActive && !state.currentTrackId.empty() &&
+                    state.currentTrackId == tid) {
+                    ot::core::QueueItem qi;
+                    qi.id = tid;
+                    qi.videoId = *checked;
+                    qi.name = ot::core::toUtf8(state.nowPlayingTitle);
+                    qi.artist = ot::core::toUtf8(state.nowPlayingArtist);
+                    playImmediateItem(std::move(qi));
+                }
+            } else {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error,
+                                  L"Invalid YouTube video ID.", ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestMatchPickerClearPin) {
+            state.requestMatchPickerClearPin = false;
+            if (streamResolver && !state.matchPickerTrackId.empty()) {
+                streamResolver->unpinMatch(state.matchPickerTrackId);
+                state.matchPickerCurrentVideoId.clear();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                  L"Cleared pinned YouTube match; reset to auto-match.", ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestImportSpotifyZip) {
+            state.requestImportSpotifyZip = false;
+            std::vector<fs::path> picked;
+            if (chooseSpotifyExportFiles(window.hwnd(), picked, L"Select Spotify Data Export ZIP or JSON files")) {
+                wave1bImportCancel.store(false, std::memory_order_relaxed);
+                state.importDialogTitle = L"Importing Spotify Library\u2026";
+                state.importDialogSummary = L"Reading archive safely in memory\u2026";
+                state.importDialogDetail.clear();
+                state.importDialogProgress = 0.2;
+                state.importDialogBusy = true;
+                state.importDialogError = false;
+                ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::ImportDialog);
+                const HWND parent = window.hwnd();
+                std::thread([parent, picked = std::move(picked)] {
+                    auto completion = std::make_unique<Wave1BImportCompletion>();
+                    completion->kind = "spotify-zip";
+                    completion->spotifyLib = ot::core::spotify_export::readFiles(picked);
+                    if (wave1bImportCancel.load(std::memory_order_relaxed)) {
+                        completion->cancelled = true;
+                    } else if (!completion->spotifyLib.ok) {
+                        completion->ok = false;
+                        completion->summary = L"Spotify export could not be read.";
+                        completion->detail = ot::core::toWide(completion->spotifyLib.error);
+                    } else {
+                        completion->ok = true;
+                    }
+                    if (::PostMessageW(parent, kWave1BImportFinishedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get())))
+                        completion.release();
+                }).detach();
+            }
+            handled = true;
+        }
+        if (state.requestImportSpotifyHistory) {
+            state.requestImportSpotifyHistory = false;
+            std::vector<fs::path> picked;
+            if (chooseSpotifyExportFiles(window.hwnd(), picked, L"Select Spotify Streaming History JSON or ZIP")) {
+                wave1bImportCancel.store(false, std::memory_order_relaxed);
+                state.importDialogTitle = L"Importing Spotify History\u2026";
+                state.importDialogSummary = L"Parsing & deduplicating play records\u2026";
+                state.importDialogDetail.clear();
+                state.importDialogProgress = 0.3;
+                state.importDialogBusy = true;
+                state.importDialogError = false;
+                ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::ImportDialog);
+                const HWND parent = window.hwnd();
+                const fs::path historyPath = appPaths.history;
+                std::thread([parent, picked = std::move(picked), historyPath] {
+                    auto completion = std::make_unique<Wave1BImportCompletion>();
+                    completion->kind = "spotify-history";
+                    ot::core::HistoryStore hs;
+                    hs.load(historyPath);
+                    const size_t added = hs.importSpotifyHistoryFiles(picked);
+                    if (wave1bImportCancel.load(std::memory_order_relaxed)) {
+                        completion->cancelled = true;
+                    } else if (added > 0) {
+                        hs.save(historyPath);
+                        completion->ok = true;
+                        completion->historyAdded = added;
+                    } else {
+                        completion->ok = true;
+                        completion->historyAdded = 0;
+                    }
+                    if (::PostMessageW(parent, kWave1BImportFinishedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get())))
+                        completion.release();
+                }).detach();
+            }
+            handled = true;
+        }
+        if (state.requestImportPlaylistFile) {
+            state.requestImportPlaylistFile = false;
+            fs::path picked;
+            if (choosePlaylistImportFile(window.hwnd(), picked)) {
+                state.importDialogTitle = L"Importing Playlist File\u2026";
+                state.importDialogSummary = L"Reading " + picked.filename().wstring();
+                state.importDialogDetail.clear();
+                state.importDialogProgress = 0.35;
+                state.importDialogBusy = true;
+                state.importDialogError = false;
+                ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::ImportDialog);
+                const HWND parent = window.hwnd();
+                std::thread([parent, picked] {
+                    auto completion = std::make_unique<Wave1BImportCompletion>();
+                    completion->kind = "playlist-file";
+                    completion->parsedPlaylist = ot::core::playlistio::parseFile(picked);
+                    if (!completion->parsedPlaylist.ok) {
+                        completion->ok = false;
+                        completion->summary = L"Playlist file could not be imported.";
+                        completion->detail = ot::core::toWide(completion->parsedPlaylist.error);
+                    } else {
+                        completion->ok = true;
+                    }
+                    if (::PostMessageW(parent, kWave1BImportFinishedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get())))
+                        completion.release();
+                }).detach();
+            }
+            handled = true;
+        }
+        if (state.requestExportPlaylist || state.requestMenuExportTrack) {
+            const bool fromMenu = state.requestMenuExportTrack;
+            state.requestExportPlaylist = false;
+            state.requestMenuExportTrack = false;
+            std::wstring exportName = L"OmniTune Playlist";
+            std::vector<ot::core::playlistio::TrackRow> rows;
+            auto pushTrack = [&](const std::string& id, const std::wstring& title, const std::wstring& artist,
+                                 const std::wstring& album, int64_t dur, const std::wstring& localPath) {
+                ot::core::playlistio::TrackRow r;
+                r.id = id;
+                r.title = ot::core::toUtf8(title);
+                r.artist = ot::core::toUtf8(artist);
+                r.album = ot::core::toUtf8(album);
+                r.durationMs = dur;
+                r.localPath = ot::core::toUtf8(localPath);
+                if (id.starts_with("spotify:track:")) r.spotifyUri = id;
+                else if (id.starts_with("yt:")) r.videoId = id.substr(3);
+                rows.push_back(std::move(r));
+            };
+            if (fromMenu) {
+                exportName = state.requestMenuTracks.size() == 1
+                                 ? state.requestMenuTracks.front().title : L"Selected Tracks";
+                for (const auto& t : state.requestMenuTracks)
+                    pushTrack(t.id, t.title, t.artist, t.album, t.durationMs, t.localPath);
+            } else if (state.requestExportSource == "liked") {
+                exportName = L"Liked Songs";
+                for (const auto& t : state.likedTracks)
+                    pushTrack(t.id, t.title, t.artist, t.album, t.durationMs, t.localPath);
+            } else if (state.requestExportSource == "album") {
+                exportName = state.albumName.empty() ? L"Album" : state.albumName;
+                for (const auto& t : state.albumTracks)
+                    pushTrack(t.id, t.title, t.artist, state.albumName, t.durationMs, t.localPath);
+            } else if (state.requestExportSource == "queue") {
+                exportName = L"Queue";
+                for (const auto& t : state.queueRows)
+                    pushTrack(t.id, t.title, t.artist, L"", t.durationMs, t.localPath);
+            } else {
+                for (const auto& pl : state.localPlaylists) {
+                    if (pl.id == state.selectedPlaylistId) {
+                        exportName = pl.name;
+                        for (const auto& t : pl.tracks)
+                            pushTrack(t.id, t.title, t.artist, t.album, t.durationMs, t.localPath);
+                        break;
+                    }
+                }
+            }
+            if (!rows.empty()) {
+                fs::path dest;
+                ot::core::playlistio::Format fmt = ot::core::playlistio::Format::M3U;
+                if (choosePlaylistExportFile(window.hwnd(), exportName, dest, fmt)) {
+                    std::string err;
+                    if (ot::core::playlistio::writeFile(dest, fmt, ot::core::toUtf8(exportName), rows, &err)) {
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                          L"Exported " + std::to_wstring(rows.size()) + L" tracks to " +
+                                              dest.filename().wstring(), ot::core::nowUnixMs());
+                    } else {
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Error,
+                                          L"Export failed: " + ot::core::toWide(err), ot::core::nowUnixMs());
+                    }
+                }
+            }
+            handled = true;
+        }
+        if (state.requestDownloadAlbumAll || state.requestDownloadPlaylistAll || state.requestDownloadLikedAll) {
+            const bool isAlbum = state.requestDownloadAlbumAll;
+            const bool isLiked = state.requestDownloadLikedAll;
+            state.requestDownloadAlbumAll = false;
+            state.requestDownloadPlaylistAll = false;
+            state.requestDownloadLikedAll = false;
+            if (downloadQueue) {
+                std::vector<ot::audio::downloads::DownloadJobRequest> batch;
+                auto addJob = [&](const std::string& id, const std::wstring& title, const std::wstring& artist,
+                                  const std::wstring& album, int64_t dur, const std::wstring& localPath) {
+                    if (!localPath.empty()) return;
+                    ot::audio::downloads::DownloadJobRequest req;
+                    if (id.starts_with("yt:")) req.videoId = id.substr(3);
+                    else if (streamResolver) {
+                        if (auto pin = streamResolver->pinnedMatchId(id)) req.videoId = *pin;
+                    }
+                    req.title = ot::core::toUtf8(title);
+                    req.artistLine = ot::core::toUtf8(artist);
+                    req.album = ot::core::toUtf8(album);
+                    req.trackDurationMs = dur;
+                    req.metadata.title = req.title;
+                    if (!req.artistLine.empty()) req.metadata.artists.push_back(req.artistLine);
+                    req.metadata.album = req.album;
+                    batch.push_back(std::move(req));
+                };
+                if (isAlbum) {
+                    for (const auto& t : state.albumTracks)
+                        addJob(t.id, t.title, t.artist, state.albumName, t.durationMs, t.localPath);
+                } else if (isLiked) {
+                    for (const auto& t : state.likedTracks)
+                        addJob(t.id, t.title, t.artist, t.album, t.durationMs, t.localPath);
+                } else {
+                    for (const auto& pl : state.localPlaylists) {
+                        if (pl.id == state.selectedPlaylistId) {
+                            for (const auto& t : pl.tracks)
+                                addJob(t.id, t.title, t.artist, t.album, t.durationMs, t.localPath);
+                            break;
+                        }
+                    }
+                }
+                const auto res = downloadQueue->enqueueBulk(std::move(batch), settings);
+                std::wstring msg = L"Queued " + std::to_wstring(res.enqueued) + L" track(s) for offline download";
+                if (res.skippedDuplicate > 0)
+                    msg += L" (" + std::to_wstring(res.skippedDuplicate) + L" already queued/downloaded)";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, msg, ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestDownloadTrack) {
+            state.requestDownloadTrack = false;
+            if (downloadQueue) {
+                ot::audio::downloads::DownloadJobRequest req;
+                req.videoId = state.requestDownloadVideoId;
+                if (req.videoId.empty() && streamResolver && !state.requestDownloadTrackId.empty()) {
+                    if (auto pin = streamResolver->pinnedMatchId(state.requestDownloadTrackId)) req.videoId = *pin;
+                }
+                req.title = ot::core::toUtf8(state.requestDownloadTitle);
+                req.artistLine = ot::core::toUtf8(state.requestDownloadArtist);
+                req.album = ot::core::toUtf8(state.requestDownloadAlbum);
+                req.trackDurationMs = state.requestDownloadDurationMs;
+                req.metadata.title = req.title;
+                if (!req.artistLine.empty()) req.metadata.artists.push_back(req.artistLine);
+                req.metadata.album = req.album;
+                if (req.videoId.empty()) {
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                      L"Play or pin a YouTube source for \"" + state.requestDownloadTitle +
+                                          L"\" before downloading.", ot::core::nowUnixMs());
+                } else {
+                    downloadQueue->enqueue(std::move(req), settings);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                      L"Added to Downloads: " + state.requestDownloadTitle, ot::core::nowUnixMs());
+                }
+            }
+            handled = true;
+        }
+        if (state.requestRemoveDownload) {
+            state.requestRemoveDownload = false;
+            if (downloadQueue) {
+                for (const auto& d : state.downloads) {
+                    if (d.title == state.requestDownloadTitle) {
+                        downloadQueue->removeRecord(d.id, /*deleteFile=*/true);
+                        refreshDownloadRows(state, *downloadQueue);
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                          L"Removed download: " + state.requestDownloadTitle, ot::core::nowUnixMs());
+                        break;
+                    }
+                }
+            }
+            handled = true;
+        }
+        if (state.requestRevealDownload) {
+            state.requestRevealDownload = false;
+            std::wstring pathToReveal = state.requestDownloadLocalPath;
+            if (pathToReveal.empty()) {
+                for (const auto& d : state.downloads) {
+                    if (d.title == state.requestDownloadTitle && !d.filePath.empty()) {
+                        pathToReveal = d.filePath;
+                        break;
+                    }
+                }
+            }
+            if (!pathToReveal.empty()) {
+                const std::wstring arg = L"/select,\"" + pathToReveal + L"\"";
+                ::ShellExecuteW(window.hwnd(), L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+            }
+            handled = true;
+        }
+        if (state.requestDropTracksOnTarget) {
+            state.requestDropTracksOnTarget = false;
+            const std::string target = std::move(state.requestDropTargetId);
+            const auto droppedRows = std::move(state.trackDragRows);
+            state.trackDragRows.clear();
+            if (!droppedRows.empty()) {
+                if (target == "liked" && likedTracks.ready()) {
+                    size_t added = 0;
+                    for (const auto& t : droppedRows) {
+                        ot::core::LikedTrack lt;
+                        lt.id = t.id; lt.title = ot::core::toUtf8(t.title);
+                        lt.artist = ot::core::toUtf8(t.artist); lt.album = ot::core::toUtf8(t.album);
+                        lt.localPath = ot::core::toUtf8(t.localPath); lt.durationMs = t.durationMs;
+                        lt.addedAtUnix = ot::core::nowUnixSeconds();
+                        if (!likedTracks.isLiked(lt)) { likedTracks.toggle(std::move(lt)); ++added; }
+                    }
+                    if (added > 0) { likedTracks.save(appPaths.likedTracks); refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore); }
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                      L"Added " + std::to_wstring(added) + L" track(s) to Liked Songs.",
+                                      ot::core::nowUnixMs());
+                } else if (target == "queue") {
+                    for (const auto& t : droppedRows) {
+                        ot::core::QueueItem qi;
+                        qi.id = t.id; qi.name = ot::core::toUtf8(t.title); qi.artist = ot::core::toUtf8(t.artist);
+                        qi.album = ot::core::toUtf8(t.album); qi.localPath = ot::core::toUtf8(t.localPath);
+                        qi.durationMs = static_cast<int>(t.durationMs);
+                        queueStore.enqueue(std::move(qi));
+                    }
+                    queueStore.save(appPaths.queues);
+                    syncQueueUi(state, queueStore);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                      L"Queued " + std::to_wstring(droppedRows.size()) + L" track(s).",
+                                      ot::core::nowUnixMs());
+                } else if (state.playlistStoreReady && !target.empty()) {
+                    std::vector<nlohmann::json> items;
+                    for (const auto& t : droppedRows) items.push_back(makePlaylistTrackJson(t));
+                    if (localPlaylists.addTracks(target, items)) {
+                        refreshLocalPlaylistRows(state, localPlaylists);
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                          L"Added " + std::to_wstring(items.size()) + L" track(s) to playlist.",
+                                          ot::core::nowUnixMs());
+                    }
+                }
+            }
+            handled = true;
+        }
+        // Full Track Context Menu dispatchers (D10-01)
+        if (state.requestMenuPlayNext) {
+            state.requestMenuPlayNext = false;
+            for (const auto& t : state.requestMenuTracks) {
+                ot::core::QueueItem qi;
+                qi.id = t.id; qi.name = ot::core::toUtf8(t.title); qi.artist = ot::core::toUtf8(t.artist);
+                qi.album = ot::core::toUtf8(t.album); qi.localPath = ot::core::toUtf8(t.localPath);
+                qi.durationMs = static_cast<int>(t.durationMs);
+                queueStore.enqueue(std::move(qi));
+            }
+            queueStore.save(appPaths.queues);
+            syncQueueUi(state, queueStore);
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              L"Added " + std::to_wstring(state.requestMenuTracks.size()) + L" track(s) up next.",
+                              ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestMenuAddToQueue) {
+            state.requestMenuAddToQueue = false;
+            for (const auto& t : state.requestMenuTracks) {
+                ot::core::QueueItem qi;
+                qi.id = t.id; qi.name = ot::core::toUtf8(t.title); qi.artist = ot::core::toUtf8(t.artist);
+                qi.album = ot::core::toUtf8(t.album); qi.localPath = ot::core::toUtf8(t.localPath);
+                qi.durationMs = static_cast<int>(t.durationMs);
+                queueStore.enqueue(std::move(qi));
+            }
+            queueStore.save(appPaths.queues);
+            syncQueueUi(state, queueStore);
+            handled = true;
+        }
+        if (state.requestMenuToggleLike) {
+            state.requestMenuToggleLike = false;
+            if (likedTracks.ready()) {
+                ot::core::LikedTrack lt;
+                lt.id = state.requestMenuTrack.id;
+                lt.title = ot::core::toUtf8(state.requestMenuTrack.title);
+                lt.artist = ot::core::toUtf8(state.requestMenuTrack.artist);
+                lt.album = ot::core::toUtf8(state.requestMenuTrack.album);
+                lt.localPath = ot::core::toUtf8(state.requestMenuTrack.localPath);
+                lt.durationMs = state.requestMenuTrack.durationMs;
+                lt.addedAtUnix = ot::core::nowUnixSeconds();
+                const bool added = likedTracks.toggle(std::move(lt));
+                likedTracks.save(appPaths.likedTracks);
+                refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                  added ? L"Saved to Liked Songs." : L"Removed from Liked Songs.",
+                                  ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (!state.requestMenuAddPlaylistId.empty()) {
+            const std::string pid = std::move(state.requestMenuAddPlaylistId);
+            state.requestMenuAddPlaylistId.clear();
+            if (state.playlistStoreReady && !state.requestMenuTracks.empty()) {
+                std::vector<nlohmann::json> items;
+                for (const auto& t : state.requestMenuTracks) items.push_back(makePlaylistTrackJson(t));
+                if (localPlaylists.addTracks(pid, items)) {
+                    refreshLocalPlaylistRows(state, localPlaylists);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                      L"Added " + std::to_wstring(items.size()) + L" track(s) to playlist.",
+                                      ot::core::nowUnixMs());
+                }
+            }
+            handled = true;
+        }
+        if (state.requestMenuCreatePlaylistAndAdd) {
+            state.requestMenuCreatePlaylistAndAdd = false;
+            if (state.playlistStoreReady && !state.requestMenuTracks.empty()) {
+                std::vector<nlohmann::json> items;
+                for (const auto& t : state.requestMenuTracks) items.push_back(makePlaylistTrackJson(t));
+                const std::string name = "Playlist " + std::to_string(state.localPlaylists.size() + 1);
+                if (auto id = localPlaylists.create(name, items)) {
+                    state.selectedPlaylistId = *id;
+                    refreshLocalPlaylistRows(state, localPlaylists);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                      L"Created playlist and added " + std::to_wstring(items.size()) + L" track(s).",
+                                      ot::core::nowUnixMs());
+                }
+            }
+            handled = true;
+        }
+        if (state.requestMenuGoToArtist) {
+            state.requestMenuGoToArtist = false;
+            if (!state.requestMenuTrack.artist.empty()) {
+                state.query = state.requestMenuTrack.artist;
+                state.route = ot::ui::Route::Search;
+                state.requestSearchRefresh = true;
+            }
+            handled = true;
+        }
+        if (state.requestMenuGoToAlbum) {
+            state.requestMenuGoToAlbum = false;
+            if (!state.requestMenuTrack.album.empty()) {
+                state.query = state.requestMenuTrack.artist.empty()
+                                  ? state.requestMenuTrack.album
+                                  : (state.requestMenuTrack.artist + L" " + state.requestMenuTrack.album);
+                state.route = ot::ui::Route::Search;
+                state.requestSearchRefresh = true;
+            }
+            handled = true;
+        }
+        if (state.requestMenuStartRadio) {
+            state.requestMenuStartRadio = false;
+            if (!state.requestMenuTrack.title.empty()) {
+                state.stationMixArtist = state.requestMenuTrack.artist;
+                state.stationMixName = state.requestMenuTrack.title + L" Radio";
+                state.route = ot::ui::Route::StationMix;
+                state.requestStationMixGenerate = true;
+            }
+            handled = true;
+        }
+        if (state.requestMenuOpenMatchPicker) {
+            state.requestMenuOpenMatchPicker = false;
+            state.matchPickerTrackId = state.requestMenuTrack.id;
+            state.matchPickerTrackTitle = state.requestMenuTrack.title;
+            state.matchPickerTrackArtist = state.requestMenuTrack.artist;
+            state.matchPickerTrackAlbum = state.requestMenuTrack.album;
+            state.matchPickerTrackDurationMs = state.requestMenuTrack.durationMs;
+            state.matchPickerQuery = state.requestMenuTrack.artist.empty()
+                                         ? state.requestMenuTrack.title
+                                         : (state.requestMenuTrack.artist + L" " + state.requestMenuTrack.title);
+            state.matchPickerError.clear();
+            if (streamResolver && !state.matchPickerTrackId.empty())
+                state.matchPickerCurrentVideoId = streamResolver->pinnedMatchId(state.matchPickerTrackId).value_or("");
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::MatchPicker);
+            state.requestMatchPickerSearch = true;
+            handled = true;
+        }
+        if (state.requestMenuCopyLink) {
+            state.requestMenuCopyLink = false;
+            ot::core::playlistio::TrackRow tr;
+            tr.id = state.requestMenuTrack.id;
+            tr.title = ot::core::toUtf8(state.requestMenuTrack.title);
+            tr.artist = ot::core::toUtf8(state.requestMenuTrack.artist);
+            if (tr.id.starts_with("spotify:track:")) tr.spotifyUri = tr.id;
+            else if (tr.id.starts_with("yt:")) tr.videoId = tr.id.substr(3);
+            std::string url = ot::core::playlistio::trackUrl(tr);
+            if (url.empty()) url = tr.artist + " - " + tr.title;
+            const std::wstring wurl = ot::core::toWide(url);
+            if (::OpenClipboard(window.hwnd())) {
+                ::EmptyClipboard();
+                const size_t bytes = (wurl.size() + 1) * sizeof(wchar_t);
+                if (HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+                    if (void* dst = ::GlobalLock(mem)) {
+                        std::memcpy(dst, wurl.c_str(), bytes);
+                        ::GlobalUnlock(mem);
+                        ::SetClipboardData(CF_UNICODETEXT, mem);
+                    }
+                }
+                ::CloseClipboard();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Track link copied to clipboard.",
+                                  ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
         if (state.route == ot::ui::Route::NewReleases && !state.newReleasesLoading && !state.newReleasesLoaded)
             startNewReleasesFetch();
         if (state.route == ot::ui::Route::LocalFiles && !state.localFilesLoading && !state.localFilesLoaded)
@@ -10337,6 +11367,7 @@ int runApp(const LaunchOptions& options) {
 
         songNotifier = std::make_unique<ot::winshell::SongNotifier>();
         songNotifier->init(window.hwnd(), kToastActionMessage);
+        ::DragAcceptFiles(window.hwnd(), TRUE);
         songNotifier->setEnabled(settings.flag("songNotifications"));
         songNotifier->setFallbackBalloon([&](const std::wstring& t, const std::wstring& txt) {
             if (tray) tray->balloon(t, txt);
@@ -10607,12 +11638,114 @@ int runApp(const LaunchOptions& options) {
             state.nowPlayingArtist = L"Miles Davis";
             state.sleepTimerActive = true;
             state.sleepTimerLabel = L"29:55";
+        } else if (options.openCard == "wave1b-matchpicker") {
+            state.matchPickerTrackId = "yt:dQw4w9WgXcQ";
+            state.matchPickerTrackTitle = L"Midnight City";
+            state.matchPickerTrackArtist = L"M83";
+            state.matchPickerQuery = L"M83 Midnight City";
+            state.matchPickerCurrentVideoId = "dX3k_QDnzHE";
+            state.matchPickerChoices = {
+                {"dX3k_QDnzHE", L"M83 'Midnight City' Official video", L"M83", L"4:04", 0.98, true},
+                {"EDwb9jOVRtU", L"Midnight City (Audio)", L"M83 - Topic", L"4:03", 0.94, false},
+                {"9aZFcosBTaQ", L"M83 - Midnight City (Live at Glastonbury)", L"BBC Music", L"4:18", 0.72, false},
+                {"sD1eB2R3fK0", L"Midnight City (Slowed + Reverb)", L"Nocturne Edits", L"4:42", 0.54, false},
+            };
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::MatchPicker);
+        } else if (options.openCard == "wave1b-import") {
+            state.importDialogTitle = L"Import Library & Playlists";
+            state.importDialogSummary = L"All files are parsed safely in memory — nothing is uploaded.";
+            state.importDialogDetail = L"Last import: Added 142 liked songs, 8 playlists (idempotent).";
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::ImportDialog);
+        } else if (options.openCard == "wave1b-drag") {
+            state.route = ot::ui::Route::LikedSongs;
+            state.localPlaylists.clear();
+            {
+                ot::ui::LocalPlaylistRowState p1;
+                p1.id = "pl-1"; p1.name = L"Late Night Brass"; p1.description = L"Curated ambient & jazz";
+                p1.tracks.push_back({"yt:dX3k_QDnzHE", L"", L"Midnight City", L"M83", L"Hurry Up, We're Dreaming", 243000, L"", false});
+                state.localPlaylists.push_back(std::move(p1));
+                ot::ui::LocalPlaylistRowState p2;
+                p2.id = "pl-2"; p2.name = L"Focus Sessions"; p2.description = L"Instrumental beats";
+                state.localPlaylists.push_back(std::move(p2));
+            }
+            state.likedTracks.clear();
+            {
+                ot::ui::LikedTrackRowState l1;
+                l1.id = "yt:dX3k_QDnzHE"; l1.title = L"Midnight City"; l1.artist = L"M83";
+                l1.album = L"Hurry Up, We're Dreaming"; l1.durationMs = 243000; l1.bpm = 105.0; l1.camelotKey = L"5A";
+                state.likedTracks.push_back(std::move(l1));
+                ot::ui::LikedTrackRowState l2;
+                l2.id = "yt:EDwb9jOVRtU"; l2.title = L"Naima"; l2.artist = L"John Coltrane";
+                l2.album = L"Giant Steps"; l2.durationMs = 261000; l2.bpm = 72.0; l2.camelotKey = L"8A";
+                state.likedTracks.push_back(std::move(l2));
+            }
+            state.trackDragActive = true;
+            state.trackDragLabel = L"Midnight City";
+            state.trackDragHoverTargetId = "pl-1";
+            state.trackDragX = 165.0f;
+            state.trackDragY = 390.0f;
+        } else if (options.openCard == "wave1b-downloads") {
+            state.route = ot::ui::Route::Downloads;
+            state.downloads = {
+                {1, L"Midnight City", L"Completed", L"Original opus • .lrc synced sidecar ready", 1.0f, false, true, L"C:\\Music\\M83\\Midnight City.opus"},
+                {2, L"Blue in Green", L"Running", L"Fetching audio stream & synced lyrics…", 0.64f, true, false, L""},
+                {3, L"So What", L"Queued", L"Waiting in bulk album queue (2/4)", 0.0f, true, false, L""},
+            };
+        } else if (options.openCard == "wave1b-contextmenu") {
+            state.route = ot::ui::Route::LikedSongs;
+            ot::ui::LocalPlaylistRowState p1;
+            p1.id = "pl-1"; p1.name = L"Late Night Brass"; p1.description = L"Curated ambient & jazz";
+            state.localPlaylists = {p1};
+            ot::ui::LikedTrackRowState l1;
+            l1.id = "yt:dX3k_QDnzHE"; l1.title = L"Midnight City"; l1.artist = L"M83";
+            l1.album = L"Hurry Up, We're Dreaming"; l1.durationMs = 243000;
+            ot::ui::LikedTrackRowState l2;
+            l2.id = "yt:EDwb9jOVRtU"; l2.title = L"Naima"; l2.artist = L"John Coltrane";
+            l2.album = L"Giant Steps"; l2.durationMs = 261000;
+            state.likedTracks = {l1, l2};
+            if (auto* hostWin = ot::ui::shellUiWindow(state)) {
+                using ot::ui::MenuItem;
+                std::vector<MenuItem> items;
+                items.push_back({L"Play", "play", L"Enter", [] {}});
+                items.push_back({L"Play next", "play", L"Shift+Enter", [] {}});
+                items.push_back({L"Add to queue", "queue", {}, [] {}});
+                items.push_back(MenuItem::sep());
+                MenuItem likeIt{L"Remove from Liked Songs", "heart", L"L", [] {}};
+                likeIt.checked = true;
+                items.push_back(std::move(likeIt));
+                MenuItem plSub{L"Add to playlist", "playlist", {}, {}, false, false, true, false, {},
+                    []() -> std::vector<MenuItem> {
+                        return {
+                            {L"New playlist\u2026", "plus", {}, [] {}},
+                            MenuItem::sep(),
+                            {L"Late Night Brass", "playlist", L"1", [] {}},
+                        };
+                    }};
+                items.push_back(std::move(plSub));
+                items.push_back(MenuItem::sep());
+                items.push_back({L"Go to artist", "artist", {}, [] {}});
+                items.push_back({L"Go to album", "album", {}, [] {}});
+                items.push_back({L"Track info & credits", "info", {}, [] {}});
+                items.push_back({L"Start track radio", "radio", {}, [] {}});
+                items.push_back({L"Change YouTube source", "swap-match", {}, [] {}});
+                items.push_back(MenuItem::sep());
+                items.push_back({L"Download offline", "download", {}, [] {}});
+                items.push_back({L"Copy track link", "link", {}, [] {}});
+                items.push_back({L"Export track list\u2026", "share", {}, [] {}});
+                ot::ui::Menu::open(hostWin, {490.0f, 340.0f}, std::move(items));
+            }
         }
         const std::string stem = !options.openCard.empty() &&
-                                         (options.openCard.rfind("viz-", 0) == 0 || options.openCard.rfind("wave1a-", 0) == 0)
+                                         (options.openCard.rfind("viz-", 0) == 0 ||
+                                          options.openCard.rfind("wave1a-", 0) == 0 ||
+                                          options.openCard.rfind("wave1b-", 0) == 0)
                                      ? options.openCard
                                      : std::string(ot::ui::routeName(state.route));
         const fs::path file = options.screenshot / (stem + ".png");
+        if (options.openCard == "wave1b-contextmenu") {
+            window.paintOnce(false);
+            pumpFor(320);
+        }
         const bool ok = window.paintOnce(true, file);
         std::printf("screenshot %s %ls\n", ok ? "OK  " : "FAIL", file.c_str());
         return ok ? 0 : 1;

@@ -58,6 +58,15 @@ struct ResolvedVideoInfo {
     int64_t durationMs = 0;
 };
 
+struct MatchCandidate {
+    std::string videoId;
+    std::string title;
+    std::string channel;
+    int64_t durationMs = 0;
+    double score = 0.0;
+    bool pinned = false;
+};
+
 // One entry of cache/audio/index.json (v0.2.1 AudioCacheEntry, academic fields kept for migration parity).
 struct CacheRecord {
     std::string key;            // "videoId:itag"
@@ -115,6 +124,14 @@ public:
                                      bool bypassCache, const std::atomic<bool>* cancellation = nullptr);
     void forgetStream(std::string_view videoId);
     void resetSession();
+    // Pinned YouTube override API for "Wrong match? / Change YouTube source" (MatchPicker).
+    std::vector<MatchCandidate> findCandidates(const TrackResolveRequest& request, std::size_t maxResults = 6,
+                                               std::string* error = nullptr,
+                                               const std::atomic<bool>* cancellation = nullptr);
+    void pinMatch(std::string_view trackId, std::string_view videoId, std::string_view title,
+                  std::string_view artist);
+    bool unpinMatch(std::string_view trackId);
+    std::optional<std::string> pinnedMatchId(std::string_view trackId);
 
     // Resolve + download into the cache, reusing a verified cached file. Returns its path.
     std::optional<fs::path> fetchToCache(std::string_view videoId, bool highQuality, std::string* error = nullptr,

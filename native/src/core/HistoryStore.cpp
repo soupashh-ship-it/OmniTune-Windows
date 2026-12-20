@@ -1,9 +1,10 @@
 #include "core/HistoryStore.h"
 
 #include "core/Log.h"
+#include "core/PlaylistIO.h"
+#include "core/SafeZip.h"
 #include "core/Util.h"
 
-#include <miniz.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -22,10 +23,6 @@ using nlohmann::json;
 
 namespace {
 
-constexpr mz_uint64 kMaxZipEntryBytes = 256ull * 1024 * 1024;
-constexpr mz_uint64 kMaxZipExpandedBytes = 1024ull * 1024 * 1024;
-constexpr mz_uint kMaxZipEntries = 50'000;
-
 std::string fileExtension(std::string_view filename) {
     const size_t slash = filename.find_last_of("/\\");
     const size_t dot = filename.find_last_of('.');
@@ -37,55 +34,141 @@ std::string fileExtension(std::string_view filename) {
     return extension;
 }
 
-struct ZipReader {
-    mz_zip_archive archive{};
-    bool open = false;
-    ~ZipReader() { if (open) mz_zip_reader_end(&archive); }
-};
-
-// Reads text members directly from a ZIP archive. Nothing is written to disk, so archive paths cannot escape a staging
-// directory. Limits bound directory scanning and decompressed data from untrusted or accidentally oversized exports.
+// Reads text members directly from a ZIP archive via SafeZip (Zip Slip + Zip Bomb protected, zero disk writes).
 template<class Accept, class Visit>
 void visitZipTextEntries(const fs::path& file, Accept&& accept, Visit&& visit) {
-    const auto path8 = file.u8string();
-    const std::string zipPath(reinterpret_cast<const char*>(path8.data()), path8.size());
-    ZipReader reader;
-    if (!mz_zip_reader_init_file(&reader.archive, zipPath.c_str(), 0)) {
-        Log::warn("History", "Skipping an invalid ZIP export archive");
-        return;
-    }
-    reader.open = true;
-    const mz_uint entryCount = mz_zip_reader_get_num_files(&reader.archive);
-    if (entryCount > kMaxZipEntries) {
-        Log::warn("History", "Skipping a ZIP export with too many entries");
-        return;
-    }
+    const SafeZipStats stats = visitSafeZipEntries(
+        file,
+        [&](std::string_view entryName) { return accept(fileExtension(entryName)); },
+        [&](std::string_view entryName, std::string contents) {
+            if (!contents.empty()) visit(fileExtension(entryName), std::move(contents));
+        });
+    if (stats.openFailed) Log::warn("History", "Skipping an invalid ZIP export archive");
+    if (stats.rejectedPaths > 0) Log::warn("History", "Rejected unsafe paths inside ZIP export archive");
+    if (stats.rejectedOversized > 0) Log::warn("History", "Skipped oversized members inside ZIP export archive");
+}
 
-    mz_uint64 expandedBytes = 0;
-    for (mz_uint index = 0; index < entryCount; ++index) {
-        mz_zip_archive_file_stat stat{};
-        if (!mz_zip_reader_file_stat(&reader.archive, index, &stat) || stat.m_is_directory ||
-            stat.m_is_encrypted || !stat.m_is_supported) continue;
-        const std::string extension = fileExtension(stat.m_filename);
-        if (!accept(extension)) continue;
-        if (stat.m_uncomp_size > kMaxZipEntryBytes ||
-            stat.m_uncomp_size > kMaxZipExpandedBytes - expandedBytes ||
-            stat.m_uncomp_size > static_cast<mz_uint64>(std::numeric_limits<size_t>::max())) {
-            Log::warn("History", "Skipping an oversized text member in a ZIP export");
-            continue;
-        }
+bool isSpotifyHistoryMember(std::string_view entryName) {
+    const size_t slash = entryName.find_last_of("/\\");
+    std::string base(slash == std::string_view::npos ? entryName : entryName.substr(slash + 1));
+    std::transform(base.begin(), base.end(), base.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (base.size() < 6 || !base.ends_with(".json")) return false;
+    if (base.find("video") != std::string::npos || base.find("podcast") != std::string::npos) return false;
+    if (base.starts_with("streaming_history_audio") || base.starts_with("endsong") ||
+        base.starts_with("streaminghistory_music")) return true;
+    return base.starts_with("streaminghistory") && base.size() > 16 &&
+           std::isdigit(static_cast<unsigned char>(base[16])) != 0;
+}
 
-        size_t extractedSize = 0;
-        void* extracted = mz_zip_reader_extract_to_heap(&reader.archive, index, &extractedSize, 0);
-        std::unique_ptr<void, decltype(&mz_free)> data(extracted, &mz_free);
-        if (!data || extractedSize != stat.m_uncomp_size) {
-            Log::warn("History", "Skipping an unreadable ZIP export member");
-            continue;
+int64_t daysFromCivil(int y, unsigned m, unsigned d) {
+    y -= (m <= 2);
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return static_cast<int64_t>(era) * 146097 + static_cast<int64_t>(doe) - 719468;
+}
+
+int parseDigits(std::string_view s, size_t at, size_t n) {
+    if (at + n > s.size()) return -1;
+    int v = 0;
+    for (size_t i = at; i < at + n; ++i) {
+        if (s[i] < '0' || s[i] > '9') return -1;
+        v = v * 10 + (s[i] - '0');
+    }
+    return v;
+}
+
+int64_t parseSpotifyUtc(std::string_view s) {
+    const int y = parseDigits(s, 0, 4), mo = parseDigits(s, 5, 2), d = parseDigits(s, 8, 2);
+    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || s.size() < 16 || s[4] != '-' || s[7] != '-' ||
+        (s[10] != 'T' && s[10] != ' ') || s[13] != ':') return -1;
+    const int h = parseDigits(s, 11, 2), mi = parseDigits(s, 14, 2);
+    if (h < 0 || h > 23 || mi < 0 || mi > 59) return -1;
+    int sec = 0;
+    size_t at = 16;
+    if (at < s.size() && s[at] == ':') {
+        sec = parseDigits(s, at + 1, 2);
+        if (sec < 0 || sec > 60) return -1;
+        at += 3;
+        if (at < s.size() && s[at] == '.') {
+            ++at;
+            while (at < s.size() && std::isdigit(static_cast<unsigned char>(s[at]))) ++at;
         }
-        expandedBytes += extractedSize;
-        if (extractedSize == 0) continue;
-        const auto* bytes = static_cast<const char*>(data.get());
-        visit(extension, std::string(bytes, bytes + extractedSize));
+    }
+    int64_t offset = 0;
+    if (at < s.size()) {
+        if (s[at] == 'Z' || s[at] == 'z') ++at;
+        else if (s[at] == '+' || s[at] == '-') {
+            const int oh = parseDigits(s, at + 1, 2);
+            const size_t mAt = at + 3 < s.size() && s[at + 3] == ':' ? at + 4 : at + 3;
+            const int om = parseDigits(s, mAt, 2);
+            if (oh < 0 || om < 0) return -1;
+            offset = (s[at] == '+' ? 1 : -1) * (oh * 3600 + om * 60);
+            at = mAt + 2;
+        }
+    }
+    if (at != s.size()) return -1;
+    return daysFromCivil(y, static_cast<unsigned>(mo), static_cast<unsigned>(d)) * 86400 +
+           h * 3600 + mi * 60 + sec - offset;
+}
+
+void appendSpotifyHistoryEntries(const json& doc, std::string_view source, std::vector<HistoryEntry>& out) {
+    if (!doc.is_array()) return;
+    auto hasNonNull = [](const json& obj, const char* key) {
+        const auto it = obj.find(key);
+        return it != obj.end() && !it->is_null();
+    };
+    auto strVal = [](const json& obj, const char* key) -> std::string {
+        const auto it = obj.find(key);
+        return it != obj.end() && it->is_string() ? it->get<std::string>() : std::string();
+    };
+    auto msVal = [](const json& obj, const char* key) -> int64_t {
+        const auto it = obj.find(key);
+        if (it == obj.end()) return -1;
+        if (it->is_number_integer()) return it->get<int64_t>();
+        if (it->is_number_float()) return static_cast<int64_t>(it->get<double>());
+        return -1;
+    };
+    for (const auto& r : doc) {
+        if (!r.is_object()) continue;
+        if (r.contains("ts")) {
+            // Extended streaming history (Streaming_History_Audio*.json / endsong*.json)
+            if (hasNonNull(r, "episode_name") || hasNonNull(r, "spotify_episode_uri") ||
+                hasNonNull(r, "audiobook_title") || hasNonNull(r, "audiobook_uri")) continue;
+            const std::string track = strVal(r, "master_metadata_track_name");
+            if (track.empty()) continue;
+            const int64_t ended = parseSpotifyUtc(strVal(r, "ts"));
+            const int64_t ms = msVal(r, "ms_played");
+            if (ended <= 0 || ms < 0) continue;
+            HistoryEntry e;
+            e.trackName = track;
+            e.artistName = strVal(r, "master_metadata_album_artist_name");
+            e.albumName = strVal(r, "master_metadata_album_album_name");
+            const std::string uri = strVal(r, "spotify_track_uri");
+            e.trackId = uri.starts_with("spotify:track:") ? uri : playlistio::importId(e.trackName, e.artistName);
+            e.playedMs = ms;
+            e.startedAtUnix = (std::max)(int64_t{1}, ended - ms / 1000);
+            e.source = std::string(source);
+            out.push_back(std::move(e));
+        } else if (r.contains("endTime")) {
+            // Account data (StreamingHistory_music_*.json / StreamingHistory<n>.json)
+            if (hasNonNull(r, "episodeName") || hasNonNull(r, "podcastName")) continue;
+            const std::string track = strVal(r, "trackName");
+            if (track.empty()) continue;
+            const int64_t ended = parseSpotifyUtc(strVal(r, "endTime"));
+            const int64_t ms = msVal(r, "msPlayed");
+            if (ended <= 0 || ms < 0) continue;
+            HistoryEntry e;
+            e.trackName = track;
+            e.artistName = strVal(r, "artistName");
+            e.trackId = playlistio::importId(e.trackName, e.artistName);
+            e.playedMs = ms;
+            e.startedAtUnix = (std::max)(int64_t{1}, ended - ms / 1000);
+            e.source = std::string(source);
+            out.push_back(std::move(e));
+        }
     }
 }
 
@@ -545,6 +628,41 @@ std::size_t HistoryStore::importListenBrainzJson(std::string_view response, std:
     if (parsed.is_discarded()) return 0;
     std::vector<HistoryEntry> imported;
     appendListenBrainzResponse(parsed, source, imported);
+    return mergeImportedEntries(_entries, std::move(imported));
+}
+
+std::size_t HistoryStore::importSpotifyHistoryJson(std::string_view jsonText, std::string_view source) {
+    const std::string decoded = playlistio::decodeText(jsonText);
+    const json parsed = json::parse(decoded, nullptr, false);
+    if (parsed.is_discarded()) return 0;
+    std::vector<HistoryEntry> imported;
+    appendSpotifyHistoryEntries(parsed, source, imported);
+    return mergeImportedEntries(_entries, std::move(imported));
+}
+
+std::size_t HistoryStore::importSpotifyHistoryFiles(const std::vector<fs::path>& files, std::string_view source) {
+    std::vector<HistoryEntry> imported;
+    for (const auto& file : files) {
+        std::string extension = file.extension().string();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (extension == ".zip") {
+            visitSafeZipEntries(file, isSpotifyHistoryMember,
+                                [&](std::string_view, std::string contents) {
+                const std::string decoded = playlistio::decodeText(contents);
+                const json parsed = json::parse(decoded, nullptr, false);
+                if (!parsed.is_discarded()) appendSpotifyHistoryEntries(parsed, source, imported);
+            });
+            continue;
+        }
+        if (extension != ".json") continue;
+        std::ifstream in(file, std::ios::binary);
+        if (!in) continue;
+        const std::string contents{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+        const std::string decoded = playlistio::decodeText(contents);
+        const json parsed = json::parse(decoded, nullptr, false);
+        if (!parsed.is_discarded()) appendSpotifyHistoryEntries(parsed, source, imported);
+    }
     return mergeImportedEntries(_entries, std::move(imported));
 }
 

@@ -1,5 +1,6 @@
 #include "ui/TrackTable.h"
 #include "ui/Popups.h"
+#include "ui/Shell.h"
 
 #include "ui/Controls.h"
 #include "ui/Layout.h"
@@ -431,16 +432,222 @@ bool TrackTable::onMouseDown(const MouseEvent& e) {
     return true;
 }
 
+namespace {
+PlaylistTrackRowState toPlaylistTrackRow(const TrackTableRow& row) {
+    PlaylistTrackRowState p;
+    p.id = row.id;
+    p.title = row.title;
+    p.artist = row.artist;
+    p.album = row.album;
+    p.localPath = row.localPath;
+    p.cover = row.cover;
+    p.durationMs = row.durationMs;
+    p.explicitContent = row.explicitContent;
+    return p;
+}
+
+std::string extractVideoIdFromRow(const TrackTableRow& row) {
+    if (row.id.starts_with("yt:") && row.id.size() >= 14) return row.id.substr(3);
+    return {};
+}
+} // namespace
+
+void TrackTable::enableFullContextMenu(ShellState& state, bool allowRemove) {
+    shellState_ = &state;
+    onTrackMenu = [this, &state, allowRemove](Point pos, const std::vector<TrackTableRow>& rows) {
+        if (!window() || rows.empty()) return;
+        const auto dispatch = onAction;
+        const TrackTableRow front = rows.front();
+        const bool playable = front.playable;
+        const bool isLocal = !front.localPath.empty();
+        const bool isLiked = std::any_of(state.likedTracks.begin(), state.likedTracks.end(),
+                                         [&](const auto& l) { return !front.id.empty() && l.id == front.id; });
+        const bool isDownloaded = std::any_of(state.downloads.begin(), state.downloads.end(),
+            [&](const auto& d) {
+                return d.canPlay && !d.filePath.empty() &&
+                       ((!front.title.empty() && d.title == front.title));
+            });
+
+        std::vector<PlaylistTrackRowState> converted;
+        converted.reserve(rows.size());
+        for (const auto& r : rows) converted.push_back(toPlaylistTrackRow(r));
+        const PlaylistTrackRowState frontConverted = converted.front();
+
+        std::vector<MenuItem> items;
+        if (playable) {
+            items.push_back({L"Play", "play", L"Enter", [dispatch, rows] {
+                if (dispatch) dispatch(TrackAction::Play, rows);
+            }});
+            items.push_back({L"Play next", "play", L"Shift+Enter", [&state, converted] {
+                state.requestMenuTracks = converted;
+                state.requestMenuPlayNext = true;
+            }});
+            items.push_back({L"Add to queue", "queue", {}, [dispatch, rows, &state, converted] {
+                if (dispatch) dispatch(TrackAction::Queue, rows);
+                else {
+                    state.requestMenuTracks = converted;
+                    state.requestMenuAddToQueue = true;
+                }
+            }});
+            items.push_back(MenuItem::sep());
+        }
+
+        // Liked Songs toggle (with live checkmark)
+        {
+            MenuItem likeItem{isLiked ? L"Remove from Liked Songs" : L"Save to Liked Songs", "heart", L"L",
+                              [&state, frontConverted] {
+                                  state.requestMenuTrack = frontConverted;
+                                  state.requestMenuToggleLike = true;
+                              }};
+            likeItem.checked = isLiked;
+            items.push_back(std::move(likeItem));
+        }
+
+        // Add to playlist lazy submenu (all user playlists + "+ New playlist")
+        {
+            MenuItem plSub{L"Add to playlist", "playlist", {}, {}, false, false, true, false, {},
+                [&state, converted]() -> std::vector<MenuItem> {
+                    std::vector<MenuItem> sub;
+                    sub.push_back({L"New playlist\u2026", "plus", {}, [&state, converted] {
+                        state.requestMenuTracks = converted;
+                        state.requestMenuCreatePlaylistAndAdd = true;
+                    }});
+                    if (!state.localPlaylists.empty()) sub.push_back(MenuItem::sep());
+                    for (const auto& pl : state.localPlaylists) {
+                        const std::string pid = pl.id;
+                        std::wstring label = pl.name;
+                        if (label.empty()) label = L"Untitled playlist";
+                        sub.push_back({label, "playlist", std::to_wstring(pl.tracks.size()),
+                                       [&state, pid, converted] {
+                                           state.requestMenuTracks = converted;
+                                           state.requestMenuAddPlaylistId = pid;
+                                       }});
+                    }
+                    return sub;
+                }};
+            items.push_back(std::move(plSub));
+        }
+
+        if (allowRemove && dispatch) {
+            MenuItem rem{L"Remove from playlist", "trash", {}, [dispatch, rows] {
+                dispatch(TrackAction::Remove, rows);
+            }};
+            rem.destructive = true;
+            items.push_back(std::move(rem));
+        }
+
+        items.push_back(MenuItem::sep());
+
+        if (!front.artist.empty()) {
+            items.push_back({L"Go to artist", "artist", {}, [dispatch, rows, &state, frontConverted] {
+                state.requestMenuTrack = frontConverted;
+                state.requestMenuGoToArtist = true;
+                if (dispatch && frontConverted.id.empty()) dispatch(TrackAction::Artist, rows);
+            }});
+        }
+        if (!front.album.empty()) {
+            items.push_back({L"Go to album", "album", {}, [&state, frontConverted] {
+                state.requestMenuTrack = frontConverted;
+                state.requestMenuGoToAlbum = true;
+            }});
+        }
+        if (onTrackInfo) {
+            const auto info = onTrackInfo;
+            items.push_back({L"Track info & credits", "info", {}, [info, front] { info(front); }});
+        }
+        if (playable) {
+            items.push_back({L"Start track radio", "radio", {}, [&state, frontConverted] {
+                state.requestMenuTrack = frontConverted;
+                state.requestMenuStartRadio = true;
+            }});
+            items.push_back({L"Change YouTube source", "swap-match", {}, [&state, frontConverted] {
+                state.requestMenuTrack = frontConverted;
+                state.requestMenuOpenMatchPicker = true;
+            }});
+        }
+
+        items.push_back(MenuItem::sep());
+
+        if (!isLocal && playable) {
+            items.push_back({isDownloaded ? L"Redownload offline" : L"Download offline", "download", {},
+                [&state, front] {
+                    state.requestDownloadTrackId = front.id;
+                    state.requestDownloadVideoId = extractVideoIdFromRow(front);
+                    state.requestDownloadTitle = front.title;
+                    state.requestDownloadArtist = front.artist;
+                    state.requestDownloadAlbum = front.album;
+                    state.requestDownloadDurationMs = front.durationMs;
+                    state.requestDownloadTrack = true;
+                }});
+        }
+        if (isLocal || isDownloaded) {
+            items.push_back({L"Open file location", "folder", {}, [&state, front] {
+                state.requestDownloadLocalPath = front.localPath;
+                state.requestDownloadTitle = front.title;
+                state.requestRevealDownload = true;
+            }});
+        }
+        if (isDownloaded) {
+            MenuItem rmDl{L"Remove download", "trash", {}, [&state, front] {
+                state.requestDownloadTitle = front.title;
+                state.requestRemoveDownload = true;
+            }};
+            rmDl.destructive = true;
+            items.push_back(std::move(rmDl));
+        }
+
+        items.push_back({L"Copy track link", "link", {}, [&state, frontConverted] {
+            state.requestMenuTrack = frontConverted;
+            state.requestMenuCopyLink = true;
+        }});
+        items.push_back({L"Export track list\u2026", "share", {}, [&state, converted] {
+            state.requestMenuTracks = converted;
+            state.requestMenuExportTrack = true;
+        }});
+
+        if (!items.empty()) Menu::open(window(), pos, std::move(items));
+    };
+}
+
 void TrackTable::onMouseMove(const MouseEvent& e) {
     hover_ = rowAt(e.pos.y);
+    const float dragDist = std::hypot(e.windowPos.x - pressPos_.x, e.windowPos.y - pressPos_.y);
     if (pressed() && pressedRow_ >= 0 && pressedButton_ == MouseButton::Left && pressedHit_ == Hit::Body &&
-        canReorder() && std::hypot(e.windowPos.x - pressPos_.x, e.windowPos.y - pressPos_.y) > 6) {
-        dragging_ = true;
-        collapse_ = -1;
+        dragDist > 6.f) {
+        if (canReorder() && rect().contains(e.pos)) {
+            dragging_ = true;
+            externalDragging_ = false;
+            collapse_ = -1;
+            if (shellState_) shellState_->trackDragActive = false;
+        } else if (shellState_ && model_.row(static_cast<size_t>(pressedRow_))) {
+            dragging_ = false;
+            externalDragging_ = true;
+            collapse_ = -1;
+            std::vector<TrackTableRow> dragRows;
+            if (model_.selected(static_cast<size_t>(pressedRow_)) && model_.selectionCount() > 1) {
+                dragRows = model_.selectedRows();
+            } else {
+                dragRows.push_back(*model_.row(static_cast<size_t>(pressedRow_)));
+            }
+            shellState_->trackDragRows.clear();
+            shellState_->trackDragRows.reserve(dragRows.size());
+            for (const auto& dr : dragRows) shellState_->trackDragRows.push_back(toPlaylistTrackRow(dr));
+            shellState_->trackDragActive = true;
+            shellState_->trackDragLabel = dragRows.size() > 1
+                ? (std::to_wstring(dragRows.size()) + L" tracks")
+                : dragRows.front().title;
+            shellState_->trackDragX = e.windowPos.x;
+            shellState_->trackDragY = e.windowPos.y;
+            shellState_->trackDragHoverTargetId = dropTargetAtWindowPoint(*shellState_, e.windowPos.x, e.windowPos.y);
+        }
     }
     if (dragging_) {
         const float at = (e.pos.y - rect().top - headerSpace()) / rowMetrics().height;
         drop_ = static_cast<int>((std::clamp)(std::floor(at + 0.5f), 0.f, static_cast<float>(model_.size())));
+    } else if (externalDragging_ && shellState_) {
+        shellState_->trackDragX = e.windowPos.x;
+        shellState_->trackDragY = e.windowPos.y;
+        shellState_->trackDragHoverTargetId = dropTargetAtWindowPoint(*shellState_, e.windowPos.x, e.windowPos.y);
     }
     invalidate();
 }
@@ -448,7 +655,13 @@ void TrackTable::onMouseLeave() { hover_ = -1; invalidate(); }
 void TrackTable::onPointerCancel() {
     pressedRow_ = drop_ = collapse_ = -1;
     dragging_ = false;
+    externalDragging_ = false;
     pressedCtrl_ = pressedShift_ = false;
+    if (shellState_) {
+        shellState_->trackDragActive = false;
+        shellState_->trackDragHoverTargetId.clear();
+        shellState_->trackDragRows.clear();
+    }
     notifySelectionChanged();
     invalidate();
 }
@@ -456,9 +669,22 @@ void TrackTable::onPointerCancel() {
 void TrackTable::onMouseUp(const MouseEvent& e) {
     const int i = pressedRow_, drop = drop_, collapse = collapse_;
     const bool drag = dragging_;
+    const bool extDrag = externalDragging_;
+    const std::string extTarget = (shellState_ && extDrag)
+        ? dropTargetAtWindowPoint(*shellState_, e.windowPos.x, e.windowPos.y) : std::string();
+    const std::vector<PlaylistTrackRowState> extRows = (shellState_ && extDrag)
+        ? shellState_->trackDragRows : std::vector<PlaylistTrackRowState>{};
     const Hit hit = pressedHit_;
     const bool modifiedSelection = pressedCtrl_ || pressedShift_;
     onPointerCancel();
+    if (extDrag) {
+        if (shellState_ && !extTarget.empty() && !extRows.empty()) {
+            shellState_->trackDragRows = extRows;
+            shellState_->requestDropTargetId = extTarget;
+            shellState_->requestDropTracksOnTarget = true;
+        }
+        return;
+    }
     if (i == -2) {
         if (headerSpace() && e.pos.y >= headerY() && e.pos.y < headerY() + headerLineHeight)
             headerPress(e.windowPos, pressedButton_ == MouseButton::Right);

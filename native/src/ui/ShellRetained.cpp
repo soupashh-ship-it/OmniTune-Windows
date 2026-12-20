@@ -1334,6 +1334,26 @@ public:
         paintNowPlayingTransition(c.renderer(), *state_, txFrom);
         paintRetainedShellChrome(c.renderer(), *state_);
         paintRetainedCoverFlight(c.renderer(), *state_);
+        // Floating Aged Brass ghost pill for active internal track drag (Wave 1B D3-15).
+        if (state_->trackDragActive && !state_->trackDragLabel.empty()) {
+            auto& r = c.renderer();
+            const float px = state_->trackDragX + 14.0f;
+            const float py = state_->trackDragY - 14.0f;
+            const std::wstring targetHint = state_->trackDragHoverTargetId == "liked"
+                                                ? L"  \u2192  Liked Songs"
+                                                : (state_->trackDragHoverTargetId == "queue"
+                                                       ? L"  \u2192  Queue"
+                                                       : (!state_->trackDragHoverTargetId.empty() ? L"  \u2192  Playlist" : L""));
+            const std::wstring pillText = state_->trackDragLabel + targetHint;
+            const float pillW = std::clamp(static_cast<float>(pillText.size()) * 7.2f + 28.0f, 128.0f, 340.0f);
+            const Rect pill{px, py, px + pillW, py + 32.0f};
+            r.fillRect(pill, state_->theme.bgOverlay.withAlpha(0.96f), 8.0f);
+            r.strokeRect(pill, state_->trackDragHoverTargetId.empty() ? state_->theme.hairlineStrong : state_->theme.accent,
+                         1.5f, 8.0f);
+            r.drawText(pillText, {pill.left + 12.0f, pill.top + 7.0f, pill.right - 12.0f, pill.bottom - 5.0f},
+                       11.5f, state_->trackDragHoverTargetId.empty() ? state_->theme.fgPrimary : state_->theme.accent,
+                       ot::gfx::TextAlign::Left, true);
+        }
     }
 
     bool onKeyDown(const KeyEvent& e) override {

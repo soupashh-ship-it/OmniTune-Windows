@@ -15,12 +15,16 @@ add_library(ot_core STATIC
     Http.cpp
     I18n.cpp
     Log.cpp
+    MatchOverrides.cpp
+    PlaylistIO.cpp
     Resources.cpp
+    SafeZip.cpp
     Secret.cpp
     Settings.cpp
     SetupLogic.cpp
     SnoozeStore.cpp
     SponsorBlock.cpp
+    SpotifyExport.cpp
     TrackColumns.cpp
     Util.cpp
 )

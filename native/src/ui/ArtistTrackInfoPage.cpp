@@ -187,7 +187,7 @@ TrackTable* setArtistTrackTable(Widget& body, ShellState& state) {
     options.shiftEnterQueues = true;
     options.columns = 0;
     auto* table = body.add<TrackTable>(options);
-    table->enableContextMenu(true, false);
+    table->enableFullContextMenu(state, false);
     enableDetailInfo(*table, state);
     table->setCompactRows(state.windowWidth < 600);
     std::vector<TrackTableRow> rows;

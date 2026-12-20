@@ -35,6 +35,8 @@ enum class ShellOverlayId {
     CastPicker,
     RemoteQr,
     VideoPicker,
+    MatchPicker,
+    ImportDialog,
     LyricsPicker,
     RadioCountryMenu,
     RadioCustomDialog,
@@ -1298,6 +1300,84 @@ struct ShellState {
     std::string requestBlendLeaveId;
     std::string requestBlendPlayId;
 
+    bool requestOpenMatchPicker = false;
+    bool requestMatchPickerSearch = false;
+    bool requestMatchPickerClearPin = false;
+    struct MatchPickerChoice {
+        std::string videoId;
+        std::wstring title;
+        std::wstring channel;
+        std::wstring duration;
+        double score = 0.0;
+        bool pinned = false;
+    };
+    std::string matchPickerTrackId;
+    std::wstring matchPickerTrackTitle;
+    std::wstring matchPickerTrackArtist;
+    std::wstring matchPickerTrackAlbum;
+    int64_t matchPickerTrackDurationMs = 0;
+    std::string matchPickerCurrentVideoId;
+    std::wstring matchPickerQuery;
+    bool matchPickerQueryFocused = false;
+    bool matchPickerSearching = false;
+    std::wstring matchPickerError;
+    std::vector<MatchPickerChoice> matchPickerChoices;
+    std::string requestMatchPickerSelectVideoId;
+    std::wstring requestMatchPickerSelectTitle;
+    std::wstring requestMatchPickerSelectChannel;
+
+    // Wave 1B: Import/Export dialog & actions (D3-09, D3-10, D3-12, D3-13)
+    bool requestImportSpotifyZip = false;
+    bool requestImportSpotifyHistory = false;
+    bool requestImportPlaylistFile = false;
+    bool requestExportPlaylist = false;
+    std::string requestExportSource; // "playlist" | "liked" | "album" | "queue"
+    std::wstring importDialogTitle;
+    std::wstring importDialogSummary;
+    std::wstring importDialogDetail;
+    double importDialogProgress = 0.0;
+    bool importDialogBusy = false;
+    bool importDialogError = false;
+    bool requestImportDialogCancel = false;
+    bool requestDownloadAlbumAll = false;
+    bool requestDownloadPlaylistAll = false;
+    bool requestDownloadLikedAll = false;
+    bool requestDownloadTrack = false;
+    bool requestRemoveDownload = false;
+    bool requestRevealDownload = false;
+    std::string requestDownloadTrackId;
+    std::string requestDownloadVideoId;
+    std::wstring requestDownloadTitle;
+    std::wstring requestDownloadArtist;
+    std::wstring requestDownloadAlbum;
+    int64_t requestDownloadDurationMs = 0;
+    std::wstring requestDownloadLocalPath;
+
+    // Wave 1B: Internal Drag & Drop state (D3-15)
+    bool trackDragActive = false;
+    std::wstring trackDragLabel;
+    float trackDragX = 0.0f;
+    float trackDragY = 0.0f;
+    std::vector<PlaylistTrackRowState> trackDragRows;
+    std::string trackDragHoverTargetId; // playlist id, "liked", or "queue"
+    bool requestDropTracksOnTarget = false;
+    std::string requestDropTargetId;
+
+    // Wave 1B: Track Context Menu dispatch requests (D10-01)
+    std::string requestMenuAddPlaylistId;
+    bool requestMenuCreatePlaylistAndAdd = false;
+    PlaylistTrackRowState requestMenuTrack;
+    std::vector<PlaylistTrackRowState> requestMenuTracks;
+    bool requestMenuPlayNext = false;
+    bool requestMenuAddToQueue = false;
+    bool requestMenuToggleLike = false;
+    bool requestMenuGoToArtist = false;
+    bool requestMenuGoToAlbum = false;
+    bool requestMenuStartRadio = false;
+    bool requestMenuOpenMatchPicker = false;
+    bool requestMenuCopyLink = false;
+    bool requestMenuExportTrack = false;
+
     RetainedSessionSlot retained;
 };
 
@@ -1349,6 +1429,7 @@ void setShellWindow(ot::gfx::Window* window);
 ot::gfx::Window* shellWindow();
 void releaseShellResources();
 ot::gfx::Rect albumCoverRectForWindow(const ShellState& state);
+std::string dropTargetAtWindowPoint(const ShellState& state, float x, float y);
 void triggerHeartPop(bool liked, bool inPlayerBar);
 void beginShellPageTransition(bool hasOutgoing, Route fromRoute, Route toRoute, bool isBack,
                               bool isForwardHistory, const ShellState& state,

@@ -340,6 +340,7 @@ struct PersistedMatch {
     std::string title;
     std::string artist;
     double score = 0.0;
+    bool pinned = false;
 };
 
 YoutubeExplode::YoutubeClient makeClient(const std::shared_ptr<QuickJsEngine>& jsEngine) {
@@ -376,6 +377,7 @@ struct StreamResolver::Impl {
             m.title = v.value("t", std::string());
             m.artist = v.value("c", std::string());
             m.score = v.value("s", 0.0);
+            m.pinned = v.value("p", false);
             if (!m.videoId.empty()) matchCache.emplace(id, std::move(m));
         }
     }
@@ -383,7 +385,9 @@ struct StreamResolver::Impl {
     void saveMatchesLocked() const {
         json root = json::object();
         for (const auto& [id, m] : matchCache) {
-            root[id] = {{"v", m.videoId}, {"t", m.title}, {"c", m.artist}, {"s", m.score}};
+            json obj = {{"v", m.videoId}, {"t", m.title}, {"c", m.artist}, {"s", m.score}};
+            if (m.pinned) obj["p"] = true;
+            root[id] = std::move(obj);
         }
         ot::core::writeFileUtf8(matchesFilePath(), root.dump(), false);
     }
@@ -643,11 +647,21 @@ ResolvedAudioStream StreamResolver::resolveTrack(const TrackResolveRequest& requ
     }
 
     std::optional<PersistedMatch> cached;
+    std::optional<std::string> pinnedId;
     if (!request.trackId.empty()) {
         std::lock_guard lock(_impl->stateMutex);
         _impl->loadMatchesLocked();
         if (auto it = _impl->matchCache.find(request.trackId); it != _impl->matchCache.end()) {
             cached = it->second;
+            if (it->second.pinned) pinnedId = it->second.videoId;
+        }
+    }
+    if (pinnedId && !pinnedId->empty()) {
+        auto stream = resolveStream(*pinnedId, highQuality, allowWebm, bypassCache, cancellation);
+        if (stream.ok) {
+            stream.matchedTitle = cached ? cached->title : request.title;
+            stream.matchedArtist = cached ? cached->artist : request.artist;
+            return stream;
         }
     }
 
@@ -797,6 +811,88 @@ std::optional<fs::path> StreamResolver::fetchToCache(std::string_view videoId, b
     if (!cache->put(*id, resolved.itag, target, error)) return std::nullopt;
     ot::core::Log::info("AudioCache", "cached " + target.filename().string());
     return target;
+}
+
+std::vector<MatchCandidate> StreamResolver::findCandidates(const TrackResolveRequest& request,
+                                                           std::size_t maxResults, std::string* error,
+                                                           const std::atomic<bool>* cancellation) {
+    std::vector<MatchCandidate> out;
+    if (request.title.empty() && request.artist.empty()) {
+        if (error) *error = "No search query provided";
+        return out;
+    }
+    if (maxResults == 0) maxResults = 6;
+    std::optional<std::string> pinnedId;
+    if (!request.trackId.empty()) pinnedId = pinnedMatchId(request.trackId);
+
+    CancellationBridge bridge(cancellation);
+    try {
+        const YoutubeExplode::Music::TrackMatcherOptions options;
+        const auto query = toTrackQuery(request);
+        const auto found = YoutubeExplode::Music::TrackMatcher(_impl->client, options).find(query, bridge.token());
+        if (found) {
+            auto push = [&](const YoutubeExplode::Music::TrackCandidate& c) {
+                const std::string vid = c.video.id().value();
+                if (vid.empty()) return;
+                for (const auto& existing : out) if (existing.videoId == vid) return;
+                MatchCandidate mc;
+                mc.videoId = vid;
+                mc.title = c.video.title();
+                mc.channel = c.video.author().channelTitle();
+                if (c.video.duration()) {
+                    mc.durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(*c.video.duration()).count();
+                }
+                mc.score = c.score;
+                mc.pinned = pinnedId && *pinnedId == vid;
+                out.push_back(std::move(mc));
+            };
+            push(found->best);
+            for (const auto& alt : found->alternatives) {
+                if (out.size() >= maxResults) break;
+                push(alt);
+            }
+        }
+        // Sort pinned candidate first while preserving ranked order otherwise.
+        std::stable_sort(out.begin(), out.end(), [](const MatchCandidate& a, const MatchCandidate& b) {
+            if (a.pinned != b.pinned) return a.pinned;
+            return a.score > b.score;
+        });
+        if (out.size() > maxResults) out.resize(maxResults);
+    } catch (const std::exception& ex) {
+        if (error) *error = cancellation && cancellation->load(std::memory_order_relaxed) ? "cancelled" : ex.what();
+    }
+    return out;
+}
+
+void StreamResolver::pinMatch(std::string_view trackId, std::string_view videoId, std::string_view title,
+                              std::string_view artist) {
+    if (trackId.empty()) return;
+    const auto normalized = normalizeVideoId(videoId);
+    if (!normalized) return;
+    std::lock_guard lock(_impl->stateMutex);
+    _impl->loadMatchesLocked();
+    _impl->matchCache[std::string(trackId)] = PersistedMatch{
+        *normalized, std::string(title), std::string(artist), 1.0, /*pinned=*/true};
+    _impl->saveMatchesLocked();
+}
+
+bool StreamResolver::unpinMatch(std::string_view trackId) {
+    if (trackId.empty()) return false;
+    std::lock_guard lock(_impl->stateMutex);
+    _impl->loadMatchesLocked();
+    const bool erased = _impl->matchCache.erase(std::string(trackId)) > 0;
+    if (erased) _impl->saveMatchesLocked();
+    return erased;
+}
+
+std::optional<std::string> StreamResolver::pinnedMatchId(std::string_view trackId) {
+    if (trackId.empty()) return std::nullopt;
+    std::lock_guard lock(_impl->stateMutex);
+    _impl->loadMatchesLocked();
+    if (const auto it = _impl->matchCache.find(std::string(trackId)); it != _impl->matchCache.end()) {
+        return it->second.videoId;
+    }
+    return std::nullopt;
 }
 
 } // namespace ot::audio

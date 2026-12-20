@@ -660,6 +660,15 @@ void addLikedPage(Column& body, ShellState& state) {
         requestLikedPlayback(state, likedRow(state.likedTracks[first], first, state));
         if (!state.queueShuffle) state.requestShuffleToggle = true;
     }});
+    data.actions.push_back({L"Download All", "download", false, !state.likedTracks.empty(), [&state] {
+        if (!state.likedTracks.empty()) state.requestDownloadLikedAll = true;
+    }});
+    data.actions.push_back({L"Export", "share", false, !state.likedTracks.empty(), [&state] {
+        if (!state.likedTracks.empty()) {
+            state.requestExportSource = "liked";
+            state.requestExportPlaylist = true;
+        }
+    }});
     header->setData(std::move(data));
     auto* filters = body.add<Box>();
     filters->onPreferredHeight = [](float) { return 40.f; };
@@ -709,7 +718,7 @@ void addLikedPage(Column& body, ShellState& state) {
     options.showLike = false; options.showMenu = false; options.singleClickPlay = true;
     options.shiftEnterQueues = true; options.columns = state.trackColumnsMask;
     auto* table = body.add<TrackTable>(options);
-    table->enableContextMenu(true, true);
+    table->enableFullContextMenu(state, false);
     enableDetailInfo(*table, state);
     table->setCompactRows(state.windowWidth < 600);
     table->setRows([&state] {
@@ -814,6 +823,15 @@ void addAlbumPage(Column& body, ShellState& state) {
         data.actions.push_back({L"Open in Spotify", "spotify-link", false, true, [&state] {
             state.requestOpenSpotifyPlaylistId = state.albumId;
         }});
+    data.actions.push_back({L"Download All", "download", false, !state.albumLoading && !state.albumTracks.empty(), [&state] {
+        if (!state.albumLoading && !state.albumTracks.empty()) state.requestDownloadAlbumAll = true;
+    }});
+    data.actions.push_back({L"Export", "share", false, !state.albumLoading && !state.albumTracks.empty(), [&state] {
+        if (!state.albumLoading && !state.albumTracks.empty()) {
+            state.requestExportSource = "album";
+            state.requestExportPlaylist = true;
+        }
+    }});
     header->setData(std::move(data));
     if (!state.albumStatus.empty()) {
         auto* status = body.add<Label>(state.albumStatus, gfx::type::secondary, Tone::Secondary);
@@ -828,7 +846,7 @@ void addAlbumPage(Column& body, ShellState& state) {
     options.singleClickPlay = true; options.shiftEnterQueues = true;
     if (!state.albumIsPlaylist) options.columns = 0;
     auto* table = body.add<TrackTable>(options);
-    table->enableContextMenu(true, false);
+    table->enableFullContextMenu(state, false);
     enableDetailInfo(*table, state);
     table->setCompactRows(state.windowWidth < 600);
     std::vector<TrackTableRow> rows;
@@ -904,10 +922,19 @@ void addPlaylistList(Column& body, ShellState& state) {
     addTitle(body, L"Playlists", state.playlistStoreReady
         ? L"Your local playlists are shared with OmniTune v0.2.1."
         : L"The playlist file could not be read. It is open in read-only mode.");
-    addButtonFlow(body, {{L"Back to Library", [&state] {
-        state.routeTransitionDirection = -1; state.routeTransitionDirectionExplicit = true;
-        state.route = Route::Library;
-    }}});
+    addButtonFlow(body, {
+        {L"Back to Library", [&state] {
+            state.routeTransitionDirection = -1; state.routeTransitionDirectionExplicit = true;
+            state.route = Route::Library;
+        }},
+        {L"Import Spotify / Files\u2026", [&state] {
+            state.importDialogTitle.clear();
+            state.importDialogSummary.clear();
+            state.importDialogDetail.clear();
+            state.importDialogError = false;
+            openShellOverlay(state, ShellOverlayId::ImportDialog);
+        }, ButtonKind::Secondary, state.playlistStoreReady}
+    });
     auto* importRow = body.add<Box>();
     importRow->onPreferredHeight = [](float width) { return width < 520.f ? 100.f : 48.f; };
     auto* url = importRow->add<TextBox>(TextBox::Look::Search, L"Paste a playlist link");
@@ -1018,6 +1045,13 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
         playPlaylistTrack(state, current->tracks[pick(random)]);
         if (!state.queueShuffle) state.requestShuffleToggle = true;
     }});
+    data.actions.push_back({L"Download All", "download", false, !playlist.tracks.empty(), [&state] {
+        state.requestDownloadPlaylistAll = true;
+    }});
+    data.actions.push_back({L"Export", "share", false, !playlist.tracks.empty(), [&state] {
+        state.requestExportSource = "playlist";
+        state.requestExportPlaylist = true;
+    }});
     header->setData(std::move(data));
     const auto addEditor = [&] {
         body.add<Label>(L"Playlist management", gfx::type::sectionTitle);
@@ -1084,7 +1118,7 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
         status->setWrap(true, 2);
     }
     if (playlist.tracks.empty()) {
-        addMessage(body, L"This playlist is empty", L"Add the current track or drag tracks here after importing.");
+        addMessage(body, L"This playlist is empty", L"Add the current track, import a playlist file, or drag tracks here.");
         addEditor();
         return;
     }
@@ -1093,7 +1127,7 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
     options.columns = app::trackcols::kDefault;
     auto* table = body.add<TrackTable>(options);
     table->setCompactRows(state.windowWidth < 600);
-    table->enableContextMenu(false, false, state.playlistStoreReady);
+    table->enableFullContextMenu(state, state.playlistStoreReady);
     enableDetailInfo(*table, state);
     table->setReorderable(state.playlistStoreReady);
     std::vector<TrackTableRow> rows;

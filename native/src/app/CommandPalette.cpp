@@ -504,6 +504,26 @@ std::vector<Item> staticItems() {
             }
         }
     }
+    if (host().state) {
+        items.push_back(commandItem("cmd:match-picker", L"Wrong match? Change YouTube source", L"Playback", "video", [] {
+            if (host().state) host().state->requestOpenMatchPicker = true;
+        }));
+        items.push_back(commandItem("cmd:import-dialog", L"Import Library / Spotify ZIP / Playlist", L"Library", "download", [] {
+            if (host().state) {
+                host().state->importDialogTitle.clear();
+                host().state->importDialogSummary.clear();
+                host().state->importDialogDetail.clear();
+                host().state->importDialogError = false;
+                ui::openShellOverlay(*host().state, ui::ShellOverlayId::ImportDialog);
+            }
+        }));
+        items.push_back(commandItem("cmd:export-queue", L"Export Queue to Playlist File", L"Queue", "share", [] {
+            if (host().state) {
+                host().state->requestExportSource = "queue";
+                host().state->requestExportPlaylist = true;
+            }
+        }));
+    }
     if (host().onQuitApp) {
         items.push_back(commandItem("cmd:quit", trW("OmniTune'dan çık"), trW("Uygulama"), "logout", [] {
             if (host().onQuitApp) host().onQuitApp();

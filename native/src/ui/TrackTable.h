@@ -8,6 +8,8 @@
 
 namespace ot::ui {
 
+struct ShellState;
+
 enum class TrackAction { Play, TogglePlayback, Like, Queue, Menu, Artist, Remove, AddRecommended, HideRecommended };
 
 class TrackTable final : public Widget {
@@ -53,6 +55,7 @@ public:
     std::function<void(std::vector<size_t>, size_t)> onReorder;
 
     void enableContextMenu(bool queue, bool artist, bool remove = false);
+    void enableFullContextMenu(ShellState& state, bool allowRemove = false);
     std::function<void(const TrackTableRow&)> onTrackInfo;
     void paintHeader(Canvas& c, const Rect& bounds);
     bool headerPress(Point windowPos, bool right);
@@ -98,6 +101,8 @@ private:
     int pressedClicks_ = 1;
     bool pressedCtrl_ = false, pressedShift_ = false;
     bool dragging_ = false;
+    bool externalDragging_ = false;
+    ShellState* shellState_ = nullptr;
 };
 
 } // namespace ot::ui

@@ -46,6 +46,12 @@ public:
     // Public ListenBrainz /user/<name>/listens response (up to 1000 recent listens).
     std::size_t importListenBrainzJson(std::string_view response,
                                        std::string_view source = "listenbrainz-import");
+    // Spotify Streaming History JSON exports (Extended: Streaming_History_Audio*.json / endsong*.json;
+    // Account Data: StreamingHistory_music_*.json / StreamingHistory<n>.json), standalone or inside ZIP.
+    std::size_t importSpotifyHistoryFiles(const std::vector<fs::path>& files,
+                                          std::string_view source = "spotify-import");
+    std::size_t importSpotifyHistoryJson(std::string_view jsonText,
+                                         std::string_view source = "spotify-import");
     std::size_t importedCount(std::string_view source) const;
     void removeImported(std::string_view source);   // only that source's rows
 

@@ -8,6 +8,7 @@
 #include "ui/ShellInternal.h"
 #include "ui/TextBox.h"
 #include "ui/Tokens.h"
+#include "core/MatchOverrides.h"
 #include "core/Util.h"
 #include "lyrics/LyricsCache.h"
 
@@ -543,6 +544,268 @@ private:
     ModalSlot* rows_[5]{};
     ModalSlot* origBtn_ = nullptr;
     ModalSlot* disableBtn_ = nullptr;
+    ModalSlot* closeBtn_ = nullptr;
+};
+
+class MatchPickerOverlay final : public ModalPanelOverlay {
+public:
+    explicit MatchPickerOverlay(ShellState& state) : ModalPanelOverlay(state) {
+        searchBox_ = add<TextBox>(TextBox::Look::Search, L"Search YouTube or paste a YouTube URL / video ID");
+        searchBox_->setConfig({512, false, false, true, false});
+        searchBox_->setText(state_.matchPickerQuery, false);
+        searchBox_->onChange = [&](const std::wstring& txt) { state_.matchPickerQuery = txt; };
+        searchBox_->onSubmit = [&](const std::wstring&) { submitSearchOrUrl(); };
+        searchBox_->onEscape = [&] { closeFromUi(); };
+
+        searchBtn_ = add<ModalSlot>(L"Search or use URL");
+        searchBtn_->onClick = [&] { submitSearchOrUrl(); };
+
+        for (int i = 0; i < 6; ++i) {
+            rows_[i] = add<ModalSlot>();
+            rows_[i]->onClick = [&, i] {
+                if (static_cast<std::size_t>(i) < state_.matchPickerChoices.size()) {
+                    const auto& c = state_.matchPickerChoices[static_cast<std::size_t>(i)];
+                    state_.requestMatchPickerSelectVideoId = c.videoId;
+                    state_.requestMatchPickerSelectTitle = c.title;
+                    state_.requestMatchPickerSelectChannel = c.channel;
+                    closeFromUi();
+                }
+            };
+        }
+
+        clearBtn_ = add<ModalSlot>(L"Clear pinned match");
+        clearBtn_->onClick = [&] {
+            state_.requestMatchPickerClearPin = true;
+            closeFromUi();
+        };
+        closeBtn_ = add<ModalSlot>(L"Close");
+        closeBtn_->onClick = [&] { closeFromUi(); };
+    }
+
+    Widget* initialFocus(Widget*) override { return searchBox_; }
+
+    void syncFromState() {
+        if (searchBox_->text() != state_.matchPickerQuery) searchBox_->setText(state_.matchPickerQuery, false);
+        state_.matchPickerQueryFocused = searchBox_->focused();
+        syncLayoutKey(static_cast<uint64_t>((std::min<std::size_t>)(6, state_.matchPickerChoices.size())));
+    }
+
+    void layout() override {
+        const int ww = rect().width() > 1.f ? static_cast<int>(rect().width()) : state_.windowWidth;
+        const int wh = rect().height() > 1.f ? static_cast<int>(rect().height()) : state_.windowHeight;
+        const float w = (std::min)(620.0f, (std::max)(380.0f, static_cast<float>(ww) - 64.0f));
+        const float h = (std::min)(548.0f, (std::max)(380.0f, static_cast<float>(wh) - 64.0f));
+        const float left = (static_cast<float>(ww) - w) * 0.5f;
+        const float top = (static_cast<float>(wh) - h) * 0.5f;
+        panel_ = {left, top, left + w, top + h};
+
+        searchBox_->setRect({panel_.left + 20.0f, panel_.top + 82.0f, panel_.right - 122.0f, panel_.top + 120.0f});
+        searchBtn_->place({panel_.right - 114.0f, panel_.top + 82.0f, panel_.right - 20.0f, panel_.top + 120.0f});
+
+        const std::size_t maxShow = (std::min<std::size_t>)(6, state_.matchPickerChoices.size());
+        for (std::size_t i = 0; i < 6; ++i) {
+            const float rtop = panel_.top + 132.0f + static_cast<float>(i) * 58.0f;
+            rows_[i]->place({panel_.left + 20.0f, rtop, panel_.right - 20.0f, rtop + 52.0f},
+                            i < maxShow && rtop + 52.0f <= panel_.bottom - 62.0f);
+        }
+        clearBtn_->place({panel_.left + 20.0f, panel_.bottom - 50.0f, panel_.left + 168.0f, panel_.bottom - 16.0f});
+        closeBtn_->place({panel_.right - 110.0f, panel_.bottom - 50.0f, panel_.right - 20.0f, panel_.bottom - 16.0f});
+    }
+
+protected:
+    void onClosing() override { state_.matchPickerQueryFocused = false; }
+
+    void paintPanelContent(ot::gfx::Renderer& r) override {
+        syncFromState();
+        r.drawText(L"Wrong match? Change YouTube source",
+                   {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 44.0f},
+                   17.5f, state_.theme.fgPrimary, TextAlign::Left, true);
+        std::wstring sub = state_.matchPickerTrackTitle;
+        if (!state_.matchPickerTrackArtist.empty()) sub += L"  \u2022  " + state_.matchPickerTrackArtist;
+        if (state_.matchPickerSearching) sub = L"Searching YouTube candidates\u2026";
+        else if (!state_.matchPickerError.empty()) sub = state_.matchPickerError;
+        r.drawText(sub, {panel_.left + 20.0f, panel_.top + 46.0f, panel_.right - 20.0f, panel_.top + 70.0f},
+                   11.5f, state_.matchPickerError.empty() ? state_.theme.fgSecondary : state_.theme.statusError);
+
+        const Rect sBtn{panel_.right - 114.0f, panel_.top + 82.0f, panel_.right - 20.0f, panel_.top + 120.0f};
+        paintControlSurface(r, state_, sBtn, 8.0f, false, true, false);
+        paintButtonLabel(r, L"Search", sBtn, 11.5f, state_.theme.onAccent, true);
+
+        const std::size_t maxShow = (std::min<std::size_t>)(6, state_.matchPickerChoices.size());
+        for (std::size_t i = 0; i < maxShow; ++i) {
+            const float rtop = panel_.top + 132.0f + static_cast<float>(i) * 58.0f;
+            if (rtop + 52.0f > panel_.bottom - 62.0f) break;
+            const Rect row{panel_.left + 20.0f, rtop, panel_.right - 20.0f, rtop + 52.0f};
+            const auto& c = state_.matchPickerChoices[i];
+            const bool active = c.pinned || (!state_.matchPickerCurrentVideoId.empty() &&
+                                             state_.matchPickerCurrentVideoId == c.videoId);
+            r.fillRect(row, active ? state_.theme.accent.withAlpha(0.14f) : state_.theme.bgRaised, 8.0f);
+            r.strokeRect(row, active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, 8.0f);
+            // Compact source ID thumbnail chip (Aged Brass monogram / videoId badge)
+            const Rect thumb{row.left + 8.0f, row.top + 8.0f, row.left + 68.0f, row.bottom - 8.0f};
+            r.fillRect(thumb, state_.theme.bgBase, 5.0f);
+            r.strokeRect(thumb, active ? state_.theme.accent.withAlpha(0.55f) : state_.theme.hairlineSubtle, 1.0f, 5.0f);
+            r.drawText(L"YT", {thumb.left, thumb.top + 10.0f, thumb.right, thumb.bottom - 6.0f}, 10.5f,
+                       active ? state_.theme.accent : state_.theme.fgTertiary, TextAlign::Center, true, false,
+                       TextFont::Monospace);
+
+            r.drawText(c.title, {row.left + 78.0f, row.top + 6.0f, row.right - 102.0f, row.top + 26.0f},
+                       12.5f, state_.theme.fgPrimary, TextAlign::Left, true);
+            std::wstring meta = c.channel;
+            if (!c.duration.empty()) meta += (meta.empty() ? L"" : L"  \u2022  ") + c.duration;
+            meta += L"  \u2022  " + ot::core::toWide(c.videoId);
+            r.drawText(meta, {row.left + 78.0f, row.top + 27.0f, row.right - 102.0f, row.bottom - 5.0f},
+                       10.5f, state_.theme.fgTertiary);
+
+            if (active || c.score > 0.0) {
+                wchar_t badge[32]{};
+                if (c.pinned) std::swprintf(badge, 32, L"PINNED");
+                else if (active) std::swprintf(badge, 32, L"CURRENT");
+                else std::swprintf(badge, 32, L"%d%%", static_cast<int>(std::clamp(c.score * 100.0, 0.0, 100.0)));
+                r.drawText(badge, {row.right - 98.0f, row.top + 17.0f, row.right - 12.0f, row.bottom - 10.0f},
+                           10.0f, active ? state_.theme.accent : state_.theme.fgSecondary,
+                           TextAlign::Right, true, false, TextFont::Monospace);
+            }
+        }
+        if (!state_.matchPickerSearching && state_.matchPickerChoices.empty()) {
+            r.drawText(L"Paste a YouTube / YouTube Music link, 11-char video ID, or search keywords above.",
+                       {panel_.left + 28.0f, panel_.top + 210.0f, panel_.right - 28.0f, panel_.top + 260.0f},
+                       12.5f, state_.theme.fgTertiary, TextAlign::Center, false, true);
+        }
+
+        const Rect clr{panel_.left + 20.0f, panel_.bottom - 50.0f, panel_.left + 168.0f, panel_.bottom - 16.0f};
+        paintControlSurface(r, state_, clr, 8.0f, false, false, false);
+        paintButtonLabel(r, L"Reset to Auto", clr, 11.0f, state_.theme.fgSecondary, false);
+        const Rect cls{panel_.right - 110.0f, panel_.bottom - 50.0f, panel_.right - 20.0f, panel_.bottom - 16.0f};
+        paintControlSurface(r, state_, cls, 8.0f, false, true, false);
+        paintButtonLabel(r, L"Close", cls, 11.0f, state_.theme.onAccent, true);
+    }
+
+private:
+    void submitSearchOrUrl() {
+        const std::string raw = ot::core::toUtf8(state_.matchPickerQuery);
+        if (const auto vid = ot::core::parseYouTubeVideoId(raw)) {
+            state_.requestMatchPickerSelectVideoId = *vid;
+            state_.requestMatchPickerSelectTitle = state_.matchPickerTrackTitle;
+            state_.requestMatchPickerSelectChannel = L"YouTube";
+            state_.matchPickerError.clear();
+            closeFromUi();
+            return;
+        }
+        if (raw.find("://") != std::string::npos || raw.find("youtube.") != std::string::npos ||
+            raw.find("youtu.be") != std::string::npos) {
+            state_.matchPickerError = L"Enter a valid HTTPS YouTube / YouTube Music URL or 11-char video ID.";
+            invalidate();
+            return;
+        }
+        state_.matchPickerError.clear();
+        state_.requestMatchPickerSearch = true;
+    }
+
+    TextBox* searchBox_ = nullptr;
+    ModalSlot* searchBtn_ = nullptr;
+    ModalSlot* rows_[6]{};
+    ModalSlot* clearBtn_ = nullptr;
+    ModalSlot* closeBtn_ = nullptr;
+};
+
+class ImportDialogOverlay final : public ModalPanelOverlay {
+public:
+    explicit ImportDialogOverlay(ShellState& state) : ModalPanelOverlay(state) {
+        spotifyZipBtn_ = add<ModalSlot>(L"Import Spotify Data Export ZIP");
+        spotifyZipBtn_->onClick = [&] { state_.requestImportSpotifyZip = true; };
+        spotifyHistBtn_ = add<ModalSlot>(L"Import Spotify Listening History");
+        spotifyHistBtn_->onClick = [&] { state_.requestImportSpotifyHistory = true; };
+        playlistFileBtn_ = add<ModalSlot>(L"Import Playlist File");
+        playlistFileBtn_->onClick = [&] { state_.requestImportPlaylistFile = true; };
+        closeBtn_ = add<ModalSlot>(L"Close");
+        closeBtn_->onClick = [&] {
+            if (state_.importDialogBusy) state_.requestImportDialogCancel = true;
+            else closeFromUi();
+        };
+    }
+
+    void syncFromState() override { syncLayoutKey(state_.importDialogBusy ? 1u : 0u); }
+
+    void layout() override {
+        const int ww = rect().width() > 1.f ? static_cast<int>(rect().width()) : state_.windowWidth;
+        const int wh = rect().height() > 1.f ? static_cast<int>(rect().height()) : state_.windowHeight;
+        const float w = (std::min)(540.0f, (std::max)(360.0f, static_cast<float>(ww) - 64.0f));
+        const float h = 340.0f;
+        const float left = (static_cast<float>(ww) - w) * 0.5f;
+        const float top = (static_cast<float>(wh) - h) * 0.5f;
+        panel_ = {left, top, left + w, top + h};
+
+        spotifyZipBtn_->place({panel_.left + 20.0f, panel_.top + 82.0f, panel_.right - 20.0f, panel_.top + 132.0f},
+                              !state_.importDialogBusy);
+        spotifyHistBtn_->place({panel_.left + 20.0f, panel_.top + 142.0f, panel_.right - 20.0f, panel_.top + 192.0f},
+                               !state_.importDialogBusy);
+        playlistFileBtn_->place({panel_.left + 20.0f, panel_.top + 202.0f, panel_.right - 20.0f, panel_.top + 252.0f},
+                                !state_.importDialogBusy);
+        closeBtn_->place({panel_.right - 122.0f, panel_.bottom - 50.0f, panel_.right - 20.0f, panel_.bottom - 16.0f});
+    }
+
+protected:
+    void paintPanelContent(ot::gfx::Renderer& r) override {
+        const std::wstring title = state_.importDialogTitle.empty() ? L"Import Library & Playlists"
+                                                                   : state_.importDialogTitle;
+        r.drawText(title, {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 46.0f},
+                   18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
+        const std::wstring sub = state_.importDialogSummary.empty()
+                                     ? L"All files are parsed safely in memory on your device — nothing is uploaded."
+                                     : state_.importDialogSummary;
+        r.drawText(sub, {panel_.left + 20.0f, panel_.top + 48.0f, panel_.right - 20.0f, panel_.top + 72.0f},
+                   11.5f, state_.importDialogError ? state_.theme.statusError : state_.theme.fgSecondary);
+
+        if (state_.importDialogBusy) {
+            const Rect barBg{panel_.left + 20.0f, panel_.top + 142.0f, panel_.right - 20.0f, panel_.top + 150.0f};
+            r.fillRect(barBg, state_.theme.bgRaised, 4.0f);
+            const float frac = static_cast<float>(std::clamp(state_.importDialogProgress, 0.0, 1.0));
+            if (frac > 0.01f) {
+                r.fillRect({barBg.left, barBg.top, barBg.left + barBg.width() * frac, barBg.bottom},
+                           state_.theme.accent, 4.0f);
+            }
+            if (!state_.importDialogDetail.empty()) {
+                r.drawText(state_.importDialogDetail,
+                           {panel_.left + 20.0f, panel_.top + 162.0f, panel_.right - 20.0f, panel_.top + 220.0f},
+                           12.0f, state_.theme.fgSecondary, TextAlign::Left, false, true);
+            }
+        } else {
+            auto drawCard = [&](const Rect& cr, const wchar_t* label, const wchar_t* desc, const wchar_t* ext) {
+                r.fillRect(cr, state_.theme.bgRaised, 8.0f);
+                r.strokeRect(cr, state_.theme.hairlineSubtle, 1.0f, 8.0f);
+                r.drawText(label, {cr.left + 14.0f, cr.top + 8.0f, cr.right - 96.0f, cr.top + 28.0f},
+                           12.5f, state_.theme.fgPrimary, TextAlign::Left, true);
+                r.drawText(desc, {cr.left + 14.0f, cr.top + 28.0f, cr.right - 96.0f, cr.bottom - 6.0f},
+                           10.5f, state_.theme.fgTertiary);
+                r.drawText(ext, {cr.right - 94.0f, cr.top + 17.0f, cr.right - 12.0f, cr.bottom - 10.0f},
+                           9.5f, state_.theme.accent, TextAlign::Right, true, false, TextFont::Monospace);
+            };
+            drawCard({panel_.left + 20.0f, panel_.top + 82.0f, panel_.right - 20.0f, panel_.top + 132.0f},
+                     L"Spotify Data Export (ZIP / Folder)",
+                     L"Liked songs, playlists, descriptions, local tracks & follows", L".ZIP / .JSON");
+            drawCard({panel_.left + 20.0f, panel_.top + 142.0f, panel_.right - 20.0f, panel_.top + 192.0f},
+                     L"Spotify Listening History",
+                     L"Extended & Account streaming history merged into Stats", L".JSON / .ZIP");
+            drawCard({panel_.left + 20.0f, panel_.top + 202.0f, panel_.right - 20.0f, panel_.top + 252.0f},
+                     L"Playlist File Import",
+                     L"Exportify, TuneMyMusic, Soundiiz, M3U8, XSPF & JSON", L".M3U8/.CSV");
+            if (!state_.importDialogDetail.empty()) {
+                r.drawText(state_.importDialogDetail,
+                           {panel_.left + 20.0f, panel_.top + 260.0f, panel_.right - 20.0f, panel_.top + 282.0f},
+                           11.0f, state_.importDialogError ? state_.theme.statusError : state_.theme.accent);
+            }
+        }
+        const Rect cls{panel_.right - 122.0f, panel_.bottom - 50.0f, panel_.right - 20.0f, panel_.bottom - 16.0f};
+        paintControlSurface(r, state_, cls, 8.0f, false, !state_.importDialogBusy, false);
+        paintButtonLabel(r, state_.importDialogBusy ? L"Cancel" : L"Done", cls, 11.5f,
+                         state_.importDialogBusy ? state_.theme.fgPrimary : state_.theme.onAccent, true);
+    }
+
+private:
+    ModalSlot* spotifyZipBtn_ = nullptr;
+    ModalSlot* spotifyHistBtn_ = nullptr;
+    ModalSlot* playlistFileBtn_ = nullptr;
     ModalSlot* closeBtn_ = nullptr;
 };
 
@@ -1464,6 +1727,8 @@ bool shellOverlayOpenImpl(const Window& window, ShellOverlayId overlay) {
     case ShellOverlayId::CastPicker: return window.findOverlay<CastPickerOverlay>() != nullptr;
     case ShellOverlayId::RemoteQr: return window.findOverlay<RemoteQrOverlay>() != nullptr;
     case ShellOverlayId::VideoPicker: return window.findOverlay<VideoPickerOverlay>() != nullptr;
+    case ShellOverlayId::MatchPicker: return window.findOverlay<MatchPickerOverlay>() != nullptr;
+    case ShellOverlayId::ImportDialog: return window.findOverlay<ImportDialogOverlay>() != nullptr;
     case ShellOverlayId::LyricsPicker: return window.findOverlay<LyricsPickerOverlay>() != nullptr;
     case ShellOverlayId::RadioCountryMenu: return window.findOverlay<RadioCountryMenuOverlay>() != nullptr;
     case ShellOverlayId::RadioCustomDialog: return window.findOverlay<RadioCustomDialogOverlay>() != nullptr;
@@ -1479,6 +1744,8 @@ void openShellOverlayImpl(Window& window, ShellState& state, ShellOverlayId over
     case ShellOverlayId::CastPicker: openOverlayIfMissing<CastPickerOverlay>(window, state); break;
     case ShellOverlayId::RemoteQr: openOverlayIfMissing<RemoteQrOverlay>(window, state); break;
     case ShellOverlayId::VideoPicker: openOverlayIfMissing<VideoPickerOverlay>(window, state); break;
+    case ShellOverlayId::MatchPicker: openOverlayIfMissing<MatchPickerOverlay>(window, state); break;
+    case ShellOverlayId::ImportDialog: openOverlayIfMissing<ImportDialogOverlay>(window, state); break;
     case ShellOverlayId::LyricsPicker: openOverlayIfMissing<LyricsPickerOverlay>(window, state); break;
     case ShellOverlayId::RadioCountryMenu: openOverlayIfMissing<RadioCountryMenuOverlay>(window, state); break;
     case ShellOverlayId::RadioCustomDialog: openOverlayIfMissing<RadioCustomDialogOverlay>(window, state); break;
@@ -1493,6 +1760,8 @@ void closeShellOverlayImpl(Window& window, ShellState&, ShellOverlayId overlay) 
     case ShellOverlayId::CastPicker: closeOverlay<CastPickerOverlay>(window); break;
     case ShellOverlayId::RemoteQr: closeOverlay<RemoteQrOverlay>(window); break;
     case ShellOverlayId::VideoPicker: closeOverlay<VideoPickerOverlay>(window); break;
+    case ShellOverlayId::MatchPicker: closeOverlay<MatchPickerOverlay>(window); break;
+    case ShellOverlayId::ImportDialog: closeOverlay<ImportDialogOverlay>(window); break;
     case ShellOverlayId::LyricsPicker: closeOverlay<LyricsPickerOverlay>(window); break;
     case ShellOverlayId::RadioCountryMenu: closeOverlay<RadioCountryMenuOverlay>(window); break;
     case ShellOverlayId::RadioCustomDialog: closeOverlay<RadioCustomDialogOverlay>(window); break;
@@ -1507,6 +1776,8 @@ void syncShellOverlays(Window& window, ShellState& state) {
         closeOverlay<RadioCustomDialogOverlay>(window);
     }
     if (auto* video = window.findOverlay<VideoPickerOverlay>()) video->syncFromState();
+    if (auto* match = window.findOverlay<MatchPickerOverlay>()) match->syncFromState();
+    if (auto* imp = window.findOverlay<ImportDialogOverlay>()) imp->syncFromState();
     if (auto* lyrics = window.findOverlay<LyricsPickerOverlay>()) lyrics->syncFromState();
     if (auto* cast = window.findOverlay<CastPickerOverlay>()) cast->syncFromState();
     if (auto* custom = window.findOverlay<RadioCustomDialogOverlay>()) custom->syncFromState();

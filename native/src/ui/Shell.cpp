@@ -1042,31 +1042,39 @@ void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
         paintHoverFill(r, s, screen(g.add()), s.theme.overlayHover, 1.5f, 6);
         paintIcon(r, ShellIcon::Add, screen(g.add()), s.theme.fgSecondary, 1.25f, 13);
     }
-    auto paintCollection = [&](Rect row, const std::wstring& name, std::size_t count, bool active, bool liked) {
-        if (active) {
+    auto paintCollection = [&](Rect row, const std::wstring& name, std::size_t count, bool active, bool liked,
+                               const std::string& dropId) {
+        const bool isDropTarget = s.trackDragActive && !dropId.empty() && s.trackDragHoverTargetId == dropId;
+        if (isDropTarget) {
+            r.fillRect(row, s.theme.accent.withAlpha(0.22f), 9);
+            r.strokeRect(row, s.theme.accent, 1.5f, 9);
+        } else if (active) {
             r.fillRect(row, s.theme.bgOverlay, 9);
             r.fillRect({row.left + 2, row.top + 7, row.left + 5, row.bottom - 7}, s.theme.accent, 1.5f);
         } else paintHoverFill(r, s, row, s.theme.overlayHover, 1.5f, 9);
         paintPressFill(r, s, row, 9);
         if (g.layout.collapsed) {
             paintIcon(r, liked ? ShellIcon::Heart : ShellIcon::Playlist, row,
-                      active ? s.theme.accent : s.theme.fgSecondary, 1.5f, 16);
+                      (active || isDropTarget) ? s.theme.accent : s.theme.fgSecondary, 1.5f, 16);
         } else {
             r.drawText(name, {row.left + 12, row.top + 7, row.right - 34, row.bottom - 5},
-                       13, active ? s.theme.fgPrimary : s.theme.fgSecondary, TextAlign::Left, active);
-            r.drawText(std::to_wstring(count), {row.right - 30, row.top + 8, row.right - 8, row.bottom - 5},
-                       10.5f, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
+                       13, (active || isDropTarget) ? s.theme.fgPrimary : s.theme.fgSecondary,
+                       TextAlign::Left, active || isDropTarget);
+            r.drawText(isDropTarget ? L"+ DROP" : std::to_wstring(count),
+                       {row.right - (isDropTarget ? 54.f : 30.f), row.top + 8, row.right - 8, row.bottom - 5},
+                       isDropTarget ? 9.5f : 10.5f, isDropTarget ? s.theme.accent : s.theme.fgTertiary,
+                       TextAlign::Right, isDropTarget, false, TextFont::Monospace);
         }
     };
     if (screen(g.liked()).intersects(viewport))
-        paintCollection(screen(g.liked()), L"Liked Songs", s.likedTracks.size(), s.route == Route::LikedSongs, true);
+        paintCollection(screen(g.liked()), L"Liked Songs", s.likedTracks.size(), s.route == Route::LikedSongs, true, "liked");
     for (std::size_t i = 0; i < s.localPlaylists.size(); ++i) {
         const Rect row = g.playlist(i);
         if (row.top - s.sidebarScrollOffset >= viewport.bottom) break;
         if (row.bottom - s.sidebarScrollOffset <= viewport.top) continue;
         const auto& playlist = s.localPlaylists[i];
         paintCollection(screen(row), playlist.name, playlist.tracks.size(),
-                        s.route == Route::Playlists && s.selectedPlaylistId == playlist.id, false);
+                        s.route == Route::Playlists && s.selectedPlaylistId == playlist.id, false, playlist.id);
     }
     r.popClip();
     const Rect settings = g.settings();
@@ -2614,6 +2622,29 @@ Rect playerBarQueueRect(const ShellState& state) {
     const float top = static_cast<float>(state.windowHeight) - kPlayerHeight;
     const float w = static_cast<float>(state.windowWidth);
     return {w - 291.0f, top + 30.0f, w - 263.0f, top + 58.0f};
+}
+
+std::string dropTargetAtWindowPointImpl(const ShellState& state, float x, float y) {
+    const Rect queueBtn = playerBarQueueRect(state);
+    if (queueBtn.contains(x, y)) return "queue";
+    if (state.queueDrawerOpen) {
+        const auto qLayout = detail::queuePanelLayout(state);
+        if (qLayout.panel.contains(x, y)) return "queue";
+    }
+    if (state.windowWidth >= 600) {
+        const SidebarGeometry g(state);
+        const Rect viewport = g.viewport();
+        if (viewport.contains(x, y)) {
+            auto screen = [&](Rect r) {
+                return Rect{r.left, r.top - state.sidebarScrollOffset, r.right, r.bottom - state.sidebarScrollOffset};
+            };
+            if (screen(g.liked()).contains(x, y)) return "liked";
+            for (std::size_t i = 0; i < state.localPlaylists.size(); ++i) {
+                if (screen(g.playlist(i)).contains(x, y)) return state.localPlaylists[i].id;
+            }
+        }
+    }
+    return {};
 }
 
 Rect playerBarLyricsRect(const ShellState& state) {
@@ -6307,6 +6338,10 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
 
 void paint(ot::gfx::Renderer& r, ShellState& state, const ShellState* transitionFrom) {
     detail::paintShellRootImpl(r, state, transitionFrom);
+}
+
+std::string dropTargetAtWindowPoint(const ShellState& state, float x, float y) {
+    return dropTargetAtWindowPointImpl(state, x, y);
 }
 
 MiniPlayerSize miniPlayerSize(std::string_view mode) {
