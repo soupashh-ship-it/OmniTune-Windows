@@ -11,6 +11,7 @@
 // mixed main stream, and a seek re-opens the container and skips packets by timestamp before the ring is refilled.
 #pragma once
 
+#include "audio/Dsp.h"
 #include "audio/Equalizer.h"
 #include "audio/MixGains.h"
 #include "audio/ParametricEq.h"
@@ -18,6 +19,7 @@
 #include "audio/SpeechDsp.h"
 #include "audio/Spectrum.h"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -85,6 +87,7 @@ public:
     bool beginAutoMixCrossfade(const std::filesystem::path& incomingFile, int fallbackCrossfadeSec = 8,
                                std::string* error = nullptr);
     bool crossfading() const { return _crossfading.load(); }
+    bool autoMixing() const { return _autoMixing.load(); }
 
     // Opens a preview in the preview slot from `startMs`. It has its own gain; the main slot is ducked while it is
     // audible. Returns false without touching the main slot on failure.
@@ -107,6 +110,12 @@ public:
     void setVolume(float slider01);           // cubic curve, as the slider uses
     void setReplayGain(float trackGainDb, float trackPeak);
     void setMuted(bool muted) { _muted.store(muted); }
+    // User playback speed (0.5x .. 2.0x). Clean zero-overhead bypass at 1.0x.
+    void setPlaybackSpeed(float speed);
+    float playbackSpeed() const { return _userSpeed.load(std::memory_order_relaxed); }
+    // External smooth fade multiplier (used by Sleep Timer fade-out before pause).
+    void setFadeOutGain(float gain01) { _fadeOutGain.store(std::clamp(gain01, 0.0f, 1.0f), std::memory_order_relaxed); }
+    float fadeOutGain() const { return _fadeOutGain.load(std::memory_order_relaxed); }
 
     // Podcast processing: silence trimming and voice boost run on the main slot's stream.
     void setSpeech(SpeechDsp settings);
@@ -169,6 +178,14 @@ private:
     std::vector<float> _mainBuf;
     std::vector<float> _fadeBuf;
     std::vector<float> _previewBuf;
+    std::vector<float> _speedPullBuf;
+    std::unique_ptr<WsolaTimeStretch> _userStretch;
+    std::unique_ptr<LookAheadLimiter> _loudnessLimiter;
+    std::atomic<bool> _userStretchReset{false};
+    std::atomic<float> _userSpeed{1.0f};
+    std::atomic<float> _fadeOutGain{1.0f};
+    std::atomic<bool> _autoMixing{false};
+    int _limiterRate = 0;
 
     std::atomic<bool> _playing{false};
     std::atomic<bool> _muted{false};

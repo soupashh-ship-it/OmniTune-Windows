@@ -14,6 +14,115 @@
 
 namespace ot::audio {
 
+namespace {
+
+bool isValidUtf8(std::string_view s) {
+    size_t i = 0;
+    while (i < s.size()) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            ++i;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < s.size() &&
+                   (static_cast<unsigned char>(s[i + 1]) & 0xC0) == 0x80 && c >= 0xC2) {
+            i += 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < s.size() &&
+                   (static_cast<unsigned char>(s[i + 1]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(s[i + 2]) & 0xC0) == 0x80) {
+            i += 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < s.size() &&
+                   (static_cast<unsigned char>(s[i + 1]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(s[i + 2]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(s[i + 3]) & 0xC0) == 0x80 && c <= 0xF4) {
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string trimAscii(std::string_view s) {
+    while (!s.empty() && static_cast<unsigned char>(s.front()) <= 0x20) s.remove_prefix(1);
+    while (!s.empty() && static_cast<unsigned char>(s.back()) <= 0x20) s.remove_suffix(1);
+    return std::string(s);
+}
+
+void truncateUtf8(std::string& s, size_t maxBytes) {
+    if (s.size() <= maxBytes) return;
+    size_t n = maxBytes;
+    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;
+    s.resize(n);
+}
+
+float computeLoudnessGainDb(int targetLufs, double trackLoudnessDb) {
+    // Allow up to +8.0 dB boost (Loud -11 / Very loud -7 LUFS) matching ShadeTube 0.18.0; peaks are limiter-guarded.
+    return static_cast<float>(std::clamp(static_cast<double>(targetLufs) + 14.0 - trackLoudnessDb, -20.0, 8.0));
+}
+
+} // namespace
+
+std::string PlaybackController::sanitizeIcyText(std::string_view raw) {
+    // Bound raw input before decoding to prevent pathological header payloads.
+    if (raw.size() > 1024) raw = raw.substr(0, 1024);
+    std::string utf8;
+    if (isValidUtf8(raw)) {
+        utf8.assign(raw);
+    } else {
+        // Fallback: interpret raw bytes as ISO-8859-1 / Latin-1 -> UTF-8.
+        utf8.reserve(raw.size() * 2);
+        for (char ch : raw) {
+            const auto b = static_cast<unsigned char>(ch);
+            if (b < 0x80) {
+                utf8.push_back(static_cast<char>(b));
+            } else {
+                utf8.push_back(static_cast<char>(0xC0 | (b >> 6)));
+                utf8.push_back(static_cast<char>(0x80 | (b & 0x3F)));
+            }
+        }
+    }
+    std::string cleaned;
+    cleaned.reserve(utf8.size());
+    bool lastSpace = false;
+    for (char ch : utf8) {
+        const auto b = static_cast<unsigned char>(ch);
+        if (b == '\0') break;
+        if (b < 0x20 || b == 0x7F) {
+            if (!lastSpace && !cleaned.empty()) {
+                cleaned.push_back(' ');
+                lastSpace = true;
+            }
+            continue;
+        }
+        if (b == ' ') {
+            if (!lastSpace && !cleaned.empty()) {
+                cleaned.push_back(' ');
+                lastSpace = true;
+            }
+            continue;
+        }
+        cleaned.push_back(ch);
+        lastSpace = false;
+    }
+    cleaned = trimAscii(cleaned);
+    truncateUtf8(cleaned, 256);
+    return cleaned;
+}
+
+std::pair<std::string, std::string> PlaybackController::parseIcyTitle(std::string_view raw) {
+    const std::string clean = sanitizeIcyText(raw);
+    if (clean.empty()) return {};
+    // Common Shoutcast/Icecast separator "Artist - Title" (also en-dash / em-dash).
+    for (std::string_view sep : {" - ", " \xE2\x80\x93 ", " \xE2\x80\x94 "}) {
+        const size_t pos = clean.find(sep);
+        if (pos != std::string::npos && pos > 0 && pos + sep.size() < clean.size()) {
+            std::string artist = trimAscii(std::string_view(clean).substr(0, pos));
+            std::string title = trimAscii(std::string_view(clean).substr(pos + sep.size()));
+            if (!artist.empty() && !title.empty()) return {artist, title};
+        }
+    }
+    return {{}, clean};
+}
+
 PlaybackController::~PlaybackController() { stop(); }
 
 void PlaybackController::setStreamDependencies(std::shared_ptr<StreamResolver> resolver, AudioCacheStore* cache) {
@@ -61,6 +170,9 @@ bool PlaybackController::playFile(const std::filesystem::path& file, std::string
         _engine.setDeviceEqProfiles(_deviceEqProfiles);
         _engine.setVolume(_volume);
         _engine.setReplayGain(0.0f, 1.0f);
+        _engine.setPlaybackSpeed(_playbackSpeed);
+        _engine.setFadeOutGain(1.0f);
+        _hasTrackLoudness = false;
     }
     if (!_output.startRender([this](float* out, std::size_t frames) { return render(out, frames); })) {
         _error = "could not start the audio output thread";
@@ -197,9 +309,14 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
                 _engine.setEqualizer(_equalizer);
                 _engine.setDeviceEqProfiles(_deviceEqProfiles);
                 _engine.setVolume(_volume);
+                _engine.setPlaybackSpeed(_playbackSpeed);
+                _engine.setFadeOutGain(1.0f);
+                _normalizeVolume = req.normalizeVolume;
+                _loudnessTarget = req.loudnessTarget;
+                _hasTrackLoudness = resolved.hasLoudness;
+                _trackLoudnessDb = resolved.loudnessDb;
                 if (req.normalizeVolume && resolved.hasLoudness) {
-                    const float gainDb = static_cast<float>(
-                        std::clamp(static_cast<double>(req.loudnessTarget) + 14.0 - resolved.loudnessDb, -20.0, 6.0));
+                    const float gainDb = computeLoudnessGainDb(req.loudnessTarget, resolved.loudnessDb);
                     _engine.setReplayGain(gainDb, 1.0f);
                 } else {
                     _engine.setReplayGain(0.0f, 1.0f);
@@ -311,22 +428,25 @@ bool PlaybackController::playRadio(std::string stationId, std::string stationUrl
                                    std::wstring_view outputDeviceId, bool exclusive, float volume,
                                    std::string* error) {
     stop();
-    _generation.fetch_add(1, std::memory_order_acq_rel);
+    const uint64_t radioGen = _generation.fetch_add(1, std::memory_order_acq_rel) + 1;
     _error.clear();
-    _radioTrackId = std::move(stationId);
-    _radioCoverSource = std::move(coverSource);
-    _title = std::move(title);
-    _artist = std::move(artist);
-    _radioCancel.store(false, std::memory_order_relaxed);
-    _radioActive.store(false, std::memory_order_relaxed);
     {
         std::lock_guard lock(_settingsMutex);
+        _radioTrackId = std::move(stationId);
+        _radioCoverSource = std::move(coverSource);
+        _radioStationName = title;
+        _radioStreamTitle.clear();
+        _title = std::move(title);
+        _artist = std::move(artist);
         _volume = volume;
+        _hasTrackLoudness = false;
     }
+    _radioCancel.store(false, std::memory_order_relaxed);
+    _radioActive.store(false, std::memory_order_relaxed);
     _radioStarting.store(true, std::memory_order_release);
     const std::wstring deviceId(outputDeviceId);
     try {
-        _radioStartThread = std::thread([this, stationUrl = std::move(stationUrl), deviceId, exclusive] {
+        _radioStartThread = std::thread([this, radioGen, stationUrl = std::move(stationUrl), deviceId, exclusive] {
             const HRESULT com = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             if (FAILED(com)) {
                 _error = "COM could not be initialized for radio playback";
@@ -339,9 +459,24 @@ bool PlaybackController::playRadio(std::string stationId, std::string stationUrl
                     _engine.setEqualizer(_equalizer);
                     _engine.setDeviceEqProfiles(_deviceEqProfiles);
                     _engine.setVolume(_volume);
+                    _engine.setPlaybackSpeed(1.0f);
+                    _engine.setFadeOutGain(1.0f);
                 }
 
-                const bool streamStarted = _radio.start(_engine, stationUrl, {}, &startError, &_radioCancel);
+                auto onIcyTitle = [this, radioGen](std::string_view rawTitle) {
+                    if (_generation.load(std::memory_order_acquire) != radioGen) return;
+                    const std::string clean = sanitizeIcyText(rawTitle);
+                    if (clean.empty()) return;
+                    const auto [parsedArtist, parsedTitle] = parseIcyTitle(clean);
+                    std::lock_guard lock(_settingsMutex);
+                    if (_generation.load(std::memory_order_acquire) != radioGen) return;
+                    _radioStreamTitle = clean;
+                    if (!parsedTitle.empty()) {
+                        _title = parsedTitle;
+                        _artist = parsedArtist.empty() ? _radioStationName : parsedArtist;
+                    }
+                };
+                const bool streamStarted = _radio.start(_engine, stationUrl, onIcyTitle, &startError, &_radioCancel);
                 if (!streamStarted) {
                     _error = std::move(startError);
                 } else if (_radioCancel.load(std::memory_order_relaxed)) {
@@ -470,11 +605,15 @@ void PlaybackController::stop() {
         _coverSource.clear();
         _radioTrackId.clear();
         _radioCoverSource.clear();
+        _radioStationName.clear();
+        _radioStreamTitle.clear();
         _error.clear();
         _durationHintMs = -1;
         _streamIsWebm = false;
         _fromCache = false;
+        _hasTrackLoudness = false;
     }
+    _engine.setFadeOutGain(1.0f);
     _radioActive.store(false, std::memory_order_release);
     _cloudActive.store(false, std::memory_order_release);
     _cloudFailed.store(false, std::memory_order_release);
@@ -507,19 +646,66 @@ void PlaybackController::setDeviceEqProfiles(std::map<std::wstring, PeqProfile> 
     if (!_radioStarting.load(std::memory_order_acquire)) _engine.setDeviceEqProfiles(_deviceEqProfiles);
 }
 
+void PlaybackController::setPlaybackSpeed(float speed) {
+    const float clamped = std::clamp(speed, 0.5f, 2.0f);
+    std::lock_guard lock(_settingsMutex);
+    _playbackSpeed = clamped;
+    if (!_radioActive.load(std::memory_order_acquire) && !_radioStarting.load(std::memory_order_acquire)) {
+        _engine.setPlaybackSpeed(clamped);
+    }
+}
+
+float PlaybackController::playbackSpeed() const {
+    std::lock_guard lock(_settingsMutex);
+    return _playbackSpeed;
+}
+
+void PlaybackController::setLoudnessSettings(bool normalizeVolume, int targetLufs) {
+    std::lock_guard lock(_settingsMutex);
+    _normalizeVolume = normalizeVolume;
+    _loudnessTarget = targetLufs;
+    if (_radioActive.load(std::memory_order_acquire) || _radioStarting.load(std::memory_order_acquire)) return;
+    if (_normalizeVolume && _hasTrackLoudness) {
+        _engine.setReplayGain(computeLoudnessGainDb(_loudnessTarget, _trackLoudnessDb), 1.0f);
+    } else {
+        _engine.setReplayGain(0.0f, 1.0f);
+    }
+}
+
+void PlaybackController::setFadeOutGain(float gain01) {
+    _engine.setFadeOutGain(gain01);
+}
+
+bool PlaybackController::beginTransition(const std::filesystem::path& incomingFile, std::string_view mode,
+                                         int crossfadeSec, std::string* error) {
+    if (crossfadeSec <= 0 || mode == "off" || _radioActive.load(std::memory_order_acquire)) {
+        if (error) *error = "transition disabled";
+        return false;
+    }
+    const int clampedSec = std::clamp(crossfadeSec, 1, 12);
+    if (mode == "automix") {
+        if (_engine.beginAutoMixCrossfade(incomingFile, clampedSec, error)) return true;
+        // Fallback to equal-power crossfade when AutoMix analysis or speech DSP prevents beat-matching.
+        return _engine.beginCrossfade(incomingFile, static_cast<int64_t>(clampedSec) * 1000, error);
+    }
+    return _engine.beginCrossfade(incomingFile, static_cast<int64_t>(clampedSec) * 1000, error);
+}
+
 PlaybackSnapshot PlaybackController::snapshot() {
     const uint64_t gen = _generation.load(std::memory_order_acquire);
     if (_radioStarting.load(std::memory_order_acquire)) {
         std::lock_guard lock(_settingsMutex);
         return {{}, _title, _artist, {}, 0, -1, false, true, true, true, _radioTrackId, _radioCoverSource, {}, gen,
-                false, false, EngineErrorKind::None, false, false};
+                false, false, EngineErrorKind::None, false, false, _radioStationName, _radioStreamTitle, false, false,
+                1.0f};
     }
 
     if (_cloudStarting.load(std::memory_order_acquire)) {
         std::lock_guard lock(_settingsMutex);
         const int64_t pendingSeek = _pendingSeekMs.load(std::memory_order_acquire);
         return {{}, _title, _artist, {}, pendingSeek > 0 ? pendingSeek : 0, _durationHintMs, false, true, true, false,
-                _trackId, _coverSource, _videoId, gen, false, false, EngineErrorKind::None, false, false};
+                _trackId, _coverSource, _videoId, gen, false, false, EngineErrorKind::None, false, false, {}, {},
+                false, false, _playbackSpeed};
     }
 
     const bool radio = _radioActive.load(std::memory_order_acquire);
@@ -561,7 +747,12 @@ PlaybackSnapshot PlaybackController::snapshot() {
             streamFailed,
             errKind,
             _streamIsWebm,
-            _fromCache};
+            _fromCache,
+            radio ? _radioStationName : std::string{},
+            radio ? _radioStreamTitle : std::string{},
+            _engine.crossfading(),
+            _engine.autoMixing(),
+            radio ? 1.0f : _playbackSpeed};
 }
 
 std::size_t PlaybackController::render(float* stereo, std::size_t frames) {

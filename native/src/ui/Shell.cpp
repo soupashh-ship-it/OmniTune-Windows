@@ -77,7 +77,7 @@ enum class ShellIcon {
     StationMix, Rules, Playlist, Settings, More, Add, Previous, Next, Shuffle, Repeat,
     RepeatOne, Cast, Queue, Video, Lyrics, Visualizer, MiniPlayer, Volume, VolumeMute, VolumeLow,
     VolumeMid, Close, Minimize, Maximize, Restore, Expand, Play, Pause, Heart, HeartFilled,
-    MusicNote, Radio, Sparkle, Stats, ChevronLeft, ChevronRight, ChevronDown, ChevronUp
+    MusicNote, Radio, Sparkle, Stats, Clock, ChevronLeft, ChevronRight, ChevronDown, ChevronUp
 };
 
 struct NavItem {
@@ -521,6 +521,7 @@ std::wstring_view shellIconSvgPath(ShellIcon icon, float sizeDip) {
         case ShellIcon::Podcasts: return L"icons/16/podcast.svg";
         case ShellIcon::Social: return L"icons/16/users.svg";
         case ShellIcon::StationMix: return L"icons/16/clock.svg";
+        case ShellIcon::Clock: return L"icons/16/clock.svg";
         case ShellIcon::Rules: return L"icons/16/sliders.svg";
         case ShellIcon::Playlist: return L"icons/16/playlist.svg";
         case ShellIcon::Settings: return L"icons/16/settings.svg";
@@ -2465,8 +2466,27 @@ PlayerBarLayout narrowPlayerBar(const ShellState& state) {
     return {static_cast<float>(state.windowWidth), static_cast<float>(state.windowHeight)};
 }
 
+bool playerBarSleepVisible(const ShellState& state) {
+    return !PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)) && state.windowWidth >= 1024;
+}
+
+float playerBarSleepWidth(const ShellState& state) {
+    if (!playerBarSleepVisible(state)) return 0.0f;
+    return state.sleepTimerActive ? 62.0f : 28.0f;
+}
+
+bool playerBarSpeedVisible(const ShellState& state) {
+    return state.playbackActive && !state.playbackIsRadio && state.windowWidth >= 1024;
+}
+
+float playerBarSpeedWidth(const ShellState& state) {
+    return playerBarSpeedVisible(state) ? 44.0f : 0.0f;
+}
+
 float playerBarRightClusterWidth(const ShellState& state) {
-    return playerBarVideoVisible(state) ? 403.0f : 373.0f;
+    const float base = playerBarVideoVisible(state) ? 403.0f : 373.0f;
+    return base + (playerBarSleepVisible(state) ? (playerBarSleepWidth(state) + 4.0f) : 0.0f) +
+           (playerBarSpeedVisible(state) ? (playerBarSpeedWidth(state) + 4.0f) : 0.0f);
 }
 
 float playerBarCenterX(const ShellState& state) {
@@ -2626,6 +2646,20 @@ Rect playerBarSocialRect(const ShellState& state) {
     const float w = static_cast<float>(state.windowWidth);
     const float shift = playerBarVideoVisible(state) ? 30.0f : 0.0f;
     return {w - 381.0f - shift, top + 30.0f, w - 353.0f - shift, top + 58.0f};
+}
+
+Rect playerBarSleepRect(const ShellState& state) {
+    if (!playerBarSleepVisible(state)) return {};
+    const Rect social = playerBarSocialRect(state);
+    const float sw = playerBarSleepWidth(state);
+    return {social.left - 4.0f - sw, social.top, social.left - 4.0f, social.bottom};
+}
+
+Rect playerBarSpeedRect(const ShellState& state) {
+    if (PlayerBarLayout::narrow(static_cast<float>(state.windowWidth)) || !playerBarSpeedVisible(state)) return {};
+    const Rect sleep = playerBarSleepRect(state);
+    const float spw = playerBarSpeedWidth(state);
+    return {sleep.left - 4.0f - spw, sleep.top + 3.0f, sleep.left - 4.0f, sleep.bottom - 3.0f};
 }
 
 Rect castPickerPanelRect(int windowWidth, int windowHeight) {
@@ -3393,6 +3427,19 @@ void paintWaveSeekBar(ot::gfx::Renderer& r, const ShellState& state, const Rect&
     if (buffered > 0.0f)
         r.fillRect({track.left, rail.top, track.left + track.width() * buffered, rail.bottom},
                    state.theme.fgTertiary.withAlpha(0.30f), 2.0f);
+    // SponsorBlock segment markers on the seek bar (subtle aged-amber bands).
+    if (playerBar && state.sponsorBlockEnabled && state.playbackDurationMs > 0) {
+        for (const auto& seg : state.sponsorBlockSegments) {
+            if (seg.endMs <= seg.startMs) continue;
+            const float s0 = std::clamp(static_cast<float>(seg.startMs) / static_cast<float>(state.playbackDurationMs),
+                                        0.0f, 1.0f);
+            const float s1 = std::clamp(static_cast<float>(seg.endMs) / static_cast<float>(state.playbackDurationMs),
+                                        0.0f, 1.0f);
+            const float x0 = track.left + track.width() * s0;
+            const float x1 = (std::max)(x0 + 2.0f, track.left + track.width() * s1);
+            r.fillRect({x0, centerY - 3.5f, x1, centerY + 3.5f}, Color::rgb(0xDC943C, 0.72f), 1.5f);
+        }
+    }
     r.fillRect({track.left, rail.top, track.left + track.width() * progress, rail.bottom}, state.theme.accent, 2.0f);
 
     for (const auto& chapter : state.playbackChapters) {
@@ -3659,7 +3706,8 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
     if (s.playbackIsRadio) {
         if (showTimes) r.drawText(L"LIVE", {seek.left - 46.0f, top + 60.0f, seek.left - 10.0f, top + 78.0f},
                    10.5f, s.theme.accent, TextAlign::Right, true, false, TextFont::Monospace);
-        if (showTimes) r.drawText(L"RADIO", {seek.right + 10.0f, top + 60.0f, seek.right + 48.0f, top + 78.0f},
+        const std::wstring radioTag = s.radioStreamTitle.empty() ? L"RADIO" : L"ICY";
+        if (showTimes) r.drawText(radioTag, {seek.right + 10.0f, top + 60.0f, seek.right + 48.0f, top + 78.0f},
                    10.5f, s.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
         r.fillRect({seek.left, (seek.top + seek.bottom) * 0.5f - 1.0f, seek.right,
                     (seek.top + seek.bottom) * 0.5f + 1.0f}, s.theme.hairlineDefault, 2.0f);
@@ -3691,6 +3739,48 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
         const Color color = active ? s.theme.accent : mixColor(s.theme.fgSecondary, s.theme.fgPrimary, hover);
         paintIcon(r, icon, bounds, color, 1.45f, iconDip);
     };
+    const auto centerTextInPill = [](const Rect& pill, float fontSize) {
+        const float boxH = fontSize * 1.45f;
+        const float top = (pill.top + pill.bottom - boxH) * 0.5f;
+        return Rect{pill.left, top, pill.right, top + boxH};
+    };
+    const auto formatSpeedLabel = [](float spd) {
+        wchar_t buf[16]{};
+        if (std::fabs(spd - std::round(spd)) < 0.01f) std::swprintf(buf, 16, L"%.0fx", spd);
+        else if (std::fabs(spd * 10.0f - std::round(spd * 10.0f)) < 0.01f) std::swprintf(buf, 16, L"%.1fx", spd);
+        else std::swprintf(buf, 16, L"%.2fx", spd);
+        return std::wstring(buf);
+    };
+    const Rect speedBtn = playerBarSpeedRect(s);
+    if (speedBtn.width() > 0.0f) {
+        const float activeSpd = s.playbackIsRadio ? 1.0f : s.musicSpeed;
+        const bool modified = std::fabs(activeSpd - 1.0f) >= 0.01f;
+        r.fillRect(speedBtn, modified ? s.theme.accent.withAlpha(0.16f) : s.theme.bgElevated.withAlpha(0.55f), 11.0f);
+        r.strokeRect(speedBtn, modified ? s.theme.accent.withAlpha(0.55f) : s.theme.hairlineDefault, 1.0f, 11.0f);
+        r.drawText(formatSpeedLabel(activeSpd), centerTextInPill(speedBtn, 10.0f), 10.0f,
+                   modified ? s.theme.accent : s.theme.fgSecondary,
+                   TextAlign::Center, modified, false, TextFont::Monospace);
+    }
+    const Rect sleepBtn = playerBarSleepRect(s);
+    if (sleepBtn.width() > 0.0f) {
+        if (s.sleepTimerActive) {
+            r.fillRect(sleepBtn, s.theme.accent.withAlpha(0.16f), 12.0f);
+            r.strokeRect(sleepBtn, s.theme.accent.withAlpha(0.60f), 1.0f, 12.0f);
+            r.drawText(s.sleepTimerLabel.empty() ? L"Timer" : s.sleepTimerLabel,
+                       centerTextInPill(sleepBtn, 10.0f), 10.0f,
+                       s.theme.accent, TextAlign::Center, true, false, TextFont::Monospace);
+        } else {
+            paintTool(sleepBtn, ShellIcon::Clock, false);
+        }
+    }
+    if (s.autoMixActive && showTimes) {
+        const Rect repeatBtn = playerBarRepeatRect(s);
+        const Rect mixBadge{repeatBtn.right + 12.0f, repeatBtn.top + 8.0f, repeatBtn.right + 66.0f, repeatBtn.bottom - 8.0f};
+        r.fillRect(mixBadge, s.theme.accent.withAlpha(0.16f), 9.0f);
+        r.strokeRect(mixBadge, s.theme.accent.withAlpha(0.52f), 1.0f, 9.0f);
+        r.drawText(L"AUTOMIX", centerTextInPill(mixBadge, 8.0f), 8.0f, s.theme.accent,
+                   TextAlign::Center, true, false, TextFont::Monospace);
+    }
     paintTool(playerBarSocialRect(s), ShellIcon::Social, s.route == Route::Social || s.jamActive);
     paintTool(playerBarCastRect(s), ShellIcon::Cast,
               s.castConnected || shellOverlayOpen(s, ShellOverlayId::CastPicker));
@@ -3708,7 +3798,7 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
         r.fillRect(badge, s.theme.accent, 5.5f);
         r.drawText(countLabel, badge, 7.5f, s.theme.onAccent, TextAlign::Center, true, false, TextFont::Monospace);
     }
-    paintTool(playerBarVisualizerRect(s), ShellIcon::Visualizer, s.route == Route::NowPlaying);
+    paintTool(playerBarVisualizerRect(s), ShellIcon::Visualizer, shellOverlayOpen(s, ShellOverlayId::Visualizer));
 
     const Rect volume = playerBarVolumeRect(s);
     if (volume.width() > 0 && volume.height() > 0) {
@@ -5166,6 +5256,16 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
         openShellOverlay(state, ShellOverlayId::CastPicker);
         state.requestCastDiscover = true;
     }));
+    if (const Rect speedBtn = playerBarSpeedRect(state); speedBtn.width() > 0.0f) {
+        out.push_back(makeButtonSlot(speedBtn, [&state](const ShellInput&, const Rect&) {
+            state.requestCyclePlaybackSpeed = true;
+        }));
+    }
+    if (const Rect sleepBtn = playerBarSleepRect(state); sleepBtn.width() > 0.0f) {
+        out.push_back(makeButtonSlot(sleepBtn, [&state](const ShellInput&, const Rect&) {
+            state.requestOpenSleepTimerMenu = true;
+        }));
+    }
     out.push_back(makeButtonSlot(playerBarSocialRect(state), [&state](const ShellInput&, const Rect&) {
         state.route = Route::Social;
     }));
@@ -5180,7 +5280,7 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
         state.requestToggleLyricsFullscreen = true;
     }));
     out.push_back(makeButtonSlot(playerBarVisualizerRect(state), [&state](const ShellInput&, const Rect&) {
-        state.route = Route::NowPlaying;
+        state.requestToggleVisualizer = true;
     }));
     out.push_back(makeButtonSlot(playerBarExpandRect(state), [&state](const ShellInput&, const Rect&) {
         if (state.route == Route::NowPlaying) {

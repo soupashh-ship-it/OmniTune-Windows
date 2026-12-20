@@ -505,7 +505,7 @@ std::vector<Item> staticItems() {
         }
     }
     if (host().onQuitApp) {
-        items.push_back(commandItem("cmd:quit", trW("ShadeTube'dan çık"), trW("Uygulama"), "logout", [] {
+        items.push_back(commandItem("cmd:quit", trW("OmniTune'dan çık"), trW("Uygulama"), "logout", [] {
             if (host().onQuitApp) host().onQuitApp();
         }));
     }

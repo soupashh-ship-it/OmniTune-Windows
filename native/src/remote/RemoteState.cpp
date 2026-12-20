@@ -159,7 +159,7 @@ std::string buildRemoteI18nJson() {
     };
     json strings = {
         {"title", trOr("Telefondan kumanda", "Phone remote")},
-        {"pairHint", trOr("Bilgisayarındaki ShadeTube'da Ayarlar › Telefondan kumanda bölümünü aç ve QR kodu bu telefonun kamerasıyla tara.",
+        {"pairHint", trOr("Bilgisayarındaki OmniTune'da Ayarlar › Telefondan kumanda bölümünü aç ve QR kodu bu telefonun kamerasıyla tara.",
                           "In OmniTune on your computer, open Settings › Phone remote and scan the QR code.")},
         {"codeLabel", trOr("Bağlantı kodu", "Pairing code")},
         {"connect", trOr("Bağlan", "Connect")},
@@ -170,7 +170,7 @@ std::string buildRemoteI18nJson() {
         {"revoked", trOr("Bu telefonun bağlantısı kesildi. Yeniden bağlanmak için QR kodu tara.",
                          "This phone was disconnected. Scan the QR code again.")},
         {"throttled", trOr("Çok fazla hatalı deneme. Biraz bekleyip yeniden dene.", "Too many attempts. Try again shortly.")},
-        {"offline", trOr("ShadeTube'a ulaşılamıyor. Yeniden bağlanılıyor…", "Reconnecting to OmniTune…")},
+        {"offline", trOr("OmniTune'a ulaşılamıyor. Yeniden bağlanılıyor…", "Reconnecting to OmniTune…")},
         {"disconnectPhone", trOr("Bu telefonun bağlantısını kes", "Disconnect this phone")},
         {"tabNow", trOr("Şimdi çalıyor", "Now playing")},
         {"tabQueue", trOr("Sıradaki", "Queue")},

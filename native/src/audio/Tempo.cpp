@@ -473,7 +473,7 @@ Estimate fromEnvelope(const std::vector<float>& env, double fr) {
     }
     if (bestP <= 0) return out;
     double p = peakNear(bestP, 1.0);
-    if (std::getenv("SHADETUBE_TEMPO_DEBUG")) {   // dev: the candidates (tempo_test file)
+    if (std::getenv("OT_TEMPO_DEBUG")) {   // dev: the candidates (tempo_test file)
         std::fprintf(stderr, "  best %.1f BPM  A(P) %.3f  A(P/2) %.3f  A(2P) %.3f  A(3P/2) %.3f  A(2P/3) %.3f\n", 60 * fr / p, A(p),
                      A(peakNear(p / 2, 1)), A(peakNear(2 * p, 2)), A(peakNear(1.5 * p, 1.5)), A(peakNear(p / 1.5, 1)));
         for (double q = lagMin; q <= lagMax; q += 0.125) {

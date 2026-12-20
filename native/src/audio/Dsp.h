@@ -78,6 +78,7 @@ public:
 
     void setTempo(double tempo);
     double tempo() const { return _tempo; }
+    void reset();
 
     // Feeds input and appends stretched output. Input must be interleaved at the configured channel count.
     void push(std::span<const float> interleavedInput);
@@ -93,8 +94,10 @@ private:
     int _frameFrames = 960;
     int _searchFrames = 480;
     std::vector<float> _input;    // interleaved, retained for correlation search
-    std::vector<float> _output;   // interleaved, ready to read
+    std::vector<float> _output;   // interleaved, ready to read (finalized hops)
+    std::vector<float> _overlap;  // interleaved, pending tail half for overlap-add
     std::size_t _inputReadFrame = 0;
+    bool _primed = false;
     std::vector<float> _previousTail;
     std::vector<float> _window;
 };

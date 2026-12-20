@@ -59,6 +59,7 @@ add_subdirectory(ytmusic)
 add_subdirectory(updater)
 add_subdirectory(track_table)
 add_subdirectory(library_shelf)
+add_subdirectory(wave1a)
 
 
 find_package(Python3 COMPONENTS Interpreter QUIET)

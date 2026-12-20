@@ -3055,10 +3055,10 @@ void testNowPlayingAndPlayerBarControls() {
     state.route = ot::ui::Route::Home;
     state.seekFocused = false;
     state.requestTogglePlayback = false;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 624.5f, 745.0f}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 566.7f, 745.0f}));
     EXPECT(state.requestTogglePlayback);
     state.requestSeekMs = -1;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 624.5f, 780.0f}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 566.7222f, 780.0f}));
     EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(90'000));
     EXPECT(state.seekFocused && state.seekFocusedInPlayerBar);
 }
@@ -3139,7 +3139,7 @@ void testWaveSeekBarHoverAndKeyboard() {
     EXPECT(!state.seekFocused);
 
     state.route = ot::ui::Route::Home;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 756.0f, 786.0f}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 700.0f, 781.0f}));
     EXPECT(state.seekFocused);
     EXPECT(state.seekFocusedInPlayerBar);
     state.playbackPositionMs = 178'000;
@@ -4506,7 +4506,7 @@ void testCloudTrackPlaybackRequests() {
     idleQueue.route = ot::ui::Route::Home;
     idleQueue.queueRows.push_back({"yt:abc123def45", "abc123def45", L"Queued Song", L"Queue Artist", L"", L"", L"",
                                    180'000, 0.0, true});
-    EXPECT(handleShellTestInput(idleQueue, {ot::ui::ShellInputKind::PointerUp, 646.0f, 745.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(idleQueue, {ot::ui::ShellInputKind::PointerUp, 623.0f, 745.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(idleQueue.requestTogglePlayback);
 
     idleQueue.requestTogglePlayback = false;

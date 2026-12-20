@@ -39,6 +39,7 @@ enum class ShellOverlayId {
     RadioCountryMenu,
     RadioCustomDialog,
     LyricsFullscreen,
+    Visualizer,
     ShortcutSheet,
 };
 
@@ -773,8 +774,52 @@ struct ShellState {
     int themeMode = 0;
     int accentMode = 1;
     bool sponsorBlockEnabled = true;
+    std::string sponsorBlockCategories = "music_offtopic,sponsor,selfpromo,interaction";
+    struct SponsorSegmentUi {
+        int64_t startMs = 0;
+        int64_t endMs = 0;
+        std::string category;
+    };
+    std::vector<SponsorSegmentUi> sponsorBlockSegments;
     bool requestDownloadSettingsChange = false;
     bool exclusiveAudio = false;
+    bool normalizeVolume = true;
+    int loudnessTarget = -14;
+    std::string transitionMode = "smart";
+    int crossfadeSec = 6;
+    bool transitionActive = false;
+    bool autoMixActive = false;
+    float musicSpeed = 1.0f;
+    float podcastSpeed = 1.0f;
+    bool requestCyclePlaybackSpeed = false;
+    int audioQualityTier = 0; // 0 = High, 1 = Normal, 2 = Max
+    bool preloadNext = true;
+    bool endlessPlayback = true;
+    bool smartShuffle = false;
+    bool tasteModel = true;
+    std::string altSource = "off";
+    bool altSoundCloud = true;
+    std::string previewMode = "hold";
+    bool pauseOnDeviceLoss = true;
+    bool resumeOnDeviceReturn = false;
+    std::string callAction = "none";
+    bool compactLists = false;
+    bool sleepTimerActive = false;
+    bool sleepTimerEndOfTrack = false;
+    std::wstring sleepTimerLabel;
+    int requestSleepTimerMinutes = -999; // -999=none, 0=off, -1=end-of-track, >0=minutes
+    bool requestOpenSleepTimerMenu = false;
+    std::string visualizerMode = "ring"; // "bars", "ring", "wave", "aurora"
+    bool visualizerLyrics = true;
+    std::array<float, 64> visualizerBands{};
+    std::array<float, 256> visualizerWave{};
+    float visualizerBass = 0.0f;
+    float visualizerMid = 0.0f;
+    float visualizerTreble = 0.0f;
+    bool requestVisualizerSettingsChange = false;
+    bool requestToggleVisualizer = false;
+    std::wstring radioStationName;
+    std::wstring radioStreamTitle;
     bool requestAudioSettingsChange = false;
     bool requestChooseDownloadsDirectory = false;
     bool requestMiniPlayer = false;

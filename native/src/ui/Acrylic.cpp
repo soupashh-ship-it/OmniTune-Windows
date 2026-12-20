@@ -55,8 +55,7 @@ bool acrylicAllowed() {
     static double checkedAt = -1e9;
     static bool allowed = true;
     wchar_t env[16]{};
-    if (GetEnvironmentVariableW(L"OMNITUNE_ACRYLIC", env, 16) > 0 ||
-        GetEnvironmentVariableW(L"SHADETUBE_ACRYLIC", env, 16) > 0) {
+    if (GetEnvironmentVariableW(L"OMNITUNE_ACRYLIC", env, 16) > 0) {
         const std::wstring_view s(env);
         if (s == L"force") return true;
         if (s == L"off") return false;

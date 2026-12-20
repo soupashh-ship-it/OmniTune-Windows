@@ -173,12 +173,21 @@ void WsolaTimeStretch::updateLengths() {
     _searchFrames = std::max(64, static_cast<int>(_sampleRate * 0.010));   // +-10 ms correlation search
     _window.resize(static_cast<size_t>(_frameFrames));
     for (int i = 0; i < _frameFrames; ++i) {
-        // Hann window for overlap-add.
+        // Periodic Hann window so overlapping halves sum to exactly 1.0.
         _window[static_cast<size_t>(i)] =
             0.5f - 0.5f * std::cos(2.0f * static_cast<float>(kPi) * static_cast<float>(i) /
-                                  static_cast<float>(_frameFrames - 1));
+                                  static_cast<float>(_frameFrames));
     }
-    _previousTail.assign(static_cast<size_t>(_frameFrames) * _channels, 0.0f);
+    reset();
+}
+
+void WsolaTimeStretch::reset() {
+    _input.clear();
+    _output.clear();
+    _inputReadFrame = 0;
+    _primed = false;
+    _overlap.assign(static_cast<size_t>(_frameFrames / 2) * _channels, 0.0f);
+    _previousTail.assign(static_cast<size_t>(_frameFrames / 2) * _channels, 0.0f);
 }
 
 void WsolaTimeStretch::setTempo(double tempo) {
@@ -188,58 +197,97 @@ void WsolaTimeStretch::setTempo(double tempo) {
 }
 
 void WsolaTimeStretch::push(std::span<const float> interleavedInput) {
-    _input.insert(_input.end(), interleavedInput.begin(), interleavedInput.end());
+    if (interleavedInput.empty() || _channels <= 0) return;
     if (std::abs(_tempo - 1.0) < 1e-6) {
-        // Unity: pass through, keeping the read cursor coherent.
-        _output.assign(_input.begin(), _input.end());
+        // Unity: pass through without wiping any already-buffered output.
+        _output.insert(_output.end(), interleavedInput.begin(), interleavedInput.end());
         _input.clear();
         _inputReadFrame = 0;
+        _primed = false;
+        std::fill(_overlap.begin(), _overlap.end(), 0.0f);
+        std::fill(_previousTail.begin(), _previousTail.end(), 0.0f);
         return;
     }
 
-    const std::size_t frameSamples = static_cast<std::size_t>(_frameFrames) * _channels;
-    const std::size_t hopOut = static_cast<std::size_t>(_frameFrames) / 2;
-    const std::size_t hopIn = static_cast<std::size_t>(std::max(1.0, hopOut * _tempo));
-    const std::size_t searchSamples = static_cast<std::size_t>(_searchFrames) * _channels;
+    _input.insert(_input.end(), interleavedInput.begin(), interleavedInput.end());
 
-    while ((_inputReadFrame * _channels) + frameSamples + searchSamples <= _input.size()) {
-        const std::size_t base = _inputReadFrame * _channels;
+    const std::size_t ch = static_cast<std::size_t>(_channels);
+    const std::size_t frameFrames = static_cast<std::size_t>(_frameFrames);
+    const std::size_t hopOut = frameFrames / 2;
+    const std::size_t hopOutSamples = hopOut * ch;
+    const std::size_t frameSamples = frameFrames * ch;
+    const std::size_t searchSamples = static_cast<std::size_t>(_searchFrames) * ch;
+    const std::size_t hopIn = std::max<std::size_t>(1, static_cast<std::size_t>(std::llround(hopOut * _tempo)));
 
-        // Correlation search: pick the offset whose first half best matches the previous frame's tail.
+    while ((_inputReadFrame * ch) + frameSamples + searchSamples <= _input.size()) {
+        const std::size_t base = _inputReadFrame * ch;
+
         std::size_t bestOffset = 0;
-        double bestScore = -1e30;
-        for (std::size_t offset = 0; offset <= searchSamples; offset += _channels) {
-            double score = 0.0;
-            for (std::size_t s = 0; s < hopOut * _channels; ++s) {
-                score += static_cast<double>(_input[base + offset + s]) * _previousTail[s];
-            }
-            if (score > bestScore) {
-                bestScore = score;
-                bestOffset = offset;
+        if (_primed && _previousTail.size() == hopOutSamples) {
+            // Normalized-energy-safe cross-correlation on first half against previous frame's second half.
+            double bestScore = -1e30;
+            for (std::size_t offset = 0; offset <= searchSamples; offset += ch) {
+                double dot = 0.0;
+                for (std::size_t s = 0; s < hopOutSamples; ++s) {
+                    dot += static_cast<double>(_input[base + offset + s]) * static_cast<double>(_previousTail[s]);
+                }
+                if (dot > bestScore) {
+                    bestScore = dot;
+                    bestOffset = offset;
+                }
             }
         }
 
-        // Overlap-add this window onto the output tail.
-        _output.resize(_output.size() + hopOut * _channels, 0.0f);
-        const std::size_t outBase = _output.size() - hopOut * _channels;
-        for (std::size_t s = 0; s < frameSamples && outBase + s < _output.size(); ++s) {
-            _output[outBase + s] += _input[base + bestOffset + s] * _window[s / _channels];
+        const std::size_t src = base + bestOffset;
+        if (!_primed) {
+            // First window: save the second half into _overlap/_previousTail directly so no fade-in dip occurs.
+            for (std::size_t s = 0; s < hopOutSamples; ++s) {
+                _output.push_back(_input[src + s]);
+                _overlap[s] = _input[src + hopOutSamples + s] * _window[hopOut + (s / ch)];
+                _previousTail[s] = _input[src + hopOutSamples + s];
+            }
+            _primed = true;
+        } else {
+            // Overlap-add first half onto _overlap and emit hopOut finalized frames.
+            const std::size_t outBase = _output.size();
+            _output.resize(outBase + hopOutSamples);
+            for (std::size_t s = 0; s < hopOutSamples; ++s) {
+                const float w0 = _window[s / ch];
+                _output[outBase + s] = _overlap[s] + _input[src + s] * w0;
+            }
+            // Second half becomes next overlap tail (bounds-safe: src + frameSamples <= _input.size()).
+            for (std::size_t s = 0; s < hopOutSamples; ++s) {
+                const float w1 = _window[hopOut + (s / ch)];
+                const float sample = _input[src + hopOutSamples + s];
+                _overlap[s] = sample * w1;
+                _previousTail[s] = sample;
+            }
         }
-        _previousTail.assign(_input.begin() + static_cast<std::ptrdiff_t>(base + bestOffset + hopOut * _channels),
-                             _input.begin() + static_cast<std::ptrdiff_t>(base + bestOffset + hopOut * _channels +
-                                                                          frameSamples));
 
         _inputReadFrame += hopIn;
     }
+
+    // Compact consumed input so memory stays bounded during long playback sessions.
+    if (_inputReadFrame > frameFrames * 4) {
+        const std::size_t dropSamples = _inputReadFrame * ch;
+        if (dropSamples <= _input.size()) {
+            _input.erase(_input.begin(), _input.begin() + static_cast<std::ptrdiff_t>(dropSamples));
+            _inputReadFrame = 0;
+        }
+    }
 }
 
-std::size_t WsolaTimeStretch::availableOutputFrames() const { return _output.size() / _channels; }
+std::size_t WsolaTimeStretch::availableOutputFrames() const { return _output.size() / static_cast<std::size_t>(_channels); }
 
 std::size_t WsolaTimeStretch::read(std::span<float> interleavedOutput) {
-    const std::size_t count = std::min(interleavedOutput.size(), _output.size());
+    const std::size_t ch = static_cast<std::size_t>(_channels);
+    const std::size_t wantFrames = interleavedOutput.size() / ch;
+    const std::size_t availFrames = _output.size() / ch;
+    const std::size_t frames = std::min(wantFrames, availFrames);
+    const std::size_t count = frames * ch;
     std::copy_n(_output.begin(), static_cast<std::ptrdiff_t>(count), interleavedOutput.begin());
     _output.erase(_output.begin(), _output.begin() + static_cast<std::ptrdiff_t>(count));
-    return count / _channels;
+    return frames;
 }
 
 } // namespace ot::audio

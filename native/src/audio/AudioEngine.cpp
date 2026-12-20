@@ -544,6 +544,7 @@ bool AudioEngine::beginCrossfade(const std::filesystem::path& webmOpus, int64_t 
         }
         _fade = slot;
         _crossfading.store(true);
+        _autoMixing.store(false);
     }
     _cv.notify_all();
     return true;
@@ -647,6 +648,7 @@ bool AudioEngine::beginAutoMixCrossfade(const std::filesystem::path& incomingFil
         }
         _fade = incoming;
         _crossfading.store(true);
+        _autoMixing.store(incoming->autoMix && incoming->stretching);
     }
     _cv.notify_all();
     return true;
@@ -697,7 +699,9 @@ void AudioEngine::seekMs(int64_t ms) {
         _fade.reset();   // a seek abandons an unfinished crossfade
         _preview.reset();
         _crossfading.store(false);
+        _autoMixing.store(false);
         _previewActive.store(false);
+        _userStretchReset.store(true, std::memory_order_release);
     }
     if (!main) return;
     main->speechReset.store(true, std::memory_order_release);
@@ -720,7 +724,13 @@ int64_t AudioEngine::positionMs() const {
 void AudioEngine::setVolume(float slider01) { _volume.store(std::clamp(slider01, 0.0f, 1.0f)); }
 
 void AudioEngine::setReplayGain(float trackGainDb, float trackPeak) {
-    _gain.store(replayGainLinear(trackGainDb, trackPeak));
+    _gain.store(replayGainLinear(trackGainDb, trackPeak, 8.0f));
+}
+
+void AudioEngine::setPlaybackSpeed(float speed) {
+    const float clamped = std::clamp(speed, 0.5f, 2.0f);
+    const float prev = _userSpeed.exchange(clamped, std::memory_order_relaxed);
+    if (std::abs(clamped - prev) >= 0.005f) _userStretchReset.store(true, std::memory_order_release);
 }
 
 void AudioEngine::setSpeech(SpeechDsp settings) {
@@ -1108,7 +1118,34 @@ size_t AudioEngine::read(float* out, size_t frames) {
 
     const int64_t mainPositionBefore = set.main ? set.main->positionFrames.load(std::memory_order_relaxed) : 0;
     size_t gotMain = 0;
-    if (set.main) gotMain = readSlot(*set.main, _mainBuf.data(), frames, true, speech);
+    if (set.main) {
+        const float userSpeed = _userSpeed.load(std::memory_order_relaxed);
+        const bool bypassSpeed = std::abs(userSpeed - 1.0f) < 0.005f || _crossfading.load();
+        if (bypassSpeed) {
+            if (_userStretchReset.exchange(false, std::memory_order_acq_rel) && _userStretch) {
+                _userStretch->reset();
+            }
+            gotMain = readSlot(*set.main, _mainBuf.data(), frames, true, speech);
+        } else {
+            if (!_userStretch) {
+                _userStretch = std::make_unique<WsolaTimeStretch>(static_cast<int>(_sampleRate),
+                                                                  static_cast<int>(_channels));
+            }
+            if (_userStretchReset.exchange(false, std::memory_order_acq_rel)) {
+                _userStretch->reset();
+            }
+            _userStretch->setTempo(static_cast<double>(userSpeed));
+            const size_t chunkFrames = std::max<size_t>(frames, static_cast<size_t>(std::ceil(frames * userSpeed)) + 1024);
+            _speedPullBuf.resize(chunkFrames * channels);
+            int guard = 0;
+            while (_userStretch->availableOutputFrames() < frames && guard++ < 8) {
+                const size_t pulled = readSlot(*set.main, _speedPullBuf.data(), chunkFrames, true, speech);
+                if (pulled == 0) break;
+                _userStretch->push(std::span<const float>(_speedPullBuf.data(), pulled * channels));
+            }
+            gotMain = _userStretch->read(std::span<float>(_mainBuf.data(), samples));
+        }
+    }
     const int64_t mainPositionAfter = set.main ? set.main->positionFrames.load(std::memory_order_relaxed) : 0;
 
     size_t gotFade = 0;
@@ -1180,9 +1217,19 @@ size_t AudioEngine::read(float* out, size_t frames) {
     if (mixed > 0) _spectrum.push(out, mixed, static_cast<uint32_t>(channels));
 
     const float duckedMain = previewGains(_previewActive.load(), 1.0f).duckedMain;
-    const float volume = _muted.load() ? 0.0f : cubicVolume(_volume.load()) * _gain.load();
+    const float replayGain = _gain.load();
+    const float fadeOut = _fadeOutGain.load(std::memory_order_relaxed);
+    const float volume = _muted.load() ? 0.0f : cubicVolume(_volume.load()) * replayGain * fadeOut;
     const float mainGain = volume * duckedMain;
     for (size_t i = 0; i < samples; ++i) out[i] *= mainGain;
+    // Engage soft look-ahead limiter when loudness normalization boosts above unity (e.g. Loud -11 / Very loud -7 LUFS).
+    if (replayGain > 1.001f && !_muted.load() && mixed > 0) {
+        if (!_loudnessLimiter || _limiterRate != static_cast<int>(_sampleRate)) {
+            _loudnessLimiter = std::make_unique<LookAheadLimiter>(static_cast<int>(_sampleRate));
+            _limiterRate = static_cast<int>(_sampleRate);
+        }
+        _loudnessLimiter->process(std::span<float>(out, mixed * channels));
+    }
 
     // Preview: its own gain, unaffected by the main volume / mute; the main slot is already ducked.
     size_t gotPreview = 0;
@@ -1201,6 +1248,7 @@ size_t AudioEngine::read(float* out, size_t frames) {
             _main = _fade;
             _fade.reset();
             _crossfading.store(false);
+            _autoMixing.store(false);
             if (_main) {
                 _main->trimmer.reset();
                 _durationMs.store(_main->durationMs);

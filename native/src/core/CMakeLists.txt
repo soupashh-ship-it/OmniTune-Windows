@@ -20,6 +20,7 @@ add_library(ot_core STATIC
     Settings.cpp
     SetupLogic.cpp
     SnoozeStore.cpp
+    SponsorBlock.cpp
     TrackColumns.cpp
     Util.cpp
 )

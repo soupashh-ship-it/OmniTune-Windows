@@ -369,7 +369,7 @@ void testExitAndAcrylic(Window& w, gfx::Renderer& r) {
     motion::setReduced(false);
 
     // Opaque fallback: no capture, no bitmap while the menu is open.
-    SetEnvironmentVariableW(L"SHADETUBE_ACRYLIC", L"off");
+    SetEnvironmentVariableW(L"OMNITUNE_ACRYLIC", L"off");
     const int co = Acrylic::captureCount();
     m = Menu::open(&w, {300, 100}, sampleItems());
     frames(w, r, 3);
@@ -377,7 +377,7 @@ void testExitAndAcrylic(Window& w, gfx::Renderer& r) {
     CHECK(Acrylic::liveBytes() == 0);
     m->close();
     waitFrames(w, r, 200);
-    SetEnvironmentVariableW(L"SHADETUBE_ACRYLIC", L"force");
+    SetEnvironmentVariableW(L"OMNITUNE_ACRYLIC", L"force");
 }
 
 void testToasts(Window& w, gfx::Renderer& r) {
@@ -480,7 +480,7 @@ int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     SetConsoleOutputCP(CP_UTF8);
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    SetEnvironmentVariableW(L"SHADETUBE_ACRYLIC", L"force");
+    SetEnvironmentVariableW(L"OMNITUNE_ACRYLIC", L"force");
     motion::setReduced(false);
     motion::setSystemAnimations(true);
     setUiTheme(gfx::Theme::loadEmbedded(false));

@@ -63,7 +63,6 @@ bool enabled(bool settingPageTransitions) {
 double motionScale() {
     wchar_t v[16] = {};
     if (GetEnvironmentVariableW(L"OT_MOTION_SCALE", v, 16) > 0) return std::clamp(_wtof(v), 1.0, 50.0);
-    if (GetEnvironmentVariableW(L"SHADETUBE_MOTION_SCALE", v, 16) > 0) return std::clamp(_wtof(v), 1.0, 50.0);
     return 1.0;
 }
 

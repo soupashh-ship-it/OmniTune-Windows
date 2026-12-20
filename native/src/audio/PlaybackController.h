@@ -58,6 +58,11 @@ struct PlaybackSnapshot {
     EngineErrorKind errorKind = EngineErrorKind::None;
     bool streamIsWebm = false;
     bool fromCache = false;
+    std::string radioStationName;
+    std::string radioStreamTitle;
+    bool crossfading = false;
+    bool autoMixing = false;
+    float playbackSpeed = 1.0f;
 };
 
 // Owns the decoder engine, stream resolver bridge, and WASAPI render client for local, online cloud, and live radio.
@@ -86,8 +91,19 @@ public:
     void setSpeech(SpeechDsp speech);
     void setEqualizer(const EqSettings& settings);
     void setDeviceEqProfiles(std::map<std::wstring, PeqProfile> profiles);
+    void setPlaybackSpeed(float speed);
+    float playbackSpeed() const;
+    void setLoudnessSettings(bool normalizeVolume, int targetLufs);
+    void setFadeOutGain(float gain01);
+    bool beginTransition(const std::filesystem::path& incomingFile, std::string_view mode, int crossfadeSec,
+                         std::string* error = nullptr);
+    const Spectrum& spectrum() const { return _engine.spectrum(); }
     PlaybackSnapshot snapshot();
     uint64_t generation() const { return _generation.load(std::memory_order_acquire); }
+
+    // Exposed for unit tests: safe UTF-8/Latin-1 ICY metadata sanitizer and "Artist - Title" splitter.
+    static std::string sanitizeIcyText(std::string_view raw);
+    static std::pair<std::string, std::string> parseIcyTitle(std::string_view raw);
 
 private:
     std::size_t render(float* stereo, std::size_t frames);
@@ -126,10 +142,17 @@ private:
     std::wstring _coverSource;
     std::string _radioTrackId;
     std::wstring _radioCoverSource;
+    std::string _radioStationName;
+    std::string _radioStreamTitle;
     std::string _error;
     int64_t _durationHintMs = -1;
     bool _streamIsWebm = false;
     bool _fromCache = false;
+    bool _normalizeVolume = true;
+    int _loudnessTarget = -14;
+    bool _hasTrackLoudness = false;
+    double _trackLoudnessDb = -14.0;
+    float _playbackSpeed = 1.0f;
     SpeechDsp _speech{};
     std::vector<float> _sourceBuffer;
 };

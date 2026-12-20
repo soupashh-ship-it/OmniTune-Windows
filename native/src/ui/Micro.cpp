@@ -25,7 +25,7 @@ bool readEnvFlag(const char* name, bool& out) {
 
 bool readSystem() {
     bool v = true;
-    if (readEnvFlag("OT_CLIENT_ANIM", v) || readEnvFlag("SHADETUBE_CLIENT_ANIM", v)) return v;
+    if (readEnvFlag("OT_CLIENT_ANIM", v)) return v;
     BOOL on = TRUE;
     if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0)) return true;
     return on != FALSE;

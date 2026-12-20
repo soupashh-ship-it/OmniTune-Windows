@@ -97,7 +97,7 @@ constexpr Action kActions[] = {
     {"lyrics-later", [] { return trWide("Sözleri 0,25 sn geç göster"); },
      Category::View, "Ctrl+Shift+Right", kRepeat, "chevron-right"},
     {"mini-player", [] { return trWide("Mini oynatıcı"); }, Category::View, "Ctrl+Shift+M", kGlobal | kMini, "mini-player"},
-    {"show-window", [] { return trWide("ShadeTube'u göster / gizle"); },
+    {"show-window", [] { return trWide("OmniTune'u göster / gizle"); },
      Category::View, "", kGlobal | kGlobalOnly, "restore"},
     {"toggle-theme", [] { return trWide("Koyu / açık tema"); }, Category::View, "", 0, "palette"},
     {"zoom-in", [] { return trWide("Arayüzü büyüt"); }, Category::View, "Ctrl+Plus", kInText, "plus"},

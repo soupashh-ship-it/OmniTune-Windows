@@ -1073,6 +1073,384 @@ void openOverlayIfMissing(Window& window, ShellState& state) {
     if (!window.findOverlay<OverlayT>()) window.pushOverlay(std::make_unique<OverlayT>(state), true);
 }
 
+class VisualizerOverlay final : public Widget, public OverlayLayer {
+public:
+    explicit VisualizerOverlay(ShellState& state) : state_(state) {
+        focusable = true;
+        hitTestVisible = true;
+        for (int i = 0; i < 4; ++i) {
+            auto* b = add<ModalSlot>();
+            b->onClick = [this, i] { setModeIndex(i); };
+            modeBtns_[static_cast<size_t>(i)] = b;
+        }
+        lyricsBtn_ = add<ModalSlot>();
+        lyricsBtn_->onClick = [this] {
+            state_.visualizerLyrics = !state_.visualizerLyrics;
+            state_.requestVisualizerSettingsChange = true;
+        };
+        closeBtn_ = add<ModalSlot>();
+        closeBtn_->onClick = [this] { closeFromUi(); };
+        peaks_.fill(0.0f);
+        smoothBands_.fill(0.0f);
+        lastFrame_ = frame::realNow();
+    }
+
+    void closeFromUi() {
+        if (closing_) return;
+        closing_ = true;
+        if (auto* w = window()) w->removeOverlay(this);
+    }
+
+    bool exiting() const override { return closing_; }
+    bool coversWindow() const override { return true; }
+
+    void layout() override {
+        const float w = rect().width() > 1.f ? rect().width() : static_cast<float>(state_.windowWidth);
+        const float top = 20.0f;
+        const float btnH = 30.0f;
+        const float gap = 8.0f;
+        float x = 28.0f;
+        const float modeW = 74.0f;
+        for (int i = 0; i < 4; ++i) {
+            modeBtns_[static_cast<size_t>(i)]->place({x, top, x + modeW, top + btnH});
+            x += modeW + gap;
+        }
+        const float closeW = 92.0f;
+        const float lyricsW = 86.0f;
+        closeBtn_->place({w - 28.0f - closeW, top, w - 28.0f, top + btnH});
+        lyricsBtn_->place({w - 28.0f - closeW - gap - lyricsW, top, w - 28.0f - closeW - gap, top + btnH});
+    }
+
+    void paint(Canvas& c) override {
+        const float w = rect().width() > 1.f ? rect().width() : static_cast<float>(state_.windowWidth);
+        const float h = rect().height() > 1.f ? rect().height() : static_cast<float>(state_.windowHeight);
+        const double now = frame::realNow();
+        const float dt = static_cast<float>(std::clamp(now - lastFrame_, 0.001, 0.1));
+        lastFrame_ = now;
+        if (!state_.reduceMotion && state_.playbackPlaying) phase_ += dt;
+
+        // Smooth FFT decay honoring Reduced Motion.
+        const float rise = state_.reduceMotion ? 0.35f : std::min(1.0f, dt * 18.0f);
+        const float fall = state_.reduceMotion ? 0.12f : std::min(1.0f, dt * 5.2f);
+        const float peakFall = state_.reduceMotion ? 0.04f : dt * 0.42f;
+        for (size_t i = 0; i < 64; ++i) {
+            const float target = std::clamp(state_.visualizerBands[i], 0.0f, 1.0f);
+            smoothBands_[i] += (target - smoothBands_[i]) * (target > smoothBands_[i] ? rise : fall);
+            if (smoothBands_[i] > peaks_[i]) peaks_[i] = smoothBands_[i];
+            else peaks_[i] = std::max(0.0f, peaks_[i] - peakFall);
+        }
+
+        const auto& t = state_.theme;
+        const Color accent = state_.coverAccentAvailable ? state_.coverAccent : t.accent;
+        const Color brass = t.accent;
+        const Color bg = Color::rgb(0x0B0A09, 1.0f); // Deep Obsidian
+
+        auto& r = c.renderer();
+        c.fillRect({0, 0, w, h}, bg);
+
+        // Ambient cover-tinted soft backdrop glows (no neon slop).
+        const float bassPulse = state_.reduceMotion ? 0.0f : std::clamp(state_.visualizerBass, 0.0f, 1.0f);
+        drawSoftGlow(c, {w * 0.5f, h * 0.46f}, std::max(w, h) * (0.46f + 0.06f * bassPulse),
+                     accent.withAlpha(0.14f + 0.07f * bassPulse));
+        drawSoftGlow(c, {w * 0.2f, h * 0.8f}, std::max(w, h) * 0.34f,
+                     brass.withAlpha(0.06f));
+
+        const std::string& mode = state_.visualizerMode;
+        const Rect vizArea{48.0f, 80.0f, w - 48.0f, h - 138.0f};
+        if (mode == "bars") paintBars(c, vizArea, accent, brass);
+        else if (mode == "wave") paintWave(c, vizArea, accent, brass);
+        else if (mode == "aurora") paintAurora(c, {0, 0, w, h}, accent, brass);
+        else paintRing(c, vizArea, accent, brass);
+
+        // Top mode selector strip + Lyrics + Close pills (vertically centered).
+        auto pillTextRect = [](const Rect& pill, float sz) {
+            const float bh = sz * 1.45f;
+            const float ty = (pill.top + pill.bottom - bh) * 0.5f;
+            return Rect{pill.left, ty, pill.right, ty + bh};
+        };
+        static constexpr const wchar_t* kModeLabels[4] = {L"Bars", L"Ring", L"Wave", L"Aurora"};
+        static constexpr const char* kModeIds[4] = {"bars", "ring", "wave", "aurora"};
+        for (int i = 0; i < 4; ++i) {
+            const Rect br = modeBtns_[static_cast<size_t>(i)]->rect();
+            const bool active = (mode == kModeIds[i]);
+            c.fillPill(br, active ? brass.withAlpha(0.20f) : Color::rgb(0xFFFFFF, 0.06f));
+            c.strokePill(br, active ? brass.withAlpha(0.75f) : Color::rgb(0xFFFFFF, 0.14f), 1.0f);
+            r.drawText(kModeLabels[i], pillTextRect(br, 12.0f), 12.0f, active ? brass : t.fgPrimary,
+                       gfx::TextAlign::Center, active);
+        }
+        const Rect lyrBtn = lyricsBtn_->rect();
+        c.fillPill(lyrBtn, state_.visualizerLyrics ? brass.withAlpha(0.18f) : Color::rgb(0xFFFFFF, 0.06f));
+        c.strokePill(lyrBtn, state_.visualizerLyrics ? brass.withAlpha(0.65f) : Color::rgb(0xFFFFFF, 0.14f), 1.0f);
+        r.drawText(L"Lyrics", pillTextRect(lyrBtn, 12.0f), 12.0f, state_.visualizerLyrics ? brass : t.fgSecondary,
+                   gfx::TextAlign::Center, state_.visualizerLyrics);
+
+        const Rect clsBtn = closeBtn_->rect();
+        c.fillPill(clsBtn, Color::rgb(0xFFFFFF, 0.06f));
+        c.strokePill(clsBtn, Color::rgb(0xFFFFFF, 0.16f), 1.0f);
+        r.drawText(L"Close (Esc)", pillTextRect(clsBtn, 11.5f), 11.5f, t.fgPrimary, gfx::TextAlign::Center, false);
+
+        // Optional sung lyric line above bottom-left track readout.
+        if (state_.visualizerLyrics && state_.lyricsEnabled && state_.activeRichLyrics.synced &&
+            !state_.activeRichLyrics.lines.empty()) {
+            const int64_t adjPos = state_.playbackPositionMs - static_cast<int64_t>(state_.lyricsOffsetMs);
+            const int idx = ot::lyrics::activeRichLineIndex(state_.activeRichLyrics, adjPos);
+            if (idx >= 0 && static_cast<size_t>(idx) < state_.activeRichLyrics.lines.size()) {
+                const auto& line = state_.activeRichLyrics.lines[static_cast<size_t>(idx)].text;
+                if (!line.empty()) {
+                    r.drawText(line, {48.0f, h - 134.0f, w - 48.0f, h - 98.0f},
+                               20.0f, t.fgPrimary.withAlpha(0.92f), gfx::TextAlign::Left, true);
+                }
+            }
+        }
+
+        // Bottom-left track metadata & thin progress bar.
+        const std::wstring trackTitle = state_.nowPlayingTitle.empty() ? L"Nothing playing" : state_.nowPlayingTitle;
+        const std::wstring trackArtist = state_.nowPlayingArtist.empty() ? L"Play a track to drive the visualizer"
+                                                                         : state_.nowPlayingArtist;
+        r.drawText(trackTitle, {48.0f, h - 90.0f, w * 0.65f, h - 64.0f}, 18.0f, t.fgPrimary, gfx::TextAlign::Left, true);
+        r.drawText(trackArtist, {48.0f, h - 64.0f, w * 0.65f, h - 44.0f}, 12.5f, t.fgSecondary, gfx::TextAlign::Left, false);
+
+        const float barLeft = 48.0f;
+        const float barRight = w - 48.0f;
+        const float barY = h - 30.0f;
+        c.fillRect({barLeft, barY - 1.5f, barRight, barY + 1.5f}, Color::rgb(0xFFFFFF, 0.14f), 1.5f);
+        if (state_.playbackDurationMs > 0) {
+            const float ratio = std::clamp(
+                static_cast<float>(state_.playbackPositionMs) / static_cast<float>(state_.playbackDurationMs),
+                0.0f, 1.0f);
+            c.fillRect({barLeft, barY - 1.5f, barLeft + (barRight - barLeft) * ratio, barY + 1.5f}, brass, 1.5f);
+        }
+        const std::wstring hint = L"1–4 modes  ·  M cycle  ·  L lyrics  ·  V / Esc close";
+        r.drawText(hint, {w * 0.55f, h - 62.0f, w - 48.0f, h - 42.0f}, 11.0f, t.fgTertiary,
+                   gfx::TextAlign::Right, false);
+
+        if (state_.playbackPlaying && !state_.reduceMotion) {
+            frame::requestNext();
+        }
+    }
+
+    bool onKeyDown(const KeyEvent& e) override {
+        if (e.vk == VK_ESCAPE || (e.vk == 'V' && !e.ctrl && !e.alt && !e.shift)) {
+            closeFromUi();
+            return true;
+        }
+        if (e.vk == '1') { setModeIndex(0); return true; }
+        if (e.vk == '2') { setModeIndex(1); return true; }
+        if (e.vk == '3') { setModeIndex(2); return true; }
+        if (e.vk == '4') { setModeIndex(3); return true; }
+        if (e.vk == 'M' && !e.ctrl && !e.alt) {
+            setModeIndex((currentModeIndex() + 1) % 4);
+            return true;
+        }
+        if (e.vk == 'L' && !e.ctrl && !e.alt) {
+            state_.visualizerLyrics = !state_.visualizerLyrics;
+            state_.requestVisualizerSettingsChange = true;
+            return true;
+        }
+        return false;
+    }
+
+    bool onMouseDown(const MouseEvent&) override { return true; }
+
+private:
+    int currentModeIndex() const {
+        if (state_.visualizerMode == "bars") return 0;
+        if (state_.visualizerMode == "wave") return 2;
+        if (state_.visualizerMode == "aurora") return 3;
+        return 1; // ring
+    }
+
+    void setModeIndex(int idx) {
+        static constexpr const char* kIds[4] = {"bars", "ring", "wave", "aurora"};
+        const int c = std::clamp(idx, 0, 3);
+        state_.visualizerMode = kIds[c];
+        state_.requestVisualizerSettingsChange = true;
+        if (auto* w = window(); w && w->onInvalidate) w->onInvalidate();
+    }
+
+    void paintBars(Canvas& c, const Rect& area, const Color& accent, const Color& brass) {
+        constexpr int kBars = 48;
+        const float gap = 5.0f;
+        const float totalW = area.width();
+        const float barW = std::max(3.0f, (totalW - gap * (kBars - 1)) / kBars);
+        const float baselineY = area.top + area.height() * 0.72f;
+        const float maxH = area.height() * 0.62f;
+
+        // Subtle baseline hairline.
+        c.hline(area.left, area.right, baselineY, brass.withAlpha(0.24f));
+
+        for (int i = 0; i < kBars; ++i) {
+            const float v = smoothBands_[static_cast<size_t>(i)];
+            const float p = peaks_[static_cast<size_t>(i)];
+            const float x = area.left + i * (barW + gap);
+            const float h = std::max(3.0f, v * maxH);
+            const float frac = static_cast<float>(i) / static_cast<float>(kBars - 1);
+            const Color col = Color{
+                brass.r + (accent.r - brass.r) * frac,
+                brass.g + (accent.g - brass.g) * frac,
+                brass.b + (accent.b - brass.b) * frac,
+                0.88f};
+            c.fillRounded({x, baselineY - h, x + barW, baselineY}, std::min(3.0f, barW * 0.45f), col);
+            // Held peak cap.
+            if (p > 0.03f) {
+                const float py = baselineY - p * maxH - 4.0f;
+                c.fillRect({x, py - 2.0f, x + barW, py}, brass.withAlpha(0.92f), 1.0f);
+            }
+            // Faint reflection beneath baseline.
+            const float refH = h * 0.28f;
+            c.fillRounded({x, baselineY + 3.0f, x + barW, baselineY + 3.0f + refH},
+                          std::min(2.5f, barW * 0.4f), col.withAlpha(0.18f));
+        }
+    }
+
+    void paintRing(Canvas& c, const Rect& area, const Color& accent, const Color& brass) {
+        const Point center{(area.left + area.right) * 0.5f, (area.top + area.bottom) * 0.5f - 10.0f};
+        const float minDim = std::min(area.width(), area.height());
+        const float innerR = std::clamp(minDim * 0.21f, 70.0f, 148.0f);
+        const float maxBar = std::clamp(minDim * 0.22f, 52.0f, 140.0f);
+        const float bass = state_.reduceMotion ? 0.0f : std::clamp(state_.visualizerBass, 0.0f, 1.0f);
+
+        // Expanding beat rings.
+        if (bass > 0.25f) {
+            c.strokeCircle(center, innerR + maxBar * (0.45f + 0.45f * bass),
+                           brass.withAlpha(0.18f * bass), 1.5f);
+        }
+        c.strokeCircle(center, innerR - 4.0f, brass.withAlpha(0.32f), 1.25f);
+        c.fillCircle(center, innerR - 10.0f, Color::rgb(0x12100E, 0.94f));
+        c.strokeCircle(center, innerR - 10.0f, Color::rgb(0xFFFFFF, 0.09f), 1.0f);
+
+        // Mirrored radial spectrum bars (64 bins around 360 deg).
+        constexpr int kSpokes = 64;
+        const float twoPi = 6.2831853f;
+        for (int i = 0; i < kSpokes; ++i) {
+            const int bin = i < kSpokes / 2 ? i : (kSpokes - 1 - i);
+            const float v = smoothBands_[static_cast<size_t>(bin)];
+            const float len = 6.0f + v * maxBar;
+            const float angle = (static_cast<float>(i) / kSpokes) * twoPi - 1.5707963f;
+            const float cs = std::cos(angle);
+            const float sn = std::sin(angle);
+            const float r0 = innerR + 4.0f;
+            const float r1 = r0 + len;
+            const float frac = static_cast<float>(bin) / static_cast<float>(kSpokes / 2);
+            const Color col = Color{
+                brass.r + (accent.r - brass.r) * frac,
+                brass.g + (accent.g - brass.g) * frac,
+                brass.b + (accent.b - brass.b) * frac,
+                0.78f + 0.20f * v};
+            c.line({center.x + cs * r0, center.y + sn * r0},
+                   {center.x + cs * r1, center.y + sn * r1}, col, 3.2f);
+        }
+
+        // Center vinyl/brass emblem.
+        const std::wstring mono = state_.nowPlayingTitle.empty() ? L"♪" : state_.nowPlayingTitle.substr(0, 1);
+        c.renderer().drawText(mono, {center.x - 40.0f, center.y - 26.0f, center.x + 40.0f, center.y + 26.0f},
+                              34.0f, brass.withAlpha(0.88f), gfx::TextAlign::Center, true);
+    }
+
+    void paintWave(Canvas& c, const Rect& area, const Color& accent, const Color& brass) {
+        const float midY = (area.top + area.bottom) * 0.5f;
+        const float amp = area.height() * 0.34f;
+        c.hline(area.left, area.right, midY, Color::rgb(0xFFFFFF, 0.08f));
+
+        constexpr size_t kPts = 128;
+        std::array<Point, kPts> pts{};
+        for (int layer = 2; layer >= 0; --layer) {
+            const float layerScale = layer == 0 ? 1.0f : (layer == 1 ? 0.72f : 0.48f);
+            const float phaseOff = layer * 0.55f;
+            for (size_t i = 0; i < kPts; ++i) {
+                const float u = static_cast<float>(i) / static_cast<float>(kPts - 1);
+                const float env = std::sin(u * 3.1415926f); // smooth tapered ends
+                const float sample = state_.visualizerWave[(i * 2) % state_.visualizerWave.size()];
+                const float breath = state_.reduceMotion ? 0.0f
+                    : 0.06f * std::sin(phase_ * 2.2f + u * 8.0f + phaseOff);
+                const float y = midY + (sample * 1.4f + breath) * amp * env * layerScale;
+                pts[i] = {area.left + u * area.width(), y};
+            }
+            const Color col = layer == 0 ? brass.withAlpha(0.95f)
+                            : layer == 1 ? accent.withAlpha(0.45f)
+                                         : accent.withAlpha(0.20f);
+            c.polyline(pts.data(), kPts, col, layer == 0 ? 2.6f : 1.5f, false);
+        }
+    }
+
+    void paintAurora(Canvas& c, const Rect& full, const Color& accent, const Color& brass) {
+        const float w = full.width();
+        const float h = full.height();
+        const float bass = std::clamp(state_.visualizerBass, 0.0f, 1.0f);
+        const float mid = std::clamp(state_.visualizerMid, 0.0f, 1.0f);
+        const float treble = std::clamp(state_.visualizerTreble, 0.0f, 1.0f);
+        const float t = state_.reduceMotion ? 0.0f : phase_;
+
+        // Smooth ambient wash (zero banding).
+        drawSoftGlow(c, {w * 0.50f, h * 0.45f}, std::max(w, h) * (0.56f + 0.08f * bass),
+                     accent.withAlpha(0.16f + 0.08f * bass));
+
+        // Layered flowing silk aurora curtains responding to bass, mid, and treble.
+        constexpr size_t kPts = 96;
+        std::array<Point, kPts> pts{};
+        auto& r = c.renderer();
+        for (int curtain = 0; curtain < 4; ++curtain) {
+            const float fc = static_cast<float>(curtain);
+            const float energy = curtain == 0 ? bass : (curtain == 1 ? mid : (curtain == 2 ? treble : 0.5f * (bass + mid)));
+            const float baseY = h * (0.32f + 0.11f * fc);
+            const float amp = h * (0.08f + 0.09f * energy);
+            const Color col = (curtain % 2 == 0) ? brass : accent;
+
+            // Vertical aurora veil ribbons drawn from the flowing spine.
+            for (size_t i = 0; i < kPts; ++i) {
+                const float u = static_cast<float>(i) / static_cast<float>(kPts - 1);
+                const float wave = std::sin(u * 6.2831853f * (1.1f + 0.25f * fc) + t * (0.55f + 0.12f * fc) + fc * 1.4f)
+                                 + 0.45f * std::cos(u * 11.0f - t * 0.38f + fc);
+                const float y = baseY + wave * amp * std::sin(u * 3.1415926f);
+                pts[i] = {u * w, y};
+            }
+            const float stripW = w / static_cast<float>(kPts - 1) + 1.5f;
+            for (size_t i = 0; i + 1 < kPts; ++i) {
+                const float u = static_cast<float>(i) / static_cast<float>(kPts - 1);
+                const float env = std::sin(u * 3.1415926f);
+                const float hRibbon = h * (0.16f + 0.16f * energy) * env;
+                const float alphaTop = (0.03f + 0.09f * energy) * env;
+                r.fillVerticalGradient({pts[i].x, pts[i].y - hRibbon * 0.65f, pts[i].x + stripW, pts[i].y + hRibbon * 0.35f},
+                                       col.withAlpha(0.0f), col.withAlpha(alphaTop));
+                r.fillVerticalGradient({pts[i].x, pts[i].y + hRibbon * 0.35f, pts[i].x + stripW, pts[i].y + hRibbon * 0.90f},
+                                       col.withAlpha(alphaTop * 0.85f), col.withAlpha(0.0f));
+            }
+            // Crisp luminous spine filament along each curtain.
+            c.polyline(pts.data(), kPts, col.withAlpha(0.28f + 0.32f * energy), curtain == 0 ? 1.8f : 1.1f, false);
+        }
+
+        // Subtle drifting motes reacting to treble.
+        for (int m = 0; m < 22; ++m) {
+            const float fm = static_cast<float>(m);
+            const float x = std::fmod(fm * 0.173f + t * 0.015f, 1.0f) * w;
+            const float y = (0.14f + 0.66f * std::fmod(fm * 0.317f + 0.02f * std::sin(t * 0.7f + fm), 1.0f)) * h;
+            const float sz = 1.4f + 2.0f * treble;
+            c.fillCircle({x, y}, sz, brass.withAlpha(0.18f + 0.28f * treble));
+        }
+    }
+
+    static void drawSoftGlow(Canvas& c, Point center, float radius, const Color& col) {
+        if (radius <= 1.0f || col.a <= 0.001f) return;
+        constexpr int kRings = 28;
+        for (int i = kRings; i >= 1; --i) {
+            const float frac = static_cast<float>(i) / static_cast<float>(kRings);
+            // Smooth quadratic falloff across 28 concentric steps eliminates visible banding.
+            const float alpha = col.a * (1.0f / static_cast<float>(kRings)) * (1.8f * (1.0f - frac * 0.65f));
+            c.fillCircle(center, radius * frac, col.withAlpha(alpha));
+        }
+    }
+
+    ShellState& state_;
+    bool closing_ = false;
+    double lastFrame_ = 0.0;
+    float phase_ = 0.0f;
+    std::array<float, 64> smoothBands_{};
+    std::array<float, 64> peaks_{};
+    std::array<ModalSlot*, 4> modeBtns_{};
+    ModalSlot* lyricsBtn_ = nullptr;
+    ModalSlot* closeBtn_ = nullptr;
+};
+
 template <class OverlayT>
 void closeOverlay(Window& window) {
     if (auto* overlay = window.findOverlay<OverlayT>()) overlay->closeFromUi();
@@ -1090,6 +1468,7 @@ bool shellOverlayOpenImpl(const Window& window, ShellOverlayId overlay) {
     case ShellOverlayId::RadioCountryMenu: return window.findOverlay<RadioCountryMenuOverlay>() != nullptr;
     case ShellOverlayId::RadioCustomDialog: return window.findOverlay<RadioCustomDialogOverlay>() != nullptr;
     case ShellOverlayId::LyricsFullscreen: return window.findOverlay<LyricsFullscreenOverlay>() != nullptr;
+    case ShellOverlayId::Visualizer: return window.findOverlay<VisualizerOverlay>() != nullptr;
     }
     return false;
 }
@@ -1104,6 +1483,7 @@ void openShellOverlayImpl(Window& window, ShellState& state, ShellOverlayId over
     case ShellOverlayId::RadioCountryMenu: openOverlayIfMissing<RadioCountryMenuOverlay>(window, state); break;
     case ShellOverlayId::RadioCustomDialog: openOverlayIfMissing<RadioCustomDialogOverlay>(window, state); break;
     case ShellOverlayId::LyricsFullscreen: openOverlayIfMissing<LyricsFullscreenOverlay>(window, state); break;
+    case ShellOverlayId::Visualizer: openOverlayIfMissing<VisualizerOverlay>(window, state); break;
     }
 }
 
@@ -1117,6 +1497,7 @@ void closeShellOverlayImpl(Window& window, ShellState&, ShellOverlayId overlay) 
     case ShellOverlayId::RadioCountryMenu: closeOverlay<RadioCountryMenuOverlay>(window); break;
     case ShellOverlayId::RadioCustomDialog: closeOverlay<RadioCustomDialogOverlay>(window); break;
     case ShellOverlayId::LyricsFullscreen: closeOverlay<LyricsFullscreenOverlay>(window); break;
+    case ShellOverlayId::Visualizer: closeOverlay<VisualizerOverlay>(window); break;
     }
 }
 

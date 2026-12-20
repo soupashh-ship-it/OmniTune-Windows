@@ -30,9 +30,8 @@ fs::path tempDir() {
 int main() {
     const auto defaults = Settings::defaults();
 
-    // The defaults must cover exactly every v0.2.1 key: AppSettings declares 133 property slots, 5 of which belong
-    // to the nested WindowPlacementData, leaving 128 serialised settings.json keys at cff3c65.
-    EXPECT_EQ(defaults.size(), static_cast<size_t>(128));
+    // Base 128 v0.2.1 keys + 2 Wave 1A keys (sponsorBlockCategories, tasteModel) = 130.
+    EXPECT_EQ(defaults.size(), static_cast<size_t>(130));
     EXPECT_EQ(defaults["volume"].get<float>(), 0.7f);
     EXPECT_EQ(defaults["repeat"].get<int>(), 0);
     EXPECT_EQ(defaults["accentMode"].get<int>(), 1);

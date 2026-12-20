@@ -45,7 +45,9 @@
 #include "app/Commands.h"
 #include "app/Shortcuts.h"
 #include "core/Settings.h"
+#include "core/SleepTimer.h"
 #include "core/SnoozeStore.h"
+#include "core/SponsorBlock.h"
 #include "core/TrackColumns.h"
 #include "core/Util.h"
 #include "gfx/Theme.h"
@@ -1782,6 +1784,8 @@ bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackControll
         (nextAccentAvailable &&
          (state.coverAccent.r != nextAccent->r || state.coverAccent.g != nextAccent->g ||
           state.coverAccent.b != nextAccent->b));
+    const std::wstring radioStationName = activeRadio ? ot::core::toWide(snapshot.radioStationName) : std::wstring{};
+    const std::wstring radioStreamTitle = activeRadio ? ot::core::toWide(snapshot.radioStreamTitle) : std::wstring{};
     const bool changed = state.nowPlayingTitle != title || state.nowPlayingArtist != artist ||
                          state.playbackError != error || state.playbackPositionMs != snapshot.positionMs ||
                          state.playbackDurationMs != snapshot.durationMs || state.playbackActive != snapshot.active ||
@@ -1790,11 +1794,17 @@ bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackControll
                          state.currentTrackLiked != currentTrackLiked || state.currentTrackId != trackId ||
                          state.radioCurrentFavorite != radioCurrentFavorite ||
                          state.currentTrackPath != trackPath || state.nowPlayingCoverSource != coverSource ||
+                         state.radioStationName != radioStationName || state.radioStreamTitle != radioStreamTitle ||
+                         state.transitionActive != snapshot.crossfading || state.autoMixActive != snapshot.autoMixing ||
                          accentChanged || state.miniPlayerLyrics != miniLyrics ||
                          state.lyricsCurrentLine != currentLyricsLine;
     if (!changed) return false;
     state.nowPlayingTitle = title;
     state.nowPlayingArtist = artist;
+    state.radioStationName = radioStationName;
+    state.radioStreamTitle = radioStreamTitle;
+    state.transitionActive = snapshot.crossfading;
+    state.autoMixActive = snapshot.autoMixing;
     state.playbackError = error;
     state.playbackPositionMs = snapshot.positionMs;
     state.playbackDurationMs = snapshot.durationMs;
@@ -2331,6 +2341,46 @@ int runApp(const LaunchOptions& options) {
         state.supportCardHiddenAt = hidden->get<int64_t>();
     }
     state.trackColumnsMask = static_cast<uint32_t>(ot::core::parseTrackColumns(settings.text("trackColumns")));
+    state.normalizeVolume = settings.flag("normalizeVolume");
+    {
+        const int lt = settings.integer("loudnessTarget");
+        state.loudnessTarget = (lt == -19 || lt == -14 || lt == -11 || lt == -7) ? lt : -14;
+    }
+    {
+        const std::string tm = settings.text("transition");
+        state.transitionMode = (tm == "off" || tm == "crossfade" || tm == "smart" || tm == "automix") ? tm : "smart";
+    }
+    state.crossfadeSec = std::clamp(settings.integer("crossfadeSec"), 0, 12);
+    if (state.transitionMode != "off" && state.crossfadeSec == 0) state.transitionMode = "off";
+    state.musicSpeed = std::clamp(settings.real("musicSpeed") > 0.0f ? settings.real("musicSpeed") : 1.0f, 0.5f, 2.0f);
+    state.podcastSpeed = std::clamp(settings.real("podcastSpeed") > 0.0f ? settings.real("podcastSpeed") : 1.0f, 0.5f, 2.0f);
+    state.audioQualityTier = std::clamp(settings.integer("quality"), 0, 2);
+    state.sponsorBlockEnabled = settings.flag("sponsorBlockEnabled");
+    {
+        const std::string sbCats = settings.text("sponsorBlockCategories");
+        state.sponsorBlockCategories = sbCats.empty() ? "music_offtopic,sponsor,selfpromo,interaction" : sbCats;
+    }
+    state.preloadNext = settings.flag("preloadNext");
+    state.endlessPlayback = settings.flag("endlessPlayback");
+    state.smartShuffle = settings.flag("smartShuffle");
+    state.tasteModel = settings.flag("tasteModel");
+    state.altSource = settings.text("altSource").empty() ? "off" : settings.text("altSource");
+    state.altSoundCloud = settings.flag("altSoundCloud");
+    state.previewMode = settings.text("previewMode").empty() ? "hold" : settings.text("previewMode");
+    state.pauseOnDeviceLoss = settings.flag("pauseOnDeviceLoss");
+    state.resumeOnDeviceReturn = settings.flag("resumeOnDeviceReturn");
+    state.callAction = settings.text("callAction").empty() ? "none" : settings.text("callAction");
+    state.compactLists = settings.flag("compactLists");
+    {
+        const std::string vm = settings.text("visualizerMode");
+        state.visualizerMode = (vm == "bars" || vm == "ring" || vm == "wave" || vm == "aurora") ? vm : "ring";
+    }
+    state.visualizerLyrics = settings.flag("visualizerLyrics");
+    ot::core::SleepTimer sleepTimer;
+    ot::core::SponsorBlock sponsorBlock;
+    sponsorBlock.setEnabled(state.sponsorBlockEnabled);
+    sponsorBlock.setCategoriesCsv(state.sponsorBlockCategories);
+    uint64_t lastTransitionGen = 0;
     {
         const std::string kn = settings.text("keyNotation");
         state.keyNotation = (kn == "musical" || kn == "both") ? kn : "camelot";
@@ -4527,6 +4577,8 @@ int runApp(const LaunchOptions& options) {
         std::string playbackError;
         bool started = false;
         if (localOk) {
+            playback->setPlaybackSpeed(state.musicSpeed);
+            playback->setLoudnessSettings(state.normalizeVolume, state.loudnessTarget);
             started = playback->playFile(fs::path(ot::core::toWide(qi.localPath)), qi.name, qi.artist, qi.durationMs,
                                          ot::core::toWide(settings.text("outputDeviceId")),
                                          settings.exclusiveAudio(), settings.volume(), &playbackError);
@@ -4541,13 +4593,13 @@ int runApp(const LaunchOptions& options) {
             req.coverSource = ot::core::toWide(qi.coverUrl);
             req.durationHintMs = qi.durationMs > 0 ? qi.durationMs : -1;
             req.startMs = startMs;
-            req.highQuality = settings.text("audioQuality") != "normal";
+            req.highQuality = (state.audioQualityTier != 1);
             req.allowWebm = allowWebmSession;
             req.bypassCache = bypassCache;
             req.autoplay = true;
-            req.normalizeVolume = settings.flag("normalizeVolume");
-            const int targetLufs = settings.integer("loudnessTarget");
-            if (targetLufs < 0) req.loudnessTarget = targetLufs;
+            req.normalizeVolume = state.normalizeVolume;
+            req.loudnessTarget = state.loudnessTarget;
+            playback->setPlaybackSpeed(state.musicSpeed);
             started = playback->playCloudTrack(std::move(req), ot::core::toWide(settings.text("outputDeviceId")),
                                                settings.exclusiveAudio(), settings.volume(), &playbackError);
         }
@@ -4724,6 +4776,17 @@ int runApp(const LaunchOptions& options) {
             lastEndedPlaybackGen = snap.generation;
             playbackFailStreak = 0;
             sameTrackRetries = 0;
+            if (sleepTimer.mode() == ot::core::SleepTimerMode::EndOfTrack) {
+                sleepTimer.cancel();
+                state.sleepTimerActive = false;
+                state.sleepTimerEndOfTrack = false;
+                state.sleepTimerLabel.clear();
+                playback->setFadeOutGain(1.0f);
+                playback->pause();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Sleep timer: stopped at end of track.",
+                                  ot::core::nowUnixMs());
+                return true;
+            }
             ot::core::Log::info("Playback", "track ended vid=" + snap.videoId + ", advancing queue");
             advanceQueue(1, /*userInitiated=*/false);
             return true;
@@ -5964,6 +6027,61 @@ int runApp(const LaunchOptions& options) {
         });
         commands::setHandler("video-window", [&] {
             state.requestToggleVideoWindow = true;
+            return true;
+        });
+        commands::setHandler("toggle-sidebar", [&] {
+            state.sidebarCollapsed = !state.sidebarCollapsed;
+            state.requestSidebarPreferencesChange = true;
+            return true;
+        });
+        commands::setHandler("visualizer", [&] {
+            state.requestToggleVisualizer = true;
+            return true;
+        });
+        commands::setHandler("compact-lists", [&] {
+            state.compactLists = !state.compactLists;
+            state.requestBehaviorSettingsChange = true;
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              state.compactLists ? L"Compact track lists enabled." : L"Comfortable track lists enabled.",
+                              ot::core::nowUnixMs());
+            return true;
+        });
+        auto applyMusicSpeed = [&](float nextSpeed) {
+            state.musicSpeed = std::clamp(std::round(nextSpeed * 20.0f) / 20.0f, 0.5f, 2.0f);
+            settings.set("musicSpeed", state.musicSpeed);
+            if (playback) playback->setPlaybackSpeed(state.musicSpeed);
+            wchar_t buf[48]{};
+            std::swprintf(buf, 48, L"Playback speed: %.2gx", state.musicSpeed);
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, buf, ot::core::nowUnixMs());
+        };
+        commands::setHandler("speed-up", [&] {
+            applyMusicSpeed(state.musicSpeed + 0.25f);
+            return true;
+        });
+        commands::setHandler("speed-down", [&] {
+            applyMusicSpeed(state.musicSpeed - 0.25f);
+            return true;
+        });
+        commands::setHandler("speed-normal", [&] {
+            applyMusicSpeed(1.0f);
+            return true;
+        });
+        commands::setHandler("smart-shuffle", [&] {
+            state.smartShuffle = !state.smartShuffle;
+            state.requestBehaviorSettingsChange = true;
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              state.smartShuffle ? L"Smart shuffle preference enabled." : L"Smart shuffle disabled.",
+                              ot::core::nowUnixMs());
+            return true;
+        });
+        commands::setHandler("preview", [&] {
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              L"Song preview is queued for the next playback wave.", ot::core::nowUnixMs());
+            return true;
+        });
+        commands::setHandler("recognize-song", [&] {
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              L"Song recognition is queued for the next discovery wave.", ot::core::nowUnixMs());
             return true;
         });
 
@@ -7487,6 +7605,106 @@ int runApp(const LaunchOptions& options) {
             if (playback && ot::app::qa::fixtureRoot().empty()) {
                 changed = pollPlaybackTransitions() || changed;
                 changed = refreshPlaybackState(state, *playback, likedTracks) || changed;
+                const auto liveSnap = playback->snapshot();
+                // SponsorBlock live k-anonymity check & seek-bar marker sync.
+                if (!liveSnap.radio && !liveSnap.videoId.empty()) {
+                    sponsorBlock.setVideo(liveSnap.videoId, liveSnap.durationMs);
+                    if (liveSnap.playing && !liveSnap.starting) {
+                        if (auto skipTo = sponsorBlock.check(liveSnap.positionMs)) {
+                            playback->seekMs(*skipTo);
+                            const auto* seg = sponsorBlock.lastSkipped();
+                            const std::string cat = seg ? ot::core::SponsorBlock::categoryLabel(seg->category) : "segment";
+                            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                              L"Skipped " + ot::core::toWide(cat) + L" (SponsorBlock).",
+                                              nowMs);
+                            changed = true;
+                        }
+                    } else {
+                        sponsorBlock.poll();
+                    }
+                    const auto& segs = sponsorBlock.segments();
+                    if (segs.size() != state.sponsorBlockSegments.size()) {
+                        state.sponsorBlockSegments.clear();
+                        state.sponsorBlockSegments.reserve(segs.size());
+                        for (const auto& s : segs)
+                            state.sponsorBlockSegments.push_back({s.startMs, s.endMs, s.category});
+                        changed = true;
+                    }
+                } else if (!state.sponsorBlockSegments.empty()) {
+                    sponsorBlock.setVideo({});
+                    state.sponsorBlockSegments.clear();
+                    changed = true;
+                }
+                // Song transition (Crossfade / Smart / AutoMix) trigger near end of track for local/cached files.
+                if (!liveSnap.radio && liveSnap.playing && !liveSnap.crossfading && liveSnap.durationMs > 8000 &&
+                    state.transitionMode != "off" && state.crossfadeSec > 0 &&
+                    sleepTimer.mode() != ot::core::SleepTimerMode::EndOfTrack &&
+                    lastTransitionGen != liveSnap.generation) {
+                    const int64_t remMs = liveSnap.durationMs - liveSnap.positionMs;
+                    const int64_t trigMs = static_cast<int64_t>(state.crossfadeSec) * 1000LL;
+                    if (remMs > 500 && remMs <= trigMs) {
+                        const auto& q = queueStore.activeQueue();
+                        const int nextSlot = q.currentOrderIndex + 1;
+                        if (nextSlot >= 0 && nextSlot < static_cast<int>(q.order.size())) {
+                            const int itemIdx = q.order[static_cast<std::size_t>(nextSlot)];
+                            if (itemIdx >= 0 && itemIdx < static_cast<int>(q.items.size())) {
+                                const auto& nextItem = q.items[static_cast<std::size_t>(itemIdx)];
+                                std::error_code ec;
+                                if (nextItem.isLocallyPlayable() &&
+                                    fs::exists(fs::path(ot::core::toWide(nextItem.localPath)), ec)) {
+                                    std::string txErr;
+                                    if (playback->beginTransition(fs::path(ot::core::toWide(nextItem.localPath)),
+                                                                  state.transitionMode, state.crossfadeSec, &txErr)) {
+                                        lastTransitionGen = liveSnap.generation;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Sleep timer tick & 3 s graceful fade-out.
+                if (sleepTimer.active()) {
+                    const auto tick = sleepTimer.tick(nowMs, liveSnap.ended);
+                    playback->setFadeOutGain(tick.fadeGain);
+                    if (tick.expired) {
+                        playback->pause();
+                        playback->setFadeOutGain(1.0f);
+                        state.sleepTimerActive = false;
+                        state.sleepTimerEndOfTrack = false;
+                        state.sleepTimerLabel.clear();
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Sleep timer: playback paused.", nowMs);
+                        changed = true;
+                    } else {
+                        const std::wstring lbl = sleepTimer.shortLabel(nowMs);
+                        if (state.sleepTimerLabel != lbl || !state.sleepTimerActive) {
+                            state.sleepTimerActive = true;
+                            state.sleepTimerEndOfTrack = (sleepTimer.mode() == ot::core::SleepTimerMode::EndOfTrack);
+                            state.sleepTimerLabel = lbl;
+                            changed = true;
+                        }
+                    }
+                } else if (state.sleepTimerActive) {
+                    state.sleepTimerActive = false;
+                    state.sleepTimerEndOfTrack = false;
+                    state.sleepTimerLabel.clear();
+                    playback->setFadeOutGain(1.0f);
+                    changed = true;
+                }
+                // Feed FFT bands & waveform snapshot ONLY while the Visualizer overlay is open.
+                if (ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::Visualizer)) {
+                    playback->spectrum().compute(state.visualizerBands.data(),
+                                                 static_cast<int>(state.visualizerBands.size()));
+                    playback->spectrum().snapshot(state.visualizerWave.data(), state.visualizerWave.size());
+                    float bSum = 0.0f, mSum = 0.0f, tSum = 0.0f;
+                    for (int i = 0; i < 8; ++i) bSum += state.visualizerBands[static_cast<size_t>(i)];
+                    for (int i = 8; i < 32; ++i) mSum += state.visualizerBands[static_cast<size_t>(i)];
+                    for (int i = 32; i < 64; ++i) tSum += state.visualizerBands[static_cast<size_t>(i)];
+                    state.visualizerBass = bSum / 8.0f;
+                    state.visualizerMid = mSum / 24.0f;
+                    state.visualizerTreble = tSum / 32.0f;
+                    changed = true;
+                }
             }
             if (ot::app::qa::fixtureRoot().empty()) changed = pollRadioPlaybackStart() || changed;
             if (socialPodcastController && ot::app::qa::fixtureRoot().empty()) socialPodcastController->syncPeriodic(state, nowMs, state.currentTrackId);
@@ -8880,9 +9098,107 @@ int runApp(const LaunchOptions& options) {
             settings.set("exclusiveAudio", state.exclusiveAudio);
             settings.set("outputDeviceId", ot::core::toUtf8(state.outputDeviceId));
             settings.set("outputDeviceName", ot::core::toUtf8(state.outputDeviceName));
-            if (playback) playback->setVolume(volume);
+            settings.set("normalizeVolume", state.normalizeVolume);
+            settings.set("loudnessTarget", state.loudnessTarget);
+            settings.set("transition", state.transitionMode);
+            settings.set("crossfadeSec", state.crossfadeSec);
+            settings.set("musicSpeed", state.musicSpeed);
+            settings.set("podcastSpeed", state.podcastSpeed);
+            settings.set("quality", state.audioQualityTier);
+            settings.set("sponsorBlockEnabled", state.sponsorBlockEnabled);
+            settings.set("sponsorBlockCategories", state.sponsorBlockCategories);
+            sponsorBlock.setEnabled(state.sponsorBlockEnabled);
+            sponsorBlock.setCategoriesCsv(state.sponsorBlockCategories);
+            if (playback) {
+                playback->setVolume(volume);
+                playback->setLoudnessSettings(state.normalizeVolume, state.loudnessTarget);
+                playback->setPlaybackSpeed(state.musicSpeed);
+            }
             refreshOutputFormatText();
             refreshAutoEqProfileView();
+            handled = true;
+        }
+        if (state.requestCyclePlaybackSpeed) {
+            state.requestCyclePlaybackSpeed = false;
+            static constexpr float kSpeeds[]{0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
+            int best = 2;
+            for (int i = 0; i < 7; ++i) {
+                if (std::fabs(kSpeeds[i] - state.musicSpeed) < std::fabs(kSpeeds[best] - state.musicSpeed)) best = i;
+            }
+            state.musicSpeed = kSpeeds[(best + 1) % 7];
+            settings.set("musicSpeed", state.musicSpeed);
+            if (playback) playback->setPlaybackSpeed(state.musicSpeed);
+            wchar_t buf[48]{};
+            std::swprintf(buf, 48, L"Playback speed: %.2gx", state.musicSpeed);
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, buf, ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestToggleVisualizer) {
+            state.requestToggleVisualizer = false;
+            ot::ui::toggleShellOverlay(state, ot::ui::ShellOverlayId::Visualizer);
+            handled = true;
+        }
+        if (state.requestVisualizerSettingsChange) {
+            state.requestVisualizerSettingsChange = false;
+            settings.set("visualizerMode", state.visualizerMode);
+            settings.set("visualizerLyrics", state.visualizerLyrics);
+            handled = true;
+        }
+        if (state.requestOpenSleepTimerMenu && window.hwnd()) {
+            state.requestOpenSleepTimerMenu = false;
+            HMENU menu = ::CreatePopupMenu();
+            if (menu) {
+                struct Opt { UINT id; int mins; const wchar_t* label; };
+                static constexpr Opt kOpts[] = {
+                    {1, 5, L"5 minutes"}, {2, 10, L"10 minutes"}, {3, 15, L"15 minutes"},
+                    {4, 30, L"30 minutes"}, {5, 45, L"45 minutes"}, {6, 60, L"60 minutes"},
+                    {7, -1, L"End of track"}};
+                for (const auto& o : kOpts) {
+                    UINT flags = MF_STRING;
+                    if (o.mins == -1 && sleepTimer.mode() == ot::core::SleepTimerMode::EndOfTrack) flags |= MF_CHECKED;
+                    ::AppendMenuW(menu, flags, o.id, o.label);
+                }
+                if (sleepTimer.active()) {
+                    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                    const std::wstring cancelLbl = L"Cancel timer (" + sleepTimer.shortLabel(ot::core::nowUnixMs()) + L")";
+                    ::AppendMenuW(menu, MF_STRING, 8, cancelLbl.c_str());
+                }
+                POINT pt{};
+                ::GetCursorPos(&pt);
+                const UINT cmd = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                                                  pt.x, pt.y, 0, window.hwnd(), nullptr);
+                ::DestroyMenu(menu);
+                if (cmd >= 1 && cmd <= 6) state.requestSleepTimerMinutes = kOpts[cmd - 1].mins;
+                else if (cmd == 7) state.requestSleepTimerMinutes = -1;
+                else if (cmd == 8) state.requestSleepTimerMinutes = 0;
+            }
+            handled = true;
+        }
+        if (state.requestSleepTimerMinutes != -999) {
+            const int reqMin = state.requestSleepTimerMinutes;
+            state.requestSleepTimerMinutes = -999;
+            const int64_t nowMs = ot::core::nowUnixMs();
+            if (reqMin == 0) {
+                sleepTimer.cancel();
+                if (playback) playback->setFadeOutGain(1.0f);
+                state.sleepTimerActive = false;
+                state.sleepTimerEndOfTrack = false;
+                state.sleepTimerLabel.clear();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Sleep timer cancelled.", nowMs);
+            } else if (reqMin < 0) {
+                sleepTimer.setEndOfTrack();
+                state.sleepTimerActive = true;
+                state.sleepTimerEndOfTrack = true;
+                state.sleepTimerLabel = L"End";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Sleep timer: stops at end of track.", nowMs);
+            } else {
+                sleepTimer.setMinutes(reqMin, nowMs);
+                state.sleepTimerActive = true;
+                state.sleepTimerEndOfTrack = false;
+                state.sleepTimerLabel = sleepTimer.shortLabel(nowMs);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                  L"Sleep timer set for " + std::to_wstring(reqMin) + L" min.", nowMs);
+            }
             handled = true;
         }
         if (state.requestEqSettingsChange) {
@@ -8941,6 +9257,17 @@ int runApp(const LaunchOptions& options) {
             settings.set("syncOnMetered", state.syncOnMetered);
             settings.set("newReleaseNotifications", state.newReleaseNotifications);
             settings.set("genreLookup", state.genreLookup);
+            settings.set("preloadNext", state.preloadNext);
+            settings.set("endlessPlayback", state.endlessPlayback);
+            settings.set("smartShuffle", state.smartShuffle);
+            settings.set("tasteModel", state.tasteModel);
+            settings.set("altSource", state.altSource);
+            settings.set("altSoundCloud", state.altSoundCloud);
+            settings.set("previewMode", state.previewMode);
+            settings.set("pauseOnDeviceLoss", state.pauseOnDeviceLoss);
+            settings.set("resumeOnDeviceReturn", state.resumeOnDeviceReturn);
+            settings.set("callAction", state.callAction);
+            settings.set("compactLists", state.compactLists);
             handled = true;
         }
         if (state.requestVideoSettingsChange) {
@@ -10229,7 +10556,63 @@ int runApp(const LaunchOptions& options) {
         if (options.openCard == "cast") ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::CastPicker);
     }
     if (!options.screenshot.empty()) {
-        const fs::path file = options.screenshot / (std::string(ot::ui::routeName(state.route)) + ".png");
+        if (options.openCard == "viz-bars" || options.openCard == "viz-ring" ||
+            options.openCard == "viz-wave" || options.openCard == "viz-aurora") {
+            state.visualizerMode = options.openCard.substr(4);
+            state.playbackActive = true;
+            state.playbackPlaying = true;
+            state.playbackDurationMs = 242'000;
+            state.playbackPositionMs = 94'000;
+            state.nowPlayingTitle = L"Midnight Brass (Live Session)";
+            state.nowPlayingArtist = L"The Obsidian Quartet";
+            state.coverAccentAvailable = true;
+            state.coverAccent = ot::gfx::Color::rgb(0xC49A58, 1.0f);
+            for (size_t i = 0; i < state.visualizerBands.size(); ++i) {
+                const float f = static_cast<float>(i) / 63.0f;
+                const float peak = std::exp(-((f - 0.16f) * (f - 0.16f)) / 0.03f) * 0.88f +
+                                   std::exp(-((f - 0.45f) * (f - 0.45f)) / 0.05f) * 0.56f +
+                                   std::exp(-((f - 0.78f) * (f - 0.78f)) / 0.04f) * 0.34f;
+                state.visualizerBands[i] = std::clamp(peak * (0.72f + 0.28f * std::sin(static_cast<float>(i) * 1.4f)),
+                                                      0.05f, 0.96f);
+            }
+            for (size_t i = 0; i < state.visualizerWave.size(); ++i) {
+                const float u = static_cast<float>(i) / 255.0f;
+                state.visualizerWave[i] = 0.45f * std::sin(u * 26.0f) + 0.22f * std::sin(u * 61.0f) +
+                                          0.14f * std::cos(u * 13.0f);
+            }
+            state.visualizerBass = 0.74f;
+            state.visualizerMid = 0.52f;
+            state.visualizerTreble = 0.38f;
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::Visualizer);
+        } else if (options.openCard == "wave1a-player") {
+            state.sidebarCollapsed = true;
+            state.playbackActive = true;
+            state.playbackPlaying = true;
+            state.playbackDurationMs = 240'000;
+            state.playbackPositionMs = 68'000;
+            state.nowPlayingTitle = L"Nocturne in Aged Brass";
+            state.nowPlayingArtist = L"OmniTune Reference Ensemble";
+            state.musicSpeed = 1.25f;
+            state.sleepTimerActive = true;
+            state.sleepTimerLabel = L"14:52";
+            state.autoMixActive = true;
+            state.sponsorBlockSegments = {{20'000, 38'000, "music_offtopic"}, {180'000, 205'000, "sponsor"}};
+        } else if (options.openCard == "wave1a-radio") {
+            state.playbackActive = true;
+            state.playbackPlaying = true;
+            state.playbackIsRadio = true;
+            state.radioStationName = L"Jazz Groove FM";
+            state.radioStreamTitle = L"Miles Davis - Blue in Green";
+            state.nowPlayingTitle = L"Blue in Green";
+            state.nowPlayingArtist = L"Miles Davis";
+            state.sleepTimerActive = true;
+            state.sleepTimerLabel = L"29:55";
+        }
+        const std::string stem = !options.openCard.empty() &&
+                                         (options.openCard.rfind("viz-", 0) == 0 || options.openCard.rfind("wave1a-", 0) == 0)
+                                     ? options.openCard
+                                     : std::string(ot::ui::routeName(state.route));
+        const fs::path file = options.screenshot / (stem + ".png");
         const bool ok = window.paintOnce(true, file);
         std::printf("screenshot %s %ls\n", ok ? "OK  " : "FAIL", file.c_str());
         return ok ? 0 : 1;

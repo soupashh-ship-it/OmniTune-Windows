@@ -1161,9 +1161,193 @@ struct SettingsStudioPage::Impl {
             return state->downloadsDirectory.empty() ? L"Choose folder" : state->downloadsDirectory;
         });
 
-        auto* playback = addCard(2, L"Audio, Playback & Output", L"volume output device wasapi exclusive audio format");
+        auto* playback = addCard(2, L"Audio, Playback & Output",
+            L"volume output device wasapi exclusive audio format speed loudness replaygain lufs crossfade smart automix "
+            L"transition sponsorblock quality preload endless shuffle taste preview headphone disconnect call sleep timer");
         addAction(playback->body(), L"Equalizer", L"Ten bands, output-specific gains and headphone correction.", L"Open Equalizer",
                   "settings.open-equalizer", [this] { state->route = Route::Equalizer; });
+        addAction(playback->body(), L"Streaming audio quality", L"Preferred bitrate tier for online playback.", L"High",
+                  "settings.audio-quality", [this] {
+            state->audioQualityTier = (state->audioQualityTier + 1) % 3;
+            state->requestAudioSettingsChange = true;
+        }, [this] {
+            return state->audioQualityTier == 1 ? L"Normal (<=128k)"
+                 : state->audioQualityTier == 2 ? L"Max (best available)"
+                                                : L"High";
+        });
+        addToggle(playback->body(), L"Normalize volume (ReplayGain)",
+                  L"Level tracks to a consistent perceived loudness using ReplayGain and YouTube loudness tags.",
+                  "settings.normalize-volume", [this] { return state->normalizeVolume; }, [this](bool value) {
+            state->normalizeVolume = value;
+            state->requestAudioSettingsChange = true;
+        });
+        addAction(playback->body(), L"Volume level",
+                  L"Target LUFS: Quiet (-19), Normal (-14), Loud (-11), Very loud (-7, limiter-guarded +8 dB boost).",
+                  L"Normal (-14 LUFS)", "settings.loudness-target", [this] {
+            static constexpr int kLevels[]{ -19, -14, -11, -7 };
+            auto it = std::find(std::begin(kLevels), std::end(kLevels), state->loudnessTarget);
+            const std::size_t next = it == std::end(kLevels) ? 1 : (static_cast<std::size_t>(it - std::begin(kLevels)) + 1) % 4;
+            state->loudnessTarget = kLevels[next];
+            state->requestAudioSettingsChange = true;
+        }, [this] {
+            if (state->loudnessTarget <= -17) return std::wstring(L"Quiet (-19 LUFS)");
+            if (state->loudnessTarget >= -9)  return std::wstring(L"Very loud (-7 LUFS)");
+            if (state->loudnessTarget >= -12) return std::wstring(L"Loud (-11 LUFS)");
+            return std::wstring(L"Normal (-14 LUFS)");
+        });
+        addAction(playback->body(), L"Song transitions",
+                  L"Off (gapless), Crossfade (equal-power), Smart (silence-aware), or AutoMix (beat-matched DJ transition).",
+                  L"Smart", "settings.transition-mode", [this] {
+            static constexpr std::array<std::string_view, 4> kModes{"off", "crossfade", "smart", "automix"};
+            auto it = std::find(kModes.begin(), kModes.end(), state->transitionMode);
+            const std::size_t next = it == kModes.end() ? 2 : (static_cast<std::size_t>(it - kModes.begin()) + 1) % kModes.size();
+            state->transitionMode = std::string(kModes[next]);
+            if (state->transitionMode == "off") state->crossfadeSec = 0;
+            else if (state->crossfadeSec <= 0) state->crossfadeSec = 6;
+            state->requestAudioSettingsChange = true;
+        }, [this] {
+            if (state->transitionMode == "off" || state->crossfadeSec <= 0) return std::wstring(L"Off");
+            if (state->transitionMode == "crossfade") return std::wstring(L"Crossfade");
+            if (state->transitionMode == "automix") return std::wstring(L"AutoMix");
+            return std::wstring(L"Smart");
+        });
+        addAction(playback->body(), L"Transition duration",
+                  L"Crossfade length (1–12 s). AutoMix falls back to this length if beat grids cannot match.",
+                  L"6 s", "settings.crossfade-sec", [this] {
+            if (state->transitionMode == "off") state->transitionMode = "crossfade";
+            state->crossfadeSec = state->crossfadeSec >= 12 ? 1 : (std::max)(1, state->crossfadeSec + 1);
+            state->requestAudioSettingsChange = true;
+        }, [this] {
+            return state->crossfadeSec <= 0 ? std::wstring(L"Off") : (std::to_wstring(state->crossfadeSec) + L" s");
+        });
+        addAction(playback->body(), L"Music playback speed",
+                  L"Pitch-preserving WSOLA time-stretch (0.5x–2.0x). Clean zero-overhead bypass at 1.0x.",
+                  L"1.0x", "settings.music-speed", [this] {
+            static constexpr float kSpeeds[]{0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
+            int best = 2;
+            for (int i = 0; i < 7; ++i) {
+                if (std::fabs(kSpeeds[i] - state->musicSpeed) < std::fabs(kSpeeds[best] - state->musicSpeed)) best = i;
+            }
+            state->musicSpeed = kSpeeds[(best + 1) % 7];
+            state->requestAudioSettingsChange = true;
+        }, [this] {
+            wchar_t buf[16]{};
+            std::swprintf(buf, 16, L"%.2gx", state->musicSpeed);
+            return std::wstring(buf);
+        });
+        addAction(playback->body(), L"Podcast playback speed",
+                  L"Separate pitch-preserving playback speed for podcast episodes (0.5x–2.0x).",
+                  L"1.0x", "settings.podcast-speed", [this] {
+            static constexpr float kSpeeds[]{0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
+            int best = 1;
+            for (int i = 0; i < 6; ++i) {
+                if (std::fabs(kSpeeds[i] - state->podcastSpeed) < std::fabs(kSpeeds[best] - state->podcastSpeed)) best = i;
+            }
+            state->podcastSpeed = kSpeeds[(best + 1) % 6];
+            state->requestAudioSettingsChange = true;
+        }, [this] {
+            wchar_t buf[16]{};
+            std::swprintf(buf, 16, L"%.2gx", state->podcastSpeed);
+            return std::wstring(buf);
+        });
+        addToggle(playback->body(), L"SponsorBlock live skipping",
+                  L"Skip non-music & sponsor segments via sponsor.ajay.app k-anonymity (4-char SHA-256 prefix only).",
+                  "settings.sponsorblock-live", [this] { return state->sponsorBlockEnabled; }, [this](bool value) {
+            state->sponsorBlockEnabled = value;
+            state->requestDownloadSettingsChange = true;
+            state->requestAudioSettingsChange = true;
+        });
+        addAction(playback->body(), L"SponsorBlock categories",
+                  L"Choose which community segment categories are skipped automatically.",
+                  L"Non-music & sponsors", "settings.sponsorblock-categories", [this] {
+            static constexpr std::array<std::string_view, 3> kPresets{
+                "music_offtopic,sponsor,selfpromo,interaction",
+                "music_offtopic,sponsor,selfpromo,interaction,intro,outro",
+                "music_offtopic,sponsor,selfpromo,interaction,intro,outro,preview,filler"};
+            auto it = std::find(kPresets.begin(), kPresets.end(), state->sponsorBlockCategories);
+            const std::size_t next = it == kPresets.end() ? 0 : (static_cast<std::size_t>(it - kPresets.begin()) + 1) % kPresets.size();
+            state->sponsorBlockCategories = std::string(kPresets[next]);
+            state->requestAudioSettingsChange = true;
+        }, [this] {
+            if (state->sponsorBlockCategories.find("filler") != std::string::npos) return std::wstring(L"All categories");
+            if (state->sponsorBlockCategories.find("intro") != std::string::npos) return std::wstring(L"+ Intro / Outro");
+            return std::wstring(L"Non-music & sponsors");
+        });
+        addAction(playback->body(), L"Sleep timer",
+                  L"Pause automatically after a countdown or at the end of the current track.",
+                  L"Off", "settings.sleep-timer", [this] {
+            state->requestOpenSleepTimerMenu = true;
+        }, [this] { return state->sleepTimerActive ? state->sleepTimerLabel : std::wstring(L"Off"); });
+        addToggle(playback->body(), L"Preload next track",
+                  L"Prepare upcoming tracks before the current song finishes.",
+                  "settings.preload-next", [this] { return state->preloadNext; }, [this](bool value) {
+            state->preloadNext = value; state->requestBehaviorSettingsChange = true;
+        });
+        addToggle(playback->body(), L"Endless playback",
+                  L"Continue playing similar songs when the queue ends.",
+                  "settings.endless-playback", [this] { return state->endlessPlayback; }, [this](bool value) {
+            state->endlessPlayback = value; state->requestBehaviorSettingsChange = true;
+        });
+        addToggle(playback->body(), L"Smart shuffle",
+                  L"Mix tailored recommendations into shuffled playback.",
+                  "settings.smart-shuffle", [this] { return state->smartShuffle; }, [this](bool value) {
+            state->smartShuffle = value; state->requestBehaviorSettingsChange = true;
+        });
+        addToggle(playback->body(), L"Learning recommendations",
+                  L"Adapt recommendations locally on this PC from your listening.",
+                  "settings.taste-model", [this] { return state->tasteModel; }, [this](bool value) {
+            state->tasteModel = value; state->requestBehaviorSettingsChange = true;
+        });
+        addAction(playback->body(), L"Backup audio source",
+                  L"Fallback service preference when YouTube streams fail.",
+                  L"Off", "settings.alt-source", [this] {
+            static constexpr std::array<std::string_view, 3> kAlts{"off", "piped", "invidious"};
+            auto it = std::find(kAlts.begin(), kAlts.end(), state->altSource);
+            state->altSource = std::string(kAlts[it == kAlts.end() ? 0 : (static_cast<std::size_t>(it - kAlts.begin()) + 1) % 3]);
+            state->requestBehaviorSettingsChange = true;
+        }, [this] {
+            return state->altSource == "piped" ? L"Piped" : state->altSource == "invidious" ? L"Invidious" : L"Off";
+        });
+        addToggle(playback->body(), L"SoundCloud fallback",
+                  L"Try SoundCloud when backup servers cannot play a song.",
+                  "settings.alt-soundcloud", [this] { return state->altSoundCloud; }, [this](bool value) {
+            state->altSoundCloud = value; state->requestBehaviorSettingsChange = true;
+        });
+        addAction(playback->body(), L"Song preview mode",
+                  L"Choose how 20-second song previews are triggered.",
+                  L"Hold", "settings.preview-mode", [this] {
+            static constexpr std::array<std::string_view, 3> kPrev{"hold", "menu", "off"};
+            auto it = std::find(kPrev.begin(), kPrev.end(), state->previewMode);
+            state->previewMode = std::string(kPrev[it == kPrev.end() ? 0 : (static_cast<std::size_t>(it - kPrev.begin()) + 1) % 3]);
+            state->requestBehaviorSettingsChange = true;
+        }, [this] {
+            return state->previewMode == "menu" ? L"Menu only" : state->previewMode == "off" ? L"Off" : L"Hold";
+        });
+        addToggle(playback->body(), L"Pause on headphone disconnect",
+                  L"Pause playback when headphones or Bluetooth output disconnects.",
+                  "settings.pause-on-loss", [this] { return state->pauseOnDeviceLoss; }, [this](bool value) {
+            state->pauseOnDeviceLoss = value; state->requestBehaviorSettingsChange = true;
+        });
+        addToggle(playback->body(), L"Resume on reconnect",
+                  L"Resume automatically when the disconnected audio device returns.",
+                  "settings.resume-on-return", [this] { return state->resumeOnDeviceReturn; }, [this](bool value) {
+            state->resumeOnDeviceReturn = value; state->requestBehaviorSettingsChange = true;
+        });
+        addAction(playback->body(), L"During calls",
+                  L"Choose how OmniTune reacts to incoming calls.",
+                  L"Nothing", "settings.call-action", [this] {
+            static constexpr std::array<std::string_view, 3> kCalls{"none", "duck", "pause"};
+            auto it = std::find(kCalls.begin(), kCalls.end(), state->callAction);
+            state->callAction = std::string(kCalls[it == kCalls.end() ? 0 : (static_cast<std::size_t>(it - kCalls.begin()) + 1) % 3]);
+            state->requestBehaviorSettingsChange = true;
+        }, [this] {
+            return state->callAction == "duck" ? L"Duck volume" : state->callAction == "pause" ? L"Pause" : L"Nothing";
+        });
+        addToggle(playback->body(), L"Compact track lists",
+                  L"Use tighter vertical spacing in track tables.",
+                  "settings.compact-lists", [this] { return state->compactLists; }, [this](bool value) {
+            state->compactLists = value; state->requestBehaviorSettingsChange = true;
+        });
         addAction(playback->body(), L"Output device", L"Used the next time playback starts.", L"System default",
                   "settings.output-device", [this] {
             const std::size_t optionCount = state->audioOutputDevices.size() + 1;
