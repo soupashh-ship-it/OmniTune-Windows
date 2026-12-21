@@ -1,4 +1,4 @@
-// ShadeTube phone remote. Served by the app itself (app/RemoteControl); nothing to install.
+// OmniTune phone remote. Served by the app itself (app/RemoteControl); nothing to install.
 //
 // Pairing: the QR code opens /#p=<secret>; the page trades the secret once for its own device token (POST /api/pair)
 // and keeps that in localStorage. Every API call carries it. State comes as Server-Sent Events over fetch (so the
@@ -6,7 +6,8 @@
 // second). Commands are JSON POSTs to /api/cmd. Every text comes from /api/i18n (the app's own translations).
 'use strict';
 (() => {
-  const TOKEN_KEY = 'shadetube.remote.token';
+  const TOKEN_KEY = 'omnitune.remote.token';
+  const LEGACY_TOKEN_KEY = 'shadetube.remote.token';
   const root = document.getElementById('root');
 
   // ---- small helpers ----------------------------------------------------------------------------------------------
@@ -83,6 +84,14 @@
 
   // ---- connection -------------------------------------------------------------------------------------------------
   let token = storageGet(TOKEN_KEY);
+  if (!token) {
+    const legacyToken = storageGet(LEGACY_TOKEN_KEY);
+    if (legacyToken) {
+      token = legacyToken;
+      storageSet(TOKEN_KEY, legacyToken);
+      storageSet(LEGACY_TOKEN_KEY, null);
+    }
+  }
   const auth = () => ({ Authorization: 'Bearer ' + token });
 
   async function api(path, opts) {
@@ -208,6 +217,37 @@
   let ui = null;           // the shell's elements, built once
   let tab = 'now';
   let detail = null;       // the open album / playlist / artist ({kind, id}), over the current tab
+  const webAudio = typeof Audio === 'function' ? new Audio() : null;
+  let webAudioKey = '';
+  let webAudioBlobUrl = '';
+
+  function syncWebAudio() {
+    if (!webAudio) return;
+    if (!state || !state.webPlayer || !state.streamUrl || !token) {
+      if (!webAudio.paused) webAudio.pause();
+      if (webAudioBlobUrl) { URL.revokeObjectURL(webAudioBlobUrl); webAudioBlobUrl = ''; }
+      webAudio.removeAttribute('src');
+      webAudioKey = '';
+      return;
+    }
+    const trackKey = (state.track && state.track.id ? state.track.id : '') + '|' + state.streamUrl;
+    if (trackKey !== webAudioKey) {
+      webAudioKey = trackKey;
+      fetch(state.streamUrl, { headers: auth(), cache: 'no-store' })
+        .then((r) => (r.ok ? r.blob() : Promise.reject()))
+        .then((b) => {
+          if (webAudioKey !== trackKey) return;
+          if (webAudioBlobUrl) URL.revokeObjectURL(webAudioBlobUrl);
+          webAudioBlobUrl = URL.createObjectURL(b);
+          webAudio.src = webAudioBlobUrl;
+          if (state && state.playing) webAudio.play().catch(() => {});
+        })
+        .catch(() => {});
+      return;
+    }
+    if (state.playing && webAudio.paused && webAudioBlobUrl) webAudio.play().catch(() => {});
+    else if (!state.playing && !webAudio.paused) webAudio.pause();
+  }
 
   function onEvent(name, data) {
     let j;
@@ -217,6 +257,7 @@
       pos = { p: j.positionMs || 0, at: performance.now(), playing: !!j.playing, line: pos.line };
       applyAccent();
       renderNow();
+      syncWebAudio();
     } else if (name === 'queue') {
       queue = j;
       renderQueue();
@@ -225,6 +266,7 @@
       if (state) state.playing = pos.playing;
       renderLyric();
       renderTransport();
+      syncWebAudio();
     }
   }
 
@@ -1041,7 +1083,7 @@
       const j = await r.json();
       S = j.s || {};
       if (j.lang) document.documentElement.lang = j.lang;
-      document.title = 'ShadeTube · ' + t('title');
+      document.title = 'OmniTune · ' + t('title');
     } catch (e) { /* the page still works with empty texts */ }
     const m = /[#&]p=([A-Za-z0-9_-]{16,64})/.exec(location.hash);
     if (m) {

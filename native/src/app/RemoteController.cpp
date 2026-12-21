@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -102,6 +103,8 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
     std::mutex stateMu;
     std::string stateJsonStr = "{\"v\":1,\"status\":\"idle\",\"playing\":false,\"track\":null}";
     std::string queueJsonStr = "{\"current\":-1,\"items\":[],\"more\":0}";
+    bool webPlayerMode = false;
+    std::string activeAudioPath;
     int64_t basePosMs = 0;
     int64_t basePosSteadyMs = 0;
     bool playing = false;
@@ -248,6 +251,64 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
             } else {
                 pending->reply(Response::error(503));
             }
+            return;
+        }
+
+        if (call.name == "audio") {
+            bool allowed = false;
+            std::string pathUtf8;
+            {
+                std::scoped_lock lock(stateMu);
+                allowed = webPlayerMode;
+                pathUtf8 = activeAudioPath;
+            }
+            if (!allowed) {
+                reply(Response::error(403));
+                return;
+            }
+            if (pathUtf8.empty()) {
+                reply(Response::error(404));
+                return;
+            }
+            std::thread([pathUtf8 = std::move(pathUtf8), reply = std::move(reply)]() mutable {
+                const std::filesystem::path p = std::filesystem::path(ot::core::toWide(pathUtf8));
+                std::error_code ec;
+                const auto size = std::filesystem::file_size(p, ec);
+                constexpr uintmax_t kMaxStreamBytes = 64ULL * 1024ULL * 1024ULL;
+                if (ec || size == 0 || size > kMaxStreamBytes || !std::filesystem::is_regular_file(p, ec)) {
+                    reply(Response::error(404));
+                    return;
+                }
+                std::ifstream in(p, std::ios::binary);
+                if (!in) {
+                    reply(Response::error(404));
+                    return;
+                }
+                std::string bytes(static_cast<std::size_t>(size), '\0');
+                in.read(bytes.data(), static_cast<std::streamsize>(size));
+                bytes.resize(static_cast<std::size_t>(in.gcount()));
+                if (bytes.empty()) {
+                    reply(Response::error(404));
+                    return;
+                }
+                std::string ext = ot::core::toUtf8(p.extension().wstring());
+                std::transform(ext.begin(), ext.end(), ext.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                std::string mime = "application/octet-stream";
+                if (ext == ".mp3") mime = "audio/mpeg";
+                else if (ext == ".flac") mime = "audio/flac";
+                else if (ext == ".m4a" || ext == ".mp4" || ext == ".aac") mime = "audio/mp4";
+                else if (ext == ".ogg" || ext == ".opus") mime = "audio/ogg";
+                else if (ext == ".webm") mime = "audio/webm";
+                else if (ext == ".wav") mime = "audio/wav";
+                Response r;
+                r.status = 200;
+                r.contentType = std::move(mime);
+                r.body = std::move(bytes);
+                r.headers.push_back({"Cache-Control", "no-store"});
+                r.headers.push_back({"Accept-Ranges", "none"});
+                reply(std::move(r));
+            }).detach();
             return;
         }
 
@@ -568,6 +629,10 @@ void RemoteController::publishPlayback(const ot::ui::ShellState& state, const ot
     np.hasNext = !q.order.empty();
     np.volume = std::clamp(static_cast<float>(state.volumePercent) / 100.0f, 0.0f, 1.0f);
     np.contextName = q.name;
+    np.webPlayerMode = state.remoteWebPlayerEnabled;
+    if (state.remoteWebPlayerEnabled && state.playbackActive && !state.currentTrackPath.empty()) {
+        np.webPlayerStreamUrl = "/api/audio";
+    }
     if (state.coverAccentAvailable && state.accentMode == 0) {
         const std::string hex = ot::remote::hexColor(state.coverAccent.r, state.coverAccent.g, state.coverAccent.b);
         const float lum =
@@ -634,6 +699,10 @@ void RemoteController::publishPlayback(const ot::ui::ShellState& state, const ot
     bool queueChanged = false;
     {
         std::scoped_lock lock(_impl->stateMu);
+        _impl->webPlayerMode = state.remoteWebPlayerEnabled;
+        _impl->activeAudioPath = (state.remoteWebPlayerEnabled && state.playbackActive)
+            ? state.currentTrackPath
+            : std::string{};
         if (nextState != _impl->stateJsonStr) {
             _impl->stateJsonStr = nextState;
             stateChanged = true;

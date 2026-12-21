@@ -1652,6 +1652,7 @@ struct ShellState {
     // Wave 2D: Social/Cast/Remote, Scrobbling/YTM/Discord, Custom Theme, i18n, Shortcuts, Partial P1 Closers.
     bool lastfmEnabled = false;
     std::wstring lastfmUser;
+    std::wstring lastfmApiKeyInput;
     bool listenBrainzEnabled = false;
     std::wstring listenBrainzTokenInput;
     std::wstring scrobbleStatus;

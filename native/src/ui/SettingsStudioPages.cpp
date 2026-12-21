@@ -2346,6 +2346,10 @@ struct SettingsStudioPage::Impl {
                   "settings.lastfm-enabled", [this] { return state->lastfmEnabled; }, [this](bool value) {
             state->lastfmEnabled = value; state->requestScrobbleSettingsChange = true;
         });
+        addTextField(integrations->body(), L"Last.fm API key", L"Paste Last.fm API key (DPAPI-protected)", {128, false, true, true, false},
+                     "settings.lastfm-apikey", [this](const std::wstring& v) { state->lastfmApiKeyInput = v; },
+                     [this] { state->requestScrobbleSettingsChange = true; }, [](bool) {},
+                     [this] { return state->lastfmApiKeyInput; });
         addToggle(integrations->body(), L"ListenBrainz scrobbling", L"Submit listens to api.listenbrainz.org with offline retry queue.",
                   "settings.listenbrainz-enabled", [this] { return state->listenBrainzEnabled; }, [this](bool value) {
             state->listenBrainzEnabled = value; state->requestScrobbleSettingsChange = true;

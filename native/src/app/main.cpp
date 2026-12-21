@@ -2855,12 +2855,49 @@ int runApp(const LaunchOptions& options) {
     };
     // Wave 2D lazy stores (strictly loaded on demand after first paint).
     ot::core::Scrobbler scrobbler;
+    std::string lastScrobbledTrackKey;
+    std::string lastNowPlayingTrackKey;
+    int64_t activeTrackStartedUnix = 0;
+    int64_t lastDiscordPosSec = -1;
+    std::string lastDiscordTrackKey;
+    int lastDiscordPlaying = -1;
+    int smartShuffleAdvanceCount = 0;
+    int64_t lastAutoSyncCheckMs = 0;
     ot::core::YtmSyncLedger ytmSyncLedger;
     ot::core::YtmSyncPreview pendingYtmSyncPreview;
     bool hasPendingYtmSyncPreview = false;
     bool ytmSyncPreviewBusy = false;
     ot::core::DiscordRpcClient discordRpc;
     ot::core::CustomThemeStore customThemeStore;
+    auto saveScrobbleSecrets = [&] {
+        if (!ot::app::qa::fixtureRoot().empty()) return;
+        nlohmann::json sec = nlohmann::json::object();
+        const std::string apiKey = ot::core::toUtf8(state.lastfmApiKeyInput);
+        const std::string lbTok = ot::core::toUtf8(state.listenBrainzTokenInput);
+        if (!apiKey.empty()) sec["lastfmApiKey"] = apiKey;
+        if (!lbTok.empty()) sec["listenBrainzToken"] = lbTok;
+        if (sec.empty()) ot::core::Secret::remove(ot::core::AppPaths::get().scrobbleSecrets);
+        else ot::core::Secret::write(ot::core::AppPaths::get().scrobbleSecrets, sec.dump());
+    };
+    auto applyDiscordFromSettings = [&] {
+        state.discordEnabled = settings.flag("discordEnabled");
+        state.discordAppIdInput = ot::core::toWide(settings.text("discordAppId"));
+        const std::string appId = ot::core::toUtf8(state.discordAppIdInput);
+        if (!appId.empty() && ot::core::isValidDiscordAppId(appId)) discordRpc.setAppId(appId);
+        discordRpc.setEnabled(state.discordEnabled);
+    };
+    auto loadScrobbleSecrets = [&] {
+        if (!ot::app::qa::fixtureRoot().empty()) return;
+        if (const auto raw = ot::core::Secret::read(ot::core::AppPaths::get().scrobbleSecrets); raw && !raw->empty()) {
+            const auto doc = nlohmann::json::parse(*raw, nullptr, false);
+            if (doc.is_object()) {
+                if (doc.contains("lastfmApiKey") && doc["lastfmApiKey"].is_string())
+                    state.lastfmApiKeyInput = ot::core::toWide(doc["lastfmApiKey"].get<std::string>());
+                if (doc.contains("listenBrainzToken") && doc["listenBrainzToken"].is_string())
+                    state.listenBrainzTokenInput = ot::core::toWide(doc["listenBrainzToken"].get<std::string>());
+            }
+        }
+    };
     bool wave2dStoresLoaded = false;
     const auto ensureWave2dStoresLoaded = [&]() {
         if (wave2dStoresLoaded) return;
@@ -2872,6 +2909,16 @@ int runApp(const LaunchOptions& options) {
         state.lastfmEnabled = settings.flag("lastfmEnabled");
         state.lastfmUser = ot::core::toWide(settings.text("lastfmUser"));
         state.listenBrainzEnabled = settings.flag("listenBrainzEnabled");
+        loadScrobbleSecrets();
+        {
+            ot::core::ScrobbleConfig cfg = scrobbler.config();
+            cfg.lastfmEnabled = state.lastfmEnabled;
+            cfg.lastfmApiKey = ot::core::toUtf8(state.lastfmApiKeyInput);
+            cfg.listenBrainzEnabled = state.listenBrainzEnabled;
+            cfg.listenBrainzToken = ot::core::toUtf8(state.listenBrainzTokenInput);
+            scrobbler.setConfig(cfg);
+        }
+        applyDiscordFromSettings();
         state.ytmHistoryEnabled = settings.flag("ytmHistoryEnabled");
         state.ytmSyncEnabled = settings.flag("ytmSyncEnabled");
         state.youtubeMaxCookieEnabled = settings.flag("youtubeMaxCookieEnabled");
@@ -5144,6 +5191,70 @@ int runApp(const LaunchOptions& options) {
         if (socialPodcastController && trackChanged && state.playbackActive && !state.playbackIsRadio) {
             socialPodcastController->onLocalTrackStarted(state);
         }
+        // Wave 8B: Live Scrobbling (Now Playing + 50%/4m scrobble) & Discord Rich Presence.
+        if (ot::app::qa::fixtureRoot().empty() &&
+            (settings.flag("lastfmEnabled") || settings.flag("listenBrainzEnabled") || settings.flag("discordEnabled"))) {
+            ensureWave2dStoresLoaded();
+            const bool isPriv = ot::core::privsession::active() || state.privateSessionActive;
+            if ((state.lastfmEnabled || state.listenBrainzEnabled) && !isPriv &&
+                state.playbackActive && !state.playbackIsRadio && !state.nowPlayingTitle.empty()) {
+                if (trackKey != lastNowPlayingTrackKey) {
+                    lastNowPlayingTrackKey = trackKey;
+                    lastScrobbledTrackKey.clear();
+                    activeTrackStartedUnix = ot::core::nowUnixSeconds();
+                    if (state.playbackPlaying) {
+                        ot::core::ScrobbleTrack st;
+                        st.title = ot::core::toUtf8(state.nowPlayingTitle);
+                        st.artist = ot::core::toUtf8(state.nowPlayingArtist);
+                        st.album = ot::core::toUtf8(state.nowPlayingAlbum);
+                        st.durationMs = state.playbackDurationMs;
+                        st.startedAtUnix = activeTrackStartedUnix;
+                        std::thread([&scrobbler, st = std::move(st)] {
+                            scrobbler.updateNowPlaying(st, ot::core::privsession::active());
+                        }).detach();
+                    }
+                }
+                if (trackKey != lastScrobbledTrackKey &&
+                    ot::core::isScrobbleEligible(state.playbackDurationMs, state.playbackPositionMs)) {
+                    lastScrobbledTrackKey = trackKey;
+                    ot::core::ScrobbleTrack st;
+                    st.title = ot::core::toUtf8(state.nowPlayingTitle);
+                    st.artist = ot::core::toUtf8(state.nowPlayingArtist);
+                    st.album = ot::core::toUtf8(state.nowPlayingAlbum);
+                    st.durationMs = state.playbackDurationMs;
+                    st.playedMs = state.playbackPositionMs;
+                    st.startedAtUnix = activeTrackStartedUnix > 0 ? activeTrackStartedUnix : ot::core::nowUnixSeconds();
+                    std::thread([&scrobbler, st = std::move(st)] {
+                        scrobbler.scrobble(st, ot::core::privsession::active());
+                    }).detach();
+                }
+            }
+            if (state.discordEnabled) {
+                const int playingInt = state.playbackActive && state.playbackPlaying ? 1 : 0;
+                const int64_t posSec = state.playbackPositionMs / 1000;
+                const bool seekJump = (lastDiscordPosSec >= 0 && std::llabs(posSec - lastDiscordPosSec) > 4);
+                if (forceTrackRefresh || trackKey != lastDiscordTrackKey || playingInt != lastDiscordPlaying || seekJump) {
+                    lastDiscordTrackKey = trackKey;
+                    lastDiscordPlaying = playingInt;
+                    lastDiscordPosSec = posSec;
+                    if (!state.playbackActive || isPriv || state.nowPlayingTitle.empty()) {
+                        std::thread([&discordRpc] { discordRpc.clearPresence(); }).detach();
+                    } else {
+                        ot::core::DiscordPresence dp;
+                        dp.title = ot::core::toUtf8(state.nowPlayingTitle);
+                        dp.artist = ot::core::toUtf8(state.nowPlayingArtist);
+                        dp.album = ot::core::toUtf8(state.nowPlayingAlbum);
+                        dp.playing = state.playbackPlaying;
+                        dp.positionMs = state.playbackPositionMs;
+                        dp.durationMs = state.playbackDurationMs;
+                        dp.nowUnixSec = ot::core::nowUnixSeconds();
+                        std::thread([&discordRpc, dp = std::move(dp), isPriv] {
+                            discordRpc.updatePresence(dp, isPriv);
+                        }).detach();
+                    }
+                }
+            }
+        }
     };
 
     const auto pollRadioPlaybackStart = [&]() {
@@ -5319,6 +5430,57 @@ int runApp(const LaunchOptions& options) {
                 tasteModel.record(ot::core::toUtf8(state.nowPlayingTitle), ot::core::toUtf8(state.nowPlayingArtist),
                                   isSkip ? ot::core::TasteOutcome::Skip : ot::core::TasteOutcome::Complete);
                 tasteModel.save(tastePath);
+            }
+        }
+        // Wave 8B: Interleave TasteModel recommendation every 3rd advance when Smart Shuffle is enabled.
+        if (delta > 0 && q.shuffle && state.smartShuffle && (++smartShuffleAdvanceCount % 3 == 0)) {
+            std::unordered_set<std::string> inQueue;
+            for (const auto& existing : q.items) {
+                if (!existing.id.empty()) inQueue.insert(existing.id);
+            }
+            float bestScore = -1.0f;
+            std::optional<ot::core::QueueItem> bestPick;
+            std::tm localTm{};
+            const std::time_t nowT = std::time(nullptr);
+            const int localHour = (localtime_s(&localTm, &nowT) == 0) ? localTm.tm_hour : -1;
+            const auto consider = [&](const std::string& id, const std::string& vid, const std::wstring& title,
+                                      const std::wstring& artist, const std::wstring& album,
+                                      const std::wstring& localPath, int64_t durationMs, bool isLiked) {
+                if (id.empty() || inQueue.count(id)) return;
+                const std::string tUtf8 = ot::core::toUtf8(title);
+                const std::string aUtf8 = ot::core::toUtf8(artist);
+                if (!blacklistStore.empty() &&
+                    blacklistStore.isBlocked(id, tUtf8, "", aUtf8, static_cast<int>(durationMs))) return;
+                const auto sc = tasteModel.scoreCandidate(tUtf8, aUtf8, localHour, ot::core::nowUnixSeconds(), isLiked);
+                if (sc.score > bestScore) {
+                    bestScore = sc.score;
+                    ot::core::QueueItem qi;
+                    qi.id = id;
+                    qi.videoId = vid;
+                    qi.name = tUtf8;
+                    qi.artist = aUtf8;
+                    qi.album = ot::core::toUtf8(album);
+                    qi.localPath = ot::core::toUtf8(localPath);
+                    qi.durationMs = static_cast<int>(durationMs);
+                    bestPick = std::move(qi);
+                }
+            };
+            for (const auto& d : state.daylistTracks) {
+                std::string vid = d.id.rfind("yt:", 0) == 0 ? d.id.substr(3) : std::string{};
+                consider(d.id, vid, d.title, d.artist, d.album, d.localPath, d.durationMs, false);
+            }
+            for (const auto& l : state.likedTracks) {
+                std::string vid = l.id.rfind("yt:", 0) == 0 ? l.id.substr(3) : std::string{};
+                consider(l.id, vid, l.title, l.artist, l.album, l.localPath, l.durationMs, true);
+            }
+            if (bestPick) {
+                const int newItemIdx = static_cast<int>(q.items.size());
+                q.items.push_back(std::move(*bestPick));
+                const int insertAt = std::clamp(q.currentOrderIndex + 1, 0, static_cast<int>(q.order.size()));
+                q.order.insert(q.order.begin() + insertAt, newItemIdx);
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+                if (playQueueOrderSlot(insertAt, userInitiated)) return true;
             }
         }
         for (int tried = 0; tried < count; ++tried) {
@@ -7034,6 +7196,97 @@ int runApp(const LaunchOptions& options) {
         } else {
             ::KillTimer(window.hwnd(), kDownloadRefreshTimer);
             downloadRefreshTimerActive = false;
+        }
+    };
+    const auto runOfflineAutoSync = [&] {
+        if (!downloadQueue || !ot::app::qa::fixtureRoot().empty()) return;
+        if (state.syncPaused || !ot::core::NetworkWatch::isOnline()) return;
+        ensureWave2cStoresLoaded(history.entries());
+        auto rules = downloadSyncStore.rules();
+        if (state.syncCapGb > 0) {
+            const uint64_t settingsCapMb = static_cast<uint64_t>(state.syncCapGb) * 1024ULL;
+            rules.storageCapMb = rules.storageCapMb > 0 ? (std::min)(rules.storageCapMb, settingsCapMb) : settingsCapMb;
+        }
+        if (const auto sc = settings.raw().find("syncedCollectionIds"); sc != settings.raw().end() && sc->is_array()) {
+            for (const auto& id : *sc) {
+                if (id.is_string()) {
+                    const std::string s = id.get<std::string>();
+                    if (std::find(rules.syncedPlaylistIds.begin(), rules.syncedPlaylistIds.end(), s) ==
+                        rules.syncedPlaylistIds.end()) {
+                        rules.syncedPlaylistIds.push_back(s);
+                    }
+                }
+            }
+        }
+        rules.pauseOnMetered = !state.syncOnMetered;
+        if (!rules.syncLikedSongs && rules.syncedPlaylistIds.empty()) return;
+        std::vector<ot::core::SyncCandidate> candidates;
+        std::unordered_map<std::string, ot::audio::downloads::DownloadJobRequest> reqById;
+        uint64_t existingBytes = 0;
+        int64_t order = 0;
+        auto addCand = [&](const std::string& id, const std::string& vid, const std::wstring& title,
+                           const std::wstring& artist, const std::wstring& album, int64_t durationMs,
+                           const std::string& sourceId) {
+            if (vid.empty()) return;
+            const std::string tUtf8 = ot::core::toUtf8(title);
+            const std::string aUtf8 = ot::core::toUtf8(artist);
+            const auto existingPath = downloadQueue->findCompletedPath(vid, tUtf8, aUtf8);
+            const bool done = existingPath.has_value() || downloadQueue->hasDuplicate(vid, tUtf8, aUtf8);
+            uint64_t est = 8ULL * 1024ULL * 1024ULL;
+            if (existingPath) {
+                std::error_code ec;
+                const auto sz = fs::file_size(*existingPath, ec);
+                if (!ec && sz > 0) { est = sz; existingBytes += sz; }
+            }
+            candidates.push_back({id, sourceId, est, done, order++});
+            ot::audio::downloads::DownloadJobRequest req;
+            req.videoId = vid;
+            req.title = tUtf8;
+            req.artistLine = aUtf8;
+            req.album = ot::core::toUtf8(album);
+            req.trackDurationMs = durationMs;
+            req.metadata.title = tUtf8;
+            if (!aUtf8.empty()) req.metadata.artists.push_back(aUtf8);
+            req.metadata.album = req.album;
+            reqById[id] = std::move(req);
+        };
+        if (rules.syncLikedSongs) {
+            for (const auto& t : state.likedTracks) {
+                std::string vid = t.id.rfind("yt:", 0) == 0 ? t.id.substr(3) : std::string{};
+                addCand(t.id, vid, t.title, t.artist, t.album, t.durationMs, "liked");
+            }
+        }
+        for (const auto& pid : rules.syncedPlaylistIds) {
+            for (const auto& pl : state.localPlaylists) {
+                if (pl.id != pid) continue;
+                for (const auto& t : pl.tracks) {
+                    std::string vid = t.id.rfind("yt:", 0) == 0 ? t.id.substr(3) : std::string{};
+                    addCand(t.id, vid, t.title, t.artist, t.album, t.durationMs, pid);
+                }
+            }
+        }
+        const auto plan = ot::core::computeDownloadSyncPlan(rules, candidates, existingBytes);
+        std::vector<ot::audio::downloads::DownloadJobRequest> batch;
+        for (const auto& tid : plan.toDownload) {
+            if (auto it = reqById.find(tid); it != reqById.end()) batch.push_back(it->second);
+        }
+        if (!batch.empty()) {
+            downloadQueue->enqueueBulk(std::move(batch), settings);
+            refreshDownloadRows(state, *downloadQueue);
+            syncDownloadRefreshTimer();
+        }
+        if (state.syncRemoveDropped && !plan.toEvict.empty()) {
+            const auto snap = downloadQueue->snapshot();
+            for (const auto& tid : plan.toEvict) {
+                const std::string vid = tid.rfind("yt:", 0) == 0 ? tid.substr(3) : tid;
+                for (const auto& item : snap) {
+                    if (item.videoId == vid && item.status == ot::audio::downloads::DownloadQueueStatus::Completed) {
+                        downloadQueue->removeRecord(item.id, /*deleteFile=*/true);
+                        break;
+                    }
+                }
+            }
+            refreshDownloadRows(state, *downloadQueue);
         }
     };
     auto coverLoadedMsgPending = std::make_shared<std::atomic<bool>>(false);
@@ -8770,7 +9023,18 @@ int runApp(const LaunchOptions& options) {
                     state.offlineBannerActive = false;
                     state.offlineBannerMessage.clear();
                     ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Back online.", nowMs);
+                    if (wave2dStoresLoaded && !ot::core::privsession::active() &&
+                        (state.lastfmEnabled || state.listenBrainzEnabled) && scrobbler.queuedCount() > 0) {
+                        std::thread([&scrobbler] {
+                            scrobbler.flushQueue(ot::core::privsession::active());
+                        }).detach();
+                    }
+                    runOfflineAutoSync();
                     changed = true;
+                }
+                if (nowMs - lastAutoSyncCheckMs >= 60'000) {
+                    lastAutoSyncCheckMs = nowMs;
+                    runOfflineAutoSync();
                 }
             }
             {
@@ -11332,8 +11596,11 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestImportLastfmApi) {
             state.requestImportLastfmApi = false;
+            ensureWave2dStoresLoaded();
             const std::string user = ot::core::toUtf8(state.scrobbleApiUsernameInput);
-            const std::string apiKey = settings.text("lastfmApiKey");
+            const std::string apiKey = !state.lastfmApiKeyInput.empty()
+                ? ot::core::toUtf8(state.lastfmApiKeyInput)
+                : settings.text("lastfmApiKey");
             if (user.empty() || apiKey.empty()) {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Enter a Last.fm username and configure your Last.fm API key first.", ot::core::nowUnixMs());
             } else {
@@ -12955,6 +13222,7 @@ int runApp(const LaunchOptions& options) {
             r.storageCapMb = state.autoSyncStorageCapMb;
             downloadSyncStore.setRules(r);
             downloadSyncStore.save();
+            runOfflineAutoSync();
             handled = true;
         }
         if (state.requestOpenWorldMapCountry && !state.selectedWorldMapCountryCode.empty()) {
@@ -12976,9 +13244,11 @@ int runApp(const LaunchOptions& options) {
             settings.set("listenBrainzEnabled", state.listenBrainzEnabled);
             auto cfg = scrobbler.config();
             cfg.lastfmEnabled = masterEnabled && state.lastfmEnabled;
+            cfg.lastfmApiKey = ot::core::toUtf8(state.lastfmApiKeyInput);
             cfg.listenBrainzEnabled = masterEnabled && state.listenBrainzEnabled;
             cfg.listenBrainzToken = ot::core::toUtf8(state.listenBrainzTokenInput);
             scrobbler.setConfig(cfg);
+            saveScrobbleSecrets();
             state.scrobbleQueuedCount = static_cast<int>(scrobbler.queuedCount());
             state.scrobbleStatus = state.privateSessionActive
                 ? L"Paused (Private Session active)"
@@ -13136,10 +13406,15 @@ int runApp(const LaunchOptions& options) {
             if (!appId.empty() && !ot::core::isValidDiscordAppId(appId)) {
                 state.discordStatus = L"Invalid Discord App ID (must be 17-20 digits).";
             } else {
+                settings.set("discordEnabled", state.discordEnabled);
+                settings.set("discordAppId", appId);
                 if (!appId.empty()) discordRpc.setAppId(appId);
                 discordRpc.setEnabled(state.discordEnabled);
                 if (!state.discordEnabled || state.privateSessionActive) {
                     discordRpc.clearPresence();
+                } else {
+                    lastDiscordTrackKey.clear();
+                    syncShellIntegrations(false);
                 }
                 state.discordStatus = state.privateSessionActive
                     ? L"Discord RPC paused (Private Session)"
@@ -13327,6 +13602,7 @@ int runApp(const LaunchOptions& options) {
         if (state.requestToggleRemoteWebPlayer) {
             state.requestToggleRemoteWebPlayer = false;
             settings.set("remoteWebPlayerEnabled", state.remoteWebPlayerEnabled);
+            if (remoteController) remoteController->publishPlayback(state, queueStore);
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
                               state.remoteWebPlayerEnabled
                                   ? L"Play in this browser mode enabled for paired Phone Remote."
@@ -13398,12 +13674,62 @@ int runApp(const LaunchOptions& options) {
             if (!pid.empty()) {
                 auto it = std::find(state.enhancedPlaylistIds.begin(), state.enhancedPlaylistIds.end(), pid);
                 const bool on = (it == state.enhancedPlaylistIds.end());
-                if (on) state.enhancedPlaylistIds.push_back(pid);
-                else state.enhancedPlaylistIds.erase(it);
-                settings.set("enhancedCollections", state.enhancedPlaylistIds);
-                ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                  on ? L"Playlist Enhance enabled." : L"Playlist Enhance disabled.",
-                                  ot::core::nowUnixMs());
+                if (on) {
+                    state.enhancedPlaylistIds.push_back(pid);
+                    settings.set("enhancedCollections", state.enhancedPlaylistIds);
+                    int addedRecs = 0;
+                    if (localPlaylists.ready()) {
+                        ensureWave2bStoresLoaded(history.entries());
+                        std::unordered_set<std::string> existingIds;
+                        auto plIt = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                            [&](const auto& pl) { return pl.id == pid; });
+                        if (plIt != state.localPlaylists.end()) {
+                            for (const auto& t : plIt->tracks) existingIds.insert(t.id);
+                        }
+                        std::vector<std::pair<float, nlohmann::json>> scored;
+                        auto scorePool = [&](const std::string& tid, const std::wstring& title,
+                                             const std::wstring& artist, const std::wstring& album,
+                                             int64_t durMs, bool isLiked) {
+                            if (tid.empty() || existingIds.count(tid)) return;
+                            const std::string tU = ot::core::toUtf8(title);
+                            const std::string aU = ot::core::toUtf8(artist);
+                            if (!blacklistStore.empty() &&
+                                blacklistStore.isBlocked(tid, tU, "", aU, static_cast<int>(durMs))) return;
+                            const auto sc = tasteModel.scoreCandidate(tU, aU, -1, ot::core::nowUnixSeconds(), isLiked);
+                            nlohmann::json item = {
+                                {"id", tid}, {"title", tU}, {"artist", aU},
+                                {"album", ot::core::toUtf8(album)}, {"durationMs", durMs}
+                            };
+                            if (tid.rfind("yt:", 0) == 0) item["videoId"] = tid.substr(3);
+                            scored.emplace_back(sc.score, std::move(item));
+                            existingIds.insert(tid);
+                        };
+                        for (const auto& d : state.daylistTracks)
+                            scorePool(d.id, d.title, d.artist, d.album, d.durationMs, false);
+                        for (const auto& l : state.likedTracks)
+                            scorePool(l.id, l.title, l.artist, l.album, l.durationMs, true);
+                        std::sort(scored.begin(), scored.end(),
+                                  [](const auto& a, const auto& b) { return a.first > b.first; });
+                        std::vector<nlohmann::json> toAdd;
+                        for (std::size_t i = 0; i < scored.size() && i < 5; ++i)
+                            toAdd.push_back(std::move(scored[i].second));
+                        if (!toAdd.empty() && localPlaylists.addTracks(pid, toAdd)) {
+                            localPlaylists.save();
+                            refreshLocalPlaylistRows(state, localPlaylists);
+                            addedRecs = static_cast<int>(toAdd.size());
+                        }
+                    }
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                      addedRecs > 0
+                                          ? (L"Enhanced playlist — added " + std::to_wstring(addedRecs) + L" recommended track(s).")
+                                          : L"Playlist Enhance enabled (no new local recommendations available yet).",
+                                      ot::core::nowUnixMs());
+                } else {
+                    state.enhancedPlaylistIds.erase(it);
+                    settings.set("enhancedCollections", state.enhancedPlaylistIds);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                      L"Playlist Enhance disabled.", ot::core::nowUnixMs());
+                }
             }
             handled = true;
         }
@@ -13432,13 +13758,37 @@ int runApp(const LaunchOptions& options) {
             if (it != state.localPlaylists.end() && it->tracks.size() >= 3) {
                 std::vector<ot::core::ReorderCandidate> cands;
                 cands.reserve(it->tracks.size());
+                std::size_t analyzedCount = 0;
                 for (std::size_t i = 0; i < it->tracks.size(); ++i) {
                     const auto& t = it->tracks[i];
+                    double bpm = 0.0;
+                    double energy = 0.5;
+                    int keyNum = 0;
+                    if (const auto b = ot::audio::readBpmEntry(appPaths.bpmStore, t.id)) {
+                        bpm = b->bpm;
+                        if (bpm > 0.0) {
+                            ++analyzedCount;
+                            energy = std::clamp((bpm - 60.0) / 120.0, 0.15, 0.95);
+                        }
+                        if (!b->camelot.empty()) {
+                            int parsed = 0;
+                            for (char ch : b->camelot) {
+                                if (ch >= '0' && ch <= '9') parsed = parsed * 10 + (ch - '0');
+                                else break;
+                            }
+                            if (parsed >= 1 && parsed <= 12) keyNum = parsed;
+                        }
+                    }
                     cands.push_back({t.id, ot::core::toUtf8(t.title), ot::core::toUtf8(t.artist),
-                                     0.0, 0.35 + 0.55 * static_cast<double>((i * 37) % 10) / 10.0, 0});
+                                     bpm, energy, keyNum});
                 }
                 const auto preview = ot::core::computeSmartReorderPreview(cands);
                 state.smartReorderSummary = preview.summary;
+                if (analyzedCount < it->tracks.size()) {
+                    state.smartReorderSummary += L" (" + std::to_wstring(analyzedCount) + L"/" +
+                                                 std::to_wstring(it->tracks.size()) +
+                                                 L" analyzed — run Analyse Now for BPM/key flow)";
+                }
                 state.smartReorderProposedOrder = preview.proposedOrder;
                 state.smartReorderBefore.clear();
                 state.smartReorderAfter.clear();
@@ -14962,7 +15312,6 @@ int runApp(const LaunchOptions& options) {
             state.ytmSyncEnabled = true;
             state.ytmSyncStatus = L"YTM cookie validated (SAPISID present)";
             state.ytmPreviewSummary = L"Preview: 14 new likes, 2 playlists";
-            state.discordEnabled = true;
             state.discordAppIdInput = L"123456789012345678";
             state.discordStatus = L"Discord Rich Presence active";
             ot::ui::scrollSettingsToCard(state, "integrations");
@@ -15338,6 +15687,11 @@ int runApp(const LaunchOptions& options) {
     const int exitCode = window.run();
     if (socialPodcastController) socialPodcastController->stop();
     if (remoteController) remoteController->stop();
+    if (wave2dStoresLoaded && !ot::core::privsession::active() &&
+        (state.lastfmEnabled || state.listenBrainzEnabled) && scrobbler.queuedCount() > 0) {
+        scrobbler.flushQueue(ot::core::privsession::active());
+    }
+    if (wave2dStoresLoaded && state.discordEnabled) discordRpc.clearPresence();
     lyricsShuttingDown->store(true, std::memory_order_relaxed);
     if (videoResolveCancel) videoResolveCancel->store(true, std::memory_order_relaxed);
     dropVideoPlayer();
