@@ -1,5 +1,6 @@
 #include "core/LocalPlaylistStore.h"
 
+#include "core/Log.h"
 #include "core/Util.h"
 
 #include <windows.h>
@@ -96,13 +97,18 @@ bool LocalPlaylistStore::load(const fs::path& file) {
             _ready = true;
             return true;
         }
+        Log::warn("LocalPlaylistStore", "could not read local playlists file; recovering only if backup succeeds");
+        _ready = backupCorrupt(file).has_value();
         return false;
     }
 
     const Json parsed = Json::parse(*contents, nullptr, false);
     if (parsed.is_discarded() || !parsed.is_array() ||
-        !std::all_of(parsed.begin(), parsed.end(), [](const Json& value) { return value.is_object(); }))
+        !std::all_of(parsed.begin(), parsed.end(), [](const Json& value) { return value.is_object(); })) {
+        Log::warn("LocalPlaylistStore", "corrupt local playlists JSON; backing up before recovering empty store");
+        _ready = backupCorrupt(file).has_value();
         return false;
+    }
     _playlists.assign(parsed.begin(), parsed.end());
     _ready = true;
     return true;

@@ -162,10 +162,21 @@ void testMissingAndCorruptStores() {
     }
     LocalPlaylistStore damaged;
     EXPECT(!damaged.load(corrupt));
-    EXPECT(!damaged.ready());
-    EXPECT(!damaged.save());
-    EXPECT_EQ(ot::core::readFileUtf8(corrupt).value_or(""), original);
+    EXPECT(damaged.ready());
+    EXPECT(damaged.playlists().empty());
+    bool foundBackup = false;
     std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(directory, ec)) {
+        const std::wstring name = entry.path().filename().wstring();
+        if (name.starts_with(L"corrupt.json.corrupt.")) {
+            foundBackup = ot::core::readFileUtf8(entry.path()).value_or("") == original;
+            break;
+        }
+    }
+    EXPECT(foundBackup);
+    EXPECT_EQ(ot::core::readFileUtf8(corrupt).value_or(""), original);
+    EXPECT(damaged.save());
+    EXPECT_EQ(ot::core::readFileUtf8(corrupt).value_or(""), "[]");
     fs::remove_all(directory, ec);
     EXPECT(!ec);
 }

@@ -790,6 +790,35 @@ struct ListenBrainzVerifyCompletion {
     std::optional<std::string> user;
     std::string error;
 };
+struct ArtistFollowCompletion {
+    std::string id;
+    bool follow = false;
+    bool ok = false;
+};
+struct Wave4AsyncState {
+    std::atomic<bool> shuttingDown{false};
+    std::mutex mu;
+    std::atomic<bool> radioTagsFetching{false};
+    bool radioTagsReady = false;
+    std::vector<std::pair<std::string, int>> radioTagsPending;
+    bool lyricsManualSearchReady = false;
+    std::vector<ot::lyrics::LyricsHit> lyricsManualSearchResults;
+    std::wstring lyricsManualSearchStatus;
+    std::wstring lrclibPublishToast;
+    bool lrclibPublishToastError = false;
+    std::vector<ot::core::HistoryEntry> scrobbleApiImportedRows;
+    std::wstring scrobbleApiToast;
+    bool scrobbleApiToastError = false;
+    std::string scrobbleApiLastfmUser;
+    std::string scrobbleApiListenBrainzUser;
+};
+struct AtomicBoolResetGuard {
+    std::shared_ptr<std::atomic<bool>> flag;
+    bool active = true;
+    ~AtomicBoolResetGuard() {
+        if (active && flag) flag->store(false, std::memory_order_release);
+    }
+};
 struct SearchAutocompleteCompletion { uint64_t gen = 0; std::vector<std::wstring> items; };
 struct ArtistAppearsOnCompletion { std::string artistId; std::vector<ot::ui::ArtistReleaseUiState> releases; };
 constexpr WPARAM kVideoMenuAlwaysOnTop = 1;
@@ -2629,20 +2658,7 @@ int runApp(const LaunchOptions& options) {
         state.offlineBannerMessage = L"Offline mode — showing downloaded tracks and cached library.";
     }
     uint64_t lastSpeechFramesDropped = 0;
-    std::mutex wave4AsyncMu;
-    std::atomic<bool> radioTagsFetching{false};
-    bool radioTagsReady = false;
-    std::vector<std::pair<std::string, int>> radioTagsPending;
-    bool lyricsManualSearchReady = false;
-    std::vector<ot::lyrics::LyricsHit> lyricsManualSearchResults;
-    std::wstring lyricsManualSearchStatus;
-    std::wstring lrclibPublishToast;
-    bool lrclibPublishToastError = false;
-    std::vector<ot::core::HistoryEntry> scrobbleApiImportedRows;
-    std::wstring scrobbleApiToast;
-    bool scrobbleApiToastError = false;
-    std::string scrobbleApiLastfmUser;
-    std::string scrobbleApiListenBrainzUser;
+    auto wave4Async = std::make_shared<Wave4AsyncState>();
     state.volumePercent = static_cast<int>(std::lround(std::clamp(settings.volume(), 0.0f, 1.0f) * 100.0f));
     state.sidebarWidth = ot::ui::SidebarLayout::validWidth(settings.real("sidebarWidth"));
     state.sidebarCollapsed = settings.flag("sidebarCollapsed");
@@ -2933,7 +2949,7 @@ int runApp(const LaunchOptions& options) {
         refreshWorldMapUi(histEntries);
     };
     // Wave 2D lazy stores (strictly loaded on demand after first paint).
-    ot::core::Scrobbler scrobbler;
+    auto scrobbler = std::make_shared<ot::core::Scrobbler>();
     std::string lastScrobbledTrackKey;
     std::string lastNowPlayingTrackKey;
     int64_t activeTrackStartedUnix = 0;
@@ -2945,12 +2961,12 @@ int runApp(const LaunchOptions& options) {
     ot::core::YtmSyncLedger ytmSyncLedger;
     ot::core::YtmSyncPreview pendingYtmSyncPreview;
     bool hasPendingYtmSyncPreview = false;
-    bool ytmSyncPreviewBusy = false;
-    bool lyricsTranslateBusy = false;
-    bool songFactsBusy = false;
-    bool recognizeBusy = false;
-    bool listenBrainzVerifyBusy = false;
-    ot::core::DiscordRpcClient discordRpc;
+    auto ytmSyncPreviewBusy = std::make_shared<std::atomic<bool>>(false);
+    auto lyricsTranslateBusy = std::make_shared<std::atomic<bool>>(false);
+    auto songFactsBusy = std::make_shared<std::atomic<bool>>(false);
+    auto recognizeBusy = std::make_shared<std::atomic<bool>>(false);
+    auto listenBrainzVerifyBusy = std::make_shared<std::atomic<bool>>(false);
+    auto discordRpc = std::make_shared<ot::core::DiscordRpcClient>();
     ot::core::CustomThemeStore customThemeStore;
     auto saveScrobbleSecrets = [&] {
         if (!ot::app::qa::fixtureRoot().empty()) return;
@@ -2966,8 +2982,8 @@ int runApp(const LaunchOptions& options) {
         state.discordEnabled = settings.flag("discordEnabled");
         state.discordAppIdInput = ot::core::toWide(settings.text("discordAppId"));
         const std::string appId = ot::core::toUtf8(state.discordAppIdInput);
-        if (!appId.empty() && ot::core::isValidDiscordAppId(appId)) discordRpc.setAppId(appId);
-        discordRpc.setEnabled(state.discordEnabled);
+        if (!appId.empty() && ot::core::isValidDiscordAppId(appId)) discordRpc->setAppId(appId);
+        discordRpc->setEnabled(state.discordEnabled);
     };
     auto loadScrobbleSecrets = [&] {
         if (!ot::app::qa::fixtureRoot().empty()) return;
@@ -2986,7 +3002,7 @@ int runApp(const LaunchOptions& options) {
         if (wave2dStoresLoaded) return;
         wave2dStoresLoaded = true;
         const auto& paths = ot::core::AppPaths::get();
-        scrobbler.setQueuePath(paths.base / L"scrobble-queue.json");
+        scrobbler->setQueuePath(paths.base / L"scrobble-queue.json");
         ytmSyncLedger.setPath(paths.base / L"ytm-sync-ledger.json");
         customThemeStore.setPath(paths.base / L"custom-themes.json");
         state.lastfmEnabled = settings.flag("lastfmEnabled");
@@ -2994,12 +3010,12 @@ int runApp(const LaunchOptions& options) {
         state.listenBrainzEnabled = settings.flag("listenBrainzEnabled");
         loadScrobbleSecrets();
         {
-            ot::core::ScrobbleConfig cfg = scrobbler.config();
+            ot::core::ScrobbleConfig cfg = scrobbler->config();
             cfg.lastfmEnabled = state.lastfmEnabled;
             cfg.lastfmApiKey = ot::core::toUtf8(state.lastfmApiKeyInput);
             cfg.listenBrainzEnabled = state.listenBrainzEnabled;
             cfg.listenBrainzToken = ot::core::toUtf8(state.listenBrainzTokenInput);
-            scrobbler.setConfig(cfg);
+            scrobbler->setConfig(cfg);
         }
         applyDiscordFromSettings();
         state.ytmHistoryEnabled = settings.flag("ytmHistoryEnabled");
@@ -3014,7 +3030,7 @@ int runApp(const LaunchOptions& options) {
         state.customThemeActive = settings.flag("customThemeActive");
         state.remoteWebPlayerEnabled = settings.flag("remoteWebPlayerEnabled");
         state.languageCode = settings.text("language");
-        state.scrobbleQueuedCount = static_cast<int>(scrobbler.queuedCount());
+        state.scrobbleQueuedCount = static_cast<int>(scrobbler->queuedCount());
         const auto savedThemes = customThemeStore.themes();
         if (!savedThemes.empty()) {
             const auto& th = savedThemes.front();
@@ -3194,10 +3210,20 @@ int runApp(const LaunchOptions& options) {
     snoozeStore.loadForAccount(state.activeSpotifyAccountId);
     syncSnoozeUi(state, snoozeStore);
     ot::core::QueueStore queueStore;
-    queueStore.load(appPaths.queues);
+    if (!queueStore.load(appPaths.queues)) {
+        ot::ui::pushToast(state, ot::ui::ToastKind::Error,
+                          L"Saved queue file was damaged — backed it up and started a fresh queue.",
+                          ot::core::nowUnixMs());
+    }
     syncQueueUi(state, queueStore);
     ot::core::LocalPlaylistStore localPlaylists;
     state.playlistStoreReady = localPlaylists.load(appPaths.playlists / L"local_playlists.json");
+    if (!state.playlistStoreReady) {
+        state.playlistStoreReady = localPlaylists.ready();
+        ot::ui::pushToast(state, ot::ui::ToastKind::Error,
+                          L"Local playlists file was damaged — backed it up and recovered an empty list.",
+                          ot::core::nowUnixMs());
+    }
     ot::core::audiobook::AudiobookStore audiobookStore;
     bool audiobookStoreLoaded = false;
     std::optional<ot::core::audiobook::Book> currentAudiobookDetail;
@@ -5325,8 +5351,9 @@ int runApp(const LaunchOptions& options) {
                         st.album = ot::core::toUtf8(state.nowPlayingAlbum);
                         st.durationMs = state.playbackDurationMs;
                         st.startedAtUnix = activeTrackStartedUnix;
-                        std::thread([&scrobbler, st = std::move(st)] {
-                            scrobbler.updateNowPlaying(st, ot::core::privsession::active());
+                        std::thread([scrobbler, wave4Async, st = std::move(st)] {
+                            if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                            scrobbler->updateNowPlaying(st, ot::core::privsession::active());
                         }).detach();
                     }
                 }
@@ -5340,8 +5367,9 @@ int runApp(const LaunchOptions& options) {
                     st.durationMs = state.playbackDurationMs;
                     st.playedMs = state.playbackPositionMs;
                     st.startedAtUnix = activeTrackStartedUnix > 0 ? activeTrackStartedUnix : ot::core::nowUnixSeconds();
-                    std::thread([&scrobbler, st = std::move(st)] {
-                        scrobbler.scrobble(st, ot::core::privsession::active());
+                    std::thread([scrobbler, wave4Async, st = std::move(st)] {
+                        if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                        scrobbler->scrobble(st, ot::core::privsession::active());
                     }).detach();
                 }
             }
@@ -5354,7 +5382,10 @@ int runApp(const LaunchOptions& options) {
                     lastDiscordPlaying = playingInt;
                     lastDiscordPosSec = posSec;
                     if (!state.playbackActive || isPriv || state.nowPlayingTitle.empty()) {
-                        std::thread([&discordRpc] { discordRpc.clearPresence(); }).detach();
+                        std::thread([discordRpc, wave4Async] {
+                            if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                            discordRpc->clearPresence();
+                        }).detach();
                     } else {
                         ot::core::DiscordPresence dp;
                         dp.title = ot::core::toUtf8(state.nowPlayingTitle);
@@ -5364,8 +5395,9 @@ int runApp(const LaunchOptions& options) {
                         dp.positionMs = state.playbackPositionMs;
                         dp.durationMs = state.playbackDurationMs;
                         dp.nowUnixSec = ot::core::nowUnixSeconds();
-                        std::thread([&discordRpc, dp = std::move(dp), isPriv] {
-                            discordRpc.updatePresence(dp, isPriv);
+                        std::thread([discordRpc, wave4Async, dp = std::move(dp), isPriv] {
+                            if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                            discordRpc->updatePresence(dp, isPriv);
                         }).detach();
                     }
                 }
@@ -8873,7 +8905,7 @@ int runApp(const LaunchOptions& options) {
         if (message == kYtmSyncPreviewLoadedMessage) {
             std::unique_ptr<YtmSyncPreviewCompletion> completion(
                 reinterpret_cast<YtmSyncPreviewCompletion*>(lparam));
-            ytmSyncPreviewBusy = false;
+            ytmSyncPreviewBusy->store(false, std::memory_order_release);
             if (!completion || !completion->ok) {
                 hasPendingYtmSyncPreview = false;
                 pendingYtmSyncPreview = {};
@@ -8897,7 +8929,7 @@ int runApp(const LaunchOptions& options) {
         if (message == kLyricsTranslateLoadedMessage) {
             std::unique_ptr<LyricsTranslateCompletion> completion(
                 reinterpret_cast<LyricsTranslateCompletion*>(lparam));
-            lyricsTranslateBusy = false;
+            lyricsTranslateBusy->store(false, std::memory_order_release);
             if (completion && completion->result.ok) {
                 state.lyricsTranslatedLines = completion->result.lines;
                 translateCache.put(completion->cacheKey, completion->targetLang, completion->result);
@@ -8914,7 +8946,7 @@ int runApp(const LaunchOptions& options) {
         if (message == kSongFactsLoadedMessage) {
             std::unique_ptr<SongFactsCompletion> completion(
                 reinterpret_cast<SongFactsCompletion*>(lparam));
-            songFactsBusy = false;
+            songFactsBusy->store(false, std::memory_order_release);
             state.songFactsLoading = false;
             if (completion && completion->facts) {
                 state.songFactsDescription = ot::core::toWide(completion->facts->description);
@@ -8939,7 +8971,7 @@ int runApp(const LaunchOptions& options) {
         if (message == kRecognizeLoadedMessage) {
             std::unique_ptr<RecognizeCompletion> completion(
                 reinterpret_cast<RecognizeCompletion*>(lparam));
-            recognizeBusy = false;
+            recognizeBusy->store(false, std::memory_order_release);
             state.recognizeListening = false;
             if (completion && completion->outcome.ok && completion->outcome.matched) {
                 state.recognizeMatchTitle = ot::core::toWide(completion->outcome.track.title);
@@ -8964,7 +8996,7 @@ int runApp(const LaunchOptions& options) {
         if (message == kListenBrainzVerifyLoadedMessage) {
             std::unique_ptr<ListenBrainzVerifyCompletion> completion(
                 reinterpret_cast<ListenBrainzVerifyCompletion*>(lparam));
-            listenBrainzVerifyBusy = false;
+            listenBrainzVerifyBusy->store(false, std::memory_order_release);
             if (completion && completion->user) {
                 settings.set("listenBrainzUser", *completion->user);
                 saveScrobbleSecrets();
@@ -9072,9 +9104,19 @@ int runApp(const LaunchOptions& options) {
             }
             return true;
         }
-        if (message == kPaletteSearchLoadedMessage || message == kArtistFollowFinishedMessage) {
+        if (message == kPaletteSearchLoadedMessage) {
             std::unique_ptr<std::function<void()>> fn(reinterpret_cast<std::function<void()>*>(lparam));
             if (fn && *fn) (*fn)();
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return true;
+        }
+        if (message == kArtistFollowFinishedMessage) {
+            std::unique_ptr<ArtistFollowCompletion> completion(
+                reinterpret_cast<ArtistFollowCompletion*>(lparam));
+            if (completion && state.artistId == completion->id) {
+                if (completion->ok) state.artistFollowed = completion->follow;
+                else state.artistStatus = L"Could not update artist follow status.";
+            }
             ::InvalidateRect(window.hwnd(), nullptr, FALSE);
             return true;
         }
@@ -9250,9 +9292,10 @@ int runApp(const LaunchOptions& options) {
                     state.offlineBannerMessage.clear();
                     ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Back online.", nowMs);
                     if (wave2dStoresLoaded && !ot::core::privsession::active() &&
-                        (state.lastfmEnabled || state.listenBrainzEnabled) && scrobbler.queuedCount() > 0) {
-                        std::thread([&scrobbler] {
-                            scrobbler.flushQueue(ot::core::privsession::active());
+                        (state.lastfmEnabled || state.listenBrainzEnabled) && scrobbler->queuedCount() > 0) {
+                        std::thread([scrobbler, wave4Async] {
+                            if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                            scrobbler->flushQueue(ot::core::privsession::active());
                         }).detach();
                     }
                     runOfflineAutoSync();
@@ -9264,54 +9307,54 @@ int runApp(const LaunchOptions& options) {
                 }
             }
             {
-                std::lock_guard lock(wave4AsyncMu);
-                if (radioTagsReady) {
-                    radioTagsReady = false;
-                    if (!radioTagsPending.empty()) {
-                        state.radioDynamicTags = std::move(radioTagsPending);
+                std::lock_guard lock(wave4Async->mu);
+                if (wave4Async->radioTagsReady) {
+                    wave4Async->radioTagsReady = false;
+                    if (!wave4Async->radioTagsPending.empty()) {
+                        state.radioDynamicTags = std::move(wave4Async->radioTagsPending);
                         changed = true;
                     }
                 }
-                if (lyricsManualSearchReady) {
-                    lyricsManualSearchReady = false;
+                if (wave4Async->lyricsManualSearchReady) {
+                    wave4Async->lyricsManualSearchReady = false;
                     state.lyricsPickerSearching = false;
-                    state.lyricsPickerChoices = std::move(lyricsManualSearchResults);
-                    if (!lyricsManualSearchStatus.empty()) {
-                        ot::ui::pushToast(state, ot::ui::ToastKind::Info, lyricsManualSearchStatus, nowMs);
-                        lyricsManualSearchStatus.clear();
+                    state.lyricsPickerChoices = std::move(wave4Async->lyricsManualSearchResults);
+                    if (!wave4Async->lyricsManualSearchStatus.empty()) {
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Info, wave4Async->lyricsManualSearchStatus, nowMs);
+                        wave4Async->lyricsManualSearchStatus.clear();
                     }
                     changed = true;
                 }
-                if (!lrclibPublishToast.empty()) {
+                if (!wave4Async->lrclibPublishToast.empty()) {
                     ot::ui::pushToast(state,
-                                      lrclibPublishToastError ? ot::ui::ToastKind::Error : ot::ui::ToastKind::Success,
-                                      lrclibPublishToast, nowMs);
-                    lrclibPublishToast.clear();
-                    lrclibPublishToastError = false;
+                                      wave4Async->lrclibPublishToastError ? ot::ui::ToastKind::Error : ot::ui::ToastKind::Success,
+                                      wave4Async->lrclibPublishToast, nowMs);
+                    wave4Async->lrclibPublishToast.clear();
+                    wave4Async->lrclibPublishToastError = false;
                     changed = true;
                 }
-                if (!scrobbleApiImportedRows.empty()) {
-                    for (auto& entry : scrobbleApiImportedRows) history.append(std::move(entry));
-                    scrobbleApiImportedRows.clear();
+                if (!wave4Async->scrobbleApiImportedRows.empty()) {
+                    for (auto& entry : wave4Async->scrobbleApiImportedRows) history.append(std::move(entry));
+                    wave4Async->scrobbleApiImportedRows.clear();
                     history.save(appPaths.history);
                     changed = true;
                 }
-                if (!scrobbleApiLastfmUser.empty()) {
-                    settings.set("lastfmUser", scrobbleApiLastfmUser);
-                    scrobbleApiLastfmUser.clear();
+                if (!wave4Async->scrobbleApiLastfmUser.empty()) {
+                    settings.set("lastfmUser", wave4Async->scrobbleApiLastfmUser);
+                    wave4Async->scrobbleApiLastfmUser.clear();
                     changed = true;
                 }
-                if (!scrobbleApiListenBrainzUser.empty()) {
-                    settings.set("listenBrainzUser", scrobbleApiListenBrainzUser);
-                    scrobbleApiListenBrainzUser.clear();
+                if (!wave4Async->scrobbleApiListenBrainzUser.empty()) {
+                    settings.set("listenBrainzUser", wave4Async->scrobbleApiListenBrainzUser);
+                    wave4Async->scrobbleApiListenBrainzUser.clear();
                     changed = true;
                 }
-                if (!scrobbleApiToast.empty()) {
+                if (!wave4Async->scrobbleApiToast.empty()) {
                     ot::ui::pushToast(state,
-                                      scrobbleApiToastError ? ot::ui::ToastKind::Error : ot::ui::ToastKind::Success,
-                                      scrobbleApiToast, nowMs);
-                    scrobbleApiToast.clear();
-                    scrobbleApiToastError = false;
+                                      wave4Async->scrobbleApiToastError ? ot::ui::ToastKind::Error : ot::ui::ToastKind::Success,
+                                      wave4Async->scrobbleApiToast, nowMs);
+                    wave4Async->scrobbleApiToast.clear();
+                    wave4Async->scrobbleApiToastError = false;
                     changed = true;
                 }
             }
@@ -10499,23 +10542,27 @@ int runApp(const LaunchOptions& options) {
             state.requestPodcastCharts = true;
         }
         if (state.route == ot::ui::Route::Radio && state.radioDynamicTags.empty() &&
-            ot::app::qa::fixtureRoot().empty() && !radioTagsFetching.exchange(true)) {
-            std::thread([&wave4AsyncMu, &radioTagsPending, &radioTagsReady, &radioTagsFetching]() {
+            ot::app::qa::fixtureRoot().empty() && !wave4Async->radioTagsFetching.exchange(true)) {
+            std::thread([wave4Async]() {
+                if (wave4Async->shuttingDown.load(std::memory_order_acquire)) {
+                    wave4Async->radioTagsFetching.store(false, std::memory_order_release);
+                    return;
+                }
                 const std::string host = "de1.api.radio-browser.info";
                 const std::string endpoint = std::string("https") + "://" + host +
                     "/json/tags?order=stationcount&reverse=true&limit=24&hidebroken=true";
                 const auto resp = ot::core::HttpClient::get().get(
                     endpoint, {{"User-Agent", "OmniTune/" OT_APP_VERSION " (native radio browser)"}});
-                if (resp.ok()) {
+                if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && resp.ok()) {
                     const auto parsed = ot::core::parseRadioTagsJson(resp.body);
                     std::vector<std::pair<std::string, int>> out;
                     out.reserve(parsed.size());
                     for (const auto& t : parsed) out.emplace_back(t.name, t.stationCount);
-                    std::lock_guard lock(wave4AsyncMu);
-                    radioTagsPending = std::move(out);
-                    radioTagsReady = true;
+                    std::lock_guard lock(wave4Async->mu);
+                    wave4Async->radioTagsPending = std::move(out);
+                    wave4Async->radioTagsReady = true;
                 }
-                radioTagsFetching.store(false, std::memory_order_release);
+                wave4Async->radioTagsFetching.store(false, std::memory_order_release);
             }).detach();
         }
         if (state.route == ot::ui::Route::Radio && state.radioStations.empty() &&
@@ -11485,7 +11532,8 @@ int runApp(const LaunchOptions& options) {
             const int durSec = static_cast<int>((std::max<int64_t>)(0, state.playbackDurationMs / 1000));
             if (!qUtf8.empty()) {
                 state.lyricsPickerSearching = true;
-                std::thread([qUtf8, durSec, &wave4AsyncMu, &lyricsManualSearchResults, &lyricsManualSearchStatus, &lyricsManualSearchReady]() {
+                std::thread([qUtf8, durSec, wave4Async]() {
+                    if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                     std::vector<ot::lyrics::LyricsHit> hits;
                     std::wstring statusMsg;
                     if (auto found = ot::lyrics::searchLrclib(qUtf8, durSec)) {
@@ -11494,10 +11542,11 @@ int runApp(const LaunchOptions& options) {
                     } else {
                         statusMsg = L"Lyrics manual search failed — check network connection.";
                     }
-                    std::lock_guard lock(wave4AsyncMu);
-                    lyricsManualSearchResults = std::move(hits);
-                    lyricsManualSearchStatus = std::move(statusMsg);
-                    lyricsManualSearchReady = true;
+                    if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                    std::lock_guard lock(wave4Async->mu);
+                    wave4Async->lyricsManualSearchResults = std::move(hits);
+                    wave4Async->lyricsManualSearchStatus = std::move(statusMsg);
+                    wave4Async->lyricsManualSearchReady = true;
                 }).detach();
             }
             handled = true;
@@ -11546,7 +11595,8 @@ int runApp(const LaunchOptions& options) {
                 pubReq.plainLyrics = std::move(plain);
                 pubReq.syncedLyrics = std::move(synced);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Solving LRCLIB proof-of-work and publishing…", ot::core::nowUnixMs());
-                std::thread([pubReq = std::move(pubReq), &wave4AsyncMu, &lrclibPublishToast, &lrclibPublishToastError]() {
+                std::thread([pubReq = std::move(pubReq), wave4Async]() {
+                    if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                     std::wstring msg;
                     bool isErr = true;
                     const std::string base = std::string("https") + "://lrclib.net/api/";
@@ -11580,9 +11630,10 @@ int runApp(const LaunchOptions& options) {
                     } else {
                         msg = L"Could not reach LRCLIB challenge endpoint.";
                     }
-                    std::lock_guard lock(wave4AsyncMu);
-                    lrclibPublishToast = std::move(msg);
-                    lrclibPublishToastError = isErr;
+                    if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                    std::lock_guard lock(wave4Async->mu);
+                    wave4Async->lrclibPublishToast = std::move(msg);
+                    wave4Async->lrclibPublishToastError = isErr;
                 }).detach();
             }
             handled = true;
@@ -11924,18 +11975,20 @@ int runApp(const LaunchOptions& options) {
             } else {
                 saveScrobbleSecrets();
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Importing Last.fm listening history…", ot::core::nowUnixMs());
-                std::thread([user, apiKey, &wave4AsyncMu, &scrobbleApiImportedRows, &scrobbleApiToast, &scrobbleApiToastError, &scrobbleApiLastfmUser]() {
+                std::thread([user, apiKey, wave4Async]() {
+                    if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                     ot::core::HistoryStore temp;
                     const auto res = ot::core::importLastfmApi(user, apiKey, 0, 5, temp);
-                    std::lock_guard lock(wave4AsyncMu);
-                    for (const auto& e : temp.entries()) scrobbleApiImportedRows.push_back(e);
+                    if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                    std::lock_guard lock(wave4Async->mu);
+                    for (const auto& e : temp.entries()) wave4Async->scrobbleApiImportedRows.push_back(e);
                     if (!res.error.empty() && res.imported == 0) {
-                        scrobbleApiToast = ot::core::toWide(res.error);
-                        scrobbleApiToastError = true;
+                        wave4Async->scrobbleApiToast = ot::core::toWide(res.error);
+                        wave4Async->scrobbleApiToastError = true;
                     } else {
-                        scrobbleApiLastfmUser = user;
-                        scrobbleApiToast = L"Imported " + std::to_wstring(res.imported) + L" Last.fm scrobbles.";
-                        scrobbleApiToastError = false;
+                        wave4Async->scrobbleApiLastfmUser = user;
+                        wave4Async->scrobbleApiToast = L"Imported " + std::to_wstring(res.imported) + L" Last.fm scrobbles.";
+                        wave4Async->scrobbleApiToastError = false;
                     }
                 }).detach();
             }
@@ -11949,18 +12002,20 @@ int runApp(const LaunchOptions& options) {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Enter a ListenBrainz username first.", ot::core::nowUnixMs());
             } else {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Importing ListenBrainz listening history…", ot::core::nowUnixMs());
-                std::thread([user, token, &wave4AsyncMu, &scrobbleApiImportedRows, &scrobbleApiToast, &scrobbleApiToastError, &scrobbleApiListenBrainzUser]() {
+                std::thread([user, token, wave4Async]() {
+                    if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                     ot::core::HistoryStore temp;
                     const auto res = ot::core::importListenBrainzApi(user, token, 0, 5, temp);
-                    std::lock_guard lock(wave4AsyncMu);
-                    for (const auto& e : temp.entries()) scrobbleApiImportedRows.push_back(e);
+                    if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                    std::lock_guard lock(wave4Async->mu);
+                    for (const auto& e : temp.entries()) wave4Async->scrobbleApiImportedRows.push_back(e);
                     if (!res.error.empty() && res.imported == 0) {
-                        scrobbleApiToast = ot::core::toWide(res.error);
-                        scrobbleApiToastError = true;
+                        wave4Async->scrobbleApiToast = ot::core::toWide(res.error);
+                        wave4Async->scrobbleApiToastError = true;
                     } else {
-                        scrobbleApiListenBrainzUser = user;
-                        scrobbleApiToast = L"Imported " + std::to_wstring(res.imported) + L" ListenBrainz listens.";
-                        scrobbleApiToastError = false;
+                        wave4Async->scrobbleApiListenBrainzUser = user;
+                        wave4Async->scrobbleApiToast = L"Imported " + std::to_wstring(res.imported) + L" ListenBrainz listens.";
+                        wave4Async->scrobbleApiToastError = false;
                     }
                 }).detach();
             }
@@ -12209,17 +12264,27 @@ int runApp(const LaunchOptions& options) {
             const bool follow = !state.artistFollowed;
             const auto session = spotifySessionPtr;
             const HWND parent = window.hwnd();
-            if (state.artistFollowAvailable) {
-                std::thread([id, follow, session, parent, &state] {
-                    const bool ok = session->api().setArtistsFollowed({id}, follow);
-                    auto callback = std::make_unique<std::function<void()>>([id, follow, ok, &state] {
-                        if (state.artistId != id) return;
-                        if (ok) state.artistFollowed = follow;
-                        else state.artistStatus = L"Could not update artist follow status.";
-                    });
-                    if (::PostMessageW(parent, kArtistFollowFinishedMessage, 0, reinterpret_cast<LPARAM>(callback.get())))
-                        callback.release();
-                }).detach();
+            if (state.artistFollowAvailable && session && parent) {
+                try {
+                    std::thread([id, follow, session, parent, wave4Async] {
+                        if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                        bool ok = false;
+                        try {
+                            ok = session->api().setArtistsFollowed({id}, follow);
+                        } catch (const std::exception& ex) {
+                            ot::core::Log::warn("Artist", std::string("setArtistsFollowed failed: ") + ex.what());
+                        }
+                        if (wave4Async->shuttingDown.load(std::memory_order_acquire) || !::IsWindow(parent)) return;
+                        auto completion = std::make_unique<ArtistFollowCompletion>(ArtistFollowCompletion{id, follow, ok});
+                        if (::PostMessageW(parent, kArtistFollowFinishedMessage, 0,
+                                           reinterpret_cast<LPARAM>(completion.get()))) {
+                            completion.release();
+                        }
+                    }).detach();
+                } catch (const std::exception& ex) {
+                    ot::core::Log::warn("Artist", std::string("follow thread launch failed: ") + ex.what());
+                    state.artistStatus = L"Could not update artist follow status.";
+                }
             }
             handled = true;
         }
@@ -13051,7 +13116,7 @@ int runApp(const LaunchOptions& options) {
             state.privateSessionLabel = state.privateSessionActive ? L"PRIVATE" : L"";
             settings.set("privateSessionUntil", ot::core::privsession::persistValue());
             if (state.privateSessionActive) {
-                discordRpc.clearPresence();
+                discordRpc->clearPresence();
             }
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
                               state.privateSessionActive
@@ -13388,88 +13453,112 @@ int runApp(const LaunchOptions& options) {
             if (auto cached = translateCache.find(cacheKey, targetLang)) {
                 state.lyricsTranslatedLines = cached->lines;
                 state.lyricsTranslateStatus = L"Translated (cached)";
-            } else if (!state.activeRichLyrics.lines.empty() && !lyricsTranslateBusy && window.hwnd()) {
-                lyricsTranslateBusy = true;
+            } else if (!state.activeRichLyrics.lines.empty() && window.hwnd() &&
+                       !lyricsTranslateBusy->exchange(true, std::memory_order_acq_rel)) {
                 state.lyricsTranslateStatus = L"Translating lyrics…";
                 const auto lyricsCopy = state.activeRichLyrics;
                 const HWND targetHwnd = window.hwnd();
-                std::thread([targetHwnd, cacheKey, targetLang, lyricsCopy] {
-                    auto completion = std::make_unique<LyricsTranslateCompletion>();
-                    completion->cacheKey = cacheKey;
-                    completion->targetLang = targetLang;
-                    try {
-                        completion->result = ot::lyrics::translateLyrics(lyricsCopy, targetLang);
-                    } catch (const std::exception& ex) {
-                        completion->result.ok = false;
-                        completion->result.error = ex.what();
-                    } catch (...) {
-                        completion->result.ok = false;
-                        completion->result.error = "Lyrics translation failed.";
-                    }
-                    if (::IsWindow(targetHwnd) &&
-                        ::PostMessageW(targetHwnd, kLyricsTranslateLoadedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get()))) {
-                        completion.release();
-                    }
-                }).detach();
+                try {
+                    std::thread([targetHwnd, cacheKey, targetLang, lyricsCopy, lyricsTranslateBusy, wave4Async] {
+                        AtomicBoolResetGuard reset{lyricsTranslateBusy};
+                        if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                        auto completion = std::make_unique<LyricsTranslateCompletion>();
+                        completion->cacheKey = cacheKey;
+                        completion->targetLang = targetLang;
+                        try {
+                            completion->result = ot::lyrics::translateLyrics(lyricsCopy, targetLang);
+                        } catch (const std::exception& ex) {
+                            completion->result.ok = false;
+                            completion->result.error = ex.what();
+                        } catch (...) {
+                            completion->result.ok = false;
+                            completion->result.error = "Lyrics translation failed.";
+                        }
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && ::IsWindow(targetHwnd) &&
+                            ::PostMessageW(targetHwnd, kLyricsTranslateLoadedMessage, 0,
+                                           reinterpret_cast<LPARAM>(completion.get()))) {
+                            completion.release();
+                            reset.active = false;
+                        }
+                    }).detach();
+                } catch (const std::exception& ex) {
+                    lyricsTranslateBusy->store(false, std::memory_order_release);
+                    state.lyricsTranslateStatus = L"Translation failed to start: " + ot::core::toWide(ex.what());
+                }
             }
             handled = true;
         }
         if (state.requestLoadSongFacts) {
             state.requestLoadSongFacts = false;
-            if (!songFactsBusy && window.hwnd()) {
-                songFactsBusy = true;
+            if (window.hwnd() && !songFactsBusy->exchange(true, std::memory_order_acq_rel)) {
                 state.songFactsLoading = true;
                 const std::string tUtf8 = ot::core::toUtf8(state.nowPlayingTitle);
                 const std::string aUtf8 = ot::core::toUtf8(state.nowPlayingArtist);
                 const HWND targetHwnd = window.hwnd();
-                std::thread([targetHwnd, tUtf8, aUtf8] {
-                    auto completion = std::make_unique<SongFactsCompletion>();
-                    completion->trackKey = tUtf8 + "|" + aUtf8;
-                    try {
-                        completion->facts = ot::lyrics::fetchSongFacts(tUtf8, aUtf8);
-                    } catch (const std::exception& ex) {
-                        ot::core::Log::warn("SongFacts", std::string("fetchSongFacts failed: ") + ex.what());
-                        completion->error = ex.what();
-                    } catch (...) {
-                        ot::core::Log::warn("SongFacts", "fetchSongFacts failed: unknown error");
-                        completion->error = "Failed to load song facts.";
-                    }
-                    if (::IsWindow(targetHwnd) &&
-                        ::PostMessageW(targetHwnd, kSongFactsLoadedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get()))) {
-                        completion.release();
-                    }
-                }).detach();
+                try {
+                    std::thread([targetHwnd, tUtf8, aUtf8, songFactsBusy, wave4Async] {
+                        AtomicBoolResetGuard reset{songFactsBusy};
+                        if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                        auto completion = std::make_unique<SongFactsCompletion>();
+                        completion->trackKey = tUtf8 + "|" + aUtf8;
+                        try {
+                            completion->facts = ot::lyrics::fetchSongFacts(tUtf8, aUtf8);
+                        } catch (const std::exception& ex) {
+                            ot::core::Log::warn("SongFacts", std::string("fetchSongFacts failed: ") + ex.what());
+                            completion->error = ex.what();
+                        } catch (...) {
+                            ot::core::Log::warn("SongFacts", "fetchSongFacts failed: unknown error");
+                            completion->error = "Failed to load song facts.";
+                        }
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && ::IsWindow(targetHwnd) &&
+                            ::PostMessageW(targetHwnd, kSongFactsLoadedMessage, 0,
+                                           reinterpret_cast<LPARAM>(completion.get()))) {
+                            completion.release();
+                            reset.active = false;
+                        }
+                    }).detach();
+                } catch (const std::exception& ex) {
+                    songFactsBusy->store(false, std::memory_order_release);
+                    state.songFactsLoading = false;
+                    state.songFactsDescription = L"Song facts failed to start: " + ot::core::toWide(ex.what());
+                }
             }
             handled = true;
         }
         if (state.requestStartRecognize) {
             state.requestStartRecognize = false;
             ensureWave2cStoresLoaded(history.entries());
-            if (!recognizeBusy && window.hwnd()) {
-                recognizeBusy = true;
+            if (window.hwnd() && !recognizeBusy->exchange(true, std::memory_order_acq_rel)) {
                 state.recognizeListening = true;
                 const bool useMic = state.recognizeUseMic;
                 state.recognizeStatus = useMic ? L"Listening on microphone..." : L"Listening to system audio...";
                 const HWND targetHwnd = window.hwnd();
-                std::thread([targetHwnd, useMic] {
-                    auto completion = std::make_unique<RecognizeCompletion>();
-                    try {
-                        completion->outcome = ot::core::captureAndRecognizeAudio(useMic, 3500);
-                    } catch (const std::exception& ex) {
-                        ot::core::Log::warn("Recognize", std::string("captureAndRecognizeAudio failed: ") + ex.what());
-                        completion->error = ex.what();
-                    } catch (...) {
-                        ot::core::Log::warn("Recognize", "captureAndRecognizeAudio failed: unknown error");
-                        completion->error = "Audio recognition failed.";
-                    }
-                    if (::IsWindow(targetHwnd) &&
-                        ::PostMessageW(targetHwnd, kRecognizeLoadedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get()))) {
-                        completion.release();
-                    }
-                }).detach();
+                try {
+                    std::thread([targetHwnd, useMic, recognizeBusy, wave4Async] {
+                        AtomicBoolResetGuard reset{recognizeBusy};
+                        if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                        auto completion = std::make_unique<RecognizeCompletion>();
+                        try {
+                            completion->outcome = ot::core::captureAndRecognizeAudio(useMic, 3500);
+                        } catch (const std::exception& ex) {
+                            ot::core::Log::warn("Recognize", std::string("captureAndRecognizeAudio failed: ") + ex.what());
+                            completion->error = ex.what();
+                        } catch (...) {
+                            ot::core::Log::warn("Recognize", "captureAndRecognizeAudio failed: unknown error");
+                            completion->error = "Audio recognition failed.";
+                        }
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && ::IsWindow(targetHwnd) &&
+                            ::PostMessageW(targetHwnd, kRecognizeLoadedMessage, 0,
+                                           reinterpret_cast<LPARAM>(completion.get()))) {
+                            completion.release();
+                            reset.active = false;
+                        }
+                    }).detach();
+                } catch (const std::exception& ex) {
+                    recognizeBusy->store(false, std::memory_order_release);
+                    state.recognizeListening = false;
+                    state.recognizeStatus = L"Recognition failed to start: " + ot::core::toWide(ex.what());
+                }
             }
             handled = true;
         }
@@ -13597,14 +13686,14 @@ int runApp(const LaunchOptions& options) {
             settings.set("scrobbleEnabled", masterEnabled);
             settings.set("lastfmEnabled", state.lastfmEnabled);
             settings.set("listenBrainzEnabled", state.listenBrainzEnabled);
-            auto cfg = scrobbler.config();
+            auto cfg = scrobbler->config();
             cfg.lastfmEnabled = masterEnabled && state.lastfmEnabled;
             cfg.lastfmApiKey = ot::core::toUtf8(state.lastfmApiKeyInput);
             cfg.listenBrainzEnabled = masterEnabled && state.listenBrainzEnabled;
             cfg.listenBrainzToken = ot::core::toUtf8(state.listenBrainzTokenInput);
-            scrobbler.setConfig(cfg);
+            scrobbler->setConfig(cfg);
             saveScrobbleSecrets();
-            state.scrobbleQueuedCount = static_cast<int>(scrobbler.queuedCount());
+            state.scrobbleQueuedCount = static_cast<int>(scrobbler->queuedCount());
             state.scrobbleStatus = state.privateSessionActive
                 ? L"Paused (Private Session active)"
                 : (masterEnabled ? L"Scrobbling active" : L"Scrobbling off");
@@ -13616,28 +13705,35 @@ int runApp(const LaunchOptions& options) {
             const std::string tok = ot::core::toUtf8(state.listenBrainzTokenInput);
             if (tok.empty()) {
                 state.scrobbleStatus = L"Enter a ListenBrainz token to verify.";
-            } else if (!listenBrainzVerifyBusy && window.hwnd()) {
-                listenBrainzVerifyBusy = true;
+            } else if (window.hwnd() && !listenBrainzVerifyBusy->exchange(true, std::memory_order_acq_rel)) {
                 state.scrobbleStatus = L"Verifying ListenBrainz token…";
                 const HWND targetHwnd = window.hwnd();
-                std::thread([targetHwnd, tok] {
-                    auto completion = std::make_unique<ListenBrainzVerifyCompletion>();
-                    completion->token = tok;
-                    try {
-                        completion->user = ot::core::validateListenBrainzToken(tok);
-                    } catch (const std::exception& ex) {
-                        ot::core::Log::warn("Scrobbler", std::string("validateListenBrainzToken failed: ") + ex.what());
-                        completion->error = ex.what();
-                    } catch (...) {
-                        ot::core::Log::warn("Scrobbler", "validateListenBrainzToken failed: unknown error");
-                        completion->error = "ListenBrainz verification failed.";
-                    }
-                    if (::IsWindow(targetHwnd) &&
-                        ::PostMessageW(targetHwnd, kListenBrainzVerifyLoadedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get()))) {
-                        completion.release();
-                    }
-                }).detach();
+                try {
+                    std::thread([targetHwnd, tok, listenBrainzVerifyBusy, wave4Async] {
+                        AtomicBoolResetGuard reset{listenBrainzVerifyBusy};
+                        if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                        auto completion = std::make_unique<ListenBrainzVerifyCompletion>();
+                        completion->token = tok;
+                        try {
+                            completion->user = ot::core::validateListenBrainzToken(tok);
+                        } catch (const std::exception& ex) {
+                            ot::core::Log::warn("Scrobbler", std::string("validateListenBrainzToken failed: ") + ex.what());
+                            completion->error = ex.what();
+                        } catch (...) {
+                            ot::core::Log::warn("Scrobbler", "validateListenBrainzToken failed: unknown error");
+                            completion->error = "ListenBrainz verification failed.";
+                        }
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && ::IsWindow(targetHwnd) &&
+                            ::PostMessageW(targetHwnd, kListenBrainzVerifyLoadedMessage, 0,
+                                           reinterpret_cast<LPARAM>(completion.get()))) {
+                            completion.release();
+                            reset.active = false;
+                        }
+                    }).detach();
+                } catch (const std::exception& ex) {
+                    listenBrainzVerifyBusy->store(false, std::memory_order_release);
+                    state.scrobbleStatus = L"Verification failed to start: " + ot::core::toWide(ex.what());
+                }
             }
             handled = true;
         }
@@ -13670,28 +13766,36 @@ int runApp(const LaunchOptions& options) {
                 hasPendingYtmSyncPreview = false;
                 state.ytmPreviewSummary = L"Paste a valid YouTube Music cookie containing SAPISID first.";
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.ytmPreviewSummary, ot::core::nowUnixMs());
-            } else if (!ytmSyncPreviewBusy && window.hwnd()) {
-                ytmSyncPreviewBusy = true;
+            } else if (window.hwnd() && !ytmSyncPreviewBusy->exchange(true, std::memory_order_acq_rel)) {
                 state.ytmPreviewSummary = L"Fetching YouTube Music library…";
                 const HWND targetHwnd = window.hwnd();
-                std::thread([cookie, targetHwnd] {
-                    auto completion = std::make_unique<YtmSyncPreviewCompletion>();
-                    try {
-                        auto remote = ot::core::fetchRemoteYtmLibrary(cookie);
-                        completion->ok = remote.ok;
-                        completion->error = std::move(remote.error);
-                        completion->liked = std::move(remote.liked);
-                        completion->playlists = std::move(remote.playlists);
-                    } catch (const std::exception& ex) {
-                        completion->ok = false;
-                        completion->error = ex.what();
-                    }
-                    if (::IsWindow(targetHwnd) &&
-                        ::PostMessageW(targetHwnd, kYtmSyncPreviewLoadedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get()))) {
-                        completion.release();
-                    }
-                }).detach();
+                try {
+                    std::thread([cookie, targetHwnd, ytmSyncPreviewBusy, wave4Async] {
+                        AtomicBoolResetGuard reset{ytmSyncPreviewBusy};
+                        if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
+                        auto completion = std::make_unique<YtmSyncPreviewCompletion>();
+                        try {
+                            auto remote = ot::core::fetchRemoteYtmLibrary(cookie);
+                            completion->ok = remote.ok;
+                            completion->error = std::move(remote.error);
+                            completion->liked = std::move(remote.liked);
+                            completion->playlists = std::move(remote.playlists);
+                        } catch (const std::exception& ex) {
+                            completion->ok = false;
+                            completion->error = ex.what();
+                        }
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && ::IsWindow(targetHwnd) &&
+                            ::PostMessageW(targetHwnd, kYtmSyncPreviewLoadedMessage, 0,
+                                           reinterpret_cast<LPARAM>(completion.get()))) {
+                            completion.release();
+                            reset.active = false;
+                        }
+                    }).detach();
+                } catch (const std::exception& ex) {
+                    ytmSyncPreviewBusy->store(false, std::memory_order_release);
+                    state.ytmPreviewSummary = L"YTM preview failed to start: " + ot::core::toWide(ex.what());
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.ytmPreviewSummary, ot::core::nowUnixMs());
+                }
             }
             handled = true;
         }
@@ -13781,10 +13885,10 @@ int runApp(const LaunchOptions& options) {
             } else {
                 settings.set("discordEnabled", state.discordEnabled);
                 settings.set("discordAppId", appId);
-                if (!appId.empty()) discordRpc.setAppId(appId);
-                discordRpc.setEnabled(state.discordEnabled);
+                if (!appId.empty()) discordRpc->setAppId(appId);
+                discordRpc->setEnabled(state.discordEnabled);
                 if (!state.discordEnabled || state.privateSessionActive) {
-                    discordRpc.clearPresence();
+                    discordRpc->clearPresence();
                 } else {
                     lastDiscordTrackKey.clear();
                     syncShellIntegrations(false);
@@ -16074,13 +16178,14 @@ int runApp(const LaunchOptions& options) {
     });
 
     const int exitCode = window.run();
+    wave4Async->shuttingDown.store(true, std::memory_order_release);
     if (socialPodcastController) socialPodcastController->stop();
     if (remoteController) remoteController->stop();
     if (wave2dStoresLoaded && !ot::core::privsession::active() &&
-        (state.lastfmEnabled || state.listenBrainzEnabled) && scrobbler.queuedCount() > 0) {
-        scrobbler.flushQueue(ot::core::privsession::active());
+        (state.lastfmEnabled || state.listenBrainzEnabled) && scrobbler->queuedCount() > 0) {
+        scrobbler->flushQueue(ot::core::privsession::active());
     }
-    if (wave2dStoresLoaded && state.discordEnabled) discordRpc.clearPresence();
+    if (wave2dStoresLoaded && state.discordEnabled) discordRpc->clearPresence();
     lyricsShuttingDown->store(true, std::memory_order_relaxed);
     if (videoResolveCancel) videoResolveCancel->store(true, std::memory_order_relaxed);
     dropVideoPlayer();

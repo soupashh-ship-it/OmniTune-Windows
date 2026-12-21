@@ -1,5 +1,6 @@
 #include "core/QueueStore.h"
 
+#include "core/Log.h"
 #include "core/Util.h"
 
 #include <algorithm>
@@ -113,6 +114,8 @@ bool QueueStore::load(const fs::path& file) {
     }
     const auto doc = nlohmann::json::parse(*text, nullptr, false);
     if (!doc.is_array()) {
+        Log::warn("QueueStore", "corrupt queues JSON; backed up and recovered default queue");
+        backupCorrupt(file);
         ensureDefaultQueue();
         return false;
     }
