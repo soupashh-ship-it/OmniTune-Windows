@@ -210,8 +210,8 @@ protected:
                 if (key.empty()) key=L"\u2014";
                 const float kw=(std::min)(cw*0.44f, (std::max)(28.f, 12.f+key.size()*6.f));
                 const Rect badge{x+cw-kw,y+2,x+cw,y+rowH-2};
-                r.fillRect(badge,state_.theme.bgElevated,4);
-                r.strokeRect(badge,state_.theme.hairlineStrong,1,4);
+                r.fillRect(badge,state_.theme.bgElevated,radii().badge);
+                r.strokeRect(badge,state_.theme.hairlineStrong,1,radii().badge);
                 r.drawText(key,badge,9.5f,state_.theme.fgSecondary,TextAlign::Center,false,false,TextFont::Monospace);
                 r.drawText(list[i]->name(),{x,y,x+cw-kw-8.f,y+rowH},11,state_.theme.fgPrimary);
                 y+=rowH;
@@ -928,21 +928,21 @@ protected:
                    11.0f, th.fgSecondary);
 
         // Live cover preview
-        r.fillRect(coverRect_, th.bgBase, 10.0f);
+        r.fillRect(coverRect_, th.bgBase, radii().art);
         const bool hasCover = !te.coverRemoved && !te.coverPreviewPath.empty();
-        if (!hasCover || !r.drawCachedCover(te.coverPreviewPath, coverRect_, 1.0f, 10.0f)) {
-            r.fillVerticalGradient(coverRect_, th.bgOverlay, th.bgBase, 10.0f);
-            r.strokeRect(coverRect_, th.hairlineDefault, 1.0f, 10.0f);
+        if (!hasCover || !r.drawCachedCover(te.coverPreviewPath, coverRect_, 1.0f, radii().art)) {
+            r.fillVerticalGradient(coverRect_, th.bgOverlay, th.bgBase, radii().art);
+            r.strokeRect(coverRect_, th.hairlineDefault, 1.0f, radii().art);
             r.drawText(te.coverRemoved ? L"REMOVED" : L"NO COVER",
                        {coverRect_.left + 8.0f, coverRect_.top + coverRect_.height() * 0.44f,
                         coverRect_.right - 8.0f, coverRect_.bottom - 12.0f},
                        10.0f, th.fgTertiary, TextAlign::Center, true, false, TextFont::Monospace);
         } else {
-            r.strokeRect(coverRect_, te.coverChanged ? th.accent : th.hairlineDefault, 1.0f, 10.0f);
+            r.strokeRect(coverRect_, te.coverChanged ? th.accent : th.hairlineDefault, 1.0f, radii().art);
         }
 
         const Rect pickR{coverRect_.left, coverRect_.bottom + 10.0f, coverRect_.right, coverRect_.bottom + 42.0f};
-        paintControlSurface(r, state_, pickR, 8.0f, false, false, false);
+        paintControlSurface(r, state_, pickR, pickR.height() * 0.5f, false, false, false);
         paintButtonLabel(r, L"Choose Cover", pickR, 11.0f, th.fgPrimary, false);
         const Rect rmR{coverRect_.left, coverRect_.bottom + 48.0f, coverRect_.right, coverRect_.bottom + 80.0f};
         paintControlSurface(r, state_, rmR, 8.0f, false, false, false);

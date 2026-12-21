@@ -47,17 +47,17 @@ public:
         auto& r = c.renderer();
         const Rect b = rect();
         const auto& th = state_.theme;
-        r.fillRect(b, hovered() ? th.bgOverlay : th.bgRaised, 10.0f);
-        r.strokeRect(b, hovered() ? th.accent.withAlpha(0.55f) : th.hairlineSubtle, 1.0f, 10.0f);
+        r.fillRect(b, hovered() ? th.bgOverlay : th.bgRaised, radii().surface);
+        r.strokeRect(b, hovered() ? th.accent.withAlpha(0.55f) : th.hairlineDefault, 1.0f, radii().surface);
 
         const float pad = 10.0f;
         const float artSide = (std::max)(40.0f, b.width() - pad * 2.0f);
         const Rect art{b.left + pad, b.top + pad, b.left + pad + artSide, b.top + pad + artSide};
-        r.fillRect(art, th.bgBase, 7.0f);
-        if (card_.coverUrl.empty() || !r.drawCachedCover(card_.coverUrl, art, 1.0f, 7.0f)) {
-            // Clean Obsidian + Aged Brass typographic monogram fallback.
-            r.fillVerticalGradient(art, th.bgOverlay, th.bgBase, 7.0f);
-            r.strokeRect(art, th.accent.withAlpha(0.28f), 1.0f, 7.0f);
+        r.fillRect(art, th.bgBase, radii().art);
+        if (card_.coverUrl.empty() || !r.drawCachedCover(card_.coverUrl, art, 1.0f, radii().art)) {
+            // Clean Obsidian + Volt typographic monogram fallback.
+            r.fillVerticalGradient(art, th.bgOverlay, th.bgBase, radii().art);
+            r.strokeRect(art, th.accent.withAlpha(0.28f), 1.0f, radii().art);
             const wchar_t initial = card_.title.empty() ? L'B' : card_.title.front();
             std::wstring glyph(1, initial);
             r.drawText(glyph, {art.left, art.top + artSide * 0.28f, art.right, art.bottom - artSide * 0.28f},
@@ -159,8 +159,8 @@ public:
         const Rect b = rect();
         const auto& th = state_.theme;
         if (ch_.current || hovered()) {
-            r.fillRect(b, ch_.current ? th.accent.withAlpha(0.14f) : th.bgOverlay, 8.0f);
-            r.strokeRect(b, ch_.current ? th.accent.withAlpha(0.55f) : th.hairlineSubtle, 1.0f, 8.0f);
+            r.fillRect(b, ch_.current ? th.accent.withAlpha(0.14f) : th.bgOverlay, radii().surface);
+            r.strokeRect(b, ch_.current ? th.accent.withAlpha(0.55f) : th.hairlineSubtle, 1.0f, radii().surface);
         } else {
             r.fillRect({b.left + 8.0f, b.bottom - 1.0f, b.right - 8.0f, b.bottom}, th.hairlineSubtle, 0.0f);
         }
@@ -182,8 +182,8 @@ public:
                    10.5f, th.fgSecondary, TextAlign::Right, false, false, TextFont::Monospace);
 
         const Rect dlBtn = downloadRect(b);
-        r.fillRect(dlBtn, hovered() ? th.bgRaised : th.bgBase, 6.0f);
-        r.strokeRect(dlBtn, th.hairlineDefault, 1.0f, 6.0f);
+        r.fillRect(dlBtn, hovered() ? th.bgRaised : th.bgBase, dlBtn.height() * 0.5f);
+        r.strokeRect(dlBtn, th.hairlineDefault, 1.0f, dlBtn.height() * 0.5f);
         r.drawText(L"\u2193", {dlBtn.left, dlBtn.top + 6.0f, dlBtn.right, dlBtn.bottom - 4.0f},
                    12.0f, th.fgSecondary, TextAlign::Center, true);
     }
@@ -227,15 +227,15 @@ public:
         auto& r = c.renderer();
         const Rect b = rect();
         const auto& th = state_.theme;
-        r.fillVerticalGradient(b, th.accent.withAlpha(0.10f), th.bgRaised, 14.0f);
-        r.strokeRect(b, th.hairlineSubtle, 1.0f, 14.0f);
+        r.fillVerticalGradient(b, th.accent.withAlpha(0.10f), th.bgRaised, radii().surface);
+        r.strokeRect(b, th.hairlineDefault, 1.0f, radii().surface);
 
         const float coverSide = b.width() < 640.0f ? 112.0f : 168.0f;
         const Rect cover{b.left + 20.0f, b.top + 20.0f, b.left + 20.0f + coverSide, b.top + 20.0f + coverSide};
-        r.fillRect(cover, th.bgBase, 10.0f);
-        if (state_.audiobookDetailCover.empty() || !r.drawCachedCover(state_.audiobookDetailCover, cover, 1.0f, 10.0f)) {
-            r.fillVerticalGradient(cover, th.bgOverlay, th.bgBase, 10.0f);
-            r.strokeRect(cover, th.accent.withAlpha(0.35f), 1.0f, 10.0f);
+        r.fillRect(cover, th.bgBase, radii().art);
+        if (state_.audiobookDetailCover.empty() || !r.drawCachedCover(state_.audiobookDetailCover, cover, 1.0f, radii().art)) {
+            r.fillVerticalGradient(cover, th.bgOverlay, th.bgBase, radii().art);
+            r.strokeRect(cover, th.accent.withAlpha(0.35f), 1.0f, radii().art);
             const wchar_t ch = state_.audiobookDetailTitle.empty() ? L'B' : state_.audiobookDetailTitle.front();
             r.drawText(std::wstring(1, ch), {cover.left, cover.top + coverSide * 0.25f, cover.right, cover.bottom - coverSide * 0.25f},
                        44.0f, th.accent, TextAlign::Center, true);

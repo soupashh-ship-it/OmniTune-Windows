@@ -51,7 +51,8 @@ public:
     float preferredHeight(float width) override { return content_->preferredHeight(width); }
     void layout() override { content_->setRect({0.0f, 0.0f, rect().width(), rect().height()}); }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 14.0f, colors().bgRaised);
+        c.fillRounded(rect(), radii().surface, colors().bgRaised);
+        c.strokeRounded(rect().inset(0.5f, 0.5f), radii().surface, colors().hairDefault);
         paintChildren(c);
     }
 
@@ -102,10 +103,10 @@ public:
                              width - 12.0f, rect().height() - 12.0f});
     }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 8.0f, colors().bgRaised);
-        c.strokeRounded(rect(), 8.0f, colors().hairDefault);
+        c.fillRounded(rect(), radii().surface, colors().bgRaised);
+        c.strokeRounded(rect(), radii().surface, colors().hairDefault);
         const Rect art{rect().left + 12, rect().top + 14, rect().left + 72, rect().top + 74};
-        if (image_.empty() || !c.renderer().drawCachedCover(image_, art, 1, 6)) c.fillRounded(art, 6, colors().bgElevated);
+        if (image_.empty() || !c.renderer().drawCachedCover(image_, art, 1, radii().art)) c.fillRounded(art, radii().art, colors().bgElevated);
         paintChildren(c);
     }
 
@@ -268,7 +269,8 @@ public:
     float preferredHeight(float width) override { return content_->preferredHeight(width); }
     void layout() override { content_->setRect({0.0f, 0.0f, rect().width(), rect().height()}); }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 11.0f, colors().bgRaised);
+        c.fillRounded(rect(), radii().surface, colors().bgRaised);
+        c.strokeRounded(rect().inset(0.5f, 0.5f), radii().surface, colors().hairDefault);
         paintChildren(c);
     }
 
@@ -613,7 +615,8 @@ public:
         count_->setRect({left, 104.0f, rect().width() - 16.0f, 128.0f});
     }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 14.0f, colors().bgRaised);
+        c.fillRounded(rect(), radii().surface, colors().bgRaised);
+        c.strokeRounded(rect().inset(0.5f, 0.5f), radii().surface, colors().hairDefault);
         paintChildren(c);
     }
 
@@ -631,7 +634,7 @@ public:
     ProfilePlaylistCard(ShellState& state, ProfilePlaylistUiState playlist)
         : state_(&state), playlist_(std::move(playlist)) {
         hitTestVisible = false;
-        cover_ = add<CoverArt>(state, playlist_.cover, 7.0f);
+        cover_ = add<CoverArt>(state, playlist_.cover, radii().art);
         open_ = add<Button>(ButtonKind::Ghost, playlist_.title);
         open_->setTrailing(L"Open");
         open_->setTooltip(L"Open playlist in Spotify");
@@ -647,7 +650,8 @@ public:
         details_->setRect({76.0f, 45.0f, rect().width() - 10.0f, 72.0f});
     }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 10.0f, colors().bgRaised);
+        c.fillRounded(rect(), radii().surface, colors().bgRaised);
+        c.strokeRounded(rect().inset(0.5f, 0.5f), radii().surface, colors().hairDefault);
         paintChildren(c);
     }
 

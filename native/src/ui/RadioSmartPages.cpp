@@ -223,8 +223,8 @@ public:
     float preferredHeight(float width) override { return content_->preferredHeight((std::max)(0.0f, width - 24.0f)) + 24.0f; }
     void layout() override { content_->setRect({12.0f, 12.0f, rect().width() - 12.0f, rect().height() - 12.0f}); }
     void paint(Canvas& canvas) override {
-        canvas.fillRounded(rect(), 14.0f, colors().bgRaised);
-        canvas.strokeRounded(rect(), 14.0f, colors().hairDefault);
+        canvas.fillRounded(rect(), radii().surface, colors().bgRaised);
+        canvas.strokeRounded(rect(), radii().surface, colors().hairDefault);
         paintChildren(canvas);
     }
 private:
@@ -405,18 +405,18 @@ public:
     }
     void paint(Canvas& canvas) override {
         const Rect r = rect();
-        canvas.fillRounded(r, 8.0f, active_ ? accent().tint06 : colors().bgRaised);
+        canvas.fillRounded(r, radii().surface, active_ ? accent().tint06 : colors().bgRaised);
         const Rect art{r.left + 10.0f, r.cy() - 22.0f, r.left + 54.0f, r.cy() + 22.0f};
-        canvas.fillRounded(art, 6.0f, colors().bgOverlay);
-        if (cover_.empty() || !canvas.renderer().drawCachedCover(cover_, art, 1.f, 6.f))
+        canvas.fillRounded(art, radii().art, colors().bgOverlay);
+        if (cover_.empty() || !canvas.renderer().drawCachedCover(cover_, art, 1.f, radii().art))
             canvas.icon("radio", {art.cx() - 9.0f, art.cy() - 9.0f, art.cx() + 9.0f, art.cy() + 9.0f}, colors().fgSecondary);
         if (!badge_.empty()) {
             const Rect pill{r.right - 166.0f, r.cy() - 10.0f, r.right - 82.0f, r.cy() + 10.0f};
-            canvas.fillRounded(pill, 4.0f, colors().bgOverlay);
-            canvas.strokeRounded(pill, 4.0f, colors().hairSubtle);
+            canvas.fillRounded(pill, radii().badge, colors().bgOverlay);
+            canvas.strokeRounded(pill, radii().badge, colors().hairSubtle);
             canvas.text(badge_, gfx::type::monoBadge, pill, colors().fgTertiary, gfx::VAlign::Center, gfx::TextAlign::Center);
         }
-        canvas.strokeRounded(r, 8.0f, active_ ? accent().base : colors().hairSubtle);
+        canvas.strokeRounded(r, radii().surface, active_ ? accent().base : colors().hairSubtle);
         paintChildren(canvas);
     }
 private:
@@ -457,8 +457,8 @@ public:
         edit_->setRect({12.0f, 154.0f, width - 12.0f, 194.0f});
     }
     void paint(Canvas& canvas) override {
-        canvas.fillRounded(rect(), 12.0f, colors().bgRaised);
-        canvas.strokeRounded(rect(), 12.0f, colors().hairDefault);
+        canvas.fillRounded(rect(), radii().surface, colors().bgRaised);
+        canvas.strokeRounded(rect(), radii().surface, colors().hairDefault);
         paintChildren(canvas);
     }
 private:

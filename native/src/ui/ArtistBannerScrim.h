@@ -1,9 +1,9 @@
 #pragma once
 
 namespace ot::ui::artistBanner {
-inline constexpr unsigned baseRgb = 0x0B0C0E;
-inline constexpr unsigned textRgb = 0xF4F6FA;
-inline constexpr unsigned secondaryRgb = 0xB7BEC9;
+inline constexpr unsigned baseRgb = 0x0F0D0B;
+inline constexpr unsigned textRgb = 0xF3EDE4;
+inline constexpr unsigned secondaryRgb = 0xA69E93;
 inline constexpr float topAlpha = 0.12f;
 inline constexpr float textAlpha = 0.80f;
 inline constexpr float textStart = 140.0f;

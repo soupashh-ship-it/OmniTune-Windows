@@ -62,19 +62,19 @@ std::pair<int, int> shareCardPixelSize(ShareCardRatio ratio) {
 
 ShareCardInk resolveShareCardInk(ShareCardStyle style, uint32_t accentRgb) {
     ShareCardInk ink;
-    ink.accentRgb = accentRgb ? accentRgb : 0xC8A96B;
+    ink.accentRgb = accentRgb ? accentRgb : 0xDDFF47;
     switch (style) {
         case ShareCardStyle::Dark:
-            ink.bgRgb = 0x0E1013;
-            ink.cardRgb = 0x17191E;
-            ink.primaryTextRgb = 0xF5F3EE;
-            ink.secondaryTextRgb = 0xA8A69E;
+            ink.bgRgb = 0x0F0D0B;
+            ink.cardRgb = 0x161311;
+            ink.primaryTextRgb = 0xF3EDE4;
+            ink.secondaryTextRgb = 0xA69E93;
             break;
         case ShareCardStyle::Light:
-            ink.bgRgb = 0xF2EFE8;
-            ink.cardRgb = 0xFFFFFF;
-            ink.primaryTextRgb = 0x15171A;
-            ink.secondaryTextRgb = 0x5B5E66;
+            ink.bgRgb = 0xF4EFE6;
+            ink.cardRgb = 0xFBF8F2;
+            ink.primaryTextRgb = 0x14110E;
+            ink.secondaryTextRgb = 0x575049;
             break;
         case ShareCardStyle::Blurred:
             ink.bgRgb = darkenRgb(ink.accentRgb, 0.28f);

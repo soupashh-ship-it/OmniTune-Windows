@@ -93,8 +93,8 @@ public:
     float preferredHeight(float) override { return 96.0f; }
     void paint(Canvas& c) override {
         const Rect r = rect();
-        c.fillRounded(r, 8.0f, colors().bgRaised);
-        c.strokeRounded(r, 8.0f, colors().hairDefault);
+        c.fillRounded(r, radii().surface, colors().bgRaised);
+        c.strokeRounded(r, radii().surface, colors().hairDefault);
         c.text(label_, {r.left + 14.0f, r.top + 12.0f, r.right - 12.0f, r.top + 28.0f},
                colors().fgSecondary, gfx::VAlign::Center);
         c.text(value_, {r.left + 14.0f, r.top + 34.0f, r.right - 12.0f, r.bottom - 8.0f},
@@ -189,7 +189,8 @@ public:
     void paint(Canvas& c) override {
         if (!state_) return;
         const Rect r = rect();
-        c.fillRounded(r, 12.0f, colors().bgRaised);
+        c.fillRounded(r, radii().surface, colors().bgRaised);
+        c.strokeRounded(r.inset(0.5f, 0.5f), radii().surface, colors().hairDefault);
         c.text(L"Listening Hours Heatmap", gfx::type::sectionTitle,
                {r.left + 16.0f, r.top + 10.0f, r.right - 16.0f, r.top + 31.0f},
                colors().fgPrimary, gfx::VAlign::Center);
@@ -226,9 +227,9 @@ public:
                 const Color fill = value > 0 ? accent().base.mulAlpha(0.16f + 0.84f * strength)
                                              : colors().bgBase;
                 const Rect cell = cellRect(day, hour);
-                c.fillRounded(cell, 3.0f, fill);
+                c.fillRounded(cell, radii().badge, fill);
                 if (static_cast<int>(index) == hot_)
-                    c.strokeRounded(cell.inset(-1.0f), 3.0f, colors().fgPrimary, 1.5f);
+                    c.strokeRounded(cell.inset(-1.0f), radii().badge, colors().fgPrimary, 1.5f);
             }
         }
         const float readoutTop = gridTop + 7.0f * cellHeight + 6.0f * kGap + 10.0f;
@@ -302,7 +303,7 @@ public:
     void onMouseUp(const MouseEvent& e) override { if (rect().contains(e.pos)) onActivate(); }
     void paint(Canvas& c) override {
         const Rect r = rect();
-        if (hovered()) c.fillRounded(r, 4, colors().overlayHover);
+        if (hovered()) c.fillRounded(r, radii().surface, colors().overlayHover);
         c.text(std::to_wstring(rank_ + 1), gfx::type::monoDuration, {r.left+8,r.top,r.left+34,r.bottom-6},
                colors().fgTertiary, gfx::VAlign::Center);
         c.text(row_.title, gfx::type::body, {r.left+40,r.top,r.right-72,r.bottom-6},
@@ -340,8 +341,8 @@ public:
             children()[i+1]->setRect({8, 42+float(i)*44, w-8, 86+float(i)*44});
     }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 8, colors().bgRaised);
-        c.strokeRounded(rect(), 8, colors().hairDefault);
+        c.fillRounded(rect(), radii().surface, colors().bgRaised);
+        c.strokeRounded(rect(), radii().surface, colors().hairDefault);
         paintChildren(c);
     }
 private:
@@ -469,9 +470,10 @@ public:
     LPCWSTR cursor() const override { return IDC_HAND; }
     void paint(Canvas& c) override {
         const Rect r = rect();
-        c.fillRounded(r, 12.0f, colors().bgRaised);
+        c.fillRounded(r, radii().surface, colors().bgRaised);
+        c.strokeRounded(r.inset(0.5f, 0.5f), radii().surface, colors().hairDefault);
         const Rect art = artRect();
-        paintCoverArt(c.renderer(), *state_, art, release_.coverSource, 8.0f, L"♫");
+        paintCoverArt(c.renderer(), *state_, art, release_.coverSource, radii().art, L"♫");
         c.text(title_, {r.left + 12.0f, art.bottom + 10.0f, r.right - 12.0f, art.bottom + 32.0f},
                colors().fgPrimary, gfx::VAlign::Center);
         c.text(subtitle_, {r.left + 12.0f, art.bottom + 34.0f, r.right - 12.0f, r.bottom - 10.0f},
@@ -529,7 +531,8 @@ public:
     void paint(Canvas& c) override {
         if (!state_) return;
         const Rect card = rect();
-        c.fillRounded(card, 18.0f, colors().bgRaised);
+        c.fillRounded(card, radii().surface, colors().bgRaised);
+        c.strokeRounded(card.inset(0.5f, 0.5f), radii().surface, colors().hairDefault);
         if (state_->yearReviewSlides.empty()) {
             c.text(L"No listening history for a Year Review yet.", gfx::type::title,
                    {card.left + 32.0f, card.top + 78.0f, card.right - 32.0f, card.top + 118.0f},
@@ -552,8 +555,8 @@ public:
         const bool compact = card.height() < 340.0f;
         const float coverRight = card.width() < 700.0f ? card.left + 178.0f : card.left + 232.0f;
         const Rect cover{card.left + inset, card.top + inset, coverRight, card.bottom - inset};
-        c.fillRounded(cover, 14.0f, accent().base.mulAlpha(0.22f));
-        c.strokeRounded(cover, 14.0f, accent().base.mulAlpha(0.48f), 1.0f);
+        c.fillRounded(cover, radii().art, accent().base.mulAlpha(0.22f));
+        c.strokeRounded(cover, radii().art, accent().base.mulAlpha(0.48f), 1.0f);
         c.text(L"OT", gfx::type::displayS.withSize(compact ? 40.0f : 50.0f),
                {cover.left + 8.0f, cover.top + (compact ? 14.0f : 20.0f), cover.right - 8.0f, cover.top + 82.0f},
                accent().base.mulAlpha(fade), gfx::VAlign::Center, gfx::TextAlign::Center);
@@ -678,7 +681,8 @@ public:
     void paint(Canvas& c) override {
         if (!state_) return;
         const Rect r = rect();
-        c.fillRounded(r, 12.0f, colors().bgRaised);
+        c.fillRounded(r, radii().surface, colors().bgRaised);
+        c.strokeRounded(r.inset(0.5f, 0.5f), radii().surface, colors().hairDefault);
         c.text(L"Artist World Map", gfx::type::sectionTitle,
                {r.left + 16.0f, r.top + 10.0f, r.right - 16.0f, r.top + 32.0f},
                colors().fgPrimary, gfx::VAlign::Center);
@@ -687,8 +691,8 @@ public:
                colors().fgTertiary, gfx::VAlign::Center);
 
         const Rect map{r.left + 16.0f, r.top + 54.0f, r.right - 16.0f, r.bottom - 44.0f};
-        c.fillRounded(map, 10.0f, colors().bgBase);
-        c.strokeRounded(map, 10.0f, colors().hairSubtle, 1.0f);
+        c.fillRounded(map, radii().surface, colors().bgBase);
+        c.strokeRounded(map, radii().surface, colors().hairSubtle, 1.0f);
 
         // Subtle latitude/longitude graticule
         for (int lat = -60; lat <= 60; lat += 30) {
