@@ -30,12 +30,12 @@ void testAllEmbeddedThemeTokens() {
     const auto embeddedLight = ot::gfx::Theme::loadEmbedded(true);
     EXPECT(embeddedDark.name == "dark");
     EXPECT(embeddedLight.name == "light");
-    EXPECT(same(embeddedDark.bgBase, ot::gfx::Color::rgb(0x0F0D0B)));
-    EXPECT(same(embeddedDark.bgRaised, ot::gfx::Color::rgb(0x161311)));
-    EXPECT(same(embeddedDark.bgOverlay, ot::gfx::Color::rgb(0x211D19)));
-    EXPECT(same(embeddedDark.bgSunken, ot::gfx::Color::rgb(0x0A0908)));
-    EXPECT(same(embeddedDark.bgElevated, ot::gfx::Color::rgb(0x2A251F)));
-    EXPECT(same(embeddedDark.accent, ot::gfx::Color::rgb(0xDDFF47)));
+    EXPECT(same(embeddedDark.bgBase, ot::gfx::Color::rgb(0x0D0D10)));
+    EXPECT(same(embeddedDark.bgRaised, ot::gfx::Color::rgb(0x14151A)));
+    EXPECT(same(embeddedDark.bgOverlay, ot::gfx::Color::rgb(0x1D1F26)));
+    EXPECT(same(embeddedDark.bgSunken, ot::gfx::Color::rgb(0x08090B)));
+    EXPECT(same(embeddedDark.bgElevated, ot::gfx::Color::rgb(0x262932)));
+    EXPECT(same(embeddedDark.accent, ot::gfx::Color::rgb(0xE8E8EB)));
     EXPECT(std::abs(embeddedDark.accentSubtle.a - 0.12f) < 0.001f);
     EXPECT(std::abs(embeddedDark.focusRing.a - 0.90f) < 0.001f);
     EXPECT(ot::gfx::Theme::contrastRatio(embeddedDark.accent, embeddedDark.onAccent) >= 4.5);

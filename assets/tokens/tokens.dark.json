@@ -3,46 +3,46 @@
   "theme": "dark",
   "color": {
     "bg": {
-      "base": "#0F0D0B",
-      "raised": "#161311",
-      "overlay": "#211D19",
-      "sunken": "#0A0908",
-      "elevated": "#2A251F"
+      "base": "#0D0D10",
+      "raised": "#14151A",
+      "overlay": "#1D1F26",
+      "sunken": "#08090B",
+      "elevated": "#262932"
     },
     "fg": {
-      "primary": "#F3EDE4",
-      "secondary": "#A69E93",
-      "tertiary": "#6B645B",
-      "disabled": "#4A453F",
-      "inverse": "#0F0D0B"
+      "primary": "#F2F3F6",
+      "secondary": "#A7ABB6",
+      "tertiary": "#6E7380",
+      "disabled": "#4A4E59",
+      "inverse": "#0D0D10"
     },
     "hairline": {
-      "subtle": "rgba(243,237,228,0.06)",
-      "default": "rgba(243,237,228,0.10)",
-      "strong": "rgba(243,237,228,0.16)",
-      "control": "rgba(243,237,228,0.20)"
+      "subtle": "rgba(242,243,246,0.06)",
+      "default": "rgba(242,243,246,0.10)",
+      "strong": "rgba(242,243,246,0.16)",
+      "control": "rgba(242,243,246,0.20)"
     },
     "overlay": {
-      "hover": "rgba(243,237,228,0.05)",
-      "pressed": "rgba(243,237,228,0.09)",
-      "selected": "rgba(243,237,228,0.06)",
-      "scrim": "rgba(15,13,11,0.55)",
-      "scrimHeavy": "rgba(15,13,11,0.80)"
+      "hover": "rgba(242,243,246,0.05)",
+      "pressed": "rgba(242,243,246,0.09)",
+      "selected": "rgba(242,243,246,0.06)",
+      "scrim": "rgba(13,13,16,0.55)",
+      "scrimHeavy": "rgba(13,13,16,0.80)"
     },
     "accent": {
-      "name": "Volt",
-      "base": "#DDFF47",
-      "onAccent": "#0F0D0B",
-      "hover": "#E3FF66",
-      "pressed": "#D5FF1E",
-      "muted": "#7F9716",
-      "subtle": "#5F7014",
-      "glowRgba": "rgba(221,255,71,0.18)",
-      "tint06": "rgba(221,255,71,0.06)",
-      "tint12": "rgba(221,255,71,0.12)",
-      "tint25": "rgba(221,255,71,0.25)",
-      "bufferedRgba": "rgba(221,255,71,0.25)",
-      "headerWash": "rgba(221,255,71,0.10)"
+      "name": "Chrome",
+      "base": "#E8E8EB",
+      "onAccent": "#0D0D10",
+      "hover": "#FFFFFF",
+      "pressed": "#C9CBD1",
+      "muted": "#8E919A",
+      "subtle": "#585B64",
+      "glowRgba": "rgba(232,232,235,0.18)",
+      "tint06": "rgba(232,232,235,0.06)",
+      "tint12": "rgba(232,232,235,0.12)",
+      "tint25": "rgba(232,232,235,0.25)",
+      "bufferedRgba": "rgba(232,232,235,0.25)",
+      "headerWash": "rgba(232,232,235,0.09)"
     },
     "status": {
       "error": "#FF5C5C",

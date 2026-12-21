@@ -18,11 +18,11 @@ struct CustomThemeSpec {
     std::string id;
     std::string name = "Custom Theme";
     bool isLight = false;
-    uint32_t bgBase = 0x0F0D0B;      // Obsidian Base
-    uint32_t bgRaised = 0x161311;    // Raised Obsidian
-    uint32_t fgPrimary = 0xF3EDE4;   // Warm Ivory
-    uint32_t fgSecondary = 0xA69E93; // Muted Stone
-    uint32_t accent = 0xDDFF47;      // Volt
+    uint32_t bgBase = 0x0D0D10;      // Obsidian Base (from app icon)
+    uint32_t bgRaised = 0x14151A;    // Raised Obsidian
+    uint32_t fgPrimary = 0xF2F3F6;   // Cool Silver White
+    uint32_t fgSecondary = 0xA7ABB6; // Muted Chrome
+    uint32_t accent = 0xE8E8EB;      // Chrome (from app icon)
 };
 
 struct ThemeContrastReport {

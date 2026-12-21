@@ -2625,15 +2625,15 @@ struct SettingsStudioPage::Impl {
         page->body().setSpacingBefore(galleryTitle, 24.0f);
         struct PresetSwatch { std::wstring_view name; std::string_view key; gfx::Color bg; gfx::Color surface; gfx::Color accent; gfx::Color text; };
         static const std::array<PresetSwatch, 6> kDarkSwatches{{
-            {L"Default", "dark", gfx::Color::rgb(0x0F0D0Bu), gfx::Color::rgb(0x161311u), gfx::Color::rgb(0xDDFF47u), gfx::Color::rgb(0xF3EDE4u)},
-            {L"AMOLED", "amoled", gfx::Color::rgb(0x000000u), gfx::Color::rgb(0x0B0B0Bu), gfx::Color::rgb(0xDDFF47u), gfx::Color::rgb(0xF4F4F4u)},
+            {L"Default", "dark", gfx::Color::rgb(0x0D0D10u), gfx::Color::rgb(0x14151Au), gfx::Color::rgb(0xE8E8EBu), gfx::Color::rgb(0xF2F3F6u)},
+            {L"AMOLED", "amoled", gfx::Color::rgb(0x000000u), gfx::Color::rgb(0x0B0B0Bu), gfx::Color::rgb(0xE8E8EBu), gfx::Color::rgb(0xF4F4F4u)},
             {L"Graphite", "graphite", gfx::Color::rgb(0x26282Cu), gfx::Color::rgb(0x2E3035u), gfx::Color::rgb(0xFFD166u), gfx::Color::rgb(0xFFFFFFu)},
             {L"Nocturne Volt", "nocturne-volt", gfx::Color::rgb(0x0F0D0Bu), gfx::Color::rgb(0x191613u), gfx::Color::rgb(0xDDFF47u), gfx::Color::rgb(0xF4EFE6u)},
             {L"Nord", "nord", gfx::Color::rgb(0x2E3440u), gfx::Color::rgb(0x353C4Au), gfx::Color::rgb(0x88C0D0u), gfx::Color::rgb(0xECEFF4u)},
             {L"Sepia", "sepia", gfx::Color::rgb(0x1C1712u), gfx::Color::rgb(0x241E17u), gfx::Color::rgb(0xE3A857u), gfx::Color::rgb(0xEEE2CCu)},
         }};
         static const std::array<PresetSwatch, 3> kLightSwatches{{
-            {L"Default", "light", gfx::Color::rgb(0xF4EFE6u), gfx::Color::rgb(0xFBF8F2u), gfx::Color::rgb(0xAED600u), gfx::Color::rgb(0x14110Eu)},
+            {L"Default", "light", gfx::Color::rgb(0xF3F4F6u), gfx::Color::rgb(0xFFFFFFu), gfx::Color::rgb(0x2C2F36u), gfx::Color::rgb(0x121316u)},
             {L"Pastel", "pastel", gfx::Color::rgb(0xF5F1FAu), gfx::Color::rgb(0xFBF9FDu), gfx::Color::rgb(0x6A4BC4u), gfx::Color::rgb(0x241F33u)},
             {L"Snow", "snow", gfx::Color::rgb(0xECEFF4u), gfx::Color::rgb(0xF5F7FAu), gfx::Color::rgb(0x46699Au), gfx::Color::rgb(0x232831u)},
         }};
@@ -2680,8 +2680,8 @@ struct SettingsStudioPage::Impl {
             return std::wstring(L"Theme");
         });
         static constexpr std::array<std::pair<std::wstring_view, uint32_t>, 5> kQuickAccents{{
-            {L"Volt", 0xDDFF47u}, {L"Ember", 0xFF5C3Au}, {L"Ice", 0x7CE0FFu},
-            {L"Magenta", 0xFF4FA3u}, {L"Amber", 0xFFB547u}
+            {L"Chrome", 0xE8E8EBu}, {L"Volt", 0xDDFF47u}, {L"Ember", 0xFF5C3Au},
+            {L"Ice", 0x7CE0FFu}, {L"Magenta", 0xFF4FA3u}
         }};
         for (std::size_t i = 0; i < kQuickAccents.size(); ++i) {
             const auto [swName, rgb] = kQuickAccents[i];
@@ -2788,7 +2788,7 @@ struct SettingsStudioPage::Impl {
         addTextField(page->body(), L"Surface hex", L"#161311", {7, false, false, true, false}, "theme-studio.custom-surface",
                      [this](const std::wstring& v) { state->customThemeSurface = v; }, [this] { state->requestSaveCustomTheme = true; },
                      [](bool) {}, [this] { return state->customThemeSurface; });
-        addTextField(page->body(), L"Accent hex", L"#DDFF47", {7, false, false, true, false}, "theme-studio.custom-accent",
+        addTextField(page->body(), L"Accent hex", L"#E8E8EB", {7, false, false, true, false}, "theme-studio.custom-accent",
                      [this](const std::wstring& v) { state->customThemeAccent = v; }, [this] { state->requestSaveCustomTheme = true; },
                      [](bool) {}, [this] { return state->customThemeAccent; });
         addTextField(page->body(), L"Primary text hex", L"#F3EDE4", {7, false, false, true, false}, "theme-studio.custom-text",

@@ -367,7 +367,7 @@
     root.textContent = '';
     const box = el('div', 'pair');
     const logo = el('img', 'logo');
-    logo.src = '/logo.svg';
+    logo.src = '/logo.png';
     logo.alt = '';
     box.appendChild(logo);
     box.appendChild(el('h1', null, t('title')));

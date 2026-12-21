@@ -652,7 +652,7 @@ struct ShellState {
     std::wstring uiFont;
     std::string themeDark = "dark";
     std::string themeLight = "light";
-    std::string fixedAccent = "#DDFF47";
+    std::string fixedAccent = "#E8E8EB";
     std::string activeSpotifyAccountId;
     std::string requestSpotifySwitchAccountId;
     LibrarySortMode librarySortMode = LibrarySortMode::Recent;
@@ -1672,11 +1672,11 @@ struct ShellState {
 
     bool customThemeActive = false;
     std::wstring customThemeName = L"Custom Dark";
-    std::wstring customThemeBg = L"#0F0D0B";
-    std::wstring customThemeSurface = L"#161311";
-    std::wstring customThemeAccent = L"#DDFF47";
-    std::wstring customThemeText = L"#F3EDE4";
-    std::wstring customThemeMuted = L"#A69E93";
+    std::wstring customThemeBg = L"#0D0D10";
+    std::wstring customThemeSurface = L"#14151A";
+    std::wstring customThemeAccent = L"#E8E8EB";
+    std::wstring customThemeText = L"#F2F3F6";
+    std::wstring customThemeMuted = L"#A7ABB6";
     double customThemeContrastRatio = 17.5;
     bool customThemeContrastPasses = true;
     std::wstring customThemeStatus;

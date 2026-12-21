@@ -81,43 +81,43 @@ void seedThemeDefaults(Theme& theme, bool lightTheme) {
     theme.name = lightTheme ? "light" : "dark";
     if (!lightTheme) return;
 
-    theme.bgBase = {0.956863f, 0.937255f, 0.901961f, 1.0f};     // #F4EFE6
-    theme.bgRaised = {0.984314f, 0.972549f, 0.949020f, 1.0f};   // #FBF8F2
+    theme.bgBase = {0.952941f, 0.956863f, 0.964706f, 1.0f};     // #F3F4F6
+    theme.bgRaised = {1.0f, 1.0f, 1.0f, 1.0f};                  // #FFFFFF
     theme.bgOverlay = {1.0f, 1.0f, 1.0f, 1.0f};                 // #FFFFFF
-    theme.bgSunken = {0.917647f, 0.894118f, 0.850980f, 1.0f};   // #EAE4D9
+    theme.bgSunken = {0.905882f, 0.913725f, 0.933333f, 1.0f};   // #E7E9EE
     theme.bgElevated = {1.0f, 1.0f, 1.0f, 1.0f};                // #FFFFFF
 
-    theme.fgPrimary = {0.078431f, 0.066667f, 0.054902f, 1.0f};  // #14110E
-    theme.fgSecondary = {0.368627f, 0.341176f, 0.309804f, 1.0f};// #5E574F
-    theme.fgTertiary = {0.556863f, 0.525490f, 0.482353f, 1.0f}; // #8E867B
-    theme.fgDisabled = {0.721569f, 0.690196f, 0.647059f, 1.0f}; // #B8B0A5
-    theme.fgInverse = {0.952941f, 0.929412f, 0.894118f, 1.0f};  // #F3EDE4
+    theme.fgPrimary = {0.070588f, 0.074510f, 0.086275f, 1.0f};  // #121316
+    theme.fgSecondary = {0.337255f, 0.352941f, 0.400000f, 1.0f};// #565A66
+    theme.fgTertiary = {0.490196f, 0.509804f, 0.564706f, 1.0f}; // #7D8290
+    theme.fgDisabled = {0.682353f, 0.701961f, 0.745098f, 1.0f}; // #AEB3BE
+    theme.fgInverse = {0.949020f, 0.952941f, 0.964706f, 1.0f};  // #F2F3F6
 
-    theme.skeletonBase = {0.078431f, 0.066667f, 0.054902f, 0.06f};
-    theme.skeletonShine = {0.078431f, 0.066667f, 0.054902f, 0.12f};
+    theme.skeletonBase = {0.070588f, 0.074510f, 0.086275f, 0.06f};
+    theme.skeletonShine = {0.070588f, 0.074510f, 0.086275f, 0.12f};
 
-    theme.hairlineSubtle = {0.078431f, 0.066667f, 0.054902f, 0.06f};
-    theme.hairlineDefault = {0.078431f, 0.066667f, 0.054902f, 0.10f};
-    theme.hairlineStrong = {0.078431f, 0.066667f, 0.054902f, 0.16f};
-    theme.hairlineControl = {0.078431f, 0.066667f, 0.054902f, 0.22f};
+    theme.hairlineSubtle = {0.070588f, 0.074510f, 0.086275f, 0.06f};
+    theme.hairlineDefault = {0.070588f, 0.074510f, 0.086275f, 0.10f};
+    theme.hairlineStrong = {0.070588f, 0.074510f, 0.086275f, 0.16f};
+    theme.hairlineControl = {0.070588f, 0.074510f, 0.086275f, 0.22f};
 
-    theme.overlayHover = {0.078431f, 0.066667f, 0.054902f, 0.05f};
-    theme.overlayPressed = {0.078431f, 0.066667f, 0.054902f, 0.09f};
-    theme.overlaySelected = {0.078431f, 0.066667f, 0.054902f, 0.06f};
-    theme.scrim = {0.956863f, 0.937255f, 0.901961f, 0.55f};
-    theme.scrimHeavy = {0.956863f, 0.937255f, 0.901961f, 0.85f};
+    theme.overlayHover = {0.070588f, 0.074510f, 0.086275f, 0.05f};
+    theme.overlayPressed = {0.070588f, 0.074510f, 0.086275f, 0.09f};
+    theme.overlaySelected = {0.070588f, 0.074510f, 0.086275f, 0.06f};
+    theme.scrim = {0.952941f, 0.956863f, 0.964706f, 0.55f};
+    theme.scrimHeavy = {0.952941f, 0.956863f, 0.964706f, 0.85f};
 
-    theme.accent = {0.682353f, 0.839216f, 0.0f, 1.0f};          // #AED600 Volt light
-    theme.accentHover = {0.780392f, 0.960784f, 0.0f, 1.0f};     // #C7F500
-    theme.accentPressed = {0.552941f, 0.678431f, 0.0f, 1.0f};   // #8DAD00
-    theme.accentMuted = {0.176471f, 0.207843f, 0.031373f, 1.0f};// #2D3508
-    theme.accentSubtle = {0.058824f, 0.066667f, 0.011765f, 1.0f};
-    theme.headerWash = {0.682353f, 0.839216f, 0.0f, 0.10f};
-    theme.onAccent = {0.058824f, 0.050980f, 0.043137f, 1.0f};   // #0F0D0B
+    theme.accent = {0.172549f, 0.184314f, 0.211765f, 1.0f};     // #2C2F36 Graphite (from app icon)
+    theme.accentHover = {0.101961f, 0.109804f, 0.129412f, 1.0f};// #1A1C21
+    theme.accentPressed = {0.258824f, 0.274510f, 0.313725f, 1.0f}; // #424650
+    theme.accentMuted = {0.356863f, 0.376471f, 0.423529f, 1.0f};   // #5B606C
+    theme.accentSubtle = {0.117647f, 0.125490f, 0.149020f, 0.12f};
+    theme.headerWash = {0.172549f, 0.184314f, 0.211765f, 0.08f};
+    theme.onAccent = {0.956863f, 0.960784f, 0.968627f, 1.0f};   // #F4F5F7
 
     theme.surfaceTopHighlight = {0.0f, 0.0f, 0.0f, 0.0f};
-    theme.surfaceShadow = {0.078431f, 0.066667f, 0.054902f, 0.08f};
-    theme.focusRing = {0.682353f, 0.839216f, 0.0f, 0.90f};
+    theme.surfaceShadow = {0.070588f, 0.074510f, 0.086275f, 0.08f};
+    theme.focusRing = {0.172549f, 0.184314f, 0.211765f, 0.90f};
 
     theme.statusError = {0.784f, 0.196f, 0.122f, 1.0f};
     theme.statusWarning = {0.710f, 0.451f, 0.039f, 1.0f};

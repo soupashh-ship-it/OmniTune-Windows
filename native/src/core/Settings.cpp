@@ -41,7 +41,7 @@ const char* kDefaultJson = R"json({
   "podcastVoiceBoost": false,
   "deviceEqProfiles": {},
   "accentMode": 0,
-  "fixedAccent": "#DDFF47",
+  "fixedAccent": "#E8E8EB",
   "theme": 0,
   "grain": true,
   "reduceMotion": false,

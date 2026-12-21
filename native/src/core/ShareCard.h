@@ -27,11 +27,11 @@ enum class ShareCardStyle : uint8_t {
 };
 
 struct ShareCardInk {
-    uint32_t bgRgb = 0x0F0D0B;
-    uint32_t cardRgb = 0x161311;
-    uint32_t primaryTextRgb = 0xF3EDE4;
-    uint32_t secondaryTextRgb = 0xA69E93;
-    uint32_t accentRgb = 0xDDFF47;
+    uint32_t bgRgb = 0x0D0D10;
+    uint32_t cardRgb = 0x14151A;
+    uint32_t primaryTextRgb = 0xF2F3F6;
+    uint32_t secondaryTextRgb = 0xA7ABB6;
+    uint32_t accentRgb = 0xE8E8EB;
 };
 
 struct ShareCardSpec {
@@ -42,7 +42,7 @@ struct ShareCardSpec {
     std::wstring artist;
     std::wstring album;
     std::vector<std::wstring> lyricLines; // 0 lines -> Track Share Card; 1..6 lines -> Lyrics Share Card
-    uint32_t accentRgb = 0xDDFF47;        // Volt default
+    uint32_t accentRgb = 0xE8E8EB;        // Chrome default (from app icon)
     std::filesystem::path coverPath;
 };
 

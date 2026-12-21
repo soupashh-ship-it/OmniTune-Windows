@@ -61,12 +61,6 @@ bool equalsInsensitive(std::wstring_view a, std::wstring_view b) {
                CSTR_EQUAL;
 }
 
-std::string hexRgb6(uint32_t rgb) {
-    char buf[8]{};
-    std::snprintf(buf, sizeof(buf), "#%06X", rgb & 0xFFFFFFu);
-    return buf;
-}
-
 std::vector<uint8_t> encodePng(IWICImagingFactory* wic, IWICBitmapSource* source) {
     ComPtr<IStream> stream;
     stream.Attach(::SHCreateMemStream(nullptr, 0));
@@ -396,17 +390,52 @@ std::vector<uint32_t> renderGlyph(std::string_view name, int px, uint32_t rgb) {
     return ok ? argb : std::vector<uint32_t>{};
 }
 
-std::vector<uint32_t> renderAppIcon(int px, uint32_t accentRgb) {
+std::vector<uint32_t> decodeEmbeddedPngScaled(std::wstring_view resourceName, int px) {
     if (px <= 0 || px > 512) return {};
+    const std::string_view rawPng = ot::core::resources::load(resourceName);
+    if (rawPng.empty()) return {};
+    ComScope com;
+    ComPtr<IWICImagingFactory> wic;
+    if (FAILED(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))))
+        return {};
+    ComPtr<IWICStream> stream;
+    if (FAILED(wic->CreateStream(&stream))) return {};
+    if (FAILED(stream->InitializeFromMemory(reinterpret_cast<BYTE*>(const_cast<char*>(rawPng.data())),
+                                            static_cast<DWORD>(rawPng.size()))))
+        return {};
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder)))
+        return {};
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame))) return {};
+    ComPtr<IWICBitmapScaler> scaler;
+    if (FAILED(wic->CreateBitmapScaler(&scaler))) return {};
+    if (FAILED(scaler->Initialize(frame.Get(), static_cast<UINT>(px), static_cast<UINT>(px),
+                                  WICBitmapInterpolationModeHighQualityCubic)))
+        return {};
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(wic->CreateFormatConverter(&converter))) return {};
+    if (FAILED(converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr,
+                                     0.0, WICBitmapPaletteTypeCustom)))
+        return {};
+    std::vector<uint32_t> argb(static_cast<std::size_t>(px) * px);
+    if (FAILED(converter->CopyPixels(nullptr, static_cast<UINT>(px * 4),
+                                     static_cast<UINT>(argb.size() * sizeof(uint32_t)),
+                                     reinterpret_cast<BYTE*>(argb.data()))))
+        return {};
+    return argb;
+}
+
+std::vector<uint32_t> renderAppIcon(int px, uint32_t /*accentRgb*/) {
+    if (px <= 0 || px > 512) return {};
+    // Use the exact canonical OmniTune installer icon (cropped & multi-DPI ready).
+    if (auto argb = decodeEmbeddedPngScaled(L"logo/omnitune-icon.png", px); !argb.empty()) {
+        return argb;
+    }
     std::string_view rawSvg = ot::core::resources::load(L"logo/app-icon.svg");
     if (rawSvg.empty()) return {};
-    std::string svg(rawSvg);
-    const std::string hex = hexRgb6(accentRgb);
-    for (std::size_t pos = 0; (pos = svg.find("#E8E8EB", pos)) != std::string::npos; pos += hex.size()) {
-        svg.replace(pos, 7, hex);
-    }
     std::vector<uint32_t> argb(static_cast<std::size_t>(px) * px);
-    const bool ok = rasterizeSvg(svg, px, [&](const BYTE* pixels, std::size_t stride) {
+    const bool ok = rasterizeSvg(rawSvg, px, [&](const BYTE* pixels, std::size_t stride) {
         for (int y = 0; y < px; ++y) {
             for (int x = 0; x < px; ++x) {
                 const BYTE* p = pixels + static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x) * 4;
@@ -489,6 +518,28 @@ HICON appIcon(int px, uint32_t accentRgb) {
 }
 
 HICON trayMarkIcon(int px, uint32_t rgb) {
+    if (px <= 0 || px > 256) return nullptr;
+    if (auto src = decodeEmbeddedPngScaled(L"logo/omnitune-icon.png", px); !src.empty()) {
+        std::vector<uint32_t> argb(src.size(), 0);
+        for (std::size_t i = 0; i < src.size(); ++i) {
+            const uint32_t p = src[i];
+            const uint32_t sa = (p >> 24) & 0xFFu;
+            if (sa < 20u) continue;
+            const uint32_t sr = ((p >> 16) & 0xFFu) * 255u / sa;
+            const uint32_t sg = ((p >> 8) & 0xFFu) * 255u / sa;
+            const uint32_t sb = (p & 0xFFu) * 255u / sa;
+            const uint32_t lum = (std::max)({sr, sg, sb});
+            if (lum <= 34u) continue;
+            const double norm = std::clamp((static_cast<double>(lum) - 34.0) / 140.0, 0.0, 1.0);
+            const uint32_t a = static_cast<uint32_t>(std::llround(norm * static_cast<double>(sa)));
+            if (a == 0u) continue;
+            const uint32_t r = (((rgb >> 16) & 0xFFu) * a) / 255u;
+            const uint32_t g = (((rgb >> 8) & 0xFFu) * a) / 255u;
+            const uint32_t b = ((rgb & 0xFFu) * a) / 255u;
+            argb[i] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+        if (HICON icon = makeIcon(argb, px)) return icon;
+    }
     const std::string_view rawSvg = ot::core::resources::load(L"logo/logo-mark.svg");
     if (rawSvg.empty()) return nullptr;
     std::vector<uint32_t> argb(static_cast<std::size_t>(px) * px);

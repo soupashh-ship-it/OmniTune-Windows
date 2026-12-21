@@ -3,47 +3,47 @@
   "theme": "light",
   "color": {
     "bg": {
-      "base": "#F4EFE6",
-      "raised": "#FBF8F2",
+      "base": "#F3F4F6",
+      "raised": "#FFFFFF",
       "overlay": "#FFFFFF",
-      "sunken": "#EAE4D9",
+      "sunken": "#E7E9EE",
       "elevated": "#FFFFFF"
     },
     "fg": {
-      "primary": "#14110E",
-      "secondary": "#5E574F",
-      "tertiary": "#8E867B",
-      "disabled": "#B8B0A5",
-      "inverse": "#F3EDE4"
+      "primary": "#121316",
+      "secondary": "#565A66",
+      "tertiary": "#7D8290",
+      "disabled": "#AEB3BE",
+      "inverse": "#F2F3F6"
     },
     "hairline": {
-      "subtle": "rgba(20,17,14,0.06)",
-      "default": "rgba(20,17,14,0.10)",
-      "strong": "rgba(20,17,14,0.16)",
-      "control": "rgba(20,17,14,0.22)"
+      "subtle": "rgba(18,19,22,0.06)",
+      "default": "rgba(18,19,22,0.10)",
+      "strong": "rgba(18,19,22,0.16)",
+      "control": "rgba(18,19,22,0.22)"
     },
     "overlay": {
-      "hover": "rgba(20,17,14,0.05)",
-      "pressed": "rgba(20,17,14,0.09)",
-      "selected": "rgba(20,17,14,0.06)",
-      "scrim": "rgba(244,239,230,0.55)",
-      "scrimHeavy": "rgba(244,239,230,0.85)"
+      "hover": "rgba(18,19,22,0.05)",
+      "pressed": "rgba(18,19,22,0.09)",
+      "selected": "rgba(18,19,22,0.06)",
+      "scrim": "rgba(243,244,246,0.55)",
+      "scrimHeavy": "rgba(243,244,246,0.85)"
     },
     "accent": {
-      "name": "Volt light",
-      "base": "#AED600",
-      "onAccent": "#0F0D0B",
-      "hover": "#C7F500",
-      "pressed": "#8DAD00",
-      "muted": "#2D3508",
-      "subtle": "#0F1103",
-      "glowRgba": "rgba(174,214,0,0.18)",
-      "tint06": "rgba(174,214,0,0.06)",
-      "tint12": "rgba(174,214,0,0.12)",
-      "tint25": "rgba(174,214,0,0.25)",
-      "bufferedRgba": "rgba(174,214,0,0.25)",
-      "headerWash": "rgba(174,214,0,0.10)",
-      "note": "Light theme darkens the extracted accent until contrast vs bg.base ≥ 3:1 (L* clamp ≤ 62)."
+      "name": "Graphite",
+      "base": "#2C2F36",
+      "onAccent": "#F4F5F7",
+      "hover": "#1A1C21",
+      "pressed": "#424650",
+      "muted": "#5B606C",
+      "subtle": "#1E2026",
+      "glowRgba": "rgba(44,47,54,0.18)",
+      "tint06": "rgba(44,47,54,0.06)",
+      "tint12": "rgba(44,47,54,0.12)",
+      "tint25": "rgba(44,47,54,0.25)",
+      "bufferedRgba": "rgba(44,47,54,0.25)",
+      "headerWash": "rgba(44,47,54,0.08)",
+      "note": "Derived from the OmniTune obsidian/chrome app icon (contrast vs bg.base ≥ 11:1)."
     },
     "status": {
       "error": "#C8321F",

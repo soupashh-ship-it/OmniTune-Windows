@@ -917,16 +917,12 @@ void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
     r.fillRect({0.0f, 0.0f, width, kTitleBarHeight}, s.theme.bgBase);
 
     if (!nowPlayingMode) {
-        // ShadeTube vinyl disc logo mark (18x18 DIP, accent-reactive, no hardcoded blue raster PNG).
-        const float lr = 9.0f;
-        const float lcx = 16.0f + lr;
-        const float lcy = kTitleBarHeight * 0.5f;
-        r.fillCircle(lcx, lcy, lr, s.theme.accent);
-        r.pushClip({lcx, lcy - lr, lcx + lr, lcy + lr});
-        r.fillCircle(lcx, lcy, lr, s.theme.bgBase.withAlpha(0.85f));
-        r.popClip();
-        r.fillCircle(lcx, lcy, lr * (9.0f / 30.0f), s.theme.bgBase);
-        r.fillCircle(lcx, lcy, lr * (3.0f / 30.0f), s.theme.accent);
+        // Canonical OmniTune installer icon (20x20 DIP).
+        const Rect iconRect{16.0f, (kTitleBarHeight - 20.0f) * 0.5f, 36.0f, (kTitleBarHeight + 20.0f) * 0.5f};
+        if (!r.drawEmbeddedImage(L"logo/omnitune-icon.png", iconRect, 1.0f)) {
+            r.fillCircle(26.0f, kTitleBarHeight * 0.5f, 9.0f, s.theme.bgElevated);
+            r.strokeCircle(26.0f, kTitleBarHeight * 0.5f, 9.0f, s.theme.accent, 1.5f);
+        }
 
         const float brandTop = (kTitleBarHeight - 13.0f * 1.32f) * 0.5f;
         r.drawTextStyled(L"OmniTune", {42.0f, brandTop, 126.0f, kTitleBarHeight}, 13.0f,

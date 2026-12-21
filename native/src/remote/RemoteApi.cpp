@@ -217,6 +217,8 @@ Outcome Router::serveStatic(const Request& req) {
         r = css.empty() ? Response::error(404) : cached(req, "theme.css", css, "text/css; charset=utf-8", false);
     } else if (p == "/fonts/BricolageGrotesque.ttf" || p == "/fonts/JetBrainsMono.ttf") {
         r = file(req, widen(std::string_view(p).substr(1)), "font/ttf", true);
+    } else if (p == "/logo.png") {
+        r = file(req, L"logo/omnitune-icon.png", "image/png", true);
     } else if (p == "/logo.svg") {
         r = file(req, L"logo/logo-mark.svg", "image/svg+xml", true);
     } else if (p.rfind("/icons/", 0) == 0 && p.size() > 11 && p.compare(p.size() - 4, 4, ".svg") == 0 &&

@@ -8,7 +8,7 @@
     "surface": "#0B0B0B",
     "text": "#F4F4F4",
     "outline": "#F4F4F4",
-    "accent": "#DDFF47"
+    "accent": "#E8E8EB"
   },
   "color": {
     "bg": {
@@ -39,7 +39,7 @@
       "scrimHeavy": "rgba(0,0,0,0.85)"
     },
     "accent": {
-      "base": "#DDFF47"
+      "base": "#E8E8EB"
     },
     "status": {
       "error": "#FF5C5C",
