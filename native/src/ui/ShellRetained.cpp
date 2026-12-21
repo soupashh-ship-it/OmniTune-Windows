@@ -274,7 +274,7 @@ private:
     void apply(float x, bool allowMuteIcon) {
         const Rect bounds = toWindow(rect());
         const float sliderLeft = bounds.left + 30.0f;
-        const float sliderRight = bounds.width() < 144.0f ? bounds.right - 6.0f : bounds.left + 108.0f;
+        const float sliderRight = bounds.width() < 120.0f ? bounds.right - 6.0f : bounds.left + 108.0f;
         if (allowMuteIcon && x < sliderLeft) {
             if (state_.volumePercent > 0) {
                 state_.volumeBeforeMute = state_.volumePercent;

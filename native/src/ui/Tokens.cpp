@@ -37,9 +37,9 @@ void rebuild() {
     p.info = t.statusInfo;
     p.skeletonBase = t.skeletonBase;
     p.skeletonShine = t.skeletonShine;
-    p.captionHover = t.overlayHover;
-    p.closeHover = t.statusError;
-    p.closeHoverFg = t.onAccent;
+    p.captionHover = t.fgPrimary.withAlpha(0.08f);
+    p.closeHover = gfx::Color::rgb(0xC42B1C);
+    p.closeHoverFg = gfx::Color::rgb(0xFFFFFF);
     p.shadowCard = t.surfaceShadow;
     p.shadowMenu = t.surfaceShadow;
     p.shadowDialog = t.surfaceShadow;

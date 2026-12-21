@@ -37,8 +37,8 @@ int main() {
     EXPECT_EQ(defaults["edgeLight"].get<bool>(), true);
     EXPECT_EQ(defaults["volume"].get<float>(), 0.7f);
     EXPECT_EQ(defaults["repeat"].get<int>(), 0);
-    EXPECT_EQ(defaults["accentMode"].get<int>(), 1);
-    EXPECT_EQ(defaults["fixedAccent"].get<std::string>(), std::string("#D1AE70"));
+    EXPECT_EQ(defaults["accentMode"].get<int>(), 0);
+    EXPECT_EQ(defaults["fixedAccent"].get<std::string>(), std::string("#DDFF47"));
     EXPECT_EQ(defaults["loudnessTarget"].get<int>(), -14);
     EXPECT_EQ(defaults["lyricsSources"].get<std::string>(),
               std::string("betterlyrics,apple,lrclib,spotify,kugou,-netease"));

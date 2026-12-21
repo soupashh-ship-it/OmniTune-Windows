@@ -4,6 +4,7 @@
 #include "ui/Tokens.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace ot::ui {
 
@@ -12,35 +13,41 @@ struct TitleBarLayout {
     static constexpr float height = metrics::titleBarH;
     ot::gfx::Rect back{}, forward{}, account{}, nowPlayingCollapse{}, castPill{}, minimize{}, maximize{}, close{};
 
-    explicit TitleBarLayout(float width, float systemCaptionWidth = 120.0f,
+    explicit TitleBarLayout(float width, float systemCaptionWidth = 128.0f,
                             bool nowPlayingMode = false, bool castActive = false) {
         width = (std::max)(0.0f, width);
-        const float capW = std::clamp(systemCaptionWidth, 96.0f, 220.0f);
-        const float btnW = capW / 3.0f;
-        const float captionLeft = (std::max)(0.0f, width - capW);
-        minimize = {(std::max)(0.0f, width - btnW * 3.0f), 6, (std::max)(0.0f, width - btnW * 2.0f), 34};
-        maximize = {(std::max)(0.0f, width - btnW * 2.0f), 6, (std::max)(0.0f, width - btnW), 34};
-        close = {(std::max)(0.0f, width - btnW), 6, width, 34};
+        const bool customButtons = systemCaptionWidth <= 0.0f || std::abs(systemCaptionWidth - 120.0f) < 0.5f ||
+                                   std::abs(systemCaptionWidth - 128.0f) < 0.5f;
+        const float rightInset = customButtons ? 8.0f : 0.0f;
+        const float capW = customButtons ? 120.0f : std::clamp(systemCaptionWidth, 96.0f, 220.0f);
+        const float btnW = customButtons ? 40.0f : capW / 3.0f;
+        const float captionRight = (std::max)(0.0f, width - rightInset);
+        const float captionLeft = (std::max)(0.0f, captionRight - capW);
+        minimize = {(std::max)(0.0f, captionRight - btnW * 3.0f), 6.0f,
+                    (std::max)(0.0f, captionRight - btnW * 2.0f), 34.0f};
+        maximize = {(std::max)(0.0f, captionRight - btnW * 2.0f), 6.0f,
+                    (std::max)(0.0f, captionRight - btnW), 34.0f};
+        close = {(std::max)(0.0f, captionRight - btnW), 6.0f, captionRight, 34.0f};
 
         if (nowPlayingMode) {
-            nowPlayingCollapse = {142, 7, 174, 33};
+            nowPlayingCollapse = {8.0f, 4.0f, 40.0f, 36.0f};
         }
         const bool compact = width < metrics::compactBreakpoint;
         if (!compact && !nowPlayingMode) {
-            back = {142, 7, 168, 33};
-            forward = {170, 7, 196, 33};
+            back = {130.0f, 8.0f, 154.0f, 32.0f};
+            forward = {156.0f, 8.0f, 180.0f, 32.0f};
         }
-        float rightLimit = captionLeft - 8.0f;
+        float rightLimit = captionLeft - 16.0f;
         if (castActive && width >= 640.0f) {
             const float pillW = 112.0f;
             if (rightLimit - pillW >= 320.0f) {
-                castPill = {rightLimit - pillW, 8, rightLimit, 32};
+                castPill = {rightLimit - pillW, 8.0f, rightLimit, 32.0f};
                 rightLimit = castPill.left - 8.0f;
             }
         }
-        const float accountLeft = nowPlayingMode ? 182.0f : (compact ? 132.0f : 204.0f);
+        const float accountLeft = nowPlayingMode ? 52.0f : (compact ? 132.0f : 188.0f);
         const float accountRight = (std::min)(accountLeft + 260.0f, rightLimit);
-        if (accountRight >= accountLeft + 32.0f) account = {accountLeft, 6, accountRight, 34};
+        if (!nowPlayingMode && accountRight >= accountLeft + 32.0f) account = {accountLeft, 6.0f, accountRight, 34.0f};
     }
 
     bool isControl(float x, float y) const {

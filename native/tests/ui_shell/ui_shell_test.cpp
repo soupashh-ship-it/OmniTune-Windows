@@ -3062,10 +3062,10 @@ void testNowPlayingAndPlayerBarControls() {
     state.route = ot::ui::Route::Home;
     state.seekFocused = false;
     state.requestTogglePlayback = false;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 566.7f, 745.0f}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 540.0f, 745.0f}));
     EXPECT(state.requestTogglePlayback);
     state.requestSeekMs = -1;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 566.7222f, 780.0f}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 540.0f, 783.0f}));
     EXPECT_EQ(state.requestSeekMs, static_cast<int64_t>(90'000));
     EXPECT(state.seekFocused && state.seekFocusedInPlayerBar);
 }
@@ -3084,7 +3084,7 @@ void testLikeShortcutAndSixTickHeartPop() {
 
     state.requestToggleLike = false;
     EXPECT(handleShellTestInput(
-        state, {ot::ui::ShellInputKind::PointerUp, 336.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
+        state, {ot::ui::ShellInputKind::PointerUp, 314.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.requestToggleLike);
     EXPECT(state.requestLikeFromPlayerBar);
 
@@ -3146,7 +3146,7 @@ void testWaveSeekBarHoverAndKeyboard() {
     EXPECT(!state.seekFocused);
 
     state.route = ot::ui::Route::Home;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 700.0f, 781.0f}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 660.0f, 783.0f}));
     EXPECT(state.seekFocused);
     EXPECT(state.seekFocusedInPlayerBar);
     state.playbackPositionMs = 178'000;
@@ -3606,11 +3606,11 @@ void testCastPodcastsAndSocialRoutes() {
 
     ot::ui::ShellState state;
     // The retained cast trigger opens a modal, traps focus, and restores the trigger on close.
-    EXPECT(focusRetainedAt(state, 943.0f, 756.0f));
+    EXPECT(focusRetainedAt(state, 912.0f, 756.0f));
     auto* window = ot::ui::shellUiWindow(state);
     ot::ui::Widget* castTrigger = window ? window->focusedWidget() : nullptr;
     EXPECT(castTrigger != nullptr);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 943.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 912.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(ot::ui::shellOverlayOpen(state, ot::ui::ShellOverlayId::CastPicker));
     EXPECT(state.requestCastDiscover);
     EXPECT(window && window->hasModal());
@@ -4016,8 +4016,8 @@ void testRetainedPodcastsSocialProfilePages() {
 void testTitleBarLayoutAndAccountMenu() {
     using ot::ui::TitleBarLayout;
     const TitleBarLayout desktop(1280.0f);
-    EXPECT(desktop.back.contains(155.0f, 20.0f));
-    EXPECT(desktop.forward.contains(183.0f, 20.0f));
+    EXPECT(desktop.back.contains(142.0f, 20.0f));
+    EXPECT(desktop.forward.contains(168.0f, 20.0f));
     EXPECT(desktop.account.contains(300.0f, 20.0f));
     EXPECT(desktop.minimize.contains(1180.0f, 20.0f));
     EXPECT(desktop.maximize.contains(1220.0f, 20.0f));
@@ -4045,11 +4045,11 @@ void testTitleBarLayoutAndAccountMenu() {
     EXPECT(window->keyDown(VK_ESCAPE));
     EXPECT(!window->hasModal());
     EXPECT_EQ(window->focusedWidget(), account);
-    EXPECT(focusRetainedAt(state, 155.0f, 20.0f) == false); // empty history is not a tab stop
+    EXPECT(focusRetainedAt(state, 142.0f, 20.0f) == false); // empty history is not a tab stop
     state.route = ot::ui::Route::Library;
     state.routeBackStack.push_back(ot::ui::Route::Home);
     ot::ui::syncShellWindow(*window, state);
-    EXPECT(focusRetainedAt(state, 155.0f, 20.0f));
+    EXPECT(focusRetainedAt(state, 142.0f, 20.0f));
     EXPECT(window->keyDown(VK_RETURN));
     EXPECT(state.route == ot::ui::Route::Home);
     ot::ui::syncShellWindow(*window, state);
@@ -4206,40 +4206,40 @@ void testResponsiveSidebar() {
 void testTitleBarHistoryAndPlayerBarParityControls() {
     ot::ui::ShellState state;
     // TitleBar Back/Forward chevrons are no-ops when history stacks are empty.
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 155.0f, 20.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 142.0f, 20.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.route == ot::ui::Route::Home);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 183.0f, 20.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 168.0f, 20.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.route == ot::ui::Route::Home);
 
     state.route = ot::ui::Route::Library;
     state.routeBackStack = {ot::ui::Route::Home, ot::ui::Route::Search};
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 155.0f, 20.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 142.0f, 20.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.route == ot::ui::Route::Search);
     EXPECT(state.routeNavigatingFromHistory);
     EXPECT_EQ(state.routeForwardStack.size(), static_cast<std::size_t>(1));
     EXPECT(state.routeForwardStack.back() == ot::ui::Route::Library);
 
     state.routeNavigatingFromHistory = false;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 183.0f, 20.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 168.0f, 20.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.route == ot::ui::Route::Library);
     EXPECT(state.routeNavigatingFromHistory);
     EXPECT_EQ(state.routeBackStack.size(), static_cast<std::size_t>(2));
 
     // PlayerBar Social button & Expand toggle.
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 913.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 876.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.route == ot::ui::Route::Social);
     state.routeBackStack.push_back(ot::ui::Route::Social);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1246.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1244.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.route == ot::ui::Route::NowPlaying);
     EXPECT(clickNow(state, nowLayout(state).close));    EXPECT(state.route == ot::ui::Route::Social);
 
     // PlayerBar VolumeBar drag (PointerDown -> PointerMove -> PointerUp).
     state.requestAudioSettingsChange = false;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerDown, 1140.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerDown, 1113.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.volumeDragging);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerMove, 1083.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerMove, 1074.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT_EQ(state.volumePercent, 0);
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1197.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 1152.0f, 756.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(!state.volumeDragging);
     EXPECT_EQ(state.volumePercent, 100);
     EXPECT(state.requestAudioSettingsChange);
@@ -4255,11 +4255,11 @@ void testNarrowWindowResponsiveBounds() {
     state.playbackActive = true;
     state.nowPlayingTitle = L"Narrow Window Song";
     state.nowPlayingArtist = L"Responsive Artist";
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 296.0f, 545.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 271.0f, 545.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.requestShuffleToggle);
     EXPECT(state.route != ot::ui::Route::NowPlaying);
     state.requestToggleLike = false;
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 220.0f, 556.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 210.0f, 556.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.requestToggleLike);
     EXPECT(state.route != ot::ui::Route::NowPlaying);
     EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 140.0f, 556.0f, 0, ot::ui::ShellKey::Other}));
@@ -4391,7 +4391,7 @@ void testMotionTransitionsAndCoverFlights() {
     state.routeBackStack.push_back(ot::ui::Route::Home);
 
     // TitleBar Back sets explicit reverse transition (-1) and captures navigation timestamp.
-    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 155.0f, 20.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(state, {ot::ui::ShellInputKind::PointerUp, 142.0f, 20.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(state.route == ot::ui::Route::Home);
     EXPECT_EQ(state.routeTransitionDirection, -1);
     EXPECT(state.routeTransitionDirectionExplicit);
@@ -4515,7 +4515,7 @@ void testCloudTrackPlaybackRequests() {
     idleQueue.route = ot::ui::Route::Home;
     idleQueue.queueRows.push_back({"yt:abc123def45", "abc123def45", L"Queued Song", L"Queue Artist", L"", L"", L"",
                                    180'000, 0.0, true});
-    EXPECT(handleShellTestInput(idleQueue, {ot::ui::ShellInputKind::PointerUp, 623.0f, 745.0f, 0, ot::ui::ShellKey::Other}));
+    EXPECT(handleShellTestInput(idleQueue, {ot::ui::ShellInputKind::PointerUp, 601.0f, 745.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(idleQueue.requestTogglePlayback);
 
     idleQueue.requestTogglePlayback = false;
@@ -4556,8 +4556,8 @@ void testReviewRegressionsRadioGridLyricsButtonAndTextFocus() {
     ot::ui::ShellState lyricsBar;
     lyricsBar.windowWidth = 1440;
     lyricsBar.windowHeight = 900;
-    // playerBarLyricsRect at 1440x900 (kPlayerHeight=88): x=[1119..1147], y=[842..870].
-    EXPECT(handleShellTestInput(lyricsBar, {ot::ui::ShellInputKind::PointerUp, 1133.0f, 856.0f, 0, ot::ui::ShellKey::Other}));
+    // playerBarLyricsRect at 1440x900 (kPlayerHeight=88): x=[1092..1124], y=[840..872].
+    EXPECT(handleShellTestInput(lyricsBar, {ot::ui::ShellInputKind::PointerUp, 1108.0f, 856.0f, 0, ot::ui::ShellKey::Other}));
     EXPECT(ot::ui::shellOverlayOpen(lyricsBar, ot::ui::ShellOverlayId::LyricsFullscreen));
     EXPECT(lyricsBar.requestToggleLyricsFullscreen);
 

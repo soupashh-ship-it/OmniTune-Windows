@@ -352,15 +352,10 @@ void Button::paint(Canvas& c) {
     case ButtonKind::CaptionClose: {
         const Rect hit = r.center(40, 28);
         if (kind_ == ButtonKind::CaptionClose) {
-            const Color fill = Color::lerp(acc.base, acc.pressed, p);
-            const Color ink = Color::rgb(0x0F0D0B), white = Color::rgb(0xFFFFFF);
-            const float lum = fill.luminance();
-            const Color on = (lum + 0.05f) / (ink.luminance() + 0.05f) >=
-                                     (white.luminance() + 0.05f) / (lum + 0.05f)
-                                 ? ink
-                                 : white;
-            c.fillRounded(hit, radii().surface, fill.mulAlpha(std::max(h, p)));
-            c.icon(icon_, r.center(12, 12), Color::lerp(col.fgSecondary, on, std::max(h, p)));
+            const float active = std::max(h, p);
+            const Color fill = Color::lerp(col.closeHover, col.closeHover.mulAlpha(0.88f), p);
+            c.fillRounded(hit, radii().surface, fill.mulAlpha(active));
+            c.icon(icon_, r.center(12, 12), Color::lerp(col.fgSecondary, col.closeHoverFg, active));
         } else {
             c.fillRounded(hit, radii().surface, col.captionHover.mulAlpha(h));
             if (p > 0) c.fillRounded(hit, radii().surface, col.overlayPressed.mulAlpha(p));
