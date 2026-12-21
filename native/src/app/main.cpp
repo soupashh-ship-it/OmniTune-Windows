@@ -6179,7 +6179,9 @@ int runApp(const LaunchOptions& options) {
         const auto preAnchors =
             std::vector<ot::video::TimeAnchor>(activeVideoTimeMap.anchors().begin(), activeVideoTimeMap.anchors().end());
 
-        std::thread([=, &officialVideoCache]() mutable {
+        std::thread([targetHwnd, cancel, gen, trackKey, maxRows, overrideVideoId, preMatchedOfficial, preAnchors,
+                     audioVidId, songAudioPath, durationMs, forceUseOriginal, allowOfficial, title,
+                     artist]() mutable {
             auto post = [&](std::unique_ptr<VideoResolveCompletion> res) {
                 if (targetHwnd && ::IsWindow(targetHwnd)) {
                     if (!::PostMessageW(targetHwnd, kVideoResolveFinishedMessage, 0,
@@ -16310,7 +16312,24 @@ int wmain(int argc, wchar_t** argv) {
             continue;
         }
         if (arg == L"--restart-after" && i + 1 < argc) {
-            try { launch.restartAfterPid = static_cast<uint32_t>(std::stoul(argv[++i])); } catch (...) {}
+            const std::wstring raw = argv[++i];
+            std::size_t pos = 0;
+            bool ok = !raw.empty() && raw[0] != L'-';
+            unsigned long parsed = 0;
+            if (ok) {
+                try {
+                    parsed = std::stoul(raw, &pos, 10);
+                    ok = (pos == raw.size() && parsed <= (std::numeric_limits<uint32_t>::max)());
+                } catch (...) {
+                    ok = false;
+                }
+            }
+            if (!ok) {
+                ot::core::Log::warn("CLI", "Rejected invalid --restart-after PID: " + ot::core::toUtf8(raw));
+                std::fprintf(stderr, "Invalid --restart-after value.\n");
+                return 87;
+            }
+            launch.restartAfterPid = static_cast<uint32_t>(parsed);
             launchRequested = true;
             continue;
         }
@@ -16322,12 +16341,32 @@ int wmain(int argc, wchar_t** argv) {
         if (arg == L"--size" && i + 1 < argc) {
             const std::wstring sz = argv[++i];
             const size_t xPos = sz.find_first_of(L"xX");
-            if (xPos != std::wstring::npos) {
-                try {
-                    launch.shotWidth = std::stoi(sz.substr(0, xPos));
-                    launch.shotHeight = std::stoi(sz.substr(xPos + 1));
-                } catch (...) {}
+            bool ok = (xPos != std::wstring::npos && xPos > 0 && xPos + 1 < sz.size());
+            int w = 0;
+            int h = 0;
+            if (ok) {
+                const std::wstring ws = sz.substr(0, xPos);
+                const std::wstring hs = sz.substr(xPos + 1);
+                ok = ws[0] != L'-' && hs[0] != L'-';
+                if (ok) {
+                    try {
+                        std::size_t wp = 0;
+                        std::size_t hp = 0;
+                        w = std::stoi(ws, &wp, 10);
+                        h = std::stoi(hs, &hp, 10);
+                        ok = (wp == ws.size() && hp == hs.size() && w > 0 && h > 0);
+                    } catch (...) {
+                        ok = false;
+                    }
+                }
             }
+            if (!ok) {
+                ot::core::Log::warn("CLI", "Rejected invalid --size value: " + ot::core::toUtf8(sz));
+                std::fprintf(stderr, "Invalid --size value (expected WxH).\n");
+                return 87;
+            }
+            launch.shotWidth = w;
+            launch.shotHeight = h;
             continue;
         }
         if (arg == L"--perf") {
