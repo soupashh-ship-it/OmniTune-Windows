@@ -441,7 +441,7 @@ std::vector<Item> staticItems() {
         navigateRoute(ui::Route::SyncStudio);
     }));
     items.push_back(commandItem("action:lyrics-search", L"Search Lyrics / Wrong Lyrics", L"Lyrics · Pick or import .lrc", "search", [] {
-        if (host().state) ui::openShellOverlay(*host().state, ui::ShellOverlayId::LyricsFullscreen);
+        if (host().state) host().state->requestOpenLyricsPicker = true;
     }));
 
     // 3. Settings deep links (matching Shell::scrollSettingsToCard ids).

@@ -1,5 +1,6 @@
 #include "app/SocialPodcastController.h"
 
+#include "core/Log.h"
 #include "core/Util.h"
 
 #include <commdlg.h>
@@ -849,9 +850,13 @@ bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM wparam, L
             }
             state.podcastTab = 1;
             _impl->syncedPodcastTab = 1;
-            state.podcastStatus = p->shows.empty()
-                                      ? L"No podcasts found."
-                                      : std::to_wstring(p->shows.size()) + L" show(s) found";
+            if (!p->error.empty() && p->shows.empty()) {
+                state.podcastStatus = ot::core::toWide(p->error);
+            } else {
+                state.podcastStatus = p->shows.empty()
+                                          ? L"No podcasts found."
+                                          : std::to_wstring(p->shows.size()) + L" show(s) found";
+            }
             if (p->kind == PodcastMsgPayload::Kind::ChartsDone) {
                 state.selectedPodcastFeedUrl.clear();
             } else if (!p->shows.empty()) {
@@ -1243,35 +1248,57 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
     }
 
     // ---- Podcasts ----
+    auto postPodcastPayload = [](const std::shared_ptr<SharedServices>& shared, HWND target,
+                                 std::unique_ptr<PodcastMsgPayload> msg) {
+        if (!shared->shuttingDown.load(std::memory_order_acquire) && target && ::IsWindow(target) &&
+            ::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) {
+            msg.release();
+        }
+    };
     if (state.requestPodcastSearch) {
         state.requestPodcastSearch = false;
         const std::string q = ot::core::toUtf8(state.podcastQuery);
         if (!q.empty()) {
-            state.podcastLoading = true;
             const std::string region = _impl->settings.text("region").empty() ? "US" : _impl->settings.text("region");
             auto shared = _impl->svc;
             HWND target = _impl->hwnd;
-            std::thread([shared, target, q, region] {
-                if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
-                if (q.rfind("http://", 0) == 0 || q.rfind("https://", 0) == 0) {
-                    auto msg = std::make_unique<PodcastMsgPayload>();
-                    msg->kind = PodcastMsgPayload::Kind::FeedDone;
-                    msg->show = shared->podcasts.fetchFeed(q, true);
-                    if (!msg->show) msg->error = "Could not load RSS feed.";
-                    if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
-                } else {
-                    auto msg = std::make_unique<PodcastMsgPayload>();
-                    msg->kind = PodcastMsgPayload::Kind::SearchDone;
-                    msg->shows = shared->podcasts.searchDirectory(q, region);
-                    if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+            if (!target) {
+                state.podcastLoading = false;
+                state.podcastStatus = L"Podcast search unavailable.";
+            } else {
+                state.podcastLoading = true;
+                try {
+                    std::thread([shared, target, q, region, postPodcastPayload] {
+                        if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+                        auto msg = std::make_unique<PodcastMsgPayload>();
+                        const bool isUrl = (q.rfind("http://", 0) == 0 || q.rfind("https://", 0) == 0);
+                        msg->kind = isUrl ? PodcastMsgPayload::Kind::FeedDone : PodcastMsgPayload::Kind::SearchDone;
+                        try {
+                            if (isUrl) {
+                                msg->show = shared->podcasts.fetchFeed(q, true);
+                                if (!msg->show) msg->error = "Could not load RSS feed.";
+                            } else {
+                                msg->shows = shared->podcasts.searchDirectory(q, region);
+                            }
+                        } catch (const std::exception& ex) {
+                            ot::core::Log::warn("Podcast", std::string("search failed: ") + ex.what());
+                            msg->error = ex.what();
+                        } catch (...) {
+                            ot::core::Log::warn("Podcast", "search failed: unknown error");
+                            msg->error = "Podcast search failed.";
+                        }
+                        postPodcastPayload(shared, target, std::move(msg));
+                    }).detach();
+                } catch (const std::exception& ex) {
+                    state.podcastLoading = false;
+                    state.podcastStatus = ot::core::toWide(ex.what());
                 }
-            }).detach();
+            }
         }
         handled = true;
     }
     if (state.requestPodcastCharts) {
         state.requestPodcastCharts = false;
-        state.podcastLoading = true;
         std::string region = _impl->settings.text("region");
         if (region.empty()) region = "us";
         for (char& c : region) {
@@ -1279,13 +1306,32 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
         }
         auto shared = _impl->svc;
         HWND target = _impl->hwnd;
-        std::thread([shared, target, region] {
-            if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
-            auto msg = std::make_unique<PodcastMsgPayload>();
-            msg->kind = PodcastMsgPayload::Kind::ChartsDone;
-            msg->shows = shared->podcasts.topCharts(region);
-            if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
-        }).detach();
+        if (!target) {
+            state.podcastLoading = false;
+            state.podcastStatus = L"Podcast charts unavailable.";
+        } else {
+            state.podcastLoading = true;
+            try {
+                std::thread([shared, target, region, postPodcastPayload] {
+                    if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+                    auto msg = std::make_unique<PodcastMsgPayload>();
+                    msg->kind = PodcastMsgPayload::Kind::ChartsDone;
+                    try {
+                        msg->shows = shared->podcasts.topCharts(region);
+                    } catch (const std::exception& ex) {
+                        ot::core::Log::warn("Podcast", std::string("charts failed: ") + ex.what());
+                        msg->error = ex.what();
+                    } catch (...) {
+                        ot::core::Log::warn("Podcast", "charts failed: unknown error");
+                        msg->error = "Could not load podcast charts.";
+                    }
+                    postPodcastPayload(shared, target, std::move(msg));
+                }).detach();
+            } catch (const std::exception& ex) {
+                state.podcastLoading = false;
+                state.podcastStatus = ot::core::toWide(ex.what());
+            }
+        }
         handled = true;
     }
     if (!state.requestPodcastOpenFeedUrl.empty()) {
@@ -1298,17 +1344,35 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
             needFetch = _impl->svc->fetchedShows.find(feed) == _impl->svc->fetchedShows.end();
         }
         if (needFetch) {
-            state.podcastLoading = true;
             auto shared = _impl->svc;
             HWND target = _impl->hwnd;
-            std::thread([shared, target, feed] {
-                if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
-                auto msg = std::make_unique<PodcastMsgPayload>();
-                msg->kind = PodcastMsgPayload::Kind::FeedDone;
-                msg->show = shared->podcasts.fetchFeed(feed, false);
-                if (!msg->show) msg->error = "Failed to refresh feed.";
-                if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
-            }).detach();
+            if (!target) {
+                state.podcastLoading = false;
+                state.podcastStatus = L"Could not load feed.";
+            } else {
+                state.podcastLoading = true;
+                try {
+                    std::thread([shared, target, feed, postPodcastPayload] {
+                        if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+                        auto msg = std::make_unique<PodcastMsgPayload>();
+                        msg->kind = PodcastMsgPayload::Kind::FeedDone;
+                        try {
+                            msg->show = shared->podcasts.fetchFeed(feed, false);
+                            if (!msg->show) msg->error = "Failed to refresh feed.";
+                        } catch (const std::exception& ex) {
+                            ot::core::Log::warn("Podcast", std::string("fetchFeed failed: ") + ex.what());
+                            msg->error = ex.what();
+                        } catch (...) {
+                            ot::core::Log::warn("Podcast", "fetchFeed failed: unknown error");
+                            msg->error = "Failed to refresh feed.";
+                        }
+                        postPodcastPayload(shared, target, std::move(msg));
+                    }).detach();
+                } catch (const std::exception& ex) {
+                    state.podcastLoading = false;
+                    state.podcastStatus = ot::core::toWide(ex.what());
+                }
+            }
         }
         _impl->syncPodcastsUi(state);
         handled = true;
@@ -1336,21 +1400,36 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
             if (toSub) {
                 _impl->svc->podcasts.subscribe(*toSub);
             } else {
-                state.podcastLoading = true;
                 auto shared = _impl->svc;
                 HWND target = _impl->hwnd;
-                std::thread([shared, target, feed] {
-                    if (shared->shuttingDown.load(std::memory_order_acquire)) return;
-                    auto msg = std::make_unique<PodcastMsgPayload>();
-                    msg->kind = PodcastMsgPayload::Kind::FeedDone;
-                    msg->subscribeAfterFetch = true;
-                    msg->show = shared->podcasts.fetchFeed(feed, false);
-                    if (!msg->show) msg->error = "Failed to load feed for subscription.";
-                    if (!shared->shuttingDown.load(std::memory_order_acquire) && target &&
-                        ::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) {
-                        msg.release();
+                if (!target) {
+                    state.podcastLoading = false;
+                    state.podcastStatus = L"Failed to load feed for subscription.";
+                } else {
+                    state.podcastLoading = true;
+                    try {
+                        std::thread([shared, target, feed, postPodcastPayload] {
+                            if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+                            auto msg = std::make_unique<PodcastMsgPayload>();
+                            msg->kind = PodcastMsgPayload::Kind::FeedDone;
+                            msg->subscribeAfterFetch = true;
+                            try {
+                                msg->show = shared->podcasts.fetchFeed(feed, false);
+                                if (!msg->show) msg->error = "Failed to load feed for subscription.";
+                            } catch (const std::exception& ex) {
+                                ot::core::Log::warn("Podcast", std::string("subscribe fetch failed: ") + ex.what());
+                                msg->error = ex.what();
+                            } catch (...) {
+                                ot::core::Log::warn("Podcast", "subscribe fetch failed: unknown error");
+                                msg->error = "Failed to load feed for subscription.";
+                            }
+                            postPodcastPayload(shared, target, std::move(msg));
+                        }).detach();
+                    } catch (const std::exception& ex) {
+                        state.podcastLoading = false;
+                        state.podcastStatus = ot::core::toWide(ex.what());
                     }
-                }).detach();
+                }
             }
         }
         _impl->syncPodcastsUi(state);
@@ -1374,25 +1453,43 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
                     _impl->lastSilenceWallMs = ot::core::nowUnixMs();
                 }
             } else {
-                state.podcastLoading = true;
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Downloading episode to play...",
-                                  ot::core::nowUnixMs());
                 auto shared = _impl->svc;
                 HWND target = _impl->hwnd;
                 const bool syncMetered = _impl->settings.flag("syncOnMetered");
-                std::thread([shared, target, ep = *ep, syncMetered, startMs] {
-                    if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
-                    std::string err;
-                    auto file = shared->podcasts.downloadEpisode(ep, syncMetered, true, {}, &shared->shuttingDown, &err);
-                    auto msg = std::make_unique<PodcastMsgPayload>();
-                    msg->kind = PodcastMsgPayload::Kind::DownloadDone;
-                    msg->targetId = ep.id;
-                    msg->playStartMs = startMs;
-                    msg->autoPlay = true;
-                    if (file) msg->localFile = *file;
-                    else msg->error = std::move(err);
-                    if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
-                }).detach();
+                if (!target) {
+                    state.podcastLoading = false;
+                    state.podcastStatus = L"Podcast download unavailable.";
+                } else {
+                    state.podcastLoading = true;
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Downloading episode to play...",
+                                      ot::core::nowUnixMs());
+                    try {
+                        std::thread([shared, target, ep = *ep, syncMetered, startMs, postPodcastPayload] {
+                            if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+                            auto msg = std::make_unique<PodcastMsgPayload>();
+                            msg->kind = PodcastMsgPayload::Kind::DownloadDone;
+                            msg->targetId = ep.id;
+                            msg->playStartMs = startMs;
+                            msg->autoPlay = true;
+                            try {
+                                std::string err;
+                                auto file = shared->podcasts.downloadEpisode(ep, syncMetered, true, {}, &shared->shuttingDown, &err);
+                                if (file) msg->localFile = *file;
+                                else msg->error = std::move(err);
+                            } catch (const std::exception& ex) {
+                                ot::core::Log::warn("Podcast", std::string("play download failed: ") + ex.what());
+                                msg->error = ex.what();
+                            } catch (...) {
+                                ot::core::Log::warn("Podcast", "play download failed: unknown error");
+                                msg->error = "Podcast download failed.";
+                            }
+                            postPodcastPayload(shared, target, std::move(msg));
+                        }).detach();
+                    } catch (const std::exception& ex) {
+                        state.podcastLoading = false;
+                        state.podcastStatus = ot::core::toWide(ex.what());
+                    }
+                }
             }
         }
         handled = true;
@@ -1401,21 +1498,39 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
         const std::string epId = std::move(state.requestPodcastDownloadEpisodeId);
         state.requestPodcastDownloadEpisodeId.clear();
         if (const auto ep = _impl->findPodcastEpisode(epId)) {
-            state.podcastLoading = true;
             auto shared = _impl->svc;
             HWND target = _impl->hwnd;
             const bool syncMetered = _impl->settings.flag("syncOnMetered");
-            std::thread([shared, target, ep = *ep, syncMetered] {
-                if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
-                std::string err;
-                auto file = shared->podcasts.downloadEpisode(ep, syncMetered, false, {}, &shared->shuttingDown, &err);
-                auto msg = std::make_unique<PodcastMsgPayload>();
-                msg->kind = PodcastMsgPayload::Kind::DownloadDone;
-                msg->targetId = ep.id;
-                if (file) msg->localFile = *file;
-                else msg->error = std::move(err);
-                if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
-            }).detach();
+            if (!target) {
+                state.podcastLoading = false;
+                state.podcastStatus = L"Podcast download unavailable.";
+            } else {
+                state.podcastLoading = true;
+                try {
+                    std::thread([shared, target, ep = *ep, syncMetered, postPodcastPayload] {
+                        if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+                        auto msg = std::make_unique<PodcastMsgPayload>();
+                        msg->kind = PodcastMsgPayload::Kind::DownloadDone;
+                        msg->targetId = ep.id;
+                        try {
+                            std::string err;
+                            auto file = shared->podcasts.downloadEpisode(ep, syncMetered, false, {}, &shared->shuttingDown, &err);
+                            if (file) msg->localFile = *file;
+                            else msg->error = std::move(err);
+                        } catch (const std::exception& ex) {
+                            ot::core::Log::warn("Podcast", std::string("download failed: ") + ex.what());
+                            msg->error = ex.what();
+                        } catch (...) {
+                            ot::core::Log::warn("Podcast", "download failed: unknown error");
+                            msg->error = "Podcast download failed.";
+                        }
+                        postPodcastPayload(shared, target, std::move(msg));
+                    }).detach();
+                } catch (const std::exception& ex) {
+                    state.podcastLoading = false;
+                    state.podcastStatus = ot::core::toWide(ex.what());
+                }
+            }
         }
         handled = true;
     }
@@ -1441,13 +1556,20 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
         if (const auto ep = _impl->findPodcastEpisode(epId)) {
             auto shared = _impl->svc;
             HWND target = _impl->hwnd;
-            std::thread([shared, target, ep = *ep] {
-                if (shared->shuttingDown.load(std::memory_order_relaxed)) return;
+            std::thread([shared, target, ep = *ep, postPodcastPayload] {
+                if (shared->shuttingDown.load(std::memory_order_acquire)) return;
                 auto msg = std::make_unique<PodcastMsgPayload>();
                 msg->kind = PodcastMsgPayload::Kind::ChaptersDone;
                 msg->targetId = ep.id;
-                msg->chapters = shared->podcasts.loadChapters(ep);
-                if (::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) msg.release();
+                try {
+                    msg->chapters = shared->podcasts.loadChapters(ep);
+                } catch (const std::exception& ex) {
+                    ot::core::Log::warn("Podcast", std::string("loadChapters failed: ") + ex.what());
+                    msg->error = ex.what();
+                } catch (...) {
+                    ot::core::Log::warn("Podcast", "loadChapters failed: unknown error");
+                }
+                postPodcastPayload(shared, target, std::move(msg));
             }).detach();
         }
         handled = true;
@@ -1456,19 +1578,36 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
         state.requestPodcastImportOpml = false;
         fs::path opml;
         if (chooseOpmlOpenFile(_impl->hwnd, opml)) {
-            state.podcastLoading = true;
             auto shared = _impl->svc;
             HWND target = _impl->hwnd;
-            std::thread([shared, target, opml = std::move(opml)] {
-                if (shared->shuttingDown.load(std::memory_order_acquire)) return;
-                auto msg = std::make_unique<PodcastMsgPayload>();
-                msg->kind = PodcastMsgPayload::Kind::OpmlDone;
-                msg->opmlAddedCount = shared->podcasts.importOpml(opml, &msg->error);
-                if (!shared->shuttingDown.load(std::memory_order_acquire) && target &&
-                    ::PostMessageW(target, kPodcastMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) {
-                    msg.release();
+            if (!target) {
+                state.podcastLoading = false;
+                state.podcastStatus = L"OPML import unavailable.";
+            } else {
+                state.podcastLoading = true;
+                try {
+                    std::thread([shared, target, opml = std::move(opml), postPodcastPayload] {
+                        if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+                        auto msg = std::make_unique<PodcastMsgPayload>();
+                        msg->kind = PodcastMsgPayload::Kind::OpmlDone;
+                        try {
+                            msg->opmlAddedCount = shared->podcasts.importOpml(opml, &msg->error);
+                        } catch (const std::exception& ex) {
+                            ot::core::Log::warn("Podcast", std::string("importOpml failed: ") + ex.what());
+                            msg->opmlAddedCount = -1;
+                            msg->error = ex.what();
+                        } catch (...) {
+                            ot::core::Log::warn("Podcast", "importOpml failed: unknown error");
+                            msg->opmlAddedCount = -1;
+                            msg->error = "Failed to import OPML.";
+                        }
+                        postPodcastPayload(shared, target, std::move(msg));
+                    }).detach();
+                } catch (const std::exception& ex) {
+                    state.podcastLoading = false;
+                    state.podcastStatus = ot::core::toWide(ex.what());
                 }
-            }).detach();
+            }
         }
         handled = true;
     }

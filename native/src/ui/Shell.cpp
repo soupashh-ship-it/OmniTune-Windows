@@ -6541,36 +6541,7 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
                 }
             } else if (id == "daylist") {
                 auto& made = section(Kind::Shelf, L"Made for you", L"REFRESHED DAILY");
-                made.action = [&s] {
-                    std::vector<MenuItem> items;
-                    static constexpr std::pair<const char*, const wchar_t*> kShelves[]{
-                        {"pins", L"Pinned shelf"}, {"daylist", L"Daylist"}, {"coming-soon", L"Coming soon"},
-                        {"recent", L"Recently played"}, {"discover", L"Discover shelves"}, {"playlists", L"Your playlists"}};
-                    for (const auto& [sid, label] : kShelves) {
-                        const bool vis = std::find(s.homeHiddenShelves.begin(), s.homeHiddenShelves.end(), sid) ==
-                                         s.homeHiddenShelves.end();
-                        MenuItem m{label, "", L"", [&s, sid, vis] {
-                            if (vis) s.homeHiddenShelves.emplace_back(sid);
-                            else s.homeHiddenShelves.erase(std::remove(s.homeHiddenShelves.begin(), s.homeHiddenShelves.end(), sid),
-                                                            s.homeHiddenShelves.end());
-                            s.requestHomeLayoutSave = true;
-                        }};
-                        m.checked = vis;
-                        m.keepOpen = true;
-                        items.push_back(std::move(m));
-                    }
-                    items.push_back(MenuItem::sep());
-                    items.push_back({L"Move Discover to top", "arrow-up", L"", [&s] {
-                        s.homeShelfOrder = {"discover", "pins", "daylist", "coming-soon", "recent", "playlists"};
-                        s.requestHomeLayoutSave = true;
-                    }});
-                    items.push_back({L"Reset Home order", "refresh", L"", [&s] {
-                        s.homeShelfOrder = {"pins", "daylist", "coming-soon", "recent", "discover", "playlists"};
-                        s.homeHiddenShelves.clear();
-                        s.requestHomeLayoutSave = true;
-                    }});
-                    Menu::open(shellUiWindow(s), {static_cast<float>(s.windowWidth) - 280.0f, 220.0f}, std::move(items));
-                };
+                made.action = [&s] { openHomeCustomizeMenu(s); };
                 made.actionLabel = L"Customize Home";
                 if (shelfVisible("daylist") && !s.daylistTitle.empty()) {
                     auto playDl = [&s] { s.requestPlayDaylist = true; };
@@ -7432,6 +7403,37 @@ std::vector<MenuItem> buildQualityMenuItems(ShellState& state) {
 void openCardContextMenu(ShellState& state, float x, float y, const CardMenuTarget& target) {
     auto items = buildCardContextMenuItems(state, target);
     if (!items.empty()) Menu::open(shellUiWindow(state), {x, y}, std::move(items));
+}
+
+void openHomeCustomizeMenu(ShellState& s) {
+    std::vector<MenuItem> items;
+    static constexpr std::pair<const char*, const wchar_t*> kShelves[]{
+        {"pins", L"Pinned shelf"}, {"daylist", L"Daylist"}, {"coming-soon", L"Coming soon"},
+        {"recent", L"Recently played"}, {"discover", L"Discover shelves"}, {"playlists", L"Your playlists"}};
+    for (const auto& [sid, label] : kShelves) {
+        const bool vis = std::find(s.homeHiddenShelves.begin(), s.homeHiddenShelves.end(), sid) ==
+                         s.homeHiddenShelves.end();
+        MenuItem m{label, "", L"", [&s, sid, vis] {
+            if (vis) s.homeHiddenShelves.emplace_back(sid);
+            else s.homeHiddenShelves.erase(std::remove(s.homeHiddenShelves.begin(), s.homeHiddenShelves.end(), sid),
+                                            s.homeHiddenShelves.end());
+            s.requestHomeLayoutSave = true;
+        }};
+        m.checked = vis;
+        m.keepOpen = true;
+        items.push_back(std::move(m));
+    }
+    items.push_back(MenuItem::sep());
+    items.push_back({L"Move Discover to top", "arrow-up", L"", [&s] {
+        s.homeShelfOrder = {"discover", "pins", "daylist", "coming-soon", "recent", "playlists"};
+        s.requestHomeLayoutSave = true;
+    }});
+    items.push_back({L"Reset Home order", "refresh", L"", [&s] {
+        s.homeShelfOrder = {"pins", "daylist", "coming-soon", "recent", "discover", "playlists"};
+        s.homeHiddenShelves.clear();
+        s.requestHomeLayoutSave = true;
+    }});
+    Menu::open(shellUiWindow(s), {static_cast<float>(s.windowWidth) - 280.0f, 220.0f}, std::move(items));
 }
 
 } // namespace ot::ui

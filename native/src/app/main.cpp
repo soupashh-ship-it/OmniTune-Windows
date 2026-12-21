@@ -98,6 +98,7 @@
 #include "musicbrainz/MusicBrainz.h"
 #include "musicbrainz/LbRadio.h"
 #include "podcasts/PodcastService.h"
+#include "setup/SetupRegistration.h"
 #include "spotify/SpotifyAuth.h"
 #include "spotify/SpotifySession.h"
 #include "ui/Anim.h"
@@ -759,12 +760,35 @@ constexpr UINT kTagEditorSaveFinishedMessage = WM_APP + 0x277;
 constexpr UINT kSearchAutocompleteLoadedMessage = WM_APP + 0x278;
 constexpr UINT kArtistAppearsOnLoadedMessage = WM_APP + 0x279;
 constexpr UINT kYtmSyncPreviewLoadedMessage = WM_APP + 0x27A;
+constexpr UINT kLyricsTranslateLoadedMessage = WM_APP + 0x27B;
+constexpr UINT kSongFactsLoadedMessage = WM_APP + 0x27C;
+constexpr UINT kRecognizeLoadedMessage = WM_APP + 0x27D;
+constexpr UINT kListenBrainzVerifyLoadedMessage = WM_APP + 0x27E;
 
 struct YtmSyncPreviewCompletion {
     bool ok = false;
     std::string error;
     std::vector<ot::core::YtmSyncTrack> liked;
     std::vector<ot::core::YtmSyncPlaylist> playlists;
+};
+struct LyricsTranslateCompletion {
+    std::string cacheKey;
+    std::string targetLang;
+    ot::lyrics::TranslateResult result;
+};
+struct SongFactsCompletion {
+    std::string trackKey;
+    std::optional<ot::lyrics::SongFacts> facts;
+    std::string error;
+};
+struct RecognizeCompletion {
+    ot::core::RecognitionOutcome outcome;
+    std::string error;
+};
+struct ListenBrainzVerifyCompletion {
+    std::string token;
+    std::optional<std::string> user;
+    std::string error;
 };
 struct SearchAutocompleteCompletion { uint64_t gen = 0; std::vector<std::wstring> items; };
 struct ArtistAppearsOnCompletion { std::string artistId; std::vector<ot::ui::ArtistReleaseUiState> releases; };
@@ -2768,12 +2792,31 @@ int runApp(const LaunchOptions& options) {
     const fs::path blacklistPath = ot::core::AppPaths::get().base / L"blacklist.json";
     const fs::path homeLayoutPath = ot::core::AppPaths::get().base / L"home-layout.json";
     const fs::path savedAlbumsPath = ot::core::AppPaths::get().base / L"saved-albums.json";
-    const auto saveSavedAlbumsAtomic = [&] {
+    const auto saveSavedAlbumsAtomic = [&]() -> bool {
         std::error_code ec;
         fs::create_directories(savedAlbumsPath.parent_path(), ec);
+        if (ec) {
+            ot::core::Log::warn("Library", "create_directories saved-albums failed: " + ec.message());
+            return false;
+        }
         const fs::path tmp = savedAlbumsPath.wstring() + L".tmp";
-        { std::ofstream out(tmp, std::ios::binary | std::ios::trunc); if (!out) return; out << nlohmann::json(state.savedAlbumIds).dump(); }
-        ::MoveFileExW(tmp.c_str(), savedAlbumsPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        {
+            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                ot::core::Log::warn("Library", "open saved-albums temp failed, GetLastError=" + std::to_string(::GetLastError()));
+                return false;
+            }
+            out << nlohmann::json(state.savedAlbumIds).dump();
+            if (!out) {
+                ot::core::Log::warn("Library", "write saved-albums temp failed, GetLastError=" + std::to_string(::GetLastError()));
+                return false;
+            }
+        }
+        if (!::MoveFileExW(tmp.c_str(), savedAlbumsPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            ot::core::Log::warn("Library", "MoveFileExW saved-albums failed, GetLastError=" + std::to_string(::GetLastError()));
+            return false;
+        }
+        return true;
     };
     const auto refreshDaylist = [&](const std::vector<ot::core::HistoryEntry>& histEntries) {
         std::time_t now = std::time(nullptr);
@@ -2825,7 +2868,11 @@ int runApp(const LaunchOptions& options) {
                     for (const auto& v : j) if (v.is_string()) state.savedAlbumIds.push_back(v.get<std::string>());
                 }
             }
-        } catch (...) {}
+        } catch (const std::exception& ex) {
+            ot::core::Log::warn("Library", std::string("load saved-albums failed: ") + ex.what());
+        } catch (...) {
+            ot::core::Log::warn("Library", "load saved-albums failed: unknown error");
+        }
         ot::core::ensureAutoSmartLists(state.smartRuleLists);
         refreshDaylist(histEntries);
     };
@@ -2890,6 +2937,10 @@ int runApp(const LaunchOptions& options) {
     ot::core::YtmSyncPreview pendingYtmSyncPreview;
     bool hasPendingYtmSyncPreview = false;
     bool ytmSyncPreviewBusy = false;
+    bool lyricsTranslateBusy = false;
+    bool songFactsBusy = false;
+    bool recognizeBusy = false;
+    bool listenBrainzVerifyBusy = false;
     ot::core::DiscordRpcClient discordRpc;
     ot::core::CustomThemeStore customThemeStore;
     auto saveScrobbleSecrets = [&] {
@@ -3858,9 +3909,9 @@ int runApp(const LaunchOptions& options) {
                         try { appendYtmShelves(ot::ytm::home(), L"YOUTUBE MUSIC"); }
                         catch (const std::exception& ex) { if (completion->error.empty()) completion->error = ex.what(); }
                         try { appendYtmShelves(ot::ytm::charts(), L"CHARTS"); }
-                        catch (const std::exception&) {}
+                        catch (const std::exception& ex) { ot::core::Log::warn("Home", std::string("YTM charts failed: ") + ex.what()); }
                         try { appendYtmShelves(ot::ytm::newReleases(), L"NEW RELEASES"); }
-                        catch (const std::exception&) {}
+                        catch (const std::exception& ex) { ot::core::Log::warn("Home", std::string("YTM newReleases failed: ") + ex.what()); }
                     }
                 } catch (const std::exception& ex) {
                     completion->error = ex.what();
@@ -4551,8 +4602,17 @@ int runApp(const LaunchOptions& options) {
         }
     };
     const auto startAlbumPage = [&](std::string id) {
-        if (id.empty()) return;
+        if (id.empty()) {
+            state.albumLoading = false;
+            state.albumStatus = L"No album ID available.";
+            return;
+        }
         const HWND parent = window.hwnd();
+        if (!parent) {
+            state.albumLoading = false;
+            state.albumStatus = L"Album lookup unavailable.";
+            return;
+        }
         try {
             std::thread([parent, spotifySessionPtr, id = std::move(id)] {
                 auto completion = std::make_unique<AlbumPageCompletion>();
@@ -4659,7 +4719,16 @@ int runApp(const LaunchOptions& options) {
             completion.release();
     };
     const auto startArtistPage = [&, enrichArtistFromMusicBrainz, postArtistPage](std::string id) {
-        if (id.empty()) return;
+        if (id.empty()) {
+            state.artistLoading = false;
+            state.artistStatus = L"No artist ID available.";
+            return;
+        }
+        if (!window.hwnd()) {
+            state.artistLoading = false;
+            state.artistStatus = L"Artist lookup unavailable.";
+            return;
+        }
         try {
             std::thread([enrichArtistFromMusicBrainz, postArtistPage, id = std::move(id)] {
                 ot::catalog::ArtistPage page;
@@ -4679,7 +4748,16 @@ int runApp(const LaunchOptions& options) {
     };
     const auto startArtistPageByName = [&, enrichArtistFromMusicBrainz, postArtistPage](std::wstring name,
                                                                                         std::string requestKey) {
-        if (name.empty()) return;
+        if (name.empty()) {
+            state.artistLoading = false;
+            state.artistStatus = L"No artist name available.";
+            return;
+        }
+        if (!window.hwnd()) {
+            state.artistLoading = false;
+            state.artistStatus = L"Artist lookup unavailable.";
+            return;
+        }
         try {
             std::thread([enrichArtistFromMusicBrainz, postArtistPage, name = std::move(name),
                          requestKey = std::move(requestKey)] {
@@ -7968,6 +8046,23 @@ int runApp(const LaunchOptions& options) {
                 state.albumTracks.push_back(std::move(row));
             }
             state.albumStatus = album.tracks.empty() ? L"No playable tracks listed." : L"";
+            if (!state.pendingAutoPlayAlbumId.empty() && state.pendingAutoPlayAlbumId == state.albumId) {
+                state.pendingAutoPlayAlbumId.clear();
+                if (!state.albumTracks.empty()) {
+                    const auto& track = state.albumTracks.front();
+                    ot::core::QueueItem qi;
+                    qi.id = track.id;
+                    qi.videoId = track.videoId;
+                    qi.name = ot::core::toUtf8(track.title);
+                    qi.artist = ot::core::toUtf8(track.artist);
+                    qi.album = ot::core::toUtf8(state.albumName);
+                    qi.localPath = ot::core::toUtf8(track.localPath);
+                    qi.coverUrl = ot::core::toUtf8(state.albumCover);
+                    qi.durationMs = static_cast<int>(std::clamp<int64_t>(
+                        track.durationMs, 0, (std::numeric_limits<int>::max)()));
+                    playImmediateItem(std::move(qi));
+                }
+            }
             return true;
         }
         if (message == kArtistPageLoadedMessage) {
@@ -8778,6 +8873,91 @@ int runApp(const LaunchOptions& options) {
                     L" | Playlists: " + std::to_wstring(pendingYtmSyncPreview.selectedPlaylistCount) +
                     L" (" + std::to_wstring(pendingYtmSyncPreview.newPlaylistTracksCount) + L" new tracks)";
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, state.ytmPreviewSummary, ot::core::nowUnixMs());
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return true;
+        }
+        if (message == kLyricsTranslateLoadedMessage) {
+            std::unique_ptr<LyricsTranslateCompletion> completion(
+                reinterpret_cast<LyricsTranslateCompletion*>(lparam));
+            lyricsTranslateBusy = false;
+            if (completion && completion->result.ok) {
+                state.lyricsTranslatedLines = completion->result.lines;
+                translateCache.put(completion->cacheKey, completion->targetLang, completion->result);
+                translateCache.save();
+                state.lyricsTranslateStatus = completion->result.fromOwnTranslation ? L"TTML translation" : L"Translated";
+            } else {
+                state.lyricsTranslateStatus = (completion && !completion->result.error.empty())
+                    ? ot::core::toWide(completion->result.error)
+                    : L"Lyrics translation failed.";
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return true;
+        }
+        if (message == kSongFactsLoadedMessage) {
+            std::unique_ptr<SongFactsCompletion> completion(
+                reinterpret_cast<SongFactsCompletion*>(lparam));
+            songFactsBusy = false;
+            state.songFactsLoading = false;
+            if (completion && completion->facts) {
+                state.songFactsDescription = ot::core::toWide(completion->facts->description);
+                state.songFactsMeta = ot::core::toWide(
+                    completion->facts->source + (completion->facts->releaseDate.empty() ? "" : (" · " + completion->facts->releaseDate)));
+                state.songFactsRelations.clear();
+                for (const auto& rel : completion->facts->relations) {
+                    state.songFactsRelations.emplace_back(
+                        ot::lyrics::songRelationLabelWide(rel.kind),
+                        ot::core::toWide(rel.title + (rel.artist.empty() ? "" : (" — " + rel.artist))));
+                }
+            } else if (completion && !completion->error.empty()) {
+                state.songFactsDescription = ot::core::toWide(completion->error);
+                state.songFactsMeta.clear();
+            } else {
+                state.songFactsDescription = L"No Genius or MusicBrainz song notes found for this track.";
+                state.songFactsMeta.clear();
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return true;
+        }
+        if (message == kRecognizeLoadedMessage) {
+            std::unique_ptr<RecognizeCompletion> completion(
+                reinterpret_cast<RecognizeCompletion*>(lparam));
+            recognizeBusy = false;
+            state.recognizeListening = false;
+            if (completion && completion->outcome.ok && completion->outcome.matched) {
+                state.recognizeMatchTitle = ot::core::toWide(completion->outcome.track.title);
+                state.recognizeMatchArtist = ot::core::toWide(completion->outcome.track.artist);
+                state.recognizeMatchAlbum = ot::core::toWide(completion->outcome.track.album);
+                state.recognizeStatus = L"Matched via Shazam";
+                recognitionHistory.record(completion->outcome.track);
+                recognitionHistory.save();
+                state.recognizeHistory.clear();
+                for (const auto& e : recognitionHistory.entries()) {
+                    state.recognizeHistory.emplace_back(ot::core::toWide(e.title), ot::core::toWide(e.artist));
+                }
+            } else {
+                const std::string err = completion
+                    ? (completion->error.empty() ? completion->outcome.error : completion->error)
+                    : std::string{};
+                state.recognizeStatus = err.empty() ? L"No match found. Try playing louder audio." : ot::core::toWide(err);
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return true;
+        }
+        if (message == kListenBrainzVerifyLoadedMessage) {
+            std::unique_ptr<ListenBrainzVerifyCompletion> completion(
+                reinterpret_cast<ListenBrainzVerifyCompletion*>(lparam));
+            listenBrainzVerifyBusy = false;
+            if (completion && completion->user) {
+                settings.set("listenBrainzUser", *completion->user);
+                saveScrobbleSecrets();
+                state.scrobbleStatus = L"Verified ListenBrainz user: " + ot::core::toWide(*completion->user);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.scrobbleStatus, ot::core::nowUnixMs());
+            } else {
+                state.scrobbleStatus = (completion && !completion->error.empty())
+                    ? ot::core::toWide(completion->error)
+                    : L"Could not verify ListenBrainz token.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.scrobbleStatus, ot::core::nowUnixMs());
             }
             ::InvalidateRect(window.hwnd(), nullptr, FALSE);
             return true;
@@ -11097,16 +11277,55 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestOpenReleaseNotes) {
             state.requestOpenReleaseNotes = false;
-            state.updateStatus = L"Release notes: " + state.appVersionText + L" — Full native parity release.";
+            if (!pendingUpdateRelease.pageUrl.empty()) {
+                const std::wstring url = ot::core::toWide(pendingUpdateRelease.pageUrl);
+                ::ShellExecuteW(window.hwnd(), L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                state.updateStatus = L"Opened release notes for v" + ot::core::toWide(pendingUpdateRelease.version) + L".";
+            } else if (!pendingUpdateRelease.notes.empty()) {
+                const std::wstring firstLine = ot::core::toWide(pendingUpdateRelease.notes.substr(0, 220));
+                state.updateStatus = L"v" + ot::core::toWide(pendingUpdateRelease.version) + L": " + firstLine;
+            } else {
+                state.updateStatus = L"No newer release notes loaded yet. Click Check for updates first.";
+            }
             ot::ui::pushToast(state, ot::ui::ToastKind::Info, state.updateStatus, ot::core::nowUnixMs());
             handled = true;
         }
         if (state.requestOpenUninstallDialog) {
             state.requestOpenUninstallDialog = false;
+            state.uninstallCommandText.clear();
+            HKEY key = nullptr;
+            if (::RegOpenKeyExW(HKEY_CURRENT_USER, ot::setup::kUninstallSubKey, 0, KEY_READ, &key) == ERROR_SUCCESS) {
+                wchar_t buf[1024]{};
+                DWORD cb = sizeof(buf);
+                DWORD type = 0;
+                if (::RegQueryValueExW(key, L"UninstallString", nullptr, &type, reinterpret_cast<BYTE*>(buf), &cb) == ERROR_SUCCESS &&
+                    (type == REG_SZ || type == REG_EXPAND_SZ)) {
+                    state.uninstallCommandText = buf;
+                }
+                ::RegCloseKey(key);
+            }
             state.uninstallConfirmOpen = true;
-            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              L"Use Windows Settings > Installed Apps or OmniTune --uninstall to remove OmniTune cleanly.",
-                              ot::core::nowUnixMs());
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::UninstallConfirmDialog);
+            handled = true;
+        }
+        if (state.requestConfirmUninstall) {
+            state.requestConfirmUninstall = false;
+            if (!state.uninstallCommandText.empty()) {
+                std::wstring cmd = state.uninstallCommandText;
+                STARTUPINFOW si{};
+                si.cb = sizeof(si);
+                PROCESS_INFORMATION pi{};
+                if (::CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+                    ::CloseHandle(pi.hThread);
+                    ::CloseHandle(pi.hProcess);
+                    ::PostMessageW(window.hwnd(), WM_CLOSE, 0, 0);
+                } else {
+                    ot::core::Log::warn("Uninstall", "CreateProcessW failed, GetLastError=" + std::to_string(::GetLastError()));
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Could not launch the OmniTune uninstaller.", ot::core::nowUnixMs());
+                }
+            } else {
+                ::ShellExecuteW(window.hwnd(), L"open", L"ms-settings:appsfeatures", nullptr, nullptr, SW_SHOWNORMAL);
+            }
             handled = true;
         }
         if (state.requestVideoSettingsChange) {
@@ -11641,15 +11860,19 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestRenameQueue) {
             state.requestRenameQueue = false;
+            state.renameQueueDraft = ot::core::toWide(queueStore.activeQueue().name);
+            ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::RenameQueueDialog);
+            handled = true;
+        }
+        if (state.requestCommitRenameQueue) {
+            state.requestCommitRenameQueue = false;
             const int activeIdx = queueStore.activeIndex();
-            const std::string curName = queueStore.activeQueue().name;
-            const std::string nextName = (curName.find("Mix") == std::string::npos)
-                                             ? (curName + " Mix")
-                                             : ("Queue " + std::to_string(activeIdx + 1));
-            if (queueStore.renameQueue(activeIdx, nextName)) {
+            const std::string nextName = ot::core::toUtf8(state.renameQueueDraft);
+            if (!nextName.empty() && queueStore.renameQueue(activeIdx, nextName)) {
                 queueStore.save(appPaths.queues);
                 syncQueueUi(state, queueStore);
-                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Renamed queue to " + ot::core::toWide(nextName) + L".", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                  L"Renamed queue to " + ot::core::toWide(nextName) + L".", ot::core::nowUnixMs());
             }
             handled = true;
         }
@@ -12793,9 +13016,10 @@ int runApp(const LaunchOptions& options) {
             if (!state.requestPlayArtistReleaseId.empty()) {
                 state.requestOpenAlbumId = state.requestPlayArtistReleaseId;
                 state.albumId = state.requestPlayArtistReleaseId;
+                state.pendingAutoPlayAlbumId = state.requestPlayArtistReleaseId;
                 state.albumLoading = true;
                 state.route = ot::ui::Route::Album;
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Playing latest release…", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Opening latest release…", ot::core::nowUnixMs());
             }
             handled = true;
         }
@@ -13100,12 +13324,17 @@ int runApp(const LaunchOptions& options) {
             const bool isCopy = state.requestCopyShareCard;
             state.requestCopyShareCard = false;
             state.requestSaveShareCard = false;
+            if (state.nowPlayingTitle.empty()) {
+                state.shareCardStatus = L"Play a track first to create a share card.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.shareCardStatus, ot::core::nowUnixMs());
+                handled = true;
+            } else {
             ensureWave2cStoresLoaded(history.entries());
             ot::core::ShareCardSpec spec;
             spec.ratio = static_cast<ot::core::ShareCardRatio>(std::clamp(state.shareCardRatio, 0, 2));
             spec.style = static_cast<ot::core::ShareCardStyle>(std::clamp(state.shareCardStyle, 0, 3));
             spec.centered = state.shareCardCentered;
-            spec.title = state.nowPlayingTitle.empty() ? L"Now Playing" : state.nowPlayingTitle;
+            spec.title = state.nowPlayingTitle;
             spec.artist = state.nowPlayingArtist;
             spec.album = state.nowPlayingAlbum;
             std::vector<std::wstring> allLines;
@@ -13126,6 +13355,7 @@ int runApp(const LaunchOptions& options) {
                                   state.shareCardStatus, ot::core::nowUnixMs());
             }
             handled = true;
+            }
         }
         if (state.requestTranslateLyrics || state.requestMenuTranslateLyrics) {
             state.requestTranslateLyrics = false;
@@ -13140,59 +13370,88 @@ int runApp(const LaunchOptions& options) {
             if (auto cached = translateCache.find(cacheKey, targetLang)) {
                 state.lyricsTranslatedLines = cached->lines;
                 state.lyricsTranslateStatus = L"Translated (cached)";
-            } else if (!state.activeRichLyrics.lines.empty()) {
-                const auto res = ot::lyrics::translateLyrics(state.activeRichLyrics, targetLang);
-                if (res.ok) {
-                    state.lyricsTranslatedLines = res.lines;
-                    translateCache.put(cacheKey, targetLang, res);
-                    translateCache.save();
-                    state.lyricsTranslateStatus = res.fromOwnTranslation ? L"TTML translation" : L"Translated";
-                } else {
-                    state.lyricsTranslateStatus = ot::core::toWide(res.error);
-                }
+            } else if (!state.activeRichLyrics.lines.empty() && !lyricsTranslateBusy && window.hwnd()) {
+                lyricsTranslateBusy = true;
+                state.lyricsTranslateStatus = L"Translating lyrics…";
+                const auto lyricsCopy = state.activeRichLyrics;
+                const HWND targetHwnd = window.hwnd();
+                std::thread([targetHwnd, cacheKey, targetLang, lyricsCopy] {
+                    auto completion = std::make_unique<LyricsTranslateCompletion>();
+                    completion->cacheKey = cacheKey;
+                    completion->targetLang = targetLang;
+                    try {
+                        completion->result = ot::lyrics::translateLyrics(lyricsCopy, targetLang);
+                    } catch (const std::exception& ex) {
+                        completion->result.ok = false;
+                        completion->result.error = ex.what();
+                    } catch (...) {
+                        completion->result.ok = false;
+                        completion->result.error = "Lyrics translation failed.";
+                    }
+                    if (::IsWindow(targetHwnd) &&
+                        ::PostMessageW(targetHwnd, kLyricsTranslateLoadedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get()))) {
+                        completion.release();
+                    }
+                }).detach();
             }
             handled = true;
         }
         if (state.requestLoadSongFacts) {
             state.requestLoadSongFacts = false;
-            state.songFactsLoading = true;
-            const std::string tUtf8 = ot::core::toUtf8(state.nowPlayingTitle);
-            const std::string aUtf8 = ot::core::toUtf8(state.nowPlayingArtist);
-            if (auto facts = ot::lyrics::fetchSongFacts(tUtf8, aUtf8)) {
-                state.songFactsDescription = ot::core::toWide(facts->description);
-                state.songFactsMeta = ot::core::toWide(facts->source + (facts->releaseDate.empty() ? "" : (" · " + facts->releaseDate)));
-                state.songFactsRelations.clear();
-                for (const auto& rel : facts->relations) {
-                    state.songFactsRelations.emplace_back(ot::lyrics::songRelationLabelWide(rel.kind),
-                        ot::core::toWide(rel.title + (rel.artist.empty() ? "" : (" — " + rel.artist))));
-                }
-            } else {
-                state.songFactsDescription = L"No Genius or MusicBrainz song notes found for this track.";
-                state.songFactsMeta.clear();
+            if (!songFactsBusy && window.hwnd()) {
+                songFactsBusy = true;
+                state.songFactsLoading = true;
+                const std::string tUtf8 = ot::core::toUtf8(state.nowPlayingTitle);
+                const std::string aUtf8 = ot::core::toUtf8(state.nowPlayingArtist);
+                const HWND targetHwnd = window.hwnd();
+                std::thread([targetHwnd, tUtf8, aUtf8] {
+                    auto completion = std::make_unique<SongFactsCompletion>();
+                    completion->trackKey = tUtf8 + "|" + aUtf8;
+                    try {
+                        completion->facts = ot::lyrics::fetchSongFacts(tUtf8, aUtf8);
+                    } catch (const std::exception& ex) {
+                        ot::core::Log::warn("SongFacts", std::string("fetchSongFacts failed: ") + ex.what());
+                        completion->error = ex.what();
+                    } catch (...) {
+                        ot::core::Log::warn("SongFacts", "fetchSongFacts failed: unknown error");
+                        completion->error = "Failed to load song facts.";
+                    }
+                    if (::IsWindow(targetHwnd) &&
+                        ::PostMessageW(targetHwnd, kSongFactsLoadedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get()))) {
+                        completion.release();
+                    }
+                }).detach();
             }
-            state.songFactsLoading = false;
             handled = true;
         }
         if (state.requestStartRecognize) {
             state.requestStartRecognize = false;
             ensureWave2cStoresLoaded(history.entries());
-            state.recognizeListening = true;
-            state.recognizeStatus = state.recognizeUseMic ? L"Listening on microphone..." : L"Listening to system audio...";
-            const auto outcome = ot::core::captureAndRecognizeAudio(state.recognizeUseMic, 3500);
-            state.recognizeListening = false;
-            if (outcome.ok && outcome.matched) {
-                state.recognizeMatchTitle = ot::core::toWide(outcome.track.title);
-                state.recognizeMatchArtist = ot::core::toWide(outcome.track.artist);
-                state.recognizeMatchAlbum = ot::core::toWide(outcome.track.album);
-                state.recognizeStatus = L"Matched via Shazam";
-                recognitionHistory.record(outcome.track);
-                recognitionHistory.save();
-                state.recognizeHistory.clear();
-                for (const auto& e : recognitionHistory.entries()) {
-                    state.recognizeHistory.emplace_back(ot::core::toWide(e.title), ot::core::toWide(e.artist));
-                }
-            } else {
-                state.recognizeStatus = outcome.error.empty() ? L"No match found. Try playing louder audio." : ot::core::toWide(outcome.error);
+            if (!recognizeBusy && window.hwnd()) {
+                recognizeBusy = true;
+                state.recognizeListening = true;
+                const bool useMic = state.recognizeUseMic;
+                state.recognizeStatus = useMic ? L"Listening on microphone..." : L"Listening to system audio...";
+                const HWND targetHwnd = window.hwnd();
+                std::thread([targetHwnd, useMic] {
+                    auto completion = std::make_unique<RecognizeCompletion>();
+                    try {
+                        completion->outcome = ot::core::captureAndRecognizeAudio(useMic, 3500);
+                    } catch (const std::exception& ex) {
+                        ot::core::Log::warn("Recognize", std::string("captureAndRecognizeAudio failed: ") + ex.what());
+                        completion->error = ex.what();
+                    } catch (...) {
+                        ot::core::Log::warn("Recognize", "captureAndRecognizeAudio failed: unknown error");
+                        completion->error = "Audio recognition failed.";
+                    }
+                    if (::IsWindow(targetHwnd) &&
+                        ::PostMessageW(targetHwnd, kRecognizeLoadedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get()))) {
+                        completion.release();
+                    }
+                }).detach();
             }
             handled = true;
         }
@@ -13339,14 +13598,28 @@ int runApp(const LaunchOptions& options) {
             const std::string tok = ot::core::toUtf8(state.listenBrainzTokenInput);
             if (tok.empty()) {
                 state.scrobbleStatus = L"Enter a ListenBrainz token to verify.";
-            } else {
-                const auto user = ot::core::validateListenBrainzToken(tok);
-                if (user) {
-                    settings.set("listenBrainzUser", *user);
-                    saveScrobbleSecrets();
-                }
-                state.scrobbleStatus = user ? (L"Verified ListenBrainz user: " + ot::core::toWide(*user))
-                                            : L"Could not verify ListenBrainz token.";
+            } else if (!listenBrainzVerifyBusy && window.hwnd()) {
+                listenBrainzVerifyBusy = true;
+                state.scrobbleStatus = L"Verifying ListenBrainz token…";
+                const HWND targetHwnd = window.hwnd();
+                std::thread([targetHwnd, tok] {
+                    auto completion = std::make_unique<ListenBrainzVerifyCompletion>();
+                    completion->token = tok;
+                    try {
+                        completion->user = ot::core::validateListenBrainzToken(tok);
+                    } catch (const std::exception& ex) {
+                        ot::core::Log::warn("Scrobbler", std::string("validateListenBrainzToken failed: ") + ex.what());
+                        completion->error = ex.what();
+                    } catch (...) {
+                        ot::core::Log::warn("Scrobbler", "validateListenBrainzToken failed: unknown error");
+                        completion->error = "ListenBrainz verification failed.";
+                    }
+                    if (::IsWindow(targetHwnd) &&
+                        ::PostMessageW(targetHwnd, kListenBrainzVerifyLoadedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get()))) {
+                        completion.release();
+                    }
+                }).detach();
             }
             handled = true;
         }
@@ -13676,8 +13949,9 @@ int runApp(const LaunchOptions& options) {
         if (state.requestBlendConfirmConsent) {
             state.requestBlendConfirmConsent = false;
             state.blendPrivacyPreviewOpen = false;
-            ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                              L"Blend privacy consent confirmed — invite ready.",
+            state.requestBlendCreate = true;
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              L"Consent confirmed — creating Blend invite…",
                               ot::core::nowUnixMs());
             handled = true;
         }
@@ -13978,7 +14252,11 @@ int runApp(const LaunchOptions& options) {
                             rel.cover = firstCatalogImageUrl(al.images);
                             if (!rel.title.empty()) completion->releases.push_back(std::move(rel));
                         }
-                    } catch (...) {}
+                    } catch (const std::exception& ex) {
+                        ot::core::Log::warn("Artist", std::string("appears-on search failed: ") + ex.what());
+                    } catch (...) {
+                        ot::core::Log::warn("Artist", "appears-on search failed: unknown error");
+                    }
                     if (::PostMessageW(parent, kArtistAppearsOnLoadedMessage, 0,
                                        reinterpret_cast<LPARAM>(completion.get())))
                         completion.release();
@@ -14001,7 +14279,9 @@ int runApp(const LaunchOptions& options) {
                     state.albumSaved = false;
                     ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Album removed from Library.", ot::core::nowUnixMs());
                 }
-                saveSavedAlbumsAtomic();
+                if (!saveSavedAlbumsAtomic()) {
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Could not save albums to disk.", ot::core::nowUnixMs());
+                }
             }
             handled = true;
         }
@@ -14050,7 +14330,11 @@ int runApp(const LaunchOptions& options) {
                             for (const auto& a : res.artists) {
                                 if (!a.name.empty()) completion->items.push_back(ot::core::toWide(a.name));
                             }
-                        } catch (...) {}
+                        } catch (const std::exception& ex) {
+                            ot::core::Log::warn("Search", std::string("autocomplete failed: ") + ex.what());
+                        } catch (...) {
+                            ot::core::Log::warn("Search", "autocomplete failed: unknown error");
+                        }
                         if (::PostMessageW(parent, kSearchAutocompleteLoadedMessage, 0,
                                            reinterpret_cast<LPARAM>(completion.get())))
                             completion.release();

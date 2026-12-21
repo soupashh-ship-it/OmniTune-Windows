@@ -46,6 +46,8 @@ enum class ShellOverlayId {
     ShortcutSheet,
     ShareCard,
     RecognizeSong,
+    RenameQueueDialog,
+    UninstallConfirmDialog,
 };
 
 namespace detail {
@@ -1827,7 +1829,12 @@ struct ShellState {
     // Wave 4B: QueueSwitcher menu actions & ScrobbleImport live API triggers
     bool requestMoveUpcomingToNewQueue = false;
     bool requestRenameQueue = false;
+    std::wstring renameQueueDraft;
+    bool requestCommitRenameQueue = false;
     int requestDeleteQueueIndex = -1;
+    std::wstring uninstallCommandText;
+    bool requestConfirmUninstall = false;
+    std::string pendingAutoPlayAlbumId;
     std::wstring scrobbleApiUsernameInput;
     bool requestImportLastfmApi = false;
     bool requestImportListenBrainzApi = false;
@@ -1921,6 +1928,7 @@ std::vector<MenuItem> buildQueueItemMenuItems(ShellState& state, int index);
 std::vector<MenuItem> buildCardContextMenuItems(ShellState& state, const CardMenuTarget& target);
 std::vector<MenuItem> buildQualityMenuItems(ShellState& state);
 void openCardContextMenu(ShellState& state, float x, float y, const CardMenuTarget& target);
+void openHomeCustomizeMenu(ShellState& state);
 ot::gfx::Rect playerBarCodecRect(const ShellState& state);
 
 } // namespace ot::ui

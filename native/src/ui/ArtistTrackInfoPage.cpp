@@ -673,10 +673,26 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
     if (!state.artistLoading && !state.artistStatus.empty()) {
         auto* retry = addFlowButton(page.page().body(), ButtonKind::Secondary, L"Retry");
         retry->onClick = [&state] {
-            if (state.artistId.starts_with("lookup:")) state.requestOpenArtistName = state.artistName;
-            else state.requestOpenArtistId = state.artistId;
-            state.artistLoading = true;
-            state.artistStatus = state.artistId.starts_with("lookup:") ? L"Finding artist details…" : L"Loading artist details…";
+            if (state.artistId.starts_with("lookup:")) {
+                if (state.artistName.empty()) {
+                    state.artistStatus = L"No artist name available to retry.";
+                    return;
+                }
+                state.requestOpenArtistName = state.artistName;
+                state.artistLoading = true;
+                state.artistStatus = L"Finding artist details…";
+            } else if (!state.artistId.empty()) {
+                state.requestOpenArtistId = state.artistId;
+                state.artistLoading = true;
+                state.artistStatus = L"Loading artist details…";
+            } else if (!state.artistName.empty()) {
+                state.requestOpenArtistName = state.artistName;
+                state.artistLoading = true;
+                state.artistStatus = L"Finding artist details…";
+            } else {
+                state.artistLoading = false;
+                state.artistStatus = L"No artist selected to retry.";
+            }
         };
     }
 

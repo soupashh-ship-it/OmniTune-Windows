@@ -1648,9 +1648,9 @@ public:
             state_.shareCardLyricCount = state_.shareCardLyricCount >= 6 ? 1 : (state_.shareCardLyricCount + 1);
         };
         copyBtn_ = add<ModalSlot>();
-        copyBtn_->onClick = [&] { state_.requestCopyShareCard = true; };
+        copyBtn_->onClick = [&] { if (!state_.nowPlayingTitle.empty()) state_.requestCopyShareCard = true; };
         saveBtn_ = add<ModalSlot>();
-        saveBtn_->onClick = [&] { state_.requestSaveShareCard = true; };
+        saveBtn_->onClick = [&] { if (!state_.nowPlayingTitle.empty()) state_.requestSaveShareCard = true; };
         closeBtn_ = add<ModalSlot>();
         closeBtn_->onClick = [&] { closeFromUi(); };
     }
@@ -1677,8 +1677,9 @@ public:
         lyricPrevBtn_->place({p.right - 248.0f, p.top + 60.0f, p.right - 196.0f, p.top + 90.0f}, hasLyrics);
         lyricNextBtn_->place({p.right - 190.0f, p.top + 60.0f, p.right - 138.0f, p.top + 90.0f}, hasLyrics);
         lyricCountBtn_->place({p.right - 132.0f, p.top + 60.0f, p.right - 24.0f, p.top + 90.0f}, hasLyrics);
-        copyBtn_->place({p.left + 24.0f, p.bottom - 52.0f, p.left + 160.0f, p.bottom - 18.0f});
-        saveBtn_->place({p.left + 170.0f, p.bottom - 52.0f, p.left + 306.0f, p.bottom - 18.0f});
+        const bool hasTrack = !state_.nowPlayingTitle.empty();
+        copyBtn_->place({p.left + 24.0f, p.bottom - 52.0f, p.left + 160.0f, p.bottom - 18.0f}, hasTrack);
+        saveBtn_->place({p.left + 170.0f, p.bottom - 52.0f, p.left + 306.0f, p.bottom - 18.0f}, hasTrack);
         closeBtn_->place({p.right - 114.0f, p.bottom - 52.0f, p.right - 24.0f, p.bottom - 18.0f});
     }
     void paint(Canvas& c) override {
@@ -1723,28 +1724,36 @@ public:
         r.fillRect(pv, Color::rgb(ink.bgRgb, 1.0f), radii().surface);
         r.fillRect(pv.inset(14.0f), Color::rgb(ink.cardRgb, 0.96f), radii().surface);
         r.strokeRect(pv.inset(14.0f), Color::rgb(ink.primaryTextRgb, 0.16f), 1.0f, radii().surface);
-        const std::wstring title = state_.nowPlayingTitle.empty() ? L"So What" : state_.nowPlayingTitle;
-        const std::wstring artist = state_.nowPlayingArtist.empty() ? L"Miles Davis" : state_.nowPlayingArtist;
-        r.drawText(title + L"  \u2022  " + artist,
-                   {pv.left + 28.0f, pv.top + 26.0f, pv.right - 28.0f, pv.top + 52.0f},
-                   14.0f, Color::rgb(ink.secondaryTextRgb, 1.0f), TextAlign::Left, true);
-        std::wstring quote;
-        if (!state_.activeRichLyrics.lines.empty()) {
-            std::vector<std::wstring> allLines;
-            allLines.reserve(state_.activeRichLyrics.lines.size());
-            for (const auto& l : state_.activeRichLyrics.lines) allLines.push_back(l.text);
-            const auto picked = ot::core::clampShareLyricLines(
-                allLines, state_.shareCardLyricStart, std::clamp<std::size_t>(state_.shareCardLyricCount, 1, 6));
-            for (std::size_t i = 0; i < picked.size(); ++i) {
-                if (i > 0) quote += L"\n";
-                quote += picked[i];
-            }
+        const bool hasTrack = !state_.nowPlayingTitle.empty();
+        if (!hasTrack) {
+            r.drawText(L"Play a track to generate a share card.",
+                       {pv.left + 28.0f, pv.top + 80.0f, pv.right - 28.0f, pv.bottom - 56.0f},
+                       17.0f, Color::rgb(ink.primaryTextRgb, 0.85f), TextAlign::Center, true, true);
         } else {
-            quote = L"\u201C" + title + L"\u201D\n" + artist;
+            const std::wstring title = state_.nowPlayingTitle;
+            const std::wstring artist = state_.nowPlayingArtist;
+            r.drawText(artist.empty() ? title : (title + L"  \u2022  " + artist),
+                       {pv.left + 28.0f, pv.top + 26.0f, pv.right - 28.0f, pv.top + 52.0f},
+                       14.0f, Color::rgb(ink.secondaryTextRgb, 1.0f), TextAlign::Left, true);
+            std::wstring quote;
+            if (!state_.activeRichLyrics.lines.empty()) {
+                std::vector<std::wstring> allLines;
+                allLines.reserve(state_.activeRichLyrics.lines.size());
+                for (const auto& l : state_.activeRichLyrics.lines) allLines.push_back(l.text);
+                const auto picked = ot::core::clampShareLyricLines(
+                    allLines, state_.shareCardLyricStart, std::clamp<std::size_t>(state_.shareCardLyricCount, 1, 6));
+                for (std::size_t i = 0; i < picked.size(); ++i) {
+                    if (i > 0) quote += L"\n";
+                    quote += picked[i];
+                }
+            } else {
+                quote = artist.empty() ? (L"\u201C" + title + L"\u201D")
+                                       : (L"\u201C" + title + L"\u201D\n" + artist);
+            }
+            r.drawText(quote, {pv.left + 28.0f, pv.top + 60.0f, pv.right - 28.0f, pv.bottom - 44.0f},
+                       18.0f, Color::rgb(ink.primaryTextRgb, 1.0f),
+                       state_.shareCardCentered ? TextAlign::Center : TextAlign::Left, true, true);
         }
-        r.drawText(quote, {pv.left + 28.0f, pv.top + 60.0f, pv.right - 28.0f, pv.bottom - 44.0f},
-                   18.0f, Color::rgb(ink.primaryTextRgb, 1.0f),
-                   state_.shareCardCentered ? TextAlign::Center : TextAlign::Left, true, true);
         r.drawText(L"OMNITUNE  \u2022  1080PX PNG",
                    {pv.left + 28.0f, pv.bottom - 34.0f, pv.right - 28.0f, pv.bottom - 14.0f},
                    10.5f, Color::rgb(ink.accentRgb, 1.0f), TextAlign::Left, true, false, TextFont::Monospace);
@@ -1753,8 +1762,19 @@ public:
             r.drawText(state_.shareCardStatus, {p.left + 318.0f, p.bottom - 46.0f, p.right - 122.0f, p.bottom - 20.0f},
                        11.5f, state_.theme.fgSecondary, TextAlign::Left);
         }
-        drawPill(copyBtn_->rect(), L"Copy PNG", true);
-        drawPill(saveBtn_->rect(), L"Save PNG", false);
+        if (hasTrack) {
+            drawPill(copyBtn_->rect(), L"Copy PNG", true);
+            drawPill(saveBtn_->rect(), L"Save PNG", false);
+        } else {
+            auto drawDisabledPill = [&](const Rect& br, std::wstring_view lbl) {
+                r.fillRect(br, state_.theme.bgBase.withAlpha(0.45f), br.height() * 0.5f);
+                r.strokeRect(br, state_.theme.hairlineDefault.withAlpha(0.45f), 1.0f, br.height() * 0.5f);
+                r.drawText(lbl, {br.left + 4.0f, br.top + 6.0f, br.right - 4.0f, br.bottom - 4.0f},
+                           12.0f, state_.theme.fgTertiary, TextAlign::Center, false);
+            };
+            drawDisabledPill(copyBtn_->rect(), L"Copy PNG");
+            drawDisabledPill(saveBtn_->rect(), L"Save PNG");
+        }
         drawPill(closeBtn_->rect(), L"Close", false);
         paintChildren(c);
     }
@@ -2283,6 +2303,114 @@ void closeOverlay(Window& window) {
     if (auto* overlay = window.findOverlay<OverlayT>()) overlay->closeFromUi();
 }
 
+class RenameQueueDialogOverlay final : public ModalPanelOverlay {
+public:
+    explicit RenameQueueDialogOverlay(ShellState& state) : ModalPanelOverlay(state) {
+        nameBox_ = add<TextBox>(TextBox::Look::Field, L"Queue name");
+        nameBox_->setConfig({120, false, false, false, false});
+        nameBox_->setText(state_.renameQueueDraft, false);
+        nameBox_->onChange = [&](const std::wstring& txt) { state_.renameQueueDraft = txt; };
+        nameBox_->onSubmit = [&](const std::wstring&) { submit(); };
+        nameBox_->onEscape = [&] { closeFromUi(); };
+        cancelBtn_ = add<ModalSlot>();
+        cancelBtn_->onClick = [&] { closeFromUi(); };
+        saveBtn_ = add<ModalSlot>();
+        saveBtn_->onClick = [&] { submit(); };
+    }
+
+    Widget* initialFocus(Widget*) override { return nameBox_; }
+
+    void syncFromState() {
+        if (nameBox_ && !nameBox_->focused() && nameBox_->text() != state_.renameQueueDraft)
+            nameBox_->setText(state_.renameQueueDraft, false);
+    }
+
+    void layout() override {
+        const Rect content = shellContentRect(state_);
+        const float pw = (std::min)(440.0f, (std::max)(320.0f, content.width() - 48.0f));
+        const float ph = 200.0f;
+        panel_ = {content.left + (content.width() - pw) * 0.5f, content.top + (content.height() - ph) * 0.5f,
+                  content.left + (content.width() + pw) * 0.5f, content.top + (content.height() + ph) * 0.5f};
+        nameBox_->setRect({panel_.left + 24.0f, panel_.top + 88.0f, panel_.right - 24.0f, panel_.top + 124.0f});
+        cancelBtn_->place({panel_.right - 214.0f, panel_.bottom - 54.0f, panel_.right - 126.0f, panel_.bottom - 20.0f});
+        saveBtn_->place({panel_.right - 116.0f, panel_.bottom - 54.0f, panel_.right - 24.0f, panel_.bottom - 20.0f});
+    }
+
+protected:
+    void paintPanelContent(ot::gfx::Renderer& r) override {
+        r.drawText(L"Rename queue", {panel_.left + 24.0f, panel_.top + 20.0f, panel_.right - 24.0f, panel_.top + 50.0f},
+                   20.0f, state_.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"QUEUE NAME", {panel_.left + 24.0f, panel_.top + 68.0f, panel_.right - 24.0f, panel_.top + 84.0f},
+                   8.5f, state_.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+        paintControlSurface(r, state_, cancelBtn_->rect(), 8.0f, false, false, false);
+        paintButtonLabel(r, L"Cancel", cancelBtn_->rect(), 11.0f, state_.theme.fgSecondary, false);
+        paintControlSurface(r, state_, saveBtn_->rect(), 8.0f, false, true, false);
+        paintButtonLabel(r, L"Rename", saveBtn_->rect(), 11.0f, state_.theme.onAccent, true);
+    }
+
+private:
+    void submit() {
+        std::wstring trimmed = state_.renameQueueDraft;
+        while (!trimmed.empty() && std::iswspace(trimmed.front())) trimmed.erase(trimmed.begin());
+        while (!trimmed.empty() && std::iswspace(trimmed.back())) trimmed.pop_back();
+        if (trimmed.empty()) {
+            if (auto* w = window()) w->setFocus(nameBox_);
+            return;
+        }
+        state_.renameQueueDraft = trimmed;
+        state_.requestCommitRenameQueue = true;
+        closeFromUi();
+    }
+    TextBox* nameBox_ = nullptr;
+    ModalSlot* cancelBtn_ = nullptr;
+    ModalSlot* saveBtn_ = nullptr;
+};
+
+class UninstallConfirmOverlay final : public ModalPanelOverlay {
+public:
+    explicit UninstallConfirmOverlay(ShellState& state) : ModalPanelOverlay(state) {
+        cancelBtn_ = add<ModalSlot>();
+        cancelBtn_->onClick = [&] { closeFromUi(); };
+        confirmBtn_ = add<ModalSlot>();
+        confirmBtn_->onClick = [&] {
+            state_.requestConfirmUninstall = true;
+            closeFromUi();
+        };
+    }
+
+    void layout() override {
+        const Rect content = shellContentRect(state_);
+        const float pw = (std::min)(460.0f, (std::max)(340.0f, content.width() - 48.0f));
+        const float ph = 216.0f;
+        panel_ = {content.left + (content.width() - pw) * 0.5f, content.top + (content.height() - ph) * 0.5f,
+                  content.left + (content.width() + pw) * 0.5f, content.top + (content.height() + ph) * 0.5f};
+        cancelBtn_->place({panel_.right - 244.0f, panel_.bottom - 54.0f, panel_.right - 146.0f, panel_.bottom - 20.0f});
+        confirmBtn_->place({panel_.right - 136.0f, panel_.bottom - 54.0f, panel_.right - 24.0f, panel_.bottom - 20.0f});
+    }
+
+protected:
+    void onClosing() override { state_.uninstallConfirmOpen = false; }
+
+    void paintPanelContent(ot::gfx::Renderer& r) override {
+        r.drawText(L"Uninstall OmniTune?", {panel_.left + 24.0f, panel_.top + 20.0f, panel_.right - 24.0f, panel_.top + 50.0f},
+                   20.0f, state_.theme.fgPrimary, TextAlign::Left, true);
+        const std::wstring body = state_.uninstallCommandText.empty()
+            ? L"No registered uninstaller was found (portable build). Open Windows Installed Apps or delete this folder manually."
+            : L"This will launch the OmniTune Setup uninstaller where you can choose whether to keep your settings and library.";
+        r.drawText(body, {panel_.left + 24.0f, panel_.top + 62.0f, panel_.right - 24.0f, panel_.bottom - 70.0f},
+                   12.0f, state_.theme.fgSecondary, TextAlign::Left, false, true);
+        paintControlSurface(r, state_, cancelBtn_->rect(), 8.0f, false, false, false);
+        paintButtonLabel(r, L"Cancel", cancelBtn_->rect(), 11.0f, state_.theme.fgSecondary, false);
+        paintControlSurface(r, state_, confirmBtn_->rect(), 8.0f, false, true, false);
+        paintButtonLabel(r, state_.uninstallCommandText.empty() ? L"Open Apps" : L"Uninstall",
+                         confirmBtn_->rect(), 11.0f, state_.theme.onAccent, true);
+    }
+
+private:
+    ModalSlot* cancelBtn_ = nullptr;
+    ModalSlot* confirmBtn_ = nullptr;
+};
+
 } // namespace
 
 bool shellOverlayOpenImpl(const Window& window, ShellOverlayId overlay) {
@@ -2301,6 +2429,8 @@ bool shellOverlayOpenImpl(const Window& window, ShellOverlayId overlay) {
     case ShellOverlayId::Visualizer: return window.findOverlay<VisualizerOverlay>() != nullptr;
     case ShellOverlayId::ShareCard: return window.findOverlay<ShareCardOverlay>() != nullptr;
     case ShellOverlayId::RecognizeSong: return window.findOverlay<RecognizeSongOverlay>() != nullptr;
+    case ShellOverlayId::RenameQueueDialog: return window.findOverlay<RenameQueueDialogOverlay>() != nullptr;
+    case ShellOverlayId::UninstallConfirmDialog: return window.findOverlay<UninstallConfirmOverlay>() != nullptr;
     }
     return false;
 }
@@ -2321,6 +2451,8 @@ void openShellOverlayImpl(Window& window, ShellState& state, ShellOverlayId over
     case ShellOverlayId::Visualizer: openOverlayIfMissing<VisualizerOverlay>(window, state); break;
     case ShellOverlayId::ShareCard: openOverlayIfMissing<ShareCardOverlay>(window, state); break;
     case ShellOverlayId::RecognizeSong: openOverlayIfMissing<RecognizeSongOverlay>(window, state); break;
+    case ShellOverlayId::RenameQueueDialog: openOverlayIfMissing<RenameQueueDialogOverlay>(window, state); break;
+    case ShellOverlayId::UninstallConfirmDialog: openOverlayIfMissing<UninstallConfirmOverlay>(window, state); break;
     }
 }
 
@@ -2340,10 +2472,16 @@ void closeShellOverlayImpl(Window& window, ShellState&, ShellOverlayId overlay) 
     case ShellOverlayId::Visualizer: closeOverlay<VisualizerOverlay>(window); break;
     case ShellOverlayId::ShareCard: closeOverlay<ShareCardOverlay>(window); break;
     case ShellOverlayId::RecognizeSong: closeOverlay<RecognizeSongOverlay>(window); break;
+    case ShellOverlayId::RenameQueueDialog: closeOverlay<RenameQueueDialogOverlay>(window); break;
+    case ShellOverlayId::UninstallConfirmDialog: closeOverlay<UninstallConfirmOverlay>(window); break;
     }
 }
 
 void syncShellOverlays(Window& window, ShellState& state) {
+    if (state.homeCustomizeOpen) {
+        state.homeCustomizeOpen = false;
+        openHomeCustomizeMenu(state);
+    }
     if (state.route != Route::Radio) {
         closeOverlay<RadioCountryMenuOverlay>(window);
         closeOverlay<RadioCustomDialogOverlay>(window);
@@ -2355,6 +2493,7 @@ void syncShellOverlays(Window& window, ShellState& state) {
     if (auto* lyrics = window.findOverlay<LyricsPickerOverlay>()) lyrics->syncFromState();
     if (auto* cast = window.findOverlay<CastPickerOverlay>()) cast->syncFromState();
     if (auto* custom = window.findOverlay<RadioCustomDialogOverlay>()) custom->syncFromState();
+    if (auto* rq = window.findOverlay<RenameQueueDialogOverlay>()) rq->syncFromState();
 }
 
 } // namespace ot::ui::detail

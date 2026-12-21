@@ -90,7 +90,8 @@ Track trackFrom(const json& d, const AlbumRef* albumCtx = nullptr) {
     if (at(d, "playcount").is_string()) {
         try {
             t.listenCount = std::stoll(at(d, "playcount").get<std::string>());
-        } catch (...) {
+        } catch (const std::exception& e) {
+            core::Log::warn("Spotify", std::string("parse playcount failed: ") + e.what());
         }
     }
     t.artists = artistRefsFrom(at(d, "artists"));
@@ -1347,7 +1348,8 @@ Credits SpotifyApi::trackCredits(const std::string& trackUri, const std::functio
                 "GET", "https://spclient.wg.spotify.com/track-credits-view/v0/experimental/" + id + "/credits",
                 nullptr, shouldStop, 404);
             return parseLegacyCredits(j);
-        } catch (const ApiError&) {
+        } catch (const ApiError& e) {
+            core::Log::warn("Spotify", std::string("legacy credits lookup failed: ") + e.what());
             throw e;
         }
     }
@@ -1394,7 +1396,11 @@ bool SpotifyApi::setTracksSaved(const std::vector<std::string>& ids, bool saved,
     try {
         query(saved ? "addToLibrary" : "removeFromLibrary", json{{"libraryItemUris", toUris("track", ids)}}, shouldStop);
         return true;
+    } catch (const std::exception& e) {
+        core::Log::warn("Spotify", std::string("setTracksSaved failed: ") + e.what());
+        return false;
     } catch (...) {
+        core::Log::warn("Spotify", "setTracksSaved failed: unknown error");
         return false;
     }
 }
@@ -1405,7 +1411,11 @@ bool SpotifyApi::setAlbumsSaved(const std::vector<std::string>& ids, bool saved,
     try {
         query(saved ? "addToLibrary" : "removeFromLibrary", json{{"libraryItemUris", toUris("album", ids)}}, shouldStop);
         return true;
+    } catch (const std::exception& e) {
+        core::Log::warn("Spotify", std::string("setAlbumsSaved failed: ") + e.what());
+        return false;
     } catch (...) {
+        core::Log::warn("Spotify", "setAlbumsSaved failed: unknown error");
         return false;
     }
 }
@@ -1417,7 +1427,11 @@ bool SpotifyApi::setArtistsFollowed(const std::vector<std::string>& ids, bool fo
         query(follow ? "addToLibrary" : "removeFromLibrary", json{{"libraryItemUris", toUris("artist", ids)}},
               shouldStop);
         return true;
+    } catch (const std::exception& e) {
+        core::Log::warn("Spotify", std::string("setArtistsFollowed failed: ") + e.what());
+        return false;
     } catch (...) {
+        core::Log::warn("Spotify", "setArtistsFollowed failed: unknown error");
         return false;
     }
 }
@@ -1435,7 +1449,11 @@ std::string SpotifyApi::createPlaylist(const std::string& name, const std::strin
             {json{{"kind", "ADD"}, {"add", {{"addFirst", true}, {"items", json::array({item})}}}}});
         rootlistChanges(ops, shouldStop);
         return uri;
+    } catch (const std::exception& e) {
+        core::Log::warn("Spotify", std::string("createPlaylist failed: ") + e.what());
+        return {};
     } catch (...) {
+        core::Log::warn("Spotify", "createPlaylist failed: unknown error");
         return {};
     }
 }
@@ -1447,7 +1465,11 @@ bool SpotifyApi::renamePlaylist(const std::string& playlistUri, const std::strin
         const json body = listChangesJson(json::array({nameOpJson(name, {})}));
         playlistService("POST", "/playlist/" + lastSegment(playlistUri) + "/changes", &body, shouldStop);
         return true;
+    } catch (const std::exception& e) {
+        core::Log::warn("Spotify", std::string("renamePlaylist failed: ") + e.what());
+        return false;
     } catch (...) {
+        core::Log::warn("Spotify", "renamePlaylist failed: unknown error");
         return false;
     }
 }
@@ -1483,7 +1505,11 @@ bool SpotifyApi::updatePlaylistDetails(const std::string& playlistUri, const Pla
         const json body = listChangesJson(json::array({op}));
         playlistService("POST", "/playlist/" + id + "/changes", &body, shouldStop);
         return true;
+    } catch (const std::exception& e) {
+        core::Log::warn("Spotify", std::string("updatePlaylistDetails failed: ") + e.what());
+        return false;
     } catch (...) {
+        core::Log::warn("Spotify", "updatePlaylistDetails failed: unknown error");
         return false;
     }
 }
@@ -1495,7 +1521,11 @@ bool SpotifyApi::deletePlaylist(const std::string& playlistUri, const std::funct
         const json ops = json::array({json{{"kind", "REM"}, {"rem", rem}}});
         rootlistChanges(ops, shouldStop);
         return true;
+    } catch (const std::exception& e) {
+        core::Log::warn("Spotify", std::string("deletePlaylist failed: ") + e.what());
+        return false;
     } catch (...) {
+        core::Log::warn("Spotify", "deletePlaylist failed: unknown error");
         return false;
     }
 }
@@ -1516,7 +1546,11 @@ bool SpotifyApi::insertIntoPlaylist(const std::string& playlistUri, const std::v
                {"newPosition", positionJson(position)}},
               shouldStop);
         return true;
+    } catch (const std::exception& e) {
+        core::Log::warn("Spotify", std::string("insertIntoPlaylist failed: ") + e.what());
+        return false;
     } catch (...) {
+        core::Log::warn("Spotify", "insertIntoPlaylist failed: unknown error");
         return false;
     }
 }
@@ -1531,7 +1565,11 @@ bool SpotifyApi::moveInPlaylist(const std::string& playlistUri, const std::vecto
               {{"playlistUri", toUri("playlist", playlistUri)}, {"uids", uids}, {"newPosition", positionJson(to)}},
               shouldStop);
         return true;
+    } catch (const std::exception& e) {
+        core::Log::warn("Spotify", std::string("moveInPlaylist failed: ") + e.what());
+        return false;
     } catch (...) {
+        core::Log::warn("Spotify", "moveInPlaylist failed: unknown error");
         return false;
     }
 }
@@ -1546,7 +1584,11 @@ bool SpotifyApi::removeFromPlaylist(const std::string& playlistUri, const std::v
     try {
         query("removeFromPlaylist", {{"playlistUri", toUri("playlist", playlistUri)}, {"uids", clean}}, shouldStop);
         return true;
+    } catch (const std::exception& e) {
+        core::Log::warn("Spotify", std::string("removeFromPlaylist failed: ") + e.what());
+        return false;
     } catch (...) {
+        core::Log::warn("Spotify", "removeFromPlaylist failed: unknown error");
         return false;
     }
 }
@@ -1560,7 +1602,11 @@ std::optional<json> SpotifyApi::trackLyricsJson(std::string_view trackIdOrUri,
                         "https://spclient.wg.spotify.com/color-lyrics/v2/track/" + detail::urlEncode(id) +
                             "?format=json&vocalRemoval=false&market=from_token",
                         nullptr, shouldStop);
+    } catch (const std::exception& e) {
+        core::Log::warn("Spotify", std::string("trackLyricsJson failed: ") + e.what());
+        return std::nullopt;
     } catch (...) {
+        core::Log::warn("Spotify", "trackLyricsJson failed: unknown error");
         return std::nullopt;
     }
 }
