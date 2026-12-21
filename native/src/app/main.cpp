@@ -30,8 +30,11 @@
 #include "audio/Tempo.h"
 #include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
+#include "core/NetworkWatch.h"
 #include "core/SettingsHelpers.h"
 #include "core/Wave3BHelpers.h"
+#include "core/Wave3CHelpers.h"
+#include "core/Wave3C2Helpers.h"
 #include "gfx/Corners.h"
 #include <dwmapi.h>
 #include "core/Audiobooks.h"
@@ -2567,7 +2570,27 @@ int runApp(const LaunchOptions& options) {
     state.libraryViewMode = libraryPreferences.view;
     state.librarySortMode = libraryPreferences.sort;
     state.downloadMp3Kbps = settings.integer("downloadMp3Kbps");
+    state.downloadPreserveOriginal = (state.downloadMp3Kbps == 0);
+    state.speechDspTotalSavedMs = static_cast<uint64_t>((std::max)(0, settings.integer("speechDspTotalSavedMs")));
     state.sponsorBlockEnabled = settings.flag("sponsorBlockEnabled");
+    std::atomic<int> pendingNetOnline{-1};
+    ot::core::NetworkWatch networkWatch([&pendingNetOnline](bool online) {
+        pendingNetOnline.store(online ? 1 : 0, std::memory_order_release);
+    });
+    if (ot::app::qa::fixtureRoot().empty() && !ot::core::NetworkWatch::isOnline()) {
+        state.offlineBannerActive = true;
+        state.offlineBannerMessage = L"Offline mode — showing downloaded tracks and cached library.";
+    }
+    uint64_t lastSpeechFramesDropped = 0;
+    std::mutex wave4AsyncMu;
+    std::atomic<bool> radioTagsFetching{false};
+    bool radioTagsReady = false;
+    std::vector<std::pair<std::string, int>> radioTagsPending;
+    bool lyricsManualSearchReady = false;
+    std::vector<ot::lyrics::LyricsHit> lyricsManualSearchResults;
+    std::wstring lyricsManualSearchStatus;
+    std::wstring lrclibPublishToast;
+    bool lrclibPublishToastError = false;
     state.volumePercent = static_cast<int>(std::lround(std::clamp(settings.volume(), 0.0f, 1.0f) * 100.0f));
     state.sidebarWidth = ot::ui::SidebarLayout::validWidth(settings.real("sidebarWidth"));
     state.sidebarCollapsed = settings.flag("sidebarCollapsed");
@@ -5604,6 +5627,8 @@ int runApp(const LaunchOptions& options) {
             state.autoEqActiveProfile.clear();
             state.autoEqActiveProfilePath.clear();
             state.autoEqResponseDb.clear();
+            state.autoEqFilterCount = 0;
+            state.autoEqPreampDb = 0.0f;
             return;
         }
         state.autoEqActiveProfilePath = isSafeAutoEqPagePath(binding) && binding.find('/') != std::string::npos
@@ -5619,7 +5644,13 @@ int runApp(const LaunchOptions& options) {
 
         const auto profile = autoEqCatalog->profileForDevice(deviceId);
         state.autoEqResponseDb.clear();
-        if (!profile) return;
+        if (!profile) {
+            state.autoEqFilterCount = 0;
+            state.autoEqPreampDb = 0.0f;
+            return;
+        }
+        state.autoEqFilterCount = static_cast<int>(profile->filters.size());
+        state.autoEqPreampDb = static_cast<float>(profile->preampDb);
         const auto curve = ot::audio::peqResponseCurve(*profile, 48'000.0, 24);
         state.autoEqResponseDb.reserve(curve.size());
         for (const auto& point : curve) state.autoEqResponseDb.push_back(static_cast<float>(point.gainDb));
@@ -8597,15 +8628,94 @@ int runApp(const LaunchOptions& options) {
             state.nowUnixSeconds = nowMs / 1000;
             settings.flushIfDirty(nowMs);
             bool changed = false;
+            // Wave 4A: Poll OS NetworkWatch connectivity changes + async radio tags / lyrics results.
+            if (ot::app::qa::fixtureRoot().empty()) {
+                const int netState = pendingNetOnline.exchange(-1, std::memory_order_acq_rel);
+                if (netState == 0 && !state.offlineBannerActive) {
+                    state.offlineBannerActive = true;
+                    state.offlineBannerMessage = L"Offline mode — showing downloaded tracks and cached library.";
+                    changed = true;
+                } else if (netState == 1 && state.offlineBannerActive) {
+                    state.offlineBannerActive = false;
+                    state.offlineBannerMessage.clear();
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Back online.", nowMs);
+                    changed = true;
+                }
+            }
+            {
+                std::lock_guard lock(wave4AsyncMu);
+                if (radioTagsReady) {
+                    radioTagsReady = false;
+                    if (!radioTagsPending.empty()) {
+                        state.radioDynamicTags = std::move(radioTagsPending);
+                        changed = true;
+                    }
+                }
+                if (lyricsManualSearchReady) {
+                    lyricsManualSearchReady = false;
+                    state.lyricsPickerSearching = false;
+                    state.lyricsPickerChoices = std::move(lyricsManualSearchResults);
+                    if (!lyricsManualSearchStatus.empty()) {
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Info, lyricsManualSearchStatus, nowMs);
+                        lyricsManualSearchStatus.clear();
+                    }
+                    changed = true;
+                }
+                if (!lrclibPublishToast.empty()) {
+                    ot::ui::pushToast(state,
+                                      lrclibPublishToastError ? ot::ui::ToastKind::Error : ot::ui::ToastKind::Success,
+                                      lrclibPublishToast, nowMs);
+                    lrclibPublishToast.clear();
+                    lrclibPublishToastError = false;
+                    changed = true;
+                }
+            }
             changed = refreshDownloadRows(state, *downloadQueue) || changed;
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch, contentFilter) || changed;
             if (playback && ot::app::qa::fixtureRoot().empty()) {
                 changed = pollPlaybackTransitions() || changed;
                 changed = refreshPlaybackState(state, *playback, likedTracks) || changed;
                 const auto liveSnap = playback->snapshot();
-                // SponsorBlock live k-anonymity check & seek-bar marker sync.
-                if (!liveSnap.radio && !liveSnap.videoId.empty()) {
-                    sponsorBlock.setVideo(liveSnap.videoId, liveSnap.durationMs);
+                // D6-13: Live WASAPI exclusive mode telemetry.
+                if (state.audioExclusiveActive != liveSnap.exclusiveActive) {
+                    state.audioExclusiveActive = liveSnap.exclusiveActive;
+                    changed = true;
+                }
+                if (liveSnap.outputSampleRateHz > 0 && state.audioSampleRateHz != static_cast<uint32_t>(liveSnap.outputSampleRateHz)) {
+                    state.audioSampleRateHz = static_cast<uint32_t>(liveSnap.outputSampleRateHz);
+                    changed = true;
+                }
+                if (liveSnap.outputBitDepth > 0 && state.audioBitDepth != static_cast<uint16_t>(liveSnap.outputBitDepth)) {
+                    state.audioBitDepth = static_cast<uint16_t>(liveSnap.outputBitDepth);
+                    changed = true;
+                }
+                const std::wstring fallbackWide = ot::core::toWide(liveSnap.exclusiveFallbackReason);
+                if (state.audioFallbackReason != fallbackWide) {
+                    state.audioFallbackReason = fallbackWide;
+                    changed = true;
+                }
+                // D6-15: Live cumulative SilenceTrimmer saved time.
+                if (liveSnap.speechFramesDropped < lastSpeechFramesDropped) {
+                    lastSpeechFramesDropped = 0;
+                }
+                if (liveSnap.speechFramesDropped > lastSpeechFramesDropped) {
+                    const uint64_t deltaFrames = liveSnap.speechFramesDropped - lastSpeechFramesDropped;
+                    lastSpeechFramesDropped = liveSnap.speechFramesDropped;
+                    const uint64_t rate = liveSnap.outputSampleRateHz > 0 ? static_cast<uint64_t>(liveSnap.outputSampleRateHz) : 48000ull;
+                    const uint64_t deltaMs = (deltaFrames * 1000ull) / rate;
+                    if (deltaMs > 0) {
+                        state.speechDspTotalSavedMs += deltaMs;
+                        settings.set("speechDspTotalSavedMs", static_cast<int>((std::min<uint64_t>)(state.speechDspTotalSavedMs, 2000000000ull)));
+                        changed = true;
+                    }
+                }
+                // D6-17: SponsorBlock offline sidecar (.sb.json) or live k-anonymity check.
+                if (!liveSnap.radio && (!liveSnap.videoId.empty() || !liveSnap.file.empty())) {
+                    if (!liveSnap.file.empty()) {
+                        sponsorBlock.setVideoOrOffline(liveSnap.videoId, liveSnap.file.wstring(), liveSnap.durationMs);
+                    } else {
+                        sponsorBlock.setVideo(liveSnap.videoId, liveSnap.durationMs);
+                    }
                     if (liveSnap.playing && !liveSnap.starting) {
                         if (auto skipTo = sponsorBlock.check(liveSnap.positionMs)) {
                             playback->seekMs(*skipTo);
@@ -9001,9 +9111,19 @@ int runApp(const LaunchOptions& options) {
                 state.autoEqProfileLoading = snapshot.loadingProfile;
                 state.autoEqResults.clear();
                 state.autoEqResults.reserve(snapshot.entries.size());
-                for (const auto& entry : snapshot.entries)
+                std::string ffNeedle = state.autoEqFormFactorFilter;
+                std::transform(ffNeedle.begin(), ffNeedle.end(), ffNeedle.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                for (const auto& entry : snapshot.entries) {
+                    if (ffNeedle != "all" && !ffNeedle.empty()) {
+                        std::string hay = entry.path + " " + entry.sourceDescription();
+                        std::transform(hay.begin(), hay.end(), hay.begin(),
+                                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                        if (hay.find(ffNeedle) == std::string::npos) continue;
+                    }
                     state.autoEqResults.push_back({entry.path, ot::core::toWide(entry.displayName()),
                                                    ot::core::toWide(entry.sourceDescription())});
+                }
                 if (!snapshot.error.empty()) {
                     state.autoEqStatus = L"Could not load AutoEq: " + ot::core::toWide(snapshot.error);
                 } else if (snapshot.query.size() < 2) {
@@ -9467,6 +9587,7 @@ int runApp(const LaunchOptions& options) {
             handled = true;
         }
         if (state.requestDownloadSettingsChange) {
+            state.downloadPreserveOriginal = (state.downloadMp3Kbps == 0);
             settings.set("downloadMp3Kbps", state.downloadMp3Kbps);
             settings.set("sponsorBlockEnabled", state.sponsorBlockEnabled);
             state.requestDownloadSettingsChange = false;
@@ -9661,6 +9782,26 @@ int runApp(const LaunchOptions& options) {
             state.podcastDiscoverShows.empty() && !state.podcastLoading) {
             state.podcastChartsAutoLoaded = true;
             state.requestPodcastCharts = true;
+        }
+        if (state.route == ot::ui::Route::Radio && state.radioDynamicTags.empty() &&
+            ot::app::qa::fixtureRoot().empty() && !radioTagsFetching.exchange(true)) {
+            std::thread([&wave4AsyncMu, &radioTagsPending, &radioTagsReady, &radioTagsFetching]() {
+                const std::string host = "de1.api.radio-browser.info";
+                const std::string endpoint = std::string("https") + "://" + host +
+                    "/json/tags?order=stationcount&reverse=true&limit=24&hidebroken=true";
+                const auto resp = ot::core::HttpClient::get().get(
+                    endpoint, {{"User-Agent", "OmniTune/" OT_APP_VERSION " (native radio browser)"}});
+                if (resp.ok()) {
+                    const auto parsed = ot::core::parseRadioTagsJson(resp.body);
+                    std::vector<std::pair<std::string, int>> out;
+                    out.reserve(parsed.size());
+                    for (const auto& t : parsed) out.emplace_back(t.name, t.stationCount);
+                    std::lock_guard lock(wave4AsyncMu);
+                    radioTagsPending = std::move(out);
+                    radioTagsReady = true;
+                }
+                radioTagsFetching.store(false, std::memory_order_release);
+            }).detach();
         }
         if (state.route == ot::ui::Route::Radio && state.radioStations.empty() &&
             state.radioSearchStatus.empty() && !state.radioLoading)
@@ -10542,6 +10683,117 @@ int runApp(const LaunchOptions& options) {
             state.lyricsNoneChosen = true;
             state.activeRichLyrics = {};
             state.lyricsLoading = false;
+            handled = true;
+        }
+        if (state.requestLyricsPickerManualSearch) {
+            state.requestLyricsPickerManualSearch = false;
+            const std::wstring rawQuery = !state.lyricsPickerQuery.empty()
+                                              ? state.lyricsPickerQuery
+                                              : (state.nowPlayingTitle + L" " + state.nowPlayingArtist);
+            const std::string qUtf8 = ot::core::toUtf8(rawQuery);
+            const int durSec = static_cast<int>((std::max<int64_t>)(0, state.playbackDurationMs / 1000));
+            if (!qUtf8.empty()) {
+                state.lyricsPickerSearching = true;
+                std::thread([qUtf8, durSec, &wave4AsyncMu, &lyricsManualSearchResults, &lyricsManualSearchStatus, &lyricsManualSearchReady]() {
+                    std::vector<ot::lyrics::LyricsHit> hits;
+                    std::wstring statusMsg;
+                    if (auto found = ot::lyrics::searchLrclib(qUtf8, durSec)) {
+                        hits = std::move(*found);
+                        if (hits.empty()) statusMsg = L"No lyric matches found for manual query.";
+                    } else {
+                        statusMsg = L"Lyrics manual search failed — check network connection.";
+                    }
+                    std::lock_guard lock(wave4AsyncMu);
+                    lyricsManualSearchResults = std::move(hits);
+                    lyricsManualSearchStatus = std::move(statusMsg);
+                    lyricsManualSearchReady = true;
+                }).detach();
+            }
+            handled = true;
+        }
+        if (state.requestLyricsPickerImportLrc) {
+            state.requestLyricsPickerImportLrc = false;
+            wchar_t fileBuf[MAX_PATH]{};
+            OPENFILENAMEW ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = window.hwnd();
+            ofn.lpstrFilter = L"LRC Lyrics (*.lrc)\0*.lrc\0All Files (*.*)\0*.*\0";
+            ofn.lpstrFile = fileBuf;
+            ofn.nMaxFile = MAX_PATH;
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (::GetOpenFileNameW(&ofn)) {
+                if (auto doc = ot::lyrics::readLrcFile(fs::path(fileBuf))) {
+                    state.activeRichLyrics = ot::lyrics::fromSyncLines(doc->lines, "local");
+                    state.lyricsOffsetMs = static_cast<int>(doc->offsetMs);
+                    state.lyricsNoneChosen = false;
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Imported .lrc lyrics.", ot::core::nowUnixMs());
+                } else {
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Could not parse selected .lrc file.", ot::core::nowUnixMs());
+                }
+            }
+            handled = true;
+        }
+        if (state.requestLrclibPublish) {
+            state.requestLrclibPublish = false;
+            if (state.nowPlayingTitle.empty() || state.activeRichLyrics.lines.empty()) {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Play a track with lyrics before publishing to LRCLIB.", ot::core::nowUnixMs());
+            } else {
+                ot::core::LrclibPublishRequest pubReq{};
+                pubReq.trackName = ot::core::toUtf8(state.nowPlayingTitle);
+                pubReq.artistName = ot::core::toUtf8(state.nowPlayingArtist);
+                pubReq.albumName = ot::core::toUtf8(state.nowPlayingAlbum);
+                pubReq.durationSec = static_cast<int>((std::max<int64_t>)(1, state.playbackDurationMs / 1000));
+                std::string plain, synced;
+                for (const auto& ln : state.activeRichLyrics.lines) {
+                    const std::string lineUtf8 = ot::core::toUtf8(ln.text);
+                    plain += lineUtf8 + "\n";
+                    const int64_t t = (std::max<int64_t>)(0, ln.timeMs);
+                    char ts[32];
+                    std::snprintf(ts, sizeof(ts), "[%02lld:%02lld.%02lld] ", (t / 60000), (t / 1000) % 60, (t % 1000) / 10);
+                    synced += std::string(ts) + lineUtf8 + "\n";
+                }
+                pubReq.plainLyrics = std::move(plain);
+                pubReq.syncedLyrics = std::move(synced);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Solving LRCLIB proof-of-work and publishing…", ot::core::nowUnixMs());
+                std::thread([pubReq = std::move(pubReq), &wave4AsyncMu, &lrclibPublishToast, &lrclibPublishToastError]() {
+                    std::wstring msg;
+                    bool isErr = true;
+                    const std::string base = std::string("https") + "://lrclib.net/api/";
+                    const auto chal = ot::core::HttpClient::get().request(
+                        "POST", base + "request-challenge",
+                        {{"User-Agent", "OmniTune/" OT_APP_VERSION}});
+                    if (chal.ok()) {
+                        try {
+                            const auto j = nlohmann::json::parse(chal.body);
+                            const std::string prefix = j.value("prefix", std::string{});
+                            const std::string target = j.value("target", std::string{});
+                            const auto sol = ot::core::solveLrclibPow(prefix, target, 10'000'000);
+                            if (sol.solved) {
+                                const std::string payload = ot::core::buildLrclibPublishJson(pubReq);
+                                const auto pub = ot::core::HttpClient::get().request(
+                                    "POST", base + "publish",
+                                    {{"Content-Type", "application/json"}, {"X-Publish-Token", sol.token}, {"User-Agent", "OmniTune/" OT_APP_VERSION}},
+                                    payload);
+                                if (pub.ok()) {
+                                    msg = L"Published lyrics to LRCLIB!";
+                                    isErr = false;
+                                } else {
+                                    msg = L"LRCLIB publish rejected (HTTP " + std::to_wstring(pub.status) + L").";
+                                }
+                            } else {
+                                msg = L"LRCLIB proof-of-work did not converge in time.";
+                            }
+                        } catch (...) {
+                            msg = L"Invalid challenge response from LRCLIB.";
+                        }
+                    } else {
+                        msg = L"Could not reach LRCLIB challenge endpoint.";
+                    }
+                    std::lock_guard lock(wave4AsyncMu);
+                    lrclibPublishToast = std::move(msg);
+                    lrclibPublishToastError = isErr;
+                }).detach();
+            }
             handled = true;
         }
         if (state.requestSyncAlignClipboard) {
@@ -11812,15 +12064,42 @@ int runApp(const LaunchOptions& options) {
             }
             handled = true;
         }
-        // ---- Wave 2A dispatch: Private Session, Sidebar Playlist Menu, Queue Move-to-Top, Card Menu, Preview ----
-        if (state.requestHoldPreviewCard) {
+        // ---- Wave 2A / 4A dispatch: Offline Retry, Hold Preview, Jam Override, Private Session ----
+        if (state.requestRetryConnection) {
+            state.requestRetryConnection = false;
+            if (ot::core::NetworkWatch::isOnline()) {
+                state.offlineBannerActive = false;
+                state.sessionExpiredBanner = false;
+                state.offlineBannerMessage.clear();
+                state.requestSearchRefresh = !state.query.empty();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Connection restored.", ot::core::nowUnixMs());
+            } else {
+                state.offlineBannerActive = true;
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Still offline — check your network connection.", ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestHoldPreviewCard || !state.requestHoldPreviewArtist.empty()) {
+            const std::wstring previewLabel = !state.requestHoldPreviewTitle.empty()
+                                                  ? state.requestHoldPreviewTitle
+                                                  : (!state.requestHoldPreviewArtist.empty() ? state.requestHoldPreviewArtist : std::wstring(L"Selected item"));
             state.requestHoldPreviewCard = false;
+            state.requestHoldPreviewArtist.clear();
             state.previewActive = true;
             state.previewTrackId = state.requestHoldPreviewId;
-            state.requestTogglePreview = true;
-            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              L"20s preview: " + (state.requestHoldPreviewTitle.empty() ? L"Selected item" : state.requestHoldPreviewTitle),
-                              ot::core::nowUnixMs());
+            state.requestTogglePreview = false;
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"20s preview: " + previewLabel, ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestTogglePreview) {
+            state.requestTogglePreview = false;
+            state.previewActive = !state.previewActive;
+            handled = true;
+        }
+        if (state.requestJamGuestMatchOverride) {
+            state.requestJamGuestMatchOverride = false;
+            state.requestOpenMatchPicker = true;
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Choose an alternate YouTube match for this Jam track.", ot::core::nowUnixMs());
             handled = true;
         }
         if (state.requestPlayArtistRelease) {

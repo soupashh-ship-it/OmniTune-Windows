@@ -277,13 +277,30 @@ private:
 class RadioGenreGrid final : public Widget {
 public:
     explicit RadioGenreGrid(ShellState& state) : state_(&state) {
-        for (std::size_t i = 0; i < kRadioGenres.size(); ++i) {
-            auto* chip = add<RadioGenreChip>(*this, i, std::wstring(kRadioGenres[i].second));
-            chip->setActive(state.radioActiveTag == core::toWide(kRadioGenres[i].first));
-            chip->onClick = [this, i] {
+        std::vector<std::pair<std::string, std::wstring>> tags;
+        if (!state.radioDynamicTags.empty()) {
+            const std::size_t limit = (std::min<std::size_t>)(16, state.radioDynamicTags.size());
+            tags.reserve(limit);
+            for (std::size_t i = 0; i < limit; ++i) {
+                const auto& [name, count] = state.radioDynamicTags[i];
+                std::wstring label = core::toWide(name);
+                if (!label.empty()) label[0] = static_cast<wchar_t>(std::towupper(label[0]));
+                if (count > 0) label += L" (" + std::to_wstring(count) + L")";
+                tags.emplace_back(name, std::move(label));
+            }
+        } else {
+            tags.reserve(kRadioGenres.size());
+            for (const auto& [tag, label] : kRadioGenres) {
+                tags.emplace_back(std::string(tag), std::wstring(label));
+            }
+        }
+        for (std::size_t i = 0; i < tags.size(); ++i) {
+            const std::string tag = tags[i].first;
+            auto* chip = add<RadioGenreChip>(*this, i, std::move(tags[i].second));
+            chip->setActive(state.radioActiveTag == core::toWide(tag));
+            chip->onClick = [this, i, tag] {
                 state_->radioGenreFocusIndex = static_cast<int>(i);
                 updateRovingFocus();
-                const auto tag = kRadioGenres[i].first;
                 const std::wstring wideTag = core::toWide(tag);
                 state_->radioActiveTag = state_->radioActiveTag == wideTag ? L"" : wideTag;
                 state_->radioTab = RadioTab::Discover;

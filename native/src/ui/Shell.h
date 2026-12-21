@@ -1480,7 +1480,6 @@ struct ShellState {
     std::string audioSourceLabel;
     int audioBitrateKbps = 0;
     std::string crossfeedPreset = "off";
-    bool requestOpenQualityMenu = false;
     bool requestTogglePreview = false;
     bool previewActive = false;
     std::string previewTrackId;
@@ -1537,8 +1536,6 @@ struct ShellState {
 
     std::vector<std::wstring> searchAutocompleteItems;
     int searchAutocompleteIndex = -1;
-    bool requestSearchAutocomplete = false;
-
     bool requestMenuWhyPicked = false;
     bool requestMenuBlockTrack = false;
     bool requestMenuBlockArtist = false;
@@ -1549,8 +1546,6 @@ struct ShellState {
     std::string requestRemoveBlacklistId;
     std::wstring requestRemoveBlacklistName;
     bool requestRemoveBlacklistArtist = false;
-    bool requestBlacklistChanged = false;
-
     bool smartShuffleActive = false;
     std::vector<std::string> enhancedPlaylistIds;
     bool requestToggleEnhancePlaylist = false;
@@ -1579,7 +1574,6 @@ struct ShellState {
     bool albumSaved = false;
     bool requestToggleSaveAlbum = false;
     bool requestAddAlbumToPlaylist = false;
-    bool requestUrlImportPreview = false;
     std::vector<PlaylistTrackRowState> urlImportPreviewTracks;
 
     // Wave 2C: Lyrics Translation, About the Song, Share/Lyrics Cards, Shazam Recognition,
@@ -1622,8 +1616,6 @@ struct ShellState {
     bool podcastShowVoiceBoost = false;
     bool requestPodcastShowSpeechSave = false;
     std::vector<std::pair<int64_t, std::wstring>> podcastTranscriptCues;
-    bool requestPodcastLoadTranscript = false;
-
     uint64_t pauseResumeDownloadId = 0;
     bool downloadsAllPaused = false;
     bool requestTogglePauseAllDownloads = false;
@@ -1722,8 +1714,6 @@ struct ShellState {
     bool requestBlendConfirmConsent = false;
 
     std::wstring castGaplessNextTitle;
-    bool requestCastHandoffThisComputer = false;
-
     std::wstring remotePairingCode;
     bool remoteWebPlayerEnabled = false;
     bool requestToggleRemoteWebPlayer = false;
@@ -1766,7 +1756,6 @@ struct ShellState {
     bool requestClearAudioCache = false;
     bool requestOpenCrashReportsFolder = false;
     bool requestStorageSettingsChange = false;
-    bool requestRefreshStorageSummary = false;
     std::wstring remotePortInput = L"48484"; // D9-23: Phone Remote TCP port input
     std::wstring remotePortError;
     bool skipExplicitEnabled = false;        // D9-24: Skip explicit tracks

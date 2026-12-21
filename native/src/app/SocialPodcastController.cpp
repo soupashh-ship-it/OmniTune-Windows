@@ -801,6 +801,11 @@ bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM wparam, L
             }
         } else if (p->kind == SocialMsgPayload::Kind::JamGuestAdd) {
             if (actions.enqueueTrack && actions.enqueueTrack(p->track)) {
+                const std::string tid = !p->track.id.empty() ? p->track.id : p->track.videoId;
+                const uint64_t nextSeq = state.jamQueueAttributions.empty()
+                                             ? 1ull
+                                             : (std::get<2>(state.jamQueueAttributions.back()) + 1ull);
+                state.jamQueueAttributions.emplace_back(tid, ot::core::toWide(p->text), nextSeq);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info,
                                   ot::core::toWide(p->text) + L" queued " + ot::core::toWide(p->track.name),
                                   ot::core::nowUnixMs());

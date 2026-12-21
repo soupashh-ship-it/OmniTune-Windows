@@ -16,6 +16,7 @@ add_library(ot_core STATIC
     LocalPlaylistStore.cpp
     PlaylistLink.cpp
     NetworkAdapters.cpp
+    NetworkWatch.cpp
     PodcastChapters.cpp
     PodcastStore.cpp
     QueueStore.cpp

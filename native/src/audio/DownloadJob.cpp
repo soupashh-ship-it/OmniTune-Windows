@@ -3,6 +3,7 @@
 #include "audio/StreamResolver.h"
 #include "core/AppPaths.h"
 #include "core/Settings.h"
+#include "core/SponsorBlock.h"
 #include "core/Util.h"
 
 #include <windows.h>
@@ -231,6 +232,24 @@ DownloadJobResult runDownloadJob(const DownloadJobRequest& request, const ot::co
                 if (meta.album.empty() && !request.album.empty()) meta.album = request.album;
                 std::string lrcErr;
                 writeLrcSidecarAtomic(result.outputPath, meta, request.metadata.syncedLyrics, lrcErr);
+            }
+            // D6-17: Preserve offline SponsorBlock segments as .sb.json sidecar when original stream is kept.
+            if (settings.flag("sponsorBlockEnabled") && !request.sponsorCuts.empty()) {
+                std::vector<ot::core::SponsorBlock::Segment> sbSegs;
+                sbSegs.reserve(request.sponsorCuts.size());
+                for (const auto& cut : request.sponsorCuts) {
+                    if (cut.endMs > cut.startMs) {
+                        ot::core::SponsorBlock::Segment seg{};
+                        seg.startMs = cut.startMs;
+                        seg.endMs = cut.endMs;
+                        seg.category = "sponsor";
+                        seg.videoDurationMs = request.trackDurationMs;
+                        sbSegs.push_back(std::move(seg));
+                    }
+                }
+                if (!sbSegs.empty()) {
+                    ot::core::SponsorBlock::saveSegmentsSidecar(result.outputPath.wstring(), sbSegs);
+                }
             }
         }
         result.ok = true;

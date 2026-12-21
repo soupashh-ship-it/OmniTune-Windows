@@ -1017,7 +1017,12 @@ PlaybackSnapshot PlaybackController::snapshot() {
             _engine.previewActive(),
             _previewTrackId,
             _preloadBusy.load(std::memory_order_relaxed),
-            _preloadedTrackId};
+            _preloadedTrackId,
+            _output.exclusive(),
+            _output.sampleRate(),
+            _output.endpointBits(),
+            _output.failureHint() ? std::string(_output.failureHint()) : std::string{},
+            stats.speechFramesDropped};
 }
 
 std::size_t PlaybackController::render(float* stereo, std::size_t frames) {

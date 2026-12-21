@@ -1050,6 +1050,30 @@ public:
         closeBtn_->place(lyricsPickerCloseRect(panel_));
     }
 
+    bool onKeyDown(const KeyEvent& event) override {
+        if (event.vk == VK_RETURN) {
+            state_.requestLyricsPickerManualSearch = true;
+            return true;
+        }
+        if (event.vk == VK_BACK) {
+            if (!state_.lyricsPickerQuery.empty()) {
+                state_.lyricsPickerQuery.pop_back();
+                invalidate();
+            }
+            return true;
+        }
+        return ModalPanelOverlay::onKeyDown(event);
+    }
+
+    bool onChar(wchar_t ch) override {
+        if (ch >= 32 && ch != 127 && state_.lyricsPickerQuery.size() < 96) {
+            state_.lyricsPickerQuery.push_back(ch);
+            invalidate();
+            return true;
+        }
+        return ModalPanelOverlay::onChar(ch);
+    }
+
 protected:
     void paintPanelContent(ot::gfx::Renderer& r) override {
         r.drawText(L"Wrong lyrics?", {panel_.left + 20.0f, panel_.top + 14.0f, panel_.right - 20.0f, panel_.top + 40.0f},

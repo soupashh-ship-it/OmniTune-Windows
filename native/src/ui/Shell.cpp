@@ -4090,7 +4090,17 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
         paintRowSurface(r, s, row, 7, false, true);
         paintCoverArt(r, s, {row.left + 4, row.top + 8, row.left + 40, row.top + 44}, item.coverSource, 6);
         r.drawText(item.title, {row.left + 48, row.top + 6, row.right - 92, row.top + 26}, 12, s.theme.fgPrimary, TextAlign::Left);
-        r.drawText(item.artist, {row.left + 48, row.top + 27, row.right - 92, row.bottom - 5}, 10, s.theme.fgTertiary);
+        std::wstring artistLine = item.artist;
+        if (!s.jamQueueAttributions.empty()) {
+            for (const auto& [tid, addedBy, seq] : s.jamQueueAttributions) {
+                if (!addedBy.empty() && ((!item.id.empty() && tid == item.id) || (!item.videoId.empty() && tid == item.videoId))) {
+                    if (!artistLine.empty()) artistLine += L" \u00B7 ";
+                    artistLine += L"Added by " + addedBy;
+                    break;
+                }
+            }
+        }
+        r.drawText(artistLine, {row.left + 48, row.top + 27, row.right - 92, row.bottom - 5}, 10, s.theme.fgTertiary);
         for (const auto& [rect, label] : std::array<std::pair<Rect, const wchar_t*>, 3>{{
                  {queueDrawerRowUpRect(row), L"\u2191"}, {queueDrawerRowDownRect(row), L"\u2193"},
                  {queueDrawerRowRemoveRect(row), L"\u00D7"}}}) {
@@ -5270,6 +5280,16 @@ void collectSidebarControls(ShellState& state, std::vector<ControlSlotDesc>& out
 void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
     const TitleBarLayout layout(static_cast<float>(state.windowWidth), state.systemCaptionWidthDip,
                                 state.route == Route::NowPlaying, state.castConnected);
+    if (state.offlineBannerActive || state.sessionExpiredBanner) {
+        const float width = static_cast<float>(state.windowWidth);
+        const Rect retry{width - 96.0f, kTitleBarHeight + 4.0f, width - 14.0f, kTitleBarHeight + 26.0f};
+        auto retrySlot = makeButtonSlot(retry, [&state](const ShellInput&, const Rect&) {
+            state.requestRetryConnection = true;
+        }, FocusShape::Rect);
+        retrySlot.focusKey = "offline-banner-retry";
+        retrySlot.tooltip = L"Retry connection";
+        out.push_back(std::move(retrySlot));
+    }
     if (!layout.nowPlayingCollapse.empty()) {
         auto np = makeButtonSlot(layout.nowPlayingCollapse, [&state](const ShellInput&, const Rect&) {
             exitNowPlaying(state);

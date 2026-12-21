@@ -107,6 +107,8 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
     bool playing = false;
     float speed = 1.0f;
     std::string lyricLine;
+    int64_t lyricOffsetMs = 0;
+    int lyricLineIndex = -1;
 
     std::mutex coverMu;
     std::unordered_map<std::string, std::string> coverSources;
@@ -197,6 +199,8 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
             int64_t pos = 0;
             bool isPlaying = false;
             std::string lyric;
+            int64_t offsetMs = 0;
+            int lineIdx = -1;
             {
                 std::scoped_lock lock(stateMu);
                 pos = basePosMs;
@@ -209,8 +213,19 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                     pos += static_cast<int64_t>(std::llround(static_cast<double>((std::max<int64_t>)(0, nowSteady - basePosSteadyMs)) * speed));
                 }
                 lyric = lyricLine;
+                offsetMs = lyricOffsetMs;
+                lineIdx = lyricLineIndex;
             }
             server->broadcast("pos", ot::remote::positionJson(pos, isPlaying, lyric));
+            // D8-09: Broadcast dedicated lyrics-clock sync payload for paired phone/browser clients.
+            ot::remote::LyricsSyncClock clock{};
+            clock.positionMs = pos;
+            clock.clockEpochMs = ot::core::nowUnixMs();
+            clock.lyricOffsetMs = offsetMs;
+            clock.activeLineIndex = lineIdx;
+            clock.playing = isPlaying;
+            clock.activeLineText = lyric;
+            server->broadcast("lyrics_sync", ot::remote::lyricsSyncJson(clock));
         };
         server->onStreamsChanged = [weak = weak_from_this()] {
             if (auto self = weak.lock(); self && self->alive->load(std::memory_order_acquire) && self->hwnd &&
@@ -632,6 +647,10 @@ void RemoteController::publishPlayback(const ot::ui::ShellState& state, const ot
         _impl->playing = np.playing;
         _impl->speed = np.speed > 0.1f ? np.speed : 1.0f;
         _impl->lyricLine = std::move(activeLyric);
+        _impl->lyricOffsetMs = state.lyricsOffsetMs;
+        _impl->lyricLineIndex = state.activeRichLyrics.lines.empty()
+            ? -1
+            : static_cast<int>(ot::lyrics::activeRichLineIndex(state.activeRichLyrics, state.playbackPositionMs + state.lyricsOffsetMs));
     }
 
     if (_impl->server && _impl->server->running()) {

@@ -76,6 +76,12 @@ struct PlaybackSnapshot {
     std::string previewTrackId;
     bool preloading = false;
     std::string preloadedTrackId;
+    // Wave 4A: Live WASAPI exclusive & SpeechDsp telemetry (D6-13, D6-15)
+    bool exclusiveActive = false;
+    int outputSampleRateHz = 0;
+    int outputBitDepth = 0;
+    std::string exclusiveFallbackReason;
+    uint64_t speechFramesDropped = 0;
 };
 
 // Owns the decoder engine, stream resolver bridge, and WASAPI render client for local, online cloud, and live radio.
