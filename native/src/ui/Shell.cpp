@@ -3678,13 +3678,16 @@ std::wstring formatDb(float value) {
 }
 
 Rect nowPlayingLyricRow(const NowPlayingLayout& layout, int slot, int count) {
-    const float h = (std::min)(44.0f, layout.stage.height() / (std::max)(1, count));
-    return {layout.stage.left + 8, layout.stage.top + slot * h,
-            layout.stage.right - 8, layout.stage.top + (slot + 1) * h};
+    const float h = (std::min)(68.0f, layout.stage.height() / (std::max)(1, count));
+    const float totalH = h * (std::max)(1, count);
+    const float top = layout.stage.top + (std::max)(0.0f, (layout.stage.height() - totalH) * 0.5f);
+    return {layout.stage.left + 16, top + slot * h, layout.stage.right - 16, top + (slot + 1) * h};
 }
 
 void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
     const NowPlayingLayout l(static_cast<float>(s.windowWidth), static_cast<float>(s.windowHeight));
+    const float rad = radii().surface;
+    const float artRad = radii().art;
     r.fillVerticalGradient(l.host, mixColor(s.theme.bgRaised, s.theme.bgBase, .55f), s.theme.bgBase);
     if (s.playbackActive && !s.nowPlayingCoverSource.empty()) {
         g_nowPlayingBackdropActive = true;
@@ -3692,38 +3695,38 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
                                    s.playbackPlaying && !s.reduceMotion, s.grainEnabled, s.theme);
         r.fillRect(l.host, s.theme.bgBase.withAlpha(.92f));
     }
-    paintControlSurface(r, s, l.close, 8, false, false, false);
-    paintIcon(r, ShellIcon::ChevronDown, {l.close.left + 4, l.close.top + 4, l.close.left + 28, l.close.bottom - 4},
+    paintControlSurface(r, s, l.close, l.close.height() * 0.5f, false, false, false);
+    paintIcon(r, ShellIcon::ChevronDown, {l.close.left + 6, l.close.top + 4, l.close.left + 28, l.close.bottom - 4},
               s.theme.fgSecondary, 1.4f, 14);
-    paintButtonLabel(r, L"Now Playing", {l.close.left + 26, l.close.top, l.close.right, l.close.bottom},
+    paintButtonLabel(r, L"Now Playing", {l.close.left + 26, l.close.top, l.close.right - 6, l.close.bottom},
                      11.5f, s.theme.fgPrimary, true);
     if (!s.playbackActive && !s.playbackConnecting) {
-        r.drawText(L"Nothing playing", l.title, 22, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(L"Nothing playing", l.title, 24, s.theme.fgPrimary, TextAlign::Left, true);
         r.drawText(s.playbackError.empty() ? L"Choose a track from your library to start listening." : s.playbackError,
                    l.artist, 13, s.playbackError.empty() ? s.theme.fgSecondary : s.theme.statusError);
-        paintCoverArt(r, s, l.cover, {}, 12);
+        paintCoverArt(r, s, l.cover, {}, artRad);
         return;
     }
-    r.fillElevationShadow(l.cover, 12, s.theme.surfaceShadow, 8, 3);
-    paintCoverArt(r, s, l.cover, s.nowPlayingCoverSource, 12);
+    r.fillElevationShadow(l.cover, artRad, s.theme.surfaceShadow, 24, 12);
+    paintCoverArt(r, s, l.cover, s.nowPlayingCoverSource, artRad);
     r.drawText(s.nowPlayingTitle.empty() ? (s.playbackConnecting ? L"Connecting..." : L"Unknown track") : s.nowPlayingTitle,
-               l.title, l.wide ? 24.0f : 19.0f, s.theme.fgPrimary, TextAlign::Left, true);
+               l.title, l.wide ? 26.0f : 20.0f, s.theme.fgPrimary, TextAlign::Left, true);
     r.drawText(s.nowPlayingArtist, l.artist, 14, s.theme.accent);
     r.drawText(s.playbackIsRadio ? L"LIVE RADIO" : s.nowPlayingAlbum, l.album, 12, s.theme.fgTertiary);
     if (s.playbackIsRadio) {
         r.drawText(L"LIVE", l.seek, 12, s.theme.accent, TextAlign::Left, true);
     } else {
         paintWaveSeekBar(r, s, l.seek, false);
-        r.drawText(formatPlaybackTime(s.playbackPositionMs), l.timeLeft, 11, s.theme.fgTertiary);
+        r.drawText(formatPlaybackTime(s.playbackPositionMs), l.timeLeft, 11, s.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
         r.drawText(s.playbackDurationMs > 0 ? formatPlaybackTime(s.playbackDurationMs) : L"--:--",
-                   l.timeRight, 11, s.theme.fgTertiary, TextAlign::Right);
+                   l.timeRight, 11, s.theme.fgTertiary, TextAlign::Right, false, false, TextFont::Monospace);
     }
     const std::array<ShellIcon, 6> icons{{ShellIcon::Shuffle, ShellIcon::Previous,
         s.playbackPlaying ? ShellIcon::Pause : ShellIcon::Play, ShellIcon::Next,
         s.queueRepeat == "One" ? ShellIcon::RepeatOne : ShellIcon::Repeat, ShellIcon::Close}};
     for (std::size_t i = 0; i < icons.size(); ++i) {
         const bool active = (i == 0 && s.queueShuffle) || (i == 4 && s.queueRepeat != "Off");
-        paintControlSurface(r, s, l.transport[i], 16, active, i == 2, false);
+        paintControlSurface(r, s, l.transport[i], l.transport[i].height() * 0.5f, active, i == 2, false);
         paintIcon(r, icons[i], l.transport[i], i == 2 ? s.theme.onAccent : active ? s.theme.accent : s.theme.fgSecondary,
                   1.5f, 16);
     }
@@ -3731,7 +3734,7 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
     const std::array<ShellIcon, 4> tools{{liked ? ShellIcon::HeartFilled : ShellIcon::Heart,
                                         ShellIcon::Queue, ShellIcon::Cast, ShellIcon::MiniPlayer}};
     for (std::size_t i = 0; i < tools.size(); ++i) {
-        paintHoverFill(r, s, l.tools[i], s.theme.bgElevated, 1, 12);
+        paintHoverFill(r, s, l.tools[i], s.theme.bgElevated, 1, l.tools[i].height() * 0.5f);
         paintIcon(r, tools[i], l.tools[i], i == 0 && liked ? s.theme.accent : s.theme.fgSecondary, 1.4f, 15);
     }
     const float vy = (l.volume.top + l.volume.bottom) * .5f;
@@ -3739,8 +3742,8 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
     paintIcon(r, s.volumePercent ? ShellIcon::Volume : ShellIcon::VolumeMute, volIcon, s.theme.fgSecondary, 1.4f, 15);
     const float vl = l.volume.left + 30, vr = l.volume.right - 6;
     const float vx = vl + (vr - vl) * s.volumePercent / 100.0f;
-    r.fillRect({vl, vy - 2, vr, vy + 2}, s.theme.hairlineDefault, 2);
-    r.fillRect({vl, vy - 2, vx, vy + 2}, s.theme.accent, 2);
+    r.fillRect({vl, vy - 1, vr, vy + 1}, s.theme.hairlineDefault, 1);
+    r.fillRect({vl, vy - 1, vx, vy + 1}, s.theme.accent, 1);
     r.fillCircle(vx, vy, 4, s.theme.fgPrimary);
     constexpr std::array<const wchar_t*, 10> labels{{L"Lyrics", L"Match", L"Romanize", L"-0.25", L"+0.25",
         L"Reset", L"Video", L"Pop-out", L"Video match", L"Credits"}};
@@ -3748,25 +3751,25 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
         for (std::size_t i = 0; i < labels.size(); ++i) {
             const bool active = (i == 2 && s.lyricsRomanize) || (i == 6 && s.videoModeActive) ||
                                 (i == 7 && s.videoWindowOpen);
-            paintControlSurface(r, s, l.actions[i], 6, active, false, false);
+            paintControlSurface(r, s, l.actions[i], l.actions[i].height() * 0.5f, active, false, false);
             paintButtonLabel(r, labels[i], l.actions[i], 10.5f, active ? s.theme.accent : s.theme.fgSecondary, true);
         }
     }
     if (l.stage.height() < 1) return;
-    paintSurfaceCard(r, s, l.stage, 12);
+    paintSurfaceCard(r, s, l.stage, rad);
     r.pushClip(l.stage);
     if (s.videoModeActive && !s.videoWindowOpen) {
-        r.fillRect(l.stage, s.theme.bgSunken, 12);
-        if (s.videoBitmap) r.drawBitmapRect(s.videoBitmap, l.stage, s.videoBitmapSrc, true, 1, 12);
+        r.fillRect(l.stage, s.theme.bgSunken, rad);
+        if (s.videoBitmap) r.drawBitmapRect(s.videoBitmap, l.stage, s.videoBitmapSrc, true, 1, rad);
         else r.drawText(s.videoStatusText.empty() ? L"Preparing video..." : s.videoStatusText,
                         l.stage, 14, s.theme.fgSecondary, TextAlign::Center);
         const int64_t pos = s.playbackPositionMs - static_cast<int64_t>(s.lyricsOffsetMs);
         const int active = ot::lyrics::activeRichLineIndex(s.activeRichLyrics, pos);
         if (s.lyricsEnabled && !s.lyricsNoneChosen && s.activeRichLyrics.synced && active >= 0 &&
             static_cast<std::size_t>(active) < s.activeRichLyrics.lines.size()) {
-            const Rect caption{l.stage.left + 8, (std::max)(l.stage.top, l.stage.bottom - 40),
-                               l.stage.right - 8, l.stage.bottom};
-            r.fillRect(caption, s.theme.bgSunken.withAlpha(0.8f), 6);
+            const Rect caption{l.stage.left + 8, (std::max)(l.stage.top, l.stage.bottom - 44),
+                               l.stage.right - 8, l.stage.bottom - 4};
+            r.fillRect(caption, s.theme.bgSunken.withAlpha(0.84f), radii().tooltip);
             paintRichLyricLine(r, caption, s.activeRichLyrics, static_cast<std::size_t>(active), pos,
                                s.lyricsRomanize, !s.reduceMotion, s.theme, 15, true);
         }
@@ -3779,12 +3782,13 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
         const int64_t pos = s.playbackPositionMs - static_cast<int64_t>(s.lyricsOffsetMs);
         const int active = s.activeRichLyrics.synced ? ot::lyrics::activeRichLineIndex(s.activeRichLyrics, pos) : -1;
         const int count = static_cast<int>(s.activeRichLyrics.lines.size());
-        const int shown = (std::min)({5, count, (std::max)(1, static_cast<int>(l.stage.height() / 32))});
+        const int shown = (std::min)({7, count, (std::max)(1, static_cast<int>(l.stage.height() / 68.0f))});
         const int first = (std::clamp)(active - shown / 2, 0, count - shown);
+        const float lyricSize = l.wide ? 32.0f : 22.0f;
         for (int slot = 0; slot < shown; ++slot)
             paintRichLyricLine(r, nowPlayingLyricRow(l, slot, shown), s.activeRichLyrics,
                                static_cast<std::size_t>(first + slot), pos, s.lyricsRomanize, !s.reduceMotion,
-                               s.theme, 16, first + slot == active);
+                               s.theme, lyricSize, first + slot == active);
     }
     r.popClip();
 }
@@ -4056,33 +4060,35 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
 
 void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     const Rect panel = queueDrawerPanelRect(s);
-    r.fillRect(panel, s.theme.bgOverlay);
-    r.fillRect({panel.left, panel.top, panel.left + 1, panel.bottom}, s.theme.hairlineStrong);
+    const float rad = radii().surface;
+    const float artRad = radii().art;
+    r.fillRect(panel, s.theme.bgRaised);
+    r.fillRect({panel.left, panel.top, panel.left + 1, panel.bottom}, s.theme.hairlineDefault);
     r.drawText(L"Queue", {panel.left + 16, panel.top + 12, panel.right - 126, panel.top + 44},
                18, s.theme.fgPrimary, TextAlign::Left, true);
     const Rect history = queueDrawerHistoryRect(panel);
-    paintControlSurface(r, s, history, 7, s.queueHistoryView, false, false);
+    paintControlSurface(r, s, history, history.height() * 0.5f, s.queueHistoryView, false, false);
     paintButtonLabel(r, L"History", history, 10.5f,
                      s.queueHistoryView ? s.theme.accent : s.theme.fgSecondary, s.queueHistoryView);
     const Rect close = queueDrawerCloseRect(panel);
-    paintControlSurface(r, s, close, 7, false, false, false);
+    paintControlSurface(r, s, close, close.height() * 0.5f, false, false, false);
     paintButtonLabel(r, L"\u00D7", close, 16, s.theme.fgSecondary, true);
     const auto tabs = (std::min<std::size_t>)(3, s.queueNames.size());
     for (std::size_t i = 0; i < tabs; ++i) {
         const Rect tab = queueDrawerTabRect(panel, i);
         const bool active = !s.queueHistoryView && static_cast<int>(i) == s.activeQueueIndex;
         const auto& name = s.queueNames[i];
-        paintControlSurface(r, s, tab, 7, active, false, false);
+        paintControlSurface(r, s, tab, tab.height() * 0.5f, active, false, false);
         paintButtonLabel(r, std::wstring(name.begin(), name.end()), tab, 10.5f,
                          active ? s.theme.fgPrimary : s.theme.fgSecondary, active);
     }
     const Rect add = queueDrawerAddButtonRect(panel), smart = queueDrawerSmartOrderRect(panel),
                clear = queueDrawerClearRect(panel);
-    paintControlSurface(r, s, add, 7, false, false, false);
+    paintControlSurface(r, s, add, add.height() * 0.5f, false, false, false);
     paintButtonLabel(r, L"+", add, 13, s.theme.accent, true);
-    paintControlSurface(r, s, smart, 7, false, false, false);
+    paintControlSurface(r, s, smart, smart.height() * 0.5f, false, false, false);
     paintButtonLabel(r, L"Smart Order", smart, 10.5f, s.theme.fgPrimary, true);
-    paintControlSurface(r, s, clear, 7, false, false, false);
+    paintControlSurface(r, s, clear, clear.height() * 0.5f, false, false, false);
     paintButtonLabel(r, L"Clear", clear, 10.5f, s.theme.fgSecondary, false);
     // Preserve the OT Energy Arc in the queue header.
     const float arcLeft = panel.right - 116, arcRight = panel.right - 18;
@@ -4106,8 +4112,8 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
         for (int k=range.first; k<range.first+range.count && k<static_cast<int>(s.libraryHistory.size()); ++k) {
             const auto& item = s.libraryHistory[k];
             const Rect row=layout.row(k, offset);
-            paintRowSurface(r, s, row, 7, false, true);
-            paintCoverArt(r, s, {row.left+4,row.top+8,row.left+40,row.top+44}, item.coverSource, 6);
+            paintRowSurface(r, s, row, rad, false, true);
+            paintCoverArt(r, s, {row.left+4,row.top+8,row.left+40,row.top+44}, item.coverSource, artRad);
             r.drawText(item.track, {row.left+48,row.top+5,row.right-8,row.top+26}, 12, s.theme.fgPrimary);
             r.drawText(item.artist, {row.left+48,row.top+27,row.right-8,row.bottom-5}, 10, s.theme.fgSecondary);
         }
@@ -4120,8 +4126,9 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
         const Rect now = queueDrawerNowRect(panel);
         r.drawText(L"NOW PLAYING", {panel.left + 16, panel.top + 116, panel.right - 16, panel.top + 132},
                    9, s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
-        r.fillRect(now, s.theme.bgElevated, 8);
-        paintCoverArt(r, s, {now.left + 8, now.top + 6, now.left + 52, now.top + 50}, item.coverSource, 6);
+        r.fillRect(now, s.theme.bgOverlay, rad);
+        r.strokeRect(now, s.theme.hairlineDefault, 1.0f, rad);
+        paintCoverArt(r, s, {now.left + 8, now.top + 6, now.left + 52, now.top + 50}, item.coverSource, artRad);
         r.drawText(item.title, {now.left + 60, now.top + 4, now.right - 8, now.top + 26}, 12, s.theme.accent, TextAlign::Left, true);
         r.drawText(item.artist, {now.left + 60, now.top + 27, now.right - 8, now.bottom - 6}, 10, s.theme.fgSecondary);
         if (s.playbackDurationMs > 0 && !s.playbackIsRadio) {
@@ -4145,8 +4152,8 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     for (int k = range.first; k < range.first + range.count; ++k) {
         const auto& item = s.queueRows[static_cast<std::size_t>(first + k)];
         const Rect row = layout.row(k, offset);
-        paintRowSurface(r, s, row, 7, false, true);
-        paintCoverArt(r, s, {row.left + 4, row.top + 8, row.left + 40, row.top + 44}, item.coverSource, 6);
+        paintRowSurface(r, s, row, rad, false, true);
+        paintCoverArt(r, s, {row.left + 4, row.top + 8, row.left + 40, row.top + 44}, item.coverSource, artRad);
         r.drawText(item.title, {row.left + 48, row.top + 6, row.right - 92, row.top + 26}, 12, s.theme.fgPrimary, TextAlign::Left);
         std::wstring artistLine = item.artist;
         if (!s.jamQueueAttributions.empty()) {
@@ -4162,7 +4169,7 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
         for (const auto& [rect, label] : std::array<std::pair<Rect, const wchar_t*>, 3>{{
                  {queueDrawerRowUpRect(row), L"\u2191"}, {queueDrawerRowDownRect(row), L"\u2193"},
                  {queueDrawerRowRemoveRect(row), L"\u00D7"}}}) {
-            r.fillRect(rect, s.theme.bgOverlay.withAlpha(0.55f), 5);
+            r.fillRect(rect, s.theme.bgOverlay, rad);
             r.drawText(label, rect, 11, s.theme.fgTertiary, TextAlign::Center, false);
         }
     }
@@ -6826,9 +6833,10 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
     const float scale = r.dpiScale();
     const float width = static_cast<float>(r.width()) / scale;
     const float height = static_cast<float>(r.height()) / scale;
-    r.fillVerticalGradient({0.0f, 0.0f, width, height},
-                           mixColor(state.theme.bgRaised, state.theme.bgOverlay, 0.45f), state.theme.bgSunken, 10.0f);
-    r.fillRect({8.0f, 0.0f, width - 8.0f, 1.0f}, state.theme.surfaceTopHighlight);
+    const float rad = radii().surface;
+    const float artRad = radii().art;
+    r.fillRect({0.0f, 0.0f, width, height}, state.theme.bgBase, rad);
+    r.strokeRect({0.5f, 0.5f, width - 0.5f, height - 0.5f}, state.theme.hairlineDefault, 1.0f, rad);
 
     const std::wstring title = state.playbackConnecting
                                      ? (state.playbackIsRadio
@@ -6854,8 +6862,8 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
         const float coverSide = std::clamp(coverMax, 44.0f, 240.0f);
         const float coverTop = (std::max)(12.0f, (titleTop - 8.0f - coverSide) * 0.5f);
         const Rect cover{center - coverSide * 0.5f, coverTop, center + coverSide * 0.5f, coverTop + coverSide};
-        r.fillRect(cover, state.theme.accent.withAlpha(0.18f), 12.0f);
-        if (state.nowPlayingCoverSource.empty() || !r.drawCachedCover(state.nowPlayingCoverSource, cover, 1.0f, 12.0f)) {
+        r.fillRect(cover, state.theme.accent.withAlpha(0.18f), artRad);
+        if (state.nowPlayingCoverSource.empty() || !r.drawCachedCover(state.nowPlayingCoverSource, cover, 1.0f, artRad)) {
             const float cy = (cover.top + cover.bottom) * 0.5f;
             r.fillCircle(center, cy, coverSide * 0.26f, state.theme.accent.withAlpha(0.8f));
             r.fillCircle(center, cy, (std::max)(4.0f, coverSide * 0.075f), state.theme.bgSunken);
@@ -6874,23 +6882,24 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
         }
         if (state.miniPlayerHovered) {
             const Rect play = miniPlayerPlayRect("square", width, height);
-            r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, 10.0f);
+            r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, play.height() * 0.5f);
             paintButtonLabel(r, state.playbackConnecting ? L"Cancel" : state.playbackPlaying ? L"Pause" : L"Play", play,
                              compactSq ? 10.0f : 11.0f,
                              state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary, true);
             const Rect like = miniPlayerLikeRect("square", width, height);
-            r.fillRect(like, state.theme.bgRaised, 9.0f);
+            r.fillRect(like, state.theme.bgRaised, like.height() * 0.5f);
             r.drawText(savedCurrent ? L"\u2665" : L"\u2661", like, compactSq ? 16.0f : 19.0f,
                        savedCurrent ? state.theme.accent : state.theme.fgSecondary,
                        TextAlign::Center, true);
             const Rect close = miniPlayerCloseRect("square", width, height);
-            r.fillRect(close, state.theme.bgRaised, 8.0f);
+            r.fillRect(close, state.theme.bgRaised, close.height() * 0.5f);
             r.drawText(L"\u00d7", close, 16.0f, state.theme.fgTertiary, TextAlign::Center, true);
         }
         if (state.miniPlayerVolumeHudVisible) {
             const float hw = (std::min)(128.0f, width - 32.0f);
             const Rect hud{center - hw * 0.5f, height * 0.5f - 23.0f, center + hw * 0.5f, height * 0.5f + 23.0f};
-            r.fillRect(hud, state.theme.bgElevated, 8.0f);
+            r.fillRect(hud, state.theme.bgElevated, radii().tooltip);
+            r.strokeRect(hud, state.theme.hairlineDefault, 1.0f, radii().tooltip);
             r.drawText(L"Volume  " + std::to_wstring(state.volumePercent) + L"%", hud, 12.0f,
                        state.theme.fgPrimary, TextAlign::Center, true);
         }
@@ -6899,8 +6908,8 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
 
     if (state.miniPlayerMode == "wide") {
         const Rect cover{16.0f, 16.0f, 62.0f, 62.0f};
-        r.fillRect(cover, state.theme.accent.withAlpha(0.18f), 8.0f);
-        if (state.nowPlayingCoverSource.empty() || !r.drawCachedCover(state.nowPlayingCoverSource, cover, 1.0f, 8.0f)) {
+        r.fillRect(cover, state.theme.accent.withAlpha(0.18f), artRad);
+        if (state.nowPlayingCoverSource.empty() || !r.drawCachedCover(state.nowPlayingCoverSource, cover, 1.0f, artRad)) {
             r.fillCircle(cover.left + 23.0f, cover.top + 23.0f, 12.0f, state.theme.accent);
             r.fillCircle(cover.left + 23.0f, cover.top + 23.0f, 4.0f, state.theme.bgSunken);
         }
@@ -6908,16 +6917,16 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
                    state.playbackActive ? state.theme.fgPrimary : state.theme.fgTertiary, TextAlign::Left, true);
         r.drawText(artist, {76.0f, 42.0f, 398.0f, 62.0f}, 11.0f, state.theme.fgTertiary);
         const Rect play = miniPlayerPlayRect("wide");
-        r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, 9.0f);
+        r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, play.height() * 0.5f);
         paintButtonLabel(r, state.playbackConnecting ? L"Cancel" : state.playbackPlaying ? L"Pause" : L"Play", play,
                          10.0f, state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary, true);
         const Rect like = miniPlayerLikeRect("wide");
-        r.fillRect(like, state.theme.bgRaised, 9.0f);
+        r.fillRect(like, state.theme.bgRaised, like.height() * 0.5f);
             r.drawText(savedCurrent ? L"\u2665" : L"\u2661", like, 18.0f,
                        savedCurrent ? state.theme.accent : state.theme.fgSecondary,
                    TextAlign::Center, true);
         const Rect close = miniPlayerCloseRect("wide");
-        r.fillRect(close, state.theme.bgRaised, 8.0f);
+        r.fillRect(close, state.theme.bgRaised, close.height() * 0.5f);
         r.drawText(L"\u00d7", close, 16.0f, state.theme.fgTertiary, TextAlign::Center, true);
         const std::wstring firstLyric = state.miniPlayerLyrics[0].empty() ? L"Lyrics not loaded"
                                                                           : state.miniPlayerLyrics[0];
@@ -6940,7 +6949,8 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
         }
         if (state.miniPlayerVolumeHudVisible) {
             const Rect hud{192.0f, 62.0f, 328.0f, 102.0f};
-            r.fillRect(hud, state.theme.bgElevated, 8.0f);
+            r.fillRect(hud, state.theme.bgElevated, radii().tooltip);
+            r.strokeRect(hud, state.theme.hairlineDefault, 1.0f, radii().tooltip);
             r.drawText(L"Volume  " + std::to_wstring(state.volumePercent) + L"%", hud, 12.0f,
                        state.theme.fgPrimary, TextAlign::Center, true);
         }
@@ -6948,8 +6958,8 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
     }
 
     const Rect cover{10.0f, 10.0f, 46.0f, 46.0f};
-    r.fillRect(cover, state.theme.accent.withAlpha(0.18f), 7.0f);
-    if (state.nowPlayingCoverSource.empty() || !r.drawCachedCover(state.nowPlayingCoverSource, cover, 1.0f, 7.0f)) {
+    r.fillRect(cover, state.theme.accent.withAlpha(0.18f), artRad);
+    if (state.nowPlayingCoverSource.empty() || !r.drawCachedCover(state.nowPlayingCoverSource, cover, 1.0f, artRad)) {
         r.fillCircle(cover.left + 18.0f, cover.top + 18.0f, 4.0f, state.theme.accent);
         r.fillCircle(cover.left + 18.0f, cover.top + 18.0f, 1.6f, state.theme.bgSunken);
     }
@@ -6959,17 +6969,17 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
     r.drawText(artist, {56.0f, 29.0f, 254.0f, 47.0f}, 10.5f, state.theme.fgTertiary);
 
     const Rect play = miniPlayerPlayRect();
-    r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, 8.0f);
+    r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, play.height() * 0.5f);
     r.drawText(state.playbackConnecting ? L"Cancel" : state.playbackPlaying ? L"Pause" : L"Play",
                {play.left + 2.0f, play.top + 13.0f,
                    play.right - 2.0f, play.bottom - 10.0f}, 10.0f,
                state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary, TextAlign::Center, true);
     const Rect like = miniPlayerLikeRect();
-    r.fillRect(like, state.theme.bgRaised, 8.0f);
+    r.fillRect(like, state.theme.bgRaised, like.height() * 0.5f);
     r.drawText(savedCurrent ? L"\u2665" : L"\u2661", like, 18.0f,
                savedCurrent ? state.theme.accent : state.theme.fgSecondary, TextAlign::Center, true);
     const Rect close = miniPlayerCloseRect();
-    r.fillRect(close, state.theme.bgRaised, 8.0f);
+    r.fillRect(close, state.theme.bgRaised, close.height() * 0.5f);
     r.drawText(L"\u00d7", close, 16.0f, state.theme.fgTertiary, TextAlign::Center, true);
 
     r.fillRect({0.0f, height - 2.0f, width, height}, state.theme.hairlineDefault);
@@ -6981,8 +6991,8 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
     }
     if (state.miniPlayerVolumeHudVisible) {
         const Rect hud{140.0f, 8.0f, 252.0f, 48.0f};
-        r.fillRect(hud, state.theme.bgElevated, 8.0f);
-        r.strokeRect(hud, state.theme.hairlineDefault, 1.0f, 8.0f);
+        r.fillRect(hud, state.theme.bgElevated, radii().tooltip);
+        r.strokeRect(hud, state.theme.hairlineDefault, 1.0f, radii().tooltip);
         r.drawText(L"Volume  " + std::to_wstring(state.volumePercent) + L"%",
                    {hud.left + 4.0f, hud.top + 11.0f, hud.right - 4.0f, hud.bottom - 7.0f}, 11.0f,
                    state.theme.fgPrimary, TextAlign::Center, true);
@@ -6998,14 +7008,14 @@ void paintVideoWindow(ot::gfx::Renderer& r, const ShellState& state) {
         r.drawBitmapRect(state.videoBitmap, frame, state.videoBitmapSrc, true, 1.0f, 0.0f);
         if (state.videoUsingOfficial) {
             const Rect pill{14.0f, 14.0f, 112.0f, 36.0f};
-            r.fillRect(pill, Color{0.04f, 0.04f, 0.05f, 0.78f}, 6.0f);
+            r.fillRect(pill, Color{0.04f, 0.04f, 0.05f, 0.78f}, radii().badge);
             r.drawText(L"OFFICIAL", {pill.left + 6.0f, pill.top + 5.0f, pill.right - 6.0f, pill.bottom - 4.0f},
                        10.0f, state.theme.fgPrimary, TextAlign::Center, true, false, TextFont::Monospace);
         }
     } else {
         const float artSide = (std::min)(w * 0.42f, h * 0.56f);
         const Rect art{(w - artSide) * 0.5f, (h - artSide) * 0.42f, (w + artSide) * 0.5f, (h + artSide) * 0.42f};
-        paintCoverArt(r, state, art, state.nowPlayingCoverSource, 12.0f);
+        paintCoverArt(r, state, art, state.nowPlayingCoverSource, radii().art);
         const std::wstring msg = state.videoStatusText.empty()
                                      ? (state.playbackActive ? L"No video picture for this track" : L"Nothing playing")
                                      : state.videoStatusText;

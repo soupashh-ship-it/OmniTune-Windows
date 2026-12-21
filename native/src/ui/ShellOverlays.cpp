@@ -292,8 +292,8 @@ protected:
         for (std::size_t i = 0; i < maxShow; ++i) {
             const auto& dev = state_.castDevices[i];
             const Rect row = castPickerDeviceRowRect(panel_, static_cast<int>(i));
-            r.fillRect(row, dev.active ? state_.theme.accent.withAlpha(0.16f) : state_.theme.bgRaised, 9.0f);
-            r.strokeRect(row, dev.active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, 9.0f);
+            r.fillRect(row, dev.active ? state_.theme.accent.withAlpha(0.16f) : state_.theme.bgRaised, radii().surface);
+            r.strokeRect(row, dev.active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, radii().surface);
             r.drawText(dev.name, {row.left + 12.0f, row.top + 7.0f, row.right - 108.0f, row.top + 28.0f}, 13.0f,
                        state_.theme.fgPrimary, TextAlign::Left, true);
             const std::wstring meta = std::wstring(dev.kind.begin(), dev.kind.end()) + L"  \u2022  " + dev.address;
@@ -306,8 +306,8 @@ protected:
         }
         if (state_.castDevices.empty() && !state_.castDiscovering) {
             const Rect localRow{panel_.left + 20.0f, panel_.top + 96.0f, panel_.right - 20.0f, panel_.top + 150.0f};
-            r.fillRect(localRow, state_.theme.accent.withAlpha(0.14f), 9.0f);
-            r.strokeRect(localRow, state_.theme.accent.withAlpha(0.65f), 1.0f, 9.0f);
+            r.fillRect(localRow, state_.theme.accent.withAlpha(0.14f), radii().surface);
+            r.strokeRect(localRow, state_.theme.accent.withAlpha(0.65f), 1.0f, radii().surface);
             r.drawText(L"This computer", {localRow.left + 14.0f, localRow.top + 8.0f, localRow.right - 108.0f, localRow.top + 28.0f},
                        13.0f, state_.theme.fgPrimary, TextAlign::Left, true);
             r.drawText(L"System default audio output", {localRow.left + 14.0f, localRow.top + 28.0f, localRow.right - 108.0f, localRow.bottom - 6.0f},
@@ -321,17 +321,17 @@ protected:
 
         if (state_.castConnected) {
             const Rect pp = castPickerPlayPauseRect(panel_);
-            r.fillRect(pp, state_.theme.accent, 8.0f);
+            r.fillRect(pp, state_.theme.accent, pp.height() * 0.5f);
             paintButtonLabel(r, state_.castPlaying ? L"Pause" : L"Play", pp, 11.5f, state_.theme.bgBase, true);
 
             const Rect vd = castPickerVolDownRect(panel_);
-            r.fillRect(vd, state_.theme.bgElevated, 8.0f);
-            r.strokeRect(vd, state_.theme.hairlineDefault, 1.0f, 8.0f);
+            r.fillRect(vd, state_.theme.bgElevated, vd.height() * 0.5f);
+            r.strokeRect(vd, state_.theme.hairlineDefault, 1.0f, vd.height() * 0.5f);
             paintButtonLabel(r, L"Vol -", vd, 11.0f, state_.theme.fgSecondary, true);
 
             const Rect vu = castPickerVolUpRect(panel_);
-            r.fillRect(vu, state_.theme.bgElevated, 8.0f);
-            r.strokeRect(vu, state_.theme.hairlineDefault, 1.0f, 8.0f);
+            r.fillRect(vu, state_.theme.bgElevated, vu.height() * 0.5f);
+            r.strokeRect(vu, state_.theme.hairlineDefault, 1.0f, vu.height() * 0.5f);
             paintButtonLabel(r, L"Vol +", vu, 11.0f, state_.theme.fgSecondary, true);
 
             const std::wstring volText = std::to_wstring(state_.castVolumePercent) + L"%  " + state_.castStateText;
@@ -339,8 +339,8 @@ protected:
                        11.0f, state_.theme.fgSecondary, TextAlign::Left, false, false, TextFont::Monospace);
 
             const Rect dc = castPickerDisconnectRect(panel_);
-            r.fillRect(dc, state_.theme.bgElevated, 8.0f);
-            r.strokeRect(dc, state_.theme.hairlineDefault, 1.0f, 8.0f);
+            r.fillRect(dc, state_.theme.bgElevated, dc.height() * 0.5f);
+            r.strokeRect(dc, state_.theme.hairlineDefault, 1.0f, dc.height() * 0.5f);
             paintButtonLabel(r, L"Disconnect", dc, 11.0f, state_.theme.fgPrimary, true);
         }
     }
@@ -385,8 +385,8 @@ protected:
         const float boxLeft = panel_.left + (panel_.width() - boxSide) * 0.5f;
         const float boxTop = panel_.top + 86.0f;
         const Rect qrCard{boxLeft, boxTop, boxLeft + boxSide, boxTop + boxSide};
-        r.fillRect(qrCard, Color{0.99f, 0.99f, 0.99f, 1.0f}, 12.0f);
-        r.strokeRect(qrCard, state_.theme.hairlineDefault, 1.0f, 12.0f);
+        r.fillRect(qrCard, Color{0.99f, 0.99f, 0.99f, 1.0f}, radii().surface);
+        r.strokeRect(qrCard, state_.theme.hairlineDefault, 1.0f, radii().surface);
 
         if (!state_.remoteQrMatrix.empty()) {
             const int sz = state_.remoteQrMatrix.size;
@@ -430,12 +430,12 @@ protected:
                    11.0f, state_.theme.fgTertiary, TextAlign::Center);
 
         const Rect rotBtn = remoteQrRotateRect(panel_);
-        r.fillRect(rotBtn, state_.theme.bgRaised, 8.0f);
-        r.strokeRect(rotBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
+        r.fillRect(rotBtn, state_.theme.bgRaised, rotBtn.height() * 0.5f);
+        r.strokeRect(rotBtn, state_.theme.hairlineDefault, 1.0f, rotBtn.height() * 0.5f);
         r.drawText(L"New code", {rotBtn.left + 4.0f, rotBtn.top + 8.0f, rotBtn.right - 4.0f, rotBtn.bottom - 5.0f},
                    12.0f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect closeBtn = remoteQrCloseRect(panel_);
-        r.fillRect(closeBtn, state_.theme.accent, 8.0f);
+        r.fillRect(closeBtn, state_.theme.accent, closeBtn.height() * 0.5f);
         r.drawText(L"Close", {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
                    12.0f, state_.theme.bgBase, TextAlign::Center, true);
     }
@@ -503,8 +503,8 @@ protected:
             const auto& c = state_.videoPickerChoices[i];
             const Rect row = videoPickerRowRect(panel_, static_cast<int>(i));
             const bool active = !state_.videoPickerCurrentId.empty() && state_.videoPickerCurrentId == c.videoId;
-            r.fillRect(row, active ? state_.theme.accent.withAlpha(0.16f) : state_.theme.bgRaised, 8.0f);
-            r.strokeRect(row, active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, 8.0f);
+            r.fillRect(row, active ? state_.theme.accent.withAlpha(0.16f) : state_.theme.bgRaised, radii().surface);
+            r.strokeRect(row, active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, radii().surface);
             r.drawText(c.title, {row.left + 12.0f, row.top + 6.0f, row.right - 92.0f, row.top + 26.0f}, 12.5f,
                        state_.theme.fgPrimary, TextAlign::Left, true);
             std::wstring meta = c.channel;
@@ -523,19 +523,19 @@ protected:
                        state_.theme.fgTertiary, TextAlign::Center);
         }
         const Rect origBtn = videoPickerOriginalRect(panel_);
-        r.fillRect(origBtn, state_.theme.bgRaised, 8.0f);
-        r.strokeRect(origBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
+        r.fillRect(origBtn, state_.theme.bgRaised, origBtn.height() * 0.5f);
+        r.strokeRect(origBtn, state_.theme.hairlineDefault, 1.0f, origBtn.height() * 0.5f);
         r.drawText(L"Use track upload",
                    {origBtn.left + 4.0f, origBtn.top + 8.0f, origBtn.right - 4.0f, origBtn.bottom - 5.0f},
                    11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect offBtn = videoPickerDisableRect(panel_);
-        r.fillRect(offBtn, state_.theme.bgRaised, 8.0f);
-        r.strokeRect(offBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
+        r.fillRect(offBtn, state_.theme.bgRaised, offBtn.height() * 0.5f);
+        r.strokeRect(offBtn, state_.theme.hairlineDefault, 1.0f, offBtn.height() * 0.5f);
         r.drawText(L"Cover only",
                    {offBtn.left + 4.0f, offBtn.top + 8.0f, offBtn.right - 4.0f, offBtn.bottom - 5.0f},
                    11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect closeBtn = videoPickerCloseRect(panel_);
-        r.fillRect(closeBtn, state_.theme.accent, 8.0f);
+        r.fillRect(closeBtn, state_.theme.accent, closeBtn.height() * 0.5f);
         r.drawText(L"Close",
                    {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
                    11.5f, state_.theme.bgBase, TextAlign::Center, true);
@@ -629,7 +629,7 @@ protected:
                    11.5f, state_.matchPickerError.empty() ? state_.theme.fgSecondary : state_.theme.statusError);
 
         const Rect sBtn{panel_.right - 114.0f, panel_.top + 82.0f, panel_.right - 20.0f, panel_.top + 120.0f};
-        paintControlSurface(r, state_, sBtn, 8.0f, false, true, false);
+        paintControlSurface(r, state_, sBtn, sBtn.height() * 0.5f, false, true, false);
         paintButtonLabel(r, L"Search", sBtn, 11.5f, state_.theme.onAccent, true);
 
         const std::size_t maxShow = (std::min<std::size_t>)(6, state_.matchPickerChoices.size());
@@ -640,19 +640,19 @@ protected:
             const auto& c = state_.matchPickerChoices[i];
             const bool active = c.pinned || (!state_.matchPickerCurrentVideoId.empty() &&
                                              state_.matchPickerCurrentVideoId == c.videoId);
-            r.fillRect(row, active ? state_.theme.accent.withAlpha(0.14f) : state_.theme.bgRaised, 8.0f);
-            r.strokeRect(row, active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, 8.0f);
+            r.fillRect(row, active ? state_.theme.accent.withAlpha(0.14f) : state_.theme.bgRaised, radii().surface);
+            r.strokeRect(row, active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, radii().surface);
             // Candidate thumbnail via CoverImageCache (clean YT glyph fallback while loading/offline).
             const Rect thumb{row.left + 8.0f, row.top + 8.0f, row.left + 72.0f, row.bottom - 8.0f};
-            r.fillRect(thumb, state_.theme.bgBase, 5.0f);
+            r.fillRect(thumb, state_.theme.bgBase, radii().art);
             const std::wstring thumbUrl = L"https://i.ytimg.com/vi/" + ot::core::toWide(c.videoId) + L"/mqdefault.jpg";
-            if (!r.drawCachedCover(thumbUrl, thumb, 1.0f, 5.0f)) {
-                r.strokeRect(thumb, active ? state_.theme.accent.withAlpha(0.55f) : state_.theme.hairlineSubtle, 1.0f, 5.0f);
+            if (!r.drawCachedCover(thumbUrl, thumb, 1.0f, radii().art)) {
+                r.strokeRect(thumb, active ? state_.theme.accent.withAlpha(0.55f) : state_.theme.hairlineSubtle, 1.0f, radii().art);
                 r.drawText(L"YT", {thumb.left, thumb.top + 10.0f, thumb.right, thumb.bottom - 6.0f}, 10.5f,
                            active ? state_.theme.accent : state_.theme.fgTertiary, TextAlign::Center, true, false,
                            TextFont::Monospace);
             } else {
-                r.strokeRect(thumb, active ? state_.theme.accent.withAlpha(0.65f) : state_.theme.hairlineSubtle, 1.0f, 5.0f);
+                r.strokeRect(thumb, active ? state_.theme.accent.withAlpha(0.65f) : state_.theme.hairlineSubtle, 1.0f, radii().art);
             }
 
             r.drawText(c.title, {row.left + 82.0f, row.top + 6.0f, row.right - 102.0f, row.top + 26.0f},
@@ -680,10 +680,10 @@ protected:
         }
 
         const Rect clr{panel_.left + 20.0f, panel_.bottom - 50.0f, panel_.left + 168.0f, panel_.bottom - 16.0f};
-        paintControlSurface(r, state_, clr, 8.0f, false, false, false);
+        paintControlSurface(r, state_, clr, clr.height() * 0.5f, false, false, false);
         paintButtonLabel(r, L"Reset to Auto", clr, 11.0f, state_.theme.fgSecondary, false);
         const Rect cls{panel_.right - 110.0f, panel_.bottom - 50.0f, panel_.right - 20.0f, panel_.bottom - 16.0f};
-        paintControlSurface(r, state_, cls, 8.0f, false, true, false);
+        paintControlSurface(r, state_, cls, cls.height() * 0.5f, false, true, false);
         paintButtonLabel(r, L"Close", cls, 11.0f, state_.theme.onAccent, true);
     }
 
@@ -778,8 +778,8 @@ protected:
             }
         } else {
             auto drawCard = [&](const Rect& cr, const wchar_t* label, const wchar_t* desc, const wchar_t* ext) {
-                r.fillRect(cr, state_.theme.bgRaised, 8.0f);
-                r.strokeRect(cr, state_.theme.hairlineSubtle, 1.0f, 8.0f);
+                r.fillRect(cr, state_.theme.bgRaised, radii().surface);
+                r.strokeRect(cr, state_.theme.hairlineSubtle, 1.0f, radii().surface);
                 r.drawText(label, {cr.left + 14.0f, cr.top + 8.0f, cr.right - 96.0f, cr.top + 28.0f},
                            12.5f, state_.theme.fgPrimary, TextAlign::Left, true);
                 r.drawText(desc, {cr.left + 14.0f, cr.top + 28.0f, cr.right - 96.0f, cr.bottom - 6.0f},
@@ -803,7 +803,7 @@ protected:
             }
         }
         const Rect cls{panel_.right - 122.0f, panel_.bottom - 50.0f, panel_.right - 20.0f, panel_.bottom - 16.0f};
-        paintControlSurface(r, state_, cls, 8.0f, false, !state_.importDialogBusy, false);
+        paintControlSurface(r, state_, cls, cls.height() * 0.5f, false, !state_.importDialogBusy, false);
         paintButtonLabel(r, state_.importDialogBusy ? L"Cancel" : L"Done", cls, 11.5f,
                          state_.importDialogBusy ? state_.theme.fgPrimary : state_.theme.onAccent, true);
     }
@@ -1080,8 +1080,8 @@ protected:
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
         // D5-03: Free-text manual search bar + Search button inside Wrong lyrics? picker.
         const Rect queryBox{panel_.left + 20.0f, panel_.top + 46.0f, panel_.right - 110.0f, panel_.top + 72.0f};
-        r.fillRect(queryBox, state_.theme.bgRaised, 6.0f);
-        r.strokeRect(queryBox, state_.theme.hairlineDefault, 1.0f, 6.0f);
+        r.fillRect(queryBox, state_.theme.bgRaised, radii().field);
+        r.strokeRect(queryBox, state_.theme.hairlineDefault, 1.0f, radii().field);
         const std::wstring qDisplay = state_.lyricsPickerQuery.empty()
                                           ? (state_.lyricsPickerSearching
                                                  ? L"Searching LRCLIB, Better Lyrics, Apple Music, KuGou & NetEase..."
@@ -1090,8 +1090,8 @@ protected:
         r.drawText(qDisplay, {queryBox.left + 10.0f, queryBox.top + 5.0f, queryBox.right - 8.0f, queryBox.bottom - 4.0f},
                    11.5f, state_.lyricsPickerQuery.empty() ? state_.theme.fgTertiary : state_.theme.fgPrimary);
         const Rect searchBtn{panel_.right - 102.0f, panel_.top + 46.0f, panel_.right - 20.0f, panel_.top + 72.0f};
-        r.fillRect(searchBtn, state_.theme.accent.withAlpha(0.18f), 6.0f);
-        r.strokeRect(searchBtn, state_.theme.accent.withAlpha(0.65f), 1.0f, 6.0f);
+        r.fillRect(searchBtn, state_.theme.accent.withAlpha(0.18f), searchBtn.height() * 0.5f);
+        r.strokeRect(searchBtn, state_.theme.accent.withAlpha(0.65f), 1.0f, searchBtn.height() * 0.5f);
         r.drawText(L"Search", {searchBtn.left + 4.0f, searchBtn.top + 5.0f, searchBtn.right - 4.0f, searchBtn.bottom - 4.0f},
                    11.0f, state_.theme.accent, TextAlign::Center, true);
         const std::size_t maxShow = (std::min<std::size_t>)(5, state_.lyricsPickerChoices.size());
@@ -1100,8 +1100,8 @@ protected:
             const Rect row = lyricsPickerRowRect(panel_, static_cast<int>(i));
             const bool active = state_.activeRichLyrics.source == hit.source &&
                                 (hit.id == 0 || hit.id == state_.activeRichLyrics.lrclibId);
-            r.fillRect(row, active ? state_.theme.accent.withAlpha(0.16f) : state_.theme.bgRaised, 8.0f);
-            r.strokeRect(row, active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, 8.0f);
+            r.fillRect(row, active ? state_.theme.accent.withAlpha(0.16f) : state_.theme.bgRaised, radii().surface);
+            r.strokeRect(row, active ? state_.theme.accent : state_.theme.hairlineSubtle, 1.0f, radii().surface);
             std::wstring title = ot::core::toWide(hit.title);
             if (!hit.artist.empty()) title += L"  \u2022  " + ot::core::toWide(hit.artist);
             r.drawText(title, {row.left + 12.0f, row.top + 6.0f, row.right - 134.0f, row.top + 26.0f}, 12.5f,
@@ -1131,22 +1131,22 @@ protected:
                        state_.theme.fgTertiary, TextAlign::Center);
         }
         const Rect autoBtn = lyricsPickerAutoRect(panel_);
-        r.fillRect(autoBtn, state_.theme.bgRaised, 8.0f);
-        r.strokeRect(autoBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
+        r.fillRect(autoBtn, state_.theme.bgRaised, autoBtn.height() * 0.5f);
+        r.strokeRect(autoBtn, state_.theme.hairlineDefault, 1.0f, autoBtn.height() * 0.5f);
         r.drawText(L"Auto match", {autoBtn.left + 4.0f, autoBtn.top + 8.0f, autoBtn.right - 4.0f, autoBtn.bottom - 5.0f},
                    11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect noneBtn = lyricsPickerNoneRect(panel_);
-        r.fillRect(noneBtn, state_.theme.bgRaised, 8.0f);
-        r.strokeRect(noneBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
+        r.fillRect(noneBtn, state_.theme.bgRaised, noneBtn.height() * 0.5f);
+        r.strokeRect(noneBtn, state_.theme.hairlineDefault, 1.0f, noneBtn.height() * 0.5f);
         r.drawText(L"No lyrics", {noneBtn.left + 4.0f, noneBtn.top + 8.0f, noneBtn.right - 4.0f, noneBtn.bottom - 5.0f},
                    11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect importBtn{noneBtn.right + 8.0f, noneBtn.top, noneBtn.right + 102.0f, noneBtn.bottom};
-        r.fillRect(importBtn, state_.theme.bgRaised, 8.0f);
-        r.strokeRect(importBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
+        r.fillRect(importBtn, state_.theme.bgRaised, importBtn.height() * 0.5f);
+        r.strokeRect(importBtn, state_.theme.hairlineDefault, 1.0f, importBtn.height() * 0.5f);
         r.drawText(L"Import .lrc", {importBtn.left + 4.0f, importBtn.top + 8.0f, importBtn.right - 4.0f, importBtn.bottom - 5.0f},
                    11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect closeBtn = lyricsPickerCloseRect(panel_);
-        r.fillRect(closeBtn, state_.theme.accent, 8.0f);
+        r.fillRect(closeBtn, state_.theme.accent, closeBtn.height() * 0.5f);
         r.drawText(L"Close", {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
                    11.5f, state_.theme.bgBase, TextAlign::Center, true);
     }
@@ -1207,11 +1207,11 @@ protected:
         for (std::size_t i = 0; i < countries.size(); ++i) {
             const Rect option = radioCountryOptionRect(state_, content, i);
             const bool selected = countries[i].first == state_.radioCountryCode;
-            r.fillRect(option, selected ? state_.theme.accent.withAlpha(0.18f) : state_.theme.bgOverlay, 4.0f);
+            r.fillRect(option, selected ? state_.theme.accent.withAlpha(0.18f) : state_.theme.bgOverlay, radii().surface);
             r.drawText(countries[i].second,
                        {option.left + 10.0f, option.top + 5.0f, option.right - 8.0f, option.bottom - 4.0f},
                        10.0f, selected ? state_.theme.accent : state_.theme.fgSecondary, TextAlign::Left, selected);
-            r.strokeRect(option, state_.theme.hairlineSubtle, 0.5f, 4.0f);
+            r.strokeRect(option, state_.theme.hairlineSubtle, 0.5f, radii().surface);
         }
     }
 
@@ -1413,10 +1413,10 @@ public:
         r.fillVerticalGradient({0.0f, 0.0f, w, h}, topTint, state_.theme.bgBase, 0.0f);
 
         const Rect coverBox{28.0f, 28.0f, 76.0f, 76.0f};
-        if (!state_.nowPlayingCoverSource.empty()) paintCoverArt(r, state_, coverBox, state_.nowPlayingCoverSource, 8.0f);
+        if (!state_.nowPlayingCoverSource.empty()) paintCoverArt(r, state_, coverBox, state_.nowPlayingCoverSource, radii().art);
         else {
-            r.fillRect(coverBox, state_.theme.bgRaised, 8.0f);
-            r.strokeRect(coverBox, state_.theme.hairlineSubtle, 1.0f, 8.0f);
+            r.fillRect(coverBox, state_.theme.bgRaised, radii().art);
+            r.strokeRect(coverBox, state_.theme.hairlineSubtle, 1.0f, radii().art);
         }
         r.drawText(state_.playbackActive
                        ? (state_.nowPlayingTitle.empty() ? L"Unknown track" : state_.nowPlayingTitle)
@@ -1436,8 +1436,8 @@ public:
         r.drawText(sub, {88.0f, 54.0f, (std::max)(160.0f, w - 586.0f), 76.0f}, 12.0f, state_.theme.fgSecondary);
 
         auto drawFsButton = [&](const Rect& br, std::wstring_view label, bool active) {
-            r.fillRect(br, active ? state_.theme.accent.withAlpha(0.20f) : state_.theme.bgRaised.withAlpha(0.86f), 8.0f);
-            r.strokeRect(br, active ? state_.theme.accent : state_.theme.hairlineDefault, 1.0f, 8.0f);
+            r.fillRect(br, active ? state_.theme.accent.withAlpha(0.20f) : state_.theme.bgRaised, br.height() * 0.5f);
+            r.strokeRect(br, active ? state_.theme.accent : state_.theme.hairlineDefault, 1.0f, br.height() * 0.5f);
             r.drawText(label, {br.left + 4.0f, br.top + 8.0f, br.right - 4.0f, br.bottom - 5.0f}, 11.5f,
                        active ? state_.theme.fgPrimary : state_.theme.fgSecondary, TextAlign::Center, true);
         };
@@ -1486,7 +1486,7 @@ public:
                 const Rect row = lyricsFullscreenLineRect(iw, ih, slot, shown);
                 const bool isActive = activeIdx >= 0 && lineIdx == static_cast<std::size_t>(activeIdx);
                 paintRichLyricLine(r, row, state_.activeRichLyrics, lineIdx, adjPos, state_.lyricsRomanize,
-                                   !state_.reduceMotion, state_.theme, 26.0f, isActive);
+                                   !state_.reduceMotion, state_.theme, isActive ? 36.0f : 26.0f, isActive);
                 if (state_.lyricsTranslateEnabled && lineIdx < state_.lyricsTranslatedLines.size() &&
                     !state_.lyricsTranslatedLines[lineIdx].empty()) {
                     r.drawText(state_.lyricsTranslatedLines[lineIdx],
@@ -1499,8 +1499,8 @@ public:
         if (!state_.songFactsDescription.empty()) {
             const float cardW = (std::min)(520.0f, w - 56.0f);
             const Rect factBox{28.0f, h - 156.0f, 28.0f + cardW, h - 72.0f};
-            r.fillRect(factBox, state_.theme.bgRaised.withAlpha(0.92f), 10.0f);
-            r.strokeRect(factBox, state_.theme.accent.withAlpha(0.45f), 1.0f, 10.0f);
+            r.fillRect(factBox, state_.theme.bgRaised, radii().surface);
+            r.strokeRect(factBox, state_.theme.accent.withAlpha(0.45f), 1.0f, radii().surface);
             r.drawText(L"ABOUT THE SONG" + (state_.songFactsMeta.empty() ? L"" : L"  \u2022  " + state_.songFactsMeta),
                        {factBox.left + 12.0f, factBox.top + 6.0f, factBox.right - 12.0f, factBox.top + 22.0f},
                        10.5f, state_.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
@@ -1667,17 +1667,17 @@ public:
         auto& r = c.renderer();
         const float w = rect().width() > 1.f ? rect().width() : static_cast<float>(state_.windowWidth);
         const float h = rect().height() > 1.f ? rect().height() : static_cast<float>(state_.windowHeight);
-        r.fillRect({0, 0, w, h}, Color::rgb(0x090A0C, 0.78f));
+        r.fillRect({0, 0, w, h}, state_.theme.scrim);
         const Rect p = panelRect();
-        r.fillRect(p, state_.theme.bgRaised, 14.0f);
-        r.strokeRect(p, state_.theme.hairlineDefault, 1.0f, 14.0f);
+        r.fillRect(p, state_.theme.bgRaised, radii().dialog);
+        r.strokeRect(p, state_.theme.hairlineDefault, 1.0f, radii().dialog);
         r.drawText(L"Share Lyrics & Track Card (1080px PNG)",
                    {p.left + 24.0f, p.top + 18.0f, p.right - 24.0f, p.top + 48.0f},
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
 
         auto drawPill = [&](const Rect& br, std::wstring_view lbl, bool active) {
-            r.fillRect(br, active ? state_.theme.accent.withAlpha(0.22f) : state_.theme.bgBase, 8.0f);
-            r.strokeRect(br, active ? state_.theme.accent : state_.theme.hairlineDefault, 1.0f, 8.0f);
+            r.fillRect(br, active ? state_.theme.accent.withAlpha(0.22f) : state_.theme.bgBase, br.height() * 0.5f);
+            r.strokeRect(br, active ? state_.theme.accent : state_.theme.hairlineDefault, 1.0f, br.height() * 0.5f);
             r.drawText(lbl, {br.left + 4.0f, br.top + 6.0f, br.right - 4.0f, br.bottom - 4.0f},
                        12.0f, active ? state_.theme.accent : state_.theme.fgSecondary, TextAlign::Center, active);
         };
@@ -1689,11 +1689,11 @@ public:
 
         // Live card preview plate
         const auto ink = ot::core::resolveShareCardInk(
-            static_cast<ot::core::ShareCardStyle>(std::clamp(state_.shareCardStyle, 0, 3)), 0xC8A96B);
+            static_cast<ot::core::ShareCardStyle>(std::clamp(state_.shareCardStyle, 0, 3)), 0xDDFF47);
         const Rect pv{p.left + 24.0f, p.top + 144.0f, p.right - 24.0f, p.bottom - 76.0f};
-        r.fillRect(pv, Color::rgb(ink.bgRgb, 1.0f), 12.0f);
-        r.fillRect(pv.inset(14.0f), Color::rgb(ink.cardRgb, 0.92f), 10.0f);
-        r.strokeRect(pv.inset(14.0f), Color::rgb(ink.primaryTextRgb, 0.16f), 1.0f, 10.0f);
+        r.fillRect(pv, Color::rgb(ink.bgRgb, 1.0f), radii().surface);
+        r.fillRect(pv.inset(14.0f), Color::rgb(ink.cardRgb, 0.96f), radii().surface);
+        r.strokeRect(pv.inset(14.0f), Color::rgb(ink.primaryTextRgb, 0.16f), 1.0f, radii().surface);
         const std::wstring title = state_.nowPlayingTitle.empty() ? L"So What" : state_.nowPlayingTitle;
         const std::wstring artist = state_.nowPlayingArtist.empty() ? L"Miles Davis" : state_.nowPlayingArtist;
         r.drawText(title + L"  \u2022  " + artist,
@@ -1782,17 +1782,17 @@ public:
         auto& r = c.renderer();
         const float w = rect().width() > 1.f ? rect().width() : static_cast<float>(state_.windowWidth);
         const float h = rect().height() > 1.f ? rect().height() : static_cast<float>(state_.windowHeight);
-        r.fillRect({0, 0, w, h}, Color::rgb(0x090A0C, 0.78f));
+        r.fillRect({0, 0, w, h}, state_.theme.scrim);
         const Rect p = panelRect();
-        r.fillRect(p, state_.theme.bgRaised, 14.0f);
-        r.strokeRect(p, state_.theme.hairlineDefault, 1.0f, 14.0f);
+        r.fillRect(p, state_.theme.bgRaised, radii().dialog);
+        r.strokeRect(p, state_.theme.hairlineDefault, 1.0f, radii().dialog);
         r.drawText(L"Song Recognition (Shazam)",
                    {p.left + 24.0f, p.top + 18.0f, p.right - 24.0f, p.top + 48.0f},
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
 
         auto drawBtn = [&](const Rect& br, std::wstring_view lbl, bool primary) {
-            r.fillRect(br, primary ? state_.theme.accent.withAlpha(0.22f) : state_.theme.bgBase, 8.0f);
-            r.strokeRect(br, primary ? state_.theme.accent : state_.theme.hairlineDefault, 1.0f, 8.0f);
+            r.fillRect(br, primary ? state_.theme.accent.withAlpha(0.22f) : state_.theme.bgBase, br.height() * 0.5f);
+            r.strokeRect(br, primary ? state_.theme.accent : state_.theme.hairlineDefault, 1.0f, br.height() * 0.5f);
             r.drawText(lbl, {br.left + 6.0f, br.top + 7.0f, br.right - 6.0f, br.bottom - 5.0f},
                        12.0f, primary ? state_.theme.accent : state_.theme.fgSecondary, TextAlign::Center, primary);
         };
@@ -1800,8 +1800,8 @@ public:
         drawBtn(listenBtn_->rect(), state_.recognizeListening ? L"Listening..." : L"Listen Now", true);
 
         const Rect matchCard{p.left + 24.0f, p.top + 114.0f, p.right - 24.0f, p.top + 194.0f};
-        r.fillRect(matchCard, state_.theme.bgBase, 10.0f);
-        r.strokeRect(matchCard, state_.theme.hairlineSubtle, 1.0f, 10.0f);
+        r.fillRect(matchCard, state_.theme.bgBase, radii().surface);
+        r.strokeRect(matchCard, state_.theme.hairlineSubtle, 1.0f, radii().surface);
         if (!state_.recognizeMatchTitle.empty()) {
             r.drawText(state_.recognizeMatchTitle,
                        {matchCard.left + 16.0f, matchCard.top + 14.0f, matchCard.right - 148.0f, matchCard.top + 40.0f},
