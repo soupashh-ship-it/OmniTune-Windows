@@ -3,46 +3,46 @@
   "theme": "light",
   "color": {
     "bg": {
-      "base": "#EEF0F5",
-      "raised": "#F8F9FC",
-      "overlay": "#FCFDFE",
-      "sunken": "#E3E6ED",
+      "base": "#F4EFE6",
+      "raised": "#FBF8F2",
+      "overlay": "#FFFFFF",
+      "sunken": "#EAE4D9",
       "elevated": "#FFFFFF"
     },
     "fg": {
-      "primary": "#111318",
-      "secondary": "#464C58",
-      "tertiary": "#616775",
-      "disabled": "#8D94A2",
-      "inverse": "#F7F9FC"
+      "primary": "#14110E",
+      "secondary": "#5E574F",
+      "tertiary": "#8E867B",
+      "disabled": "#B8B0A5",
+      "inverse": "#F3EDE4"
     },
     "hairline": {
-      "subtle": "rgba(17,19,24,0.07)",
-      "default": "rgba(17,19,24,0.12)",
-      "strong": "rgba(17,19,24,0.18)",
-      "control": "rgba(17,19,24,0.25)"
+      "subtle": "rgba(20,17,14,0.06)",
+      "default": "rgba(20,17,14,0.10)",
+      "strong": "rgba(20,17,14,0.16)",
+      "control": "rgba(20,17,14,0.22)"
     },
     "overlay": {
-      "hover": "rgba(17,19,24,0.05)",
-      "pressed": "rgba(17,19,24,0.09)",
-      "selected": "rgba(17,19,24,0.07)",
-      "scrim": "rgba(17,19,24,0.34)",
-      "scrimHeavy": "rgba(17,19,24,0.62)"
+      "hover": "rgba(20,17,14,0.05)",
+      "pressed": "rgba(20,17,14,0.09)",
+      "selected": "rgba(20,17,14,0.06)",
+      "scrim": "rgba(244,239,230,0.55)",
+      "scrimHeavy": "rgba(244,239,230,0.85)"
     },
     "accent": {
-      "name": "Cobalt Slate",
-      "base": "#264985",
-      "onAccent": "#F7F9FC",
-      "hover": "#1D396B",
-      "pressed": "#162C54",
-      "muted": "#52668A",
-      "subtle": "#8C9AB5",
-      "glowRgba": "rgba(38,73,133,0.18)",
-      "tint06": "rgba(38,73,133,0.06)",
-      "tint12": "rgba(38,73,133,0.12)",
-      "tint25": "rgba(38,73,133,0.25)",
-      "bufferedRgba": "rgba(38,73,133,0.25)",
-      "headerWash": "rgba(38,73,133,0.08)",
+      "name": "Volt light",
+      "base": "#AED600",
+      "onAccent": "#0F0D0B",
+      "hover": "#C7F500",
+      "pressed": "#8DAD00",
+      "muted": "#2D3508",
+      "subtle": "#0F1103",
+      "glowRgba": "rgba(174,214,0,0.18)",
+      "tint06": "rgba(174,214,0,0.06)",
+      "tint12": "rgba(174,214,0,0.12)",
+      "tint25": "rgba(174,214,0,0.25)",
+      "bufferedRgba": "rgba(174,214,0,0.25)",
+      "headerWash": "rgba(174,214,0,0.10)",
       "note": "Light theme darkens the extracted accent until contrast vs bg.base ≥ 3:1 (L* clamp ≤ 62)."
     },
     "status": {

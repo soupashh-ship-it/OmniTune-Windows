@@ -22,8 +22,8 @@ struct Accent {
 };
 
 struct Radii {
-    float surface = 12, art = 10, badge = 999, tooltip = 8, menu = 12, dialog = 12, toast = 10, field = 8,
-          scrollbarThumb = 3;
+    float surface = 2, art = 2, badge = 2, tooltip = 2, menu = 2, dialog = 2, toast = 2, field = 2,
+          scrollbarThumb = 1;
 };
 
 namespace metrics {
@@ -38,7 +38,7 @@ bool compact();
 } // namespace metrics
 
 namespace shape {
-inline constexpr float cardRadius = 12, controlRadius = 8, pillRadius = 999, hairlinePx = 1;
+inline constexpr float cardRadius = 2, controlRadius = 999, pillRadius = 999, hairlinePx = 1;
 inline constexpr float focusStrokePx = 2, focusOffsetPx = 2;
 } // namespace shape
 

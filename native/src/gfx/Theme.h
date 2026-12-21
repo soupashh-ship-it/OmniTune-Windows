@@ -42,43 +42,43 @@ struct Theme {
     bool light = false;
     std::string name = "dark";
 
-    Color bgBase{0.043137f, 0.047059f, 0.054902f, 1.0f};       // #0B0C0E
-    Color bgRaised{0.070588f, 0.074510f, 0.086275f, 1.0f};    // #121316
-    Color bgOverlay{0.098039f, 0.105882f, 0.121569f, 1.0f};   // #191B1F
-    Color bgSunken{0.027451f, 0.027451f, 0.035294f, 1.0f};    // #070709
-    Color bgElevated{0.133333f, 0.141176f, 0.164706f, 1.0f};  // #22242A
+    Color bgBase{0.058824f, 0.050980f, 0.043137f, 1.0f};       // #0F0D0B
+    Color bgRaised{0.086275f, 0.074510f, 0.066667f, 1.0f};     // #161311
+    Color bgOverlay{0.129412f, 0.113725f, 0.098039f, 1.0f};    // #211D19
+    Color bgSunken{0.039216f, 0.035294f, 0.031373f, 1.0f};     // #0A0908
+    Color bgElevated{0.164706f, 0.145098f, 0.121569f, 1.0f};   // #2A251F
 
-    Color fgPrimary{0.957f, 0.965f, 0.980f, 1.0f};
-    Color fgSecondary{0.718f, 0.745f, 0.788f, 1.0f};
-    Color fgTertiary{0.569f, 0.600f, 0.659f, 1.0f};
-    Color fgDisabled{0.400f, 0.431f, 0.490f, 1.0f};
-    Color fgInverse{0.043137f, 0.047059f, 0.054902f, 1.0f};
+    Color fgPrimary{0.952941f, 0.929412f, 0.894118f, 1.0f};    // #F3EDE4
+    Color fgSecondary{0.650980f, 0.619608f, 0.576471f, 1.0f};  // #A69E93
+    Color fgTertiary{0.419608f, 0.392157f, 0.356863f, 1.0f};   // #6B645B
+    Color fgDisabled{0.290196f, 0.270588f, 0.247059f, 1.0f};   // #4A453F
+    Color fgInverse{0.058824f, 0.050980f, 0.043137f, 1.0f};    // #0F0D0B
 
-    Color skeletonBase{0.957f, 0.929f, 0.894f, 0.06f};
-    Color skeletonShine{0.957f, 0.929f, 0.894f, 0.12f};
+    Color skeletonBase{0.952941f, 0.929412f, 0.894118f, 0.06f};
+    Color skeletonShine{0.952941f, 0.929412f, 0.894118f, 0.12f};
 
-    Color hairlineSubtle{0.957f, 0.965f, 0.980f, 0.06f};
-    Color hairlineDefault{0.957f, 0.965f, 0.980f, 0.10f};
-    Color hairlineStrong{0.957f, 0.965f, 0.980f, 0.16f};
-    Color hairlineControl{0.957f, 0.965f, 0.980f, 0.22f};
+    Color hairlineSubtle{0.952941f, 0.929412f, 0.894118f, 0.06f};
+    Color hairlineDefault{0.952941f, 0.929412f, 0.894118f, 0.10f};
+    Color hairlineStrong{0.952941f, 0.929412f, 0.894118f, 0.16f};
+    Color hairlineControl{0.952941f, 0.929412f, 0.894118f, 0.20f};
 
-    Color overlayHover{0.957f, 0.965f, 0.980f, 0.06f};
-    Color overlayPressed{0.957f, 0.965f, 0.980f, 0.11f};
-    Color overlaySelected{0.820f, 0.682f, 0.439f, 0.12f};
-    Color scrim{0.027f, 0.027f, 0.035f, 0.64f};
-    Color scrimHeavy{0.027f, 0.027f, 0.035f, 0.86f};
+    Color overlayHover{0.952941f, 0.929412f, 0.894118f, 0.05f};
+    Color overlayPressed{0.952941f, 0.929412f, 0.894118f, 0.09f};
+    Color overlaySelected{0.952941f, 0.929412f, 0.894118f, 0.06f};
+    Color scrim{0.058824f, 0.050980f, 0.043137f, 0.55f};
+    Color scrimHeavy{0.058824f, 0.050980f, 0.043137f, 0.80f};
 
-    Color accent{0.819608f, 0.682353f, 0.439216f, 1.0f};
-    Color accentHover{0.847059f, 0.717647f, 0.494118f, 1.0f};
-    Color accentPressed{0.721569f, 0.568627f, 0.309804f, 1.0f};
-    Color accentMuted{0.753f, 0.702f, 0.561f, 1.0f};
-    Color accentSubtle{0.819608f, 0.682353f, 0.439216f, 0.12f};
-    Color headerWash{0.819608f, 0.682353f, 0.439216f, 0.09f};
-    Color onAccent{0.043137f, 0.047059f, 0.054902f, 1.0f};
+    Color accent{0.866667f, 1.0f, 0.278431f, 1.0f};            // #DDFF47 Volt
+    Color accentHover{0.890196f, 1.0f, 0.400000f, 1.0f};       // #E3FF66
+    Color accentPressed{0.835294f, 1.0f, 0.117647f, 1.0f};     // #D5FF1E
+    Color accentMuted{0.498039f, 0.592157f, 0.086275f, 1.0f};  // #7F9716
+    Color accentSubtle{0.372549f, 0.439216f, 0.078431f, 1.0f}; // #5F7014
+    Color headerWash{0.866667f, 1.0f, 0.278431f, 0.10f};
+    Color onAccent{0.058824f, 0.050980f, 0.043137f, 1.0f};     // #0F0D0B
 
-    Color surfaceTopHighlight{1.0f, 1.0f, 1.0f, 0.055f};
-    Color surfaceShadow{0.0f, 0.0f, 0.0f, 0.42f};
-    Color focusRing{0.819608f, 0.682353f, 0.439216f, 0.90f};
+    Color surfaceTopHighlight{0.0f, 0.0f, 0.0f, 0.0f};
+    Color surfaceShadow{0.0f, 0.0f, 0.0f, 0.45f};
+    Color focusRing{0.866667f, 1.0f, 0.278431f, 0.90f};
 
     Color statusError{1.0f, 0.361f, 0.361f, 1.0f};
     Color statusWarning{1.0f, 0.710f, 0.278f, 1.0f};

@@ -49,31 +49,17 @@ bool animated() {
 
 double duration(double ms) { return animated() ? ms : 0.0; }
 
-float radius() { return radii().menu > 2.f ? radii().menu : 14.f; }
+float radius() { return radii().menu; }
 
 bool acrylicAllowed() {
-    static double checkedAt = -1e9;
-    static bool allowed = true;
     wchar_t env[16]{};
     if (GetEnvironmentVariableW(L"OMNITUNE_ACRYLIC", env, 16) > 0) {
         const std::wstring_view s(env);
         if (s == L"force") return true;
         if (s == L"off") return false;
     }
-    const double now = frame::realNow();
-    if (now - checkedAt < 1000) return allowed;
-    checkedAt = now;
-    DWORD value = 1, size = sizeof value;
-    const bool transparency =
-        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                     L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS ||
-        value != 0;
-    HIGHCONTRASTW hc{};
-    hc.cbSize = sizeof hc;
-    const bool highContrast =
-        SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof hc, &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
-    allowed = transparency && !highContrast;
-    return allowed;
+    // ShadeTube uses crisp solid opaque surfaces rather than acrylic glass blur on panels/menus/dialogs.
+    return false;
 }
 
 Color surfaceColor(Elevation e) {

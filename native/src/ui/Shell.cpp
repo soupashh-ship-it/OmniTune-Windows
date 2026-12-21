@@ -269,28 +269,18 @@ Color mixColor(Color from, Color to, float amount) {
             from.b + (to.b - from.b) * t, from.a + (to.a - from.a) * t};
 }
 
-// Shared layered visual primitives so surfaces rely on tonal elevation, restrained top sheen,
-// and clear state contrast instead of heavy outlined boxes.
-void paintSurfaceCard(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 12.0f,
+// Shared crisp ShadeTube-style flat opaque surfaces (2px editorial radius, subtle hover tint, no glossy sheen strips).
+void paintSurfaceCard(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 2.0f,
                       bool interactive = false, bool highlighted = false) {
-    const Color topTone = highlighted
-                              ? mixColor(s.theme.bgRaised, s.theme.accent, s.theme.light ? 0.09f : 0.12f)
-                              : mixColor(s.theme.bgRaised, s.theme.bgOverlay, s.theme.light ? 0.35f : 0.42f);
-    const Color bottomTone = highlighted
-                                 ? mixColor(s.theme.bgRaised, s.theme.accent, 0.04f)
-                                 : s.theme.bgRaised;
-    if (s.theme.light) r.fillElevationShadow(bounds, radius, s.theme.surfaceShadow.withAlpha(0.055f), 5.0f, 2.0f);
-    r.fillVerticalGradient(bounds, topTone, bottomTone, radius);
-    if (interactive) paintHoverFill(r, s, bounds, s.theme.bgElevated, s.theme.light ? 0.52f : 0.65f, radius);
-    if (bounds.width() > radius * 2.0f + 8.0f && bounds.height() > 16.0f) {
-        const float sheenInset = (std::min)(radius * 0.72f, 10.0f);
-        r.fillRect({bounds.left + sheenInset, bounds.top, bounds.right - sheenInset, bounds.top + 1.0f},
-                   s.theme.surfaceTopHighlight);
-    }
+    const float rad = std::min(radius, 2.0f);
+    const Color fill = highlighted ? mixColor(s.theme.bgRaised, s.theme.accent, s.theme.light ? 0.08f : 0.10f)
+                                   : s.theme.bgRaised;
+    r.fillRect(bounds, fill, rad);
+    if (interactive) paintHoverFill(r, s, bounds, s.theme.overlayHover, 1.0f, rad);
     if (highlighted) {
-        r.strokeRect(bounds, s.theme.accent.withAlpha(0.70f), 1.25f, radius);
-    } else if (s.theme.light) {
-        r.strokeRect(bounds, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * 0.85f), shape::hairlinePx, radius);
+        r.strokeRect(bounds, s.theme.accent.withAlpha(0.65f), 1.0f, rad);
+    } else {
+        r.strokeRect(bounds, s.theme.hairlineSubtle, shape::hairlinePx, rad);
     }
 }
 
@@ -372,37 +362,19 @@ uint64_t hashAcrylicTheme(const ot::gfx::Theme& t) {
     return h;
 }
 
-void paintElevatedPanel(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 14.0f) {
-    r.fillElevationShadow(bounds, radius, s.theme.surfaceShadow, 14.0f, 5.0f);
-    if (r.d2dContext() && bounds.width() >= 48.0f && bounds.height() >= 48.0f) {
-        ot::gfx::Acrylic& material = acrylicPanelCache().acquire(bounds);
-        const uint64_t themeGen = hashAcrylicTheme(s.theme);
-        const uint64_t contentGen = s.animationTimeMs + static_cast<uint64_t>(s.route) * 10007ULL;
-        material.capture(r, bounds, s.theme.bgOverlay, themeGen, contentGen, ot::gfx::FrameClock::nowMs(),
-                         true, s.theme.light);
-        if (material.ready()) {
-            material.paint(r, bounds, radius, s.theme.bgBase, s.theme.bgOverlay, s.theme.light);
-        } else {
-            r.fillVerticalGradient(bounds, mixColor(s.theme.bgOverlay, s.theme.bgElevated, 0.28f), s.theme.bgOverlay,
-                                   radius);
-        }
-    } else {
-        r.fillVerticalGradient(bounds, mixColor(s.theme.bgOverlay, s.theme.bgElevated, 0.28f), s.theme.bgOverlay,
-                               radius);
-    }
-    if (bounds.width() > radius * 2.0f + 10.0f) {
-        const float sheenInset = (std::min)(radius * 0.75f, 12.0f);
-        r.fillRect({bounds.left + sheenInset, bounds.top, bounds.right - sheenInset, bounds.top + 1.0f},
-                   s.theme.surfaceTopHighlight);
-    }
-    r.strokeRect(bounds, s.theme.hairlineDefault, 1.0f, radius);
+void paintElevatedPanel(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 2.0f) {
+    const float rad = std::min(radius, 2.0f);
+    r.fillElevationShadow(bounds, rad, s.theme.surfaceShadow, 18.0f, 6.0f);
+    r.fillRect(bounds, s.theme.bgOverlay, rad);
+    r.strokeRect(bounds, s.theme.hairlineDefault, shape::hairlinePx, rad);
 }
 
-void paintControlSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 8.0f,
+void paintControlSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 999.0f,
                          bool active = false, bool primary = false, bool disabled = false) {
+    const float rad = (bounds.height() <= 44.0f && radius >= 6.0f) ? 999.0f : radius;
     if (disabled) {
-        r.fillRect(bounds, mixColor(s.theme.bgBase, s.theme.bgRaised, 0.55f), radius);
-        r.strokeRect(bounds, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * 0.65f), shape::hairlinePx, radius);
+        r.fillRect(bounds, s.theme.bgRaised, rad);
+        r.strokeRect(bounds, s.theme.hairlineSubtle, shape::hairlinePx, rad);
         return;
     }
     const float hover = pointerHoverOpacity(s, bounds);
@@ -410,45 +382,38 @@ void paintControlSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& 
     if (primary) {
         Color fill = mixColor(s.theme.accent, s.theme.accentHover, hover);
         fill = mixColor(fill, s.theme.accentPressed, press);
-        r.fillRect(bounds, fill, radius);
-        if (bounds.width() > radius * 2.0f + 6.0f) {
-            r.fillRect({bounds.left + radius * 0.6f, bounds.top, bounds.right - radius * 0.6f, bounds.top + 1.0f},
-                       s.theme.surfaceTopHighlight.withAlpha(s.theme.light ? 0.24f : 0.28f));
-        }
+        r.fillRect(bounds, fill, rad);
         return;
     }
     if (active) {
-        const Color base = mixColor(s.theme.bgOverlay, s.theme.accent, s.theme.light ? 0.14f : 0.17f);
-        const Color hovered = mixColor(s.theme.bgElevated, s.theme.accent, s.theme.light ? 0.20f : 0.24f);
-        r.fillRect(bounds, mixColor(base, hovered, hover), radius);
-        paintPressFill(r, s, bounds, radius);
-        r.strokeRect(bounds, s.theme.accent.withAlpha(0.62f), 1.0f, radius);
+        const Color base = mixColor(s.theme.bgOverlay, s.theme.accent, s.theme.light ? 0.12f : 0.14f);
+        const Color hovered = mixColor(s.theme.bgElevated, s.theme.accent, s.theme.light ? 0.18f : 0.20f);
+        r.fillRect(bounds, mixColor(base, hovered, hover), rad);
+        paintPressFill(r, s, bounds, rad);
+        r.strokeRect(bounds, s.theme.accent.withAlpha(0.55f), shape::hairlinePx, rad);
         return;
     }
     const Color rest = s.theme.light ? s.theme.bgElevated : s.theme.bgOverlay;
     const Color target = s.theme.light ? mixColor(s.theme.bgElevated, s.theme.bgSunken, 0.45f) : s.theme.bgElevated;
-    r.fillRect(bounds, mixColor(rest, target, hover), radius);
-    paintPressFill(r, s, bounds, radius);
-    r.strokeRect(bounds, mixColor(s.theme.hairlineSubtle, s.theme.hairlineDefault, hover), shape::hairlinePx, radius);
+    r.fillRect(bounds, mixColor(rest, target, hover), rad);
+    paintPressFill(r, s, bounds, rad);
+    r.strokeRect(bounds, mixColor(s.theme.hairlineSubtle, s.theme.hairlineControl, hover), shape::hairlinePx, rad);
 }
 
-void paintRowSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 8.0f,
+void paintRowSurface(ot::gfx::Renderer& r, const ShellState& s, const Rect& bounds, float radius = 2.0f,
                      bool selected = false, bool interactive = true) {
+    const float rad = std::min(radius, 2.0f);
     const float hover = interactive ? pointerHoverOpacity(s, bounds) : 0.0f;
     if (selected) {
-        const Color base = mixColor(s.theme.bgRaised, s.theme.accent, s.theme.light ? 0.11f : 0.14f);
-        r.fillRect(bounds, mixColor(base, s.theme.bgOverlay, hover * 0.45f), radius);
-        if (interactive) paintPressFill(r, s, bounds, radius);
-        r.fillRect({bounds.left + 2.0f, bounds.top + 8.0f, bounds.left + 5.0f, bounds.bottom - 8.0f},
-                   s.theme.accent, 1.5f);
+        r.fillRect(bounds, s.theme.overlaySelected, rad);
+        if (hover > 0.01f) r.fillRect(bounds, s.theme.overlayHover.mulAlpha(hover), rad);
+        if (interactive) paintPressFill(r, s, bounds, rad);
+        r.fillRect({bounds.left, bounds.top + 6.0f, bounds.left + 2.0f, bounds.bottom - 6.0f},
+                   s.theme.accent, 0.0f);
         return;
     }
-    const Color rest = s.theme.bgRaised;
-    const Color hovered = s.theme.light ? s.theme.bgElevated : s.theme.bgOverlay;
-    r.fillRect(bounds, mixColor(rest, hovered, hover), radius);
-    if (interactive) paintPressFill(r, s, bounds, radius);
-    if (hover > 0.01f)
-        r.strokeRect(bounds, s.theme.hairlineSubtle.withAlpha(s.theme.hairlineSubtle.a * hover * 0.9f), shape::hairlinePx, radius);
+    if (hover > 0.01f) r.fillRect(bounds, s.theme.overlayHover.mulAlpha(hover), rad);
+    if (interactive) paintPressFill(r, s, bounds, rad);
 }
 
 std::wstring upper(std::wstring value) {

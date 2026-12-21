@@ -62,14 +62,14 @@ void rebuild() {
 
     Radii& r = g_radii;
     r.surface = shape::cardRadius;
-    r.art = 10.0f;
-    r.badge = shape::pillRadius;
-    r.tooltip = 8.0f;
-    r.menu = 12.0f;
-    r.dialog = 12.0f;
-    r.toast = 10.0f;
-    r.field = shape::controlRadius;
-    r.scrollbarThumb = 3.0f;
+    r.art = 2.0f;
+    r.badge = 2.0f;
+    r.tooltip = 2.0f;
+    r.menu = 2.0f;
+    r.dialog = 2.0f;
+    r.toast = 2.0f;
+    r.field = 2.0f;
+    r.scrollbarThumb = 1.0f;
 }
 
 struct Init {
