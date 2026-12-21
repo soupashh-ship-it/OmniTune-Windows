@@ -163,7 +163,7 @@ ScrobbleApiResult importLastfmApi(std::string_view username,
                             "&page=" + std::to_string(page);
         if (sinceUnix > 0) query += "&from=" + std::to_string(sinceUnix);
         const std::string endpoint = buildHttpsEndpoint("ws.audioscrobbler.com", query);
-        const auto resp = HttpClient::get().get(endpoint, {{"User-Agent", "OmniTune/0.3.0"}});
+        const auto resp = HttpClient::get().get(endpoint, {{"User-Agent", "OmniTune/0.4.0"}});
         if (!resp.ok()) {
             res.error = "Last.fm API error (HTTP " + std::to_string(resp.status) + ").";
             break;
@@ -201,7 +201,7 @@ ScrobbleApiResult importListenBrainzApi(std::string_view username,
     }
     const int pageCap = std::clamp(maxPages, 1, 25);
     auto seen = existingKeys(store);
-    std::vector<std::pair<std::string, std::string>> headers{{"User-Agent", "OmniTune/0.3.0"}};
+    std::vector<std::pair<std::string, std::string>> headers{{"User-Agent", "OmniTune/0.4.0"}};
     if (!token.empty()) headers.emplace_back("Authorization", "Token " + std::string(token));
     int64_t maxTs = 0;
     for (int page = 0; page < pageCap; ++page) {

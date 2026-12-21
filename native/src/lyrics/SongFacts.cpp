@@ -277,7 +277,7 @@ std::optional<SongFacts> fetchSongFacts(std::string_view title,
         "https://musicbrainz.org/ws/2/recording/?fmt=json&limit=1&query=" + urlEncode(mbQuery);
     const std::vector<std::pair<std::string, std::string>> mbHeaders = {
         {"Accept", "application/json"},
-        {"User-Agent", "OmniTune/0.3.0"},
+        {"User-Agent", "OmniTune/0.4.0"},
     };
     auto mbResp = doGet(mbUrl, mbHeaders);
     if (mbResp.ok()) {
