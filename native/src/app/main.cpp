@@ -14272,6 +14272,35 @@ int runApp(const LaunchOptions& options) {
             ot::ui::Dialog::confirm(&uiWindow, L"Welcome to OmniTune — Choose Open Catalog",
                                     L"Pick YouTube Music or MusicBrainz for instant playback, or import your Spotify ZIP export anytime. Legacy Spotify auth artifacts are automatically cleaned.",
                                     L"Use YouTube Music", [] {}, false);
+        } else if (options.openCard == "wave3c1-eq-interactive") {
+            state.route = ot::ui::Route::Equalizer;
+            state.eqEnabled = true;
+            state.eqPreset = "electronic";
+            state.eqGainsDb = {4.0f, 3.5f, 1.0f, 0.0f, -1.5f, 2.0f, 1.0f, 1.5f, 4.0f, 4.5f};
+            state.autoEqBrowserOpen = true;
+            state.autoEqFormFactorFilter = "Over-ear";
+            state.autoEqFilterCount = 10;
+            state.autoEqPreampDb = -6.2f;
+            state.autoEqActiveProfile = L"Sennheiser HD 650 (oratory1990)";
+        } else if (options.openCard == "wave3c1-lyrics-sources") {
+            state.route = ot::ui::Route::Settings;
+            state.settingsSearchQuery = L"lyrics";
+        } else if (options.openCard == "wave3c1-offline-banner") {
+            state.route = ot::ui::Route::Home;
+            state.offlineBannerActive = true;
+            state.offlineBannerMessage = L"Offline mode — showing downloaded tracks and cached library.";
+        } else if (options.openCard == "wave3c1-sync-publish") {
+            state.route = ot::ui::Route::SyncStudio;
+            state.lrclibPublishStatus = L"SHA-256 PoW ready — click Publish to submit synced lyrics to LRCLIB.";
+        } else if (options.openCard == "wave3c1-audio-exclusive") {
+            state.route = ot::ui::Route::Settings;
+            state.settingsSearchQuery = L"exclusive";
+            state.exclusiveAudio = true;
+            state.audioExclusiveActive = true;
+            state.audioSampleRateHz = 96000;
+            state.audioBitDepth = 24;
+            state.outputDeviceName = L"DAC Headphone Out (WASAPI)";
+            state.speechDspTotalSavedMs = 428000;
         }
         const std::string stem = !options.openCard.empty() &&
                                          (options.openCard.rfind("viz-", 0) == 0 ||
@@ -14282,7 +14311,9 @@ int runApp(const LaunchOptions& options) {
                                           options.openCard.rfind("wave2b-", 0) == 0 ||
                                           options.openCard.rfind("wave2c-", 0) == 0 ||
                                           options.openCard.rfind("wave2d-", 0) == 0 ||
-                                          options.openCard.rfind("wave3a-", 0) == 0)
+                                          options.openCard.rfind("wave3a-", 0) == 0 ||
+                                          options.openCard.rfind("wave3b-", 0) == 0 ||
+                                          options.openCard.rfind("wave3c1-", 0) == 0)
                                      ? options.openCard
                                      : std::string(ot::ui::routeName(state.route));
         const fs::path file = options.screenshot / (stem + ".png");

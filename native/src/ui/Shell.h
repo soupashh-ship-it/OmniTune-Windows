@@ -1807,6 +1807,28 @@ struct ShellState {
     std::vector<std::pair<std::wstring, std::string>> artistExternalLinks;
     bool uninstallConfirmOpen = false;
 
+    // Wave 3C-1: D10 Micro-UX, D5 Lyrics & LRCLIB Publish, D6 Audio/DSP Parity
+    bool offlineBannerActive = false;        // D10-05: Persistent offline / connectivity banner
+    bool sessionExpiredBanner = false;       // D10-05: Session-expired banner
+    std::wstring offlineBannerMessage;
+    bool requestRetryConnection = false;
+    std::wstring lyricsPickerQuery;          // D5-03: Manual lyric search inside Wrong lyrics? picker
+    bool requestLyricsPickerManualSearch = false;
+    bool requestLyricsPickerImportLrc = false;
+    std::wstring lrclibPublishStatus;        // D5-04: LRCLIB PoW publish status
+    bool requestLrclibPublish = false;
+    bool audioExclusiveActive = false;       // D6-13: Live WASAPI Exclusive status readout
+    uint32_t audioSampleRateHz = 48000;
+    uint16_t audioBitDepth = 24;
+    std::wstring audioFallbackReason;
+    bool outputDeviceMenuOpen = false;
+    bool eqPresetMenuOpen = false;           // D6-07: 15-preset EQ dropdown menu
+    uint64_t speechDspTotalSavedMs = 0;      // D6-15: Cumulative SilenceTrimmer saved time
+    bool autoEqBrowserOpen = false;          // D6-12: Dedicated AutoEq catalog browser panel
+    std::string autoEqFormFactorFilter = "All"; // All | Over-ear | In-ear | Earbud
+    int autoEqFilterCount = 0;
+    float autoEqPreampDb = 0.0f;
+
     RetainedSessionSlot retained;
 };
 

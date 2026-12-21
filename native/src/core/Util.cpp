@@ -145,22 +145,54 @@ bool writeFileUtf8(const fs::path& path, std::string_view content, bool withBom)
     std::error_code ec;
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
 
-    std::wstring tmp = path.wstring() + L".tmp." + std::to_wstring(::GetCurrentProcessId());
+    const std::wstring tmp = path.wstring() + L".tmp." + std::to_wstring(::GetCurrentProcessId()) + L"." +
+                             std::to_wstring(::GetCurrentThreadId());
     {
-        std::ofstream out(fs::path(tmp), std::ios::binary | std::ios::trunc);
-        if (!out) return false;
-        if (withBom) out.put(static_cast<char>(0xEF)), out.put(static_cast<char>(0xBB)), out.put(static_cast<char>(0xBF));
-        out.write(content.data(), static_cast<std::streamsize>(content.size()));
-        out.flush();
-        if (!out.good()) {
-            out.close();
+        HANDLE h = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        bool writeOk = true;
+        if (withBom) {
+            static constexpr unsigned char kBom[3] = {0xEF, 0xBB, 0xBF};
+            DWORD written = 0;
+            writeOk = ::WriteFile(h, kBom, 3, &written, nullptr) && written == 3;
+        }
+        if (writeOk && !content.empty()) {
+            const char* ptr = content.data();
+            std::size_t rem = content.size();
+            while (rem > 0) {
+                const DWORD chunk = static_cast<DWORD>((std::min<std::size_t>)(rem, 1u << 20));
+                DWORD written = 0;
+                if (!::WriteFile(h, ptr, chunk, &written, nullptr) || written != chunk) {
+                    writeOk = false;
+                    break;
+                }
+                ptr += written;
+                rem -= written;
+            }
+        }
+        if (writeOk) ::FlushFileBuffers(h);
+        ::CloseHandle(h);
+        if (!writeOk) {
             fs::remove(fs::path(tmp), ec);
             return false;
         }
     }
-    // MoveFileEx replaces in one step (same volume); fall back to copy+delete across volumes.
-    if (::MoveFileExW(tmp.c_str(), path.wstring().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        return true;
+
+    // D10-10: Rolling .old backup before atomic replace.
+    if (fs::exists(path, ec)) {
+        const fs::path oldBak = path.wstring() + L".old";
+        fs::copy_file(path, oldBak, fs::copy_options::overwrite_existing, ec);
+    }
+
+    // Bounded retry loop for transient AV/indexer sharing locks.
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (::MoveFileExW(tmp.c_str(), path.wstring().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            return true;
+        const DWORD err = ::GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) break;
+        ::Sleep(static_cast<DWORD>(15 * (attempt + 1)));
+    }
     std::error_code copyError;
     fs::copy_file(fs::path(tmp), path, fs::copy_options::overwrite_existing, copyError);
     std::error_code cleanupError;

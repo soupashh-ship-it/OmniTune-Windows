@@ -2,6 +2,7 @@
 
 #include "core/Http.h"
 #include "core/Log.h"
+#include "core/Util.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -424,6 +425,81 @@ std::optional<int64_t> SponsorBlock::check(int64_t positionMs) {
         }
     }
     return std::nullopt;
+}
+
+std::wstring SponsorBlock::sidecarPathForMedia(std::wstring_view mediaPath) {
+    if (mediaPath.empty()) return {};
+    return std::wstring(mediaPath) + L".sb.json";
+}
+
+bool SponsorBlock::saveSegmentsSidecar(std::wstring_view mediaPath, const std::vector<Segment>& segments) {
+    const std::wstring sidecar = sidecarPathForMedia(mediaPath);
+    if (sidecar.empty()) return false;
+    std::string json = "[";
+    for (size_t i = 0; i < segments.size(); ++i) {
+        if (i > 0) json.push_back(',');
+        const auto& s = segments[i];
+        json += "{\"startMs\":" + std::to_string(s.startMs) +
+                ",\"endMs\":" + std::to_string(s.endMs) +
+                ",\"category\":\"" + s.category + "\"" +
+                ",\"videoDurationMs\":" + std::to_string(s.videoDurationMs) + "}";
+    }
+    json.push_back(']');
+    return writeFileUtf8(fs::path(sidecar), json, false);
+}
+
+std::vector<SponsorBlock::Segment> SponsorBlock::loadSegmentsSidecar(std::wstring_view mediaPath) {
+    std::vector<Segment> out;
+    const std::wstring sidecar = sidecarPathForMedia(mediaPath);
+    if (sidecar.empty()) return out;
+    const auto text = readFileUtf8(fs::path(sidecar));
+    if (!text || text->empty()) return out;
+    const std::string& body = *text;
+    size_t pos = 0;
+    while ((pos = body.find('{', pos)) != std::string::npos) {
+        const size_t end = body.find('}', pos);
+        if (end == std::string::npos) break;
+        const std::string_view obj(body.data() + pos, end - pos + 1);
+        auto extractInt = [&](std::string_view key) -> int64_t {
+            const std::string pat = "\"" + std::string(key) + "\":";
+            const size_t k = obj.find(pat);
+            if (k == std::string_view::npos) return 0;
+            return std::strtoll(obj.data() + k + pat.size(), nullptr, 10);
+        };
+        auto extractStr = [&](std::string_view key) -> std::string {
+            const std::string pat = "\"" + std::string(key) + "\":\"";
+            const size_t k = obj.find(pat);
+            if (k == std::string_view::npos) return {};
+            const size_t s = k + pat.size();
+            const size_t e = obj.find('"', s);
+            return e == std::string_view::npos ? std::string{} : std::string(obj.substr(s, e - s));
+        };
+        Segment seg{};
+        seg.startMs = extractInt("startMs");
+        seg.endMs = extractInt("endMs");
+        seg.category = extractStr("category");
+        seg.videoDurationMs = extractInt("videoDurationMs");
+        if (seg.endMs > seg.startMs) out.push_back(std::move(seg));
+        pos = end + 1;
+    }
+    return out;
+}
+
+bool SponsorBlock::setVideoOrOffline(const std::string& videoId, std::wstring_view mediaPath, int64_t videoDurationMs) {
+    const auto offline = loadSegmentsSidecar(mediaPath);
+    if (!offline.empty()) {
+        ++_generation;
+        _videoId = videoId.empty() ? "offline" : videoId;
+        _videoDurationMs = videoDurationMs;
+        _requestKey = _videoId + '\n' + categoriesKey(_categories);
+        _lastSkipped = -1;
+        _lastPos = -1;
+        apply(offline);
+        _state = State::Ready;
+        return true;
+    }
+    setVideo(videoId, videoDurationMs);
+    return false;
 }
 
 } // namespace ot::core

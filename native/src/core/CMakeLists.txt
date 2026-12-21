@@ -45,6 +45,7 @@ add_library(ot_core STATIC
     TrackColumns.cpp
     Util.cpp
     Wave3BHelpers.cpp
+    Wave3CHelpers.cpp
     WorldMap.cpp
     YtmSync.cpp
 )

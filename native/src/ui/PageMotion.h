@@ -3,6 +3,7 @@
 #include "gfx/Renderer.h"
 
 #include <optional>
+#include <string>
 
 namespace ot::ui {
 
@@ -63,7 +64,18 @@ public:
         bool ready = true;
     };
 
+    // D10-07: Flying cover art metadata (artwork key, elevation shadow, radius interpolation).
+    struct Snapshot {
+        std::wstring artworkKey;
+        float shadowElevation = 18.0f;
+        float fromRadius = 8.0f;
+        float toRadius = 12.0f;
+    };
+
     void start(const gfx::Rect& from, float fromRadius, double now, double scale = 1.0);
+    void setSnapshot(const Snapshot& snap) { _snapshot = snap; }
+    const Snapshot& snapshot() const { return _snapshot; }
+    float currentShadowElevation() const { return _snapshot.shadowElevation * (1.0f - _flyE * 0.45f) * _alpha; }
     void cancel() { _phase = Phase::Idle; }
     void update(double now, const std::optional<Target>& target);
 
@@ -95,6 +107,7 @@ private:
     double _scale = 1.0;
     bool _seenTarget = false;
     float _fadeFrom = 1.0f;
+    Snapshot _snapshot{};
 };
 
 gfx::Rect lerpRect(const gfx::Rect& a, const gfx::Rect& b, float t);

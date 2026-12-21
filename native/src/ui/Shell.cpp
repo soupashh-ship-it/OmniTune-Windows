@@ -999,6 +999,28 @@ void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
     paintIcon(r, ShellIcon::Close, close,
               mixColor(s.theme.fgSecondary, s.theme.fgPrimary, pointerHoverOpacity(s, close)),
               1.25f, 12.0f);
+
+    // Wave 3C-1 (D10-05): Persistent global offline / connectivity / session-expired top banner.
+    if (s.offlineBannerActive || s.sessionExpiredBanner) {
+        const Rect bar{0.0f, kTitleBarHeight, width, kTitleBarHeight + 30.0f};
+        const Color bg = s.sessionExpiredBanner ? s.theme.statusError.withAlpha(0.22f)
+                                                : s.theme.accent.withAlpha(0.18f);
+        const Color fg = s.sessionExpiredBanner ? s.theme.statusError : s.theme.accent;
+        r.fillRect(bar, bg, 0.0f);
+        r.fillRect({0.0f, bar.bottom - 1.0f, width, bar.bottom}, fg.withAlpha(0.45f));
+        const std::wstring msg = !s.offlineBannerMessage.empty()
+                                     ? s.offlineBannerMessage
+                                     : (s.sessionExpiredBanner
+                                            ? L"Session expired — sign in again to sync playlists and library."
+                                            : L"Offline mode — showing downloaded tracks and cached library.");
+        r.drawText(msg, {16.0f, bar.top + 6.0f, width - 110.0f, bar.bottom - 4.0f}, 11.5f,
+                   s.theme.fgPrimary, TextAlign::Left, true);
+        const Rect retry{width - 96.0f, bar.top + 4.0f, width - 14.0f, bar.bottom - 4.0f};
+        r.fillRect(retry, fg.withAlpha(0.24f), 6.0f);
+        r.strokeRect(retry, fg.withAlpha(0.70f), 1.0f, 6.0f);
+        r.drawText(L"Retry", {retry.left + 4.0f, retry.top + 3.0f, retry.right - 4.0f, retry.bottom - 3.0f},
+                   10.5f, fg, TextAlign::Center, true);
+    }
 }
 
 Rect compactNavRect(const ShellState& s, std::size_t i) {

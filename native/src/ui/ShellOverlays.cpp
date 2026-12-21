@@ -1014,6 +1014,15 @@ public:
             state_.requestLyricsSetNone = true;
             closeFromUi();
         };
+        importBtn_ = add<ModalSlot>();
+        importBtn_->onClick = [&] {
+            state_.requestLyricsPickerImportLrc = true;
+            closeFromUi();
+        };
+        searchBtn_ = add<ModalSlot>();
+        searchBtn_->onClick = [&] {
+            state_.requestLyricsPickerManualSearch = true;
+        };
         closeBtn_ = add<ModalSlot>();
         closeBtn_->onClick = [&] { closeFromUi(); };
     }
@@ -1030,22 +1039,37 @@ public:
         for (std::size_t i = 0; i < 5; ++i) {
             rows_[i]->place(lyricsPickerRowRect(panel_, static_cast<int>(i)), i < maxShow);
         }
-        autoBtn_->place(lyricsPickerAutoRect(panel_));
-        noneBtn_->place(lyricsPickerNoneRect(panel_));
+        const Rect searchRect{panel_.right - 102.0f, panel_.top + 46.0f, panel_.right - 20.0f, panel_.top + 72.0f};
+        searchBtn_->place(searchRect);
+        const Rect autoR = lyricsPickerAutoRect(panel_);
+        const Rect noneR = lyricsPickerNoneRect(panel_);
+        const Rect importR{noneR.right + 8.0f, noneR.top, noneR.right + 102.0f, noneR.bottom};
+        autoBtn_->place(autoR);
+        noneBtn_->place(noneR);
+        importBtn_->place(importR);
         closeBtn_->place(lyricsPickerCloseRect(panel_));
     }
 
 protected:
     void paintPanelContent(ot::gfx::Renderer& r) override {
-        r.drawText(L"Wrong lyrics?", {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 46.0f},
+        r.drawText(L"Wrong lyrics?", {panel_.left + 20.0f, panel_.top + 14.0f, panel_.right - 20.0f, panel_.top + 40.0f},
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
-        const std::wstring sub = state_.lyricsPickerSearching
-                                     ? L"Searching LRCLIB, Better Lyrics, Apple Music, KuGou & NetEase..."
-                                     : (!state_.lyricsPickerError.empty()
-                                            ? state_.lyricsPickerError
-                                            : L"Pick a synced, word-level, or plain match for this track");
-        r.drawText(sub, {panel_.left + 20.0f, panel_.top + 50.0f, panel_.right - 20.0f, panel_.top + 74.0f}, 12.0f,
-                   state_.theme.fgSecondary);
+        // D5-03: Free-text manual search bar + Search button inside Wrong lyrics? picker.
+        const Rect queryBox{panel_.left + 20.0f, panel_.top + 46.0f, panel_.right - 110.0f, panel_.top + 72.0f};
+        r.fillRect(queryBox, state_.theme.bgRaised, 6.0f);
+        r.strokeRect(queryBox, state_.theme.hairlineDefault, 1.0f, 6.0f);
+        const std::wstring qDisplay = state_.lyricsPickerQuery.empty()
+                                          ? (state_.lyricsPickerSearching
+                                                 ? L"Searching LRCLIB, Better Lyrics, Apple Music, KuGou & NetEase..."
+                                                 : L"Search title / artist manually...")
+                                          : state_.lyricsPickerQuery;
+        r.drawText(qDisplay, {queryBox.left + 10.0f, queryBox.top + 5.0f, queryBox.right - 8.0f, queryBox.bottom - 4.0f},
+                   11.5f, state_.lyricsPickerQuery.empty() ? state_.theme.fgTertiary : state_.theme.fgPrimary);
+        const Rect searchBtn{panel_.right - 102.0f, panel_.top + 46.0f, panel_.right - 20.0f, panel_.top + 72.0f};
+        r.fillRect(searchBtn, state_.theme.accent.withAlpha(0.18f), 6.0f);
+        r.strokeRect(searchBtn, state_.theme.accent.withAlpha(0.65f), 1.0f, 6.0f);
+        r.drawText(L"Search", {searchBtn.left + 4.0f, searchBtn.top + 5.0f, searchBtn.right - 4.0f, searchBtn.bottom - 4.0f},
+                   11.0f, state_.theme.accent, TextAlign::Center, true);
         const std::size_t maxShow = (std::min<std::size_t>)(5, state_.lyricsPickerChoices.size());
         for (std::size_t i = 0; i < maxShow; ++i) {
             const auto& hit = state_.lyricsPickerChoices[i];
@@ -1067,7 +1091,17 @@ protected:
                        hit.lyrics.wordSynced ? state_.theme.accent : state_.theme.fgSecondary, TextAlign::Right, true, false,
                        TextFont::Monospace);
         }
-        if (!state_.lyricsPickerSearching && state_.lyricsPickerChoices.empty()) {
+        if (state_.lyricsPickerSearching && state_.lyricsPickerChoices.empty()) {
+            // D10-07: Skeleton shimmer rows while searching lyric providers.
+            for (int i = 0; i < 3; ++i) {
+                const Rect row = lyricsPickerRowRect(panel_, i);
+                r.fillRect(row, state_.theme.bgRaised, 8.0f);
+                r.fillRect({row.left + 12.0f, row.top + 10.0f, row.left + 210.0f, row.top + 22.0f},
+                           state_.theme.hairlineSubtle, 4.0f);
+                r.fillRect({row.left + 12.0f, row.top + 28.0f, row.left + 148.0f, row.top + 38.0f},
+                           state_.theme.hairlineSubtle.withAlpha(0.6f), 4.0f);
+            }
+        } else if (!state_.lyricsPickerSearching && state_.lyricsPickerChoices.empty()) {
             r.drawText(L"No lyric candidates matched this track yet.",
                        {panel_.left + 20.0f, panel_.top + 150.0f, panel_.right - 20.0f, panel_.top + 180.0f}, 13.0f,
                        state_.theme.fgTertiary, TextAlign::Center);
@@ -1082,6 +1116,11 @@ protected:
         r.strokeRect(noneBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
         r.drawText(L"No lyrics", {noneBtn.left + 4.0f, noneBtn.top + 8.0f, noneBtn.right - 4.0f, noneBtn.bottom - 5.0f},
                    11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
+        const Rect importBtn{noneBtn.right + 8.0f, noneBtn.top, noneBtn.right + 102.0f, noneBtn.bottom};
+        r.fillRect(importBtn, state_.theme.bgRaised, 8.0f);
+        r.strokeRect(importBtn, state_.theme.hairlineDefault, 1.0f, 8.0f);
+        r.drawText(L"Import .lrc", {importBtn.left + 4.0f, importBtn.top + 8.0f, importBtn.right - 4.0f, importBtn.bottom - 5.0f},
+                   11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect closeBtn = lyricsPickerCloseRect(panel_);
         r.fillRect(closeBtn, state_.theme.accent, 8.0f);
         r.drawText(L"Close", {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
@@ -1092,6 +1131,8 @@ private:
     ModalSlot* rows_[5]{};
     ModalSlot* autoBtn_ = nullptr;
     ModalSlot* noneBtn_ = nullptr;
+    ModalSlot* importBtn_ = nullptr;
+    ModalSlot* searchBtn_ = nullptr;
     ModalSlot* closeBtn_ = nullptr;
 };
 

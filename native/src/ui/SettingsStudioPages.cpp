@@ -5,6 +5,7 @@
 #include "core/CustomTheme.h"
 #include "core/SettingsHelpers.h"
 #include "core/Util.h"
+#include "core/Wave3CHelpers.h"
 #include "audio/EqPresets.h"
 #include "ui/Canvas.h"
 #include "ui/Controls.h"
@@ -856,8 +857,40 @@ private:
 
 class EqResponsePlot final : public Widget {
 public:
-    explicit EqResponsePlot(ShellState& state) : state_(&state) { hitTestVisible = false; }
-    float preferredHeight(float) override { return 156.0f; }
+    explicit EqResponsePlot(ShellState& state) : state_(&state) { hitTestVisible = true; }
+    float preferredHeight(float) override { return 168.0f; }
+    bool onMouseDown(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left) return false;
+        const int hit = hitBand(e.pos);
+        if (hit < 0) return false;
+        const int64_t nowMs = ot::core::nowUnixMs();
+        if (hit == lastClickBand_ && (nowMs - lastClickMs_) <= 360) {
+            state_->eqGainsDb[static_cast<std::size_t>(hit)] = 0.0f;
+            state_->eqPreset = "custom";
+            state_->requestEqSettingsChange = true;
+            draggingBand_ = -1;
+            lastClickBand_ = -1;
+            invalidate();
+            return true;
+        }
+        lastClickBand_ = hit;
+        lastClickMs_ = nowMs;
+        draggingBand_ = hit;
+        hoverBand_ = hit;
+        updateGainFromY(hit, e.pos.y);
+        return true;
+    }
+    void onMouseMove(const MouseEvent& e) override {
+        if (draggingBand_ >= 0) {
+            updateGainFromY(draggingBand_, e.pos.y);
+            return;
+        }
+        const int hit = hitBand(e.pos);
+        if (hit != hoverBand_) { hoverBand_ = hit; invalidate(); }
+    }
+    void onMouseUp(const MouseEvent&) override {
+        if (draggingBand_ >= 0) { draggingBand_ = -1; invalidate(); }
+    }
     void paint(Canvas& c) override {
         const Rect r = rect();
         c.fillRounded(r, 12.0f, colors().bgRaised);
@@ -873,26 +906,84 @@ public:
                 const float t = static_cast<float>(i) / static_cast<float>(curve->size() - 1);
                 const float gain = std::clamp((*curve)[i], -12.0f, 12.0f);
                 points.push_back({r.left + 18.0f + (r.width() - 36.0f) * t,
-                                  middle - gain / 12.0f * (r.height() * 0.38f)});
+                                  middle - gain / 12.0f * (r.height() * 0.36f)});
             }
         } else {
             points.reserve(state_->eqGainsDb.size());
             for (std::size_t i = 0; i < state_->eqGainsDb.size(); ++i) {
-                const float t = static_cast<float>(i) / static_cast<float>(state_->eqGainsDb.size() - 1);
-                const float gain = std::clamp(state_->eqGainsDb[i], -12.0f, 12.0f);
-                points.push_back({r.left + 18.0f + (r.width() - 36.0f) * t,
-                                  middle - gain / 12.0f * (r.height() * 0.38f)});
+                points.push_back(bandCenter(r, static_cast<int>(i)));
             }
         }
         if (points.size() > 1) c.polyline(points.data(), points.size(), accent().base, 2.4f);
+        // D6-07: Interactive draggable handles on the 10-band EQ curve + live dB hover bubble.
+        static constexpr std::array<const wchar_t*, 10> kBandLabels{
+            L"31", L"62", L"125", L"250", L"500", L"1k", L"2k", L"4k", L"8k", L"16k"};
+        for (int i = 0; i < static_cast<int>(state_->eqGainsDb.size()); ++i) {
+            const Point pt = bandCenter(r, i);
+            const bool active = (i == draggingBand_ || i == hoverBand_);
+            const float rad = active ? 6.5f : 4.5f;
+            c.fillRounded({pt.x - rad, pt.y - rad, pt.x + rad, pt.y + rad}, rad,
+                          active ? colors().fgPrimary : accent().base);
+            c.text(kBandLabels[static_cast<std::size_t>(i)], gfx::type::caption,
+                   {pt.x - 14.0f, r.bottom - 18.0f, pt.x + 18.0f, r.bottom - 2.0f},
+                   colors().fgTertiary);
+        }
+        const int focusBand = draggingBand_ >= 0 ? draggingBand_ : hoverBand_;
+        if (focusBand >= 0 && focusBand < static_cast<int>(state_->eqGainsDb.size())) {
+            const Point pt = bandCenter(r, focusBand);
+            wchar_t tip[48]{};
+            std::swprintf(tip, std::size(tip), L"%+.1f dB @ %ls Hz", state_->eqGainsDb[static_cast<std::size_t>(focusBand)],
+                          kBandLabels[static_cast<std::size_t>(focusBand)]);
+            const float bx = std::clamp(pt.x - 54.0f, r.left + 8.0f, r.right - 116.0f);
+            const float by = (pt.y > r.top + 32.0f) ? (pt.y - 30.0f) : (pt.y + 12.0f);
+            const Rect bubble{bx, by, bx + 108.0f, by + 22.0f};
+            c.fillRounded(bubble, 6.0f, colors().bgSunken);
+            c.strokeRounded(bubble, 6.0f, accent().base, 1.0f);
+            c.text(tip, gfx::type::caption, {bubble.left + 6.0f, bubble.top + 3.0f, bubble.right - 4.0f, bubble.bottom - 2.0f},
+                   colors().fgPrimary);
+        }
         c.text(L"+12 dB", gfx::type::caption, {r.left + 12, r.top + 5, r.left + 78, r.top + 22},
                colors().fgTertiary);
-        c.text(L"-12 dB", gfx::type::caption, {r.left + 12, r.bottom - 23, r.left + 78, r.bottom - 5},
+        c.text(L"Drag nodes · Double-click to reset", gfx::type::caption,
+               {r.right - 220, r.top + 5, r.right - 12, r.top + 22}, colors().fgTertiary);
+        c.text(L"-12 dB", gfx::type::caption, {r.left + 12, r.bottom - 34, r.left + 78, r.bottom - 18},
                colors().fgTertiary);
     }
 
 private:
+    Point bandCenter(const Rect& r, int i) const {
+        const float t = static_cast<float>(i) / static_cast<float>(state_->eqGainsDb.size() - 1);
+        const float gain = std::clamp(state_->eqGainsDb[static_cast<std::size_t>(i)], -12.0f, 12.0f);
+        return {r.left + 18.0f + (r.width() - 36.0f) * t, r.cy() - gain / 12.0f * (r.height() * 0.36f)};
+    }
+    int hitBand(Point p) const {
+        const Rect r = rect();
+        int best = -1;
+        float bestDist = 18.0f;
+        for (int i = 0; i < static_cast<int>(state_->eqGainsDb.size()); ++i) {
+            const Point pt = bandCenter(r, i);
+            const float dx = p.x - pt.x, dy = p.y - pt.y;
+            const float d = std::sqrt(dx * dx + dy * dy);
+            if (d < bestDist) { bestDist = d; best = i; }
+        }
+        return best;
+    }
+    void updateGainFromY(int band, float y) {
+        const Rect r = rect();
+        const float half = (std::max)(12.0f, r.height() * 0.36f);
+        const float norm = std::clamp((r.cy() - y) / half, -1.0f, 1.0f);
+        const float snapped = std::round(norm * 12.0f * 2.0f) * 0.5f;
+        state_->eqGainsDb[static_cast<std::size_t>(band)] = snapped;
+        state_->eqPreset = "custom";
+        state_->requestEqSettingsChange = true;
+        invalidate();
+    }
+
     ShellState* state_;
+    int draggingBand_ = -1;
+    int hoverBand_ = -1;
+    int lastClickBand_ = -1;
+    int64_t lastClickMs_ = 0;
 };
 
 std::wstring formatLyricsTime(const std::optional<int64_t>& timeMs) {
@@ -1746,23 +1837,49 @@ struct SettingsStudioPage::Impl {
                        ? std::wstring(L"None")
                        : (std::to_wstring(state->blacklistArtists.size()) + L" blocked (remove latest)");
         });
-        addAction(playback->body(), L"Output device", L"Used the next time playback starts.", L"System default",
+        // D6-13: Output device dropdown menu + live WASAPI Exclusive status row.
+        addAction(playback->body(), L"Output device", L"Choose an audio endpoint from the dropdown menu.", L"System default",
                   "settings.output-device", [this] {
-            const std::size_t optionCount = state->audioOutputDevices.size() + 1;
-            const auto current = std::find_if(state->audioOutputDevices.begin(), state->audioOutputDevices.end(),
-                [this](const auto& device) { return device.id == state->outputDeviceId; });
-            const std::size_t currentIndex = state->outputDeviceId.empty() ? 0 : current == state->audioOutputDevices.end()
-                ? optionCount : static_cast<std::size_t>(current - state->audioOutputDevices.begin()) + 1;
-            const std::size_t next = currentIndex >= optionCount ? 0 : (currentIndex + 1) % optionCount;
-            if (next == 0) { state->outputDeviceId.clear(); state->outputDeviceName.clear(); }
-            else { const auto& device = state->audioOutputDevices[next - 1]; state->outputDeviceId = device.id; state->outputDeviceName = device.name; }
-            state->requestAudioSettingsChange = true;
-        }, [this] { return state->outputDeviceName.empty() ? L"System default" : state->outputDeviceName; });
+            state->outputDeviceMenuOpen = !state->outputDeviceMenuOpen;
+        }, [this] {
+            const std::wstring name = state->outputDeviceName.empty() ? L"System default" : state->outputDeviceName;
+            return name + (state->outputDeviceMenuOpen ? L" \u25B4" : L" \u25BE");
+        });
+        auto* defDevBtn = addAction(playback->body(), L"System default endpoint", L"Follow Windows default playback device.",
+                                    L"Select", "settings.output-device.default", [this] {
+            state->outputDeviceId.clear(); state->outputDeviceName.clear();
+            state->outputDeviceMenuOpen = false; state->requestAudioSettingsChange = true;
+        });
+        dynamicVisibility.emplace_back(defDevBtn->parent(), [this] { return state->outputDeviceMenuOpen; });
+        for (std::size_t di = 0; di < 6; ++di) {
+            auto* devBtn = addAction(playback->body(), L"Audio endpoint", L"Switch playback output to this device.", L"Select",
+                                     "settings.output-device." + std::to_string(di), [this, di] {
+                if (di < state->audioOutputDevices.size()) {
+                    state->outputDeviceId = state->audioOutputDevices[di].id;
+                    state->outputDeviceName = state->audioOutputDevices[di].name;
+                    state->outputDeviceMenuOpen = false;
+                    state->requestAudioSettingsChange = true;
+                }
+            }, [this, di] {
+                return di < state->audioOutputDevices.size() ? state->audioOutputDevices[di].name : std::wstring{};
+            });
+            dynamicVisibility.emplace_back(devBtn->parent(), [this, di] {
+                return state->outputDeviceMenuOpen && di < state->audioOutputDevices.size();
+            });
+        }
         auto* volume = playback->body().add<VolumeRow>(*state);
         volumeRows.push_back(volume);
         addToggle(playback->body(), L"Exclusive audio output", L"Request exclusive mode when the selected device supports it.",
                   "settings.exclusive-audio", [this] { return state->exclusiveAudio; }, [this](bool value) {
             state->exclusiveAudio = value; state->requestAudioSettingsChange = true;
+        });
+        auto* exclStatus = playback->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
+        exclStatus->setWrap(true, 2);
+        dynamicLabels.emplace_back(exclStatus, [this] {
+            return ot::core::formatExclusiveAudioStatus({
+                state->outputDeviceName.empty() ? L"System default" : state->outputDeviceName,
+                state->exclusiveAudio, state->audioExclusiveActive,
+                state->audioSampleRateHz, state->audioBitDepth, state->audioFallbackReason});
         });
 
         auto* proxy = addCard(3, L"Privacy & Diagnostics / Network", L"proxy host port credentials password http socks5 system bypass test");
@@ -1851,6 +1968,11 @@ struct SettingsStudioPage::Impl {
         addToggle(services->body(), L"Trim podcast silence", L"Skip quiet sections while listening.",
                   "settings.podcast-trim-silence", [this] { return state->podcastTrimSilence; }, [this](bool value) {
             state->podcastTrimSilence = value; state->requestPodcastSettingsChange = true;
+        });
+        // D6-15: Cumulative SpeechDsp SilenceTrimmer saved-time readout.
+        auto* savedLabel = services->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
+        dynamicLabels.emplace_back(savedLabel, [this] {
+            return ot::core::formatSpeechSavedTime(state->speechDspTotalSavedMs);
         });
         addTextField(services->body(), L"Listen Together display name", L"Your name in Jam sessions", {64, false, false, true, false},
             "settings.jam-name", [this](const std::wstring& v) { state->jamName = v; },
@@ -1974,16 +2096,37 @@ struct SettingsStudioPage::Impl {
                   "settings.lyrics-downloads", [this] { return state->lyricsInDownloads; }, [this](bool value) {
             state->lyricsInDownloads = value; state->requestLyricsSettingsChange = true;
         });
-        addAction(lyrics->body(), L"Lyrics source order", L"Cycle through the available provider presets.", L"Default order",
-                  "settings.lyrics-sources", [this] {
-            static constexpr std::array<std::string_view, 3> presets{
-                "betterlyrics,apple,lrclib,spotify,kugou,-netease",
-                "betterlyrics,kugou,netease,lrclib,apple,spotify",
-                "lrclib,betterlyrics,apple,spotify,-kugou,-netease"};
-            const auto it = std::find(presets.begin(), presets.end(), state->lyricsSources);
-            const std::size_t next = it == presets.end() ? 0 : (static_cast<std::size_t>(it - presets.begin()) + 1) % presets.size();
-            state->lyricsSources = std::string(presets[next]); state->requestLyricsSettingsChange = true;
-        }, [this] { return ot::core::toWide(state->lyricsSources); });
+        // D5-02: Per-source lyrics enable/disable toggle, WORD/LINE badges, Up/Down reorder, and Reset.
+        for (std::size_t si = 0; si < 6; ++si) {
+            addAction(lyrics->body(), L"Lyric provider", L"Toggle source enabled or move up in priority.", L"Toggle",
+                      "settings.lyrics-source." + std::to_string(si), [this, si] {
+                auto list = ot::core::parseLyricsSourcesCsv(state->lyricsSources);
+                if (si < list.size()) {
+                    ot::core::toggleLyricsSource(list, list[si].id);
+                    state->lyricsSources = ot::core::serializeLyricsSourcesCsv(list);
+                    state->requestLyricsSettingsChange = true;
+                }
+            }, [this, si] {
+                const auto list = ot::core::parseLyricsSourcesCsv(state->lyricsSources);
+                if (si >= list.size()) return std::wstring{};
+                const auto& e = list[si];
+                return std::to_wstring(si + 1) + L". " + e.label + (e.wordSynced ? L" [WORD] " : L" [LINE] ") +
+                       (e.enabled ? L"\u2713 ON" : L"OFF");
+            });
+            addAction(lyrics->body(), L"Move provider up", L"Raise this lyric provider's priority order.", L"\u2191 Move Up",
+                      "settings.lyrics-source-up." + std::to_string(si), [this, si] {
+                auto list = ot::core::parseLyricsSourcesCsv(state->lyricsSources);
+                if (ot::core::moveLyricsSourceUp(list, si)) {
+                    state->lyricsSources = ot::core::serializeLyricsSourcesCsv(list);
+                    state->requestLyricsSettingsChange = true;
+                }
+            }, {}, [si] { return si > 0; });
+        }
+        addAction(lyrics->body(), L"Reset lyric source order", L"Restore default provider priority and enabled flags.", L"Reset defaults",
+                  "settings.lyrics-sources-reset", [this] {
+            state->lyricsSources = ot::core::defaultLyricsSourcesCsv();
+            state->requestLyricsSettingsChange = true;
+        });
         addAction(lyrics->body(), L"Sync Studio", L"Edit timestamps, interpolate and save a local .lrc sidecar.", L"Open Sync Studio",
                   "settings.open-sync-studio", [this] { state->route = Route::SyncStudio; });
 
@@ -2173,18 +2316,27 @@ struct SettingsStudioPage::Impl {
                   "equalizer.enabled", [this] { return state->eqEnabled; }, [this](bool value) {
             state->eqEnabled = value; state->requestEqSettingsChange = true;
         });
-        addAction(page->body(), L"Preset", L"Choose a preset curve for the current output.", L"Flat",
+        // D6-07: 15-preset EQ dropdown selector menu.
+        addAction(page->body(), L"Preset", L"Open the 15-preset equalizer dropdown menu.", L"Flat",
                   "equalizer.preset", [this] {
-            const std::size_t current = ot::audio::findEqPresetIndex(state->eqPreset);
-            const std::size_t next = current >= ot::audio::kEqPresets.size() ? 0 : (current + 1) % ot::audio::kEqPresets.size();
-            state->eqPreset = ot::audio::kEqPresets[next].id;
-            state->eqGainsDb = ot::audio::kEqPresets[next].gainsDb;
-            state->requestEqSettingsChange = true;
+            state->eqPresetMenuOpen = !state->eqPresetMenuOpen;
         }, [this] {
             const auto index = ot::audio::findEqPresetIndex(state->eqPreset);
-            return index < ot::audio::kEqPresets.size() ? std::wstring(L"Preset: ") + ot::audio::kEqPresets[index].label
-                                                       : std::wstring(L"Preset: Custom");
+            const std::wstring base = index < ot::audio::kEqPresets.size()
+                ? std::wstring(L"Preset: ") + ot::audio::kEqPresets[index].label
+                : std::wstring(L"Preset: Custom");
+            return base + (state->eqPresetMenuOpen ? L" \u25B4" : L" \u25BE");
         });
+        for (std::size_t pi = 0; pi < ot::audio::kEqPresets.size(); ++pi) {
+            auto* pBtn = addAction(page->body(), ot::audio::kEqPresets[pi].label, L"Apply this 10-band EQ curve.",
+                                   ot::audio::kEqPresets[pi].label, "equalizer.preset." + std::to_string(pi), [this, pi] {
+                state->eqPreset = ot::audio::kEqPresets[pi].id;
+                state->eqGainsDb = ot::audio::kEqPresets[pi].gainsDb;
+                state->eqPresetMenuOpen = false;
+                state->requestEqSettingsChange = true;
+            });
+            dynamicVisibility.emplace_back(pBtn->parent(), [this] { return state->eqPresetMenuOpen; });
+        }
         addAction(page->body(), L"Reset equalizer", L"Set preamp and all ten bands to zero.", L"Reset", "equalizer.reset",
                   [this] {
             state->eqPreset = "flat"; state->eqPreampDb = 0.0f; state->eqGainsDb.fill(0.0f);
@@ -2271,6 +2423,27 @@ struct SettingsStudioPage::Impl {
                 return state->autoEqSuggestionsOpen && i < state->autoEqResults.size();
             });
         }
+        // D6-12: Dedicated AutoEq catalog browser toggle, form-factor filter, and filter count/preamp readout.
+        addAction(page->body(), L"Browse AutoEq catalog", L"Filter by form factor (Over-ear / In-ear / Earbud) and inspect filter count & preamp.",
+                  L"Open browser", "equalizer.autoeq-browser", [this] {
+            state->autoEqBrowserOpen = !state->autoEqBrowserOpen;
+            if (state->autoEqBrowserOpen) { state->autoEqSuggestionsOpen = true; state->requestAutoEqSearch = true; }
+        }, [this] { return state->autoEqBrowserOpen ? std::wstring(L"Close browser") : std::wstring(L"Browse catalog (120+)"); });
+        addAction(page->body(), L"Form factor filter", L"Cycle All / Over-ear / In-ear / Earbud profiles.", L"All",
+                  "equalizer.autoeq-formfactor", [this] {
+            static constexpr std::array<std::string_view, 4> kForms{"All", "Over-ear", "In-ear", "Earbud"};
+            const auto it = std::find(kForms.begin(), kForms.end(), state->autoEqFormFactorFilter);
+            const std::size_t next = it == kForms.end() ? 0 : (static_cast<std::size_t>(it - kForms.begin()) + 1) % kForms.size();
+            state->autoEqFormFactorFilter = std::string(kForms[next]);
+            state->requestAutoEqSearch = true;
+        }, [this] { return L"Form factor: " + ot::core::toWide(state->autoEqFormFactorFilter); });
+        auto* autoEqMeta = page->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
+        dynamicLabels.emplace_back(autoEqMeta, [this] {
+            wchar_t buf[128]{};
+            std::swprintf(buf, std::size(buf), L"Active parametric filters: %d · Preamp: %+.1f dB · Matches: %zu",
+                          state->autoEqFilterCount, state->autoEqPreampDb, state->autoEqResults.size());
+            return std::wstring(buf);
+        });
         addAction(page->body(), L"Import AutoEq profile", L"Import a local Equalizer APO text profile.", L"Import .txt",
                   "equalizer.autoeq-import", [this] { state->requestImportAutoEqProfile = true; });
         addAction(page->body(), L"Clear headphone correction", L"Unbind the AutoEq profile for this output.", L"Clear",
@@ -2633,6 +2806,16 @@ struct SettingsStudioPage::Impl {
             state->requestLyricsSave = true;
         }, [this] { return state->lyricsDirty ? L"Save changes" : L"Save"; },
              [this] { return !state->currentTrackPath.empty(); });
+        // D5-04: LRCLIB Publish (SHA-256 PoW solver + POST /api/publish).
+        addAction(page->body(), L"Publish to LRCLIB", L"Solve SHA-256 PoW challenge and submit synced lyrics to LRCLIB.",
+                  L"Publish to LRCLIB", "sync-studio.lrclib-publish", [this] {
+            state->requestLrclibPublish = true;
+            state->lrclibPublishStatus = L"Solving LRCLIB SHA-256 proof-of-work challenge...";
+        });
+        auto* publishStatus = page->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
+        publishStatus->setWrap(true, 2);
+        dynamicLabels.emplace_back(publishStatus, [this] { return state->lrclibPublishStatus; });
+        dynamicVisibility.emplace_back(publishStatus, [this] { return !state->lrclibPublishStatus.empty(); });
         auto* lyricsStatus = page->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         lyricsStatus->setWrap(true, 4);
         dynamicLabels.emplace_back(lyricsStatus, [this] { return state->lyricsStatus; });

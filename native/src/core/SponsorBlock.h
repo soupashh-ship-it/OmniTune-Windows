@@ -63,6 +63,13 @@ public:
     static std::vector<Segment> fetchSegments(const std::string& videoId, const std::vector<std::string>& categories);
     static std::string categoryLabel(std::string_view category);
 
+    // D6-17: Offline SponsorBlock segment sidecar (<mediaPath>.sb.json) for downloaded playback.
+    static std::wstring sidecarPathForMedia(std::wstring_view mediaPath);
+    static bool saveSegmentsSidecar(std::wstring_view mediaPath, const std::vector<Segment>& segments);
+    static std::vector<Segment> loadSegmentsSidecar(std::wstring_view mediaPath);
+    // Loads offline sidecar segments first when present; otherwise falls back to setVideo().
+    bool setVideoOrOffline(const std::string& videoId, std::wstring_view mediaPath, int64_t videoDurationMs = 0);
+
 private:
     struct CacheEntry {
         std::string key;

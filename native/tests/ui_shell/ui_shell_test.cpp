@@ -2377,6 +2377,8 @@ void testPlaybackOutputSettingsControls() {
     EXPECT_EQ(state.volumePercent, 70);
 
     EXPECT(clickControlByTooltip(state, L"settings.output-device"));
+    EXPECT(state.outputDeviceMenuOpen);
+    EXPECT(clickControlByTooltip(state, L"settings.output-device.0"));
     EXPECT_EQ(state.outputDeviceId, std::wstring(L"device-id"));
     EXPECT_EQ(state.outputDeviceName, std::wstring(L"USB Headphones"));
     EXPECT(state.requestAudioSettingsChange);
@@ -2779,10 +2781,13 @@ void testEqualizerRouteAndControls() {
     state.eqPreampDb = -3.0f;
     state.requestEqSettingsChange = false;
     EXPECT(clickControlByTooltip(state, L"equalizer.preset"));
+    EXPECT(state.eqPresetMenuOpen);
+    EXPECT(clickControlByTooltip(state, L"equalizer.preset.0"));
     EXPECT_EQ(state.eqPreset, std::string("flat"));
     EXPECT_EQ(state.eqGainsDb[0], 0.0f);
     EXPECT(state.requestEqSettingsChange);
     EXPECT(clickControlByTooltip(state, L"equalizer.preset"));
+    EXPECT(clickControlByTooltip(state, L"equalizer.preset.1"));
     EXPECT_EQ(state.eqPreset, std::string("bass"));
     EXPECT_EQ(state.eqGainsDb[0], 6.0f);
 
@@ -3414,8 +3419,10 @@ void testLyricsSettingsOverlayPickerSearchAndSyncPreview() {
     EXPECT(ot::ui::scrollSettingsToCard(settings, "lyrics-settings"));
     EXPECT(activateControlByTooltip(settings, L"settings.lyrics-enabled"));
     EXPECT(settings.requestLyricsSettingsChange);
-    EXPECT(activateControlByTooltip(settings, L"settings.lyrics-sources"));
-    EXPECT(settings.lyricsSources == "betterlyrics,kugou,netease,lrclib,apple,spotify");
+    EXPECT(activateControlByTooltip(settings, L"settings.lyrics-source.0"));
+    EXPECT(settings.lyricsSources.find("-betterlyrics") == 0);
+    EXPECT(activateControlByTooltip(settings, L"settings.lyrics-sources-reset"));
+    EXPECT(settings.lyricsSources == "betterlyrics,apple,lrclib,spotify,kugou,-netease");
 
     // 2. Search -> Lyrics filter pill & snippet click-through
     ot::ui::ShellState search;
