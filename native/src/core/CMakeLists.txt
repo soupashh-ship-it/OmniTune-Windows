@@ -29,6 +29,7 @@ add_library(ot_core STATIC
     PrivateSession.cpp
     Resources.cpp
     SafeZip.cpp
+    ScrobbleImport.cpp
     Scrobbler.cpp
     Secret.cpp
     Settings.cpp

@@ -517,14 +517,31 @@ std::vector<Item> staticItems() {
                 if (host().state) host().state->requestClearQueue = true;
             }));
         }
-        if (s->queueNames.size() > 1) {
-            for (size_t qi = 0; qi < s->queueNames.size(); ++qi) {
-                if (static_cast<int>(qi) == s->activeQueueIndex) continue;
-                const std::string qName = s->queueNames[qi];
-                items.push_back(commandItem("cmd:switch-queue:" + std::to_string(qi),
-                                            L"Switch Queue: " + core::toWide(qName), L"Queue", "queue", [qi] {
-                                                if (host().state) host().state->requestSwitchQueueIndex = static_cast<int>(qi);
-                                            }));
+        const bool jamGuestLocked = s->jamActive && !s->jamIsHost;
+        if (!jamGuestLocked) {
+            items.push_back(commandItem("cmd:new-queue", L"New Queue", L"Queue", "queue", [] {
+                if (host().state) host().state->requestCreateQueue = true;
+            }));
+            if (s->queueRows.size() > 1) {
+                items.push_back(commandItem("cmd:move-upcoming-queue", L"Move Upcoming to New Queue", L"Queue", "queue", [] {
+                    if (host().state) host().state->requestMoveUpcomingToNewQueue = true;
+                }));
+            }
+            items.push_back(commandItem("cmd:rename-queue", L"Rename Current Queue", L"Queue", "queue", [] {
+                if (host().state) host().state->requestRenameQueue = true;
+            }));
+            if (s->queueNames.size() > 1) {
+                items.push_back(commandItem("cmd:delete-queue", L"Delete Current Queue", L"Queue", "trash", [] {
+                    if (host().state) host().state->requestDeleteQueueIndex = host().state->activeQueueIndex;
+                }));
+                for (size_t qi = 0; qi < s->queueNames.size(); ++qi) {
+                    if (static_cast<int>(qi) == s->activeQueueIndex) continue;
+                    const std::string qName = s->queueNames[qi];
+                    items.push_back(commandItem("cmd:switch-queue:" + std::to_string(qi),
+                                                L"Switch Queue: " + core::toWide(qName), L"Queue", "queue", [qi] {
+                                                    if (host().state) host().state->requestSwitchQueueIndex = static_cast<int>(qi);
+                                                }));
+                }
             }
         }
     }

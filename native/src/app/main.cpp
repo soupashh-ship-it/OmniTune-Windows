@@ -31,6 +31,7 @@
 #include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
 #include "core/NetworkWatch.h"
+#include "core/ScrobbleImport.h"
 #include "core/SettingsHelpers.h"
 #include "core/Wave3BHelpers.h"
 #include "core/Wave3CHelpers.h"
@@ -2591,6 +2592,9 @@ int runApp(const LaunchOptions& options) {
     std::wstring lyricsManualSearchStatus;
     std::wstring lrclibPublishToast;
     bool lrclibPublishToastError = false;
+    std::vector<ot::core::HistoryEntry> scrobbleApiImportedRows;
+    std::wstring scrobbleApiToast;
+    bool scrobbleApiToastError = false;
     state.volumePercent = static_cast<int>(std::lround(std::clamp(settings.volume(), 0.0f, 1.0f) * 100.0f));
     state.sidebarWidth = ot::ui::SidebarLayout::validWidth(settings.real("sidebarWidth"));
     state.sidebarCollapsed = settings.flag("sidebarCollapsed");
@@ -8669,6 +8673,20 @@ int runApp(const LaunchOptions& options) {
                     lrclibPublishToastError = false;
                     changed = true;
                 }
+                if (!scrobbleApiImportedRows.empty()) {
+                    for (auto& entry : scrobbleApiImportedRows) history.append(std::move(entry));
+                    scrobbleApiImportedRows.clear();
+                    history.save(appPaths.history);
+                    changed = true;
+                }
+                if (!scrobbleApiToast.empty()) {
+                    ot::ui::pushToast(state,
+                                      scrobbleApiToastError ? ot::ui::ToastKind::Error : ot::ui::ToastKind::Success,
+                                      scrobbleApiToast, nowMs);
+                    scrobbleApiToast.clear();
+                    scrobbleApiToastError = false;
+                    changed = true;
+                }
             }
             changed = refreshDownloadRows(state, *downloadQueue) || changed;
             if (catalogSearch) changed = refreshSearchResults(state, *catalogSearch, contentFilter) || changed;
@@ -11078,6 +11096,90 @@ int runApp(const LaunchOptions& options) {
             queueStore.createQueue("Queue " + std::to_string(queueStore.queues().size() + 1));
             queueStore.save(appPaths.queues);
             syncQueueUi(state, queueStore);
+            handled = true;
+        }
+        if (state.requestMoveUpcomingToNewQueue) {
+            state.requestMoveUpcomingToNewQueue = false;
+            const std::string nextName = "Queue " + std::to_string(queueStore.queues().size() + 1);
+            if (queueStore.moveUpcomingToNewQueue(nextName) >= 0) {
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Moved upcoming tracks to " + ot::core::toWide(nextName) + L".", ot::core::nowUnixMs());
+            } else {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"No upcoming tracks to move.", ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestRenameQueue) {
+            state.requestRenameQueue = false;
+            const int activeIdx = queueStore.activeIndex();
+            const std::string curName = queueStore.activeQueue().name;
+            const std::string nextName = (curName.find("Mix") == std::string::npos)
+                                             ? (curName + " Mix")
+                                             : ("Queue " + std::to_string(activeIdx + 1));
+            if (queueStore.renameQueue(activeIdx, nextName)) {
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Renamed queue to " + ot::core::toWide(nextName) + L".", ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestDeleteQueueIndex >= 0) {
+            const int delIdx = state.requestDeleteQueueIndex;
+            state.requestDeleteQueueIndex = -1;
+            if (queueStore.deleteQueue(delIdx)) {
+                queueStore.save(appPaths.queues);
+                syncQueueUi(state, queueStore);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Deleted queue.", ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestImportLastfmApi) {
+            state.requestImportLastfmApi = false;
+            const std::string user = ot::core::toUtf8(state.scrobbleApiUsernameInput);
+            const std::string apiKey = settings.text("lastfmApiKey");
+            if (user.empty() || apiKey.empty()) {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Enter a Last.fm username and configure your Last.fm API key first.", ot::core::nowUnixMs());
+            } else {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Importing Last.fm listening history…", ot::core::nowUnixMs());
+                std::thread([user, apiKey, &wave4AsyncMu, &scrobbleApiImportedRows, &scrobbleApiToast, &scrobbleApiToastError]() {
+                    ot::core::HistoryStore temp;
+                    const auto res = ot::core::importLastfmApi(user, apiKey, 0, 5, temp);
+                    std::lock_guard lock(wave4AsyncMu);
+                    for (const auto& e : temp.entries()) scrobbleApiImportedRows.push_back(e);
+                    if (!res.error.empty() && res.imported == 0) {
+                        scrobbleApiToast = ot::core::toWide(res.error);
+                        scrobbleApiToastError = true;
+                    } else {
+                        scrobbleApiToast = L"Imported " + std::to_wstring(res.imported) + L" Last.fm scrobbles.";
+                        scrobbleApiToastError = false;
+                    }
+                }).detach();
+            }
+            handled = true;
+        }
+        if (state.requestImportListenBrainzApi) {
+            state.requestImportListenBrainzApi = false;
+            const std::string user = ot::core::toUtf8(state.scrobbleApiUsernameInput);
+            const std::string token = ot::core::toUtf8(state.listenBrainzTokenInput);
+            if (user.empty()) {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Enter a ListenBrainz username first.", ot::core::nowUnixMs());
+            } else {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Importing ListenBrainz listening history…", ot::core::nowUnixMs());
+                std::thread([user, token, &wave4AsyncMu, &scrobbleApiImportedRows, &scrobbleApiToast, &scrobbleApiToastError]() {
+                    ot::core::HistoryStore temp;
+                    const auto res = ot::core::importListenBrainzApi(user, token, 0, 5, temp);
+                    std::lock_guard lock(wave4AsyncMu);
+                    for (const auto& e : temp.entries()) scrobbleApiImportedRows.push_back(e);
+                    if (!res.error.empty() && res.imported == 0) {
+                        scrobbleApiToast = ot::core::toWide(res.error);
+                        scrobbleApiToastError = true;
+                    } else {
+                        scrobbleApiToast = L"Imported " + std::to_wstring(res.imported) + L" ListenBrainz listens.";
+                        scrobbleApiToastError = false;
+                    }
+                }).detach();
+            }
             handled = true;
         }
         if (state.requestSmartOrderQueue) {

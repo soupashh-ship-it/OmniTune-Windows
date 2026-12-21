@@ -2208,6 +2208,13 @@ struct SettingsStudioPage::Impl {
                      [this] { return state->listenBrainzTokenInput; });
         addAction(integrations->body(), L"Verify ListenBrainz token", L"Validate token against ListenBrainz API.", L"Verify token",
                   "settings.listenbrainz-verify", [this] { state->requestVerifyListenBrainz = true; });
+        addTextField(integrations->body(), L"Scrobble import username", L"Last.fm or ListenBrainz username", {128, false, false, true, false},
+                     "settings.scrobble-import-user", [this](const std::wstring& v) { state->scrobbleApiUsernameInput = v; },
+                     {}, [](bool) {}, [this] { return state->scrobbleApiUsernameInput; });
+        addAction(integrations->body(), L"Import Last.fm history (API)", L"Fetch recent scrobbles from Last.fm API into Listening Stats.", L"Import Last.fm",
+                  "settings.scrobble-import-lastfm", [this] { state->requestImportLastfmApi = true; });
+        addAction(integrations->body(), L"Import ListenBrainz history (API)", L"Fetch listens from ListenBrainz API into Listening Stats.", L"Import ListenBrainz",
+                  "settings.scrobble-import-lb", [this] { state->requestImportListenBrainzApi = true; });
         auto* scrobbleInfo = integrations->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         scrobbleInfo->setWrap(true, 3);
         dynamicLabels.emplace_back(scrobbleInfo, [this] {

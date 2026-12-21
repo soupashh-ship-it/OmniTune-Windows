@@ -1824,6 +1824,14 @@ struct ShellState {
     bool downloadPreserveOriginal = true;                      // D7-21: 0.18.0 original stream preservation default
     std::vector<std::tuple<std::string, std::wstring, uint64_t>> jamQueueAttributions; // D8-03: trackId, addedBy, seq
 
+    // Wave 4B: QueueSwitcher menu actions & ScrobbleImport live API triggers
+    bool requestMoveUpcomingToNewQueue = false;
+    bool requestRenameQueue = false;
+    int requestDeleteQueueIndex = -1;
+    std::wstring scrobbleApiUsernameInput;
+    bool requestImportLastfmApi = false;
+    bool requestImportListenBrainzApi = false;
+
     RetainedSessionSlot retained;
 };
 

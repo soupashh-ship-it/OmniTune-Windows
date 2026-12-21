@@ -191,6 +191,19 @@ int QueueStore::createQueue(std::string name) {
     return _activeIndex;
 }
 
+int QueueStore::moveUpcomingToNewQueue(std::string name) {
+    ensureDefaultQueue();
+    const auto upcoming = upcomingItems();
+    if (upcoming.empty()) return -1;
+    clearUpcoming();
+    const int newIdx = createQueue(std::move(name));
+    NamedQueue& dst = _queues[static_cast<size_t>(newIdx)];
+    dst.items = upcoming;
+    rebuildIdentityOrder(dst);
+    dst.currentOrderIndex = dst.order.empty() ? -1 : 0;
+    return newIdx;
+}
+
 bool QueueStore::renameQueue(int index, std::string name) {
     if (index < 0 || index >= static_cast<int>(_queues.size()) || name.empty()) return false;
     _queues[static_cast<size_t>(index)].name = std::move(name);

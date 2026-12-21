@@ -53,6 +53,7 @@ public:
     const std::vector<NamedQueue>& queues() const { return _queues; }
 
     int createQueue(std::string name);
+    int moveUpcomingToNewQueue(std::string name);
     bool renameQueue(int index, std::string name);
     bool deleteQueue(int index);
     bool switchQueue(int index);

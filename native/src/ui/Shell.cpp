@@ -5619,13 +5619,62 @@ void collectQueueDrawerControls(ShellState& state, std::vector<ControlSlotDesc>&
         state.queueHistoryView = !state.queueHistoryView;
         state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)] = {};
     }));
+    const bool jamGuestLocked = state.jamActive && !state.jamIsHost;
+    auto openQueueSwitcherMenu = [&state](const Rect& anchor) {
+        std::vector<MenuItem> items;
+        for (std::size_t qi = 0; qi < state.queueNames.size(); ++qi) {
+            MenuItem mi;
+            mi.label = ot::core::toWide(state.queueNames[qi]);
+            mi.checked = (static_cast<int>(qi) == state.activeQueueIndex);
+            mi.action = [&state, qi] {
+                state.requestSwitchQueueIndex = static_cast<int>(qi);
+                state.queueHistoryView = false;
+                state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)] = {};
+            };
+            items.push_back(std::move(mi));
+        }
+        items.push_back(MenuItem::sep());
+        {
+            MenuItem mi;
+            mi.label = L"New queue";
+            mi.action = [&state] { state.requestCreateQueue = true; };
+            items.push_back(std::move(mi));
+        }
+        const bool hasUpcoming = queueFirstUpcoming(state) < static_cast<int>(state.queueRows.size());
+        if (hasUpcoming) {
+            MenuItem mi;
+            mi.label = L"Move upcoming to new queue";
+            mi.action = [&state] { state.requestMoveUpcomingToNewQueue = true; };
+            items.push_back(std::move(mi));
+        }
+        {
+            MenuItem mi;
+            mi.label = L"Rename current queue";
+            mi.action = [&state] { state.requestRenameQueue = true; };
+            items.push_back(std::move(mi));
+        }
+        if (state.queueNames.size() > 1) {
+            MenuItem mi;
+            mi.label = L"Delete current queue";
+            mi.destructive = true;
+            mi.action = [&state] { state.requestDeleteQueueIndex = state.activeQueueIndex; };
+            items.push_back(std::move(mi));
+        }
+        Menu::open(shellUiWindow(state), {anchor.left, anchor.bottom + 4.0f}, std::move(items));
+    };
     const auto tabs = (std::min<std::size_t>)(3, state.queueNames.size());
-    for (std::size_t q=0; q<tabs; ++q) {
-        out.push_back(makeButtonSlot(queueDrawerTabRect(panel, q), [&state,q](const ShellInput&, const Rect&) {
-            state.requestSwitchQueueIndex = static_cast<int>(q);
-            state.queueHistoryView = false;
-            state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)] = {};
-        }));
+    if (!jamGuestLocked) {
+        for (std::size_t q=0; q<tabs; ++q) {
+            auto tabSlot = makeButtonSlot(queueDrawerTabRect(panel, q), [&state,q](const ShellInput&, const Rect&) {
+                state.requestSwitchQueueIndex = static_cast<int>(q);
+                state.queueHistoryView = false;
+                state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)] = {};
+            });
+            tabSlot.onRightClick = [openQueueSwitcherMenu](const ShellInput&, const Rect& bounds) {
+                openQueueSwitcherMenu(bounds);
+            };
+            out.push_back(std::move(tabSlot));
+        }
     }
     if (state.queueHistoryView) {
         const auto layout=queuePanelLayout(state);
@@ -5648,9 +5697,13 @@ void collectQueueDrawerControls(ShellState& state, std::vector<ControlSlotDesc>&
         }
         return;
     }
-    out.push_back(makeButtonSlot(queueDrawerAddButtonRect(panel), [&state](const ShellInput&, const Rect&) {
-        state.requestCreateQueue = true;
-    }));
+    if (!jamGuestLocked) {
+        auto addSlot = makeButtonSlot(queueDrawerAddButtonRect(panel), [openQueueSwitcherMenu](const ShellInput&, const Rect& bounds) {
+            openQueueSwitcherMenu(bounds);
+        });
+        addSlot.tooltip = L"Queue switcher (new, move upcoming, rename, delete)";
+        out.push_back(std::move(addSlot));
+    }
     out.push_back(makeButtonSlot(queueDrawerSmartOrderRect(panel), [&state](const ShellInput&, const Rect&) {
         if (queueFirstUpcoming(state) < static_cast<int>(state.queueRows.size())) state.requestSmartOrderQueue = true;
     }));
