@@ -99,7 +99,7 @@ public:
 private:
     bool load();
     bool save() const;
-    void evictLocked();
+    bool evictLocked();
     const CacheRecord* find(std::string_view key) const;
     void upsert(CacheRecord record);
 

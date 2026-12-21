@@ -710,8 +710,7 @@ std::optional<PodcastShow> PodcastService::fetchFeed(std::string_view feedUrlOrA
         if (!xml || xml->empty()) return std::nullopt;
         std::error_code ec;
         fs::create_directories(cachePath.parent_path(), ec);
-        std::ofstream out(cachePath, std::ios::binary | std::ios::trunc);
-        if (out) out.write(xml->data(), static_cast<std::streamsize>(xml->size()));
+        (void)ot::core::writeFileUtf8(cachePath, *xml, false);
         std::vector<std::pair<fs::file_time_type, fs::path>> entries;
         for (const auto& entry : fs::directory_iterator(cachePath.parent_path(), ec)) {
             if (!entry.is_regular_file(ec)) continue;
@@ -947,10 +946,7 @@ bool PodcastService::exportOpml(const fs::path& opmlPath) const {
     xml += "</body></opml>\n";
     std::error_code ec;
     fs::create_directories(opmlPath.parent_path(), ec);
-    std::ofstream out(opmlPath, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
-    return out.good();
+    return ot::core::writeFileUtf8(opmlPath, xml, false);
 }
 
 bool PodcastService::isConnectionMetered() {

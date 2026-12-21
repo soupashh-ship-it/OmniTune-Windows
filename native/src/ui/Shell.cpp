@@ -5326,23 +5326,30 @@ void collectSidebarControls(ShellState& state, std::vector<ControlSlotDesc>& out
         activateNavRoute(state, Route::LikedSongs);
     }, true, L"Liked Songs");
     for (std::size_t i = 0; i < state.localPlaylists.size(); ++i) {
-        auto slot = makeButtonSlot(g.playlist(i), [&state, i](const ShellInput&, const Rect&) {
-            if (i >= state.localPlaylists.size()) return;
-            state.selectedPlaylistId = state.localPlaylists[i].id;
-            state.selectedPlaylistIndex = i;
-            state.playlistNameInput = state.localPlaylists[i].name;
-            state.playlistDescriptionInput = state.localPlaylists[i].description;
+        const std::string pid = state.localPlaylists[i].id;
+        auto slot = makeButtonSlot(g.playlist(i), [&state, pid](const ShellInput&, const Rect&) {
+            const auto it = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                         [&pid](const auto& pl) { return pl.id == pid; });
+            if (it == state.localPlaylists.end()) return;
+            const std::size_t idx = static_cast<std::size_t>(it - state.localPlaylists.begin());
+            state.selectedPlaylistId = it->id;
+            state.selectedPlaylistIndex = idx;
+            state.playlistNameInput = it->name;
+            state.playlistDescriptionInput = it->description;
             state.selectedPlaylistTrack = 0;
             state.playlistStatus.clear();
             state.scrolls[DetailBridge::scrollIndex(ScrollSurface::PlaylistTracks)] = {};
             activateNavRoute(state, Route::Playlists);
         });
-        slot.focusKey = "sidebar-playlist-" + state.localPlaylists[i].id;
+        slot.focusKey = "sidebar-playlist-" + pid;
         slot.inSidebarScroll = true;
         slot.tooltip = state.localPlaylists[i].name;
-        slot.onRightClick = [&state, i](const ShellInput& in, const Rect&) {
-            if (i >= state.localPlaylists.size()) return;
-            Menu::open(shellUiWindow(state), {in.x, in.y}, buildSidebarPlaylistMenuItems(state, i));
+        slot.onRightClick = [&state, pid](const ShellInput& in, const Rect&) {
+            const auto it = std::find_if(state.localPlaylists.begin(), state.localPlaylists.end(),
+                                         [&pid](const auto& pl) { return pl.id == pid; });
+            if (it == state.localPlaylists.end()) return;
+            const std::size_t idx = static_cast<std::size_t>(it - state.localPlaylists.begin());
+            Menu::open(shellUiWindow(state), {in.x, in.y}, buildSidebarPlaylistMenuItems(state, idx));
         };
         out.push_back(std::move(slot));
     }
@@ -7217,9 +7224,29 @@ std::vector<MenuItem> buildSidebarPlaylistMenuItems(ShellState& state, std::size
     return items;
 }
 
+namespace {
+int resolveLiveQueueIndex(const ShellState& state, const QueueDrawerRowState& key, int fallbackIndex) {
+    auto matches = [&](const QueueDrawerRowState& row) {
+        if (!key.id.empty() && row.id == key.id) return true;
+        if (!key.videoId.empty() && row.videoId == key.videoId) return true;
+        if (!key.localPath.empty() && row.localPath == key.localPath) return true;
+        return row.title == key.title && row.artist == key.artist && row.durationMs == key.durationMs;
+    };
+    if (fallbackIndex >= 0 && static_cast<std::size_t>(fallbackIndex) < state.queueRows.size() &&
+        matches(state.queueRows[static_cast<std::size_t>(fallbackIndex)])) {
+        return fallbackIndex;
+    }
+    for (std::size_t i = 0; i < state.queueRows.size(); ++i) {
+        if (matches(state.queueRows[i])) return static_cast<int>(i);
+    }
+    return -1;
+}
+} // namespace
+
 std::vector<MenuItem> buildQueueItemMenuItems(ShellState& state, int index) {
     if (index < 0 || index >= static_cast<int>(state.queueRows.size())) return {};
-    const auto& qr = state.queueRows[static_cast<std::size_t>(index)];
+    const QueueDrawerRowState key = state.queueRows[static_cast<std::size_t>(index)];
+    const auto& qr = key;
     PlaylistTrackRowState tr;
     tr.id = !qr.id.empty() ? qr.id : qr.videoId;
     tr.localPath = qr.localPath;
@@ -7231,10 +7258,16 @@ std::vector<MenuItem> buildQueueItemMenuItems(ShellState& state, int index) {
     const bool isLiked = std::any_of(state.likedTracks.begin(), state.likedTracks.end(),
                                      [&](const auto& l) { return !tr.id.empty() && l.id == tr.id; });
     std::vector<MenuItem> items;
-    items.push_back({L"Play now", "play", L"", [&state, index] { state.requestPlayQueueIndex = index; }});
-    items.push_back({L"Move to top", "arrow-up-right", L"", [&state, index] {
-        state.requestQueueMoveToTopIndex = index;
-        state.requestQueueMoveToTop = true;
+    items.push_back({L"Play now", "play", L"", [&state, key, index] {
+        const int live = resolveLiveQueueIndex(state, key, index);
+        if (live >= 0) state.requestPlayQueueIndex = live;
+    }});
+    items.push_back({L"Move to top", "arrow-up-right", L"", [&state, key, index] {
+        const int live = resolveLiveQueueIndex(state, key, index);
+        if (live >= 0) {
+            state.requestQueueMoveToTopIndex = live;
+            state.requestQueueMoveToTop = true;
+        }
     }});
     items.push_back({L"Preview (20s)", "sparkle", L"P", [&state, tr] {
         state.requestMenuTrack = tr;
@@ -7285,7 +7318,10 @@ std::vector<MenuItem> buildQueueItemMenuItems(ShellState& state, int index) {
         }});
     }
     items.push_back(MenuItem::sep());
-    MenuItem rem{L"Remove from queue", "trash", L"Del", [&state, index] { state.requestRemoveQueueIndex = index; }};
+    MenuItem rem{L"Remove from queue", "trash", L"Del", [&state, key, index] {
+        const int live = resolveLiveQueueIndex(state, key, index);
+        if (live >= 0) state.requestRemoveQueueIndex = live;
+    }};
     rem.destructive = true;
     items.push_back(std::move(rem));
     return items;

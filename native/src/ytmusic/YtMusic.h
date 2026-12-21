@@ -34,6 +34,7 @@ void setClient(YoutubeExplode::YoutubeClient client);
 void setSignedInCookie(std::string cookieHeader, bool enabled);
 void setTransport(MusicTransport transport);   // empty restores default YoutubeClient::music()
 void setDiskCacheDir(const std::filesystem::path& dir);
+void shutdown();
 
 enum class SearchKind { Songs, Albums, Artists, Playlists, Videos };
 

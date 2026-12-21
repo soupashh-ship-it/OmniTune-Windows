@@ -1,7 +1,9 @@
 #include "core/ScrobbleImport.h"
 
 #include "core/Http.h"
+#include "core/Log.h"
 #include "core/Util.h"
+#include "core/Version.h"
 
 #include <nlohmann/json.hpp>
 
@@ -47,17 +49,22 @@ std::string buildHttpsEndpoint(std::string_view host, std::string_view pathAndQu
     return out;
 }
 
-} // namespace
-
-std::vector<HistoryEntry> parseLastfmApiPage(std::string_view jsonText,
-                                             int* outTotalPages,
-                                             int64_t* outNewestTs) {
+std::vector<HistoryEntry> parseLastfmApiPageImpl(std::string_view jsonText,
+                                                 int* outTotalPages,
+                                                 int64_t* outNewestTs,
+                                                 std::string* outError) {
     std::vector<HistoryEntry> out;
     if (outTotalPages) *outTotalPages = 0;
     if (outNewestTs) *outNewestTs = 0;
+    if (outError) outError->clear();
     try {
         const auto doc = nlohmann::json::parse(jsonText);
-        if (!doc.is_object() || !doc.contains("recenttracks")) return out;
+        if (!doc.is_object() || !doc.contains("recenttracks")) {
+            const std::string err = "Last.fm returned an unexpected JSON payload.";
+            Log::warn("ScrobbleImport", err);
+            if (outError) *outError = err;
+            return out;
+        }
         const auto& rt = doc["recenttracks"];
         if (rt.contains("@attr") && rt["@attr"].is_object()) {
             if (outTotalPages) *outTotalPages = static_cast<int>(parseJsonInt64(rt["@attr"].value("totalPages", nlohmann::json(0))));
@@ -101,20 +108,34 @@ std::vector<HistoryEntry> parseLastfmApiPage(std::string_view jsonText,
         } else if (tracks.is_object()) {
             consume(tracks);
         }
+    } catch (const std::exception& ex) {
+        const std::string err = std::string("Last.fm API returned invalid JSON: ") + ex.what();
+        Log::warn("ScrobbleImport", err);
+        if (outError) *outError = err;
     } catch (...) {
+        const std::string err = "Last.fm API returned invalid JSON.";
+        Log::warn("ScrobbleImport", err);
+        if (outError) *outError = err;
     }
     return out;
 }
 
-std::vector<HistoryEntry> parseListenBrainzApiPage(std::string_view jsonText,
-                                                   int64_t* outOldestTs,
-                                                   int64_t* outNewestTs) {
+std::vector<HistoryEntry> parseListenBrainzApiPageImpl(std::string_view jsonText,
+                                                       int64_t* outOldestTs,
+                                                       int64_t* outNewestTs,
+                                                       std::string* outError) {
     std::vector<HistoryEntry> out;
     if (outOldestTs) *outOldestTs = 0;
     if (outNewestTs) *outNewestTs = 0;
+    if (outError) outError->clear();
     try {
         const auto doc = nlohmann::json::parse(jsonText);
-        if (!doc.is_object() || !doc.contains("payload") || !doc["payload"].is_object()) return out;
+        if (!doc.is_object() || !doc.contains("payload") || !doc["payload"].is_object()) {
+            const std::string err = "ListenBrainz returned an unexpected JSON payload.";
+            Log::warn("ScrobbleImport", err);
+            if (outError) *outError = err;
+            return out;
+        }
         const auto& payload = doc["payload"];
         if (!payload.contains("listens") || !payload["listens"].is_array()) return out;
         for (const auto& item : payload["listens"]) {
@@ -139,9 +160,30 @@ std::vector<HistoryEntry> parseListenBrainzApiPage(std::string_view jsonText,
             if (outOldestTs && (*outOldestTs == 0 || ts < *outOldestTs)) *outOldestTs = ts;
             out.push_back(std::move(entry));
         }
+    } catch (const std::exception& ex) {
+        const std::string err = std::string("ListenBrainz API returned invalid JSON: ") + ex.what();
+        Log::warn("ScrobbleImport", err);
+        if (outError) *outError = err;
     } catch (...) {
+        const std::string err = "ListenBrainz API returned invalid JSON.";
+        Log::warn("ScrobbleImport", err);
+        if (outError) *outError = err;
     }
     return out;
+}
+
+} // namespace
+
+std::vector<HistoryEntry> parseLastfmApiPage(std::string_view jsonText,
+                                             int* outTotalPages,
+                                             int64_t* outNewestTs) {
+    return parseLastfmApiPageImpl(jsonText, outTotalPages, outNewestTs, nullptr);
+}
+
+std::vector<HistoryEntry> parseListenBrainzApiPage(std::string_view jsonText,
+                                                   int64_t* outOldestTs,
+                                                   int64_t* outNewestTs) {
+    return parseListenBrainzApiPageImpl(jsonText, outOldestTs, outNewestTs, nullptr);
 }
 
 ScrobbleApiResult importLastfmApi(std::string_view username,
@@ -163,14 +205,19 @@ ScrobbleApiResult importLastfmApi(std::string_view username,
                             "&page=" + std::to_string(page);
         if (sinceUnix > 0) query += "&from=" + std::to_string(sinceUnix);
         const std::string endpoint = buildHttpsEndpoint("ws.audioscrobbler.com", query);
-        const auto resp = HttpClient::get().get(endpoint, {{"User-Agent", "OmniTune/0.4.0"}});
+        const auto resp = HttpClient::get().get(endpoint, {{"User-Agent", "OmniTune/" OT_APP_VERSION}});
         if (!resp.ok()) {
             res.error = "Last.fm API error (HTTP " + std::to_string(resp.status) + ").";
             break;
         }
         int reportedPages = 0;
         int64_t newestTs = 0;
-        auto rows = parseLastfmApiPage(resp.body, &reportedPages, &newestTs);
+        std::string parseError;
+        auto rows = parseLastfmApiPageImpl(resp.body, &reportedPages, &newestTs, &parseError);
+        if (!parseError.empty()) {
+            res.error = std::move(parseError);
+            break;
+        }
         if (reportedPages > 0) totalPages = reportedPages;
         if (newestTs > res.newestTimestamp) res.newestTimestamp = newestTs;
         ++res.pagesFetched;
@@ -201,7 +248,7 @@ ScrobbleApiResult importListenBrainzApi(std::string_view username,
     }
     const int pageCap = std::clamp(maxPages, 1, 25);
     auto seen = existingKeys(store);
-    std::vector<std::pair<std::string, std::string>> headers{{"User-Agent", "OmniTune/0.4.0"}};
+    std::vector<std::pair<std::string, std::string>> headers{{"User-Agent", "OmniTune/" OT_APP_VERSION}};
     if (!token.empty()) headers.emplace_back("Authorization", "Token " + std::string(token));
     int64_t maxTs = 0;
     for (int page = 0; page < pageCap; ++page) {
@@ -216,7 +263,12 @@ ScrobbleApiResult importListenBrainzApi(std::string_view username,
         }
         int64_t oldestTs = 0;
         int64_t newestTs = 0;
-        auto rows = parseListenBrainzApiPage(resp.body, &oldestTs, &newestTs);
+        std::string parseError;
+        auto rows = parseListenBrainzApiPageImpl(resp.body, &oldestTs, &newestTs, &parseError);
+        if (!parseError.empty()) {
+            res.error = std::move(parseError);
+            break;
+        }
         if (newestTs > res.newestTimestamp) res.newestTimestamp = newestTs;
         ++res.pagesFetched;
         if (rows.empty()) break;

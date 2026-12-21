@@ -3,6 +3,7 @@
 #include "audio/Mp4Audio.h"
 #include "audio/OggDecode.h"
 #include "audio/WebmOpus.h"
+#include "core/Util.h"
 
 #include <opus.h>
 #include <opusfile.h>
@@ -633,11 +634,7 @@ bool writeTaggedMp3(const std::filesystem::path& audioPart, const std::filesyste
 
 bool writeLrc(const std::filesystem::path& path, const Mp3Metadata& metadata,
               const std::vector<LyricLine>& lines, std::string& error) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        error = "could not create the LRC sidecar";
-        return false;
-    }
+    std::ostringstream out;
     if (!metadata.title.empty()) out << "[ti:" << metadata.title << "]\r\n";
     if (!metadata.artists.empty()) out << "[ar:" << join(metadata.artists, " / ") << "]\r\n";
     if (!metadata.album.empty()) out << "[al:" << metadata.album << "]\r\n";
@@ -653,9 +650,8 @@ bool writeLrc(const std::filesystem::path& path, const Mp3Metadata& metadata,
         if (hundredths < 10) out << '0';
         out << hundredths << ']' << line.text << "\r\n";
     }
-    out.flush();
-    if (!out.good()) {
-        error = "failed while writing the LRC sidecar";
+    if (!ot::core::writeFileUtf8(path, out.str(), false)) {
+        error = "could not create the LRC sidecar";
         return false;
     }
     return true;

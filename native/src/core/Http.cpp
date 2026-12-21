@@ -6,6 +6,7 @@
 #include "core/Settings.h"
 #include "core/Socks5Bridge.h"
 #include "core/Util.h"
+#include "core/Version.h"
 
 #include <winsock2.h>
 #include <windows.h>
@@ -399,7 +400,7 @@ bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_vi
         WinHttpHandle direct;
         HINTERNET requestSession = session;
         if (!literal) {
-            direct = WinHttpHandle(::WinHttpOpen(L"OmniTune/0.2.1", WINHTTP_ACCESS_TYPE_NO_PROXY,
+            direct = WinHttpHandle(::WinHttpOpen(L"OmniTune/" OT_APP_VERSION_WIDE, WINHTTP_ACCESS_TYPE_NO_PROXY,
                                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
             if (!direct.handle) { error = "could not open pinned direct session"; return false; }
             ::WinHttpSetTimeouts(direct.handle, 15000, 15000, 30000, 30000);
@@ -604,7 +605,7 @@ void* HttpClient::openWinHttpSession(const wchar_t* userAgent, unsigned long fla
     if (generationOut) *generationOut = proxyGeneration();
     const ProxyConfig proxy = readProxyConfig();
     const DWORD access = proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY;
-    HINTERNET session = ::WinHttpOpen(userAgent ? userAgent : L"OmniTune/0.2.1", access,
+    HINTERNET session = ::WinHttpOpen(userAgent ? userAgent : L"OmniTune/" OT_APP_VERSION_WIDE, access,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, flags);
     if (!session) return nullptr;
     applyProxyOptions(session, proxy);
@@ -689,7 +690,7 @@ HttpResponse HttpClient::request(std::string_view method, std::string_view url,
                                  std::string_view body) {
     HttpResponse response;
     const ProxyConfig proxy = readProxyConfig();
-    WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY,
+    WinHttpHandle session{::WinHttpOpen(L"OmniTune/" OT_APP_VERSION_WIDE, proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY,
                                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.handle) {
         response.error = "WinHttpOpen failed";
@@ -702,7 +703,7 @@ HttpResponse HttpClient::request(std::string_view method, std::string_view url,
     constexpr std::pair<std::string_view, std::string_view> kDefaults[] = {
         {"User-Agent",
          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-         "OmniTune/0.2.1 Chrome/131.0.0.0 Safari/537.36"},
+         "OmniTune/" OT_APP_VERSION " Chrome/131.0.0.0 Safari/537.36"},
         {"Accept-Language", "en-US,en;q=0.9"},
     };
     const std::wstring headerBlock = buildRequestHeaders(kDefaults, headers);
@@ -742,7 +743,7 @@ bool HttpClient::stream(std::string_view url,
     if (!onHeaders || !onChunk) return fail("stream response callbacks are required");
 
     const ProxyConfig proxy = readProxyConfig();
-    WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY,
+    WinHttpHandle session{::WinHttpOpen(L"OmniTune/" OT_APP_VERSION_WIDE, proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY,
                                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.handle) return fail("WinHttpOpen failed");
     ::WinHttpSetTimeouts(session.handle, 15000, 15000, 30000, 1000);
@@ -752,7 +753,7 @@ bool HttpClient::stream(std::string_view url,
     constexpr std::pair<std::string_view, std::string_view> kDefaults[] = {
         {"User-Agent",
          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-         "OmniTune/0.2.1 Chrome/131.0.0.0 Safari/537.36"},
+         "OmniTune/" OT_APP_VERSION " Chrome/131.0.0.0 Safari/537.36"},
         {"Accept", "*/*"},
         {"Accept-Language", "en-US,en;q=0.9"},
     };
@@ -835,7 +836,7 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
     };
 
     const ProxyConfig proxy = readProxyConfig();
-    WinHttpHandle session{::WinHttpOpen(L"OmniTune/0.2.1", proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY,
+    WinHttpHandle session{::WinHttpOpen(L"OmniTune/" OT_APP_VERSION_WIDE, proxy.useSystem ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY,
                                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.handle) return fail("WinHttpOpen failed");
     ::WinHttpSetTimeouts(session.handle, 15000, 15000, 30000, 30000);
@@ -845,7 +846,7 @@ bool HttpClient::download(std::string_view url, const fs::path& dest,
     // (v0.2.1's MediaStream fetches ~10 MB ranges for the same reason).
     std::wstring headers =
         L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-        L"OmniTune/0.2.1 Chrome/131.0.0.0 Safari/537.36\r\n"
+        L"OmniTune/" OT_APP_VERSION_WIDE L" Chrome/131.0.0.0 Safari/537.36\r\n"
         L"Accept: */*\r\n"
         L"Accept-Language: en-US,en;q=0.9\r\n"
         L"Range: bytes=0-\r\n";

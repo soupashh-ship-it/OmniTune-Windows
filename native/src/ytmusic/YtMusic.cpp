@@ -16,6 +16,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -42,17 +43,36 @@ constexpr const char* kFeaturedPlaylists = "EgeKAQQoADgBagwQDhAKEAMQBBAJEAU%3D";
 constexpr const char* kCommunityPlaylists = "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU%3D";
 
 std::atomic<int> g_requests{0}, g_hits{0}, g_diskHits{0};
+std::atomic<bool> g_shuttingDown{false};
 
-std::mutex g_clientMutex;
-std::optional<yte::YoutubeClient> g_client;
-MusicTransport g_transport;
+std::mutex& clientMutex() {
+    static auto* m = new std::mutex();
+    return *m;
+}
+std::optional<yte::YoutubeClient>& clientSlot() {
+    static auto* slot = new std::optional<yte::YoutubeClient>();
+    return *slot;
+}
+std::mutex& activeSearchMutex() {
+    static auto* m = new std::mutex();
+    return *m;
+}
+std::deque<std::shared_ptr<yte::CancellationTokenSource>>& activeSearchCts() {
+    static auto* q = new std::deque<std::shared_ptr<yte::CancellationTokenSource>>();
+    return *q;
+}
+MusicTransport& transportSlot() {
+    static auto* tr = new MusicTransport();
+    return *tr;
+}
 std::filesystem::path g_diskCacheDir;
 std::string g_signedInCookie;
 bool g_signedInCookieEnabled = false;
 
 yte::YoutubeClient client() {
-    std::lock_guard lock(g_clientMutex);
-    if (!g_client) {
+    std::lock_guard lock(clientMutex());
+    auto& slot = clientSlot();
+    if (!slot) {
         yte::YoutubeClientOptions o;
         yte::Http::HttpClientOptions httpOpts;
         httpOpts.timeout = std::chrono::seconds(6);
@@ -74,14 +94,14 @@ yte::YoutubeClient client() {
                 };
             };
         }
-        g_client.emplace(o);
+        slot.emplace(o);
     }
-    return *g_client;
+    return *slot;
 }
 
 MusicTransport currentTransport() {
-    std::lock_guard lock(g_clientMutex);
-    return g_transport;
+    std::lock_guard lock(clientMutex());
+    return transportSlot();
 }
 
 enum class Lang { Parse, Ui };
@@ -92,6 +112,8 @@ std::string activeUiLanguage() {
 }
 
 Json send(const std::string& endpoint, Json body, const CT& ct, Lang lang = Lang::Parse, const std::string& query = {}) {
+    if (g_shuttingDown.load(std::memory_order_acquire))
+        throw ApiError(0, "YouTube Music client shutting down");
     yte::Music::MusicRequest r;
     r.endpoint = endpoint;
     r.body = body.dump();
@@ -121,7 +143,7 @@ std::atomic<int> g_puts{0};
 
 std::filesystem::path dir() {
     {
-        std::lock_guard lock(g_clientMutex);
+        std::lock_guard lock(clientMutex());
         if (!g_diskCacheDir.empty()) return g_diskCacheDir;
     }
     return core::AppPaths::get().ytmusicCache;
@@ -444,26 +466,35 @@ void trimTo(catalog::SearchResults& r, size_t n) {
 } // namespace
 
 void setClient(yte::YoutubeClient c) {
-    std::lock_guard lock(g_clientMutex);
-    g_client.emplace(std::move(c));
+    std::lock_guard lock(clientMutex());
+    clientSlot().emplace(std::move(c));
 }
 
 void setSignedInCookie(std::string cookieHeader, bool enabled) {
-    std::lock_guard lock(g_clientMutex);
+    std::lock_guard lock(clientMutex());
     if (g_signedInCookie == cookieHeader && g_signedInCookieEnabled == enabled) return;
     g_signedInCookie = std::move(cookieHeader);
     g_signedInCookieEnabled = enabled;
-    g_client.reset();
+    clientSlot().reset();
 }
 
 void setTransport(MusicTransport transport) {
-    std::lock_guard lock(g_clientMutex);
-    g_transport = std::move(transport);
+    std::lock_guard lock(clientMutex());
+    transportSlot() = std::move(transport);
 }
 
 void setDiskCacheDir(const std::filesystem::path& dir) {
-    std::lock_guard lock(g_clientMutex);
+    std::lock_guard lock(clientMutex());
     g_diskCacheDir = dir;
+}
+
+void shutdown() {
+    g_shuttingDown.store(true, std::memory_order_release);
+    std::lock_guard searchLock(activeSearchMutex());
+    for (const auto& cts : activeSearchCts()) {
+        if (cts) cts->cancel();
+    }
+    activeSearchCts().clear();
 }
 
 catalog::SearchResults searchQuick(const std::string& query, int limit, const CT& ct) {
@@ -584,6 +615,23 @@ catalog::SearchResults search(const std::string& query, int limit, const CT& ct,
                                               SearchKind::Playlists};
 
     auto coord = std::make_shared<SearchCoord>();
+    {
+        constexpr std::size_t kMaxActiveSearches = 2;
+        std::lock_guard searchLock(activeSearchMutex());
+        auto& q = activeSearchCts();
+        while (q.size() >= kMaxActiveSearches) {
+            if (auto oldest = q.front()) oldest->cancel();
+            q.pop_front();
+        }
+        q.push_back(coord->cts);
+    }
+    struct ActiveSearchGuard {
+        std::shared_ptr<yte::CancellationTokenSource> cts;
+        ~ActiveSearchGuard() {
+            std::lock_guard searchLock(activeSearchMutex());
+            std::erase(activeSearchCts(), cts);
+        }
+    } activeSearchGuard{coord->cts};
     const CT workerCt = coord->cts->token();
     auto progressCb = std::make_shared<SearchProgressCallback>(std::move(onPartial));
 

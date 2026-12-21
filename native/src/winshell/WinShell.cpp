@@ -40,6 +40,7 @@ constexpr const char* kThumbGlyphs[4] = {"prev", "play", "pause", "next"};
 constexpr int kTaskIconSizes[] = {16, 20, 24, 32, 48};
 
 std::atomic<int> g_jumpListLight{-1};
+std::atomic<bool> g_shuttingDown{false};
 
 struct ComScope {
     HRESULT hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -747,10 +748,11 @@ bool buildJumpList(const std::filesystem::path& exe, bool lightTheme, const std:
 }
 
 void refreshJumpList() {
-    if (!registrationAllowed()) return;
+    if (!registrationAllowed() || g_shuttingDown.load(std::memory_order_acquire)) return;
     const int light = systemUsesLightTheme() ? 1 : 0;
     if (g_jumpListLight.exchange(light) == light) return;
     std::thread([exe = currentExe(), light = (light != 0)] {
+        if (g_shuttingDown.load(std::memory_order_acquire)) return;
         buildJumpList(exe, light);
     }).detach();
 }
@@ -918,13 +920,20 @@ bool ThumbBar::renderIcons(UINT dpi) {
 }
 
 void initWinShell() {
-    if (!registrationAllowed()) return;
+    if (!registrationAllowed() || g_shuttingDown.load(std::memory_order_acquire)) return;
     const bool light = systemUsesLightTheme();
     g_jumpListLight = light ? 1 : 0;
     std::thread([exe = currentExe(), light] {
+        if (g_shuttingDown.load(std::memory_order_acquire)) return;
+        ComScope com;
         registerIdentity(exe);
+        if (g_shuttingDown.load(std::memory_order_acquire)) return;
         buildJumpList(exe, light);
     }).detach();
+}
+
+void shutdownWinShell() {
+    g_shuttingDown.store(true, std::memory_order_release);
 }
 
 } // namespace ot::winshell

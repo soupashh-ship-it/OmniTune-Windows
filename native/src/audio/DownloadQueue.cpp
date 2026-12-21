@@ -137,7 +137,7 @@ bool DownloadQueue::load() {
         entry->result.bitrateKbps = item.value("bitrateKbps", 0);
         entry->result.error = item.value("error", std::string());
         const std::string outStr = item.value("outputPath", std::string());
-        if (!outStr.empty()) entry->result.outputPath = std::filesystem::u8path(outStr);
+        if (!outStr.empty()) entry->result.outputPath = std::filesystem::path(ot::core::toWide(outStr));
         // Skip completed records whose files vanished only when marking error; keep record visible.
         if (entry->status == DownloadQueueStatus::Completed && !entry->result.outputPath.empty()) {
             std::error_code ec;

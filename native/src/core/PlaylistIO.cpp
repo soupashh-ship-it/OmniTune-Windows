@@ -711,7 +711,7 @@ ParsedPlaylist parseM3u(std::string_view text, const fs::path& baseDir) {
                 continue;
             }
         } else {
-            fs::path p = fs::u8path(line);
+            fs::path p(ot::core::toWide(line));
             if (p.is_relative() && !baseDir.empty()) p = baseDir / p;
             const auto u8 = p.u8string();
             row.localPath.assign(reinterpret_cast<const char*>(u8.data()), u8.size());

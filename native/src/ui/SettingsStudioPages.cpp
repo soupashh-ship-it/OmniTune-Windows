@@ -1426,6 +1426,18 @@ struct SettingsStudioPage::Impl {
     LyricsLineList* lyricsList = nullptr;
     Label* emptySearchLabel = nullptr;
     std::size_t lastLineCount = 0;
+    bool fontCacheValid = false;
+    std::wstring lastFontQuery;
+    std::vector<std::wstring> cachedFontMatches;
+
+    const std::vector<std::wstring>& matchingFonts() {
+        if (!fontCacheValid || lastFontQuery != state->fontSearchQuery) {
+            lastFontQuery = state->fontSearchQuery;
+            cachedFontMatches = ot::core::enumerateUiFonts(lastFontQuery);
+            fontCacheValid = true;
+        }
+        return cachedFontMatches;
+    }
 
     void setMargins() {
         const auto margins = PageMargins::forWidth(static_cast<float>(state->windowWidth));
@@ -2756,26 +2768,26 @@ struct SettingsStudioPage::Impl {
                      [] {}, [](bool) {}, [this] { return state->fontSearchQuery; });
         auto* fontPreview = page->body().add<Label>(L"", gfx::type::body, Tone::Secondary);
         dynamicLabels.emplace_back(fontPreview, [this] {
-            const auto matches = ot::core::enumerateUiFonts(state->fontSearchQuery);
+            const auto& matches = matchingFonts();
             const std::wstring active = state->uiFont.empty() ? std::wstring(L"Bricolage Grotesque") : state->uiFont;
             return L"Active font: " + active + L" · " + std::to_wstring(matches.size()) + L" matching fonts — The quick brown fox jumps over 123 BPM";
         });
         for (std::size_t slot = 0; slot < 6; ++slot) {
             auto* btn = addAction(page->body(), L"Font choice", L"Apply this font family across OmniTune.", L"Bricolage Grotesque",
                                   "theme-studio.font." + std::to_string(slot), [this, slot] {
-                const auto matches = ot::core::enumerateUiFonts(state->fontSearchQuery);
+                const auto& matches = matchingFonts();
                 if (slot < matches.size()) {
                     state->uiFont = matches[slot];
                     state->requestThemeChange = true;
                 }
             }, [this, slot] {
-                const auto matches = ot::core::enumerateUiFonts(state->fontSearchQuery);
+                const auto& matches = matchingFonts();
                 return slot < matches.size() ? matches[slot] : std::wstring{};
             }, [this, slot] {
-                return slot < ot::core::enumerateUiFonts(state->fontSearchQuery).size();
+                return slot < matchingFonts().size();
             });
             dynamicVisibility.emplace_back(btn->parent(), [this, slot] {
-                return slot < ot::core::enumerateUiFonts(state->fontSearchQuery).size();
+                return slot < matchingFonts().size();
             });
         }
 

@@ -3868,7 +3868,7 @@ int runApp(const LaunchOptions& options) {
         const std::string catalog = state.openCatalog == "mb" ? "mb" : "ytm";
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, catalog] {
+            std::thread([parent, catalog, wave4Async] {
                 auto completion = std::make_unique<HomeShelvesCompletion>();
                 completion->catalog = catalog;
                 try {
@@ -3941,17 +3941,24 @@ int runApp(const LaunchOptions& options) {
                                 if (!shelf.items.empty()) completion->shelves.push_back(std::move(shelf));
                             }
                         };
-                        try { appendYtmShelves(ot::ytm::home(), L"YOUTUBE MUSIC"); }
-                        catch (const std::exception& ex) { if (completion->error.empty()) completion->error = ex.what(); }
-                        try { appendYtmShelves(ot::ytm::charts(), L"CHARTS"); }
-                        catch (const std::exception& ex) { ot::core::Log::warn("Home", std::string("YTM charts failed: ") + ex.what()); }
-                        try { appendYtmShelves(ot::ytm::newReleases(), L"NEW RELEASES"); }
-                        catch (const std::exception& ex) { ot::core::Log::warn("Home", std::string("YTM newReleases failed: ") + ex.what()); }
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire)) {
+                            try { appendYtmShelves(ot::ytm::home(), L"YOUTUBE MUSIC"); }
+                            catch (const std::exception& ex) { if (completion->error.empty()) completion->error = ex.what(); }
+                        }
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire)) {
+                            try { appendYtmShelves(ot::ytm::charts(), L"CHARTS"); }
+                            catch (const std::exception& ex) { ot::core::Log::warn("Home", std::string("YTM charts failed: ") + ex.what()); }
+                        }
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire)) {
+                            try { appendYtmShelves(ot::ytm::newReleases(), L"NEW RELEASES"); }
+                            catch (const std::exception& ex) { ot::core::Log::warn("Home", std::string("YTM newReleases failed: ") + ex.what()); }
+                        }
                     }
                 } catch (const std::exception& ex) {
                     completion->error = ex.what();
                 }
-                if (::PostMessageW(parent, kHomeShelvesLoadedMessage, 0,
+                if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && ::IsWindow(parent) &&
+                    ::PostMessageW(parent, kHomeShelvesLoadedMessage, 0,
                                    reinterpret_cast<LPARAM>(completion.get())))
                     completion.release();
             }).detach();
@@ -10130,13 +10137,26 @@ int runApp(const LaunchOptions& options) {
                     (safeId + "-" + std::to_string(ot::core::nowUnixMs()) + "-" +
                      std::to_string(::GetTickCount64()) + ".jpg");
                 if (!filesystemError) {
-                    std::ofstream output(destination, std::ios::binary | std::ios::trunc);
-                    if (!output) filesystemError = std::make_error_code(std::errc::io_error);
-                    else {
-                        output.write(reinterpret_cast<const char*>(encodedCover.data()),
-                                     static_cast<std::streamsize>(encodedCover.size()));
-                        output.flush();
+                    const fs::path tempDestination = destination.wstring() + L".tmp";
+                    {
+                        std::ofstream output(tempDestination, std::ios::binary | std::ios::trunc);
                         if (!output) filesystemError = std::make_error_code(std::errc::io_error);
+                        else {
+                            output.write(reinterpret_cast<const char*>(encodedCover.data()),
+                                         static_cast<std::streamsize>(encodedCover.size()));
+                            output.flush();
+                            if (!output) filesystemError = std::make_error_code(std::errc::io_error);
+                        }
+                    }
+                    if (!filesystemError) {
+                        if (!::MoveFileExW(tempDestination.c_str(), destination.c_str(),
+                                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                            filesystemError = std::error_code(static_cast<int>(::GetLastError()), std::system_category());
+                        }
+                    }
+                    if (filesystemError) {
+                        std::error_code cleanupTmp;
+                        fs::remove(tempDestination, cleanupTmp);
                     }
                 }
                 if (!filesystemError && localPlaylists.updateCover(
@@ -16179,6 +16199,8 @@ int runApp(const LaunchOptions& options) {
 
     const int exitCode = window.run();
     wave4Async->shuttingDown.store(true, std::memory_order_release);
+    ot::ytm::shutdown();
+    ot::winshell::shutdownWinShell();
     if (socialPodcastController) socialPodcastController->stop();
     if (remoteController) remoteController->stop();
     if (wave2dStoresLoaded && !ot::core::privsession::active() &&

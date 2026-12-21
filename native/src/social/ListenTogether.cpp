@@ -118,8 +118,7 @@ std::string loadOrCreateDeviceId(const fs::path& jamFile) {
     if (!jamFile.empty()) {
         std::error_code ec;
         fs::create_directories(jamFile.parent_path(), ec);
-        std::ofstream out(jamFile, std::ios::binary | std::ios::trunc);
-        if (out) out << json({{"device", id}}).dump();
+        (void)ot::core::writeFileUtf8(jamFile, json({{"device", id}}).dump(), false);
     }
     return id;
 }

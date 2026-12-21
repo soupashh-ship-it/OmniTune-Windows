@@ -159,5 +159,6 @@ private:
 };
 
 void initWinShell();
+void shutdownWinShell();
 
 } // namespace ot::winshell

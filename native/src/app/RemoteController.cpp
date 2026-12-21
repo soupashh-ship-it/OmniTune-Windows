@@ -362,6 +362,10 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                     bytes.append(ioBuf.data(), static_cast<std::size_t>(got));
                     rem -= static_cast<uintmax_t>(got);
                 }
+                if (!flag->load(std::memory_order_acquire)) {
+                    reply(Response::error(503));
+                    return;
+                }
                 if (bytes.empty()) {
                     reply(Response::error(404));
                     return;
@@ -464,6 +468,10 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                         mime = imageContentType(raw.data(), raw.size());
                         bytes.assign(reinterpret_cast<const char*>(raw.data()), raw.size());
                     }
+                }
+                if (!flag->load(std::memory_order_acquire)) {
+                    reply(Response::error(503));
+                    return;
                 }
                 if (bytes.empty()) {
                     reply(Response::error(404));
