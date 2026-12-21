@@ -1482,7 +1482,6 @@ struct ShellState {
     std::string audioSourceLabel;
     int audioBitrateKbps = 0;
     std::string crossfeedPreset = "off";
-    bool requestTogglePreview = false;
     bool previewActive = false;
     std::string previewTrackId;
     std::wstring trackSwapPrevTitle;
@@ -1506,12 +1505,6 @@ struct ShellState {
     std::wstring requestCardLocalPath;
     int64_t requestCardDurationMs = 0;
     bool requestMenuPreview = false;
-    // QA automation flags to open live menus for lossless screenshot verification
-    bool qaOpenCatalogMenu = false;
-    bool qaOpenSidebarPlusMenu = false;
-    bool qaOpenCardMenu = false;
-    bool qaOpenQueueMenu = false;
-    bool qaOpenSidebarPlaylistMenu = false;
 
     // Wave 2B: Discovery, Home Pins/Customize, Daylist, Autocomplete, TasteModel, Blacklist,
     //          SmartLists, Smart Reorder Preview/Undo, Smart Shuffle/Enhance, Artist/Album completeness.
@@ -1548,7 +1541,6 @@ struct ShellState {
     std::string requestRemoveBlacklistId;
     std::wstring requestRemoveBlacklistName;
     bool requestRemoveBlacklistArtist = false;
-    bool smartShuffleActive = false;
     std::vector<std::string> enhancedPlaylistIds;
     bool requestToggleEnhancePlaylist = false;
     bool requestRemovePlaylistDuplicates = false;
@@ -1577,7 +1569,6 @@ struct ShellState {
     bool albumSaved = false;
     bool requestToggleSaveAlbum = false;
     bool requestAddAlbumToPlaylist = false;
-    std::vector<PlaylistTrackRowState> urlImportPreviewTracks;
 
     // Wave 2C: Lyrics Translation, About the Song, Share/Lyrics Cards, Shazam Recognition,
     //          Podcast Chapters/Transcripts/SpeechDsp, Download Pause/Storage/Auto-Sync, World Map.
@@ -1723,11 +1714,9 @@ struct ShellState {
     bool requestToggleRemoteWebPlayer = false;
 
     // Wave 3A: D9 Settings, i18n, Theme Studio & System Parity (18 items)
-    std::string requestSettingsDeepLinkCard; // D9-01: e.g. "settings:storage"
     std::wstring jamName;                    // D9-09: Listen Together display name
     bool requestJamSettingsChange = false;
     std::string lyricsTranslateTo;           // D9-12: "" = off, or ISO code ("en".."zh")
-    std::wstring accentSnapshotHex;
     bool accentDirty = false;
     bool requestAccentApply = false;
     bool requestAccentCancel = false;
@@ -1775,11 +1764,7 @@ struct ShellState {
     float systemCaptionWidthDip = 120.0f;    // D1-01: DWM/Windhawk caption width
     std::vector<float> routeBackScrolls;     // D1-02: per-entry scroll offset restore
     std::vector<float> routeForwardScrolls;
-    bool connectWelcomeOpen = false;         // D1-04: First-run Open-Catalog Connect screen
-    bool connectWelcomeDismissed = false;
     int legacySpotifyCleanedFiles = 0;
-    float sidebarWidthAnim = 240.0f;         // D1-09: Animated rail morph (72..420)
-    bool sidebarDropZoneActive = false;      // D1-09: Drag-onto-sidebar drop zone highlight
     bool requestHoldPreviewCard = false;     // D2-17: Press-and-hold 20s preview
     std::string requestHoldPreviewId;
     std::wstring requestHoldPreviewTitle;

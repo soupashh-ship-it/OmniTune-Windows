@@ -226,7 +226,7 @@ std::string exportJson(const std::vector<SmartRuleList>& lists) {
 }
 
 std::string exportJson(const SmartRuleList& list) {
-    json out = {{"shadetube.rulelist", 1}, {"name", list.name}, {"matchAny", !list.matchAll},
+    json out = {{"omnitune.rulelist", 1}, {"name", list.name}, {"matchAny", !list.matchAll},
                 {"limitKind", list.limitKind}, {"limit", list.limit}, {"sortBy", list.sortBy},
                 {"descending", list.descending}, {"sources", list.sources}};
     json groups = json::array();
@@ -248,8 +248,12 @@ bool importJson(std::string_view source, std::vector<SmartRuleList>& lists, std:
         std::vector<SmartRuleList> result;
         const auto append = [&](const json& row) {
             if (!row.is_object()) return;
+            const bool omnituneRule = row.contains("omnitune.rulelist");
             const bool legacyRule = row.contains("shadetube.rulelist");
-            if (!legacyRule && !row.contains("groups") && !row.contains("rules")) return;
+            if (!omnituneRule && !legacyRule && !row.contains("groups") && !row.contains("rules")) return;
+            if (omnituneRule && (!row["omnitune.rulelist"].is_number_integer() ||
+                                 row["omnitune.rulelist"].get<int>() != 1))
+                throw std::runtime_error("Unsupported rule list schema version.");
             if (legacyRule && (!row["shadetube.rulelist"].is_number_integer() ||
                                row["shadetube.rulelist"].get<int>() != 1))
                 throw std::runtime_error("Unsupported rule list schema version.");

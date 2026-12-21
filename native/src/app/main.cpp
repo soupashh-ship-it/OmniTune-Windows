@@ -2874,6 +2874,15 @@ int runApp(const LaunchOptions& options) {
             ot::core::Log::warn("Library", "load saved-albums failed: unknown error");
         }
         ot::core::ensureAutoSmartLists(state.smartRuleLists);
+        {
+            std::ifstream bin(ot::core::AppPaths::get().bpmStore);
+            if (bin) {
+                const auto doc = nlohmann::json::parse(bin, nullptr, false);
+                if (doc.is_array()) state.bpmAnalyzedCount = static_cast<int>(doc.size());
+                else if (doc.is_object() && doc.contains("tracks") && doc["tracks"].is_object())
+                    state.bpmAnalyzedCount = static_cast<int>(doc["tracks"].size());
+            }
+        }
         refreshDaylist(histEntries);
     };
     // Wave 2C: Strictly lazy-loaded stores (zero startup I/O before first paint)
@@ -5607,6 +5616,7 @@ int runApp(const LaunchOptions& options) {
 
     const auto playImmediateItem = [&](ot::core::QueueItem qi) -> bool {
         if (qi.localPath.empty() && qi.videoId.empty() && qi.name.empty() && qi.id.empty()) return false;
+        state.playbackIsAudiobook = false;
         auto& q = queueStore.activeQueue();
         int targetOrderIdx = -1;
         for (int oi = 0; oi < static_cast<int>(q.order.size()); ++oi) {
@@ -6570,8 +6580,6 @@ int runApp(const LaunchOptions& options) {
             settings.raw().value("miniPlaces", nlohmann::json::object()), state.miniPlayerMode,
             rectangle.left, rectangle.top);
         settings.set("miniPlaces", std::move(places));
-        settings.set("miniX", static_cast<int>(rectangle.left));
-        settings.set("miniY", static_cast<int>(rectangle.top));
         settings.save();
     };
     const auto openMiniPlayer = [&] {
@@ -7035,7 +7043,6 @@ int runApp(const LaunchOptions& options) {
         });
         commands::setHandler("smart-shuffle", [&] {
             state.smartShuffle = !state.smartShuffle;
-            state.smartShuffleActive = state.smartShuffle;
             if (state.smartShuffle && !state.queueShuffle) state.queueShuffle = true;
             state.requestBehaviorSettingsChange = true;
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
@@ -8084,6 +8091,7 @@ int runApp(const LaunchOptions& options) {
                 const auto& page = completion->page;
                 if (!completion->resolvedId.empty()) state.artistId = completion->resolvedId;
                 state.artistName = ot::core::toWide(page.artist.name);
+                state.artistIsBlocked = blacklistStore.isBlocked(state.artistId, "", "", ot::core::toUtf8(state.artistName), 0);
                 state.artistBio = ot::core::toWide(page.bio);
                 state.artistCountry = ot::core::toWide(!page.artist.country.empty() ? page.artist.country
                                                                                      : page.artist.disambiguation);
@@ -8325,6 +8333,15 @@ int runApp(const LaunchOptions& options) {
                                                                   : L"BPM analysis complete; library values refreshed.";
                     refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore);
                     refreshSmartListResults();
+                    {
+                        std::ifstream bin(appPaths.bpmStore);
+                        if (bin) {
+                            const auto doc = nlohmann::json::parse(bin, nullptr, false);
+                            if (doc.is_array()) state.bpmAnalyzedCount = static_cast<int>(doc.size());
+                            else if (doc.is_object() && doc.contains("tracks") && doc["tracks"].is_object())
+                                state.bpmAnalyzedCount = static_cast<int>(doc["tracks"].size());
+                        }
+                    }
                 } else if (progress->ok) {
                     state.analyseNowStatus = L"Analysed " + progress->title + L" · " +
                         std::to_wstring(static_cast<int>(std::lround(progress->bpm))) + L" BPM";
@@ -9929,6 +9946,15 @@ int runApp(const LaunchOptions& options) {
                     state.currentTrackLiked = liked;
                     refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore);
                     refreshSmartListResults();
+                    {
+                        std::ifstream bin(appPaths.bpmStore);
+                        if (bin) {
+                            const auto doc = nlohmann::json::parse(bin, nullptr, false);
+                            if (doc.is_array()) state.bpmAnalyzedCount = static_cast<int>(doc.size());
+                            else if (doc.is_object() && doc.contains("tracks") && doc["tracks"].is_object())
+                                state.bpmAnalyzedCount = static_cast<int>(doc["tracks"].size());
+                        }
+                    }
                     state.heartPopInPlayerBar = fromPlayerBar;
                     ot::ui::triggerHeartPop(liked, fromPlayerBar);
                     ot::ui::pushToast(state, liked ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Info,
@@ -12946,7 +12972,6 @@ int runApp(const LaunchOptions& options) {
             const std::string previewId = state.requestHoldPreviewId;
             state.requestHoldPreviewCard = false;
             state.requestHoldPreviewArtist.clear();
-            state.requestTogglePreview = false;
             if (state.previewMode == "off") {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Track previews are turned off in Settings.", ot::core::nowUnixMs());
             } else if (playback && playback->previewActive() && state.previewTrackId == previewId) {
@@ -12993,15 +13018,6 @@ int runApp(const LaunchOptions& options) {
                                                   : ot::core::toWide(err),
                                       ot::core::nowUnixMs());
                 }
-            }
-            handled = true;
-        }
-        if (state.requestTogglePreview) {
-            state.requestTogglePreview = false;
-            if (state.previewMode == "off") {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Track previews are turned off in Settings.", ot::core::nowUnixMs());
-            } else {
-                ot::app::commands::run("preview");
             }
             handled = true;
         }
@@ -13240,6 +13256,8 @@ int runApp(const LaunchOptions& options) {
             const std::size_t blkCount = blacklistStore.tracks().size() + blacklistStore.artists().size();
             state.blocklistSnoozeSummary = L"Blocked songs/artists: " + std::to_wstring(blkCount) +
                                            L" · Snoozed (30d): " + std::to_wstring(state.snoozedTrackIds.size());
+            state.artistIsBlocked = !state.artistId.empty() &&
+                                    blacklistStore.isBlocked(state.artistId, "", "", ot::core::toUtf8(state.artistName), 0);
         };
         if (state.requestTogglePin) {
             state.requestTogglePin = false;
@@ -14854,6 +14872,11 @@ int runApp(const LaunchOptions& options) {
         {
             const auto mig = ot::core::migrateLegacySpotifyArtifacts(ot::core::AppPaths::get().base, true);
             state.legacySpotifyCleanedFiles = mig.removedFiles;
+            if (mig.removedFiles > 0) {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                  L"Cleaned " + std::to_wstring(mig.removedFiles) + L" legacy Spotify cache file(s).",
+                                  ot::core::nowUnixMs());
+            }
         }
         tray = std::make_unique<ot::winshell::Tray>(!state.theme.light);
         tray->setMono(settings.flag("trayIconMono"));

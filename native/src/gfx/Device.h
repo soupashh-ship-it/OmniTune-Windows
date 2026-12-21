@@ -40,8 +40,8 @@ public:
     HRESULT removedReason() const { return _removedReason; }
     static bool isLossCode(HRESULT hr);
 
-    // Deterministic GPU-loss testing: consumes one simulated failure triggered via OT_GPU_LOSS /
-    // SHADETUBE_GPU_LOSS env var or setSimulatedLossForTests().
+    // Deterministic GPU-loss testing: consumes one simulated failure triggered via OMNITUNE_GPU_LOSS /
+    // OT_GPU_LOSS env var or setSimulatedLossForTests().
     HRESULT simulatedLossAt(LossPoint point);
     static void setSimulatedLossForTests(std::optional<std::pair<LossPoint, HRESULT>> sim);
 

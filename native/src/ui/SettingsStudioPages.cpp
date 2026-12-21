@@ -3007,14 +3007,6 @@ struct SettingsStudioPage::Impl {
         if (settingsHeader) {
             settingsHeader->sync();
             bool layoutChanged = false;
-            if (!state->requestSettingsDeepLinkCard.empty()) {
-                if (const auto idx = ot::core::resolveSettingsCardIndex(state->requestSettingsDeepLinkCard)) {
-                    state->settingsSearchQuery.clear();
-                    state->settingsExpandedCards = (1u << *idx);
-                    layoutChanged = true;
-                }
-                state->requestSettingsDeepLinkCard.clear();
-            }
             const bool searching = !state->settingsSearchQuery.empty();
             int matchedCount = 0;
             for (auto* card : cards) {

@@ -1,6 +1,8 @@
 #pragma once
 // The track table's geometry (ported from ShadeTube app/TrackColumns), standalone so lists_test checks it without a
 // window: which columns a width has room for, where each one sits, and the runs of a selection.
+#include "core/TrackColumns.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -9,9 +11,16 @@
 
 namespace ot::app::trackcols {
 
-enum Column : uint32_t { Album = 1, Added = 2, Year = 4, Plays = 8, Bpm = 16, Key = 32 };
-inline constexpr uint32_t kAll = Album | Added | Year | Plays | Bpm | Key;
-inline constexpr uint32_t kDefault = Album | Added | Plays;
+enum Column : uint32_t {
+    Album = static_cast<uint32_t>(core::TrackColumn::Album),
+    Added = static_cast<uint32_t>(core::TrackColumn::Added),
+    Year = static_cast<uint32_t>(core::TrackColumn::Year),
+    Plays = static_cast<uint32_t>(core::TrackColumn::Plays),
+    Bpm = static_cast<uint32_t>(core::TrackColumn::Bpm),
+    Key = static_cast<uint32_t>(core::TrackColumn::Key),
+};
+inline constexpr uint32_t kAll = static_cast<uint32_t>(core::TrackColumn::All);
+inline constexpr uint32_t kDefault = static_cast<uint32_t>(core::TrackColumn::Default);
 uint32_t parseColumns(std::string_view text);
 std::string formatColumns(uint32_t cols);
 

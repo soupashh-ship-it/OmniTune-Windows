@@ -68,7 +68,9 @@ void Device::parseSimulatedLossEnv() {
     if (_envParsed) return;
     _envParsed = true;
     char buf[128]{};
-    DWORD n = ::GetEnvironmentVariableA("OT_GPU_LOSS", buf, static_cast<DWORD>(sizeof buf));
+    DWORD n = ::GetEnvironmentVariableA("OMNITUNE_GPU_LOSS", buf, static_cast<DWORD>(sizeof buf));
+    if (n == 0 || n >= sizeof buf)
+        n = ::GetEnvironmentVariableA("OT_GPU_LOSS", buf, static_cast<DWORD>(sizeof buf));
     if (n == 0 || n >= sizeof buf) return;
 
     std::string spec(buf, n);

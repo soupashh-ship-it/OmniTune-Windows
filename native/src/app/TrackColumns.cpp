@@ -15,20 +15,7 @@ constexpr struct {
 } // namespace
 
 uint32_t parseColumns(std::string_view text) {
-    if (text.empty()) return kDefault;
-    uint32_t cols = 0;
-    bool any = false;
-    while (!text.empty()) {
-        const size_t comma = text.find(',');
-        std::string_view part = text.substr(0, comma);
-        while (!part.empty() && part.front() == ' ') part.remove_prefix(1);
-        while (!part.empty() && part.back() == ' ') part.remove_suffix(1);
-        for (const auto& n : kNames)
-            if (part == n.name) cols |= n.col;
-        any = any || !part.empty();
-        text = comma == std::string_view::npos ? std::string_view() : text.substr(comma + 1);
-    }
-    return any ? cols : kDefault;
+    return static_cast<uint32_t>(core::parseTrackColumns(text));
 }
 
 std::string formatColumns(uint32_t cols) {
