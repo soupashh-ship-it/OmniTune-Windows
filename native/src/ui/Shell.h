@@ -1580,7 +1580,6 @@ struct ShellState {
     // Wave 2C: Lyrics Translation, About the Song, Share/Lyrics Cards, Shazam Recognition,
     //          Podcast Chapters/Transcripts/SpeechDsp, Download Pause/Storage/Auto-Sync, World Map.
     bool lyricsTranslateEnabled = false;
-    std::string lyricsTranslateTarget = "en";
     std::vector<std::wstring> lyricsTranslatedLines;
     std::wstring lyricsTranslateStatus;
     bool requestTranslateLyrics = false;

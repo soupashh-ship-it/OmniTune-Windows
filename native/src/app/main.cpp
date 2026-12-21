@@ -2617,6 +2617,8 @@ int runApp(const LaunchOptions& options) {
     std::vector<ot::core::HistoryEntry> scrobbleApiImportedRows;
     std::wstring scrobbleApiToast;
     bool scrobbleApiToastError = false;
+    std::string scrobbleApiLastfmUser;
+    std::string scrobbleApiListenBrainzUser;
     state.volumePercent = static_cast<int>(std::lround(std::clamp(settings.volume(), 0.0f, 1.0f) * 100.0f));
     state.sidebarWidth = ot::ui::SidebarLayout::validWidth(settings.real("sidebarWidth"));
     state.sidebarCollapsed = settings.flag("sidebarCollapsed");
@@ -2634,10 +2636,30 @@ int runApp(const LaunchOptions& options) {
     state.cornerRadiusPx = ot::gfx::corners::clampSetting(settings.integer("cornerRadius"));
     ot::ui::setCornerRadius(state.cornerRadiusPx);
     state.grainEnabled = settings.flag("grain");
+    state.seekWaveEnabled = settings.flag("seekWave");
+    state.edgeLightEnabled = settings.flag("edgeLight");
+    state.micaBackdropEnabled = settings.flag("micaBackdrop");
+    {
+        const int z = settings.integer("uiZoom");
+        state.uiZoomPercent = (z == 80 || z == 90 || z == 100 || z == 110 || z == 125 || z == 150) ? z : 100;
+    }
     state.settingsExpandedCards = 0u;
     state.reduceMotion = settings.flag("reduceMotion");
+    state.startWithWindows = settings.flag("startWithWindows");
     state.startInTray = settings.flag("startInTray");
     state.closeToTray = settings.flag("closeToTray");
+    state.trayIconMono = settings.flag("trayIconMono");
+    state.taskbarProgressEnabled = settings.flag("taskbarProgress");
+    state.songNotificationsEnabled = settings.flag("songNotifications");
+    state.syncPaused = settings.flag("syncPaused");
+    state.syncRemoveDropped = settings.flag("syncRemoveDropped");
+    state.syncCapGb = settings.integer("syncCapGb");
+    state.audioCacheMb = settings.integer("audioCacheMb") > 0 ? settings.integer("audioCacheMb") : 1024;
+    state.bpmAnalysisEnabled = settings.flag("bpmAnalysis");
+    state.lyricsTranslateEnabled = settings.flag("lyricsTranslate");
+    state.lyricsTranslateTo = settings.text("lyricsTranslateTo");
+    (void)settings.flag("scrobbleEnabled");
+    (void)settings.flag("catalogChosen");
     state.shortcutOverrides = ot::app::commands::overrides();
     state.pageTransitionsEnabled = settings.flag("pageTransitions");
     ot::ui::motion::setReduced(state.reduceMotion);
@@ -2652,6 +2674,7 @@ int runApp(const LaunchOptions& options) {
     state.genreLookup = settings.flag("genreLookup");
     state.remoteEnabled = settings.flag("remoteEnabled");
     state.remotePort = settings.integer("remotePort");
+    state.remotePortInput = std::to_wstring(state.remotePort > 0 ? state.remotePort : 48484);
     state.remoteAddress = settings.text("remoteAddress");
     {
         const int q = settings.integer("videoQuality");
@@ -3631,6 +3654,11 @@ int runApp(const LaunchOptions& options) {
         std::fprintf(stderr, "window creation failed: %ls\n", window.renderer().lastError());
         return 1;
     }
+    if (HWND hw = window.hwnd()) {
+        constexpr DWORD kDwmSystemBackdropType = 38;
+        const int backdrop = state.micaBackdropEnabled ? 2 /* DWMSBT_MAINWINDOW */ : 1 /* DWMSBT_NONE */;
+        ::DwmSetWindowAttribute(hw, kDwmSystemBackdropType, &backdrop, sizeof(backdrop));
+    }
     ot::ui::setShellWindow(&window);
     struct ShellWindowGuard {
         ~ShellWindowGuard() {
@@ -3666,6 +3694,7 @@ int runApp(const LaunchOptions& options) {
     }
     if (options.screenshot.empty() && !options.perf) {
         downloadCache = std::make_unique<ot::audio::AudioCacheStore>(ot::core::AppPaths::get().audioCache);
+        downloadCache->setMaxBytes(static_cast<uint64_t>((std::max)(64, state.audioCacheMb)) * 1024ULL * 1024ULL);
         streamResolver = std::make_shared<ot::audio::StreamResolver>();
         if (ot::app::qa::fixtureRoot().empty() &&
             (settings.flag("youtubeMaxCookieEnabled") || settings.flag("ytmHistoryEnabled") ||
@@ -5089,7 +5118,7 @@ int runApp(const LaunchOptions& options) {
                 thumbBar->setState({state.playbackActive, state.playbackPlaying, !state.queueRows.empty()});
             }
             ot::winshell::ProgressInput pin;
-            pin.enabled = true;
+            pin.enabled = state.taskbarProgressEnabled;
             pin.hasTrack = state.playbackActive;
             pin.status = !state.playbackActive ? ot::winshell::PlayStatus::Idle
                          : state.playbackPlaying ? ot::winshell::PlayStatus::Playing
@@ -9070,6 +9099,16 @@ int runApp(const LaunchOptions& options) {
                     history.save(appPaths.history);
                     changed = true;
                 }
+                if (!scrobbleApiLastfmUser.empty()) {
+                    settings.set("lastfmUser", scrobbleApiLastfmUser);
+                    scrobbleApiLastfmUser.clear();
+                    changed = true;
+                }
+                if (!scrobbleApiListenBrainzUser.empty()) {
+                    settings.set("listenBrainzUser", scrobbleApiListenBrainzUser);
+                    scrobbleApiListenBrainzUser.clear();
+                    changed = true;
+                }
                 if (!scrobbleApiToast.empty()) {
                     ot::ui::pushToast(state,
                                       scrobbleApiToastError ? ot::ui::ToastKind::Error : ot::ui::ToastKind::Success,
@@ -10472,6 +10511,12 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestAnalyseNow) {
             state.requestAnalyseNow = false;
+            if (!state.bpmAnalysisEnabled) {
+                state.analyseNowBusy = false;
+                state.analyseNowStatus = L"BPM & key analysis is turned off in Settings.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, state.analyseNowStatus, ot::core::nowUnixMs());
+                handled = true;
+            } else {
             std::vector<AnalyseEntry> entries;
             std::unordered_set<std::wstring> paths;
             const auto addLocal = [&](const std::string& id, const std::wstring& localPath) {
@@ -10492,6 +10537,7 @@ int runApp(const LaunchOptions& options) {
             if (entries.empty()) state.analyseNowBusy = false;
             else startAnalyseNow(std::move(entries));
             handled = true;
+            }
         }
         if (state.requestImportLastfmHistory) {
             state.requestImportLastfmHistory = false;
@@ -10728,6 +10774,12 @@ int runApp(const LaunchOptions& options) {
             settings.set("trayIconMono", state.trayIconMono);
             settings.set("taskbarProgress", state.taskbarProgressEnabled);
             settings.set("songNotifications", state.songNotificationsEnabled);
+            if (ot::app::qa::fixtureRoot().empty() && ot::app::autostart::allowed()) {
+                ot::app::autostart::sync(state.startWithWindows, ot::app::commands::autostartExe());
+            }
+            if (tray) tray->setMono(state.trayIconMono);
+            if (songNotifier) songNotifier->setEnabled(state.songNotificationsEnabled);
+            syncShellIntegrations(false);
             handled = true;
         }
         if (state.requestThemeChange) {
@@ -10755,12 +10807,16 @@ int runApp(const LaunchOptions& options) {
             settings.set("edgeLight", state.edgeLightEnabled);
             settings.set("pageTransitions", state.pageTransitionsEnabled);
             settings.set("uiZoom", state.uiZoomPercent);
+            window.setZoom(static_cast<float>(std::clamp(state.uiZoomPercent, 80, 150)) / 100.0f);
             settings.set("compactLists", state.compactLists);
             settings.set("micaBackdrop", state.micaBackdropEnabled);
             ot::ui::motion::setReduced(state.reduceMotion);
             const int dwmPref = ot::gfx::corners::dwmPreference(state.cornerRadiusPx);
             if (HWND hw = window.hwnd()) {
                 ::DwmSetWindowAttribute(hw, DWMWA_WINDOW_CORNER_PREFERENCE, &dwmPref, sizeof(dwmPref));
+                constexpr DWORD kDwmSystemBackdropType = 38;
+                const int backdrop = state.micaBackdropEnabled ? 2 /* DWMSBT_MAINWINDOW */ : 1 /* DWMSBT_NONE */;
+                ::DwmSetWindowAttribute(hw, kDwmSystemBackdropType, &backdrop, sizeof(backdrop));
             }
             state.windowCornerRadiusDip = ot::gfx::corners::dwmRadius(state.cornerRadiusPx);
             applyTheme();
@@ -10984,6 +11040,9 @@ int runApp(const LaunchOptions& options) {
         if (state.requestStorageSettingsChange) {
             state.requestStorageSettingsChange = false;
             settings.set("audioCacheMb", state.audioCacheMb);
+            if (downloadCache) {
+                downloadCache->setMaxBytes(static_cast<uint64_t>((std::max)(64, state.audioCacheMb)) * 1024ULL * 1024ULL);
+            }
             handled = true;
         }
         if (state.requestClearImageCache) {
@@ -11060,11 +11119,20 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestLyricsSettingsChange) {
             state.requestLyricsSettingsChange = false;
+            const bool langChanged = (settings.text("lyricsTranslateTo") != state.lyricsTranslateTo);
             settings.set("lyricsEnabled", state.lyricsEnabled);
             settings.set("lyricsRomanize", state.lyricsRomanize);
+            settings.set("lyricsTranslate", state.lyricsTranslateEnabled);
             settings.set("lyricsTranslateTo", state.lyricsTranslateTo);
             settings.set("lyricsInDownloads", state.lyricsInDownloads);
             settings.set("lyricsSources", state.lyricsSources);
+            if (langChanged) {
+                state.lyricsTranslatedLines.clear();
+                state.lyricsTranslateStatus.clear();
+                if (state.lyricsTranslateEnabled && !state.lyricsTranslateTo.empty() && !state.activeRichLyrics.lines.empty()) {
+                    state.requestTranslateLyrics = true;
+                }
+            }
             if (!state.lyricsEnabled) {
                 state.activeRichLyrics = {};
                 state.lyricsLoading = false;
@@ -11416,6 +11484,7 @@ int runApp(const LaunchOptions& options) {
         if (state.requestRemoteSettingsChange) {
             state.requestRemoteSettingsChange = false;
             settings.set("remoteEnabled", state.remoteEnabled);
+            settings.set("remotePort", state.remotePort);
             settings.set("remoteAddress", state.remoteAddress);
             if (remoteController) remoteController->applySettings(state, options.screenshot.empty() && !options.perf);
             handled = true;
@@ -11604,8 +11673,9 @@ int runApp(const LaunchOptions& options) {
             if (user.empty() || apiKey.empty()) {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Enter a Last.fm username and configure your Last.fm API key first.", ot::core::nowUnixMs());
             } else {
+                saveScrobbleSecrets();
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Importing Last.fm listening history…", ot::core::nowUnixMs());
-                std::thread([user, apiKey, &wave4AsyncMu, &scrobbleApiImportedRows, &scrobbleApiToast, &scrobbleApiToastError]() {
+                std::thread([user, apiKey, &wave4AsyncMu, &scrobbleApiImportedRows, &scrobbleApiToast, &scrobbleApiToastError, &scrobbleApiLastfmUser]() {
                     ot::core::HistoryStore temp;
                     const auto res = ot::core::importLastfmApi(user, apiKey, 0, 5, temp);
                     std::lock_guard lock(wave4AsyncMu);
@@ -11614,6 +11684,7 @@ int runApp(const LaunchOptions& options) {
                         scrobbleApiToast = ot::core::toWide(res.error);
                         scrobbleApiToastError = true;
                     } else {
+                        scrobbleApiLastfmUser = user;
                         scrobbleApiToast = L"Imported " + std::to_wstring(res.imported) + L" Last.fm scrobbles.";
                         scrobbleApiToastError = false;
                     }
@@ -11629,7 +11700,7 @@ int runApp(const LaunchOptions& options) {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Enter a ListenBrainz username first.", ot::core::nowUnixMs());
             } else {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Importing ListenBrainz listening history…", ot::core::nowUnixMs());
-                std::thread([user, token, &wave4AsyncMu, &scrobbleApiImportedRows, &scrobbleApiToast, &scrobbleApiToastError]() {
+                std::thread([user, token, &wave4AsyncMu, &scrobbleApiImportedRows, &scrobbleApiToast, &scrobbleApiToastError, &scrobbleApiListenBrainzUser]() {
                     ot::core::HistoryStore temp;
                     const auto res = ot::core::importListenBrainzApi(user, token, 0, 5, temp);
                     std::lock_guard lock(wave4AsyncMu);
@@ -11638,6 +11709,7 @@ int runApp(const LaunchOptions& options) {
                         scrobbleApiToast = ot::core::toWide(res.error);
                         scrobbleApiToastError = true;
                     } else {
+                        scrobbleApiListenBrainzUser = user;
                         scrobbleApiToast = L"Imported " + std::to_wstring(res.imported) + L" ListenBrainz listens.";
                         scrobbleApiToastError = false;
                     }
@@ -12729,7 +12801,11 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestTogglePrivateSession) {
             state.requestTogglePrivateSession = false;
-            const auto ends = ot::core::privsession::endsFromSetting(settings.text("privateSessionEnds"));
+            const std::string endsSetting = settings.text("privateSessionEnds").empty()
+                ? std::string("6h")
+                : settings.text("privateSessionEnds");
+            settings.set("privateSessionEnds", endsSetting);
+            const auto ends = ot::core::privsession::endsFromSetting(endsSetting);
             ot::core::privsession::toggle(ends);
             state.privateSessionActive = ot::core::privsession::active();
             state.privateSessionLabel = state.privateSessionActive ? L"PRIVATE" : L"";
@@ -13055,18 +13131,20 @@ int runApp(const LaunchOptions& options) {
             state.requestTranslateLyrics = false;
             state.requestMenuTranslateLyrics = false;
             ensureWave2cStoresLoaded(history.entries());
+            const std::string targetLang = state.lyricsTranslateTo.empty() ? std::string("en") : state.lyricsTranslateTo;
             state.lyricsTranslateEnabled = true;
+            settings.set("lyricsTranslate", true);
             const std::string cacheKey = state.lyricsTrackKey.empty()
                 ? ot::core::toUtf8(state.nowPlayingTitle + L"|" + state.nowPlayingArtist)
                 : state.lyricsTrackKey;
-            if (auto cached = translateCache.find(cacheKey, state.lyricsTranslateTarget)) {
+            if (auto cached = translateCache.find(cacheKey, targetLang)) {
                 state.lyricsTranslatedLines = cached->lines;
                 state.lyricsTranslateStatus = L"Translated (cached)";
             } else if (!state.activeRichLyrics.lines.empty()) {
-                const auto res = ot::lyrics::translateLyrics(state.activeRichLyrics, state.lyricsTranslateTarget);
+                const auto res = ot::lyrics::translateLyrics(state.activeRichLyrics, targetLang);
                 if (res.ok) {
                     state.lyricsTranslatedLines = res.lines;
-                    translateCache.put(cacheKey, state.lyricsTranslateTarget, res);
+                    translateCache.put(cacheKey, targetLang, res);
                     translateCache.save();
                     state.lyricsTranslateStatus = res.fromOwnTranslation ? L"TTML translation" : L"Translated";
                 } else {
@@ -13263,6 +13341,10 @@ int runApp(const LaunchOptions& options) {
                 state.scrobbleStatus = L"Enter a ListenBrainz token to verify.";
             } else {
                 const auto user = ot::core::validateListenBrainzToken(tok);
+                if (user) {
+                    settings.set("listenBrainzUser", *user);
+                    saveScrobbleSecrets();
+                }
                 state.scrobbleStatus = user ? (L"Verified ListenBrainz user: " + ot::core::toWide(*user))
                                             : L"Could not verify ListenBrainz token.";
             }

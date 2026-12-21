@@ -91,17 +91,21 @@ public:
     bool storeBytes(std::string_view videoId, int itag, std::string_view extension, const uint8_t* data,
                     int64_t length, std::string* error = nullptr);
     const fs::path& directory() const { return _directory; }
+    void setMaxBytes(uint64_t maxBytes);
+    uint64_t maxBytes() const;
     std::vector<CacheRecord> records() const;
     static fs::path indexPathFor(const fs::path& directory);
 
 private:
     bool load();
     bool save() const;
+    void evictLocked();
     const CacheRecord* find(std::string_view key) const;
     void upsert(CacheRecord record);
 
     mutable std::mutex _mutex;
     fs::path _directory;
+    uint64_t _maxBytes = 1024ULL * 1024ULL * 1024ULL;
     std::vector<CacheRecord> _records;
 };
 

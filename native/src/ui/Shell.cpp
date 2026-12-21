@@ -3638,8 +3638,26 @@ void paintWaveSeekBar(ot::gfx::Renderer& r, const ShellState& state, const Rect&
             r.fillRect({x0, centerY - 2.5f, x1, centerY + 2.5f}, state.theme.statusWarning.withAlpha(0.75f), 1.0f);
         }
     }
-    if (progress > 0.0f)
-        r.fillRect({track.left, rail.top, track.left + track.width() * progress, rail.bottom}, state.theme.accent, halfTrack);
+    if (progress > 0.0f) {
+        const float fillEnd = track.left + track.width() * progress;
+        if (state.seekWaveEnabled && state.playbackPlaying && !state.reduceMotion && fillEnd - track.left > 8.0f) {
+            constexpr float kStep = 4.0f;
+            constexpr float kAmp = 2.1f;
+            constexpr float kFreq = 0.22f;
+            const float phase = static_cast<float>(state.animationTimeMs) * 0.008f;
+            float px = track.left;
+            float py = centerY + kAmp * std::sin(phase);
+            while (px < fillEnd) {
+                const float nx = (std::min)(px + kStep, fillEnd);
+                const float ny = centerY + kAmp * std::sin((nx - track.left) * kFreq - phase);
+                r.drawLine(px, py, nx, ny, state.theme.accent, (hovered || focused) ? 2.6f : 2.0f);
+                px = nx;
+                py = ny;
+            }
+        } else {
+            r.fillRect({track.left, rail.top, fillEnd, rail.bottom}, state.theme.accent, halfTrack);
+        }
+    }
 
     for (const auto& chapter : state.playbackChapters) {
         if (chapter.startMs <= 0 || chapter.startMs >= state.playbackDurationMs) continue;

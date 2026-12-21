@@ -1564,7 +1564,7 @@ struct SettingsStudioPage::Impl {
         });
         addAction(appearance->body(), L"UI scale", L"Scale interface typography and layout density (80% to 150%).", L"100%",
                   "settings.ui-zoom", [this] {
-            static constexpr std::array<int, 8> kZooms{80, 90, 100, 110, 120, 130, 140, 150};
+            static constexpr std::array<int, 6> kZooms{80, 90, 100, 110, 125, 150};
             const auto it = std::find(kZooms.begin(), kZooms.end(), state->uiZoomPercent);
             const std::size_t next = it == kZooms.end() ? 2 : (static_cast<std::size_t>(it - kZooms.begin()) + 1) % kZooms.size();
             state->uiZoomPercent = kZooms[next];
@@ -1768,11 +1768,6 @@ struct SettingsStudioPage::Impl {
         maxStatus->setWrap(true, 2);
         dynamicLabels.emplace_back(maxStatus, [this] { return state->maxCheckStatus; });
         dynamicVisibility.emplace_back(maxStatus, [this] { return !state->maxCheckStatus.empty(); });
-        addAction(playback->body(), L"20s Song Preview gesture", L"Trigger 20-second song preview by press-and-hold or click (local & online streams).", L"Hold",
-                  "settings.preview-mode", [this] {
-            state->previewMode = (state->previewMode == "hold") ? "click" : "hold";
-            state->requestAudioSettingsChange = true;
-        }, [this] { return state->previewMode == "click" ? std::wstring(L"Click") : std::wstring(L"Press & Hold (20s)"); });
         addToggle(playback->body(), L"Normalize volume (ReplayGain)",
                   L"Level tracks to a consistent perceived loudness using ReplayGain and YouTube loudness tags.",
                   "settings.normalize-volume", [this] { return state->normalizeVolume; }, [this](bool value) {

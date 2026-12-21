@@ -252,6 +252,53 @@ bool AudioCacheStore::removeAny(std::string_view videoId) {
     return removed;
 }
 
+void AudioCacheStore::setMaxBytes(uint64_t maxBytes) {
+    std::lock_guard lock(_mutex);
+    _maxBytes = maxBytes;
+    if (_maxBytes > 0) evictLocked();
+}
+
+uint64_t AudioCacheStore::maxBytes() const {
+    std::lock_guard lock(_mutex);
+    return _maxBytes;
+}
+
+void AudioCacheStore::evictLocked() {
+    if (_maxBytes == 0) return;
+    uint64_t total = 0;
+    for (const auto& r : _records) {
+        if (r.bytes > 0) total += static_cast<uint64_t>(r.bytes);
+    }
+    if (total <= _maxBytes) return;
+    std::vector<std::size_t> order(_records.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        if (_records[a].usedMs != _records[b].usedMs) return _records[a].usedMs < _records[b].usedMs;
+        return _records[a].createdMs < _records[b].createdMs;
+    });
+    std::vector<bool> drop(_records.size(), false);
+    std::error_code ec;
+    for (std::size_t idx : order) {
+        if (total <= _maxBytes) break;
+        const auto& r = _records[idx];
+        drop[idx] = true;
+        if (!r.fileName.empty()) fs::remove(_directory / fs::path(r.fileName), ec);
+        if (r.bytes > 0) {
+            const uint64_t sz = static_cast<uint64_t>(r.bytes);
+            total = (total > sz) ? (total - sz) : 0;
+        }
+    }
+    std::vector<CacheRecord> kept;
+    kept.reserve(_records.size());
+    for (std::size_t i = 0; i < _records.size(); ++i) {
+        if (!drop[i]) kept.push_back(std::move(_records[i]));
+    }
+    if (kept.size() != _records.size()) {
+        _records = std::move(kept);
+        save();
+    }
+}
+
 bool AudioCacheStore::put(std::string_view videoId, int itag, const fs::path& file, std::string* error) {
     std::lock_guard lock(_mutex);
     std::error_code ec;
@@ -274,6 +321,7 @@ bool AudioCacheStore::put(std::string_view videoId, int itag, const fs::path& fi
     record.createdMs = ot::core::nowUnixMs();
     record.usedMs = record.createdMs;
     upsert(std::move(record));
+    evictLocked();
     save();
     return true;
 }
