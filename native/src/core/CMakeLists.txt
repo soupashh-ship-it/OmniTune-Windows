@@ -46,6 +46,7 @@ add_library(ot_core STATIC
     Util.cpp
     Wave3BHelpers.cpp
     Wave3CHelpers.cpp
+    Wave3C2Helpers.cpp
     WorldMap.cpp
     YtmSync.cpp
 )

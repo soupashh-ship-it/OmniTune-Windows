@@ -43,6 +43,14 @@ struct JamSnapshot {
     float playbackSpeed = 1.0f;
     std::string matchVideoId;
     std::vector<JamMember> members;
+    // D8-03: Shared queue guest attribution & strict monotonic add-order sequence.
+    struct QueueAttribution {
+        std::string trackId;
+        std::string addedBy;
+        uint64_t addSeq = 0;
+        friend bool operator==(const QueueAttribution&, const QueueAttribution&) = default;
+    };
+    std::vector<QueueAttribution> queueAttributions;
 };
 
 struct JamStoragePaths {

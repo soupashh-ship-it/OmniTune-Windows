@@ -1829,6 +1829,12 @@ struct ShellState {
     int autoEqFilterCount = 0;
     float autoEqPreampDb = 0.0f;
 
+    // Wave 3C-2: Final D7 & D8 parity (Radio dynamic tags, Original stream downloads, Shared queue attribution)
+    std::vector<std::pair<std::string, int>> radioDynamicTags; // D7-13: Dynamic radio-browser.info tags
+    std::string radioSelectedTag;
+    bool downloadPreserveOriginal = true;                      // D7-21: 0.18.0 original stream preservation default
+    std::vector<std::tuple<std::string, std::wstring, uint64_t>> jamQueueAttributions; // D8-03: trackId, addedBy, seq
+
     RetainedSessionSlot retained;
 };
 

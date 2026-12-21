@@ -146,6 +146,18 @@ std::string positionJson(int64_t positionMs, bool playing, std::string_view lyri
     return dumpJson(j);
 }
 
+std::string lyricsSyncJson(const LyricsSyncClock& clock) {
+    json j = {
+        {"p", (std::max<int64_t>)(0, clock.positionMs)},
+        {"epochMs", clock.clockEpochMs},
+        {"offsetMs", clock.lyricOffsetMs},
+        {"lineIndex", clock.activeLineIndex},
+        {"playing", clock.playing},
+    };
+    if (!clock.activeLineText.empty()) j["line"] = clock.activeLineText;
+    return dumpJson(j);
+}
+
 std::string hexColor(float r, float g, float b) {
     auto clampByte = [](float v) { return static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
     char buf[8];

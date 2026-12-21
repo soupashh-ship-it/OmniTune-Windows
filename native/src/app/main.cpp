@@ -14301,6 +14301,25 @@ int runApp(const LaunchOptions& options) {
             state.audioBitDepth = 24;
             state.outputDeviceName = L"DAC Headphone Out (WASAPI)";
             state.speechDspTotalSavedMs = 428000;
+        } else if (options.openCard == "wave3c2-stats-top-albums") {
+            state.route = ot::ui::Route::Stats;
+            auto& range = state.listeningStats[0];
+            range.topAlbums = {
+                {L"Kind of Blue", L"Miles Davis · 42 plays", 42, 12'600'000},
+                {L"Random Access Memories", L"Daft Punk · 36 plays", 36, 10'800'000},
+                {L"In Rainbows", L"Radiohead · 29 plays", 29, 8'700'000},
+                {L"Discovery", L"Daft Punk · 24 plays", 24, 7'200'000},
+            };
+        } else if (options.openCard == "wave3c2-radio-tags") {
+            state.route = ot::ui::Route::Radio;
+            state.radioSelectedTag = "jazz";
+            state.radioDynamicTags = {{"jazz", 1840}, {"lofi", 1220}, {"ambient", 980}, {"classical", 910}, {"electronic", 870}};
+        } else if (options.openCard == "wave3c2-jam-attribution") {
+            state.route = ot::ui::Route::Social;
+            state.jamQueueAttributions = {
+                {"yt:t1", L"Added by Alex", 1},
+                {"yt:t2", L"Added by Priya", 2},
+            };
         }
         const std::string stem = !options.openCard.empty() &&
                                          (options.openCard.rfind("viz-", 0) == 0 ||
@@ -14313,7 +14332,8 @@ int runApp(const LaunchOptions& options) {
                                           options.openCard.rfind("wave2d-", 0) == 0 ||
                                           options.openCard.rfind("wave3a-", 0) == 0 ||
                                           options.openCard.rfind("wave3b-", 0) == 0 ||
-                                          options.openCard.rfind("wave3c1-", 0) == 0)
+                                          options.openCard.rfind("wave3c1-", 0) == 0 ||
+                                          options.openCard.rfind("wave3c2-", 0) == 0)
                                      ? options.openCard
                                      : std::string(ot::ui::routeName(state.route));
         const fs::path file = options.screenshot / (stem + ".png");

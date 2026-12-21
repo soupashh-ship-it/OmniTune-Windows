@@ -355,24 +355,25 @@ public:
     StatsRankColumns(ShellState& state, const ListeningStatsRangeState& stats) {
         panels_[0] = add<StatsRankPanel>(state, L"Top Artists", stats.topArtists, 1);
         panels_[1] = add<StatsRankPanel>(state, L"Top Tracks", stats.topTracks, 0);
-        panels_[2] = add<StatsRankPanel>(state, L"Top Genres", stats.topGenres, 3);
+        panels_[2] = add<StatsRankPanel>(state, L"Top Albums", stats.topAlbums, 2);
+        panels_[3] = add<StatsRankPanel>(state, L"Top Genres", stats.topGenres, 3);
         hitTestVisible = false;
     }
     float preferredHeight(float width) override {
-        const int cols = columns(width), rows = (3 + cols - 1) / cols;
+        const int cols = columns(width), rows = (4 + cols - 1) / cols;
         return rows * 302.f + (rows-1)*12;
     }
     void layout() override {
         const int cols = columns(rect().width());
         const float width = (rect().width() - (cols-1)*12) / cols;
-        for (int i=0;i<3;++i) {
+        for (int i=0;i<4;++i) {
             const float x = (i%cols)*(width+12), y = (i/cols)*314.f;
             panels_[i]->setRect({x,y,x+width,y+302});
         }
     }
 private:
-    static int columns(float width) { return width >= 1000 ? 3 : width >= 680 ? 2 : 1; }
-    StatsRankPanel* panels_[3]{};
+    static int columns(float width) { return width >= 1200 ? 4 : width >= 680 ? 2 : 1; }
+    StatsRankPanel* panels_[4]{};
 };
 
 class RangeStrip final : public Widget {

@@ -65,6 +65,18 @@ struct QueueView {
 
 std::string queueJson(const QueueView& q, const CoverMapper& covers);
 std::string positionJson(int64_t positionMs, bool playing, std::string_view lyricLine);
+
+// D8-09: Dedicated remote lyrics-clock sync payload for paired phone/browser clients.
+struct LyricsSyncClock {
+    int64_t positionMs = 0;
+    int64_t clockEpochMs = 0;
+    int64_t lyricOffsetMs = 0;
+    int activeLineIndex = -1;
+    bool playing = false;
+    std::string activeLineText;
+};
+std::string lyricsSyncJson(const LyricsSyncClock& clock);
+
 std::string hexColor(float r, float g, float b);
 std::string buildRemoteI18nJson();
 

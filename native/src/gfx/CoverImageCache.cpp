@@ -2,6 +2,7 @@
 
 #include "core/AppPaths.h"
 #include "core/Util.h"
+#include "core/Wave3C2Helpers.h"
 #include "gfx/FrameClock.h"
 
 #include <windows.h>
@@ -518,12 +519,9 @@ std::vector<uint8_t> readLocalArtworkBytes(const fs::path& file) {
     if (file.empty()) return {};
     std::error_code ec;
     if (fs::is_directory(file, ec)) {
-        for (const wchar_t* name : {L"cover.jpg", L"cover.png", L"folder.jpg", L"folder.png", L"front.jpg"}) {
-            const fs::path cand = file / name;
-            if (fs::exists(cand, ec)) {
-                auto bytes = readWholeBounded(cand, kMaxDownloadBytes);
-                if (!bytes.empty()) return bytes;
-            }
+        if (const auto art = ot::core::findExtendedFolderArt(file)) {
+            auto bytes = readWholeBounded(*art, kMaxDownloadBytes);
+            if (!bytes.empty()) return bytes;
         }
         return {};
     }
@@ -546,16 +544,17 @@ std::vector<uint8_t> readLocalArtworkBytes(const fs::path& file) {
         if (auto art = extractMp4Cover(bytes); !art.empty()) return art;
     } else if (ext == L".flac") {
         if (auto art = extractFlacCover(file); !art.empty()) return art;
+    } else if (ext == L".ogg" || ext == L".oga" || ext == L".opus") {
+        auto bytes = readWholeBounded(file, kMaxLocalFileBytes);
+        if (auto meta = ot::core::parseOggVorbisOpusTags(bytes); meta && !meta->embeddedPicture.empty()) {
+            return std::move(meta->embeddedPicture);
+        }
     }
 
     if (file.has_parent_path()) {
-        const fs::path parent = file.parent_path();
-        for (const wchar_t* name : {L"cover.jpg", L"cover.png", L"folder.jpg", L"folder.png"}) {
-            const fs::path cand = parent / name;
-            if (fs::exists(cand, ec)) {
-                auto bytes = readWholeBounded(cand, kMaxDownloadBytes);
-                if (!bytes.empty()) return bytes;
-            }
+        if (const auto art = ot::core::findExtendedFolderArt(file.parent_path())) {
+            auto bytes = readWholeBounded(*art, kMaxDownloadBytes);
+            if (!bytes.empty()) return bytes;
         }
     }
     return {};
