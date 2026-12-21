@@ -55,20 +55,20 @@ public:
     void paint(Canvas& c) override {
         const Rect r = rect();
         const auto& col = colors();
-        c.fillRounded(r, 9, col.bgRaised);
-        if (hovered()) c.fillRounded(r, 9, col.overlayHover);
-        if (pressed()) c.fillRounded(r, 9, col.overlayPressed);
-        c.strokeRounded(r, 9, col.hairDefault);
+        c.fillRounded(r, radii().surface, col.bgRaised);
+        if (hovered()) c.fillRounded(r, radii().surface, col.overlayHover);
+        if (pressed()) c.fillRounded(r, radii().surface, col.overlayPressed);
+        c.strokeRounded(r, radii().surface, col.hairDefault);
         const float a = (std::min)(44.f, r.height() - 10);
         const Rect art = box(r.left + 6, r.cy() - a / 2, a, a);
         if (cell_.icon == "heart-filled" && cell_.cover.empty()) {
-            c.fillRounded(art, 6, accent().base);
+            c.fillRounded(art, radii().art, accent().base);
             c.icon(cell_.icon, box(art.cx() - 10, art.cy() - 10, 20, 20), accent().onAccent);
-        } else if (cell_.cover.empty() || !c.renderer().drawCachedCover(cell_.cover, art, 1, 6)) {
-            c.fillRounded(art, 6, cell_.icon == "heart-filled" ? accent().base : col.bgOverlay);
+        } else if (cell_.cover.empty() || !c.renderer().drawCachedCover(cell_.cover, art, 1, radii().art)) {
+            c.fillRounded(art, radii().art, cell_.icon == "heart-filled" ? accent().base : col.bgOverlay);
             c.icon(cell_.icon, box(art.cx() - 10, art.cy() - 10, 20, 20),
                    cell_.icon == "heart-filled" ? accent().onAccent : col.fgSecondary);
-            if (cell_.icon != "heart-filled") c.strokeRounded(art, 6, col.hairSubtle);
+            if (cell_.icon != "heart-filled") c.strokeRounded(art, radii().art, col.hairSubtle);
         }
         const float rightPad = hasRemove_ ? 40.f : 16.f;
         const float playReserve = (hovered() && cell_.playable) ? 36.f : 0.f;
@@ -96,12 +96,13 @@ public:
         const auto& col = colors();
         const uint32_t fallbackTints[6] = {0x2E3F42, 0x3D352B, 0x453528, 0x382F3D, 0x293242, 0x3A3229};
         const uint32_t rgb = action_.tintRgb ? action_.tintRgb : fallbackTints[index_ % 6];
+        const float rad = radii().surface;
         const gfx::Color baseTint = gfx::Color::lerp(col.bgRaised, gfx::Color::rgb(rgb), 0.28f);
         const gfx::Color endTint = gfx::Color::lerp(col.bgRaised, gfx::Color::rgb(rgb), 0.08f);
-        c.renderer().fillHorizontalGradient(r, baseTint, endTint, 10);
-        if (hovered()) c.fillRounded(r, 10, col.overlayHover);
-        if (pressed()) c.fillRounded(r, 10, col.overlayPressed);
-        c.strokeRounded(r, 10, hovered() ? col.hairStrong : col.hairDefault);
+        c.renderer().fillHorizontalGradient(r, baseTint, endTint, rad);
+        if (hovered()) c.fillRounded(r, rad, col.overlayHover);
+        if (pressed()) c.fillRounded(r, rad, col.overlayPressed);
+        c.strokeRounded(r, rad, hovered() ? col.hairStrong : col.hairDefault);
         // Subtle ShadeTube-style corner arc geometry (clipped inside card).
         c.pushClip(r);
         const float radius = (std::max)(44.f, r.height() * 0.72f);
@@ -180,38 +181,38 @@ void hero(Column& body, const HomeSearchSection& sec, const HomeSearchModel& mod
     const auto greetingText = model.greeting, promptText = model.prompt, telemetryDate = model.telemetryDate;
     const auto librarySummary = model.librarySummary;
     auto fitsOneLine = [greetingText, promptText, telemetryDate, librarySummary](float w) {
-        const float fs = w >= 900.f ? 42.f : w >= 640.f ? 32.f : 26.f;
+        const float fs = HomeSearchGeometry::greetingSize(w);
         gfx::Text g(greetingText, gfx::type::displayM.withSize(fs));
         gfx::Text p(promptText, gfx::type::displayM.withSize(fs).withWeight(300));
         gfx::Text d(telemetryDate, gfx::type::monoLabel);
         gfx::Text s(librarySummary, gfx::type::monoLabel);
-        const float metaW = w >= 900.f ? (std::max)(d.measure().w, s.measure().w) + 32.f : 0.f;
-        return g.measure().w + 8.f + p.measure().w <= w - metaW;
+        const float metaW = w >= 900.f ? (std::max)(d.measure().w, s.measure().w) + 40.f : 0.f;
+        return g.measure().w + fs * 0.24f + p.measure().w <= w - metaW;
     };
     greeting->onPreferredHeight = [fitsOneLine](float w) {
-        const float fs = w >= 900.f ? 42.f : w >= 640.f ? 32.f : 26.f;
+        const float fs = HomeSearchGeometry::greetingSize(w);
         const bool one = fitsOneLine(w);
         const float lines = one ? 1.f : 2.f;
-        const float metaBelow = w >= 900.f ? 0.f : 32.f;
-        return std::ceil(lines * fs * 1.1f + 8.f + metaBelow);
+        const float metaBelow = w >= 900.f ? 0.f : 44.f;
+        return std::ceil(lines * fs * 1.02f + 10.f + metaBelow);
     };
     greeting->onPaint = [greetingText, promptText, telemetryDate, librarySummary, fitsOneLine](Box& b, Canvas& c) {
         const Rect r = b.rect();
         const float w = r.width();
-        const float fs = w >= 900.f ? 42.f : w >= 640.f ? 32.f : 26.f;
+        const float fs = HomeSearchGeometry::greetingSize(w);
         const bool telemetry = w >= 900.f;
         const bool one = fitsOneLine(w);
-        const float lh = std::ceil(fs * 1.1f);
+        const float lh = std::ceil(fs * 1.02f);
         gfx::Text g(greetingText, gfx::type::displayM.withSize(fs));
         gfx::Text p(promptText, gfx::type::displayM.withSize(fs).withWeight(300));
         const float w1 = std::ceil(g.measure().w);
-        const float greetGap = 10.f;
-        c.text(g, box(r.left, r.top, (std::min)(w, w1 + 4.f), lh + 6.f), colors().fgPrimary, gfx::VAlign::Center);
+        const float greetGap = std::round(fs * 0.24f);
+        c.text(g, box(r.left - 2.f, r.top, (std::min)(w, w1 + 6.f), lh + 12.f), colors().fgPrimary, gfx::VAlign::Center);
         if (one) {
-            c.text(p, box(r.left + w1 + greetGap, r.top, (std::max)(0.f, w - w1 - greetGap), lh + 6.f),
-                   colors().fgSecondary, gfx::VAlign::Center);
+            c.text(p, box(r.left - 2.f + w1 + greetGap, r.top, (std::max)(0.f, w - w1 - greetGap), lh + 12.f),
+                   colors().fgPrimary, gfx::VAlign::Center);
         } else {
-            c.text(p, box(r.left, r.top + lh, w, lh + 6.f), colors().fgSecondary, gfx::VAlign::Center);
+            c.text(p, box(r.left - 2.f, r.top + lh, w, lh + 12.f), colors().fgPrimary, gfx::VAlign::Center);
         }
         const float bottom = r.top + (one ? lh : 2.f * lh);
         if (telemetry) {
@@ -236,15 +237,17 @@ void hero(Column& body, const HomeSearchSection& sec, const HomeSearchModel& mod
         const float pad = r.width() >= 720 ? 24.f : 20.f;
         const float artSize = (std::min)(r.height() - 2 * pad, (std::max)(40.f, r.width() * .24f));
         const Rect art = box(r.left + pad, r.cy() - artSize / 2, artSize, artSize);
-        c.fillRounded(r, 12, colors().bgRaised);
+        const float rad = radii().surface;
+        const float artRad = radii().art;
+        c.fillRounded(r, rad, colors().bgRaised);
         if (const auto hue = gfx::CoverImageCache::get().accentOf(cover)) {
             const auto wash = gfx::Color::lerp(colors().bgRaised, *hue, 0.16f);
-            c.renderer().fillHorizontalGradient(r, wash, colors().bgRaised, 12);
+            c.renderer().fillHorizontalGradient(r, wash, colors().bgRaised, rad);
         }
-        c.strokeRounded(r, 12, colors().hairDefault);
-        if (cover.empty() || !c.renderer().drawCachedCover(cover, art, 1, 8)) {
-            c.fillRounded(art, 8, colors().bgOverlay);
-            c.strokeRounded(art, 8, colors().hairSubtle);
+        c.strokeRounded(r, rad, colors().hairDefault);
+        if (cover.empty() || !c.renderer().drawCachedCover(cover, art, 1, artRad)) {
+            c.fillRounded(art, artRad, colors().bgOverlay);
+            c.strokeRounded(art, artRad, colors().hairSubtle);
             const float g = (std::min)(44.f, art.width() * 0.32f);
             c.icon("music-note", box(art.cx() - g * 0.5f, art.cy() - g * 0.5f, g, g), colors().fgTertiary);
         }
@@ -378,15 +381,17 @@ void populateHomeSearchPage(Column& body, HomeSearchModel model, bool home) {
             const auto top = sec.items.front();
             card->onPaint = [top](Box& b, Canvas& c) {
                 const Rect r = b.rect();
-                c.fillRounded(r, 12, colors().bgRaised);
+                const float rad = radii().surface;
+                const float artRad = radii().art;
+                c.fillRounded(r, rad, colors().bgRaised);
                 if (const auto hue = gfx::CoverImageCache::get().accentOf(top.cell.cover)) {
                     const auto wash = gfx::Color::lerp(colors().bgRaised, *hue, 0.14f);
-                    c.renderer().fillHorizontalGradient(r, wash, colors().bgRaised, 12);
+                    c.renderer().fillHorizontalGradient(r, wash, colors().bgRaised, rad);
                 }
-                c.strokeRounded(r, 12, colors().hairDefault);
+                c.strokeRounded(r, rad, colors().hairDefault);
                 const Rect art = box(r.left + 20, r.top + 20, 100, 100);
-                if (top.cell.cover.empty() || !c.renderer().drawCachedCover(top.cell.cover, art, 1, 8)) {
-                    c.fillRounded(art, 8, colors().bgOverlay);
+                if (top.cell.cover.empty() || !c.renderer().drawCachedCover(top.cell.cover, art, 1, artRad)) {
+                    c.fillRounded(art, artRad, colors().bgOverlay);
                     c.icon("album", box(art.cx() - 16, art.cy() - 16, 32, 32), colors().fgTertiary);
                 }
                 c.text(top.cell.title, gfx::type::displayS.withSize(26),
@@ -434,9 +439,9 @@ void populateHomeSearchPage(Column& body, HomeSearchModel model, bool home) {
                 const Rect r = b.rect();
                 for (int i = 0; i < 4; ++i) {
                     const float y = r.top + i * 56.f;
-                    c.renderer().drawSkeleton(box(r.left, y + 8, 40, 40), 6,
+                    c.renderer().drawSkeleton(box(r.left, y + 8, 40, 40), radii().art,
                         motion::micro() ? frame::now() : -1, currentTheme().skeletonBase, currentTheme().skeletonShine);
-                    c.renderer().drawSkeleton(box(r.left + 52, y + 12, (std::min)(140.f, (std::max)(0.f, r.width() - 60)), 10), 3,
+                    c.renderer().drawSkeleton(box(r.left + 52, y + 12, (std::min)(140.f, (std::max)(0.f, r.width() - 60)), 10), radii().badge,
                         motion::micro() ? frame::now() : -1, currentTheme().skeletonBase, currentTheme().skeletonShine);
                 }
             };

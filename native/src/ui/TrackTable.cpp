@@ -252,8 +252,8 @@ void TrackTable::paintRow(Canvas& c, size_t i, Rect r, const app::trackcols::Lay
     }
     if (!row.provider.empty()) {
         const Rect art = box(r.left + 12, r.cy() - 20, 40, 40);
-        if (row.cover.empty() || !c.renderer().drawCachedCover(row.cover, art, alpha, 4))
-            c.fillRounded(art, 4, ink.bgRaised);
+        if (row.cover.empty() || !c.renderer().drawCachedCover(row.cover, art, alpha, radii().art))
+            c.fillRounded(art, radii().art, ink.bgRaised);
         const float x = art.right + 12;
         const float right = (std::max)(x, col.queue - 12);
         const float labelWidth = 64;
@@ -285,7 +285,7 @@ void TrackTable::paintRow(Canvas& c, size_t i, Rect r, const app::trackcols::Lay
     float width = (std::max)(0.f, col.title + col.titleW - x);
     if (row.explicitContent && width > 36) {
         const Rect badge = box(x + width - 18, r.cy() - 8, 16, 16);
-        c.strokeRounded(badge, 3, ink.hairDefault);
+        c.strokeRounded(badge, radii().badge, ink.hairDefault);
         c.text(L"E", gfx::type::monoLabel, badge, ink.fgSecondary, gfx::VAlign::Center, gfx::TextAlign::Center);
         width -= 24;
     }

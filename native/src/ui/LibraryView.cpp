@@ -138,7 +138,7 @@ void LibraryCardPainter::paint(Canvas& c, uint32_t index, const LibraryCell& cel
         gfx::Text badgeText(cell.badge, gfx::type::monoBadge);
         const float bw = (std::min)(art.width() - 16.f, badgeText.measure().w + 14.f);
         const Rect br = box(art.left + 8.f, art.top + 8.f, bw, 20.f);
-        c.fillRounded(br, 5.f, acc.base);
+        c.fillRounded(br, radii().badge, acc.base);
         c.text(badgeText, box(br.left + 7.f, br.top, bw - 14.f, br.height()), acc.onAccent, gfx::VAlign::Center);
     }
     if (!list && hover > 0 && !cell.circle && cell.playable) {

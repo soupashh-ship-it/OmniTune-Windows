@@ -81,8 +81,8 @@ void DetailHeader::setContentOpacity(float opacity) {
 void DetailHeader::measure(float width) {
     width = (std::max)(0.f, width);
     const bool stacked = data_.stacked;
-    const float coverSize = data_.standalone ? (width < 850 ? 160.f : 200.f) : DetailHeader::coverSize;
-    const float tx = stacked ? 0.f : coverSize + 32.f;
+    const float headerCover = data_.standalone ? (width < 850 ? 160.f : 200.f) : DetailHeader::coverSize;
+    const float tx = stacked ? 0.f : headerCover + 32.f;
     const float tw = (std::max)(0.f, width - tx);
     const float sizes[] = {88, 72, 56, 44, 36};
     float th = 0;
@@ -96,7 +96,7 @@ void DetailHeader::measure(float width) {
     compactTitle_.setStyle(titleText_.style());
     titleInkWidth_ = titleText_.measure((std::max)(1.f, tw)).w;
     const float dh = description_.empty() ? 0.f : std::ceil(description_.measure((std::max)(1.f, (std::min)(tw, 640.f))).h);
-    const float ty = stacked ? coverSize + 26 + 24 : (std::max)(26.f, coverSize - th - 30 - (dh > 0 ? dh + 6 : 0));
+    const float ty = stacked ? headerCover + 26 + 24 : (std::max)(26.f, headerCover - th - 30 - (dh > 0 ? dh + 6 : 0));
     if (data_.cinematic && !stacked) {
         constexpr float hero = 300.f, avatar = 104.f, inset = 24.f;
         titleText_.setStyle(gfx::type::displayXL.withSize(56));
@@ -121,14 +121,14 @@ void DetailHeader::measure(float width) {
         height_ = y + 60;
         return;
     }
-    cover_ = box(stacked ? (width - coverSize) * 0.5f : 0.f, 0, coverSize, coverSize);
+    cover_ = box(stacked ? (width - headerCover) * 0.5f : 0.f, 0, headerCover, headerCover);
     title_ = box(tx - titleSize() * 0.04f, ty, tw, th);
     contentTop_ = ty - 26;
     labelRect_ = box(tx, contentTop_, tw, 16);
     descriptionRect_ = box(tx, title_.bottom + 10, (std::min)(tw, 640.f), dh);
     const float my = title_.bottom + 10 + (dh > 0 ? dh + 6 : 0);
     metadataRect_ = box(tx, my, tw, 22);
-    rowY_ = stacked ? my + 42 : coverSize + 28;
+    rowY_ = stacked ? my + 42 : headerCover + 28;
     float x = 0, y = rowY_;
     for (size_t i = 0; i < actions_.size(); ++i) {
         auto* b = actions_[i];
@@ -138,7 +138,7 @@ void DetailHeader::measure(float width) {
         b->setRect(box(x, y, (std::min)(w, width), 40));
         x += w + 12;
     }
-    height_ = actions_.empty() ? (std::max)(coverSize, metadataRect_.bottom) : y + 64;
+    height_ = actions_.empty() ? (std::max)(headerCover, metadataRect_.bottom) : y + 64;
 }
 
 float DetailHeader::preferredHeight(float width) {
@@ -150,16 +150,16 @@ void DetailHeader::layout() { measure(rect().width()); }
 
 void DetailHeader::paintCover(Canvas& c, const Rect& bounds) const {
     if (bounds.width() <= 0 || bounds.height() <= 0) return;
-    if (!data_.cover.empty() && c.renderer().drawCachedCover(data_.cover, bounds, 1.f, 4.f)) return;
+    if (!data_.cover.empty() && c.renderer().drawCachedCover(data_.cover, bounds, 1.f, radii().art)) return;
     if (data_.label == L"LIKED SONGS") {
-        c.fillRounded(bounds, 4, colors().bgSunken);
+        c.fillRounded(bounds, radii().art, colors().bgSunken);
         c.renderer().fillLinearGradient(bounds, {bounds.left, bounds.top}, {bounds.right, bounds.bottom},
             std::array<std::pair<float, gfx::Color>, 2>{{{0.f, accent().base}, {1.f, colors().bgSunken}}}.data(), 2);
         const float d = bounds.width() * .48f;
         c.icon("heart-filled", box(bounds.cx() - d / 2, bounds.cy() - d / 2, d, d), accent().onAccent);
         return;
     }
-    c.fillRounded(bounds, 4, accent().base);
+    c.fillRounded(bounds, radii().art, accent().base);
     c.text(L"\u266B", gfx::type::title, bounds, accent().onAccent, gfx::VAlign::Center, gfx::TextAlign::Center);
 }
 

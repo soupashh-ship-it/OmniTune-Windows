@@ -841,8 +841,8 @@ void addAlbumPage(Column& body, ShellState& state) {
         sticky->onPreferredHeight = [](float) { return 40.f; };
         sticky->onPaint = [&state](Box& b, Canvas& c) {
             const Rect r = b.rect();
-            c.fillRounded(r, 8.f, colors().bgRaised);
-            c.strokeRounded(r, 8.f, colors().hairSubtle);
+            c.fillRounded(r, radii().surface, colors().bgRaised);
+            c.strokeRounded(r, radii().surface, colors().hairSubtle);
             c.text(gfx::Text(state.albumName, gfx::type::body), {r.left + 12.f, r.top + 8.f, r.right - 12.f, r.bottom - 8.f}, colors().fgPrimary);
         };
     }
@@ -1180,8 +1180,8 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
         card->onPreferredHeight = [](float) { return 188.f; };
         card->onPaint = [&state](Box& b, Canvas& c) {
             const Rect r = b.rect();
-            c.fillRounded(r, 12.f, colors().bgRaised);
-            c.strokeRounded(r, 12.f, accent().base.withAlpha(0.55f));
+            c.fillRounded(r, radii().surface, colors().bgRaised);
+            c.strokeRounded(r, radii().surface, accent().base.withAlpha(0.55f));
             c.text(L"SMART REORDER PREVIEW", gfx::type::monoLabel, {r.left + 16, r.top + 12, r.right - 16, r.top + 28}, accent().base);
             c.text(state.smartReorderSummary, gfx::type::secondary, {r.left + 16, r.top + 30, r.right - 16, r.top + 48}, colors().fgSecondary);
             const float half = (r.width() - 48.f) * 0.5f;

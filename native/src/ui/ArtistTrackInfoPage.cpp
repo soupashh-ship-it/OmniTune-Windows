@@ -334,14 +334,14 @@ public:
         const Rect r = rect();
         const std::string today = core::todayIsoDateUtc();
         const bool isNew = !release->releaseDateIso.empty() && core::isReleaseNewWithinDays(release->releaseDateIso, today, 30);
-        c.fillRounded(r, 10, colors().bgRaised);
-        if (hovered()) c.fillRounded(r, 10, colors().overlayHover);
-        c.strokeRounded(r, 10, hovered() ? accent().base : colors().hairDefault);
+        c.fillRounded(r, radii().surface, colors().bgRaised);
+        if (hovered()) c.fillRounded(r, radii().surface, colors().overlayHover);
+        c.strokeRounded(r, radii().surface, hovered() ? accent().base : colors().hairDefault);
         const float artSize = (std::min)(84.f, (std::max)(48.f, r.height() - 28.f));
         const Rect art{r.left + 14.f, r.cy() - artSize * 0.5f, r.left + 14.f + artSize, r.cy() + artSize * 0.5f};
-        if (release->cover.empty() || !c.renderer().drawCachedCover(release->cover, art, 1, 6)) {
-            c.fillRounded(art, 6, colors().bgOverlay);
-            c.strokeRounded(art, 6, colors().hairSubtle);
+        if (release->cover.empty() || !c.renderer().drawCachedCover(release->cover, art, 1, radii().art)) {
+            c.fillRounded(art, radii().art, colors().bgOverlay);
+            c.strokeRounded(art, radii().art, colors().hairSubtle);
         }
         if (hovered()) {
             const Rect pb = playButtonRect();
@@ -352,7 +352,7 @@ public:
         const float tw = (std::max)(0.f, r.right - 14.f - tx);
         if (isNew) {
             const Rect pill{tx, r.cy() - 32.f, tx + 38.f, r.cy() - 14.f};
-            c.fillRounded(pill, 4.f, accent().base);
+            c.fillRounded(pill, radii().badge, accent().base);
             c.text(gfx::Text(L"NEW", gfx::type::monoLabel), pill, colors().fgInverse);
             const std::wstring eyebrow = release->year.empty() ? L"LATEST RELEASE" : (L"LATEST \u00b7 " + release->year);
             c.text(eyebrow, gfx::type::monoLabel, {pill.right + 6.f, r.cy() - 30.f, tx + tw, r.cy() - 12.f}, colors().fgTertiary);
