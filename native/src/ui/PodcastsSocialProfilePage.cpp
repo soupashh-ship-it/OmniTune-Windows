@@ -25,13 +25,32 @@ using gfx::Rect;
 constexpr float kPanelGap = 16.0f;
 constexpr float kSocialSplitWidth = 760.0f;
 
+class NaturalButtonRow final : public Widget {
+public:
+    NaturalButtonRow(ButtonKind kind, std::wstring label, std::function<void()> action,
+                     bool enabled, bool active, float height)
+        : height_(height) {
+        hitTestVisible = false;
+        button_ = add<Button>(kind, std::move(label));
+        button_->setEnabled(enabled);
+        button_->setActive(active);
+        button_->onClick = std::move(action);
+    }
+
+    float preferredHeight(float) override { return height_; }
+    void layout() override {
+        const float w = (std::min)(rect().width(), (std::max)(112.0f, button_->naturalWidth() + 4.0f));
+        button_->setRect({0.0f, 0.0f, w, height_});
+    }
+
+private:
+    Button* button_ = nullptr;
+    float height_ = 38.0f;
+};
+
 void addAction(Column& column, ButtonKind kind, std::wstring label, std::function<void()> action,
                bool enabled = true, bool active = false, float height = 38.0f) {
-    auto* button = column.add<Button>(kind, std::move(label));
-    button->setRect({0.0f, 0.0f, 0.0f, height});
-    button->setEnabled(enabled);
-    button->setActive(active);
-    button->onClick = std::move(action);
+    column.add<NaturalButtonRow>(kind, std::move(label), std::move(action), enabled, active, height);
 }
 
 Label* addMessage(Column& column, std::wstring text, Tone tone = Tone::Tertiary, int maxLines = 0) {

@@ -916,9 +916,22 @@ void populateSmartListsPage(Column& body, ShellState& state) {
     name->onFocus = [&state] { state.smartListNameFocused = true; };
     name->onBlur = [&state] { state.smartListNameFocused = false; };
     name->onSubmit = [&state](const std::wstring&) { state.requestSmartListAdd = true; };
-    auto* create = body.add<Button>(ButtonKind::Primary, L"Create smart list");
-    create->setRect({0.0f, 0.0f, 0.0f, 40.0f});
-    create->onClick = [&state] { state.requestSmartListAdd = true; };
+    class NaturalPrimaryRow final : public Widget {
+    public:
+        NaturalPrimaryRow(std::wstring label, std::function<void()> onClick) {
+            hitTestVisible = false;
+            button_ = add<Button>(ButtonKind::Primary, std::move(label));
+            button_->onClick = std::move(onClick);
+        }
+        float preferredHeight(float) override { return 40.0f; }
+        void layout() override {
+            const float w = (std::min)(rect().width(), (std::max)(140.0f, button_->naturalWidth() + 4.0f));
+            button_->setRect({0.0f, 0.0f, w, 40.0f});
+        }
+    private:
+        Button* button_ = nullptr;
+    };
+    body.add<NaturalPrimaryRow>(L"Create smart list", [&state] { state.requestSmartListAdd = true; });
 
     auto* split = body.add<AdaptiveSplit>();
     auto* lists = &split->left();
