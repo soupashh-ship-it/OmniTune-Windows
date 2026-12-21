@@ -7,7 +7,13 @@
 namespace ot::ui {
 
 Widget::~Widget() {
+    if (selfToken_) *selfToken_ = nullptr;
     if (auto* w = window()) w->forget(this);
+}
+
+std::weak_ptr<Widget*> Widget::weakSelf() const {
+    if (!selfToken_) selfToken_ = std::make_shared<Widget*>(const_cast<Widget*>(this));
+    return selfToken_;
 }
 
 Widget* Widget::adopt(std::unique_ptr<Widget> child) {

@@ -544,12 +544,15 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
         [&state] { state.requestArtistShuffle = true; }});
     header.actions.push_back({L"Radio", "radio", false, !state.artistId.empty(),
         [&state] { state.requestArtistStartRadio = true; }});
-    header.actions.push_back({L"More", "more", false, true, [&page, &state] {
-        auto* button = page.frame().buttons > .5f ? page.compactAction(4) : page.header().actionButton(4);
+    header.actions.push_back({L"More", "more", false, true, [weakPage = page.weakSelf(), &state] {
+        auto token = weakPage.lock();
+        if (!token || !*token) return;
+        auto& livePage = static_cast<CollapsingHeader&>(**token);
+        auto* button = livePage.frame().buttons > .5f ? livePage.compactAction(4) : livePage.header().actionButton(4);
         if (!button || !button->window()) return;
         const Rect r = button->toWindow(button->rect());
         const bool pinned = std::any_of(state.homePins.begin(), state.homePins.end(),
-                                        [&](const auto& p) { return p.kind == "artist" && p.id == state.artistId; });
+                                        [&state](const auto& p) { return p.kind == "artist" && p.id == state.artistId; });
         std::vector<MenuItem> items;
         items.push_back({L"Play next", "play", {}, [&state] { state.requestArtistQueueTopTracks = true; }});
         items.push_back({L"Add to queue", "queue", {}, [&state] { state.requestArtistQueueTopTracks = true; }});

@@ -191,13 +191,29 @@ void Renderer::setDpiScale(float scale) {
 }
 
 void Renderer::setInterfaceFont(std::wstring_view family) {
-    std::wstring_view accepted;
+    std::wstring accepted;
+    bool useSystem = false;
     const auto& fonts = Device::get().fonts();
-    if (fonts.available() && (family == fonts.interfaceFamily() || family == fonts.monospaceFamily())) {
-        accepted = family;
+    if (!family.empty()) {
+        if (fonts.available() && (family == fonts.interfaceFamily() || family == fonts.monospaceFamily())) {
+            accepted.assign(family);
+            useSystem = false;
+        } else if (IDWriteFactory* dw = Device::get().dwriteFactory()) {
+            ComPtr<IDWriteFontCollection> sysCollection;
+            if (SUCCEEDED(dw->GetSystemFontCollection(&sysCollection, FALSE)) && sysCollection) {
+                UINT32 index = 0;
+                BOOL exists = FALSE;
+                const std::wstring candidate(family);
+                if (SUCCEEDED(sysCollection->FindFamilyName(candidate.c_str(), &index, &exists)) && exists) {
+                    accepted = candidate;
+                    useSystem = true;
+                }
+            }
+        }
     }
-    if (accepted == _interfaceFontOverride) return;
-    _interfaceFontOverride.assign(accepted);
+    if (accepted == _interfaceFontOverride && useSystem == _interfaceFontFromSystem) return;
+    _interfaceFontOverride = std::move(accepted);
+    _interfaceFontFromSystem = useSystem;
     _formats.clear();
     _widthCache.clear();
 }
@@ -1077,14 +1093,23 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, int wei
     if (_formats.size() >= 512) _formats.clear();
 
     const wchar_t* family = fontFallback::interfaceFamily;
+    IDWriteFontCollection* collection = nullptr;
     const EmbeddedFonts& fonts = Device::get().fonts();
-    if (fonts.available()) {
-        if (font == TextFont::Monospace) family = fonts.monospaceFamily();
-        else if (font == TextFont::EmbeddedDisplay || _interfaceFontOverride.empty())
+    if (font == TextFont::Monospace) {
+        if (fonts.available()) {
+            family = fonts.monospaceFamily();
+            collection = fonts.collection();
+        } else {
+            family = fontFallback::monospaceFamily;
+        }
+    } else if (font == TextFont::EmbeddedDisplay || _interfaceFontOverride.empty()) {
+        if (fonts.available()) {
             family = fonts.interfaceFamily();
-        else family = _interfaceFontOverride.c_str();
-    } else if (font == TextFont::Monospace) {
-        family = fontFallback::monospaceFamily;
+            collection = fonts.collection();
+        }
+    } else {
+        family = _interfaceFontOverride.c_str();
+        collection = _interfaceFontFromSystem ? nullptr : fonts.collection();
     }
 
     ComPtr<IDWriteTextFormat> format;
@@ -1096,7 +1121,7 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, int wei
             {DWRITE_FONT_AXIS_TAG_ITALIC, italic ? 1.0f : 0.0f},
         };
         ComPtr<IDWriteTextFormat3> f3;
-        if (SUCCEEDED(dw6->CreateTextFormat(family, fonts.collection(), axes, 3, fontSize, L"en-us", &f3)) && f3) {
+        if (SUCCEEDED(dw6->CreateTextFormat(family, collection, axes, 3, fontSize, L"en-us", &f3)) && f3) {
             format = f3;
         }
     }
@@ -1104,7 +1129,7 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, int wei
         const DWRITE_FONT_WEIGHT dwWeight =
             weight <= 320 ? DWRITE_FONT_WEIGHT_LIGHT
                           : (weight >= 580 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL);
-        if (FAILED(dw->CreateTextFormat(family, fonts.collection(), dwWeight,
+        if (FAILED(dw->CreateTextFormat(family, collection, dwWeight,
                                         italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
                                         DWRITE_FONT_STRETCH_NORMAL, fontSize, L"en-us", &format))) {
             return nullptr;

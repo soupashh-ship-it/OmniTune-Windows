@@ -68,7 +68,7 @@ bool chooseOpmlOpenFile(HWND owner, fs::path& outPath) {
 bool chooseOpmlSaveFile(HWND owner, fs::path& outPath) {
     static constexpr wchar_t kFilter[] = L"OPML files (*.opml)\0*.opml\0All files (*.*)\0*.*\0";
     std::array<wchar_t, 32768> buf{};
-    std::wcscpy(buf.data(), L"omnitune-podcasts.opml");
+    wcsncpy_s(buf.data(), buf.size(), L"omnitune-podcasts.opml", _TRUNCATE);
     OPENFILENAMEW dlg{};
     dlg.lStructSize = sizeof(dlg);
     dlg.hwndOwner = owner;

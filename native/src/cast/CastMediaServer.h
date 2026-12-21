@@ -11,6 +11,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace ot::cast {
 
@@ -55,6 +56,7 @@ private:
     std::thread _acceptThread;
     mutable std::mutex _mutex;
     std::unordered_map<std::string, PublishedItem> _items;
+    std::unordered_set<std::uintptr_t> _clientSockets;
     std::atomic<int> _activeClients{0};
 };
 

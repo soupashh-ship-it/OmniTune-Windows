@@ -178,7 +178,12 @@ private:
     std::wstring _outputDeviceId;
     bool _eqDirty = true;
     bool _peqDirty = true;
+    bool _crossfeedDirty = true;
+    uint32_t _dspRate = 0;
+    uint32_t _dspChannels = 0;
     SpeechDsp _speech;
+    SpeechDsp _cachedSpeech;
+    SlotSet _cachedRenderSlots;
 
     std::vector<float> _mainBuf;
     std::vector<float> _fadeBuf;

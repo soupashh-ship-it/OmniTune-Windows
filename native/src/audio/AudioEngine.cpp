@@ -116,9 +116,10 @@ struct AudioEngine::Slot {
 };
 
 AudioEngine::AudioEngine() {
-    _mainBuf.reserve(kRingFrames * 2);
-    _fadeBuf.reserve(kRingFrames * 2);
-    _previewBuf.reserve(kRingFrames * 2);
+    _mainBuf.assign(kRingFrames * 2, 0.0f);
+    _fadeBuf.assign(kRingFrames * 2, 0.0f);
+    _previewBuf.assign(kRingFrames * 2, 0.0f);
+    _speedPullBuf.assign(kRingFrames * 2, 0.0f);
     _stop.store(false);
     _thread = std::thread([this] { worker(); });
 }
@@ -771,8 +772,7 @@ void AudioEngine::setDeviceEqProfiles(std::map<std::wstring, PeqProfile> profile
 void AudioEngine::setCrossfeed(CrossfeedPreset preset) {
     std::lock_guard lock(_dspMutex);
     _crossfeedPreset = preset;
-    _crossfeed.configure(_sampleRate, _channels);
-    _crossfeed.setPreset(preset);
+    _crossfeedDirty = true;
 }
 
 CrossfeedPreset AudioEngine::crossfeed() const {
@@ -781,7 +781,15 @@ CrossfeedPreset AudioEngine::crossfeed() const {
 }
 
 void AudioEngine::configureDsp(uint32_t sampleRate, uint32_t channels) {
-    std::lock_guard lock(_dspMutex);
+    std::unique_lock lock(_dspMutex, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    if (_dspRate != sampleRate || _dspChannels != channels) {
+        _dspRate = sampleRate;
+        _dspChannels = channels;
+        _eqDirty = true;
+        _peqDirty = true;
+        _crossfeedDirty = true;
+    }
     if (_eqDirty) {
         _equalizer.configure(_eqSettings, sampleRate, channels);
         _eqDirty = false;
@@ -790,8 +798,11 @@ void AudioEngine::configureDsp(uint32_t sampleRate, uint32_t channels) {
         _parametric.configure(_peqProfile, sampleRate, channels);
         _peqDirty = false;
     }
-    _crossfeed.configure(sampleRate, channels);
-    _crossfeed.setPreset(_crossfeedPreset);
+    if (_crossfeedDirty) {
+        _crossfeed.configure(sampleRate, channels);
+        _crossfeed.setPreset(_crossfeedPreset);
+        _crossfeedDirty = false;
+    }
 }
 
 bool AudioEngine::restartAt(Slot& slot, int64_t ms) {
@@ -1114,21 +1125,35 @@ size_t AudioEngine::readSlot(Slot& slot, float* out, size_t frames, bool allowSp
 size_t AudioEngine::read(float* out, size_t frames) {
     if (!out || frames == 0 || _channels == 0) return 0;
     const size_t channels = _channels;
-    const size_t samples = frames * channels;
-    std::fill(out, out + samples, 0.0f);
+    const size_t rawSamples = frames * channels;
+    std::fill(out, out + rawSamples, 0.0f);
     if (!_playing.load()) return 0;
 
-    SlotSet set = slots();
+    // Never block or heap-allocate on the WASAPI render thread.
+    const size_t maxBufFrames = _mainBuf.size() / channels;
+    if (maxBufFrames == 0) return 0;
+    frames = std::min(frames, maxBufFrames);
+    const size_t samples = frames * channels;
+
+    SlotSet set;
+    {
+        std::unique_lock lock(_slotMutex, std::try_to_lock);
+        if (lock.owns_lock()) {
+            set = {_main, _fade, _preview};
+            _cachedRenderSlots = set;
+        } else {
+            set = _cachedRenderSlots;
+        }
+    }
     SpeechDsp speech;
     {
-        std::lock_guard lock(_dspMutex);
-        speech = _speech;
+        std::unique_lock lock(_dspMutex, std::try_to_lock);
+        if (lock.owns_lock()) _cachedSpeech = _speech;
+        speech = _cachedSpeech;
     }
     configureDsp(_sampleRate, _channels);
 
-    _mainBuf.resize(samples);
-    _fadeBuf.resize(samples);
-    std::fill(_mainBuf.begin(), _mainBuf.end(), 0.0f);
+    std::fill_n(_mainBuf.data(), samples, 0.0f);
 
     const int64_t mainPositionBefore = set.main ? set.main->positionFrames.load(std::memory_order_relaxed) : 0;
     size_t gotMain = 0;
@@ -1149,8 +1174,10 @@ size_t AudioEngine::read(float* out, size_t frames) {
                 _userStretch->reset();
             }
             _userStretch->setTempo(static_cast<double>(userSpeed));
-            const size_t chunkFrames = std::max<size_t>(frames, static_cast<size_t>(std::ceil(frames * userSpeed)) + 1024);
-            _speedPullBuf.resize(chunkFrames * channels);
+            const size_t maxSpeedFrames = _speedPullBuf.size() / channels;
+            const size_t chunkFrames =
+                std::min(maxSpeedFrames,
+                         std::max<size_t>(frames, static_cast<size_t>(std::ceil(frames * userSpeed)) + 1024));
             int guard = 0;
             while (_userStretch->availableOutputFrames() < frames && guard++ < 8) {
                 const size_t pulled = readSlot(*set.main, _speedPullBuf.data(), chunkFrames, true, speech);
@@ -1166,8 +1193,7 @@ size_t AudioEngine::read(float* out, size_t frames) {
     size_t fadeOffset = frames;
     size_t activeFadeFrames = 0;
     bool complete = false;
-    _fadeBuf.resize(samples);
-    std::fill(_fadeBuf.begin(), _fadeBuf.end(), 0.0f);
+    std::fill_n(_fadeBuf.data(), samples, 0.0f);
     if (set.fade && _crossfading.load()) {
         const int64_t trigger = set.fade->fadeStartFrames;
         if (!set.main || mainPositionBefore >= trigger) {
@@ -1219,9 +1245,9 @@ size_t AudioEngine::read(float* out, size_t frames) {
     }
 
     // Equalizers on the program material, before the volume and the preview.
-    {
-        std::lock_guard lock(_dspMutex);
-        if (mixed > 0) {
+    if (mixed > 0) {
+        std::unique_lock lock(_dspMutex, std::try_to_lock);
+        if (lock.owns_lock()) {
             _equalizer.process(out, mixed);
             _parametric.process(out, mixed);
             if (_crossfeed.active()) _crossfeed.process(out, mixed);
@@ -1249,8 +1275,7 @@ size_t AudioEngine::read(float* out, size_t frames) {
     // Preview: its own gain, unaffected by the main volume / mute; the main slot is already ducked.
     size_t gotPreview = 0;
     if (set.preview && _previewActive.load()) {
-        _previewBuf.resize(samples);
-        std::fill(_previewBuf.begin(), _previewBuf.end(), 0.0f);
+        std::fill_n(_previewBuf.data(), samples, 0.0f);
         gotPreview = readSlot(*set.preview, _previewBuf.data(), frames, false, {});
         const PreviewGains preview = previewGains(true, _previewGain.load());
         for (size_t i = 0; i < gotPreview * channels; ++i) out[i] += _previewBuf[i] * preview.preview;
@@ -1258,10 +1283,11 @@ size_t AudioEngine::read(float* out, size_t frames) {
 
     // A finished crossfade hands the ring over to the incoming track.
     if (complete) {
-        std::lock_guard lock(_slotMutex);
-        if (_fade == set.fade) {
+        std::unique_lock lock(_slotMutex, std::try_to_lock);
+        if (lock.owns_lock() && _fade == set.fade) {
             _main = _fade;
             _fade.reset();
+            _cachedRenderSlots = {_main, _fade, _preview};
             _crossfading.store(false);
             _autoMixing.store(false);
             if (_main) {
@@ -1277,9 +1303,10 @@ size_t AudioEngine::read(float* out, size_t frames) {
     }
     // A preview that ran out stops ducking the main slot.
     if (set.preview && _previewActive.load() && set.preview->eof.load() && gotPreview == 0) {
-        std::lock_guard lock(_slotMutex);
-        if (_preview == set.preview) {
+        std::unique_lock lock(_slotMutex, std::try_to_lock);
+        if (lock.owns_lock() && _preview == set.preview) {
             _preview.reset();
+            _cachedRenderSlots = {_main, _fade, _preview};
             _previewActive.store(false);
         }
     }

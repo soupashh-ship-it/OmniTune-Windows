@@ -135,13 +135,20 @@ void addLibraryFilterToolbar(Column& body, ShellState& state) {
     };
     filter->onFocus = [&state] { state.libraryFilterFocused = true; };
     filter->onBlur = [&state] { state.libraryFilterFocused = false; };
-    filter->onEscape = [filter] { if (auto* window = filter->window()) window->setFocus(nullptr); };
+    filter->onEscape = [weakFilter = filter->weakSelf()] {
+        auto token = weakFilter.lock();
+        if (!token || !*token) return;
+        if (auto* window = (*token)->window()) window->setFocus(nullptr);
+    };
     auto* sort = row->add<Button>(ButtonKind::Secondary, L"Sort");
     sort->setDropdown(true);
-    sort->onClick = [sort, &state] {
-        auto* window = sort->window();
+    sort->onClick = [weakSort = sort->weakSelf(), &state] {
+        auto token = weakSort.lock();
+        if (!token || !*token) return;
+        auto* liveSort = static_cast<Button*>(*token);
+        auto* window = liveSort->window();
         if (!window) return;
-        const Rect bounds = sort->toWindow(sort->rect());
+        const Rect bounds = liveSort->toWindow(liveSort->rect());
         std::vector<MenuItem> items;
         items.push_back({L"Recents", "clock", {}, [&state] {
             state.librarySortMode = LibrarySortMode::Recent;
@@ -706,10 +713,13 @@ void addLikedPage(Column& body, ShellState& state) {
     auto* filterButton = filters->add<Button>(ButtonKind::Secondary, L"Filters", "filter");
     filterButton->setDropdown(true);
     filters->onLayout = [filterButton](Box&) { filterButton->setRect(gfx::makeRect(0,0,120,40)); };
-    filterButton->onClick = [filterButton, &state] {
-        if (!filterButton->window()) return;
-        const Rect r = filterButton->toWindow(filterButton->rect());
-        Menu::open(filterButton->window(), {r.left, r.bottom+4}, {
+    filterButton->onClick = [weakFilter = filterButton->weakSelf(), &state] {
+        auto token = weakFilter.lock();
+        if (!token || !*token) return;
+        auto* liveFilter = static_cast<Button*>(*token);
+        if (!liveFilter->window()) return;
+        const Rect r = liveFilter->toWindow(liveFilter->rect());
+        Menu::open(liveFilter->window(), {r.left, r.bottom+4}, {
             {L"Cycle columns", "grid", {}, [&state] {
                 state.trackColumnsMask = state.trackColumnsMask == 11u ? 49u : state.trackColumnsMask == 49u ? 63u :
                     state.trackColumnsMask == 63u ? 0u : 11u;
@@ -881,13 +891,16 @@ void addAlbumPage(Column& body, ShellState& state) {
         !state.albumLoading && !state.albumTracks.empty() && state.playlistStoreReady, [&state] {
             state.requestAddAlbumToPlaylist = true;
         }});
-    data.actions.push_back({L"More", "more", false, true, [header, &state] {
-        auto* btn = header->actionButton(state.albumIsPlaylist ? 4 : 5);
+    data.actions.push_back({L"More", "more", false, true, [weakHeader = header->weakSelf(), &state] {
+        auto token = weakHeader.lock();
+        if (!token || !*token) return;
+        auto* liveHeader = static_cast<DetailHeader*>(*token);
+        auto* btn = liveHeader->actionButton(state.albumIsPlaylist ? 4 : 5);
         if (!btn || !btn->window()) return;
         const Rect r = btn->toWindow(btn->rect());
         const std::string pKind = state.albumIsPlaylist ? "playlist" : "album";
         const bool pinned = std::any_of(state.homePins.begin(), state.homePins.end(),
-                                        [&](const auto& p) { return p.kind == pKind && p.id == state.albumId; });
+                                        [&state, &pKind](const auto& p) { return p.kind == pKind && p.id == state.albumId; });
         std::vector<MenuItem> items;
         items.push_back({L"Queue all", "queue", {}, [&state] { state.requestQueueAlbumAll = true; }});
         items.push_back({pinned ? L"Unpin from Home" : L"Pin to Home", "pin", {}, [&state, pKind] {

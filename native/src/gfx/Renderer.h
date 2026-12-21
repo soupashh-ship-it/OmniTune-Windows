@@ -218,6 +218,7 @@ private:
     std::vector<D2D1_MATRIX_3X2_F> _transformStack;
     uint32_t _opacityLayerDepth = 0;
     std::wstring _interfaceFontOverride;
+    bool _interfaceFontFromSystem = false;
     HWND _hwnd = nullptr;
     int _width = 1;
     int _height = 1;

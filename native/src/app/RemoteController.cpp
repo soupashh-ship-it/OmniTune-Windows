@@ -95,6 +95,7 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
     std::unique_ptr<ot::remote::Router> router;
     std::unique_ptr<ot::remote::Server> server;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    std::shared_ptr<std::atomic<int>> activeAudioStreams = std::make_shared<std::atomic<int>>(0);
     bool storeLoaded = false;
 
     std::string activeBind;
@@ -270,25 +271,103 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                 reply(Response::error(404));
                 return;
             }
-            std::thread([pathUtf8 = std::move(pathUtf8), reply = std::move(reply)]() mutable {
+            if (!alive->load(std::memory_order_acquire)) {
+                reply(Response::error(503));
+                return;
+            }
+            constexpr int kMaxAudioStreams = 2;
+            if (activeAudioStreams->fetch_add(1, std::memory_order_acq_rel) >= kMaxAudioStreams) {
+                activeAudioStreams->fetch_sub(1, std::memory_order_acq_rel);
+                reply(Response::error(503));
+                return;
+            }
+            auto flag = alive;
+            auto streamCount = activeAudioStreams;
+            std::string rangeHdr = std::move(call.range);
+            std::thread([flag, streamCount, pathUtf8 = std::move(pathUtf8), rangeHdr = std::move(rangeHdr),
+                         reply = std::move(reply)]() mutable {
+                struct StreamGuard {
+                    std::shared_ptr<std::atomic<int>> count;
+                    ~StreamGuard() { if (count) count->fetch_sub(1, std::memory_order_acq_rel); }
+                } guard{std::move(streamCount)};
+
+                if (!flag->load(std::memory_order_acquire)) {
+                    reply(Response::error(503));
+                    return;
+                }
                 const std::filesystem::path p = std::filesystem::path(ot::core::toWide(pathUtf8));
                 std::error_code ec;
                 const auto size = std::filesystem::file_size(p, ec);
-                constexpr uintmax_t kMaxStreamBytes = 64ULL * 1024ULL * 1024ULL;
-                if (ec || size == 0 || size > kMaxStreamBytes || !std::filesystem::is_regular_file(p, ec)) {
+                constexpr uintmax_t kMaxStreamFileBytes = 512ULL * 1024ULL * 1024ULL;
+                constexpr uintmax_t kMaxChunkBytes = 4ULL * 1024ULL * 1024ULL;
+                if (ec || size == 0 || size > kMaxStreamFileBytes || !std::filesystem::is_regular_file(p, ec)) {
                     reply(Response::error(404));
                     return;
                 }
+                uintmax_t start = 0;
+                uintmax_t end = size - 1;
+                bool partial = false;
+                if (rangeHdr.rfind("bytes=", 0) == 0) {
+                    const std::string spec = rangeHdr.substr(6);
+                    const std::size_t dash = spec.find('-');
+                    if (dash != std::string::npos) {
+                        const std::string a = spec.substr(0, dash);
+                        const std::string b = spec.substr(dash + 1);
+                        try {
+                            if (a.empty() && !b.empty()) {
+                                const uintmax_t suffix = std::stoull(b);
+                                start = suffix >= size ? 0 : (size - suffix);
+                                partial = true;
+                            } else if (!a.empty()) {
+                                start = std::stoull(a);
+                                if (!b.empty()) end = (std::min)(size - 1, static_cast<uintmax_t>(std::stoull(b)));
+                                partial = true;
+                            }
+                        } catch (...) {
+                            reply(Response::error(416));
+                            return;
+                        }
+                    }
+                }
+                if (start >= size || end < start) {
+                    Response r = Response::error(416);
+                    r.headers.push_back({"Content-Range", "bytes */" + std::to_string(size)});
+                    reply(std::move(r));
+                    return;
+                }
+                if (end - start + 1 > kMaxChunkBytes) {
+                    end = start + kMaxChunkBytes - 1;
+                    partial = true;
+                }
+                const uintmax_t wantLen = end - start + 1;
                 std::ifstream in(p, std::ios::binary);
                 if (!in) {
                     reply(Response::error(404));
                     return;
                 }
-                std::string bytes(static_cast<std::size_t>(size), '\0');
-                in.read(bytes.data(), static_cast<std::streamsize>(size));
-                bytes.resize(static_cast<std::size_t>(in.gcount()));
+                in.seekg(static_cast<std::streamoff>(start));
+                std::string bytes;
+                bytes.reserve(static_cast<std::size_t>(wantLen));
+                std::string ioBuf(64 * 1024, '\0');
+                uintmax_t rem = wantLen;
+                while (rem > 0) {
+                    if (!flag->load(std::memory_order_acquire)) {
+                        reply(Response::error(503));
+                        return;
+                    }
+                    const std::streamsize toRead = static_cast<std::streamsize>((std::min<uintmax_t>)(rem, ioBuf.size()));
+                    in.read(ioBuf.data(), toRead);
+                    const std::streamsize got = in.gcount();
+                    if (got <= 0) break;
+                    bytes.append(ioBuf.data(), static_cast<std::size_t>(got));
+                    rem -= static_cast<uintmax_t>(got);
+                }
                 if (bytes.empty()) {
                     reply(Response::error(404));
+                    return;
+                }
+                if (!flag->load(std::memory_order_acquire)) {
+                    reply(Response::error(503));
                     return;
                 }
                 std::string ext = ot::core::toUtf8(p.extension().wstring());
@@ -302,11 +381,16 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                 else if (ext == ".webm") mime = "audio/webm";
                 else if (ext == ".wav") mime = "audio/wav";
                 Response r;
-                r.status = 200;
+                r.status = partial ? 206 : 200;
                 r.contentType = std::move(mime);
+                if (partial) {
+                    r.headers.push_back({"Content-Range",
+                                         "bytes " + std::to_string(start) + "-" +
+                                             std::to_string(start + bytes.size() - 1) + "/" + std::to_string(size)});
+                }
                 r.body = std::move(bytes);
                 r.headers.push_back({"Cache-Control", "no-store"});
-                r.headers.push_back({"Accept-Ranges", "none"});
+                r.headers.push_back({"Accept-Ranges", "bytes"});
                 reply(std::move(r));
             }).detach();
             return;

@@ -16,10 +16,11 @@ namespace ot::remote {
 using Reply = std::function<void(Response)>;
 
 struct ApiCall {
-    std::string name;        // "cmd", "search", "album", "playlist", "artist", "library", "cover"
+    std::string name;        // "cmd", "search", "album", "playlist", "artist", "library", "cover", "audio"
     Device device;
     nlohmann::json body;
     std::string arg;
+    std::string range;
 };
 
 struct Outcome {

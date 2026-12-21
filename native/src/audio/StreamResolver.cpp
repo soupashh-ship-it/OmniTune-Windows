@@ -15,6 +15,7 @@
 #include <YoutubeExplode/YoutubeClient.hpp>
 
 #include <nlohmann/json.hpp>
+#include <windows.h>
 
 #include <algorithm>
 #include <chrono>
@@ -359,16 +360,10 @@ bool AudioCacheStore::storeBytes(std::string_view videoId, int itag, std::string
             return false;
         }
     }
-    fs::rename(partial, target, ec);
-    if (ec) {
-        fs::remove(target, ec);
-        ec.clear();
-        fs::rename(partial, target, ec);
-        if (ec) {
-            fs::remove(partial, ec);
-            if (error) *error = "could not finalize cached audio file";
-            return false;
-        }
+    if (!::MoveFileExW(partial.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        fs::remove(partial, ec);
+        if (error) *error = "could not finalize cached audio file";
+        return false;
     }
     return put(videoId, itag, target, error);
 }

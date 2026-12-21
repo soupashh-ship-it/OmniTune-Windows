@@ -226,25 +226,25 @@ class CastPickerOverlay final : public ModalPanelOverlay {
 public:
     explicit CastPickerOverlay(ShellState& state) : ModalPanelOverlay(state) {
         scanBtn_ = add<ModalSlot>();
-        scanBtn_->onClick = [&] { state_.requestCastDiscover = true; };
+        scanBtn_->onClick = [this] { state_.requestCastDiscover = true; };
         closeBtn_ = add<ModalSlot>();
-        closeBtn_->onClick = [&] { closeFromUi(); };
+        closeBtn_->onClick = [this] { closeFromUi(); };
         for (int i = 0; i < 4; ++i) {
             rows_[i] = add<ModalSlot>();
-            rows_[i]->onClick = [&, i] {
+            rows_[i]->onClick = [this, i] {
                 if (static_cast<std::size_t>(i) >= state_.castDevices.size()) return;
                 if (state_.castDevices[static_cast<std::size_t>(i)].active) state_.requestCastDisconnect = true;
                 else state_.requestCastConnectId = state_.castDevices[static_cast<std::size_t>(i)].id;
             };
         }
         ppBtn_ = add<ModalSlot>();
-        ppBtn_->onClick = [&] { state_.requestCastTogglePause = true; };
+        ppBtn_->onClick = [this] { state_.requestCastTogglePause = true; };
         volDownBtn_ = add<ModalSlot>();
-        volDownBtn_->onClick = [&] { state_.requestCastVolumeDelta -= 10; };
+        volDownBtn_->onClick = [this] { state_.requestCastVolumeDelta -= 10; };
         volUpBtn_ = add<ModalSlot>();
-        volUpBtn_->onClick = [&] { state_.requestCastVolumeDelta += 10; };
+        volUpBtn_->onClick = [this] { state_.requestCastVolumeDelta += 10; };
         discBtn_ = add<ModalSlot>();
-        discBtn_->onClick = [&] { state_.requestCastDisconnect = true; };
+        discBtn_->onClick = [this] { state_.requestCastDisconnect = true; };
     }
 
     void syncFromState() override {
@@ -359,9 +359,9 @@ class RemoteQrOverlay final : public ModalPanelOverlay {
 public:
     explicit RemoteQrOverlay(ShellState& state) : ModalPanelOverlay(state) {
         rotateBtn_ = add<ModalSlot>();
-        rotateBtn_->onClick = [&] { state_.requestRemoteRotateSecret = true; };
+        rotateBtn_->onClick = [this] { state_.requestRemoteRotateSecret = true; };
         closeBtn_ = add<ModalSlot>();
-        closeBtn_->onClick = [&] { closeFromUi(); };
+        closeBtn_->onClick = [this] { closeFromUi(); };
     }
 
     void layout() override {
@@ -450,7 +450,7 @@ public:
     explicit VideoPickerOverlay(ShellState& state) : ModalPanelOverlay(state) {
         for (int i = 0; i < 5; ++i) {
             rows_[i] = add<ModalSlot>();
-            rows_[i]->onClick = [&, i] {
+            rows_[i]->onClick = [this, i] {
                 if (static_cast<std::size_t>(i) < state_.videoPickerChoices.size()) {
                     state_.requestSelectOfficialVideoId = state_.videoPickerChoices[static_cast<std::size_t>(i)].videoId;
                     closeFromUi();
@@ -458,17 +458,17 @@ public:
             };
         }
         origBtn_ = add<ModalSlot>();
-        origBtn_->onClick = [&] {
+        origBtn_->onClick = [this] {
             state_.requestUseOriginalVideo = true;
             closeFromUi();
         };
         disableBtn_ = add<ModalSlot>();
-        disableBtn_->onClick = [&] {
+        disableBtn_->onClick = [this] {
             state_.requestRejectOfficialVideo = true;
             closeFromUi();
         };
         closeBtn_ = add<ModalSlot>();
-        closeBtn_->onClick = [&] { closeFromUi(); };
+        closeBtn_->onClick = [this] { closeFromUi(); };
     }
 
     void syncFromState() override {
@@ -554,16 +554,16 @@ public:
         searchBox_ = add<TextBox>(TextBox::Look::Search, L"Search YouTube or paste a YouTube URL / video ID");
         searchBox_->setConfig({512, false, false, true, false});
         searchBox_->setText(state_.matchPickerQuery, false);
-        searchBox_->onChange = [&](const std::wstring& txt) { state_.matchPickerQuery = txt; };
-        searchBox_->onSubmit = [&](const std::wstring&) { submitSearchOrUrl(); };
-        searchBox_->onEscape = [&] { closeFromUi(); };
+        searchBox_->onChange = [this](const std::wstring& txt) { state_.matchPickerQuery = txt; };
+        searchBox_->onSubmit = [this](const std::wstring&) { submitSearchOrUrl(); };
+        searchBox_->onEscape = [this] { closeFromUi(); };
 
         searchBtn_ = add<ModalSlot>(L"Search or use URL");
-        searchBtn_->onClick = [&] { submitSearchOrUrl(); };
+        searchBtn_->onClick = [this] { submitSearchOrUrl(); };
 
         for (int i = 0; i < 6; ++i) {
             rows_[i] = add<ModalSlot>();
-            rows_[i]->onClick = [&, i] {
+            rows_[i]->onClick = [this, i] {
                 if (static_cast<std::size_t>(i) < state_.matchPickerChoices.size()) {
                     const auto& c = state_.matchPickerChoices[static_cast<std::size_t>(i)];
                     state_.requestMatchPickerSelectVideoId = c.videoId;
@@ -575,12 +575,12 @@ public:
         }
 
         clearBtn_ = add<ModalSlot>(L"Clear pinned match");
-        clearBtn_->onClick = [&] {
+        clearBtn_->onClick = [this] {
             state_.requestMatchPickerClearPin = true;
             closeFromUi();
         };
         closeBtn_ = add<ModalSlot>(L"Close");
-        closeBtn_->onClick = [&] { closeFromUi(); };
+        closeBtn_->onClick = [this] { closeFromUi(); };
     }
 
     Widget* initialFocus(Widget*) override { return searchBox_; }
@@ -719,13 +719,13 @@ class ImportDialogOverlay final : public ModalPanelOverlay {
 public:
     explicit ImportDialogOverlay(ShellState& state) : ModalPanelOverlay(state) {
         spotifyZipBtn_ = add<ModalSlot>(L"Import Spotify Data Export ZIP");
-        spotifyZipBtn_->onClick = [&] { state_.requestImportSpotifyZip = true; };
+        spotifyZipBtn_->onClick = [this] { state_.requestImportSpotifyZip = true; };
         spotifyHistBtn_ = add<ModalSlot>(L"Import Spotify Listening History");
-        spotifyHistBtn_->onClick = [&] { state_.requestImportSpotifyHistory = true; };
+        spotifyHistBtn_->onClick = [this] { state_.requestImportSpotifyHistory = true; };
         playlistFileBtn_ = add<ModalSlot>(L"Import Playlist File");
-        playlistFileBtn_->onClick = [&] { state_.requestImportPlaylistFile = true; };
+        playlistFileBtn_->onClick = [this] { state_.requestImportPlaylistFile = true; };
         closeBtn_ = add<ModalSlot>(L"Close");
-        closeBtn_->onClick = [&] {
+        closeBtn_->onClick = [this] {
             if (state_.importDialogBusy) state_.requestImportDialogCancel = true;
             else closeFromUi();
         };
@@ -822,8 +822,8 @@ public:
             auto* tb = add<TextBox>(TextBox::Look::Field, placeholder);
             tb->setConfig({maxLen, false, false, false, false});
             tb->setText(state_.tagEditor.*member, false);
-            tb->onChange = [&, member](const std::wstring& val) { state_.tagEditor.*member = val; };
-            tb->onEscape = [&] { closeFromUi(); };
+            tb->onChange = [this, member](const std::wstring& val) { state_.tagEditor.*member = val; };
+            tb->onEscape = [this] { closeFromUi(); };
             return tb;
         };
         titleBox_ = makeField(L"Track title", &ShellState::TagEditorState::title);
@@ -837,13 +837,13 @@ public:
         commentBox_ = makeField(L"Comment", &ShellState::TagEditorState::comment, 500);
 
         pickCoverBtn_ = add<ModalSlot>(L"Choose cover image (JPEG / PNG)");
-        pickCoverBtn_->onClick = [&] { state_.requestTagEditorPickCover = true; };
+        pickCoverBtn_->onClick = [this] { state_.requestTagEditorPickCover = true; };
         removeCoverBtn_ = add<ModalSlot>(L"Remove embedded cover art");
-        removeCoverBtn_->onClick = [&] { state_.requestTagEditorRemoveCover = true; };
+        removeCoverBtn_->onClick = [this] { state_.requestTagEditorRemoveCover = true; };
         cancelBtn_ = add<ModalSlot>(L"Cancel");
-        cancelBtn_->onClick = [&] { closeFromUi(); };
+        cancelBtn_->onClick = [this] { closeFromUi(); };
         saveBtn_ = add<ModalSlot>(L"Save tags & cover");
-        saveBtn_->onClick = [&] {
+        saveBtn_->onClick = [this] {
             if (!state_.tagEditor.busy) state_.requestTagEditorSave = true;
         };
     }
@@ -997,7 +997,7 @@ public:
     explicit LyricsPickerOverlay(ShellState& state) : ModalPanelOverlay(state) {
         for (int i = 0; i < 5; ++i) {
             rows_[i] = add<ModalSlot>();
-            rows_[i]->onClick = [&, i] {
+            rows_[i]->onClick = [this, i] {
                 if (static_cast<std::size_t>(i) < state_.lyricsPickerChoices.size()) {
                     state_.requestSelectLyricsHitIndex = i;
                     closeFromUi();
@@ -1005,26 +1005,26 @@ public:
             };
         }
         autoBtn_ = add<ModalSlot>();
-        autoBtn_->onClick = [&] {
+        autoBtn_->onClick = [this] {
             state_.requestLyricsAuto = true;
             closeFromUi();
         };
         noneBtn_ = add<ModalSlot>();
-        noneBtn_->onClick = [&] {
+        noneBtn_->onClick = [this] {
             state_.requestLyricsSetNone = true;
             closeFromUi();
         };
         importBtn_ = add<ModalSlot>();
-        importBtn_->onClick = [&] {
+        importBtn_->onClick = [this] {
             state_.requestLyricsPickerImportLrc = true;
             closeFromUi();
         };
         searchBtn_ = add<ModalSlot>();
-        searchBtn_->onClick = [&] {
+        searchBtn_->onClick = [this] {
             state_.requestLyricsPickerManualSearch = true;
         };
         closeBtn_ = add<ModalSlot>();
-        closeBtn_->onClick = [&] { closeFromUi(); };
+        closeBtn_->onClick = [this] { closeFromUi(); };
     }
 
     void syncFromState() override {
@@ -1167,7 +1167,7 @@ public:
         rows_.reserve(list.size());
         for (std::size_t i = 0; i < list.size(); ++i) {
             auto* slot = add<ModalSlot>();
-            slot->onClick = [&, i] {
+            slot->onClick = [this, i] {
                 const auto& countries = radioCountries();
                 if (i < countries.size()) {
                     state_.radioCountryCode = std::string(countries[i].first);
@@ -1225,23 +1225,23 @@ public:
         nameBox_ = add<TextBox>(TextBox::Look::Field, L"Station name");
         nameBox_->setConfig({160, false, false, false, false});
         nameBox_->setText(state_.radioCustomName, false);
-        nameBox_->onChange = [&](const std::wstring& txt) { state_.radioCustomName = txt; };
-        nameBox_->onSubmit = [&](const std::wstring&) {
+        nameBox_->onChange = [this](const std::wstring& txt) { state_.radioCustomName = txt; };
+        nameBox_->onSubmit = [this](const std::wstring&) {
             if (auto* w = window()) w->setFocus(urlBox_);
         };
-        nameBox_->onEscape = [&] { closeFromUi(); };
+        nameBox_->onEscape = [this] { closeFromUi(); };
 
         urlBox_ = add<TextBox>(TextBox::Look::Field, L"https://example.com/stream.mp3");
         urlBox_->setConfig({2048, false, false, true, false});
         urlBox_->setText(state_.radioCustomUrl, false);
-        urlBox_->onChange = [&](const std::wstring& txt) { state_.radioCustomUrl = txt; };
-        urlBox_->onSubmit = [&](const std::wstring&) { submitStation(); };
-        urlBox_->onEscape = [&] { closeFromUi(); };
+        urlBox_->onChange = [this](const std::wstring& txt) { state_.radioCustomUrl = txt; };
+        urlBox_->onSubmit = [this](const std::wstring&) { submitStation(); };
+        urlBox_->onEscape = [this] { closeFromUi(); };
 
         cancelBtn_ = add<ModalSlot>();
-        cancelBtn_->onClick = [&] { closeFromUi(); };
+        cancelBtn_->onClick = [this] { closeFromUi(); };
         saveBtn_ = add<ModalSlot>();
-        saveBtn_->onClick = [&] { submitStation(); };
+        saveBtn_->onClick = [this] { submitStation(); };
     }
 
     Widget* initialFocus(Widget*) override { return nameBox_; }
@@ -1317,42 +1317,42 @@ public:
         focusable = false;
         hitTestVisible = true;
         minusBtn_ = add<ModalSlot>();
-        minusBtn_->onClick = [&] { state_.requestLyricsOffsetDeltaMs -= 250; };
+        minusBtn_->onClick = [this] { state_.requestLyricsOffsetDeltaMs -= 250; };
         resetBtn_ = add<ModalSlot>();
-        resetBtn_->onClick = [&] { state_.requestLyricsResetOffset = true; };
+        resetBtn_->onClick = [this] { state_.requestLyricsResetOffset = true; };
         plusBtn_ = add<ModalSlot>();
-        plusBtn_->onClick = [&] { state_.requestLyricsOffsetDeltaMs += 250; };
+        plusBtn_->onClick = [this] { state_.requestLyricsOffsetDeltaMs += 250; };
         syncBtn_ = add<ModalSlot>();
-        syncBtn_->onClick = [&] {
+        syncBtn_->onClick = [this] {
             closeFromUi();
             state_.route = Route::SyncStudio;
         };
         romBtn_ = add<ModalSlot>();
-        romBtn_->onClick = [&] {
+        romBtn_->onClick = [this] {
             state_.lyricsRomanize = !state_.lyricsRomanize;
             state_.requestToggleLyricsRomanize = true;
             state_.requestLyricsSettingsChange = true;
         };
         pickerBtn_ = add<ModalSlot>();
-        pickerBtn_->onClick = [&] { state_.requestOpenLyricsPicker = true; };
+        pickerBtn_->onClick = [this] { state_.requestOpenLyricsPicker = true; };
         translateBtn_ = add<ModalSlot>();
-        translateBtn_->onClick = [&] {
+        translateBtn_->onClick = [this] {
             state_.lyricsTranslateEnabled = !state_.lyricsTranslateEnabled;
             if (state_.lyricsTranslateEnabled) state_.requestTranslateLyrics = true;
         };
         shareBtn_ = add<ModalSlot>();
-        shareBtn_->onClick = [&] { state_.requestOpenShareCard = true; };
+        shareBtn_->onClick = [this] { state_.requestOpenShareCard = true; };
         factsBtn_ = add<ModalSlot>();
-        factsBtn_->onClick = [&] { state_.requestLoadSongFacts = true; };
+        factsBtn_->onClick = [this] { state_.requestLoadSongFacts = true; };
         closeBtn_ = add<ModalSlot>();
-        closeBtn_->onClick = [&] { closeFromUi(); };
+        closeBtn_->onClick = [this] { closeFromUi(); };
         playBtn_ = add<ModalSlot>();
-        playBtn_->onClick = [&] {
+        playBtn_->onClick = [this] {
             if (state_.playbackActive) state_.requestTogglePlayback = true;
         };
         for (std::size_t i = 0; i < 7; ++i) {
             lineBtns_[i] = add<ModalSlot>();
-            lineBtns_[i]->onClick = [&, i] { activateLine(i); };
+            lineBtns_[i]->onClick = [this, i] { activateLine(i); };
         }
     }
 
@@ -1624,35 +1624,35 @@ public:
         hitTestVisible = true;
         for (int i = 0; i < 3; ++i) {
             ratioBtns_[i] = add<ModalSlot>();
-            ratioBtns_[i]->onClick = [&, i] { state_.shareCardRatio = i; };
+            ratioBtns_[i]->onClick = [this, i] { state_.shareCardRatio = i; };
         }
         for (int i = 0; i < 4; ++i) {
             styleBtns_[i] = add<ModalSlot>();
-            styleBtns_[i]->onClick = [&, i] { state_.shareCardStyle = i; };
+            styleBtns_[i]->onClick = [this, i] { state_.shareCardStyle = i; };
         }
         alignBtn_ = add<ModalSlot>();
-        alignBtn_->onClick = [&] { state_.shareCardCentered = !state_.shareCardCentered; };
+        alignBtn_->onClick = [this] { state_.shareCardCentered = !state_.shareCardCentered; };
         lyricPrevBtn_ = add<ModalSlot>();
-        lyricPrevBtn_->onClick = [&] {
+        lyricPrevBtn_->onClick = [this] {
             if (state_.shareCardLyricStart > 0) --state_.shareCardLyricStart;
         };
         lyricNextBtn_ = add<ModalSlot>();
-        lyricNextBtn_->onClick = [&] {
+        lyricNextBtn_->onClick = [this] {
             if (!state_.activeRichLyrics.lines.empty() &&
                 state_.shareCardLyricStart + 1 < state_.activeRichLyrics.lines.size()) {
                 ++state_.shareCardLyricStart;
             }
         };
         lyricCountBtn_ = add<ModalSlot>();
-        lyricCountBtn_->onClick = [&] {
+        lyricCountBtn_->onClick = [this] {
             state_.shareCardLyricCount = state_.shareCardLyricCount >= 6 ? 1 : (state_.shareCardLyricCount + 1);
         };
         copyBtn_ = add<ModalSlot>();
-        copyBtn_->onClick = [&] { if (!state_.nowPlayingTitle.empty()) state_.requestCopyShareCard = true; };
+        copyBtn_->onClick = [this] { if (!state_.nowPlayingTitle.empty()) state_.requestCopyShareCard = true; };
         saveBtn_ = add<ModalSlot>();
-        saveBtn_->onClick = [&] { if (!state_.nowPlayingTitle.empty()) state_.requestSaveShareCard = true; };
+        saveBtn_->onClick = [this] { if (!state_.nowPlayingTitle.empty()) state_.requestSaveShareCard = true; };
         closeBtn_ = add<ModalSlot>();
-        closeBtn_->onClick = [&] { closeFromUi(); };
+        closeBtn_->onClick = [this] { closeFromUi(); };
     }
     bool coversWindow() const override { return true; }
     void closeFromUi() {
@@ -1811,13 +1811,13 @@ public:
         focusable = false;
         hitTestVisible = true;
         sourceBtn_ = add<ModalSlot>();
-        sourceBtn_->onClick = [&] { state_.recognizeUseMic = !state_.recognizeUseMic; };
+        sourceBtn_->onClick = [this] { state_.recognizeUseMic = !state_.recognizeUseMic; };
         listenBtn_ = add<ModalSlot>();
-        listenBtn_->onClick = [&] { state_.requestStartRecognize = true; };
+        listenBtn_->onClick = [this] { state_.requestStartRecognize = true; };
         playBtn_ = add<ModalSlot>();
-        playBtn_->onClick = [&] { state_.requestPlayRecognizedTrack = true; };
+        playBtn_->onClick = [this] { state_.requestPlayRecognizedTrack = true; };
         closeBtn_ = add<ModalSlot>();
-        closeBtn_->onClick = [&] { closeFromUi(); };
+        closeBtn_->onClick = [this] { closeFromUi(); };
     }
     bool coversWindow() const override { return true; }
     void closeFromUi() {
@@ -2309,13 +2309,13 @@ public:
         nameBox_ = add<TextBox>(TextBox::Look::Field, L"Queue name");
         nameBox_->setConfig({120, false, false, false, false});
         nameBox_->setText(state_.renameQueueDraft, false);
-        nameBox_->onChange = [&](const std::wstring& txt) { state_.renameQueueDraft = txt; };
-        nameBox_->onSubmit = [&](const std::wstring&) { submit(); };
-        nameBox_->onEscape = [&] { closeFromUi(); };
+        nameBox_->onChange = [this](const std::wstring& txt) { state_.renameQueueDraft = txt; };
+        nameBox_->onSubmit = [this](const std::wstring&) { submit(); };
+        nameBox_->onEscape = [this] { closeFromUi(); };
         cancelBtn_ = add<ModalSlot>();
-        cancelBtn_->onClick = [&] { closeFromUi(); };
+        cancelBtn_->onClick = [this] { closeFromUi(); };
         saveBtn_ = add<ModalSlot>();
-        saveBtn_->onClick = [&] { submit(); };
+        saveBtn_->onClick = [this] { submit(); };
     }
 
     Widget* initialFocus(Widget*) override { return nameBox_; }
@@ -2370,9 +2370,9 @@ class UninstallConfirmOverlay final : public ModalPanelOverlay {
 public:
     explicit UninstallConfirmOverlay(ShellState& state) : ModalPanelOverlay(state) {
         cancelBtn_ = add<ModalSlot>();
-        cancelBtn_->onClick = [&] { closeFromUi(); };
+        cancelBtn_->onClick = [this] { closeFromUi(); };
         confirmBtn_ = add<ModalSlot>();
-        confirmBtn_->onClick = [&] {
+        confirmBtn_->onClick = [this] {
             state_.requestConfirmUninstall = true;
             closeFromUi();
         };

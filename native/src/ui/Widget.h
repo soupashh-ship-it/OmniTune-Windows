@@ -143,6 +143,7 @@ public:
     }
 
     void focus();
+    std::weak_ptr<Widget*> weakSelf() const;
 
 protected:
     virtual void childReleased(Widget*) {}
@@ -160,6 +161,7 @@ private:
     bool pressed_ = false;
     bool layoutPending_ = true;
     std::wstring tooltip_;
+    mutable std::shared_ptr<Widget*> selfToken_;
 };
 
 } // namespace ot::ui

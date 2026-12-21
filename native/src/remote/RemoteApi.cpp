@@ -318,6 +318,7 @@ Outcome Router::handle(const Request& req, const std::string& peer, int64_t nowM
     } else if (p == "/api/audio") {
         if (!isGetOrHead(req)) return respond(methodNotAllowed("GET, HEAD"));
         call.name = "audio";
+        call.range = req.headerValue("range");
     } else if (p == "/api/search" || p == "/api/album" || p == "/api/playlist" || p == "/api/artist" ||
                p == "/api/library") {
         if (req.method != "GET") return respond(methodNotAllowed("GET"));

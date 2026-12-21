@@ -240,13 +240,22 @@ void CastMediaServer::stop() {
         _listen = ~std::uintptr_t{0};
     }
     if (_acceptThread.joinable()) _acceptThread.join();
-    while (_activeClients.load() > 0) ::Sleep(10);
+    {
+        std::scoped_lock lock(_mutex);
+        for (const std::uintptr_t rawSock : _clientSockets) {
+            ::shutdown(sockOf(rawSock), SD_BOTH);
+        }
+    }
+    const ULONGLONG deadline = ::GetTickCount64() + 2000;
+    while (_activeClients.load() > 0 && ::GetTickCount64() < deadline) {
+        ::Sleep(10);
+    }
     {
         std::scoped_lock lock(_mutex);
         _items.clear();
     }
     _port = 0;
-    if (_wsa) {
+    if (_wsa && _activeClients.load() == 0) {
         ::WSACleanup();
         _wsa = false;
     }
@@ -323,16 +332,46 @@ void CastMediaServer::acceptLoop() {
             ::closesocket(cs);
             continue;
         }
+        const std::uintptr_t rawCs = static_cast<std::uintptr_t>(cs);
+        {
+            std::scoped_lock lock(_mutex);
+            if (!_running.load()) {
+                ::closesocket(cs);
+                break;
+            }
+            _clientSockets.insert(rawCs);
+        }
         _activeClients.fetch_add(1);
-        std::thread([this, cs] {
-            handleClient(static_cast<std::uintptr_t>(cs));
+        try {
+            std::thread([this, rawCs] {
+                handleClient(rawCs);
+                _activeClients.fetch_sub(1);
+            }).detach();
+        } catch (...) {
+            {
+                std::scoped_lock lock(_mutex);
+                _clientSockets.erase(rawCs);
+            }
+            ::closesocket(cs);
             _activeClients.fetch_sub(1);
-        }).detach();
+        }
     }
 }
 
 void CastMediaServer::handleClient(std::uintptr_t rawSock) {
     SOCKET s = sockOf(rawSock);
+    struct ClientSockGuard {
+        CastMediaServer* self;
+        std::uintptr_t raw;
+        SOCKET s;
+        ~ClientSockGuard() {
+            {
+                std::scoped_lock lock(self->_mutex);
+                self->_clientSockets.erase(raw);
+            }
+            ::closesocket(s);
+        }
+    } guard{this, rawSock, s};
     DWORD timeout = 8000;
     ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
     ::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
@@ -348,7 +387,6 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
     }
     const std::size_t hdrEnd = reqBuf.find("\r\n\r\n");
     if (hdrEnd == std::string::npos) {
-        ::closesocket(s);
         return;
     }
 
@@ -358,7 +396,6 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
     const std::size_t sp1 = reqLine.find(' ');
     const std::size_t sp2 = sp1 == std::string_view::npos ? sp1 : reqLine.find(' ', sp1 + 1);
     if (sp1 == std::string_view::npos || sp2 == std::string_view::npos) {
-        ::closesocket(s);
         return;
     }
     const std::string_view method = reqLine.substr(0, sp1);
@@ -369,7 +406,6 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
     if (target.rfind(prefix, 0) != 0) {
         const char* r404 = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         sendAll(s, r404, std::strlen(r404));
-        ::closesocket(s);
         return;
     }
     const std::string key(target.substr(prefix.size()));
@@ -385,7 +421,6 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
     if (!found) {
         const char* r404 = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         sendAll(s, r404, std::strlen(r404));
-        ::closesocket(s);
         return;
     }
 
@@ -413,7 +448,6 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
         if (!fs::is_regular_file(item.localPath, ec)) {
             const char* r404 = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             sendAll(s, r404, std::strlen(r404));
-            ::closesocket(s);
             return;
         }
         const int64_t total = static_cast<int64_t>(fs::file_size(item.localPath, ec));
@@ -461,7 +495,6 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
             std::string r416 = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" +
                                std::to_string((std::max<int64_t>)(0, total)) + "\r\nConnection: close\r\n\r\n";
             sendAll(s, r416.data(), r416.size());
-            ::closesocket(s);
             return;
         }
 
@@ -492,7 +525,6 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
                 }
             }
         }
-        ::closesocket(s);
         return;
     }
 
@@ -527,7 +559,6 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
         const char* r502 = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         sendAll(s, r502, std::strlen(r502));
     }
-    ::closesocket(s);
 }
 
 } // namespace ot::cast
