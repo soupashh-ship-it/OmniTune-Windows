@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cwctype>
 #include <limits>
+#include <numbers>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -111,9 +112,10 @@ public:
     LabeledActionRow(std::wstring title, std::wstring detail, std::wstring action,
                      std::string tooltip, std::function<void()> activate)
         : title_(add<Label>(std::move(title), gfx::type::body, Tone::Primary)),
-          detail_(add<Label>(std::move(detail), gfx::type::caption, Tone::Tertiary)),
+          detail_(add<Label>(std::move(detail), gfx::type::secondary, Tone::Secondary)),
           button_(add<Button>(ButtonKind::Secondary, std::move(action))) {
         hitTestVisible = false;
+        detail_->setWrap(true, 2);
         if (!tooltip.empty()) button_->setTooltip(ot::core::toWide(tooltip));
         button_->onClick = std::move(activate);
     }
@@ -122,28 +124,36 @@ public:
     Label* detailLabel() const { return detail_; }
     float preferredHeight(float width) override {
         const bool stacked = width < 520.0f;
-        if (stacked != detailWrapped_) {
-            detailWrapped_ = stacked;
-            detail_->setWrap(stacked, 2);
-        }
-        return stacked ? 124.0f : 60.0f;
+        if (stacked) return 114.0f;
+        const float maxBtnW = (std::min)(280.0f, width * 0.42f);
+        const float rightW = std::clamp(std::ceil(button_->naturalWidth()) + 8.0f, 96.0f, maxBtnW);
+        const float textW = (std::max)(80.0f, width - rightW - 36.0f);
+        const float detailH = detail_->text().empty() ? 0.0f : detail_->preferredHeight(textW);
+        return (std::max)(66.0f, 16.0f + 22.0f + detailH + 16.0f);
     }
     void layout() override {
         const Rect r = rect();
         const bool stacked = r.width() < 520.0f;
         if (stacked) {
-            title_->setRect({0, 0, r.width(), 22});
-            detail_->setRect({0, 25, r.width(), 70});
-            button_->setRect({0, 76, r.width(), 120});
+            title_->setRect({0, 12, r.width(), 34});
+            detail_->setRect({0, 34, r.width(), 64});
+            button_->setRect({0, 68, (std::min)(r.width(), std::clamp(std::ceil(button_->naturalWidth()) + 8.0f, 120.0f, r.width())), 104});
         } else {
-            const float rightWidth = std::clamp(r.width() * 0.36f, 180.0f, 290.0f);
-            title_->setRect({0, 5, r.width() - rightWidth - 16, 29});
-            detail_->setRect({0, 30, r.width() - rightWidth - 16, 55});
-            button_->setRect({r.width() - rightWidth, 8, r.width(), 52});
+            const float maxBtnW = (std::min)(280.0f, r.width() * 0.42f);
+            const float rightWidth = std::clamp(std::ceil(button_->naturalWidth()) + 8.0f, 96.0f, maxBtnW);
+            const float textW = (std::max)(80.0f, r.width() - rightWidth - 36.0f);
+            const float detailH = detail_->text().empty() ? 0.0f : detail_->preferredHeight(textW);
+            const float totalTextH = 22.0f + (detailH > 0.0f ? detailH + 2.0f : 0.0f);
+            const float topY = (r.height() - totalTextH) * 0.5f;
+            title_->setRect({0, topY, textW, topY + 22.0f});
+            detail_->setRect({0, topY + 24.0f, textW, topY + 24.0f + detailH});
+            const float btnTop = (r.height() - 36.0f) * 0.5f;
+            button_->setRect({r.width() - rightWidth, btnTop, r.width(), btnTop + 36.0f});
         }
     }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 9.0f, colors().bgRaised);
+        const Rect r = rect();
+        c.hline(r.left, r.right, r.bottom - 1.0f, colors().hairSubtle);
         paintChildren(c);
     }
 
@@ -151,7 +161,6 @@ private:
     Label* title_;
     Label* detail_;
     Button* button_;
-    bool detailWrapped_ = false;
 };
 
 class ToggleRow final : public Widget {
@@ -159,22 +168,33 @@ public:
     ToggleRow(std::wstring title, std::wstring detail, std::string tooltip,
               std::function<void(bool)> change)
         : title_(add<Label>(std::move(title), gfx::type::body, Tone::Primary)),
-          detail_(add<Label>(std::move(detail), gfx::type::caption, Tone::Tertiary)),
+          detail_(add<Label>(std::move(detail), gfx::type::secondary, Tone::Secondary)),
           toggle_(add<Toggle>()) {
         hitTestVisible = false;
+        detail_->setWrap(true, 2);
         if (!tooltip.empty()) toggle_->setTooltip(ot::core::toWide(tooltip));
         toggle_->onChange = std::move(change);
     }
     Toggle* toggle() const { return toggle_; }
-    float preferredHeight(float width) override { return width < 520.0f ? 64.0f : 60.0f; }
+    float preferredHeight(float width) override {
+        const float textW = (std::max)(80.0f, width - 76.0f);
+        const float detailH = detail_->text().empty() ? 0.0f : detail_->preferredHeight(textW);
+        return (std::max)(64.0f, 15.0f + 22.0f + detailH + 15.0f);
+    }
     void layout() override {
         const Rect r = rect();
-        title_->setRect({0, 4, r.width() - 82, 30});
-        detail_->setRect({0, 29, r.width() - 82, 56});
-        toggle_->setRect({r.width() - 68, 17, r.width() - 12, 43});
+        const float textW = (std::max)(80.0f, r.width() - 76.0f);
+        const float detailH = detail_->text().empty() ? 0.0f : detail_->preferredHeight(textW);
+        const float totalTextH = 22.0f + (detailH > 0.0f ? detailH + 2.0f : 0.0f);
+        const float topY = (r.height() - totalTextH) * 0.5f;
+        title_->setRect({0, topY, textW, topY + 22.0f});
+        detail_->setRect({0, topY + 24.0f, textW, topY + 24.0f + detailH});
+        const float tTop = (r.height() - 24.0f) * 0.5f;
+        toggle_->setRect({r.width() - 40.0f, tTop, r.width(), tTop + 24.0f});
     }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 9.0f, colors().bgRaised);
+        const Rect r = rect();
+        c.hline(r.left, r.right, r.bottom - 1.0f, colors().hairSubtle);
         paintChildren(c);
     }
 
@@ -189,7 +209,7 @@ public:
     TextFieldRow(std::wstring title, std::wstring placeholder, TextBox::Config config,
                  std::string tooltip, std::function<void(const std::wstring&)> changed,
                  std::function<void()> submitted, std::function<void(bool)> focusChanged)
-        : title_(add<Label>(std::move(title), gfx::type::caption, Tone::Secondary)),
+        : title_(add<Label>(std::move(title), gfx::type::secondary, Tone::Secondary)),
           field_(add<TextBox>(TextBox::Look::Field, std::move(placeholder))) {
         hitTestVisible = false;
         field_->setConfig(config);
@@ -200,14 +220,15 @@ public:
         field_->onBlur = [focusChanged] { if (focusChanged) focusChanged(false); };
     }
     TextBox* field() const { return field_; }
-    float preferredHeight(float) override { return 74.0f; }
+    float preferredHeight(float) override { return 86.0f; }
     void layout() override {
         const Rect r = rect();
-        title_->setRect({0, 0, r.width(), 20});
-        field_->setRect({0, 24, r.width(), 68});
+        title_->setRect({0, 12, r.width(), 32});
+        field_->setRect({0, 36, r.width(), 76});
     }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 9.0f, colors().bgRaised);
+        const Rect r = rect();
+        c.hline(r.left, r.right, r.bottom - 1.0f, colors().hairSubtle);
         paintChildren(c);
     }
 
@@ -219,29 +240,74 @@ private:
 class SettingsSectionHeader final : public Button {
 public:
     SettingsSectionHeader() : Button(ButtonKind::Ghost) {}
-    void setSection(std::wstring title, bool open) {
+    void setSection(std::string icon, std::wstring title, std::wstring summary, bool open, float openAmount) {
+        icon_ = std::move(icon);
         title_ = std::move(title);
+        summary_ = std::move(summary);
         open_ = open;
+        openAmount_ = openAmount;
+        invalidate();
+    }
+    void setOpenProgress(bool open, float openAmount) {
+        if (open_ == open && std::abs(openAmount_ - openAmount) < 0.001f) return;
+        open_ = open;
+        openAmount_ = openAmount;
         invalidate();
     }
     void paint(Canvas& c) override {
         const Rect r = rect();
-        if (hovered() || pressed()) c.fillRounded(r, 8, colors().overlayHover);
-        c.text(title_, gfx::type::body, {r.left+16, r.top, r.right-44, r.bottom},
-               colors().fgPrimary, gfx::VAlign::Center);
-        c.text(open_ ? L"\u2304" : L"\u203A", gfx::type::body, {r.right-38, r.top, r.right-10, r.bottom},
-               open_ ? accent().base : colors().fgSecondary, gfx::VAlign::Center, gfx::TextAlign::Center);
+        const auto& col = colors();
+        const auto& acc = accent();
+        const float o = std::clamp(openAmount_, 0.0f, 1.0f);
+        if (pressed()) c.fillRect(r, col.overlayPressed);
+        else if (hovered()) c.fillRect(r, col.overlayHover);
+
+        constexpr float kPadX = 24.0f;
+        constexpr float kTile = 36.0f;
+        const Rect tile{r.left + kPadX, r.cy() - kTile * 0.5f, r.left + kPadX + kTile, r.cy() + kTile * 0.5f};
+        c.fillRounded(tile, radii().surface, col.overlaySelected);
+        if (o > 0.01f) c.fillRounded(tile, radii().surface, acc.tint12.mulAlpha(o));
+        if (!icon_.empty()) {
+            c.icon(icon_, tile.center(20.0f, 20.0f), gfx::Color::lerp(col.fgSecondary, acc.base, o));
+        }
+
+        const float tx = tile.right + 16.0f;
+        const float tr = (std::max)(tx + 40.0f, r.right - kPadX - 32.0f);
+        c.text(title_, gfx::type::sectionTitle.withSize(16.0f), {tx, r.top + 13.0f, tr, r.top + 35.0f},
+               col.fgPrimary, gfx::VAlign::Center);
+        if (!summary_.empty()) {
+            c.text(summary_, gfx::type::secondary, {tx, r.top + 36.0f, tr, r.top + 56.0f},
+                   col.fgSecondary, gfx::VAlign::Center);
+        }
+
+        const Point ch{r.right - kPadX - 8.0f, r.cy()};
+        const float ang = o * std::numbers::pi_v<float>;
+        const float ca = std::cos(ang), sa = std::sin(ang);
+        const auto pt = [&](float dx, float dy) {
+            return Point{ch.x + dx * ca - dy * sa, ch.y + dx * sa + dy * ca};
+        };
+        const gfx::Color chev = gfx::Color::lerp(col.fgTertiary, col.fgPrimary,
+                                                 (std::max)(hovered() ? 1.0f : 0.0f, o));
+        c.line(pt(-5.0f, -2.5f), pt(0.0f, 2.5f), chev, 1.75f);
+        c.line(pt(0.0f, 2.5f), pt(5.0f, -2.5f), chev, 1.75f);
     }
 private:
+    std::string icon_;
     std::wstring title_;
+    std::wstring summary_;
     bool open_ = false;
+    float openAmount_ = 0.0f;
 };
 
 class SettingsCard final : public Widget {
 public:
-    SettingsCard(ShellState& state, std::size_t index, std::wstring title, std::wstring keywords)
-        : state_(&state), index_(index), titleText_(std::move(title)), keywords_(std::move(keywords)),
-          header_(add<SettingsSectionHeader>()), body_(add<Column>(10.0f)),
+    static constexpr float kHeaderH = 72.0f;
+    static constexpr float kPadX = 24.0f;
+    SettingsCard(ShellState& state, std::size_t index, std::string icon, std::wstring title,
+                 std::wstring summary, std::wstring keywords)
+        : state_(&state), index_(index), icon_(std::move(icon)), titleText_(std::move(title)),
+          summaryText_(std::move(summary)), keywords_(std::move(keywords)),
+          header_(add<SettingsSectionHeader>()), body_(add<Column>(0.0f, kPadX, 0.0f, 4.0f)),
           openTarget_((state.settingsExpandedCards & (1u << index)) != 0) {
         focusable = false;
         clipsChildren = true;
@@ -250,14 +316,14 @@ public:
         const bool open = (state_->settingsExpandedCards & (1u << index_)) != 0;
         reveal_.snap(open ? 1.0f : 0.0f);
         body_->setVisible(open);
-        header_->setSection(titleText_, open);
+        header_->setSection(icon_, titleText_, summaryText_, open, open ? 1.0f : 0.0f);
     }
 
     Column& body() { return *body_; }
     Button* header() const { return header_; }
     bool matches(std::wstring_view query) const {
         if (query.empty()) return true;
-        std::wstring haystack = titleText_ + L" " + keywords_;
+        std::wstring haystack = titleText_ + L" " + summaryText_ + L" " + keywords_;
         std::transform(haystack.begin(), haystack.end(), haystack.begin(), [](wchar_t ch) { return std::towlower(ch); });
         std::wstring needle(query);
         std::transform(needle.begin(), needle.end(), needle.begin(), [](wchar_t ch) { return std::towlower(ch); });
@@ -279,6 +345,7 @@ public:
                 setBodyInteractionBlocked(false);
                 if (!open && body_->requestedVisible()) body_->setVisible(false);
             }
+            header_->setOpenProgress(open, reveal_.value());
             return;
         }
         openTarget_ = open;
@@ -296,7 +363,7 @@ public:
         } else {
             reveal_.to(open ? 1.0f : 0.0f, motion::normal);
         }
-        header_->setSection(titleText_, open);
+        header_->setOpenProgress(open, reveal_.value());
         requestLayout();
         invalidate();
     }
@@ -304,22 +371,25 @@ public:
         if (!visible()) return 0.0f;
         const float bodyHeight = body_->preferredHeight(width);
         const float openAmount = std::clamp(reveal_.value(), 0.0f, 1.0f);
-        return 48.0f + (bodyHeight > 0.0f && openAmount > 0.001f ? 8.0f + bodyHeight * openAmount : 0.0f);
+        return kHeaderH + (bodyHeight > 0.0f && openAmount > 0.001f ? std::round(bodyHeight * openAmount) : 0.0f);
     }
     void layout() override {
         const Rect r = rect();
-        header_->setRect({0.0f, 0.0f, r.width(), 48.0f});
+        header_->setRect({0.0f, 0.0f, r.width(), kHeaderH});
         const float bodyHeight = body_->preferredHeight(r.width());
-        body_->setRect({0.0f, 56.0f, r.width(), 56.0f + bodyHeight});
+        body_->setRect({0.0f, kHeaderH, r.width(), kHeaderH + bodyHeight});
         if (!reveal_.running() && reveal_.target() < 0.5f) {
             setBodyInteractionBlocked(false);
             body_->setVisible(false);
         }
     }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 12.0f, colors().bgRaised);
-        if (searchHighlighted_) {
-            c.strokeRounded(rect().inset(1.0f, 1.0f), 12.0f, accent().base, 1.5f);
+        const Rect r = rect();
+        const float openAmount = std::clamp(reveal_.value(), 0.0f, 1.0f);
+        header_->setOpenProgress(openTarget_, openAmount);
+        c.fillRounded(r, radii().surface, colors().bgRaised);
+        if (openAmount > 0.01f && r.height() > kHeaderH + 1.0f) {
+            c.hline(r.left + kPadX, r.right - kPadX, r.top + kHeaderH, colors().hairSubtle.mulAlpha(openAmount));
         }
         if (reveal_.running()) {
             requestLayout();
@@ -329,6 +399,9 @@ public:
             if (reveal_.target() < 0.5f && body_->requestedVisible()) body_->setVisible(false);
         }
         paintChildren(c);
+        c.strokeRounded(r.inset(0.5f, 0.5f), radii().surface,
+                        searchHighlighted_ ? accent().base : colors().hairDefault,
+                        searchHighlighted_ ? 1.5f : 1.0f);
     }
 
 private:
@@ -374,7 +447,8 @@ private:
 
     ShellState* state_;
     std::size_t index_;
-    std::wstring titleText_, keywords_;
+    std::string icon_;
+    std::wstring titleText_, summaryText_, keywords_;
     SettingsSectionHeader* header_;
     Column* body_;
     struct InteractionState {
@@ -447,32 +521,33 @@ public:
     }
     void paint(Canvas& c) override {
         const Rect r = rect();
-        c.fillRounded(r, 9.0f, colors().bgRaised);
+        c.fillRounded(r, radii().surface, colors().bgRaised);
+        c.strokeRounded(r.inset(0.5f, 0.5f), radii().surface, colors().hairDefault, 1.0f);
         const float valueNow = std::clamp(value(), -12.0f, 12.0f);
         if (horizontal_) {
-            c.text(gfx::Text(dbLabel(valueNow), gfx::type::body), {r.left + 12, r.top + 4, r.left + 94, r.bottom - 4},
+            c.text(gfx::Text(dbLabel(valueNow), gfx::type::monoDuration), {r.left + 14, r.top + 4, r.left + 94, r.bottom - 4},
                    colors().fgPrimary, gfx::VAlign::Center);
-            const Rect track{r.left + 100, r.cy() - 2, r.right - 16, r.cy() + 2};
-            c.fillRect(track, colors().hairStrong, 2.0f);
+            const Rect track{r.left + 100, r.cy() - 1.5f, r.right - 16, r.cy() + 1.5f};
+            c.fillRect(track, colors().hairStrong, 1.5f);
             const float zero = (track.left + track.right) * 0.5f;
             const float x = track.left + ((valueNow + 12.0f) / 24.0f) * track.width();
-            c.fillRect({(std::min)(zero, x), track.top, (std::max)(zero, x), track.bottom}, accent().base, 2.0f);
-            c.fillCircle({x, r.cy()}, 7.0f, accent().base);
+            c.fillRect({(std::min)(zero, x), track.top, (std::max)(zero, x), track.bottom}, accent().base, 1.5f);
+            c.fillCircle({x, r.cy()}, 6.0f, accent().base);
         } else {
-            const Rect track{r.cx() - 2, r.top + 35, r.cx() + 2, r.bottom - 31};
-            c.fillRect(track, colors().hairDefault, 2.0f);
-            c.fillRect({r.cx() - 13, r.cy() - 0.5f, r.cx() + 13, r.cy() + 0.5f}, colors().hairStrong);
+            const Rect track{r.cx() - 1.5f, r.top + 35, r.cx() + 1.5f, r.bottom - 31};
+            c.fillRect(track, colors().hairDefault, 1.5f);
+            c.fillRect({r.cx() - 12, r.cy() - 0.5f, r.cx() + 12, r.cy() + 0.5f}, colors().hairStrong);
             const float y = track.bottom - ((valueNow + 12.0f) / 24.0f) * track.height();
             const float zero = r.cy();
-            c.fillRect({track.left, (std::min)(zero, y), track.right, (std::max)(zero, y)}, accent().base, 2.0f);
-            c.fillCircle({r.cx(), y}, 6.0f, accent().base);
+            c.fillRect({track.left, (std::min)(zero, y), track.right, (std::max)(zero, y)}, accent().base, 1.5f);
+            c.fillCircle({r.cx(), y}, 5.5f, accent().base);
             const std::size_t index = static_cast<std::size_t>(band_);
-            c.text(gfx::Text(std::wstring(kBandNames[index]), gfx::type::caption), {r.left + 2, r.top + 7, r.right - 2, r.top + 27},
+            c.text(gfx::Text(std::wstring(kBandNames[index]), gfx::type::monoMeta), {r.left + 2, r.top + 7, r.right - 2, r.top + 27},
                    colors().fgSecondary, gfx::VAlign::Center);
-            c.text(gfx::Text(dbLabel(valueNow), gfx::type::caption), {r.left + 2, r.bottom - 24, r.right - 2, r.bottom - 5},
+            c.text(gfx::Text(dbLabel(valueNow), gfx::type::monoDuration), {r.left + 2, r.bottom - 24, r.right - 2, r.bottom - 5},
                    colors().fgTertiary, gfx::VAlign::Center);
         }
-        if (keyboardFocused()) c.strokeRounded(r, 2.0f, accent().base, 1.5f);
+        if (keyboardFocused()) c.strokeRounded(r, radii().surface, accent().base, 1.5f);
     }
 
 private:
@@ -580,8 +655,10 @@ public:
         const Rect sv = svRect();
         const Rect hue = hueRect();
         const Hsv hsv = toHsv(state_->theme.accent);
-        c.fillRounded(r, 12.0f, colors().bgRaised);
-        c.fillRounded(sv, 8.0f, fromHsv({hsv.h, 1.0f, 1.0f}));
+        const float rad = radii().surface;
+        c.fillRounded(r, rad, colors().bgRaised);
+        c.strokeRounded(r.inset(0.5f, 0.5f), rad, colors().hairDefault, 1.0f);
+        c.fillRounded(sv, rad, fromHsv({hsv.h, 1.0f, 1.0f}));
         constexpr int strips = 28;
         for (int i = 0; i < strips; ++i) {
             const float x0 = sv.left + sv.width() * static_cast<float>(i) / strips;
@@ -597,17 +674,17 @@ public:
             const float y1 = hue.top + hue.height() * static_cast<float>(i + 1) / hueStrips;
             c.fillRect({hue.left, y0, hue.right, y1 + 0.4f}, fromHsv({360.0f * i / hueStrips, 1, 1}));
         }
-        c.strokeRounded(sv, 8.0f, colors().hairStrong, 1.0f);
-        c.strokeRounded(hue, 5.0f, colors().hairStrong, 1.0f);
+        c.strokeRounded(sv, rad, colors().hairStrong, 1.0f);
+        c.strokeRounded(hue, rad, colors().hairStrong, 1.0f);
         const float markerX = sv.left + hsv.s * sv.width();
         const float markerY = sv.top + (1.0f - hsv.v) * sv.height();
         c.fillCircle({markerX, markerY}, 7, {0, 0, 0, 0.88f});
         c.fillCircle({markerX, markerY}, 4.8f, {1, 1, 1, 1});
         const float hueY = hue.top + hsv.h / 360.0f * hue.height();
-        c.fillRounded({hue.left - 3, hueY - 3, hue.right + 3, hueY + 3}, 3, colors().fgPrimary);
+        c.fillRounded({hue.left - 3, hueY - 2, hue.right + 3, hueY + 2}, rad, colors().fgPrimary);
         const std::string hex = hexColor(state_->theme.accent);
         const std::wstring hexWide(hex.begin(), hex.end());
-        c.text(hexWide, gfx::type::caption, {r.left + 14, r.bottom - 23, r.right - 14, r.bottom - 5},
+        c.text(hexWide, gfx::type::monoMeta, {r.left + 16, r.bottom - 24, r.right - 16, r.bottom - 4},
                colors().fgSecondary, gfx::VAlign::Center);
     }
 
@@ -705,12 +782,13 @@ public:
         std::swprintf(labelBuf, 96, L"Corner roundness: %d px · %ls", px, dwmTag);
         c.text(gfx::Text(std::wstring(labelBuf), gfx::type::body), {r.left, r.top, r.right, r.top + 22.0f}, colors().fgPrimary);
 
-        const Rect track{r.left + 4.0f, r.top + 34.0f, r.right - 4.0f, r.top + 40.0f};
-        c.fillRounded(track, 3.0f, colors().bgOverlay);
+        const Rect track{r.left + 4.0f, r.top + 36.0f, r.right - 4.0f, r.top + 39.0f};
+        c.fillRect(track, colors().hairDefault, 1.5f);
         const float t = static_cast<float>(px) / 16.0f;
         const float thumbX = track.left + t * (std::max)(1.0f, track.width());
-        c.fillRounded({track.left, track.top, thumbX, track.bottom}, 3.0f, accent().base);
-        c.fillRounded({thumbX - 7.0f, track.top - 4.0f, thumbX + 7.0f, track.bottom + 4.0f}, 7.0f, accent().base);
+        c.fillRect({track.left, track.top, thumbX, track.bottom}, accent().base, 1.5f);
+        c.fillCircle({thumbX, track.cy()}, 6.0f, accent().base);
+        c.hline(r.left, r.right, r.bottom - 1.0f, colors().hairSubtle);
     }
 
 private:
@@ -742,7 +820,7 @@ public:
         focusable = true;
         setTooltip(ot::core::toWide(tooltip));
     }
-    float preferredHeight(float) override { return 96.0f; }
+    float preferredHeight(float) override { return 112.0f; }
     bool onMouseDown(const MouseEvent& e) override {
         if (e.button != MouseButton::Left) return false;
         if (onSelect_) onSelect_();
@@ -760,21 +838,44 @@ public:
     void paint(Canvas& c) override {
         const Rect r = rect();
         const bool active = isActive_ && isActive_();
-        c.fillRounded(r, 10.0f, bg_);
-        // Mini sidebar + topbar + content card preview
-        const Rect miniSide{r.left + 8.0f, r.top + 8.0f, r.left + 46.0f, r.bottom - 28.0f};
-        const Rect miniBody{r.left + 54.0f, r.top + 8.0f, r.right - 8.0f, r.bottom - 28.0f};
-        c.fillRounded(miniSide, 5.0f, surface_);
-        c.fillRounded(miniBody, 5.0f, surface_);
-        c.fillRounded({miniBody.left + 8.0f, miniBody.top + 8.0f, (std::min)(miniBody.right - 8.0f, miniBody.left + 72.0f), miniBody.top + 16.0f}, 4.0f, accent_);
-        c.fillRounded({miniBody.left + 8.0f, miniBody.top + 24.0f, (std::min)(miniBody.right - 16.0f, miniBody.left + 120.0f), miniBody.top + 30.0f}, 3.0f, text_);
-        // Footer name + active dot
-        c.text(gfx::Text(name_, gfx::type::caption), {r.left + 10.0f, r.bottom - 24.0f, r.right - 28.0f, r.bottom - 4.0f}, text_);
+        const float rad = radii().surface;
+        c.fillRounded(r, rad, bg_);
+        const float barH = 14.0f;
+        const float sw = std::round(r.width() * 0.27f);
+        const float mockBottom = r.bottom - 26.0f;
+        // Sidebar divider & items
+        c.fillRect({r.left + sw, r.top, r.left + sw + 1.0f, mockBottom - barH}, colors().hairSubtle);
+        c.fillCircle({r.left + 10.0f, r.top + 10.0f}, 3.0f, accent_);
+        c.fillPill({r.left + 5.0f, r.top + 19.0f, r.left + sw - 5.0f, r.top + 29.0f}, text_.withAlpha(0.10f));
+        c.fillRounded({r.left + 9.0f, r.top + 23.0f, r.left + sw * 0.65f, r.top + 25.0f}, 1.0f, text_);
+        c.fillRounded({r.left + 9.0f, r.top + 34.0f, r.left + sw * 0.55f, r.top + 36.0f}, 1.0f, text_.withAlpha(0.55f));
+        c.fillRounded({r.left + 9.0f, r.top + 43.0f, r.left + sw * 0.60f, r.top + 45.0f}, 1.0f, text_.withAlpha(0.55f));
+        // Content title + raised surface card + accent play dot
+        const float cx = r.left + sw + 9.0f;
+        const float cw = (std::max)(24.0f, r.right - 9.0f - cx);
+        c.fillRounded({cx, r.top + 10.0f, cx + cw * 0.48f, r.top + 13.5f}, 1.0f, text_);
+        const Rect card{cx, r.top + 21.0f, cx + cw, mockBottom - barH - 9.0f};
+        c.fillRounded(card, rad, surface_);
+        c.strokeRounded(card.inset(0.5f, 0.5f), rad, text_.withAlpha(0.12f), 1.0f);
+        c.fillRounded({card.left + 7.0f, card.top + 10.0f, card.left + card.width() * 0.46f, card.top + 12.5f}, 1.0f, text_);
+        c.fillRounded({card.left + 7.0f, card.top + 18.0f, card.left + card.width() * 0.30f, card.top + 20.0f}, 1.0f, text_.withAlpha(0.55f));
+        c.fillCircle({card.right - 12.0f, card.cy()}, 6.0f, accent_);
+        // Mini player bar + seek line
+        const float by = mockBottom - barH;
+        c.hline(r.left, r.right, by, text_.withAlpha(0.08f));
+        c.strokeCircle({r.cx(), by + barH * 0.5f}, 4.0f, text_, 1.0f);
+        c.fillRect({r.left + 8.0f, mockBottom - 3.0f, r.right - 8.0f, mockBottom - 2.0f}, text_.withAlpha(0.18f));
+        c.fillRect({r.left + 8.0f, mockBottom - 3.0f, r.left + 8.0f + (r.width() - 16.0f) * 0.42f, mockBottom - 2.0f}, accent_);
+        // Footer name + active indicator
+        c.fillRect({r.left, mockBottom, r.right, r.bottom}, surface_);
+        c.hline(r.left, r.right, mockBottom, text_.withAlpha(0.08f));
+        c.text(gfx::Text(name_, gfx::type::caption.withWeight(active ? 600.0f : 400.0f)),
+               {r.left + 10.0f, mockBottom + 2.0f, r.right - 26.0f, r.bottom - 2.0f}, text_, gfx::VAlign::Center);
         if (active) {
-            c.fillRounded({r.right - 20.0f, r.bottom - 18.0f, r.right - 10.0f, r.bottom - 8.0f}, 5.0f, accent_);
-            c.strokeRounded(r.inset(1.0f, 1.0f), 10.0f, accent_, 2.0f);
+            c.fillCircle({r.right - 13.0f, (mockBottom + r.bottom) * 0.5f}, 4.0f, accent_);
+            c.strokeRounded(r.inset(1.0f, 1.0f), rad, accent_, 1.5f);
         } else {
-            c.strokeRounded(r.inset(0.5f, 0.5f), 10.0f, colors().hairSubtle, 1.0f);
+            c.strokeRounded(r.inset(0.5f, 0.5f), rad, colors().hairDefault, 1.0f);
         }
     }
 
@@ -801,10 +902,10 @@ public:
         const int n = state_->remoteQrMatrix.size;
         const float box = 120.0f;
         const Rect qrBg{r.left, r.top + 4.0f, r.left + box, r.top + 4.0f + box};
-        c.fillRounded(qrBg, 8.0f, gfx::Color::rgb(0xFFFFFFu));
+        c.fillRounded(qrBg, radii().surface, gfx::Color::rgb(0xFFFFFFu));
         const float pad = 8.0f;
         const float cell = (box - pad * 2.0f) / static_cast<float>((std::max)(1, n));
-        const gfx::Color dark = gfx::Color::rgb(0x101216u);
+        const gfx::Color dark = gfx::Color::rgb(0x0F0D0Bu);
         for (int row = 0; row < n; ++row) {
             for (int col = 0; col < n; ++col) {
                 if (state_->remoteQrMatrix.at(col, row)) {
@@ -842,9 +943,9 @@ public:
         if (!state_ || !state_->updateDownloading) return;
         const Rect r = rect();
         const float p = std::clamp(state_->updateDownloadProgress, 0.0f, 1.0f);
-        const Rect track{r.left, r.top + 10.0f, r.right - 56.0f, r.top + 18.0f};
-        c.fillRounded(track, 4.0f, colors().bgOverlay);
-        c.fillRounded({track.left, track.top, track.left + track.width() * p, track.bottom}, 4.0f, accent().base);
+        const Rect track{r.left, r.top + 12.0f, r.right - 56.0f, r.top + 15.0f};
+        c.fillRect(track, colors().hairDefault, 1.5f);
+        c.fillRect({track.left, track.top, track.left + track.width() * p, track.bottom}, accent().base, 1.5f);
         wchar_t pct[16]{};
         std::swprintf(pct, 16, L"%d%%", static_cast<int>(std::lround(p * 100.0f)));
         c.text(gfx::Text(std::wstring(pct), gfx::type::caption), {track.right + 8.0f, r.top + 4.0f, r.right, r.bottom}, colors().fgSecondary);
@@ -893,7 +994,8 @@ public:
     }
     void paint(Canvas& c) override {
         const Rect r = rect();
-        c.fillRounded(r, 12.0f, colors().bgRaised);
+        c.fillRounded(r, radii().surface, colors().bgRaised);
+        c.strokeRounded(r.inset(0.5f, 0.5f), radii().surface, colors().hairDefault, 1.0f);
         const float middle = r.cy();
         c.hline(r.left + 14, r.right - 14, middle, colors().hairDefault);
         std::vector<Point> points;
@@ -914,17 +1016,16 @@ public:
                 points.push_back(bandCenter(r, static_cast<int>(i)));
             }
         }
-        if (points.size() > 1) c.polyline(points.data(), points.size(), accent().base, 2.4f);
+        if (points.size() > 1) c.polyline(points.data(), points.size(), accent().base, 2.2f);
         // D6-07: Interactive draggable handles on the 10-band EQ curve + live dB hover bubble.
         static constexpr std::array<const wchar_t*, 10> kBandLabels{
             L"31", L"62", L"125", L"250", L"500", L"1k", L"2k", L"4k", L"8k", L"16k"};
         for (int i = 0; i < static_cast<int>(state_->eqGainsDb.size()); ++i) {
             const Point pt = bandCenter(r, i);
             const bool active = (i == draggingBand_ || i == hoverBand_);
-            const float rad = active ? 6.5f : 4.5f;
-            c.fillRounded({pt.x - rad, pt.y - rad, pt.x + rad, pt.y + rad}, rad,
-                          active ? colors().fgPrimary : accent().base);
-            c.text(kBandLabels[static_cast<std::size_t>(i)], gfx::type::caption,
+            const float rad = active ? 6.0f : 4.0f;
+            c.fillCircle(pt, rad, active ? colors().fgPrimary : accent().base);
+            c.text(kBandLabels[static_cast<std::size_t>(i)], gfx::type::monoMeta,
                    {pt.x - 14.0f, r.bottom - 18.0f, pt.x + 18.0f, r.bottom - 2.0f},
                    colors().fgTertiary);
         }
@@ -937,16 +1038,16 @@ public:
             const float bx = std::clamp(pt.x - 54.0f, r.left + 8.0f, r.right - 116.0f);
             const float by = (pt.y > r.top + 32.0f) ? (pt.y - 30.0f) : (pt.y + 12.0f);
             const Rect bubble{bx, by, bx + 108.0f, by + 22.0f};
-            c.fillRounded(bubble, 6.0f, colors().bgSunken);
-            c.strokeRounded(bubble, 6.0f, accent().base, 1.0f);
-            c.text(tip, gfx::type::caption, {bubble.left + 6.0f, bubble.top + 3.0f, bubble.right - 4.0f, bubble.bottom - 2.0f},
-                   colors().fgPrimary);
+            c.fillRounded(bubble, radii().tooltip, colors().bgElevated);
+            c.strokeRounded(bubble, radii().tooltip, colors().hairStrong, 1.0f);
+            c.text(tip, gfx::type::monoMeta, {bubble.left + 6.0f, bubble.top + 2.0f, bubble.right - 4.0f, bubble.bottom - 2.0f},
+                   colors().fgPrimary, gfx::VAlign::Center);
         }
-        c.text(L"+12 dB", gfx::type::caption, {r.left + 12, r.top + 5, r.left + 78, r.top + 22},
+        c.text(L"+12 dB", gfx::type::monoMeta, {r.left + 12, r.top + 6, r.left + 78, r.top + 22},
                colors().fgTertiary);
         c.text(L"Drag nodes · Double-click to reset", gfx::type::caption,
-               {r.right - 220, r.top + 5, r.right - 12, r.top + 22}, colors().fgTertiary);
-        c.text(L"-12 dB", gfx::type::caption, {r.left + 12, r.bottom - 34, r.left + 78, r.bottom - 18},
+               {r.right - 220, r.top + 6, r.right - 12, r.top + 22}, colors().fgTertiary);
+        c.text(L"-12 dB", gfx::type::monoMeta, {r.left + 12, r.bottom - 34, r.left + 78, r.bottom - 18},
                colors().fgTertiary);
     }
 
@@ -1084,7 +1185,9 @@ public:
         const Rect r = rect();
         const auto& lines = state_->lyricsEditor.lines();
         if (lines.empty()) {
-            c.fillRounded({r.left, r.top, r.right, r.top + 84}, 10.0f, colors().bgRaised);
+            const Rect empty{r.left, r.top, r.right, r.top + 84};
+            c.fillRounded(empty, radii().surface, colors().bgRaised);
+            c.strokeRounded(empty.inset(0.5f, 0.5f), radii().surface, colors().hairDefault, 1.0f);
             c.text(L"No timed lines yet. Paste text, align the clipboard, or fetch online lyrics.",
                    gfx::type::body, {r.left + 16, r.top + 12, r.right - 16, r.top + 70},
                    colors().fgSecondary, gfx::VAlign::Center);
@@ -1101,15 +1204,16 @@ public:
             const bool selected = index == state_->lyricsSelectedLine;
             const bool anchor = state_->lyricsHasFirstAnchor && index == state_->lyricsFirstAnchor ||
                                 state_->lyricsHasSecondAnchor && index == state_->lyricsSecondAnchor;
-            c.fillRounded(row, 9.0f, selected ? accent().base.withAlpha(0.16f) : colors().bgRaised);
-            if (anchor) c.strokeRounded(row, 9.0f, accent().base, 1.4f);
-            c.text(formatLyricsTime(lines[index].timestampMs), gfx::type::monoLabel,
+            if (selected) c.fillRounded(row, radii().surface, accent().tint12);
+            c.hline(row.left, row.right, row.bottom - 1.0f, colors().hairSubtle);
+            if (anchor) c.strokeRounded(row, radii().surface, accent().base, 1.25f);
+            c.text(formatLyricsTime(lines[index].timestampMs), gfx::type::monoDuration,
                    {row.left + 12, row.top + 5, row.left + 124, row.bottom - 5},
-                    selected ? accent().base : colors().fgTertiary, gfx::VAlign::Center);
+                   selected ? accent().base : colors().fgTertiary, gfx::VAlign::Center);
             c.text(lines[index].text, gfx::type::body, {row.left + 138, row.top + 5, row.right - 12, row.bottom - 5},
                    colors().fgPrimary, gfx::VAlign::Center);
         }
-        if (keyboardFocused()) c.strokeRounded(focusRect(), 3.0f, accent().base, 1.5f);
+        if (keyboardFocused()) c.strokeRounded(focusRect(), radii().surface, accent().base, 1.5f);
     }
 
 private:
@@ -1143,11 +1247,11 @@ class SettingsHeader final : public Widget {
 public:
     SettingsHeader(ShellState& state, std::function<void()> layoutChanged)
         : state_(&state), layoutChanged_(std::move(layoutChanged)),
-          title_(add<Label>(L"Settings", gfx::type::title, Tone::Primary)),
-          detail_(add<Label>(L"Tune playback, services, devices and appearance.", gfx::type::caption, Tone::Tertiary)),
+          title_(add<Label>(L"Settings", gfx::type::displayM.withSize(38.0f), Tone::Primary)),
+          detail_(add<Label>(L"Tune playback, services, devices and appearance.", gfx::type::secondary, Tone::Secondary)),
           search_(add<TextBox>(TextBox::Look::Search, L"Search settings")),
-          expand_(add<Button>(ButtonKind::Secondary, L"Expand all")),
-          collapse_(add<Button>(ButtonKind::Secondary, L"Collapse all")) {
+          expand_(add<Button>(ButtonKind::Link, L"Expand all")),
+          collapse_(add<Button>(ButtonKind::Link, L"Collapse all")) {
         hitTestVisible = false;
         setTooltip(L"settings.header");
         search_->setConfig({128, false, false, false, false});
@@ -1182,22 +1286,23 @@ public:
     float preferredHeight(float width) override { return width < 900.0f ? 116.0f : 72.0f; }
     void layout() override {
         const Rect r = rect();
-        title_->setRect({0, 0, r.width(), 34});
         const bool compact = r.width() < 900.0f;
+        const float expW = std::ceil(expand_->naturalWidth()) + 4.0f;
+        const float colW = std::ceil(collapse_->naturalWidth()) + 4.0f;
         if (!compact) {
-            detail_->setRect({0, 34, r.width() * 0.42f, 68});
-            search_->setRect({r.width() - 476, 10, r.width() - 270, 58});
-            expand_->setRect({r.width() - 260, 10, r.width() - 136, 58});
-            collapse_->setRect({r.width() - 126, 10, r.width(), 58});
+            const float searchW = 264.0f;
+            const float actionsRight = r.width() - searchW - 20.0f;
+            title_->setRect({0, 0, actionsRight - expW - colW - 24.0f, 44});
+            detail_->setRect({0, 44, actionsRight, 66});
+            search_->setRect({r.width() - searchW, 12, r.width(), 60});
+            collapse_->setRect({actionsRight - colW, 20, actionsRight, 52});
+            expand_->setRect({actionsRight - colW - 18.0f - expW, 20, actionsRight - colW - 18.0f, 52});
         } else {
-            detail_->setRect({0, 30, r.width(), 50});
-            const float actionsWidth = (std::min)(190.0f, r.width() * 0.40f);
-            const float gap = 8.0f;
-            const float buttonWidth = (actionsWidth - gap) * 0.5f;
-            const float rowTop = 62.0f;
-            search_->setRect({0, rowTop, r.width() - actionsWidth - gap, rowTop + 48.0f});
-            expand_->setRect({r.width() - actionsWidth, rowTop, r.width() - buttonWidth - gap, rowTop + 48.0f});
-            collapse_->setRect({r.width() - buttonWidth, rowTop, r.width(), rowTop + 48.0f});
+            title_->setRect({0, 0, r.width() - expW - colW - 28.0f, 40});
+            detail_->setRect({0, 38, r.width(), 58});
+            collapse_->setRect({r.width() - colW, 6, r.width(), 38});
+            expand_->setRect({r.width() - colW - 14.0f - expW, 6, r.width() - colW - 14.0f, 38});
+            search_->setRect({0, 64, r.width(), 112});
         }
     }
     void sync() {
@@ -1219,9 +1324,10 @@ class VolumeRow final : public Widget {
 public:
     explicit VolumeRow(ShellState& state)
         : state_(&state), title_(add<Label>(L"Playback volume", gfx::type::body, Tone::Primary)),
-          detail_(add<Label>(L"Adjust the system playback level.", gfx::type::caption, Tone::Tertiary)),
-          slider_(add<Slider>(Slider::Look::Volume)), value_(add<Label>(L"70%", gfx::type::caption, Tone::Secondary)) {
+          detail_(add<Label>(L"Adjust the system playback level.", gfx::type::secondary, Tone::Secondary)),
+          slider_(add<Slider>(Slider::Look::Volume)), value_(add<Label>(L"70%", gfx::type::monoDuration, Tone::Secondary)) {
         hitTestVisible = false;
+        value_->setAlign(gfx::TextAlign::Right);
         slider_->setTooltip(L"settings.playback.volume");
         slider_->keyStep = 0.05f;
         const auto apply = [this](float normalized) {
@@ -1232,19 +1338,21 @@ public:
         slider_->onScrub = apply;
         slider_->onCommit = apply;
     }
-    float preferredHeight(float width) override { return width < 520.0f ? 94.0f : 68.0f; }
+    float preferredHeight(float width) override { return width < 520.0f ? 96.0f : 68.0f; }
     void layout() override {
         const Rect r = rect();
         if (r.width() < 520) {
-            title_->setRect({0, 0, r.width(), 26});
-            detail_->setRect({0, 24, r.width(), 44});
-            slider_->setRect({0, 54, r.width() - 60, 88});
-            value_->setRect({r.width() - 56, 54, r.width(), 88});
+            title_->setRect({0, 10, r.width(), 32});
+            detail_->setRect({0, 32, r.width(), 52});
+            slider_->setRect({0, 56, r.width() - 56, 88});
+            value_->setRect({r.width() - 52, 56, r.width(), 88});
         } else {
-            title_->setRect({0, 2, r.width() * 0.3f, 32});
-            detail_->setRect({0, 29, r.width() * 0.3f, 58});
-            slider_->setRect({r.width() * 0.34f, 7, r.width() - 70, 61});
-            value_->setRect({r.width() - 62, 8, r.width(), 60});
+            title_->setRect({0, 13, r.width() * 0.42f, 35});
+            detail_->setRect({0, 35, r.width() * 0.42f, 56});
+            const float sliderW = (std::min)(240.0f, r.width() * 0.34f);
+            const float valW = 48.0f;
+            slider_->setRect({r.width() - valW - 10.0f - sliderW, 18, r.width() - valW - 10.0f, 50});
+            value_->setRect({r.width() - valW, 18, r.width(), 50});
         }
     }
     void sync() {
@@ -1252,7 +1360,8 @@ public:
         value_->setText(std::to_wstring(state_->volumePercent) + L"%" );
     }
     void paint(Canvas& c) override {
-        c.fillRounded(rect(), 9.0f, colors().bgRaised);
+        const Rect r = rect();
+        c.hline(r.left, r.right, r.bottom - 1.0f, colors().hairSubtle);
         paintChildren(c);
     }
 
@@ -1357,8 +1466,10 @@ struct SettingsStudioPage::Impl {
         return row;
     }
 
-    SettingsCard* addCard(std::size_t index, std::wstring title, std::wstring keywords) {
-        auto* card = page->body().add<SettingsCard>(*state, index, std::move(title), std::move(keywords));
+    SettingsCard* addCard(std::size_t index, std::string icon, std::wstring title,
+                          std::wstring summary, std::wstring keywords) {
+        auto* card = page->body().add<SettingsCard>(*state, index, std::move(icon), std::move(title),
+                                                    std::move(summary), std::move(keywords));
         cards.push_back(card);
         return card;
     }
@@ -1374,13 +1485,16 @@ struct SettingsStudioPage::Impl {
     }
 
     void buildSettings() {
+        page->body().setGap(8.0f);
         settingsHeader = page->body().add<SettingsHeader>(*state, [this] {
             for (auto* card : cards) card->syncExpansion(true);
             page->body().requestLayout();
             page->contentChanged();
         });
 
-        auto* general = addCard(10, L"General / Startup & Tray", L"startup tray mini player windows mono taskbar notifications language");
+        auto* general = addCard(10, "laptop", L"General / Startup & Tray",
+                                L"Startup, system tray, taskbar progress, notifications and language",
+                                L"startup tray mini player windows mono taskbar notifications language");
         addToggle(general->body(), L"Start with Windows", L"Launch OmniTune automatically when signing in to Windows.",
                   "settings.start-with-windows", [this] { return state->startWithWindows; }, [this](bool value) {
             state->startWithWindows = value; state->requestStartupSettingsChange = true;
@@ -1429,7 +1543,9 @@ struct SettingsStudioPage::Impl {
             return state->languageRestartRequired ? std::wstring(L"Restart required to fully apply the new language.") : std::wstring{};
         });
         dynamicVisibility.emplace_back(langRestart, [this] { return state->languageRestartRequired; });
-        auto* appearance = addCard(11, L"Appearance & Motion", L"theme accent animation reduced motion custom colors wcag corner radius wave edge light scale zoom compact mica");
+        auto* appearance = addCard(11, "palette", L"Appearance & Motion",
+                                   L"Theme Studio, accent, UI scale, motion and backdrop",
+                                   L"theme accent animation reduced motion custom colors wcag corner radius wave edge light scale zoom compact mica");
         addToggle(appearance->body(), L"Reduced motion", L"Limit decorative movement and page transitions.",
                   "settings.reduce-motion", [this] { return state->reduceMotion; }, [this](bool value) {
             state->reduceMotion = value; state->requestThemeChange = true;
@@ -1463,7 +1579,9 @@ struct SettingsStudioPage::Impl {
             state->micaBackdropEnabled = value; state->requestThemeChange = true;
         });
         appearance->body().add<CornerRadiusSlider>(*state);
-        auto* library = addCard(12, L"Library & Local Folders", L"local files music folders scan library bpm key notation camelot");
+        auto* library = addCard(12, "folder", L"Library & Local Folders",
+                                L"Local music folders, scanning, BPM and Camelot key notation",
+                                L"local files music folders scan library bpm key notation camelot");
         addAction(library->body(), L"Music folders", L"Add a folder to the local music library.", L"Add folder",
                   "settings.local-folder", [this] { state->requestChooseLocalFilesFolder = true; });
         auto* foldersSummary = library->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
@@ -1503,7 +1621,9 @@ struct SettingsStudioPage::Impl {
         });
         addAction(library->body(), L"Local files", L"Browse indexed songs and manage folders.", L"Open local files",
                   "settings.local-files", [this] { state->route = Route::LocalFiles; });
-        auto* shortcuts = addCard(13, L"Keyboard Shortcuts / Keybindings", L"keyboard keys shortcuts cheat sheet bindings rebind global hotkey reset");
+        auto* shortcuts = addCard(13, "keyboard", L"Keyboard Shortcuts",
+                                  L"Cheat sheet, keybindings and global media hotkeys",
+                                  L"keyboard keys shortcuts cheat sheet bindings rebind global hotkey reset");
         addAction(shortcuts->body(), L"Shortcut reference", L"View the current keyboard bindings by category.", L"View shortcuts",
                   "settings.shortcuts", [this] { openShellOverlay(*state, ShellOverlayId::ShortcutSheet); });
         addAction(shortcuts->body(), L"Rebind shortcut", L"Cycle alternate keybinding for the selected action (conflict-checked).", L"Cycle binding",
@@ -1522,7 +1642,9 @@ struct SettingsStudioPage::Impl {
         dynamicLabels.emplace_back(shortcutStatus, [this] { return state->shortcutRebindStatus; });
         dynamicVisibility.emplace_back(shortcutStatus, [this] { return !state->shortcutRebindStatus.empty(); });
 
-        auto* account = addCard(0, L"Account & Integrations", L"spotify account profile");
+        auto* account = addCard(0, "user", L"Account & Profile",
+                                L"Spotify connection and account profile actions",
+                                L"spotify account profile");
         addAction(account->body(), L"Spotify profile", L"View your connected account and public playlists.", L"My Profile",
                   "settings.profile", [this] {
             state->route = Route::Profile;
@@ -1562,7 +1684,9 @@ struct SettingsStudioPage::Impl {
         }, [this] { return (state->openCatalog == "mb" || state->openCatalog == "musicbrainz") ? L"MusicBrainz" : L"YouTube Music"; });
         addStatus(account->body(), L"Spotify status will appear here when account activity changes.");
 
-        auto* downloads = addCard(1, L"Downloads & Sync", L"mp3 bitrate quality sponsorblock folder transcoding sync paused cap metered dropped");
+        auto* downloads = addCard(1, "download", L"Downloads & Sync",
+                                  L"Format, bitrate, download folder, SponsorBlock and sync caps",
+                                  L"mp3 bitrate quality sponsorblock folder transcoding sync paused cap metered dropped");
         addAction(downloads->body(), L"MP3 output quality", L"Applies to the next download.", L"320 kbps",
                   "settings.download-quality", [this] {
             auto it = std::find(kBitrates.begin(), kBitrates.end(), state->downloadMp3Kbps);
@@ -1594,7 +1718,8 @@ struct SettingsStudioPage::Impl {
             state->requestBehaviorSettingsChange = true;
         }, [this] { return state->syncCapGb <= 0 ? std::wstring(L"Unlimited") : (std::to_wstring(state->syncCapGb) + L" GB"); });
 
-        auto* playback = addCard(2, L"Audio, Playback & Output",
+        auto* playback = addCard(2, "sliders", L"Audio, Playback & Output",
+            L"Volume, device, WASAPI, loudness, crossfade, equalizer and sleep timer",
             L"volume output device wasapi exclusive audio format speed loudness replaygain lufs crossfade smart automix "
             L"transition sponsorblock quality preload endless shuffle taste preview headphone disconnect call sleep timer");
         addAction(playback->body(), L"Equalizer", L"Ten bands, output-specific gains and headphone correction.", L"Open Equalizer",
@@ -1882,7 +2007,9 @@ struct SettingsStudioPage::Impl {
                 state->audioSampleRateHz, state->audioBitDepth, state->audioFallbackReason});
         });
 
-        auto* proxy = addCard(3, L"Privacy & Diagnostics / Network", L"proxy host port credentials password http socks5 system bypass test");
+        auto* proxy = addCard(3, "lock", L"Privacy & Network",
+                              L"Proxy routing, credentials, bypass list and connectivity test",
+                              L"proxy host port credentials password http socks5 system bypass test");
         addAction(proxy->body(), L"Proxy mode", L"System, off, HTTP or SOCKS5.", L"System",
                   "settings.proxy-mode", [this] {
             const auto current = std::find(kProxyModes.begin(), kProxyModes.end(), state->proxyMode);
@@ -1960,7 +2087,9 @@ struct SettingsStudioPage::Impl {
                    !state->proxyError.empty() || !state->proxyTestStatus.empty() || state->proxyInputsDirty;
         });
 
-        auto* services = addCard(4, L"Podcasts, Listen Together & background sync", L"podcasts silence voice boost metered connection releases genre lookup listen together jam name broker");
+        auto* services = addCard(4, "podcast", L"Podcasts & Listen Together",
+                                 L"Voice boost, silence skip, metered sync and jam broker",
+                                 L"podcasts silence voice boost metered connection releases genre lookup listen together jam name broker");
         addToggle(services->body(), L"Podcast voice boost", L"Improve spoken-word clarity during playback.",
                   "settings.podcast-voice-boost", [this] { return state->podcastVoiceBoost; }, [this](bool value) {
             state->podcastVoiceBoost = value; state->requestPodcastSettingsChange = true;
@@ -1995,7 +2124,9 @@ struct SettingsStudioPage::Impl {
             state->genreLookup = value; state->requestBehaviorSettingsChange = true;
         });
 
-        auto* filters = addCard(5, L"Content Filters, Blocklist & Snooze", L"ai artist filter blocklist explicit skip snooze corrections musicbrainz genre remote adapter lan address");
+        auto* filters = addCard(5, "filter", L"Content Filters & Blocklist",
+                                L"AI artist filter, explicit skip, snooze and genre metadata",
+                                L"ai artist filter blocklist explicit skip snooze corrections musicbrainz genre remote adapter lan address");
         addToggle(filters->body(), L"Skip explicit tracks", L"Automatically skip tracks tagged as explicit during playback.",
                   "settings.skip-explicit", [this] { return state->skipExplicitEnabled; }, [this](bool value) {
             state->skipExplicitEnabled = value; state->requestBehaviorSettingsChange = true;
@@ -2053,7 +2184,9 @@ struct SettingsStudioPage::Impl {
         addAction(filters->body(), L"Blocked & snoozed items", L"Clear all locally blocked tracks/artists and active 30-day snoozes.", L"Clear all",
                   "settings.clear-blocklist-snooze", [this] { state->requestClearSnoozeAndBlacklist = true; });
 
-        auto* video = addCard(6, L"Video preferences", L"youtube video quality official music video remember mode");
+        auto* video = addCard(6, "video", L"Video preferences",
+                              L"YouTube video quality, official videos and mode memory",
+                              L"youtube video quality official music video remember mode");
         addAction(video->body(), L"Preferred video quality", L"Used when a video is selected for the current track.", L"720p",
                   "settings.video-quality", [this] {
             static constexpr int qualities[]{144, 240, 360, 480, 720, 1080, 1440, 2160};
@@ -2070,7 +2203,9 @@ struct SettingsStudioPage::Impl {
             state->rememberVideoMode = value; state->requestVideoSettingsChange = true;
         });
 
-        auto* lyrics = addCard(7, L"Lyrics", L"lyrics sources romanize download embed sync studio synced lyrics");
+        auto* lyrics = addCard(7, "lyrics", L"Lyrics",
+                               L"Providers, romanization, sidecars and Sync Studio",
+                               L"lyrics sources romanize download embed sync studio synced lyrics");
         addToggle(lyrics->body(), L"Show lyrics", L"Look up lyrics for the playing track.", "settings.lyrics-enabled",
                   [this] { return state->lyricsEnabled; }, [this](bool value) {
             state->lyricsEnabled = value; state->requestLyricsSettingsChange = true;
@@ -2130,7 +2265,9 @@ struct SettingsStudioPage::Impl {
         addAction(lyrics->body(), L"Sync Studio", L"Edit timestamps, interpolate and save a local .lrc sidecar.", L"Open Sync Studio",
                   "settings.open-sync-studio", [this] { state->route = Route::SyncStudio; });
 
-        auto* remote = addCard(8, L"Phone remote and paired devices", L"remote qr code pairing revoke phone server port");
+        auto* remote = addCard(8, "wifi", L"Phone remote & paired devices",
+                               L"QR pairing, LAN server port and device revocation",
+                               L"remote qr code pairing revoke phone server port");
         addToggle(remote->body(), L"Enable phone remote", L"Allow devices on your local network to control playback.",
                   "settings.remote-enabled", [this] { return state->remoteEnabled; }, [this](bool value) {
             state->remoteEnabled = value; state->requestRemoteSettingsChange = true;
@@ -2192,7 +2329,8 @@ struct SettingsStudioPage::Impl {
             return state->remoteRunning ? std::wstring(L"Phone remote is running.") : std::wstring(L"Phone remote is stopped.");
         });
 
-        auto* integrations = addCard(14, L"Scrobbling, YouTube Music & Discord RPC",
+        auto* integrations = addCard(14, "link", L"Scrobbling & Discord RPC",
+            L"Last.fm, ListenBrainz, YouTube Music history and Discord status",
             L"lastfm listenbrainz scrobble youtube music history sync likes playlists discord rich presence rpc private session");
         addToggle(integrations->body(), L"Last.fm scrobbling", L"Send now-playing and scrobbles via Last.fm (suppressed during Private Session).",
                   "settings.lastfm-enabled", [this] { return state->lastfmEnabled; }, [this](bool value) {
@@ -2252,7 +2390,9 @@ struct SettingsStudioPage::Impl {
         dynamicLabels.emplace_back(discordInfo, [this] { return state->discordStatus; });
         dynamicVisibility.emplace_back(discordInfo, [this] { return !state->discordStatus.empty(); });
 
-        auto* storage = addCard(15, L"Storage & Cache", L"storage cache disk image catalog audio song cache crash reports clear");
+        auto* storage = addCard(15, "cache", L"Storage & Cache",
+                                L"Image, catalog, song audio cache and crash diagnostics",
+                                L"storage cache disk image catalog audio song cache crash reports clear");
         auto* storageSum = storage->body().add<Label>(L"", gfx::type::caption, Tone::Secondary);
         storageSum->setWrap(true, 3);
         dynamicLabels.emplace_back(storageSum, [this] {
@@ -2279,7 +2419,9 @@ struct SettingsStudioPage::Impl {
                   "settings.open-crash-reports", [this] { state->requestOpenCrashReportsFolder = true; },
                   [this] { return state->crashReportsSummaryText.empty() ? std::wstring(L"Open folder") : state->crashReportsSummaryText; });
 
-        auto* updates = addCard(9, L"About & Updates", L"application version credits update check download cancel skip release notes uninstall");
+        auto* updates = addCard(9, "info", L"About & Updates",
+                                L"Version, release notes, update checks and uninstall",
+                                L"application version credits update check download cancel skip release notes uninstall");
         auto* versionRow = updates->body().add<Label>(L"", gfx::type::body, Tone::Primary);
         dynamicLabels.emplace_back(versionRow, [this] { return state->appVersionText; });
         addStatus(updates->body(), L"Built with native C++20, Win32, Direct2D/DirectWrite, WASAPI, and FFmpeg/miniaudio.");
@@ -2316,7 +2458,8 @@ struct SettingsStudioPage::Impl {
     }
 
     void buildEqualizer() {
-        page->body().add<Label>(L"Equalizer", gfx::type::title, Tone::Primary);
+        page->body().setGap(6.0f);
+        page->body().add<Label>(L"Equalizer", gfx::type::displayM.withSize(42.0f), Tone::Primary);
         addAction(page->body(), L"Settings", L"Return to settings.", L"Back to Settings", "equalizer.back-to-settings",
                   [this] { state->route = Route::Settings; });
         addToggle(page->body(), L"10-band equalizer", L"Apply device-specific gain adjustments to playback.",
@@ -2459,7 +2602,8 @@ struct SettingsStudioPage::Impl {
     }
 
     void buildThemeStudio() {
-        page->body().add<Label>(L"Theme Studio", gfx::type::title, Tone::Primary);
+        page->body().setGap(4.0f);
+        page->body().add<Label>(L"Theme Studio", gfx::type::displayM.withSize(42.0f), Tone::Primary);
         addAction(page->body(), L"Theme mode", L"Cycle between System, Light and Dark appearance.", L"System",
                   "theme-studio.mode", [this] {
             state->themeMode = (std::clamp(state->themeMode, 0, 2) + 1) % 3;
@@ -2468,22 +2612,24 @@ struct SettingsStudioPage::Impl {
             return state->themeMode == 1 ? L"Light" : state->themeMode == 2 ? L"System" : L"Dark";
         });
         // D9-13: Visual Theme Gallery with mini-app preview tiles & active dot.
-        page->body().add<Label>(L"Theme gallery", gfx::type::title, Tone::Primary);
+        auto* galleryTitle = page->body().add<Label>(L"Theme gallery", gfx::type::sectionTitle, Tone::Primary);
+        page->body().setSpacingBefore(galleryTitle, 24.0f);
         struct PresetSwatch { std::wstring_view name; std::string_view key; gfx::Color bg; gfx::Color surface; gfx::Color accent; gfx::Color text; };
         static const std::array<PresetSwatch, 6> kDarkSwatches{{
-            {L"Default", "dark", gfx::Color::rgb(0x0B0C0Eu), gfx::Color::rgb(0x15171Cu), gfx::Color::rgb(0xD1AE70u), gfx::Color::rgb(0xF3F4F6u)},
-            {L"AMOLED", "amoled", gfx::Color::rgb(0x000000u), gfx::Color::rgb(0x0E0F12u), gfx::Color::rgb(0xD1AE70u), gfx::Color::rgb(0xF5F5F7u)},
-            {L"Graphite", "graphite", gfx::Color::rgb(0x181A1Eu), gfx::Color::rgb(0x23262Cu), gfx::Color::rgb(0x8EB4E6u), gfx::Color::rgb(0xEEF0F4u)},
-            {L"Nocturne Volt", "nocturne-volt", gfx::Color::rgb(0x0A0C10u), gfx::Color::rgb(0x141820u), gfx::Color::rgb(0xC6FF33u), gfx::Color::rgb(0xF0F4F8u)},
-            {L"Nord", "nord", gfx::Color::rgb(0x2E3440u), gfx::Color::rgb(0x3B4252u), gfx::Color::rgb(0x88C0D0u), gfx::Color::rgb(0xECEFF4u)},
-            {L"Sepia", "sepia", gfx::Color::rgb(0x1C1612u), gfx::Color::rgb(0x2A221Cu), gfx::Color::rgb(0xDCA560u), gfx::Color::rgb(0xF4EBDEu)},
+            {L"Default", "dark", gfx::Color::rgb(0x0F0D0Bu), gfx::Color::rgb(0x161311u), gfx::Color::rgb(0xDDFF47u), gfx::Color::rgb(0xF3EDE4u)},
+            {L"AMOLED", "amoled", gfx::Color::rgb(0x000000u), gfx::Color::rgb(0x0B0B0Bu), gfx::Color::rgb(0xDDFF47u), gfx::Color::rgb(0xF4F4F4u)},
+            {L"Graphite", "graphite", gfx::Color::rgb(0x26282Cu), gfx::Color::rgb(0x2E3035u), gfx::Color::rgb(0xFFD166u), gfx::Color::rgb(0xFFFFFFu)},
+            {L"Nocturne Volt", "nocturne-volt", gfx::Color::rgb(0x0F0D0Bu), gfx::Color::rgb(0x191613u), gfx::Color::rgb(0xDDFF47u), gfx::Color::rgb(0xF4EFE6u)},
+            {L"Nord", "nord", gfx::Color::rgb(0x2E3440u), gfx::Color::rgb(0x353C4Au), gfx::Color::rgb(0x88C0D0u), gfx::Color::rgb(0xECEFF4u)},
+            {L"Sepia", "sepia", gfx::Color::rgb(0x1C1712u), gfx::Color::rgb(0x241E17u), gfx::Color::rgb(0xE3A857u), gfx::Color::rgb(0xEEE2CCu)},
         }};
         static const std::array<PresetSwatch, 3> kLightSwatches{{
-            {L"Default", "light", gfx::Color::rgb(0xF6F7F9u), gfx::Color::rgb(0xFFFFFFu), gfx::Color::rgb(0xB08030u), gfx::Color::rgb(0x14161Au)},
-            {L"Pastel", "pastel", gfx::Color::rgb(0xF8F3F0u), gfx::Color::rgb(0xFFFBF9u), gfx::Color::rgb(0xC47286u), gfx::Color::rgb(0x201A1Eu)},
-            {L"Snow", "snow", gfx::Color::rgb(0xFCFDFFu), gfx::Color::rgb(0xF2F5FAu), gfx::Color::rgb(0x3B82F6u), gfx::Color::rgb(0x0F172Au)},
+            {L"Default", "light", gfx::Color::rgb(0xF4EFE6u), gfx::Color::rgb(0xFBF8F2u), gfx::Color::rgb(0xAED600u), gfx::Color::rgb(0x14110Eu)},
+            {L"Pastel", "pastel", gfx::Color::rgb(0xF5F1FAu), gfx::Color::rgb(0xFBF9FDu), gfx::Color::rgb(0x6A4BC4u), gfx::Color::rgb(0x241F33u)},
+            {L"Snow", "snow", gfx::Color::rgb(0xECEFF4u), gfx::Color::rgb(0xF5F7FAu), gfx::Color::rgb(0x46699Au), gfx::Color::rgb(0x232831u)},
         }};
-        auto* presets = page->body().add<Column>(8.0f);
+        auto* presets = page->body().add<Grid>(200.0f, 16.0f, [](float) { return 112.0f; });
+        page->body().setSpacingBefore(presets, 10.0f);
         if (state->theme.light) {
             for (std::size_t i = 0; i < kLightSwatches.size(); ++i) {
                 const auto& sw = kLightSwatches[i];
@@ -2512,27 +2658,29 @@ struct SettingsStudioPage::Impl {
             return out;
         });
 
-        // D9-15: Accent source (Dynamic / Theme / Fixed) + quick swatches + live contrast ratio + Apply/Cancel.
-        page->body().add<Label>(L"Accent & contrast", gfx::type::title, Tone::Primary);
+        // D9-15: Accent source (Dynamic / Fixed / Theme) + quick swatches + live contrast ratio + Apply/Cancel.
+        auto* accentTitle = page->body().add<Label>(L"Accent & contrast", gfx::type::sectionTitle, Tone::Primary);
+        page->body().setSpacingBefore(accentTitle, 24.0f);
         addAction(page->body(), L"Accent source", L"Follow album artwork (Dynamic), active theme palette, or a fixed custom accent.", L"Dynamic",
                   "theme-studio.accent-source", [this] {
             state->accentMode = (std::clamp(state->accentMode, 0, 2) + 1) % 3;
             state->requestThemeChange = true;
         }, [this] {
-            if (state->accentMode == 0) return std::wstring(L"Theme");
-            if (state->accentMode == 2) return std::wstring(L"Fixed");
-            return std::wstring(L"Dynamic (Cover)");
+            if (state->accentMode == 0) return std::wstring(L"Dynamic (Cover)");
+            if (state->accentMode == 1) return std::wstring(L"Fixed");
+            return std::wstring(L"Theme");
         });
         static constexpr std::array<std::pair<std::wstring_view, uint32_t>, 5> kQuickAccents{{
-            {L"Warm Brass", 0xD1AE70u}, {L"Volt Lime", 0xC6FF33u}, {L"Cobalt", 0x5B9BFFu},
-            {L"Rose Coral", 0xF472B6u}, {L"Emerald", 0x34D399u}
+            {L"Volt", 0xDDFF47u}, {L"Ember", 0xFF5C3Au}, {L"Ice", 0x7CE0FFu},
+            {L"Magenta", 0xFF4FA3u}, {L"Amber", 0xFFB547u}
         }};
         for (std::size_t i = 0; i < kQuickAccents.size(); ++i) {
             const auto [swName, rgb] = kQuickAccents[i];
             addAction(page->body(), L"Quick swatch", L"Apply a preset accent color in Fixed mode.", std::wstring(swName),
                       "theme-studio.swatch." + std::to_string(i), [this, rgb] {
-                state->accentMode = 2;
+                state->accentMode = 1;
                 state->theme.accent = gfx::Color::rgb(rgb);
+                state->fixedAccent = hexColor(state->theme.accent);
                 state->accentDirty = true;
                 state->requestThemeChange = true;
             });
@@ -2559,7 +2707,8 @@ struct SettingsStudioPage::Impl {
                   "theme-studio.accent-cancel", [this] { state->accentDirty = false; state->requestAccentCancel = true; });
 
         // D9-16: Corner roundness slider (0-16 px + live DWM window corners).
-        page->body().add<Label>(L"Corners & motion", gfx::type::title, Tone::Primary);
+        auto* cornersTitle = page->body().add<Label>(L"Corners & motion", gfx::type::sectionTitle, Tone::Primary);
+        page->body().setSpacingBefore(cornersTitle, 24.0f);
         page->body().add<CornerRadiusSlider>(*state);
         addToggle(page->body(), L"Grain texture", L"Add subtle grain to the background material.", "theme-studio.grain",
                   [this] { return state->grainEnabled; }, [this](bool value) {
@@ -2591,7 +2740,8 @@ struct SettingsStudioPage::Impl {
         });
 
         // D9-17: System + bundled UI Font picker with search and live preview.
-        page->body().add<Label>(L"Interface font", gfx::type::title, Tone::Primary);
+        auto* fontTitle = page->body().add<Label>(L"Interface font", gfx::type::sectionTitle, Tone::Primary);
+        page->body().setSpacingBefore(fontTitle, 24.0f);
         addTextField(page->body(), L"Search fonts", L"Filter bundled & installed Windows fonts…", {64, false, false, false, false},
                      "theme-studio.font-search", [this](const std::wstring& v) { state->fontSearchQuery = v; },
                      [] {}, [](bool) {}, [this] { return state->fontSearchQuery; });
@@ -2621,20 +2771,21 @@ struct SettingsStudioPage::Impl {
         }
 
         // D9-14: 5-color Custom Theme Editor with live WCAG 4.5:1 AA contrast check and JSON import/export.
-        page->body().add<Label>(L"Custom Theme Editor (5-color)", gfx::type::title, Tone::Primary);
-        addTextField(page->body(), L"Background hex", L"#0B0C0E", {7, false, false, true, false}, "theme-studio.custom-bg",
+        auto* customTitle = page->body().add<Label>(L"Custom Theme Editor (5-color)", gfx::type::sectionTitle, Tone::Primary);
+        page->body().setSpacingBefore(customTitle, 24.0f);
+        addTextField(page->body(), L"Background hex", L"#0F0D0B", {7, false, false, true, false}, "theme-studio.custom-bg",
                      [this](const std::wstring& v) { state->customThemeBg = v; }, [this] { state->requestSaveCustomTheme = true; },
                      [](bool) {}, [this] { return state->customThemeBg; });
-        addTextField(page->body(), L"Surface hex", L"#15171C", {7, false, false, true, false}, "theme-studio.custom-surface",
+        addTextField(page->body(), L"Surface hex", L"#161311", {7, false, false, true, false}, "theme-studio.custom-surface",
                      [this](const std::wstring& v) { state->customThemeSurface = v; }, [this] { state->requestSaveCustomTheme = true; },
                      [](bool) {}, [this] { return state->customThemeSurface; });
-        addTextField(page->body(), L"Accent hex", L"#D1AE70", {7, false, false, true, false}, "theme-studio.custom-accent",
+        addTextField(page->body(), L"Accent hex", L"#DDFF47", {7, false, false, true, false}, "theme-studio.custom-accent",
                      [this](const std::wstring& v) { state->customThemeAccent = v; }, [this] { state->requestSaveCustomTheme = true; },
                      [](bool) {}, [this] { return state->customThemeAccent; });
-        addTextField(page->body(), L"Primary text hex", L"#F3F4F6", {7, false, false, true, false}, "theme-studio.custom-text",
+        addTextField(page->body(), L"Primary text hex", L"#F3EDE4", {7, false, false, true, false}, "theme-studio.custom-text",
                      [this](const std::wstring& v) { state->customThemeText = v; }, [this] { state->requestSaveCustomTheme = true; },
                      [](bool) {}, [this] { return state->customThemeText; });
-        addTextField(page->body(), L"Muted text hex", L"#9CA3AF", {7, false, false, true, false}, "theme-studio.custom-muted",
+        addTextField(page->body(), L"Muted text hex", L"#A69E93", {7, false, false, true, false}, "theme-studio.custom-muted",
                      [this](const std::wstring& v) { state->customThemeMuted = v; }, [this] { state->requestSaveCustomTheme = true; },
                      [](bool) {}, [this] { return state->customThemeMuted; });
         auto* wcagLabel = page->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
@@ -2760,8 +2911,9 @@ struct SettingsStudioPage::Impl {
     }
 
     void buildSyncStudio() {
-        page->body().add<Label>(L"Sync Studio", gfx::type::title, Tone::Primary);
-        auto* steps = page->body().add<Column>(8.0f);
+        page->body().setGap(4.0f);
+        page->body().add<Label>(L"Sync Studio", gfx::type::displayM.withSize(42.0f), Tone::Primary);
+        auto* steps = page->body().add<Column>(0.0f);
         constexpr std::array<std::wstring_view, 3> labels{L"Timestamp", L"Interpolate", L"Preview"};
         for (std::size_t step = 0; step < labels.size(); ++step) {
             auto* button = addAction(*steps, L"Editing stage", L"Choose an editing step.", std::wstring(labels[step]),
