@@ -1,5 +1,7 @@
 #include "ui/Tokens.h"
 
+#include <algorithm>
+
 namespace ot::ui {
 
 namespace {
@@ -8,6 +10,29 @@ gfx::Theme g_theme{};
 Palette g_palette{};
 Accent g_accent{};
 Radii g_radii{};
+int g_cornerRadiusPx = 2;
+
+Radii radiiForCornerSetting(int px) {
+    const int v = std::clamp(px, 0, 16);
+    if (v == 0) return {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    auto field = [v](float tok, float prop) {
+        const float x = static_cast<float>(v);
+        if (v <= 2) return tok * x / 2.0f;
+        if (v >= 8) return prop * x;
+        return tok + (prop * 8.0f - tok) * (x - 2.0f) / 6.0f;
+    };
+    Radii r;
+    r.surface = field(2.0f, 1.0f);
+    r.art = field(2.0f, 0.75f);
+    r.badge = field(2.0f, 0.5f);
+    r.tooltip = field(2.0f, 0.75f);
+    r.menu = field(2.0f, 1.0f);
+    r.dialog = field(2.0f, 1.5f);
+    r.toast = field(2.0f, 1.0f);
+    r.field = field(2.0f, 0.75f);
+    r.scrollbarThumb = field(1.0f, 0.375f);
+    return r;
+}
 
 void rebuild() {
     const gfx::Theme& t = g_theme;
@@ -60,16 +85,7 @@ void rebuild() {
     a.tint25 = t.accent.withAlpha(0.25f);
     a.headerWash = t.headerWash;
 
-    Radii& r = g_radii;
-    r.surface = shape::cardRadius;
-    r.art = 2.0f;
-    r.badge = 2.0f;
-    r.tooltip = 2.0f;
-    r.menu = 2.0f;
-    r.dialog = 2.0f;
-    r.toast = 2.0f;
-    r.field = 2.0f;
-    r.scrollbarThumb = 1.0f;
+    g_radii = radiiForCornerSetting(g_cornerRadiusPx);
 }
 
 struct Init {
@@ -85,6 +101,13 @@ void setUiTheme(const gfx::Theme& theme) {
     g_theme = theme;
     rebuild();
 }
+
+void setCornerRadius(int px) {
+    g_cornerRadiusPx = std::clamp(px, 0, 16);
+    g_radii = radiiForCornerSetting(g_cornerRadiusPx);
+}
+
+int cornerRadius() { return g_cornerRadiusPx; }
 
 const Palette& colors() { return g_palette; }
 const Accent& accent() { return g_accent; }

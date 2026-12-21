@@ -96,6 +96,8 @@ struct Theme {
                              std::string_view name = {});
     static double contrastRatio(Color first, Color second);
     static Color readable(Color background);
+    // Shift HSL lightness away from bg until contrast against bg reaches >= 3:1 (ShadeTube Theme::adaptAccent).
+    static Color adaptAccent(Color base, Color background, bool lightTheme);
 };
 
 } // namespace ot::gfx

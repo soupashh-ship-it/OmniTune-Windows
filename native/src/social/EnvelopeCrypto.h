@@ -36,4 +36,26 @@ std::vector<uint8_t> sealBlendPayload(const uint8_t key[32], std::string_view to
 std::optional<std::string> openBlendPayload(const uint8_t key[32], std::string_view topic, const uint8_t* wire,
                                             std::size_t wireLen);
 
+// ECDH P-256 ephemeral key pair for per-guest sealed Jam invite rotation (revoked guests cannot decrypt new room links).
+class EcdhP256Key {
+public:
+    EcdhP256Key() = default;
+    EcdhP256Key(EcdhP256Key&& other) noexcept;
+    EcdhP256Key& operator=(EcdhP256Key&& other) noexcept;
+    ~EcdhP256Key();
+    EcdhP256Key(const EcdhP256Key&) = delete;
+    EcdhP256Key& operator=(const EcdhP256Key&) = delete;
+
+    static std::optional<EcdhP256Key> generate();
+    bool valid() const { return _key != nullptr; }
+    // 64-byte raw X || Y big-endian public point.
+    std::vector<uint8_t> publicKey() const;
+    // 32-byte SHA-256 derived symmetric key from peer's 64-byte X || Y public point.
+    std::optional<std::vector<uint8_t>> deriveSharedKey(const std::vector<uint8_t>& peerPublicKey) const;
+
+private:
+    void* _alg = nullptr;
+    void* _key = nullptr;
+};
+
 } // namespace ot::social

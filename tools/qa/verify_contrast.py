@@ -33,12 +33,15 @@ def main():
     pairs = [
         ("Artist banner primary, white artwork", rgb(constant("textRgb")), backdrop, 7),
         ("Artist banner secondary, white artwork", rgb(constant("secondaryRgb")), backdrop, 4.5),
-        ("Primary on base", rgb(0xF4F6FA), rgb(0x0B0C0E), 7),
-        ("Secondary on base", rgb(0xB7BEC9), rgb(0x0B0C0E), 4.5),
-        ("On accent", rgb(0x0B0C0E), rgb(0xD1AE70), 4.5),
-        ("Overlay primary", rgb(0xF4F6FA), rgb(0x191B1F), 7),
-        ("Overlay secondary", rgb(0xB7BEC9), rgb(0x191B1F), 4.5),
-        ("Modal primary", rgb(0xF4F6FA), rgb(0x22242A), 7),
+        ("Primary on base", rgb(0xF3EDE4), rgb(0x0F0D0B), 7),
+        ("Secondary on base", rgb(0xA69E93), rgb(0x0F0D0B), 4.5),
+        ("On accent", rgb(0x0F0D0B), rgb(0xDDFF47), 4.5),
+        ("Overlay primary", rgb(0xF3EDE4), rgb(0x161311), 7),
+        ("Overlay secondary", rgb(0xA69E93), rgb(0x161311), 4.5),
+        ("Modal primary", rgb(0xF3EDE4), rgb(0x211D19), 7),
+        ("Light primary on base", rgb(0x14110E), rgb(0xF4EFE6), 7),
+        ("Light secondary on base", rgb(0x5E574F), rgb(0xF4EFE6), 4.5),
+        ("Light on accent", rgb(0x0F0D0B), rgb(0xAED600), 4.5),
     ]
     ok = True
     for name, fg, bg, minimum in pairs:

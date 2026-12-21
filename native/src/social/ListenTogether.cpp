@@ -165,6 +165,8 @@ struct ListenTogetherService::Impl {
     std::string hostSender;
     std::unordered_set<std::string> bans;
     std::vector<JamMember> members;
+    std::optional<EcdhP256Key> guestEcdh;
+    std::unordered_map<std::string, std::vector<uint8_t>> guestPubKeys;
 
     int64_t clockOffsetMs = 0;
     bool hasClockOffset = false;
@@ -285,6 +287,7 @@ struct ListenTogetherService::Impl {
         members.clear();
         bans.clear();
         replay.clear();
+        guestPubKeys.clear();
         hostSender.clear();
         hasClockOffset = false;
         clockOffsetMs = 0;
@@ -511,8 +514,29 @@ struct ListenTogetherService::Impl {
                 leaveFromReader("Removed from session");
             } else if (type == "end") {
                 leaveFromReader("Host ended the Listen Together session");
-            } else if (type == "move" && body.contains("invite")) {
-                const std::string nextInv = body.value("invite", std::string{});
+            } else if (type == "move") {
+                std::string nextInv;
+                if (body.contains("handoffs") && body["handoffs"].is_object() && body.contains("hpk") && body["hpk"].is_string()) {
+                    const auto hpkBytes = base64UrlDecode(body["hpk"].get<std::string>());
+                    const auto& handoffs = body["handoffs"];
+                    const auto mine = handoffs.find(deviceId);
+                    if (hpkBytes && hpkBytes->size() == 64 && mine != handoffs.end() && mine->is_string()) {
+                        const auto sealed = base64UrlDecode(mine->get<std::string>());
+                        std::optional<std::vector<uint8_t>> shared;
+                        {
+                            std::scoped_lock lock(mu);
+                            if (guestEcdh && guestEcdh->valid()) shared = guestEcdh->deriveSharedKey(*hpkBytes);
+                        }
+                        if (shared && shared->size() == 32 && sealed) {
+                            const std::string aad = std::string(topic) + ":" + deviceId;
+                            if (const auto opened = openJamEnvelope(shared->data(), aad, sealed->data(), sealed->size())) {
+                                nextInv = *opened;
+                            }
+                        }
+                    }
+                } else if (body.contains("invite") && body["invite"].is_string()) {
+                    nextInv = body.value("invite", std::string{});
+                }
                 if (!nextInv.empty() && alive->load(std::memory_order_acquire)) {
                     const std::string nm = defaultUserName();
                     const auto aliveFlag = alive;
@@ -547,6 +571,11 @@ struct ListenTogetherService::Impl {
                         it->name = nm;
                         it->online = true;
                         it->lastSeenMs = nowMs;
+                    }
+                    if (body.contains("pk") && body["pk"].is_string()) {
+                        if (auto pk = base64UrlDecode(body["pk"].get<std::string>()); pk && pk->size() == 64) {
+                            guestPubKeys[sender] = std::move(*pk);
+                        }
                     }
                 }
                 if (owner->onChanged) owner->onChanged();
@@ -748,12 +777,20 @@ bool ListenTogetherService::joinSession(std::string_view inviteOrCode, std::stri
         brokers = _impl->brokerOrder(preferredBroker);
     }
     _impl->connectWithFailover(brokers);
+    std::string gPubB64;
     {
         std::scoped_lock lock(_impl->mu);
+        _impl->guestEcdh = EcdhP256Key::generate();
+        if (_impl->guestEcdh && _impl->guestEcdh->valid()) {
+            const auto pk = _impl->guestEcdh->publicKey();
+            if (pk.size() == 64) gPubB64 = base64UrlEncode(pk.data(), pk.size());
+        }
         gTopic = _impl->topicBase + "/g";
         _impl->saveResumeStateLocked();
     }
-    (void)_impl->publishEnvelope(gTopic, "hello", {{"name", gName}, {"pv", 2}});
+    json helloBody = {{"name", gName}, {"pv", 2}};
+    if (!gPubB64.empty()) helloBody["pk"] = std::move(gPubB64);
+    (void)_impl->publishEnvelope(gTopic, "hello", helloBody);
     _impl->startTimers();
     if (onChanged) onChanged();
     return snapshot().connected;
@@ -914,6 +951,7 @@ void ListenTogetherService::removeMember(std::string_view memberDeviceId) {
         std::scoped_lock lock(_impl->mu);
         if (!_impl->isHost || memberDeviceId.empty() || memberDeviceId == _impl->deviceId) return;
         _impl->bans.insert(std::string(memberDeviceId));
+        _impl->guestPubKeys.erase(std::string(memberDeviceId));
         _impl->members.erase(
             std::remove_if(_impl->members.begin(), _impl->members.end(),
                            [&](const JamMember& m) { return m.deviceId == memberDeviceId; }),
@@ -933,13 +971,45 @@ std::string ListenTogetherService::rotateInvite(const ot::catalog::Track* curren
     std::string oldHTopic;
     std::string newInvite;
     std::string subAll;
+    json moveBody = json::object();
     {
         std::scoped_lock lock(_impl->mu);
         if (!_impl->isHost) return _impl->inviteLink;
         oldHTopic = _impl->topicBase + "/h";
         newInvite = formatInvite(nextId, nextKey, _impl->activeBroker);
+        const auto hostEph = EcdhP256Key::generate();
+        json handoffs = json::object();
+        bool anySealed = false;
+        bool anyLegacyGuest = false;
+        for (const auto& m : _impl->members) {
+            if (m.deviceId == _impl->deviceId || _impl->bans.contains(m.deviceId)) continue;
+            const auto pkIt = _impl->guestPubKeys.find(m.deviceId);
+            if (hostEph && hostEph->valid() && pkIt != _impl->guestPubKeys.end() && pkIt->second.size() == 64) {
+                if (const auto shared = hostEph->deriveSharedKey(pkIt->second); shared && shared->size() == 32) {
+                    const std::string aad = oldHTopic + ":" + m.deviceId;
+                    const auto sealed = sealJamEnvelope(shared->data(), aad, newInvite);
+                    if (!sealed.empty()) {
+                        handoffs[m.deviceId] = base64UrlEncode(sealed.data(), sealed.size());
+                        anySealed = true;
+                        continue;
+                    }
+                }
+            }
+            anyLegacyGuest = true;
+        }
+        if (anySealed && hostEph && hostEph->valid()) {
+            const auto hpk = hostEph->publicKey();
+            if (hpk.size() == 64) {
+                moveBody["hpk"] = base64UrlEncode(hpk.data(), hpk.size());
+                moveBody["handoffs"] = std::move(handoffs);
+            }
+        }
+        // Only include legacy room-key-sealed invite if a non-ECDH guest is present (no silent downgrade when all peers support ECDH).
+        if (anyLegacyGuest || !anySealed) {
+            moveBody["invite"] = newInvite;
+        }
     }
-    (void)_impl->publishEnvelope(oldHTopic, "move", {{"invite", newInvite}});
+    (void)_impl->publishEnvelope(oldHTopic, "move", moveBody);
 
     MqttClient* rawClient = nullptr;
     {

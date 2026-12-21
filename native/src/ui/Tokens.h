@@ -49,6 +49,8 @@ inline constexpr double hoverMs = 120, pressMs = 140, transitionMs = 160;
 // The theme the controls paint with (Stage 3 sets it when the window paints; defaults to the built-in dark palette).
 const gfx::Theme& currentTheme();
 void setUiTheme(const gfx::Theme& theme);
+void setCornerRadius(int px);
+int cornerRadius();
 
 const Palette& colors();
 const Accent& accent();

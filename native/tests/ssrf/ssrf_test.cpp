@@ -168,6 +168,8 @@ void testMockHttpProxyWithAuth() {
     settings.set("proxyMode", "socks5");
     HttpClient::get().rebuild();
     EXPECT_EQ(HttpClient::get().proxyDescription(), std::string("socks5://127.0.0.1:") + std::to_string(proxyPort));
+    settings.set("proxyMode", "off");
+    HttpClient::get().rebuild();
 
     EXPECT(Secret::remove(paths.proxySecrets));
     EXPECT(!Secret::read(paths.proxySecrets).has_value());

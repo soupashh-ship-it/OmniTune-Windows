@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace ot::social {
 
@@ -222,6 +223,101 @@ std::optional<std::string> openBlendPayload(const uint8_t key[32], std::string_v
         return std::nullopt;
     }
     return std::string(reinterpret_cast<const char*>(pt.data()), pt.size());
+}
+
+EcdhP256Key::EcdhP256Key(EcdhP256Key&& other) noexcept
+    : _alg(std::exchange(other._alg, nullptr)), _key(std::exchange(other._key, nullptr)) {}
+
+EcdhP256Key& EcdhP256Key::operator=(EcdhP256Key&& other) noexcept {
+    if (this != &other) {
+        if (_key) ::BCryptDestroyKey(static_cast<BCRYPT_KEY_HANDLE>(_key));
+        if (_alg) ::BCryptCloseAlgorithmProvider(static_cast<BCRYPT_ALG_HANDLE>(_alg), 0);
+        _alg = std::exchange(other._alg, nullptr);
+        _key = std::exchange(other._key, nullptr);
+    }
+    return *this;
+}
+
+EcdhP256Key::~EcdhP256Key() {
+    if (_key) ::BCryptDestroyKey(static_cast<BCRYPT_KEY_HANDLE>(_key));
+    if (_alg) ::BCryptCloseAlgorithmProvider(static_cast<BCRYPT_ALG_HANDLE>(_alg), 0);
+}
+
+std::optional<EcdhP256Key> EcdhP256Key::generate() {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    if (!BCRYPT_SUCCESS(::BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDH_P256_ALGORITHM, nullptr, 0))) {
+        return std::nullopt;
+    }
+    BCRYPT_KEY_HANDLE key = nullptr;
+    if (!BCRYPT_SUCCESS(::BCryptGenerateKeyPair(alg, &key, 256, 0)) ||
+        !BCRYPT_SUCCESS(::BCryptFinalizeKeyPair(key, 0))) {
+        if (key) ::BCryptDestroyKey(key);
+        ::BCryptCloseAlgorithmProvider(alg, 0);
+        return std::nullopt;
+    }
+    EcdhP256Key out;
+    out._alg = alg;
+    out._key = key;
+    return out;
+}
+
+std::vector<uint8_t> EcdhP256Key::publicKey() const {
+    if (!_key) return {};
+    ULONG needed = 0;
+    if (!BCRYPT_SUCCESS(::BCryptExportKey(static_cast<BCRYPT_KEY_HANDLE>(_key), nullptr, BCRYPT_ECCPUBLIC_BLOB,
+                                          nullptr, 0, &needed, 0)) ||
+        needed != sizeof(BCRYPT_ECCKEY_BLOB) + 64) {
+        return {};
+    }
+    std::vector<uint8_t> blob(needed);
+    if (!BCRYPT_SUCCESS(::BCryptExportKey(static_cast<BCRYPT_KEY_HANDLE>(_key), nullptr, BCRYPT_ECCPUBLIC_BLOB,
+                                          blob.data(), needed, &needed, 0))) {
+        return {};
+    }
+    return std::vector<uint8_t>(blob.begin() + sizeof(BCRYPT_ECCKEY_BLOB), blob.end());
+}
+
+std::optional<std::vector<uint8_t>> EcdhP256Key::deriveSharedKey(const std::vector<uint8_t>& peerPublicKey) const {
+    if (!_alg || !_key || peerPublicKey.size() != 64) return std::nullopt;
+    std::vector<uint8_t> blob(sizeof(BCRYPT_ECCKEY_BLOB) + 64);
+    auto* hdr = reinterpret_cast<BCRYPT_ECCKEY_BLOB*>(blob.data());
+    hdr->dwMagic = BCRYPT_ECDH_PUBLIC_P256_MAGIC;
+    hdr->cbKey = 32;
+    std::memcpy(blob.data() + sizeof(BCRYPT_ECCKEY_BLOB), peerPublicKey.data(), 64);
+
+    BCRYPT_KEY_HANDLE peerKey = nullptr;
+    if (!BCRYPT_SUCCESS(::BCryptImportKeyPair(static_cast<BCRYPT_ALG_HANDLE>(_alg), nullptr, BCRYPT_ECCPUBLIC_BLOB,
+                                              &peerKey, blob.data(), static_cast<ULONG>(blob.size()), 0))) {
+        return std::nullopt;
+    }
+    struct PeerGuard {
+        BCRYPT_KEY_HANDLE h;
+        ~PeerGuard() { if (h) ::BCryptDestroyKey(h); }
+    } guard{peerKey};
+
+    BCRYPT_SECRET_HANDLE secret = nullptr;
+    if (!BCRYPT_SUCCESS(::BCryptSecretAgreement(static_cast<BCRYPT_KEY_HANDLE>(_key), peerKey, &secret, 0))) {
+        return std::nullopt;
+    }
+    struct SecretGuard {
+        BCRYPT_SECRET_HANDLE h;
+        ~SecretGuard() { if (h) ::BCryptDestroySecret(h); }
+    } sguard{secret};
+
+    // Derive raw secret agreement and hash with SHA-256 (matching ShadeTube JamCrypto KDF discipline).
+    ULONG size = 0;
+    if (!BCRYPT_SUCCESS(::BCryptDeriveKey(secret, BCRYPT_KDF_HASH, nullptr, nullptr, 0, &size, 0)) || size == 0) {
+        return std::nullopt;
+    }
+    std::vector<uint8_t> raw(size);
+    if (!BCRYPT_SUCCESS(::BCryptDeriveKey(secret, BCRYPT_KDF_HASH, nullptr, raw.data(), size, &size, 0))) {
+        return std::nullopt;
+    }
+    raw.resize(size);
+    auto digest = sha256Bytes(raw.data(), raw.size());
+    std::fill(raw.begin(), raw.end(), uint8_t{0});
+    if (digest.size() != 32) return std::nullopt;
+    return digest;
 }
 
 } // namespace ot::social

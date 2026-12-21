@@ -269,6 +269,41 @@ std::optional<std::vector<std::size_t>> LocalPlaylistStore::moveTrack(
     return inverse;
 }
 
+std::size_t LocalPlaylistStore::removeDuplicates(std::string_view id) {
+    if (!_ready) return 0;
+    Json* playlist = findMutable(_playlists, id);
+    if (!playlist || !playlist->contains("tracks") || !(*playlist)["tracks"].is_array()) return 0;
+    Json previous = *playlist;
+    const Json& current = (*playlist)["tracks"];
+    Json deduped = Json::array();
+    std::vector<std::string> seen;
+    seen.reserve(current.size());
+    std::size_t removed = 0;
+    for (const auto& t : current) {
+        std::string key;
+        if (t.is_object()) {
+            const std::string tid = t.value("id", std::string{});
+            if (!tid.empty()) {
+                key = "id:" + tid;
+            } else {
+                key = "ta:" + t.value("name", std::string{}) + "|" + t.value("artist", std::string{});
+            }
+        }
+        if (!key.empty() && std::find(seen.begin(), seen.end(), key) != seen.end()) {
+            ++removed;
+            continue;
+        }
+        if (!key.empty()) seen.push_back(std::move(key));
+        deduped.push_back(t);
+    }
+    if (removed == 0) return 0;
+    (*playlist)["tracks"] = std::move(deduped);
+    updateCount(*playlist);
+    if (save()) return removed;
+    *playlist = std::move(previous);
+    return 0;
+}
+
 bool LocalPlaylistStore::deletePlaylist(std::string_view id) {
     if (!_ready) return false;
     const auto before = _playlists.size();

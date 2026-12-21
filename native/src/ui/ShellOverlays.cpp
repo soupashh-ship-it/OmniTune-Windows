@@ -1632,6 +1632,21 @@ public:
         }
         alignBtn_ = add<ModalSlot>();
         alignBtn_->onClick = [&] { state_.shareCardCentered = !state_.shareCardCentered; };
+        lyricPrevBtn_ = add<ModalSlot>();
+        lyricPrevBtn_->onClick = [&] {
+            if (state_.shareCardLyricStart > 0) --state_.shareCardLyricStart;
+        };
+        lyricNextBtn_ = add<ModalSlot>();
+        lyricNextBtn_->onClick = [&] {
+            if (!state_.activeRichLyrics.lines.empty() &&
+                state_.shareCardLyricStart + 1 < state_.activeRichLyrics.lines.size()) {
+                ++state_.shareCardLyricStart;
+            }
+        };
+        lyricCountBtn_ = add<ModalSlot>();
+        lyricCountBtn_->onClick = [&] {
+            state_.shareCardLyricCount = state_.shareCardLyricCount >= 6 ? 1 : (state_.shareCardLyricCount + 1);
+        };
         copyBtn_ = add<ModalSlot>();
         copyBtn_->onClick = [&] { state_.requestCopyShareCard = true; };
         saveBtn_ = add<ModalSlot>();
@@ -1658,6 +1673,10 @@ public:
             x += 94.0f;
         }
         alignBtn_->place({p.right - 134.0f, p.top + 98.0f, p.right - 24.0f, p.top + 128.0f});
+        const bool hasLyrics = !state_.activeRichLyrics.lines.empty();
+        lyricPrevBtn_->place({p.right - 248.0f, p.top + 60.0f, p.right - 196.0f, p.top + 90.0f}, hasLyrics);
+        lyricNextBtn_->place({p.right - 190.0f, p.top + 60.0f, p.right - 138.0f, p.top + 90.0f}, hasLyrics);
+        lyricCountBtn_->place({p.right - 132.0f, p.top + 60.0f, p.right - 24.0f, p.top + 90.0f}, hasLyrics);
         copyBtn_->place({p.left + 24.0f, p.bottom - 52.0f, p.left + 160.0f, p.bottom - 18.0f});
         saveBtn_->place({p.left + 170.0f, p.bottom - 52.0f, p.left + 306.0f, p.bottom - 18.0f});
         closeBtn_->place({p.right - 114.0f, p.bottom - 52.0f, p.right - 24.0f, p.bottom - 18.0f});
@@ -1686,10 +1705,20 @@ public:
         for (int i = 0; i < 3; ++i) drawPill(ratioBtns_[i]->rect(), kRatios[i], state_.shareCardRatio == i);
         for (int i = 0; i < 4; ++i) drawPill(styleBtns_[i]->rect(), kStyles[i], state_.shareCardStyle == i);
         drawPill(alignBtn_->rect(), state_.shareCardCentered ? L"Align: Center" : L"Align: Left", state_.shareCardCentered);
+        if (!state_.activeRichLyrics.lines.empty()) {
+            drawPill(lyricPrevBtn_->rect(), L"\u2191 Prev", false);
+            drawPill(lyricNextBtn_->rect(), L"Next \u2193", false);
+            drawPill(lyricCountBtn_->rect(), L"Lines: " + std::to_wstring(std::clamp<std::size_t>(state_.shareCardLyricCount, 1, 6)), false);
+        }
 
         // Live card preview plate
+        const auto& activeAccent = state_.coverAccentAvailable ? state_.coverAccent : state_.theme.accent;
+        const uint32_t accentRgb =
+            (static_cast<uint32_t>(std::clamp(std::lround(activeAccent.r * 255.0f), 0L, 255L)) << 16) |
+            (static_cast<uint32_t>(std::clamp(std::lround(activeAccent.g * 255.0f), 0L, 255L)) << 8) |
+            static_cast<uint32_t>(std::clamp(std::lround(activeAccent.b * 255.0f), 0L, 255L));
         const auto ink = ot::core::resolveShareCardInk(
-            static_cast<ot::core::ShareCardStyle>(std::clamp(state_.shareCardStyle, 0, 3)), 0xDDFF47);
+            static_cast<ot::core::ShareCardStyle>(std::clamp(state_.shareCardStyle, 0, 3)), accentRgb);
         const Rect pv{p.left + 24.0f, p.top + 144.0f, p.right - 24.0f, p.bottom - 76.0f};
         r.fillRect(pv, Color::rgb(ink.bgRgb, 1.0f), radii().surface);
         r.fillRect(pv.inset(14.0f), Color::rgb(ink.cardRgb, 0.96f), radii().surface);
@@ -1701,10 +1730,14 @@ public:
                    14.0f, Color::rgb(ink.secondaryTextRgb, 1.0f), TextAlign::Left, true);
         std::wstring quote;
         if (!state_.activeRichLyrics.lines.empty()) {
-            const std::size_t n = (std::min<std::size_t>)(state_.activeRichLyrics.lines.size(), 4);
-            for (std::size_t i = 0; i < n; ++i) {
+            std::vector<std::wstring> allLines;
+            allLines.reserve(state_.activeRichLyrics.lines.size());
+            for (const auto& l : state_.activeRichLyrics.lines) allLines.push_back(l.text);
+            const auto picked = ot::core::clampShareLyricLines(
+                allLines, state_.shareCardLyricStart, std::clamp<std::size_t>(state_.shareCardLyricCount, 1, 6));
+            for (std::size_t i = 0; i < picked.size(); ++i) {
                 if (i > 0) quote += L"\n";
-                quote += state_.activeRichLyrics.lines[i].text;
+                quote += picked[i];
             }
         } else {
             quote = L"\u201C" + title + L"\u201D\n" + artist;
@@ -1743,6 +1776,9 @@ private:
     ModalSlot* ratioBtns_[3]{};
     ModalSlot* styleBtns_[4]{};
     ModalSlot* alignBtn_ = nullptr;
+    ModalSlot* lyricPrevBtn_ = nullptr;
+    ModalSlot* lyricNextBtn_ = nullptr;
+    ModalSlot* lyricCountBtn_ = nullptr;
     ModalSlot* copyBtn_ = nullptr;
     ModalSlot* saveBtn_ = nullptr;
     ModalSlot* closeBtn_ = nullptr;
@@ -1932,7 +1968,9 @@ public:
         const auto& t = state_.theme;
         const Color accent = state_.coverAccentAvailable ? state_.coverAccent : t.accent;
         const Color brass = t.accent;
-        const Color bg = Color::rgb(0x0B0A09, 1.0f); // Deep Obsidian
+        const Color bg = t.bgSunken;
+        const Color pillIdleBg = t.overlayHover;
+        const Color pillIdleStroke = t.hairlineStrong;
 
         auto& r = c.renderer();
         c.fillRect({0, 0, w, h}, bg);
@@ -1962,20 +2000,20 @@ public:
         for (int i = 0; i < 4; ++i) {
             const Rect br = modeBtns_[static_cast<size_t>(i)]->rect();
             const bool active = (mode == kModeIds[i]);
-            c.fillPill(br, active ? brass.withAlpha(0.20f) : Color::rgb(0xFFFFFF, 0.06f));
-            c.strokePill(br, active ? brass.withAlpha(0.75f) : Color::rgb(0xFFFFFF, 0.14f), 1.0f);
+            c.fillPill(br, active ? brass.withAlpha(0.20f) : pillIdleBg);
+            c.strokePill(br, active ? brass.withAlpha(0.75f) : pillIdleStroke, 1.0f);
             r.drawText(kModeLabels[i], pillTextRect(br, 12.0f), 12.0f, active ? brass : t.fgPrimary,
                        gfx::TextAlign::Center, active);
         }
         const Rect lyrBtn = lyricsBtn_->rect();
-        c.fillPill(lyrBtn, state_.visualizerLyrics ? brass.withAlpha(0.18f) : Color::rgb(0xFFFFFF, 0.06f));
-        c.strokePill(lyrBtn, state_.visualizerLyrics ? brass.withAlpha(0.65f) : Color::rgb(0xFFFFFF, 0.14f), 1.0f);
+        c.fillPill(lyrBtn, state_.visualizerLyrics ? brass.withAlpha(0.18f) : pillIdleBg);
+        c.strokePill(lyrBtn, state_.visualizerLyrics ? brass.withAlpha(0.65f) : pillIdleStroke, 1.0f);
         r.drawText(L"Lyrics", pillTextRect(lyrBtn, 12.0f), 12.0f, state_.visualizerLyrics ? brass : t.fgSecondary,
                    gfx::TextAlign::Center, state_.visualizerLyrics);
 
         const Rect clsBtn = closeBtn_->rect();
-        c.fillPill(clsBtn, Color::rgb(0xFFFFFF, 0.06f));
-        c.strokePill(clsBtn, Color::rgb(0xFFFFFF, 0.16f), 1.0f);
+        c.fillPill(clsBtn, pillIdleBg);
+        c.strokePill(clsBtn, pillIdleStroke, 1.0f);
         r.drawText(L"Close (Esc)", pillTextRect(clsBtn, 11.5f), 11.5f, t.fgPrimary, gfx::TextAlign::Center, false);
 
         // Optional sung lyric line above bottom-left track readout.
@@ -2002,7 +2040,7 @@ public:
         const float barLeft = 48.0f;
         const float barRight = w - 48.0f;
         const float barY = h - 30.0f;
-        c.fillRect({barLeft, barY - 1.5f, barRight, barY + 1.5f}, Color::rgb(0xFFFFFF, 0.14f), 1.5f);
+        c.fillRect({barLeft, barY - 1.5f, barRight, barY + 1.5f}, t.hairlineStrong, 1.5f);
         if (state_.playbackDurationMs > 0) {
             const float ratio = std::clamp(
                 static_cast<float>(state_.playbackPositionMs) / static_cast<float>(state_.playbackDurationMs),
@@ -2105,8 +2143,8 @@ private:
                            brass.withAlpha(0.18f * bass), 1.5f);
         }
         c.strokeCircle(center, innerR - 4.0f, brass.withAlpha(0.32f), 1.25f);
-        c.fillCircle(center, innerR - 10.0f, Color::rgb(0x12100E, 0.94f));
-        c.strokeCircle(center, innerR - 10.0f, Color::rgb(0xFFFFFF, 0.09f), 1.0f);
+        c.fillCircle(center, innerR - 10.0f, state_.theme.bgRaised.withAlpha(0.94f));
+        c.strokeCircle(center, innerR - 10.0f, state_.theme.hairlineDefault, 1.0f);
 
         // Mirrored radial spectrum bars (64 bins around 360 deg).
         constexpr int kSpokes = 64;
@@ -2139,7 +2177,7 @@ private:
     void paintWave(Canvas& c, const Rect& area, const Color& accent, const Color& brass) {
         const float midY = (area.top + area.bottom) * 0.5f;
         const float amp = area.height() * 0.34f;
-        c.hline(area.left, area.right, midY, Color::rgb(0xFFFFFF, 0.08f));
+        c.hline(area.left, area.right, midY, state_.theme.hairlineSubtle);
 
         constexpr size_t kPts = 128;
         std::array<Point, kPts> pts{};

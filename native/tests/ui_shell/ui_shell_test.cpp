@@ -3191,7 +3191,7 @@ void testHomeSupportCardAndShelves() {
     EXPECT(ot::ui::isSupportCardVisible(state));
     state.supportCardHiddenAt = state.nowUnixSeconds;
     EXPECT(!ot::ui::isSupportCardVisible(state));
-    state.nowUnixSeconds += 29LL * 86'400LL;
+    state.nowUnixSeconds += 59LL * 86'400LL;
     EXPECT(!ot::ui::isSupportCardVisible(state));
     state.nowUnixSeconds += 86'400LL;
     EXPECT(ot::ui::isSupportCardVisible(state));

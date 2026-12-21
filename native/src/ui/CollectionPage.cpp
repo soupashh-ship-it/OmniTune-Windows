@@ -1170,6 +1170,8 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
         [&state] { state.requestToggleEnhancePlaylist = true; }});
     data.actions.push_back({L"Smart reorder", "sort", false, playlist.tracks.size() >= 3,
         [&state] { state.requestOpenSmartReorder = true; }});
+    data.actions.push_back({L"Remove duplicates", "trash", false, playlist.tracks.size() >= 2,
+        [&state] { state.requestRemovePlaylistDuplicates = true; }});
     if (state.smartReorderUndoPlaylistId == playlistId && !state.smartReorderUndoBackup.empty()) {
         data.actions.push_back({L"Undo reorder", "refresh", false, true,
             [&state] { state.requestUndoSmartReorder = true; }});

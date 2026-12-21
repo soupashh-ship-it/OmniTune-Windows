@@ -201,6 +201,15 @@ Theme themeFromText(std::string_view text, bool lightTheme, std::string_view fix
         }
     }
 
+    // Match ShadeTube's Theme::adaptAccent: darken light-theme accents (or lighten dark-theme ones) so UI
+    // strokes and accent labels always clear >= 3:1 against bg.base.
+    const Color adapted = Theme::adaptAccent(theme.accent, theme.bgBase, lightTheme);
+    if (std::abs(adapted.r - theme.accent.r) > 0.002f || std::abs(adapted.g - theme.accent.g) > 0.002f ||
+        std::abs(adapted.b - theme.accent.b) > 0.002f) {
+        theme.accent = adapted;
+        derived = true;
+    }
+
     if (derived || !hasAccentHover) {
         if (lightTheme) {
             theme.accentHover = {std::max(0.0f, theme.accent.r * 0.85f), std::max(0.0f, theme.accent.g * 0.85f),
@@ -318,6 +327,19 @@ double Theme::contrastRatio(Color first, Color second) {
 }
 
 Color Theme::readable(Color background) { return bestContrastText(background); }
+
+Color Theme::adaptAccent(Color base, Color background, bool lightTheme) {
+    const Color opaqueBase{base.r, base.g, base.b, 1.0f};
+    const Color opaqueBg{background.r, background.g, background.b, 1.0f};
+    if (contrastRatio(opaqueBase, opaqueBg) >= 3.0) return base;
+    const Hsl h = toHsl(opaqueBase);
+    const float step = lightTheme ? -0.01f : 0.01f;
+    for (float l = h.l + step; l > 0.0f && l < 1.0f; l += step) {
+        const Color candidate = fromHsl({h.h, h.s, l}, base.a);
+        if (contrastRatio({candidate.r, candidate.g, candidate.b, 1.0f}, opaqueBg) >= 3.0) return candidate;
+    }
+    return fromHsl({h.h, h.s, lightTheme ? 0.0f : 1.0f}, base.a);
+}
 
 float Color::luminance() const { return static_cast<float>(ot::gfx::luminance(*this)); }
 

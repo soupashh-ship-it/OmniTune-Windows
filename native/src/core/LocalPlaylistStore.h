@@ -38,6 +38,7 @@ public:
     bool reorderTracks(std::string_view id, const std::vector<std::size_t>& order);
     std::optional<std::vector<std::size_t>> moveTrack(std::string_view id, std::size_t source,
                                                       std::size_t destination);
+    std::size_t removeDuplicates(std::string_view id);
     bool deletePlaylist(std::string_view id);
 
 private:

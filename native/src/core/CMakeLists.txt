@@ -39,6 +39,7 @@ add_library(ot_core STATIC
     SingleInstance.cpp
     SmartShuffleLogic.cpp
     SnoozeStore.cpp
+    Socks5Bridge.cpp
     SongRecognizer.cpp
     SponsorBlock.cpp
     SpotifyExport.cpp

@@ -965,7 +965,7 @@ void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
     const float catalogHover = pointerHoverOpacity(s, catalog);
     if (!catalog.empty()) {
         paintHoverFill(r, s, catalog, s.theme.overlayHover, 1.0f, 999.0f);
-        const std::wstring catalogTag = s.openCatalog == "mb"
+        const std::wstring catalogTag = (s.openCatalog == "mb" || s.openCatalog == "musicbrainz")
                                             ? L"OPEN DATA \u00B7 MUSICBRAINZ \u25BE"
                                             : L"OPEN DATA \u00B7 YOUTUBE MUSIC \u25BE";
         const std::wstring account = s.spotifyAccountName.empty()
@@ -4273,7 +4273,7 @@ bool isTrackSnoozed(const ShellState& state, std::string_view trackId) {
 bool isSupportCardVisible(const ShellState& state) {
     if (state.supportCardHiddenAt <= 0) return true;
     if (state.nowUnixSeconds <= 0 || state.nowUnixSeconds < state.supportCardHiddenAt) return false;
-    return (state.nowUnixSeconds - state.supportCardHiddenAt) >= 30LL * 86'400LL;
+    return (state.nowUnixSeconds - state.supportCardHiddenAt) >= 60LL * 86'400LL;
 }
 
 std::vector<std::size_t> visibleSearchIndices(const ShellState& state) {
@@ -6590,7 +6590,8 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
             } else if (id == "discover") {
                 if (shelfVisible("discover")) {
                     if (s.homeShelves.empty() && s.homeShelvesLoading) {
-                        auto& loading = section(Kind::Loading, L"Discover", s.openCatalog == "mb" ? L"MUSICBRAINZ" : L"YOUTUBE MUSIC");
+                        auto& loading = section(Kind::Loading, L"Discover",
+                                                (s.openCatalog == "mb" || s.openCatalog == "musicbrainz") ? L"MUSICBRAINZ" : L"YOUTUBE MUSIC");
                         (void)loading;
                     }
                     for (size_t si = 0; si < s.homeShelves.size(); ++si) {
@@ -7148,13 +7149,14 @@ std::vector<MenuItem> buildCatalogMenuItems(ShellState& state) {
     }
     items.push_back(MenuItem::sep());
     {
+        const bool isMb = state.openCatalog == "mb" || state.openCatalog == "musicbrainz";
         MenuItem ytm{L"Open Data \u00B7 YouTube Music", "music-note",
-                     state.openCatalog != "mb" ? L"\u2713" : L"", [&state] {
+                     !isMb ? L"\u2713" : L"", [&state] {
                          state.requestSwitchCatalog = "ytm";
                      }};
         items.push_back(std::move(ytm));
         MenuItem mb{L"Open Data \u00B7 MusicBrainz", "radio",
-                    state.openCatalog == "mb" ? L"\u2713" : L"", [&state] {
+                    isMb ? L"\u2713" : L"", [&state] {
                         state.requestSwitchCatalog = "mb";
                     }};
         items.push_back(std::move(mb));

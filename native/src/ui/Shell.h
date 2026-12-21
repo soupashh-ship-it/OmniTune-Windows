@@ -1549,6 +1549,7 @@ struct ShellState {
     bool smartShuffleActive = false;
     std::vector<std::string> enhancedPlaylistIds;
     bool requestToggleEnhancePlaylist = false;
+    bool requestRemovePlaylistDuplicates = false;
     bool smartReorderPreviewOpen = false;
     std::wstring smartReorderSummary;
     std::vector<std::wstring> smartReorderBefore;

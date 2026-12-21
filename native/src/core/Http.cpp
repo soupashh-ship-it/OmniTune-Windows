@@ -4,6 +4,7 @@
 #include "core/Log.h"
 #include "core/Secret.h"
 #include "core/Settings.h"
+#include "core/Socks5Bridge.h"
 #include "core/Util.h"
 
 #include <winsock2.h>
@@ -261,12 +262,14 @@ ProxyConfig readProxyConfig() {
     const std::string mode = settings.proxyMode();
 
     if (mode == "off") {
+        Socks5Bridge::get().stop();
         config.useSystem = false;
         config.enabled = false;
         config.description = L"off";
         return config;
     }
     if (mode != "http" && mode != "socks5") {
+        Socks5Bridge::get().stop();
         config.description = L"system";
         return config;
     }
@@ -274,6 +277,7 @@ ProxyConfig readProxyConfig() {
     const std::string host = settings.text("proxyHost");
     const int port = settings.integer("proxyPort");
     if (host.empty() || port <= 0 || port > 65535) {
+        Socks5Bridge::get().stop();
         config.description = L"system";
         return config;
     }
@@ -281,14 +285,24 @@ ProxyConfig readProxyConfig() {
     config.useSystem = false;
     config.enabled = true;
     config.bypassLocal = settings.flag("proxyBypassLocal");
-    const std::wstring scheme = mode == "socks5" ? L"socks5" : L"http";
     const std::wstring hostPort = toWide(host) + L":" + std::to_wstring(port);
-    config.server = mode == "socks5" ? (L"socks5://" + hostPort) : hostPort;
     config.user = toWide(settings.text("proxyUser"));
     if (!config.user.empty()) {
         if (const auto secret = Secret::read(AppPaths::get().proxySecrets)) config.password = toWide(*secret);
     }
-    config.description = scheme + L"://" + hostPort;
+    if (mode == "socks5") {
+        // WinHTTP does not support socks5:// directly; tunnel through local loopback HTTP-to-SOCKS5 bridge.
+        const std::string localEndpoint = Socks5Bridge::get().ensureEndpoint(
+            host, port, toUtf8(config.user), toUtf8(config.password));
+        config.server = localEndpoint.empty() ? L"omnitune-proxy-unavailable.invalid:9" : toWide(localEndpoint);
+        config.user.clear();      // Bridge handles RFC 1929 auth upstream
+        config.password.clear();
+        config.description = L"socks5://" + hostPort;
+    } else {
+        Socks5Bridge::get().stop();
+        config.server = hostPort;
+        config.description = L"http://" + hostPort;
+    }
     return config;
 }
 

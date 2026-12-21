@@ -2601,10 +2601,16 @@ int runApp(const LaunchOptions& options) {
     state.themeMode = std::clamp(settings.integer("theme"), 0, 2);
     state.themeDark = settings.text("themeDark");
     state.themeLight = settings.text("themeLight");
+    state.customThemeActive = settings.flag("customThemeActive");
     state.accentMode = settings.integer("accentMode");
     state.fixedAccent = settings.text("fixedAccent");
     state.uiFont = ot::core::toWide(settings.text("uiFont"));
-    state.openCatalog = settings.text("openCatalog") == "mb" ? "mb" : "ytm";
+    {
+        const std::string cat = settings.text("openCatalog");
+        state.openCatalog = (cat == "mb" || cat == "musicbrainz") ? "mb" : "ytm";
+    }
+    state.cornerRadiusPx = ot::gfx::corners::clampSetting(settings.integer("cornerRadius"));
+    ot::ui::setCornerRadius(state.cornerRadiusPx);
     state.grainEnabled = settings.flag("grain");
     state.settingsExpandedCards = 0u;
     state.reduceMotion = settings.flag("reduceMotion");
@@ -2674,6 +2680,12 @@ int runApp(const LaunchOptions& options) {
     state.preloadNext = settings.flag("preloadNext");
     state.endlessPlayback = settings.flag("endlessPlayback");
     state.smartShuffle = settings.flag("smartShuffle");
+    if (const auto ec = settings.raw().find("enhancedCollections"); ec != settings.raw().end() && ec->is_array()) {
+        state.enhancedPlaylistIds.clear();
+        for (const auto& item : *ec) {
+            if (item.is_string()) state.enhancedPlaylistIds.push_back(item.get<std::string>());
+        }
+    }
     state.tasteModel = settings.flag("tasteModel");
     state.altSource = settings.text("altSource").empty() ? "off" : settings.text("altSource");
     state.altSoundCloud = settings.flag("altSoundCloud");
@@ -3443,8 +3455,40 @@ int runApp(const LaunchOptions& options) {
         const bool light = state.themeMode == 1 || (state.themeMode == 2 && systemUsesLightTheme());
         const std::string_view preset = light ? std::string_view(state.themeLight) : std::string_view(state.themeDark);
         const std::string_view fixedAccent = state.accentMode == 1 ? std::string_view(state.fixedAccent) : std::string_view();
-        state.theme = assetsOverride.empty() ? ot::gfx::Theme::loadEmbeddedPreset(preset, light, fixedAccent)
-                                            : ot::gfx::Theme::loadPreset(assetsOverride, preset, light, fixedAccent);
+        bool appliedCustom = false;
+        if (state.customThemeActive) {
+            customThemeStore.setPath(ot::core::AppPaths::get().base / L"custom-themes.json");
+            const auto saved = customThemeStore.themes();
+            if (!saved.empty()) {
+                const auto& ct = saved.front();
+                const bool ctLight = ot::core::wcagRelativeLuminance(ct.bgBase) > 0.4;
+                nlohmann::json doc = {
+                    {"name", ct.name},
+                    {"color", {
+                        {"bg", {
+                            {"base", ot::core::formatHexRgb(ct.bgBase)},
+                            {"raised", ot::core::formatHexRgb(ct.bgRaised)},
+                            {"overlay", ot::core::formatHexRgb(ct.bgRaised)},
+                            {"elevated", ot::core::formatHexRgb(ct.bgRaised)},
+                            {"sunken", ot::core::formatHexRgb(ct.bgBase)},
+                        }},
+                        {"fg", {
+                            {"primary", ot::core::formatHexRgb(ct.fgPrimary)},
+                            {"secondary", ot::core::formatHexRgb(ct.fgSecondary)},
+                        }},
+                        {"accent", {
+                            {"base", ot::core::formatHexRgb(ct.accent)},
+                        }},
+                    }},
+                };
+                state.theme = ot::gfx::Theme::loadDocument(doc.dump(), ctLight, fixedAccent, ct.name);
+                appliedCustom = true;
+            }
+        }
+        if (!appliedCustom) {
+            state.theme = assetsOverride.empty() ? ot::gfx::Theme::loadEmbeddedPreset(preset, light, fixedAccent)
+                                                 : ot::gfx::Theme::loadPreset(assetsOverride, preset, light, fixedAccent);
+        }
         if (window.hwnd()) window.setDarkFrame(!state.theme.light);
     };
     applyTheme();
@@ -6217,6 +6261,8 @@ int runApp(const LaunchOptions& options) {
             settings.raw().value("miniPlaces", nlohmann::json::object()), state.miniPlayerMode,
             rectangle.left, rectangle.top);
         settings.set("miniPlaces", std::move(places));
+        settings.set("miniX", static_cast<int>(rectangle.left));
+        settings.set("miniY", static_cast<int>(rectangle.top));
         settings.save();
     };
     const auto openMiniPlayer = [&] {
@@ -8081,13 +8127,30 @@ int runApp(const LaunchOptions& options) {
                     }
                     refreshLocalPlaylistRows(state, localPlaylists);
                 }
+                std::size_t catalogAdded = 0;
+                {
+                    ot::core::spotify_export::SavedLibraryCatalogStore savedCatalog(appPaths.base / L"saved-catalog.json");
+                    savedCatalog.load();
+                    catalogAdded = savedCatalog.mergeFrom(c->spotifyLib);
+                    if (catalogAdded > 0) savedCatalog.save();
+                    bool albumIdsChanged = false;
+                    for (const auto& alb : savedCatalog.albums()) {
+                        const std::string key = !alb.uri.empty() ? alb.uri : (alb.artist + " - " + alb.title);
+                        if (!key.empty() && std::find(state.savedAlbumIds.begin(), state.savedAlbumIds.end(), key) ==
+                                                state.savedAlbumIds.end()) {
+                            state.savedAlbumIds.push_back(key);
+                            albumIdsChanged = true;
+                        }
+                    }
+                    if (albumIdsChanged) saveSavedAlbumsAtomic();
+                }
                 state.importDialogTitle = L"Spotify Import Complete";
                 state.importDialogSummary = L"Added " + std::to_wstring(likedAdded) + L" liked songs, " +
                                             std::to_wstring(tracksAdded) + L" tracks across " +
                                             std::to_wstring(playlistsMerged) + L" playlists.";
-                state.importDialogDetail = L"Albums: " + std::to_wstring(c->spotifyLib.albums.size()) +
+                state.importDialogDetail = L"Saved albums: " + std::to_wstring(c->spotifyLib.albums.size()) +
                                            L"  \u2022  Followed artists: " + std::to_wstring(c->spotifyLib.artists.size()) +
-                                           L"  \u2022  Re-importing is idempotent.";
+                                           L"  \u2022  " + std::to_wstring(catalogAdded) + L" catalog item(s) persisted  \u2022  Re-importing is idempotent.";
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.importDialogSummary, ot::core::nowUnixMs());
             } else if (c->kind == "spotify-history") {
                 history.load(appPaths.history);
@@ -9779,8 +9842,11 @@ int runApp(const LaunchOptions& options) {
             handled = true;
         }
         if (!state.requestSwitchCatalog.empty()) {
-            const std::string next = state.requestSwitchCatalog == "mb" ? "mb" : "ytm";
+            const std::string next = (state.requestSwitchCatalog == "mb" || state.requestSwitchCatalog == "musicbrainz")
+                                         ? "mb"
+                                         : "ytm";
             state.requestSwitchCatalog.clear();
+            settings.set("catalogChosen", true);
             if (next != state.openCatalog) {
                 state.openCatalog = next;
                 settings.set("openCatalog", next);
@@ -10280,6 +10346,13 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestThemeChange) {
             state.requestThemeChange = false;
+            const bool presetSwitched = (state.themeDark != settings.text("themeDark")) ||
+                                        (state.themeLight != settings.text("themeLight")) ||
+                                        (state.themeMode != settings.integer("theme"));
+            if (presetSwitched && state.customThemeActive) {
+                state.customThemeActive = false;
+                settings.set("customThemeActive", false);
+            }
             settings.set("theme", state.themeMode);
             settings.set("themeDark", state.themeDark);
             settings.set("themeLight", state.themeLight);
@@ -10288,7 +10361,10 @@ int runApp(const LaunchOptions& options) {
             settings.set("uiFont", ot::core::toUtf8(state.uiFont));
             settings.set("grain", state.grainEnabled);
             settings.set("reduceMotion", state.reduceMotion);
-            settings.set("cornerRadius", ot::gfx::corners::clampSetting(state.cornerRadiusPx));
+            const int clampedRadius = ot::gfx::corners::clampSetting(state.cornerRadiusPx);
+            state.cornerRadiusPx = clampedRadius;
+            settings.set("cornerRadius", clampedRadius);
+            ot::ui::setCornerRadius(clampedRadius);
             settings.set("seekWave", state.seekWaveEnabled);
             settings.set("edgeLight", state.edgeLightEnabled);
             settings.set("pageTransitions", state.pageTransitionsEnabled);
@@ -12185,17 +12261,66 @@ int runApp(const LaunchOptions& options) {
             const std::wstring previewLabel = !state.requestHoldPreviewTitle.empty()
                                                   ? state.requestHoldPreviewTitle
                                                   : (!state.requestHoldPreviewArtist.empty() ? state.requestHoldPreviewArtist : std::wstring(L"Selected item"));
+            const std::string previewId = state.requestHoldPreviewId;
             state.requestHoldPreviewCard = false;
             state.requestHoldPreviewArtist.clear();
-            state.previewActive = true;
-            state.previewTrackId = state.requestHoldPreviewId;
             state.requestTogglePreview = false;
-            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"20s preview: " + previewLabel, ot::core::nowUnixMs());
+            if (state.previewMode == "off") {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Track previews are turned off in Settings.", ot::core::nowUnixMs());
+            } else if (playback && playback->previewActive() && state.previewTrackId == previewId) {
+                playback->stopPreview();
+                state.previewActive = false;
+                state.previewTrackId.clear();
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Preview stopped.", ot::core::nowUnixMs());
+            } else {
+                fs::path localPreview;
+                int64_t durationHint = state.playbackDurationMs;
+                for (const auto& lt : state.localFileTracks) {
+                    if ((!previewId.empty() && ot::core::toUtf8(lt.path) == previewId) ||
+                        (!state.requestHoldPreviewTitle.empty() && lt.title == state.requestHoldPreviewTitle)) {
+                        localPreview = lt.path;
+                        durationHint = lt.durationMs;
+                        break;
+                    }
+                }
+                if (localPreview.empty()) {
+                    for (const auto& liked : state.likedTracks) {
+                        if (!liked.localPath.empty() && (liked.id == previewId || liked.title == previewLabel)) {
+                            localPreview = liked.localPath;
+                            durationHint = liked.durationMs;
+                            break;
+                        }
+                    }
+                }
+                if (localPreview.empty() && !state.currentTrackPath.empty() &&
+                    (previewId.empty() || previewId == state.currentTrackId)) {
+                    localPreview = ot::core::toWide(state.currentTrackPath);
+                }
+                std::string err;
+                const int64_t startMs = ot::audio::computePreviewStartMs(durationHint, {});
+                if (!localPreview.empty() && playback &&
+                    playback->startPreviewFile(localPreview, previewId, startMs, 1.0f, &err)) {
+                    state.previewActive = true;
+                    state.previewTrackId = previewId;
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"20s preview: " + previewLabel, ot::core::nowUnixMs());
+                } else {
+                    state.previewActive = false;
+                    state.previewTrackId.clear();
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                      err.empty() ? (L"Preview unavailable (no local or cached audio for " + previewLabel + L").")
+                                                  : ot::core::toWide(err),
+                                      ot::core::nowUnixMs());
+                }
+            }
             handled = true;
         }
         if (state.requestTogglePreview) {
             state.requestTogglePreview = false;
-            state.previewActive = !state.previewActive;
+            if (state.previewMode == "off") {
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Track previews are turned off in Settings.", ot::core::nowUnixMs());
+            } else {
+                ot::app::commands::run("preview");
+            }
             handled = true;
         }
         if (state.requestJamGuestMatchOverride) {
@@ -12717,17 +12842,19 @@ int runApp(const LaunchOptions& options) {
         if (state.requestScrobbleSettingsChange) {
             state.requestScrobbleSettingsChange = false;
             ensureWave2dStoresLoaded();
+            const bool masterEnabled = state.lastfmEnabled || state.listenBrainzEnabled;
+            settings.set("scrobbleEnabled", masterEnabled);
             settings.set("lastfmEnabled", state.lastfmEnabled);
             settings.set("listenBrainzEnabled", state.listenBrainzEnabled);
             auto cfg = scrobbler.config();
-            cfg.lastfmEnabled = state.lastfmEnabled;
-            cfg.listenBrainzEnabled = state.listenBrainzEnabled;
+            cfg.lastfmEnabled = masterEnabled && state.lastfmEnabled;
+            cfg.listenBrainzEnabled = masterEnabled && state.listenBrainzEnabled;
             cfg.listenBrainzToken = ot::core::toUtf8(state.listenBrainzTokenInput);
             scrobbler.setConfig(cfg);
             state.scrobbleQueuedCount = static_cast<int>(scrobbler.queuedCount());
             state.scrobbleStatus = state.privateSessionActive
                 ? L"Paused (Private Session active)"
-                : (state.lastfmEnabled || state.listenBrainzEnabled ? L"Scrobbling active" : L"Scrobbling off");
+                : (masterEnabled ? L"Scrobbling active" : L"Scrobbling off");
             handled = true;
         }
         if (state.requestVerifyListenBrainz) {
@@ -12802,36 +12929,78 @@ int runApp(const LaunchOptions& options) {
             ensureWave2dStoresLoaded();
             ot::core::CustomThemeSpec spec;
             spec.id = "custom-1";
-            spec.name = ot::core::toUtf8(state.customThemeName);
-            if (const auto c = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeBg))) spec.bgBase = *c;
-            if (const auto c = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeSurface))) spec.bgRaised = *c;
-            if (const auto c = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeText))) spec.fgPrimary = *c;
-            if (const auto c = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeMuted))) spec.fgSecondary = *c;
-            if (const auto c = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeAccent))) spec.accent = *c;
-            const auto report = ot::core::evaluateThemeContrast(spec);
-            state.customThemeContrastRatio = report.primaryOnBase;
-            state.customThemeContrastPasses = report.passesAaPrimary;
+            spec.name = state.customThemeName.empty() ? "Custom Theme" : ot::core::toUtf8(state.customThemeName);
+            const auto pBg = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeBg));
+            const auto pSurf = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeSurface));
+            const auto pText = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeText));
+            const auto pMuted = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeMuted));
+            const auto pAcc = ot::core::parseHexRgb(ot::core::toUtf8(state.customThemeAccent));
+            const bool validHex = pBg && pSurf && pText && pMuted && pAcc;
+            if (pBg) spec.bgBase = *pBg;
+            if (pSurf) spec.bgRaised = *pSurf;
+            if (pText) spec.fgPrimary = *pText;
+            if (pMuted) spec.fgSecondary = *pMuted;
+            if (pAcc) spec.accent = *pAcc;
+            spec.isLight = ot::core::wcagRelativeLuminance(spec.bgBase) > 0.4;
             if (state.requestSaveCustomTheme) {
                 state.requestSaveCustomTheme = false;
-                customThemeStore.upsert(spec);
-                customThemeStore.save();
-                state.customThemeActive = true;
-                settings.set("customThemeActive", true);
-                state.customThemeStatus = report.passesAaPrimary
-                    ? L"Custom theme saved (WCAG AA pass)."
-                    : L"Custom theme saved (Warning: primary text contrast below 4.5:1).";
+                if (!validHex) {
+                    state.customThemeStatus = L"Invalid hex color — use #RRGGBB for all 5 fields.";
+                } else {
+                    const auto report = ot::core::evaluateThemeContrast(spec);
+                    state.customThemeContrastRatio = report.primaryOnBase;
+                    state.customThemeContrastPasses = report.passesAaPrimary;
+                    customThemeStore.upsert(spec);
+                    customThemeStore.save();
+                    state.customThemeActive = true;
+                    settings.set("customThemeActive", true);
+                    applyTheme();
+                    state.customThemeStatus = report.passesAaPrimary
+                        ? L"Custom theme applied & saved (WCAG AA pass)."
+                        : L"Custom theme applied & saved (Warning: primary text contrast below 4.5:1).";
+                }
             }
             if (state.requestExportCustomTheme) {
                 state.requestExportCustomTheme = false;
-                const std::string exported = ot::core::serializeCustomThemeJson(spec);
-                state.customThemeStatus = L"Exported custom theme JSON (" + std::to_wstring(exported.size()) + L" bytes).";
+                if (!validHex) {
+                    state.customThemeStatus = L"Fix invalid hex colors before exporting.";
+                } else {
+                    const std::string exported = ot::core::serializeCustomThemeJson(spec);
+                    const bool copied = ot::ui::clipboard::setText(window.hwnd(), ot::core::toWide(exported));
+                    state.customThemeStatus = copied
+                        ? (L"Copied custom theme JSON (" + std::to_wstring(exported.size()) + L" bytes) to clipboard.")
+                        : L"Could not write custom theme JSON to clipboard.";
+                }
             }
             if (state.requestImportCustomTheme) {
                 state.requestImportCustomTheme = false;
-                const auto saved = customThemeStore.themes();
-                state.customThemeStatus = saved.empty()
-                    ? L"No saved custom theme JSON to import."
-                    : (L"Imported custom theme: " + ot::core::toWide(saved.front().name));
+                const std::wstring clip = ot::ui::clipboard::readText(window.hwnd(), 65536);
+                std::string parseErr;
+                const auto parsed = ot::core::parseCustomThemeJson(ot::core::toUtf8(clip), &parseErr);
+                if (!parsed) {
+                    state.customThemeStatus = parseErr.empty()
+                        ? L"Clipboard does not contain valid 5-color theme JSON."
+                        : ot::core::toWide(parseErr);
+                } else {
+                    ot::core::CustomThemeSpec imported = *parsed;
+                    imported.id = "custom-1";
+                    imported.isLight = ot::core::wcagRelativeLuminance(imported.bgBase) > 0.4;
+                    state.customThemeName = ot::core::toWide(imported.name);
+                    state.customThemeBg = ot::core::toWide(ot::core::formatHexRgb(imported.bgBase));
+                    state.customThemeSurface = ot::core::toWide(ot::core::formatHexRgb(imported.bgRaised));
+                    state.customThemeText = ot::core::toWide(ot::core::formatHexRgb(imported.fgPrimary));
+                    state.customThemeMuted = ot::core::toWide(ot::core::formatHexRgb(imported.fgSecondary));
+                    state.customThemeAccent = ot::core::toWide(ot::core::formatHexRgb(imported.accent));
+                    const auto report = ot::core::evaluateThemeContrast(imported);
+                    state.customThemeContrastRatio = report.primaryOnBase;
+                    state.customThemeContrastPasses = report.passesAaPrimary;
+                    customThemeStore.upsert(imported);
+                    customThemeStore.save();
+                    state.customThemeActive = true;
+                    settings.set("customThemeActive", true);
+                    applyTheme();
+                    state.customThemeStatus = L"Imported & applied custom theme: " + ot::core::toWide(imported.name);
+                }
             }
             handled = true;
         }
@@ -12965,9 +13134,28 @@ int runApp(const LaunchOptions& options) {
                 const bool on = (it == state.enhancedPlaylistIds.end());
                 if (on) state.enhancedPlaylistIds.push_back(pid);
                 else state.enhancedPlaylistIds.erase(it);
+                settings.set("enhancedCollections", state.enhancedPlaylistIds);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success,
                                   on ? L"Playlist Enhance enabled." : L"Playlist Enhance disabled.",
                                   ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
+        if (state.requestRemovePlaylistDuplicates) {
+            state.requestRemovePlaylistDuplicates = false;
+            const std::string pid = state.selectedPlaylistId;
+            if (!pid.empty() && state.playlistStoreReady) {
+                const std::size_t removed = localPlaylists.removeDuplicates(pid);
+                if (removed > 0) {
+                    refreshLocalPlaylistRows(state, localPlaylists);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success,
+                                      L"Removed " + std::to_wstring(removed) + L" duplicate track(s).",
+                                      ot::core::nowUnixMs());
+                } else {
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                      L"No duplicate tracks found in this playlist.",
+                                      ot::core::nowUnixMs());
+                }
             }
             handled = true;
         }
