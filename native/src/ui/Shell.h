@@ -247,7 +247,7 @@ struct LibraryHistoryRowState {
     friend bool operator==(const LibraryHistoryRowState&, const LibraryHistoryRowState&) = default;
 };
 
-enum class LibrarySortMode { Recent, Track, Artist };
+enum class LibrarySortMode { Recent, RecentlyAdded, Track, Artist };
 enum class LibraryViewMode { List, Grid };
 
 struct LibraryPreferences {
@@ -347,6 +347,7 @@ struct ArtistReleaseUiState {
     std::wstring title;
     std::wstring year;
     std::wstring cover;
+    std::string releaseDateIso;
 };
 
 struct AlbumTrackUiState {
@@ -1778,6 +1779,32 @@ struct ShellState {
     std::wstring lastUpdateCheckText = L"Never checked";
     bool requestOpenReleaseNotes = false;
     bool requestOpenUninstallDialog = false;
+
+    // Wave 3B: D1 Global Shell, D2 Preview/Snooze/AI, D3 Library Sort/Filter, D4 Artist & Album Parity
+    float systemCaptionWidthDip = 120.0f;    // D1-01: DWM/Windhawk caption width
+    std::vector<float> routeBackScrolls;     // D1-02: per-entry scroll offset restore
+    std::vector<float> routeForwardScrolls;
+    bool connectWelcomeOpen = false;         // D1-04: First-run Open-Catalog Connect screen
+    bool connectWelcomeDismissed = false;
+    int legacySpotifyCleanedFiles = 0;
+    float sidebarWidthAnim = 240.0f;         // D1-09: Animated rail morph (72..420)
+    bool sidebarDropZoneActive = false;      // D1-09: Drag-onto-sidebar drop zone highlight
+    bool requestHoldPreviewCard = false;     // D2-17: Press-and-hold 20s preview
+    std::string requestHoldPreviewId;
+    std::wstring requestHoldPreviewTitle;
+    std::wstring requestHoldPreviewArtist;
+    bool artistVerified = false;             // D4-02: Verified seal, followers, AI/blocked badges
+    int64_t artistFollowers = 0;
+    bool artistIsAi = false;
+    bool artistIsBlocked = false;
+    bool requestPlayArtistRelease = false;   // D4-05: Hover play on Latest Release card
+    std::string requestPlayArtistReleaseId;
+    bool artistTopTracksExpanded = false;    // D4-08: 5 collapsed -> 10 expanded toggle
+    std::vector<ArtistReleaseUiState> artistFeaturingPlaylists; // D4-11: Playlists featuring artist
+    bool artistBioExpanded = false;          // D4-12: Expandable About card
+    std::vector<std::wstring> artistTopCities;
+    std::vector<std::wstring> artistGenres;
+    std::vector<std::pair<std::wstring, std::string>> artistExternalLinks;
     bool uninstallConfirmOpen = false;
 
     RetainedSessionSlot retained;

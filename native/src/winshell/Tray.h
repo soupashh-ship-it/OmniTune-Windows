@@ -11,10 +11,11 @@ namespace ot::winshell {
 
 class Tray {
 public:
-    enum class Command { TogglePlay, Next, Previous, MiniPlayer, Show, Quit };
+    enum class Command { TogglePlay, Next, Previous, MiniPlayer, TogglePrivateSession, Show, Quit };
     struct MenuState {
         bool playing = false;
         bool hasTrack = false;
+        bool privateSession = false;
     };
 
     explicit Tray(bool darkMenus);

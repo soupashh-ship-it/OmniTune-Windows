@@ -1,5 +1,6 @@
 #include "ui/ArtistTrackInfoPage.h"
 
+#include "core/Wave3BHelpers.h"
 #include "ui/CollapsingHeader.h"
 #include "ui/Controls.h"
 #include "ui/DetailActions.h"
@@ -235,9 +236,16 @@ TrackTable* setArtistTrackTable(Widget& body, ShellState& state) {
     enableDetailInfo(*table, state);
     table->setCompactRows(state.windowWidth < 600);
     std::vector<TrackTableRow> rows;
-    rows.reserve(state.artistTopTracks.size());
-    for (size_t i = 0; i < state.artistTopTracks.size(); ++i) {
+    const size_t maxVisible = state.artistTopTracksExpanded
+        ? (std::min<size_t>)(10, state.artistTopTracks.size())
+        : (std::min<size_t>)(5, state.artistTopTracks.size());
+    rows.reserve(maxVisible);
+    for (size_t i = 0; i < state.artistTopTracks.size() && rows.size() < maxVisible; ++i) {
         const auto& track = state.artistTopTracks[i];
+        ot::core::TrackFilterContext fctx{};
+        fctx.artistIsAi = state.artistIsAi;
+        fctx.hideAiTracks = (state.aiFilter == "hide");
+        if (ot::core::shouldHideArtistTrack(fctx)) continue;
         TrackTableRow row;
         row.id = track.id.empty() && !track.videoId.empty() ? "yt:" + track.videoId : track.id;
         row.key = "artist-top:" + std::to_string(i);
@@ -288,32 +296,71 @@ TrackTable* setArtistTrackTable(Widget& body, ShellState& state) {
 class LatestReleaseCard final : public Widget {
 public:
     explicit LatestReleaseCard(ShellState& state) : state_(state) { focusable = true; }
+    const ArtistReleaseUiState* pickLatest() const {
+        const std::string today = core::todayIsoDateUtc();
+        for (const auto& r : state_.artistAlbums) {
+            if (!r.releaseDateIso.empty() && core::isFutureReleaseDate(r.releaseDateIso, today)) continue;
+            return &r;
+        }
+        return state_.artistAlbums.empty() ? nullptr : &state_.artistAlbums.front();
+    }
+    Rect playButtonRect() const {
+        const Rect r = rect();
+        const float artSize = (std::min)(84.f, (std::max)(48.f, r.height() - 28.f));
+        const Rect art{r.left + 14.f, r.cy() - artSize * 0.5f, r.left + 14.f + artSize, r.cy() + artSize * 0.5f};
+        return {art.right - 30.f, art.bottom - 30.f, art.right - 4.f, art.bottom - 4.f};
+    }
     bool activatable() const override { return true; }
     bool onActivate() override {
-        if (state_.artistAlbums.empty()) return false;
-        openArtistRelease(state_, state_.artistAlbums.front(), toWindow(rect()));
+        const auto* release = pickLatest();
+        if (!release) return false;
+        openArtistRelease(state_, *release, toWindow(rect()));
         return true;
     }
     bool onMouseDown(const MouseEvent& e) override { return e.button == MouseButton::Left; }
-    void onMouseUp(const MouseEvent& e) override { if (rect().contains(e.pos)) onActivate(); }
+    void onMouseUp(const MouseEvent& e) override {
+        if (!rect().contains(e.pos)) return;
+        const auto* release = pickLatest();
+        if (release && hovered() && playButtonRect().contains(e.pos)) {
+            state_.requestPlayArtistRelease = true;
+            state_.requestPlayArtistReleaseId = release->id;
+            return;
+        }
+        onActivate();
+    }
     void paint(Canvas& c) override {
-        if (state_.artistAlbums.empty()) return;
+        const auto* release = pickLatest();
+        if (!release) return;
         const Rect r = rect();
-        const auto& release = state_.artistAlbums.front();
+        const std::string today = core::todayIsoDateUtc();
+        const bool isNew = !release->releaseDateIso.empty() && core::isReleaseNewWithinDays(release->releaseDateIso, today, 30);
         c.fillRounded(r, 10, colors().bgRaised);
         if (hovered()) c.fillRounded(r, 10, colors().overlayHover);
         c.strokeRounded(r, 10, hovered() ? accent().base : colors().hairDefault);
         const float artSize = (std::min)(84.f, (std::max)(48.f, r.height() - 28.f));
         const Rect art{r.left + 14.f, r.cy() - artSize * 0.5f, r.left + 14.f + artSize, r.cy() + artSize * 0.5f};
-        if (release.cover.empty() || !c.renderer().drawCachedCover(release.cover, art, 1, 6)) {
+        if (release->cover.empty() || !c.renderer().drawCachedCover(release->cover, art, 1, 6)) {
             c.fillRounded(art, 6, colors().bgOverlay);
             c.strokeRounded(art, 6, colors().hairSubtle);
         }
+        if (hovered()) {
+            const Rect pb = playButtonRect();
+            c.fillRounded(pb, pb.width() * 0.5f, accent().base);
+            c.icon("play", pb.inset(6.f), colors().fgInverse);
+        }
         const float tx = art.right + 14.f;
         const float tw = (std::max)(0.f, r.right - 14.f - tx);
-        const std::wstring eyebrow = release.year.empty() ? L"LATEST RELEASE" : (L"LATEST RELEASE \u00b7 " + release.year);
-        c.text(eyebrow, gfx::type::monoLabel, {tx, r.cy() - 30.f, tx + tw, r.cy() - 12.f}, colors().fgTertiary);
-        c.text(release.title, gfx::type::body.withSize(15), {tx, r.cy() - 10.f, tx + tw, r.cy() + 14.f}, colors().fgPrimary);
+        if (isNew) {
+            const Rect pill{tx, r.cy() - 32.f, tx + 38.f, r.cy() - 14.f};
+            c.fillRounded(pill, 4.f, accent().base);
+            c.text(gfx::Text(L"NEW", gfx::type::monoLabel), pill, colors().fgInverse);
+            const std::wstring eyebrow = release->year.empty() ? L"LATEST RELEASE" : (L"LATEST \u00b7 " + release->year);
+            c.text(eyebrow, gfx::type::monoLabel, {pill.right + 6.f, r.cy() - 30.f, tx + tw, r.cy() - 12.f}, colors().fgTertiary);
+        } else {
+            const std::wstring eyebrow = release->year.empty() ? L"LATEST RELEASE" : (L"LATEST RELEASE \u00b7 " + release->year);
+            c.text(eyebrow, gfx::type::monoLabel, {tx, r.cy() - 30.f, tx + tw, r.cy() - 12.f}, colors().fgTertiary);
+        }
+        c.text(release->title, gfx::type::body.withSize(15), {tx, r.cy() - 10.f, tx + tw, r.cy() + 14.f}, colors().fgPrimary);
         c.text(L"Album", gfx::type::caption, {tx, r.cy() + 14.f, tx + tw, r.cy() + 32.f}, colors().fgSecondary);
     }
 private:
@@ -322,14 +369,21 @@ private:
 
 class ArtistOverview final : public Widget {
 public:
-    explicit ArtistOverview(ShellState& state) {
+    explicit ArtistOverview(ShellState& state) : state_(state) {
         table_ = setArtistTrackTable(*this, state);
+        if (state.artistTopTracks.size() > 5) {
+            expandBtn_ = add<Button>(ButtonKind::Ghost, state.artistTopTracksExpanded ? L"Show less" : L"Show more (10)");
+            expandBtn_->onClick = [&state] {
+                state.artistTopTracksExpanded = !state.artistTopTracksExpanded;
+            };
+        }
         if (!state.artistAlbums.empty()) latest_ = add<LatestReleaseCard>(state);
     }
     float preferredHeight(float width) override {
         const bool side = latest_ && width >= 720;
         const float tw = side ? width - 328 : width;
-        return (std::max)(36 + table_->preferredHeight(tw), side ? 152.f : 0.f) + (latest_ && !side ? 132.f : 0.f);
+        const float expandH = expandBtn_ ? 38.f : 0.f;
+        return (std::max)(36 + table_->preferredHeight(tw) + expandH, side ? 152.f : 0.f) + (latest_ && !side ? 132.f : 0.f);
     }
     void layout() override {
         const float w = rect().width();
@@ -337,7 +391,12 @@ public:
         const float tw = side ? w - 328 : w;
         const float th = table_->preferredHeight(tw);
         table_->setRect(gfx::makeRect(0, 36, tw, th));
-        if (latest_) latest_->setRect(gfx::makeRect(side ? tw + 20 : 0, side ? 36 : 36 + th + 16,
+        float belowTable = 36 + th;
+        if (expandBtn_) {
+            expandBtn_->setRect(gfx::makeRect(0, belowTable + 6.f, 136.f, 30.f));
+            belowTable += 38.f;
+        }
+        if (latest_) latest_->setRect(gfx::makeRect(side ? tw + 20 : 0, side ? 36 : belowTable + 16.f,
                                                     side ? 308 : (std::min)(w, 420.f), 112));
     }
     void paint(Canvas& c) override {
@@ -346,7 +405,9 @@ public:
         paintChildren(c);
     }
 private:
+    ShellState& state_;
     TrackTable* table_ = nullptr;
+    Button* expandBtn_ = nullptr;
     LatestReleaseCard* latest_ = nullptr;
 };
 
@@ -447,8 +508,10 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
     const bool hasPlayableTopTrack = std::any_of(state.artistTopTracks.begin(), state.artistTopTracks.end(),
         [](const ArtistTrackUiState& track) { return !track.videoId.empty(); });
     DetailHeaderData header;
-    header.label = L"ARTIST";
-    header.title = state.artistName.empty() ? (state.artistLoading ? L"Loading artist…" : L"Artist") : state.artistName;
+    header.label = state.artistVerified ? L"\u2713 VERIFIED ARTIST" : L"ARTIST";
+    if (state.artistIsAi) header.label += L" \u00b7 AI FLAGGED";
+    if (state.artistIsBlocked) header.label += L" \u00b7 BLOCKED";
+    header.title = state.artistName.empty() ? (state.artistLoading ? L"Loading artist\u2026" : L"Artist") : state.artistName;
     header.description = state.artistCountry;
     header.cover = state.artistImage;
     header.banner = state.artistBanner;
@@ -457,6 +520,10 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
         header.metadata = formatCompactListeners(state.artistMonthlyListeners) + L" monthly listeners";
     else if (!state.artistId.empty())
         header.metadata = std::to_wstring(state.artistTopTracks.size()) + L" top tracks";
+    if (state.artistFollowers > 0) {
+        if (!header.metadata.empty()) header.metadata += L" \u00b7 ";
+        header.metadata += formatCompactListeners(state.artistFollowers) + L" followers";
+    }
     header.stacked = state.windowWidth < 600;
     header.actions.push_back({L"Play", "play", true, hasPlayableTopTrack, [&state] {
         if (state.artistTopTracks.empty()) return;
@@ -522,10 +589,78 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
         addMessage(page.page().body(), L"No top tracks are available for this artist.");
     }
 
-    if (!state.artistBio.empty()) {
+    if (!state.artistFeaturingPlaylists.empty()) {
+        addSectionTitle(page.page().body(), L"Playlists featuring " + (state.artistName.empty() ? L"this artist" : state.artistName));
+        auto* shelf = page.page().body().add<ShelfTrack>(state.windowWidth < 600);
+        std::vector<LibraryCell> cells;
+        cells.reserve(state.artistFeaturingPlaylists.size());
+        for (size_t i = 0; i < state.artistFeaturingPlaylists.size(); ++i) {
+            const auto& pl = state.artistFeaturingPlaylists[i];
+            LibraryCell cell;
+            cell.key = "artist-feat:" + (pl.id.empty() ? std::to_string(i) : pl.id);
+            cell.title = pl.title;
+            cell.gridSubtitle = pl.year.empty() ? L"Playlist" : pl.year;
+            cell.listSubtitle = cell.gridSubtitle;
+            cell.cover = pl.cover;
+            cell.icon = "playlist";
+            cell.context = "artist-featuring";
+            cell.playable = !pl.id.empty();
+            cells.push_back(std::move(cell));
+        }
+        shelf->setCells(std::move(cells));
+        shelf->onOpen = [&state, shelf](uint32_t idx) {
+            if (idx < state.artistFeaturingPlaylists.size()) {
+                openArtistRelease(state, state.artistFeaturingPlaylists[idx], shelf->toWindow(shelf->cardRect(idx)));
+            }
+        };
+    }
+
+    if (!state.artistBio.empty() || !state.artistTopCities.empty() || !state.artistGenres.empty()) {
         addSectionTitle(page.page().body(), L"About");
-        auto* bio = page.page().body().add<Label>(state.artistBio, gfx::type::secondary, Tone::Secondary);
-        bio->setWrap(true);
+        auto* aboutCard = page.page().body().add<Column>(8.f);
+        if (state.artistMonthlyListeners > 0 || state.artistFollowers > 0) {
+            std::wstring stats;
+            if (state.artistMonthlyListeners > 0) stats += formatCompactListeners(state.artistMonthlyListeners) + L" monthly listeners";
+            if (state.artistFollowers > 0) {
+                if (!stats.empty()) stats += L" \u00b7 ";
+                stats += formatCompactListeners(state.artistFollowers) + L" followers";
+            }
+            aboutCard->add<Label>(std::move(stats), gfx::type::body, Tone::Primary);
+        }
+        if (!state.artistBio.empty()) {
+            auto* bio = aboutCard->add<Label>(state.artistBio, gfx::type::secondary, Tone::Secondary);
+            bio->setWrap(true, state.artistBioExpanded ? 0 : 3);
+            if (state.artistBio.size() > 180) {
+                auto* toggle = addFlowButton(*aboutCard, ButtonKind::Ghost, state.artistBioExpanded ? L"Show less" : L"Read more");
+                toggle->onClick = [&state] { state.artistBioExpanded = !state.artistBioExpanded; };
+            }
+        }
+        if (!state.artistTopCities.empty()) {
+            std::wstring cities = L"Top cities: ";
+            for (size_t i = 0; i < state.artistTopCities.size(); ++i) {
+                if (i > 0) cities += L" \u00b7 ";
+                cities += state.artistTopCities[i];
+            }
+            auto* cLbl = aboutCard->add<Label>(std::move(cities), gfx::type::caption, Tone::Secondary);
+            cLbl->setWrap(true, 2);
+        }
+        if (!state.artistGenres.empty()) {
+            std::wstring genres = L"Genres: ";
+            for (size_t i = 0; i < state.artistGenres.size(); ++i) {
+                if (i > 0) genres += L" \u00b7 ";
+                genres += state.artistGenres[i];
+            }
+            auto* gLbl = aboutCard->add<Label>(std::move(genres), gfx::type::caption, Tone::Accent);
+            gLbl->setWrap(true, 2);
+        }
+        if (!state.artistExternalLinks.empty()) {
+            std::wstring links = L"Links: ";
+            for (size_t i = 0; i < state.artistExternalLinks.size(); ++i) {
+                if (i > 0) links += L" \u00b7 ";
+                links += state.artistExternalLinks[i].first;
+            }
+            aboutCard->add<Label>(std::move(links), gfx::type::caption, Tone::Tertiary);
+        }
     } else if (!state.artistLoading && !state.artistId.empty()) {
         addSectionTitle(page.page().body(), L"About");
         addMessage(page.page().body(), L"Artist biography is not available from this catalog.");

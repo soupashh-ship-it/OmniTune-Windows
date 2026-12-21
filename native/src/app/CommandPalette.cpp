@@ -407,6 +407,8 @@ std::vector<Item> staticItems() {
         const char* icon;
     };
     static constexpr ExtraRoute extraRoutes[] = {
+        {"route:radio", ui::Route::Radio, L"Radio / Stations", L"Pages · Live stations", "radio"},
+        {"route:social", ui::Route::Social, L"Listen Together & Blends", L"Pages · Social jam & taste blends", "users"},
         {"route:playlists", ui::Route::Playlists, L"Playlists", L"Pages · Local playlists", "playlist"},
         {"route:equalizer", ui::Route::Equalizer, L"Equalizer", L"Pages · EQ & AutoEq", "equalizer"},
         {"route:theme-studio", ui::Route::ThemeStudio, L"Theme Studio", L"Pages · Appearance", "palette"},
@@ -422,18 +424,40 @@ std::vector<Item> staticItems() {
         items.push_back(commandItem(er.key, er.title, er.subtitle, er.icon, [route] { navigateRoute(route); }));
     }
 
+    // 2b. Wave 3B (D1-18): Complete Command Palette quick actions.
+    items.push_back(commandItem("action:open-cast", L"Cast to Device", L"Devices · Chromecast & DLNA", "cast", [] {
+        if (host().state) ui::openShellOverlay(*host().state, ui::ShellOverlayId::CastPicker);
+    }));
+    items.push_back(commandItem("action:private-session", L"Toggle Private Session", L"Privacy · Pause history & scrobbling", "shield", [] {
+        if (host().state) host().state->requestTogglePrivateSession = true;
+    }));
+    items.push_back(commandItem("action:customize-home", L"Customize Home", L"Home · Reorder & toggle shelves", "sliders", [] {
+        if (host().state) {
+            host().state->route = ui::Route::Home;
+            host().state->homeCustomizeOpen = true;
+        }
+    }));
+    items.push_back(commandItem("action:lyrics-sync", L"Lyrics Sync Offset", L"Lyrics · Adjust timing in Sync Studio", "clock", [] {
+        navigateRoute(ui::Route::SyncStudio);
+    }));
+    items.push_back(commandItem("action:lyrics-search", L"Search Lyrics / Wrong Lyrics", L"Lyrics · Pick or import .lrc", "search", [] {
+        if (host().state) ui::openShellOverlay(*host().state, ui::ShellOverlayId::LyricsFullscreen);
+    }));
+
     // 3. Settings deep links (matching Shell::scrollSettingsToCard ids).
     const std::pair<const char*, std::wstring> settingsCards[] = {
         {"connections", trW("Bağlantılar: Last.fm, ListenBrainz, Discord")},
         {"proxy", L"Proxy & Network"},
         {"podcasts", L"Podcast Settings"},
         {"sync", L"Offline & Sync"},
+        {"storage", L"Storage & Cache"},
         {"catalog", trW("Katalog")},
         {"remote", L"Remote Notifications & Control"},
         {"filters", trW("İçerik filtreleri")},
         {"video", L"Video Playback Settings"},
         {"lyrics", trW("Şarkı sözü kaynakları")},
         {"remote-server", trW("Telefondan kumanda")},
+        {"about", L"About & Updates"},
     };
     for (const auto& [cardId, label] : settingsCards) {
         const std::string cid(cardId);

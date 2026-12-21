@@ -14,7 +14,7 @@ namespace {
 constexpr wchar_t kClassName[] = L"OmniTune.TrayWindow";
 constexpr UINT kCallback = WM_APP + 0x54;
 constexpr UINT kIconId = 1;
-enum : UINT { kCmdPlay = 1, kCmdNext, kCmdPrev, kCmdMini, kCmdShow, kCmdQuit };
+enum : UINT { kCmdPlay = 1, kCmdNext, kCmdPrev, kCmdMini, kCmdPrivateSession, kCmdShow, kCmdQuit };
 
 void applyMenuTheme(bool dark) {
     HMODULE ux = ::LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -168,6 +168,7 @@ void Tray::showMenu(POINT anchor) {
     ::AppendMenuW(menu, transportFlag, kCmdNext, L"Next");
     ::AppendMenuW(menu, transportFlag, kCmdPrev, L"Previous");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    ::AppendMenuW(menu, MF_STRING | (st.privateSession ? MF_CHECKED : 0), kCmdPrivateSession, L"Private session");
     ::AppendMenuW(menu, MF_STRING, kCmdMini, L"Mini player");
     ::AppendMenuW(menu, MF_STRING, kCmdShow, L"Show OmniTune");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -184,6 +185,7 @@ void Tray::showMenu(POINT anchor) {
         case kCmdPlay: onCommand(Command::TogglePlay); break;
         case kCmdNext: onCommand(Command::Next); break;
         case kCmdPrev: onCommand(Command::Previous); break;
+        case kCmdPrivateSession: onCommand(Command::TogglePrivateSession); break;
         case kCmdMini: onCommand(Command::MiniPlayer); break;
         case kCmdShow: onCommand(Command::Show); break;
         case kCmdQuit: onCommand(Command::Quit); break;

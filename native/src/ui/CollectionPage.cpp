@@ -143,11 +143,16 @@ void addLibraryFilterToolbar(Column& body, ShellState& state) {
         if (!window) return;
         const Rect bounds = sort->toWindow(sort->rect());
         std::vector<MenuItem> items;
-        items.push_back({L"Recently added", "clock", {}, [&state] {
+        items.push_back({L"Recents", "clock", {}, [&state] {
             state.librarySortMode = LibrarySortMode::Recent;
             state.requestLibraryPreferencesChange = true;
         }});
         items.back().checked = state.librarySortMode == LibrarySortMode::Recent;
+        items.push_back({L"Recently added", "plus", {}, [&state] {
+            state.librarySortMode = LibrarySortMode::RecentlyAdded;
+            state.requestLibraryPreferencesChange = true;
+        }});
+        items.back().checked = state.librarySortMode == LibrarySortMode::RecentlyAdded;
         items.push_back({L"Track A–Z", "music-note", {}, [&state] {
             state.librarySortMode = LibrarySortMode::Track;
             state.requestLibraryPreferencesChange = true;
@@ -160,7 +165,8 @@ void addLibraryFilterToolbar(Column& body, ShellState& state) {
         items.back().checked = state.librarySortMode == LibrarySortMode::Artist;
         Menu::open(window, {bounds.left, bounds.bottom + 4}, std::move(items));
     };
-    sort->setTrailing(state.librarySortMode == LibrarySortMode::Recent ? L"Recent" :
+    sort->setTrailing(state.librarySortMode == LibrarySortMode::Recent ? L"Recents" :
+                      state.librarySortMode == LibrarySortMode::RecentlyAdded ? L"Recently added" :
                       state.librarySortMode == LibrarySortMode::Track ? L"Track A–Z" : L"Artist A–Z");
     auto* view = row->add<Button>(ButtonKind::Secondary,
         state.libraryViewMode == LibraryViewMode::Grid ? L"Grid" : L"List",
@@ -262,7 +268,7 @@ LibraryView* addLibraryView(Column& body, ShellState& state, std::vector<Library
                            std::vector<uint32_t> order = {}) {
     if (cells.empty()) return nullptr;
     auto shared = std::make_shared<const std::vector<LibraryCell>>(std::move(cells));
-    if (order.empty()) order = libraryOrder(*shared, sort, {}, {});
+    if (order.empty()) order = libraryOrder(*shared, sort, state.libraryFilter, {});
     auto* view = body.add<LibraryView>(state.libraryViewMode == LibraryViewMode::Grid
                                        ? LibraryView::Mode::Grid : LibraryView::Mode::List);
     view->setCompact(state.windowWidth < 600);
@@ -270,6 +276,14 @@ LibraryView* addLibraryView(Column& body, ShellState& state, std::vector<Library
     view->setCurrent(state.currentTrackId, state.playbackPlaying);
     view->onOpen = std::move(open);
     view->onPlay = std::move(play);
+    view->onHoldPreview = [&state, shared](uint32_t i) {
+        if (i >= shared->size()) return;
+        const auto& c = (*shared)[i];
+        state.requestHoldPreviewId = c.context.empty() ? c.key : c.context;
+        state.requestHoldPreviewTitle = c.title;
+        state.requestHoldPreviewArtist = c.creator;
+        state.requestHoldPreviewCard = true;
+    };
     view->onContext = [&state, shared](uint32_t i, gfx::Point pos) {
         if (i >= shared->size()) return;
         const auto& cell = (*shared)[i];
@@ -524,6 +538,7 @@ void addLibraryPage(Column& body, ShellState& state) {
         if (cells.empty()) addMessage(body, L"No tracks to show yet", L"Tracks you like or play will appear here.");
         else {
             const LibrarySort sort = state.librarySortMode == LibrarySortMode::Recent ? LibrarySort::Recents :
+                state.librarySortMode == LibrarySortMode::RecentlyAdded ? LibrarySort::Added :
                 state.librarySortMode == LibrarySortMode::Track ? LibrarySort::Alpha : LibrarySort::Creator;
             addLibraryView(body, state, std::move(cells), sort,
                 [&state, tracks](uint32_t i) { if (i < tracks.size()) requestPlayback(state, tracks[i]); },
@@ -809,6 +824,28 @@ void addAlbumPage(Column& body, ShellState& state) {
         state.routeTransitionDirection = -1; state.routeTransitionDirectionExplicit = true;
         state.route = state.albumBackRoute;
     }, ButtonKind::Ghost, true, "arrow-back"}});
+    // D4-14: Ambient cover wash tint + collapsing header bar on Album page.
+    auto* wash = body.add<Box>();
+    wash->hitTestVisible = false;
+    wash->onPreferredHeight = [](float) { return 8.f; };
+    wash->onPaint = [&state](Box& b, Canvas& c) {
+        const Rect r = b.rect();
+        const gfx::Color tint = state.coverAccent.a > 0.05f ? state.coverAccent : accent().base;
+        c.renderer().fillVerticalGradient({r.left - 24.f, r.top - 12.f, r.right + 24.f, r.bottom + 180.f},
+                                          tint.withAlpha(0.18f), tint.withAlpha(0.0f));
+    };
+    const float albumScroll = state.scrolls[scrollIndexFor(ScrollSurface::Album)].offset;
+    if (albumScroll > 140.0f && !state.albumName.empty()) {
+        auto* sticky = body.add<Box>();
+        sticky->hitTestVisible = false;
+        sticky->onPreferredHeight = [](float) { return 40.f; };
+        sticky->onPaint = [&state](Box& b, Canvas& c) {
+            const Rect r = b.rect();
+            c.fillRounded(r, 8.f, colors().bgRaised);
+            c.strokeRounded(r, 8.f, colors().hairSubtle);
+            c.text(gfx::Text(state.albumName, gfx::type::body), {r.left + 12.f, r.top + 8.f, r.right - 12.f, r.bottom - 8.f}, colors().fgPrimary);
+        };
+    }
     auto* header = body.add<DetailHeader>();
     DetailHeaderData data;
     data.standalone = true;

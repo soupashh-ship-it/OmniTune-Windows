@@ -17,6 +17,7 @@ struct LibraryCell {
     std::wstring title, gridSubtitle, listSubtitle, meta, cover;
     std::wstring creator;
     std::wstring badge;
+    std::wstring genre, folderName;
     std::string context, icon = "playlist";
     int64_t recent = 0, added = 0;
     std::string released;
@@ -65,7 +66,7 @@ public:
     int cellAt(Point p) const;
     float preferredHeight(float width) override;
 
-    std::function<void(uint32_t)> onOpen, onPlay;
+    std::function<void(uint32_t)> onOpen, onPlay, onHoldPreview;
     std::function<void(uint32_t, Point)> onContext;
 
     void paint(Canvas& c) override;
@@ -93,6 +94,7 @@ private:
     LibraryCardPainter painter_;
     int cursor_ = 0, hot_ = -1, pressed_ = -1;
     bool pressedPlay_ = false;
+    int64_t pressedAtMs_ = 0;
     Anim hover_;
 };
 

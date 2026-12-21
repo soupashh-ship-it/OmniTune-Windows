@@ -2,6 +2,7 @@
 
 #include "core/Util.h"
 #include "core/Fuzzy.h"
+#include "core/Wave3BHelpers.h"
 #include "ui/Layout.h"
 #include "ui/Popups.h"
 #include "ui/Tokens.h"
@@ -44,20 +45,26 @@ int score(std::wstring_view q, std::wstring_view name, std::wstring_view all) {
 std::vector<uint32_t> libraryOrder(const std::vector<LibraryCell>& cells, LibrarySort sort,
                                    std::wstring_view filter, std::wstring_view locale) {
     if (cells.size() > static_cast<size_t>(INT_MAX) || filter.size() > 4096) return {};
-    const std::wstring q = fold(filter);
+    const auto parsed = core::parseLibraryFilterQuery(filter);
+    const std::wstring q = fold(parsed.freeText);
     const bool alpha = sort == LibrarySort::Alpha || sort == LibrarySort::Creator;
-    struct Key { uint32_t index; int score; std::string name, creator; };
+    struct Key { uint32_t index; int score; std::string folder, name, creator; };
     std::vector<Key> keys;
     keys.reserve(cells.size());
     for (size_t i = 0; i < cells.size(); ++i) {
         const auto& c = cells[i];
+        if (!parsed.genreTags.empty()) {
+            const std::wstring genreSource = c.genre.empty() ? (c.meta + L" " + c.gridSubtitle + L" " + c.title) : c.genre;
+            if (!core::matchesGenreTags(parsed.genreTags, genreSource)) continue;
+        }
         int rank = 0;
         if (!q.empty()) {
             const auto name = fold(c.title), creator = fold(c.creator);
             rank = score(q, name, creator.empty() ? name : name + L" " + creator);
             if (rank < 0) continue;
         }
-        keys.push_back({static_cast<uint32_t>(i), rank, alpha ? collation(c.title, locale) : std::string{},
+        keys.push_back({static_cast<uint32_t>(i), rank, c.folderName.empty() ? std::string{} : collation(c.folderName, locale),
+                        alpha ? collation(c.title, locale) : std::string{},
                         sort == LibrarySort::Creator ? collation(c.creator, locale) : std::string{}});
     }
     std::stable_sort(keys.begin(), keys.end(), [&](const Key& a, const Key& b) {
@@ -65,6 +72,8 @@ std::vector<uint32_t> libraryOrder(const std::vector<LibraryCell>& cells, Librar
         if (!q.empty() && a.score != b.score) return a.score > b.score;
         if (x.pinned != y.pinned) return x.pinned;
         if (x.pinned && y.pinned) return false;
+        if (a.folder.empty() != b.folder.empty()) return !a.folder.empty();
+        if (a.folder != b.folder) return a.folder < b.folder;
         if (sort == LibrarySort::Recents || sort == LibrarySort::Added) {
             const auto tx = sort == LibrarySort::Recents ? x.recent : x.added;
             const auto ty = sort == LibrarySort::Recents ? y.recent : y.added;
@@ -319,15 +328,20 @@ void LibraryView::context(int i, Point pos) {
 bool LibraryView::onMouseDown(const MouseEvent& e) {
     const int i = cellAt(e.pos);
     if (i < 0 || (e.button != MouseButton::Left && e.button != MouseButton::Right)) return false;
-    pressed_ = i; pressedPlay_ = playHit(i, e.pos); return true;
+    pressed_ = i; pressedPlay_ = playHit(i, e.pos); pressedAtMs_ = core::nowUnixMs(); return true;
 }
 void LibraryView::onMouseUp(const MouseEvent& e) {
-    const int i = pressed_; const bool play = pressedPlay_;
+    const int i = pressed_; const bool play = pressedPlay_; const int64_t downAt = pressedAtMs_;
     onPointerCancel();
     if (i < 0 || cellAt(e.pos) != i) return;
     cursor_ = i;
-    if (e.button == MouseButton::Right) context(i, e.windowPos);
-    else activate(i, play && playHit(i, e.pos));
+    if (e.button == MouseButton::Right) {
+        context(i, e.windowPos);
+    } else if (onHoldPreview && cell(i).playable && core::PreviewState::isHoldTriggered(downAt, core::nowUnixMs())) {
+        onHoldPreview(order_[static_cast<size_t>(i)]);
+    } else {
+        activate(i, play && playHit(i, e.pos));
+    }
 }
 void LibraryView::onPointerCancel() { pressed_ = -1; pressedPlay_ = false; invalidate(); }
 void LibraryView::onMouseMove(const MouseEvent& e) {

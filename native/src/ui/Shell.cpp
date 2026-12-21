@@ -932,13 +932,18 @@ void paintSidebarNavRow(ot::gfx::Renderer& r, const ShellState& s, const NavItem
 
 void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
     const float width = static_cast<float>(s.windowWidth);
-    const TitleBarLayout layout(width);
+    const bool nowPlayingMode = (s.route == Route::NowPlaying);
+    const TitleBarLayout layout(width, s.systemCaptionWidthDip, nowPlayingMode, s.castConnected);
     const Color chromeTone = mixColor(s.theme.bgSunken, s.theme.bgBase, 0.45f);
     r.fillVerticalGradient({0, 0, width, kTitleBarHeight}, mixColor(chromeTone, s.theme.bgRaised, 0.25f), chromeTone);
     r.fillRect({0, kTitleBarHeight - 1.0f, width, kTitleBarHeight}, s.theme.hairlineSubtle);
     r.drawEmbeddedImage(L"logo/omnitune-logo.png", {16.0f, 10.0f, 36.0f, 30.0f});
     r.drawText(L"OmniTune", {45.0f, 8.0f, 128.0f, 33.0f}, 13.5f, s.theme.fgPrimary, TextAlign::Left, true);
 
+    if (!layout.nowPlayingCollapse.empty()) {
+        paintHoverFill(r, s, layout.nowPlayingCollapse, s.theme.overlayHover, 1.5f, 7.0f);
+        paintIcon(r, ShellIcon::ChevronDown, layout.nowPlayingCollapse, s.theme.fgPrimary, 1.5f, 14.0f);
+    }
     if (!layout.back.empty() && !s.routeBackStack.empty())
         paintHoverFill(r, s, layout.back, s.theme.overlayHover, 1.5f, 7.0f);
     if (!layout.forward.empty() && !s.routeForwardStack.empty())
@@ -966,13 +971,23 @@ void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
     if (s.privateSessionActive && width >= 760.0f) {
         const float chipW = 92.0f;
         const Rect chip{catalog.right + 10.0f, 9.0f, catalog.right + 10.0f + chipW, 31.0f};
-        if (chip.right + 12.0f < layout.minimize.left) {
+        const float rightGuard = !layout.castPill.empty() ? layout.castPill.left : layout.minimize.left;
+        if (chip.right + 12.0f < rightGuard) {
             r.fillRect(chip, s.theme.accent.withAlpha(0.18f), 11.0f);
             r.strokeRect(chip, s.theme.accent.withAlpha(0.70f), 1.0f, 11.0f);
             paintHoverFill(r, s, chip, s.theme.accent, 0.10f, 11.0f);
             r.drawText(L"PRIVATE \u00D7", {chip.left + 6.0f, chip.top + 4.0f, chip.right - 6.0f, chip.bottom - 4.0f},
                        9.5f, s.theme.accent, TextAlign::Center, true, false, TextFont::Monospace);
         }
+    }
+    // Wave 3B (D1-01): Active Cast pill in TitleBar.
+    if (!layout.castPill.empty()) {
+        r.fillRect(layout.castPill, s.theme.accent.withAlpha(0.18f), 11.0f);
+        r.strokeRect(layout.castPill, s.theme.accent.withAlpha(0.72f), 1.0f, 11.0f);
+        paintHoverFill(r, s, layout.castPill, s.theme.accent, 0.12f, 11.0f);
+        const std::wstring castLabel = s.castActiveDeviceName.empty() ? L"CASTING" : (L"CAST \u00B7 " + upper(s.castActiveDeviceName));
+        r.drawText(castLabel, {layout.castPill.left + 8.0f, layout.castPill.top + 4.0f, layout.castPill.right - 8.0f, layout.castPill.bottom - 4.0f},
+                   9.5f, s.theme.accent, TextAlign::Center, true, false, TextFont::Monospace);
     }
     const Rect minimize = layout.minimize, maximize = layout.maximize, close = layout.close;
     paintHoverFill(r, s, minimize, s.theme.overlayHover, 1.7f, 4.0f);
@@ -1071,20 +1086,31 @@ void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
         }
     };
     auto paintCollection = [&](Rect row, const std::wstring& name, std::size_t count, bool active, bool liked,
-                               const std::string& dropId, bool smart = false) {
+                               const std::string& dropId, bool smart = false, const std::wstring& cover = {}) {
         const bool isDropTarget = s.trackDragActive && !dropId.empty() && s.trackDragHoverTargetId == dropId;
         const bool isPlayingRow = !dropId.empty() && s.activePlaylistContextId == dropId && s.playbackActive;
         if (isDropTarget) {
             r.fillRect(row, s.theme.accent.withAlpha(0.22f), 9);
             r.strokeRect(row, s.theme.accent, 1.5f, 9);
+        } else if (s.trackDragActive && !dropId.empty()) {
+            r.strokeRect(row, s.theme.accent.withAlpha(0.32f), 1.0f, 9);
         } else if (active) {
             r.fillRect(row, s.theme.bgOverlay, 9);
             r.fillRect({row.left + 2, row.top + 7, row.left + 5, row.bottom - 7}, s.theme.accent, 1.5f);
         } else paintHoverFill(r, s, row, s.theme.overlayHover, 1.5f, 9);
         paintPressFill(r, s, row, 9);
         if (g.layout.collapsed) {
-            paintIcon(r, liked ? ShellIcon::Heart : (smart ? ShellIcon::Sparkle : ShellIcon::Playlist), row,
-                      (active || isDropTarget || isPlayingRow) ? s.theme.accent : s.theme.fgSecondary, 1.5f, 16);
+            // D1-09: Render rounded 28x28 playlist cover tile in 72px rail mode.
+            const float cx = (row.left + row.right) * 0.5f;
+            const float cy = (row.top + row.bottom) * 0.5f;
+            const Rect tile{cx - 14.f, cy - 14.f, cx + 14.f, cy + 14.f};
+            if (!cover.empty() && r.drawCachedCover(cover, tile, 1.0f, 6.0f)) {
+                if (active || isDropTarget) r.strokeRect(tile, s.theme.accent, 1.5f, 6.0f);
+            } else {
+                r.fillRect(tile, liked ? s.theme.accent.withAlpha(0.22f) : s.theme.bgOverlay, 6.0f);
+                paintIcon(r, liked ? ShellIcon::Heart : (smart ? ShellIcon::Sparkle : ShellIcon::Playlist), tile,
+                          (active || isDropTarget || isPlayingRow) ? s.theme.accent : s.theme.fgSecondary, 1.4f, 14);
+            }
         } else {
             r.drawText(name, {row.left + 12, row.top + 7, row.right - (isPlayingRow ? 38.f : 34.f), row.bottom - 5},
                        13, (active || isDropTarget || isPlayingRow) ? s.theme.fgPrimary : s.theme.fgSecondary,
@@ -1112,7 +1138,7 @@ void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
         if (row.bottom - s.sidebarScrollOffset <= viewport.top) continue;
         const auto& playlist = s.localPlaylists[i];
         paintCollection(screen(row), playlist.name, playlist.tracks.size(),
-                        s.route == Route::Playlists && s.selectedPlaylistId == playlist.id, false, playlist.id);
+                        s.route == Route::Playlists && s.selectedPlaylistId == playlist.id, false, playlist.id, false, playlist.coverPath);
     }
     for (std::size_t i = 0; i < s.sidebarSmartLists.size(); ++i) {
         const Rect row = g.smartList(i, s.localPlaylists.size());
@@ -4367,7 +4393,8 @@ LibraryPreferences loadLibraryPreferences(const nlohmann::json& viewMap, const n
         const auto found = sortMap.find(kNativeHistoryKey);
         if (found != sortMap.end() && found->is_string()) {
             const std::string value = found->get<std::string>();
-            if (value == "track-az") result.sort = LibrarySortMode::Track;
+            if (value == "recently-added") result.sort = LibrarySortMode::RecentlyAdded;
+            else if (value == "track-az") result.sort = LibrarySortMode::Track;
             else if (value == "artist-az") result.sort = LibrarySortMode::Artist;
         }
     }
@@ -4382,6 +4409,7 @@ void storeLibraryPreferences(nlohmann::json& viewMap, nlohmann::json& sortMap,
 
     viewMap[kNativeHistoryKey] = preferences.view == LibraryViewMode::Grid ? "grid" : "list";
     switch (preferences.sort) {
+        case LibrarySortMode::RecentlyAdded: sortMap[kNativeHistoryKey] = "recently-added"; break;
         case LibrarySortMode::Track: sortMap[kNativeHistoryKey] = "track-az"; break;
         case LibrarySortMode::Artist: sortMap[kNativeHistoryKey] = "artist-az"; break;
         default: sortMap[kNativeHistoryKey] = "recent"; break;
@@ -5218,21 +5246,45 @@ void collectSidebarControls(ShellState& state, std::vector<ControlSlotDesc>& out
 }
 
 void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& out) {
-    const TitleBarLayout layout(static_cast<float>(state.windowWidth));
+    const TitleBarLayout layout(static_cast<float>(state.windowWidth), state.systemCaptionWidthDip,
+                                state.route == Route::NowPlaying, state.castConnected);
+    if (!layout.nowPlayingCollapse.empty()) {
+        auto np = makeButtonSlot(layout.nowPlayingCollapse, [&state](const ShellInput&, const Rect&) {
+            exitNowPlaying(state);
+        }, FocusShape::Rect);
+        np.tooltip = L"Collapse Now Playing";
+        out.push_back(std::move(np));
+    }
     if (!layout.back.empty()) out.push_back(makeButtonSlot(layout.back, [&state](const ShellInput&, const Rect&) {
         if (!state.routeBackStack.empty()) {
+            const auto curSurf = scrollSurfaceForRoute(state, state.route);
             state.routeForwardStack.push_back(state.route);
+            state.routeForwardScrolls.push_back(curSurf != ScrollSurface::Count ? state.scrolls[scrollIndexFor(curSurf)].offset : 0.0f);
             state.route = state.routeBackStack.back();
             state.routeBackStack.pop_back();
+            if (!state.routeBackScrolls.empty()) {
+                const float saved = state.routeBackScrolls.back();
+                state.routeBackScrolls.pop_back();
+                const auto dstSurf = scrollSurfaceForRoute(state, state.route);
+                if (dstSurf != ScrollSurface::Count) state.scrolls[scrollIndexFor(dstSurf)].offset = saved;
+            }
             state.routeNavigatingFromHistory = true;
             markRouteBackNavigation(state);
         }
     }, FocusShape::Rect, !state.routeBackStack.empty()));
     if (!layout.forward.empty()) out.push_back(makeButtonSlot(layout.forward, [&state](const ShellInput&, const Rect&) {
         if (!state.routeForwardStack.empty()) {
+            const auto curSurf = scrollSurfaceForRoute(state, state.route);
             state.routeBackStack.push_back(state.route);
+            state.routeBackScrolls.push_back(curSurf != ScrollSurface::Count ? state.scrolls[scrollIndexFor(curSurf)].offset : 0.0f);
             state.route = state.routeForwardStack.back();
             state.routeForwardStack.pop_back();
+            if (!state.routeForwardScrolls.empty()) {
+                const float saved = state.routeForwardScrolls.back();
+                state.routeForwardScrolls.pop_back();
+                const auto dstSurf = scrollSurfaceForRoute(state, state.route);
+                if (dstSurf != ScrollSurface::Count) state.scrolls[scrollIndexFor(dstSurf)].offset = saved;
+            }
             state.routeNavigatingFromHistory = true;
         }
     }, FocusShape::Rect, !state.routeForwardStack.empty()));
@@ -5241,13 +5293,21 @@ void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& ou
     }, FocusShape::Pill));
     if (state.privateSessionActive && state.windowWidth >= 760) {
         const Rect chip{layout.account.right + 10.0f, 9.0f, layout.account.right + 102.0f, 31.0f};
-        if (chip.right + 12.0f < layout.minimize.left) {
+        const float rightGuard = !layout.castPill.empty() ? layout.castPill.left : layout.minimize.left;
+        if (chip.right + 12.0f < rightGuard) {
             auto ps = makeButtonSlot(chip, [&state](const ShellInput&, const Rect&) {
                 state.requestTogglePrivateSession = true;
             }, FocusShape::Pill);
             ps.tooltip = L"Private session active — click to end";
             out.push_back(std::move(ps));
         }
+    }
+    if (!layout.castPill.empty()) {
+        auto cp = makeButtonSlot(layout.castPill, [&state](const ShellInput&, const Rect&) {
+            openShellOverlay(state, ShellOverlayId::CastPicker);
+        }, FocusShape::Pill);
+        cp.tooltip = L"Active cast session — click to manage";
+        out.push_back(std::move(cp));
     }
     out.push_back(makeButtonSlot(layout.minimize,
                                  [&state](const ShellInput&, const Rect&) {

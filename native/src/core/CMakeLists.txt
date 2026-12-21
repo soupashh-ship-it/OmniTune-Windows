@@ -44,6 +44,7 @@ add_library(ot_core STATIC
     TasteModel.cpp
     TrackColumns.cpp
     Util.cpp
+    Wave3BHelpers.cpp
     WorldMap.cpp
     YtmSync.cpp
 )

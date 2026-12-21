@@ -31,6 +31,7 @@
 #include "audio/WebmOpus.h"
 #include "core/AppPaths.h"
 #include "core/SettingsHelpers.h"
+#include "core/Wave3BHelpers.h"
 #include "gfx/Corners.h"
 #include <dwmapi.h>
 #include "core/Audiobooks.h"
@@ -11812,6 +11813,27 @@ int runApp(const LaunchOptions& options) {
             handled = true;
         }
         // ---- Wave 2A dispatch: Private Session, Sidebar Playlist Menu, Queue Move-to-Top, Card Menu, Preview ----
+        if (state.requestHoldPreviewCard) {
+            state.requestHoldPreviewCard = false;
+            state.previewActive = true;
+            state.previewTrackId = state.requestHoldPreviewId;
+            state.requestTogglePreview = true;
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              L"20s preview: " + (state.requestHoldPreviewTitle.empty() ? L"Selected item" : state.requestHoldPreviewTitle),
+                              ot::core::nowUnixMs());
+            handled = true;
+        }
+        if (state.requestPlayArtistRelease) {
+            state.requestPlayArtistRelease = false;
+            if (!state.requestPlayArtistReleaseId.empty()) {
+                state.requestOpenAlbumId = state.requestPlayArtistReleaseId;
+                state.albumId = state.requestPlayArtistReleaseId;
+                state.albumLoading = true;
+                state.route = ot::ui::Route::Album;
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Playing latest release…", ot::core::nowUnixMs());
+            }
+            handled = true;
+        }
         if (state.requestTogglePrivateSession) {
             state.requestTogglePrivateSession = false;
             const auto ends = ot::core::privsession::endsFromSetting(settings.text("privateSessionEnds"));
@@ -13277,11 +13299,16 @@ int runApp(const LaunchOptions& options) {
             ::InvalidateRect(window.hwnd(), nullptr, FALSE);
         };
 
+        state.systemCaptionWidthDip = ot::core::computeSystemCaptionWidthDip(window.hwnd(), window.renderer().dpiScale());
+        {
+            const auto mig = ot::core::migrateLegacySpotifyArtifacts(ot::core::AppPaths::get().base, true);
+            state.legacySpotifyCleanedFiles = mig.removedFiles;
+        }
         tray = std::make_unique<ot::winshell::Tray>(!state.theme.light);
         tray->setMono(settings.flag("trayIconMono"));
         tray->onActivate = [&] { restoreMainWindow(); };
         tray->menuState = [&] {
-            return ot::winshell::Tray::MenuState{state.playbackPlaying, state.playbackActive};
+            return ot::winshell::Tray::MenuState{state.playbackPlaying, state.playbackActive, state.privateSessionActive};
         };
         tray->onCommand = [&](ot::winshell::Tray::Command cmd) {
             using C = ot::winshell::Tray::Command;
@@ -13291,6 +13318,8 @@ int runApp(const LaunchOptions& options) {
                 advanceQueue(1);
             } else if (cmd == C::Previous) {
                 advanceQueue(-1);
+            } else if (cmd == C::TogglePrivateSession) {
+                state.requestTogglePrivateSession = true;
             } else if (cmd == C::MiniPlayer) {
                 openMiniPlayer();
             } else if (cmd == C::Show) {
@@ -14183,6 +14212,66 @@ int runApp(const LaunchOptions& options) {
             state.cornerRadiusPx = 8;
             state.savedCustomThemeNames = {L"Obsidian Brass", L"Midnight Slate"};
             state.uiFont = L"Bricolage Grotesque";
+        } else if (options.openCard == "wave3b-artist-full") {
+            state.route = ot::ui::Route::Artist;
+            state.artistId = "ytm:artist:miles";
+            state.artistName = L"Miles Davis";
+            state.artistCountry = L"United States · Jazz Trumpet Legend";
+            state.artistVerified = true;
+            state.artistMonthlyListeners = 6420000;
+            state.artistFollowers = 3850000;
+            state.artistLoading = false;
+            state.artistTopTracksExpanded = false;
+            state.artistTopTracks.clear();
+            for (int ti = 1; ti <= 8; ++ti) {
+                ot::ui::ArtistTrackUiState t;
+                t.id = "yt:track" + std::to_string(ti);
+                t.videoId = "vid" + std::to_string(ti);
+                t.title = L"Classic Jazz Track " + std::to_wstring(ti);
+                t.album = L"Kind of Blue";
+                t.durationMs = 240000 + ti * 12000;
+                state.artistTopTracks.push_back(std::move(t));
+            }
+            state.artistAlbums = {
+                {"alb1", L"Midnight Resonance", L"2026", L"", ot::core::todayIsoDateUtc()},
+                {"alb2", L"Kind of Blue", L"1959", L"", "1959-08-17"},
+            };
+            state.artistFeaturingPlaylists = {
+                {"pl1", L"This Is Miles Davis", L"Curated Mix", L"", ""},
+                {"pl2", L"Late Night Jazz Essentials", L"48 tracks", L"", ""},
+            };
+            state.artistBio = L"Miles Dewey Davis III was an American trumpeter, bandleader, and composer. He is among the most influential and acclaimed figures in the history of jazz and 20th-century music, pioneering cool jazz, modal jazz, and jazz fusion across five decades of innovation.";
+            state.artistTopCities = {L"New York (310K)", L"London (245K)", L"Tokyo (198K)"};
+            state.artistGenres = {L"Modal Jazz", L"Cool Jazz", L"Hard Bop", L"Jazz Fusion"};
+            state.artistExternalLinks = {{L"MusicBrainz", "mb"}, {L"Wikipedia", "wiki"}};
+        } else if (options.openCard == "wave3b-album-wash") {
+            state.route = ot::ui::Route::Album;
+            state.albumId = "alb:kindofblue";
+            state.albumName = L"Kind of Blue";
+            state.albumArtist = L"Miles Davis";
+            state.albumDate = L"1959-08-17";
+            state.albumLabel = L"Columbia Records";
+            state.albumLoading = false;
+            state.albumTracks = {
+                {"t1", "v1", L"", L"So What", L"Miles Davis", 562000, 1, false, L"", L"Kind of Blue", 1},
+                {"t2", "v2", L"", L"Freddie Freeloader", L"Miles Davis", 586000, 2, false, L"", L"Kind of Blue", 1},
+                {"t3", "v3", L"", L"Blue in Green", L"Miles Davis", 337000, 3, false, L"", L"Kind of Blue", 1},
+            };
+        } else if (options.openCard == "wave3b-titlebar-cast") {
+            state.route = ot::ui::Route::NowPlaying;
+            state.castConnected = true;
+            state.castActiveDeviceName = L"Living Room TV";
+            state.privateSessionActive = true;
+            state.sidebarCollapsed = true;
+        } else if (options.openCard == "wave3b-library-filter") {
+            state.route = ot::ui::Route::Library;
+            state.librarySortMode = ot::ui::LibrarySortMode::RecentlyAdded;
+            state.libraryFilter = L"genre:jazz";
+        } else if (options.openCard == "wave3b-connect") {
+            state.route = ot::ui::Route::Home;
+            ot::ui::Dialog::confirm(&uiWindow, L"Welcome to OmniTune — Choose Open Catalog",
+                                    L"Pick YouTube Music or MusicBrainz for instant playback, or import your Spotify ZIP export anytime. Legacy Spotify auth artifacts are automatically cleaned.",
+                                    L"Use YouTube Music", [] {}, false);
         }
         const std::string stem = !options.openCard.empty() &&
                                          (options.openCard.rfind("viz-", 0) == 0 ||
