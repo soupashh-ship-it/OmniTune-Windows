@@ -4,6 +4,8 @@
 #include "core/I18n.h"
 #include "core/Log.h"
 #include "core/Settings.h"
+#include "core/Util.h"
+#include "core/YtmSync.h"
 
 #include <YoutubeExplode/Exceptions.hpp>
 #include <YoutubeExplode/Music/MusicClient.hpp>
@@ -45,6 +47,8 @@ std::mutex g_clientMutex;
 std::optional<yte::YoutubeClient> g_client;
 MusicTransport g_transport;
 std::filesystem::path g_diskCacheDir;
+std::string g_signedInCookie;
+bool g_signedInCookieEnabled = false;
 
 yte::YoutubeClient client() {
     std::lock_guard lock(g_clientMutex);
@@ -58,6 +62,18 @@ yte::YoutubeClient client() {
         if (const auto nul = reg.find('\0'); nul != std::string::npos) reg.resize(nul);
         if (!lang.empty()) o.language = lang;
         if (!reg.empty()) o.region = reg;
+        if (g_signedInCookieEnabled && !g_signedInCookie.empty()) {
+            std::string cookieCopy = g_signedInCookie;
+            o.signedInHeaders = [cookieCopy](const std::string& origin) -> std::optional<yte::Http::Headers> {
+                const auto sapisid = core::extractSapisidFromCookie(cookieCopy);
+                if (!sapisid) return std::nullopt;
+                return yte::Http::Headers{
+                    {"Cookie", cookieCopy},
+                    {"Authorization", core::buildSapisidHashHeader(*sapisid, core::nowUnixSeconds(), origin)},
+                    {"Origin", origin},
+                };
+            };
+        }
         g_client.emplace(o);
     }
     return *g_client;
@@ -430,6 +446,14 @@ void trimTo(catalog::SearchResults& r, size_t n) {
 void setClient(yte::YoutubeClient c) {
     std::lock_guard lock(g_clientMutex);
     g_client.emplace(std::move(c));
+}
+
+void setSignedInCookie(std::string cookieHeader, bool enabled) {
+    std::lock_guard lock(g_clientMutex);
+    if (g_signedInCookie == cookieHeader && g_signedInCookieEnabled == enabled) return;
+    g_signedInCookie = std::move(cookieHeader);
+    g_signedInCookieEnabled = enabled;
+    g_client.reset();
 }
 
 void setTransport(MusicTransport transport) {

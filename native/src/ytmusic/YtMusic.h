@@ -31,6 +31,7 @@ struct ApiError : std::runtime_error {
 using MusicTransport = std::function<std::string(const YoutubeExplode::Music::MusicRequest&, const CT&)>;
 
 void setClient(YoutubeExplode::YoutubeClient client);
+void setSignedInCookie(std::string cookieHeader, bool enabled);
 void setTransport(MusicTransport transport);   // empty restores default YoutubeClient::music()
 void setDiskCacheDir(const std::filesystem::path& dir);
 

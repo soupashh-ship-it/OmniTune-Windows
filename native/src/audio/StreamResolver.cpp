@@ -5,6 +5,7 @@
 #include "core/Http.h"
 #include "core/Log.h"
 #include "core/Util.h"
+#include "core/YtmSync.h"
 
 #include <YoutubeExplode/Common/Cancellation.hpp>
 #include <YoutubeExplode/Exceptions.hpp>
@@ -343,9 +344,45 @@ struct PersistedMatch {
     bool pinned = false;
 };
 
-YoutubeExplode::YoutubeClient makeClient(const std::shared_ptr<QuickJsEngine>& jsEngine) {
+struct SignedInCookieState {
+    std::mutex mutex;
+    std::string cookie;
+    bool enabled = false;
+
+    std::optional<YoutubeExplode::Http::Headers> headersFor(const std::string& origin) {
+        std::string cookieCopy;
+        {
+            std::lock_guard lock(mutex);
+            if (!enabled || cookie.empty()) return std::nullopt;
+            cookieCopy = cookie;
+        }
+        const auto sapisid = ot::core::extractSapisidFromCookie(cookieCopy);
+        if (!sapisid) return std::nullopt;
+        YoutubeExplode::Http::Headers h;
+        h.push_back({"Cookie", cookieCopy});
+        h.push_back({"Authorization", ot::core::buildSapisidHashHeader(*sapisid, ot::core::nowUnixSeconds(), origin)});
+        h.push_back({"Origin", origin});
+        return h;
+    }
+
+    bool active() {
+        std::lock_guard lock(mutex);
+        return enabled && ot::core::extractSapisidFromCookie(cookie).has_value();
+    }
+};
+
+YoutubeExplode::YoutubeClient makeClient(const std::shared_ptr<QuickJsEngine>& jsEngine,
+                                         const std::shared_ptr<SignedInCookieState>& signedIn) {
     YoutubeExplode::YoutubeClientOptions opts;
     opts.jsEngine = jsEngine;
+    if (signedIn) {
+        opts.signedInHeaders = [signedIn](const std::string& origin) {
+            return signedIn->headersFor(origin);
+        };
+        opts.onSignedInFallback = [](const std::string& videoId, const std::string& why) {
+            ot::core::Log::warn("StreamResolver", "signed-in manifest fallback for " + videoId + ": " + why);
+        };
+    }
     return YoutubeExplode::YoutubeClient(opts);
 }
 
@@ -353,7 +390,8 @@ YoutubeExplode::YoutubeClient makeClient(const std::shared_ptr<QuickJsEngine>& j
 
 struct StreamResolver::Impl {
     std::shared_ptr<QuickJsEngine> jsEngine = std::make_shared<QuickJsEngine>();
-    YoutubeExplode::YoutubeClient client{makeClient(jsEngine)};
+    std::shared_ptr<SignedInCookieState> signedIn = std::make_shared<SignedInCookieState>();
+    YoutubeExplode::YoutubeClient client{makeClient(jsEngine, signedIn)};
     std::mutex sessionMutex;
     std::chrono::system_clock::time_point sessionStarted{}; // Epoch so initial HTTP 403 can renew immediately.
 
@@ -419,10 +457,13 @@ struct StreamResolver::Impl {
 
         std::shared_ptr<const YoutubeExplode::Videos::Streams::IStreamInfo> chosen;
         if (allowWebm) {
+            static constexpr int kMaxPreference[] = {774, 141, 251, 250, 249, 140, 139};
             static constexpr int kHighPreference[] = {251, 250, 249, 140, 139};
             static constexpr int kNormalPreference[] = {140, 251, 139, 250, 249};
-            const int* pref = highQuality ? kHighPreference : kNormalPreference;
-            const size_t prefCount = highQuality ? std::size(kHighPreference) : std::size(kNormalPreference);
+            const bool maxActive = highQuality && signedIn && signedIn->active();
+            const int* pref = maxActive ? kMaxPreference : (highQuality ? kHighPreference : kNormalPreference);
+            const size_t prefCount = maxActive ? std::size(kMaxPreference)
+                                               : (highQuality ? std::size(kHighPreference) : std::size(kNormalPreference));
             for (size_t i = 0; i < prefCount && !chosen; ++i) {
                 for (const auto& s : audioStreams) {
                     if (s && s->itag() == pref[i]) {
@@ -513,6 +554,16 @@ void StreamResolver::resetSession() {
     std::lock_guard lock(_impl->sessionMutex);
     _impl->client.resetSession();
     _impl->sessionStarted = std::chrono::system_clock::now();
+}
+
+void StreamResolver::setSignedInCookie(std::string cookieHeader, bool enabled) {
+    {
+        std::lock_guard lock(_impl->signedIn->mutex);
+        _impl->signedIn->cookie = std::move(cookieHeader);
+        _impl->signedIn->enabled = enabled;
+    }
+    std::lock_guard lock(_impl->stateMutex);
+    _impl->streamCache.clear();
 }
 
 std::optional<ResolvedVideoInfo> StreamResolver::videoInfo(std::string_view videoIdOrUrl, std::string* error,

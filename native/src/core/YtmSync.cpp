@@ -210,6 +210,211 @@ bool parseYtmLibrarySyncPayload(std::string_view jsonBody,
     return true;
 }
 
+namespace {
+
+std::string firstRunText(const Json& node) {
+    if (!node.is_object()) return {};
+    if (const auto it = node.find("runs"); it != node.end() && it->is_array() && !it->empty()) {
+        std::string out;
+        for (const auto& run : *it) {
+            if (run.is_object() && run.contains("text") && run["text"].is_string()) {
+                out += run["text"].get<std::string>();
+            }
+        }
+        return trimAscii(out);
+    }
+    if (const auto it = node.find("simpleText"); it != node.end() && it->is_string()) {
+        return trimAscii(it->get<std::string>());
+    }
+    return {};
+}
+
+int64_t parseDurationTextMs(std::string_view text) {
+    std::vector<int64_t> parts;
+    int64_t cur = 0;
+    bool inNum = false;
+    for (char ch : text) {
+        if (ch >= '0' && ch <= '9') {
+            cur = cur * 10 + (ch - '0');
+            inNum = true;
+        } else if (ch == ':' && inNum) {
+            parts.push_back(cur);
+            cur = 0;
+            inNum = false;
+        } else {
+            return 0;
+        }
+    }
+    if (!inNum) return 0;
+    parts.push_back(cur);
+    int64_t sec = 0;
+    for (int64_t p : parts) sec = sec * 60 + p;
+    return sec * 1000;
+}
+
+void collectYtmTracks(const Json& node, std::vector<YtmSyncTrack>& out, std::unordered_set<std::string>& seen) {
+    if (node.is_object()) {
+        if (const auto it = node.find("musicResponsiveListItemRenderer"); it != node.end() && it->is_object()) {
+            const Json& r = *it;
+            std::string vid;
+            if (r.contains("playlistItemData") && r["playlistItemData"].is_object()) {
+                vid = r["playlistItemData"].value("videoId", std::string{});
+            }
+            if (vid.empty() && r.contains("overlay") && r["overlay"].is_object()) {
+                const auto& ov = r["overlay"];
+                if (ov.contains("musicItemThumbnailOverlayRenderer")) {
+                    const auto& play = ov["musicItemThumbnailOverlayRenderer"]["content"]["musicPlayButtonRenderer"];
+                    if (play.is_object()) {
+                        vid = play["playNavigationEndpoint"]["watchEndpoint"].value("videoId", std::string{});
+                    }
+                }
+            }
+            if (!vid.empty() && seen.insert(vid).second) {
+                YtmSyncTrack t;
+                t.videoId = vid;
+                if (r.contains("flexColumns") && r["flexColumns"].is_array()) {
+                    const auto& fc = r["flexColumns"];
+                    if (fc.size() >= 1 && fc[0].contains("musicResponsiveListItemFlexColumnRenderer")) {
+                        t.title = firstRunText(fc[0]["musicResponsiveListItemFlexColumnRenderer"]["text"]);
+                    }
+                    if (fc.size() >= 2 && fc[1].contains("musicResponsiveListItemFlexColumnRenderer")) {
+                        const auto& sub = fc[1]["musicResponsiveListItemFlexColumnRenderer"]["text"];
+                        if (sub.is_object() && sub.contains("runs") && sub["runs"].is_array() && !sub["runs"].empty()) {
+                            t.artist = trimAscii(sub["runs"][0].value("text", std::string{}));
+                            if (sub["runs"].size() >= 3) {
+                                const std::string third = trimAscii(sub["runs"][2].value("text", std::string{}));
+                                const int64_t maybeDur = parseDurationTextMs(third);
+                                if (maybeDur > 0) t.durationMs = maybeDur;
+                                else t.album = third;
+                            }
+                        }
+                    }
+                }
+                if (r.contains("fixedColumns") && r["fixedColumns"].is_array() && !r["fixedColumns"].empty()) {
+                    const auto& f0 = r["fixedColumns"][0];
+                    if (f0.contains("musicResponsiveListItemFixedColumnRenderer")) {
+                        const int64_t d = parseDurationTextMs(
+                            firstRunText(f0["musicResponsiveListItemFixedColumnRenderer"]["text"]));
+                        if (d > 0) t.durationMs = d;
+                    }
+                }
+                if (!t.title.empty()) out.push_back(std::move(t));
+            }
+            return;
+        }
+        for (const auto& [k, v] : node.items()) collectYtmTracks(v, out, seen);
+    } else if (node.is_array()) {
+        for (const auto& el : node) collectYtmTracks(el, out, seen);
+    }
+}
+
+void collectYtmPlaylists(const Json& node, std::vector<YtmSyncPlaylist>& out, std::unordered_set<std::string>& seen) {
+    if (node.is_object()) {
+        if (const auto it = node.find("musicTwoRowItemRenderer"); it != node.end() && it->is_object()) {
+            const Json& r = *it;
+            std::string bid;
+            if (r.contains("navigationEndpoint") && r["navigationEndpoint"].is_object()) {
+                const auto& ne = r["navigationEndpoint"];
+                if (ne.contains("browseEndpoint") && ne["browseEndpoint"].is_object()) {
+                    bid = ne["browseEndpoint"].value("browseId", std::string{});
+                }
+            }
+            if (bid.rfind("VL", 0) == 0 && bid != "VLLM" && bid != "VLSE" && seen.insert(bid).second) {
+                YtmSyncPlaylist p;
+                p.playlistId = bid;
+                p.title = firstRunText(r.value("title", Json::object()));
+                p.selected = true;
+                if (!p.title.empty()) out.push_back(std::move(p));
+            }
+            return;
+        }
+        for (const auto& [k, v] : node.items()) collectYtmPlaylists(v, out, seen);
+    } else if (node.is_array()) {
+        for (const auto& el : node) collectYtmPlaylists(el, out, seen);
+    }
+}
+
+} // namespace
+
+YtmRemoteLibraryResult fetchRemoteYtmLibrary(std::string_view cookieHeader, const YtmPostFn& transport) {
+    YtmRemoteLibraryResult res;
+    if (cookieHeader.empty()) {
+        res.error = "Paste a YouTube Music cookie containing SAPISID first.";
+        return res;
+    }
+    const auto sapisid = extractSapisidFromCookie(cookieHeader);
+    if (!sapisid) {
+        res.error = "Cookie missing SAPISID / __Secure-3PAPISID.";
+        return res;
+    }
+    const std::string browseUrl = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
+    if (!isAllowedYtmSyncUrl(browseUrl)) {
+        res.error = "Blocked YTM URL.";
+        return res;
+    }
+    const auto postBrowse = [&](std::string_view browseId) -> std::optional<Json> {
+        const std::string auth = buildSapisidHashHeader(*sapisid, nowUnixSeconds());
+        const std::vector<std::pair<std::string, std::string>> headers = {
+            {"Authorization", auth},
+            {"Cookie", std::string(cookieHeader)},
+            {"Origin", "https://music.youtube.com"},
+            {"Content-Type", "application/json"},
+            {"X-Goog-AuthUser", "0"},
+        };
+        const Json body = {
+            {"browseId", std::string(browseId)},
+            {"context", {
+                {"client", {
+                    {"clientName", "WEB_REMIX"},
+                    {"clientVersion", "1.20241201.01.00"},
+                    {"hl", "en"},
+                    {"gl", "US"},
+                }}
+            }},
+        };
+        const std::string payload = body.dump();
+        HttpResponse resp = transport
+            ? transport(browseUrl, headers, payload)
+            : HttpClient::get().request("POST", browseUrl, headers, payload);
+        if (!resp.ok()) {
+            if (res.error.empty()) {
+                res.error = resp.error.empty()
+                    ? ("YouTube Music returned HTTP " + std::to_string(resp.status))
+                    : resp.error;
+            }
+            return std::nullopt;
+        }
+        Json parsed = Json::parse(resp.body, nullptr, false);
+        if (parsed.is_discarded() || !parsed.is_object()) {
+            if (res.error.empty()) res.error = "Invalid JSON response from YouTube Music.";
+            return std::nullopt;
+        }
+        return parsed;
+    };
+
+    std::unordered_set<std::string> seenLiked;
+    bool gotAny = false;
+    if (auto likedJson = postBrowse("FEmusic_liked_videos")) {
+        gotAny = true;
+        collectYtmTracks(*likedJson, res.liked, seenLiked);
+    }
+    std::unordered_set<std::string> seenPl;
+    if (auto plJson = postBrowse("FEmusic_liked_playlists")) {
+        gotAny = true;
+        collectYtmPlaylists(*plJson, res.playlists, seenPl);
+        const std::size_t maxPlaylists = (std::min<std::size_t>)(res.playlists.size(), 12);
+        for (std::size_t i = 0; i < maxPlaylists; ++i) {
+            if (auto itemsJson = postBrowse(res.playlists[i].playlistId)) {
+                std::unordered_set<std::string> seenPlTracks;
+                collectYtmTracks(*itemsJson, res.playlists[i].tracks, seenPlTracks);
+            }
+        }
+    }
+    res.ok = gotAny;
+    if (gotAny) res.error.clear();
+    return res;
+}
+
 YtmSyncLedger::YtmSyncLedger(std::filesystem::path filePath) : _path(std::move(filePath)) {}
 
 void YtmSyncLedger::setPath(std::filesystem::path filePath) {

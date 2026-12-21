@@ -34,6 +34,7 @@ const char* statusName(DownloadQueueStatus s) {
     switch (s) {
     case DownloadQueueStatus::Queued: return "queued";
     case DownloadQueueStatus::Running: return "running";
+    case DownloadQueueStatus::Paused: return "paused";
     case DownloadQueueStatus::Completed: return "completed";
     case DownloadQueueStatus::Failed: return "failed";
     case DownloadQueueStatus::Cancelled: return "cancelled";
@@ -43,6 +44,7 @@ const char* statusName(DownloadQueueStatus s) {
 
 DownloadQueueStatus parseStatus(std::string_view s) {
     if (s == "completed") return DownloadQueueStatus::Completed;
+    if (s == "paused") return DownloadQueueStatus::Paused;
     if (s == "queued" || s == "running") return DownloadQueueStatus::Failed; // interrupted across restart
     if (s == "cancelled") return DownloadQueueStatus::Cancelled;
     return DownloadQueueStatus::Failed;
@@ -55,6 +57,7 @@ struct DownloadQueue::Entry {
     DownloadJobRequest request;
     ot::core::Settings settings;
     std::atomic<bool> cancel{false};
+    std::atomic<bool> pauseRequested{false};
     DownloadQueueStatus status = DownloadQueueStatus::Queued;
     double progress = 0.0;
     DownloadJobResult result;
@@ -263,7 +266,8 @@ bool DownloadQueue::cancel(uint64_t id) {
     });
     if (found == _entries.end()) return false;
     const auto& entry = *found;
-    if (entry->status == DownloadQueueStatus::Queued) {
+    if (entry->status == DownloadQueueStatus::Queued || entry->status == DownloadQueueStatus::Paused) {
+        entry->pauseRequested.store(false, std::memory_order_relaxed);
         entry->cancel.store(true, std::memory_order_relaxed);
         entry->status = DownloadQueueStatus::Cancelled;
         entry->result.error = "cancelled";
@@ -273,8 +277,110 @@ bool DownloadQueue::cancel(uint64_t id) {
         return true;
     }
     if (entry->status != DownloadQueueStatus::Running) return false;
+    entry->pauseRequested.store(false, std::memory_order_relaxed);
     entry->cancel.store(true, std::memory_order_relaxed);
     return true;
+}
+
+bool DownloadQueue::pause(uint64_t id) {
+    std::lock_guard lock(_mutex);
+    const auto found = std::find_if(_entries.begin(), _entries.end(), [id](const auto& item) {
+        return item->id == id;
+    });
+    if (found == _entries.end()) return false;
+    const auto& entry = *found;
+    if (entry->status == DownloadQueueStatus::Queued) {
+        entry->pauseRequested.store(true, std::memory_order_relaxed);
+        entry->cancel.store(true, std::memory_order_relaxed);
+        entry->status = DownloadQueueStatus::Paused;
+        std::erase(_pending, entry);
+        saveLocked();
+        if (_pending.empty() && !_active) _idle.notify_all();
+        return true;
+    }
+    if (entry->status == DownloadQueueStatus::Running) {
+        entry->pauseRequested.store(true, std::memory_order_relaxed);
+        entry->cancel.store(true, std::memory_order_relaxed);
+        return true;
+    }
+    return false;
+}
+
+bool DownloadQueue::resume(uint64_t id) {
+    std::shared_ptr<Entry> entry;
+    {
+        std::lock_guard lock(_mutex);
+        if (_stopping) return false;
+        const auto found = std::find_if(_entries.begin(), _entries.end(), [id](const auto& item) {
+            return item->id == id;
+        });
+        if (found == _entries.end() || (*found)->status != DownloadQueueStatus::Paused) return false;
+        entry = *found;
+        entry->pauseRequested.store(false, std::memory_order_relaxed);
+        entry->cancel.store(false, std::memory_order_relaxed);
+        entry->result = {};
+        entry->status = DownloadQueueStatus::Queued;
+        _pending.push_back(entry);
+        saveLocked();
+    }
+    _wake.notify_one();
+    return true;
+}
+
+bool DownloadQueue::pauseAll() {
+    bool changed = false;
+    std::lock_guard lock(_mutex);
+    for (const auto& entry : _entries) {
+        if (entry->status == DownloadQueueStatus::Queued) {
+            entry->pauseRequested.store(true, std::memory_order_relaxed);
+            entry->cancel.store(true, std::memory_order_relaxed);
+            entry->status = DownloadQueueStatus::Paused;
+            changed = true;
+        } else if (entry->status == DownloadQueueStatus::Running) {
+            entry->pauseRequested.store(true, std::memory_order_relaxed);
+            entry->cancel.store(true, std::memory_order_relaxed);
+            changed = true;
+        }
+    }
+    if (changed) {
+        _pending.clear();
+        saveLocked();
+        if (!_active) _idle.notify_all();
+    }
+    return changed;
+}
+
+bool DownloadQueue::resumeAll() {
+    bool changed = false;
+    {
+        std::lock_guard lock(_mutex);
+        if (_stopping) return false;
+        for (const auto& entry : _entries) {
+            if (entry->status == DownloadQueueStatus::Paused) {
+                entry->pauseRequested.store(false, std::memory_order_relaxed);
+                entry->cancel.store(false, std::memory_order_relaxed);
+                entry->result = {};
+                entry->status = DownloadQueueStatus::Queued;
+                _pending.push_back(entry);
+                changed = true;
+            }
+        }
+        if (changed) saveLocked();
+    }
+    if (changed) _wake.notify_all();
+    return changed;
+}
+
+bool DownloadQueue::allPaused() const {
+    std::lock_guard lock(_mutex);
+    bool hasPaused = false;
+    for (const auto& entry : _entries) {
+        if (entry->status == DownloadQueueStatus::Queued || entry->status == DownloadQueueStatus::Running) {
+            return false;
+        }
+        if (entry->status == DownloadQueueStatus::Paused) hasPaused = true;
+    }
+    return hasPaused;
 }
 
 bool DownloadQueue::retry(uint64_t id) {
@@ -450,6 +556,11 @@ void DownloadQueue::worker() {
             if (entry->result.ok) {
                 entry->status = DownloadQueueStatus::Completed;
                 entry->progress = 1.0;
+                entry->pauseRequested.store(false, std::memory_order_relaxed);
+            } else if (entry->pauseRequested.load(std::memory_order_relaxed)) {
+                entry->status = DownloadQueueStatus::Paused;
+                entry->pauseRequested.store(false, std::memory_order_relaxed);
+                entry->result.error = "paused";
             } else if (entry->cancel.load(std::memory_order_relaxed) || entry->result.error == "cancelled") {
                 entry->status = DownloadQueueStatus::Cancelled;
             } else {

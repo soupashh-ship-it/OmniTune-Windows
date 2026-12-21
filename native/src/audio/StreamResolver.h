@@ -112,6 +112,7 @@ public:
     StreamResolver(const StreamResolver&) = delete;
     StreamResolver& operator=(const StreamResolver&) = delete;
 
+    void setSignedInCookie(std::string cookieHeader, bool enabled);
     // highQuality picks the highest-bitrate audio-only stream; otherwise the medium (itag 251/140 class) one.
     static std::optional<std::string> normalizeVideoId(std::string_view videoIdOrUrl);
     std::optional<ResolvedVideoInfo> videoInfo(std::string_view videoIdOrUrl, std::string* error = nullptr,

@@ -12,6 +12,10 @@
 #include <string>
 #include <string_view>
 
+namespace ot::core {
+class Settings;
+}
+
 namespace ot::ui {
 class Window;
 }
@@ -39,6 +43,7 @@ bool dispatchKey(const ui::KeyEvent& e, Scope scope, const ui::Window& window, b
 // Active shortcut overrides (normally synchronized from Settings::get()). Tests may call setOverrides() directly.
 const shortcuts::Overrides& overrides();
 void setOverrides(shortcuts::Overrides o);
+void saveOverridesToSettings(core::Settings& s, const shortcuts::Overrides& ov);
 void clearOverridesForTests();
 
 // ---- Global hotkeys (Settings "shortcuts" "global:<id>") -------------------------------------------------------------

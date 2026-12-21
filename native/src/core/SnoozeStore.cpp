@@ -142,6 +142,11 @@ void SnoozeStore::unsnooze(std::string_view trackId) {
     std::erase_if(_entries, [&](const SnoozeEntry& e) { return e.id == key; });
 }
 
+void SnoozeStore::clear() {
+    _untilMap.clear();
+    _entries.clear();
+}
+
 void SnoozeStore::pruneExpired(int64_t nowUnix) {
     const int64_t now = nowUnix >= 0 ? nowUnix : nowUnixSeconds();
     for (auto it = _untilMap.begin(); it != _untilMap.end();) {

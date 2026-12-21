@@ -32,6 +32,7 @@ public:
     int64_t untilUnix(std::string_view trackId) const;
     void snooze(SnoozeEntry entry, int days = 30, int64_t nowUnix = -1);
     void unsnooze(std::string_view trackId);
+    void clear();
     void pruneExpired(int64_t nowUnix = -1);
 
     std::vector<SnoozeEntry> entries(int64_t nowUnix = -1) const;

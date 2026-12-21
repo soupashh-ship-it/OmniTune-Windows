@@ -1695,8 +1695,9 @@ struct ShellState {
     bool languageRestartRequired = false;
     bool requestLanguageChange = false;
 
-    std::string shortcutRebindActionId = "play_pause";
+    std::string shortcutRebindActionId = "play-pause";
     bool shortcutRebindGlobal = false;
+    bool shortcutRebindCapturing = false;
     std::wstring shortcutRebindStatus;
     bool requestShortcutRebindCycle = false;
     bool requestShortcutToggleGlobal = false;
@@ -1741,8 +1742,6 @@ struct ShellState {
     bool syncPaused = false;                 // D9-20: Pause background download sync
     bool syncRemoveDropped = false;          // D9-20: Remove dropped tracks on sync
     int syncCapGb = 0;                       // D9-20: Download sync cap in GB (0 = unlimited)
-    std::vector<std::wstring> localFoldersList; // D9-21: Indexed local folders in Settings
-    std::wstring requestRemoveLocalFolder;
     bool bpmAnalysisEnabled = true;          // D9-21: Background BPM analysis toggle
     int bpmAnalyzedCount = 0;
     bool requestBpmSettingsChange = false;

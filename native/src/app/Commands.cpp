@@ -40,12 +40,6 @@ shortcuts::Overrides overridesFromSettings(const core::Settings& s) {
     return out;
 }
 
-void saveOverridesToSettings(core::Settings& s, const shortcuts::Overrides& ov) {
-    nlohmann::json obj = nlohmann::json::object();
-    for (const auto& [k, v] : ov) obj[k] = v;
-    s.set("shortcuts", std::move(obj));
-}
-
 void unregisterAll() {
     for (int id : g_registered) ::UnregisterHotKey(g_hotkeyWnd, id);
     g_registered.clear();
@@ -57,6 +51,13 @@ void warnHotkey(std::string_view msg) {
 }
 
 } // namespace
+
+void saveOverridesToSettings(core::Settings& s, const shortcuts::Overrides& ov) {
+    nlohmann::json obj = nlohmann::json::object();
+    for (const auto& [k, v] : ov) obj[k] = v;
+    s.set("shortcuts", std::move(obj));
+    g_loadedSettingsRevision = s.revision();
+}
 
 const shortcuts::Overrides& overrides() {
     if (!g_hasExplicitOverrides) {

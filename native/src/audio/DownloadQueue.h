@@ -27,7 +27,7 @@ class Settings;
 
 namespace ot::audio::downloads {
 
-enum class DownloadQueueStatus { Queued, Running, Completed, Failed, Cancelled };
+enum class DownloadQueueStatus { Queued, Running, Paused, Completed, Failed, Cancelled };
 
 struct DownloadQueueItem {
     uint64_t id = 0;
@@ -78,6 +78,11 @@ public:
     uint64_t enqueue(DownloadJobRequest request, const ot::core::Settings& settings);
     BulkEnqueueResult enqueueBulk(std::vector<DownloadJobRequest> requests, const ot::core::Settings& settings);
     bool cancel(uint64_t id);
+    bool pause(uint64_t id);
+    bool resume(uint64_t id);
+    bool pauseAll();
+    bool resumeAll();
+    bool allPaused() const;
     bool retry(uint64_t id);
     bool removeRecord(uint64_t id, bool deleteFile);
     bool hasDuplicate(std::string_view videoId, std::string_view title, std::string_view artist) const;

@@ -87,6 +87,7 @@ public:
     fs::path scrobbleSecrets;
     fs::path proxySecrets;
     fs::path remoteSecrets;
+    fs::path ytmSecrets;
     fs::path jam;
     fs::path jamHostDat;
     fs::path jamGuestDat;

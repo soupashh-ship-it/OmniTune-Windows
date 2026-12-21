@@ -1587,18 +1587,18 @@ struct SettingsStudioPage::Impl {
         auto* foldersSummary = library->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         foldersSummary->setWrap(true, 4);
         dynamicLabels.emplace_back(foldersSummary, [this] {
-            if (state->localFoldersList.empty()) return std::wstring(L"No local music folders configured yet.");
-            std::wstring out = L"Configured folders (" + std::to_wstring(state->localFoldersList.size()) + L"): ";
-            for (std::size_t i = 0; i < state->localFoldersList.size(); ++i) {
+            if (state->localFilesFolders.empty()) return std::wstring(L"No local music folders configured yet.");
+            std::wstring out = L"Configured folders (" + std::to_wstring(state->localFilesFolders.size()) + L"): ";
+            for (std::size_t i = 0; i < state->localFilesFolders.size(); ++i) {
                 if (i > 0) out += L" · ";
-                out += state->localFoldersList[i];
+                out += state->localFilesFolders[i];
             }
             return out;
         });
         addAction(library->body(), L"Remove last folder", L"Unlink the most recently added local music folder.", L"Remove folder",
                   "settings.local-folder-remove", [this] {
-            if (!state->localFoldersList.empty()) state->requestRemoveLocalFolder = state->localFoldersList.back();
-        }, {}, [this] { return !state->localFoldersList.empty(); });
+            if (!state->localFilesFolders.empty()) state->requestRemoveLocalFilesFolder = state->localFilesFolders.back();
+        }, {}, [this] { return !state->localFilesFolders.empty(); });
         addToggle(library->body(), L"Background BPM & key analysis", L"Analyze local tracks for BPM and musical key in the background.",
                   "settings.bpm-analysis", [this] { return state->bpmAnalysisEnabled; }, [this](bool value) {
             state->bpmAnalysisEnabled = value; state->requestBpmSettingsChange = true;
@@ -1626,9 +1626,19 @@ struct SettingsStudioPage::Impl {
                                   L"keyboard keys shortcuts cheat sheet bindings rebind global hotkey reset");
         addAction(shortcuts->body(), L"Shortcut reference", L"View the current keyboard bindings by category.", L"View shortcuts",
                   "settings.shortcuts", [this] { openShellOverlay(*state, ShellOverlayId::ShortcutSheet); });
-        addAction(shortcuts->body(), L"Rebind shortcut", L"Cycle alternate keybinding for the selected action (conflict-checked).", L"Cycle binding",
+        addAction(shortcuts->body(), L"Select shortcut action", L"Choose which action to inspect or rebind.", L"Cycle action",
                   "settings.shortcut-rebind", [this] { state->requestShortcutRebindCycle = true; }, [this] {
-            return L"Rebind " + ot::core::toWide(state->shortcutRebindActionId);
+            return L"Action: " + ot::core::toWide(state->shortcutRebindActionId);
+        });
+        addAction(shortcuts->body(), L"Rebind selected key", L"Click and press a new key combination (Esc cancels, Backspace unbinds).", L"Bind key",
+                  "settings.shortcut-capture", [this] {
+            state->shortcutRebindCapturing = !state->shortcutRebindCapturing;
+            state->shortcutRebindStatus = state->shortcutRebindCapturing
+                ? (L"Press new key combo for " + ot::core::toWide(state->shortcutRebindActionId) +
+                   (state->shortcutRebindGlobal ? L" (Global)" : L" (In-app)") + L" — Esc cancels, Backspace unbinds.")
+                : std::wstring(L"Key capture cancelled.");
+        }, [this] {
+            return state->shortcutRebindCapturing ? std::wstring(L"Press a key…") : std::wstring(L"Bind key");
         });
         addToggle(shortcuts->body(), L"Global system hotkey", L"Register selected action as a Windows system-wide hotkey.",
                   "settings.shortcut-global", [this] { return state->shortcutRebindGlobal; }, [this](bool value) {

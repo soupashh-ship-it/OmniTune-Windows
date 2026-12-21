@@ -758,6 +758,14 @@ constexpr UINT kAudiobookDetailLoadedMessage = WM_APP + 0x276;
 constexpr UINT kTagEditorSaveFinishedMessage = WM_APP + 0x277;
 constexpr UINT kSearchAutocompleteLoadedMessage = WM_APP + 0x278;
 constexpr UINT kArtistAppearsOnLoadedMessage = WM_APP + 0x279;
+constexpr UINT kYtmSyncPreviewLoadedMessage = WM_APP + 0x27A;
+
+struct YtmSyncPreviewCompletion {
+    bool ok = false;
+    std::string error;
+    std::vector<ot::core::YtmSyncTrack> liked;
+    std::vector<ot::core::YtmSyncPlaylist> playlists;
+};
 struct SearchAutocompleteCompletion { uint64_t gen = 0; std::vector<std::wstring> items; };
 struct ArtistAppearsOnCompletion { std::string artistId; std::vector<ot::ui::ArtistReleaseUiState> releases; };
 constexpr WPARAM kVideoMenuAlwaysOnTop = 1;
@@ -771,6 +779,7 @@ std::wstring queueStatusName(ot::audio::downloads::DownloadQueueStatus status) {
     using ot::audio::downloads::DownloadQueueStatus;
     switch (status) {
         case DownloadQueueStatus::Running: return L"Running";
+        case DownloadQueueStatus::Paused: return L"Paused";
         case DownloadQueueStatus::Completed: return L"Completed";
         case DownloadQueueStatus::Failed: return L"Failed";
         case DownloadQueueStatus::Cancelled: return L"Cancelled";
@@ -782,15 +791,23 @@ bool refreshDownloadRows(ot::ui::ShellState& state, ot::audio::downloads::Downlo
     if (!ot::app::qa::fixtureRoot().empty()) return false;
     using ot::audio::downloads::DownloadQueueStatus;
     std::vector<ot::ui::DownloadRowState> rows;
+    bool hasActive = false;
+    bool hasPaused = false;
     for (const auto& item : queue.snapshot()) {
         ot::ui::DownloadRowState row;
         row.id = item.id;
         row.title = ot::core::toWide(item.title);
         row.status = queueStatusName(item.status);
         row.progress = static_cast<float>(std::round(std::clamp(item.progress, 0.0, 1.0) * 100.0) / 100.0);
-        row.canCancel = item.status == DownloadQueueStatus::Queued || item.status == DownloadQueueStatus::Running;
-        row.canPause = row.canCancel;
+        row.paused = item.status == DownloadQueueStatus::Paused;
+        row.canCancel = item.status == DownloadQueueStatus::Queued ||
+                        item.status == DownloadQueueStatus::Running ||
+                        item.status == DownloadQueueStatus::Paused;
+        row.canPause = item.status == DownloadQueueStatus::Queued ||
+                       item.status == DownloadQueueStatus::Running;
         row.canRetry = item.status == DownloadQueueStatus::Failed;
+        if (item.status == DownloadQueueStatus::Queued || item.status == DownloadQueueStatus::Running) hasActive = true;
+        if (row.paused) hasPaused = true;
         row.artist = ot::core::toWide(item.artist);
         row.durationMs = item.result.transcode.outputDurationMs > 0 ? item.result.transcode.outputDurationMs
                                                                     : item.durationMs;
@@ -799,6 +816,8 @@ bool refreshDownloadRows(ot::ui::ShellState& state, ot::audio::downloads::Downlo
             row.filePath = item.result.outputPath.wstring();
             row.detail = item.result.skippedExisting ? L"Already in your downloads folder"
                                                      : L"Saved: " + item.result.outputPath.filename().wstring();
+        } else if (item.status == DownloadQueueStatus::Paused) {
+            row.detail = L"Paused";
         } else if (item.status == DownloadQueueStatus::Failed) {
             row.detail = ot::core::toWide(item.result.error);
         } else if (item.status == DownloadQueueStatus::Cancelled) {
@@ -806,7 +825,10 @@ bool refreshDownloadRows(ot::ui::ShellState& state, ot::audio::downloads::Downlo
         }
         rows.push_back(std::move(row));
     }
-    if (rows == state.downloads) return false;
+    const bool nextAllPaused = hasPaused && !hasActive;
+    const bool allPausedChanged = (state.downloadsAllPaused != nextAllPaused);
+    state.downloadsAllPaused = nextAllPaused;
+    if (rows == state.downloads) return allPausedChanged;
     for (const auto& row : rows) {
         const auto previous = std::find_if(state.downloads.begin(), state.downloads.end(),
                                            [&](const auto& item) { return item.id == row.id; });
@@ -2834,6 +2856,9 @@ int runApp(const LaunchOptions& options) {
     // Wave 2D lazy stores (strictly loaded on demand after first paint).
     ot::core::Scrobbler scrobbler;
     ot::core::YtmSyncLedger ytmSyncLedger;
+    ot::core::YtmSyncPreview pendingYtmSyncPreview;
+    bool hasPendingYtmSyncPreview = false;
+    bool ytmSyncPreviewBusy = false;
     ot::core::DiscordRpcClient discordRpc;
     ot::core::CustomThemeStore customThemeStore;
     bool wave2dStoresLoaded = false;
@@ -2850,6 +2875,12 @@ int runApp(const LaunchOptions& options) {
         state.ytmHistoryEnabled = settings.flag("ytmHistoryEnabled");
         state.ytmSyncEnabled = settings.flag("ytmSyncEnabled");
         state.youtubeMaxCookieEnabled = settings.flag("youtubeMaxCookieEnabled");
+        if (ot::app::qa::fixtureRoot().empty()) {
+            if (const auto savedCookie = ot::core::Secret::read(paths.ytmSecrets);
+                savedCookie && !savedCookie->empty()) {
+                state.ytmCookieInput = ot::core::toWide(*savedCookie);
+            }
+        }
         state.customThemeActive = settings.flag("customThemeActive");
         state.remoteWebPlayerEnabled = settings.flag("remoteWebPlayerEnabled");
         state.languageCode = settings.text("language");
@@ -3589,6 +3620,15 @@ int runApp(const LaunchOptions& options) {
     if (options.screenshot.empty() && !options.perf) {
         downloadCache = std::make_unique<ot::audio::AudioCacheStore>(ot::core::AppPaths::get().audioCache);
         streamResolver = std::make_shared<ot::audio::StreamResolver>();
+        if (ot::app::qa::fixtureRoot().empty() &&
+            (settings.flag("youtubeMaxCookieEnabled") || settings.flag("ytmHistoryEnabled") ||
+             settings.flag("ytmSyncEnabled"))) {
+            if (const auto savedCookie = ot::core::Secret::read(appPaths.ytmSecrets);
+                savedCookie && !savedCookie->empty()) {
+                streamResolver->setSignedInCookie(*savedCookie, settings.flag("youtubeMaxCookieEnabled"));
+                ot::ytm::setSignedInCookie(*savedCookie, true);
+            }
+        }
         downloadQueue = std::make_unique<ot::audio::downloads::DownloadQueue>(downloadCache.get());
         downloadQueue->setPersistencePath(appPaths.base / L"downloads.json");
         downloadQueue->load();
@@ -8436,6 +8476,30 @@ int runApp(const LaunchOptions& options) {
             }
             return true;
         }
+        if (message == kYtmSyncPreviewLoadedMessage) {
+            std::unique_ptr<YtmSyncPreviewCompletion> completion(
+                reinterpret_cast<YtmSyncPreviewCompletion*>(lparam));
+            ytmSyncPreviewBusy = false;
+            if (!completion || !completion->ok) {
+                hasPendingYtmSyncPreview = false;
+                pendingYtmSyncPreview = {};
+                state.ytmPreviewSummary = (completion && !completion->error.empty())
+                    ? (L"YTM sync preview failed: " + ot::core::toWide(completion->error))
+                    : L"YTM sync preview failed.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.ytmPreviewSummary, ot::core::nowUnixMs());
+            } else {
+                pendingYtmSyncPreview = ytmSyncLedger.buildPreview(completion->liked, completion->playlists);
+                hasPendingYtmSyncPreview = true;
+                state.ytmPreviewSummary =
+                    L"Synced likes ledger: " + std::to_wstring(ytmSyncLedger.syncedLikedCount()) +
+                    L" | Pending new likes: " + std::to_wstring(pendingYtmSyncPreview.newLikedCount) +
+                    L" | Playlists: " + std::to_wstring(pendingYtmSyncPreview.selectedPlaylistCount) +
+                    L" (" + std::to_wstring(pendingYtmSyncPreview.newPlaylistTracksCount) + L" new tracks)";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, state.ytmPreviewSummary, ot::core::nowUnixMs());
+            }
+            ::InvalidateRect(window.hwnd(), nullptr, FALSE);
+            return true;
+        }
         if (message == kNewReleasesLoadedMessage) {
             std::unique_ptr<NewReleasesCompletion> completion(reinterpret_cast<NewReleasesCompletion*>(lparam));
             state.newReleasesLoading = false;
@@ -9043,12 +9107,70 @@ int runApp(const LaunchOptions& options) {
             const bool ctrlDown = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool shiftDown = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
             const bool altDown = (::GetKeyState(VK_MENU) & 0x8000) != 0;
-            handled = uiWindow.dispatchNativeKeyboardMessage(
-                message, wparam, lparam, ctrlDown, shiftDown, altDown, [&](const ot::ui::KeyEvent& ke) {
-                    const bool inTextField = dynamic_cast<const ot::ui::TextBox*>(uiWindow.focusedWidget()) != nullptr;
-                    return ot::app::commands::dispatchKey(
-                        ke, ot::app::commands::Scope::Main, uiWindow, inTextField);
-                });
+            if (state.shortcutRebindCapturing && (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)) {
+                const UINT vk = static_cast<UINT>(wparam);
+                if (vk == VK_ESCAPE) {
+                    state.shortcutRebindCapturing = false;
+                    state.shortcutRebindStatus = L"Key capture cancelled.";
+                    handled = true;
+                } else if (ot::app::shortcuts::isModifierKey(vk)) {
+                    handled = true;
+                } else {
+                    ot::app::shortcuts::Combo combo{};
+                    const bool isUnbind = (vk == VK_BACK && !ctrlDown && !altDown && !shiftDown);
+                    if (!isUnbind) {
+                        combo.vk = vk;
+                        combo.ctrl = ctrlDown;
+                        combo.alt = altDown;
+                        combo.shift = shiftDown;
+                        combo.win = (::GetKeyState(VK_LWIN) & 0x8000) != 0 ||
+                                    (::GetKeyState(VK_RWIN) & 0x8000) != 0;
+                    }
+                    const auto problem = combo.empty()
+                        ? ot::app::shortcuts::Problem::None
+                        : ot::app::shortcuts::check(combo, state.shortcutRebindGlobal);
+                    if (problem != ot::app::shortcuts::Problem::None) {
+                        state.shortcutRebindStatus = (problem == ot::app::shortcuts::Problem::NeedsModifier)
+                            ? L"Global hotkeys need Ctrl, Alt, or Win (or an F-key)."
+                            : (problem == ot::app::shortcuts::Problem::Reserved)
+                                ? L"That key is reserved by Windows or navigation."
+                                : (problem == ot::app::shortcuts::Problem::WinKey)
+                                    ? L"Windows reserves Win+ combinations."
+                                    : L"Media keys are already handled by Windows.";
+                    } else {
+                        ot::app::shortcuts::Overrides ov = ot::app::commands::overrides();
+                        const auto displaced = ot::app::shortcuts::assign(
+                            ov, state.shortcutRebindActionId, combo, state.shortcutRebindGlobal);
+                        ot::app::commands::setOverrides(ov);
+                        ot::app::commands::saveOverridesToSettings(settings, ov);
+                        ot::app::commands::applyGlobalHotkeys();
+                        state.shortcutOverrides = ov;
+                        state.shortcutRebindCapturing = false;
+                        state.shortcutRebindStatus = combo.empty()
+                            ? (L"Unbound " + ot::core::toWide(state.shortcutRebindActionId))
+                            : (L"Bound " + ot::core::toWide(state.shortcutRebindActionId) + L" to " +
+                               ot::app::shortcuts::display(combo) +
+                               (state.shortcutRebindGlobal ? L" (Global)" : L" (In-app)"));
+                        if (!displaced.empty()) {
+                            state.shortcutRebindStatus += L" — unbound " + ot::core::toWide(displaced.front());
+                        }
+                        if (state.shortcutRebindGlobal && !combo.empty() &&
+                            ot::app::commands::globalHotkeyFailed(state.shortcutRebindActionId)) {
+                            state.shortcutRebindStatus += L" (hotkey already in use by another app)";
+                        }
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Info, state.shortcutRebindStatus,
+                                          ot::core::nowUnixMs());
+                    }
+                    handled = true;
+                }
+            } else {
+                handled = uiWindow.dispatchNativeKeyboardMessage(
+                    message, wparam, lparam, ctrlDown, shiftDown, altDown, [&](const ot::ui::KeyEvent& ke) {
+                        const bool inTextField = dynamic_cast<const ot::ui::TextBox*>(uiWindow.focusedWidget()) != nullptr;
+                        return ot::app::commands::dispatchKey(
+                            ke, ot::app::commands::Scope::Main, uiWindow, inTextField);
+                    });
+            }
         } else {
             return false;
         }
@@ -10595,18 +10717,6 @@ int runApp(const LaunchOptions& options) {
             settings.set("keyNotation", state.keyNotation);
             handled = true;
         }
-        if (!state.requestRemoveLocalFolder.empty()) {
-            const std::wstring target = std::move(state.requestRemoveLocalFolder);
-            state.requestRemoveLocalFolder.clear();
-            state.localFoldersList.erase(
-                std::remove(state.localFoldersList.begin(), state.localFoldersList.end(), target),
-                state.localFoldersList.end());
-            nlohmann::json arr = nlohmann::json::array();
-            for (const auto& f : state.localFoldersList) arr.push_back(ot::core::toUtf8(f));
-            settings.set("localFolders", std::move(arr));
-            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Removed local music folder.", ot::core::nowUnixMs());
-            handled = true;
-        }
         if (state.requestStorageSettingsChange) {
             state.requestStorageSettingsChange = false;
             settings.set("audioCacheMb", state.audioCacheMb);
@@ -10648,7 +10758,17 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestClearSnoozeAndBlacklist) {
             state.requestClearSnoozeAndBlacklist = false;
-            state.blocklistSnoozeSummary = L"Blocked songs/artists: 0 · Snoozed (30d): 0";
+            blacklistStore.clear();
+            blacklistStore.save(blacklistPath);
+            snoozeStore.clear();
+            snoozeStore.save();
+            syncSnoozeUi(state, snoozeStore);
+            state.blacklistTracks.clear();
+            state.blacklistArtists.clear();
+            const std::size_t blkCount = blacklistStore.tracks().size() + blacklistStore.artists().size();
+            const std::size_t snzCount = state.snoozedTrackIds.size();
+            state.blocklistSnoozeSummary = L"Blocked songs/artists: " + std::to_wstring(blkCount) +
+                                           L" · Snoozed (30d): " + std::to_wstring(snzCount);
             ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Cleared local blocklist and 30-day snoozes.", ot::core::nowUnixMs());
             handled = true;
         }
@@ -12550,6 +12670,9 @@ int runApp(const LaunchOptions& options) {
                 state.blacklistTracks.emplace_back(e.id, ot::core::toWide(e.name));
             for (const auto& e : blacklistStore.artists())
                 state.blacklistArtists.emplace_back(e.id, ot::core::toWide(e.name));
+            const std::size_t blkCount = blacklistStore.tracks().size() + blacklistStore.artists().size();
+            state.blocklistSnoozeSummary = L"Blocked songs/artists: " + std::to_wstring(blkCount) +
+                                           L" · Snoozed (30d): " + std::to_wstring(state.snoozedTrackIds.size());
         };
         if (state.requestTogglePin) {
             state.requestTogglePin = false;
@@ -12778,23 +12901,28 @@ int runApp(const LaunchOptions& options) {
         if (state.pauseResumeDownloadId != 0) {
             const uint64_t targetId = state.pauseResumeDownloadId;
             state.pauseResumeDownloadId = 0;
-            for (auto& dl : state.downloads) {
-                if (dl.id == targetId) {
-                    dl.paused = !dl.paused;
-                    dl.status = dl.paused ? L"Paused" : L"Queued";
-                    break;
+            if (downloadQueue) {
+                const auto snap = downloadQueue->snapshot();
+                const auto found = std::find_if(snap.begin(), snap.end(),
+                    [targetId](const auto& item) { return item.id == targetId; });
+                if (found != snap.end()) {
+                    if (found->status == ot::audio::downloads::DownloadQueueStatus::Paused)
+                        downloadQueue->resume(targetId);
+                    else
+                        downloadQueue->pause(targetId);
+                    refreshDownloadRows(state, *downloadQueue);
+                    syncDownloadRefreshTimer();
                 }
             }
             handled = true;
         }
         if (state.requestTogglePauseAllDownloads) {
             state.requestTogglePauseAllDownloads = false;
-            state.downloadsAllPaused = !state.downloadsAllPaused;
-            for (auto& dl : state.downloads) {
-                if (dl.status == L"Running" || dl.status == L"Queued" || dl.paused) {
-                    dl.paused = state.downloadsAllPaused;
-                    dl.status = dl.paused ? L"Paused" : L"Queued";
-                }
+            if (downloadQueue) {
+                if (downloadQueue->allPaused()) downloadQueue->resumeAll();
+                else downloadQueue->pauseAll();
+                refreshDownloadRows(state, *downloadQueue);
+                syncDownloadRefreshTimer();
             }
             handled = true;
         }
@@ -12877,24 +13005,118 @@ int runApp(const LaunchOptions& options) {
             settings.set("ytmSyncEnabled", state.ytmSyncEnabled);
             settings.set("youtubeMaxCookieEnabled", state.youtubeMaxCookieEnabled);
             const std::string cookie = ot::core::toUtf8(state.ytmCookieInput);
+            if (ot::app::qa::fixtureRoot().empty()) {
+                if (cookie.empty()) ot::core::Secret::remove(appPaths.ytmSecrets);
+                else ot::core::Secret::write(appPaths.ytmSecrets, cookie);
+            }
+            const bool enableCookie = state.youtubeMaxCookieEnabled || state.ytmHistoryEnabled || state.ytmSyncEnabled;
+            if (streamResolver) streamResolver->setSignedInCookie(cookie, state.youtubeMaxCookieEnabled);
+            ot::ytm::setSignedInCookie(cookie, enableCookie);
             state.ytmSyncStatus = ot::core::extractSapisidFromCookie(cookie)
-                ? L"YouTube Music cookie validated (SAPISID present)."
-                : L"Paste a YouTube Music cookie containing SAPISID to enable sync.";
+                ? L"YouTube Music cookie saved (DPAPI) and validated (SAPISID present)."
+                : (cookie.empty()
+                       ? L"YouTube Music cookie cleared."
+                       : L"Paste a YouTube Music cookie containing SAPISID to enable sync.");
             handled = true;
         }
         if (state.requestYtmPreviewSync) {
             state.requestYtmPreviewSync = false;
             ensureWave2dStoresLoaded();
-            const auto prev = ytmSyncLedger.buildPreview({}, {});
-            state.ytmPreviewSummary = L"Synced likes ledger: " + std::to_wstring(ytmSyncLedger.syncedLikedCount()) +
-                                      L" tracks | Pending new: " + std::to_wstring(prev.newLikedCount);
+            const std::string cookie = ot::core::toUtf8(state.ytmCookieInput);
+            if (!ot::core::extractSapisidFromCookie(cookie)) {
+                hasPendingYtmSyncPreview = false;
+                state.ytmPreviewSummary = L"Paste a valid YouTube Music cookie containing SAPISID first.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, state.ytmPreviewSummary, ot::core::nowUnixMs());
+            } else if (!ytmSyncPreviewBusy && window.hwnd()) {
+                ytmSyncPreviewBusy = true;
+                state.ytmPreviewSummary = L"Fetching YouTube Music library…";
+                const HWND targetHwnd = window.hwnd();
+                std::thread([cookie, targetHwnd] {
+                    auto completion = std::make_unique<YtmSyncPreviewCompletion>();
+                    try {
+                        auto remote = ot::core::fetchRemoteYtmLibrary(cookie);
+                        completion->ok = remote.ok;
+                        completion->error = std::move(remote.error);
+                        completion->liked = std::move(remote.liked);
+                        completion->playlists = std::move(remote.playlists);
+                    } catch (const std::exception& ex) {
+                        completion->ok = false;
+                        completion->error = ex.what();
+                    }
+                    if (::IsWindow(targetHwnd) &&
+                        ::PostMessageW(targetHwnd, kYtmSyncPreviewLoadedMessage, 0,
+                                       reinterpret_cast<LPARAM>(completion.get()))) {
+                        completion.release();
+                    }
+                }).detach();
+            }
             handled = true;
         }
         if (state.requestYtmApplySync) {
             state.requestYtmApplySync = false;
             ensureWave2dStoresLoaded();
-            ytmSyncLedger.save();
-            state.ytmSyncStatus = L"YouTube Music one-way sync ledger saved.";
+            if (!hasPendingYtmSyncPreview) {
+                state.ytmSyncStatus = L"Run Preview YTM likes & playlists sync first.";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, state.ytmSyncStatus, ot::core::nowUnixMs());
+            } else {
+                int addedLikes = 0;
+                int addedPlaylists = 0;
+                int addedPlTracks = 0;
+                for (const auto& t : pendingYtmSyncPreview.likedToImport) {
+                    if (t.videoId.empty()) continue;
+                    ot::core::LikedTrack lt;
+                    lt.id = "yt:" + t.videoId;
+                    lt.videoId = t.videoId;
+                    lt.title = t.title;
+                    lt.artist = t.artist;
+                    lt.album = t.album;
+                    lt.durationMs = t.durationMs;
+                    lt.addedAtUnix = ot::core::nowUnixSeconds();
+                    if (!likedTracks.isLiked(lt)) {
+                        likedTracks.toggle(std::move(lt));
+                        ++addedLikes;
+                    }
+                    ytmSyncLedger.markLiked(t.videoId);
+                }
+                if (addedLikes > 0) {
+                    likedTracks.save(appPaths.likedTracks);
+                    refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore);
+                }
+                if (localPlaylists.ready()) {
+                    for (const auto& pl : pendingYtmSyncPreview.playlistsToImport) {
+                        if (!pl.selected || pl.tracks.empty()) continue;
+                        std::vector<nlohmann::json> items;
+                        items.reserve(pl.tracks.size());
+                        for (const auto& t : pl.tracks) {
+                            if (t.videoId.empty()) continue;
+                            items.push_back({
+                                {"id", "yt:" + t.videoId},
+                                {"videoId", t.videoId},
+                                {"title", t.title},
+                                {"artist", t.artist},
+                                {"album", t.album},
+                                {"durationMs", t.durationMs},
+                            });
+                            ytmSyncLedger.markPlaylistTrack(pl.playlistId, t.videoId);
+                        }
+                        if (!items.empty() && localPlaylists.create(pl.title, items)) {
+                            ++addedPlaylists;
+                            addedPlTracks += static_cast<int>(items.size());
+                        }
+                    }
+                    if (addedPlaylists > 0) {
+                        localPlaylists.save();
+                        refreshLocalPlaylistRows(state, localPlaylists);
+                    }
+                }
+                ytmSyncLedger.save();
+                hasPendingYtmSyncPreview = false;
+                pendingYtmSyncPreview = {};
+                state.ytmSyncStatus = L"Imported " + std::to_wstring(addedLikes) + L" like(s) and " +
+                                      std::to_wstring(addedPlaylists) + L" playlist(s) (" +
+                                      std::to_wstring(addedPlTracks) + L" tracks).";
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, state.ytmSyncStatus, ot::core::nowUnixMs());
+            }
             handled = true;
         }
         if (state.requestRunMaxCheck) {
@@ -13014,20 +13236,30 @@ int runApp(const LaunchOptions& options) {
             handled = true;
         }
         if (state.requestShortcutRebindCycle || state.requestShortcutToggleGlobal || state.requestShortcutResetAll) {
-            ot::app::shortcuts::Overrides overrides;
             if (state.requestShortcutResetAll) {
                 state.requestShortcutResetAll = false;
+                ot::app::shortcuts::Overrides overrides = ot::app::commands::overrides();
                 ot::app::shortcuts::resetAll(overrides);
+                ot::app::commands::setOverrides(overrides);
+                ot::app::commands::saveOverridesToSettings(settings, overrides);
+                ot::app::commands::applyGlobalHotkeys();
+                state.shortcutOverrides = overrides;
+                state.shortcutRebindCapturing = false;
                 state.shortcutRebindStatus = L"All keyboard shortcuts reset to defaults.";
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, state.shortcutRebindStatus, ot::core::nowUnixMs());
             } else if (state.requestShortcutToggleGlobal) {
                 state.requestShortcutToggleGlobal = false;
-                state.shortcutRebindGlobal = !state.shortcutRebindGlobal;
-                state.shortcutRebindStatus = state.shortcutRebindGlobal
-                    ? L"Scope: Global system-wide hotkey"
-                    : L"Scope: In-app shortcut";
+                state.shortcutRebindCapturing = false;
+                ot::app::commands::applyGlobalHotkeys();
+                const auto cur = ot::app::shortcuts::binding(
+                    ot::app::commands::overrides(), state.shortcutRebindActionId, state.shortcutRebindGlobal);
+                state.shortcutRebindStatus =
+                    (state.shortcutRebindGlobal ? L"Scope: Global hotkey · " : L"Scope: In-app shortcut · ") +
+                    ot::core::toWide(state.shortcutRebindActionId) + L" (" +
+                    (cur.empty() ? L"Unbound" : ot::app::shortcuts::display(cur)) + L")";
             } else if (state.requestShortcutRebindCycle) {
                 state.requestShortcutRebindCycle = false;
+                state.shortcutRebindCapturing = false;
                 const auto table = ot::app::shortcuts::actions();
                 if (!table.empty()) {
                     std::size_t idx = 0;
@@ -13035,19 +13267,53 @@ int runApp(const LaunchOptions& options) {
                         if (state.shortcutRebindActionId == table[i].id) { idx = (i + 1) % table.size(); break; }
                     }
                     state.shortcutRebindActionId = table[idx].id;
-                    const auto def = ot::app::shortcuts::defaultBinding(state.shortcutRebindActionId, state.shortcutRebindGlobal);
+                    const auto cur = ot::app::shortcuts::binding(
+                        ot::app::commands::overrides(), state.shortcutRebindActionId, state.shortcutRebindGlobal);
                     state.shortcutRebindStatus = L"Selected " + ot::core::toWide(state.shortcutRebindActionId) +
-                                                 L" (" + (def.empty() ? L"Unbound" : ot::app::shortcuts::display(def)) + L")";
+                                                 L" (" + (cur.empty() ? L"Unbound" : ot::app::shortcuts::display(cur)) + L")";
                 }
             }
             handled = true;
         }
         if (state.requestBlendPreviewPrivacy) {
             state.requestBlendPreviewPrivacy = false;
+            ensureWave2bStoresLoaded(history.entries());
             state.blendPrivacyPreviewOpen = true;
-            state.blendPrivacyPreviewNote = L"Only your top tracks and top artists will be shared. Private listening history and playlists are never sent.";
-            state.blendPrivacyTopTracks = {L"Kind of Blue — Miles Davis", L"Midnight City — M83", L"Time — Pink Floyd"};
-            state.blendPrivacyTopArtists = {L"Miles Davis", L"M83", L"Pink Floyd"};
+            state.blendPrivacyTopTracks.clear();
+            state.blendPrivacyTopArtists.clear();
+            std::unordered_map<std::string, std::pair<std::string, int>> trackCounts;
+            std::unordered_map<std::string, std::pair<std::string, int>> artistCounts;
+            for (const auto& h : history.entries()) {
+                if (!h.trackName.empty()) {
+                    const std::string label = h.artistName.empty() ? h.trackName : (h.trackName + " — " + h.artistName);
+                    const std::string key = ot::core::TasteModel::foldKey(label);
+                    auto& slot = trackCounts[key];
+                    if (slot.first.empty()) slot.first = label;
+                    ++slot.second;
+                }
+                if (!h.artistName.empty()) {
+                    const std::string key = ot::core::TasteModel::foldKey(h.artistName);
+                    auto& slot = artistCounts[key];
+                    if (slot.first.empty()) slot.first = h.artistName;
+                    ++slot.second;
+                }
+            }
+            std::vector<std::pair<std::string, int>> topT, topA;
+            for (const auto& [k, v] : trackCounts) topT.push_back(v);
+            for (const auto& [k, v] : artistCounts) topA.push_back(v);
+            std::sort(topT.begin(), topT.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+            std::sort(topA.begin(), topA.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+            for (std::size_t i = 0; i < topT.size() && i < 5; ++i)
+                state.blendPrivacyTopTracks.push_back(ot::core::toWide(topT[i].first));
+            for (std::size_t i = 0; i < topA.size() && i < 5; ++i)
+                state.blendPrivacyTopArtists.push_back(ot::core::toWide(topA[i].first));
+            if (state.blendPrivacyTopArtists.empty()) {
+                for (const auto& a : tasteModel.topArtists(5))
+                    state.blendPrivacyTopArtists.push_back(ot::core::toWide(a));
+            }
+            state.blendPrivacyPreviewNote = (state.blendPrivacyTopTracks.empty() && state.blendPrivacyTopArtists.empty())
+                ? L"No listening history yet — play some tracks first to populate your shared Blend taste summary."
+                : L"Only your top tracks and top artists above will be shared. Private listening history and playlists are never sent.";
             handled = true;
         }
         if (state.requestBlendConfirmConsent) {
@@ -14716,7 +14982,7 @@ int runApp(const LaunchOptions& options) {
             state.route = ot::ui::Route::Settings;
             state.languageCode = "zh";
             state.languageRestartRequired = true;
-            state.shortcutRebindActionId = "play_pause";
+            state.shortcutRebindActionId = "play-pause";
             state.shortcutRebindGlobal = true;
             state.shortcutRebindStatus = L"Ctrl+Alt+P bound (Global)";
             ot::ui::scrollSettingsToCard(state, "shortcuts");

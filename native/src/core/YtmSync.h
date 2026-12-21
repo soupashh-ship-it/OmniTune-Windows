@@ -77,6 +77,17 @@ bool parseYtmLibrarySyncPayload(std::string_view jsonBody,
                                 std::vector<YtmSyncTrack>& outLiked,
                                 std::vector<YtmSyncPlaylist>& outPlaylists);
 
+struct YtmRemoteLibraryResult {
+    bool ok = false;
+    std::string error;
+    std::vector<YtmSyncTrack> liked;
+    std::vector<YtmSyncPlaylist> playlists;
+};
+
+// Fetches liked songs & user playlists from music.youtube.com browse API using SAPISIDHASH cookie auth.
+YtmRemoteLibraryResult fetchRemoteYtmLibrary(std::string_view cookieHeader,
+                                             const YtmPostFn& transport = {});
+
 // Lazy-loaded atomic idempotency ledger tracking synced YTM videoIds & playlist tracks.
 class YtmSyncLedger {
 public:
