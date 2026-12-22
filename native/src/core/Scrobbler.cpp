@@ -410,21 +410,27 @@ ScrobbleOutcome Scrobbler::flushQueue(bool privateSessionActive, const ScrobbleP
         return out;
     }
 
-    std::vector<ScrobbleTrack> failed;
+    bool anyFailed = false;
+    std::vector<ScrobbleTrack> requeue;
     for (const auto& t : pending) {
         const auto res = scrobble(t, false, transport);
         if (res.ok) {
             out.submittedCount += (std::max)(1, res.submittedCount);
         } else {
-            failed.push_back(t);
+            anyFailed = true;
+            if (!res.queuedOffline) requeue.push_back(t);
         }
     }
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        _queue = std::move(failed);
+        ensureLoadedLocked();
+        for (auto& t : requeue) {
+            if (_queue.size() >= kMaxQueued) break;
+            _queue.push_back(std::move(t));
+        }
         saveQueueLocked();
     }
-    out.ok = failed.empty();
+    out.ok = !anyFailed;
     return out;
 }
 

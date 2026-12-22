@@ -568,12 +568,8 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
                 _file = cachedPath;
                 if (_title.empty() && !resolved.matchedTitle.empty()) _title = resolved.matchedTitle;
                 if (_artist.empty() && !resolved.matchedArtist.empty()) _artist = resolved.matchedArtist;
-                _audioCodec.clear();
-        _audioBitrateKbps = 0;
-        _audioSource.clear();
-        _audioItag = 0;
-        _previewTrackId.clear();
-        _error.clear();
+                _previewTrackId.clear();
+                _error.clear();
             }
 
             const int64_t seekTarget = _pendingSeekMs.exchange(-1, std::memory_order_acq_rel);

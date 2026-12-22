@@ -5,6 +5,8 @@
 #include "../Utils/Json.hpp"
 #include "../Utils/Url.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -74,8 +76,32 @@ std::string MusicClient::send(const MusicRequest& request, const CancellationTok
                              {"X-YouTube-Client-Version", version}};
     if (visitorData)
         headers.emplace_back("X-Goog-Visitor-Id", *visitorData);
-    std::string response = context_->postJson(url, body.dump(), cancellationToken, headers);
-    if (!visitorData) {
+
+    std::optional<Http::Headers> signedIn;
+    if (options.signedInHeaders)
+        signedIn = options.signedInHeaders("https://music.youtube.com");
+
+    std::string response;
+    if (signedIn) {
+        auto eqIgnoreCase = [](std::string_view a, std::string_view b) {
+            if (a.size() != b.size()) return false;
+            return std::equal(a.begin(), a.end(), b.begin(), [](unsigned char x, unsigned char y) {
+                return std::tolower(x) == std::tolower(y);
+            });
+        };
+        Http::Headers merged = *signedIn;
+        for (const auto& [name, value] : headers) {
+            const bool exists = std::any_of(merged.begin(), merged.end(), [&](const auto& h) {
+                return eqIgnoreCase(h.first, name);
+            });
+            if (!exists)
+                merged.emplace_back(name, value);
+        }
+        response = context_->postJsonPrivate(url, body.dump(), cancellationToken, merged);
+    } else {
+        response = context_->postJson(url, body.dump(), cancellationToken, headers);
+    }
+    if (!visitorData && !signedIn) {
         // The visitor YouTube Music made for this session: near the start of the answer (responseContext comes first).
         static constexpr std::string_view kKey = "\"visitorData\":\"";
         const std::string_view head = std::string_view(response).substr(0, 8192);

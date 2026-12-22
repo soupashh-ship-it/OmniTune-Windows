@@ -193,11 +193,9 @@ bool writeFileUtf8(const fs::path& path, std::string_view content, bool withBom)
         if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) break;
         ::Sleep(static_cast<DWORD>(15 * (attempt + 1)));
     }
-    std::error_code copyError;
-    fs::copy_file(fs::path(tmp), path, fs::copy_options::overwrite_existing, copyError);
     std::error_code cleanupError;
     fs::remove(fs::path(tmp), cleanupError);
-    return !copyError;
+    return false;
 }
 
 std::optional<fs::path> backupCorrupt(const fs::path& path) {

@@ -1054,7 +1054,11 @@ public:
 
 private:
     Point bandCenter(const Rect& r, int i) const {
-        const float t = static_cast<float>(i) / static_cast<float>(state_->eqGainsDb.size() - 1);
+        if (state_->eqGainsDb.empty() || i < 0 || static_cast<std::size_t>(i) >= state_->eqGainsDb.size())
+            return {r.cx(), r.cy()};
+        const float t = state_->eqGainsDb.size() >= 2
+                            ? static_cast<float>(i) / static_cast<float>(state_->eqGainsDb.size() - 1)
+                            : 0.5f;
         const float gain = std::clamp(state_->eqGainsDb[static_cast<std::size_t>(i)], -12.0f, 12.0f);
         return {r.left + 18.0f + (r.width() - 36.0f) * t, r.cy() - gain / 12.0f * (r.height() * 0.36f)};
     }

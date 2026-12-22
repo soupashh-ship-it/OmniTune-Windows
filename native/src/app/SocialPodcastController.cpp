@@ -2,6 +2,7 @@
 
 #include "core/Log.h"
 #include "core/Util.h"
+#include "ui/Clipboard.h"
 
 #include <commdlg.h>
 #include <commctrl.h>
@@ -35,22 +36,8 @@ struct CastTrustRequest {
 };
 
 bool copyTextToClipboard(HWND hwnd, std::wstring_view text) {
-    if (!hwnd || text.empty() || !::OpenClipboard(hwnd)) return false;
-    ::EmptyClipboard();
-    const std::size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!mem) {
-        ::CloseClipboard();
-        return false;
-    }
-    if (void* dst = ::GlobalLock(mem)) {
-        std::memcpy(dst, text.data(), text.size() * sizeof(wchar_t));
-        static_cast<wchar_t*>(dst)[text.size()] = L'\0';
-        ::GlobalUnlock(mem);
-    }
-    if (!::SetClipboardData(CF_UNICODETEXT, mem)) ::GlobalFree(mem);
-    ::CloseClipboard();
-    return true;
+    if (!hwnd || text.empty()) return false;
+    return ot::ui::clipboard::setText(hwnd, text);
 }
 
 bool chooseOpmlOpenFile(HWND owner, fs::path& outPath) {

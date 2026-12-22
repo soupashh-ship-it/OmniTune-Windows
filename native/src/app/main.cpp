@@ -14885,12 +14885,19 @@ int runApp(const LaunchOptions& options) {
         // Full Track Context Menu dispatchers (D10-01)
         if (state.requestMenuPlayNext) {
             state.requestMenuPlayNext = false;
-            for (const auto& t : state.requestMenuTracks) {
+            const auto toQueueItem = [](const auto& t) {
                 ot::core::QueueItem qi;
                 qi.id = t.id; qi.name = ot::core::toUtf8(t.title); qi.artist = ot::core::toUtf8(t.artist);
                 qi.album = ot::core::toUtf8(t.album); qi.localPath = ot::core::toUtf8(t.localPath);
                 qi.durationMs = static_cast<int>(t.durationMs);
-                queueStore.enqueue(std::move(qi));
+                return qi;
+            };
+            if (queueStore.activeQueue().currentOrderIndex >= 0) {
+                for (auto it = state.requestMenuTracks.rbegin(); it != state.requestMenuTracks.rend(); ++it)
+                    queueStore.playNext(toQueueItem(*it));
+            } else {
+                for (const auto& t : state.requestMenuTracks)
+                    queueStore.enqueue(toQueueItem(t));
             }
             queueStore.save(appPaths.queues);
             syncQueueUi(state, queueStore);
@@ -15027,17 +15034,7 @@ int runApp(const LaunchOptions& options) {
             std::string url = ot::core::playlistio::trackUrl(tr);
             if (url.empty()) url = tr.artist + " - " + tr.title;
             const std::wstring wurl = ot::core::toWide(url);
-            if (::OpenClipboard(window.hwnd())) {
-                ::EmptyClipboard();
-                const size_t bytes = (wurl.size() + 1) * sizeof(wchar_t);
-                if (HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-                    if (void* dst = ::GlobalLock(mem)) {
-                        std::memcpy(dst, wurl.c_str(), bytes);
-                        ::GlobalUnlock(mem);
-                        ::SetClipboardData(CF_UNICODETEXT, mem);
-                    }
-                }
-                ::CloseClipboard();
+            if (ot::ui::clipboard::setText(window.hwnd(), wurl)) {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Track link copied to clipboard."),
                                   ot::core::nowUnixMs());
             }

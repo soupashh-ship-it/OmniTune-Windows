@@ -391,7 +391,7 @@
       go.type = 'button';
       const submit = () => {
         const code = input.value.replace(/[^A-Za-z0-9_-]/g, '');
-        if (code.length >= 16) pair(code);
+        if (code.length === 8 || code.length >= 16) pair(code);
       };
       go.addEventListener('click', submit);
       input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });

@@ -772,6 +772,11 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, !s.searchMoodError.empty() ? 1ULL : 0ULL);
     h = hashMix(h, s.query.empty() ? 1ULL : 0ULL);
     h = hashMix(h, s.searchResults.size());
+    for (const auto& row : s.searchResults) {
+        h = hashMix(h, std::hash<std::string>{}(row.videoId));
+        h = hashMix(h, std::hash<std::string>{}(row.browseId));
+        h = hashMix(h, std::hash<std::string>{}(row.kind));
+    }
     h = hashMix(h, static_cast<uint64_t>(s.audiobooksTab));
     h = hashMix(h, std::hash<std::string>{}(s.audiobooksGenre));
     h = hashMix(h, std::hash<std::string>{}(s.selectedAudiobookId));
@@ -797,6 +802,7 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.privateSessionActive ? 1ULL : 0ULL);
     h = hashMix(h, std::hash<std::wstring>{}(s.audioBadgeText));
     h = hashMix(h, s.activePlaylistContextId.size());
+    h = hashMix(h, std::hash<std::string>{}(s.activePlaylistContextId));
     h = hashMix(h, s.previewActive ? 1ULL : 0ULL);
     h = hashMix(h, s.homePins.size());
     h = hashMix(h, s.homeHiddenShelves.size());
@@ -830,8 +836,16 @@ uint64_t computeTopologySignature(const ShellState& s) {
         for (const auto& folder : s.localFilesMissingFolders) h = hashMix(h, std::hash<std::wstring>{}(folder));
     }
     h = hashMix(h, s.albumTracks.size());
+    for (const auto& t : s.albumTracks) {
+        h = hashMix(h, std::hash<std::string>{}(t.id));
+        h = hashMix(h, std::hash<std::string>{}(t.videoId));
+    }
     h = hashMix(h, s.albumIsPlaylist ? 1ULL : 0ULL);
     h = hashMix(h, s.newReleases.size());
+    for (const auto& nr : s.newReleases) {
+        h = hashMix(h, std::hash<std::string>{}(nr.id));
+        h = hashMix(h, std::hash<std::string>{}(nr.kind));
+    }
     h = hashMix(h, static_cast<uint64_t>(s.radioTab));
     h = hashMix(h, std::hash<std::wstring>{}(s.radioActiveTag));
     h = hashMix(h, std::hash<std::string>{}(s.radioCountryCode));
@@ -883,6 +897,7 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.stationMixSearchResults.size());
     h = hashMix(h, s.stationMixDraft.seeds.size());
     h = hashMix(h, s.stationMixDraft.id.size());
+    h = hashMix(h, std::hash<std::string>{}(s.stationMixDraft.id));
     h = hashMix(h, static_cast<uint64_t>(s.smartListSelectedIndex + 10));
     if (s.route == Route::SmartLists) {
         h = hashMix(h, std::hash<std::string>{}(s.smartListField));
@@ -946,12 +961,21 @@ uint64_t computeTopologySignature(const ShellState& s) {
             h = hashMix(h, std::hash<std::wstring>{}(track.artist));
         }
     }
-    if (s.route == Route::Downloads) h = hashMix(h, s.downloads.size());
+    if (s.route == Route::Downloads) {
+        h = hashMix(h, s.downloads.size());
+        for (const auto& d : s.downloads) {
+            h = hashMix(h, d.id);
+            h = hashMix(h, std::hash<std::wstring>{}(d.status));
+        }
+    }
     h = hashMix(h, s.selectedPlaylistId.size());
     h = hashMix(h, std::hash<std::string>{}(s.selectedPlaylistId));
     h = hashMix(h, s.playlistUndoAvailable ? 1ULL : 0ULL);
     h = hashMix(h, s.playlistStoreReady ? 1ULL : 0ULL);
     h = hashMix(h, s.selectedTrackIds.size());
+    for (const auto& tid : s.selectedTrackIds) {
+        h = hashMix(h, std::hash<std::string>{}(tid));
+    }
     h = hashMix(h, s.trackColumnsMask);
     h = hashMix(h, static_cast<uint64_t>(s.trackSortColumn));
     h = hashMix(h, s.trackSortAscending ? 1ULL : 0ULL);
@@ -993,15 +1017,36 @@ uint64_t computeTopologySignature(const ShellState& s) {
     h = hashMix(h, s.lyricsEditor.lines().size());
     h = hashMix(h, static_cast<uint64_t>(s.podcastTab));
     h = hashMix(h, s.podcastShows.size());
+    for (const auto& ps : s.podcastShows) {
+        h = hashMix(h, std::hash<std::string>{}(ps.feedUrl));
+        h = hashMix(h, ps.subscribed ? 1ULL : 0ULL);
+    }
     h = hashMix(h, s.podcastEpisodes.size());
+    for (const auto& pe : s.podcastEpisodes) {
+        h = hashMix(h, std::hash<std::string>{}(pe.id));
+        h = hashMix(h, pe.completed ? 1ULL : 0ULL);
+        h = hashMix(h, pe.downloaded ? 1ULL : 0ULL);
+    }
     h = hashMix(h, s.expandedChaptersEpisodeId.size());
+    h = hashMix(h, std::hash<std::string>{}(s.expandedChaptersEpisodeId));
     h = hashMix(h, s.jamActive ? 1ULL : 0ULL);
     h = hashMix(h, s.jamIsHost ? 1ULL : 0ULL);
     h = hashMix(h, s.jamMembers.size());
     h = hashMix(h, s.blendRecords.size());
+    for (const auto& br : s.blendRecords) {
+        h = hashMix(h, std::hash<std::string>{}(br.id));
+        h = hashMix(h, static_cast<uint64_t>(br.matchPercent + 10));
+        h = hashMix(h, static_cast<uint64_t>(br.sharedCount));
+    }
     h = hashMix(h, s.selectedBlendId.size());
+    h = hashMix(h, std::hash<std::string>{}(s.selectedBlendId));
     h = hashMix(h, s.queueNames.size());
     h = hashMix(h, s.queueRows.size());
+    for (const auto& qr : s.queueRows) {
+        h = hashMix(h, std::hash<std::string>{}(qr.id));
+        h = hashMix(h, std::hash<std::string>{}(qr.videoId));
+        h = hashMix(h, std::hash<std::wstring>{}(qr.title));
+    }
     if (s.queueDrawerOpen) {
         const auto current = std::find_if(s.queueRows.begin(), s.queueRows.end(),
                                           [](const auto& row) { return row.current; });
