@@ -112,6 +112,7 @@
 #include "gfx/CoverImageCache.h"
 #include "gfx/FrameClock.h"
 #include "ui/Shell.h"
+#include "ui/ConnectScreen.h"
 #include "ui/PageHost.h"
 #include "ui/TrackTable.h"
 #include "ui/LibraryView.h"
@@ -2700,7 +2701,11 @@ int runApp(const LaunchOptions& options) {
     state.lyricsTranslateEnabled = settings.flag("lyricsTranslate");
     state.lyricsTranslateTo = settings.text("lyricsTranslateTo");
     (void)settings.flag("scrobbleEnabled");
-    (void)settings.flag("catalogChosen");
+    {
+        const bool skipOnboarding = !options.screenshot.empty() || options.perf || options.benchUi ||
+                                    !ot::app::qa::fixtureRoot().empty();
+        ot::ui::initConnectScreenState(state, settings.flag("catalogChosen"), skipOnboarding);
+    }
     state.shortcutOverrides = ot::app::commands::overrides();
     state.pageTransitionsEnabled = settings.flag("pageTransitions");
     ot::ui::motion::setReduced(state.reduceMotion);
@@ -10556,6 +10561,33 @@ int runApp(const LaunchOptions& options) {
                         state.smartListStatus = L"Exported '" + ot::core::toWide(list.name) + L"'.";
                     else state.smartListStatus = L"Could not export the selected smart list.";
                 }
+            }
+            handled = true;
+        }
+        if (state.requestConnectChoice) {
+            const std::string choice = state.connectChoice;
+            state.requestConnectChoice = false;
+            state.connectChoice.clear();
+            state.connectScreenOpen = false;
+            state.connectScreenDismissed = true;
+            settings.set("catalogChosen", true);
+            settings.markDirty();
+            ot::ui::closeShellOverlay(state, ot::ui::ShellOverlayId::ConnectScreen);
+            if (choice == "mb") {
+                state.requestSwitchCatalog = "mb";
+            } else if (choice == "ytm-signin") {
+                state.requestSwitchCatalog = "ytm";
+                state.route = ot::ui::Route::Settings;
+                state.settingsExpandedCards |= (1u << 14);
+            } else if (choice == "spotify") {
+                state.requestSwitchCatalog = "ytm";
+                state.requestSpotifyLogin = true;
+            } else if (choice == "local") {
+                state.requestSwitchCatalog = "ytm";
+                state.route = ot::ui::Route::LocalFiles;
+                state.requestChooseLocalFilesFolder = true;
+            } else {
+                state.requestSwitchCatalog = "ytm";
             }
             handled = true;
         }

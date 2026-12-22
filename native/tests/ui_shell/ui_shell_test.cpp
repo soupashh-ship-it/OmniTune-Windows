@@ -18,6 +18,7 @@
 #include "ui/Controls.h"
 #include "ui/Layout.h"
 #include "ui/ArtistTrackInfoPage.h"
+#include "ui/ConnectScreen.h"
 #include "ui/CollapsingHeader.h"
 #include "ui/ShelfTrack.h"
 #include "ui/TrackTable.h"
@@ -5050,6 +5051,58 @@ void testEveryShellRouteUsesRetainedPages() {
 
 } // namespace
 
+void testConnectScreenOnboarding() {
+    ot::ui::ShellState s;
+    ot::ui::initConnectScreenState(s, false, false);
+    EXPECT(s.connectScreenOpen);
+    EXPECT(!s.connectScreenDismissed);
+
+    // Headless / perf / screenshot / QA runs skip onboarding.
+    ot::ui::initConnectScreenState(s, false, true);
+    EXPECT(!s.connectScreenOpen);
+
+    // Already chosen skips onboarding.
+    ot::ui::initConnectScreenState(s, true, false);
+    EXPECT(!s.connectScreenOpen);
+    EXPECT(s.connectScreenDismissed);
+
+    // Selecting MusicBrainz switches catalog and dismisses onboarding.
+    ot::ui::initConnectScreenState(s, false, false);
+    EXPECT(!ot::ui::applyConnectChoice(s, "invalid"));
+    EXPECT(s.connectScreenOpen);
+    EXPECT(ot::ui::applyConnectChoice(s, "mb"));
+    EXPECT(!s.connectScreenOpen);
+    EXPECT(s.connectScreenDismissed);
+    EXPECT(s.requestConnectChoice);
+    EXPECT_EQ(s.connectChoice, std::string("mb"));
+    EXPECT_EQ(s.openCatalog, std::string("mb"));
+
+    // All remaining choices dismiss cleanly and map to open catalog ytm.
+    for (std::string_view choice : {"ytm", "ytm-signin", "spotify", "local"}) {
+        ot::ui::initConnectScreenState(s, false, false);
+        s.requestConnectChoice = false;
+        EXPECT(ot::ui::applyConnectChoice(s, choice));
+        EXPECT(!s.connectScreenOpen);
+        EXPECT(s.connectScreenDismissed);
+        EXPECT(s.requestConnectChoice);
+        EXPECT_EQ(s.connectChoice, std::string(choice));
+        EXPECT_EQ(s.openCatalog, std::string("ytm"));
+    }
+
+    // Verify retained overlay mounts when connectScreenOpen=true and closes on choice.
+    ot::ui::Window win;
+    ot::ui::ShellState ws;
+    ws.windowWidth = 1280;
+    ws.windowHeight = 800;
+    ot::ui::initConnectScreenState(ws, false, false);
+    ot::ui::mountShellWindow(win, ws);
+    ot::ui::syncShellWindow(win, ws);
+    EXPECT(ot::ui::shellOverlayOpen(ws, ot::ui::ShellOverlayId::ConnectScreen));
+    EXPECT(ot::ui::applyConnectChoice(ws, "ytm"));
+    ot::ui::syncShellWindow(win, ws);
+    EXPECT(!ot::ui::shellOverlayOpen(ws, ot::ui::ShellOverlayId::ConnectScreen));
+}
+
 int main() {
     testFullscreenNowPlayingLayoutAndOwnership();
     testRetainedCollectionRoutesAndActions();
@@ -5151,5 +5204,6 @@ int main() {
     testSearchBoundedErrorAndRetryAndFilterReset();
     testCloudTrackPlaybackRequests();
     testReviewRegressionsRadioGridLyricsButtonAndTextFocus();
+    testConnectScreenOnboarding();
     return ottest::report("ui_shell_test");
 }

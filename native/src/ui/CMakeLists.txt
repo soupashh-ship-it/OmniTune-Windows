@@ -2,6 +2,7 @@ add_library(ot_ui STATIC
     ArtistTrackInfoPage.cpp
     AudiobooksPage.cpp
     CollectionPage.cpp
+    ConnectScreen.cpp
     HomeSearchPage.cpp
     LocalDownloadsPage.cpp
     RadioSmartPages.cpp

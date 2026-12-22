@@ -1,4 +1,5 @@
 #include "ui/ShellOverlays.h"
+#include "ui/ConnectScreen.h"
 #include "core/ShareCard.h"
 #include "app/Shortcuts.h"
 
@@ -2431,6 +2432,7 @@ bool shellOverlayOpenImpl(const Window& window, ShellOverlayId overlay) {
     case ShellOverlayId::RecognizeSong: return window.findOverlay<RecognizeSongOverlay>() != nullptr;
     case ShellOverlayId::RenameQueueDialog: return window.findOverlay<RenameQueueDialogOverlay>() != nullptr;
     case ShellOverlayId::UninstallConfirmDialog: return window.findOverlay<UninstallConfirmOverlay>() != nullptr;
+    case ShellOverlayId::ConnectScreen: return window.findOverlay<ConnectScreenOverlay>() != nullptr;
     }
     return false;
 }
@@ -2453,6 +2455,7 @@ void openShellOverlayImpl(Window& window, ShellState& state, ShellOverlayId over
     case ShellOverlayId::RecognizeSong: openOverlayIfMissing<RecognizeSongOverlay>(window, state); break;
     case ShellOverlayId::RenameQueueDialog: openOverlayIfMissing<RenameQueueDialogOverlay>(window, state); break;
     case ShellOverlayId::UninstallConfirmDialog: openOverlayIfMissing<UninstallConfirmOverlay>(window, state); break;
+    case ShellOverlayId::ConnectScreen: openOverlayIfMissing<ConnectScreenOverlay>(window, state); break;
     }
 }
 
@@ -2474,6 +2477,7 @@ void closeShellOverlayImpl(Window& window, ShellState&, ShellOverlayId overlay) 
     case ShellOverlayId::RecognizeSong: closeOverlay<RecognizeSongOverlay>(window); break;
     case ShellOverlayId::RenameQueueDialog: closeOverlay<RenameQueueDialogOverlay>(window); break;
     case ShellOverlayId::UninstallConfirmDialog: closeOverlay<UninstallConfirmOverlay>(window); break;
+    case ShellOverlayId::ConnectScreen: closeOverlay<ConnectScreenOverlay>(window); break;
     }
 }
 
@@ -2486,6 +2490,10 @@ void syncShellOverlays(Window& window, ShellState& state) {
         closeOverlay<RadioCountryMenuOverlay>(window);
         closeOverlay<RadioCustomDialogOverlay>(window);
     }
+    if (state.connectScreenOpen && !window.findOverlay<ConnectScreenOverlay>())
+        openOverlayIfMissing<ConnectScreenOverlay>(window, state);
+    else if (!state.connectScreenOpen && window.findOverlay<ConnectScreenOverlay>())
+        closeOverlay<ConnectScreenOverlay>(window);
     if (auto* video = window.findOverlay<VideoPickerOverlay>()) video->syncFromState();
     if (auto* match = window.findOverlay<MatchPickerOverlay>()) match->syncFromState();
     if (auto* imp = window.findOverlay<ImportDialogOverlay>()) imp->syncFromState();

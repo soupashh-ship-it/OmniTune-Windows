@@ -48,6 +48,7 @@ enum class ShellOverlayId {
     RecognizeSong,
     RenameQueueDialog,
     UninstallConfirmDialog,
+    ConnectScreen,
 };
 
 namespace detail {
@@ -1833,6 +1834,12 @@ struct ShellState {
     std::wstring scrobbleApiUsernameInput;
     bool requestImportLastfmApi = false;
     bool requestImportListenBrainzApi = false;
+
+    // Wave 10D: First-run ConnectScreen onboarding
+    bool connectScreenOpen = false;
+    bool connectScreenDismissed = false;
+    bool requestConnectChoice = false;
+    std::string connectChoice;
 
     RetainedSessionSlot retained;
 };
