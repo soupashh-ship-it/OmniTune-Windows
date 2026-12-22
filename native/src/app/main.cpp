@@ -15897,7 +15897,7 @@ int runApp(const LaunchOptions& options) {
             ot::ui::scrollSettingsToCard(state, "filters");
         } else if (options.openCard == "wave3a-settings-about") {
             state.route = ot::ui::Route::Settings;
-            state.appVersionText = L"OmniTune v0.4.0 · Native Win32/Direct2D";
+            state.appVersionText = L"OmniTune v0.4.1 · Native Win32/Direct2D";
             state.lastUpdateCheckText = L"5m ago";
             state.updateAvailable = true;
             state.updateDownloading = true;
