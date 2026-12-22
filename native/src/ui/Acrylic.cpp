@@ -41,10 +41,7 @@ bool contains(const Rect& outer, const Rect& inner) {
 namespace overlay {
 
 bool animated() {
-    if (motion::reduced() || !motion::systemAnimations()) return false;
-    BOOL on = TRUE;
-    if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0)) on = TRUE;
-    return on != FALSE;
+    return !motion::reduced() && motion::systemAnimations();
 }
 
 double duration(double ms) { return animated() ? ms : 0.0; }
