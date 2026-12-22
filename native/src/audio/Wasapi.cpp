@@ -369,12 +369,15 @@ bool WasapiOutput::open(std::wstring_view deviceId, int sampleRate, int channels
     _slew.reset(_volumeStage ? _volumeTarget : 1.0f);
     // Pre-reserve staging buffers to avoid heap allocations on the real-time WASAPI render thread.
     UINT32 bufferFrames = 0;
+    const size_t minCapFrames = static_cast<size_t>(std::max(1, sampleRate / 10));
+    size_t capFrames = minCapFrames;
     if (SUCCEEDED(client->GetBufferSize(&bufferFrames)) && bufferFrames > 0) {
-        const size_t cap = static_cast<size_t>(bufferFrames) * 2;
-        _scratch.reserve(cap);
-        _tail.reserve(cap);
-        _renderScratch.reserve(cap);
+        capFrames = std::max(capFrames, static_cast<size_t>(bufferFrames));
     }
+    const size_t cap = capFrames * 2;
+    _scratch.reserve(cap);
+    _tail.reserve(cap);
+    _renderScratch.reserve(cap);
     _failure = ExclusiveFailure::None;
     return true;
 }
@@ -410,7 +413,10 @@ std::size_t WasapiOutput::writeInternal(const float* interleavedStereo, std::siz
     if (FAILED(client->GetBufferSize(&bufferFrames)) || bufferFrames == 0) return 0;
 
     const UINT32 available = bufferFrames > padding ? bufferFrames - padding : 0;
-    const UINT32 count = static_cast<UINT32>(std::min<std::size_t>(frames, available));
+    UINT32 count = static_cast<UINT32>(std::min<std::size_t>(frames, available));
+    if (nonBlocking && _scratch.capacity() >= 2) {
+        count = static_cast<UINT32>(std::min<std::size_t>(count, _scratch.capacity() / 2));
+    }
     if (count == 0 || count > bufferFrames) return 0;
     const size_t bytesPerFrame = static_cast<size_t>(_formatChannels) * static_cast<size_t>(_formatBits / 8);
     if (bytesPerFrame == 0 || static_cast<size_t>(count) > (std::numeric_limits<size_t>::max)() / bytesPerFrame) {
@@ -421,7 +427,7 @@ std::size_t WasapiOutput::writeInternal(const float* interleavedStereo, std::siz
     // Volume stage (only when the app does not already scale the engine output).
     const float gain = _volumeStage ? _slew.next(count, _volumeTarget) : 1.0f;
     const size_t stereoSamples = static_cast<size_t>(count) * 2;
-    if (stereoSamples > _scratch.capacity()) _scratch.reserve(stereoSamples);
+    if (!nonBlocking && stereoSamples > _scratch.capacity()) _scratch.reserve(stereoSamples);
     _scratch.resize(stereoSamples);
     for (size_t i = 0; i < stereoSamples; ++i) _scratch[i] = interleavedStereo[i] * gain;
 
@@ -561,12 +567,11 @@ void WasapiOutput::renderLoop() {
         if (!client) break;
         UINT32 padding = 0, bufferFrames = 0;
         if (FAILED(client->GetCurrentPadding(&padding)) || FAILED(client->GetBufferSize(&bufferFrames))) continue;
-        const UINT32 available = bufferFrames > padding ? bufferFrames - padding : 0;
-        if (available == 0) continue;
-
-        if (static_cast<size_t>(available) * 2 > _renderScratch.size()) {
-            _renderScratch.resize(static_cast<size_t>(available) * 2);
-        }
+        const UINT32 rawAvailable = bufferFrames > padding ? bufferFrames - padding : 0;
+        if (rawAvailable == 0) continue;
+        const size_t maxRenderFrames = _renderScratch.size() / 2;
+        if (maxRenderFrames == 0) continue;
+        const UINT32 available = static_cast<UINT32>(std::min<size_t>(rawAvailable, maxRenderFrames));
         size_t got = _provider ? _provider(_renderScratch.data(), available) : 0;
         got = std::min<size_t>(got, available);
         if (got < available) {

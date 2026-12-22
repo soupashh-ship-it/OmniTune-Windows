@@ -14,27 +14,27 @@ class PcmRing {
 public:
     void configure(size_t capacityFrames, size_t channels);
 
-    size_t channels() const { return _channels; }
-    size_t capacityFrames() const { return _capacity; }
+    std::size_t channels() const { return _channels.load(std::memory_order_acquire); }
+    std::size_t capacityFrames() const { return _capacity.load(std::memory_order_acquire); }
     size_t availableFrames() const;   // readable now
     size_t freeFrames() const;        // writable now
 
     // Writes up to `frames`; returns how many went in (all of them when there was room).
+    // Lock-free SPSC (single decode producer).
     size_t write(const float* interleaved, size_t frames);
     // Reads up to `frames`; returns how many came out (silence is the caller's job when it is short).
+    // Never blocks against write(); uses try_lock only against concurrent configure()/clear().
     size_t read(float* interleaved, size_t frames);
-    // Drops everything (seek). Safe from either side.
+    // Drops everything (seek). Synchronized against read() via _resetMutex; call on producer thread.
     void clear();
 
 private:
-    size_t availableFramesLocked() const;
-
-    mutable std::mutex _mutex;
+    mutable std::mutex _resetMutex;
     std::vector<float> _buffer;
-    size_t _capacity = 0;
-    size_t _channels = 2;
-    uint64_t _written = 0;   // frames ever written
-    uint64_t _read = 0;      // frames ever read
+    std::atomic<size_t> _capacity{0};
+    std::atomic<size_t> _channels{2};
+    std::atomic<uint64_t> _written{0};   // frames ever written (producer writes, consumer acquires)
+    std::atomic<uint64_t> _read{0};      // frames ever read (consumer writes, producer acquires)
 };
 
 } // namespace ot::audio

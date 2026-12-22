@@ -6,7 +6,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
+#include <mutex>
 #include <numbers>
+#include <unordered_map>
 
 namespace ot::audio::key {
 
@@ -19,6 +22,9 @@ constexpr int kHarmonics = 4;
 constexpr double kHarmonicSlope = 0.6;
 constexpr double kWindowHalf = 2.0 / 3.0;
 constexpr double kBassBonus = 0.08;
+constexpr size_t kMaxAnalyzeSec = 600;   // Cap analysis on very long mixes/audiobooks to a centered 10 min excerpt.
+constexpr double kHarmonicWeights[kHarmonics] = {1.0, 0.6, 0.36, 0.216};
+constexpr double kHarmonicSemitones[kHarmonics] = {0.0, 12.0, 19.019550008653876, 24.0};
 
 // Temperley (1999) + Faraldo EDMA (2016) profiles by scale degree (tonic first).
 constexpr double kTemperleyMajor[12] = {5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0, 3.5, 1.5, 4.0};
@@ -86,6 +92,28 @@ std::vector<float> hann(size_t n) {
     return w;
 }
 
+struct FftPlan {
+    Fft fft;
+    std::vector<float> window;
+    explicit FftPlan(size_t n) : fft(n), window(hann(n)) {}
+};
+
+std::shared_ptr<const FftPlan> getFftPlan(size_t n) {
+    static std::mutex mu;
+    static std::unordered_map<size_t, std::shared_ptr<const FftPlan>> cache;
+    std::lock_guard lock(mu);
+    if (auto it = cache.find(n); it != cache.end()) return it->second;
+    if (cache.size() >= 8) cache.clear();
+    auto plan = std::make_shared<FftPlan>(n);
+    cache.emplace(n, plan);
+    return plan;
+}
+
+bool keyDebugEnabled() {
+    static const bool enabled = std::getenv("OMNITUNE_KEY_DEBUG") != nullptr;
+    return enabled;
+}
+
 struct Peak {
     uint32_t frame;
     float midi;
@@ -128,11 +156,18 @@ void spread(double* bins, double c, double w) {
 Estimate estimateKey(const float* x, size_t frames, uint32_t rate) {
     Estimate out;
     if (!x || rate < 8000 || frames < static_cast<size_t>(rate) * 4) return out;
+    const size_t maxFrames = static_cast<size_t>(rate) * kMaxAnalyzeSec;
+    if (frames > maxFrames) {
+        x += (frames - maxFrames) / 2;
+        frames = maxFrames;
+    }
     const size_t n = pow2AtLeast(static_cast<size_t>(rate * 0.7));
+    if (frames < n) return out;
     const size_t hop = n / 2;
     const size_t count = (frames - n) / hop + 1;
-    const auto window = hann(n);
-    const Fft fft(n);
+    const auto plan = getFftPlan(n);
+    const auto& window = plan->window;
+    const Fft& fft = plan->fft;
     const size_t kLo = std::max<size_t>(2, static_cast<size_t>(std::floor(kLoHz * n / rate)));
     const size_t kHi = std::min<size_t>(n / 2 - 2, static_cast<size_t>(std::ceil(kHiHz * n / rate)));
     std::vector<float> re(n), im(n), mag(n / 2 + 1);
@@ -202,10 +237,10 @@ Estimate estimateKey(const float* x, size_t frames, uint32_t rate) {
             const auto& pk = peaks[p];
             const double midi = pk.midi - tuning;
             const double w0 = std::sqrt(pk.mag);
-            for (int h = 1; h <= kHarmonics; ++h) {
-                const double fundamental = midi - 12 * std::log2(static_cast<double>(h));
+            for (int h = 0; h < kHarmonics; ++h) {
+                const double fundamental = midi - kHarmonicSemitones[h];
                 if (440.0 * std::pow(2.0, (fundamental - 69) / 12) < 30) break;
-                spread(frameC, fundamental, w0 * std::pow(kHarmonicSlope, h - 1));
+                spread(frameC, fundamental, w0 * kHarmonicWeights[h]);
             }
             if (440.0 * std::pow(2.0, (pk.midi - 69) / 12) < kBassHz) spread(frameB, midi, w0);
         }
@@ -253,7 +288,7 @@ Estimate estimateKey(const float* x, size_t frames, uint32_t rate) {
     const double s2 = second >= 0 ? out.scores[static_cast<size_t>(second)] : 0;
     out.confidence = std::clamp(s1, 0.0, 1.0);
     out.margin = s1 > 0 ? std::clamp((s1 - s2) / s1, 0.0, 1.0) : 0;
-    if (std::getenv("OMNITUNE_KEY_DEBUG")) {
+    if (keyDebugEnabled()) {
         std::fprintf(stderr, "  key: best %d (%.3f) second %d (%.3f) contrast %.3f tuning %+.1f c\n",
                      best, s1, second, s2, out.contrast, out.tuningCents);
     }
@@ -265,6 +300,11 @@ Estimate estimateKey(const float* x, size_t frames, uint32_t rate) {
 double estimateEnergy(const float* x, size_t frames, uint32_t rate, double* loudnessDb, double* centroidHz,
                       double* onsetDensity) {
     if (!x || rate < 8000 || frames < static_cast<size_t>(rate) * 2) return -1;
+    const size_t maxFrames = static_cast<size_t>(rate) * kMaxAnalyzeSec;
+    if (frames > maxFrames) {
+        x += (frames - maxFrames) / 2;
+        frames = maxFrames;
+    }
     double sum2 = 0;
     for (size_t i = 0; i < frames; ++i) {
         const double v = static_cast<double>(x[i]);
@@ -276,10 +316,12 @@ double estimateEnergy(const float* x, size_t frames, uint32_t rate, double* loud
     if (!std::isfinite(rms)) return -1;
     const double db = rms > 1e-9 ? 20 * std::log10(rms) : -120;
     const size_t n = pow2AtLeast(static_cast<size_t>(rate * 0.046));
+    if (frames < n) return -1;
     const size_t hop = n / 2;
     const size_t count = (frames - n) / hop + 1;
-    const auto window = hann(n);
-    const Fft fft(n);
+    const auto plan = getFftPlan(n);
+    const auto& window = plan->window;
+    const Fft& fft = plan->fft;
     const float gain = rms > 1e-9 ? static_cast<float>(0.1 / rms) : 0.f;
     std::vector<float> re(n), im(n), prev(n / 2, 0.f), cur(n / 2, 0.f);
     double centroidSum = 0, centroidW = 0, fluxSum = 0;

@@ -6,12 +6,16 @@
 #include "gfx/FrameClock.h"
 
 #include <windows.h>
+#include <bcrypt.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+
+#pragma comment(lib, "bcrypt.lib")
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <fstream>
@@ -31,7 +35,7 @@ namespace {
 
 constexpr size_t kMaxDownloadBytes = 16u * 1024 * 1024;
 constexpr size_t kMaxLocalFileBytes = 32u * 1024 * 1024;
-constexpr uint64_t kMaxPixels = 64ull * 1024 * 1024;
+constexpr uint64_t kMaxPixels = 25ull * 1024 * 1024;
 constexpr size_t kLruMaxEntries = 512;
 
 struct UnitHsl {
@@ -310,16 +314,31 @@ bool isPermanentHttpStatus(int status) {
     return status >= 400 && status < 500 && status != 408 && status != 425 && status != 429;
 }
 
-std::string fnv1aHex(std::wstring_view text) {
+std::string sha256Hex(std::wstring_view text) {
+    struct AlgHolder {
+        BCRYPT_ALG_HANDLE alg = nullptr;
+        AlgHolder() { ::BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0); }
+        ~AlgHolder() {
+            if (alg) ::BCryptCloseAlgorithmProvider(alg, 0);
+        }
+    };
+    static const AlgHolder kAlg;
+    if (!kAlg.alg) return {};
     const std::string utf8 = core::toUtf8(text);
-    uint64_t h = 1469598103934665603ULL;
-    for (unsigned char c : utf8) {
-        h ^= c;
-        h *= 1099511628211ULL;
+    uint8_t digest[32]{};
+    if (!BCRYPT_SUCCESS(::BCryptHash(kAlg.alg, nullptr, 0,
+                                     reinterpret_cast<PUCHAR>(const_cast<char*>(utf8.data())),
+                                     static_cast<ULONG>(utf8.size()), digest, sizeof(digest)))) {
+        return {};
     }
-    char buf[20]{};
-    std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(h));
-    return buf;
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.resize(64);
+    for (size_t i = 0; i < 32; ++i) {
+        out[i * 2] = kHex[(digest[i] >> 4) & 0xFu];
+        out[i * 2 + 1] = kHex[digest[i] & 0xFu];
+    }
+    return out;
 }
 
 std::wstring asciiLowerWide(std::wstring_view src) {
@@ -429,13 +448,11 @@ std::shared_ptr<DecodedCover> decodeWicBytes(const std::vector<uint8_t>& bytes, 
     ComPtr<IWICBitmapSource> scaledSource = frame;
     if (dstW != srcW || dstH != srcH) {
         ComPtr<IWICBitmapScaler> scaler;
-        if (SUCCEEDED(wic->CreateBitmapScaler(&scaler)) &&
-            SUCCEEDED(scaler->Initialize(frame.Get(), dstW, dstH, WICBitmapInterpolationModeHighQualityCubic))) {
-            scaledSource = scaler;
-        } else {
-            dstW = srcW;
-            dstH = srcH;
+        if (FAILED(wic->CreateBitmapScaler(&scaler)) ||
+            FAILED(scaler->Initialize(frame.Get(), dstW, dstH, WICBitmapInterpolationModeHighQualityCubic))) {
+            return nullptr;
         }
+        scaledSource = scaler;
     }
 
     ComPtr<IWICFormatConverter> converter;
@@ -460,6 +477,19 @@ std::shared_ptr<DecodedCover> decodeWicBytes(const std::vector<uint8_t>& bytes, 
 }
 
 void pruneDiskCache(const fs::path& cacheDir, size_t maxBytes) {
+    static std::mutex pruneMu;
+    static std::chrono::steady_clock::time_point lastPrune{};
+    static std::atomic<uint32_t> writeCount{0};
+    const uint32_t wc = writeCount.fetch_add(1, std::memory_order_relaxed) + 1;
+    std::unique_lock lock(pruneMu, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (lastPrune.time_since_epoch().count() != 0 && (now - lastPrune) < std::chrono::seconds(30) && wc < 32) {
+        return;
+    }
+    writeCount.store(0, std::memory_order_relaxed);
+    lastPrune = now;
+
     std::error_code ec;
     if (!fs::exists(cacheDir, ec)) return;
     struct DiskItem {
@@ -470,18 +500,23 @@ void pruneDiskCache(const fs::path& cacheDir, size_t maxBytes) {
     std::vector<DiskItem> items;
     uint64_t total = 0;
     for (const auto& entry : fs::directory_iterator(cacheDir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        const uint64_t sz = entry.file_size(ec);
-        if (ec) continue;
+        std::error_code itemEc;
+        if (!entry.is_regular_file(itemEc) || itemEc) continue;
+        if (lowerExt(entry.path()) != L".img") continue;
+        const uint64_t sz = entry.file_size(itemEc);
+        if (itemEc) continue;
+        const auto mtime = entry.last_write_time(itemEc);
+        if (itemEc) continue;
         total += sz;
-        items.push_back({entry.path(), sz, entry.last_write_time(ec)});
+        items.push_back({entry.path(), sz, mtime});
     }
     if (total <= maxBytes) return;
     const uint64_t target = (static_cast<uint64_t>(maxBytes) * 80u) / 100u;
     std::sort(items.begin(), items.end(), [](const DiskItem& a, const DiskItem& b) { return a.mtime < b.mtime; });
     for (const auto& item : items) {
         if (total <= target) break;
-        if (fs::remove(item.path, ec)) total -= item.size;
+        std::error_code removeEc;
+        if (fs::remove(item.path, removeEc) && !removeEc) total -= item.size;
     }
 }
 
@@ -714,13 +749,16 @@ struct CoverImageCache::Impl {
     FetchOutcome fetchBytes(std::wstring_view source, int targetPx = 256) {
         if (isHttpUrl(source)) {
             const fs::path cacheDir = resolvedCacheDir();
-            const fs::path diskPath = cacheDir / (fnv1aHex(source) + ".img");
-            if (auto cached = readWholeBounded(diskPath, kMaxDownloadBytes);
-                !cached.empty() && hasImageSignature(cached.data(), cached.size())) {
-                return {cached, diskPath, false};
-            }
-            if (!cachedPathExistsAndRemoveIfCorrupt(diskPath)) {
-                // Corrupt disk entries are cleaned below when decode fails as well.
+            const std::string keyHex = sha256Hex(source);
+            const fs::path diskPath = keyHex.empty() ? fs::path{} : (cacheDir / (keyHex + ".img"));
+            if (!diskPath.empty()) {
+                if (auto cached = readWholeBounded(diskPath, kMaxDownloadBytes);
+                    !cached.empty() && hasImageSignature(cached.data(), cached.size())) {
+                    return {cached, diskPath, false};
+                }
+                if (!cachedPathExistsAndRemoveIfCorrupt(diskPath)) {
+                    // Corrupt disk entries are cleaned below when decode fails as well.
+                }
             }
 
             FetchFn fetcher;
@@ -745,25 +783,27 @@ struct CoverImageCache::Impl {
                     (resp.ok() && ((!resp.contentType.empty() && !imageContentTypeOk(resp.contentType)) || !validSig));
                 return {{}, {}, perm};
             }
-            std::error_code ec;
-            fs::create_directories(cacheDir, ec);
-            const uint64_t seq = tmpSeq.fetch_add(1, std::memory_order_relaxed);
-            const fs::path tmp = diskPath.wstring() + L"." + std::to_wstring(::GetCurrentThreadId()) + L"." +
-                                 std::to_wstring(seq) + L".tmp";
-            bool wroteOk = false;
-            {
-                std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-                if (out) {
-                    out.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
-                    out.flush();
-                    wroteOk = out.good();
+            if (!diskPath.empty()) {
+                std::error_code ec;
+                fs::create_directories(cacheDir, ec);
+                const uint64_t seq = tmpSeq.fetch_add(1, std::memory_order_relaxed);
+                const fs::path tmp = diskPath.wstring() + L"." + std::to_wstring(::GetCurrentThreadId()) + L"." +
+                                     std::to_wstring(seq) + L".tmp";
+                bool wroteOk = false;
+                {
+                    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+                    if (out) {
+                        out.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
+                        out.flush();
+                        wroteOk = out.good();
+                    }
                 }
-            }
-            if (wroteOk && ::MoveFileExW(tmp.c_str(), diskPath.c_str(),
-                                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                pruneDiskCache(cacheDir, kMaxDiskBytes);
-            } else {
-                fs::remove(tmp, ec);
+                if (wroteOk && ::MoveFileExW(tmp.c_str(), diskPath.c_str(),
+                                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                    pruneDiskCache(cacheDir, kMaxDiskBytes);
+                } else {
+                    fs::remove(tmp, ec);
+                }
             }
             return {std::vector<uint8_t>(resp.body.begin(), resp.body.end()), diskPath, false};
         }
@@ -783,14 +823,17 @@ struct CoverImageCache::Impl {
     }
 
     void evictLocked(size_t targetBytes, bool keepVisible) {
-        while ((lru.size() > kLruMaxEntries || lruBytes > targetBytes) && !lru.empty()) {
-            auto& back = lru.back();
-            if (keepVisible && back.paintedFrame <= frameSeq && frameSeq - back.paintedFrame <= 2) {
-                break;   // stop eviction at textures painted in the last 2 frames
+        auto rit = lru.rbegin();
+        while ((lru.size() > kLruMaxEntries || lruBytes > targetBytes) && rit != lru.rend()) {
+            if (keepVisible && rit->paintedFrame <= frameSeq && frameSeq - rit->paintedFrame <= 2) {
+                ++rit;
+                continue; // skip textures painted in the last 2 frames and keep scanning older entries
             }
-            lruBytes -= back.cover->pbgra.size();
-            lruMap.erase(back.key);
-            lru.pop_back();
+            auto fwd = std::next(rit).base();
+            const size_t entryBytes = fwd->cover ? fwd->cover->pbgra.size() : 0;
+            lruBytes = lruBytes >= entryBytes ? lruBytes - entryBytes : 0;
+            lruMap.erase(fwd->key);
+            rit = std::make_reverse_iterator(lru.erase(fwd));
         }
     }
 
@@ -1033,7 +1076,8 @@ void CoverImageCache::invalidate(std::wstring_view source) {
     std::lock_guard lock(_impl->mutex);
     const std::wstring needle(source);
     auto matchesKey = [&](const std::wstring& key) {
-        return key == needle || key.find(needle) != std::wstring::npos;
+        return key == needle ||
+               (key.size() > needle.size() && key.compare(0, needle.size(), needle) == 0 && key[needle.size()] == L'#');
     };
     for (auto it = _impl->lru.begin(); it != _impl->lru.end();) {
         if (matchesKey(it->key)) {

@@ -73,8 +73,8 @@ void TimeStretch::clear() {
     anchor_ = 0;
 }
 
-void TimeStretch::setAnchors(std::vector<int64_t> frames) {
-    anchors_ = std::move(frames);
+void TimeStretch::setAnchors(std::span<const int64_t> frames) {
+    anchors_.assign(frames.begin(), frames.end());
     anchor_ = 0;
 }
 

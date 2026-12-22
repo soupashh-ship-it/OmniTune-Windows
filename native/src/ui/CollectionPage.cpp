@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace ot::ui::detail {
@@ -776,10 +777,14 @@ void addLikedPage(Column& body, ShellState& state) {
     table->setSort(likedSort(state.trackSortColumn), !state.trackSortAscending);
     table->setCurrentTrack(state.currentTrackId, state.playbackPlaying);
     std::vector<size_t> selected;
-    for (size_t i = 0; i < table->model().size(); ++i) {
-        const auto* row = table->model().row(i);
-        if (row && std::find(state.selectedTrackIds.begin(), state.selectedTrackIds.end(), row->id) != state.selectedTrackIds.end())
-            selected.push_back(i);
+    if (!state.selectedTrackIds.empty()) {
+        std::unordered_set<std::string_view> selectedIds;
+        selectedIds.reserve(state.selectedTrackIds.size());
+        for (const auto& id : state.selectedTrackIds) selectedIds.insert(id);
+        for (size_t i = 0; i < table->model().size(); ++i) {
+            const auto* row = table->model().row(i);
+            if (row && selectedIds.contains(row->id)) selected.push_back(i);
+        }
     }
     table->selectRows(selected);
     table->onSelectionChanged = [&state](const std::vector<TrackTableRow>& rows) {

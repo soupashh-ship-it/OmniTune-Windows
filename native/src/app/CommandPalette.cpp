@@ -150,11 +150,18 @@ std::filesystem::path recentFile() {
     return core::AppPaths::resolveBaseDir() / L"palette-recent.json";
 }
 
-json loadRecent() {
-    const auto bytes = core::readFileUtf8(recentFile());
-    if (!bytes) return json::array();
-    json j = json::parse(*bytes, nullptr, false);
-    return j.is_array() ? j : json::array();
+std::optional<json> g_recentCache;
+std::filesystem::path g_recentCachePath;
+
+const json& loadRecent() {
+    const std::filesystem::path path = recentFile();
+    if (g_recentCache.has_value() && g_recentCachePath == path) return *g_recentCache;
+    const auto bytes = core::readFileUtf8(path);
+    json j = bytes ? json::parse(*bytes, nullptr, false) : json::array();
+    if (!j.is_array()) j = json::array();
+    g_recentCachePath = path;
+    g_recentCache = std::move(j);
+    return *g_recentCache;
 }
 
 void saveRecent(const json& list) {
@@ -163,7 +170,7 @@ void saveRecent(const json& list) {
 
 void remember(const Item& it) {
     if (it.recent.is_null() || it.key.empty()) return;
-    const json list = loadRecent();
+    const json& list = loadRecent();
     json out = json::array();
     out.push_back(it.recent);
     for (const auto& e : list) {
@@ -172,7 +179,9 @@ void remember(const Item& it) {
         if (keyIt == e.end() || !keyIt->is_string()) continue;
         if (keyIt->get_ref<const std::string&>() != it.key && out.size() < kMaxRecent) out.push_back(e);
     }
-    saveRecent(out);
+    g_recentCachePath = recentFile();
+    g_recentCache = out;
+    saveRecent(*g_recentCache);
 }
 
 json trackToJson(const catalog::Track& t) {
@@ -700,6 +709,8 @@ public:
         box_->onEscape = [this] { close(); };
         box_->onKey = [this](const ui::KeyEvent& e) { return navKey(e); };
 
+        g_recentCache.reset();
+        g_recentCachePath.clear();
         statics_ = staticItems();
         open_.to(1, ui::overlay::duration(ui::motion::medium), ui::Ease::Decelerate);
         refilter();

@@ -188,11 +188,91 @@ private:
         size_t bytes = 0;
     };
 
+    struct FormatKey {
+        int sizeTenths = 0;
+        int align = 0;
+        int weight = 400;
+        int lineHeightTenths = 0;
+        int opszTenths = 0;
+        int font = 0;
+        bool wrap = false;
+        bool italic = false;
+        bool operator==(const FormatKey&) const = default;
+    };
+
+    struct FormatKeyHash {
+        size_t operator()(const FormatKey& k) const noexcept {
+            size_t h = std::hash<int>{}(k.sizeTenths);
+            const auto mix = [&](size_t v) { h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
+            mix(static_cast<size_t>(k.align));
+            mix(static_cast<size_t>(k.weight));
+            mix(static_cast<size_t>(k.lineHeightTenths));
+            mix(static_cast<size_t>(k.opszTenths));
+            mix(static_cast<size_t>(k.font));
+            mix(static_cast<size_t>((k.wrap ? 1 : 0) | (k.italic ? 2 : 0)));
+            return h;
+        }
+    };
+
+    struct WidthCacheKey {
+        std::wstring text;
+        int sizeTenths = 0;
+        int weight = 400;
+        int font = 0;
+    };
+
+    struct WidthCacheLookup {
+        std::wstring_view text;
+        int sizeTenths = 0;
+        int weight = 400;
+        int font = 0;
+    };
+
+    struct WidthCacheHash {
+        using is_transparent = void;
+        static size_t compute(std::wstring_view text, int sizeTenths, int weight, int font) noexcept {
+            size_t h = std::hash<std::wstring_view>{}(text);
+            const auto mix = [&](size_t v) { h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
+            mix(static_cast<size_t>(sizeTenths));
+            mix(static_cast<size_t>(weight));
+            mix(static_cast<size_t>(font));
+            return h;
+        }
+        size_t operator()(const WidthCacheKey& k) const noexcept {
+            return compute(k.text, k.sizeTenths, k.weight, k.font);
+        }
+        size_t operator()(const WidthCacheLookup& k) const noexcept {
+            return compute(k.text, k.sizeTenths, k.weight, k.font);
+        }
+    };
+
+    struct WidthCacheEq {
+        using is_transparent = void;
+        static bool equal(std::wstring_view aText, int aSz, int aW, int aF,
+                          std::wstring_view bText, int bSz, int bW, int bF) noexcept {
+            return aSz == bSz && aW == bW && aF == bF && aText == bText;
+        }
+        bool operator()(const WidthCacheKey& a, const WidthCacheKey& b) const noexcept {
+            return equal(a.text, a.sizeTenths, a.weight, a.font, b.text, b.sizeTenths, b.weight, b.font);
+        }
+        bool operator()(const WidthCacheKey& a, const WidthCacheLookup& b) const noexcept {
+            return equal(a.text, a.sizeTenths, a.weight, a.font, b.text, b.sizeTenths, b.weight, b.font);
+        }
+        bool operator()(const WidthCacheLookup& a, const WidthCacheKey& b) const noexcept {
+            return equal(a.text, a.sizeTenths, a.weight, a.font, b.text, b.sizeTenths, b.weight, b.font);
+        }
+    };
+
     WindowTarget _target;
     DeviceHook _deviceHook;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> _d2d;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> _brush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> _highlightBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> _shadowWhiteBrush;
+    Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> _skeletonStops;
+    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> _skeletonBrush;
+    uint64_t _skeletonColorKey = 0;
+    bool _skeletonHasBrush = false;
     Microsoft::WRL::ComPtr<ID2D1BitmapBrush1> _bitmapBrush;
     Microsoft::WRL::ComPtr<ID2D1BitmapBrush1> _tileBrush;
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> _roundCaps;
@@ -203,8 +283,8 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Effect> _scaleEffect;
     Microsoft::WRL::ComPtr<ID2D1Effect> _floodEffect;
 
-    std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<IDWriteTextFormat>> _formats;
-    std::unordered_map<uint64_t, float> _widthCache;
+    std::unordered_map<FormatKey, Microsoft::WRL::ComPtr<IDWriteTextFormat>, FormatKeyHash> _formats;
+    std::unordered_map<WidthCacheKey, float, WidthCacheHash, WidthCacheEq> _widthCache;
     std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush>> _gradientBrushes;
     std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1BitmapBrush1>> _tiledBrushes;
     std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> _embeddedBitmaps;

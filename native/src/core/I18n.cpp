@@ -669,33 +669,31 @@ void I18n::loadImpl(std::string_view languageCode, const fs::path* assetsDir) {
 std::string I18n::tr(std::string_view key) const {
     if (key.empty()) return std::string(key);
 
-    const std::string keyStr(key);
-    const std::string lower = lowercaseAscii(key);
-
     if (_current == "tr") {
-        if (const auto it = _strings.find(keyStr); it != _strings.end()) {
+        if (_strings.find(key) != _strings.end()) {
             // If key is a Turkish catalog key that exists in en.json, keep Turkish key itself unless
             // it's an OmniTune English->English fallback key (value == key).
-            return applyBrand(keyStr);
+            return applyBrand(std::string(key));
         }
+        const std::string lower = lowercaseAscii(key);
         const auto& extra = extraEnglishToTurkish();
         if (const auto it = extra.find(lower); it != extra.end()) return it->second;
-        if (const auto it = _englishToCatalogKey.find(keyStr); it != _englishToCatalogKey.end())
+        if (const auto it = _englishToCatalogKey.find(key); it != _englishToCatalogKey.end())
             return applyBrand(it->second);
         if (const auto it = _englishLowerToCatalogKey.find(lower); it != _englishLowerToCatalogKey.end())
             return applyBrand(it->second);
-        return applyBrand(keyStr);
+        return applyBrand(std::string(key));
     }
 
-    if (const auto it = _strings.find(keyStr); it != _strings.end() && !it->second.empty())
+    if (const auto it = _strings.find(key); it != _strings.end() && !it->second.empty())
         return applyBrand(it->second);
 
+    const std::string lower = lowercaseAscii(key);
     const auto& extra = extraEnglishToTurkish();
-    const auto extraIt = extra.find(lower);
-    std::string catalogKey;
-    if (extraIt != extra.end()) {
+    std::string_view catalogKey;
+    if (const auto extraIt = extra.find(lower); extraIt != extra.end()) {
         catalogKey = extraIt->second;
-    } else if (const auto itExact = _englishToCatalogKey.find(keyStr); itExact != _englishToCatalogKey.end()) {
+    } else if (const auto itExact = _englishToCatalogKey.find(key); itExact != _englishToCatalogKey.end()) {
         catalogKey = itExact->second;
     } else if (const auto itLower = _englishLowerToCatalogKey.find(lower); itLower != _englishLowerToCatalogKey.end()) {
         catalogKey = itLower->second;
@@ -704,7 +702,7 @@ std::string I18n::tr(std::string_view key) const {
         if (const auto it = _strings.find(catalogKey); it != _strings.end() && !it->second.empty())
             return applyBrand(it->second);
     }
-    return applyBrand(keyStr);
+    return applyBrand(std::string(key));
 }
 
 std::string I18n::tr(std::string_view key, const std::vector<std::string>& args) const {
@@ -729,7 +727,7 @@ std::string I18n::plural(std::string_view key, long long count, const std::vecto
 
     const std::string category = cldrCategory(_current, count);
     std::string templateText;
-    if (const auto it = _plurals.find(std::string(key)); it != _plurals.end())
+    if (const auto it = _plurals.find(key); it != _plurals.end())
         templateText = it->second.pick(category);
     else
         templateText = tr(key);

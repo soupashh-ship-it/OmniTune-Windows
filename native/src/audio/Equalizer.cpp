@@ -81,8 +81,11 @@ void Equalizer::configure(const EqSettings& s, uint32_t sampleRate, uint32_t cha
     }
     const bool fresh = formatChanged || state_.size() != size_t(kEqBands) * channels_;
     if (fresh) state_.assign(size_t(kEqBands) * channels_, {});
+    std::array<float, kEqBands> clamped{};
     for (int b = 0; b < kEqBands; ++b) {
-        const float g = std::clamp(s.gainsDb[b], -kEqMaxGainDb, kEqMaxGainDb);
+        const float raw = std::isfinite(s.gainsDb[b]) ? s.gainsDb[b] : 0.0f;
+        const float g = std::clamp(raw, -kEqMaxGainDb, kEqMaxGainDb);
+        clamped[b] = g;
         const bool on = g != 0;
         if (!on && bandOn_[b] && !fresh)   // a band switched off: forget its memory
             for (uint32_t c = 0; c < channels_; ++c) state_[size_t(b) * channels_ + c] = {};
@@ -90,8 +93,9 @@ void Equalizer::configure(const EqSettings& s, uint32_t sampleRate, uint32_t cha
         const Biquad q = peaking(kEqFrequencies[b], g, sampleRate);
         coeffs_[b] = {q.b0, q.b1, q.b2, q.a1, q.a2};
     }
-    const double headroom = eqHeadroomDb(s.gainsDb, sampleRate);
-    gain_ = static_cast<float>(std::pow(10.0, (std::clamp(s.preampDb, -kEqMaxGainDb, kEqMaxGainDb) - headroom) / 20.0));
+    const double headroom = eqHeadroomDb(clamped, sampleRate);
+    const float preamp = std::isfinite(s.preampDb) ? s.preampDb : 0.0f;
+    gain_ = static_cast<float>(std::pow(10.0, (std::clamp(preamp, -kEqMaxGainDb, kEqMaxGainDb) - headroom) / 20.0));
 }
 
 void Equalizer::reset() {

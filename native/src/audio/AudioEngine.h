@@ -203,6 +203,8 @@ private:
     std::atomic<float> _userSpeed{1.0f};
     std::atomic<float> _fadeOutGain{1.0f};
     std::atomic<bool> _autoMixing{false};
+    uint32_t _userStretchRate = 0;
+    uint32_t _userStretchChannels = 0;
     int _limiterRate = 0;
     int _limiterChannels = 0;
 

@@ -100,7 +100,8 @@ struct AudioEngine::Slot {
     std::atomic<bool> stretchReset{false};
     int64_t stretchInputFrames = 0;
 
-    std::unique_ptr<SilenceTrimmer> trimmer;
+    SilenceTrimmer trimmer;
+    bool trimmerConfigured = false;
     std::atomic<bool> speechReset{false};
     VoiceBoost voice;
     SpeechDsp speechApplied{};
@@ -121,6 +122,13 @@ AudioEngine::AudioEngine() {
     _fadeBuf.assign(kRingFrames * 2, 0.0f);
     _previewBuf.assign(kRingFrames * 2, 0.0f);
     _speedPullBuf.assign(kRingFrames * 2, 0.0f);
+    // Pre-allocate DSP helpers off the WASAPI render thread.
+    _userStretch = std::make_unique<WsolaTimeStretch>(48000, 2);
+    _loudnessLimiter = std::make_unique<LookAheadLimiter>(48000, 2);
+    _limiterRate = 48000;
+    _limiterChannels = 2;
+    _userStretchRate = 48000;
+    _userStretchChannels = 2;
     _stop.store(false);
     _thread = std::thread([this] { worker(); });
 }
@@ -907,10 +915,9 @@ bool AudioEngine::restartAt(Slot& slot, int64_t ms) {
         landed = targetFrames;
     } else {
         if (!slot.reader.open(slot.file, nullptr)) return false;
-        std::vector<uint8_t> packet;
         int64_t timestamp = 0;
         // Skip packets that end before the target: Opus packets are 20 ms, so this lands within one packet.
-        while (slot.reader.nextPacket(packet, timestamp)) {
+        while (slot.reader.nextPacket(slot.packet, timestamp)) {
             if (timestamp + 20 >= ms) break;
         }
         opus_decoder_ctl(slot.decoder, OPUS_RESET_STATE);
@@ -927,7 +934,8 @@ bool AudioEngine::restartAt(Slot& slot, int64_t ms) {
     slot.started.store(false);
     slot.carry.clear();
     slot.carryOffset = 0;
-    if (slot.trimmer) slot.trimmer->clear();
+    slot.trimmer.clear();
+    slot.trimmerConfigured = false;
     if (slot.stretching) slot.stretchReset.store(true, std::memory_order_release);
     return true;
 }
@@ -1074,15 +1082,13 @@ void AudioEngine::retireFromRt(std::shared_ptr<Slot>& slot) {
 }
 
 void AudioEngine::drainRetiredSlots() {
-    std::vector<std::shared_ptr<Slot>> garbage;
     size_t tail = _retiredTail.load(std::memory_order_relaxed);
     const size_t head = _retiredHead.load(std::memory_order_acquire);
     while (tail != head) {
-        garbage.push_back(std::move(_retiredRing[tail]));
+        std::shared_ptr<Slot> drop = std::move(_retiredRing[tail]);
         tail = (tail + 1) % kRetiredRingSize;
+        _retiredTail.store(tail, std::memory_order_release);
     }
-    _retiredTail.store(tail, std::memory_order_release);
-    garbage.clear();
 }
 
 void AudioEngine::worker() {
@@ -1178,7 +1184,8 @@ size_t AudioEngine::readSlot(Slot& slot, float* out, size_t frames, bool allowSp
     }
 
     if (slot.speechReset.exchange(false, std::memory_order_acq_rel)) {
-        slot.trimmer.reset();
+        slot.trimmer.clear();
+        slot.trimmerConfigured = false;
         slot.speechApplied = SpeechDsp{};
         slot.pulledFrames = 0;
     }
@@ -1193,21 +1200,24 @@ size_t AudioEngine::readSlot(Slot& slot, float* out, size_t frames, bool allowSp
         slot.positionFrames.store(slot.baseFrames.load(std::memory_order_relaxed) +
                                       static_cast<int64_t>(slot.framesRead.load(std::memory_order_relaxed)),
                                   std::memory_order_relaxed);
-        if (speech.trimSilence) slot.trimmer.reset();
+        if (speech.trimSilence && slot.trimmerConfigured) {
+            slot.trimmer.clear();
+            slot.trimmerConfigured = false;
+        }
         slot.speechApplied = speech;
         return got;
     }
 
-    if (speech != slot.speechApplied || !slot.trimmer) {
-        slot.trimmer = std::make_unique<SilenceTrimmer>();
-        slot.trimmer->configure(slot.rate, slot.channels);
+    if (speech != slot.speechApplied || !slot.trimmerConfigured) {
+        slot.trimmer.configure(slot.rate, slot.channels);
+        slot.trimmerConfigured = true;
         slot.speechApplied = speech;
         slot.pulledFrames = 0;
         slot.voice.configure(slot.rate, slot.channels);
         slot.voice.reset();
     }
     if (speech.trimSilence) {
-        SilenceTrimmer& trimmer = *slot.trimmer;
+        SilenceTrimmer& trimmer = slot.trimmer;
         const size_t channels = slot.channels;
         auto pull = [&slot, channels](float* dst, size_t want, int64_t& first) -> size_t {
             const size_t n = slot.ring.read(dst, want);
@@ -1286,8 +1296,6 @@ size_t AudioEngine::read(float* out, size_t frames) {
     }
     configureDsp(sampleRate, rawChannels);
 
-    std::fill_n(_mainBuf.data(), samples, 0.0f);
-
     const int64_t mainPositionBefore = set.main ? set.main->positionFrames.load(std::memory_order_relaxed) : 0;
     size_t gotMain = 0;
     if (set.main) {
@@ -1299,9 +1307,11 @@ size_t AudioEngine::read(float* out, size_t frames) {
             }
             gotMain = readSlot(*set.main, _mainBuf.data(), frames, true, speech);
         } else {
-            if (!_userStretch) {
+            if (!_userStretch || _userStretchRate != sampleRate || _userStretchChannels != rawChannels) {
                 _userStretch = std::make_unique<WsolaTimeStretch>(static_cast<int>(sampleRate),
                                                                   static_cast<int>(rawChannels));
+                _userStretchRate = sampleRate;
+                _userStretchChannels = rawChannels;
             }
             if (_userStretchReset.exchange(false, std::memory_order_acq_rel)) {
                 _userStretch->reset();
@@ -1319,6 +1329,11 @@ size_t AudioEngine::read(float* out, size_t frames) {
             }
             gotMain = _userStretch->read(std::span<float>(_mainBuf.data(), samples));
         }
+        if (gotMain < frames) {
+            std::fill_n(_mainBuf.data() + gotMain * channels, samples - gotMain * channels, 0.0f);
+        }
+    } else {
+        std::fill_n(_mainBuf.data(), samples, 0.0f);
     }
     const int64_t mainPositionAfter = set.main ? set.main->positionFrames.load(std::memory_order_relaxed) : 0;
 
@@ -1326,7 +1341,6 @@ size_t AudioEngine::read(float* out, size_t frames) {
     size_t fadeOffset = frames;
     size_t activeFadeFrames = 0;
     bool complete = false;
-    std::fill_n(_fadeBuf.data(), samples, 0.0f);
     if (set.fade && _crossfading.load()) {
         const int64_t trigger = set.fade->fadeStartFrames;
         if (!set.main || mainPositionBefore >= trigger) {
@@ -1340,6 +1354,10 @@ size_t AudioEngine::read(float* out, size_t frames) {
         if (fadeOffset < frames) {
             gotFade = readSlot(*set.fade, _fadeBuf.data() + fadeOffset * channels,
                                frames - fadeOffset, false, {});
+            if (fadeOffset + gotFade < frames) {
+                std::fill_n(_fadeBuf.data() + (fadeOffset + gotFade) * channels,
+                            (frames - fadeOffset - gotFade) * channels, 0.0f);
+            }
             const size_t outgoingAvailable = gotMain > fadeOffset ? gotMain - fadeOffset : 0;
             activeFadeFrames = std::min(frames - fadeOffset, std::max(gotFade, outgoingAvailable));
         }
@@ -1408,8 +1426,12 @@ size_t AudioEngine::read(float* out, size_t frames) {
     if (replayGain > 1.001f && !_muted.load() && mixed > 0) {
         if (!_loudnessLimiter || _limiterRate != static_cast<int>(sampleRate) ||
             _limiterChannels != static_cast<int>(rawChannels)) {
-            _loudnessLimiter =
-                std::make_unique<LookAheadLimiter>(static_cast<int>(sampleRate), static_cast<int>(rawChannels));
+            if (!_loudnessLimiter) {
+                _loudnessLimiter =
+                    std::make_unique<LookAheadLimiter>(static_cast<int>(sampleRate), static_cast<int>(rawChannels));
+            } else {
+                _loudnessLimiter->configure(static_cast<int>(sampleRate), static_cast<int>(rawChannels));
+            }
             _limiterRate = static_cast<int>(sampleRate);
             _limiterChannels = static_cast<int>(rawChannels);
         }
@@ -1420,7 +1442,6 @@ size_t AudioEngine::read(float* out, size_t frames) {
     size_t gotPreview = 0;
     const float previewRampStep = 1.0f / std::max(1.0f, static_cast<float>(sampleRate) * 0.020f);
     if (previewOn) {
-        std::fill_n(_previewBuf.data(), samples, 0.0f);
         gotPreview = readSlot(*set.preview, _previewBuf.data(), frames, false, {});
         const PreviewGains preview = previewGains(true, _previewGain.load());
         for (size_t frame = 0; frame < gotPreview; ++frame) {
@@ -1430,7 +1451,6 @@ size_t AudioEngine::read(float* out, size_t frames) {
             for (size_t ch = 0; ch < channels; ++ch) out[base + ch] += _previewBuf[base + ch] * g;
         }
     } else if (_previewFadeEnv > 0.0f && set.preview) {
-        std::fill_n(_previewBuf.data(), samples, 0.0f);
         const size_t tail = readSlot(*set.preview, _previewBuf.data(), frames, false, {});
         const PreviewGains preview = previewGains(true, _previewGain.load());
         for (size_t frame = 0; frame < tail && _previewFadeEnv > 0.0f; ++frame) {

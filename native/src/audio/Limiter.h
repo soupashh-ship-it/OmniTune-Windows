@@ -10,7 +10,7 @@
 // Threading: one instance per thread (the engine thread). O(1) per frame.
 #include <cstddef>
 #include <cstdint>
-#include <deque>
+#include <utility>
 #include <vector>
 
 namespace ot::audio {
@@ -35,7 +35,10 @@ private:
     uint32_t rate_ = 0, channels_ = 0, lookahead_ = 0;
     std::vector<float> delay_;              // lookahead_ frames, interleaved, circular
     size_t pos_ = 0;
-    std::deque<std::pair<uint64_t, float>> minq_;   // (frame index, required gain), increasing gains
+    std::vector<std::pair<uint64_t, float>> minRing_;   // circular monotonic queue: (frame index, required gain)
+    size_t minHead_ = 0;
+    size_t minTail_ = 0;
+    size_t minSize_ = 0;
     std::vector<float> boxRing_;            // the last lookahead_ min-filtered gains
     double boxSum_ = 0;
     size_t boxPos_ = 0;

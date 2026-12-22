@@ -31,18 +31,6 @@ uint64_t packColorKey(const Color& c) {
     return q(c.r) | (q(c.g) << 8) | (q(c.b) << 16) | (q(c.a) << 24);
 }
 
-uint64_t formatKey(float fontSize, TextAlign align, int weight, float lineHeight, bool wrap, TextFont font,
-                   float opsz, bool italic) {
-    const auto sz = static_cast<uint64_t>(std::lround(fontSize * 10.0f));
-    const auto lh = static_cast<uint64_t>(std::lround(lineHeight * 10.0f));
-    const auto ox = static_cast<uint64_t>(std::lround(opsz * 10.0f));
-    uint64_t h = sz | (static_cast<uint64_t>(align) << 14) | (static_cast<uint64_t>(weight) << 17) |
-                 (static_cast<uint64_t>(wrap ? 1 : 0) << 28) | (static_cast<uint64_t>(font) << 29) |
-                 (static_cast<uint64_t>(italic ? 1 : 0) << 31);
-    h ^= (lh * 0x9E3779B97F4A7C15ULL) ^ (ox << 33);
-    return h;
-}
-
 void fillGradientImpl(ID2D1DeviceContext* d2d,
                       std::unordered_map<uint64_t, ComPtr<ID2D1LinearGradientBrush>>& cache,
                       const Rect& rect, const Color& c0, const Color& c1, float radius, bool horizontal) {
@@ -85,41 +73,59 @@ void fillGradientImpl(ID2D1DeviceContext* d2d,
     }
 }
 
-void recolorSvgElement(ID2D1SvgElement* elem, const D2D1_COLOR_F& targetColor) {
-    if (!elem) return;
-    for (const wchar_t* attr : {L"fill", L"stroke"}) {
-        if (!elem->IsAttributeSpecified(attr)) continue;
-        ComPtr<ID2D1SvgPaint> paint;
-        if (SUCCEEDED(elem->GetAttributeValue(attr, IID_PPV_ARGS(&paint))) && paint &&
-            paint->GetPaintType() == D2D1_SVG_PAINT_TYPE_COLOR) {
-            paint->SetColor(&targetColor);
+constexpr int kMaxSvgDepth = 64;
+
+void recolorSvgElement(ID2D1SvgElement* root, const D2D1_COLOR_F& targetColor) {
+    if (!root) return;
+    std::vector<std::pair<ComPtr<ID2D1SvgElement>, int>> stack;
+    stack.emplace_back(root, 0);
+    while (!stack.empty()) {
+        auto [elem, depth] = std::move(stack.back());
+        stack.pop_back();
+        if (!elem) continue;
+        for (const wchar_t* attr : {L"fill", L"stroke"}) {
+            if (!elem->IsAttributeSpecified(attr)) continue;
+            ComPtr<ID2D1SvgPaint> paint;
+            if (SUCCEEDED(elem->GetAttributeValue(attr, IID_PPV_ARGS(&paint))) && paint &&
+                paint->GetPaintType() == D2D1_SVG_PAINT_TYPE_COLOR) {
+                paint->SetColor(&targetColor);
+            }
         }
-    }
-    ComPtr<ID2D1SvgElement> child;
-    elem->GetFirstChild(&child);
-    while (child) {
-        recolorSvgElement(child.Get(), targetColor);
-        ComPtr<ID2D1SvgElement> next;
-        elem->GetNextChild(child.Get(), &next);
-        child = std::move(next);
+        if (depth >= kMaxSvgDepth) continue;
+        ComPtr<ID2D1SvgElement> child;
+        elem->GetFirstChild(&child);
+        while (child) {
+            ComPtr<ID2D1SvgElement> next;
+            elem->GetNextChild(child.Get(), &next);
+            stack.emplace_back(std::move(child), depth + 1);
+            child = std::move(next);
+        }
     }
 }
 
-void keepSvgStrokeFloor(ID2D1SvgElement* elem, float minWidth) {
-    if (!elem || minWidth <= 0.0f) return;
-    if (elem->IsAttributeSpecified(L"stroke-width")) {
-        FLOAT w = 0.0f;
-        if (SUCCEEDED(elem->GetAttributeValue(L"stroke-width", &w)) && w > 0.0f && w < minWidth) {
-            elem->SetAttributeValue(L"stroke-width", minWidth);
+void keepSvgStrokeFloor(ID2D1SvgElement* root, float minWidth) {
+    if (!root || minWidth <= 0.0f) return;
+    std::vector<std::pair<ComPtr<ID2D1SvgElement>, int>> stack;
+    stack.emplace_back(root, 0);
+    while (!stack.empty()) {
+        auto [elem, depth] = std::move(stack.back());
+        stack.pop_back();
+        if (!elem) continue;
+        if (elem->IsAttributeSpecified(L"stroke-width")) {
+            FLOAT w = 0.0f;
+            if (SUCCEEDED(elem->GetAttributeValue(L"stroke-width", &w)) && w > 0.0f && w < minWidth) {
+                elem->SetAttributeValue(L"stroke-width", minWidth);
+            }
         }
-    }
-    ComPtr<ID2D1SvgElement> child;
-    elem->GetFirstChild(&child);
-    while (child) {
-        keepSvgStrokeFloor(child.Get(), minWidth);
-        ComPtr<ID2D1SvgElement> next;
-        elem->GetNextChild(child.Get(), &next);
-        child = std::move(next);
+        if (depth >= kMaxSvgDepth) continue;
+        ComPtr<ID2D1SvgElement> child;
+        elem->GetFirstChild(&child);
+        while (child) {
+            ComPtr<ID2D1SvgElement> next;
+            elem->GetNextChild(child.Get(), &next);
+            stack.emplace_back(std::move(child), depth + 1);
+            child = std::move(next);
+        }
     }
 }
 
@@ -143,6 +149,11 @@ void Renderer::clearDeviceCaches() {
     _fileBitmapBytes = 0;
     _tiledBrushes.clear();
     _gradientBrushes.clear();
+    _skeletonBrush.Reset();
+    _skeletonStops.Reset();
+    _skeletonColorKey = 0;
+    _skeletonHasBrush = false;
+    _shadowWhiteBrush.Reset();
     _tileBrush.Reset();
     _roundCaps.Reset();
     _bitmapBrush.Reset();
@@ -376,9 +387,10 @@ void Renderer::fillElevationShadow(const Rect& rect, float radius, const Color& 
         if (!_shadowEffect) _d2d->CreateEffect(CLSID_D2D1Shadow, &_shadowEffect);
         if (_shadowEffect && resDc && Device::get().d2dDevice()) {
             ComPtr<ID2D1CommandList> cmd;
-            ComPtr<ID2D1SolidColorBrush> whiteBrush;
-            if (SUCCEEDED(_d2d->CreateCommandList(&cmd)) && cmd &&
-                SUCCEEDED(resDc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &whiteBrush))) {
+            if (!_shadowWhiteBrush) {
+                resDc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &_shadowWhiteBrush);
+            }
+            if (SUCCEEDED(_d2d->CreateCommandList(&cmd)) && cmd && _shadowWhiteBrush) {
                 resDc->SetTarget(cmd.Get());
                 resDc->SetDpi(96.0f, 96.0f);
                 resDc->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -386,9 +398,9 @@ void Renderer::fillElevationShadow(const Rect& rect, float radius, const Color& 
                 const D2D1_RECT_F shape = D2D1::RectF(rect.left, rect.top + offsetY, rect.right, rect.bottom + offsetY);
                 if (radius > 0.5f) {
                     const float r = (std::min)(radius, (std::min)(rect.width(), rect.height()) * 0.5f);
-                    resDc->FillRoundedRectangle(D2D1::RoundedRect(shape, r, r), whiteBrush.Get());
+                    resDc->FillRoundedRectangle(D2D1::RoundedRect(shape, r, r), _shadowWhiteBrush.Get());
                 } else {
-                    resDc->FillRectangle(shape, whiteBrush.Get());
+                    resDc->FillRectangle(shape, _shadowWhiteBrush.Get());
                 }
                 const HRESULT drawHr = resDc->EndDraw();
                 resDc->SetTarget(nullptr);
@@ -504,24 +516,34 @@ void Renderer::drawSkeleton(const Rect& rect, float radius, double animMs, const
     const float w = static_cast<float>(_width) / (std::max)(0.5f, _dpiScale);
     const float bandW = std::clamp(w * 0.30f, 240.0f, 520.0f);
     const float cx = -bandW * 0.5f + u * (w + bandW);
-    const D2D1_GRADIENT_STOP stops[3] = {
-        {0.0f, D2D1::ColorF(shine.r, shine.g, shine.b, 0.0f)},
-        {0.5f, D2D1::ColorF(shine.r, shine.g, shine.b, std::clamp(shine.a, 0.0f, 1.0f))},
-        {1.0f, D2D1::ColorF(shine.r, shine.g, shine.b, 0.0f)},
-    };
-    ComPtr<ID2D1GradientStopCollection> sc;
-    ComPtr<ID2D1LinearGradientBrush> gb;
-    if (SUCCEEDED(_d2d->CreateGradientStopCollection(stops, 3, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &sc)) &&
-        SUCCEEDED(_d2d->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx - bandW * 0.5f, rect.top),
-                                                D2D1::Point2F(cx + bandW * 0.5f, rect.top)),
-            sc.Get(), &gb))) {
+    const uint64_t colorKey = packColorKey(shine);
+    if (!_skeletonBrush || !_skeletonHasBrush || _skeletonColorKey != colorKey) {
+        _skeletonBrush.Reset();
+        _skeletonStops.Reset();
+        _skeletonHasBrush = false;
+        const D2D1_GRADIENT_STOP stops[3] = {
+            {0.0f, D2D1::ColorF(shine.r, shine.g, shine.b, 0.0f)},
+            {0.5f, D2D1::ColorF(shine.r, shine.g, shine.b, std::clamp(shine.a, 0.0f, 1.0f))},
+            {1.0f, D2D1::ColorF(shine.r, shine.g, shine.b, 0.0f)},
+        };
+        if (SUCCEEDED(_d2d->CreateGradientStopCollection(stops, 3, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
+                                                         &_skeletonStops)) &&
+            SUCCEEDED(_d2d->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(1.0f, 0.0f)),
+                _skeletonStops.Get(), &_skeletonBrush))) {
+            _skeletonColorKey = colorKey;
+            _skeletonHasBrush = true;
+        }
+    }
+    if (_skeletonBrush) {
+        _skeletonBrush->SetStartPoint(D2D1::Point2F(cx - bandW * 0.5f, rect.top));
+        _skeletonBrush->SetEndPoint(D2D1::Point2F(cx + bandW * 0.5f, rect.top));
         const D2D1_RECT_F dr = D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom);
         if (radius > 0.5f) {
             const float r = (std::min)(radius, (std::min)(rect.width(), rect.height()) * 0.5f);
-            _d2d->FillRoundedRectangle(D2D1::RoundedRect(dr, r, r), gb.Get());
+            _d2d->FillRoundedRectangle(D2D1::RoundedRect(dr, r, r), _skeletonBrush.Get());
         } else {
-            _d2d->FillRectangle(dr, gb.Get());
+            _d2d->FillRectangle(dr, _skeletonBrush.Get());
         }
     }
 }
@@ -529,14 +551,12 @@ void Renderer::drawSkeleton(const Rect& rect, float radius, double animMs, const
 float Renderer::measureTextWidth(std::wstring_view text, float fontSize, bool bold, TextFont font, bool light) {
     IDWriteFactory* dw = Device::get().dwriteFactory();
     if (!dw || text.empty()) return 0.0f;
-    uint64_t hash = 14695981039346656037ull ^
-                    (static_cast<uint64_t>(std::lround(fontSize * 10.0f)) << 32) ^
-                    (bold ? 0x101ull : 0x1ull) ^ (light ? 0x2000ull : 0ull) ^
-                    (static_cast<uint64_t>(font) << 24);
-    for (wchar_t ch : text) hash = (hash * 1099511628211ull) ^ static_cast<uint64_t>(ch);
-    if (const auto found = _widthCache.find(hash); found != _widthCache.end()) return found->second;
-
+    const int sizeTenths = static_cast<int>(std::lround(fontSize * 10.0f));
     const int weight = light ? 300 : (bold ? 600 : 400);
+    const int fontIdx = static_cast<int>(font);
+    const WidthCacheLookup lookup{text, sizeTenths, weight, fontIdx};
+    if (const auto found = _widthCache.find(lookup); found != _widthCache.end()) return found->second;
+
     IDWriteTextFormat* format = textFormat(fontSize, TextAlign::Left, weight, 0.0f, false, font, 0.0f);
     if (!format) return 0.0f;
     ComPtr<IDWriteTextLayout> layout;
@@ -548,7 +568,7 @@ float Renderer::measureTextWidth(std::wstring_view text, float fontSize, bool bo
     if (FAILED(layout->GetMetrics(&metrics))) return 0.0f;
     if (_widthCache.size() >= 512) _widthCache.clear();
     const float measured = metrics.widthIncludingTrailingWhitespace;
-    _widthCache.emplace(hash, measured);
+    _widthCache.emplace(WidthCacheKey{std::wstring(text), sizeTenths, weight, fontIdx}, measured);
     return measured;
 }
 
@@ -1088,7 +1108,16 @@ IDWriteTextFormat* Renderer::textFormat(float fontSize, TextAlign align, int wei
     IDWriteFactory* dw = Device::get().dwriteFactory();
     if (!dw) return nullptr;
     const float clampedOpsz = opsz > 0.0f ? opsz : std::clamp(fontSize, 12.0f, 96.0f);
-    const uint64_t key = formatKey(fontSize, align, weight, lineHeight, wrap, font, clampedOpsz, italic);
+    const FormatKey key{
+        static_cast<int>(std::lround(fontSize * 10.0f)),
+        static_cast<int>(align),
+        weight,
+        static_cast<int>(std::lround(lineHeight * 10.0f)),
+        static_cast<int>(std::lround(clampedOpsz * 10.0f)),
+        static_cast<int>(font),
+        wrap,
+        italic,
+    };
     if (const auto found = _formats.find(key); found != _formats.end()) return found->second.Get();
     if (_formats.size() >= 512) _formats.clear();
 

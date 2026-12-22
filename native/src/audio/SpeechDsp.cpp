@@ -14,13 +14,16 @@ namespace ot::audio {
 // frames not classified yet.
 
 void SilenceTrimmer::configure(uint32_t sampleRate, uint32_t channels, Params params) {
+    if (!(params.chunkMs > 0.0) || !std::isfinite(params.chunkMs)) params.chunkMs = 5.0;
+    if (!(params.keepHeadMs >= 0.0) || !std::isfinite(params.keepHeadMs)) params.keepHeadMs = 0.0;
+    if (!(params.keepTailMs >= 0.0) || !std::isfinite(params.keepTailMs)) params.keepTailMs = 0.0;
     if (sampleRate == rate_ && channels == channels_ && params.threshold == params_.threshold && params.chunkMs == params_.chunkMs &&
         params.keepHeadMs == params_.keepHeadMs && params.keepTailMs == params_.keepTailMs)
         return;
     rate_ = sampleRate;
     channels_ = channels;
     params_ = params;
-    chunk_ = std::max<size_t>(1, static_cast<size_t>(std::lround(sampleRate * params.chunkMs / 1000.0)));
+    chunk_ = std::max<size_t>(1, static_cast<size_t>(std::lround(static_cast<double>(sampleRate) * params.chunkMs / 1000.0)));
     keepHead_ = static_cast<size_t>(std::ceil(params.keepHeadMs / params.chunkMs));
     keepTail_ = std::max<size_t>(1, static_cast<size_t>(std::ceil(params.keepTailMs / params.chunkMs)));
     clear();
@@ -60,7 +63,10 @@ void SilenceTrimmer::classify() {
     while (decide + classified_ + chunk_ <= fpos_.size()) {
         const float* p = buf_.data() + (decide + classified_) * ch;
         float peak = 0;
-        for (size_t i = 0; i < chunk_ * ch; ++i) peak = std::max(peak, std::fabs(p[i]));
+        for (size_t i = 0; i < chunk_ * ch; ++i) {
+            const float v = std::isfinite(p[i]) ? std::fabs(p[i]) : 0.0f;
+            if (v > peak) peak = v;
+        }
         quiet_.push_back(peak < params_.threshold ? 1 : 0);
         classified_ += chunk_;
     }
@@ -182,8 +188,12 @@ void VoiceBoost::process(float* p, size_t frames) {
     for (size_t i = 0; i < frames; ++i) {
         float* f = p + i * ch;
         double m = 0;
-        for (uint32_t c = 0; c < ch; ++c) m = std::max(m, double(f[c]) * f[c]);
+        for (uint32_t c = 0; c < ch; ++c) {
+            const double v = std::isfinite(f[c]) ? static_cast<double>(f[c]) : 0.0;
+            m = std::max(m, v * v);
+        }
         env_ = envCoef_ * env_ + (1 - envCoef_) * m;
+        if (!std::isfinite(env_)) env_ = 0;
         // RMS in dBFS (a full-scale sine reads -3 dB), then the soft-knee gain computer.
         const double level = 10 * std::log10(env_ * 2 + 1e-12);
         const double over = level - kThresholdDb;
@@ -192,8 +202,9 @@ void VoiceBoost::process(float* p, size_t frames) {
         else if (2 * over > -kKneeDb) gr = slope * (over + kKneeDb / 2) * (over + kKneeDb / 2) / (2 * kKneeDb);
         const double coef = gr > grDb_ ? attack_ : release_;
         grDb_ = coef * grDb_ + (1 - coef) * gr;
+        if (!std::isfinite(grDb_)) grDb_ = 0;
         const float g = makeup_ * static_cast<float>(std::pow(10.0, -grDb_ / 20.0));
-        for (uint32_t c = 0; c < ch; ++c) f[c] *= g;
+        for (uint32_t c = 0; c < ch; ++c) f[c] = std::isfinite(f[c]) ? (f[c] * g) : 0.0f;
     }
     if (env_ < 1e-20) env_ = 0;
 }

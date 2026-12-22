@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <vector>
 
 namespace ot::audio {
@@ -38,7 +39,7 @@ public:
     // Beat anchors (AutoMix): ascending input frames where a beat starts. A sequence whose input reaches one takes its
     // offset from +-1 ms around the mean lead instead of the whole seek window, so the beat is heard within 1 ms of its
     // nominal time (plus the lead); the other sequences keep the free choice. clear() drops them.
-    void setAnchors(std::vector<int64_t> frames);
+    void setAnchors(std::span<const int64_t> frames);
 
     // Produces up to `frames` output frames into `out`; `firstPos` = input position of the first one (-1 if none were
     // produced). When `pull` has nothing and `inputEnded()` says the source is done, the buffered input is flushed.
