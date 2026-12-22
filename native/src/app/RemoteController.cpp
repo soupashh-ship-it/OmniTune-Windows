@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <deque>
 #include <filesystem>
@@ -24,6 +25,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 namespace ot::app {
 
@@ -81,6 +83,100 @@ struct PendingCmd {
     ot::remote::Reply reply;
 };
 
+class BoundedWorkerPool {
+public:
+    BoundedWorkerPool(std::size_t maxWorkers, std::size_t maxQueued)
+        : maxWorkers_(maxWorkers), maxQueued_(maxQueued) {}
+
+    ~BoundedWorkerPool() { drain(true); }
+
+    bool submit(std::function<void()> task) {
+        if (!task) return false;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (stopping_ || closed_ || tasks_.size() >= maxQueued_) return false;
+            tasks_.push_back(std::move(task));
+            if (idle_ == 0 && workers_.size() < maxWorkers_) {
+                try {
+                    workers_.emplace_back([this] { run(); });
+                } catch (...) {
+                    if (workers_.empty()) {
+                        tasks_.pop_back();
+                        return false;
+                    }
+                }
+            }
+        }
+        cv_.notify_one();
+        return true;
+    }
+
+    // Stops accepting tasks, discards queued work, joins all workers, and optionally allows restart.
+    void drain(bool permanent) {
+        std::vector<std::thread> toJoin;
+        std::deque<std::function<void()>> discarded;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            stopping_ = true;
+            if (permanent) closed_ = true;
+            discarded.swap(tasks_);
+            toJoin.swap(workers_);
+        }
+        cv_.notify_all();
+        discarded.clear();
+        const auto selfId = std::this_thread::get_id();
+        for (auto& t : toJoin) {
+            if (!t.joinable()) continue;
+            if (t.get_id() == selfId) t.detach();
+            else t.join();
+        }
+        if (!permanent) {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (!closed_) stopping_ = false;
+        }
+    }
+
+private:
+    void run() {
+        for (;;) {
+            std::function<void()> task;
+            {
+                std::unique_lock<std::mutex> lock(mu_);
+                ++idle_;
+                cv_.wait(lock, [this] { return stopping_ || !tasks_.empty(); });
+                --idle_;
+                if (stopping_) return;
+                if (tasks_.empty()) continue;
+                task = std::move(tasks_.front());
+                tasks_.pop_front();
+            }
+            try {
+                task();
+            } catch (...) {
+            }
+        }
+    }
+
+    std::size_t maxWorkers_;
+    std::size_t maxQueued_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::deque<std::function<void()>> tasks_;
+    std::vector<std::thread> workers_;
+    std::size_t idle_ = 0;
+    bool stopping_ = false;
+    bool closed_ = false;
+};
+
+ot::remote::Reply guardReply(const std::shared_ptr<std::atomic<bool>>& flag, ot::remote::Reply raw) {
+    std::weak_ptr<std::atomic<bool>> weakFlag = flag;
+    return [weakFlag, raw = std::move(raw)](ot::remote::Response resp) mutable {
+        auto f = weakFlag.lock();
+        if (!f || !f->load(std::memory_order_acquire)) return;
+        if (raw) raw(std::move(resp));
+    };
+}
+
 } // namespace
 
 struct RemoteController::Impl : public std::enable_shared_from_this<RemoteController::Impl> {
@@ -95,7 +191,11 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
     std::unique_ptr<ot::remote::Router> router;
     std::unique_ptr<ot::remote::Server> server;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    std::mutex sessionMu;
+    std::shared_ptr<std::atomic<bool>> sessionAlive = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<int>> activeAudioStreams = std::make_shared<std::atomic<int>>(0);
+    BoundedWorkerPool audioPool{2, 4};
+    BoundedWorkerPool apiPool{4, 64};
     bool storeLoaded = false;
 
     std::string activeBind;
@@ -128,8 +228,37 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
         : hwnd(windowHwnd), paths(appPaths), store(appPaths.remoteSecrets) {}
 
     ~Impl() {
-        alive->store(false, std::memory_order_relaxed);
+        shutdown();
+    }
+
+    std::shared_ptr<std::atomic<bool>> currentSessionFlag() {
+        std::lock_guard<std::mutex> lock(sessionMu);
+        return sessionAlive;
+    }
+
+    std::shared_ptr<std::atomic<bool>> beginSession() {
+        auto flag = std::make_shared<std::atomic<bool>>(true);
+        std::lock_guard<std::mutex> lock(sessionMu);
+        sessionAlive = flag;
+        return flag;
+    }
+
+    void stopSession(bool permanent = false) {
+        std::shared_ptr<std::atomic<bool>> oldFlag;
+        {
+            std::lock_guard<std::mutex> lock(sessionMu);
+            oldFlag = std::move(sessionAlive);
+            sessionAlive = std::make_shared<std::atomic<bool>>(false);
+        }
+        if (oldFlag) oldFlag->store(false, std::memory_order_release);
         if (server) server->stop();
+        audioPool.drain(permanent);
+        apiPool.drain(permanent);
+    }
+
+    void shutdown() {
+        alive->store(false, std::memory_order_release);
+        stopSession(true);
     }
 
     void ensureLoaded() {
@@ -176,9 +305,12 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
         ot::remote::Router::Config cfg;
         cfg.asset = [](std::wstring_view path) { return ot::core::resources::load(path); };
         cfg.strings = [] { return ot::remote::buildRemoteI18nJson(); };
-        cfg.state = [this] {
-            std::scoped_lock lock(stateMu);
-            return stateJsonStr;
+        cfg.state = [weak = weak_from_this()] {
+            auto self = weak.lock();
+            if (!self || !self->alive->load(std::memory_order_acquire))
+                return std::string("{\"v\":1,\"status\":\"idle\",\"playing\":false,\"track\":null}");
+            std::scoped_lock lock(self->stateMu);
+            return self->stateJsonStr;
         };
         router = std::make_unique<ot::remote::Router>(store, std::move(cfg));
         router->onPaired = [weak = weak_from_this()](const ot::remote::Device&) {
@@ -193,34 +325,43 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                 ::PostMessageW(self->hwnd, RemoteController::kSyncUiMessage, 0, 0);
             }
         };
-        router->onCall = [this](ot::remote::ApiCall call, ot::remote::Reply reply) {
-            handleApiCall(std::move(call), std::move(reply));
+        router->onCall = [weak = weak_from_this()](ot::remote::ApiCall call, ot::remote::Reply reply) {
+            auto self = weak.lock();
+            if (!self || !self->alive->load(std::memory_order_acquire)) {
+                if (reply) reply(ot::remote::Response::error(503));
+                return;
+            }
+            self->handleApiCall(std::move(call), std::move(reply));
         };
         server = std::make_unique<ot::remote::Server>(*router);
-        server->onTick = [this] {
-            store.saveIfDirty(ot::core::nowUnixSeconds(), 60);
-            if (!server || server->streamCount() == 0) return;
+        server->onTick = [weak = weak_from_this()] {
+            auto self = weak.lock();
+            if (!self || !self->alive->load(std::memory_order_acquire)) return;
+            self->store.saveIfDirty(ot::core::nowUnixSeconds(), 60);
+            if (!self->server || self->server->streamCount() == 0) return;
             int64_t pos = 0;
             bool isPlaying = false;
             std::string lyric;
             int64_t offsetMs = 0;
             int lineIdx = -1;
             {
-                std::scoped_lock lock(stateMu);
-                pos = basePosMs;
-                isPlaying = playing;
+                std::scoped_lock lock(self->stateMu);
+                pos = self->basePosMs;
+                isPlaying = self->playing;
                 if (isPlaying) {
                     const int64_t nowSteady =
                         std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now().time_since_epoch())
                             .count();
-                    pos += static_cast<int64_t>(std::llround(static_cast<double>((std::max<int64_t>)(0, nowSteady - basePosSteadyMs)) * speed));
+                    pos += static_cast<int64_t>(std::llround(
+                        static_cast<double>((std::max<int64_t>)(0, nowSteady - self->basePosSteadyMs)) *
+                        self->speed));
                 }
-                lyric = lyricLine;
-                offsetMs = lyricOffsetMs;
-                lineIdx = lyricLineIndex;
+                lyric = self->lyricLine;
+                offsetMs = self->lyricOffsetMs;
+                lineIdx = self->lyricLineIndex;
             }
-            server->broadcast("pos", ot::remote::positionJson(pos, isPlaying, lyric));
+            self->server->broadcast("pos", ot::remote::positionJson(pos, isPlaying, lyric));
             // D8-09: Broadcast dedicated lyrics-clock sync payload for paired phone/browser clients.
             ot::remote::LyricsSyncClock clock{};
             clock.positionMs = pos;
@@ -229,7 +370,7 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
             clock.activeLineIndex = lineIdx;
             clock.playing = isPlaying;
             clock.activeLineText = lyric;
-            server->broadcast("lyrics_sync", ot::remote::lyricsSyncJson(clock));
+            self->server->broadcast("lyrics_sync", ot::remote::lyricsSyncJson(clock));
         };
         server->onStreamsChanged = [weak = weak_from_this()] {
             if (auto self = weak.lock(); self && self->alive->load(std::memory_order_acquire) && self->hwnd &&
@@ -239,10 +380,13 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
         };
     }
 
-    void handleApiCall(ot::remote::ApiCall call, ot::remote::Reply reply) {
+    void handleApiCall(ot::remote::ApiCall call, ot::remote::Reply rawReply) {
         using namespace ot::remote;
+        auto flag = currentSessionFlag();
+        Reply reply = guardReply(flag, std::move(rawReply));
         if (call.name == "cmd") {
-            if (!alive->load(std::memory_order_relaxed) || !hwnd || !::IsWindow(hwnd)) {
+            if (!alive->load(std::memory_order_acquire) || !flag->load(std::memory_order_acquire) ||
+                !hwnd || !::IsWindow(hwnd)) {
                 reply(Response::error(503));
                 return;
             }
@@ -271,7 +415,7 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                 reply(Response::error(404));
                 return;
             }
-            if (!alive->load(std::memory_order_acquire)) {
+            if (!alive->load(std::memory_order_acquire) || !flag->load(std::memory_order_acquire)) {
                 reply(Response::error(503));
                 return;
             }
@@ -281,11 +425,10 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                 reply(Response::error(503));
                 return;
             }
-            auto flag = alive;
             auto streamCount = activeAudioStreams;
             std::string rangeHdr = std::move(call.range);
-            std::thread([flag, streamCount, pathUtf8 = std::move(pathUtf8), rangeHdr = std::move(rangeHdr),
-                         reply = std::move(reply)]() mutable {
+            auto task = [flag, streamCount, pathUtf8 = std::move(pathUtf8), rangeHdr = std::move(rangeHdr),
+                         reply]() mutable {
                 struct StreamGuard {
                     std::shared_ptr<std::atomic<int>> count;
                     ~StreamGuard() { if (count) count->fetch_sub(1, std::memory_order_acq_rel); }
@@ -396,7 +539,11 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                 r.headers.push_back({"Cache-Control", "no-store"});
                 r.headers.push_back({"Accept-Ranges", "bytes"});
                 reply(std::move(r));
-            }).detach();
+            };
+            if (!audioPool.submit(std::move(task))) {
+                activeAudioStreams->fetch_sub(1, std::memory_order_acq_rel);
+                reply(Response::error(503));
+            }
             return;
         }
 
@@ -417,7 +564,9 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                 if (const auto it = localPlaylists.find(call.arg); it != localPlaylists.end()) local = it->second;
             }
             if (local) {
-                const CoverMapper covers = [this](const std::string& src) { return registerCover(src); };
+                const CoverMapper covers = [self = shared_from_this()](const std::string& src) {
+                    return self->registerCover(src);
+                };
                 const std::string listId = "pl:" + call.arg;
                 json arr = json::array();
                 for (const auto& t : local->tracks) arr.push_back(trackJson(t, covers, kThumbPx));
@@ -444,9 +593,8 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                 reply(Response::error(404));
                 return;
             }
-            auto flag = alive;
-            std::thread([flag, source = std::move(source), reply = std::move(reply)]() mutable {
-                if (!flag->load(std::memory_order_relaxed)) {
+            auto task = [flag, source = std::move(source), reply]() mutable {
+                if (!flag->load(std::memory_order_acquire)) {
                     reply(Response::error(503));
                     return;
                 }
@@ -483,13 +631,17 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                 r.body = std::move(bytes);
                 r.headers.push_back({"Cache-Control", "public, max-age=86400"});
                 reply(std::move(r));
-            }).detach();
+            };
+            if (!apiPool.submit(std::move(task))) {
+                reply(Response::error(503));
+            }
             return;
         }
 
-        auto self = shared_from_this();
-        std::thread([self, call = std::move(call), reply = std::move(reply)]() mutable {
-            if (!self->alive->load(std::memory_order_acquire)) {
+        auto weak = weak_from_this();
+        auto task = [weak, flag, call = std::move(call), reply]() mutable {
+            auto self = weak.lock();
+            if (!self || !self->alive->load(std::memory_order_acquire) || !flag->load(std::memory_order_acquire)) {
                 reply(Response::error(503));
                 return;
             }
@@ -497,7 +649,7 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                 const CoverMapper covers = [self](const std::string& src) { return self->registerCover(src); };
                 if (call.name == "search") {
                     const auto res = ot::ytm::search(call.arg, 20);
-                    if (!self->alive->load(std::memory_order_acquire)) {
+                    if (!self->alive->load(std::memory_order_acquire) || !flag->load(std::memory_order_acquire)) {
                         reply(Response::error(503));
                         return;
                     }
@@ -523,7 +675,7 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                     reply(Response::json(200, out.dump(-1, ' ', false, json::error_handler_t::replace)));
                 } else if (call.name == "album") {
                     const auto alb = ot::ytm::album(call.arg);
-                    if (!self->alive->load(std::memory_order_acquire)) {
+                    if (!self->alive->load(std::memory_order_acquire) || !flag->load(std::memory_order_acquire)) {
                         reply(Response::error(503));
                         return;
                     }
@@ -541,7 +693,7 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                     reply(Response::json(200, out.dump(-1, ' ', false, json::error_handler_t::replace)));
                 } else if (call.name == "playlist") {
                     const auto pl = ot::ytm::playlist(call.arg);
-                    if (!self->alive->load(std::memory_order_acquire)) {
+                    if (!self->alive->load(std::memory_order_acquire) || !flag->load(std::memory_order_acquire)) {
                         reply(Response::error(503));
                         return;
                     }
@@ -559,7 +711,7 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                     reply(Response::json(200, out.dump(-1, ' ', false, json::error_handler_t::replace)));
                 } else if (call.name == "artist") {
                     const auto page = ot::ytm::artistPage(call.arg);
-                    if (!self->alive->load(std::memory_order_acquire)) {
+                    if (!self->alive->load(std::memory_order_acquire) || !flag->load(std::memory_order_acquire)) {
                         reply(Response::error(503));
                         return;
                     }
@@ -584,7 +736,10 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
             } catch (...) {
                 reply(Response::error(500));
             }
-        }).detach();
+        };
+        if (!apiPool.submit(std::move(task))) {
+            reply(Response::error(503));
+        }
     }
 };
 
@@ -593,8 +748,7 @@ RemoteController::RemoteController(HWND hwnd, const ot::core::AppPaths& paths)
 
 RemoteController::~RemoteController() {
     if (_impl) {
-        _impl->alive->store(false, std::memory_order_release);
-        if (_impl->server) _impl->server->stop();
+        _impl->shutdown();
     }
 }
 
@@ -604,9 +758,7 @@ void RemoteController::applySettings(ot::ui::ShellState& state, bool allowListen
     const std::string wantedBind = state.remoteAddress.empty() ? std::string("0.0.0.0") : state.remoteAddress;
 
     if (!state.remoteEnabled || !allowListen) {
-        if (_impl->server && _impl->server->running()) {
-            _impl->server->stop();
-        }
+        _impl->stopSession(false);
         _impl->activeBind.clear();
         _impl->activePort = 0;
         if (!state.remoteEnabled) state.remoteError.clear();
@@ -619,7 +771,8 @@ void RemoteController::applySettings(ot::ui::ShellState& state, bool allowListen
         syncUiState(state);
         return;
     }
-    if (_impl->server->running()) _impl->server->stop();
+    _impl->stopSession(false);
+    _impl->beginSession();
 
     ot::remote::Server::Options opt;
     opt.bindAddress = wantedBind;
@@ -640,6 +793,7 @@ void RemoteController::applySettings(ot::ui::ShellState& state, bool allowListen
         _impl->server->broadcast("state", std::move(sJson));
         _impl->server->broadcast("queue", std::move(qJson));
     } else {
+        _impl->stopSession(false);
         _impl->activeBind.clear();
         _impl->activePort = 0;
         state.remoteError = err.empty() ? L"Could not start remote server." : ot::core::toWide(err);
@@ -648,7 +802,7 @@ void RemoteController::applySettings(ot::ui::ShellState& state, bool allowListen
 }
 
 void RemoteController::stop() {
-    if (_impl && _impl->server) _impl->server->stop();
+    if (_impl) _impl->stopSession(false);
 }
 
 void RemoteController::rotateSecret(ot::ui::ShellState& state) {

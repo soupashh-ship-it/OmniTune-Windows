@@ -1,5 +1,6 @@
 // OmniTune entry point. Phase 1 is a headless diagnostic host (console subsystem); Phase 2 turns the default path
 // into the Win32 window and keeps these flags scriptable.
+#include "app/AsyncDispatcher.h"
 #include "app/CommandPalette.h"
 #include "app/Batch3Fixture.h"
 #include "musicbrainz/ArtistGenresStore.h"
@@ -202,7 +203,8 @@ struct YearReviewSpotifyCompletion {
     bool ok = false;
 };
 
-void postSpotifyAuthCompletion(HWND target, ot::spotify::AuthResult result) {
+void postSpotifyAuthCompletion(HWND target, ot::spotify::AuthResult result,
+                               const std::shared_ptr<ot::app::AsyncDispatcher>& dispatcher = nullptr) {
     auto completion = std::make_unique<SpotifyAuthCompletion>();
     if (result.ok) {
         completion->account = std::move(result.account);
@@ -210,6 +212,10 @@ void postSpotifyAuthCompletion(HWND target, ot::spotify::AuthResult result) {
         completion->expiresAtUnix = result.tokenExpiresAtUnix;
     } else {
         completion->error = ot::core::toWide(result.error);
+    }
+    if (dispatcher) {
+        dispatcher->postCompletion(ot::app::kSpotifyAuthFinishedMessage, std::move(completion));
+        return;
     }
     if (::PostMessageW(target, ot::app::kSpotifyAuthFinishedMessage, 0,
                        reinterpret_cast<LPARAM>(completion.get())))
@@ -766,6 +772,7 @@ constexpr UINT kLyricsTranslateLoadedMessage = WM_APP + 0x27B;
 constexpr UINT kSongFactsLoadedMessage = WM_APP + 0x27C;
 constexpr UINT kRecognizeLoadedMessage = WM_APP + 0x27D;
 constexpr UINT kListenBrainzVerifyLoadedMessage = WM_APP + 0x27E;
+constexpr UINT kAsyncDispatchMessage = WM_APP + 0x280;
 
 struct YtmSyncPreviewCompletion {
     bool ok = false;
@@ -3776,6 +3783,24 @@ int runApp(const LaunchOptions& options) {
     std::unique_ptr<ot::audio::downloads::DownloadQueue> downloadQueue;
     std::unique_ptr<ot::audio::YouTubeCatalogSearch> catalogSearch;
     std::unique_ptr<ot::audio::PlaybackController> playback;
+    auto asyncDispatcher = std::make_shared<ot::app::AsyncDispatcher>(kAsyncDispatchMessage);
+    asyncDispatcher->setWindow(window.hwnd());
+    struct AudioFocusSettingsSnapshot {
+        std::mutex mu;
+        bool pauseOnLoss = true;
+        bool resumeOnReturn = false;
+        ot::audio::focus::CallMode calls = ot::audio::focus::CallMode::Nothing;
+        std::wstring outputDeviceId;
+    };
+    auto audioFocusSettings = std::make_shared<AudioFocusSettingsSnapshot>();
+    const auto syncAudioFocusSettings = [audioFocusSettings, &state] {
+        std::lock_guard<std::mutex> lock(audioFocusSettings->mu);
+        audioFocusSettings->pauseOnLoss = state.pauseOnDeviceLoss;
+        audioFocusSettings->resumeOnReturn = state.resumeOnDeviceReturn;
+        audioFocusSettings->calls = ot::audio::focus::callModeFromSetting(state.callAction);
+        audioFocusSettings->outputDeviceId = state.outputDeviceId;
+    };
+    syncAudioFocusSettings();
     std::optional<ot::ui::RadioStationUiState> pendingRadioStation;
     uint64_t activePlaybackGen = 0;
     uint64_t lastEndedPlaybackGen = 0;
@@ -3848,13 +3873,11 @@ int runApp(const LaunchOptions& options) {
         refreshAiBlocklistStatus();
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, force, nowSec, contentFilter] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, force, nowSec, contentFilter] {
                 auto completion = std::make_unique<AiBlocklistCompletion>();
                 completion->result = contentFilter->refresh(force, nowSec);
-                if (::PostMessageW(parent, kAiBlocklistFinishedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kAiBlocklistFinishedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (...) {
             state.aiBlocklistBusy = false;
             refreshAiBlocklistStatus();
@@ -3883,7 +3906,7 @@ int runApp(const LaunchOptions& options) {
         const std::string catalog = state.openCatalog == "mb" ? "mb" : "ytm";
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, catalog, wave4Async] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, catalog, wave4Async] {
                 auto completion = std::make_unique<HomeShelvesCompletion>();
                 completion->catalog = catalog;
                 try {
@@ -3972,11 +3995,9 @@ int runApp(const LaunchOptions& options) {
                 } catch (const std::exception& ex) {
                     completion->error = ex.what();
                 }
-                if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && ::IsWindow(parent) &&
-                    ::PostMessageW(parent, kHomeShelvesLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                if (!wave4Async->shuttingDown.load(std::memory_order_acquire))
+                    asyncDispatcher->postCompletion(kHomeShelvesLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (...) {
             state.homeShelvesLoading = false;
         }
@@ -3995,7 +4016,7 @@ int runApp(const LaunchOptions& options) {
         if (artistNames.empty()) return;
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, artistNames = std::move(artistNames), formatShortDateBadge] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, artistNames = std::move(artistNames), formatShortDateBadge] {
                 auto completion = std::make_unique<UpcomingReleasesCompletion>();
                 try {
                     std::vector<std::string> mbids;
@@ -4030,10 +4051,8 @@ int runApp(const LaunchOptions& options) {
                 } catch (...) {
                     // Best-effort announced releases shelf; keep Home responsive offline.
                 }
-                if (::PostMessageW(parent, kUpcomingReleasesLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kUpcomingReleasesLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (...) {
         }
     };
@@ -4043,7 +4062,7 @@ int runApp(const LaunchOptions& options) {
         state.searchMoodsError.clear();
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent] {
                 auto completion = std::make_unique<SearchMoodsCompletion>();
                 try {
                     const auto moods = ot::ytm::moods();
@@ -4056,10 +4075,8 @@ int runApp(const LaunchOptions& options) {
                 } catch (const std::exception& error) {
                     completion->error = error.what();
                 }
-                if (::PostMessageW(parent, kSearchMoodsLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kSearchMoodsLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& error) {
             state.searchMoodsLoading = false;
             state.searchMoodsLoaded = true;
@@ -4071,7 +4088,7 @@ int runApp(const LaunchOptions& options) {
         state.searchMoodError.clear();
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, params = std::move(params)] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, params = std::move(params)] {
                 auto completion = std::make_unique<SearchMoodShelvesCompletion>();
                 completion->params = params;
                 try {
@@ -4103,10 +4120,8 @@ int runApp(const LaunchOptions& options) {
                 } catch (const std::exception& error) {
                     completion->error = error.what();
                 }
-                if (::PostMessageW(parent, kSearchMoodShelvesLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kSearchMoodShelvesLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& error) {
             state.searchMoodLoading = false;
             state.searchMoodError = L"Could not load this mood: " + ot::core::toWide(error.what());
@@ -4118,7 +4133,7 @@ int runApp(const LaunchOptions& options) {
         state.newReleasesStatus.clear();
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, spotifySessionPtr] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, spotifySessionPtr] {
                 auto completion = std::make_unique<NewReleasesCompletion>();
                 std::string fetchError;
                 if (spotifySessionPtr->hasActiveAccount()) {
@@ -4179,10 +4194,8 @@ int runApp(const LaunchOptions& options) {
                         ? L"No new releases are available right now."
                         : L"Could not load releases: " + ot::core::toWide(fetchError);
                 }
-                if (::PostMessageW(parent, kNewReleasesLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kNewReleasesLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& ex) {
             state.newReleasesLoading = false;
             state.newReleasesStatus = L"Could not start the release feed: " + ot::core::toWide(ex.what());
@@ -4202,7 +4215,7 @@ int runApp(const LaunchOptions& options) {
         const auto roots = state.localFilesFolders;
         const fs::path cachePath = localFilesCachePath;
         try {
-            std::thread([parent, roots, cachePath] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, roots, cachePath] {
                 auto completion = std::make_unique<LocalFilesCompletion>();
                 try {
                     *completion = scanLocalFiles(roots, cachePath);
@@ -4211,10 +4224,8 @@ int runApp(const LaunchOptions& options) {
                 } catch (...) {
                     completion->status = L"Local file indexing failed.";
                 }
-                if (::PostMessageW(parent, kLocalFilesLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kLocalFilesLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& error) {
             localFilesScanInFlight = false;
             state.localFilesLoading = false;
@@ -4238,7 +4249,7 @@ int runApp(const LaunchOptions& options) {
         const int offset = append ? state.radioSearchOffset : 0;
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, query, tag, country, offset, append] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, query, tag, country, offset, append] {
                 auto completion = std::make_unique<RadioPageCompletion>();
                 try {
                 completion->append = append;
@@ -4325,10 +4336,8 @@ int runApp(const LaunchOptions& options) {
                     completion->hasMore = false;
                     completion->status = L"Radio Browser could not load stations.";
                 }
-                if (::PostMessageW(parent, kRadioPageLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kRadioPageLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& error) {
             state.radioLoading = false;
             state.radioSearchStatus = L"Could not start radio search: " + ot::core::toWide(error.what());
@@ -4384,14 +4393,14 @@ int runApp(const LaunchOptions& options) {
         const fs::path podcastCachePath = appPaths.podcastCache;
         const std::string podcastRegion = settings.text("region").empty() ? "US" : settings.text("region");
         try {
-            std::thread([parent, seq, append, mode, offset, queryUtf8, contentFilter, spotifySessionPtr, ct,
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, seq, append, mode, offset, queryUtf8, contentFilter, spotifySessionPtr, ct,
                          podcastStatePath, podcastCachePath, podcastRegion] {
                 auto completion = std::make_unique<CatalogSearchCompletion>();
                 completion->seq = seq;
                 completion->append = append;
                 try {
                     if (mode == ot::ui::SearchFilterMode::YouTubeAll) {
-                        auto onPartial = [parent, seq, mode, contentFilter, ct](
+                        auto onPartial = [asyncDispatcher, parent, seq, mode, contentFilter, ct](
                                              const ot::catalog::SearchResults& partialRes) {
                             if (ct.isCancellationRequested()) return;
                             auto rows = mapCatalogSearchResults(partialRes, mode, contentFilter);
@@ -4401,9 +4410,7 @@ int runApp(const LaunchOptions& options) {
                             partialMsg->append = false;
                             partialMsg->partial = true;
                             partialMsg->rows = std::move(rows);
-                            if (::PostMessageW(parent, kCatalogSearchLoadedMessage, 0,
-                                               reinterpret_cast<LPARAM>(partialMsg.get())))
-                                partialMsg.release();
+                            asyncDispatcher->postCompletion(kCatalogSearchLoadedMessage, std::move(partialMsg));
                         };
                         const auto results = ot::ytm::search(
                             queryUtf8, 20, ct, std::chrono::milliseconds(5000), std::move(onPartial));
@@ -4517,10 +4524,8 @@ int runApp(const LaunchOptions& options) {
                     completion->error = ex.what();
                 }
                 if (ct.isCancellationRequested()) return;
-                if (::PostMessageW(parent, kCatalogSearchLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kCatalogSearchLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (...) {
             if (window.hwnd()) ::KillTimer(window.hwnd(), kCatalogSearchTimeoutTimer);
             state.searchInProgress = false;
@@ -4583,7 +4588,7 @@ int runApp(const LaunchOptions& options) {
             const ot::lyrics::LyricsChoice ch = lyricsOffsets.choice(query.cacheKey);
             const int offMs = lyricsOffsets.offsetMs(query.cacheKey);
             try {
-                std::thread([parent, seq, query = std::move(query), cacheDir, romDir, ch, offMs, romOn, forceRefresh,
+                if (!asyncDispatcher->dispatch([asyncDispatcher, parent, seq, query = std::move(query), cacheDir, romDir, ch, offMs, romOn, forceRefresh,
                              lyricsShuttingDown]() mutable {
                     if (lyricsShuttingDown->load(std::memory_order_relaxed)) return;
                     ot::lyrics::LyricsDiskCache localDisk(cacheDir);
@@ -4600,11 +4605,8 @@ int runApp(const LaunchOptions& options) {
                     msg->seq = seq;
                     msg->trackKey = query.cacheKey;
                     msg->result = std::move(res);
-                    if (parent && ::IsWindow(parent) &&
-                        ::PostMessageW(parent, kLyricsLoadedMessage, 0, reinterpret_cast<LPARAM>(msg.get()))) {
-                        msg.release();
-                    }
-                }).detach();
+                    asyncDispatcher->postCompletion(kLyricsLoadedMessage, std::move(msg));
+                })) throw std::runtime_error("Background dispatcher unavailable.");
             } catch (...) {
                 state.lyricsLoading = false;
             }
@@ -4619,7 +4621,7 @@ int runApp(const LaunchOptions& options) {
         if (id.empty()) return;
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, id = std::move(id), kind = std::move(kind)] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, id = std::move(id), kind = std::move(kind)] {
                 auto completion = std::make_unique<BrowseCollectionCompletion>();
                 try {
                     std::vector<ot::catalog::Track> tracks;
@@ -4651,10 +4653,8 @@ int runApp(const LaunchOptions& options) {
                 } catch (const std::exception& ex) {
                     completion->error = ex.what();
                 }
-                if (::PostMessageW(parent, kBrowseCollectionLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kBrowseCollectionLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (...) {
         }
     };
@@ -4671,7 +4671,7 @@ int runApp(const LaunchOptions& options) {
             return;
         }
         try {
-            std::thread([parent, spotifySessionPtr, id = std::move(id)] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, spotifySessionPtr, id = std::move(id)] {
                 auto completion = std::make_unique<AlbumPageCompletion>();
                 completion->id = id;
                 std::string errors;
@@ -4732,10 +4732,8 @@ int runApp(const LaunchOptions& options) {
                 if (!loaded)
                     completion->error = errors.empty() ? "Album details are unavailable from the connected catalogs."
                                                        : std::move(errors);
-                if (::PostMessageW(parent, kAlbumPageLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kAlbumPageLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& ex) {
             state.albumLoading = false;
             state.albumStatus = L"Could not start album lookup: " + ot::core::toWide(ex.what());
@@ -4765,15 +4763,14 @@ int runApp(const LaunchOptions& options) {
             return false;
         }
     };
-    const auto postArtistPage = [parent = window.hwnd()](const std::string& id, const std::string& resolvedId,
-                                                        ot::catalog::ArtistPage page, std::string error = {}) {
+    const auto postArtistPage = [asyncDispatcher](const std::string& id, const std::string& resolvedId,
+                                                  ot::catalog::ArtistPage page, std::string error = {}) {
         auto completion = std::make_unique<ArtistPageCompletion>();
         completion->id = id;
         completion->resolvedId = resolvedId;
         completion->page = std::move(page);
         completion->error = std::move(error);
-        if (::PostMessageW(parent, kArtistPageLoadedMessage, 0, reinterpret_cast<LPARAM>(completion.get())))
-            completion.release();
+        asyncDispatcher->postCompletion(kArtistPageLoadedMessage, std::move(completion));
     };
     const auto startArtistPage = [&, enrichArtistFromMusicBrainz, postArtistPage](std::string id) {
         if (id.empty()) {
@@ -4787,7 +4784,7 @@ int runApp(const LaunchOptions& options) {
             return;
         }
         try {
-            std::thread([enrichArtistFromMusicBrainz, postArtistPage, id = std::move(id)] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, enrichArtistFromMusicBrainz, postArtistPage, id = std::move(id)] {
                 ot::catalog::ArtistPage page;
                 try {
                     page = ot::ytm::artistPage(id);
@@ -4797,7 +4794,7 @@ int runApp(const LaunchOptions& options) {
                 }
                 postArtistPage(id, id, page);
                 if (enrichArtistFromMusicBrainz(page)) postArtistPage(id, id, std::move(page));
-            }).detach();
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& ex) {
             state.artistLoading = false;
             state.artistStatus = ot::core::toWide(ex.what());
@@ -4816,7 +4813,7 @@ int runApp(const LaunchOptions& options) {
             return;
         }
         try {
-            std::thread([enrichArtistFromMusicBrainz, postArtistPage, name = std::move(name),
+            if (!asyncDispatcher->dispatch([asyncDispatcher, enrichArtistFromMusicBrainz, postArtistPage, name = std::move(name),
                          requestKey = std::move(requestKey)] {
                 std::string resolvedId;
                 ot::catalog::ArtistPage page;
@@ -4837,7 +4834,7 @@ int runApp(const LaunchOptions& options) {
                 }
                 postArtistPage(requestKey, resolvedId, page);
                 if (enrichArtistFromMusicBrainz(page)) postArtistPage(resolvedId, resolvedId, std::move(page));
-            }).detach();
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& ex) {
             state.artistLoading = false;
             state.artistStatus = ot::core::toWide(ex.what());
@@ -4861,7 +4858,7 @@ int runApp(const LaunchOptions& options) {
         }
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, spotifySessionPtr, userUri = std::move(userUri)] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, spotifySessionPtr, userUri = std::move(userUri)] {
                 auto completion = std::make_unique<ProfilePageCompletion>();
                 try {
                     completion->profile = spotifySessionPtr->api().profile(userUri);
@@ -4870,10 +4867,8 @@ int runApp(const LaunchOptions& options) {
                 } catch (const std::exception& ex) {
                     completion->error = ex.what();
                 }
-                if (::PostMessageW(parent, kProfilePageLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kProfilePageLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& ex) {
             state.profileLoading = false;
             state.profileStatus = ot::core::toWide(ex.what());
@@ -4886,7 +4881,7 @@ int runApp(const LaunchOptions& options) {
         const int durationMs = static_cast<int>(state.playbackDurationMs);
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, spotifySessionPtr, trackId, title, artist, durationMs] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, spotifySessionPtr, trackId, title, artist, durationMs] {
                 auto completion = std::make_unique<TrackInfoCompletion>();
                 try {
                     constexpr std::string_view spotifyPrefix = "spotify:track:";
@@ -4905,10 +4900,8 @@ int runApp(const LaunchOptions& options) {
                 } catch (const std::exception& ex) {
                     completion->geniusError = ex.what();
                 }
-                if (::PostMessageW(parent, kTrackInfoLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get())))
-                    completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kTrackInfoLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& ex) {
             state.trackInfoLoading = false;
             state.trackInfoStatus = ot::core::toWide(ex.what());
@@ -4921,7 +4914,7 @@ int runApp(const LaunchOptions& options) {
         const int eraTo = stationMixYearValue(state.stationMixEraTo);
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, seeds, mode, eraFrom, eraTo] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, seeds, mode, eraFrom, eraTo] {
                 auto completion = std::make_unique<StationMixCompletion>();
                 try {
                     std::vector<std::string> tags;
@@ -5017,9 +5010,8 @@ int runApp(const LaunchOptions& options) {
                 } catch (const std::exception& ex) {
                     completion->error = ex.what();
                 }
-                if (::PostMessageW(parent, kStationMixLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get()))) completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kStationMixLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& ex) {
             state.stationMixLoading = false;
             state.stationMixStatus = ot::core::toWide(ex.what());
@@ -5029,7 +5021,7 @@ int runApp(const LaunchOptions& options) {
         const uint64_t requestId = ++state.stationMixSearchRequestId;
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, requestId, query = std::move(query)] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, requestId, query = std::move(query)] {
                 auto completion = std::make_unique<StationMixSearchCompletion>();
                 completion->requestId = requestId;
                 completion->query = query;
@@ -5060,9 +5052,8 @@ int runApp(const LaunchOptions& options) {
                 } catch (const std::exception& ex) {
                     completion->error = ex.what();
                 }
-                if (::PostMessageW(parent, kStationMixSearchLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get()))) completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kStationMixSearchLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& ex) {
             state.stationMixSearchLoading = false;
             state.stationMixStatus = ot::core::toWide(ex.what());
@@ -5071,7 +5062,7 @@ int runApp(const LaunchOptions& options) {
     const auto startStationMixQueue = [&](std::vector<ot::ui::StationMixRowUiState> rows) {
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, rows = std::move(rows)] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, rows = std::move(rows)] {
                 auto completion = std::make_unique<StationMixQueueCompletion>();
                 try {
                     for (std::size_t i = 0; i < rows.size() && i < 12; ++i) {
@@ -5107,9 +5098,8 @@ int runApp(const LaunchOptions& options) {
                 } catch (const std::exception& ex) {
                     completion->error = ex.what();
                 }
-                if (::PostMessageW(parent, kStationMixQueueLoadedMessage, 0,
-                                   reinterpret_cast<LPARAM>(completion.get()))) completion.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kStationMixQueueLoadedMessage, std::move(completion));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& ex) {
             state.stationMixLoading = false;
             state.stationMixStatus = ot::core::toWide(ex.what());
@@ -5120,9 +5110,10 @@ int runApp(const LaunchOptions& options) {
         const HWND parent = window.hwnd();
         const fs::path bpmStore = appPaths.bpmStore;
         try {
-            std::thread([parent, bpmStore, entries = std::move(entries)] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, bpmStore, entries = std::move(entries)] {
                 const int total = static_cast<int>(entries.size());
                 for (int index = 0; index < total; ++index) {
+                    if (asyncDispatcher->isShuttingDown()) return;
                     const auto& [trackId, path] = entries[static_cast<std::size_t>(index)];
                     auto progress = std::make_unique<AnalyseNowProgress>();
                     progress->total = total;
@@ -5132,16 +5123,14 @@ int runApp(const LaunchOptions& options) {
                     progress->ok = result.analysis.ok && result.stored;
                     progress->bpm = result.analysis.tempo.bpm;
                     progress->error = ot::core::toWide(result.analysis.error);
-                    if (::PostMessageW(parent, kAnalyseNowProgressMessage, 0,
-                                       reinterpret_cast<LPARAM>(progress.get()))) progress.release();
+                    asyncDispatcher->postCompletion(kAnalyseNowProgressMessage, std::move(progress));
                 }
                 auto finished = std::make_unique<AnalyseNowProgress>();
                 finished->total = total;
                 finished->completed = total;
                 finished->finished = true;
-                if (::PostMessageW(parent, kAnalyseNowProgressMessage, 0,
-                                   reinterpret_cast<LPARAM>(finished.get()))) finished.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kAnalyseNowProgressMessage, std::move(finished));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (const std::exception& ex) {
             state.analyseNowBusy = false;
             state.analyseNowStatus = ot::core::toWide(ex.what());
@@ -5164,7 +5153,7 @@ int runApp(const LaunchOptions& options) {
             }
             if (needCover) {
                 const HWND parent = window.hwnd();
-                std::thread([parent, heroTitle, heroArtist] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, heroTitle, heroArtist] {
                     auto completion = std::make_unique<HeroCoverCompletion>();
                     completion->title = heroTitle;
                     try {
@@ -5179,10 +5168,9 @@ int runApp(const LaunchOptions& options) {
                         }
                     } catch (...) {
                     }
-                    if (!completion->coverUrl.empty() &&
-                        ::PostMessageW(parent, kHeroCoverResolvedMessage, 0, reinterpret_cast<LPARAM>(completion.get())))
-                        completion.release();
-                }).detach();
+                    if (!completion->coverUrl.empty())
+                        asyncDispatcher->postCompletion(kHeroCoverResolvedMessage, std::move(completion));
+                });
             }
         }
         if (state.route == ot::ui::Route::Search) startSearchMoodsFetch();
@@ -5373,10 +5361,10 @@ int runApp(const LaunchOptions& options) {
                         st.album = ot::core::toUtf8(state.nowPlayingAlbum);
                         st.durationMs = state.playbackDurationMs;
                         st.startedAtUnix = activeTrackStartedUnix;
-                        std::thread([scrobbler, wave4Async, st = std::move(st)] {
+                        asyncDispatcher->dispatch([asyncDispatcher, scrobbler, wave4Async, st = std::move(st)] {
                             if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                             scrobbler->updateNowPlaying(st, ot::core::privsession::active());
-                        }).detach();
+                        });
                     }
                 }
                 if (trackKey != lastScrobbledTrackKey &&
@@ -5389,10 +5377,10 @@ int runApp(const LaunchOptions& options) {
                     st.durationMs = state.playbackDurationMs;
                     st.playedMs = state.playbackPositionMs;
                     st.startedAtUnix = activeTrackStartedUnix > 0 ? activeTrackStartedUnix : ot::core::nowUnixSeconds();
-                    std::thread([scrobbler, wave4Async, st = std::move(st)] {
+                    asyncDispatcher->dispatch([asyncDispatcher, scrobbler, wave4Async, st = std::move(st)] {
                         if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                         scrobbler->scrobble(st, ot::core::privsession::active());
-                    }).detach();
+                    });
                 }
             }
             if (state.discordEnabled) {
@@ -5404,10 +5392,10 @@ int runApp(const LaunchOptions& options) {
                     lastDiscordPlaying = playingInt;
                     lastDiscordPosSec = posSec;
                     if (!state.playbackActive || isPriv || state.nowPlayingTitle.empty()) {
-                        std::thread([discordRpc, wave4Async] {
+                        asyncDispatcher->dispatch([asyncDispatcher, discordRpc, wave4Async] {
                             if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                             discordRpc->clearPresence();
-                        }).detach();
+                        });
                     } else {
                         ot::core::DiscordPresence dp;
                         dp.title = ot::core::toUtf8(state.nowPlayingTitle);
@@ -5417,10 +5405,10 @@ int runApp(const LaunchOptions& options) {
                         dp.positionMs = state.playbackPositionMs;
                         dp.durationMs = state.playbackDurationMs;
                         dp.nowUnixSec = ot::core::nowUnixSeconds();
-                        std::thread([discordRpc, wave4Async, dp = std::move(dp), isPriv] {
+                        asyncDispatcher->dispatch([asyncDispatcher, discordRpc, wave4Async, dp = std::move(dp), isPriv] {
                             if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                             discordRpc->updatePresence(dp, isPriv);
-                        }).detach();
+                        });
                     }
                 }
             }
@@ -6194,17 +6182,11 @@ int runApp(const LaunchOptions& options) {
         const auto preAnchors =
             std::vector<ot::video::TimeAnchor>(activeVideoTimeMap.anchors().begin(), activeVideoTimeMap.anchors().end());
 
-        std::thread([targetHwnd, cancel, gen, trackKey, maxRows, overrideVideoId, preMatchedOfficial, preAnchors,
+        asyncDispatcher->dispatch([asyncDispatcher, targetHwnd, cancel, gen, trackKey, maxRows, overrideVideoId, preMatchedOfficial, preAnchors,
                      audioVidId, songAudioPath, durationMs, forceUseOriginal, allowOfficial, title,
                      artist]() mutable {
             auto post = [&](std::unique_ptr<VideoResolveCompletion> res) {
-                if (targetHwnd && ::IsWindow(targetHwnd)) {
-                    if (!::PostMessageW(targetHwnd, kVideoResolveFinishedMessage, 0,
-                                        reinterpret_cast<LPARAM>(res.get()))) {
-                        return;
-                    }
-                    res.release();
-                }
+                asyncDispatcher->postCompletion(kVideoResolveFinishedMessage, std::move(res));
             };
             auto result = std::make_unique<VideoResolveCompletion>();
             result->generation = gen;
@@ -6280,7 +6262,7 @@ int runApp(const LaunchOptions& options) {
 
             result->statusText = L"Cover only (no synced music video available)";
             post(std::move(result));
-        }).detach();
+        });
     };
 
     const auto pumpVideoFrame = [&] {
@@ -7194,12 +7176,9 @@ int runApp(const LaunchOptions& options) {
                 ::InvalidateRect(window.hwnd(), nullptr, FALSE);
             }
         };
-        paletteHost.postToUi = [parent = window.hwnd()](std::function<void()> fn) {
-            if (!parent || !fn) return;
-            auto heap = std::make_unique<std::function<void()>>(std::move(fn));
-            if (::PostMessageW(parent, kPaletteSearchLoadedMessage, 0,
-                               reinterpret_cast<LPARAM>(heap.get())))
-                heap.release();
+        paletteHost.postToUi = [asyncDispatcher](std::function<void()> fn) {
+            if (!fn) return;
+            asyncDispatcher->postUi(std::move(fn));
         };
         paletteHost.catalogSearch = [contentFilter, paletteHideAi, paletteUseMb, &state](
                                         const std::string& query, const YoutubeExplode::CancellationToken& ct) {
@@ -7522,7 +7501,7 @@ int runApp(const LaunchOptions& options) {
         const uint64_t seq = ++lyricsPickerSeq;
         const HWND parent = window.hwnd();
         try {
-            std::thread([parent, seq, query = std::move(query), lyricsShuttingDown] {
+            if (!asyncDispatcher->dispatch([asyncDispatcher, parent, seq, query = std::move(query), lyricsShuttingDown] {
                 if (lyricsShuttingDown->load(std::memory_order_relaxed)) return;
                 auto done = std::make_unique<LyricsPickerCompletion>();
                 done->seq = seq;
@@ -7533,11 +7512,8 @@ int runApp(const LaunchOptions& options) {
                     done->error = ex.what();
                 }
                 if (lyricsShuttingDown->load(std::memory_order_relaxed)) return;
-                if (parent && ::IsWindow(parent) &&
-                    ::PostMessageW(parent, kLyricsPickerLoadedMessage, 0, reinterpret_cast<LPARAM>(done.get()))) {
-                    done.release();
-                }
-            }).detach();
+                asyncDispatcher->postCompletion(kLyricsPickerLoadedMessage, std::move(done));
+            })) throw std::runtime_error("Background dispatcher unavailable.");
         } catch (...) {
             state.lyricsPickerSearching = false;
         }
@@ -7591,7 +7567,7 @@ int runApp(const LaunchOptions& options) {
         state.updateDownloading = false;
         state.updateStatus = L"Checking GitHub Releases…";
         const HWND parent = window.hwnd();
-        std::thread([parent] {
+        asyncDispatcher->dispatch([asyncDispatcher, parent] {
             auto completion = std::make_unique<UpdateCheckCompletion>();
             try {
                 completion->result = ot::updater::checkForUpdates(
@@ -7599,10 +7575,8 @@ int runApp(const LaunchOptions& options) {
             } catch (const std::exception& ex) {
                 completion->error = ex.what();
             }
-            if (::PostMessageW(parent, kUpdateCheckFinishedMessage, 0,
-                               reinterpret_cast<LPARAM>(completion.get())))
-                completion.release();
-        }).detach();
+            asyncDispatcher->postCompletion(kUpdateCheckFinishedMessage, std::move(completion));
+        });
     };
     const auto startUpdateDownload = [&] {
         if (state.updateBusy || !state.updateAvailable) return;
@@ -7631,7 +7605,7 @@ int runApp(const LaunchOptions& options) {
         state.updateStatus = L"Preparing the verified setup download…";
         ::SetTimer(window.hwnd(), kUpdateProgressTimer, 200, nullptr);
         const HWND parent = window.hwnd();
-        std::thread([parent, task, release, asset, installDirectory] {
+        asyncDispatcher->dispatch([asyncDispatcher, parent, task, release, asset, installDirectory] {
             auto completion = std::make_unique<UpdateDownloadCompletion>();
             completion->installDirectory = installDirectory;
             ot::updater::downloadInstaller(release, asset, task->cancelled,
@@ -7639,10 +7613,8 @@ int runApp(const LaunchOptions& options) {
                     task->done.store(done, std::memory_order_relaxed);
                     if (total > 0) task->total.store(total, std::memory_order_relaxed);
                 }, completion->installer, completion->error);
-            if (::PostMessageW(parent, kUpdateDownloadFinishedMessage, 0,
-                               reinterpret_cast<LPARAM>(completion.get())))
-                completion.release();
-        }).detach();
+            asyncDispatcher->postCompletion(kUpdateDownloadFinishedMessage, std::move(completion));
+        });
     };
     window.setImeCaretRect([&](ot::gfx::Rect& r) {
         if (auto* f = uiWindow.focusedWidget(); f && f->caretRect(r)) return true;
@@ -7650,6 +7622,10 @@ int runApp(const LaunchOptions& options) {
     });
     window.setCursorProvider([]() -> LPCWSTR { return IDC_ARROW; });
     window.setInput([&](UINT message, WPARAM wparam, LPARAM lparam) {
+        if (message == kAsyncDispatchMessage) {
+            asyncDispatcher->drainUi();
+            return true;
+        }
         if (thumbBar && thumbBar->handleMessage(message, wparam, lparam)) return true;
         if (message == WM_ACTIVATE) {
             uiWindow.setActive(LOWORD(wparam) != WA_INACTIVE);
@@ -8470,7 +8446,7 @@ int runApp(const LaunchOptions& options) {
             if (!dropped.empty()) {
                 const HWND parent = window.hwnd();
                 const fs::path historyPath = appPaths.history;
-                std::thread([parent, dropped = std::move(dropped), historyPath] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, dropped = std::move(dropped), historyPath] {
                     auto completion = std::make_unique<Wave1BDropCompletion>();
                     size_t audioCount = 0;
                     auto addAudioFile = [&](const fs::path& p) {
@@ -8518,10 +8494,8 @@ int runApp(const LaunchOptions& options) {
                             }
                         }
                     }
-                    if (::PostMessageW(parent, kWave1BDropFinishedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get())))
-                        completion.release();
-                }).detach();
+                    asyncDispatcher->postCompletion(kWave1BDropFinishedMessage, std::move(completion));
+                });
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Importing dropped files\u2026"),
                                   ot::core::nowUnixMs());
             }
@@ -9338,10 +9312,10 @@ int runApp(const LaunchOptions& options) {
                     ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Back online."), nowMs);
                     if (wave2dStoresLoaded && !ot::core::privsession::active() &&
                         (state.lastfmEnabled || state.listenBrainzEnabled) && scrobbler->queuedCount() > 0) {
-                        std::thread([scrobbler, wave4Async] {
+                        asyncDispatcher->dispatch([asyncDispatcher, scrobbler, wave4Async] {
                             if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                             scrobbler->flushQueue(ot::core::privsession::active());
-                        }).detach();
+                        });
                     }
                     runOfflineAutoSync();
                     changed = true;
@@ -9831,17 +9805,17 @@ int runApp(const LaunchOptions& options) {
             const fs::path profileDirectory = ot::core::AppPaths::get().accounts /
                 (L"wv_" + std::to_wstring(::GetCurrentProcessId()) + L"_" + std::to_wstring(::GetTickCount64()));
             const HWND parent = window.hwnd();
-            ot::app::SpotifyLoginWindow::open(parent, profileDirectory.wstring(), [parent](std::string cookie) {
+            ot::app::SpotifyLoginWindow::open(parent, profileDirectory.wstring(), [asyncDispatcher, parent](std::string cookie) {
                 if (cookie.empty()) {
-                    postSpotifyAuthCompletion(parent, {false, {}, "Spotify sign-in was canceled or WebView2 could not start."});
+                    postSpotifyAuthCompletion(parent, {false, {}, "Spotify sign-in was canceled or WebView2 could not start."}, asyncDispatcher);
                     return;
                 }
                 try {
-                    std::thread([parent, cookie = std::move(cookie)]() mutable {
-                        postSpotifyAuthCompletion(parent, ot::spotify::SpotifyAuth::authenticate(cookie));
-                    }).detach();
+                    if (!asyncDispatcher->dispatch([asyncDispatcher, parent, cookie = std::move(cookie)]() mutable {
+                        postSpotifyAuthCompletion(parent, ot::spotify::SpotifyAuth::authenticate(cookie), asyncDispatcher);
+                    })) throw std::runtime_error("Background dispatcher unavailable.");
                 } catch (...) {
-                    postSpotifyAuthCompletion(parent, {false, {}, "Could not start Spotify account validation."});
+                    postSpotifyAuthCompletion(parent, {false, {}, "Could not start Spotify account validation."}, asyncDispatcher);
                 }
             });
             handled = true;
@@ -9858,10 +9832,9 @@ int runApp(const LaunchOptions& options) {
             } else {
                 const HWND parent = window.hwnd();
                 try {
-                    std::thread([parent, account = std::move(*account)]() mutable {
-                        postSpotifyAuthCompletion(parent,
-                                                  ot::spotify::SpotifyAuth::validateExistingAccount(account));
-                    }).detach();
+                    if (!asyncDispatcher->dispatch([asyncDispatcher, parent, account = std::move(*account)]() mutable {
+                        postSpotifyAuthCompletion(parent, ot::spotify::SpotifyAuth::validateExistingAccount(account), asyncDispatcher);
+                    })) throw std::runtime_error("Background dispatcher unavailable.");
                 } catch (...) {
                     state.spotifySwitchBusy = false;
                     state.spotifyLoginError = L"Could not start Spotify account validation.";
@@ -10132,13 +10105,11 @@ int runApp(const LaunchOptions& options) {
                 state.playlistImportBusy = true;
                 state.playlistStatus = L"Fetching playlist details and tracks…";
                 const HWND parent = window.hwnd();
-                std::thread([parent, url] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, url] {
                     auto completion = std::make_unique<PlaylistImportCompletion>();
                     completion->result = ot::app::fetchPlaylistImport(url);
-                    if (::PostMessageW(parent, kPlaylistImportFinishedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get())))
-                        completion.release();
-                }).detach();
+                    asyncDispatcher->postCompletion(kPlaylistImportFinishedMessage, std::move(completion));
+                });
             }
             handled = true;
         }
@@ -10628,7 +10599,7 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.route == ot::ui::Route::Radio && state.radioDynamicTags.empty() &&
             ot::app::qa::fixtureRoot().empty() && !wave4Async->radioTagsFetching.exchange(true)) {
-            std::thread([wave4Async]() {
+            asyncDispatcher->dispatch([asyncDispatcher, wave4Async]() {
                 if (wave4Async->shuttingDown.load(std::memory_order_acquire)) {
                     wave4Async->radioTagsFetching.store(false, std::memory_order_release);
                     return;
@@ -10648,7 +10619,7 @@ int runApp(const LaunchOptions& options) {
                     wave4Async->radioTagsReady = true;
                 }
                 wave4Async->radioTagsFetching.store(false, std::memory_order_release);
-            }).detach();
+            });
         }
         if (state.route == ot::ui::Route::Radio && state.radioStations.empty() &&
             state.radioSearchStatus.empty() && !state.radioLoading)
@@ -10951,7 +10922,7 @@ int runApp(const LaunchOptions& options) {
                 state.analyticsImportBusy = true;
                 state.analyticsImportStatus = L"Fetching up to 1,000 recent ListenBrainz listens…";
                 const HWND parent = window.hwnd();
-                std::thread([parent, username = std::move(username)] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, username = std::move(username)] {
                     auto completion = std::make_unique<ListenBrainzFetchCompletion>();
                     const std::string url = "https://api.listenbrainz.org/1/user/" +
                                             ot::core::urlEncode(username) + "/listens?count=1000";
@@ -10961,10 +10932,8 @@ int runApp(const LaunchOptions& options) {
                                                  ? "ListenBrainz request failed (HTTP " +
                                                        std::to_string(response.status) + ")."
                                                  : response.error;
-                    if (::PostMessageW(parent, kListenBrainzFetchFinishedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get())))
-                        completion.release();
-                }).detach();
+                    asyncDispatcher->postCompletion(kListenBrainzFetchFinishedMessage, std::move(completion));
+                });
             }
             handled = true;
         }
@@ -11026,7 +10995,7 @@ int runApp(const LaunchOptions& options) {
                 const HWND parent = window.hwnd();
                 const auto session = spotifySessionPtr;
                 const std::string name = "OmniTune Year Review " + std::to_string(state.yearReviewYear);
-                std::thread([parent, session, tracks = std::move(spotifyTrackIds), name] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, session, tracks = std::move(spotifyTrackIds), name] {
                     auto completion = std::make_unique<YearReviewSpotifyCompletion>();
                     try {
                         const std::string uri = session->api().createPlaylist(name, "Created from OmniTune Year Review");
@@ -11037,10 +11006,8 @@ int runApp(const LaunchOptions& options) {
                     } catch (const std::exception& error) {
                         completion->message = error.what();
                     }
-                    if (::PostMessageW(parent, kYearReviewSpotifyFinishedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get())))
-                        completion.release();
-                }).detach();
+                    asyncDispatcher->postCompletion(kYearReviewSpotifyFinishedMessage, std::move(completion));
+                });
             }
             handled = true;
         }
@@ -11167,6 +11134,7 @@ int runApp(const LaunchOptions& options) {
             settings.set("exclusiveAudio", state.exclusiveAudio);
             settings.set("outputDeviceId", ot::core::toUtf8(state.outputDeviceId));
             settings.set("outputDeviceName", ot::core::toUtf8(state.outputDeviceName));
+            syncAudioFocusSettings();
             settings.set("normalizeVolume", state.normalizeVolume);
             settings.set("loudnessTarget", state.loudnessTarget);
             settings.set("transition", state.transitionMode);
@@ -11341,6 +11309,7 @@ int runApp(const LaunchOptions& options) {
             settings.set("pauseOnDeviceLoss", state.pauseOnDeviceLoss);
             settings.set("resumeOnDeviceReturn", state.resumeOnDeviceReturn);
             settings.set("callAction", state.callAction);
+            syncAudioFocusSettings();
             settings.set("compactLists", state.compactLists);
             settings.set("syncPaused", state.syncPaused);
             settings.set("syncRemoveDropped", state.syncRemoveDropped);
@@ -11660,7 +11629,7 @@ int runApp(const LaunchOptions& options) {
             const int durSec = static_cast<int>((std::max<int64_t>)(0, state.playbackDurationMs / 1000));
             if (!qUtf8.empty()) {
                 state.lyricsPickerSearching = true;
-                std::thread([qUtf8, durSec, wave4Async]() {
+                asyncDispatcher->dispatch([asyncDispatcher, qUtf8, durSec, wave4Async]() {
                     if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                     std::vector<ot::lyrics::LyricsHit> hits;
                     std::wstring statusMsg;
@@ -11675,7 +11644,7 @@ int runApp(const LaunchOptions& options) {
                     wave4Async->lyricsManualSearchResults = std::move(hits);
                     wave4Async->lyricsManualSearchStatus = std::move(statusMsg);
                     wave4Async->lyricsManualSearchReady = true;
-                }).detach();
+                });
             }
             handled = true;
         }
@@ -11723,7 +11692,7 @@ int runApp(const LaunchOptions& options) {
                 pubReq.plainLyrics = std::move(plain);
                 pubReq.syncedLyrics = std::move(synced);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Solving LRCLIB proof-of-work and publishing…"), ot::core::nowUnixMs());
-                std::thread([pubReq = std::move(pubReq), wave4Async]() {
+                asyncDispatcher->dispatch([asyncDispatcher, pubReq = std::move(pubReq), wave4Async]() {
                     if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                     std::wstring msg;
                     bool isErr = true;
@@ -11762,7 +11731,7 @@ int runApp(const LaunchOptions& options) {
                     std::lock_guard lock(wave4Async->mu);
                     wave4Async->lrclibPublishToast = std::move(msg);
                     wave4Async->lrclibPublishToastError = isErr;
-                }).detach();
+                });
             }
             handled = true;
         }
@@ -11857,17 +11826,14 @@ int runApp(const LaunchOptions& options) {
             const std::string title = ot::core::toUtf8(state.nowPlayingTitle);
             const std::string artist = ot::core::toUtf8(state.nowPlayingArtist);
             const HWND targetHwnd = window.hwnd();
-            std::thread([trackKey, title, artist, targetHwnd] {
+            asyncDispatcher->dispatch([asyncDispatcher, trackKey, title, artist, targetHwnd] {
                 auto done = std::make_unique<OfficialCandidatesCompletion>();
                 done->trackKey = trackKey;
                 done->candidates = ot::video::findOfficialCandidates(title, artist);
                 if (targetHwnd && ::IsWindow(targetHwnd)) {
-                    if (::PostMessageW(targetHwnd, kOfficialCandidatesFinishedMessage, 0,
-                                       reinterpret_cast<LPARAM>(done.get()))) {
-                        done.release();
-                    }
+                    asyncDispatcher->postCompletion(kOfficialCandidatesFinishedMessage, std::move(done));
                 }
-            }).detach();
+            });
             handled = true;
         }
         if (!state.requestSelectOfficialVideoId.empty()) {
@@ -12104,7 +12070,7 @@ int runApp(const LaunchOptions& options) {
             } else {
                 saveScrobbleSecrets();
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Importing Last.fm listening history…"), ot::core::nowUnixMs());
-                std::thread([user, apiKey, wave4Async]() {
+                asyncDispatcher->dispatch([asyncDispatcher, user, apiKey, wave4Async]() {
                     if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                     ot::core::HistoryStore temp;
                     const auto res = ot::core::importLastfmApi(user, apiKey, 0, 5, temp);
@@ -12119,7 +12085,7 @@ int runApp(const LaunchOptions& options) {
                         wave4Async->scrobbleApiToast = L"Imported " + std::to_wstring(res.imported) + L" Last.fm scrobbles.";
                         wave4Async->scrobbleApiToastError = false;
                     }
-                }).detach();
+                });
             }
             handled = true;
         }
@@ -12131,7 +12097,7 @@ int runApp(const LaunchOptions& options) {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Enter a ListenBrainz username first."), ot::core::nowUnixMs());
             } else {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Importing ListenBrainz listening history…"), ot::core::nowUnixMs());
-                std::thread([user, token, wave4Async]() {
+                asyncDispatcher->dispatch([asyncDispatcher, user, token, wave4Async]() {
                     if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                     ot::core::HistoryStore temp;
                     const auto res = ot::core::importListenBrainzApi(user, token, 0, 5, temp);
@@ -12146,7 +12112,7 @@ int runApp(const LaunchOptions& options) {
                         wave4Async->scrobbleApiToast = L"Imported " + std::to_wstring(res.imported) + L" ListenBrainz listens.";
                         wave4Async->scrobbleApiToastError = false;
                     }
-                }).detach();
+                });
             }
             handled = true;
         }
@@ -12404,7 +12370,7 @@ int runApp(const LaunchOptions& options) {
             const HWND parent = window.hwnd();
             if (state.artistFollowAvailable && session && parent) {
                 try {
-                    std::thread([id, follow, session, parent, wave4Async] {
+                    if (!asyncDispatcher->dispatch([asyncDispatcher, id, follow, session, parent, wave4Async] {
                         if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                         bool ok = false;
                         try {
@@ -12414,11 +12380,8 @@ int runApp(const LaunchOptions& options) {
                         }
                         if (wave4Async->shuttingDown.load(std::memory_order_acquire) || !::IsWindow(parent)) return;
                         auto completion = std::make_unique<ArtistFollowCompletion>(ArtistFollowCompletion{id, follow, ok});
-                        if (::PostMessageW(parent, kArtistFollowFinishedMessage, 0,
-                                           reinterpret_cast<LPARAM>(completion.get()))) {
-                            completion.release();
-                        }
-                    }).detach();
+                        asyncDispatcher->postCompletion(kArtistFollowFinishedMessage, std::move(completion));
+                    })) throw std::runtime_error("Background dispatcher unavailable.");
                 } catch (const std::exception& ex) {
                     ot::core::Log::warn("Artist", std::string("follow thread launch failed: ") + ex.what());
                     state.artistStatus = L"Could not update artist follow status.";
@@ -12517,7 +12480,7 @@ int runApp(const LaunchOptions& options) {
                 state.proxyTestStatus = L"Testing connection...";
                 const HWND parent = window.hwnd();
                 try {
-                    std::thread([parent] {
+                    if (!asyncDispatcher->dispatch([asyncDispatcher, parent] {
                         const auto response = ot::core::HttpClient::get().get("https://music.youtube.com/generate_204");
                         auto completion = std::make_unique<ProxyTestCompletion>();
                         if (response.error.empty() && response.ok()) {
@@ -12530,10 +12493,8 @@ int runApp(const LaunchOptions& options) {
                                                            : ("HTTP " + std::to_string(response.status));
                             completion->message = L"Connection failed: " + ot::core::toWide(reason);
                         }
-                        if (::PostMessageW(parent, kProxyTestFinishedMessage, 0,
-                                           reinterpret_cast<LPARAM>(completion.get())))
-                            completion.release();
-                    }).detach();
+                        asyncDispatcher->postCompletion(kProxyTestFinishedMessage, std::move(completion));
+                    })) throw std::runtime_error("Background dispatcher unavailable.");
                 } catch (...) {
                     state.proxyTestBusy = false;
                     state.proxyTestStatus = L"Could not start connection test.";
@@ -12693,12 +12654,11 @@ int runApp(const LaunchOptions& options) {
             state.audiobooksStatus = L"Loading audiobooks from LibriVox\u2026";
             const HWND parent = window.hwnd();
             const std::string genre = state.audiobooksGenre;
-            std::thread([parent, genre] {
+            asyncDispatcher->dispatch([asyncDispatcher, parent, genre] {
                 auto c = std::make_unique<AudiobooksListCompletion>();
                 c->items = ot::core::audiobook::fetchBrowse(genre, "English", 24);
-                if (::PostMessageW(parent, kAudiobooksBrowseLoadedMessage, 0, reinterpret_cast<LPARAM>(c.get())))
-                    c.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kAudiobooksBrowseLoadedMessage, std::move(c));
+            });
             handled = true;
         }
         if (state.requestAudiobooksSearch) {
@@ -12709,12 +12669,11 @@ int runApp(const LaunchOptions& options) {
                 state.audiobooksLoading = true;
                 state.audiobooksStatus = L"Searching LibriVox\u2026";
                 const HWND parent = window.hwnd();
-                std::thread([parent, q] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, q] {
                     auto c = std::make_unique<AudiobooksListCompletion>();
                     c->items = ot::core::audiobook::searchBooks(q, {}, 24);
-                    if (::PostMessageW(parent, kAudiobooksSearchLoadedMessage, 0, reinterpret_cast<LPARAM>(c.get())))
-                        c.release();
-                }).detach();
+                    asyncDispatcher->postCompletion(kAudiobooksSearchLoadedMessage, std::move(c));
+                });
             }
             handled = true;
         }
@@ -12726,13 +12685,12 @@ int runApp(const LaunchOptions& options) {
             state.audiobookDetailLoading = true;
             state.audiobookDetailChapters.clear();
             const HWND parent = window.hwnd();
-            std::thread([parent, bookId] {
+            asyncDispatcher->dispatch([asyncDispatcher, parent, bookId] {
                 auto c = std::make_unique<AudiobookDetailCompletion>();
                 c->bookId = bookId;
                 c->book = ot::core::audiobook::fetchBookDetail(bookId);
-                if (::PostMessageW(parent, kAudiobookDetailLoadedMessage, 0, reinterpret_cast<LPARAM>(c.get())))
-                    c.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kAudiobookDetailLoadedMessage, std::move(c));
+            });
             handled = true;
         }
         if (state.requestToggleSaveAudiobook && currentAudiobookDetail) {
@@ -12925,7 +12883,7 @@ int runApp(const LaunchOptions& options) {
                 edit.picture = {te.coverBytes, te.coverMime, 3};
             }
             const auto files = te.filePaths;
-            std::thread([parent, files, edit = std::move(edit)] {
+            asyncDispatcher->dispatch([asyncDispatcher, parent, files, edit = std::move(edit)] {
                 auto c = std::make_unique<TagEditorSaveCompletion>();
                 for (const auto& wf : files) {
                     const auto wr = ot::audio::tags::write(fs::path(wf), edit);
@@ -12937,9 +12895,8 @@ int runApp(const LaunchOptions& options) {
                         c->lastError = ot::core::toWide(wr.error);
                     }
                 }
-                if (::PostMessageW(parent, kTagEditorSaveFinishedMessage, 0, reinterpret_cast<LPARAM>(c.get())))
-                    c.release();
-            }).detach();
+                asyncDispatcher->postCompletion(kTagEditorSaveFinishedMessage, std::move(c));
+            });
             handled = true;
         }
         if (state.requestOpenMatchPicker) {
@@ -12986,15 +12943,13 @@ int runApp(const LaunchOptions& options) {
                 req.album = ot::core::toUtf8(state.matchPickerTrackAlbum);
                 req.durationMs = state.matchPickerTrackDurationMs;
                 const std::string curVid = state.matchPickerCurrentVideoId;
-                std::thread([parent, resolver, req = std::move(req), curVid] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, resolver, req = std::move(req), curVid] {
                     auto completion = std::make_unique<MatchCandidatesCompletion>();
                     completion->trackId = req.trackId;
                     completion->currentVideoId = curVid;
                     completion->candidates = resolver->findCandidates(req, 6, &completion->error);
-                    if (::PostMessageW(parent, kMatchCandidatesLoadedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get())))
-                        completion.release();
-                }).detach();
+                    asyncDispatcher->postCompletion(kMatchCandidatesLoadedMessage, std::move(completion));
+                });
             }
             handled = true;
         }
@@ -13066,7 +13021,7 @@ int runApp(const LaunchOptions& options) {
                 state.importDialogError = false;
                 ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::ImportDialog);
                 const HWND parent = window.hwnd();
-                std::thread([parent, picked = std::move(picked)] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, picked = std::move(picked)] {
                     auto completion = std::make_unique<Wave1BImportCompletion>();
                     completion->kind = "spotify-zip";
                     completion->spotifyLib = ot::core::spotify_export::readFiles(picked);
@@ -13079,10 +13034,8 @@ int runApp(const LaunchOptions& options) {
                     } else {
                         completion->ok = true;
                     }
-                    if (::PostMessageW(parent, kWave1BImportFinishedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get())))
-                        completion.release();
-                }).detach();
+                    asyncDispatcher->postCompletion(kWave1BImportFinishedMessage, std::move(completion));
+                });
             }
             handled = true;
         }
@@ -13100,7 +13053,7 @@ int runApp(const LaunchOptions& options) {
                 ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::ImportDialog);
                 const HWND parent = window.hwnd();
                 const fs::path historyPath = appPaths.history;
-                std::thread([parent, picked = std::move(picked), historyPath] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, picked = std::move(picked), historyPath] {
                     auto completion = std::make_unique<Wave1BImportCompletion>();
                     completion->kind = "spotify-history";
                     ot::core::HistoryStore hs;
@@ -13116,10 +13069,8 @@ int runApp(const LaunchOptions& options) {
                         completion->ok = true;
                         completion->historyAdded = 0;
                     }
-                    if (::PostMessageW(parent, kWave1BImportFinishedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get())))
-                        completion.release();
-                }).detach();
+                    asyncDispatcher->postCompletion(kWave1BImportFinishedMessage, std::move(completion));
+                });
             }
             handled = true;
         }
@@ -13135,7 +13086,7 @@ int runApp(const LaunchOptions& options) {
                 state.importDialogError = false;
                 ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::ImportDialog);
                 const HWND parent = window.hwnd();
-                std::thread([parent, picked] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, picked] {
                     auto completion = std::make_unique<Wave1BImportCompletion>();
                     completion->kind = "playlist-file";
                     completion->parsedPlaylist = ot::core::playlistio::parseFile(picked);
@@ -13146,10 +13097,8 @@ int runApp(const LaunchOptions& options) {
                     } else {
                         completion->ok = true;
                     }
-                    if (::PostMessageW(parent, kWave1BImportFinishedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get())))
-                        completion.release();
-                }).detach();
+                    asyncDispatcher->postCompletion(kWave1BImportFinishedMessage, std::move(completion));
+                });
             }
             handled = true;
         }
@@ -13638,7 +13587,7 @@ int runApp(const LaunchOptions& options) {
                 const auto lyricsCopy = state.activeRichLyrics;
                 const HWND targetHwnd = window.hwnd();
                 try {
-                    std::thread([targetHwnd, cacheKey, targetLang, lyricsCopy, lyricsTranslateBusy, wave4Async] {
+                    if (!asyncDispatcher->dispatch([asyncDispatcher, targetHwnd, cacheKey, targetLang, lyricsCopy, lyricsTranslateBusy, wave4Async] {
                         AtomicBoolResetGuard reset{lyricsTranslateBusy};
                         if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                         auto completion = std::make_unique<LyricsTranslateCompletion>();
@@ -13653,13 +13602,11 @@ int runApp(const LaunchOptions& options) {
                             completion->result.ok = false;
                             completion->result.error = "Lyrics translation failed.";
                         }
-                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && ::IsWindow(targetHwnd) &&
-                            ::PostMessageW(targetHwnd, kLyricsTranslateLoadedMessage, 0,
-                                           reinterpret_cast<LPARAM>(completion.get()))) {
-                            completion.release();
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) &&
+                            asyncDispatcher->postCompletion(kLyricsTranslateLoadedMessage, std::move(completion))) {
                             reset.active = false;
                         }
-                    }).detach();
+                    })) throw std::runtime_error("Background dispatcher unavailable.");
                 } catch (const std::exception& ex) {
                     lyricsTranslateBusy->store(false, std::memory_order_release);
                     state.lyricsTranslateStatus = L"Translation failed to start: " + ot::core::toWide(ex.what());
@@ -13675,7 +13622,7 @@ int runApp(const LaunchOptions& options) {
                 const std::string aUtf8 = ot::core::toUtf8(state.nowPlayingArtist);
                 const HWND targetHwnd = window.hwnd();
                 try {
-                    std::thread([targetHwnd, tUtf8, aUtf8, songFactsBusy, wave4Async] {
+                    if (!asyncDispatcher->dispatch([asyncDispatcher, targetHwnd, tUtf8, aUtf8, songFactsBusy, wave4Async] {
                         AtomicBoolResetGuard reset{songFactsBusy};
                         if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                         auto completion = std::make_unique<SongFactsCompletion>();
@@ -13689,13 +13636,11 @@ int runApp(const LaunchOptions& options) {
                             ot::core::Log::warn("SongFacts", "fetchSongFacts failed: unknown error");
                             completion->error = "Failed to load song facts.";
                         }
-                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && ::IsWindow(targetHwnd) &&
-                            ::PostMessageW(targetHwnd, kSongFactsLoadedMessage, 0,
-                                           reinterpret_cast<LPARAM>(completion.get()))) {
-                            completion.release();
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) &&
+                            asyncDispatcher->postCompletion(kSongFactsLoadedMessage, std::move(completion))) {
                             reset.active = false;
                         }
-                    }).detach();
+                    })) throw std::runtime_error("Background dispatcher unavailable.");
                 } catch (const std::exception& ex) {
                     songFactsBusy->store(false, std::memory_order_release);
                     state.songFactsLoading = false;
@@ -13713,7 +13658,7 @@ int runApp(const LaunchOptions& options) {
                 state.recognizeStatus = useMic ? L"Listening on microphone..." : L"Listening to system audio...";
                 const HWND targetHwnd = window.hwnd();
                 try {
-                    std::thread([targetHwnd, useMic, recognizeBusy, wave4Async] {
+                    if (!asyncDispatcher->dispatch([asyncDispatcher, targetHwnd, useMic, recognizeBusy, wave4Async] {
                         AtomicBoolResetGuard reset{recognizeBusy};
                         if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                         auto completion = std::make_unique<RecognizeCompletion>();
@@ -13726,13 +13671,11 @@ int runApp(const LaunchOptions& options) {
                             ot::core::Log::warn("Recognize", "captureAndRecognizeAudio failed: unknown error");
                             completion->error = "Audio recognition failed.";
                         }
-                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && ::IsWindow(targetHwnd) &&
-                            ::PostMessageW(targetHwnd, kRecognizeLoadedMessage, 0,
-                                           reinterpret_cast<LPARAM>(completion.get()))) {
-                            completion.release();
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) &&
+                            asyncDispatcher->postCompletion(kRecognizeLoadedMessage, std::move(completion))) {
                             reset.active = false;
                         }
-                    }).detach();
+                    })) throw std::runtime_error("Background dispatcher unavailable.");
                 } catch (const std::exception& ex) {
                     recognizeBusy->store(false, std::memory_order_release);
                     state.recognizeListening = false;
@@ -13888,7 +13831,7 @@ int runApp(const LaunchOptions& options) {
                 state.scrobbleStatus = L"Verifying ListenBrainz token…";
                 const HWND targetHwnd = window.hwnd();
                 try {
-                    std::thread([targetHwnd, tok, listenBrainzVerifyBusy, wave4Async] {
+                    if (!asyncDispatcher->dispatch([asyncDispatcher, targetHwnd, tok, listenBrainzVerifyBusy, wave4Async] {
                         AtomicBoolResetGuard reset{listenBrainzVerifyBusy};
                         if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                         auto completion = std::make_unique<ListenBrainzVerifyCompletion>();
@@ -13902,13 +13845,11 @@ int runApp(const LaunchOptions& options) {
                             ot::core::Log::warn("Scrobbler", "validateListenBrainzToken failed: unknown error");
                             completion->error = "ListenBrainz verification failed.";
                         }
-                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && ::IsWindow(targetHwnd) &&
-                            ::PostMessageW(targetHwnd, kListenBrainzVerifyLoadedMessage, 0,
-                                           reinterpret_cast<LPARAM>(completion.get()))) {
-                            completion.release();
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) &&
+                            asyncDispatcher->postCompletion(kListenBrainzVerifyLoadedMessage, std::move(completion))) {
                             reset.active = false;
                         }
-                    }).detach();
+                    })) throw std::runtime_error("Background dispatcher unavailable.");
                 } catch (const std::exception& ex) {
                     listenBrainzVerifyBusy->store(false, std::memory_order_release);
                     state.scrobbleStatus = L"Verification failed to start: " + ot::core::toWide(ex.what());
@@ -13949,7 +13890,7 @@ int runApp(const LaunchOptions& options) {
                 state.ytmPreviewSummary = L"Fetching YouTube Music library…";
                 const HWND targetHwnd = window.hwnd();
                 try {
-                    std::thread([cookie, targetHwnd, ytmSyncPreviewBusy, wave4Async] {
+                    if (!asyncDispatcher->dispatch([asyncDispatcher, cookie, targetHwnd, ytmSyncPreviewBusy, wave4Async] {
                         AtomicBoolResetGuard reset{ytmSyncPreviewBusy};
                         if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                         auto completion = std::make_unique<YtmSyncPreviewCompletion>();
@@ -13963,13 +13904,11 @@ int runApp(const LaunchOptions& options) {
                             completion->ok = false;
                             completion->error = ex.what();
                         }
-                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) && ::IsWindow(targetHwnd) &&
-                            ::PostMessageW(targetHwnd, kYtmSyncPreviewLoadedMessage, 0,
-                                           reinterpret_cast<LPARAM>(completion.get()))) {
-                            completion.release();
+                        if (!wave4Async->shuttingDown.load(std::memory_order_acquire) &&
+                            asyncDispatcher->postCompletion(kYtmSyncPreviewLoadedMessage, std::move(completion))) {
                             reset.active = false;
                         }
-                    }).detach();
+                    })) throw std::runtime_error("Background dispatcher unavailable.");
                 } catch (const std::exception& ex) {
                     ytmSyncPreviewBusy->store(false, std::memory_order_release);
                     state.ytmPreviewSummary = L"YTM preview failed to start: " + ot::core::toWide(ex.what());
@@ -14542,7 +14481,7 @@ int runApp(const LaunchOptions& options) {
             const std::string aid = state.artistId;
             const std::string qName = ot::core::toUtf8(state.artistName);
             if (!qName.empty() && parent) {
-                std::thread([parent, aid, qName] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, aid, qName] {
                     auto completion = std::make_unique<ArtistAppearsOnCompletion>();
                     completion->artistId = aid;
                     try {
@@ -14560,10 +14499,8 @@ int runApp(const LaunchOptions& options) {
                     } catch (...) {
                         ot::core::Log::warn("Artist", "appears-on search failed: unknown error");
                     }
-                    if (::PostMessageW(parent, kArtistAppearsOnLoadedMessage, 0,
-                                       reinterpret_cast<LPARAM>(completion.get())))
-                        completion.release();
-                }).detach();
+                    asyncDispatcher->postCompletion(kArtistAppearsOnLoadedMessage, std::move(completion));
+                });
             } else {
                 state.artistAppearsOnLoaded = true;
             }
@@ -14622,7 +14559,7 @@ int runApp(const LaunchOptions& options) {
                 const HWND parent = window.hwnd();
                 const std::string qUtf8 = ot::core::toUtf8(state.query);
                 if (parent && !qUtf8.empty()) {
-                    std::thread([parent, gen, qUtf8] {
+                    asyncDispatcher->dispatch([asyncDispatcher, parent, gen, qUtf8] {
                         auto completion = std::make_unique<SearchAutocompleteCompletion>();
                         completion->gen = gen;
                         try {
@@ -14638,10 +14575,8 @@ int runApp(const LaunchOptions& options) {
                         } catch (...) {
                             ot::core::Log::warn("Search", "autocomplete failed: unknown error");
                         }
-                        if (::PostMessageW(parent, kSearchAutocompleteLoadedMessage, 0,
-                                           reinterpret_cast<LPARAM>(completion.get())))
-                            completion.release();
-                    }).detach();
+                        asyncDispatcher->postCompletion(kSearchAutocompleteLoadedMessage, std::move(completion));
+                    });
                 }
             }
         }
@@ -15269,9 +15204,13 @@ int runApp(const LaunchOptions& options) {
     // Wave 2A (D6-14): Lazy post-paint Windows AudioFocus WASAPI watcher (skipped during --perf / --screenshot / --bench-ui).
     std::unique_ptr<ot::audio::focus::Watcher> audioFocusWatcher;
     ot::audio::focus::Rules audioFocusRules;
-    audioFocusRules.options.pauseOnLoss = state.pauseOnDeviceLoss;
-    audioFocusRules.options.resumeOnReturn = state.resumeOnDeviceReturn;
-    audioFocusRules.options.calls = ot::audio::focus::callModeFromSetting(state.callAction);
+    syncAudioFocusSettings();
+    {
+        std::lock_guard<std::mutex> lock(audioFocusSettings->mu);
+        audioFocusRules.options.pauseOnLoss = audioFocusSettings->pauseOnLoss;
+        audioFocusRules.options.resumeOnReturn = audioFocusSettings->resumeOnReturn;
+        audioFocusRules.options.calls = audioFocusSettings->calls;
+    }
     if (playback) {
         playback->setCrossfeed(ot::audio::crossfeedFromId(state.crossfeedPreset));
         playback->setAltSource(state.altSource, settings.text("altSourceInstance"), state.altSoundCloud);
@@ -15279,31 +15218,48 @@ int runApp(const LaunchOptions& options) {
     if (options.screenshot.empty() && !options.perf && !options.benchUi && window.hwnd()) {
         const bool optOut = audioFocusRules.options.calls != ot::audio::focus::CallMode::Nothing;
         audioFocusWatcher = std::make_unique<ot::audio::focus::Watcher>(
-            [&audioFocusRules, &playback, &state](const ot::audio::focus::Watcher::Event& ev) {
-                if (!playback) return;
-                audioFocusRules.options.pauseOnLoss = state.pauseOnDeviceLoss;
-                audioFocusRules.options.resumeOnReturn = state.resumeOnDeviceReturn;
-                audioFocusRules.options.calls = ot::audio::focus::callModeFromSetting(state.callAction);
-                const auto snap = playback->snapshot();
-                const int64_t nowMs = ot::core::nowUnixMs();
-                using K = ot::audio::focus::Watcher::Event::Kind;
-                using A = ot::audio::focus::Action;
-                A action = A::None;
-                if (ev.kind == K::Init) {
-                    audioFocusRules.init(ev.device, state.outputDeviceId, ev.active);
-                } else if (ev.kind == K::DefaultChanged) {
-                    action = audioFocusRules.defaultChanged(ev.device, snap.playing, snap.active && !snap.playing, nowMs);
-                } else if (ev.kind == K::StateChanged) {
-                    action = audioFocusRules.deviceState(ev.device, ev.active, snap.playing, snap.active && !snap.playing, nowMs);
-                } else if (ev.kind == K::CallStarted) {
-                    action = audioFocusRules.callStarted(snap.playing);
-                } else if (ev.kind == K::CallEnded) {
-                    action = audioFocusRules.callEnded(snap.active && !snap.playing);
+            [audioFocusSettings, asyncDispatcher, &audioFocusRules, &playback](
+                const ot::audio::focus::Watcher::Event& ev) {
+                bool pauseOnLoss = true;
+                bool resumeOnReturn = false;
+                ot::audio::focus::CallMode calls = ot::audio::focus::CallMode::Nothing;
+                std::wstring preferredDeviceId;
+                {
+                    std::lock_guard<std::mutex> lock(audioFocusSettings->mu);
+                    pauseOnLoss = audioFocusSettings->pauseOnLoss;
+                    resumeOnReturn = audioFocusSettings->resumeOnReturn;
+                    calls = audioFocusSettings->calls;
+                    preferredDeviceId = audioFocusSettings->outputDeviceId;
                 }
-                if (action == A::Pause) playback->pause();
-                else if (action == A::Resume && !snap.playing) playback->toggle();
-                else if (action == A::Duck) playback->setFadeOutGain(0.25f);
-                else if (action == A::Unduck) playback->setFadeOutGain(1.0f);
+                if (asyncDispatcher->isShuttingDown()) return;
+                asyncDispatcher->postUi([asyncDispatcher, &audioFocusRules, &playback, ev,
+                                         pauseOnLoss, resumeOnReturn, calls,
+                                         preferredDeviceId = std::move(preferredDeviceId)] {
+                    if (asyncDispatcher->isShuttingDown() || !playback) return;
+                    audioFocusRules.options.pauseOnLoss = pauseOnLoss;
+                    audioFocusRules.options.resumeOnReturn = resumeOnReturn;
+                    audioFocusRules.options.calls = calls;
+                    const auto snap = playback->snapshot();
+                    const int64_t nowMs = ot::core::nowUnixMs();
+                    using K = ot::audio::focus::Watcher::Event::Kind;
+                    using A = ot::audio::focus::Action;
+                    A action = A::None;
+                    if (ev.kind == K::Init) {
+                        audioFocusRules.init(ev.device, preferredDeviceId, ev.active);
+                    } else if (ev.kind == K::DefaultChanged) {
+                        action = audioFocusRules.defaultChanged(ev.device, snap.playing, snap.active && !snap.playing, nowMs);
+                    } else if (ev.kind == K::StateChanged) {
+                        action = audioFocusRules.deviceState(ev.device, ev.active, snap.playing, snap.active && !snap.playing, nowMs);
+                    } else if (ev.kind == K::CallStarted) {
+                        action = audioFocusRules.callStarted(snap.playing);
+                    } else if (ev.kind == K::CallEnded) {
+                        action = audioFocusRules.callEnded(snap.active && !snap.playing);
+                    }
+                    if (action == A::Pause) playback->pause();
+                    else if (action == A::Resume && !snap.playing) playback->toggle();
+                    else if (action == A::Duck) playback->setFadeOutGain(0.25f);
+                    else if (action == A::Unduck) playback->setFadeOutGain(1.0f);
+                });
             },
             state.outputDeviceId, optOut);
     }
@@ -16360,18 +16316,22 @@ int runApp(const LaunchOptions& options) {
 
     const int exitCode = window.run();
     wave4Async->shuttingDown.store(true, std::memory_order_release);
+    if (catalogSearchCts) catalogSearchCts->cancel();
+    lyricsShuttingDown->store(true, std::memory_order_relaxed);
+    if (videoResolveCancel) videoResolveCancel->store(true, std::memory_order_relaxed);
+    if (updateDownloadTask) updateDownloadTask->cancelled.store(true, std::memory_order_relaxed);
+    audioFocusWatcher.reset();
     ot::ytm::shutdown();
     ot::app::SpotifyLoginWindow::closeActive();
     ot::winshell::shutdownWinShell();
     if (socialPodcastController) socialPodcastController->stop();
     if (remoteController) remoteController->stop();
+    asyncDispatcher->shutdown();
     if (wave2dStoresLoaded && !ot::core::privsession::active() &&
         (state.lastfmEnabled || state.listenBrainzEnabled) && scrobbler->queuedCount() > 0) {
         scrobbler->flushQueue(ot::core::privsession::active());
     }
     if (wave2dStoresLoaded && state.discordEnabled) discordRpc->clearPresence();
-    lyricsShuttingDown->store(true, std::memory_order_relaxed);
-    if (videoResolveCancel) videoResolveCancel->store(true, std::memory_order_relaxed);
     dropVideoPlayer();
     if (videoWindow && videoWindow->hwnd()) {
         saveVideoWindowRect();
@@ -16382,7 +16342,6 @@ int runApp(const LaunchOptions& options) {
     songNotifier.reset();
     smtc.reset();
     thumbBar.reset();
-    audioFocusWatcher.reset();
     if (window.hwnd() && !instancePropName.empty()) ::RemovePropW(window.hwnd(), instancePropName.c_str());
     tray.reset();
     windowIcon.reset();
