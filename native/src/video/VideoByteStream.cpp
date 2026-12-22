@@ -4,6 +4,8 @@
 #include "core/Util.h"
 
 #include <windows.h>
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
 #include <mfapi.h>
 #include <mferror.h>
 #include <wrl/client.h>
@@ -24,7 +26,6 @@ using Microsoft::WRL::ComPtr;
 
 constexpr int64_t kChunkBytes = 512LL * 1024;
 constexpr GUID kReadResultIid = {0x4f7c8a21, 0x3b6e, 0x4d92, {0xa5, 0x17, 0x9c, 0x2e, 0x6b, 0x84, 0xd1, 0x0f}};
-std::atomic<int> g_videoBufferSeq{0};
 
 class ComScope {
 public:
@@ -516,12 +517,27 @@ bool VideoRangeBuffer::writeTempAtLocked(int64_t offset, const void* data, std::
     if (size == 0) return true;
     if (!fileHandle_) {
         std::error_code ec;
-        tempPath_ = std::filesystem::temp_directory_path(ec) /
-                    (L"omnitune-video-" + std::to_wstring(::GetCurrentProcessId()) + L"-" +
-                     std::to_wstring(g_videoBufferSeq.fetch_add(1)) + L".tmp");
-        HANDLE h = ::CreateFileW(tempPath_.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                                 CREATE_ALWAYS,
-                                 FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_RANDOM_ACCESS, nullptr);
+        const auto dir = std::filesystem::temp_directory_path(ec);
+        if (ec || dir.empty()) return false;
+        HANDLE h = INVALID_HANDLE_VALUE;
+        for (int attempt = 0; attempt < 8 && h == INVALID_HANDLE_VALUE; ++attempt) {
+            uint8_t rnd[16]{};
+            if (!BCRYPT_SUCCESS(::BCryptGenRandom(nullptr, rnd, sizeof(rnd), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
+                return false;
+            }
+            static constexpr wchar_t kHex[] = L"0123456789abcdef";
+            std::wstring name = L"omnitune-video-";
+            for (uint8_t b : rnd) {
+                name.push_back(kHex[b >> 4]);
+                name.push_back(kHex[b & 0x0F]);
+            }
+            name += L".tmp";
+            tempPath_ = dir / name;
+            h = ::CreateFileW(tempPath_.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                              CREATE_NEW,
+                              FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_RANDOM_ACCESS, nullptr);
+            if (h == INVALID_HANDLE_VALUE && ::GetLastError() != ERROR_FILE_EXISTS) return false;
+        }
         if (h == INVALID_HANDLE_VALUE) return false;
         fileHandle_ = h;
     }

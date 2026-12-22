@@ -366,7 +366,9 @@ bool WasapiOutput::open(std::wstring_view deviceId, int sampleRate, int channels
     _exclusive = exclusive;
     _framesWritten = 0;
     _slew.configure(static_cast<uint32_t>(sampleRate), 6.0);
-    _slew.reset(_volumeStage ? _volumeTarget : 1.0f);
+    _slew.reset(_volumeStage.load(std::memory_order_relaxed)
+                    ? _volumeTarget.load(std::memory_order_relaxed)
+                    : 1.0f);
     // Pre-reserve staging buffers to avoid heap allocations on the real-time WASAPI render thread.
     UINT32 bufferFrames = 0;
     const size_t minCapFrames = static_cast<size_t>(std::max(1, sampleRate / 10));
@@ -383,13 +385,13 @@ bool WasapiOutput::open(std::wstring_view deviceId, int sampleRate, int channels
 }
 
 void WasapiOutput::setVolume(float slider01) {
-    _volumeTarget = cubicVolume(std::clamp(slider01, 0.0f, 1.0f));
-    _volumeStage = true;
+    _volumeTarget.store(cubicVolume(std::clamp(slider01, 0.0f, 1.0f)), std::memory_order_relaxed);
+    _volumeStage.store(true, std::memory_order_relaxed);
 }
 
 void WasapiOutput::clearVolume() {
-    _volumeStage = false;
-    _volumeTarget = 1.0f;
+    _volumeStage.store(false, std::memory_order_relaxed);
+    _volumeTarget.store(1.0f, std::memory_order_relaxed);
 }
 
 std::size_t WasapiOutput::writeInternal(const float* interleavedStereo, std::size_t frames, bool nonBlocking) {
@@ -425,7 +427,9 @@ std::size_t WasapiOutput::writeInternal(const float* interleavedStereo, std::siz
     if (static_cast<size_t>(count) > (std::numeric_limits<size_t>::max)() / 2 / sizeof(float)) return 0;
 
     // Volume stage (only when the app does not already scale the engine output).
-    const float gain = _volumeStage ? _slew.next(count, _volumeTarget) : 1.0f;
+    const float gain = _volumeStage.load(std::memory_order_relaxed)
+                           ? _slew.next(count, _volumeTarget.load(std::memory_order_relaxed))
+                           : 1.0f;
     const size_t stereoSamples = static_cast<size_t>(count) * 2;
     if (!nonBlocking && stereoSamples > _scratch.capacity()) _scratch.reserve(stereoSamples);
     _scratch.resize(stereoSamples);

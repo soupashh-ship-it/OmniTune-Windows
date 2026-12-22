@@ -206,7 +206,7 @@ bool VideoPlayer::ensureProcessor(ot::gfx::Renderer& renderer) {
     if (FAILED(hr)) {
         const bool deviceLost = ot::gfx::Device::get().lost(hr);
         ot::core::Log::warn("Video", deviceLost ? ("GPU device lost creating VideoProcessor (" + hexHr(hr) + ")")
-                                                : ("GPU VideoProcessor unavailable (" + hexHr(hr) + "): software fallback"));
+                                                : ("GPU VideoProcessor unavailable (" + hexHr(hr) + "): closing GPU renderer"));
         releaseAll();
         processorFailed_ = true;
         lost_ = true;
@@ -284,7 +284,7 @@ bool VideoPlayer::convert(ot::gfx::Renderer& renderer, const VideoDecoder::Frame
         if (FAILED(hr)) {
             const bool deviceLost = ot::gfx::Device::get().lost(hr);
             ot::core::Log::warn("Video", deviceLost ? ("GPU device lost in VideoProcessorInputView " + hexHr(hr))
-                                                    : ("VideoProcessorInputView failed " + hexHr(hr) + ": software fallback"));
+                                                    : ("VideoProcessorInputView failed " + hexHr(hr) + ": closing GPU renderer"));
             releaseAll();
             processorFailed_ = true;
             lost_ = true;

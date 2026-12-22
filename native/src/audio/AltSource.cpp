@@ -68,16 +68,9 @@ std::string stripPort(std::string_view hostPort) {
 
 bool isLocalOrPrivateHost(std::string_view hostPort) {
     const std::string h = lowerAscii(stripPort(hostPort));
-    if (h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h == "::1") return true;
-    if (h.rfind("10.", 0) == 0 || h.rfind("192.168.", 0) == 0 || h.rfind("169.254.", 0) == 0) return true;
-    if (h.rfind("172.", 0) == 0) {
-        const size_t dot = h.find('.', 4);
-        if (dot != std::string::npos) {
-            const int second = std::atoi(h.substr(4, dot - 4).c_str());
-            if (second >= 16 && second <= 31) return true;
-        }
-    }
-    return false;
+    if (h.empty() || h == "localhost" || h.ends_with(".localhost")) return true;
+    const auto check = ot::core::PublicHostGuard::validateUrl("http://" + h + "/");
+    return !check.allowed;
 }
 
 bool isGoogleVideoHost(std::string_view hostPort) {

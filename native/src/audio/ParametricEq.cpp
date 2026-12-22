@@ -61,6 +61,11 @@ double magnitudeDb(const Biquad& q, double freq, double rate) {
 } // namespace
 
 Biquad peqCoefficients(const PeqFilter& f, double rate) {
+    // Guard against NaN/Inf profile inputs (std::clamp(NaN, lo, hi) returns NaN).
+    if (!std::isfinite(rate) || rate <= 0.0 || !std::isfinite(f.freqHz) || !std::isfinite(f.q) ||
+        !std::isfinite(f.gainDb)) {
+        return Biquad{};
+    }
     // Stay clear of Nyquist (a 16 kHz shelf at a 32 kHz output rate); RBJ's prewarping does the rest.
     const double freq = std::clamp(static_cast<double>(f.freqHz), 1.0, rate * 0.48);
     const double q = std::max(0.01, static_cast<double>(f.q));
@@ -162,7 +167,8 @@ double peqPeakDb(const PeqProfile& p, double sampleRate) {
 }
 
 double peqGainDb(const PeqProfile& p, double sampleRate) {
-    const double preamp = std::clamp(static_cast<double>(p.preampDb), -double(kPeqMaxGainDb), double(kPeqMaxGainDb));
+    const double safePreamp = std::isfinite(p.preampDb) ? static_cast<double>(p.preampDb) : 0.0;
+    const double preamp = std::clamp(safePreamp, -double(kPeqMaxGainDb), double(kPeqMaxGainDb));
     return std::min(preamp, -peqPeakDb(p, sampleRate));
 }
 

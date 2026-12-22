@@ -58,6 +58,7 @@ uint64_t AudioCache::sampledFnv1a64(const fs::path& file) {
 
     in.seekg(0, std::ios::end);
     const int64_t length = static_cast<int64_t>(in.tellg());
+    if (length < 0) return 0;
     in.seekg(0, std::ios::beg);
 
     uint64_t hash = kFnvOffsetBasis;

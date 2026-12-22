@@ -65,6 +65,7 @@ struct AudioEngine::Slot {
     std::vector<uint8_t> packet;
     std::vector<float> carry;        // undelivered frames of a packet that met a full ring
     size_t carryOffset = 0;
+    std::atomic<bool> hasCarry{false};
     int64_t timestampMs = 0;
     std::atomic<int64_t> baseFrames{0};
     std::atomic<int64_t> positionFrames{0};
@@ -941,6 +942,7 @@ bool AudioEngine::restartAt(Slot& slot, int64_t ms) {
     slot.started.store(false);
     slot.carry.clear();
     slot.carryOffset = 0;
+    slot.hasCarry.store(false, std::memory_order_release);
     slot.trimmer.clear();
     slot.trimmerConfigured = false;
     if (slot.stretching) slot.stretchReset.store(true, std::memory_order_release);
@@ -960,14 +962,21 @@ bool AudioEngine::decodeOnePacket(Slot& slot) {
         if (slot.carryOffset < slot.carry.size()) return false;   // still full
         slot.carry.clear();
         slot.carryOffset = 0;
+        slot.hasCarry.store(false, std::memory_order_release);
     }
 
     const float* decoded = slot.pcm.data();
     size_t produced = 0;
 
     if (slot.container == Slot::Container::OggOpus) {
-        const int frames = op_read_float(slot.oggOpus, slot.pcm.data(), static_cast<int>(slot.pcm.size()), nullptr);
+        int link = 0;
+        const int frames = op_read_float(slot.oggOpus, slot.pcm.data(), static_cast<int>(slot.pcm.size()), &link);
         if (frames <= 0) {
+            slot.eof.store(true);
+            return false;
+        }
+        if (const OpusHead* linkHead = op_head(slot.oggOpus, link);
+            !linkHead || static_cast<uint32_t>(linkHead->channel_count) != slot.channels) {
             slot.eof.store(true);
             return false;
         }
@@ -1067,6 +1076,7 @@ bool AudioEngine::decodeOnePacket(Slot& slot) {
         // Keep the remainder for the next call rather than dropping it.
         slot.carry.assign(decoded + written * slot.channels, decoded + produced * slot.channels);
         slot.carryOffset = 0;
+        slot.hasCarry.store(true, std::memory_order_release);
     }
     slot.packets.fetch_add(1);
     return true;
@@ -1530,7 +1540,7 @@ EngineStats AudioEngine::stats() const {
     }
     stats.eof = set.main ? set.main->eof.load() : true;
     stats.ringEmpty = set.main
-                          ? (set.main->ring.availableFrames() == 0 && set.main->carryOffset >= set.main->carry.size())
+                          ? (set.main->ring.availableFrames() == 0 && !set.main->hasCarry.load(std::memory_order_acquire))
                           : true;
     stats.failed = set.main ? set.main->failed.load() : false;
     stats.errorKind = set.main ? set.main->errorKind : EngineErrorKind::None;

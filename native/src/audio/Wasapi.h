@@ -105,8 +105,8 @@ private:
 
     // Volume stage (optional).
     VolumeSlew _slew;
-    bool _volumeStage = false;
-    float _volumeTarget = 1.0f;
+    std::atomic<bool> _volumeStage{false};
+    std::atomic<float> _volumeTarget{1.0f};
 
     // Scratch / de-click.
     std::vector<float> _scratch;      // stereo staging for volume + conversion

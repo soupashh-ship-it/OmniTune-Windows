@@ -313,7 +313,7 @@ int scoreCandidateMatch(const LyricsQuery& q, std::string_view title, std::strin
 
     int durPts = 10;
     if (q.durationSec > 0 && durationMs > 0) {
-        const int diffSec = static_cast<int>(std::llabs(durationMs / 1000 - q.durationSec));
+        const int64_t diffSec = std::llabs(durationMs / 1000 - static_cast<int64_t>(q.durationSec));
         if (diffSec > kMatchDurationToleranceSec * 3) return -1;
         durPts = diffSec <= 1 ? 15 : diffSec <= kMatchDurationToleranceSec ? 10 : 3;
     }

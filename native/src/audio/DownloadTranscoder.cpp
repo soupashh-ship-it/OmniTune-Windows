@@ -100,8 +100,7 @@ public:
 
 private:
     bool openOgg(const std::filesystem::path& path, std::string& error) {
-        const std::string narrow = path.string();
-        if ((oggOpus_ = op_open_file(narrow.c_str(), nullptr)) != nullptr) {
+        if ((oggOpus_ = openOggOpusWide(path)) != nullptr) {
             const OpusHead* head = op_head(oggOpus_, 0);
             channels_ = head ? static_cast<uint32_t>(head->channel_count) : 0;
             rate_ = 48'000;
@@ -117,7 +116,7 @@ private:
         }
 
         vorbis_ = new OggVorbis_File{};
-        if (ov_fopen(narrow.c_str(), vorbis_) != 0) {
+        if (openOggVorbisWide(path, vorbis_) != 0) {
             delete vorbis_;
             vorbis_ = nullptr;
             error = "not a readable Ogg Opus or Vorbis file";

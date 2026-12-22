@@ -110,6 +110,10 @@ OggDecodeResult decodeOggFile(const std::filesystem::path& file, size_t maxFrame
             const int read = op_read_float(opus, buffer.data(),
                                            static_cast<int>(buffer.size()), &link);
             if (read <= 0) break;
+            if (const OpusHead* linkHead = op_head(opus, link);
+                !linkHead || static_cast<uint32_t>(linkHead->channel_count) != result.channels) {
+                break;
+            }
             const size_t samples = static_cast<size_t>(read) * result.channels;
             for (size_t i = 0; i < samples; ++i) {
                 sumSquares += static_cast<double>(buffer[i]) * buffer[i];

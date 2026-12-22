@@ -3,6 +3,7 @@
 #include <opus.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -102,121 +103,14 @@ uint64_t readUnsigned(const uint8_t* data, size_t size) {
 
 double readFloat(const uint8_t* data, size_t size) {
     if (size == 4) {
-        float value = 0;
-        std::memcpy(&value, data, 4);
-        return value;
+        const uint32_t raw = static_cast<uint32_t>(readUnsigned(data, 4));
+        return static_cast<double>(std::bit_cast<float>(raw));
     }
     if (size == 8) {
-        double value = 0;
-        std::memcpy(&value, data, 8);
-        return value;
+        const uint64_t raw = readUnsigned(data, 8);
+        return std::bit_cast<double>(raw);
     }
     return 0.0;
-}
-
-// SimpleBlock / Block payload: track vint, int16 relative timecode, flags, then lacing.
-bool parseBlockPayload(const uint8_t* data, size_t size, uint8_t flags, std::vector<std::pair<const uint8_t*, size_t>>& frames,
-                       size_t& consumed) {
-    if (size < 4) return false;
-    size_t pos = 0;
-    uint64_t trackNumber = 0;
-    size_t trackBytes = 0;
-    if (!readSize(data, size, pos, trackNumber)) return false;
-    trackBytes = pos;
-
-    // The track number uses the same vint form as a size but never "unknown".
-    (void)trackBytes;
-    if (pos > size || size - pos < 3) return false;
-    pos += 2;   // int16 timecode relative to the cluster
-    pos += 1;   // flags byte already given by the caller
-    (void)flags;
-
-    const uint8_t lacing = data[pos - 1] & 0x06;
-    if (pos >= size) return false;
-    frames.clear();
-
-    if (lacing == 0) {
-        frames.emplace_back(data + pos, size - pos);
-        consumed = size;
-        return true;
-    }
-
-    if (pos >= size) return false;
-    const uint8_t countByte = data[pos++];
-    const size_t count = static_cast<size_t>(countByte) + 1;
-
-    if (lacing == 0x02) {   // Xiph lacing: sizes in 255-byte runs, last frame inferred
-        std::vector<size_t> sizes;
-        for (size_t i = 0; i + 1 < count; ++i) {
-            size_t frameSize = 0;
-            while (pos < size) {
-                const uint8_t byte = data[pos++];
-                frameSize += byte;
-                if (byte != 255) break;
-            }
-            sizes.push_back(frameSize);
-        }
-        const uint8_t* cursor = data + pos;
-        size_t remaining = size - pos;
-        for (const size_t frameSize : sizes) {
-            if (frameSize > remaining) return false;
-            frames.emplace_back(cursor, frameSize);
-            cursor += frameSize;
-            remaining -= frameSize;
-        }
-        frames.emplace_back(cursor, remaining);
-        consumed = size;
-        return true;
-    }
-
-    if (lacing == 0x04) {   // fixed: equal sizes
-        const size_t remaining = size - pos;
-        if (count == 0 || remaining % count != 0) return false;
-        const size_t frameSize = remaining / count;
-        for (size_t i = 0; i < count; ++i) frames.emplace_back(data + pos + i * frameSize, frameSize);
-        consumed = size;
-        return true;
-    }
-
-    // EBML lacing: first size unsigned, then signed deltas.
-    std::vector<size_t> sizes;
-    if (pos >= size) return false;
-    uint64_t first = 0;
-    size_t length = 0;
-    if (!readSize(data, size, pos, first)) return false;
-    (void)length;
-    sizes.push_back(static_cast<size_t>(first));
-    for (size_t i = 1; i + 1 < count; ++i) {
-        if (pos >= size) return false;
-        const uint8_t firstByte = data[pos];
-        int vintLength = 0;
-        for (int bit = 7; bit >= 0; --bit) {
-            if (firstByte & (1u << bit)) {
-                vintLength = 8 - bit;
-                break;
-            }
-        }
-        if (vintLength < 1 || vintLength > 8 || static_cast<size_t>(vintLength) > size - pos) return false;
-        uint64_t raw = firstByte & ((1u << (8 - vintLength)) - 1u);
-        for (int k = 1; k < vintLength; ++k) raw = (raw << 8) | data[pos + static_cast<size_t>(k)];
-        const uint64_t bias = (1ull << (7 * vintLength - 1)) - 1;
-        const int64_t delta = static_cast<int64_t>(raw) - static_cast<int64_t>(bias);
-        pos += static_cast<size_t>(vintLength);
-        const int64_t next = static_cast<int64_t>(sizes.back()) + delta;
-        if (next < 0) return false;
-        sizes.push_back(static_cast<size_t>(next));
-    }
-    size_t used = pos;
-    const uint8_t* cursor = data + pos;
-    for (const size_t frameSize : sizes) {
-        if (used > size || frameSize > size - used) return false;
-        frames.emplace_back(cursor, frameSize);
-        cursor += frameSize;
-        used += frameSize;
-    }
-    frames.emplace_back(cursor, size - used);
-    consumed = size;
-    return true;
 }
 
 } // namespace
