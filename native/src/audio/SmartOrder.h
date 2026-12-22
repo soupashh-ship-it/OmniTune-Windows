@@ -45,11 +45,14 @@ int countMinimumMoves(const std::vector<int>& permutation);
 struct BpmEntry {
     double bpm = 0.0;
     std::string camelot;
+    std::string musicalKey;
+    double energy = -1.0;
 };
 
 std::optional<BpmEntry> readBpmEntry(const std::filesystem::path& file, std::string_view trackId);
 // Merges one analysis into the v0.2.1 list, keeps every other field/track, and respects Tag > Analysis. Atomic replace.
-bool recordBpm(const std::filesystem::path& file, std::string_view trackId, double bpm, std::string_view camelot);
+bool recordBpm(const std::filesystem::path& file, std::string_view trackId, double bpm, std::string_view camelot,
+               std::string_view musicalKey = {}, double energy = -1.0);
 std::size_t bpmEntryCount(const std::filesystem::path& file);
 
 } // namespace ot::audio

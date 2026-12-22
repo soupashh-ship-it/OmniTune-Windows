@@ -1,3 +1,4 @@
+#include "audio/KeyNotation.h"
 #include "ui/CollectionPage.h"
 
 #include "app/TrackColumns.h"
@@ -590,9 +591,8 @@ TrackTableRow likedRow(const LikedTrackRowState& track, size_t index, const Shel
     row.artist = track.artist; row.album = track.album; row.cover = track.coverSource; row.localPath = track.localPath;
     row.durationMs = track.durationMs; row.addedAt = track.addedAtUnix;
     row.year = track.releaseYear; row.plays = track.playCount; row.bpm = track.bpm;
-    row.musicalKey = state.keyNotation == "musical" ? track.musicalKey : track.camelotKey;
-    if (state.keyNotation == "both" && !track.camelotKey.empty() && !track.musicalKey.empty())
-        row.musicalKey = track.camelotKey + L"/" + track.musicalKey;
+    row.musicalKey = ot::core::toWide(ot::audio::key::formatForNotation(
+        ot::core::toUtf8(track.camelotKey), ot::core::toUtf8(track.musicalKey), state.keyNotation));
     row.liked = true; row.playable = !track.localPath.empty() || !track.id.empty() || !track.title.empty();
     return row;
 }
@@ -736,7 +736,9 @@ void addLikedPage(Column& body, ShellState& state) {
                 state.scrolls[scrollIndexFor(ScrollSurface::LikedSongs)] = {};
             }},
             {L"Cycle key notation", "music-note", {}, [&state] {
-                state.keyNotation = state.keyNotation == "camelot" ? "musical" : state.keyNotation == "musical" ? "both" : "camelot";
+                state.keyNotation = state.keyNotation == "camelot" ? "musical"
+                    : state.keyNotation == "musical" ? "openkey"
+                    : state.keyNotation == "openkey" ? "both" : "camelot";
                 state.requestTrackColumnsChange = true;
             }},
             MenuItem::sep(),

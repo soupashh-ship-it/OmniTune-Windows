@@ -1,4 +1,5 @@
 #include "audio/SmartOrder.h"
+#include "audio/KeyNotation.h"
 
 #include "core/Util.h"
 
@@ -245,6 +246,17 @@ std::optional<BpmEntry> readBpmEntry(const std::filesystem::path& file, std::str
         BpmEntry result;
         result.bpm = entry->value("bpm", 0.0);
         result.camelot = entry->value("camelotKey", std::string());
+        result.musicalKey = entry->value("musicalKey", std::string());
+        result.energy = entry->contains("energy") && entry->at("energy").is_number()
+            ? entry->at("energy").get<double>() : -1.0;
+        if (result.musicalKey.empty() && !result.camelot.empty()) {
+            const int parsed = key::parse(result.camelot);
+            if (key::valid(parsed)) result.musicalKey = key::name(parsed);
+        }
+        if (result.camelot.empty() && !result.musicalKey.empty()) {
+            const int parsed = key::parse(result.musicalKey);
+            if (key::valid(parsed)) result.camelot = key::camelot(parsed);
+        }
         if (result.bpm <= 0.0) return std::nullopt;
         return result;
     }
@@ -255,12 +267,29 @@ std::optional<BpmEntry> readBpmEntry(const std::filesystem::path& file, std::str
     BpmEntry result;
     result.bpm = entry->value("bpm", 0.0);
     result.camelot = entry->value("camelot", std::string());
+    result.musicalKey = entry->value("musicalKey", std::string());
+    if (result.musicalKey.empty() && !result.camelot.empty()) {
+        const int parsed = key::parse(result.camelot);
+        if (key::valid(parsed)) result.musicalKey = key::name(parsed);
+    }
     if (result.bpm <= 0.0) return std::nullopt;
     return result;
 }
 
-bool recordBpm(const std::filesystem::path& file, std::string_view trackId, double bpm, std::string_view camelot) {
+bool recordBpm(const std::filesystem::path& file, std::string_view trackId, double bpm, std::string_view camelot,
+               std::string_view musicalKey, double energy) {
     if (trackId.empty() || !std::isfinite(bpm) || bpm <= 0.0) return false;
+
+    std::string resolvedCamelot(camelot);
+    std::string resolvedMusical(musicalKey);
+    if (resolvedMusical.empty() && !resolvedCamelot.empty()) {
+        const int parsed = key::parse(resolvedCamelot);
+        if (key::valid(parsed)) resolvedMusical = key::name(parsed);
+    } else if (resolvedCamelot.empty() && !resolvedMusical.empty()) {
+        const int parsed = key::parse(resolvedMusical);
+        if (key::valid(parsed)) resolvedCamelot = key::camelot(parsed);
+    }
+    const double resolvedEnergy = (std::isfinite(energy) && energy >= 0.0 && energy <= 1.0) ? energy : 0.5;
 
     json entries = toCompatEntries(loadDoc(file));
     json* existing = nullptr;
@@ -275,15 +304,19 @@ bool recordBpm(const std::filesystem::path& file, std::string_view trackId, doub
     if (!existing) {
         entries.push_back({{"trackId", std::string(trackId)},
                            {"bpm", bpm},
-                           {"musicalKey", ""},
-                           {"camelotKey", std::string(camelot)},
-                           {"energy", 0.5},
+                           {"musicalKey", resolvedMusical},
+                           {"camelotKey", resolvedCamelot},
+                           {"energy", resolvedEnergy},
                            {"source", "analysis"},
                            {"updatedAtUnix", updatedAt}});
     } else {
         (*existing)["bpm"] = bpm;
-        if (!camelot.empty() || existing->value("camelotKey", std::string()).empty())
-            (*existing)["camelotKey"] = std::string(camelot);
+        if (!resolvedCamelot.empty() || existing->value("camelotKey", std::string()).empty())
+            (*existing)["camelotKey"] = resolvedCamelot;
+        if (!resolvedMusical.empty() || existing->value("musicalKey", std::string()).empty())
+            (*existing)["musicalKey"] = resolvedMusical;
+        if (std::isfinite(energy) && energy >= 0.0 && energy <= 1.0)
+            (*existing)["energy"] = energy;
         (*existing)["source"] = "analysis";
         (*existing)["updatedAtUnix"] = updatedAt;
     }

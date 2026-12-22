@@ -1735,6 +1735,7 @@ bool refreshLikedTrackRows(ot::ui::ShellState& state, const ot::core::LikedTrack
             if (const auto bpmEntry = ot::audio::readBpmEntry(bpmStorePath, track.id)) {
                 row.bpm = bpmEntry->bpm;
                 row.camelotKey = ot::core::toWide(bpmEntry->camelot);
+                row.musicalKey = ot::core::toWide(bpmEntry->musicalKey);
             }
         }
         rows.push_back(std::move(row));
@@ -3050,7 +3051,7 @@ int runApp(const LaunchOptions& options) {
     uint64_t lastTransitionGen = 0;
     {
         const std::string kn = settings.text("keyNotation");
-        state.keyNotation = (kn == "musical" || kn == "both") ? kn : "camelot";
+        state.keyNotation = (kn == "musical" || kn == "openkey" || kn == "both") ? kn : "camelot";
     }
     const std::string savedProxyMode = settings.proxyMode();
     state.proxyMode = (savedProxyMode == "off" || savedProxyMode == "http" || savedProxyMode == "socks5")
@@ -11883,6 +11884,7 @@ int runApp(const LaunchOptions& options) {
                 if (const auto bpm = ot::audio::readBpmEntry(appPaths.bpmStore, t.id)) {
                     qi.bpm = bpm->bpm;
                     qi.camelotKey = bpm->camelot;
+                    qi.musicalKey = bpm->musicalKey;
                 }
                 if (playNext) queueStore.playNext(std::move(qi));
                 else queueStore.enqueue(std::move(qi));
@@ -12055,6 +12057,8 @@ int runApp(const LaunchOptions& options) {
                         if (const auto b = ot::audio::readBpmEntry(appPaths.bpmStore, qi.id)) {
                             st.bpm = b->bpm;
                             st.camelot = b->camelot;
+                            st.musicalKey = b->musicalKey;
+                            if (b->energy >= 0.0) st.energy = b->energy;
                         }
                     }
                     smart.push_back(std::move(st));

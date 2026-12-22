@@ -1,3 +1,4 @@
+#include "audio/KeyNotation.h"
 #include "ui/Shell.h"
 #include "ui/ShellInternal.h"
 #include "ui/HomeSearchPage.h"
@@ -3844,6 +3845,7 @@ std::wstring bpmFilterLabel(BpmPresetFilter filter) {
 
 std::wstring keyNotationLabel(std::string_view mode) {
     if (mode == "musical") return L"Key: Musical";
+    if (mode == "openkey") return L"Key: Open Key";
     if (mode == "both") return L"Key: Both";
     return L"Key: Camelot";
 }
@@ -4381,8 +4383,10 @@ std::vector<std::size_t> visibleLikedTrackIndices(const ShellState& state) {
                 if (a.bpm != b.bpm) return a.bpm < b.bpm;
                 return lessInsensitive(a.title, b.title);
             case TrackSortColumn::Key: {
-                const std::wstring& ak = state.keyNotation == "musical" ? a.musicalKey : a.camelotKey;
-                const std::wstring& bk = state.keyNotation == "musical" ? b.musicalKey : b.camelotKey;
+                const std::wstring ak = ot::core::toWide(ot::audio::key::formatForNotation(
+                    ot::core::toUtf8(a.camelotKey), ot::core::toUtf8(a.musicalKey), state.keyNotation));
+                const std::wstring bk = ot::core::toWide(ot::audio::key::formatForNotation(
+                    ot::core::toUtf8(b.camelotKey), ot::core::toUtf8(b.musicalKey), state.keyNotation));
                 if (!equalInsensitive(ak, bk)) return lessInsensitive(ak, bk);
                 return lessInsensitive(a.title, b.title);
             }

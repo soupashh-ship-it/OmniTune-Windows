@@ -1,4 +1,6 @@
 #include "audio/Tempo.h"
+#include "audio/Key.h"
+#include "audio/KeyNotation.h"
 
 #include "audio/Mp4Audio.h"
 #include "audio/OggDecode.h"
@@ -552,9 +554,16 @@ NowResult analyzeNow(std::string_view trackId, const std::filesystem::path& audi
                      const std::filesystem::path& bpmStoreFile, double maxSeconds,
                      const std::atomic<bool>* cancel) {
     NowResult result;
-    result.analysis = analyzeFile(audioFile.wstring(), audioFile.extension().string(), maxSeconds, cancel);
-    if (result.analysis.ok && result.analysis.tempo.bpm > 0.0)
-        result.stored = recordBpm(bpmStoreFile, trackId, result.analysis.tempo.bpm, "");
+    key::Analysis keyAnalysis;
+    result.analysis = analyzeFile(audioFile.wstring(), audioFile.extension().string(), maxSeconds, cancel,
+                                  [&keyAnalysis](const float* mono, size_t frames, uint32_t rate) {
+                                      keyAnalysis = key::analyze(mono, frames, rate);
+                                  });
+    if (result.analysis.ok && result.analysis.tempo.bpm > 0.0) {
+        const std::string cam = key::camelot(keyAnalysis.key.key);
+        const std::string mus = key::name(keyAnalysis.key.key);
+        result.stored = recordBpm(bpmStoreFile, trackId, result.analysis.tempo.bpm, cam, mus, keyAnalysis.energy);
+    }
     return result;
 }
 
@@ -572,9 +581,16 @@ NowResult analyzeStreamNow(std::string_view trackId, std::string_view videoId, :
         result.analysis.error = fetchError.empty() ? "stream fetch failed" : std::move(fetchError);
         return result;
     }
-    result.analysis = analyzeFile(cached->wstring(), cached->extension().string(), maxSeconds, cancel);
-    if (result.analysis.ok && result.analysis.tempo.bpm > 0.0)
-        result.stored = recordBpm(bpmStoreFile, trackId, result.analysis.tempo.bpm, "");
+    key::Analysis keyAnalysis;
+    result.analysis = analyzeFile(cached->wstring(), cached->extension().string(), maxSeconds, cancel,
+                                  [&keyAnalysis](const float* mono, size_t frames, uint32_t rate) {
+                                      keyAnalysis = key::analyze(mono, frames, rate);
+                                  });
+    if (result.analysis.ok && result.analysis.tempo.bpm > 0.0) {
+        const std::string cam = key::camelot(keyAnalysis.key.key);
+        const std::string mus = key::name(keyAnalysis.key.key);
+        result.stored = recordBpm(bpmStoreFile, trackId, result.analysis.tempo.bpm, cam, mus, keyAnalysis.energy);
+    }
     return result;
 }
 

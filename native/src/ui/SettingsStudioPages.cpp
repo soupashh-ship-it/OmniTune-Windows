@@ -1621,7 +1621,7 @@ struct SettingsStudioPage::Impl {
         });
         addAction(library->body(), L"Key notation", L"Choose how musical keys are displayed in track lists and smart reorder.", L"Camelot",
                   "settings.key-notation", [this] {
-            static constexpr std::array<std::string_view, 3> kNotations{"camelot", "musical", "openkey"};
+            static constexpr std::array<std::string_view, 4> kNotations{"camelot", "musical", "openkey", "both"};
             const auto it = std::find(kNotations.begin(), kNotations.end(), state->keyNotation);
             const std::size_t next = it == kNotations.end() ? 0 : (static_cast<std::size_t>(it - kNotations.begin()) + 1) % kNotations.size();
             state->keyNotation = std::string(kNotations[next]);
@@ -1629,6 +1629,7 @@ struct SettingsStudioPage::Impl {
         }, [this] {
             if (state->keyNotation == "musical") return std::wstring(L"Musical (Am)");
             if (state->keyNotation == "openkey") return std::wstring(L"Open Key (1m)");
+            if (state->keyNotation == "both") return std::wstring(L"Both (8A / Am)");
             return std::wstring(L"Camelot (8A)");
         });
         addAction(library->body(), L"Local files", L"Browse indexed songs and manage folders.", L"Open local files",
