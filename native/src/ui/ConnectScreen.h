@@ -1,7 +1,8 @@
 #pragma once
 // Wave 10D: First-run ConnectScreen onboarding overlay shown when !settings.flag("catalogChosen").
-// Uses OmniTune's locked palette (#0F0D0B/#161311/#211D19 dark, #F4EFE6 light), 2px editorial
-// cards, 999px pill controls, and a top-right compact language picker pill.
+// Uses native ot::ui::Button controls (Primary/Secondary pills + borderless Ghost actions)
+// and ShadeTube-grade editorial typography and spacing.
+#include "gfx/Text.h"
 #include "ui/Shell.h"
 #include "ui/Widget.h"
 #include "ui/Window.h"
@@ -10,6 +11,8 @@
 #include <string_view>
 
 namespace ot::ui {
+
+class Button;
 
 // Records the user's onboarding choice on ShellState and dismisses ConnectScreen.
 // Returns false for unrecognized choice ids.
@@ -37,28 +40,37 @@ public:
 private:
     void choose(std::string_view choice);
     void openLanguageMenu();
-    void refreshTooltipsIfNeeded();
+    void refreshLocaleIfNeeded();
 
     ShellState& state_;
     std::string lastLang_;
-    class ActionSlot;
-    ActionSlot* langBtn_ = nullptr;
-    ActionSlot* ytmBtn_ = nullptr;
-    ActionSlot* ytmSignInBtn_ = nullptr;
-    ActionSlot* spotifyBtn_ = nullptr;
-    ActionSlot* mbBtn_ = nullptr;
-    ActionSlot* localBtn_ = nullptr;
+    std::string lastStateLangCode_;
+
+    Button* langBtn_ = nullptr;
+    Button* ytmBtn_ = nullptr;
+    Button* ytmSignInBtn_ = nullptr;
+    Button* spotifyBtn_ = nullptr;
+    Button* mbBtn_ = nullptr;
+    Button* localBtn_ = nullptr;
+
+    gfx::Text brand_;
+    gfx::Text tag_;
+    gfx::Text title1_;
+    gfx::Text title2_;
+    gfx::Text subtitle_;
+    gfx::Text stepsHead_;
+    gfx::Text steps_[3];
+    gfx::Text altHead_;
 
     bool showBrand_ = true;
     bool compact_ = false;
-    float heroSize_ = 56.0f;
+    float heroSize_ = 64.0f;
     ot::gfx::Rect hero1_{};
     ot::gfx::Rect hero2_{};
     ot::gfx::Rect sub_{};
-    ot::gfx::Rect stepsHead_{};
+    ot::gfx::Rect stepsHeadR_{};
     ot::gfx::Rect stepRects_[3]{};
-    ot::gfx::Rect dividerRect_{};
-    ot::gfx::Rect altHead_{};
+    ot::gfx::Rect altHeadR_{};
 };
 
 } // namespace detail
