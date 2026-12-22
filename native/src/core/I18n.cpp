@@ -455,16 +455,16 @@ std::wstring I18n::countryName(std::string_view language, std::string_view isoAl
         else if (language == "de") langTag = L"de";
         else if (language == "es") langTag = L"es";
         else if (language == "fr") langTag = L"fr";
-        else if (language == "pt") langTag = L"pt-BR";
+        else if (language == "pt") langTag = L"pt";
         else if (language == "ru") langTag = L"ru";
         else if (language == "uk") langTag = L"uk";
         else if (language == "id") langTag = L"id";
         else if (language == "ja") langTag = L"ja";
         else if (language == "ko") langTag = L"ko";
-        else if (language == "zh") langTag = L"zh-CN";
+        else if (language == "zh") langTag = L"zh-Hans";
         const std::wstring localeTag = langTag + L"-" + toWide(code);
         wchar_t buf[128]{};
-        if (::GetLocaleInfoEx(localeTag.c_str(), LOCALE_SLOCALIZEDCOUNTRYNAME, buf, 128) > 0 && buf[0] != 0) {
+        if (::GetLocaleInfoEx(localeTag.c_str(), LOCALE_SNATIVECOUNTRYNAME, buf, 128) > 0 && buf[0] != 0) {
             return std::wstring(buf);
         }
     }

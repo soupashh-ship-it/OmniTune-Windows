@@ -169,6 +169,15 @@ void testLiveLocaleSwitchingAndDates(const fs::path& assetsDir) {
         EXPECT(!ot::core::I18n::countryName(lang.code, "US", "United States").empty());
     }
 
+    // Regression: zh and pt must build valid BCP-47 tags (zh-Hans-JP, pt-JP), not double-region tags,
+    // and return native localized names instead of falling back to English or the raw ISO code.
+    const std::wstring zhJp = ot::core::I18n::countryName("zh", "JP", "");
+    const std::wstring ptJp = ot::core::I18n::countryName("pt", "JP", "");
+    const std::wstring zhUs = ot::core::I18n::countryName("zh", "US", "");
+    EXPECT(!zhJp.empty() && zhJp != L"JP" && zhJp != L"Japan");
+    EXPECT(!ptJp.empty() && ptJp != L"JP" && ptJp != L"Japan");
+    EXPECT(!zhUs.empty() && zhUs != L"US" && zhUs != L"United States");
+
     // Restore English default.
     i18n.load("en", assetsDir);
 }
