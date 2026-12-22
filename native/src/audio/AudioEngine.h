@@ -213,6 +213,7 @@ private:
     std::atomic<bool> _previewActive{false};
     std::atomic<float> _previewGain{1.0f};
     float _previewDuckEnv = 0.0f;   // render-thread only smooth ducking envelope (0..1)
+    float _previewFadeEnv = 0.0f;   // render-thread only preview fade-in/out envelope (0..1)
 
     std::atomic<uint32_t> _sampleRate{48000};
     std::atomic<uint32_t> _channels{2};

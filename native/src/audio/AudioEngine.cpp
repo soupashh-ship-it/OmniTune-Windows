@@ -1389,13 +1389,32 @@ size_t AudioEngine::read(float* out, size_t frames) {
         _loudnessLimiter->process(std::span<float>(out, mixed * channels));
     }
 
-    // Preview: its own gain, unaffected by the main volume / mute; the main slot is smoothly ducked above.
+    // Preview: its own gain, unaffected by the main volume / mute; smooth 20 ms fade-in/out avoids pops.
     size_t gotPreview = 0;
+    const float previewRampStep = 1.0f / std::max(1.0f, static_cast<float>(sampleRate) * 0.020f);
     if (previewOn) {
         std::fill_n(_previewBuf.data(), samples, 0.0f);
         gotPreview = readSlot(*set.preview, _previewBuf.data(), frames, false, {});
         const PreviewGains preview = previewGains(true, _previewGain.load());
-        for (size_t i = 0; i < gotPreview * channels; ++i) out[i] += _previewBuf[i] * preview.preview;
+        for (size_t frame = 0; frame < gotPreview; ++frame) {
+            _previewFadeEnv = std::min(1.0f, _previewFadeEnv + previewRampStep);
+            const float g = preview.preview * _previewFadeEnv;
+            const size_t base = frame * channels;
+            for (size_t ch = 0; ch < channels; ++ch) out[base + ch] += _previewBuf[base + ch] * g;
+        }
+    } else if (_previewFadeEnv > 0.0f && set.preview) {
+        std::fill_n(_previewBuf.data(), samples, 0.0f);
+        const size_t tail = readSlot(*set.preview, _previewBuf.data(), frames, false, {});
+        const PreviewGains preview = previewGains(true, _previewGain.load());
+        for (size_t frame = 0; frame < tail && _previewFadeEnv > 0.0f; ++frame) {
+            _previewFadeEnv = std::max(0.0f, _previewFadeEnv - previewRampStep);
+            const float g = preview.preview * _previewFadeEnv;
+            const size_t base = frame * channels;
+            for (size_t ch = 0; ch < channels; ++ch) out[base + ch] += _previewBuf[base + ch] * g;
+        }
+        if (tail == 0) _previewFadeEnv = 0.0f;
+    } else {
+        _previewFadeEnv = 0.0f;
     }
 
     // A finished crossfade hands the ring over to the incoming track.

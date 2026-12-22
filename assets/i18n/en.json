@@ -3981,5 +3981,21 @@
   "♪   Instrumental   ♪": "♪   Instrumental   ♪",
   "日本語 (ja)": "日本語 (ja)",
   "简体中文 (zh)": "简体中文 (zh)",
-  "한국어 (ko)": "한국어 (ko)"
+  "한국어 (ko)": "한국어 (ko)",
+  "Katalog": "Catalog",
+  "OmniTune'dan çık": "Quit OmniTune",
+  "Language updated.": "Language updated.",
+  "Blend mix loaded into Queue ({} tracks).": "Blend mix loaded into Queue ({} tracks).",
+  "AI blocklist updated ({} artists).": "AI blocklist updated ({} artists).",
+  "Added '{}' ({} tracks) to queue.": "Added '{}' ({} tracks) to queue.",
+  "Image cache cleared ({} MB freed).": "Image cache cleared ({} MB freed).",
+  "Catalog cache cleared ({} MB freed).": "Catalog cache cleared ({} MB freed).",
+  "Song audio cache cleared ({} MB freed).": "Song audio cache cleared ({} MB freed).",
+  "Added '{}' to queue.": "Added '{}' to queue.",
+  "Play or pin a YouTube source for \"{}\" before downloading.": "Play or pin a YouTube source for \"{}\" before downloading.",
+  "Recovered from an unexpected shutdown ({}). Check crashes folder for minidump.": "Recovered from an unexpected shutdown ({}). Check crashes folder for minidump.",
+  "System": "System",
+  "Pick a starting catalog or local music folders — you can switch anytime.": "Pick a starting catalog or local music folders — you can switch anytime.",
+  "Likes, playlists, stats, and themes stay locally on this device.": "Likes, playlists, stats, and themes stay locally on this device.",
+  "Play immediately with studio EQ, synced lyrics, and zero clutter.": "Play immediately with studio EQ, synced lyrics, and zero clutter."
 }

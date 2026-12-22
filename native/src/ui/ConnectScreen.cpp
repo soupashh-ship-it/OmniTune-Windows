@@ -102,7 +102,7 @@ private:
 namespace {
 
 std::wstring currentLanguageLabel(const ShellState& state) {
-    if (state.languageCode.empty()) return L"System";
+    if (state.languageCode.empty()) return ot::core::trW(L"System");
     for (const auto& lang : ot::core::I18n::supported()) {
         if (lang.code == state.languageCode) return ot::core::toWide(lang.name);
     }
@@ -215,7 +215,7 @@ void ConnectScreenOverlay::openLanguageMenu() {
     if (!w) return;
     std::vector<MenuItem> items;
     MenuItem sys;
-    sys.label = L"System";
+    sys.label = ot::core::trW(L"System");
     sys.checked = state_.languageCode.empty();
     sys.action = [this] {
         state_.languageCode.clear();
@@ -335,8 +335,20 @@ void ConnectScreenOverlay::layout() {
     localBtn_->place({colX, y, colX + colW, y + 50.0f});
 }
 
+void ConnectScreenOverlay::refreshTooltipsIfNeeded() {
+    const std::string cur = ot::core::I18n::get().current();
+    if (cur == lastLang_) return;
+    lastLang_ = cur;
+    if (langBtn_) langBtn_->setTooltip(ot::core::trW(L"Choose interface language"));
+    if (ytmBtn_) ytmBtn_->setTooltip(ot::core::trW(L"Browse and stream with no account required"));
+    if (ytmSignInBtn_) ytmSignInBtn_->setTooltip(ot::core::trW(L"Open YouTube Music sign-in & cookie settings"));
+    if (spotifyBtn_) spotifyBtn_->setTooltip(ot::core::trW(L"Connect your Spotify account"));
+    if (mbBtn_) mbBtn_->setTooltip(ot::core::trW(L"Open music metadata catalog: MusicBrainz and ListenBrainz"));
+    if (localBtn_) localBtn_->setTooltip(ot::core::trW(L"Pick folders of MP3, FLAC, M4A, or OGG files on this PC"));
+}
+
 void ConnectScreenOverlay::paint(Canvas& c) {
-    layout();
+    refreshTooltipsIfNeeded();
     ot::gfx::Renderer& r = c.renderer();
     const Rect full = rect();
 
@@ -383,7 +395,7 @@ void ConnectScreenOverlay::paint(Canvas& c) {
         r.strokeCircle(cx, cy, 10.5f, state_.theme.accent, 1.4f);
         r.drawText(std::to_wstring(i + 1), {cx - 10.0f, cy - 8.0f, cx + 10.0f, cy + 8.0f},
                    10.0f, state_.theme.accent, TextAlign::Center, true, false, TextFont::Monospace);
-        r.drawText(kSteps[i], sr, 12.0f, state_.theme.fgPrimary, TextAlign::Left, false, true);
+        r.drawText(ot::core::trW(kSteps[i]), sr, 12.0f, state_.theme.fgPrimary, TextAlign::Left, false, true);
     }
 
     r.fillRect(dividerRect_, state_.theme.hairlineSubtle, 0.0f);

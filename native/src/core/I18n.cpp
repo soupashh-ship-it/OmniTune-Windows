@@ -464,7 +464,142 @@ std::wstring I18n::countryName(std::string_view language, std::string_view isoAl
         else if (language == "zh") langTag = L"zh-Hans";
         const std::wstring localeTag = langTag + L"-" + toWide(code);
         wchar_t buf[128]{};
-        if (::GetLocaleInfoEx(localeTag.c_str(), LOCALE_SNATIVECOUNTRYNAME, buf, 128) > 0 && buf[0] != 0) {
+        if (::GetLocaleInfoEx(localeTag.c_str(), LOCALE_SNATIVECOUNTRYNAME, buf, 128) > 0 && buf[0] != 0 &&
+            std::wcsncmp(buf, L"Unknown Region", 14) != 0) {
+            return std::wstring(buf);
+        }
+        // Fallback table for cross-language pairs where Windows GetLocaleInfoEx returns "Unknown Region (XX)".
+        struct LocalizedRegion {
+            const char* iso;
+            const wchar_t* en;
+            const wchar_t* tr;
+            const wchar_t* de;
+            const wchar_t* es;
+            const wchar_t* fr;
+            const wchar_t* pt;
+            const wchar_t* ru;
+            const wchar_t* uk;
+            const wchar_t* id;
+            const wchar_t* ja;
+            const wchar_t* ko;
+            const wchar_t* zh;
+        };
+        static constexpr LocalizedRegion kRegions[] = {
+            {"US", L"United States", L"ABD", L"Vereinigte Staaten", L"Estados Unidos", L"\u00c9tats-Unis",
+             L"Estados Unidos", L"\u0421\u0428\u0410", L"\u0421\u0428\u0410", L"Amerika Serikat",
+             L"\u30a2\u30e1\u30ea\u30ab", L"\ubbf8\uad6d", L"\u7f8e\u56fd"},
+            {"JP", L"Japan", L"Japonya", L"Japan", L"Jap\u00f3n", L"Japon",
+             L"Jap\u00e3o", L"\u042f\u043f\u043e\u043d\u0438\u044f", L"\u042f\u043f\u043e\u043d\u0456\u044f",
+             L"Jepang", L"\u65e5\u672c", L"\uc77c\ubcf8", L"\u65e5\u672c"},
+            {"GB", L"United Kingdom", L"Birle\u015fik Krall\u0131k", L"Vereinigtes K\u00f6nigreich",
+             L"Reino Unido", L"Royaume-Uni", L"Reino Unido",
+             L"\u0412\u0435\u043b\u0438\u043a\u043e\u0431\u0440\u0438\u0442\u0430\u043d\u0438\u044f",
+             L"\u0412\u0435\u043b\u0438\u043a\u0430 \u0411\u0440\u0438\u0442\u0430\u043d\u0456\u044f",
+             L"Inggris", L"\u30a4\u30ae\u30ea\u30b9", L"\uc601\uad6d", L"\u82f1\u56fd"},
+            {"DE", L"Germany", L"Almanya", L"Deutschland", L"Alemania", L"Allemagne",
+             L"Alemanha", L"\u0413\u0435\u0440\u043c\u0430\u043d\u0438\u044f",
+             L"\u041d\u0456\u043c\u0435\u0447\u0447\u0438\u043d\u0430", L"Jerman",
+             L"\u30c9\u30a4\u30c4", L"\ub3c5\uc77c", L"\u5fb7\u56fd"},
+            {"FR", L"France", L"Fransa", L"Frankreich", L"Francia", L"France",
+             L"Fran\u00e7a", L"\u0424\u0440\u0430\u043d\u0446\u0438\u044f",
+             L"\u0424\u0440\u0430\u043d\u0446\u0456\u044f", L"Prancis",
+             L"\u30d5\u30e9\u30f3\u30b9", L"\ud504\ub791\uc2a4", L"\u6cd5\u56fd"},
+            {"ES", L"Spain", L"\u0130spanya", L"Spanien", L"Espa\u00f1a", L"Espagne",
+             L"Espanha", L"\u0418\u0441\u043f\u0430\u043d\u0438\u044f",
+             L"\u0406\u0441\u043f\u0430\u043d\u0456\u044f", L"Spanyol",
+             L"\u30b9\u30da\u30a4\u30f3", L"\uc2a4\ud398\uc778", L"\u897f\u73ed\u7259"},
+            {"PT", L"Portugal", L"Portekiz", L"Portugal", L"Portugal", L"Portugal",
+             L"Portugal", L"\u041f\u043e\u0440\u0442\u0443\u0433\u0430\u043b\u0438\u044f",
+             L"\u041f\u043e\u0440\u0442\u0443\u0433\u0430\u043b\u0456\u044f", L"Portugal",
+             L"\u30dd\u30eb\u30c8\u30ac\u30eb", L"\ud3ec\ub974\ud22c\uac08", L"\u8461\u8404\u7259"},
+            {"BR", L"Brazil", L"Brezilya", L"Brasilien", L"Brasil", L"Br\u00e9sil",
+             L"Brasil", L"\u0411\u0440\u0430\u0437\u0438\u043b\u0438\u044f",
+             L"\u0411\u0440\u0430\u0437\u0438\u043b\u0456\u044f", L"Brasil",
+             L"\u30d6\u30e9\u30b8\u30eb", L"\ube0c\ub77c\uc9c8", L"\u5df4\u897f"},
+            {"TR", L"T\u00fcrkiye", L"T\u00fcrkiye", L"T\u00fcrkei", L"Turqu\u00eda", L"Turquie",
+             L"Turquia", L"\u0422\u0443\u0440\u0446\u0438\u044f",
+             L"\u0422\u0443\u0440\u0435\u0447\u0447\u0438\u043d\u0430", L"Turki",
+             L"\u30c8\u30eb\u30b3", L"\ud280\ub974\ud0a4\uc608", L"\u571f\u8033\u5176"},
+            {"CN", L"China", L"\u00c7in", L"China", L"China", L"Chine",
+             L"China", L"\u041a\u0438\u0442\u0430\u0439", L"\u041a\u0438\u0442\u0430\u0439",
+             L"Tiongkok", L"\u4e2d\u56fd", L"\uc911\uad6d", L"\u4e2d\u56fd"},
+            {"RU", L"Russia", L"Rusya", L"Russland", L"Rusia", L"Russie",
+             L"R\u00fassia", L"\u0420\u043e\u0441\u0441\u0438\u044f",
+             L"\u0420\u043e\u0441\u0456\u044f", L"Rusia",
+             L"\u30ed\u30b7\u30a2", L"\ub7ec\uc2dc\uc544", L"\u4fc4\u7f57\u65af"},
+            {"UA", L"Ukraine", L"Ukrayna", L"Ukraine", L"Ucrania", L"Ukraine",
+             L"Ucr\u00e2nia", L"\u0423\u043a\u0440\u0430\u0438\u043d\u0430",
+             L"\u0423\u043a\u0440\u0430\u0457\u043d\u0430", L"Ukraina",
+             L"\u30a6\u30af\u30e9\u30a4\u30ca", L"\uc6b0\ud06c\ub77c\uc774\ub098", L"\u4e4c\u514b\u5170"},
+            {"ID", L"Indonesia", L"Endonezya", L"Indonesien", L"Indonesia", L"Indon\u00e9sie",
+             L"Indon\u00e9sia", L"\u0418\u043d\u0434\u043e\u043d\u0435\u0437\u0438\u044f",
+             L"\u0406\u043d\u0434\u043e\u043d\u0435\u0437\u0456\u044f", L"Indonesia",
+             L"\u30a4\u30f3\u30c9\u30cd\u30b7\u30a2", L"\uc778\ub3c4\ub124\uc2dc\uc544", L"\u5370\u5ea6\u5c3c\u897f\u4e9a"},
+            {"KR", L"South Korea", L"G\u00fcney Kore", L"S\u00fcdkorea", L"Corea del Sur", L"Cor\u00e9e du Sud",
+             L"Coreia do Sul", L"\u042e\u0436\u043d\u0430\u044f \u041a\u043e\u0440\u0435\u044f",
+             L"\u041f\u0456\u0432\u0434\u0435\u043d\u043d\u0430 \u041a\u043e\u0440\u0435\u044f",
+             L"Korea Selatan", L"\u97d3\u56fd", L"\ub300\ud55c\ubbfc\uad6d", L"\u97e9\u56fd"},
+            {"IT", L"Italy", L"\u0130talya", L"Italien", L"Italia", L"Italie",
+             L"It\u00e1lia", L"\u0418\u0442\u0430\u043b\u0438\u044f",
+             L"\u0406\u0442\u0430\u043b\u0456\u044f", L"Italia",
+             L"\u30a4\u30bf\u30ea\u30a2", L"\uc774\ud0c8\ub9ac\uc544", L"\u610f\u5927\u5229"},
+            {"CA", L"Canada", L"Kanada", L"Kanada", L"Canad\u00e1", L"Canada",
+             L"Canad\u00e1", L"\u041a\u0430\u043d\u0430\u0434\u0430",
+             L"\u041a\u0430\u043d\u0430\u0434\u0430", L"Kanada",
+             L"\u30ab\u30ca\u30c0", L"\uce90\ub098\ub2e4", L"\u52a0\u62ff\u5927"},
+            {"AU", L"Australia", L"Avustralya", L"Australien", L"Australia", L"Australie",
+             L"Austr\u00e1lia", L"\u0410\u0432\u0441\u0442\u0440\u0430\u043b\u0438\u044f",
+             L"\u0410\u0432\u0441\u0442\u0440\u0430\u043b\u0456\u044f", L"Australia",
+             L"\u30aa\u30fc\u30b9\u30c8\u30e9\u30ea\u30a2", L"\ud638\uc8fc", L"\u6fb3\u5927\u5229\u4e9a"},
+            {"IN", L"India", L"Hindistan", L"Indien", L"India", L"Inde",
+             L"\u00cdndia", L"\u0418\u043d\u0434\u0438\u044f",
+             L"\u0406\u043d\u0434\u0456\u044f", L"India",
+             L"\u30a4\u30f3\u30c9", L"\uc778\ub3c4", L"\u5370\u5ea6"},
+            {"MX", L"Mexico", L"Meksika", L"Mexiko", L"M\u00e9xico", L"Mexique",
+             L"M\u00e9xico", L"\u041c\u0435\u043a\u0441\u0438\u043a\u0430",
+             L"\u041c\u0435\u043a\u0441\u0438\u043a\u0430", L"Meksiko",
+             L"\u30e1\u30ad\u30b7\u30b3", L"\uba55\uc2dc\ucf54", L"\u58a8\u897f\u54e5"},
+            {"NL", L"Netherlands", L"Hollanda", L"Niederlande", L"Pa\u00edses Bajos", L"Pays-Bas",
+             L"Pa\u00edses Baixos", L"\u041d\u0438\u0434\u0435\u0440\u043b\u0430\u043d\u0434\u044b",
+             L"\u041d\u0456\u0434\u0435\u0440\u043b\u0430\u043d\u0434\u0438", L"Belanda",
+             L"\u30aa\u30e9\u30f3\u30c0", L"\ub124\ub35c\ub780\ub4dc", L"\u8377\u5170"},
+            {"SE", L"Sweden", L"\u0130sve\u00e7", L"Schweden", L"Suecia", L"Su\u00e8de",
+             L"Su\u00e9cia", L"\u0428\u0432\u0435\u0446\u0438\u044f",
+             L"\u0428\u0432\u0435\u0446\u0456\u044f", L"Swedia",
+             L"\u30b9\u30a6\u30a7\u30fc\u30c7\u30f3", L"\uc2a4\uc6e8\ub374", L"\u745e\u5178"},
+            {"PL", L"Poland", L"Polonya", L"Polen", L"Polonia", L"Pologne",
+             L"Pol\u00f4nia", L"\u041f\u043e\u043b\u044c\u0448\u0430",
+             L"\u041f\u043e\u043b\u044c\u0449\u0430", L"Polandia",
+             L"\u30dd\u30fc\u30e9\u30f3\u30c9", L"\ud3f4\ub780\ub4dc", L"\u6ce2\u5170"},
+            {"AR", L"Argentina", L"Arjantin", L"Argentinien", L"Argentina", L"Argentine",
+             L"Argentina", L"\u0410\u0440\u0433\u0435\u043d\u0442\u0438\u043d\u0430",
+             L"\u0410\u0440\u0433\u0435\u043d\u0442\u0438\u043d\u0430", L"Argentina",
+             L"\u30a2\u30eb\u30bc\u30f3\u30c1\u30f3", L"\uc544\ub974\ud5e8\ud2f0\ub098", L"\u963f\u6839\u5ef7"},
+            {"CH", L"Switzerland", L"\u0130svi\u00e7re", L"Schweiz", L"Suiza", L"Suisse",
+             L"Su\u00ed\u00e7a", L"\u0428\u0432\u0435\u0439\u0446\u0430\u0440\u0438\u044f",
+             L"\u0428\u0432\u0435\u0439\u0446\u0430\u0440\u0456\u044f", L"Swiss",
+             L"\u30b9\u30a4\u30b9", L"\uc2a4\uc704\uc2a4", L"\u745e\u58eb"},
+        };
+        for (const auto& r : kRegions) {
+            if (code == r.iso) {
+                if (language == "tr") return r.tr;
+                if (language == "de") return r.de;
+                if (language == "es") return r.es;
+                if (language == "fr") return r.fr;
+                if (language == "pt") return r.pt;
+                if (language == "ru") return r.ru;
+                if (language == "uk") return r.uk;
+                if (language == "id") return r.id;
+                if (language == "ja") return r.ja;
+                if (language == "ko") return r.ko;
+                if (language == "zh") return r.zh;
+                return r.en;
+            }
+        }
+        // Final NLS fallback: resolve via the country's primary/neutral English locale if GetLocaleInfoEx fails on cross-pairs.
+        const std::wstring enTag = L"en-" + toWide(code);
+        if (::GetLocaleInfoEx(enTag.c_str(), LOCALE_SENGCOUNTRY, buf, 128) > 0 && buf[0] != 0 &&
+            std::wcsncmp(buf, L"Unknown Region", 14) != 0) {
             return std::wstring(buf);
         }
     }

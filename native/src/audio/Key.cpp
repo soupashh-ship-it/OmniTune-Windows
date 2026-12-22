@@ -266,8 +266,14 @@ double estimateEnergy(const float* x, size_t frames, uint32_t rate, double* loud
                       double* onsetDensity) {
     if (!x || rate < 8000 || frames < static_cast<size_t>(rate) * 2) return -1;
     double sum2 = 0;
-    for (size_t i = 0; i < frames; ++i) sum2 += static_cast<double>(x[i]) * x[i];
+    for (size_t i = 0; i < frames; ++i) {
+        const double v = static_cast<double>(x[i]);
+        if (!std::isfinite(v)) return -1;
+        sum2 += v * v;
+    }
+    if (!std::isfinite(sum2)) return -1;
     const double rms = std::sqrt(sum2 / static_cast<double>(frames));
+    if (!std::isfinite(rms)) return -1;
     const double db = rms > 1e-9 ? 20 * std::log10(rms) : -120;
     const size_t n = pow2AtLeast(static_cast<size_t>(rate * 0.046));
     const size_t hop = n / 2;

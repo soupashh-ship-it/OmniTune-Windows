@@ -1922,7 +1922,15 @@ bool refreshPlaybackState(ot::ui::ShellState& state, ot::audio::PlaybackControll
           state.coverAccent.b != nextAccent->b));
     const std::wstring radioStationName = activeRadio ? ot::core::toWide(snapshot.radioStationName) : std::wstring{};
     const std::wstring radioStreamTitle = activeRadio ? ot::core::toWide(snapshot.radioStreamTitle) : std::wstring{};
-    const bool changed = state.nowPlayingTitle != title || state.nowPlayingArtist != artist ||
+    const bool previewErrorNow = !snapshot.previewError.empty();
+    if (previewErrorNow) {
+        ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::toWide(snapshot.previewError),
+                          ot::core::nowUnixMs());
+    }
+    const bool changed = previewErrorNow ||
+                         state.previewActive != snapshot.previewActive ||
+                         state.previewTrackId != snapshot.previewTrackId ||
+                         state.nowPlayingTitle != title || state.nowPlayingArtist != artist ||
                          state.playbackError != error || state.playbackPositionMs != snapshot.positionMs ||
                          state.playbackDurationMs != snapshot.durationMs || state.playbackActive != snapshot.active ||
                          state.playbackPlaying != snapshot.playing || state.playbackConnecting != snapshot.starting ||
@@ -5997,8 +6005,8 @@ int runApp(const LaunchOptions& options) {
                 syncShellIntegrations(true);
             } else {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                                  ot::core::trW(L"Blend mix loaded into Queue (") + std::to_wstring(q.items.size()) +
-                                      L" tracks).",
+                                  ot::core::trW(L"Blend mix loaded into Queue ({} tracks).",
+                                                {std::to_wstring(q.items.size())}),
                                   ot::core::nowUnixMs());
             }
             return true;
@@ -8823,8 +8831,8 @@ int runApp(const LaunchOptions& options) {
                 using Kind = ot::core::AiFetchResult::Kind;
                 if (completion->result.kind == Kind::Updated) {
                     ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                      ot::core::trW(L"AI blocklist updated (") +
-                                          std::to_wstring(completion->result.meta.entries) + L" artists).",
+                                      ot::core::trW(L"AI blocklist updated ({} artists).",
+                                                    {std::to_wstring(completion->result.meta.entries)}),
                                       ot::core::nowUnixMs());
                 } else if (completion->result.kind == Kind::Unchanged) {
                     ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"AI artist blocklist is already up to date."),
@@ -9169,8 +9177,8 @@ int runApp(const LaunchOptions& options) {
                 if (!state.playbackActive && firstAddedOrder < static_cast<int>(queueStore.activeQueue().order.size()))
                     playQueueOrderSlot(firstAddedOrder, true);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                  ot::core::trW(L"Added '") + completion->title + L"' (" +
-                                      std::to_wstring(completion->tracks.size()) + L" tracks) to queue.",
+                                  ot::core::trW(L"Added '{}' ({} tracks) to queue.",
+                                                {completion->title, std::to_wstring(completion->tracks.size())}),
                                   ot::core::nowUnixMs());
             } else if (completion && !completion->error.empty()) {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error,
@@ -11380,7 +11388,8 @@ int runApp(const LaunchOptions& options) {
             const uint64_t freed = ot::core::clearDirectoryContents(appPaths.imageCache);
             state.imageCacheSizeText = L"0 MB";
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              ot::core::trW(L"Image cache cleared (") + std::to_wstring(freed / (1024 * 1024)) + L" MB freed).",
+                              ot::core::trW(L"Image cache cleared ({} MB freed).",
+                                            {std::to_wstring(freed / (1024 * 1024))}),
                               ot::core::nowUnixMs());
             handled = true;
         }
@@ -11389,7 +11398,8 @@ int runApp(const LaunchOptions& options) {
             const uint64_t freed = ot::core::clearDirectoryContents(appPaths.ytmusicCache);
             state.catalogCacheSizeText = L"0 MB";
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              ot::core::trW(L"Catalog cache cleared (") + std::to_wstring(freed / (1024 * 1024)) + L" MB freed).",
+                              ot::core::trW(L"Catalog cache cleared ({} MB freed).",
+                                            {std::to_wstring(freed / (1024 * 1024))}),
                               ot::core::nowUnixMs());
             handled = true;
         }
@@ -11398,7 +11408,8 @@ int runApp(const LaunchOptions& options) {
             const uint64_t freed = ot::core::clearDirectoryContents(appPaths.audioCache);
             state.audioCacheSizeText = L"0 MB";
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              ot::core::trW(L"Song audio cache cleared (") + std::to_wstring(freed / (1024 * 1024)) + L" MB freed).",
+                              ot::core::trW(L"Song audio cache cleared ({} MB freed).",
+                                            {std::to_wstring(freed / (1024 * 1024))}),
                               ot::core::nowUnixMs());
             handled = true;
         }
@@ -12253,8 +12264,8 @@ int runApp(const LaunchOptions& options) {
                 if (!state.playbackActive && firstAddedOrder < static_cast<int>(queueStore.activeQueue().order.size()))
                     playQueueOrderSlot(firstAddedOrder, true);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                  ot::core::trW(L"Added '") + state.albumName + L"' (" +
-                                      std::to_wstring(state.albumTracks.size()) + L" tracks) to queue.",
+                                  ot::core::trW(L"Added '{}' ({} tracks) to queue.",
+                                                {state.albumName, std::to_wstring(state.albumTracks.size())}),
                                   ot::core::nowUnixMs());
             }
             handled = true;
@@ -12285,8 +12296,8 @@ int runApp(const LaunchOptions& options) {
                 syncQueueUi(state, queueStore);
                 state.queueDrawerOpen = true;
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                  ot::core::trW(L"Added '") + state.albumTracks[static_cast<std::size_t>(index)].title +
-                                      L"' to queue.",
+                                  ot::core::trW(L"Added '{}' to queue.",
+                                                {state.albumTracks[static_cast<std::size_t>(index)].title}),
                                   ot::core::nowUnixMs());
             }
             handled = true;
@@ -14780,8 +14791,9 @@ int runApp(const LaunchOptions& options) {
                 req.metadata.album = req.album;
                 if (req.videoId.empty()) {
                     ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                                      ot::core::trW(L"Play or pin a YouTube source for \"") + state.requestDownloadTitle +
-                                          L"\" before downloading.", ot::core::nowUnixMs());
+                                      ot::core::trW(L"Play or pin a YouTube source for \"{}\" before downloading.",
+                                                    {state.requestDownloadTitle}),
+                                      ot::core::nowUnixMs());
                 } else {
                     downloadQueue->enqueue(std::move(req), settings);
                     ot::ui::pushToast(state, ot::ui::ToastKind::Success,
@@ -15234,8 +15246,8 @@ int runApp(const LaunchOptions& options) {
         if (ot::app::qa::fixtureRoot().empty()) ot::app::commands::initSystemFeatures();
         if (const auto crashInfo = ot::core::CrashHandler::consumeUnreported()) {
             ot::ui::pushToast(state, ot::ui::ToastKind::Error,
-                              ot::core::trW(L"Recovered from an unexpected shutdown (") + ot::core::toWide(*crashInfo) +
-                                  L"). Check crashes folder for minidump.",
+                              ot::core::trW(L"Recovered from an unexpected shutdown ({}). Check crashes folder for minidump.",
+                                            {ot::core::toWide(*crashInfo)}),
                               ot::core::nowUnixMs(), 10'000);
         }
     }

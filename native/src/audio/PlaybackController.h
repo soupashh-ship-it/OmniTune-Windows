@@ -74,6 +74,7 @@ struct PlaybackSnapshot {
     int audioItag = 0;
     bool previewActive = false;
     std::string previewTrackId;
+    std::string previewError;
     bool preloading = false;
     std::string preloadedTrackId;
     // Wave 4A: Live WASAPI exclusive & SpeechDsp telemetry (D6-13, D6-15)
@@ -129,7 +130,9 @@ public:
                             std::string* error = nullptr);
     void cancelPreviewResolve();
     void stopPreview();
-    bool previewActive() const { return _engine.previewActive(); }
+    bool previewActive() const {
+        return _engine.previewActive() || _previewJobActive.load(std::memory_order_acquire);
+    }
     const Spectrum& spectrum() const { return _engine.spectrum(); }
     PlaybackSnapshot snapshot();
     uint64_t generation() const { return _generation.load(std::memory_order_acquire); }
@@ -185,6 +188,7 @@ private:
     std::string _audioSource;
     int _audioItag = 0;
     std::string _previewTrackId;
+    std::string _previewError;
     int64_t _previewStartedMs = 0;
     struct PreviewResolveJob {
         uint64_t gen = 0;
@@ -198,6 +202,7 @@ private:
         std::string error;
     };
     std::atomic<uint64_t> _previewGen{0};
+    std::atomic<bool> _previewJobActive{false};
     std::shared_ptr<PreviewResolveJob> _previewJob;
     std::string _radioTrackId;
     std::wstring _radioCoverSource;

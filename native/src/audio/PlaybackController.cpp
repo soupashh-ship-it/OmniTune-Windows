@@ -960,12 +960,14 @@ bool PlaybackController::startPreviewFile(const std::filesystem::path& file, std
     if (!_engine.startPreview(file, startMs, gain, error)) return false;
     std::lock_guard lock(_settingsMutex);
     _previewTrackId = std::move(trackId);
+    _previewError.clear();
     _previewStartedMs = ot::core::nowUnixMs();
     return true;
 }
 
 void PlaybackController::cancelPreviewResolve() {
     _previewGen.fetch_add(1, std::memory_order_acq_rel);
+    _previewJobActive.store(false, std::memory_order_release);
     std::lock_guard lock(_settingsMutex);
     if (_previewJob) {
         _previewJob->cancel.store(true, std::memory_order_release);
@@ -1002,7 +1004,9 @@ bool PlaybackController::startPreviewOnline(CloudTrackRequest request, int64_t s
         std::lock_guard lock(_settingsMutex);
         _previewJob = job;
         _previewTrackId = request.trackId;
+        _previewError.clear();
     }
+    _previewJobActive.store(true, std::memory_order_release);
 
     // Fast path: already cached on disk for known videoId.
     if (cache && !request.videoId.empty()) {
@@ -1069,6 +1073,7 @@ void PlaybackController::stopPreview() {
     _engine.stopPreview();
     std::lock_guard lock(_settingsMutex);
     _previewTrackId.clear();
+    _previewError.clear();
     _previewStartedMs = 0;
 }
 
@@ -1130,6 +1135,7 @@ PlaybackSnapshot PlaybackController::snapshot() {
         std::lock_guard lock(_settingsMutex);
         if (_previewJob && _previewJob->done.load(std::memory_order_acquire)) {
             finishedPreview = std::move(_previewJob);
+            _previewJobActive.store(false, std::memory_order_release);
         }
     }
     if (finishedPreview &&
@@ -1141,17 +1147,20 @@ PlaybackSnapshot PlaybackController::snapshot() {
                                      &previewErr)) {
                 std::lock_guard lock(_settingsMutex);
                 _previewTrackId = finishedPreview->trackId;
+                _previewError.clear();
                 _previewStartedMs = ot::core::nowUnixMs();
             } else {
                 ot::core::Log::warn("Preview", "engine startPreview failed: " + previewErr);
                 std::lock_guard lock(_settingsMutex);
                 _previewTrackId.clear();
+                _previewError = previewErr.empty() ? "Could not start preview playback." : std::move(previewErr);
                 _previewStartedMs = 0;
             }
         } else {
             ot::core::Log::warn("Preview", "online preview failed: " + finishedPreview->error);
             std::lock_guard lock(_settingsMutex);
             _previewTrackId.clear();
+            _previewError = finishedPreview->error.empty() ? "Could not load track preview." : finishedPreview->error;
             _previewStartedMs = 0;
         }
     }
@@ -1169,20 +1178,24 @@ PlaybackSnapshot PlaybackController::snapshot() {
     const uint64_t gen = _generation.load(std::memory_order_acquire);
     if (_radioStarting.load(std::memory_order_acquire)) {
         std::lock_guard lock(_settingsMutex);
+        std::string previewErr = std::move(_previewError);
+        _previewError.clear();
         return {{}, _title, _artist, {}, 0, -1, false, true, true, true, _radioTrackId, _radioCoverSource, {}, gen,
                 false, false, EngineErrorKind::None, false, false, _radioStationName, _radioStreamTitle, false, false,
                 1.0f, {}, 0, "radio", 0, _engine.previewActive() || (_previewJob != nullptr), _previewTrackId,
-                _preloadBusy.load(std::memory_order_relaxed), _preloadedTrackId};
+                std::move(previewErr), _preloadBusy.load(std::memory_order_relaxed), _preloadedTrackId};
     }
 
     if (_cloudStarting.load(std::memory_order_acquire)) {
         std::lock_guard lock(_settingsMutex);
         const int64_t pendingSeek = _pendingSeekMs.load(std::memory_order_acquire);
+        std::string previewErr = std::move(_previewError);
+        _previewError.clear();
         return {{}, _title, _artist, {}, pendingSeek > 0 ? pendingSeek : 0, _durationHintMs, false, true, true, false,
                 _trackId, _coverSource, _videoId, gen, false, false, EngineErrorKind::None, false, false, {}, {},
                 false, false, _playbackSpeed, _audioCodec, _audioBitrateKbps, _audioSource, _audioItag,
                 _engine.previewActive() || (_previewJob != nullptr), _previewTrackId,
-                _preloadBusy.load(std::memory_order_relaxed), _preloadedTrackId};
+                std::move(previewErr), _preloadBusy.load(std::memory_order_relaxed), _preloadedTrackId};
     }
 
     const bool radio = _radioActive.load(std::memory_order_acquire);
@@ -1206,6 +1219,8 @@ PlaybackSnapshot PlaybackController::snapshot() {
     else if (streamFailed && _error.empty()) error = _engine.streamError();
     else error = _error;
 
+    std::string previewErr = std::move(_previewError);
+    _previewError.clear();
     return {_file,
             _title,
             _artist,
@@ -1236,6 +1251,7 @@ PlaybackSnapshot PlaybackController::snapshot() {
             radio ? 0 : _audioItag,
             _engine.previewActive() || (_previewJob != nullptr),
             _previewTrackId,
+            std::move(previewErr),
             _preloadBusy.load(std::memory_order_relaxed),
             _preloadedTrackId,
             _output.exclusive(),

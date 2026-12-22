@@ -37,8 +37,10 @@ public:
 private:
     void choose(std::string_view choice);
     void openLanguageMenu();
+    void refreshTooltipsIfNeeded();
 
     ShellState& state_;
+    std::string lastLang_;
     class ActionSlot;
     ActionSlot* langBtn_ = nullptr;
     ActionSlot* ytmBtn_ = nullptr;

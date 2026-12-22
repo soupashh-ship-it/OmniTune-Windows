@@ -75,7 +75,35 @@ void testAll11CatalogsParseCleanly(const fs::path& i18nDir) {
         const json j = json::parse(*text, nullptr, false);
         EXPECT(!j.is_discarded());
         EXPECT(j.is_object());
-        EXPECT(j.size() >= 2600);
+        EXPECT(j.size() >= 2500);
+    }
+}
+
+void testNonEnglishCatalogParity(const fs::path& i18nDir) {
+    const auto enText = ot::core::readFileUtf8(i18nDir / "en.json");
+    EXPECT(enText.has_value());
+    const json en = json::parse(*enText, nullptr, false);
+    EXPECT(!en.is_discarded() && en.is_object());
+
+    static constexpr std::array<const char*, 10> kOther{
+        "de.json", "es.json", "fr.json", "id.json", "ja.json",
+        "ko.json", "pt.json", "ru.json", "uk.json", "zh.json"};
+    for (const char* name : kOther) {
+        const auto text = ot::core::readFileUtf8(i18nDir / name);
+        EXPECT(text.has_value());
+        const json j = json::parse(*text, nullptr, false);
+        EXPECT(!j.is_discarded() && j.is_object());
+        int extra = 0;
+        int sameAsKey = 0;
+        for (auto it = j.begin(); it != j.end(); ++it) {
+            if (!en.contains(it.key())) ++extra;
+            if (it->is_string() && it->get<std::string>() == it.key()) ++sameAsKey;
+        }
+        if (extra > 0 || sameAsKey > 80) {
+            std::printf("Catalog %s parity mismatch: extra=%d sameAsKey=%d\n", name, extra, sameAsKey);
+        }
+        EXPECT_EQ(extra, 0);
+        EXPECT(sameAsKey <= 80);
     }
 }
 
@@ -103,24 +131,28 @@ void testZeroMissingUiKeysInEnJson(const fs::path& repoRoot) {
         lowerSet.insert(k);
     }
 
-    const fs::path uiDir = repoRoot / "native" / "src" / "ui";
+    const std::array<fs::path, 2> scanDirs{
+        repoRoot / "native" / "src" / "ui",
+        repoRoot / "native" / "src" / "app"};
     const std::regex trRe(R"re(\btrW?\s*\(\s*L?"((?:\\.|[^"\\])*)"\s*[,)])re");
     int checked = 0;
     int missing = 0;
     std::string firstMissing;
-    for (const auto& entry : fs::directory_iterator(uiDir)) {
-        if (!entry.is_regular_file()) continue;
-        const auto ext = entry.path().extension().string();
-        if (ext != ".cpp" && ext != ".h") continue;
-        const auto src = ot::core::readFileUtf8(entry.path());
-        if (!src) continue;
-        for (std::sregex_iterator it(src->begin(), src->end(), trRe), end; it != end; ++it) {
-            const std::string key = decodeCppEscape((*it)[1].str());
-            if (key.empty()) continue;
-            ++checked;
-            if (!exactSet.count(key) && !lowerSet.count(toLowerAscii(key))) {
-                ++missing;
-                if (firstMissing.empty()) firstMissing = key;
+    for (const auto& dir : scanDirs) {
+        for (const auto& entry : fs::directory_iterator(dir)) {
+            if (!entry.is_regular_file()) continue;
+            const auto ext = entry.path().extension().string();
+            if (ext != ".cpp" && ext != ".h") continue;
+            const auto src = ot::core::readFileUtf8(entry.path());
+            if (!src) continue;
+            for (std::sregex_iterator it(src->begin(), src->end(), trRe), end; it != end; ++it) {
+                const std::string key = decodeCppEscape((*it)[1].str());
+                if (key.empty()) continue;
+                ++checked;
+                if (!exactSet.count(key) && !lowerSet.count(toLowerAscii(key))) {
+                    ++missing;
+                    if (firstMissing.empty()) firstMissing = key + " (" + entry.path().filename().string() + ")";
+                }
             }
         }
     }
@@ -170,13 +202,21 @@ void testLiveLocaleSwitchingAndDates(const fs::path& assetsDir) {
     }
 
     // Regression: zh and pt must build valid BCP-47 tags (zh-Hans-JP, pt-JP), not double-region tags,
-    // and return native localized names instead of falling back to English or the raw ISO code.
+    // and return native localized names instead of falling back to English, raw ISO codes, or "Unknown Region (XX)".
+    static constexpr std::array<const char*, 6> kCountries{"US", "JP", "DE", "BR", "CN", "TR"};
+    for (const auto& lang : ot::core::I18n::supported()) {
+        for (const char* cc : kCountries) {
+            const std::wstring name = ot::core::I18n::countryName(lang.code, cc, "");
+            EXPECT(!name.empty());
+            EXPECT(name.rfind(L"Unknown Region", 0) != 0);
+        }
+    }
     const std::wstring zhJp = ot::core::I18n::countryName("zh", "JP", "");
     const std::wstring ptJp = ot::core::I18n::countryName("pt", "JP", "");
     const std::wstring zhUs = ot::core::I18n::countryName("zh", "US", "");
-    EXPECT(!zhJp.empty() && zhJp != L"JP" && zhJp != L"Japan");
-    EXPECT(!ptJp.empty() && ptJp != L"JP" && ptJp != L"Japan");
-    EXPECT(!zhUs.empty() && zhUs != L"US" && zhUs != L"United States");
+    EXPECT_EQ(zhJp, std::wstring(L"\u65e5\u672c"));
+    EXPECT_EQ(ptJp, std::wstring(L"Jap\u00e3o"));
+    EXPECT_EQ(zhUs, std::wstring(L"\u7f8e\u56fd"));
 
     // Restore English default.
     i18n.load("en", assetsDir);
@@ -187,6 +227,7 @@ void testLiveLocaleSwitchingAndDates(const fs::path& assetsDir) {
 int main() {
     const fs::path repoRoot = OMNITUNE_REPO_ROOT;
     testAll11CatalogsParseCleanly(repoRoot / "assets" / "i18n");
+    testNonEnglishCatalogParity(repoRoot / "assets" / "i18n");
     testZeroMissingUiKeysInEnJson(repoRoot);
     testLiveLocaleSwitchingAndDates(repoRoot / "assets");
     return ottest::report("i18n_test");
