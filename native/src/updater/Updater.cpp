@@ -11,11 +11,15 @@
 #include <shellapi.h>
 #include <winver.h>
 #include <bcrypt.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cctype>
+#include <charconv>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -23,6 +27,8 @@
 
 #pragma comment(lib, "version.lib")
 #pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "wintrust.lib")
+#pragma comment(lib, "crypt32.lib")
 
 namespace ot::updater {
 namespace {
@@ -46,6 +52,75 @@ bool isHexHash(std::string_view value) {
     return value.size() == 64 && std::all_of(value.begin(), value.end(), [](unsigned char c) {
         return std::isxdigit(c) != 0;
     });
+}
+
+bool decodeHex(std::string_view hex, std::vector<uint8_t>& out) {
+    out.clear();
+    if (hex.empty() || (hex.size() % 2) != 0) return false;
+    out.reserve(hex.size() / 2);
+    auto nib = [](unsigned char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < hex.size(); i += 2) {
+        const int hi = nib(static_cast<unsigned char>(hex[i]));
+        const int lo = nib(static_cast<unsigned char>(hex[i + 1]));
+        if (hi < 0 || lo < 0) {
+            out.clear();
+            return false;
+        }
+        out.push_back(static_cast<uint8_t>((hi << 4) | lo));
+    }
+    return true;
+}
+
+bool decodeBase64(std::string_view b64, std::vector<uint8_t>& out) {
+    out.clear();
+    if (b64.empty()) return false;
+    DWORD needed = 0;
+    if (!::CryptStringToBinaryA(b64.data(), static_cast<DWORD>(b64.size()),
+                                CRYPT_STRING_BASE64, nullptr, &needed, nullptr, nullptr) ||
+        needed == 0 || needed > 4096) {
+        return false;
+    }
+    out.resize(needed);
+    if (!::CryptStringToBinaryA(b64.data(), static_cast<DWORD>(b64.size()),
+                                CRYPT_STRING_BASE64, out.data(), &needed, nullptr, nullptr)) {
+        out.clear();
+        return false;
+    }
+    out.resize(needed);
+    return true;
+}
+
+bool decodeSignature(std::string_view text, std::vector<uint8_t>& out) {
+    std::string trimmed(text);
+    trimmed.erase(std::remove_if(trimmed.begin(), trimmed.end(), [](unsigned char c) {
+        return std::isspace(c) != 0;
+    }), trimmed.end());
+    if (trimmed.size() == 128 && decodeHex(trimmed, out) && out.size() == 64) return true;
+    if (decodeBase64(trimmed, out) && out.size() == 64) return true;
+    out.clear();
+    return false;
+}
+
+bool signatureRequired(std::string_view pinnedPublicKeyHex) {
+    return !pinnedPublicKeyHex.empty() || OT_UPDATER_REQUIRE_SIGNATURE != 0;
+}
+
+std::string readTrimmedSidecar(const fs::path& sigPath) {
+    std::error_code ec;
+    if (!fs::is_regular_file(sigPath, ec)) return {};
+    const auto sz = fs::file_size(sigPath, ec);
+    if (ec || sz == 0 || sz > 4096) return {};
+    std::ifstream in(sigPath, std::ios::binary);
+    if (!in) return {};
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.erase(text.begin());
+    return text;
 }
 
 std::string hashFromAssetDigest(std::string value) {
@@ -149,7 +224,203 @@ std::string hexDigest(std::span<const uint8_t> digest) {
     return result;
 }
 
+std::string_view trimToken(std::string_view sv) {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '`'))
+        sv.remove_prefix(1);
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '`'))
+        sv.remove_suffix(1);
+    return sv;
+}
+
 } // namespace
+
+bool sha256Bytes(std::span<const uint8_t> data, std::array<uint8_t, 32>& digestOut) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    DWORD objLen = 0, resLen = 0;
+    if (!BCRYPT_SUCCESS(::BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) ||
+        !BCRYPT_SUCCESS(::BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH,
+                                            reinterpret_cast<PUCHAR>(&objLen), sizeof(objLen), &resLen, 0))) {
+        if (alg) ::BCryptCloseAlgorithmProvider(alg, 0);
+        return false;
+    }
+    std::vector<uint8_t> obj(objLen);
+    bool ok = BCRYPT_SUCCESS(::BCryptCreateHash(alg, &hash, obj.data(), objLen, nullptr, 0, 0)) &&
+              writeHashChunk(hash, data) &&
+              BCRYPT_SUCCESS(::BCryptFinishHash(hash, digestOut.data(), static_cast<ULONG>(digestOut.size()), 0));
+    if (hash) ::BCryptDestroyHash(hash);
+    ::BCryptCloseAlgorithmProvider(alg, 0);
+    return ok;
+}
+
+bool sha256File(const fs::path& path, std::array<uint8_t, 32>& digestOut, std::string& error) {
+    error.clear();
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        error = "Cannot open file for SHA-256 verification.";
+        return false;
+    }
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    DWORD objLen = 0, resLen = 0;
+    if (!BCRYPT_SUCCESS(::BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) ||
+        !BCRYPT_SUCCESS(::BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH,
+                                            reinterpret_cast<PUCHAR>(&objLen), sizeof(objLen), &resLen, 0))) {
+        if (alg) ::BCryptCloseAlgorithmProvider(alg, 0);
+        error = "Cannot initialize SHA-256 verification.";
+        return false;
+    }
+    std::vector<uint8_t> obj(objLen);
+    if (!BCRYPT_SUCCESS(::BCryptCreateHash(alg, &hash, obj.data(), objLen, nullptr, 0, 0))) {
+        ::BCryptCloseAlgorithmProvider(alg, 0);
+        error = "Cannot initialize SHA-256 hash.";
+        return false;
+    }
+    std::array<uint8_t, 65536> buf{};
+    bool ok = true;
+    while (in) {
+        in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize got = in.gcount();
+        if (got > 0 && !writeHashChunk(hash, std::span<const uint8_t>(buf.data(), static_cast<std::size_t>(got)))) {
+            ok = false;
+            break;
+        }
+    }
+    ok = ok && !in.bad() &&
+         BCRYPT_SUCCESS(::BCryptFinishHash(hash, digestOut.data(), static_cast<ULONG>(digestOut.size()), 0));
+    ::BCryptDestroyHash(hash);
+    ::BCryptCloseAlgorithmProvider(alg, 0);
+    if (!ok) error = "Failed computing SHA-256 digest.";
+    return ok;
+}
+
+bool verifyEcdsaP256Digest(std::span<const uint8_t> digest32,
+                           std::span<const uint8_t> signatureRS,
+                           std::span<const uint8_t> publicKeyXY,
+                           std::string& error) {
+    error.clear();
+    if (digest32.size() != 32) {
+        error = "Expected 32-byte SHA-256 digest for ECDSA P-256 verification.";
+        return false;
+    }
+    if (signatureRS.size() != 64) {
+        error = "Release signature must be a 64-byte raw ECDSA P-256 (r||s) signature.";
+        return false;
+    }
+    if (publicKeyXY.size() == 65 && publicKeyXY[0] == 0x04) {
+        publicKeyXY = publicKeyXY.subspan(1, 64);
+    }
+    if (publicKeyXY.size() != 64) {
+        error = "Pinned ECDSA P-256 public key must be 64 bytes (X||Y).";
+        return false;
+    }
+
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    if (!BCRYPT_SUCCESS(::BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0))) {
+        error = "Cannot initialize CNG ECDSA P-256 provider.";
+        return false;
+    }
+
+    std::array<uint8_t, sizeof(BCRYPT_ECCKEY_BLOB) + 64> blob{};
+    auto* hdr = reinterpret_cast<BCRYPT_ECCKEY_BLOB*>(blob.data());
+    hdr->dwMagic = BCRYPT_ECDSA_PUBLIC_P256_MAGIC;
+    hdr->cbKey = 32;
+    std::memcpy(blob.data() + sizeof(BCRYPT_ECCKEY_BLOB), publicKeyXY.data(), 64);
+
+    BCRYPT_KEY_HANDLE key = nullptr;
+    const NTSTATUS impSt = ::BCryptImportKeyPair(
+        alg, nullptr, BCRYPT_ECCPUBLIC_BLOB, &key, blob.data(), static_cast<ULONG>(blob.size()), 0);
+    if (!BCRYPT_SUCCESS(impSt) || !key) {
+        ::BCryptCloseAlgorithmProvider(alg, 0);
+        error = "Pinned ECDSA P-256 public key is invalid.";
+        return false;
+    }
+
+    const NTSTATUS verSt = ::BCryptVerifySignature(
+        key, nullptr,
+        const_cast<PUCHAR>(digest32.data()), static_cast<ULONG>(digest32.size()),
+        const_cast<PUCHAR>(signatureRS.data()), static_cast<ULONG>(signatureRS.size()),
+        0);
+    ::BCryptDestroyKey(key);
+    ::BCryptCloseAlgorithmProvider(alg, 0);
+
+    if (!BCRYPT_SUCCESS(verSt)) {
+        error = "Release ECDSA P-256 signature verification failed.";
+        return false;
+    }
+    return true;
+}
+
+bool verifyEcdsaP256Signature(std::span<const uint8_t> data,
+                              std::span<const uint8_t> signatureRS,
+                              std::span<const uint8_t> publicKeyXY,
+                              std::string& error) {
+    std::array<uint8_t, 32> digest{};
+    if (!sha256Bytes(data, digest)) {
+        error = "Cannot compute SHA-256 digest for signature verification.";
+        return false;
+    }
+    return verifyEcdsaP256Digest(digest, signatureRS, publicKeyXY, error);
+}
+
+bool verifyEcdsaP256SignatureHex(std::span<const uint8_t> digest32,
+                                 std::string_view signatureHexOrB64,
+                                 std::string_view publicKeyHex,
+                                 std::string& error) {
+    error.clear();
+    if (signatureHexOrB64.empty()) {
+        error = "Release signature is missing.";
+        return false;
+    }
+    std::vector<uint8_t> pubKey;
+    if (!decodeHex(publicKeyHex, pubKey) || (pubKey.size() != 64 && pubKey.size() != 65)) {
+        error = "Pinned release public key hex is invalid.";
+        return false;
+    }
+    std::vector<uint8_t> sigBytes;
+    if (!decodeSignature(signatureHexOrB64, sigBytes)) {
+        error = "Release signature encoding is invalid (expected 64-byte raw r||s hex or base64).";
+        return false;
+    }
+    return verifyEcdsaP256Digest(digest32, sigBytes, pubKey, error);
+}
+
+bool verifyAuthenticodeSignature(const fs::path& executable,
+                                 bool& hasSignature,
+                                 std::string& error) {
+    hasSignature = false;
+    error.clear();
+
+    WINTRUST_FILE_INFO fileInfo{};
+    fileInfo.cbStruct = sizeof(fileInfo);
+    fileInfo.pcwszFilePath = executable.c_str();
+
+    WINTRUST_DATA wt{};
+    wt.cbStruct = sizeof(wt);
+    wt.dwUIChoice = WTD_UI_NONE;
+    wt.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+    wt.dwUnionChoice = WTD_CHOICE_FILE;
+    wt.pFile = &fileInfo;
+    wt.dwStateAction = WTD_STATEACTION_VERIFY;
+    wt.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    const LONG status = ::WinVerifyTrust(nullptr, &action, &wt);
+
+    wt.dwStateAction = WTD_STATEACTION_CLOSE;
+    (void)::WinVerifyTrust(nullptr, &action, &wt);
+
+    if (status == TRUST_E_NOSIGNATURE) {
+        hasSignature = false;
+        return true;
+    }
+    hasSignature = true;
+    if (status == ERROR_SUCCESS) {
+        return true;
+    }
+    error = "Windows Authenticode signature verification failed (code " + std::to_string(static_cast<unsigned long>(status)) + ").";
+    return false;
+}
 
 bool parseReleaseDocument(const std::string& document, ReleaseInfo& release, std::string& error) {
     error.clear();
@@ -181,6 +452,7 @@ bool parseReleaseDocument(const std::string& document, ReleaseInfo& release, std
             asset.url = getString(item, "browser_download_url");
             asset.size = getInteger(item, "size");
             asset.sha256 = hashFromAssetDigest(getString(item, "digest"));
+            asset.signature = signatureFromNotes(release.notes, asset.name);
             if (!asset.name.empty() && !asset.url.empty()) release.assets.push_back(std::move(asset));
         }
     }
@@ -193,32 +465,25 @@ std::string checksumFromNotes(const std::string& notes, const std::string& asset
     const std::string assetLower = lower(assetName);
     std::istringstream lines(notes);
     std::string line;
-    auto trimView = [](std::string_view sv) {
-        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '`'))
-            sv.remove_prefix(1);
-        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '`'))
-            sv.remove_suffix(1);
-        return sv;
-    };
     while (std::getline(lines, line)) {
         const std::string low = lower(line);
-        const std::string_view tv = trimView(low);
+        const std::string_view tv = trimToken(low);
         if (tv.size() < 64) continue;
         // Format 1: "<64hex> [ *]<assetName>"
         if (tv.size() > 64 && isHexHash(tv.substr(0, 64)) &&
             (tv[64] == ' ' || tv[64] == '\t')) {
-            std::string_view rest = trimView(tv.substr(64));
+            std::string_view rest = trimToken(tv.substr(64));
             if (!rest.empty() && rest.front() == '*') rest.remove_prefix(1);
             if (rest == assetLower) return std::string(tv.substr(0, 64));
         }
         // Format 2: "sha256[:=] <64hex> <assetName>"
         if (tv.starts_with("sha256")) {
-            std::string_view after = trimView(tv.substr(6));
+            std::string_view after = trimToken(tv.substr(6));
             if (!after.empty() && (after.front() == ':' || after.front() == '=')) {
-                after = trimView(after.substr(1));
+                after = trimToken(after.substr(1));
                 if (after.size() > 64 && isHexHash(after.substr(0, 64)) &&
                     (after[64] == ' ' || after[64] == '\t')) {
-                    const std::string_view rest = trimView(after.substr(64));
+                    const std::string_view rest = trimToken(after.substr(64));
                     if (rest == assetLower) return std::string(after.substr(0, 64));
                 }
             }
@@ -227,15 +492,41 @@ std::string checksumFromNotes(const std::string& notes, const std::string& asset
         if (tv.starts_with(assetLower)) {
             std::string_view after = tv.substr(assetLower.size());
             if (!after.empty() && (after.front() == ':' || after.front() == ' ' || after.front() == '\t')) {
-                after = trimView(after.substr(1));
+                after = trimToken(after.substr(1));
                 if (after.starts_with("sha256")) {
-                    after = trimView(after.substr(6));
+                    after = trimToken(after.substr(6));
                     if (!after.empty() && (after.front() == ':' || after.front() == '=')) {
-                        after = trimView(after.substr(1));
+                        after = trimToken(after.substr(1));
                         if (after.size() == 64 && isHexHash(after)) return std::string(after);
                     }
                 }
             }
+        }
+    }
+    return {};
+}
+
+std::string signatureFromNotes(const std::string& notes, const std::string& assetName) {
+    if (assetName.empty()) return {};
+    const std::string assetLower = lower(assetName);
+    std::istringstream lines(notes);
+    std::string line;
+    while (std::getline(lines, line)) {
+        // Preserve original case for base64 signatures; only lowercase key/asset comparisons.
+        const std::string_view tv = trimToken(line);
+        if (tv.size() < 16) continue;
+        const std::string low = lower(std::string(tv));
+        if (!low.starts_with("sig")) continue;
+        std::string_view after = trimToken(tv.substr(3));
+        if (after.empty() || (after.front() != ':' && after.front() != '=')) continue;
+        after = trimToken(after.substr(1));
+        const auto ws = after.find_first_of(" \t");
+        if (ws == std::string_view::npos) continue;
+        const std::string_view sigTok = trimToken(after.substr(0, ws));
+        const std::string_view nameTok = trimToken(after.substr(ws + 1));
+        if (lower(std::string(nameTok)) == assetLower && !sigTok.empty()) {
+            std::vector<uint8_t> decoded;
+            if (decodeSignature(sigTok, decoded)) return std::string(sigTok);
         }
     }
     return {};
@@ -303,6 +594,10 @@ bool downloadInstaller(const ReleaseInfo& release, const ReleaseAsset& asset,
         error = "Release has no SHA-256 checksum for the installer; refusing to run an unverified asset.";
         return false;
     }
+    const std::string assetSig = !asset.signature.empty()
+        ? asset.signature
+        : signatureFromNotes(release.notes, asset.name);
+
     const std::wstring leaf = fs::path(core::toWide(asset.name)).filename().wstring();
     if (leaf.empty() || leaf == L"." || leaf == L"..") {
         error = "Update asset has an unsafe filename.";
@@ -345,8 +640,8 @@ bool downloadInstaller(const ReleaseInfo& release, const ReleaseAsset& asset,
     DWORD objectLength = 0, resultLength = 0;
     if (!BCRYPT_SUCCESS(::BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) ||
         !BCRYPT_SUCCESS(::BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH,
-                                             reinterpret_cast<PUCHAR>(&objectLength), sizeof objectLength,
-                                             &resultLength, 0))) {
+                                            reinterpret_cast<PUCHAR>(&objectLength), sizeof objectLength,
+                                            &resultLength, 0))) {
         if (algorithm) ::BCryptCloseAlgorithmProvider(algorithm, 0);
         output.close(); std::error_code ec; fs::remove_all(stage, ec);
         error = "Cannot initialize SHA-256 verification.";
@@ -399,23 +694,44 @@ bool downloadInstaller(const ReleaseInfo& release, const ReleaseAsset& asset,
         error = "Update installer SHA-256 verification failed.";
     else if (done != asset.size) error = "Downloaded update size did not match the GitHub release metadata.";
     else {
-        if (lower(core::toUtf8(target.extension().wstring())) == ".zip") {
+        const std::string_view pinnedKey = kPinnedReleasePublicKeyHex;
+        const bool isZip = lower(core::toUtf8(target.extension().wstring())) == ".zip";
+        if (isZip) {
+            bool zipSigVerified = false;
+            if (signatureRequired(pinnedKey)) {
+                if (pinnedKey.empty()) {
+                    error = "Updater requires a release signature but no public key is pinned.";
+                    std::error_code ec; fs::remove_all(stage, ec);
+                    return false;
+                }
+                if (!verifyEcdsaP256SignatureHex(digest, assetSig, pinnedKey, error)) {
+                    std::error_code ec; fs::remove_all(stage, ec);
+                    return false;
+                }
+                zipSigVerified = true;
+            }
             const fs::path extracted = stage / L"verified";
             if (!setup::extractVerifiedZip(target, 0, extracted, error)) {
                 std::error_code ec; fs::remove_all(stage, ec);
                 return false;
             }
             const fs::path setup = extracted / L"OmniTuneSetup.exe";
-            if (!verifyProductExecutable(setup, release.version, error)) {
+            // If ZIP signature was already verified against pinned key, still enforce PE, version, and
+            // Authenticode (when present) on the extracted setup executable.
+            if (!verifyProductExecutable(setup, release.version, {}, zipSigVerified ? std::string_view{} : pinnedKey, error)) {
                 std::error_code ec; fs::remove_all(stage, ec);
                 return false;
             }
             installerPath = setup;
             return true;
         }
-        if (!verifyProductExecutable(target, release.version, error)) {
+        if (!verifyProductExecutable(target, release.version, assetSig, pinnedKey, error)) {
             std::error_code ec; fs::remove_all(stage, ec);
             return false;
+        }
+        if (!assetSig.empty()) {
+            std::ofstream sigFile(target.wstring() + L".sig", std::ios::binary | std::ios::trunc);
+            if (sigFile) sigFile << assetSig;
         }
         installerPath = target;
         return true;
@@ -426,6 +742,12 @@ bool downloadInstaller(const ReleaseInfo& release, const ReleaseAsset& asset,
 }
 
 bool verifyProductExecutable(const fs::path& executable, const std::string& expectedVersion,
+                             std::string& error) {
+    return verifyProductExecutable(executable, expectedVersion, {}, kPinnedReleasePublicKeyHex, error);
+}
+
+bool verifyProductExecutable(const fs::path& executable, const std::string& expectedVersion,
+                             std::string_view signatureHexOrB64, std::string_view pinnedPublicKeyHex,
                              std::string& error) {
     error.clear();
     std::ifstream file(executable, std::ios::binary);
@@ -456,6 +778,7 @@ bool verifyProductExecutable(const fs::path& executable, const std::string& expe
         error = "Downloaded installer is not an AMD64 Windows application.";
         return false;
     }
+    file.close();
 
     std::string company, product, version;
     if (!readVersionIdentity(executable, company, product, version, error)) return false;
@@ -470,6 +793,29 @@ bool verifyProductExecutable(const fs::path& executable, const std::string& expe
     if (core::compareVersions(normalizeVersion(version), normalizeVersion(expectedVersion)) != 0) {
         error = "Downloaded executable version does not match the GitHub release.";
         return false;
+    }
+
+    // Fail closed if an Authenticode signature is present and invalid/untrusted/revoked.
+    bool hasAuthenticode = false;
+    if (!verifyAuthenticodeSignature(executable, hasAuthenticode, error)) {
+        return false;
+    }
+
+    // Primary release signing check: pinned ECDSA P-256 signature verification.
+    if (signatureRequired(pinnedPublicKeyHex) && !hasAuthenticode) {
+        if (pinnedPublicKeyHex.empty()) {
+            error = "Release signature verification is required, but no P-256 public key is pinned.";
+            return false;
+        }
+        std::string sigText(signatureHexOrB64);
+        if (sigText.empty()) {
+            sigText = readTrimmedSidecar(executable.wstring() + L".sig");
+        }
+        std::array<uint8_t, 32> digest{};
+        if (!sha256File(executable, digest, error)) return false;
+        if (!verifyEcdsaP256SignatureHex(digest, sigText, pinnedPublicKeyHex, error)) {
+            return false;
+        }
     }
     error.clear();
     return true;
@@ -502,6 +848,23 @@ bool launchSetup(const fs::path& setupExe, const fs::path& installDirectory, std
         lower(product).find("omnitune") == std::string::npos) {
         if (error.empty()) error = "Downloaded executable identity check failed before launch.";
         return false;
+    }
+    bool hasAuthenticode = false;
+    if (!verifyAuthenticodeSignature(setupExe, hasAuthenticode, error)) {
+        return false;
+    }
+    const std::string_view pinnedKey = kPinnedReleasePublicKeyHex;
+    if (!hasAuthenticode && signatureRequired(pinnedKey)) {
+        if (pinnedKey.empty()) {
+            error = "Release signature verification is required before launch, but no P-256 public key is pinned.";
+            return false;
+        }
+        const std::string sigText = readTrimmedSidecar(setupExe.wstring() + L".sig");
+        std::array<uint8_t, 32> digest{};
+        if (!sha256File(setupExe, digest, error)) return false;
+        if (!verifyEcdsaP256SignatureHex(digest, sigText, pinnedKey, error)) {
+            return false;
+        }
     }
     const std::wstring parameters = L"/S /LAUNCH /UPDATED /D=\"" + installDir + L"\"";
     SHELLEXECUTEINFOW info{};

@@ -192,32 +192,17 @@ bool isPrivateOrReservedV6(const IN6_ADDR& address) {
            address.u.Byte[2] == 0x0D && address.u.Byte[3] == 0xB8;
 }
 
-std::string resolvePinnedPublicBroker(std::string_view broker) {
-    if (broker.empty()) return {};
-    std::string host;
-    int port = 1883;
-    if (broker.front() == '[') {
-        const auto close = broker.find(']');
-        if (close == std::string_view::npos) return {};
-        host = std::string(broker.substr(1, close - 1));
-        if (close + 1 < broker.size()) {
-            if (broker[close + 1] != ':') return {};
-            const auto portView = broker.substr(close + 2);
-            const auto [end, ec] = std::from_chars(portView.data(), portView.data() + portView.size(), port);
-            if (ec != std::errc{} || end != portView.data() + portView.size() || port <= 0 || port > 65535) return {};
-        }
-    } else {
-        const auto colon = broker.rfind(':');
-        if (colon != std::string_view::npos && broker.find(':') == colon) {
-            host = std::string(broker.substr(0, colon));
-            const auto portView = broker.substr(colon + 1);
-            const auto [end, ec] = std::from_chars(portView.data(), portView.data() + portView.size(), port);
-            if (ec != std::errc{} || end != portView.data() + portView.size() || port <= 0 || port > 65535) return {};
-        } else {
-            host = std::string(broker);
-        }
-    }
-    if (host.empty()) return {};
+std::string resolvePinnedPublicBroker(std::string_view broker, std::string& originalHostOut, bool& useTlsOut) {
+    originalHostOut.clear();
+    useTlsOut = true;
+    const auto spec = MqttClient::parseBrokerSpec(broker);
+    if (spec.rejected || spec.host.empty()) return {};
+    int port = 8883;
+    const auto [end, ec] = std::from_chars(spec.port.data(), spec.port.data() + spec.port.size(), port);
+    if (ec != std::errc{} || end != spec.port.data() + spec.port.size() || port <= 0 || port > 65535) return {};
+    const std::string& host = spec.host;
+    originalHostOut = host;
+    useTlsOut = spec.tls;
     const std::string authority = (host.find(':') != std::string::npos ? ("[" + host + "]") : host) + ":" +
                                   std::to_string(port);
     if (!ot::core::PublicHostGuard::validateUrl("http://" + authority + "/").allowed) return {};
@@ -327,15 +312,21 @@ struct BlendService::Impl {
         });
 
         std::string connectTarget = broker;
+        std::string tlsServerName;
+        std::optional<bool> useTls;
         if (enforcePublicHost) {
-            connectTarget = resolvePinnedPublicBroker(broker);
+            bool pinnedTls = true;
+            connectTarget = resolvePinnedPublicBroker(broker, tlsServerName, pinnedTls);
             if (connectTarget.empty()) {
                 ot::core::Log::warn(kTag, "Blend broker rejected by PublicHostGuard (" + broker + ")");
                 return;
             }
+            useTls = pinnedTls;
         }
         MqttClient::ConnectOptions opt;
         opt.broker = connectTarget;
+        opt.tlsServerName = std::move(tlsServerName);
+        opt.useTls = useTls;
         opt.clientId =
             "ot_bl_" + recCopy.myMemberId.substr(0, (std::min<std::size_t>)(8, recCopy.myMemberId.size()));
         opt.timeoutMs = 4000;

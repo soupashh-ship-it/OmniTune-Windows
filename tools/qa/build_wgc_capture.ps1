@@ -19,8 +19,24 @@ if ($needsBuild) {
     $vcvars = Join-Path $installation 'VC\Auxiliary\Build\vcvars64.bat'
     if (-not (Test-Path -LiteralPath $vcvars)) { throw "Visual Studio x64 environment script is missing at $vcvars." }
     $cmake = (Get-Command cmake.exe -ErrorAction Stop).Source
-    $command = 'call "' + $vcvars + '" >nul && "' + $cmake + '" -S "' + $sourceDirectory + '" -B "' + $BuildDirectory + '" -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release && "' + $cmake + '" --build "' + $BuildDirectory + '" --config Release'
-    & cmd.exe /d /c $command
+
+    # Import MSVC environment into this PowerShell process via an env var so paths cannot be shell-interpreted.
+    $env:OT_VCVARS_SCRIPT = $vcvars
+    try {
+        $envDump = & cmd.exe /d /c 'call "%OT_VCVARS_SCRIPT%" >nul && set'
+        if ($LASTEXITCODE -ne 0) { throw "Failed to initialize Visual Studio x64 environment (exit $LASTEXITCODE)." }
+    } finally {
+        Remove-Item Env:OT_VCVARS_SCRIPT -ErrorAction SilentlyContinue
+    }
+    foreach ($line in $envDump) {
+        if ($line -is [string] -and $line -match '^([^=]+)=(.*)$') {
+            Set-Item -LiteralPath ("Env:" + $Matches[1]) -Value $Matches[2]
+        }
+    }
+
+    & $cmake -S $sourceDirectory -B $BuildDirectory -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release
+    if ($LASTEXITCODE -ne 0) { throw "Windows Graphics Capture helper configure failed with exit $LASTEXITCODE." }
+    & $cmake --build $BuildDirectory --config Release
     if ($LASTEXITCODE -ne 0) { throw "Windows Graphics Capture helper build failed with exit $LASTEXITCODE." }
 }
 

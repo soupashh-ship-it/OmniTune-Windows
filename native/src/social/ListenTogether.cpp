@@ -234,9 +234,11 @@ struct ListenTogetherService::Impl {
         auto add = [&](std::string_view b, bool checkPublic) {
             const std::string s = trimAscii(b);
             if (s.empty()) return;
-            if (checkPublic && _stricmp(s.c_str(), customBroker.c_str()) != 0 &&
-                !ot::core::PublicHostGuard::validateUrl("http://" + s).allowed) {
-                return;
+            if (checkPublic && _stricmp(s.c_str(), customBroker.c_str()) != 0) {
+                const auto spec = MqttClient::parseBrokerSpec(s);
+                if (!ot::core::PublicHostGuard::validateUrl("http://" + spec.host).allowed) {
+                    return;
+                }
             }
             for (const auto& ex : list) {
                 if (_stricmp(ex.c_str(), s.c_str()) == 0) return;
@@ -515,18 +517,25 @@ struct ListenTogetherService::Impl {
                 leaveFromReader("Host ended the Listen Together session");
             } else if (type == "move") {
                 std::string nextInv;
-                if (body.contains("handoffs") && body["handoffs"].is_object() && body.contains("hpk") && body["hpk"].is_string()) {
-                    const auto hpkBytes = base64UrlDecode(body["hpk"].get<std::string>());
+                bool hasEcdh = false;
+                std::optional<std::vector<uint8_t>> shared;
+                const bool hasHandoff = body.contains("handoffs") && body["handoffs"].is_object() &&
+                                        body.contains("hpk") && body["hpk"].is_string();
+                {
+                    std::scoped_lock lock(mu);
+                    hasEcdh = guestEcdh && guestEcdh->valid();
+                    if (hasHandoff && hasEcdh) {
+                        if (const auto hpkBytes = base64UrlDecode(body["hpk"].get<std::string>());
+                            hpkBytes && hpkBytes->size() == 64) {
+                            shared = guestEcdh->deriveSharedKey(*hpkBytes);
+                        }
+                    }
+                }
+                if (hasHandoff) {
                     const auto& handoffs = body["handoffs"];
                     const auto mine = handoffs.find(deviceId);
-                    if (hpkBytes && hpkBytes->size() == 64 && mine != handoffs.end() && mine->is_string()) {
-                        const auto sealed = base64UrlDecode(mine->get<std::string>());
-                        std::optional<std::vector<uint8_t>> shared;
-                        {
-                            std::scoped_lock lock(mu);
-                            if (guestEcdh && guestEcdh->valid()) shared = guestEcdh->deriveSharedKey(*hpkBytes);
-                        }
-                        if (shared && shared->size() == 32 && sealed) {
+                    if (mine != handoffs.end() && mine->is_string() && shared && shared->size() == 32) {
+                        if (const auto sealed = base64UrlDecode(mine->get<std::string>())) {
                             const std::string aad = std::string(topic) + ":" + deviceId;
                             if (const auto opened = openJamEnvelope(shared->data(), aad, sealed->data(), sealed->size())) {
                                 nextInv = *opened;
@@ -534,7 +543,12 @@ struct ListenTogetherService::Impl {
                         }
                     }
                 } else if (body.contains("invite") && body["invite"].is_string()) {
-                    nextInv = body.value("invite", std::string{});
+                    if (hasEcdh) {
+                        // Never accept a legacy room-key-only downgrade envelope on ECDH-capable guests.
+                        ot::core::Log::warn(kTag, "Rejected legacy non-ECDH move envelope on ECDH-capable guest");
+                    } else {
+                        nextInv = body.value("invite", std::string{});
+                    }
                 }
                 if (!nextInv.empty() && alive->load(std::memory_order_acquire)) {
                     const std::string nm = defaultUserName();
@@ -752,21 +766,14 @@ bool ListenTogetherService::joinSession(std::string_view inviteOrCode, std::stri
     {
         std::scoped_lock lock(_impl->mu);
         _impl->resetRoomLocked();
-        if (tryParseInvite(raw, _impl->roomId, _impl->roomKey, preferredBroker)) {
-            _impl->roomCode = upperAscii(hexLower(_impl->roomId.data(), (std::min<std::size_t>)(4, _impl->roomId.size())));
-            _impl->inviteLink = raw;
-        } else {
-            std::string code = stripScheme(raw, "omnitune://jam/");
-            code = stripScheme(code, "shadetube://jam/");
-            code = upperAscii(trimAscii(code));
-            _impl->roomCode = code;
-            const auto ridFull = sha256Bytes("omnitune-jam-id-" + code);
-            if (ridFull.size() != 32) return false;
-            _impl->roomId.assign(ridFull.begin(), ridFull.begin() + 12);
-            _impl->roomKey = sha256Bytes("omnitune-jam-" + code);
-            if (_impl->roomKey.size() != 32) return false;
-            _impl->inviteLink = "omnitune://jam/" + code;
+        if (!tryParseInvite(raw, _impl->roomId, _impl->roomKey, preferredBroker)) {
+            // Reject low-entropy bare 8-hex-char room codes: require full 256-bit key material in invite links.
+            ot::core::Log::warn(kTag, "Rejected join attempt without full 256-bit invite key material");
+            if (onToast) onToast("Full invite link with 256-bit key is required to join a session.");
+            return false;
         }
+        _impl->roomCode = upperAscii(hexLower(_impl->roomId.data(), (std::min<std::size_t>)(4, _impl->roomId.size())));
+        _impl->inviteLink = raw;
         _impl->isHost = false;
         _impl->active = true;
         gName = trimAscii(guestName).empty() ? _impl->defaultUserName() : trimAscii(guestName);
@@ -979,7 +986,6 @@ std::string ListenTogetherService::rotateInvite(const ot::catalog::Track* curren
         const auto hostEph = EcdhP256Key::generate();
         json handoffs = json::object();
         bool anySealed = false;
-        bool anyLegacyGuest = false;
         for (const auto& m : _impl->members) {
             if (m.deviceId == _impl->deviceId || _impl->bans.contains(m.deviceId)) continue;
             const auto pkIt = _impl->guestPubKeys.find(m.deviceId);
@@ -994,7 +1000,7 @@ std::string ListenTogetherService::rotateInvite(const ot::catalog::Track* curren
                     }
                 }
             }
-            anyLegacyGuest = true;
+            ot::core::Log::warn(kTag, "Skipping rotated invite handoff for member without valid ECDH key: " + m.deviceId);
         }
         if (anySealed && hostEph && hostEph->valid()) {
             const auto hpk = hostEph->publicKey();
@@ -1003,12 +1009,11 @@ std::string ListenTogetherService::rotateInvite(const ot::catalog::Track* curren
                 moveBody["handoffs"] = std::move(handoffs);
             }
         }
-        // Only include legacy room-key-sealed invite if a non-ECDH guest is present (no silent downgrade when all peers support ECDH).
-        if (anyLegacyGuest || !anySealed) {
-            moveBody["invite"] = newInvite;
-        }
+        // Never seal newInvite under the old room key; revoked/banned devices must not be able to recover it.
     }
-    (void)_impl->publishEnvelope(oldHTopic, "move", moveBody);
+    if (!moveBody.empty()) {
+        (void)_impl->publishEnvelope(oldHTopic, "move", moveBody);
+    }
 
     std::shared_ptr<MqttClient> rawClient;
     {
@@ -1017,7 +1022,7 @@ std::string ListenTogetherService::rotateInvite(const ot::catalog::Track* curren
         _impl->roomKey = std::move(nextKey);
         _impl->roomCode = upperAscii(hexLower(_impl->roomId.data(), 4));
         _impl->inviteLink = newInvite;
-        _impl->bans.clear();
+        // Preserve _impl->bans across room rotation so banned devices cannot rejoin the rotated room.
         _impl->replay.clear();
         _impl->updateTopicsLocked();
         subAll = _impl->topicBase + "/#";

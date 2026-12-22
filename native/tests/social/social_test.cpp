@@ -295,6 +295,246 @@ void testJamValidationBounds() {
     EXPECT(sha256Bytes(nullptr, oversized).empty());
 }
 
+void testMqttTlsPolicyAndFraming() {
+    using namespace ot::social;
+
+    EXPECT(MqttClient::isLoopbackHost("127.0.0.1"));
+    EXPECT(MqttClient::isLoopbackHost("127.9.8.7"));
+    EXPECT(MqttClient::isLoopbackHost("::1"));
+    EXPECT(MqttClient::isLoopbackHost("[::1]"));
+    EXPECT(MqttClient::isLoopbackHost("localhost"));
+    EXPECT(MqttClient::isLoopbackHost("LocalHost."));
+    EXPECT(!MqttClient::isLoopbackHost("127.example.com"));
+    EXPECT(!MqttClient::isLoopbackHost("localhost.evil.com"));
+    EXPECT(!MqttClient::isLoopbackHost("192.168.1.1"));
+    EXPECT(!MqttClient::isLoopbackHost("broker.emqx.io"));
+
+    const auto defRemote = MqttClient::parseBrokerSpec("broker.emqx.io");
+    EXPECT(!defRemote.rejected && defRemote.tls && defRemote.port == "8883" && !defRemote.loopback);
+    const auto mqtts = MqttClient::parseBrokerSpec("mqtts://broker.emqx.io");
+    EXPECT(!mqtts.rejected && mqtts.tls && mqtts.port == "8883");
+    const auto ssl = MqttClient::parseBrokerSpec("ssl://broker.hivemq.com:8883");
+    EXPECT(!ssl.rejected && ssl.tls && ssl.port == "8883");
+    const auto plain1883 = MqttClient::parseBrokerSpec("broker.emqx.io:1883");
+    EXPECT(plain1883.rejected && !plain1883.tls);
+    const auto mqttScheme = MqttClient::parseBrokerSpec("mqtt://broker.emqx.io");
+    EXPECT(mqttScheme.rejected && !mqttScheme.tls);
+    const auto forcedPlain = MqttClient::parseBrokerSpec("198.51.100.10:8883", false, false);
+    EXPECT(forcedPlain.rejected);
+    const auto optInPlain = MqttClient::parseBrokerSpec("198.51.100.10:1883", false, true);
+    EXPECT(!optInPlain.rejected && !optInPlain.tls);
+    const auto localPlain = MqttClient::parseBrokerSpec("127.0.0.1:1883");
+    EXPECT(!localPlain.rejected && !localPlain.tls && localPlain.loopback);
+    const auto localTls = MqttClient::parseBrokerSpec("127.0.0.1:8883");
+    EXPECT(!localTls.rejected && localTls.tls && localTls.loopback);
+
+    // Connect rejects plaintext non-loopback hosts before any DNS/socket activity.
+    MqttClient client;
+    std::string err;
+    MqttClient::ConnectOptions badOpt;
+    badOpt.broker = "broker.emqx.io:1883";
+    badOpt.clientId = "test_reject";
+    EXPECT(!client.connect(badOpt, &err));
+    EXPECT(err.find("plaintext") != std::string::npos || err.find("TLS") != std::string::npos);
+
+    // Remaining-length wire codec round-trip & malformed rejection.
+    for (std::size_t n : {std::size_t{0}, std::size_t{127}, std::size_t{128}, std::size_t{16383},
+                          std::size_t{16384}, std::size_t{2097151}}) {
+        const auto enc = MqttClient::encodeRemainingLength(n);
+        std::size_t dec = 0, used = 0;
+        EXPECT(MqttClient::decodeRemainingLength(enc.data(), enc.size(), dec, used));
+        EXPECT_EQ(dec, n);
+        EXPECT_EQ(used, enc.size());
+    }
+    const uint8_t badRl[4] = {0x80, 0x80, 0x80, 0x80};
+    std::size_t dec = 0, used = 0;
+    EXPECT(!MqttClient::decodeRemainingLength(badRl, sizeof(badRl), dec, used));
+
+    // TLS client connecting to a plaintext loopback broker must fail handshake cleanly.
+    LoopbackMqttBroker broker;
+    EXPECT(broker.start());
+    MqttClient tlsClient;
+    MqttClient::ConnectOptions tlsOpt;
+    tlsOpt.broker = "127.0.0.1:" + std::to_string(broker.port());
+    tlsOpt.clientId = "test_tls_mismatch";
+    tlsOpt.useTls = true;
+    tlsOpt.timeoutMs = 1500;
+    std::string tlsErr;
+    EXPECT(!tlsClient.connect(tlsOpt, &tlsErr));
+    EXPECT(!tlsClient.connected());
+    broker.stop();
+}
+
+void testRotationBansAndEcdhDowngradeRejection() {
+    using namespace ot::social;
+    using nlohmann::json;
+
+    LoopbackMqttBroker broker;
+    EXPECT(broker.start());
+    const std::string addr = "127.0.0.1:" + std::to_string(broker.port());
+
+    TempDir tmpHost(L"rot-h");
+    TempDir tmpGood(L"rot-g");
+    TempDir tmpBan(L"rot-b");
+    ListenTogetherService host(makeJamPaths(tmpHost.path));
+    ListenTogetherService guestGood(makeJamPaths(tmpGood.path));
+    ListenTogetherService guestBanned(makeJamPaths(tmpBan.path));
+    host.setPreferredBroker(addr);
+    guestGood.setPreferredBroker(addr);
+    guestBanned.setPreferredBroker(addr);
+
+    // Reject bare 8-hex-char low-entropy room codes.
+    EXPECT(!guestGood.joinSession("ABCD1234", "Bob"));
+    EXPECT(!guestGood.snapshot().active);
+
+    ot::catalog::Track track;
+    track.id = "yt:rot1";
+    track.name = "Rotation Track";
+    track.durationMs = 180'000;
+    EXPECT(host.startHostSession("Host", &track, {}, 1000, true));
+    const std::string oldInvite = host.snapshot().inviteLink;
+
+    std::vector<uint8_t> oldRoomId, oldRoomKey;
+    std::string oldBroker;
+    EXPECT(ListenTogetherService::tryParseInvite(oldInvite, oldRoomId, oldRoomKey, oldBroker));
+    const auto oldHash = sha256Bytes(oldRoomId.data(), oldRoomId.size());
+    const std::string oldTopicBase = "omnitune/jam/v1/" + hexLower(oldHash.data(), oldHash.size()).substr(0, 24);
+
+    // Attach passive snooper with the OLD room key before rotation.
+    MqttClient snooper;
+    std::mutex snoopMu;
+    std::atomic<bool> sawMove{false};
+    json moveBodySeen;
+    snooper.setOnMessage([&](std::string_view topic, const uint8_t* wire, std::size_t size) {
+        if (topic != oldTopicBase + "/h") return;
+        const auto plain = openJamEnvelope(oldRoomKey.data(), topic, wire, size);
+        if (!plain) return;
+        const json doc = json::parse(*plain, nullptr, false);
+        if (doc.is_object() && doc.value("t", std::string{}) == "move" && doc.contains("b")) {
+            std::scoped_lock lk(snoopMu);
+            moveBodySeen = doc["b"];
+            sawMove = true;
+        }
+    });
+    MqttClient::ConnectOptions snoopOpt;
+    snoopOpt.broker = addr;
+    snoopOpt.clientId = "snoop_old_key";
+    EXPECT(snooper.connect(snoopOpt));
+    EXPECT(snooper.subscribe(oldTopicBase + "/#"));
+
+    EXPECT(guestGood.joinSession(oldInvite, "GoodGuest"));
+    EXPECT(guestBanned.joinSession(oldInvite, "BadGuest"));
+    for (int i = 0; i < 60 && host.snapshot().members.size() < 3; ++i) ::Sleep(25);
+    EXPECT_EQ(host.snapshot().members.size(), std::size_t{3});
+
+    // Ban one guest, then rotate the room.
+    const std::string bannedId = guestBanned.deviceId();
+    const std::string goodId = guestGood.deviceId();
+    host.removeMember(bannedId);
+    ::Sleep(150);
+
+    const std::string newInvite = host.rotateInvite(&track, {}, 5000, true);
+    EXPECT(!newInvite.empty() && newInvite != oldInvite);
+
+    for (int i = 0; i < 60 && !sawMove.load(); ++i) ::Sleep(25);
+    EXPECT(sawMove.load());
+    {
+        std::scoped_lock lk(snoopMu);
+        EXPECT(!moveBodySeen.contains("invite"));   // Never sealed under old room key.
+        EXPECT(moveBodySeen.contains("hpk") && moveBodySeen.contains("handoffs"));
+        EXPECT(moveBodySeen["handoffs"].contains(goodId));
+        EXPECT(!moveBodySeen["handoffs"].contains(bannedId));
+        // A different ECDH keypair cannot decrypt good guest's handoff.
+        const auto hpk = base64UrlDecode(moveBodySeen["hpk"].get<std::string>());
+        const auto goodSealed = base64UrlDecode(moveBodySeen["handoffs"][goodId].get<std::string>());
+        const auto attackerKey = EcdhP256Key::generate();
+        EXPECT(hpk && goodSealed && attackerKey);
+        if (hpk && goodSealed && attackerKey) {
+            const auto badShared = attackerKey->deriveSharedKey(*hpk);
+            EXPECT(badShared.has_value());
+            EXPECT(!openJamEnvelope(badShared->data(), oldTopicBase + "/h:" + goodId,
+                                    goodSealed->data(), goodSealed->size()).has_value());
+        }
+    }
+
+    // Wait for guestGood to follow the ECDH handoff to the new room.
+    for (int i = 0; i < 80 && guestGood.snapshot().inviteLink != newInvite; ++i) ::Sleep(25);
+    EXPECT_EQ(guestGood.snapshot().inviteLink, newInvite);
+
+    // Verify bans survive rotation: even if banned device obtains newInvite and sends hello, host rejects it.
+    std::vector<uint8_t> newRoomId, newRoomKey;
+    std::string newBroker;
+    EXPECT(ListenTogetherService::tryParseInvite(newInvite, newRoomId, newRoomKey, newBroker));
+    const auto newHash = sha256Bytes(newRoomId.data(), newRoomId.size());
+    const std::string newTopicBase = "omnitune/jam/v1/" + hexLower(newHash.data(), newHash.size()).substr(0, 24);
+    MqttClient bannedSpoof;
+    MqttClient::ConnectOptions bOpt;
+    bOpt.broker = addr;
+    bOpt.clientId = "banned_rejoin";
+    EXPECT(bannedSpoof.connect(bOpt));
+    const json helloEnv = {{"v", 1}, {"t", "hello"}, {"d", bannedId}, {"s", uint64_t{999}},
+                           {"b", {{"name", "Sneaky"}}}};
+    const auto sealedHello = sealJamEnvelope(newRoomKey.data(), newTopicBase + "/g", helloEnv.dump());
+    EXPECT(bannedSpoof.publish(newTopicBase + "/g", sealedHello.data(), sealedHello.size(), false));
+    ::Sleep(200);
+    bool bannedReadmitted = false;
+    for (const auto& m : host.snapshot().members) {
+        if (m.deviceId == bannedId) bannedReadmitted = true;
+    }
+    EXPECT(!bannedReadmitted);
+
+    bannedSpoof.disconnect();
+    snooper.disconnect();
+    guestBanned.leaveSession(false);
+    guestGood.leaveSession(false);
+    host.leaveSession(false);
+
+    // ECDH-capable guest must reject legacy non-ECDH downgrade `move` envelopes (invite-only without hpk/handoffs).
+    TempDir tmpDg(L"rot-dg");
+    ListenTogetherService dgGuest(makeJamPaths(tmpDg.path));
+    dgGuest.setPreferredBroker(addr);
+    const auto legId = randomBytes(12);
+    const auto legKey = randomBytes(32);
+    const std::string legInvite = ListenTogetherService::formatInvite(legId, legKey, addr);
+    const auto legHash = sha256Bytes(legId.data(), legId.size());
+    const std::string legBase = "omnitune/jam/v1/" + hexLower(legHash.data(), legHash.size()).substr(0, 24);
+    const auto dgId = randomBytes(12);
+    const auto dgKey = randomBytes(32);
+    const std::string dgInvite = ListenTogetherService::formatInvite(dgId, dgKey, addr);
+    const auto dgHash = sha256Bytes(dgId.data(), dgId.size());
+    const std::string dgBase = "omnitune/jam/v1/" + hexLower(dgHash.data(), dgHash.size()).substr(0, 24);
+
+    MqttClient fakeHost;
+    MqttClient::ConnectOptions fOpt;
+    fOpt.broker = addr;
+    fOpt.clientId = "fake_downgrade_host";
+    std::atomic<bool> sawDowngradeJoin{false};
+    fakeHost.setOnMessage([&](std::string_view topic, const uint8_t*, std::size_t) {
+        if (topic.rfind(dgBase, 0) == 0) sawDowngradeJoin = true;
+    });
+    EXPECT(fakeHost.connect(fOpt));
+    EXPECT(fakeHost.subscribe(dgBase + "/#"));
+    const json stateEnv = {{"v", 1}, {"t", "state"}, {"d", "fakehost001"}, {"s", uint64_t{1}},
+                           {"b", {{"hostName", "Fake"}, {"gc", true}, {"posMs", 0}, {"playing", false},
+                                  {"away", false}, {"members", json::array()}}}};
+    const auto stateWire = sealJamEnvelope(legKey.data(), legBase + "/state", stateEnv.dump());
+    EXPECT(fakeHost.publish(legBase + "/state", stateWire.data(), stateWire.size(), true));
+
+    EXPECT(dgGuest.joinSession(legInvite, "EcdhGuest"));
+    ::Sleep(200);
+    const json dgMove = {{"v", 1}, {"t", "move"}, {"d", "fakehost001"}, {"s", uint64_t{2}},
+                         {"b", {{"invite", dgInvite}}}};
+    const auto dgWire = sealJamEnvelope(legKey.data(), legBase + "/h", dgMove.dump());
+    EXPECT(fakeHost.publish(legBase + "/h", dgWire.data(), dgWire.size(), false));
+    ::Sleep(250);
+    EXPECT(!sawDowngradeJoin.load());
+    EXPECT_EQ(dgGuest.snapshot().inviteLink, legInvite);
+
+    dgGuest.leaveSession(false);
+    fakeHost.disconnect();
+    broker.stop();
+}
+
 void testEnvelopeCryptoInvitesAndReplay() {
     using namespace ot::social;
 
@@ -514,8 +754,10 @@ void testBlendMatchMixAndLoopbackSync() {
 
 int main() {
     testJamValidationBounds();
+    testMqttTlsPolicyAndFraming();
     testEnvelopeCryptoInvitesAndReplay();
     testLoopbackListenTogetherAndResume();
+    testRotationBansAndEcdhDowngradeRejection();
     testBlendMatchMixAndLoopbackSync();
     return ottest::report("social_test");
 }

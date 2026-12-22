@@ -1,4 +1,8 @@
 ﻿# Generates dist\RELEASE_NOTES.md automatically from CHANGELOG.md, git history, and built dist artifacts.
+# Optional detached ECDSA P-256 signing: when OMNITUNE_RELEASE_SIGNING_KEY_PATH or
+# OMNITUNE_RELEASE_SIGNING_KEY_PEM is set, signs each artifact's SHA-256 digest in IEEE P1363 raw
+# r||s format (compatible with Windows CNG BCryptVerifySignature), emits *.sig sidecars, and adds
+# "sig: <hex> <assetName>" lines under Checksums.
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$OutPath,
@@ -16,6 +20,29 @@ $dist = if ([string]::IsNullOrWhiteSpace($ArtifactDirectory)) {
 }
 if ([string]::IsNullOrWhiteSpace($OutPath)) {
     $OutPath = Join-Path $dist 'RELEASE_NOTES.md'
+}
+
+function Get-ReleaseSigningKeyPem {
+    if (-not [string]::IsNullOrWhiteSpace($env:OMNITUNE_RELEASE_SIGNING_KEY_PEM)) {
+        return $env:OMNITUNE_RELEASE_SIGNING_KEY_PEM
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:OMNITUNE_RELEASE_SIGNING_KEY_PATH) -and
+        (Test-Path -LiteralPath $env:OMNITUNE_RELEASE_SIGNING_KEY_PATH -PathType Leaf)) {
+        return [System.IO.File]::ReadAllText($env:OMNITUNE_RELEASE_SIGNING_KEY_PATH, [System.Text.Encoding]::UTF8)
+    }
+    return $null
+}
+
+$signingPem = Get-ReleaseSigningKeyPem
+$ecdsa = $null
+if ($signingPem) {
+    $ecdsa = [System.Security.Cryptography.ECDsa]::Create()
+    $importMethod = $ecdsa.GetType().GetMethod('ImportFromPem', [Type[]]@([string]))
+    if ($null -eq $importMethod) {
+        $ecdsa.Dispose()
+        throw 'Release signing requires PowerShell 7+ (.NET 5+) with ECDsa.ImportFromPem.'
+    }
+    $ecdsa.ImportFromPem($signingPem)
 }
 
 $changelogPath = Join-Path $root 'CHANGELOG.md'
@@ -55,12 +82,28 @@ $setupPath = Join-Path $dist $setupName
 $zipPath = Join-Path $dist $zipName
 
 $checksumLines = @()
-foreach ($f in @($setupPath, $zipPath)) {
-    if (Test-Path $f) {
-        $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLowerInvariant()
-        $leaf = Split-Path $f -Leaf
-        $checksumLines += "sha256: $h  $leaf"
+$signatureLines = @()
+try {
+    foreach ($f in @($setupPath, $zipPath)) {
+        if (Test-Path $f) {
+            $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            $leaf = Split-Path $f -Leaf
+            $checksumLines += "sha256: $h  $leaf"
+            if ($ecdsa) {
+                $digestBytes = New-Object byte[] ($h.Length / 2)
+                for ($i = 0; $i -lt $digestBytes.Length; $i++) {
+                    $digestBytes[$i] = [Convert]::ToByte($h.Substring($i * 2, 2), 16)
+                }
+                $sigBytes = $ecdsa.SignHash($digestBytes, [System.Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation)
+                $sigHex = ([System.BitConverter]::ToString($sigBytes) -replace '-', '').ToLowerInvariant()
+                $sigPath = "$f.sig"
+                [System.IO.File]::WriteAllText($sigPath, "$sigHex`n", (New-Object System.Text.UTF8Encoding($false)))
+                $signatureLines += "sig: $sigHex  $leaf"
+            }
+        }
     }
+} finally {
+    if ($ecdsa) { $ecdsa.Dispose() }
 }
 
 $sb = New-Object System.Text.StringBuilder
@@ -92,6 +135,7 @@ if ($checksumLines.Count -gt 0) {
     [void]$sb.AppendLine("### Checksums")
     [void]$sb.AppendLine('```text')
     foreach ($line in $checksumLines) { [void]$sb.AppendLine($line) }
+    foreach ($line in $signatureLines) { [void]$sb.AppendLine($line) }
     [void]$sb.AppendLine('```')
 }
 

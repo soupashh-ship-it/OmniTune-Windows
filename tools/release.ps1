@@ -49,6 +49,13 @@ $assets = @(
 foreach ($asset in $assets) {
     if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing release asset: $asset" }
 }
+# Include detached ECDSA P-256 signature sidecars produced when OMNITUNE_RELEASE_SIGNING_KEY_* is set.
+foreach ($sig in @(
+    (Join-Path $dist "OmniTune-$Version-setup.exe.sig"),
+    (Join-Path $dist "OmniTune-$Version-win64.zip.sig")
+)) {
+    if (Test-Path -LiteralPath $sig -PathType Leaf) { $assets += $sig }
+}
 
 $exists = $false
 & gh release view $tag --repo soupashh-ship-it/OmniTune-Windows 2>$null | Out-Null

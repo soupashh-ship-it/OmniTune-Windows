@@ -4,6 +4,7 @@
 
 #include <windows.h>
 #include <bcrypt.h>
+#include <wincrypt.h>
 #include <miniz.h>
 
 #include <array>
@@ -203,6 +204,122 @@ void testExecutableVerification(const fs::path& app) {
     if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) fs::remove(bad, ec);
 }
 
+struct EphemeralP256Key {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_KEY_HANDLE key = nullptr;
+    std::vector<uint8_t> pubXY;
+
+    ~EphemeralP256Key() {
+        if (key) ::BCryptDestroyKey(key);
+        if (alg) ::BCryptCloseAlgorithmProvider(alg, 0);
+    }
+
+    bool generate() {
+        if (!BCRYPT_SUCCESS(::BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0)))
+            return false;
+        if (!BCRYPT_SUCCESS(::BCryptGenerateKeyPair(alg, &key, 256, 0))) return false;
+        if (!BCRYPT_SUCCESS(::BCryptFinalizeKeyPair(key, 0))) return false;
+        DWORD blobLen = 0;
+        if (!BCRYPT_SUCCESS(::BCryptExportKey(key, nullptr, BCRYPT_ECCPUBLIC_BLOB, nullptr, 0, &blobLen, 0)))
+            return false;
+        std::vector<uint8_t> blob(blobLen);
+        if (!BCRYPT_SUCCESS(::BCryptExportKey(key, nullptr, BCRYPT_ECCPUBLIC_BLOB, blob.data(), blobLen, &blobLen, 0)))
+            return false;
+        if (blobLen < sizeof(BCRYPT_ECCKEY_BLOB) + 64) return false;
+        pubXY.assign(blob.begin() + sizeof(BCRYPT_ECCKEY_BLOB), blob.begin() + sizeof(BCRYPT_ECCKEY_BLOB) + 64);
+        return true;
+    }
+
+    std::vector<uint8_t> signDigest(std::span<const uint8_t> digest32) const {
+        DWORD sigLen = 0;
+        if (!BCRYPT_SUCCESS(::BCryptSignHash(key, nullptr, const_cast<PUCHAR>(digest32.data()),
+                                             static_cast<ULONG>(digest32.size()), nullptr, 0, &sigLen, 0)))
+            return {};
+        std::vector<uint8_t> sig(sigLen);
+        if (!BCRYPT_SUCCESS(::BCryptSignHash(key, nullptr, const_cast<PUCHAR>(digest32.data()),
+                                             static_cast<ULONG>(digest32.size()), sig.data(), sigLen, &sigLen, 0)))
+            return {};
+        sig.resize(sigLen);
+        return sig;
+    }
+};
+
+std::string toHexLower(std::span<const uint8_t> bytes) {
+    constexpr char hex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(bytes.size() * 2);
+    for (uint8_t b : bytes) { out.push_back(hex[b >> 4]); out.push_back(hex[b & 0xF]); }
+    return out;
+}
+
+std::string toBase64(std::span<const uint8_t> bytes) {
+    DWORD needed = 0;
+    if (!::CryptBinaryToStringA(bytes.data(), static_cast<DWORD>(bytes.size()),
+                                CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &needed))
+        return {};
+    std::string out(needed, '\0');
+    if (!::CryptBinaryToStringA(bytes.data(), static_cast<DWORD>(bytes.size()),
+                                CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, out.data(), &needed))
+        return {};
+    out.resize(needed);
+    return out;
+}
+
+void testEcdsaP256AndAuthenticodeVerification(const fs::path& app) {
+    EphemeralP256Key keyA, keyB;
+    EXPECT(keyA.generate());
+    EXPECT(keyB.generate());
+
+    const std::string payload = "OmniTune verified release payload v" OT_APP_VERSION;
+    const auto payloadSpan = std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
+    std::array<uint8_t, 32> digest{};
+    EXPECT(ot::updater::sha256Bytes(payloadSpan, digest));
+    const auto sigA = keyA.signDigest(digest);
+    EXPECT_EQ(sigA.size(), std::size_t{64});
+
+    std::string err;
+    EXPECT(ot::updater::verifyEcdsaP256Signature(payloadSpan, sigA, keyA.pubXY, err));
+    EXPECT(err.empty());
+
+    const std::string pubAHex = toHexLower(keyA.pubXY);
+    const std::string pubBHex = toHexLower(keyB.pubXY);
+    const std::string sigAHex = toHexLower(sigA);
+    const std::string sigAB64 = toBase64(sigA);
+    EXPECT(ot::updater::verifyEcdsaP256SignatureHex(digest, sigAHex, pubAHex, err));
+    EXPECT(ot::updater::verifyEcdsaP256SignatureHex(digest, sigAB64, pubAHex, err));
+
+    // Tampered payload rejected.
+    std::string tampered = payload;
+    tampered[0] ^= 0x01;
+    const auto tamperedSpan = std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(tampered.data()), tampered.size());
+    EXPECT(!ot::updater::verifyEcdsaP256Signature(tamperedSpan, sigA, keyA.pubXY, err));
+
+    // Wrong key rejected.
+    EXPECT(!ot::updater::verifyEcdsaP256SignatureHex(digest, sigAHex, pubBHex, err));
+
+    // Missing / truncated signature rejected.
+    EXPECT(!ot::updater::verifyEcdsaP256SignatureHex(digest, "", pubAHex, err));
+    EXPECT(!ot::updater::verifyEcdsaP256SignatureHex(digest, "deadbeef", pubAHex, err));
+
+    // signatureFromNotes parsing.
+    const std::string notes = "sha256: " + toHexLower(digest) + " OmniTune.exe\nsig: " + sigAHex + " OmniTune.exe\n";
+    EXPECT_EQ(ot::updater::signatureFromNotes(notes, "OmniTune.exe"), sigAHex);
+    EXPECT(ot::updater::signatureFromNotes(notes, "Other.exe").empty());
+
+    // verifyProductExecutable enforces pinned ECDSA P-256 signature when key is supplied.
+    std::array<uint8_t, 32> appDigest{};
+    EXPECT(ot::updater::sha256File(app, appDigest, err));
+    const auto appSigHex = toHexLower(keyA.signDigest(appDigest));
+    EXPECT(ot::updater::verifyProductExecutable(app, OT_APP_VERSION, appSigHex, pubAHex, err));
+    EXPECT(!ot::updater::verifyProductExecutable(app, OT_APP_VERSION, "", pubAHex, err));
+    EXPECT(!ot::updater::verifyProductExecutable(app, OT_APP_VERSION, appSigHex, pubBHex, err));
+
+    // Unsigned test executable reports hasSignature == false without error.
+    bool hasSig = true;
+    EXPECT(ot::updater::verifyAuthenticodeSignature(app, hasSig, err));
+    EXPECT(!hasSig);
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -217,5 +334,6 @@ int wmain(int argc, wchar_t** argv) {
     testMockedReleaseCheck(releaseJson(archiveHash, static_cast<int64_t>(archive.size())));
     testMockedZipDownload(setup, archive, archiveHash);
     testExecutableVerification(app);
+    testEcdsaP256AndAuthenticodeVerification(app);
     return ottest::report("updater_test");
 }
