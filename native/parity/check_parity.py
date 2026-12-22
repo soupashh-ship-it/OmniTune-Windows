@@ -21,9 +21,33 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
-EXPECTED_SETTINGS_KEYS = 128
+EXPECTED_V021_SETTINGS_KEYS = 128
+# Intentional settings added in the native rewrite after v0.2.1; keep settings-v0.2.1.json as the historical oracle.
+KNOWN_POST_V021_KEYS = {
+    "catalogChosen",
+    "cornerRadius",
+    "crossfeed",
+    "customThemeActive",
+    "edgeLight",
+    "lastfmEnabled",
+    "lastfmUser",
+    "listSort",
+    "listenBrainzEnabled",
+    "listenBrainzUser",
+    "miniX",
+    "miniY",
+    "remoteWebPlayerEnabled",
+    "seekWave",
+    "speechDspTotalSavedMs",
+    "sponsorBlockCategories",
+    "tasteModel",
+    "youtubeMaxCookieEnabled",
+    "ytmHistoryEnabled",
+    "ytmSyncEnabled",
+}
+EXPECTED_SETTINGS_KEYS = EXPECTED_V021_SETTINGS_KEYS + len(KNOWN_POST_V021_KEYS)
 EXPECTED_SHORTCUTS = 56
-EXPECTED_LANGUAGES = ["en", "tr", "de", "es", "fr", "pt", "ru", "uk", "id", "ja", "ko"]
+EXPECTED_LANGUAGES = ["en", "tr", "de", "es", "fr", "pt", "ru", "uk", "id", "ja", "ko", "zh"]
 REQUIRED_DEFAULTS = {
     "friend-activity": "Ctrl+Shift+A",
     "listen-together": "Ctrl+Shift+J",
@@ -94,9 +118,9 @@ def check_dump(dump_dir: Path, fixture: Path | None) -> None:
     if fixture and fixture.exists():
         real = load_json(fixture)
         missing = sorted(set(real) - set(defaults))
-        extra = sorted(set(defaults) - set(real))
+        extra = sorted(set(defaults) - set(real) - KNOWN_POST_V021_KEYS)
         check(not missing, f"fixture: native is missing keys present in real v0.2.1 data: {missing}")
-        check(not extra, f"fixture: native adds keys absent from real v0.2.1 data: {extra}")
+        check(not extra, f"fixture: native adds unexpected keys absent from real v0.2.1 data: {extra}")
 
     actions = load_json(shortcuts_path)
     check(len(actions) == EXPECTED_SHORTCUTS, f"shortcuts: expected {EXPECTED_SHORTCUTS}, got {len(actions)}")
