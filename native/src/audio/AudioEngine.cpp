@@ -301,15 +301,20 @@ bool AudioEngine::openStream(std::shared_ptr<HttpMediaBuffer> buffer, const std:
     slot->container = Slot::Container::BufferedStream;
     slot->buffered = std::move(buffer);
     slot->streamDecoder = std::move(decoder);
-    slot->channels = slot->streamDecoder->channels() > 0 ? slot->streamDecoder->channels() : 2;
-    slot->rate = slot->streamDecoder->sampleRate() > 0 ? slot->streamDecoder->sampleRate() : 48000;
+    const uint32_t decodedChannels = slot->streamDecoder->channels();
+    const uint32_t decodedRate = slot->streamDecoder->sampleRate();
+    if (decodedChannels == 0 || decodedChannels > 8 || decodedRate == 0) {
+        if (errorKind) *errorKind = EngineErrorKind::UnsupportedFormat;
+        if (error) *error = "audio stream reported invalid sample rate or channel count";
+        return false;
+    }
+    slot->channels = decodedChannels;
+    slot->rate = decodedRate;
     const int64_t hns = slot->streamDecoder->durationHns();
     slot->durationMs = hns > 0 ? (hns / 10'000) : -1;
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.reserve(8192 * slot->channels);
 
-    _sampleRate.store(slot->rate, std::memory_order_release);
-    _channels.store(slot->channels, std::memory_order_release);
     _spectrum.setSampleRate(slot->rate);
     std::shared_ptr<Slot> oldMain;
     std::shared_ptr<Slot> oldFade;
@@ -318,6 +323,8 @@ bool AudioEngine::openStream(std::shared_ptr<HttpMediaBuffer> buffer, const std:
         oldMain = std::move(_main);
         oldFade = std::move(_fade);
         _main = slot;
+        _sampleRate.store(slot->rate, std::memory_order_release);
+        _channels.store(slot->channels, std::memory_order_release);
     }
     _durationMs.store(slot->durationMs);
     _crossfading.store(false);
@@ -341,8 +348,6 @@ bool AudioEngine::open(const std::filesystem::path& webmOpus, std::string* error
     auto slot = openSlot(webmOpus, error);
     if (!slot) return false;
 
-    _sampleRate.store(slot->rate, std::memory_order_release);
-    _channels.store(slot->channels, std::memory_order_release);
     _spectrum.setSampleRate(slot->rate);
 
     std::shared_ptr<Slot> oldMain;
@@ -352,6 +357,8 @@ bool AudioEngine::open(const std::filesystem::path& webmOpus, std::string* error
         oldMain = std::move(_main);
         oldFade = std::move(_fade);
         _main = slot;
+        _sampleRate.store(slot->rate, std::memory_order_release);
+        _channels.store(slot->channels, std::memory_order_release);
     }
     _durationMs.store(slot->durationMs);
     _crossfading.store(false);
@@ -400,8 +407,6 @@ bool AudioEngine::openLiveOggOpus(std::shared_ptr<radio::RadioByteStream> stream
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.assign(5760 * slot->channels, 0.0f);
 
-    _sampleRate.store(slot->rate, std::memory_order_release);
-    _channels.store(slot->channels, std::memory_order_release);
     _spectrum.setSampleRate(slot->rate);
     std::shared_ptr<Slot> oldMain;
     std::shared_ptr<Slot> oldFade;
@@ -410,6 +415,8 @@ bool AudioEngine::openLiveOggOpus(std::shared_ptr<radio::RadioByteStream> stream
         oldMain = std::move(_main);
         oldFade = std::move(_fade);
         _main = slot;
+        _sampleRate.store(slot->rate, std::memory_order_release);
+        _channels.store(slot->channels, std::memory_order_release);
     }
     _durationMs.store(-1);
     _crossfading.store(false);
@@ -457,8 +464,6 @@ bool AudioEngine::openLiveOggVorbis(std::shared_ptr<radio::RadioByteStream> stre
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.assign(5760 * slot->channels, 0.0f);
 
-    _sampleRate.store(slot->rate, std::memory_order_release);
-    _channels.store(slot->channels, std::memory_order_release);
     _spectrum.setSampleRate(slot->rate);
     std::shared_ptr<Slot> oldMain;
     std::shared_ptr<Slot> oldFade;
@@ -467,6 +472,8 @@ bool AudioEngine::openLiveOggVorbis(std::shared_ptr<radio::RadioByteStream> stre
         oldMain = std::move(_main);
         oldFade = std::move(_fade);
         _main = slot;
+        _sampleRate.store(slot->rate, std::memory_order_release);
+        _channels.store(slot->channels, std::memory_order_release);
     }
     _durationMs.store(-1);
     _crossfading.store(false);
@@ -506,8 +513,6 @@ bool AudioEngine::openLiveMediaFoundation(std::shared_ptr<radio::RadioByteStream
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.assign(5760 * slot->channels, 0.0f);
 
-    _sampleRate.store(slot->rate, std::memory_order_release);
-    _channels.store(slot->channels, std::memory_order_release);
     _spectrum.setSampleRate(slot->rate);
     std::shared_ptr<Slot> oldMain;
     std::shared_ptr<Slot> oldFade;
@@ -516,6 +521,8 @@ bool AudioEngine::openLiveMediaFoundation(std::shared_ptr<radio::RadioByteStream
         oldMain = std::move(_main);
         oldFade = std::move(_fade);
         _main = slot;
+        _sampleRate.store(slot->rate, std::memory_order_release);
+        _channels.store(slot->channels, std::memory_order_release);
     }
     _durationMs.store(-1);
     _crossfading.store(false);
@@ -555,8 +562,6 @@ bool AudioEngine::openLiveAdtsAac(std::shared_ptr<radio::RadioByteStream> stream
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.assign(5760 * slot->channels, 0.0f);
 
-    _sampleRate.store(slot->rate, std::memory_order_release);
-    _channels.store(slot->channels, std::memory_order_release);
     _spectrum.setSampleRate(slot->rate);
     std::shared_ptr<Slot> oldMain;
     std::shared_ptr<Slot> oldFade;
@@ -565,6 +570,8 @@ bool AudioEngine::openLiveAdtsAac(std::shared_ptr<radio::RadioByteStream> stream
         oldMain = std::move(_main);
         oldFade = std::move(_fade);
         _main = slot;
+        _sampleRate.store(slot->rate, std::memory_order_release);
+        _channels.store(slot->channels, std::memory_order_release);
     }
     _durationMs.store(-1);
     _crossfading.store(false);
@@ -1255,19 +1262,11 @@ size_t AudioEngine::readSlot(Slot& slot, float* out, size_t frames, bool allowSp
 }
 
 size_t AudioEngine::read(float* out, size_t frames) {
-    const uint32_t sampleRate = _sampleRate.load(std::memory_order_acquire);
-    const uint32_t rawChannels = _channels.load(std::memory_order_acquire);
-    if (!out || frames == 0 || rawChannels == 0 || sampleRate == 0) return 0;
-    const size_t channels = rawChannels;
-    const size_t rawSamples = frames * channels;
-    std::fill(out, out + rawSamples, 0.0f);
-    if (!_playing.load()) return 0;
+    return read(out, frames, 0, nullptr);
+}
 
-    // Never block or heap-allocate on the WASAPI render thread.
-    const size_t maxBufFrames = _mainBuf.size() / channels;
-    if (maxBufFrames == 0) return 0;
-    frames = std::min(frames, maxBufFrames);
-    const size_t samples = frames * channels;
+size_t AudioEngine::read(float* out, size_t frames, uint32_t maxChannels, uint32_t* outChannels) {
+    if (!out || frames == 0) return 0;
 
     // Keep slot refs owned by _cachedRenderSlots; retire replaced slots to _retiredRing so ~Slot never runs on RT.
     {
@@ -1288,6 +1287,25 @@ size_t AudioEngine::read(float* out, size_t frames) {
         }
     }
     SlotSet& set = _cachedRenderSlots;
+    const uint32_t sampleRate = (set.main && set.main->rate > 0)
+                                    ? set.main->rate
+                                    : _sampleRate.load(std::memory_order_acquire);
+    const uint32_t rawChannels = (set.main && set.main->channels > 0)
+                                     ? set.main->channels
+                                     : _channels.load(std::memory_order_acquire);
+    if (outChannels) *outChannels = rawChannels;
+    if (rawChannels == 0 || rawChannels > 8 || sampleRate == 0) return 0;
+    if (maxChannels > 0 && rawChannels > maxChannels) return 0;
+    const size_t channels = rawChannels;
+    const size_t rawSamples = frames * channels;
+    std::fill(out, out + rawSamples, 0.0f);
+    if (!_playing.load()) return 0;
+
+    // Never block or heap-allocate on the WASAPI render thread.
+    const size_t maxBufFrames = _mainBuf.size() / channels;
+    if (maxBufFrames == 0) return 0;
+    frames = std::min(frames, maxBufFrames);
+    const size_t samples = frames * channels;
     SpeechDsp speech;
     {
         std::unique_lock lock(_dspMutex, std::try_to_lock);

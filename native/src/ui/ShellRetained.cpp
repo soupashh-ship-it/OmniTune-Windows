@@ -319,10 +319,13 @@ public:
             const float offset = state_.scrolls[scrollIndexFor(ScrollSurface::Queue)].offset;
             const int target = first + static_cast<int>(std::floor(
                 (e.windowPos.y - layout.viewport.top + offset) / QueuePanelLayout::rowHeight));
-            const int to = std::clamp(target, first, static_cast<int>(state_.queueRows.size()) - 1);
-            if (index_ != to) {
-                state_.requestMoveQueueFrom = index_;
-                state_.requestMoveQueueTo = to;
+            const int last = static_cast<int>(state_.queueRows.size()) - 1;
+            if (first <= last && index_ >= first && index_ <= last) {
+                const int to = std::clamp(target, first, last);
+                if (index_ != to) {
+                    state_.requestMoveQueueFrom = index_;
+                    state_.requestMoveQueueTo = to;
+                }
             }
         } else if (layout.viewport.contains(e.windowPos) &&
                    std::abs(e.windowPos.y - state_.queueDragStartY) < 6.0f) {
@@ -1072,7 +1075,6 @@ uint64_t computeTopologySignature(const ShellState& s) {
         h = hashMix(h, s.podcastTranscriptFollowPlayback ? 1ULL : 0ULL);
         h = hashMix(h, std::hash<std::string>{}(s.podcastTranscriptEpisodeId));
         h = hashMix(h, std::hash<std::wstring>{}(s.podcastTranscriptStatus));
-        h = hashMix(h, std::hash<std::wstring>{}(s.podcastTranscriptSearch));
         h = hashMix(h, s.podcastDataRevision);
     }
     if (s.route == Route::Social) {

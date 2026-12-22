@@ -3,6 +3,7 @@
 #include "audio/QuickJsEngine.h"
 #include "core/AppPaths.h"
 #include "core/Http.h"
+#include "core/JsonSafe.h"
 #include "core/Log.h"
 #include "core/Util.h"
 #include "core/YtmSync.h"
@@ -157,13 +158,13 @@ bool AudioCacheStore::load() {
     for (const auto& item : *entries) {
         if (!item.is_object()) continue;
         CacheRecord record;
-        record.key = item.value("key", std::string());
-        record.fileName = item.value("fileName", std::string());
-        record.itag = item.value("itag", 0);
-        record.bytes = item.value("bytes", static_cast<int64_t>(0));
-        record.fnv1a64 = item.value("fnv1a64", std::string());
-        record.createdMs = item.value("createdMs", static_cast<int64_t>(0));
-        record.usedMs = item.value("usedMs", static_cast<int64_t>(0));
+        record.key = ot::core::jsonStr(item, "key");
+        record.fileName = ot::core::jsonStr(item, "fileName");
+        record.itag = ot::core::jsonInt(item, "itag");
+        record.bytes = ot::core::jsonInt64(item, "bytes");
+        record.fnv1a64 = ot::core::jsonStr(item, "fnv1a64");
+        record.createdMs = ot::core::jsonInt64(item, "createdMs");
+        record.usedMs = ot::core::jsonInt64(item, "usedMs");
         if (!record.key.empty() && !record.fileName.empty()) _records.push_back(std::move(record));
     }
     return true;
@@ -455,11 +456,11 @@ struct StreamResolver::Impl {
         for (const auto& [id, v] : parsed.items()) {
             if (!v.is_object()) continue;
             PersistedMatch m;
-            m.videoId = v.value("v", std::string());
-            m.title = v.value("t", std::string());
-            m.artist = v.value("c", std::string());
-            m.score = v.value("s", 0.0);
-            m.pinned = v.value("p", false);
+            m.videoId = ot::core::jsonStr(v, "v");
+            m.title = ot::core::jsonStr(v, "t");
+            m.artist = ot::core::jsonStr(v, "c");
+            m.score = ot::core::jsonDouble(v, "s");
+            m.pinned = ot::core::jsonBool(v, "p");
             if (!m.videoId.empty()) matchCache.emplace(id, std::move(m));
         }
     }

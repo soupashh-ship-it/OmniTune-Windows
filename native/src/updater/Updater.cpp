@@ -23,7 +23,9 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <sstream>
+#include <unordered_map>
 
 #pragma comment(lib, "version.lib")
 #pragma comment(lib, "bcrypt.lib")
@@ -34,6 +36,50 @@ namespace ot::updater {
 namespace {
 
 namespace fs = std::filesystem;
+
+std::mutex& verifiedZipMutex() {
+    static std::mutex mu;
+    return mu;
+}
+
+std::unordered_map<std::wstring, std::array<uint8_t, 32>>& verifiedZipDigests() {
+    static std::unordered_map<std::wstring, std::array<uint8_t, 32>> map;
+    return map;
+}
+
+std::wstring normalizedKey(const fs::path& p) {
+    std::error_code ec;
+    fs::path abs = fs::absolute(p, ec);
+    std::wstring s = (ec ? p : abs).lexically_normal().wstring();
+    for (wchar_t& ch : s) {
+        if (ch == L'/') ch = L'\\';
+        ch = static_cast<wchar_t>(::towlower(ch));
+    }
+    return s;
+}
+
+bool constantTimeDigestEquals(const std::array<uint8_t, 32>& a, const std::array<uint8_t, 32>& b) {
+    unsigned char diff = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+void recordVerifiedZipSetup(const fs::path& setupExe, const std::array<uint8_t, 32>& digest) {
+    std::lock_guard<std::mutex> lock(verifiedZipMutex());
+    auto& map = verifiedZipDigests();
+    if (map.size() >= 16) map.clear();
+    map[normalizedKey(setupExe)] = digest;
+}
+
+bool consumeVerifiedZipSetup(const fs::path& setupExe, std::array<uint8_t, 32>& expectedDigestOut) {
+    std::lock_guard<std::mutex> lock(verifiedZipMutex());
+    auto& map = verifiedZipDigests();
+    const auto it = map.find(normalizedKey(setupExe));
+    if (it == map.end()) return false;
+    expectedDigestOut = it->second;
+    map.erase(it);
+    return true;
+}
 
 std::string lower(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
@@ -402,7 +448,7 @@ bool verifyAuthenticodeSignature(const fs::path& executable,
     wt.dwUnionChoice = WTD_CHOICE_FILE;
     wt.pFile = &fileInfo;
     wt.dwStateAction = WTD_STATEACTION_VERIFY;
-    wt.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | WTD_CACHE_ONLY_URL_RETRIEVAL;
+    wt.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
 
     GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     const LONG status = ::WinVerifyTrust(nullptr, &action, &wt);
@@ -722,6 +768,14 @@ bool downloadInstaller(const ReleaseInfo& release, const ReleaseAsset& asset,
                 std::error_code ec; fs::remove_all(stage, ec);
                 return false;
             }
+            if (zipSigVerified) {
+                std::array<uint8_t, 32> setupDigest{};
+                if (!sha256File(setup, setupDigest, error)) {
+                    std::error_code ec; fs::remove_all(stage, ec);
+                    return false;
+                }
+                recordVerifiedZipSetup(setup, setupDigest);
+            }
             installerPath = setup;
             return true;
         }
@@ -802,7 +856,8 @@ bool verifyProductExecutable(const fs::path& executable, const std::string& expe
     }
 
     // Primary release signing check: pinned ECDSA P-256 signature verification.
-    if (signatureRequired(pinnedPublicKeyHex) && !hasAuthenticode) {
+    // Authenticode alone does not bypass the pinned release key.
+    if (signatureRequired(pinnedPublicKeyHex)) {
         if (pinnedPublicKeyHex.empty()) {
             error = "Release signature verification is required, but no P-256 public key is pinned.";
             return false;
@@ -854,17 +909,28 @@ bool launchSetup(const fs::path& setupExe, const fs::path& installDirectory, std
         return false;
     }
     const std::string_view pinnedKey = kPinnedReleasePublicKeyHex;
-    if (!hasAuthenticode && signatureRequired(pinnedKey)) {
+    if (signatureRequired(pinnedKey)) {
         if (pinnedKey.empty()) {
             error = "Release signature verification is required before launch, but no P-256 public key is pinned.";
             return false;
         }
-        const std::string sigText = readTrimmedSidecar(setupExe.wstring() + L".sig");
         std::array<uint8_t, 32> digest{};
         if (!sha256File(setupExe, digest, error)) return false;
-        if (!verifyEcdsaP256SignatureHex(digest, sigText, pinnedKey, error)) {
-            return false;
+        const std::string sigText = readTrimmedSidecar(setupExe.wstring() + L".sig");
+        bool sigOk = false;
+        if (!sigText.empty()) {
+            sigOk = verifyEcdsaP256SignatureHex(digest, sigText, pinnedKey, error);
+        } else {
+            std::array<uint8_t, 32> expectedDigest{};
+            if (consumeVerifiedZipSetup(setupExe, expectedDigest) &&
+                constantTimeDigestEquals(digest, expectedDigest)) {
+                sigOk = true;
+                error.clear();
+            } else {
+                error = "Release signature is missing or extracted setup executable was modified.";
+            }
         }
+        if (!sigOk) return false;
     }
     const std::wstring parameters = L"/S /LAUNCH /UPDATED /D=\"" + installDir + L"\"";
     SHELLEXECUTEINFOW info{};

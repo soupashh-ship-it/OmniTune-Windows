@@ -157,6 +157,7 @@ int wmain(int argc, wchar_t** argv) {
     D3D11_TEXTURE2D_DESC desc{};
     source->GetDesc(&desc);
     const auto content = frame.ContentSize();
+    if (content.Width <= 0 || content.Height <= 0) fail(L"captured frame reported empty content bounds");
     const UINT sourceWidth = std::min(desc.Width, static_cast<UINT>(content.Width));
     const UINT sourceHeight = std::min(desc.Height, static_cast<UINT>(content.Height));
 
@@ -184,7 +185,8 @@ int wmain(int argc, wchar_t** argv) {
     stagingDesc.SampleDesc.Quality = 0;
     ComPtr<ID3D11Texture2D> staging;
     if (FAILED(hr = d3d->CreateTexture2D(&stagingDesc, nullptr, &staging))) fail(L"create staging texture", hr);
-    context->CopyResource(staging.Get(), source.Get());
+    const D3D11_BOX box{0, 0, 0, sourceWidth, sourceHeight, 1};
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, source.Get(), 0, &box);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(hr = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) fail(L"map staging texture", hr);
 

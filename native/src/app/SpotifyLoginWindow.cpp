@@ -222,8 +222,9 @@ private:
         const int height = bounds.bottom - bounds.top;
         const int x = anchor.left + ((anchor.right - anchor.left) - width) / 2;
         const int y = anchor.top + ((anchor.bottom - anchor.top) - height) / 2;
+        // Avoid cross-thread window ownership (AttachThreadInput risks deadlock during shutdown waits).
         HWND created = ::CreateWindowExW(WS_EX_DLGMODALFRAME, kClassName, L"Connect to Spotify", style, x, y, width,
-                                         height, parentAlive ? parent_ : nullptr, nullptr, ::GetModuleHandleW(nullptr),
+                                         height, nullptr, nullptr, ::GetModuleHandleW(nullptr),
                                          this);
         {
             std::lock_guard lock(stateMutex_);

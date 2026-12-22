@@ -2,6 +2,7 @@
 
 #include "audio/AudioCache.h"
 #include "audio/StreamResolver.h"
+#include "core/JsonSafe.h"
 #include "core/Settings.h"
 #include "core/Util.h"
 
@@ -119,24 +120,24 @@ bool DownloadQueue::load() {
     for (const auto& item : doc) {
         if (!item.is_object()) continue;
         DownloadJobRequest req;
-        req.videoId = item.value("videoId", std::string());
-        req.title = item.value("title", std::string());
-        req.artistLine = item.value("artist", std::string());
-        req.album = item.value("album", std::string());
-        req.trackDurationMs = item.value("durationMs", int64_t{0});
+        req.videoId = ot::core::jsonStr(item, "videoId");
+        req.title = ot::core::jsonStr(item, "title");
+        req.artistLine = ot::core::jsonStr(item, "artist");
+        req.album = ot::core::jsonStr(item, "album");
+        req.trackDurationMs = ot::core::jsonInt64(item, "durationMs");
         req.metadata.title = req.title;
         if (!req.artistLine.empty()) req.metadata.artists.push_back(req.artistLine);
         req.metadata.album = req.album;
-        const uint64_t id = item.value("id", uint64_t{0});
+        const uint64_t id = ot::core::jsonUint64(item, "id");
         if (id == 0) continue;
         auto entry = std::make_shared<Entry>(id, std::move(req), ot::core::Settings{});
-        entry->status = parseStatus(item.value("status", std::string("failed")));
+        entry->status = parseStatus(ot::core::jsonStr(item, "status", "failed"));
         entry->progress = entry->status == DownloadQueueStatus::Completed ? 1.0 : 0.0;
         entry->result.ok = (entry->status == DownloadQueueStatus::Completed);
-        entry->result.transcodedToMp3 = item.value("transcodedToMp3", false);
-        entry->result.bitrateKbps = item.value("bitrateKbps", 0);
-        entry->result.error = item.value("error", std::string());
-        const std::string outStr = item.value("outputPath", std::string());
+        entry->result.transcodedToMp3 = ot::core::jsonBool(item, "transcodedToMp3");
+        entry->result.bitrateKbps = ot::core::jsonInt(item, "bitrateKbps");
+        entry->result.error = ot::core::jsonStr(item, "error");
+        const std::string outStr = ot::core::jsonStr(item, "outputPath");
         if (!outStr.empty()) entry->result.outputPath = std::filesystem::path(ot::core::toWide(outStr));
         // Skip completed records whose files vanished only when marking error; keep record visible.
         if (entry->status == DownloadQueueStatus::Completed && !entry->result.outputPath.empty()) {

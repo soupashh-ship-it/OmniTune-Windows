@@ -12424,14 +12424,30 @@ int runApp(const LaunchOptions& options) {
         if (state.requestRemoveDownload) {
             state.requestRemoveDownload = false;
             if (downloadQueue) {
-                for (const auto& d : state.downloads) {
-                    if (d.title == state.requestDownloadTitle) {
-                        downloadQueue->removeRecord(d.id, /*deleteFile=*/true);
-                        refreshDownloadRows(state, *downloadQueue);
-                        ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                                          L"Removed download: " + state.requestDownloadTitle, ot::core::nowUnixMs());
-                        break;
+                const std::wstring targetPath = state.requestDownloadLocalPath;
+                state.requestDownloadLocalPath.clear();
+                auto matchIt = state.downloads.end();
+                if (!targetPath.empty()) {
+                    matchIt = std::find_if(state.downloads.begin(), state.downloads.end(), [&](const auto& d) {
+                        return !d.filePath.empty() && _wcsicmp(d.filePath.c_str(), targetPath.c_str()) == 0;
+                    });
+                }
+                if (matchIt == state.downloads.end() && !state.requestDownloadTitle.empty()) {
+                    auto candidate = state.downloads.end();
+                    std::size_t hits = 0;
+                    for (auto it = state.downloads.begin(); it != state.downloads.end(); ++it) {
+                        if (it->title == state.requestDownloadTitle) {
+                            candidate = it;
+                            ++hits;
+                        }
                     }
+                    if (hits == 1) matchIt = candidate;
+                }
+                if (matchIt != state.downloads.end()) {
+                    downloadQueue->removeRecord(matchIt->id, /*deleteFile=*/true);
+                    refreshDownloadRows(state, *downloadQueue);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                      L"Removed download: " + matchIt->title, ot::core::nowUnixMs());
                 }
             }
             handled = true;

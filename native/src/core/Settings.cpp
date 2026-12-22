@@ -231,35 +231,91 @@ json Settings::migrate(json loaded) {
     return out;
 }
 
+Settings::Settings(const Settings& other) {
+    std::lock_guard<std::mutex> lock(other._mutex);
+    _doc = other._doc;
+    _damaged = other._damaged;
+    _corruptBackup = other._corruptBackup;
+    _droppedUnknownKeys = other._droppedUnknownKeys;
+    _dirtySinceMs.store(other._dirtySinceMs.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    _revision.store(other._revision.load(std::memory_order_relaxed), std::memory_order_relaxed);
+}
+
+Settings& Settings::operator=(const Settings& other) {
+    if (this == &other) return *this;
+    std::scoped_lock lock(_mutex, other._mutex);
+    _doc = other._doc;
+    _damaged = other._damaged;
+    _corruptBackup = other._corruptBackup;
+    _droppedUnknownKeys = other._droppedUnknownKeys;
+    _dirtySinceMs.store(other._dirtySinceMs.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    _revision.store(other._revision.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    return *this;
+}
+
+Settings::Settings(Settings&& other) noexcept {
+    std::lock_guard<std::mutex> lock(other._mutex);
+    _doc = std::move(other._doc);
+    _damaged = other._damaged;
+    _corruptBackup = std::move(other._corruptBackup);
+    _droppedUnknownKeys = other._droppedUnknownKeys;
+    _dirtySinceMs.store(other._dirtySinceMs.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    _revision.store(other._revision.load(std::memory_order_relaxed), std::memory_order_relaxed);
+}
+
+Settings& Settings::operator=(Settings&& other) noexcept {
+    if (this == &other) return *this;
+    std::scoped_lock lock(_mutex, other._mutex);
+    _doc = std::move(other._doc);
+    _damaged = other._damaged;
+    _corruptBackup = std::move(other._corruptBackup);
+    _droppedUnknownKeys = other._droppedUnknownKeys;
+    _dirtySinceMs.store(other._dirtySinceMs.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    _revision.store(other._revision.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    return *this;
+}
+
 bool Settings::loadFrom(const fs::path& file) {
-    _damaged = false;
-    _corruptBackup.reset();
-    _droppedUnknownKeys = 0;
+    bool damaged = false;
+    std::optional<fs::path> corruptBackup;
+    json nextDoc;
+    bool ok = false;
 
     const auto text = readFileUtf8(file);
     if (!text) {
-        _doc = defaults();
-        return false;
+        nextDoc = defaults();
+    } else {
+        json parsed = json::parse(*text, nullptr, false);
+        if (parsed.is_discarded() || !parsed.is_object()) {
+            damaged = true;
+            corruptBackup = backupCorrupt(file);
+            Log::warn("Settings", "settings.json was unreadable; backed it up and started from defaults");
+            nextDoc = defaults();
+        } else {
+            nextDoc = migrate(std::move(parsed));
+            ok = true;
+        }
     }
 
-    json parsed = json::parse(*text, nullptr, false);
-    if (parsed.is_discarded() || !parsed.is_object()) {
-        _damaged = true;
-        _corruptBackup = backupCorrupt(file);
-        Log::warn("Settings", "settings.json was unreadable; backed it up and started from defaults");
-        _doc = defaults();
-        return false;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _damaged = damaged;
+        _corruptBackup = std::move(corruptBackup);
+        _droppedUnknownKeys = 0;
+        _doc = std::move(nextDoc);
+        if (ok) _revision.fetch_add(1, std::memory_order_release);
     }
-
-    _doc = migrate(std::move(parsed));
-    ++_revision;
-    return true;
+    return ok;
 }
 
 bool Settings::save() const { return saveTo(AppPaths::get().settings); }
 
 bool Settings::saveTo(const fs::path& file) const {
-    const std::string text = _doc.dump(2);
+    std::string text;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        text = _doc.dump(2);
+    }
     if (!writeFileUtf8(file, text, /*withBom=*/true)) {
         Log::error("Settings", "could not write settings.json");
         return false;
@@ -267,55 +323,67 @@ bool Settings::saveTo(const fs::path& file) const {
     return true;
 }
 
+nlohmann::json Settings::snapshot() const {
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _doc;
+}
+
 bool Settings::flag(std::string_view key) const {
+    std::lock_guard<std::mutex> lock(_mutex);
     const auto it = _doc.find(std::string(key));
     return it != _doc.end() && it->is_boolean() ? it->get<bool>() : false;
 }
 
 int Settings::integer(std::string_view key) const {
+    std::lock_guard<std::mutex> lock(_mutex);
     const auto it = _doc.find(std::string(key));
     return it != _doc.end() && it->is_number() ? it->get<int>() : 0;
 }
 
 float Settings::real(std::string_view key) const {
+    std::lock_guard<std::mutex> lock(_mutex);
     const auto it = _doc.find(std::string(key));
     return it != _doc.end() && it->is_number() ? it->get<float>() : 0.0f;
 }
 
 std::string Settings::text(std::string_view key) const {
+    std::lock_guard<std::mutex> lock(_mutex);
     const auto it = _doc.find(std::string(key));
     return it != _doc.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
 void Settings::set(std::string_view key, json value) {
-    _doc[std::string(key)] = std::move(value);
-    ++_revision;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _doc[std::string(key)] = std::move(value);
+        _revision.fetch_add(1, std::memory_order_release);
+    }
     markDirty();
 }
 
 void Settings::markDirty() {
-    if (_dirtySinceMs == 0) _dirtySinceMs = nowUnixMs();
+    int64_t expected = 0;
+    (void)_dirtySinceMs.compare_exchange_strong(expected, nowUnixMs(), std::memory_order_acq_rel);
 }
 
 void Settings::flushIfDirty(int64_t nowMs) {
-    if (_dirtySinceMs == 0) return;
-    if (nowMs - _dirtySinceMs < 500) return;
-    _dirtySinceMs = 0;
+    const int64_t dirty = _dirtySinceMs.load(std::memory_order_acquire);
+    if (dirty == 0 || nowMs - dirty < 500) return;
+    _dirtySinceMs.store(0, std::memory_order_release);
     save();
 }
 
 Settings& Settings::get() {
     static Settings instance;
-    static bool initialised = false;
-    if (!initialised) {
-        initialised = true;
+    static std::once_flag initFlag;
+    std::call_once(initFlag, [] {
         const auto& paths = AppPaths::get();
         paths.ensureCreated();
         if (!instance.loadFrom(paths.settings)) {
             // First run (or a damaged file we already backed up): persist defaults so the app starts consistently.
             instance.saveTo(paths.settings);
         }
-    }
+    });
     return instance;
 }
 

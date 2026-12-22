@@ -1406,9 +1406,10 @@ struct Wizard {
                 switchPage(input.uninstall ? PageKind::Uninstall : PageKind::Welcome);
                 return;
             }
-            if (!(input.uninstall || result.requestedUninstall)) {
+            if (!(input.uninstall || result.requestedUninstall) && result.launchWhenDone) {
                 const std::filesystem::path exe = result.installDirectory / L"OmniTune.exe";
-                if (std::filesystem::exists(exe)) {
+                std::error_code ec;
+                if (std::filesystem::exists(exe, ec) && !ec) {
                     ::ShellExecuteW(nullptr, L"open", exe.c_str(), L"", result.installDirectory.c_str(), SW_SHOWNORMAL);
                 }
             }

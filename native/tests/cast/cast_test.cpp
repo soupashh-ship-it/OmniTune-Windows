@@ -297,9 +297,25 @@ void testCastMediaServerRangeAndHeadLoopback() {
     EXPECT(bodyPos != std::string::npos);
     EXPECT_EQ(rangeResp.substr(bodyPos + 4), std::string("ABCDEF"));
 
+    // Publishing the next track must keep the currently playing URL alive (bounded 4-item window).
     const auto nextUrl = server.publishFile(audioFile, "audio/mpeg", ".mp3");
     EXPECT(!nextUrl.empty() && nextUrl != url);
-    const auto retired = httpGetSimple(port, "HEAD " + pathPart + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    const auto stillAlive = httpGetSimple(port, "HEAD " + pathPart + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    EXPECT(stillAlive.find("200 OK") != std::string::npos);
+
+    // Publishing 3 more items evicts the oldest (original) URL past kMaxPublishedItems (4).
+    std::string latestUrl;
+    for (int k = 0; k < 3; ++k) latestUrl = server.publishFile(audioFile, "audio/mpeg", ".mp3");
+    const auto evicted = httpGetSimple(port, "HEAD " + pathPart + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    EXPECT(evicted.find("404 Not Found") != std::string::npos);
+
+    const std::size_t latestScheme = latestUrl.find("://");
+    const std::size_t latestSlash = latestUrl.find('/', latestScheme + 3);
+    const std::string latestPath = latestUrl.substr(latestSlash);
+    const auto latestAlive = httpGetSimple(port, "HEAD " + latestPath + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    EXPECT(latestAlive.find("200 OK") != std::string::npos);
+    server.retireItems();
+    const auto retired = httpGetSimple(port, "HEAD " + latestPath + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     EXPECT(retired.find("404 Not Found") != std::string::npos);
 
     server.stop();

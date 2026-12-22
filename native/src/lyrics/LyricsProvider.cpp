@@ -1636,6 +1636,7 @@ ProviderReply fetchKugouProvider(const LyricsQuery& q, const HttpGetFn& transpor
         const std::string key = jsonStr(c, "accesskey");
         if (id.empty() || key.empty()) continue;
         const int score = scoreCandidateMatch(q, jsonStr(c, "song"), jsonStr(c, "singer"), jsonInt(c, "duration"));
+        if (score < 0) continue;
         ranked.push_back({score, id, key});
     }
     std::stable_sort(ranked.begin(), ranked.end(), [](const ScoredCand& a, const ScoredCand& b) {
@@ -1690,6 +1691,7 @@ ProviderReply fetchNeteaseProvider(const LyricsQuery& q, const HttpGetFn& transp
             artistName = jsonStr((*ar)[0], "name");
         }
         const int score = scoreCandidateMatch(q, jsonStr(s, "name"), artistName, jsonInt(s, "dt"));
+        if (score < 0) continue;
         ranked.push_back({score, id});
     }
     std::stable_sort(ranked.begin(), ranked.end(), [](const ScoredSong& a, const ScoredSong& b) {

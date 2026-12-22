@@ -30,7 +30,8 @@ bool readStringValue(HKEY root, std::wstring_view subKey, const wchar_t* name, s
     DWORD bytes = 0;
     if (::RegGetValueW(root, keyName.c_str(), name, RRF_RT_REG_SZ, &type, nullptr, &bytes) != ERROR_SUCCESS ||
         bytes < sizeof(wchar_t) || bytes > 1u << 20) return false;
-    std::wstring buffer(bytes / sizeof(wchar_t), L'\0');
+    std::wstring buffer((bytes + sizeof(wchar_t) - 1) / sizeof(wchar_t), L'\0');
+    bytes = static_cast<DWORD>(buffer.size() * sizeof(wchar_t));
     if (::RegGetValueW(root, keyName.c_str(), name, RRF_RT_REG_SZ, &type, buffer.data(), &bytes) != ERROR_SUCCESS)
         return false;
     buffer.resize(wcsnlen_s(buffer.data(), buffer.size()));

@@ -1371,11 +1371,23 @@ PlaybackSnapshot PlaybackController::snapshot() {
 
 std::size_t PlaybackController::render(float* stereo, std::size_t frames) {
     if (!stereo || frames == 0) return 0;
-    const uint32_t channels = (std::max<uint32_t>)(1, _engine.channels());
-    if (channels == 2) return _engine.read(stereo, frames);
+    const uint32_t expectedChannels = (std::max<uint32_t>)(1, _engine.channels());
+    if (expectedChannels == 2) {
+        uint32_t actualChannels = 0;
+        const std::size_t got = _engine.read(stereo, frames, 2, &actualChannels);
+        if (actualChannels == 2 || got == 0) return got;
+        return 0;
+    }
 
-    _sourceBuffer.resize(frames * channels);
-    const std::size_t readFrames = _engine.read(_sourceBuffer.data(), frames);
+    const uint32_t bufChannels = (std::max<uint32_t>)(1, (std::min<uint32_t>)(expectedChannels, 8));
+    if (_sourceBuffer.size() < frames * bufChannels) _sourceBuffer.resize(frames * bufChannels);
+    uint32_t channels = 0;
+    const std::size_t readFrames = _engine.read(_sourceBuffer.data(), frames, bufChannels, &channels);
+    if (readFrames == 0 || channels == 0 || channels > bufChannels) return 0;
+    if (channels == 2) {
+        std::copy_n(_sourceBuffer.data(), readFrames * 2, stereo);
+        return readFrames;
+    }
     for (std::size_t frame = 0; frame < readFrames; ++frame) {
         const float* source = _sourceBuffer.data() + frame * channels;
         float left = source[0];

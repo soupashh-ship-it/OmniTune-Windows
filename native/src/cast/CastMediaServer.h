@@ -13,6 +13,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace ot::cast {
 
@@ -49,7 +50,9 @@ private:
         mutable std::mutex mutex;
         std::string token;
         std::string hostIp;
+        static constexpr std::size_t kMaxPublishedItems = 4;
         std::unordered_map<std::string, PublishedItem> items;
+        std::vector<std::string> itemOrder;
         std::unordered_set<std::uintptr_t> clientSockets;
         std::atomic<int> activeClients{0};
     };

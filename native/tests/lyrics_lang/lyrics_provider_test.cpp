@@ -540,7 +540,24 @@ void testBatchH2BoundsAndValidation() {
     EXPECT_EQ(blCalls, 2);
     EXPECT(bl.status == ot::lyrics::ProviderStatus::Found);
 
-    // 2. NetEase candidate loop is capped at 5 download attempts.
+    // 2a. NetEase rejects mismatched (score == -1) candidates without downloading them.
+    int neMismatchCalls = 0;
+    auto neMismatchTransport = [&](std::string_view url, const std::vector<std::pair<std::string, std::string>>&) {
+        ot::core::HttpResponse resp;
+        resp.status = 200;
+        if (url.find("cloudsearch") != std::string_view::npos) {
+            resp.body = R"({"result":{"songs":[{"id":1,"name":"Other","dt":180000,"ar":[{"name":"X"}]}]}})";
+        } else {
+            ++neMismatchCalls;
+            resp.body = R"({})";
+        }
+        return resp;
+    };
+    const auto neMismatch = ot::lyrics::fetchOnlineProvider("netease", q, neMismatchTransport);
+    EXPECT_EQ(neMismatchCalls, 0);
+    EXPECT(neMismatch.status == ot::lyrics::ProviderStatus::NotFound);
+
+    // 2b. NetEase candidate loop is capped at 5 download attempts for matching candidates.
     int neDlCalls = 0;
     auto neTransport = [&](std::string_view url, const std::vector<std::pair<std::string, std::string>>&) {
         ot::core::HttpResponse resp;
@@ -549,7 +566,7 @@ void testBatchH2BoundsAndValidation() {
             std::string songs = "[";
             for (int i = 1; i <= 12; ++i) {
                 if (i > 1) songs += ",";
-                songs += R"({"id":)" + std::to_string(i) + R"(,"name":"Other","dt":180000,"ar":[{"name":"X"}]})";
+                songs += R"({"id":)" + std::to_string(i) + R"(,"name":"Track","dt":180000,"ar":[{"name":"Artist"}]})";
             }
             songs += "]";
             resp.body = R"({"result":{"songs":)" + songs + "}}";

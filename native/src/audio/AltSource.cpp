@@ -1,6 +1,7 @@
 #include "audio/AltSource.h"
 
 #include "core/Http.h"
+#include "core/JsonSafe.h"
 #include "core/Log.h"
 #include "core/Util.h"
 
@@ -228,22 +229,22 @@ VideoInfo parsePipedStreams(std::string_view body, std::string_view base) {
     if (body.size() > kMaxJsonBytes) return info;
     const json doc = json::parse(body, nullptr, false);
     if (doc.is_discarded() || !doc.is_object() || doc.contains("error")) return info;
-    info.title = doc.value("title", std::string());
-    info.uploader = doc.value("uploader", std::string());
-    info.durationSec = doc.value("duration", 0);
-    info.proxyUrl = doc.value("proxyUrl", std::string());
+    info.title = ot::core::jsonStr(doc, "title");
+    info.uploader = ot::core::jsonStr(doc, "uploader");
+    info.durationSec = ot::core::jsonInt(doc, "duration");
+    info.proxyUrl = ot::core::jsonStr(doc, "proxyUrl");
     if (doc.contains("audioStreams") && doc["audioStreams"].is_array()) {
         for (const auto& s : doc["audioStreams"]) {
             if (!s.is_object()) continue;
             AudioStream st;
-            st.url = resolveRelative(base, s.value("url", std::string()));
-            st.mimeType = s.value("mimeType", std::string());
-            st.codec = s.value("codec", std::string());
-            st.bitrate = s.value("bitrate", 0);
-            st.contentLength = s.value("contentLength", int64_t{0});
-            st.itag = s.value("itag", 0);
-            st.muxed = !s.value("videoOnly", false) && s.value("mimeType", std::string()).find("video/") == 0;
-            const std::string trackType = lowerAscii(s.value("audioTrackType", std::string()));
+            st.url = resolveRelative(base, ot::core::jsonStr(s, "url"));
+            st.mimeType = ot::core::jsonStr(s, "mimeType");
+            st.codec = ot::core::jsonStr(s, "codec");
+            st.bitrate = ot::core::jsonInt(s, "bitrate");
+            st.contentLength = ot::core::jsonInt64(s, "contentLength");
+            st.itag = ot::core::jsonInt(s, "itag");
+            st.muxed = !ot::core::jsonBool(s, "videoOnly") && st.mimeType.find("video/") == 0;
+            const std::string trackType = lowerAscii(ot::core::jsonStr(s, "audioTrackType"));
             st.dubbed = !trackType.empty() && trackType.find("original") == std::string::npos;
             if (!st.url.empty() && !st.mimeType.empty()) info.streams.push_back(std::move(st));
         }
@@ -256,16 +257,16 @@ VideoInfo parseInvidiousVideo(std::string_view body, std::string_view base) {
     if (body.size() > kMaxJsonBytes) return info;
     const json doc = json::parse(body, nullptr, false);
     if (doc.is_discarded() || !doc.is_object() || doc.contains("error")) return info;
-    info.title = doc.value("title", std::string());
-    info.uploader = doc.value("author", std::string());
-    info.durationSec = doc.value("lengthSeconds", 0);
+    info.title = ot::core::jsonStr(doc, "title");
+    info.uploader = ot::core::jsonStr(doc, "author");
+    info.durationSec = ot::core::jsonInt(doc, "lengthSeconds");
     if (doc.contains("adaptiveFormats") && doc["adaptiveFormats"].is_array()) {
         for (const auto& s : doc["adaptiveFormats"]) {
             if (!s.is_object()) continue;
-            const std::string type = s.value("type", std::string());
+            const std::string type = ot::core::jsonStr(s, "type");
             if (type.rfind("audio/", 0) != 0) continue;
             AudioStream st;
-            st.url = resolveRelative(base, s.value("url", std::string()));
+            st.url = resolveRelative(base, ot::core::jsonStr(s, "url"));
             const size_t semi = type.find(';');
             st.mimeType = semi == std::string::npos ? type : type.substr(0, semi);
             const size_t cpos = type.find("codecs=\"");

@@ -639,6 +639,7 @@ void TrackTable::enableFullContextMenu(ShellState& state, bool allowRemove) {
         }
         if (isDownloaded) {
             MenuItem rmDl{L"Remove download", "trash", {}, [&state, front] {
+                state.requestDownloadLocalPath = front.localPath;
                 state.requestDownloadTitle = front.title;
                 state.requestRemoveDownload = true;
             }};

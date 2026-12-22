@@ -5861,8 +5861,11 @@ void collectQueueDrawerControls(ShellState& state, std::vector<ControlSlotDesc>&
                 if (layout.viewport.contains(in.x, in.y)) {
                     const float offset = state.scrolls[DetailBridge::scrollIndex(ScrollSurface::Queue)].offset;
                     const int target = first + static_cast<int>(std::floor((in.y - layout.viewport.top + offset) / QueuePanelLayout::rowHeight));
-                    const int to = std::clamp(target, first, static_cast<int>(state.queueRows.size()) - 1);
-                    if (source != to) { state.requestMoveQueueFrom = source; state.requestMoveQueueTo = to; }
+                    const int last = static_cast<int>(state.queueRows.size()) - 1;
+                    if (first <= last && source >= first && source <= last) {
+                        const int to = std::clamp(target, first, last);
+                        if (source != to) { state.requestMoveQueueFrom = source; state.requestMoveQueueTo = to; }
+                    }
                 }
             } else if (source >= 0 && queuePanelLayout(state).viewport.contains(in.x, in.y) &&
                        std::abs(in.y - state.queueDragStartY) < 6) {

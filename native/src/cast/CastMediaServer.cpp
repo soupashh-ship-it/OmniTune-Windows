@@ -300,6 +300,7 @@ void CastMediaServer::retireItems() {
     if (!state) return;
     std::scoped_lock lock(state->mutex);
     state->items.clear();
+    state->itemOrder.clear();
 }
 
 std::string CastMediaServer::publishFile(const fs::path& localPath, std::string_view mime, std::string_view ext) {
@@ -314,9 +315,13 @@ std::string CastMediaServer::publishFile(const fs::path& localPath, std::string_
     std::string token;
     {
         std::scoped_lock lock(state->mutex);
-        // Only the current track needs a published URL.
-        state->items.clear();
+        // Keep a bounded window so pre-queuing the next track never evicts the currently playing URL.
+        while (state->itemOrder.size() >= SharedState::kMaxPublishedItems) {
+            state->items.erase(state->itemOrder.front());
+            state->itemOrder.erase(state->itemOrder.begin());
+        }
         state->items[key] = std::move(item);
+        state->itemOrder.push_back(key);
         host = state->hostIp;
         token = state->token;
     }
@@ -338,9 +343,12 @@ bool CastMediaServer::publishTranscodedWav(const fs::path& sourcePath, const fs:
     std::string token;
     {
         std::scoped_lock lock(state->mutex);
-        // Only the current track needs a published URL.
-        state->items.clear();
+        while (state->itemOrder.size() >= SharedState::kMaxPublishedItems) {
+            state->items.erase(state->itemOrder.front());
+            state->itemOrder.erase(state->itemOrder.begin());
+        }
         state->items[key] = std::move(item);
+        state->itemOrder.push_back(key);
         host = state->hostIp;
         token = state->token;
     }
@@ -360,9 +368,12 @@ std::string CastMediaServer::publishRemoteProxy(std::string_view remoteUrl, std:
     std::string token;
     {
         std::scoped_lock lock(state->mutex);
-        // Only the current track needs a published URL.
-        state->items.clear();
+        while (state->itemOrder.size() >= SharedState::kMaxPublishedItems) {
+            state->items.erase(state->itemOrder.front());
+            state->itemOrder.erase(state->itemOrder.begin());
+        }
         state->items[key] = std::move(item);
+        state->itemOrder.push_back(key);
         host = state->hostIp;
         token = state->token;
     }

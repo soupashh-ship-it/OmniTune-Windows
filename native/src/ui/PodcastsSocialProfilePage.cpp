@@ -1041,7 +1041,6 @@ void populatePodcastsPage(Column& body, ShellState& state) {
             searchBox->setText(state.podcastTranscriptSearch, false);
             searchBox->onChange = [&state](const std::wstring& txt) {
                 state.podcastTranscriptSearch = txt;
-                ++state.podcastDataRevision;
             };
             auto* followBtn = bar->add<Button>(
                 state.podcastTranscriptFollowPlayback ? ButtonKind::Primary : ButtonKind::Secondary,

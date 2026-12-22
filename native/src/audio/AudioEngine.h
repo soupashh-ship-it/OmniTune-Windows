@@ -133,6 +133,8 @@ public:
     void setDeviceEqProfiles(std::map<std::wstring, PeqProfile> profiles);
 
     size_t read(float* out, size_t frames);   // drains the slots and applies the gain stage
+    // Channel-bounded variant for RT callers whose output buffer holds `maxChannels` interleaved samples/frame.
+    size_t read(float* out, size_t frames, uint32_t maxChannels, uint32_t* outChannels = nullptr);
     const Spectrum& spectrum() const { return _spectrum; }
     Spectrum& spectrum() { return _spectrum; }
     EngineStats stats() const;

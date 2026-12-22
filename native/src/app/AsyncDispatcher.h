@@ -90,17 +90,16 @@ public:
         if (!fn || isShuttingDown()) return false;
         HWND hwnd = hwnd_.load(std::memory_order_acquire);
         if (!hwnd || !::IsWindow(hwnd)) return false;
-        bool shouldWake = false;
         {
             std::lock_guard<std::mutex> lock(uiMu_);
             if (shuttingDown_.load(std::memory_order_relaxed)) return false;
-            shouldWake = uiQueue_.empty();
             uiQueue_.push_back(std::move(fn));
         }
-        if (shouldWake) {
+        bool expected = false;
+        if (wakePending_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
             hwnd = hwnd_.load(std::memory_order_acquire);
-            if (hwnd && ::IsWindow(hwnd)) {
-                ::PostMessageW(hwnd, wakeMessage_, 0, 0);
+            if (!hwnd || !::IsWindow(hwnd) || !::PostMessageW(hwnd, wakeMessage_, 0, 0)) {
+                wakePending_.store(false, std::memory_order_release);
             }
         }
         return true;
@@ -133,6 +132,7 @@ public:
 
     // Must be called only from the UI thread when wakeMessage_ arrives.
     void drainUi() {
+        wakePending_.store(false, std::memory_order_release);
         std::vector<std::function<void()>> batch;
         {
             std::lock_guard<std::mutex> lock(uiMu_);
@@ -219,6 +219,7 @@ private:
 
     std::mutex uiMu_;
     std::vector<std::function<void()>> uiQueue_;
+    std::atomic<bool> wakePending_{false};
 };
 
 } // namespace ot::app
