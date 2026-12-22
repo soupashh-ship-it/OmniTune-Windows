@@ -187,9 +187,24 @@ struct ListenTogetherService::Impl {
 
     std::atomic<bool> hbStop{false};
     std::thread hbThread;
+    struct MoveTask {
+        std::shared_ptr<std::atomic<bool>> done;
+        std::thread thread;
+    };
     std::mutex moveMu;
-    std::vector<std::thread> moveThreads;
+    std::vector<MoveTask> moveThreads;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+
+    void reapFinishedMovesLocked() {
+        for (auto it = moveThreads.begin(); it != moveThreads.end();) {
+            if (it->done && it->done->load(std::memory_order_acquire)) {
+                if (it->thread.joinable()) it->thread.join();
+                it = moveThreads.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
 
     ListenTogetherService* owner = nullptr;
 
@@ -199,13 +214,13 @@ struct ListenTogetherService::Impl {
     ~Impl() {
         alive->store(false, std::memory_order_release);
         stopTimers();
-        std::vector<std::thread> moves;
+        std::vector<MoveTask> moves;
         {
             std::scoped_lock lock(moveMu);
             moves.swap(moveThreads);
         }
-        for (auto& t : moves) {
-            if (t.joinable()) t.join();
+        for (auto& m : moves) {
+            if (m.thread.joinable()) m.thread.join();
         }
         if (client) client->disconnect();
     }
@@ -213,13 +228,17 @@ struct ListenTogetherService::Impl {
     // MQTT callbacks run on the reader. Disconnecting there would join itself.
     void leaveFromReader(std::string message) {
         std::scoped_lock lock(moveMu);
+        reapFinishedMovesLocked();
         if (!alive->load(std::memory_order_acquire) || moveThreads.size() >= 8) return;
         auto flag = alive;
-        moveThreads.emplace_back([this, flag, message = std::move(message)] {
-            if (!flag->load(std::memory_order_acquire)) return;
-            owner->leaveSession(false);
-            if (owner->onToast) owner->onToast(message);
-        });
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        moveThreads.push_back({done, std::thread([this, flag, done, message = std::move(message)] {
+            if (flag->load(std::memory_order_acquire)) {
+                owner->leaveSession(false);
+                if (owner->onToast) owner->onToast(message);
+            }
+            done->store(true, std::memory_order_release);
+        })});
     }
 
     std::string defaultUserName() const {
@@ -355,6 +374,22 @@ struct ListenTogetherService::Impl {
             });
             MqttClient::ConnectOptions opt;
             opt.broker = broker;
+            const auto spec = MqttClient::parseBrokerSpec(broker);
+            if (spec.rejected || spec.host.empty()) continue;
+            // Pin resolved public IP for untrusted/remote brokers to prevent DNS rebinding TOCTOU.
+            const bool isCustom = !customBroker.empty() && _stricmp(broker.c_str(), customBroker.c_str()) == 0;
+            if (!isCustom) {
+                std::wstring pinnedIpW;
+                const auto check = ot::core::PublicHostGuard::validateAndResolve("http://" + spec.host, pinnedIpW);
+                if (!check.allowed || pinnedIpW.empty()) {
+                    ot::core::Log::warn(kTag, "Blocked non-public broker " + broker + ": " + check.reason);
+                    continue;
+                }
+                const std::string pinnedIp = ot::core::toUtf8(pinnedIpW);
+                opt.broker = (pinnedIp.find(':') != std::string::npos ? "[" + pinnedIp + "]" : pinnedIp) + ":" + spec.port;
+                opt.useTls = spec.tls;
+                opt.tlsServerName = spec.host;
+            }
             const auto rnd = randomBytes(4);
             if (rnd.size() != 4 || willPayload.empty()) continue;
             opt.clientId = "ot_" + deviceId.substr(0, (std::min<std::size_t>)(10, deviceId.size())) + "_" +
@@ -554,11 +589,15 @@ struct ListenTogetherService::Impl {
                     const std::string nm = defaultUserName();
                     const auto aliveFlag = alive;
                     std::scoped_lock lock(moveMu);
+                    reapFinishedMovesLocked();
                     if (aliveFlag->load(std::memory_order_acquire) && moveThreads.size() < 8) {
-                        moveThreads.emplace_back([this, aliveFlag, nextInv, nm] {
-                            if (!aliveFlag->load(std::memory_order_acquire)) return;
-                            owner->joinSession(nextInv, nm);
-                        });
+                        auto done = std::make_shared<std::atomic<bool>>(false);
+                        moveThreads.push_back({done, std::thread([this, aliveFlag, done, nextInv, nm] {
+                            if (aliveFlag->load(std::memory_order_acquire)) {
+                                owner->joinSession(nextInv, nm);
+                            }
+                            done->store(true, std::memory_order_release);
+                        })});
                     }
                 }
             } else if (type == "hb") {
@@ -604,7 +643,7 @@ struct ListenTogetherService::Impl {
             } else if (type == "bye") {
                 {
                     std::scoped_lock lock(mu);
-                    replay.erase(sender);
+                    // Preserve replay window across "bye" so captured packets cannot be replayed.
                     for (auto& m : members) {
                         if (m.deviceId == sender) {
                             m.online = false;

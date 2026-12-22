@@ -432,6 +432,15 @@ void Server::processOutbox(int64_t now) {
         events.swap(_shared->events);
         drops.swap(_shared->drops);
     }
+    bool dropped = false;
+    for (const auto& device : drops) {
+        for (auto& c : _conns) {
+            if (c->deviceId == device && !c->dead) {
+                c->dead = true;
+                dropped = dropped || c->stream;
+            }
+        }
+    }
     for (auto& [id, response] : replies) {
         auto it = std::find_if(_conns.begin(), _conns.end(), [id = id](const auto& c) { return c->id == id; });
         if (it == _conns.end()) continue;
@@ -448,15 +457,6 @@ void Server::processOutbox(int64_t now) {
         for (const auto& [name, data] : events) frames += sseEvent(name, data);
         for (auto& c : _conns) {
             if (c->stream && !c->dead) write(*c, frames);
-        }
-    }
-    bool dropped = false;
-    for (const auto& device : drops) {
-        for (auto& c : _conns) {
-            if (c->deviceId == device && !c->dead) {
-                c->dead = true;
-                dropped = dropped || c->stream;
-            }
         }
     }
     if (dropped) streamsChanged();

@@ -191,7 +191,14 @@ bool transcodeToWav16(const fs::path& src, const fs::path& dst, std::string* err
     out.write(reinterpret_cast<const char*>(&riffLen), 4);
     out.seekp(40);
     out.write(reinterpret_cast<const char*>(&dataLen), 4);
+    out.flush();
+    const bool writeOk = out.good();
     out.close();
+    if (!writeOk || out.fail()) {
+        fs::remove(tempPath, ec);
+        if (error) *error = "Failed writing WAV cache";
+        return false;
+    }
 
     fs::rename(tempPath, dst, ec);
     if (ec) {

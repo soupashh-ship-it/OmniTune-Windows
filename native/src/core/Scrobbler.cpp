@@ -378,13 +378,15 @@ ScrobbleOutcome Scrobbler::scrobble(const ScrobbleTrack& track,
     if (anyEnabled && !allOk) {
         std::lock_guard<std::mutex> lock(_mutex);
         ensureLoadedLocked();
+        bool queued = false;
         if (_queue.size() < kMaxQueued) {
-            ScrobbleTrack queued = track;
-            queued.startedAtUnix = ts;
-            _queue.push_back(std::move(queued));
+            ScrobbleTrack queuedTrack = track;
+            queuedTrack.startedAtUnix = ts;
+            _queue.push_back(std::move(queuedTrack));
             saveQueueLocked();
+            queued = true;
         }
-        out.queuedOffline = true;
+        out.queuedOffline = queued;
         out.ok = false;
         return out;
     }
@@ -398,6 +400,15 @@ ScrobbleOutcome Scrobbler::flushQueue(bool privateSessionActive, const ScrobbleP
     if (privateSessionActive || privsession::active()) {
         out.ok = true;
         out.suppressedByPrivateSession = true;
+        return out;
+    }
+    const ScrobbleConfig cfg = config();
+    const bool anyEnabled =
+        (cfg.lastfmEnabled && !cfg.lastfmApiKey.empty() && !cfg.lastfmApiSecret.empty() && !cfg.lastfmSessionKey.empty()) ||
+        (cfg.listenBrainzEnabled && !cfg.listenBrainzToken.empty());
+    if (!anyEnabled) {
+        // Keep offline queue intact when no scrobbling service is configured.
+        out.ok = true;
         return out;
     }
     std::vector<ScrobbleTrack> pending;
@@ -416,7 +427,7 @@ ScrobbleOutcome Scrobbler::flushQueue(bool privateSessionActive, const ScrobbleP
     for (const auto& t : pending) {
         const auto res = scrobble(t, false, transport);
         if (res.ok) {
-            out.submittedCount += (std::max)(1, res.submittedCount);
+            out.submittedCount += res.submittedCount;
         } else {
             anyFailed = true;
             if (!res.queuedOffline) requeue.push_back(t);

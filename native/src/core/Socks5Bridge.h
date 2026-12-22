@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 
 namespace ot::core {
 
@@ -14,6 +15,9 @@ public:
     // Ensures a loopback HTTP proxy is listening and forwarding to host:port (with optional RFC 1929 credentials).
     // Returns "127.0.0.1:<localPort>" on success, or empty string on failure.
     std::string ensureEndpoint(const std::string& host, int port, const std::string& user, const std::string& password);
+    // Atomically returns {endpoint, proxyAuthToken} under the bridge lock.
+    std::pair<std::string, std::string> ensureEndpointWithToken(const std::string& host, int port,
+                                                                const std::string& user, const std::string& password);
 
     // Returns the per-session random loopback Proxy-Authorization token required by the bridge.
     std::string proxyAuthToken() const;

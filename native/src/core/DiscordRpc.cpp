@@ -129,7 +129,8 @@ bool DiscordRpcClient::ensureConnectedLocked() {
     for (int i = 0; i < 10; ++i) {
         const std::wstring pipeName = L"\\\\.\\pipe\\discord-ipc-" + std::to_wstring(i);
         HANDLE h = ::CreateFileW(pipeName.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                                 OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+                                 OPEN_EXISTING,
+                                 FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
             _pipe = h;
             const Json hs = {{"v", 1}, {"client_id", _appId}};
@@ -146,11 +147,32 @@ bool DiscordRpcClient::ensureConnectedLocked() {
 bool DiscordRpcClient::writeFrameLocked(DiscordIpcOp op, std::string_view payload) {
     if (!_pipe) return false;
     const auto frame = encodeDiscordIpcFrame(op, payload);
+    HANDLE pipe = static_cast<HANDLE>(_pipe);
+    HANDLE event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!event) {
+        ::CloseHandle(pipe);
+        _pipe = nullptr;
+        return false;
+    }
+    OVERLAPPED ov{};
+    ov.hEvent = event;
     DWORD written = 0;
-    const BOOL ok = ::WriteFile(static_cast<HANDLE>(_pipe), frame.data(),
-                                static_cast<DWORD>(frame.size()), &written, nullptr);
+    BOOL ok = ::WriteFile(pipe, frame.data(), static_cast<DWORD>(frame.size()), &written, &ov);
+    if (!ok) {
+        if (::GetLastError() == ERROR_IO_PENDING) {
+            if (::WaitForSingleObject(event, 250) == WAIT_OBJECT_0) {
+                ok = ::GetOverlappedResult(pipe, &ov, &written, FALSE);
+            } else {
+                ::CancelIoEx(pipe, &ov);
+                DWORD dummy = 0;
+                (void)::GetOverlappedResult(pipe, &ov, &dummy, TRUE);
+                ok = FALSE;
+            }
+        }
+    }
+    ::CloseHandle(event);
     if (!ok || written != frame.size()) {
-        ::CloseHandle(static_cast<HANDLE>(_pipe));
+        ::CloseHandle(pipe);
         _pipe = nullptr;
         return false;
     }
@@ -169,8 +191,24 @@ void DiscordRpcClient::drainPipeLocked() {
         if (!::PeekNamedPipe(pipe, nullptr, 0, nullptr, &avail, nullptr) || avail == 0) break;
         const DWORD want = static_cast<DWORD>(
             (std::min<size_t>)(buf.size(), (std::min<size_t>)(avail, kMaxDrainBytes - drained)));
+        HANDLE ev = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!ev) break;
+        OVERLAPPED ov{};
+        ov.hEvent = ev;
         DWORD got = 0;
-        if (!::ReadFile(pipe, buf.data(), want, &got, nullptr) || got == 0) break;
+        BOOL ok = ::ReadFile(pipe, buf.data(), want, &got, &ov);
+        if (!ok && ::GetLastError() == ERROR_IO_PENDING) {
+            if (::WaitForSingleObject(ev, 50) == WAIT_OBJECT_0) {
+                ok = ::GetOverlappedResult(pipe, &ov, &got, FALSE);
+            } else {
+                ::CancelIoEx(pipe, &ov);
+                DWORD dummy = 0;
+                (void)::GetOverlappedResult(pipe, &ov, &dummy, TRUE);
+                ok = FALSE;
+            }
+        }
+        ::CloseHandle(ev);
+        if (!ok || got == 0) break;
         drained += got;
     }
 }

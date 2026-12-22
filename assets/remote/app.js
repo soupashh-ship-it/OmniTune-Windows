@@ -56,6 +56,11 @@
 
   // ---- covers: http(s) straight from the image host, the app's own local covers with the token -----------------
   const blobs = new Map();
+  const MAX_BLOBS = 96;
+  function clearBlobs() {
+    for (const u of blobs.values()) { try { URL.revokeObjectURL(u); } catch {} }
+    blobs.clear();
+  }
   function setCover(box, url, placeholder) {
     box.textContent = '';
     box.classList.remove('ph');
@@ -72,10 +77,25 @@
     img.onerror = () => { box.textContent = ''; box.classList.add('ph'); box.appendChild(icon(placeholder || 'music-note')); };
     box.appendChild(img);
     if (url.startsWith('/api/')) {
-      if (blobs.has(url)) { img.src = blobs.get(url); return; }
+      if (blobs.has(url)) {
+        const hit = blobs.get(url);
+        blobs.delete(url);
+        blobs.set(url, hit);
+        img.src = hit;
+        return;
+      }
       fetch(url, { headers: auth() })
         .then((r) => (r.ok ? r.blob() : Promise.reject()))
-        .then((b) => { const u = URL.createObjectURL(b); blobs.set(url, u); img.src = u; })
+        .then((b) => {
+          const u = URL.createObjectURL(b);
+          while (blobs.size >= MAX_BLOBS) {
+            const oldestKey = blobs.keys().next().value;
+            try { URL.revokeObjectURL(blobs.get(oldestKey)); } catch {}
+            blobs.delete(oldestKey);
+          }
+          blobs.set(url, u);
+          img.src = u;
+        })
         .catch(() => img.onerror());
     } else {
       img.src = url;
@@ -208,6 +228,10 @@
     token = null;
     storageSet(TOKEN_KEY, null);
     disconnect();
+    if (webAudio) { try { webAudio.pause(); webAudio.removeAttribute('src'); webAudio.load(); } catch {} }
+    if (webAudioBlobUrl) { try { URL.revokeObjectURL(webAudioBlobUrl); } catch {} webAudioBlobUrl = ''; }
+    webAudioKey = '';
+    clearBlobs();
     showPairing(key);
   }
 

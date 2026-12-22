@@ -179,17 +179,7 @@ ot::catalog::Track toCatalogTrack(const BlendTasteTrack& t) {
 }
 
 bool isPrivateOrReservedV6(const IN6_ADDR& address) {
-    if (IN6_IS_ADDR_V4MAPPED(&address)) {
-        uint32_t mapped = 0;
-        std::memcpy(&mapped, &address.u.Byte[12], sizeof(mapped));
-        return ot::core::PublicHostGuard::isPrivateOrReservedIp(ntohl(mapped));
-    }
-    if (IN6_IS_ADDR_UNSPECIFIED(&address) || IN6_IS_ADDR_LOOPBACK(&address) ||
-        IN6_IS_ADDR_LINKLOCAL(&address) || IN6_IS_ADDR_SITELOCAL(&address) || IN6_IS_ADDR_MULTICAST(&address) ||
-        (address.u.Byte[0] & 0xFE) == 0xFC)
-        return true;
-    return address.u.Byte[0] == 0x20 && address.u.Byte[1] == 0x01 &&
-           address.u.Byte[2] == 0x0D && address.u.Byte[3] == 0xB8;
+    return ot::core::PublicHostGuard::isPrivateOrReservedV6Bytes(address.u.Byte);
 }
 
 std::string resolvePinnedPublicBroker(std::string_view broker, std::string& originalHostOut, bool& useTlsOut) {

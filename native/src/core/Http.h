@@ -25,6 +25,7 @@ struct UrlCheck {
 class PublicHostGuard {
 public:
     static bool isPrivateOrReservedIp(uint32_t ipv4HostOrder);
+    static bool isPrivateOrReservedV6Bytes(const uint8_t bytes[16]);
     static UrlCheck validateUrl(std::string_view url);   // sync; resolves the host
     // Validates and resolves once, returning a numeric IP string to pin WINHTTP_OPTION_RESOLUTION_HOSTNAME.
     static UrlCheck validateAndResolve(std::string_view url, std::wstring& pinnedAddressOut);

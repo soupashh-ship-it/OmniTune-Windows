@@ -73,6 +73,9 @@ public:
     bool connect(const CastDevice& device, const CastTrack* initialTrack = nullptr, int64_t startMs = 0,
                  bool autoplay = false, std::string* errorOut = nullptr);
     void disconnect(bool stopDevicePlayback = true);
+private:
+    void disconnectLocked(bool stopDevicePlayback);
+public:
 
     bool playTrack(const CastTrack& track, int64_t startMs = 0, bool autoplay = true);
     bool queueNextTrack(const CastTrack& nextTrack); // D8-10: Gapless DLNA/Sonos via SetNextAVTransportURI

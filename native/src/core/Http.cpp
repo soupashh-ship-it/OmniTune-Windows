@@ -69,46 +69,7 @@ std::wstring lower(std::wstring s) {
 }
 
 bool isPrivateOrReservedV6(const IN6_ADDR& address) {
-    if (IN6_IS_ADDR_V4MAPPED(&address)) {
-        uint32_t mapped = 0;
-        std::memcpy(&mapped, &address.u.Byte[12], sizeof(mapped));
-        return PublicHostGuard::isPrivateOrReservedIp(ntohl(mapped));
-    }
-    if (IN6_IS_ADDR_UNSPECIFIED(&address) || IN6_IS_ADDR_LOOPBACK(&address) ||
-        IN6_IS_ADDR_LINKLOCAL(&address) || IN6_IS_ADDR_SITELOCAL(&address) || IN6_IS_ADDR_MULTICAST(&address) ||
-        (address.u.Byte[0] & 0xFE) == 0xFC)
-        return true;
-    // Deprecated IPv4-compatible IPv6 ::/96.
-    bool zeroPrefix96 = true;
-    for (int i = 0; i < 12; ++i) {
-        if (address.u.Byte[i] != 0) { zeroPrefix96 = false; break; }
-    }
-    if (zeroPrefix96) return true;
-    // RFC 6666 discard-only prefix 100::/64.
-    if (address.u.Byte[0] == 0x01 && address.u.Byte[1] == 0x00 &&
-        address.u.Byte[2] == 0x00 && address.u.Byte[3] == 0x00 &&
-        address.u.Byte[4] == 0x00 && address.u.Byte[5] == 0x00 &&
-        address.u.Byte[6] == 0x00 && address.u.Byte[7] == 0x00)
-        return true;
-    // RFC 6052 well-known NAT64 64:ff9b::/96 and RFC 8215 local-use NAT64 64:ff9b:1::/48.
-    if (address.u.Byte[0] == 0x00 && address.u.Byte[1] == 0x64 &&
-        address.u.Byte[2] == 0xFF && address.u.Byte[3] == 0x9B) {
-        if (address.u.Byte[4] == 0x00 && address.u.Byte[5] == 0x01) return true;
-        bool nat64Zero = true;
-        for (int i = 4; i < 12; ++i) {
-            if (address.u.Byte[i] != 0) { nat64Zero = false; break; }
-        }
-        if (nat64Zero) return true;
-    }
-    // Teredo tunneling 2001::/32 and 6to4 tunneling 2002::/16 can encapsulate private IPv4 targets.
-    if (address.u.Byte[0] == 0x20 && address.u.Byte[1] == 0x01 &&
-        address.u.Byte[2] == 0x00 && address.u.Byte[3] == 0x00)
-        return true;
-    if (address.u.Byte[0] == 0x20 && address.u.Byte[1] == 0x02)
-        return true;
-    // Documentation range 2001:db8::/32 is not globally routable.
-    return address.u.Byte[0] == 0x20 && address.u.Byte[1] == 0x01 &&
-           address.u.Byte[2] == 0x0D && address.u.Byte[3] == 0xB8;
+    return PublicHostGuard::isPrivateOrReservedV6Bytes(address.u.Byte);
 }
 
 std::optional<std::wstring> combineRedirectUrl(std::wstring_view baseUrl, std::wstring_view location) {
@@ -322,9 +283,8 @@ ProxyConfig readProxyConfig() {
     if (mode == "socks5") {
         // WinHTTP does not support socks5:// directly; tunnel through local loopback HTTP-to-SOCKS5 bridge
         // authenticated by a per-session CSPRNG loopback Proxy-Authorization token.
-        const std::string localEndpoint = Socks5Bridge::get().ensureEndpoint(
+        const auto [localEndpoint, localToken] = Socks5Bridge::get().ensureEndpointWithToken(
             host, port, toUtf8(config.user), toUtf8(config.password));
-        const std::string localToken = Socks5Bridge::get().proxyAuthToken();
         config.server = localEndpoint.empty() ? L"omnitune-proxy-unavailable.invalid:9" : toWide(localEndpoint);
         config.user = localToken.empty() ? std::wstring{} : L"ot";
         config.password = toWide(localToken);
@@ -382,24 +342,54 @@ bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_vi
             error = "invalid URL or credentials in URL are blocked";
             return false;
         }
-        std::wstring pinnedAddress;
-        const auto guard = PublicHostGuard::validateAndResolve(toUtf8(currentUrl), pinnedAddress);
-        if (!guard.allowed) {
-            error = "blocked by PublicHostGuard: " + guard.reason;
-            return false;
-        }
-        if (pinnedAddress.empty()) { error = "could not resolve a public address"; return false; }
-        // Preserve explicit user-configured HTTP/SOCKS5 proxies for all targets.
-        // Only open a direct pinned session when no explicit proxy is enabled.
+        const bool isSocks5 = proxy.enabled && proxy.description.rfind(L"socks5://", 0) == 0;
         IN_ADDR literal4{};
         IN6_ADDR literal6{};
         std::wstring host = parsed.host;
         if (host.size() >= 2 && host.front() == L'[' && host.back() == L']') host = host.substr(1, host.size() - 2);
-        const bool literal = ::InetPtonW(AF_INET, host.c_str(), &literal4) == 1 ||
-                             ::InetPtonW(AF_INET6, host.c_str(), &literal6) == 1;
+        const bool isLiteral4 = ::InetPtonW(AF_INET, host.c_str(), &literal4) == 1;
+        const bool isLiteral6 = !isLiteral4 && ::InetPtonW(AF_INET6, host.c_str(), &literal6) == 1;
+        const bool literal = isLiteral4 || isLiteral6;
+
+        std::wstring pinnedAddress;
+        if (isSocks5) {
+            // Avoid leaking hostnames via local DNS when tunneling through SOCKS5.
+            if (!PublicHostGuard::isAllowedScheme(toUtf8(parsed.scheme))) {
+                error = "blocked by PublicHostGuard: disallowed scheme";
+                return false;
+            }
+            const std::wstring lowerHost = lower(host);
+            if (lowerHost == L"localhost" || lowerHost.ends_with(L".localhost") ||
+                (isLiteral4 && PublicHostGuard::isPrivateOrReservedIp(ntohl(literal4.S_un.S_addr))) ||
+                (isLiteral6 && isPrivateOrReservedV6(literal6))) {
+                error = "blocked by PublicHostGuard: private or loopback host";
+                return false;
+            }
+        } else {
+            const auto guard = PublicHostGuard::validateAndResolve(toUtf8(currentUrl), pinnedAddress);
+            if (!guard.allowed) {
+                error = "blocked by PublicHostGuard: " + guard.reason;
+                return false;
+            }
+            if (pinnedAddress.empty()) { error = "could not resolve a public address"; return false; }
+        }
+
+        // Preserve explicit user-configured proxies AND configured OS/system proxies for hostnames.
+        bool systemProxyConfigured = false;
+        if (proxy.useSystem) {
+            WINHTTP_CURRENT_USER_IE_PROXY_CONFIG ieCfg{};
+            if (::WinHttpGetIEProxyConfigForCurrentUser(&ieCfg)) {
+                systemProxyConfigured = ieCfg.fAutoDetect || ieCfg.lpszAutoConfigUrl != nullptr ||
+                                        ieCfg.lpszProxy != nullptr;
+                if (ieCfg.lpszAutoConfigUrl) ::GlobalFree(ieCfg.lpszAutoConfigUrl);
+                if (ieCfg.lpszProxy) ::GlobalFree(ieCfg.lpszProxy);
+                if (ieCfg.lpszProxyBypass) ::GlobalFree(ieCfg.lpszProxyBypass);
+            }
+        }
+        const bool pinDirect = !proxy.enabled && !systemProxyConfigured;
         WinHttpHandle direct;
         HINTERNET requestSession = session;
-        if (!proxy.enabled && !literal) {
+        if (pinDirect && !literal) {
             direct = WinHttpHandle(::WinHttpOpen(L"OmniTune/" OT_APP_VERSION_WIDE, WINHTTP_ACCESS_TYPE_NO_PROXY,
                                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
             if (!direct.handle) { error = "could not open pinned direct session"; return false; }
@@ -419,7 +409,7 @@ bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_vi
             error = "WinHttpOpenRequest failed";
             return false;
         }
-        if (!proxy.enabled) {
+        if (pinDirect) {
             if (!::WinHttpSetOption(request.handle, WINHTTP_OPTION_RESOLUTION_HOSTNAME,
                                     const_cast<wchar_t*>(pinnedAddress.c_str()),
                                     static_cast<DWORD>((pinnedAddress.size() + 1) * sizeof(wchar_t)))) {
@@ -506,6 +496,52 @@ bool PublicHostGuard::isAllowedScheme(std::string_view scheme) {
     std::transform(lowered.begin(), lowered.end(), lowered.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return lowered == "http" || lowered == "https";
+}
+
+bool PublicHostGuard::isPrivateOrReservedV6Bytes(const uint8_t bytes[16]) {
+    if (!bytes) return true;
+    IN6_ADDR address{};
+    std::memcpy(&address.u.Byte, bytes, 16);
+    if (IN6_IS_ADDR_V4MAPPED(&address)) {
+        uint32_t mapped = 0;
+        std::memcpy(&mapped, &address.u.Byte[12], sizeof(mapped));
+        return PublicHostGuard::isPrivateOrReservedIp(ntohl(mapped));
+    }
+    if (IN6_IS_ADDR_UNSPECIFIED(&address) || IN6_IS_ADDR_LOOPBACK(&address) ||
+        IN6_IS_ADDR_LINKLOCAL(&address) || IN6_IS_ADDR_SITELOCAL(&address) || IN6_IS_ADDR_MULTICAST(&address) ||
+        (address.u.Byte[0] & 0xFE) == 0xFC)
+        return true;
+    // Deprecated IPv4-compatible IPv6 ::/96.
+    bool zeroPrefix96 = true;
+    for (int i = 0; i < 12; ++i) {
+        if (address.u.Byte[i] != 0) { zeroPrefix96 = false; break; }
+    }
+    if (zeroPrefix96) return true;
+    // RFC 6666 discard-only prefix 100::/64.
+    if (address.u.Byte[0] == 0x01 && address.u.Byte[1] == 0x00 &&
+        address.u.Byte[2] == 0x00 && address.u.Byte[3] == 0x00 &&
+        address.u.Byte[4] == 0x00 && address.u.Byte[5] == 0x00 &&
+        address.u.Byte[6] == 0x00 && address.u.Byte[7] == 0x00)
+        return true;
+    // RFC 6052 well-known NAT64 64:ff9b::/96 and RFC 8215 local-use NAT64 64:ff9b:1::/48.
+    if (address.u.Byte[0] == 0x00 && address.u.Byte[1] == 0x64 &&
+        address.u.Byte[2] == 0xFF && address.u.Byte[3] == 0x9B) {
+        if (address.u.Byte[4] == 0x00 && address.u.Byte[5] == 0x01) return true;
+        bool nat64Zero = true;
+        for (int i = 4; i < 12; ++i) {
+            if (address.u.Byte[i] != 0) { nat64Zero = false; break; }
+        }
+        if (nat64Zero) return true;
+    }
+    // Teredo tunneling 2001::/32 and 6to4 tunneling 2002::/16 can encapsulate private IPv4 targets.
+    if (address.u.Byte[0] == 0x20 && address.u.Byte[1] == 0x01 &&
+        address.u.Byte[2] == 0x00 && address.u.Byte[3] == 0x00)
+        return true;
+    if (address.u.Byte[0] == 0x20 && address.u.Byte[1] == 0x02)
+        return true;
+    // Documentation range 2001:db8::/32 is not globally routable.
+    return address.u.Byte[0] == 0x20 && address.u.Byte[1] == 0x01 &&
+           address.u.Byte[2] == 0x0D && address.u.Byte[3] == 0xB8;
 }
 
 bool PublicHostGuard::isPrivateOrReservedIp(uint32_t ip) {

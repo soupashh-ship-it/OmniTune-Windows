@@ -257,7 +257,9 @@ std::vector<CastDevice> CastDiscoveryService::discover(int timeoutMs, const std:
             ::inet_ntop(AF_INET, &peer.sin_addr, ipBuf, sizeof(ipBuf));
             if (sockets[i].kind == SockKind::Ssdp) {
                 const auto rep = parseSsdpReply(std::string_view(reinterpret_cast<const char*>(buf), static_cast<std::size_t>(n)));
-                if (rep && isApprovedSsdpLocation(rep->location, ipBuf) && seenLocations.insert(lowerAscii(rep->location)).second) {
+                constexpr std::size_t kMaxSsdpLocations = 32;
+                if (rep && pendingLocations.size() < kMaxSsdpLocations &&
+                    isApprovedSsdpLocation(rep->location, ipBuf) && seenLocations.insert(lowerAscii(rep->location)).second) {
                     pendingLocations.push_back(rep->location);
                 }
             } else {

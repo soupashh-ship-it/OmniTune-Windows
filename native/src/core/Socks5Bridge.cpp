@@ -552,6 +552,12 @@ bool Socks5Bridge::isValidAuthority(std::string_view authority, std::string& hos
 
 std::string Socks5Bridge::ensureEndpoint(const std::string& host, int port,
                                          const std::string& user, const std::string& password) {
+    return ensureEndpointWithToken(host, port, user, password).first;
+}
+
+std::pair<std::string, std::string> Socks5Bridge::ensureEndpointWithToken(const std::string& host, int port,
+                                                                          const std::string& user,
+                                                                          const std::string& password) {
     if (host.empty() || port <= 0 || port > 65535 || !ensureWinsock()) return {};
 
     UpstreamConfig desired{host, port, user, password, {}};
@@ -560,7 +566,7 @@ std::string Socks5Bridge::ensureEndpoint(const std::string& host, int port,
     {
         std::lock_guard lock(s.mutex);
         if (s.listener && s.listener->s != INVALID_SOCKET && s.localPort > 0 && s.config.matchesUpstream(desired)) {
-            return "127.0.0.1:" + std::to_string(s.localPort);
+            return {"127.0.0.1:" + std::to_string(s.localPort), s.config.localAuthToken};
         }
     }
 
@@ -592,6 +598,7 @@ std::string Socks5Bridge::ensureEndpoint(const std::string& host, int port,
     auto activeClients = s.activeClients;
     s.stop = stopFlag;
     UpstreamConfig cfg = s.config;
+    const std::string token = s.config.localAuthToken;
     s.acceptThread = std::thread([listener, cfg = std::move(cfg), stopFlag, activeClients] {
         const SOCKET ls = listener->s;
         while (!stopFlag->load(std::memory_order_acquire)) {
@@ -617,7 +624,7 @@ std::string Socks5Bridge::ensureEndpoint(const std::string& host, int port,
         }
     });
     Log::info("Socks5Bridge", "listening on 127.0.0.1:" + std::to_string(localPort));
-    return "127.0.0.1:" + std::to_string(localPort);
+    return {"127.0.0.1:" + std::to_string(localPort), token};
 }
 
 void Socks5Bridge::stop() {

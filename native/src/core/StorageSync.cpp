@@ -194,7 +194,7 @@ SyncPlan computeDownloadSyncPlan(const DownloadSyncRules& rules,
         if (wanted) {
             if (!c.alreadyDownloaded) {
                 const uint64_t est = c.estimatedBytes > 0 ? c.estimatedBytes : (5ull * 1024ull * 1024ull);
-                if (capBytes > 0 && plan.projectedBytes + est > capBytes) {
+                if (capBytes > 0 && (est > capBytes || plan.projectedBytes > capBytes - est)) {
                     plan.capReached = true;
                 } else {
                     plan.toDownload.push_back(c.trackId);
@@ -303,7 +303,7 @@ void DownloadSyncStore::excludeTrack(std::string_view trackId) {
 void DownloadSyncStore::setStorageCapMb(uint64_t capMb) {
     std::lock_guard<std::mutex> lock(_mutex);
     ensureLoadedLocked();
-    _rules.storageCapMb = (std::clamp<uint64_t>)(capMb, 128, 1024 * 1024);
+    _rules.storageCapMb = capMb == 0 ? 0 : (std::clamp<uint64_t>)(capMb, 128, 1024 * 1024);
 }
 
 bool DownloadSyncStore::save() {

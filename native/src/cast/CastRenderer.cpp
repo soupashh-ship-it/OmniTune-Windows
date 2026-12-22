@@ -222,15 +222,18 @@ public:
     }
 
     void shutdownIo() {
+        const SOCKET sock = _sock.load(std::memory_order_acquire);
+        if (sock != INVALID_SOCKET) {
+            ::shutdown(sock, SD_BOTH);
+        }
+    }
+
+    void close() {
         const SOCKET sock = _sock.exchange(INVALID_SOCKET, std::memory_order_acq_rel);
         if (sock != INVALID_SOCKET) {
             ::shutdown(sock, SD_BOTH);
             ::closesocket(sock);
         }
-    }
-
-    void close() {
-        shutdownIo();
         if (_hasCtx) {
             ::DeleteSecurityContext(&_ctx);
             SecInvalidateHandle(&_ctx);
@@ -487,8 +490,8 @@ CastStatus CastingService::status() const {
 bool CastingService::connect(const CastDevice& device, const CastTrack* initialTrack, int64_t startMs, bool autoplay,
                              std::string* errorOut) {
     bool notifyConnected = false;
-    disconnect(false);
     std::unique_lock lifecycleLock(_impl->lifecycleMu);
+    disconnectLocked(false);
     {
         std::scoped_lock lock(_impl->mu);
         _impl->device = device;
@@ -758,7 +761,7 @@ bool CastingService::playTrack(const CastTrack& track, int64_t startMs, bool aut
                 transport = _impl->mediaTransportId;
             }
         }
-        if (transport.empty()) return false;
+        if (transport.empty() || gen != _impl->loadedGen.load() || _impl->cancel.load()) return false;
 
         _impl->sendCast("sender-0", transport, kNsConnection, "{\"type\":\"CONNECT\"}");
         json meta = {
@@ -953,42 +956,46 @@ bool CastingService::setVolume(int percent) {
     return ok;
 }
 
+void CastingService::disconnectLocked(bool stopDevicePlayback) {
+    _impl->cancel.store(true);
+    const auto dev = activeDevice();
+    if (dev && stopDevicePlayback) {
+        if (dev->kind == "cast") {
+            _impl->sendCast("sender-0", "receiver-0", kNsReceiver,
+                            json({{"type", "STOP"}, {"requestId", _impl->requestId.fetch_add(1)}}).dump());
+        } else {
+            (void)_impl->sendSoap(dev->avTransportUrl, kAvTransportService, "Stop", {{"InstanceID", "0"}});
+        }
+    }
+    std::shared_ptr<CastTlsSocket> tlsToClose;
+    {
+        std::scoped_lock lock(_impl->sendMu);
+        tlsToClose = _impl->tls;
+        if (tlsToClose) tlsToClose->shutdownIo();
+    }
+    if (_impl->heartbeatThread.joinable()) _impl->heartbeatThread.join();
+    if (_impl->readerThread.joinable()) _impl->readerThread.join();
+    if (_impl->pollThread.joinable()) _impl->pollThread.join();
+    {
+        std::scoped_lock lock(_impl->sendMu);
+        tlsToClose = std::move(_impl->tls);
+    }
+    if (tlsToClose) tlsToClose->close();
+    {
+        std::scoped_lock lock(_impl->mu);
+        _impl->mediaTransportId.clear();
+        _impl->mediaSessionId = 0;
+        _impl->device.reset();
+        _impl->status.connected = false;
+        _impl->status.state = CastPlayState::Idle;
+    }
+    _server.stop();
+}
+
 void CastingService::disconnect(bool stopDevicePlayback) {
     {
         std::scoped_lock lifecycleLock(_impl->lifecycleMu);
-        _impl->cancel.store(true);
-        const auto dev = activeDevice();
-        if (dev && stopDevicePlayback) {
-            if (dev->kind == "cast") {
-                _impl->sendCast("sender-0", "receiver-0", kNsReceiver,
-                                json({{"type", "STOP"}, {"requestId", _impl->requestId.fetch_add(1)}}).dump());
-            } else {
-                (void)_impl->sendSoap(dev->avTransportUrl, kAvTransportService, "Stop", {{"InstanceID", "0"}});
-            }
-        }
-        std::shared_ptr<CastTlsSocket> tlsToClose;
-        {
-            std::scoped_lock lock(_impl->sendMu);
-            tlsToClose = _impl->tls;
-            if (tlsToClose) tlsToClose->shutdownIo();
-        }
-        if (_impl->heartbeatThread.joinable()) _impl->heartbeatThread.join();
-        if (_impl->readerThread.joinable()) _impl->readerThread.join();
-        if (_impl->pollThread.joinable()) _impl->pollThread.join();
-        {
-            std::scoped_lock lock(_impl->sendMu);
-            tlsToClose = std::move(_impl->tls);
-        }
-        if (tlsToClose) tlsToClose->close();
-        {
-            std::scoped_lock lock(_impl->mu);
-            _impl->mediaTransportId.clear();
-            _impl->mediaSessionId = 0;
-            _impl->device.reset();
-            _impl->status.connected = false;
-            _impl->status.state = CastPlayState::Idle;
-        }
-        _server.stop();
+        disconnectLocked(stopDevicePlayback);
     }
     if (onChanged) onChanged();
 }

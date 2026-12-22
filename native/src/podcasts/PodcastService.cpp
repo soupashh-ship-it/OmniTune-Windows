@@ -1088,12 +1088,18 @@ std::optional<fs::path> PodcastService::downloadEpisode(const PodcastEpisode& ep
         if (errorOut) *errorOut = streamErr.empty() ? "Download failed" : streamErr;
         return std::nullopt;
     }
-    fs::rename(temp, target, ec);
-    if (ec) {
-        fs::remove(target, ec);
-        fs::rename(temp, target, ec);
+    bool moved = false;
+    DWORD lastErr = 0;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        if (::MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            moved = true;
+            break;
+        }
+        lastErr = ::GetLastError();
+        if (lastErr != ERROR_SHARING_VIOLATION && lastErr != ERROR_ACCESS_DENIED) break;
+        ::Sleep(40);
     }
-    if (ec) {
+    if (!moved) {
         fs::remove(temp, ec);
         if (errorOut) *errorOut = "Failed saving downloaded episode";
         return std::nullopt;
