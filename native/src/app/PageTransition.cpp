@@ -2,6 +2,7 @@
 
 #include "gfx/CoverImageCache.h"
 #include "ui/Anim.h"
+#include "ui/Micro.h"
 
 #include <windows.h>
 
@@ -55,9 +56,7 @@ namespace pagetx {
 
 bool enabled(bool settingPageTransitions) {
     if (ui::motion::reduced() || !settingPageTransitions) return false;
-    BOOL on = TRUE;
-    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0) && !on) return false;
-    return true;
+    return ui::motion::systemAnimations();
 }
 
 double motionScale() {

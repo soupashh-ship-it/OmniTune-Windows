@@ -25,6 +25,9 @@ jobs:
 
       - name: Build and verify native Release
         shell: pwsh
+        env:
+          # Headless windows-latest runners disable SPI_GETCLIENTAREAANIMATION, which breaks animation/transition CTests.
+          OT_CLIENT_ANIM: '1'
         run: |
           $ErrorActionPreference = 'Stop'
           python -m json.tool native\parity\test-map.json > $null
