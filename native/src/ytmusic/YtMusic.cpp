@@ -7,6 +7,8 @@
 #include "core/Util.h"
 #include "core/YtmSync.h"
 
+#include <windows.h>
+
 #include <YoutubeExplode/Exceptions.hpp>
 #include <YoutubeExplode/Music/MusicClient.hpp>
 
@@ -510,7 +512,11 @@ void setClient(yte::YoutubeClient c) {
 void setSignedInCookie(std::string cookieHeader, bool enabled) {
     std::lock_guard lock(clientMutex());
     auto& signedInCookie = signedInCookieSlot();
-    if (signedInCookie == cookieHeader && g_signedInCookieEnabled == enabled) return;
+    if (signedInCookie == cookieHeader && g_signedInCookieEnabled == enabled) {
+        if (!cookieHeader.empty()) ::SecureZeroMemory(cookieHeader.data(), cookieHeader.size());
+        return;
+    }
+    if (!signedInCookie.empty()) ::SecureZeroMemory(signedInCookie.data(), signedInCookie.size());
     signedInCookie = std::move(cookieHeader);
     g_signedInCookieEnabled = enabled;
     clientSlot().reset();

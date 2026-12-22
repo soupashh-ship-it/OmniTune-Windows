@@ -279,8 +279,17 @@ std::optional<SongFacts> fetchSongFacts(std::string_view title,
         }
     }
 
-    std::string mbQuery = "recording:\"" + std::string(title) + "\"";
-    if (!artist.empty()) mbQuery += " AND artist:\"" + std::string(artist) + "\"";
+    auto escapeLucene = [](std::string_view s) {
+        std::string out;
+        out.reserve(s.size());
+        for (char c : s) {
+            if (c == '\\' || c == '"') out.push_back('\\');
+            out.push_back(c);
+        }
+        return out;
+    };
+    std::string mbQuery = "recording:\"" + escapeLucene(title) + "\"";
+    if (!artist.empty()) mbQuery += " AND artist:\"" + escapeLucene(artist) + "\"";
     const std::string mbUrl =
         "https://musicbrainz.org/ws/2/recording/?fmt=json&limit=1&query=" + urlEncode(mbQuery);
     const std::vector<std::pair<std::string, std::string>> mbHeaders = {

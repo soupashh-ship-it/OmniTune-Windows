@@ -359,6 +359,15 @@ OfficialDecision resolveAndAlignCandidate(const OfficialCandidate& candidate, st
         if (!manual) d.videoId.clear();
         return d;
     }
+    struct TempFileGuard {
+        fs::path path;
+        ~TempFileGuard() {
+            if (!path.empty()) {
+                std::error_code rmEc;
+                fs::remove(path, rmEc);
+            }
+        }
+    } tmpGuard{tmp};
     std::string dlErr;
     const bool downloaded = ot::core::HttpClient::get().download(
         manifest.soundtrackUrl, tmp,
@@ -380,7 +389,6 @@ OfficialDecision resolveAndAlignCandidate(const OfficialCandidate& candidate, st
         d.verdict = dlErr.empty() ? "soundtrack-download-failed" : dlErr;
         d.videoId.clear();
     }
-    fs::remove(tmp, ec);
     return d;
 }
 

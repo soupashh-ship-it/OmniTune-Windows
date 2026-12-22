@@ -244,6 +244,11 @@ struct ProxyConfig {
     std::wstring user;
     std::wstring password;
     std::wstring description = L"system";
+
+    ~ProxyConfig() {
+        if (!password.empty()) ::SecureZeroMemory(password.data(), password.size() * sizeof(wchar_t));
+        if (!user.empty()) ::SecureZeroMemory(user.data(), user.size() * sizeof(wchar_t));
+    }
 };
 
 ProxyConfig readProxyConfig() {

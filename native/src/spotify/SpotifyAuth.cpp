@@ -215,9 +215,10 @@ std::optional<AccountInfo> parseProfileViaPathfinder(std::string_view token, std
 }
 
 std::optional<AccountInfo> readProtectedAccount(const core::fs::path& path) {
-    const auto plaintext = core::Secret::read(path);
+    auto plaintext = core::Secret::read(path);
     if (!plaintext) return std::nullopt;
     const auto parsed = nlohmann::json::parse(*plaintext, nullptr, false);
+    if (!plaintext->empty()) ::SecureZeroMemory(plaintext->data(), plaintext->size());
     if (!parsed.is_object()) return std::nullopt;
     return SpotifyAuth::fromJson(parsed);
 }
@@ -336,8 +337,10 @@ TokenMintResult SpotifyAuth::mintAnonymousToken(const HttpRequester& requester) 
 
 bool SpotifyAuth::saveAccount(const AccountInfo& account) {
     if (account.accountId.empty() || account.spDcCookie.empty()) return false;
-    return core::Secret::write(core::AppPaths::get().spotifyAccountFile(core::toWide(account.accountId)),
-                               toJson(account).dump(2));
+    std::string serialized = toJson(account).dump(2);
+    const bool ok = core::Secret::write(core::AppPaths::get().spotifyAccountFile(core::toWide(account.accountId)), serialized);
+    if (!serialized.empty()) ::SecureZeroMemory(serialized.data(), serialized.size());
+    return ok;
 }
 
 AuthResult SpotifyAuth::authenticate(std::string_view spDcCookie, const HttpRequester& requester) {
@@ -389,7 +392,10 @@ std::vector<AccountInfo> SpotifyAuth::loadAccounts() {
         auto account = readProtectedAccount(it->path());
         if (!account) continue;
         const auto modernPath = paths.spotifyAccountFile(core::toWide(account->accountId));
-        if (core::Secret::write(modernPath, toJson(*account).dump(2))) addAccount(std::move(*account));
+        std::string serialized = toJson(*account).dump(2);
+        const bool ok = core::Secret::write(modernPath, serialized);
+        if (!serialized.empty()) ::SecureZeroMemory(serialized.data(), serialized.size());
+        if (ok) addAccount(std::move(*account));
     }
     std::sort(accounts.begin(), accounts.end(), [](const auto& a, const auto& b) { return a.accountId < b.accountId; });
     return accounts;

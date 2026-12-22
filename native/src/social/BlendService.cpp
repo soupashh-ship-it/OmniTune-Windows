@@ -674,7 +674,7 @@ BlendMix BlendService::buildMix(const std::vector<BlendProfile>& inputProfiles) 
 
 BlendRecord BlendService::createBlend(BlendProfile myProfile, int syncWaitMs) {
     const auto blendId = randomBytes(12);
-    const auto blendKey = randomBytes(32);
+    auto blendKey = randomBytes(32);
     if (blendId.size() != 12 || blendKey.size() != 32) return {};
     std::string broker;
     {
@@ -699,6 +699,7 @@ BlendRecord BlendService::createBlend(BlendProfile myProfile, int syncWaitMs) {
         _impl->saveLocked();
     }
     _impl->syncWithBroker(rec, blendKey, broker, syncWaitMs, false);
+    if (!blendKey.empty()) ::SecureZeroMemory(blendKey.data(), blendKey.size());
     if (onChanged) onChanged();
     return rec;
 }
@@ -742,6 +743,7 @@ std::optional<BlendRecord> BlendService::joinOrSyncInvite(std::string_view invit
         _impl->saveLocked();
     }
     _impl->syncWithBroker(recCopy, keyBytes, broker, syncWaitMs, enforcePublicHost);
+    if (!keyBytes.empty()) ::SecureZeroMemory(keyBytes.data(), keyBytes.size());
     if (onChanged) onChanged();
     return recCopy;
 }

@@ -401,7 +401,14 @@ Result Demuxer::parseBlock(const Element& e, bool simple, int64_t discardPadding
     const int16_t rel = static_cast<int16_t>(uint16_t(b[tl]) << 8 | b[tl + 1]);
     const uint8_t flags = b[tl + 2];
     (void)simple;
-    const int64_t timeNs = (clusterTime_ + rel) * static_cast<int64_t>(scale_);
+    const int64_t blockTicks = clusterTime_ + static_cast<int64_t>(rel);
+    const int64_t scale = static_cast<int64_t>(scale_);
+    int64_t timeNs = 0;
+    if (scale > 0 && blockTicks >= 0) {
+        timeNs = (blockTicks > (std::numeric_limits<int64_t>::max)() / scale)
+                     ? (std::numeric_limits<int64_t>::max)()
+                     : (blockTicks * scale);
+    }
     size_t p = tl + 3;
     const int lacing = (flags >> 1) & 3;
     std::vector<size_t> sizes;

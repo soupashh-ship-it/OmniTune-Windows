@@ -124,7 +124,7 @@ bool decodeHex(std::string_view hex, std::vector<uint8_t>& out) {
 
 bool decodeBase64(std::string_view b64, std::vector<uint8_t>& out) {
     out.clear();
-    if (b64.empty()) return false;
+    if (b64.empty() || b64.size() > 8192) return false;
     DWORD needed = 0;
     if (!::CryptStringToBinaryA(b64.data(), static_cast<DWORD>(b64.size()),
                                 CRYPT_STRING_BASE64, nullptr, &needed, nullptr, nullptr) ||

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 namespace ot::audio {
 
@@ -49,7 +50,8 @@ int vorbisFileClose(void* stream) {
 long vorbisFileTell(void* stream) {
     if (!stream) return -1;
     const __int64 pos = _ftelli64(static_cast<std::FILE*>(stream));
-    return pos >= 0 ? static_cast<long>(pos) : -1;
+    if (pos < 0 || pos > (std::numeric_limits<long>::max)()) return -1;
+    return static_cast<long>(pos);
 }
 
 } // namespace

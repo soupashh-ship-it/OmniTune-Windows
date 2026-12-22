@@ -39,8 +39,9 @@ inline bool validTrackDto(const json& t) {
 
 inline bool validMessageBody(std::string_view type, const json& b) {
     if (!b.is_object()) return false;
-    for (const char* key : {"hostName", "name", "d", "invite", "a", "tr", "reason"})
-        if (b.contains(key) && !b[key].is_string()) return false;
+    for (const char* key : {"hostName", "name", "d", "invite", "a", "reason"})
+        if (b.contains(key) && (!b[key].is_string() || b[key].get_ref<const std::string&>().size() > 256)) return false;
+    if (b.contains("tr") && (!b["tr"].is_string() || b["tr"].get_ref<const std::string&>().size() > 8192)) return false;
     for (const char* key : {"gc", "playing", "away", "ended"})
         if (b.contains(key) && !b[key].is_boolean()) return false;
     for (const char* key : {"posMs", "t"})
@@ -48,18 +49,21 @@ inline bool validMessageBody(std::string_view type, const json& b) {
                                b[key].get<double>() > 1e15)) return false;
     if (b.contains("bans")) {
         if (!b["bans"].is_array() || b["bans"].size() > kMaxMembers) return false;
-        for (const auto& v : b["bans"]) if (!v.is_string()) return false;
+        for (const auto& v : b["bans"])
+            if (!v.is_string() || v.get_ref<const std::string&>().size() > 128) return false;
     }
     if (b.contains("members")) {
         if (!b["members"].is_array() || b["members"].size() > kMaxMembers) return false;
         for (const auto& m : b["members"]) {
             if (!m.is_object()) return false;
-            for (const char* key : {"d", "n"}) if (m.contains(key) && !m[key].is_string()) return false;
+            for (const char* key : {"d", "n"})
+                if (m.contains(key) && (!m[key].is_string() || m[key].get_ref<const std::string&>().size() > 128))
+                    return false;
             for (const char* key : {"o", "h"}) if (m.contains(key) && !m[key].is_boolean()) return false;
         }
     }
     auto validTrackString = [](const json& v) {
-        if (!v.is_string()) return false;
+        if (!v.is_string() || v.get_ref<const std::string&>().size() > 8192) return false;
         return validTrackDto(json::parse(v.get_ref<const std::string&>(), nullptr, false));
     };
     if (b.contains("cur") && !b["cur"].is_null() && !validTrackString(b["cur"])) return false;

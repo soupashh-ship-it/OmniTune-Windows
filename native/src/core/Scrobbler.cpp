@@ -87,16 +87,7 @@ std::string extractHttpsHostLower(std::string_view url) {
 
 bool atomicWriteUtf8(const std::filesystem::path& path, const std::string& content) {
     if (path.empty()) return false;
-    std::error_code ec;
-    if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
-    const std::filesystem::path tmp = path.wstring() + L".tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) return false;
-        out.write(content.data(), static_cast<std::streamsize>(content.size()));
-        if (!out.good()) return false;
-    }
-    return ::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    return writeFileUtf8(path, content);
 }
 
 HttpResponse defaultPost(std::string_view url,

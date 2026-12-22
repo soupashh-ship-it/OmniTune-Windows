@@ -263,7 +263,12 @@ bool fetchAppleMusic(const ot::core::PlaylistLink& link, PlaylistImportResult& r
     const Json& attr = item.contains("attributes") && item["attributes"].is_object()
                            ? item["attributes"] : Json::object();
     result.name = text(attr, "name");
-    result.description = text(attr, "description");
+    if (attr.contains("description") && attr["description"].is_object()) {
+        result.description = text(attr["description"], "standard");
+        if (result.description.empty()) result.description = text(attr["description"], "short");
+    } else {
+        result.description = text(attr, "description");
+    }
     result.coverUrl = jsonArt(attr);
     if (link.entity == ot::core::PlaylistEntity::Track) {
         appendAppleTracks(result, *data);
@@ -368,6 +373,7 @@ void appendTidalItems(PlaylistImportResult& result, const Json& relationship,
     const auto data = relationship.find("data");
     if (data == relationship.end() || !data->is_array()) return;
     for (const auto& ref : *data) {
+        if (result.tracks.size() >= 5000) break;
         const std::string id = text(ref, "id"), type = text(ref, "type");
         auto found = included.find(type + ":" + id);
         if (found == included.end()) found = included.find("tracks:" + id);

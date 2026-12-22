@@ -8201,7 +8201,7 @@ int runApp(const LaunchOptions& options) {
             dialog.lpstrFilter = L"Rule list JSON (*.json)\0*.json\0All files (*.*)\0*.*\0\0";
             dialog.lpstrFile = selectedPath.data();
             dialog.nMaxFile = static_cast<DWORD>(selectedPath.size());
-            dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_HIDEREADONLY;
+            dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
             if (::GetOpenFileNameW(&dialog)) {
                 const auto content = ot::core::readFileUtf8(selectedPath.data());
                 std::vector<ot::core::SmartRuleList> imported;
@@ -8235,7 +8235,7 @@ int runApp(const LaunchOptions& options) {
                 dialog.lpstrFile = selectedPath.data();
                 dialog.nMaxFile = static_cast<DWORD>(selectedPath.size());
                 dialog.lpstrDefExt = L"json";
-                dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_HIDEREADONLY;
+                dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
                 if (::GetSaveFileNameW(&dialog)) {
                     const auto& list = state.smartRuleLists[static_cast<std::size_t>(state.smartListSelectedIndex)];
                     if (ot::core::writeFileUtf8(selectedPath.data(), ot::core::exportJson(list)))
@@ -9162,12 +9162,21 @@ int runApp(const LaunchOptions& options) {
                 while (!argsText.empty() && (argsText.front() == L' ' || argsText.front() == L'\t')) {
                     argsText.erase(argsText.begin());
                 }
-                wchar_t selfPathBuf[MAX_PATH]{};
-                const DWORD selfLen = ::GetModuleFileNameW(nullptr, selfPathBuf, MAX_PATH);
+                std::wstring selfPath(MAX_PATH, L'\0');
+                DWORD selfLen = 0;
+                while (selfPath.size() <= 32768) {
+                    selfLen = ::GetModuleFileNameW(nullptr, selfPath.data(), static_cast<DWORD>(selfPath.size()));
+                    if (selfLen == 0) break;
+                    if (selfLen < selfPath.size()) {
+                        selfPath.resize(selfLen);
+                        break;
+                    }
+                    selfPath.resize(selfPath.size() * 2);
+                }
                 std::error_code ec;
                 const fs::path exePath = fs::weakly_canonical(fs::path(exeText), ec);
-                const bool exeOk = !ec && !exeText.empty() && selfLen > 0 && selfLen < MAX_PATH;
-                const fs::path expectedDir = exeOk ? fs::weakly_canonical(fs::path(selfPathBuf).parent_path(), ec) : fs::path{};
+                const bool exeOk = !ec && !exeText.empty() && selfLen > 0 && selfLen == selfPath.size();
+                const fs::path expectedDir = exeOk ? fs::weakly_canonical(fs::path(selfPath).parent_path(), ec) : fs::path{};
                 const DWORD attrs = exeOk ? ::GetFileAttributesW(exePath.c_str()) : INVALID_FILE_ATTRIBUTES;
                 const bool safeFile = exeOk && !ec && attrs != INVALID_FILE_ATTRIBUTES &&
                                       (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0 &&

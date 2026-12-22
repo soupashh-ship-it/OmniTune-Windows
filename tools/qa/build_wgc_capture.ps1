@@ -14,7 +14,8 @@ if (-not $needsBuild) { $needsBuild = (Get-Item -LiteralPath $executable).LastWr
 if ($needsBuild) {
     $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
     if (-not (Test-Path -LiteralPath $vswhere)) { throw 'Could not locate Visual Studio Installer vswhere.exe.' }
-    $installation = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
+    $rawInstall = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+    $installation = if ($rawInstall) { $rawInstall.Trim() } else { '' }
     if (-not $installation) { throw 'Could not locate the Visual Studio C++ x64 build tools.' }
     $vcvars = Join-Path $installation 'VC\Auxiliary\Build\vcvars64.bat'
     if (-not (Test-Path -LiteralPath $vcvars)) { throw "Visual Studio x64 environment script is missing at $vcvars." }

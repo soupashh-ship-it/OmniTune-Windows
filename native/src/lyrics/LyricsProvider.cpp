@@ -1015,12 +1015,13 @@ std::optional<RichLyrics> parseSpotifyLyricsJson(std::string_view jsonText) {
     out.synced = (syncType == "LINE_SYNCED");
     for (const auto& item : *linesIt) {
         if (!item.is_object()) continue;
+        if (out.lines.size() >= 5000) break;
         RichLine rl;
         if (out.synced) {
             const std::string msText = ot::core::jsonStr(item, "startTimeMs", "0");
             int64_t ms = 0;
-            std::from_chars(msText.data(), msText.data() + msText.size(), ms);
-            rl.timeMs = ms;
+            const auto [ptr, ec] = std::from_chars(msText.data(), msText.data() + msText.size(), ms);
+            rl.timeMs = (ec == std::errc{} && ptr == msText.data() + msText.size() && ms >= 0) ? ms : 0;
         }
         rl.text = trimWide(ot::core::toWide(ot::core::jsonStr(item, "words")));
         out.lines.push_back(std::move(rl));

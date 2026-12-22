@@ -267,7 +267,9 @@ bool socks5Handshake(SOCKET upstream, const UpstreamConfig& cfg, const std::stri
         auth.insert(auth.end(), cfg.user.begin(), cfg.user.end());
         auth.push_back(static_cast<uint8_t>(cfg.password.size()));
         auth.insert(auth.end(), cfg.password.begin(), cfg.password.end());
-        if (!sendAll(upstream, auth.data(), auth.size(), deadline)) return false;
+        const bool sent = sendAll(upstream, auth.data(), auth.size(), deadline);
+        if (!auth.empty()) ::SecureZeroMemory(auth.data(), auth.size());
+        if (!sent) return false;
         uint8_t authReply[2]{};
         if (!recvExact(upstream, authReply, 2, deadline) || authReply[1] != 0x00) return false;
     } else if (choice[1] != 0x00) {
@@ -530,6 +532,14 @@ void stopLocked(BridgeState& s) {
         if (!s.config.localAuthToken.empty()) {
             ::SecureZeroMemory(s.config.localAuthToken.data(), s.config.localAuthToken.size());
             s.config.localAuthToken.clear();
+        }
+        if (!s.config.password.empty()) {
+            ::SecureZeroMemory(s.config.password.data(), s.config.password.size());
+            s.config.password.clear();
+        }
+        if (!s.config.user.empty()) {
+            ::SecureZeroMemory(s.config.user.data(), s.config.user.size());
+            s.config.user.clear();
         }
         toJoin = std::move(s.acceptThread);
     }

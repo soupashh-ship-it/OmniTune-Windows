@@ -306,11 +306,13 @@ std::optional<std::vector<uint8_t>> EcdhP256Key::deriveSharedKey(const std::vect
 
     // Derive raw secret agreement and run an explicit domain-separated SHA-256 KDF.
     ULONG size = 0;
-    if (!BCRYPT_SUCCESS(::BCryptDeriveKey(secret, BCRYPT_KDF_HASH, nullptr, nullptr, 0, &size, 0)) || size == 0) {
+    if (!BCRYPT_SUCCESS(::BCryptDeriveKey(secret, BCRYPT_KDF_HASH, nullptr, nullptr, 0, &size, 0)) || size == 0 ||
+        size > 4096) {
         return std::nullopt;
     }
     std::vector<uint8_t> raw(size);
     if (!BCRYPT_SUCCESS(::BCryptDeriveKey(secret, BCRYPT_KDF_HASH, nullptr, raw.data(), size, &size, 0))) {
+        ::SecureZeroMemory(raw.data(), raw.size());
         return std::nullopt;
     }
     raw.resize(size);

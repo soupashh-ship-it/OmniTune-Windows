@@ -1,5 +1,6 @@
 #include "core/StorageSync.h"
 #include "core/JsonSafe.h"
+#include "core/Util.h"
 
 #include <nlohmann/json.hpp>
 
@@ -320,17 +321,8 @@ bool DownloadSyncStore::save() {
         {"storageCapMb", _rules.storageCapMb},
         {"pauseOnMetered", _rules.pauseOnMetered},
     };
-    std::error_code ec;
-    if (_path.has_parent_path()) std::filesystem::create_directories(_path.parent_path(), ec);
-    const std::filesystem::path tmp = _path.wstring() + L".tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) return false;
-        const std::string s = root.dump();
-        out.write(s.data(), static_cast<std::streamsize>(s.size()));
-        if (!out.good()) return false;
-    }
-    return MoveFileExW(tmp.c_str(), _path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    if (_path.empty()) return false;
+    return writeFileUtf8(_path, root.dump());
 }
 
 } // namespace ot::core

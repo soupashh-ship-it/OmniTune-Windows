@@ -27,6 +27,7 @@ void applyMenuTheme(bool dark) {
         reinterpret_cast<void*>(::GetProcAddress(ux, MAKEINTRESOURCEA(136))));
     if (setMode) setMode(dark ? 2 : 3);
     if (flush) flush();
+    ::FreeLibrary(ux);
 }
 
 } // namespace

@@ -29,6 +29,7 @@ struct Device {
 class DeviceStore {
 public:
     explicit DeviceStore(std::filesystem::path file = {});
+    ~DeviceStore();
 
     void setPath(std::filesystem::path file);
     const std::filesystem::path& path() const noexcept { return _file; }

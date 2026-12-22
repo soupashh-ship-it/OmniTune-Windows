@@ -223,6 +223,7 @@ struct ListenTogetherService::Impl {
             if (m.thread.joinable()) m.thread.join();
         }
         if (client) client->disconnect();
+        if (!roomKey.empty()) ::SecureZeroMemory(roomKey.data(), roomKey.size());
     }
 
     // MQTT callbacks run on the reader. Disconnecting there would join itself.

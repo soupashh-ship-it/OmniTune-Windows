@@ -40,9 +40,11 @@ void write(LogLevel level, std::string_view category, std::string_view message) 
                     : level == LogLevel::Info  ? "INF"
                     : level == LogLevel::Warn  ? "WRN"
                                                : "ERR";
+    const int catLen = static_cast<int>((std::min<std::size_t>)(category.size(), 128));
+    const int msgLen = static_cast<int>((std::min<std::size_t>)(message.size(), sizeof(line) - 64));
     const int n = std::snprintf(line, sizeof line, "[%02u:%02u:%02u.%03u] [%s] [%.*s] %.*s\r\n", st.wHour, st.wMinute,
-                                st.wSecond, st.wMilliseconds, tag, static_cast<int>(category.size()), category.data(),
-                                static_cast<int>(message.size()), message.data());
+                                st.wSecond, st.wMilliseconds, tag, catLen, category.data(),
+                                msgLen, message.data());
     if (n <= 0) return;
     DWORD toWrite = static_cast<DWORD>(n);
     if (n >= static_cast<int>(sizeof line)) {

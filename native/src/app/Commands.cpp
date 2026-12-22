@@ -211,7 +211,7 @@ std::filesystem::path autostartExe() {
         }
     }
     std::wstring exe(MAX_PATH, L'\0');
-    for (;;) {
+    while (exe.size() <= 32768) {
         const DWORD n = ::GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
         if (n == 0) return {};
         if (n < exe.size()) {
@@ -220,6 +220,7 @@ std::filesystem::path autostartExe() {
         }
         exe.resize(exe.size() * 2);
     }
+    return {};
 }
 
 void initSystemFeatures() {

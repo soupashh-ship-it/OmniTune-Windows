@@ -1025,7 +1025,8 @@ bool Renderer::drawFileImage(std::wstring_view filePath, const Rect& rect, float
 
 bool Renderer::drawCoverPixels(std::wstring_view cacheKey, const uint8_t* pbgra, int pixelWidth, int pixelHeight,
                                int stride, const Rect& rect, float opacity, float radius) {
-    if (!_d2d || !pbgra || pixelWidth <= 0 || pixelHeight <= 0 || stride < pixelWidth * 4 || cacheKey.empty())
+    if (!_d2d || !pbgra || pixelWidth <= 0 || pixelHeight <= 0 || pixelWidth > 16384 || pixelHeight > 16384 ||
+        stride < pixelWidth * 4 || cacheKey.empty())
         return false;
     const std::wstring key(cacheKey);
     ID2D1Bitmap1* bmp = nullptr;

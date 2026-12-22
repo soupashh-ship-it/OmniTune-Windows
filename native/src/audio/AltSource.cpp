@@ -68,9 +68,14 @@ std::string stripPort(std::string_view hostPort) {
 
 bool isLocalOrPrivateHost(std::string_view hostPort) {
     const std::string h = lowerAscii(stripPort(hostPort));
-    if (h.empty() || h == "localhost" || h.ends_with(".localhost")) return true;
+    if (h.empty() || h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") ||
+        h.ends_with(".internal"))
+        return true;
     const auto check = ot::core::PublicHostGuard::validateUrl("http://" + h + "/");
-    return !check.allowed;
+    if (check.allowed) return false;
+    return check.reason == "private host name is not allowed" ||
+           check.reason == "private or reserved address" ||
+           check.reason == "host resolves to a private address";
 }
 
 bool isGoogleVideoHost(std::string_view hostPort) {

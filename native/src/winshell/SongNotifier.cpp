@@ -64,7 +64,7 @@ struct SongNotifier::Impl : public std::enable_shared_from_this<SongNotifier::Im
         const auto bytes = squareCoverPng(source, 256);
         if (bytes.empty()) return {};
         const fs::path file = shellDir() / (L"now-playing-" + std::to_wstring((imageSlot++) % 2) + L".png");
-        writeIfChanged(file, bytes);
+        if (!writeIfChanged(file, bytes)) return {};
         return file;
     }
 

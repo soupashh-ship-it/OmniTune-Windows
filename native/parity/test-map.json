@@ -1,5 +1,5 @@
 {
-  "$comment": "The rows map the 12 tests in tests/OmniTune.Tests/UnitTests.cs (v0.2.1, cff3c65) to native CTest replacements. nativeSliceTests maps the remaining native suites and adds checkpoint-specific gates. All 57 registered Release CTests must pass; check_parity.py separately verifies the 84 persisted-settings/CLI invariants.",
+  "$comment": "The rows map the 12 tests in tests/OmniTune.Tests/UnitTests.cs (v0.2.1, cff3c65) to native CTest replacements. nativeSliceTests maps the remaining native suites and adds checkpoint-specific gates. All 91 registered Release CTests must pass; check_parity.py separately verifies the persisted-settings/CLI invariants.",
   "oracle": {
     "file": "tests/OmniTune.Tests/UnitTests.cs",
     "count": 12,

@@ -683,10 +683,12 @@ void TrackTable::onMouseMove(const MouseEvent& e) {
             shellState_->trackDragRows.clear();
             shellState_->trackDragRows.reserve(dragRows.size());
             for (const auto& dr : dragRows) shellState_->trackDragRows.push_back(toPlaylistTrackRow(dr));
-            shellState_->trackDragActive = true;
-            shellState_->trackDragLabel = dragRows.size() > 1
-                ? (std::to_wstring(dragRows.size()) + L" tracks")
-                : dragRows.front().title;
+            if (!dragRows.empty()) {
+                shellState_->trackDragActive = true;
+                shellState_->trackDragLabel = dragRows.size() > 1
+                    ? (std::to_wstring(dragRows.size()) + L" tracks")
+                    : dragRows.front().title;
+            }
             shellState_->trackDragX = e.windowPos.x;
             shellState_->trackDragY = e.windowPos.y;
             shellState_->trackDragHoverTargetId = dropTargetAtWindowPoint(*shellState_, e.windowPos.x, e.windowPos.y);

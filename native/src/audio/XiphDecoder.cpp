@@ -241,7 +241,10 @@ HRESULT XiphDecoder::open(const std::shared_ptr<HttpMediaBuffer>& buffer, Kind k
         if (t.codec == mkv::Codec::Opus) {
             std::vector<uint8_t> head = t.codecPrivate;
             if (head.empty() && t.channels >= 1 && t.channels <= 2) {
-                const uint16_t preSkip = static_cast<uint16_t>(t.codecDelayNs * 48000 / 1'000'000'000);
+                const uint64_t sec = t.codecDelayNs / 1'000'000'000ull;
+                const uint64_t rem = t.codecDelayNs % 1'000'000'000ull;
+                const uint64_t samples = sec > 2 ? 65535ull : (sec * 48000ull + (rem * 48000ull) / 1'000'000'000ull);
+                const uint16_t preSkip = static_cast<uint16_t>((std::min<uint64_t>)(samples, 65535ull));
                 head = {'O',
                         'p',
                         'u',

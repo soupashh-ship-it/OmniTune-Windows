@@ -421,10 +421,18 @@ bool TextBox::onChar(wchar_t ch) {
         return true;
     }
     if (ch == 127) {   // ctrl+backspace generates DEL on some layouts
-        const size_t from = wordBack(caret_);
-        std::wstring t = text_;
-        t.erase(from, caret_ - from);
-        apply(std::move(t), from, Kind::Other);
+        if (hasSelection()) {
+            const size_t a = std::min(anchor_, caret_), b = std::max(anchor_, caret_);
+            std::wstring t = text_;
+            t.erase(a, b - a);
+            apply(std::move(t), a, Kind::Other);
+        } else {
+            const size_t from = wordBack(caret_);
+            std::wstring t = text_;
+            t.erase(from, caret_ - from);
+            apply(std::move(t), from, Kind::Other);
+        }
+        lastTypedSpace_ = false;
         return true;
     }
     if (ch < 32) return false;

@@ -285,7 +285,8 @@ bool LyricsOffsetStore::load() {
         if (_entries.size() >= kMaxOffsetEntries) break;
         Entry e;
         if (v.is_number_integer()) {
-            e.offsetMs = std::clamp(v.get<int>(), kMinOffsetMs, kMaxOffsetMs);
+            const int64_t raw = v.get<int64_t>();
+            e.offsetMs = static_cast<int>(std::clamp<int64_t>(raw, kMinOffsetMs, kMaxOffsetMs));
         } else if (v.is_object()) {
             e.offsetMs = std::clamp(ot::core::jsonInt(v, "offsetMs", 0), kMinOffsetMs, kMaxOffsetMs);
             e.choice.kind = choiceKindFromString(ot::core::jsonStr(v, "kind", "auto"));

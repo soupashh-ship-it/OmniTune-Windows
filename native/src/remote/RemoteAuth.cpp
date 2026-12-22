@@ -143,6 +143,14 @@ std::string deviceNameFromUserAgent(std::string_view ua) {
 
 DeviceStore::DeviceStore(std::filesystem::path file) : _file(std::move(file)) {}
 
+DeviceStore::~DeviceStore() {
+    std::scoped_lock lock(_mutex);
+    wipe(_secret);
+    wipe(_pairingCode);
+    for (auto& d : _devices) wipe(d.tokenHash);
+    _devices.clear();
+}
+
 void DeviceStore::setPath(std::filesystem::path file) {
     std::scoped_lock lock(_mutex);
     _file = std::move(file);

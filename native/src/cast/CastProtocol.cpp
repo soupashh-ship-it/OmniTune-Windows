@@ -554,11 +554,11 @@ int64_t parseHms(std::string_view text) {
     if (sh.empty() || sm.empty() || ss.empty()) return -1;
     char* end = nullptr;
     const long h = std::strtol(sh.c_str(), &end, 10);
-    if (!end || *end != '\0') return -1;
+    if (!end || *end != '\0' || h < 0 || h > 999999) return -1;
     const long m = std::strtol(sm.c_str(), &end, 10);
-    if (!end || *end != '\0') return -1;
+    if (!end || *end != '\0' || m < 0 || m >= 60) return -1;
     const double s = std::strtod(ss.c_str(), &end);
-    if (!end || *end != '\0') return -1;
+    if (!end || *end != '\0' || !std::isfinite(s) || s < 0.0 || s >= 60.0) return -1;
     return static_cast<int64_t>((static_cast<double>(h) * 3600.0 + static_cast<double>(m) * 60.0 + s) * 1000.0);
 }
 
@@ -674,6 +674,7 @@ std::vector<CastDevice> parseMdnsCastDevices(const uint8_t* packet, std::size_t 
 
         const auto ait = aMap.find(srv.host);
         const std::string ip = ait != aMap.end() ? ait->second : std::string(sourceIp);
+        if (ip.empty()) continue;
         const int port = srv.port > 0 ? srv.port : 8009;
         const CastLook look = (port != 8009 && icontains(md, "Group"))
                                   ? CastLook::Group

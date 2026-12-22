@@ -402,8 +402,9 @@ void TranslateCache::ensureLoadedLocked() {
                 if (l.is_string()) r.lines.push_back(ot::core::toWide(l.get<std::string>()));
             }
         }
+        const bool inserted = _entries.find(key) == _entries.end();
         _entries[key] = std::move(r);
-        _order.push_back(key);
+        if (inserted) _order.push_back(key);
         if (_order.size() >= kMaxEntries) break;
     }
 }

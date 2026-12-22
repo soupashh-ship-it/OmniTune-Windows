@@ -174,7 +174,11 @@ ParseResult parseRequest(std::string_view data, Request& out, const Limits& limi
         out.headers.push_back(std::move(h));
     }
 
-    if (out.versionMinor >= 1 && !out.header("host")) return fail(400);
+    std::size_t hostCount = 0;
+    for (const auto& h : out.headers) {
+        if (h.name == "host") ++hostCount;
+    }
+    if (hostCount > 1 || (out.versionMinor >= 1 && hostCount == 0)) return fail(400);
     if (out.header("transfer-encoding")) {
         return fail(out.header("content-length") ? 400 : 501);
     }
