@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -25,7 +26,7 @@ public:
     bool start(std::string_view targetDeviceIp = {}, uint16_t preferredPort = 49100);
     void stop();
     void retireItems();
-    bool running() const noexcept { return _running.load(); }
+    bool running() const noexcept { return _state && _state->running.load(); }
     std::string hostIp() const;
     uint16_t port() const noexcept { return _port.load(); }
 
@@ -43,21 +44,25 @@ private:
         bool isTranscodedWav = false;
     };
 
-    void acceptLoop();
-    void handleClient(std::uintptr_t clientSock);
+    struct SharedState {
+        std::atomic<bool> running{false};
+        mutable std::mutex mutex;
+        std::string token;
+        std::string hostIp;
+        std::unordered_map<std::string, PublishedItem> items;
+        std::unordered_set<std::uintptr_t> clientSockets;
+        std::atomic<int> activeClients{0};
+    };
 
-    std::string _token;
-    std::string _hostIp;
+    void acceptLoop();
+    static void handleClient(std::shared_ptr<SharedState> state, std::uintptr_t clientSock);
+
+    std::shared_ptr<SharedState> _state = std::make_shared<SharedState>();
     std::atomic<uint16_t> _port{0};
-    std::atomic<bool> _running{false};
     std::atomic<int64_t> _nextId{1};
     std::uintptr_t _listen = ~std::uintptr_t{0};
     bool _wsa = false;
     std::thread _acceptThread;
-    mutable std::mutex _mutex;
-    std::unordered_map<std::string, PublishedItem> _items;
-    std::unordered_set<std::uintptr_t> _clientSockets;
-    std::atomic<int> _activeClients{0};
 };
 
 } // namespace ot::cast

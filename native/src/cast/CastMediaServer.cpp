@@ -185,16 +185,17 @@ bool transcodeToWav16(const fs::path& src, const fs::path& dst, std::string* err
 CastMediaServer::~CastMediaServer() { stop(); }
 
 bool CastMediaServer::start(std::string_view targetDeviceIp, uint16_t preferredPort) {
-    if (_running.load()) return true;
+    if (_state && _state->running.load()) return true;
 
     WSADATA wsa{};
     if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
     _wsa = true;
 
-    _token = randomMediaToken();
-    _hostIp = selectHostIp(targetDeviceIp);
-    if (_token.empty() || _hostIp.empty()) { ::WSACleanup(); _wsa = false; return false; }
-    const char* bindIp = _hostIp.c_str();
+    auto nextState = std::make_shared<SharedState>();
+    nextState->token = randomMediaToken();
+    nextState->hostIp = selectHostIp(targetDeviceIp);
+    if (nextState->token.empty() || nextState->hostIp.empty()) { ::WSACleanup(); _wsa = false; return false; }
+    const char* bindIp = nextState->hostIp.c_str();
 
     SOCKET s = INVALID_SOCKET;
     uint16_t boundPort = 0;
@@ -228,66 +229,82 @@ bool CastMediaServer::start(std::string_view targetDeviceIp, uint16_t preferredP
     ::ioctlsocket(s, FIONBIO, &nb);
     _listen = static_cast<std::uintptr_t>(s);
     _port = boundPort;
-    _running = true;
+    nextState->running = true;
+    _state = std::move(nextState);
     _acceptThread = std::thread([this] { acceptLoop(); });
     return true;
 }
 
 void CastMediaServer::stop() {
-    _running = false;
+    auto state = _state;
+    if (state) state->running = false;
+    if (_acceptThread.joinable()) _acceptThread.join();
     if (_listen != ~std::uintptr_t{0}) {
         ::closesocket(sockOf(_listen));
         _listen = ~std::uintptr_t{0};
     }
-    if (_acceptThread.joinable()) _acceptThread.join();
-    {
-        std::scoped_lock lock(_mutex);
-        for (const std::uintptr_t rawSock : _clientSockets) {
-            ::shutdown(sockOf(rawSock), SD_BOTH);
+    if (state) {
+        {
+            std::scoped_lock lock(state->mutex);
+            for (const std::uintptr_t rawSock : state->clientSockets) {
+                ::shutdown(sockOf(rawSock), SD_BOTH);
+            }
+        }
+        const ULONGLONG deadline = ::GetTickCount64() + 2000;
+        while (state->activeClients.load() > 0 && ::GetTickCount64() < deadline) {
+            ::Sleep(10);
+        }
+        {
+            std::scoped_lock lock(state->mutex);
+            state->items.clear();
         }
     }
-    const ULONGLONG deadline = ::GetTickCount64() + 2000;
-    while (_activeClients.load() > 0 && ::GetTickCount64() < deadline) {
-        ::Sleep(10);
-    }
-    {
-        std::scoped_lock lock(_mutex);
-        _items.clear();
-    }
     _port = 0;
-    if (_wsa && _activeClients.load() == 0) {
+    if (_wsa && (!state || state->activeClients.load() == 0)) {
         ::WSACleanup();
         _wsa = false;
     }
 }
 
 std::string CastMediaServer::hostIp() const {
-    std::scoped_lock lock(_mutex);
-    return _hostIp;
+    auto state = _state;
+    if (!state) return {};
+    std::scoped_lock lock(state->mutex);
+    return state->hostIp;
 }
 
 void CastMediaServer::retireItems() {
-    std::scoped_lock lock(_mutex);
-    _items.clear();
+    auto state = _state;
+    if (!state) return;
+    std::scoped_lock lock(state->mutex);
+    state->items.clear();
 }
 
 std::string CastMediaServer::publishFile(const fs::path& localPath, std::string_view mime, std::string_view ext) {
+    auto state = _state;
+    if (!state) return {};
     const std::string key = std::to_string(_nextId.fetch_add(1)) + "." + trimExt(ext);
     PublishedItem item;
     item.localPath = localPath;
     item.contentType = mime.empty() ? "audio/mp4" : std::string(mime);
     item.isLocal = true;
+    std::string host;
+    std::string token;
     {
-        std::scoped_lock lock(_mutex);
+        std::scoped_lock lock(state->mutex);
         // Only the current track needs a published URL.
-        _items.clear();
-        _items[key] = std::move(item);
+        state->items.clear();
+        state->items[key] = std::move(item);
+        host = state->hostIp;
+        token = state->token;
     }
-    return "http://" + hostIp() + ":" + std::to_string(_port.load()) + "/" + _token + "/" + key;
+    return "http://" + host + ":" + std::to_string(_port.load()) + "/" + token + "/" + key;
 }
 
 bool CastMediaServer::publishTranscodedWav(const fs::path& sourcePath, const fs::path& wavCachePath,
                                            std::string* urlOut, std::string* error) {
+    auto state = _state;
+    if (!state) return false;
     if (!transcodeToWav16(sourcePath, wavCachePath, error)) return false;
     const std::string key = std::to_string(_nextId.fetch_add(1)) + ".wav";
     PublishedItem item;
@@ -295,83 +312,96 @@ bool CastMediaServer::publishTranscodedWav(const fs::path& sourcePath, const fs:
     item.contentType = "audio/wav";
     item.isLocal = true;
     item.isTranscodedWav = true;
+    std::string host;
+    std::string token;
     {
-        std::scoped_lock lock(_mutex);
+        std::scoped_lock lock(state->mutex);
         // Only the current track needs a published URL.
-        _items.clear();
-        _items[key] = std::move(item);
+        state->items.clear();
+        state->items[key] = std::move(item);
+        host = state->hostIp;
+        token = state->token;
     }
-    if (urlOut) *urlOut = "http://" + hostIp() + ":" + std::to_string(_port.load()) + "/" + _token + "/" + key;
+    if (urlOut) *urlOut = "http://" + host + ":" + std::to_string(_port.load()) + "/" + token + "/" + key;
     return true;
 }
 
 std::string CastMediaServer::publishRemoteProxy(std::string_view remoteUrl, std::string_view mime, std::string_view ext) {
+    auto state = _state;
+    if (!state) return {};
     const std::string key = std::to_string(_nextId.fetch_add(1)) + "." + trimExt(ext);
     PublishedItem item;
     item.remoteUrl = std::string(remoteUrl);
     item.contentType = mime.empty() ? "audio/mp4" : std::string(mime);
     item.isLocal = false;
+    std::string host;
+    std::string token;
     {
-        std::scoped_lock lock(_mutex);
+        std::scoped_lock lock(state->mutex);
         // Only the current track needs a published URL.
-        _items.clear();
-        _items[key] = std::move(item);
+        state->items.clear();
+        state->items[key] = std::move(item);
+        host = state->hostIp;
+        token = state->token;
     }
-    return "http://" + hostIp() + ":" + std::to_string(_port.load()) + "/" + _token + "/" + key;
+    return "http://" + host + ":" + std::to_string(_port.load()) + "/" + token + "/" + key;
 }
 
 void CastMediaServer::acceptLoop() {
-    while (_running.load()) {
+    auto state = _state;
+    if (!state) return;
+    while (state->running.load()) {
         SOCKET ls = sockOf(_listen);
         if (ls == INVALID_SOCKET) break;
         WSAPOLLFD pfd{ls, POLLRDNORM, 0};
         if (::WSAPoll(&pfd, 1, 100) <= 0) continue;
         SOCKET cs = ::accept(ls, nullptr, nullptr);
         if (cs == INVALID_SOCKET) continue;
-        if (_activeClients.load() >= 16) {
+        if (state->activeClients.load() >= 16) {
             ::closesocket(cs);
             continue;
         }
         const std::uintptr_t rawCs = static_cast<std::uintptr_t>(cs);
         {
-            std::scoped_lock lock(_mutex);
-            if (!_running.load()) {
+            std::scoped_lock lock(state->mutex);
+            if (!state->running.load()) {
                 ::closesocket(cs);
                 break;
             }
-            _clientSockets.insert(rawCs);
+            state->clientSockets.insert(rawCs);
         }
-        _activeClients.fetch_add(1);
+        state->activeClients.fetch_add(1);
         try {
-            std::thread([this, rawCs] {
-                handleClient(rawCs);
-                _activeClients.fetch_sub(1);
+            std::thread([state, rawCs] {
+                handleClient(state, rawCs);
+                state->activeClients.fetch_sub(1);
             }).detach();
         } catch (...) {
             {
-                std::scoped_lock lock(_mutex);
-                _clientSockets.erase(rawCs);
+                std::scoped_lock lock(state->mutex);
+                state->clientSockets.erase(rawCs);
             }
             ::closesocket(cs);
-            _activeClients.fetch_sub(1);
+            state->activeClients.fetch_sub(1);
         }
     }
 }
 
-void CastMediaServer::handleClient(std::uintptr_t rawSock) {
+void CastMediaServer::handleClient(std::shared_ptr<SharedState> state, std::uintptr_t rawSock) {
     SOCKET s = sockOf(rawSock);
     struct ClientSockGuard {
-        CastMediaServer* self;
+        std::shared_ptr<SharedState> state;
         std::uintptr_t raw;
         SOCKET s;
         ~ClientSockGuard() {
-            {
-                std::scoped_lock lock(self->_mutex);
-                self->_clientSockets.erase(raw);
+            if (state) {
+                std::scoped_lock lock(state->mutex);
+                state->clientSockets.erase(raw);
             }
             ::closesocket(s);
         }
-    } guard{this, rawSock, s};
+    } guard{state, rawSock, s};
+    if (!state) return;
     DWORD timeout = 8000;
     ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
     ::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
@@ -402,7 +432,7 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
     std::string_view target = reqLine.substr(sp1 + 1, sp2 - sp1 - 1);
     if (const std::size_t q = target.find('?'); q != std::string_view::npos) target = target.substr(0, q);
 
-    const std::string prefix = "/" + _token + "/";
+    const std::string prefix = "/" + state->token + "/";
     if (target.rfind(prefix, 0) != 0) {
         const char* r404 = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         sendAll(s, r404, std::strlen(r404));
@@ -412,8 +442,8 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
     PublishedItem item;
     bool found = false;
     {
-        std::scoped_lock lock(_mutex);
-        if (const auto it = _items.find(key); it != _items.end()) {
+        std::scoped_lock lock(state->mutex);
+        if (const auto it = state->items.find(key); it != state->items.end()) {
             item = it->second;
             found = true;
         }
@@ -515,7 +545,7 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
                 in.seekg(start);
                 std::vector<char> ioBuf(65536);
                 int64_t rem = len;
-                while (rem > 0 && _running.load()) {
+                while (rem > 0 && state->running.load()) {
                     const std::streamsize want = static_cast<std::streamsize>((std::min<int64_t>)(rem, 65536));
                     in.read(ioBuf.data(), want);
                     const std::streamsize got = in.gcount();
@@ -554,7 +584,7 @@ void CastMediaServer::handleClient(std::uintptr_t rawSock) {
             }
             return !aborted;
         },
-        [&] { return !_running.load() || aborted; }, &err);
+        [&] { return !state->running.load() || aborted; }, &err);
     if (!hdrSent) {
         const char* r502 = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         sendAll(s, r502, std::strlen(r502));

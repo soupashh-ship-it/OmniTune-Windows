@@ -65,8 +65,14 @@ MusicTransport& transportSlot() {
     static auto* tr = new MusicTransport();
     return *tr;
 }
-std::filesystem::path g_diskCacheDir;
-std::string g_signedInCookie;
+std::filesystem::path& diskCacheDirSlot() {
+    static auto* dir = new std::filesystem::path();
+    return *dir;
+}
+std::string& signedInCookieSlot() {
+    static auto* cookie = new std::string();
+    return *cookie;
+}
 bool g_signedInCookieEnabled = false;
 
 yte::YoutubeClient client() {
@@ -82,8 +88,9 @@ yte::YoutubeClient client() {
         if (const auto nul = reg.find('\0'); nul != std::string::npos) reg.resize(nul);
         if (!lang.empty()) o.language = lang;
         if (!reg.empty()) o.region = reg;
-        if (g_signedInCookieEnabled && !g_signedInCookie.empty()) {
-            std::string cookieCopy = g_signedInCookie;
+        const auto& signedInCookie = signedInCookieSlot();
+        if (g_signedInCookieEnabled && !signedInCookie.empty()) {
+            std::string cookieCopy = signedInCookie;
             o.signedInHeaders = [cookieCopy](const std::string& origin) -> std::optional<yte::Http::Headers> {
                 const auto sapisid = core::extractSapisidFromCookie(cookieCopy);
                 if (!sapisid) return std::nullopt;
@@ -144,7 +151,7 @@ std::atomic<int> g_puts{0};
 std::filesystem::path dir() {
     {
         std::lock_guard lock(clientMutex());
-        if (!g_diskCacheDir.empty()) return g_diskCacheDir;
+        if (!diskCacheDirSlot().empty()) return diskCacheDirSlot();
     }
     return core::AppPaths::get().ytmusicCache;
 }
@@ -472,8 +479,9 @@ void setClient(yte::YoutubeClient c) {
 
 void setSignedInCookie(std::string cookieHeader, bool enabled) {
     std::lock_guard lock(clientMutex());
-    if (g_signedInCookie == cookieHeader && g_signedInCookieEnabled == enabled) return;
-    g_signedInCookie = std::move(cookieHeader);
+    auto& signedInCookie = signedInCookieSlot();
+    if (signedInCookie == cookieHeader && g_signedInCookieEnabled == enabled) return;
+    signedInCookie = std::move(cookieHeader);
     g_signedInCookieEnabled = enabled;
     clientSlot().reset();
 }
@@ -485,7 +493,7 @@ void setTransport(MusicTransport transport) {
 
 void setDiskCacheDir(const std::filesystem::path& dir) {
     std::lock_guard lock(clientMutex());
-    g_diskCacheDir = dir;
+    diskCacheDirSlot() = dir;
 }
 
 void shutdown() {
