@@ -350,6 +350,102 @@ void testPodcastServiceFeedCacheChaptersOpmlAndSearch() {
     EXPECT(svc2.subscriptions().empty());
 }
 
+void testTranscriptAutoDetectionActiveCueAndCacheRoundTrip() {
+    // 1) VTT auto-detection with speaker tags
+    const std::string vtt =
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:04.500\n"
+        "<v Alice>Hello listeners</v>\n\n"
+        "00:00:05.000 --> 00:00:09.000\n"
+        "Welcome back to the show.\n";
+    const auto vttCues = ot::core::parsePodcastTranscriptAuto(vtt, "text/vtt");
+    EXPECT_EQ(vttCues.size(), static_cast<std::size_t>(2));
+    EXPECT_EQ(vttCues[0].startMs, int64_t{1000});
+    EXPECT_EQ(vttCues[0].speaker, std::string("Alice"));
+    EXPECT_EQ(vttCues[0].text, std::string("Hello listeners"));
+    EXPECT_EQ(vttCues[1].startMs, int64_t{5000});
+
+    // 2) SRT auto-detection with comma decimals
+    const std::string srt =
+        "1\n"
+        "00:01:02,250 --> 00:01:05,750\n"
+        "Second minute starts here.\n";
+    const auto srtCues = ot::core::parsePodcastTranscriptAuto(srt, "https://cdn.example.test/ep.srt");
+    EXPECT_EQ(srtCues.size(), static_cast<std::size_t>(1));
+    EXPECT_EQ(srtCues[0].startMs, int64_t{62250});
+    EXPECT_EQ(srtCues[0].endMs, int64_t{65750});
+
+    // 3) JSON auto-detection with case-insensitive hint
+    const std::string jsonDoc = R"json({
+      "version": "1.0.0",
+      "segments": [
+        {"speaker": "Host", "startTime": 0.0, "endTime": 12.5, "body": "Opening remarks"},
+        {"speaker": "Guest", "startTime": 12.5, "endTime": 25.0, "body": "Deep dive"}
+      ]
+    })json";
+    const auto jsonCues = ot::core::parsePodcastTranscriptAuto(jsonDoc, "APPLICATION/JSON");
+    EXPECT_EQ(jsonCues.size(), static_cast<std::size_t>(2));
+    EXPECT_EQ(jsonCues[0].speaker, std::string("Host"));
+    EXPECT_EQ(jsonCues[1].startMs, int64_t{12500});
+    EXPECT_EQ(jsonCues[1].text, std::string("Deep dive"));
+
+    // 4) Active cue tracking
+    EXPECT_EQ(ot::core::activeTranscriptCueIndex(jsonCues, -1), -1);
+    EXPECT_EQ(ot::core::activeTranscriptCueIndex(jsonCues, 0), 0);
+    EXPECT_EQ(ot::core::activeTranscriptCueIndex(jsonCues, 12499), 0);
+    EXPECT_EQ(ot::core::activeTranscriptCueIndex(jsonCues, 12500), 1);
+    EXPECT_EQ(ot::core::activeTranscriptCueIndex(jsonCues, 999999), 1);
+
+    // 5) Ranking prefers JSON > VTT > SRT and drops non-HTTP(S) links
+    const auto ranked = ot::podcasts::PodcastService::rankTranscriptLinks({
+        {"file:///C:/secret.txt", "text/plain", "en"},
+        {"https://cdn.example.test/ep.srt", "application/x-subrip", "en"},
+        {"https://cdn.example.test/ep.vtt", "text/vtt", "en"},
+        {"https://cdn.example.test/ep.json", "application/json", "en"},
+    });
+    EXPECT_EQ(ranked.size(), static_cast<std::size_t>(3));
+    EXPECT_EQ(ranked[0].mimeType, std::string("application/json"));
+    EXPECT_EQ(ranked[1].mimeType, std::string("text/vtt"));
+    EXPECT_EQ(ranked[2].mimeType, std::string("application/x-subrip"));
+
+    // 6) Disk cache round-trip + 4 MiB cap
+    const fs::path root = tempDir();
+    ot::podcasts::PodcastService svc(root / L"podcasts.json", root / L"cache", root / L"downloads");
+    int fetches = 0;
+    svc.setHttpGetForTests([&](std::string_view url) -> std::optional<std::string> {
+        ++fetches;
+        if (url == "https://cdn.example.test/huge.vtt") return std::string(4 * 1024 * 1024 + 64, 'a');
+        if (url == "https://cdn.example.test/ep1.json") return jsonDoc;
+        return std::nullopt;
+    });
+    ot::podcasts::PodcastEpisode ep;
+    ep.id = "ep-tx";
+    ep.transcripts = {{"https://cdn.example.test/ep1.json", "application/json", "en"}};
+    std::string chosenUrl;
+    const auto loaded1 = svc.loadTranscript(ep, &chosenUrl);
+    EXPECT_EQ(fetches, 1);
+    EXPECT_EQ(chosenUrl, std::string("https://cdn.example.test/ep1.json"));
+    EXPECT_EQ(loaded1.size(), static_cast<std::size_t>(2));
+
+    // Fresh service instance with network disabled reads from cache/transcripts.
+    ot::podcasts::PodcastService svcOffline(root / L"podcasts.json", root / L"cache", root / L"downloads");
+    svcOffline.setHttpGetForTests([](std::string_view) -> std::optional<std::string> { return std::nullopt; });
+    const auto loaded2 = svcOffline.loadTranscript(ep);
+    EXPECT_EQ(loaded2.size(), static_cast<std::size_t>(2));
+    EXPECT_EQ(loaded2[1].text, std::string("Deep dive"));
+
+    // Rejects transcript > 4 MiB.
+    ot::podcasts::PodcastEpisode hugeEp;
+    hugeEp.id = "ep-huge";
+    hugeEp.transcripts = {{"https://cdn.example.test/huge.vtt", "text/vtt", "en"}};
+    std::string hugeErr;
+    EXPECT(svc.loadTranscript(hugeEp, nullptr, &hugeErr).empty());
+    EXPECT(!hugeErr.empty());
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -357,5 +453,6 @@ int main() {
     testLegacyListAndCorruptRecovery();
     testPodcastChapterJsonAndTiming();
     testPodcastServiceFeedCacheChaptersOpmlAndSearch();
+    testTranscriptAutoDetectionActiveCueAndCacheRoundTrip();
     return ottest::report("podcasts_test");
 }

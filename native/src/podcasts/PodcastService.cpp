@@ -458,6 +458,56 @@ struct PodcastService::Impl {
         return res.body;
     }
 
+    std::optional<std::string> fetchTranscriptText(std::string_view url, std::size_t maxBytes, std::string* errorOut) const {
+        if (httpGetFn) {
+            auto raw = httpGetFn(url);
+            if (!raw || raw->empty()) return std::nullopt;
+            if (raw->size() > maxBytes) {
+                if (errorOut) *errorOut = "Transcript exceeds 4 MiB limit.";
+                return std::nullopt;
+            }
+            return raw;
+        }
+        std::string body;
+        int status = 0;
+        bool tooLarge = false;
+        std::string err;
+        const bool ok = ot::core::HttpClient::get().stream(
+            url, {{"User-Agent", "OmniTune/" OT_APP_VERSION " (+https://github.com/soupashh-ship-it/OmniTune-Windows)"}},
+            [&](const ot::core::HttpStreamInfo& info) {
+                status = info.status;
+                if (status < 200 || status >= 300) return false;
+                if (info.contentLength > static_cast<int64_t>(maxBytes)) {
+                    tooLarge = true;
+                    return false;
+                }
+                if (info.contentLength > 0) body.reserve(static_cast<std::size_t>(info.contentLength));
+                return true;
+            },
+            [&](std::span<const uint8_t> chunk) {
+                if (body.size() + chunk.size() > maxBytes) {
+                    tooLarge = true;
+                    return false;
+                }
+                body.append(reinterpret_cast<const char*>(chunk.data()), chunk.size());
+                return true;
+            },
+            [&] { return tooLarge; }, &err);
+        if (tooLarge) {
+            if (errorOut) *errorOut = "Transcript exceeds 4 MiB limit.";
+            return std::nullopt;
+        }
+        if (!ok || status < 200 || status >= 300 || body.empty()) {
+            if (errorOut && !err.empty()) *errorOut = err;
+            return std::nullopt;
+        }
+        return body;
+    }
+
+    fs::path transcriptCachePath(std::string_view url) const {
+        return podcastCache / L"transcripts" / (ot::remote::sha256Hex(url).substr(0, 24) + ".txt");
+    }
+
     std::optional<std::string> resolveAppleFeed(std::string_view appleId) const {
         std::string id(appleId);
         if (id.rfind("apple:", 0) == 0 || id.rfind("APPLE:", 0) == 0) id = id.substr(6);
@@ -900,6 +950,94 @@ std::vector<PodcastChapter> PodcastService::loadChapters(const PodcastEpisode& e
                        strVal(c, "imageUrl"), strVal(c, "url")});
     }
     return out;
+}
+
+std::vector<TranscriptLink> PodcastService::rankTranscriptLinks(const std::vector<TranscriptLink>& links) {
+    auto score = [](const TranscriptLink& link) -> int {
+        const std::string mime = lowerAscii(trimAscii(link.mimeType));
+        std::string url = lowerAscii(trimAscii(link.url));
+        if (const auto q = url.find('?'); q != std::string::npos) url.resize(q);
+        if (mime.find("json") != std::string::npos || url.ends_with(".json")) return 4;
+        if (mime == "text/vtt" || url.ends_with(".vtt")) return 3;
+        if (mime.find("srt") != std::string::npos || mime.find("subrip") != std::string::npos || url.ends_with(".srt")) return 2;
+        if (mime == "text/plain" || url.ends_with(".txt")) return 1;
+        return 1;
+    };
+    std::vector<std::pair<int, TranscriptLink>> ranked;
+    for (const auto& link : links) {
+        const std::string u = trimAscii(link.url);
+        if (u.size() < 8 || u.size() > 2048) continue;
+        const std::string lu = lowerAscii(u);
+        if (!lu.starts_with("https://") && !lu.starts_with("http://")) continue;
+        ranked.emplace_back(score(link), TranscriptLink{u, trimAscii(link.mimeType), trimAscii(link.language)});
+    }
+    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<TranscriptLink> out;
+    out.reserve(ranked.size());
+    for (auto& [_, link] : ranked) out.push_back(std::move(link));
+    return out;
+}
+
+std::vector<ot::core::TranscriptCue> PodcastService::loadTranscript(const PodcastEpisode& ep,
+                                                                    std::string* selectedUrlOut,
+                                                                    std::string* errorOut) const {
+    constexpr std::size_t kMaxTranscriptBytes = 4 * 1024 * 1024;
+    if (selectedUrlOut) selectedUrlOut->clear();
+    if (errorOut) errorOut->clear();
+    const auto ranked = rankTranscriptLinks(ep.transcripts);
+    if (ranked.empty()) return {};
+
+    std::string lastError;
+    for (const auto& link : ranked) {
+        const fs::path cachePath = _impl->transcriptCachePath(link.url);
+        std::string raw;
+        bool fromCache = false;
+        {
+            std::error_code ec;
+            if (fs::is_regular_file(cachePath, ec) && !ec) {
+                const auto sz = fs::file_size(cachePath, ec);
+                if (!ec && sz > 0 && sz <= kMaxTranscriptBytes) {
+                    if (auto cached = ot::core::readFileUtf8(cachePath); cached && !cached->empty()) {
+                        raw = std::move(*cached);
+                        fromCache = true;
+                    }
+                }
+            }
+        }
+        if (!fromCache) {
+            std::string fetchErr;
+            auto fetched = _impl->fetchTranscriptText(link.url, kMaxTranscriptBytes, &fetchErr);
+            if (!fetched || fetched->empty()) {
+                if (!fetchErr.empty()) lastError = std::move(fetchErr);
+                continue;
+            }
+            raw = std::move(*fetched);
+        }
+        const std::string hint = link.mimeType.empty() ? link.url : (link.mimeType + " " + link.url);
+        auto cues = ot::core::parsePodcastTranscriptAuto(raw, hint);
+        if (cues.empty()) {
+            lastError = "Transcript could not be parsed.";
+            continue;
+        }
+        if (!fromCache) {
+            std::error_code ec;
+            fs::create_directories(cachePath.parent_path(), ec);
+            (void)ot::core::writeFileUtf8(cachePath, raw, false);
+            std::vector<std::pair<fs::file_time_type, fs::path>> entries;
+            for (const auto& entry : fs::directory_iterator(cachePath.parent_path(), ec)) {
+                if (!entry.is_regular_file(ec)) continue;
+                entries.emplace_back(entry.last_write_time(ec), entry.path());
+            }
+            if (entries.size() > 128) {
+                std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+                for (std::size_t idx = 0; idx + 128 < entries.size(); ++idx) fs::remove(entries[idx].second, ec);
+            }
+        }
+        if (selectedUrlOut) *selectedUrlOut = link.url;
+        return cues;
+    }
+    if (errorOut && !lastError.empty()) *errorOut = std::move(lastError);
+    return {};
 }
 
 std::vector<std::string> PodcastService::parseOpmlFeedUrls(std::string_view opmlXml) {

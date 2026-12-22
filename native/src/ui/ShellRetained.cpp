@@ -408,6 +408,10 @@ public:
             addAction("now.tool.3", [this] { state_.requestMiniPlayer = true; });
             if (!state_.playbackIsRadio) {
                 addAction("now.action.0", [this] {
+                    if (!state_.podcastTranscriptCues.empty()) {
+                        state_.nowPlayingShowTranscript = !state_.nowPlayingShowTranscript;
+                        return;
+                    }
                     toggleShellOverlay(state_, ShellOverlayId::LyricsFullscreen);
                     state_.lyricsFullscreenScrollOffset = 0;
                     state_.requestToggleLyricsFullscreen = true;
@@ -442,6 +446,31 @@ public:
             if (state_.playbackActive || state_.playbackConnecting)
                 volume_ = add<ShellVolumeControl>(state_);
             if (state_.playbackActive && !state_.playbackIsRadio && state_.playbackDurationMs > 0 &&
+                !state_.podcastTranscriptCues.empty() &&
+                (state_.nowPlayingShowTranscript || state_.currentTrackId.starts_with("pod:") ||
+                 state_.currentTrackId.starts_with("podcast:"))) {
+                const int count = static_cast<int>(state_.podcastTranscriptCues.size());
+                const int shown = (std::min)({7, count, (std::max)(1, static_cast<int>(
+                    NowPlayingLayout(static_cast<float>(state_.windowWidth),
+                                     static_cast<float>(state_.windowHeight)).stage.height() / 56.0f))});
+                lineButtons_ = static_cast<std::size_t>(shown);
+                for (int i = 0; i < shown; ++i) {
+                    const int slot = i;
+                    addAction("now.lyric." + std::to_string(i), [this, slot, shown] {
+                        const int countNow = static_cast<int>(state_.podcastTranscriptCues.size());
+                        if (countNow < shown) return;
+                        int activeNow = -1;
+                        for (int j = 0; j < countNow; ++j) {
+                            if (state_.podcastTranscriptCues[static_cast<std::size_t>(j)].first <= state_.playbackPositionMs)
+                                activeNow = j;
+                            else break;
+                        }
+                        const int firstNow = (std::clamp)((activeNow >= 0 ? activeNow : 0) - shown / 2, 0, countNow - shown);
+                        const int64_t time = state_.podcastTranscriptCues[static_cast<std::size_t>(firstNow + slot)].first;
+                        if (time >= 0) state_.requestSeekMs = time;
+                    });
+                }
+            } else if (state_.playbackActive && !state_.playbackIsRadio && state_.playbackDurationMs > 0 &&
                 state_.lyricsEnabled && !state_.lyricsLoading && !state_.lyricsNoneChosen &&
                 !state_.activeRichLyrics.instrumental && state_.activeRichLyrics.synced &&
                 !state_.activeRichLyrics.lines.empty()) {
@@ -719,6 +748,9 @@ uint64_t computeTopologySignature(const ShellState& s) {
         h = hashMix(h, s.activeRichLyrics.lines.size());
         h = hashMix(h, s.videoModeActive ? 1ULL : 0ULL);
         h = hashMix(h, s.videoWindowOpen ? 1ULL : 0ULL);
+        h = hashMix(h, s.nowPlayingShowTranscript ? 1ULL : 0ULL);
+        h = hashMix(h, s.podcastTranscriptCues.size());
+        h = hashMix(h, (s.currentTrackId.starts_with("pod:") || s.currentTrackId.starts_with("podcast:")) ? 1ULL : 0ULL);
     }
     h = hashMix(h, static_cast<uint64_t>(s.searchFilter));
     h = hashMix(h, s.searchMoodPageActive ? 1ULL : 0ULL);
@@ -987,6 +1019,12 @@ uint64_t computeTopologySignature(const ShellState& s) {
         h = hashMix(h, static_cast<uint64_t>(s.podcastSavedTimeMs));
         h = hashMix(h, s.podcastMeteredConnection ? 1ULL : 0ULL);
         h = hashMix(h, std::hash<std::string>{}(s.expandedChaptersEpisodeId));
+        h = hashMix(h, s.podcastTranscriptCues.size());
+        h = hashMix(h, s.podcastTranscriptLoading ? 1ULL : 0ULL);
+        h = hashMix(h, s.podcastTranscriptFollowPlayback ? 1ULL : 0ULL);
+        h = hashMix(h, std::hash<std::string>{}(s.podcastTranscriptEpisodeId));
+        h = hashMix(h, std::hash<std::wstring>{}(s.podcastTranscriptStatus));
+        h = hashMix(h, std::hash<std::wstring>{}(s.podcastTranscriptSearch));
         h = hashMix(h, s.podcastDataRevision);
     }
     if (s.route == Route::Social) {

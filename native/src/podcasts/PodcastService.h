@@ -108,6 +108,10 @@ public:
     bool deleteEpisodeDownload(std::string_view episodeId);
 
     std::vector<PodcastChapter> loadChapters(const PodcastEpisode& ep) const;
+    std::vector<ot::core::TranscriptCue> loadTranscript(const PodcastEpisode& ep,
+                                                        std::string* selectedUrlOut = nullptr,
+                                                        std::string* errorOut = nullptr) const;
+    static std::vector<TranscriptLink> rankTranscriptLinks(const std::vector<TranscriptLink>& links);
     int importOpml(const std::filesystem::path& opmlPath, std::string* errorOut = nullptr);
     bool exportOpml(const std::filesystem::path& opmlPath) const;
 

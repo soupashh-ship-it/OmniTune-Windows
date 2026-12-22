@@ -1,3 +1,4 @@
+#include "core/PodcastChapters.h"
 #include "ui/PodcastsSocialProfilePage.h"
 
 #include "ui/Controls.h"
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cwctype>
 #include <functional>
 #include <map>
 #include <vector>
@@ -267,6 +269,15 @@ public:
             };
         }
 
+        if (episode_.hasTranscripts) {
+            auto* transcript = actions->add<Button>(ButtonKind::Chip,
+                state.podcastTranscriptEpisodeId == episode_.id && !state.podcastTranscriptCues.empty()
+                    ? L"Transcript (open)" : L"Transcript");
+            transcript->setActive(state.podcastTranscriptEpisodeId == episode_.id);
+            transcript->onClick = [state = state_, id = episode_.id] {
+                state->requestPodcastLoadTranscriptEpisodeId = id;
+            };
+        }
         if (state.expandedChaptersEpisodeId == episode_.id) {
             content_->slot<Label>(22.f, L"Chapters · select a timestamp to seek", gfx::type::monoLabel, Tone::Tertiary);
             if (episode_.chapters.empty()) {
@@ -729,6 +740,181 @@ void openProfileRetry(ShellState& state, bool connect) {
 
 } // namespace
 
+class PodcastTranscriptViewer final : public Widget {
+public:
+    explicit PodcastTranscriptViewer(ShellState& state) : state_(state) {
+        hitTestVisible = true;
+    }
+
+    float preferredHeight(float) override {
+        return state_.podcastTranscriptCues.empty() ? 56.0f : 320.0f;
+    }
+
+    void paint(Canvas& c) override {
+        const Rect bounds = rect();
+        auto& r = c.renderer();
+        const auto& th = state_.theme;
+        r.fillRect(bounds, th.bgSunken, 2.0f);
+        r.strokeRect(bounds.inset(0.5f, 0.5f), th.hairlineSubtle, 1.0f, 2.0f);
+
+        rebuildFiltered();
+        if (filteredIndices_.empty()) {
+            const wchar_t* msg = state_.podcastTranscriptLoading
+                ? L"Loading transcript..."
+                : state_.podcastTranscriptCues.empty()
+                    ? (state_.podcastTranscriptStatus.empty() ? L"No transcript loaded yet." : state_.podcastTranscriptStatus.c_str())
+                    : L"No cues match your search.";
+            r.drawText(msg, bounds.inset(16.0f, 12.0f), 12.0f, th.fgTertiary, TextAlign::Center);
+            return;
+        }
+
+        const int activeCue = activeCueIndex();
+        if (state_.podcastTranscriptFollowPlayback && activeCue >= 0) {
+            auto it = std::find(filteredIndices_.begin(), filteredIndices_.end(), static_cast<std::size_t>(activeCue));
+            if (it != filteredIndices_.end()) {
+                const float activeY = static_cast<float>(it - filteredIndices_.begin()) * kRowHeight;
+                const float viewH = bounds.height();
+                if (activeY < scrollY_ + kRowHeight || activeY + kRowHeight > scrollY_ + viewH - kRowHeight) {
+                    scrollY_ = activeY - viewH * 0.35f;
+                }
+            }
+        }
+        const float contentH = static_cast<float>(filteredIndices_.size()) * kRowHeight;
+        const float maxScroll = (std::max)(0.0f, contentH - bounds.height());
+        scrollY_ = std::clamp(scrollY_, 0.0f, maxScroll);
+
+        r.pushClip(bounds);
+        const std::size_t firstRow = static_cast<std::size_t>((std::max)(0.0f, std::floor(scrollY_ / kRowHeight)));
+        const std::size_t visibleCount = static_cast<std::size_t>(std::ceil(bounds.height() / kRowHeight)) + 2;
+        const std::size_t endRow = (std::min)(filteredIndices_.size(), firstRow + visibleCount);
+
+        for (std::size_t row = firstRow; row < endRow; ++row) {
+            const std::size_t cueIdx = filteredIndices_[row];
+            const auto& [ms, line] = state_.podcastTranscriptCues[cueIdx];
+            const bool isActive = static_cast<int>(cueIdx) == activeCue;
+            const bool isHover = static_cast<int>(row) == hoveredRow_;
+            const float y = bounds.top + static_cast<float>(row) * kRowHeight - scrollY_;
+            const Rect rr{bounds.left, y, bounds.right - 8.0f, y + kRowHeight};
+            if (isActive) {
+                r.fillRect(rr, th.accent.withAlpha(0.14f), 0.0f);
+                r.fillRect({rr.left, rr.top + 4.0f, rr.left + 3.0f, rr.bottom - 4.0f}, th.accent, 0.0f);
+            } else if (isHover) {
+                r.fillRect(rr, th.bgRaised, 0.0f);
+            }
+            if (row > firstRow) {
+                r.fillRect({rr.left + 12.0f, rr.top, rr.right - 8.0f, rr.top + 1.0f}, th.hairlineSubtle, 0.0f);
+            }
+            r.drawText(formatPlaybackTime(ms),
+                       {rr.left + 12.0f, rr.top + 6.0f, rr.left + 68.0f, rr.bottom - 6.0f},
+                       10.5f, isActive ? th.accent : th.fgTertiary, TextAlign::Left, isActive, false, TextFont::Monospace);
+            r.drawText(line,
+                       {rr.left + 74.0f, rr.top + 4.0f, rr.right - 12.0f, rr.bottom - 4.0f},
+                       12.0f, isActive ? th.fgPrimary : th.fgSecondary, TextAlign::Left, isActive, true);
+        }
+
+        if (maxScroll > 1.0f) {
+            const float barH = (std::max)(24.0f, bounds.height() * (bounds.height() / contentH));
+            const float barY = bounds.top + (scrollY_ / maxScroll) * (bounds.height() - barH);
+            r.fillRect({bounds.right - 5.0f, barY, bounds.right - 2.0f, barY + barH}, th.hairlineStrong, 999.0f);
+        }
+        r.popClip();
+    }
+
+    bool onWheel(float deltaY, float, const MouseEvent&) override {
+        rebuildFiltered();
+        const float contentH = static_cast<float>(filteredIndices_.size()) * kRowHeight;
+        const float maxScroll = (std::max)(0.0f, contentH - rect().height());
+        if (maxScroll <= 0.0f) return false;
+        const float next = std::clamp(scrollY_ - deltaY * kRowHeight * 0.9f, 0.0f, maxScroll);
+        if (std::abs(next - scrollY_) > 0.5f) {
+            scrollY_ = next;
+            state_.podcastTranscriptFollowPlayback = false;
+            invalidate();
+            return true;
+        }
+        return false;
+    }
+
+    void onMouseMove(const MouseEvent& e) override {
+        rebuildFiltered();
+        const float relY = e.pos.y - rect().top + scrollY_;
+        const int next = relY >= 0.0f ? static_cast<int>(relY / kRowHeight) : -1;
+        const int clamped = (next >= 0 && static_cast<std::size_t>(next) < filteredIndices_.size()) ? next : -1;
+        if (clamped != hoveredRow_) {
+            hoveredRow_ = clamped;
+            invalidate();
+        }
+    }
+
+    void onMouseLeave() override {
+        if (hoveredRow_ != -1) {
+            hoveredRow_ = -1;
+            invalidate();
+        }
+    }
+
+    bool onMouseDown(const MouseEvent& e) override {
+        if (e.button != MouseButton::Left) return false;
+        rebuildFiltered();
+        const float relY = e.pos.y - rect().top + scrollY_;
+        if (relY < 0.0f) return false;
+        const std::size_t row = static_cast<std::size_t>(relY / kRowHeight);
+        if (row >= filteredIndices_.size()) return false;
+        const std::size_t cueIdx = filteredIndices_[row];
+        if (cueIdx >= state_.podcastTranscriptCues.size()) return false;
+        state_.requestSeekMs = state_.podcastTranscriptCues[cueIdx].first;
+        state_.podcastTranscriptFollowPlayback = true;
+        invalidate();
+        return true;
+    }
+
+private:
+    static constexpr float kRowHeight = 46.0f;
+
+    static std::wstring toLowerW(std::wstring_view s) {
+        std::wstring out;
+        out.reserve(s.size());
+        for (wchar_t ch : s) out.push_back(static_cast<wchar_t>(std::towlower(ch)));
+        return out;
+    }
+
+    void rebuildFiltered() {
+        const std::wstring needle = toLowerW(state_.podcastTranscriptSearch);
+        const std::size_t count = state_.podcastTranscriptCues.size();
+        if (cacheCount_ == count && cacheQuery_ == needle && cacheEp_ == state_.podcastTranscriptEpisodeId) return;
+        cacheCount_ = count;
+        cacheQuery_ = needle;
+        cacheEp_ = state_.podcastTranscriptEpisodeId;
+        filteredIndices_.clear();
+        filteredIndices_.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (needle.empty() || toLowerW(state_.podcastTranscriptCues[i].second).find(needle) != std::wstring::npos) {
+                filteredIndices_.push_back(i);
+            }
+        }
+        cueTimesCache_.clear();
+        cueTimesCache_.reserve(count);
+        for (const auto& [ms, _] : state_.podcastTranscriptCues) {
+            ot::core::TranscriptCue cue;
+            cue.startMs = ms;
+            cueTimesCache_.push_back(std::move(cue));
+        }
+    }
+
+    int activeCueIndex() const {
+        return ot::core::activeTranscriptCueIndex(cueTimesCache_, state_.playbackPositionMs);
+    }
+
+    ShellState& state_;
+    float scrollY_ = 0.0f;
+    int hoveredRow_ = -1;
+    std::size_t cacheCount_ = 0;
+    std::wstring cacheQuery_;
+    std::string cacheEp_;
+    std::vector<std::size_t> filteredIndices_;
+    std::vector<ot::core::TranscriptCue> cueTimesCache_;
+};
+
 void populatePodcastsPage(Column& body, ShellState& state) {
     if (state.selectedPodcastFeedUrl.empty()) {
     body.add<Label>(L"APPLE PODCASTS \u00B7 RSS", gfx::type::monoLabel, Tone::Tertiary);
@@ -836,17 +1022,42 @@ void populatePodcastsPage(Column& body, ShellState& state) {
             state.podcastShowVoiceBoost = !state.podcastShowVoiceBoost;
             state.requestPodcastShowSpeechSave = true;
         };
-        if (!state.podcastTranscriptCues.empty()) {
-            ctrlPanel->content().add<Label>(L"SYNCED TRANSCRIPT", gfx::type::monoLabel, Tone::Tertiary);
-            const std::size_t maxShown = (std::min<std::size_t>)(state.podcastTranscriptCues.size(), 6);
-            for (std::size_t i = 0; i < maxShown; ++i) {
-                const auto& [ms, line] = state.podcastTranscriptCues[i];
-                const bool active = state.playbackPositionMs >= ms &&
-                    (i + 1 >= state.podcastTranscriptCues.size() || state.playbackPositionMs < state.podcastTranscriptCues[i + 1].first);
-                auto* cueBtn = ctrlPanel->content().add<Button>(active ? ButtonKind::Primary : ButtonKind::Ghost,
-                    formatPlaybackTime(ms) + L"  " + line);
-                cueBtn->onClick = [&state, ms] { state.requestSeekMs = ms; };
+        if (!state.podcastTranscriptCues.empty() || state.podcastTranscriptLoading ||
+            !state.podcastTranscriptStatus.empty()) {
+            std::wstring heading = L"SYNCED TRANSCRIPT";
+            if (!state.podcastTranscriptEpisodeTitle.empty()) {
+                heading += L"  ·  " + state.podcastTranscriptEpisodeTitle;
             }
+            if (!state.podcastTranscriptStatus.empty()) {
+                heading += L"  (" + state.podcastTranscriptStatus + L")";
+            }
+            ctrlPanel->content().add<Label>(std::move(heading), gfx::type::monoLabel, Tone::Tertiary);
+
+            auto* bar = ctrlPanel->content().add<Box>();
+            bar->onPreferredHeight = [](float) { return 36.0f; };
+            bar->setRect({0.0f, 0.0f, 0.0f, 36.0f});
+            auto* searchBox = bar->add<TextBox>(TextBox::Look::Search, L"Search transcript...");
+            searchBox->setText(state.podcastTranscriptSearch, false);
+            searchBox->onChange = [&state](const std::wstring& txt) {
+                state.podcastTranscriptSearch = txt;
+                ++state.podcastDataRevision;
+            };
+            auto* followBtn = bar->add<Button>(
+                state.podcastTranscriptFollowPlayback ? ButtonKind::Primary : ButtonKind::Secondary,
+                state.podcastTranscriptFollowPlayback ? L"Following" : L"Follow playback");
+            followBtn->setActive(state.podcastTranscriptFollowPlayback);
+            followBtn->onClick = [&state] {
+                state.podcastTranscriptFollowPlayback = !state.podcastTranscriptFollowPlayback;
+                ++state.podcastDataRevision;
+            };
+            bar->onLayout = [searchBox, followBtn](Box& owner) {
+                const float w = owner.rect().width();
+                const float fw = (std::min)(150.0f, (std::max)(118.0f, followBtn->naturalWidth() + 8.0f));
+                const float sw = (std::max)(120.0f, w - fw - 8.0f);
+                searchBox->setRect({0.0f, 0.0f, sw, 36.0f});
+                followBtn->setRect({sw + 8.0f, 0.0f, w, 36.0f});
+            };
+            ctrlPanel->content().add<PodcastTranscriptViewer>(state);
         }
     }
 

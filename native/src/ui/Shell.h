@@ -1218,6 +1218,8 @@ struct ShellState {
         std::wstring localPath;
         std::wstring chaptersUrl;
         std::vector<PodcastChapterUiState> chapters;
+        bool hasTranscripts = false;
+        std::size_t transcriptCount = 0;
         friend bool operator==(const PodcastEpisodeUiState&, const PodcastEpisodeUiState&) = default;
     };
     struct PodcastShowUiState {
@@ -1252,6 +1254,7 @@ struct ShellState {
     std::string requestPodcastDeleteDownloadEpisodeId;
     std::string requestPodcastTogglePlayedEpisodeId;
     std::string requestPodcastLoadChaptersEpisodeId;
+    std::string requestPodcastLoadTranscriptEpisodeId;
     bool requestPodcastImportOpml = false;
     bool requestPodcastExportOpml = false;
 
@@ -1609,6 +1612,13 @@ struct ShellState {
     bool podcastShowVoiceBoost = false;
     bool requestPodcastShowSpeechSave = false;
     std::vector<std::pair<int64_t, std::wstring>> podcastTranscriptCues;
+    std::string podcastTranscriptEpisodeId;
+    std::wstring podcastTranscriptEpisodeTitle;
+    bool podcastTranscriptLoading = false;
+    std::wstring podcastTranscriptStatus;
+    std::wstring podcastTranscriptSearch;
+    bool podcastTranscriptFollowPlayback = true;
+    bool nowPlayingShowTranscript = false;
     uint64_t pauseResumeDownloadId = 0;
     bool downloadsAllPaused = false;
     bool requestTogglePauseAllDownloads = false;

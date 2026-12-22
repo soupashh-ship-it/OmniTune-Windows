@@ -3759,12 +3759,15 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
     r.fillRect({vl, vy - 1, vr, vy + 1}, s.theme.hairlineDefault, 1);
     r.fillRect({vl, vy - 1, vx, vy + 1}, s.theme.accent, 1);
     r.fillCircle(vx, vy, 4, s.theme.fgPrimary);
-    constexpr std::array<const wchar_t*, 10> labels{{L"Lyrics", L"Match", L"Romanize", L"-0.25", L"+0.25",
-        L"Reset", L"Video", L"Pop-out", L"Video match", L"Credits"}};
+    const bool isPodcastNow = s.currentTrackId.starts_with("pod:") || s.currentTrackId.starts_with("podcast:");
+    const bool hasPodcastTranscript = !s.podcastTranscriptCues.empty();
+    const bool showTranscript = hasPodcastTranscript && (s.nowPlayingShowTranscript || isPodcastNow);
+    std::array<const wchar_t*, 10> labels{{hasPodcastTranscript ? L"Transcript" : L"Lyrics", L"Match", L"Romanize",
+        L"-0.25", L"+0.25", L"Reset", L"Video", L"Pop-out", L"Video match", L"Credits"}};
     if (!s.playbackIsRadio) {
         for (std::size_t i = 0; i < labels.size(); ++i) {
-            const bool active = (i == 2 && s.lyricsRomanize) || (i == 6 && s.videoModeActive) ||
-                                (i == 7 && s.videoWindowOpen);
+            const bool active = (i == 0 && showTranscript) || (i == 2 && s.lyricsRomanize) ||
+                                (i == 6 && s.videoModeActive) || (i == 7 && s.videoWindowOpen);
             paintControlSurface(r, s, l.actions[i], l.actions[i].height() * 0.5f, active, false, false);
             paintButtonLabel(r, labels[i], l.actions[i], 10.5f, active ? s.theme.accent : s.theme.fgSecondary, true);
         }
@@ -3772,7 +3775,29 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
     if (l.stage.height() < 1) return;
     paintSurfaceCard(r, s, l.stage, rad);
     r.pushClip(l.stage);
-    if (s.videoModeActive && !s.videoWindowOpen) {
+    if (showTranscript) {
+        const int count = static_cast<int>(s.podcastTranscriptCues.size());
+        int active = -1;
+        for (int i = 0; i < count; ++i) {
+            if (s.podcastTranscriptCues[static_cast<std::size_t>(i)].first <= s.playbackPositionMs) active = i;
+            else break;
+        }
+        const int shown = (std::min)({7, count, (std::max)(1, static_cast<int>(l.stage.height() / 56.0f))});
+        const int first = (std::clamp)((active >= 0 ? active : 0) - shown / 2, 0, count - shown);
+        for (int slot = 0; slot < shown; ++slot) {
+            const int idx = first + slot;
+            const auto& [cueMs, cueText] = s.podcastTranscriptCues[static_cast<std::size_t>(idx)];
+            const bool isActive = idx == active;
+            const Rect rr = nowPlayingLyricRow(l, slot, shown);
+            if (isActive) r.fillRect(rr.inset(8.0f, 4.0f), s.theme.accent.withAlpha(0.14f), radii().surface);
+            r.drawText(formatPlaybackTime(cueMs), {rr.left + 16.0f, rr.top + 8.0f, rr.left + 72.0f, rr.bottom - 8.0f},
+                       11.0f, isActive ? s.theme.accent : s.theme.fgTertiary, TextAlign::Left, isActive, false,
+                       TextFont::Monospace);
+            r.drawText(cueText, {rr.left + 78.0f, rr.top + 4.0f, rr.right - 16.0f, rr.bottom - 4.0f},
+                       l.wide ? 18.0f : 14.0f, isActive ? s.theme.fgPrimary : s.theme.fgSecondary,
+                       TextAlign::Left, isActive, true);
+        }
+    } else if (s.videoModeActive && !s.videoWindowOpen) {
         r.fillRect(l.stage, s.theme.bgSunken, rad);
         if (s.videoBitmap) r.drawBitmapRect(s.videoBitmap, l.stage, s.videoBitmapSrc, true, 1, rad);
         else r.drawText(s.videoStatusText.empty() ? L"Preparing video..." : s.videoStatusText,

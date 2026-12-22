@@ -148,6 +148,8 @@ ot::ui::ShellState::PodcastEpisodeUiState toEpisodeUi(const ot::podcasts::Podcas
     for (const auto& ch : ep.chapters) {
         out.chapters.push_back({ot::core::toWide(ch.title), ch.startMs, ch.endMs});
     }
+    out.hasTranscripts = !ep.transcripts.empty();
+    out.transcriptCount = ep.transcripts.size();
     return out;
 }
 
@@ -299,6 +301,7 @@ struct PodcastMsgPayload {
         FeedDone,
         DownloadDone,
         ChaptersDone,
+        TranscriptDone,
         OpmlDone,
     } kind = Kind::SearchDone;
     std::vector<ot::podcasts::PodcastShow> shows;
@@ -310,6 +313,8 @@ struct PodcastMsgPayload {
     int64_t playStartMs = 0;
     bool autoPlay = false;
     std::vector<ot::podcasts::PodcastChapter> chapters;
+    std::vector<ot::core::TranscriptCue> transcriptCues;
+    std::string transcriptUrl;
     std::string error;
 };
 
@@ -842,6 +847,30 @@ bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM wparam, L
     if (message == kPodcastMessage) {
         std::unique_ptr<PodcastMsgPayload> p(reinterpret_cast<PodcastMsgPayload*>(lparam));
         if (!p) return true;
+        if (p->kind == PodcastMsgPayload::Kind::TranscriptDone) {
+            if (p->targetId == state.podcastTranscriptEpisodeId) {
+                state.podcastTranscriptLoading = false;
+                state.podcastTranscriptCues.clear();
+                state.podcastTranscriptCues.reserve(p->transcriptCues.size());
+                for (const auto& cue : p->transcriptCues) {
+                    std::wstring line = ot::core::toWide(cue.text);
+                    if (!cue.speaker.empty()) {
+                        line = ot::core::toWide(cue.speaker) + L": " + line;
+                    }
+                    if (!line.empty()) state.podcastTranscriptCues.emplace_back(cue.startMs, std::move(line));
+                }
+                if (!state.podcastTranscriptCues.empty()) {
+                    state.podcastTranscriptStatus = std::to_wstring(state.podcastTranscriptCues.size()) + L" cues synced";
+                    state.podcastTranscriptFollowPlayback = true;
+                } else {
+                    state.podcastTranscriptStatus = p->error.empty()
+                        ? std::wstring(L"No readable transcript cues found.")
+                        : ot::core::toWide(p->error);
+                }
+                ++state.podcastDataRevision;
+            }
+            return true;
+        }
         state.podcastLoading = false;
         if (p->kind == PodcastMsgPayload::Kind::SearchDone || p->kind == PodcastMsgPayload::Kind::ChartsDone) {
             {
@@ -897,6 +926,16 @@ bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM wparam, L
                             _impl->activePodcastFeedUrl = f;
                             _impl->lastSilencePosMs = p->playStartMs;
                             _impl->lastSilenceWallMs = ot::core::nowUnixMs();
+                            if (!ep->transcripts.empty()) {
+                                state.requestPodcastLoadTranscriptEpisodeId = ep->id;
+                            } else {
+                                state.podcastTranscriptEpisodeId = ep->id;
+                                state.podcastTranscriptEpisodeTitle = ot::core::toWide(ep->title);
+                                state.podcastTranscriptCues.clear();
+                                state.podcastTranscriptLoading = false;
+                                state.podcastTranscriptStatus.clear();
+                                state.nowPlayingShowTranscript = false;
+                            }
                         }
                     }
                 } else {
@@ -1451,6 +1490,16 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
                     _impl->activePodcastFeedUrl = feedUrl;
                     _impl->lastSilencePosMs = startMs;
                     _impl->lastSilenceWallMs = ot::core::nowUnixMs();
+                    if (!ep->transcripts.empty()) {
+                        state.requestPodcastLoadTranscriptEpisodeId = ep->id;
+                    } else {
+                        state.podcastTranscriptEpisodeId = ep->id;
+                        state.podcastTranscriptEpisodeTitle = ot::core::toWide(ep->title);
+                        state.podcastTranscriptCues.clear();
+                        state.podcastTranscriptLoading = false;
+                        state.podcastTranscriptStatus.clear();
+                        state.nowPlayingShowTranscript = false;
+                    }
                 }
             } else {
                 auto shared = _impl->svc;
@@ -1547,6 +1596,56 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
         if (const auto ep = _impl->findPodcastEpisode(epId)) {
             _impl->svc->podcasts.togglePlayed(*ep);
             _impl->syncPodcastsUi(state);
+        }
+        handled = true;
+    }
+    if (!state.requestPodcastLoadTranscriptEpisodeId.empty()) {
+        const std::string epId = std::move(state.requestPodcastLoadTranscriptEpisodeId);
+        state.requestPodcastLoadTranscriptEpisodeId.clear();
+        if (const auto ep = _impl->findPodcastEpisode(epId)) {
+            state.podcastTranscriptEpisodeId = ep->id;
+            state.podcastTranscriptEpisodeTitle = ot::core::toWide(ep->title);
+            state.podcastTranscriptSearch.clear();
+            state.podcastTranscriptFollowPlayback = true;
+            if (ep->transcripts.empty()) {
+                state.podcastTranscriptCues.clear();
+                state.podcastTranscriptLoading = false;
+                state.podcastTranscriptStatus = L"No transcript available for this episode.";
+                ++state.podcastDataRevision;
+            } else {
+                state.podcastTranscriptCues.clear();
+                state.podcastTranscriptLoading = true;
+                state.podcastTranscriptStatus = L"Loading transcript...";
+                ++state.podcastDataRevision;
+                auto shared = _impl->svc;
+                HWND target = _impl->hwnd;
+                if (!target) {
+                    state.podcastTranscriptLoading = false;
+                    state.podcastTranscriptStatus = L"Transcript loader unavailable.";
+                } else {
+                    try {
+                        std::thread([shared, target, ep = *ep, postPodcastPayload] {
+                            if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+                            auto msg = std::make_unique<PodcastMsgPayload>();
+                            msg->kind = PodcastMsgPayload::Kind::TranscriptDone;
+                            msg->targetId = ep.id;
+                            try {
+                                msg->transcriptCues = shared->podcasts.loadTranscript(ep, &msg->transcriptUrl, &msg->error);
+                            } catch (const std::exception& ex) {
+                                ot::core::Log::warn("Podcast", std::string("loadTranscript failed: ") + ex.what());
+                                msg->error = ex.what();
+                            } catch (...) {
+                                ot::core::Log::warn("Podcast", "loadTranscript failed: unknown error");
+                                msg->error = "Transcript fetch failed.";
+                            }
+                            postPodcastPayload(shared, target, std::move(msg));
+                        }).detach();
+                    } catch (const std::exception& ex) {
+                        state.podcastTranscriptLoading = false;
+                        state.podcastTranscriptStatus = ot::core::toWide(ex.what());
+                    }
+                }
+            }
         }
         handled = true;
     }

@@ -463,7 +463,10 @@ std::vector<TranscriptCue> parsePodcastTranscriptJson(std::string_view jsonText)
 std::vector<TranscriptCue> parsePodcastTranscriptAuto(std::string_view content, std::string_view mimeOrUrl) {
     const std::string_view trimmed = trim(content);
     if (trimmed.empty()) return {};
-    if (trimmed.front() == '{' || mimeOrUrl.find("json") != std::string_view::npos) {
+    std::string hint;
+    hint.reserve(mimeOrUrl.size());
+    for (unsigned char c : mimeOrUrl) hint.push_back(static_cast<char>(std::tolower(c)));
+    if (trimmed.front() == '{' || hint.find("json") != std::string::npos) {
         auto jsonCues = parsePodcastTranscriptJson(trimmed);
         if (!jsonCues.empty()) return jsonCues;
     }
