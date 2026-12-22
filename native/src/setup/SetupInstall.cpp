@@ -163,6 +163,10 @@ bool moveFile(const fs::path& source, const fs::path& destination, std::string& 
 
 bool copyFileWithProgress(const fs::path& source, const fs::path& destination, uint64_t total,
                           uint64_t& copied, const SetupIoProgressFn& progress, std::string& error) {
+    if (!noReparseComponents(source) || !noReparseComponents(destination.parent_path()) || hasReparsePoint(destination)) {
+        error = "Setup source or destination path contains a reparse point.";
+        return false;
+    }
     std::ifstream input(source, std::ios::binary);
     std::ofstream output(destination, std::ios::binary | std::ios::trunc);
     if (!input || !output) {
@@ -276,14 +280,17 @@ void pruneEmptyDirectories(const fs::path& root, bool removeRootWhenEmpty) {
 bool restoreBackups(const std::vector<fs::path>& movedBackups, const fs::path& backupRoot,
                     const fs::path& installRoot, const std::vector<fs::path>& installedFiles) {
     bool restored = true;
+    std::error_code ec;
     for (const auto& relative : installedFiles) {
         const fs::path destination = installRoot / relative;
-        if (fs::exists(destination) && !removeFile(destination)) restored = false;
+        ec.clear();
+        if (fs::exists(destination, ec) && !ec && !removeFile(destination)) restored = false;
     }
     for (auto it = movedBackups.rbegin(); it != movedBackups.rend(); ++it) {
         const fs::path source = backupRoot / *it;
         const fs::path destination = installRoot / *it;
-        if (fs::exists(source)) {
+        ec.clear();
+        if (fs::exists(source, ec) && !ec) {
             std::string ignored;
             if (!moveFile(source, destination, ignored)) restored = false;
         }
@@ -415,7 +422,11 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
             return _wcsicmp(old.relative.c_str(), entry.relative.c_str()) == 0;
         })) {
             // Do not overwrite an unrelated file in a manifest-managed installation.
-            if (fs::exists(installRoot / kManifest)) { error = "An unowned file conflicts with the payload."; return false; }
+            ec.clear();
+            if (fs::exists(installRoot / kManifest, ec) && !ec) {
+                error = "An unowned file conflicts with the payload.";
+                return false;
+            }
             oldFiles.push_back({entry.relative, destination});
         }
     }

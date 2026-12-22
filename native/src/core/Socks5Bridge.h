@@ -15,8 +15,14 @@ public:
     // Returns "127.0.0.1:<localPort>" on success, or empty string on failure.
     std::string ensureEndpoint(const std::string& host, int port, const std::string& user, const std::string& password);
 
+    // Returns the per-session random loopback Proxy-Authorization token required by the bridge.
+    std::string proxyAuthToken() const;
+
     // Stops the listener if running (safe to call repeatedly).
     void stop();
+
+    // Validates a host[:port] authority (exposed for unit tests).
+    static bool isValidAuthority(std::string_view authority, std::string& host, int& port, int defaultPort);
 
 private:
     Socks5Bridge() = default;

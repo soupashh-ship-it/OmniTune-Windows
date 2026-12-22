@@ -89,6 +89,26 @@ bool archiveEntryName(mz_zip_archive& archive, mz_uint index, std::string& name,
     return true;
 }
 
+bool isReservedWindowsDeviceName(std::wstring_view segment) {
+    const size_t dot = segment.find(L'.');
+    std::wstring_view stem = (dot == std::wstring_view::npos) ? segment : segment.substr(0, dot);
+    while (!stem.empty() && stem.back() == L' ') stem.remove_suffix(1);
+    if (stem.size() == 3) {
+        return _wcsnicmp(stem.data(), L"CON", 3) == 0 ||
+               _wcsnicmp(stem.data(), L"PRN", 3) == 0 ||
+               _wcsnicmp(stem.data(), L"AUX", 3) == 0 ||
+               _wcsnicmp(stem.data(), L"NUL", 3) == 0;
+    }
+    if (stem.size() == 4) {
+        const wchar_t d = stem[3];
+        if (d >= L'1' && d <= L'9') {
+            return _wcsnicmp(stem.data(), L"COM", 3) == 0 ||
+                   _wcsnicmp(stem.data(), L"LPT", 3) == 0;
+        }
+    }
+    return false;
+}
+
 bool safeEntryDestination(const std::filesystem::path& root, std::string_view name,
                           bool directory, std::filesystem::path& destination, std::string& error) {
     std::string normalized(name);
@@ -98,18 +118,50 @@ bool safeEntryDestination(const std::filesystem::path& root, std::string_view na
         error = "ZIP entry path is not valid UTF-8.";
         return false;
     }
+    if (wideName.front() == L'/' || (wideName.size() >= 2 && wideName[1] == L':')) {
+        error = "Unsafe absolute ZIP entry path.";
+        return false;
+    }
+    // Validate every raw segment before lexically_normal() can collapse "./", trailing dots/spaces, etc.
+    {
+        size_t start = 0;
+        for (size_t i = 0; i <= wideName.size(); ++i) {
+            const bool isEnd = (i == wideName.size());
+            const wchar_t ch = isEnd ? L'/' : wideName[i];
+            if (!isEnd && (ch < 0x20 || ch == 0x7F || ch == L'<' || ch == L'>' || ch == L':' ||
+                           ch == L'"' || ch == L'|' || ch == L'?' || ch == L'*')) {
+                error = "Unsafe ZIP entry path: invalid character or alternate stream.";
+                return false;
+            }
+            if (ch == L'/') {
+                const std::wstring_view seg(wideName.data() + start, i - start);
+                if (seg.empty()) {
+                    if (!(isEnd && directory && start > 0)) {
+                        error = "Unsafe ZIP entry path: empty segment.";
+                        return false;
+                    }
+                } else {
+                    if (seg == L"." || seg == L"..") {
+                        error = "Unsafe ZIP entry path: dot or parent traversal.";
+                        return false;
+                    }
+                    if (seg.back() == L'.' || seg.back() == L' ') {
+                        error = "Unsafe ZIP entry path: trailing dot or space.";
+                        return false;
+                    }
+                    if (isReservedWindowsDeviceName(seg)) {
+                        error = "Unsafe ZIP entry path: Windows reserved device name.";
+                        return false;
+                    }
+                }
+                start = i + 1;
+            }
+        }
+    }
     const std::filesystem::path relative(wideName);
     if (relative.empty() || relative.is_absolute() || relative.has_root_name() || relative.has_root_directory()) {
         error = "Unsafe absolute ZIP entry path.";
         return false;
-    }
-
-    for (const auto& component : relative) {
-        const std::wstring part = component.native();
-        if (part == L".." || part.find(L':') != std::wstring::npos) {
-            error = "Unsafe ZIP entry path: parent traversal or alternate stream.";
-            return false;
-        }
     }
     if (!directory && relative.parent_path().empty() &&
         _wcsicmp(relative.filename().c_str(), L"payload.zip") == 0) {
@@ -175,11 +227,15 @@ bool extractArchive(const std::filesystem::path& zipPath, uint64_t unpackedSize,
             error = "Setup ZIP contains an encrypted or unsupported entry.";
             return false;
         }
-        // Refuse Unix symlink entries even though extraction writes regular files only.
-        const uint16_t creator = static_cast<uint16_t>(stat.m_version_made_by >> 8);
+        // Refuse Unix/Darwin/BSD symlink entries even though extraction writes regular files only.
         const uint32_t unixMode = stat.m_external_attr >> 16;
-        if (creator == 3 && (unixMode & 0170000u) == 0120000u) {
+        if ((unixMode & 0170000u) == 0120000u) {
             error = "Setup ZIP contains a symbolic link entry.";
+            return false;
+        }
+        // Reject paths that would truncate inside miniz's 512-byte m_filename buffer.
+        if (name.size() >= sizeof(stat.m_filename) - 1) {
+            error = "Setup ZIP contains a path exceeding the safe header limit.";
             return false;
         }
 

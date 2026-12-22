@@ -3,6 +3,7 @@
 #include "core/Http.h"
 #include "core/Secret.h"
 #include "core/Settings.h"
+#include "core/Socks5Bridge.h"
 #include "TestHarness.h"
 #include "core/DownloadLimit.h"
 
@@ -211,7 +212,63 @@ int main() {
     EXPECT(!PublicHostGuard::validateUrl("http://user:password@8.8.8.8/stream").allowed);
     EXPECT(!PublicHostGuard::validateUrl("http://[::ffff:127.0.0.1]/stream").allowed);
     EXPECT(!PublicHostGuard::validateUrl("http://[2001:db8::1]/stream").allowed);
+    EXPECT(!PublicHostGuard::validateUrl("http://[100::1]/stream").allowed);
+    EXPECT(!PublicHostGuard::validateUrl("http://[64:ff9b::8.8.8.8]/stream").allowed);
+    EXPECT(!PublicHostGuard::validateUrl("http://[64:ff9b:1::1]/stream").allowed);
+    EXPECT(!PublicHostGuard::validateUrl("http://[2002:0808:0808::1]/stream").allowed);
+    EXPECT(!PublicHostGuard::validateUrl("http://[2001::1]/stream").allowed);
+    EXPECT(!PublicHostGuard::validateUrl("http://[::0102:0304]/stream").allowed);
     EXPECT(!PublicHostGuard::validateUrl("not a url").allowed);
+
+    // Socks5Bridge authority parsing & per-session loopback Proxy-Authorization enforcement.
+    {
+        using ot::core::Socks5Bridge;
+        std::string host;
+        int port = 0;
+        EXPECT(Socks5Bridge::isValidAuthority("[::1]:8080", host, port, 443) && host == "::1" && port == 8080);
+        EXPECT(Socks5Bridge::isValidAuthority("[::1]", host, port, 443) && host == "::1" && port == 443);
+        EXPECT(!Socks5Bridge::isValidAuthority("[::1]junk", host, port, 443));
+        EXPECT(!Socks5Bridge::isValidAuthority("user@example.com:443", host, port, 443));
+        EXPECT(!Socks5Bridge::isValidAuthority("example.com:0", host, port, 443));
+        EXPECT(!Socks5Bridge::isValidAuthority("example.com:70000", host, port, 443));
+        EXPECT(!Socks5Bridge::isValidAuthority("a:b:c", host, port, 443));
+        EXPECT(!Socks5Bridge::isValidAuthority("example.com\r\n:443", host, port, 443));
+
+        const std::string ep = Socks5Bridge::get().ensureEndpoint("127.0.0.1", 9, "", "");
+        const std::string tok = Socks5Bridge::get().proxyAuthToken();
+        EXPECT(!ep.empty() && tok.size() >= 32);
+        const size_t colon = ep.rfind(':');
+        if (colon != std::string::npos) {
+            const int lp = std::stoi(ep.substr(colon + 1));
+            auto rawReq = [&](const std::string& req) {
+                SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                if (s == INVALID_SOCKET) return std::string{};
+                sockaddr_in addr{};
+                addr.sin_family = AF_INET;
+                addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                addr.sin_port = htons(static_cast<u_short>(lp));
+                std::string resp;
+                if (::connect(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0) {
+                    sendString(s, req);
+                    resp = readHttpHeaders(s);
+                }
+                ::closesocket(s);
+                return resp;
+            };
+            const std::string noAuth = rawReq("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n");
+            EXPECT(noAuth.find("HTTP/1.1 407 ") == 0);
+            const std::string badAuth = rawReq(
+                "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n"
+                "Proxy-Authorization: Bearer wrongtoken\r\n\r\n");
+            EXPECT(badAuth.find("HTTP/1.1 407 ") == 0);
+            const std::string goodAuth = rawReq(
+                "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n"
+                "Proxy-Authorization: Bearer " + tok + "\r\n\r\n");
+            EXPECT(goodAuth.find("HTTP/1.1 502 ") == 0);
+        }
+        Socks5Bridge::get().stop();
+        EXPECT(Socks5Bridge::get().proxyAuthToken().empty());
+    }
 
     EXPECT_EQ(HttpClient::proxyBypassList(true), std::wstring(L"<local>"));
     EXPECT(HttpClient::proxyBypassList(false).empty());

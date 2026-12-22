@@ -275,6 +275,30 @@ void testSafeExtraction() {
     EXPECT(!ot::setup::verifyAndUnpackPayload(reservedPackage, reservedInfo, directory / L"reserved-stage", error));
     EXPECT(error.find("reserved") != std::string::npos);
 
+    const std::string devName = makeZip({{"COM1.txt", "device"}});
+    const fs::path devPackage = makePackage(directory, devName,
+        R"({"version":"0.2.1","unpackedSize":4096})");
+    PayloadInfo devInfo;
+    EXPECT(ot::setup::readPayloadInfo(devPackage, devInfo, error));
+    EXPECT(!ot::setup::verifyAndUnpackPayload(devPackage, devInfo, directory / L"dev-stage", error));
+    EXPECT(error.find("reserved device") != std::string::npos);
+
+    const std::string dotTrick = makeZip({{"./dot.txt", "dot"}});
+    const fs::path dotPackage = makePackage(directory, dotTrick,
+        R"({"version":"0.2.1","unpackedSize":4096})");
+    PayloadInfo dotInfo;
+    EXPECT(ot::setup::readPayloadInfo(dotPackage, dotInfo, error));
+    EXPECT(!ot::setup::verifyAndUnpackPayload(dotPackage, dotInfo, directory / L"dot-stage", error));
+    EXPECT(error.find("dot") != std::string::npos);
+
+    const std::string trailDot = makeZip({{"bad.", "trail"}});
+    const fs::path trailPackage = makePackage(directory, trailDot,
+        R"({"version":"0.2.1","unpackedSize":4096})");
+    PayloadInfo trailInfo;
+    EXPECT(ot::setup::readPayloadInfo(trailPackage, trailInfo, error));
+    EXPECT(!ot::setup::verifyAndUnpackPayload(trailPackage, trailInfo, directory / L"trail-stage", error));
+    EXPECT(error.find("trailing dot") != std::string::npos);
+
     const std::string tempCollision = makeZip({{"file.setup-tmp", "archive entry"}, {"file", "target entry"}});
     const fs::path collisionPackage = makePackage(directory, tempCollision,
         R"({"version":"0.2.1","unpackedSize":4096})");

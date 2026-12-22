@@ -78,6 +78,34 @@ bool isPrivateOrReservedV6(const IN6_ADDR& address) {
         IN6_IS_ADDR_LINKLOCAL(&address) || IN6_IS_ADDR_SITELOCAL(&address) || IN6_IS_ADDR_MULTICAST(&address) ||
         (address.u.Byte[0] & 0xFE) == 0xFC)
         return true;
+    // Deprecated IPv4-compatible IPv6 ::/96.
+    bool zeroPrefix96 = true;
+    for (int i = 0; i < 12; ++i) {
+        if (address.u.Byte[i] != 0) { zeroPrefix96 = false; break; }
+    }
+    if (zeroPrefix96) return true;
+    // RFC 6666 discard-only prefix 100::/64.
+    if (address.u.Byte[0] == 0x01 && address.u.Byte[1] == 0x00 &&
+        address.u.Byte[2] == 0x00 && address.u.Byte[3] == 0x00 &&
+        address.u.Byte[4] == 0x00 && address.u.Byte[5] == 0x00 &&
+        address.u.Byte[6] == 0x00 && address.u.Byte[7] == 0x00)
+        return true;
+    // RFC 6052 well-known NAT64 64:ff9b::/96 and RFC 8215 local-use NAT64 64:ff9b:1::/48.
+    if (address.u.Byte[0] == 0x00 && address.u.Byte[1] == 0x64 &&
+        address.u.Byte[2] == 0xFF && address.u.Byte[3] == 0x9B) {
+        if (address.u.Byte[4] == 0x00 && address.u.Byte[5] == 0x01) return true;
+        bool nat64Zero = true;
+        for (int i = 4; i < 12; ++i) {
+            if (address.u.Byte[i] != 0) { nat64Zero = false; break; }
+        }
+        if (nat64Zero) return true;
+    }
+    // Teredo tunneling 2001::/32 and 6to4 tunneling 2002::/16 can encapsulate private IPv4 targets.
+    if (address.u.Byte[0] == 0x20 && address.u.Byte[1] == 0x01 &&
+        address.u.Byte[2] == 0x00 && address.u.Byte[3] == 0x00)
+        return true;
+    if (address.u.Byte[0] == 0x20 && address.u.Byte[1] == 0x02)
+        return true;
     // Documentation range 2001:db8::/32 is not globally routable.
     return address.u.Byte[0] == 0x20 && address.u.Byte[1] == 0x01 &&
            address.u.Byte[2] == 0x0D && address.u.Byte[3] == 0xB8;
@@ -292,12 +320,14 @@ ProxyConfig readProxyConfig() {
         if (const auto secret = Secret::read(AppPaths::get().proxySecrets)) config.password = toWide(*secret);
     }
     if (mode == "socks5") {
-        // WinHTTP does not support socks5:// directly; tunnel through local loopback HTTP-to-SOCKS5 bridge.
+        // WinHTTP does not support socks5:// directly; tunnel through local loopback HTTP-to-SOCKS5 bridge
+        // authenticated by a per-session CSPRNG loopback Proxy-Authorization token.
         const std::string localEndpoint = Socks5Bridge::get().ensureEndpoint(
             host, port, toUtf8(config.user), toUtf8(config.password));
+        const std::string localToken = Socks5Bridge::get().proxyAuthToken();
         config.server = localEndpoint.empty() ? L"omnitune-proxy-unavailable.invalid:9" : toWide(localEndpoint);
-        config.user.clear();      // Bridge handles RFC 1929 auth upstream
-        config.password.clear();
+        config.user = localToken.empty() ? std::wstring{} : L"ot";
+        config.password = toWide(localToken);
         config.description = L"socks5://" + hostPort;
     } else {
         Socks5Bridge::get().stop();
@@ -338,35 +368,6 @@ struct OpenedRequest {
     std::wstring retryAfter;
 };
 
-// Resolve once, reject every non-public answer, then give WinHTTP a numeric
-// resolution target while retaining the original URL host for TLS and Host.
-std::optional<std::wstring> resolvePublicAddress(const ParsedUrl& parsed) {
-    std::wstring host = parsed.host;
-    if (host.size() >= 2 && host.front() == L'[' && host.back() == L']') host = host.substr(1, host.size() - 2);
-    ADDRINFOW hints{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    ADDRINFOW* result = nullptr;
-    const auto port = std::to_wstring(parsed.port ? parsed.port : (parsed.scheme == L"https" ? 443 : 80));
-    if (::GetAddrInfoW(host.c_str(), port.c_str(), &hints, &result) != 0 || !result) return std::nullopt;
-    std::optional<std::wstring> address;
-    bool safe = true;
-    for (auto* entry = result; entry; entry = entry->ai_next) {
-        wchar_t buf[INET6_ADDRSTRLEN]{};
-        if (entry->ai_family == AF_INET && entry->ai_addrlen >= sizeof(sockaddr_in)) {
-            const auto* sa = reinterpret_cast<const sockaddr_in*>(entry->ai_addr);
-            if (PublicHostGuard::isPrivateOrReservedIp(ntohl(sa->sin_addr.S_un.S_addr))) { safe = false; break; }
-            if (!address && ::InetNtopW(AF_INET, const_cast<IN_ADDR*>(&sa->sin_addr), buf, INET6_ADDRSTRLEN)) address = buf;
-        } else if (entry->ai_family == AF_INET6 && entry->ai_addrlen >= sizeof(sockaddr_in6)) {
-            const auto* sa = reinterpret_cast<const sockaddr_in6*>(entry->ai_addr);
-            if (isPrivateOrReservedV6(sa->sin6_addr)) { safe = false; break; }
-            if (!address && ::InetNtopW(AF_INET6, const_cast<IN6_ADDR*>(&sa->sin6_addr), buf, INET6_ADDRSTRLEN)) address = buf;
-        } else { safe = false; break; }
-    }
-    ::FreeAddrInfoW(result);
-    return safe ? address : std::nullopt;
-}
-
 bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_view method, std::wstring currentUrl,
                      const std::wstring& headers, std::string_view body, OpenedRequest& opened, std::string& error) {
     std::unordered_set<std::wstring> visited;
@@ -376,18 +377,18 @@ bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_vi
     std::string activeMethod(method.empty() ? std::string_view("GET") : method);
     std::string activeBody(body);
     for (int hop = 0; hop <= 5; ++hop) {
-        const auto guard = PublicHostGuard::validateUrl(toUtf8(currentUrl));
-        if (!guard.allowed) {
-            error = "blocked by PublicHostGuard: " + guard.reason;
-            return false;
-        }
         const ParsedUrl parsed = parseUrl(toUtf8(currentUrl));
         if (!parsed.valid || parsed.hasCredentials) {
             error = "invalid URL or credentials in URL are blocked";
             return false;
         }
-        const auto pinnedAddress = resolvePublicAddress(parsed);
-        if (!pinnedAddress) { error = "could not resolve a public address"; return false; }
+        std::wstring pinnedAddress;
+        const auto guard = PublicHostGuard::validateAndResolve(toUtf8(currentUrl), pinnedAddress);
+        if (!guard.allowed) {
+            error = "blocked by PublicHostGuard: " + guard.reason;
+            return false;
+        }
+        if (pinnedAddress.empty()) { error = "could not resolve a public address"; return false; }
         // Preserve explicit user-configured HTTP/SOCKS5 proxies for all targets.
         // Only open a direct pinned session when no explicit proxy is enabled.
         IN_ADDR literal4{};
@@ -420,8 +421,8 @@ bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_vi
         }
         if (!proxy.enabled) {
             if (!::WinHttpSetOption(request.handle, WINHTTP_OPTION_RESOLUTION_HOSTNAME,
-                                    const_cast<wchar_t*>(pinnedAddress->c_str()),
-                                    static_cast<DWORD>((pinnedAddress->size() + 1) * sizeof(wchar_t)))) {
+                                    const_cast<wchar_t*>(pinnedAddress.c_str()),
+                                    static_cast<DWORD>((pinnedAddress.size() + 1) * sizeof(wchar_t)))) {
                 error = "could not pin the HTTP destination";
                 return false;
             }
@@ -454,6 +455,15 @@ bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_vi
                 const auto next = combineRedirectUrl(currentUrl, *location);
                 if (!next) {
                     error = "HTTP redirect contained an invalid Location URL";
+                    return false;
+                }
+                const ParsedUrl nextParsed = parseUrl(toUtf8(*next));
+                if (!nextParsed.valid || nextParsed.hasCredentials) {
+                    error = "HTTP redirect target is invalid or contains credentials";
+                    return false;
+                }
+                if (parsed.scheme == L"https" && nextParsed.scheme == L"http") {
+                    error = "HTTPS to HTTP redirect downgrade blocked";
                     return false;
                 }
                 const std::wstring key = lower(*next);
@@ -515,7 +525,8 @@ bool PublicHostGuard::isPrivateOrReservedIp(uint32_t ip) {
     return false;
 }
 
-UrlCheck PublicHostGuard::validateUrl(std::string_view url) {
+UrlCheck PublicHostGuard::validateAndResolve(std::string_view url, std::wstring& pinnedAddressOut) {
+    pinnedAddressOut.clear();
     const ParsedUrl parsed = parseUrl(url);
     if (!parsed.valid) return {false, "invalid url"};
     if (parsed.hasCredentials) return {false, "credentials in URL are not allowed"};
@@ -536,6 +547,7 @@ UrlCheck PublicHostGuard::validateUrl(std::string_view url) {
     if (::InetPtonW(AF_INET, host.c_str(), &v4) == 1) {
         const uint32_t ip = ntohl(v4.S_un.S_addr);
         if (isPrivateOrReservedIp(ip)) return {false, "private or reserved address"};
+        pinnedAddressOut = host;
         return {true, {}};
     }
 
@@ -543,10 +555,11 @@ UrlCheck PublicHostGuard::validateUrl(std::string_view url) {
     IN6_ADDR v6{};
     if (::InetPtonW(AF_INET6, host.c_str(), &v6) == 1) {
         if (isPrivateOrReservedV6(v6)) return {false, "private or reserved address"};
+        pinnedAddressOut = host;
         return {true, {}};
     }
 
-    // Name: resolve, then reject if ANY answer is private (DNS rebinding guard).
+    // Name: resolve ONCE, reject if ANY answer is private, and return the pinned numeric address.
     ADDRINFOW hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -556,23 +569,41 @@ UrlCheck PublicHostGuard::validateUrl(std::string_view url) {
         return {false, "host could not be resolved"};
 
     UrlCheck check{true, {}};
+    std::wstring picked;
     for (ADDRINFOW* entry = result; entry; entry = entry->ai_next) {
-        if (entry->ai_family == AF_INET) {
+        wchar_t buf[INET6_ADDRSTRLEN]{};
+        if (entry->ai_family == AF_INET && entry->ai_addrlen >= sizeof(sockaddr_in)) {
             const auto* sa = reinterpret_cast<const sockaddr_in*>(entry->ai_addr);
             if (isPrivateOrReservedIp(ntohl(sa->sin_addr.S_un.S_addr))) {
                 check = {false, "host resolves to a private address"};
                 break;
             }
-        } else if (entry->ai_family == AF_INET6) {
+            if (picked.empty() && ::InetNtopW(AF_INET, const_cast<IN_ADDR*>(&sa->sin_addr), buf, INET6_ADDRSTRLEN))
+                picked = buf;
+        } else if (entry->ai_family == AF_INET6 && entry->ai_addrlen >= sizeof(sockaddr_in6)) {
             const auto* sa = reinterpret_cast<const sockaddr_in6*>(entry->ai_addr);
             if (isPrivateOrReservedV6(sa->sin6_addr)) {
                 check = {false, "host resolves to a private address"};
                 break;
             }
+            if (picked.empty() && ::InetNtopW(AF_INET6, const_cast<IN6_ADDR*>(&sa->sin6_addr), buf, INET6_ADDRSTRLEN))
+                picked = buf;
+        } else {
+            check = {false, "host returned an unsupported address family"};
+            break;
         }
     }
     ::FreeAddrInfoW(result);
+    if (check.allowed) {
+        if (picked.empty()) return {false, "host could not be resolved"};
+        pinnedAddressOut = std::move(picked);
+    }
     return check;
+}
+
+UrlCheck PublicHostGuard::validateUrl(std::string_view url) {
+    std::wstring unusedPinned;
+    return validateAndResolve(url, unusedPinned);
 }
 
 // ---- HttpClient ------------------------------------------------------------------------------------
@@ -611,6 +642,11 @@ void* HttpClient::openWinHttpSession(const wchar_t* userAgent, unsigned long fla
     if (!session) return nullptr;
     applyProxyOptions(session, proxy);
     return session;
+}
+
+bool HttpClient::hasExplicitProxy() const {
+    const std::string desc = proxyDescription();
+    return desc.starts_with("http://") || desc.starts_with("socks5://");
 }
 
 void HttpClient::applyProxyCredentials(void* request) const {

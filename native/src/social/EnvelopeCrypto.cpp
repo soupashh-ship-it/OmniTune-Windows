@@ -304,7 +304,7 @@ std::optional<std::vector<uint8_t>> EcdhP256Key::deriveSharedKey(const std::vect
         ~SecretGuard() { if (h) ::BCryptDestroySecret(h); }
     } sguard{secret};
 
-    // Derive raw secret agreement and hash with SHA-256 (matching ShadeTube JamCrypto KDF discipline).
+    // Derive raw secret agreement and run an explicit domain-separated SHA-256 KDF.
     ULONG size = 0;
     if (!BCRYPT_SUCCESS(::BCryptDeriveKey(secret, BCRYPT_KDF_HASH, nullptr, nullptr, 0, &size, 0)) || size == 0) {
         return std::nullopt;
@@ -314,8 +314,15 @@ std::optional<std::vector<uint8_t>> EcdhP256Key::deriveSharedKey(const std::vect
         return std::nullopt;
     }
     raw.resize(size);
-    auto digest = sha256Bytes(raw.data(), raw.size());
-    std::fill(raw.begin(), raw.end(), uint8_t{0});
+    static constexpr std::string_view kDomain = "OmniTune-ECDH-P256-KDF-v1";
+    std::vector<uint8_t> kdfInput;
+    kdfInput.reserve(kDomain.size() + 1 + raw.size());
+    kdfInput.insert(kdfInput.end(), kDomain.begin(), kDomain.end());
+    kdfInput.push_back(0x00);
+    kdfInput.insert(kdfInput.end(), raw.begin(), raw.end());
+    auto digest = sha256Bytes(kdfInput.data(), kdfInput.size());
+    ::SecureZeroMemory(raw.data(), raw.size());
+    ::SecureZeroMemory(kdfInput.data(), kdfInput.size());
     if (digest.size() != 32) return std::nullopt;
     return digest;
 }

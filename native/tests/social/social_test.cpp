@@ -754,6 +754,10 @@ void testBlendMatchMixAndLoopbackSync() {
 
 int main() {
     testJamValidationBounds();
+    {
+        ot::social::ListenTogetherService svc(ot::social::JamStoragePaths{});
+        EXPECT_EQ(svc.myName(), std::string("Listener"));
+    }
     testMqttTlsPolicyAndFraming();
     testEnvelopeCryptoInvitesAndReplay();
     testLoopbackListenTogetherAndResume();

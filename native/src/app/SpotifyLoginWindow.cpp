@@ -8,7 +8,9 @@
 #include <WebView2.h>
 #include <WebView2EnvironmentOptions.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -30,8 +32,9 @@ constexpr wchar_t kStartUrl[] = L"https://accounts.spotify.com/en/login?continue
 constexpr wchar_t kCookieUrl[] = L"https://open.spotify.com";
 constexpr UINT kCloseAfterCapture = WM_APP + 0x61;
 
-std::string takeUtf8(LPWSTR text) {
+std::string takeUtf8(LPWSTR text, bool wipeSource = false) {
     if (!text) return {};
+    const size_t wideLen = ::wcslen(text);
     const int length = ::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, nullptr, 0, nullptr, nullptr);
     std::string result;
     if (length > 0) {
@@ -39,8 +42,33 @@ std::string takeUtf8(LPWSTR text) {
         ::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, result.data(), length, nullptr, nullptr);
         if (!result.empty() && result.back() == '\0') result.pop_back();
     }
+    if (wipeSource && wideLen > 0) ::SecureZeroMemory(text, wideLen * sizeof(wchar_t));
     ::CoTaskMemFree(text);
     return result;
+}
+
+bool isHttpsUrl(const wchar_t* uri) {
+    if (!uri) return false;
+    URL_COMPONENTSW parts{};
+    parts.dwStructSize = sizeof(parts);
+    wchar_t host[256]{}, user[256]{}, password[256]{};
+    parts.lpszHostName = host; parts.dwHostNameLength = 255;
+    parts.lpszUserName = user; parts.dwUserNameLength = 255;
+    parts.lpszPassword = password; parts.dwPasswordLength = 255;
+    return ::WinHttpCrackUrl(uri, 0, 0, &parts) && parts.nScheme == INTERNET_SCHEME_HTTPS &&
+           parts.dwUserNameLength == 0 && parts.dwPasswordLength == 0 && parts.dwHostNameLength > 0;
+}
+
+bool isVerifiedSpotifyCookieDomain(std::string_view domain) {
+    std::string d(domain);
+    std::transform(d.begin(), d.end(), d.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return d == "open.spotify.com" || d == ".spotify.com" || d == "spotify.com";
+}
+
+void wipeString(std::string& s) {
+    if (!s.empty()) ::SecureZeroMemory(s.data(), s.size());
+    s.clear();
 }
 
 bool allowedSpotifyOrigin(const wchar_t* uri, bool& webUrl) {
@@ -113,6 +141,8 @@ public:
             inst->waitDone(std::chrono::milliseconds(2000));
         }
     }
+
+    ~Impl() { wipeString(cookie_); }
 
 private:
     void requestShutdownClose() {
@@ -269,10 +299,14 @@ private:
                 [self](ICoreWebView2* sender, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
                     LPWSTR uri = nullptr;
                     args->get_Uri(&uri);
+                    BOOL userInitiated = FALSE;
+                    args->get_IsUserInitiated(&userInitiated);
                     args->put_Handled(TRUE);
                     bool webUrl = false;
-                    if (allowedSpotifyOrigin(uri, webUrl)) sender->Navigate(uri);
-                    else if (webUrl) ::ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
+                    if (userInitiated) {
+                        if (allowedSpotifyOrigin(uri, webUrl)) sender->Navigate(uri);
+                        else if (isHttpsUrl(uri)) ::ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
+                    }
                     if (uri) ::CoTaskMemFree(uri);
                     return S_OK;
                 })
@@ -305,10 +339,17 @@ private:
                                         cookie->get_Name(&name);
                                         const std::string cookieName = takeUtf8(name);
                                         if (cookieName != "sp_dc") continue;
+                                        LPWSTR domain = nullptr;
+                                        cookie->get_Domain(&domain);
+                                        const std::string cookieDomain = takeUtf8(domain);
+                                        BOOL isSecure = FALSE;
+                                        cookie->get_IsSecure(&isSecure);
+                                        if (!isSecure || !isVerifiedSpotifyCookieDomain(cookieDomain)) continue;
                                         LPWSTR value = nullptr;
                                         cookie->get_Value(&value);
-                                        std::string cookieValue = takeUtf8(value);
+                                        std::string cookieValue = takeUtf8(value, true);
                                         if (!cookieValue.empty()) self->finish(std::move(cookieValue));
+                                        wipeString(cookieValue);
                                         break;
                                     }
                                     return S_OK;
@@ -364,6 +405,8 @@ private:
         std::filesystem::remove_all(userDataDirectory_, ec);
         auto callback = std::move(onComplete_);
         if (callback) callback(std::move(cookie));
+        wipeString(cookie);
+        wipeString(cookie_);
         ::PostQuitMessage(0);
     }
 

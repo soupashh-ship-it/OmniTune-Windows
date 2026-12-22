@@ -3,7 +3,10 @@
 #include "core/Util.h"
 
 #include <windows.h>
+#include <bcrypt.h>
 #include <dpapi.h>
+
+#pragma comment(lib, "bcrypt.lib")
 
 namespace ot::core {
 
@@ -52,20 +55,37 @@ bool Secret::write(const fs::path& path, std::string_view plainTextUtf8) {
 
     std::error_code ec;
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
-    const fs::path tmp = path.wstring() + L".tmp";
+    static constexpr wchar_t kHex[] = L"0123456789abcdef";
+    fs::path tmp;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        uint8_t rnd[16]{};
+        if (!BCRYPT_SUCCESS(::BCryptGenRandom(nullptr, rnd, sizeof(rnd), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) return false;
+        std::wstring suffix = L".";
+        for (uint8_t b : rnd) {
+            suffix.push_back(kHex[b >> 4]);
+            suffix.push_back(kHex[b & 0xF]);
+        }
+        suffix += L".tmp";
+        tmp = path.wstring() + suffix;
+        h = ::CreateFileW(tmp.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                          FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) break;
+        if (::GetLastError() != ERROR_FILE_EXISTS && ::GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    }
+    if (h == INVALID_HANDLE_VALUE) return false;
     {
-        HANDLE h = ::CreateFileW(tmp.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                 FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return false;
         DWORD written = 0;
         const BOOL ok = ::WriteFile(h, blob->data(), static_cast<DWORD>(blob->size()), &written, nullptr);
+        const BOOL flushed = ok && written == blob->size() && ::FlushFileBuffers(h);
         ::CloseHandle(h);
-        if (!ok || written != blob->size()) {
+        if (!flushed) {
             fs::remove(tmp, ec);
             return false;
         }
     }
-    if (!::MoveFileExW(tmp.wstring().c_str(), path.wstring().c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    if (!::MoveFileExW(tmp.wstring().c_str(), path.wstring().c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         fs::remove(tmp, ec);
         return false;
     }

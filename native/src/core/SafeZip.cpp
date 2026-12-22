@@ -2,8 +2,11 @@
 
 #include <miniz.h>
 
+#include <algorithm>
+#include <cctype>
 #include <limits>
 #include <memory>
+#include <vector>
 
 namespace ot::core {
 
@@ -16,6 +19,36 @@ struct ZipArchiveGuard {
         if (open) mz_zip_reader_end(&archive);
     }
 };
+
+bool isReservedDeviceNameAscii(std::string_view seg) {
+    const size_t dot = seg.find('.');
+    std::string_view stem = (dot == std::string_view::npos) ? seg : seg.substr(0, dot);
+    while (!stem.empty() && stem.back() == ' ') stem.remove_suffix(1);
+    auto eqCi = [](std::string_view a, std::string_view b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i])))
+                return false;
+        }
+        return true;
+    };
+    if (eqCi(stem, "CON") || eqCi(stem, "PRN") || eqCi(stem, "AUX") || eqCi(stem, "NUL")) return true;
+    if (stem.size() == 4 && stem[3] >= '1' && stem[3] <= '9') {
+        const std::string_view prefix = stem.substr(0, 3);
+        return eqCi(prefix, "COM") || eqCi(prefix, "LPT");
+    }
+    return false;
+}
+
+bool readFullEntryName(mz_zip_archive& archive, mz_uint index, const mz_zip_archive_file_stat& stat, std::string& out) {
+    const mz_uint needed = mz_zip_reader_get_filename(&archive, index, nullptr, 0);
+    if (needed < 2 || needed > 32768 || needed >= sizeof(stat.m_filename)) return false;
+    std::vector<char> buf(needed);
+    if (mz_zip_reader_get_filename(&archive, index, buf.data(), needed) != needed || buf.back() != '\0') return false;
+    if (std::find(buf.begin(), buf.end() - 1, '\0') != buf.end() - 1) return false;
+    out.assign(buf.data(), buf.size() - 1);
+    return !out.empty();
+}
 
 SafeZipStats visitOpenArchive(
     mz_zip_archive& archive,
@@ -36,13 +69,20 @@ SafeZipStats visitOpenArchive(
             ++stats.rejectedOther;
             continue;
         }
-        if (stat.m_is_directory) continue;
-
-        const std::string_view name(stat.m_filename);
-        if (!isSafeZipEntryPath(name)) {
+        // Reject Unix/Darwin/BSD symlink entries before any path inspection or extraction.
+        const uint32_t unixMode = stat.m_external_attr >> 16;
+        if ((unixMode & 0170000u) == 0120000u) {
             ++stats.rejectedPaths;
             continue;
         }
+        if (stat.m_is_directory) continue;
+
+        std::string fullName;
+        if (!readFullEntryName(archive, i, stat, fullName) || !isSafeZipEntryPath(fullName)) {
+            ++stats.rejectedPaths;
+            continue;
+        }
+        const std::string_view name(fullName);
         if (stat.m_is_encrypted || !stat.m_is_supported) {
             ++stats.rejectedOther;
             continue;
@@ -78,7 +118,7 @@ SafeZipStats visitOpenArchive(
 } // namespace
 
 bool isSafeZipEntryPath(std::string_view entryName) {
-    if (entryName.empty()) return false;
+    if (entryName.empty() || entryName.size() >= 511) return false;
     // Reject leading slash/backslash or any Windows drive prefix.
     if (entryName[0] == '/' || entryName[0] == '\\') return false;
     if (entryName.size() >= 2 && entryName[1] == ':' &&
@@ -86,16 +126,25 @@ bool isSafeZipEntryPath(std::string_view entryName) {
         return false;
     }
 
-    // Reject control chars (including NUL) and inspect every path segment.
+    // Reject control chars (including NUL), invalid Windows filename chars, dot/parent traversal,
+    // trailing dots/spaces, and Windows reserved device names on every segment.
     size_t segStart = 0;
     for (size_t i = 0; i <= entryName.size(); ++i) {
         const bool isEnd = (i == entryName.size());
-        const char ch = isEnd ? '/' : entryName[i];
-        if (!isEnd && static_cast<unsigned char>(ch) < 0x20) return false;
-        if (!isEnd && ch == ':') return false; // NTFS alternate data stream / drive separator
-        if (ch == '/' || ch == '\\') {
+        const unsigned char uch = isEnd ? static_cast<unsigned char>('/') : static_cast<unsigned char>(entryName[i]);
+        if (!isEnd && (uch < 0x20 || uch == 0x7F || uch == '<' || uch == '>' || uch == ':' ||
+                       uch == '"' || uch == '|' || uch == '?' || uch == '*')) {
+            return false;
+        }
+        if (uch == '/' || uch == '\\') {
             const std::string_view seg = entryName.substr(segStart, i - segStart);
-            if (seg == "..") return false;
+            if (seg.empty()) {
+                if (!isEnd || segStart == 0) return false;
+            } else {
+                if (seg == "." || seg == "..") return false;
+                if (seg.back() == '.' || seg.back() == ' ') return false;
+                if (isReservedDeviceNameAscii(seg)) return false;
+            }
             segStart = i + 1;
         }
     }

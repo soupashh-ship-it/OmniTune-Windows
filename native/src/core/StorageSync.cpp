@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cwctype>
 #include <fstream>
+#include <limits>
 #include <unordered_set>
 
 #include <windows.h>
@@ -17,6 +19,30 @@ using Json = nlohmann::json;
 
 constexpr uint64_t kMaxFilesPerCategory = 25'000;
 
+bool isReparsePoint(const std::filesystem::path& p) {
+    const DWORD attrs = ::GetFileAttributesW(p.c_str());
+    return attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+std::wstring canonicalLower(const std::filesystem::path& p) {
+    std::error_code ec;
+    auto c = std::filesystem::weakly_canonical(p, ec);
+    if (ec) {
+        ec.clear();
+        c = std::filesystem::absolute(p, ec).lexically_normal();
+    }
+    std::wstring s = c.make_preferred().wstring();
+    std::transform(s.begin(), s.end(), s.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+    while (s.size() > 3 && s.back() == L'\\') s.pop_back();
+    return s;
+}
+
+bool isSameOrSubdir(const std::wstring& child, const std::wstring& parent) {
+    if (child == parent) return true;
+    return child.size() > parent.size() && child.starts_with(parent) &&
+           (parent.back() == L'\\' || child[parent.size()] == L'\\');
+}
+
 StorageCategoryUsage scanDir(std::string id, std::wstring label, const std::filesystem::path& dir) {
     StorageCategoryUsage usage;
     usage.id = std::move(id);
@@ -25,7 +51,7 @@ StorageCategoryUsage scanDir(std::string id, std::wstring label, const std::file
     if (dir.empty()) return usage;
 
     std::error_code ec;
-    if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) return usage;
+    if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec) || isReparsePoint(dir)) return usage;
 
     auto it = std::filesystem::recursive_directory_iterator(
         dir, std::filesystem::directory_options::skip_permission_denied, ec);
@@ -35,13 +61,19 @@ StorageCategoryUsage scanDir(std::string id, std::wstring label, const std::file
             ec.clear();
             continue;
         }
-        if (it->is_symlink(ec)) continue;
-        if (it->is_regular_file(ec)) {
-            const uint64_t sz = it->file_size(ec);
-            if (!ec) {
-                usage.bytes += sz;
-                ++usage.fileCount;
-            }
+        const DWORD attrs = ::GetFileAttributesW(it->path().c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) continue;
+        if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) it.disable_recursion_pending();
+            continue;
+        }
+        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+        const uint64_t sz = it->file_size(ec);
+        if (!ec) {
+            usage.bytes += sz;
+            ++usage.fileCount;
+        } else {
+            ec.clear();
         }
     }
     return usage;
@@ -58,14 +90,30 @@ StorageUsageReport scanStorageUsage(const std::filesystem::path& downloadsDir,
     report.categories.push_back(scanDir("audio_cache", L"Audio Stream Cache", audioCacheDir));
     report.categories.push_back(scanDir("cover_cache", L"Artwork Cache", coverCacheDir));
     report.categories.push_back(scanDir("lyrics_cache", L"Lyrics & Translations", lyricsCacheDir));
-    for (const auto& c : report.categories) report.totalBytes += c.bytes;
+    std::vector<std::wstring> countedRoots;
+    for (const auto& c : report.categories) {
+        if (c.directory.empty()) continue;
+        const std::wstring norm = canonicalLower(c.directory);
+        bool overlapped = false;
+        for (const auto& existing : countedRoots) {
+            if (isSameOrSubdir(norm, existing)) {
+                overlapped = true;
+                break;
+            }
+        }
+        if (!overlapped) {
+            report.totalBytes += c.bytes;
+            countedRoots.push_back(norm);
+        }
+    }
     return report;
 }
 
 uint64_t clearStorageCategory(const std::filesystem::path& directory) {
     if (directory.empty()) return 0;
     std::error_code ec;
-    if (!std::filesystem::exists(directory, ec) || !std::filesystem::is_directory(directory, ec)) return 0;
+    if (!std::filesystem::exists(directory, ec) || !std::filesystem::is_directory(directory, ec) ||
+        isReparsePoint(directory)) return 0;
 
     uint64_t freed = 0;
     std::vector<std::filesystem::path> files;
@@ -77,11 +125,19 @@ uint64_t clearStorageCategory(const std::filesystem::path& directory) {
             ec.clear();
             continue;
         }
-        if (it->is_symlink(ec)) continue;
-        if (it->is_regular_file(ec)) files.push_back(it->path());
+        const DWORD attrs = ::GetFileAttributesW(it->path().c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) continue;
+        if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) it.disable_recursion_pending();
+            continue;
+        }
+        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) files.push_back(it->path());
     }
     for (const auto& f : files) {
+        if (isReparsePoint(f)) continue;
+        ec.clear();
         const uint64_t sz = std::filesystem::file_size(f, ec);
+        if (ec) continue;
         if (std::filesystem::remove(f, ec) && !ec) {
             freed += sz;
         }
@@ -108,7 +164,9 @@ SyncPlan computeDownloadSyncPlan(const DownloadSyncRules& rules,
                                  uint64_t currentDownloadedBytes) {
     SyncPlan plan;
     plan.projectedBytes = currentDownloadedBytes;
-    const uint64_t capBytes = rules.storageCapMb * 1024ull * 1024ull;
+    const uint64_t kMaxCapMb = 1024ull * 1024ull;
+    const uint64_t clampedCapMb = rules.storageCapMb == 0 ? 0 : (std::min<uint64_t>)(rules.storageCapMb, kMaxCapMb);
+    const uint64_t capBytes = clampedCapMb * 1024ull * 1024ull;
 
     std::unordered_set<std::string> allowedSources;
     if (rules.syncLikedSongs) allowedSources.insert("liked");
@@ -172,7 +230,8 @@ void DownloadSyncStore::ensureLoadedLocked() {
     if (root.is_discarded() || !root.is_object()) return;
 
     _rules.syncLikedSongs = jsonBool(root, "syncLikedSongs", false);
-    _rules.storageCapMb = jsonUint64(root, "storageCapMb", 2048);
+    const uint64_t rawCap = jsonUint64(root, "storageCapMb", 2048);
+    _rules.storageCapMb = rawCap == 0 ? 0 : (std::clamp<uint64_t>)(rawCap, 128, 1024 * 1024);
     _rules.pauseOnMetered = jsonBool(root, "pauseOnMetered", true);
     const auto readStrList = [&](const char* key, std::vector<std::string>& dst) {
         dst.clear();

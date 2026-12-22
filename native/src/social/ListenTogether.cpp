@@ -223,9 +223,6 @@ struct ListenTogetherService::Impl {
 
     std::string defaultUserName() const {
         if (!customName.empty()) return trimAscii(customName);
-        wchar_t buf[128]{};
-        DWORD sz = 128;
-        if (::GetUserNameW(buf, &sz) && buf[0]) return ot::core::toUtf8(buf);
         return "Listener";
     }
 

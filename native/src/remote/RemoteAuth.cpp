@@ -310,11 +310,13 @@ bool DeviceStore::verifyPairingCode(std::string_view code, int64_t nowUnix) cons
 std::optional<DeviceStore::Paired> DeviceStore::pair(std::string_view secretOrCode, std::string name, int64_t nowUnix) {
     std::scoped_lock lock(_mutex);
     bool authorized = !_secret.empty() && constantTimeEquals(secretOrCode, _secret);
+    bool usedPairingCode = false;
     if (!authorized && !_pairingCode.empty() && nowUnix < _pairingCodeExpiresAt) {
         const std::string normIn = normalizePairingCode(secretOrCode);
         const std::string normStored = normalizePairingCode(_pairingCode);
         if (!normIn.empty() && !normStored.empty() && constantTimeEquals(normIn, normStored)) {
             authorized = true;
+            usedPairingCode = true;
         }
     }
     if (!authorized) return std::nullopt;
@@ -326,6 +328,10 @@ std::optional<DeviceStore::Paired> DeviceStore::pair(std::string_view secretOrCo
     if (p.device.id.empty() || p.device.tokenHash.empty()) {
         wipe(p.token);
         return std::nullopt;
+    }
+    if (usedPairingCode) {
+        wipe(_pairingCode);
+        _pairingCodeExpiresAt = 0;
     }
     p.device.pairedAt = nowUnix;
     p.device.lastSeen = nowUnix;

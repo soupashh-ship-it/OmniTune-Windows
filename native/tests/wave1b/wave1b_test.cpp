@@ -93,24 +93,54 @@ void testSafeZip() {
     EXPECT(!isSafeZipEntryPath("C:/Windows/win.ini"));
     EXPECT(!isSafeZipEntryPath("file.json:ads"));
     EXPECT(!isSafeZipEntryPath(std::string_view("bad\x07name.json", 13)));
+    EXPECT(!isSafeZipEntryPath("./foo.json"));
+    EXPECT(!isSafeZipEntryPath("a/./b.json"));
+    EXPECT(!isSafeZipEntryPath("CON"));
+    EXPECT(!isSafeZipEntryPath("NUL.json"));
+    EXPECT(!isSafeZipEntryPath("com1.txt"));
+    EXPECT(!isSafeZipEntryPath("LPT9/a.json"));
+    EXPECT(!isSafeZipEntryPath("foo."));
+    EXPECT(!isSafeZipEntryPath("foo "));
+    EXPECT(!isSafeZipEntryPath("a//b.json"));
+    EXPECT(!isSafeZipEntryPath("a<b.json"));
+    EXPECT(!isSafeZipEntryPath(std::string(511, 'a')));
 
     const auto zip = buildZip({
         {"good/a.json", R"({"ok":true})"},
         {"../escape.json", R"({"evil":true})"},
         {"big.json", std::string(4096, 'x')},
+        {"NUL.json", R"({"dev":true})"},
+        {"symlink.json", R"({"link":true})"},
     });
+    // Patch central-directory external_attr of "symlink.json" to Unix S_IFLNK (0120777).
+    std::vector<uint8_t> patchedZip = zip;
+    const std::string targetName = "symlink.json";
+    for (size_t i = 0; i + 4 <= patchedZip.size(); ++i) {
+        if (patchedZip[i] == 0x50 && patchedZip[i + 1] == 0x4B &&
+            patchedZip[i + 2] == 0x01 && patchedZip[i + 3] == 0x02 && i + 46 + targetName.size() <= patchedZip.size()) {
+            const uint16_t nameLen = static_cast<uint16_t>(patchedZip[i + 28] | (patchedZip[i + 29] << 8));
+            if (nameLen == targetName.size() &&
+                std::string_view(reinterpret_cast<const char*>(&patchedZip[i + 46]), nameLen) == targetName) {
+                const uint32_t extAttr = 0120777u << 16;
+                patchedZip[i + 38] = static_cast<uint8_t>(extAttr & 0xFF);
+                patchedZip[i + 39] = static_cast<uint8_t>((extAttr >> 8) & 0xFF);
+                patchedZip[i + 40] = static_cast<uint8_t>((extAttr >> 16) & 0xFF);
+                patchedZip[i + 41] = static_cast<uint8_t>((extAttr >> 24) & 0xFF);
+            }
+        }
+    }
 
     SafeZipLimits limits;
     limits.maxEntryBytes = 512;
     std::vector<std::string> seen;
     const auto stats = visitSafeZipBuffer(
-        zip.data(), zip.size(),
+        patchedZip.data(), patchedZip.size(),
         [](std::string_view) { return true; },
         [&](std::string_view name, std::string) { seen.emplace_back(name); },
         limits);
     EXPECT(!stats.openFailed);
     EXPECT(seen.size() == 1 && seen[0] == "good/a.json");
-    EXPECT(stats.rejectedPaths == 1);
+    EXPECT(stats.rejectedPaths == 3);
     EXPECT(stats.rejectedOversized == 1);
 }
 

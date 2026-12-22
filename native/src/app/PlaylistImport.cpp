@@ -5,9 +5,13 @@
 #include "core/Util.h"
 #include "ytmusic/YtMusic.h"
 
+#include <windows.h>
+#include <winhttp.h>
+
 #include <algorithm>
 #include <cctype>
 #include <regex>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -148,6 +152,37 @@ bool fetchDeezer(const ot::core::PlaylistLink& link, PlaylistImportResult& resul
     return !result.tracks.empty();
 }
 
+bool isAllowedHttpsUrl(std::string_view url, std::span<const std::string_view> allowedHosts) {
+    if (url.empty() || url.find_first_of("\r\n") != std::string_view::npos) return false;
+    const auto toLowerAscii = [](std::string_view s) {
+        std::string out(s);
+        std::transform(out.begin(), out.end(), out.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return out;
+    };
+    const std::wstring wide = ot::core::toWide(url);
+    if (wide.empty()) return false;
+    URL_COMPONENTSW parts{};
+    parts.dwStructSize = sizeof(parts);
+    parts.dwSchemeLength = static_cast<DWORD>(-1);
+    parts.dwHostNameLength = static_cast<DWORD>(-1);
+    parts.dwUserNameLength = static_cast<DWORD>(-1);
+    parts.dwPasswordLength = static_cast<DWORD>(-1);
+    if (!::WinHttpCrackUrl(wide.c_str(), static_cast<DWORD>(wide.size()), 0, &parts)) return false;
+    if (parts.dwUserNameLength > 0 || parts.dwPasswordLength > 0) return false;
+    const std::string scheme = toLowerAscii(ot::core::toUtf8(std::wstring_view(parts.lpszScheme, parts.dwSchemeLength)));
+    if (scheme != "https" || parts.nPort != INTERNET_DEFAULT_HTTPS_PORT) return false;
+    const std::string host = toLowerAscii(ot::core::toUtf8(std::wstring_view(parts.lpszHostName, parts.dwHostNameLength)));
+    for (std::string_view allowed : allowedHosts) {
+        if (host == allowed) return true;
+    }
+    return false;
+}
+
+constexpr std::string_view kApplePageHosts[] = {"music.apple.com", "itunes.apple.com"};
+constexpr std::string_view kAppleApiHosts[] = {"amp-api.music.apple.com"};
+constexpr std::string_view kTidalPageHosts[] = {"tidal.com", "listen.tidal.com", "api.tidal.com"};
+
 std::string extractAppleToken(std::string_view html) {
     std::vector<std::string> bundles;
     const std::regex asset(R"((?:src|href)\s*=\s*["']([^"']*\.js(?:\?[^"']*)?)["'])", std::regex::icase);
@@ -155,8 +190,10 @@ std::string extractAppleToken(std::string_view html) {
          it != end && bundles.size() < 4; ++it) {
         std::string path = (*it)[1].str();
         if (path.find("/assets/") == std::string::npos) continue;
-        if (path.rfind("http", 0) != 0)
+        if (path.starts_with("//")) continue;
+        if (path.find("://") == std::string::npos)
             path = std::string("https://music.apple.com") + (path.starts_with('/') ? "" : "/") + path;
+        if (!isAllowedHttpsUrl(path, kApplePageHosts)) continue;
         bundles.push_back(std::move(path));
     }
     const std::regex jwt(R"(eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})");
@@ -189,6 +226,10 @@ void appendAppleTracks(PlaylistImportResult& result, const Json& data) {
 bool fetchAppleMusic(const ot::core::PlaylistLink& link, PlaylistImportResult& result) {
     if (link.entity == ot::core::PlaylistEntity::Unknown) {
         result.error = "Paste an Apple Music playlist or album link.";
+        return false;
+    }
+    if (!isAllowedHttpsUrl(link.normalizedUrl, kApplePageHosts)) {
+        result.error = "Apple Music link must use https:// on music.apple.com or itunes.apple.com.";
         return false;
     }
     const auto page = ot::core::HttpClient::get().get(link.normalizedUrl);
@@ -233,7 +274,7 @@ bool fetchAppleMusic(const ot::core::PlaylistLink& link, PlaylistImportResult& r
         if (rel.contains("tracks") && rel["tracks"].is_object() && rel["tracks"].contains("next"))
             next = text(rel["tracks"], "next");
         for (int pageIndex = 0; pageIndex < 50 && !next.empty() && result.tracks.size() < 5000; ++pageIndex) {
-            if (next.rfind("https://amp-api.music.apple.com/", 0) != 0) {
+            if (!isAllowedHttpsUrl(next, kAppleApiHosts)) {
                 result.error = "Apple Music returned an invalid pagination URL.";
                 break;
             }
@@ -279,7 +320,10 @@ std::string scrapeTidalToken() {
     for (std::sregex_iterator it(home.body.begin(), home.body.end(), jsRef), end;
          it != end && scripts.size() < 8; ++it) {
         std::string url = (*it)[1].str();
-        if (url.rfind("http", 0) != 0) url = "https://listen.tidal.com/" + url;
+        if (url.starts_with("//")) continue;
+        if (url.find("://") == std::string::npos)
+            url = std::string("https://listen.tidal.com") + (url.starts_with('/') ? "" : "/") + url;
+        if (!isAllowedHttpsUrl(url, kTidalPageHosts)) continue;
         scripts.push_back(std::move(url));
     }
     const std::regex idRegex(R"((?:TIDAL_CLIENT_ID|clientId)\s*[:=]\s*["']([A-Za-z0-9_\-]{10,40})["'])");
@@ -365,6 +409,10 @@ void appendTidalItems(PlaylistImportResult& result, const Json& relationship,
 bool fetchTidal(const ot::core::PlaylistLink& link, PlaylistImportResult& result) {
     if (link.entity == ot::core::PlaylistEntity::Unknown || link.entity == ot::core::PlaylistEntity::Track) {
         result.error = "Paste a TIDAL playlist or album link.";
+        return false;
+    }
+    if (!isAllowedHttpsUrl(link.normalizedUrl, kTidalPageHosts)) {
+        result.error = "TIDAL link must use https:// on tidal.com, listen.tidal.com, or api.tidal.com.";
         return false;
     }
     const std::string token = scrapeTidalToken();

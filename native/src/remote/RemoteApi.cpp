@@ -139,11 +139,34 @@ std::string themeCss(std::string_view darkTokensJson, std::string_view lightToke
 }
 
 bool allowedHost(std::string_view host) {
+    if (host.empty()) return false;
+    if (host.front() == '[') {
+        const std::size_t close = host.find(']');
+        if (close == std::string_view::npos || close <= 1) return false;
+        const std::string_view inner = host.substr(1, close - 1);
+        if (close + 1 < host.size()) {
+            if (host[close + 1] != ':') return false;
+            const std::string_view port = host.substr(close + 2);
+            if (port.empty() || port.size() > 5) return false;
+            int pv = 0;
+            for (char c : port) {
+                if (c < '0' || c > '9') return false;
+                pv = pv * 10 + (c - '0');
+            }
+            if (pv < 1 || pv > 65535) return false;
+        }
+        return inner == "::1";
+    }
     if (const std::size_t colon = host.rfind(':'); colon != std::string_view::npos) {
+        if (host.find(':') != colon) return false;
         const std::string_view port = host.substr(colon + 1);
-        if (port.empty() || port.size() > 5 ||
-            !std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; }))
-            return false;
+        if (port.empty() || port.size() > 5) return false;
+        int pv = 0;
+        for (char c : port) {
+            if (c < '0' || c > '9') return false;
+            pv = pv * 10 + (c - '0');
+        }
+        if (pv < 1 || pv > 65535) return false;
         host = host.substr(0, colon);
     }
     if (host == "localhost") return true;
@@ -243,15 +266,14 @@ Outcome Router::handle(const Request& req, const std::string& peer, int64_t nowM
         return respond(Response::json(200, _cfg.strings ? _cfg.strings() : std::string("{}")));
     }
 
-    int64_t retry = 0;
-    if (_throttle.blocked(peer, nowMs, &retry)) {
-        Response r = Response::error(429);
-        r.headers.push_back({"Retry-After", std::to_string((std::max<int64_t>)(1, (retry + 999) / 1000))});
-        return respond(std::move(r));
-    }
-
     if (p == "/api/pair") {
         if (req.method != "POST") return respond(methodNotAllowed("POST"));
+        int64_t retry = 0;
+        if (_throttle.blocked(peer, nowMs, &retry)) {
+            Response r = Response::error(429);
+            r.headers.push_back({"Retry-After", std::to_string((std::max<int64_t>)(1, (retry + 999) / 1000))});
+            return respond(std::move(r));
+        }
         if (req.headerValue("content-type").rfind("application/json", 0) != 0)
             return respond(Response::error(415));
         const std::string secFetchSite = req.headerValue("sec-fetch-site");
@@ -278,14 +300,22 @@ Outcome Router::handle(const Request& req, const std::string& peer, int64_t nowM
         return respond(Response::json(200, out.dump()));
     }
 
+    // Already-authenticated devices bypass pairing/unauthenticated brute-force lockouts so an attacker
+    // spamming bad /api/pair codes from the same NAT/loopback cannot DoS paired phones (and valid bearer
+    // tokens must not reset the attacker's pairing throttle).
     const auto device = _store.authenticate(bearerToken(req.headerValue("authorization")), nowUnix);
     if (!device) {
+        int64_t retry = 0;
+        if (_throttle.blocked(peer, nowMs, &retry)) {
+            Response r = Response::error(429);
+            r.headers.push_back({"Retry-After", std::to_string((std::max<int64_t>)(1, (retry + 999) / 1000))});
+            return respond(std::move(r));
+        }
         _throttle.failure(peer, nowMs);
         Response r = Response::error(401);
         r.headers.push_back({"WWW-Authenticate", "Bearer"});
         return respond(std::move(r));
     }
-    _throttle.success(peer);
 
     if (p == "/api/state") {
         if (!isGetOrHead(req)) return respond(methodNotAllowed("GET, HEAD"));

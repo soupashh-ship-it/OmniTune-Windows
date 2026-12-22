@@ -26,6 +26,8 @@ class PublicHostGuard {
 public:
     static bool isPrivateOrReservedIp(uint32_t ipv4HostOrder);
     static UrlCheck validateUrl(std::string_view url);   // sync; resolves the host
+    // Validates and resolves once, returning a numeric IP string to pin WINHTTP_OPTION_RESOLUTION_HOSTNAME.
+    static UrlCheck validateAndResolve(std::string_view url, std::wstring& pinnedAddressOut);
     static bool isAllowedScheme(std::string_view scheme);
 };
 
@@ -83,6 +85,7 @@ public:
     std::string proxyDescription() const;
     uint64_t proxyGeneration() const { return _proxyGeneration.load(std::memory_order_acquire); }
     void* openWinHttpSession(const wchar_t* userAgent, unsigned long flags, uint64_t* generationOut = nullptr) const;
+    bool hasExplicitProxy() const;
     void applyProxyCredentials(void* request) const;
     static std::wstring proxyBypassList(bool bypassLocal);
     static std::wstring buildRequestHeaders(

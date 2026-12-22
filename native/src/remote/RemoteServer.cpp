@@ -154,9 +154,13 @@ bool Server::start(const Options& options, std::string* error, bool* inUse) {
         return failWith("Wake socket bind failed: " + std::to_string(::WSAGetLastError()));
     }
 
-    _shared = std::make_shared<Shared>();
-    _shared->wake = ws;
-    _shared->wakeAddr = wa;
+    auto nextShared = std::make_shared<Shared>();
+    nextShared->wake = ws;
+    nextShared->wakeAddr = wa;
+    {
+        std::scoped_lock lock(_sharedMu);
+        _shared = std::move(nextShared);
+    }
     _port = bound;
     _running = true;
     _thread = std::thread([this] { run(); });
@@ -167,15 +171,24 @@ bool Server::start(const Options& options, std::string* error, bool* inUse) {
 void Server::stop() {
     if (!_thread.joinable()) return;
     _running = false;
-    if (_shared) _shared->poke();
+    std::shared_ptr<Shared> s;
+    {
+        std::scoped_lock lock(_sharedMu);
+        s = _shared;
+    }
+    if (s) s->poke();
     _thread.join();
-    if (_shared) {
-        std::scoped_lock lock(_shared->mu);
-        _shared->alive = false;
-        _shared->replies.clear();
-        _shared->events.clear();
-        _shared->streamDevices.clear();
-        _shared->wake = INVALID_SOCKET;
+    if (s) {
+        std::scoped_lock lock(s->mu);
+        s->alive = false;
+        s->replies.clear();
+        s->events.clear();
+        s->streamDevices.clear();
+        s->wake = INVALID_SOCKET;
+    }
+    {
+        std::scoped_lock lock(_sharedMu);
+        _shared.reset();
     }
     for (auto& c : _conns) {
         if (c->s != INVALID_SOCKET) ::closesocket(c->s);
@@ -192,7 +205,11 @@ void Server::stop() {
 }
 
 void Server::broadcast(const std::string& event, std::string data) {
-    auto s = _shared;
+    std::shared_ptr<Shared> s;
+    {
+        std::scoped_lock lock(_sharedMu);
+        s = _shared;
+    }
     if (!s) return;
     {
         std::scoped_lock lock(s->mu);
@@ -212,7 +229,11 @@ void Server::broadcast(const std::string& event, std::string data) {
 }
 
 std::string Server::latest(const std::string& event) const {
-    auto s = _shared;
+    std::shared_ptr<Shared> s;
+    {
+        std::scoped_lock lock(_sharedMu);
+        s = _shared;
+    }
     if (!s) return {};
     std::scoped_lock lock(s->mu);
     for (const auto& [name, data] : s->latest) {
@@ -222,7 +243,11 @@ std::string Server::latest(const std::string& event) const {
 }
 
 void Server::dropDevice(const std::string& deviceId) {
-    auto s = _shared;
+    std::shared_ptr<Shared> s;
+    {
+        std::scoped_lock lock(_sharedMu);
+        s = _shared;
+    }
     if (!s) return;
     {
         std::scoped_lock lock(s->mu);
@@ -233,16 +258,32 @@ void Server::dropDevice(const std::string& deviceId) {
 }
 
 std::vector<std::string> Server::streamDevices() const {
-    auto s = _shared;
+    std::shared_ptr<Shared> s;
+    {
+        std::scoped_lock lock(_sharedMu);
+        s = _shared;
+    }
     if (!s) return {};
     std::scoped_lock lock(s->mu);
     return s->streamDevices;
 }
 
 void Server::write(Conn& c, std::string data) {
+    if (c.dead) return;
     if (c.outPos > 0 && c.outPos == c.out.size()) {
         c.out.clear();
         c.outPos = 0;
+    }
+    constexpr std::size_t kMaxHttpOutBufferBytes = 16 * 1024 * 1024;
+    const std::size_t maxPending = c.stream ? _opt.maxStreamBacklog : kMaxHttpOutBufferBytes;
+    const std::size_t pending = c.pending();
+    if (data.size() > maxPending || pending > maxPending - data.size()) {
+        ot::core::Log::info(kTag, c.stream ? "Disconnected slow SSE phone stream"
+                                           : "Disconnected slow HTTP phone remote client");
+        c.out.clear();
+        c.outPos = 0;
+        c.dead = true;
+        return;
     }
     c.out += data;
     flush(c);
@@ -270,6 +311,8 @@ void Server::flush(Conn& c) {
         }
     } else if (c.stream && c.pending() > _opt.maxStreamBacklog) {
         ot::core::Log::info(kTag, "Disconnected slow SSE phone stream");
+        c.out.clear();
+        c.outPos = 0;
         c.dead = true;
     }
 }
@@ -290,9 +333,14 @@ void Server::streamsChanged() {
     }
     const bool changed = n != _streams.load();
     _streams = n;
+    std::shared_ptr<Shared> s;
     {
-        std::scoped_lock lock(_shared->mu);
-        _shared->streamDevices = std::move(devices);
+        std::scoped_lock lock(_sharedMu);
+        s = _shared;
+    }
+    if (s) {
+        std::scoped_lock lock(s->mu);
+        s->streamDevices = std::move(devices);
     }
     if (changed && onStreamsChanged) onStreamsChanged();
 }
@@ -300,7 +348,12 @@ void Server::streamsChanged() {
 void Server::dispatch(Conn& c, Request req, int64_t now) {
     const bool head = req.method == "HEAD";
     const bool keep = req.keepAlive();
-    std::weak_ptr<Shared> weak = _shared;
+    std::shared_ptr<Shared> s;
+    {
+        std::scoped_lock lock(_sharedMu);
+        s = _shared;
+    }
+    std::weak_ptr<Shared> weak = s;
     const uint64_t id = c.id;
     Reply reply = [weak, id](Response r) {
         auto s = weak.lock();
@@ -338,9 +391,9 @@ void Server::dispatch(Conn& c, Request req, int64_t now) {
             c.deviceId = o.device.id;
             c.in.clear();
             std::string first = sseHead();
-            {
-                std::scoped_lock lock(_shared->mu);
-                for (const auto& [name, data] : _shared->latest) first += sseEvent(name, data);
+            if (s) {
+                std::scoped_lock lock(s->mu);
+                for (const auto& [name, data] : s->latest) first += sseEvent(name, data);
             }
             write(c, std::move(first));
             streamsChanged();
@@ -429,7 +482,7 @@ void Server::run() {
         }
         for (const auto& c : _conns) {
             SHORT ev = 0;
-            if (!c->closeAfterWrite && c->in.size() < _opt.limits.maxHeaderBytes + _opt.limits.maxBodyBytes + 4)
+            if (!c->closeAfterWrite && (c->stream || c->in.size() < _opt.limits.maxHeaderBytes + _opt.limits.maxBodyBytes + 4))
                 ev |= POLLRDNORM;
             if (c->pending() > 0) ev |= POLLWRNORM;
             fds.push_back({c->s, ev, 0});
@@ -490,11 +543,17 @@ void Server::run() {
             }
             if (re & (POLLRDNORM | POLLHUP | POLLERR)) {
                 char buf[8192];
+                int discarded = 0;
+                constexpr int kMaxSseDiscardPerTick = 64 * 1024;
                 for (;;) {
                     const int got = ::recv(c.s, buf, sizeof(buf), 0);
                     if (got > 0) {
                         c.lastActivity = now;
-                        if (c.stream) continue;
+                        if (c.stream) {
+                            discarded += got;
+                            if (discarded >= kMaxSseDiscardPerTick) break;
+                            continue;
+                        }
                         c.in.append(buf, static_cast<std::size_t>(got));
                         if (c.in.size() > _opt.limits.maxHeaderBytes + _opt.limits.maxBodyBytes + 4) break;
                         continue;

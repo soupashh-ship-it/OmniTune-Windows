@@ -12,12 +12,15 @@
 #include <nlohmann/json.hpp>
 
 #include <windows.h>
+#include <bcrypt.h>
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <fstream>
 #include <thread>
+
+#pragma comment(lib, "bcrypt.lib")
 
 namespace ot::video {
 
@@ -54,6 +57,42 @@ std::vector<float> downsampleTo12kMono(const std::vector<float>& pcm, uint32_t r
         out[i] = static_cast<float>(sum / static_cast<double>(channels));
     }
     return out;
+}
+
+bool isValidYouTubeVideoId(std::string_view id) {
+    if (id.size() != 11) return false;
+    for (unsigned char c : id) {
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+fs::path createUniqueTempSoundtrackPath(std::string_view ext) {
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec);
+    if (ec || dir.empty()) return {};
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        uint8_t rnd[16]{};
+        if (!BCRYPT_SUCCESS(::BCryptGenRandom(nullptr, rnd, sizeof(rnd), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) return {};
+        std::string name = "omnitune-soundtrack-";
+        name.reserve(name.size() + 32 + ext.size());
+        for (uint8_t b : rnd) {
+            name.push_back(kHex[b >> 4]);
+            name.push_back(kHex[b & 0xF]);
+        }
+        name.append(ext);
+        const fs::path candidate = dir / name;
+        HANDLE h = ::CreateFileW(candidate.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                 FILE_ATTRIBUTE_TEMPORARY, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            ::CloseHandle(h);
+            return candidate;
+        }
+        if (::GetLastError() != ERROR_FILE_EXISTS && ::GetLastError() != ERROR_ALREADY_EXISTS) return {};
+    }
+    return {};
 }
 
 bool hasOfficialHint(const std::string& title, const std::string& channel) {
@@ -286,6 +325,12 @@ OfficialDecision resolveAndAlignCandidate(const OfficialCandidate& candidate, st
     d.decidedAt =
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
+    if (!isValidYouTubeVideoId(candidate.videoId)) {
+        d.verdict = "invalid-video-id";
+        if (!manual) d.videoId.clear();
+        return d;
+    }
+
     const auto manifest = resolveYouTubeVideoManifest(candidate.videoId, cancellation);
     if (!manifest.ok || manifest.soundtrackUrl.empty()) {
         d.verdict = manifest.error.empty() ? "soundtrack-unavailable" : manifest.error;
@@ -295,9 +340,12 @@ OfficialDecision resolveAndAlignCandidate(const OfficialCandidate& candidate, st
 
     std::error_code ec;
     const std::string ext = manifest.soundtrackMimeType.find("webm") != std::string::npos ? ".webm" : ".m4a";
-    const fs::path tmp = fs::temp_directory_path(ec) /
-                         ("omnitune-soundtrack-" + std::to_string(::GetCurrentProcessId()) + "-" +
-                          candidate.videoId + ext);
+    const fs::path tmp = createUniqueTempSoundtrackPath(ext);
+    if (tmp.empty()) {
+        d.verdict = "soundtrack-temp-failed";
+        if (!manual) d.videoId.clear();
+        return d;
+    }
     std::string dlErr;
     const bool downloaded = ot::core::HttpClient::get().download(
         manifest.soundtrackUrl, tmp,

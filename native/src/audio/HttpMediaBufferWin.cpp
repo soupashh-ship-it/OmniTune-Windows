@@ -6,12 +6,17 @@
 
 #include <windows.h>
 #include <winhttp.h>
+#include <bcrypt.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstring>
 #include <format>
 #include <memory>
+#include <unordered_set>
+
+#pragma comment(lib, "bcrypt.lib")
 
 namespace ot::audio {
 
@@ -120,13 +125,58 @@ bool guardedCopy(void* dst, const void* src, size_t n) {
     }
 }
 
+constexpr int64_t kMaxStreamTotalBytes = 4LL * 1024 * 1024 * 1024; // 4 GiB sanity cap
+
+std::wstring lowerWideAscii(std::wstring_view in) {
+    std::wstring out(in);
+    std::transform(out.begin(), out.end(), out.begin(), [](wchar_t c) {
+        return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c;
+    });
+    return out;
+}
+
+bool parsePositiveInt64Strict(std::wstring_view raw, int64_t maxVal, int64_t& out) {
+    while (!raw.empty() && (raw.front() == L' ' || raw.front() == L'\t')) raw.remove_prefix(1);
+    while (!raw.empty() && (raw.back() == L' ' || raw.back() == L'\t' || raw.back() == L'\0')) raw.remove_suffix(1);
+    if (raw.empty()) return false;
+    int64_t value = 0;
+    for (wchar_t c : raw) {
+        if (c < L'0' || c > L'9') return false;
+        const int digit = static_cast<int>(c - L'0');
+        if (value > (maxVal - digit) / 10) return false;
+        value = value * 10 + digit;
+    }
+    if (value <= 0) return false;
+    out = value;
+    return true;
+}
+
+// Returns: 1 = parsed known total (> 0), 0 = unknown total ("*"), -1 = invalid header.
+int parseContentRangeTotalStrict(std::wstring_view header, int64_t maxVal, int64_t& totalOut) {
+    totalOut = -1;
+    const size_t slash = header.rfind(L'/');
+    if (slash == std::wstring_view::npos) return -1;
+    std::wstring_view suffix = header.substr(slash + 1);
+    while (!suffix.empty() && (suffix.front() == L' ' || suffix.front() == L'\t')) suffix.remove_prefix(1);
+    while (!suffix.empty() && (suffix.back() == L' ' || suffix.back() == L'\t' || suffix.back() == L'\0')) suffix.remove_suffix(1);
+    if (suffix == L"*") return 0;
+    return parsePositiveInt64Strict(suffix, maxVal, totalOut) ? 1 : -1;
+}
+
 std::wstring temporaryPath() {
-    static std::atomic<uint32_t> counter{0};
     wchar_t dir[MAX_PATH + 1] = {};
     const DWORD n = ::GetTempPathW(MAX_PATH, dir);
     if (n == 0 || n > MAX_PATH) return {};
-    return std::wstring(dir) + L"OmniTune-stream-" + std::to_wstring(::GetCurrentProcessId()) + L"-" +
-           std::to_wstring(counter.fetch_add(1)) + L".tmp";
+    uint8_t rnd[16]{};
+    if (!BCRYPT_SUCCESS(::BCryptGenRandom(nullptr, rnd, sizeof(rnd), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) return {};
+    static constexpr wchar_t kHex[] = L"0123456789abcdef";
+    std::wstring hex;
+    hex.reserve(sizeof(rnd) * 2);
+    for (uint8_t b : rnd) {
+        hex.push_back(kHex[b >> 4]);
+        hex.push_back(kHex[b & 0xF]);
+    }
+    return std::wstring(dir) + L"OmniTune-stream-" + hex + L".tmp";
 }
 
 std::wstring queryHeader(HINTERNET req, DWORD info) {
@@ -146,9 +196,12 @@ std::wstring queryHeader(HINTERNET req, DWORD info) {
 struct HttpMediaBuffer::HttpState {
     InternetHandle session;
     InternetHandle connection;
+    std::wstring host;
+    std::wstring pinnedAddress;
     std::wstring pathQuery;
     bool secure = false;
     bool googlevideo = false;
+    bool explicitProxy = false;
     uint64_t proxyGeneration = 0;
     bool stale() const { return proxyGeneration != ot::core::HttpClient::get().proxyGeneration(); }
 };
@@ -158,7 +211,8 @@ bool HttpMediaBuffer::stale(const HttpState& http) { return http.stale(); }
 bool HttpMediaBuffer::copyMapped(void* dst, const uint8_t* src, size_t n) { return guardedCopy(dst, src, n); }
 
 std::shared_ptr<HttpMediaBuffer::HttpState> HttpMediaBuffer::connect() {
-    const auto check = ot::core::PublicHostGuard::validateUrl(_url);
+    std::wstring pinnedAddress;
+    const auto check = ot::core::PublicHostGuard::validateAndResolve(_url, pinnedAddress);
     if (!check.allowed) {
         fail("blocked URL: " + check.reason, true);
         return nullptr;
@@ -178,11 +232,14 @@ std::shared_ptr<HttpMediaBuffer::HttpState> HttpMediaBuffer::connect() {
     const INTERNET_PORT port = parts.nPort;
 
     auto http = std::make_shared<HttpState>();
+    http->host = host;
+    http->pinnedAddress = std::move(pinnedAddress);
     http->pathQuery.assign(parts.lpszUrlPath, parts.dwUrlPathLength);
     if (parts.lpszExtraInfo) http->pathQuery.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
     if (http->pathQuery.empty()) http->pathQuery = L"/";
     http->secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
-    http->googlevideo = host.find(L"googlevideo.com") != std::wstring::npos;
+    http->googlevideo = lowerWideAscii(host).find(L"googlevideo.com") != std::wstring::npos;
+    http->explicitProxy = ot::core::HttpClient::get().hasExplicitProxy();
     const wchar_t* agent = _userAgent.empty() ? kUserAgent : _userAgent.c_str();
     unsigned long long gen = 0;
     http->session.h = static_cast<HINTERNET>(
@@ -348,6 +405,16 @@ HttpMediaBuffer::Fetch HttpMediaBuffer::fetch(HttpState& http, int64_t start, in
         ctx->release();
         return Fetch::Fatal;
     }
+    if (!http.explicitProxy && !http.pinnedAddress.empty()) {
+        if (!::WinHttpSetOption(req, WINHTTP_OPTION_RESOLUTION_HOSTNAME,
+                                const_cast<wchar_t*>(http.pinnedAddress.c_str()),
+                                static_cast<DWORD>((http.pinnedAddress.size() + 1) * sizeof(wchar_t)))) {
+            error = "could not pin the HTTP stream destination";
+            ::WinHttpCloseHandle(req);
+            ctx->release();
+            return Fetch::Fatal;
+        }
+    }
     ot::core::HttpClient::get().applyProxyCredentials(req);
     auto ctxValue = reinterpret_cast<DWORD_PTR>(ctx);
     ctx->addRef(); // Owned by WinHTTP until WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING.
@@ -410,6 +477,37 @@ HttpMediaBuffer::Fetch HttpMediaBuffer::fetch(HttpState& http, int64_t start, in
         closeReq();
         return Fetch::Fatal;
     }
+    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+        const std::wstring location = queryHeader(req, WINHTTP_QUERY_LOCATION);
+        closeReq();
+        if (location.empty()) {
+            error = "HTTP redirect missing Location header";
+            return Fetch::Fatal;
+        }
+        URL_COMPONENTS locParts{};
+        locParts.dwStructSize = sizeof(locParts);
+        locParts.dwSchemeLength = static_cast<DWORD>(-1);
+        locParts.dwHostNameLength = static_cast<DWORD>(-1);
+        std::wstring nextUrl = location;
+        if (!::WinHttpCrackUrl(location.c_str(), static_cast<DWORD>(location.size()), 0, &locParts) ||
+            locParts.dwSchemeLength == 0) {
+            error = "HTTP redirect used unsupported relative or invalid URL";
+            return Fetch::Fatal;
+        }
+        const std::wstring nextScheme = lowerWideAscii(std::wstring_view(locParts.lpszScheme, locParts.dwSchemeLength));
+        if (http.secure && nextScheme == L"http") {
+            error = "HTTPS to HTTP redirect downgrade blocked";
+            return Fetch::Fatal;
+        }
+        std::wstring nextPinned;
+        const auto guard = ot::core::PublicHostGuard::validateAndResolve(ot::core::toUtf8(nextUrl), nextPinned);
+        if (!guard.allowed) {
+            error = "redirect blocked by PublicHostGuard: " + guard.reason;
+            return Fetch::Fatal;
+        }
+        error = "HTTP redirect refused for progressive range stream";
+        return Fetch::Fatal;
+    }
     if (status != 200 && status != 206) {
         error = std::format("HTTP {}", status);
         closeReq();
@@ -423,10 +521,27 @@ HttpMediaBuffer::Fetch HttpMediaBuffer::fetch(HttpState& http, int64_t start, in
     }
     if (_allocated <= 0) {
         int64_t total = -1;
-        const std::wstring range = queryHeader(req, WINHTTP_QUERY_CONTENT_RANGE);
-        if (const auto slash = range.rfind(L'/'); status == 206 && slash != std::wstring::npos)
-            total = _wtoi64(range.c_str() + slash + 1);
-        if (total <= 0) total = _wtoi64(queryHeader(req, WINHTTP_QUERY_CONTENT_LENGTH).c_str());
+        if (status == 206) {
+            const std::wstring range = queryHeader(req, WINHTTP_QUERY_CONTENT_RANGE);
+            const int parsed = parseContentRangeTotalStrict(range, kMaxStreamTotalBytes, total);
+            if (parsed == 0) {
+                error = "server returned unknown Content-Range total";
+                closeReq();
+                return Fetch::Fatal;
+            }
+            if (parsed < 0) {
+                error = "invalid Content-Range header";
+                closeReq();
+                return Fetch::Fatal;
+            }
+        } else {
+            const std::wstring len = queryHeader(req, WINHTTP_QUERY_CONTENT_LENGTH);
+            if (!parsePositiveInt64Strict(len, kMaxStreamTotalBytes, total)) {
+                error = "unknown content length";
+                closeReq();
+                return Fetch::Fatal;
+            }
+        }
         if (total <= 0) {
             error = "unknown content length";
             closeReq();

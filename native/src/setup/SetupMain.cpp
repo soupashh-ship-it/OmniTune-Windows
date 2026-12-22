@@ -179,7 +179,13 @@ bool sameDirectory(const fs::path& first, const fs::path& second) {
 bool registerInstalledApp(const ot::core::SetupArgs& args, const fs::path& installDirectory,
                           const std::string& version, const fs::path& previousInstall,
                           bool hadPreviousInstall, std::string& error) {
-    const fs::path executable = fs::absolute(installDirectory).lexically_normal() / L"OmniTune.exe";
+    std::error_code absEc;
+    const fs::path absInstall = fs::absolute(installDirectory, absEc).lexically_normal();
+    if (absEc || absInstall.empty()) {
+        error = "Cannot resolve the install directory path.";
+        return false;
+    }
+    const fs::path executable = absInstall / L"OmniTune.exe";
     const fs::path previousExecutable = previousInstall / L"OmniTune.exe";
     const fs::path programs = knownFolder(FOLDERID_Programs, error);
     if (programs.empty()) return false;
@@ -218,7 +224,8 @@ bool registerInstalledApp(const ot::core::SetupArgs& args, const fs::path& insta
     if (hadPreviousInstall && !sameDirectory(previousInstall, installDirectory)) {
         const bool overlaps = ot::core::isPathInside(previousInstall, installDirectory) ||
                               ot::core::isPathInside(installDirectory, previousInstall);
-        if (!overlaps && fs::exists(previousExecutable)) {
+        std::error_code existsEc;
+        if (!overlaps && fs::exists(previousExecutable, existsEc) && !existsEc) {
             std::size_t removed = 0;
             std::string cleanupError;
             if (!ot::setup::removeOwnedInstallFiles(previousInstall, true, removed, cleanupError)) {
@@ -355,7 +362,13 @@ bool install(const ot::core::SetupArgs& args, const fs::path& previousInstall, b
                                    ot::setup::setupText("Installing application files…"), error);
     };
     if (!ot::setup::installStagedFiles(staging.path(), installDirectory, result, error, installProgress)) return false;
-    installedExe = fs::absolute(installDirectory).lexically_normal() / L"OmniTune.exe";
+    std::error_code absEc;
+    const fs::path absInstall = fs::absolute(installDirectory, absEc).lexically_normal();
+    if (absEc || absInstall.empty()) {
+        error = "Cannot resolve the install directory path.";
+        return false;
+    }
+    installedExe = absInstall / L"OmniTune.exe";
     version = payload.version;
     if (!result.cleanupWarning.empty()) ::OutputDebugStringW(ot::core::toWide(result.cleanupWarning).c_str());
     return true;
@@ -528,7 +541,19 @@ int runSetup() {
                                   operationError)) return false;
         if (args.launch || (!args.silent && choice.launchWhenDone)) {
             const wchar_t* launchArgs = args.updated ? L"--updated" : L"";
-            ::ShellExecuteW(nullptr, L"open", path.c_str(), launchArgs, path.parent_path().c_str(), SW_SHOWNORMAL);
+            const HINSTANCE launched =
+                ::ShellExecuteW(nullptr, L"open", path.c_str(), launchArgs, path.parent_path().c_str(), SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(launched) <= 32) {
+                const std::string msg = "OmniTune was installed, but could not be launched automatically (error " +
+                                        std::to_string(reinterpret_cast<INT_PTR>(launched)) + ").";
+                ::OutputDebugStringW((ot::core::toWide(msg) + L"\n").c_str());
+                if (!args.silent) {
+                    ot::setup::showSetupNotice("OmniTune Setup", msg, true);
+                } else {
+                    operationError = msg;
+                    return false;
+                }
+            }
         }
         return true;
     };

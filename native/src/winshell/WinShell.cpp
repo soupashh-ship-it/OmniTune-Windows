@@ -802,7 +802,7 @@ std::array<ThumbBar::Button, 3> ThumbBar::describe(const State& s) {
 ThumbBar::ThumbBar(HWND hwnd) : hwnd_(hwnd) {
     buttonCreatedMsg_ = ::RegisterWindowMessageW(L"TaskbarButtonCreated");
     if (hwnd_ && buttonCreatedMsg_) ::ChangeWindowMessageFilterEx(hwnd_, buttonCreatedMsg_, MSGFLT_ALLOW, nullptr);
-    if (hwnd_) ::ChangeWindowMessageFilterEx(hwnd_, WM_COMMAND, MSGFLT_ALLOW, nullptr);
+    // Do not allow arbitrary WM_COMMAND messages across UIPI boundaries.
 }
 
 ThumbBar::~ThumbBar() {

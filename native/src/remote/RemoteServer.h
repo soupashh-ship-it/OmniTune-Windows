@@ -19,7 +19,7 @@ namespace ot::remote {
 class Server {
 public:
     struct Options {
-        std::string bindAddress = "0.0.0.0";
+        std::string bindAddress = "127.0.0.1";
         uint16_t port = 48484;
         int portAttempts = 10;
         std::size_t maxConnections = 32;
@@ -67,6 +67,7 @@ private:
 
     Router& _router;
     Options _opt;
+    mutable std::mutex _sharedMu;
     std::shared_ptr<Shared> _shared;
     std::thread _thread;
     std::atomic<bool> _running{false};

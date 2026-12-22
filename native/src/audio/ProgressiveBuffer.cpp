@@ -1,6 +1,7 @@
 #include "audio/ProgressiveBuffer.h"
 
 #include <windows.h>
+#include <bcrypt.h>
 
 #include <algorithm>
 #include <atomic>
@@ -8,16 +9,31 @@
 #include <limits>
 #include <mutex>
 
+#pragma comment(lib, "bcrypt.lib")
+
 namespace ot::audio {
 
 namespace {
-std::atomic<int> g_bufferCounter{0};
+std::filesystem::path randomBufferPath() {
+    uint8_t rnd[16]{};
+    if (!BCRYPT_SUCCESS(::BCryptGenRandom(nullptr, rnd, sizeof(rnd), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) return {};
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string name = "omnitune-buffer-";
+    name.reserve(name.size() + 36);
+    for (uint8_t b : rnd) {
+        name.push_back(kHex[b >> 4]);
+        name.push_back(kHex[b & 0xF]);
+    }
+    name += ".bin";
+    std::error_code ec;
+    const auto dir = std::filesystem::temp_directory_path(ec);
+    if (ec || dir.empty()) return {};
+    return dir / name;
 }
+} // namespace
 
 ProgressiveBuffer::ProgressiveBuffer(int64_t initialCapacity) {
-    _path = fs::temp_directory_path() /
-            ("omnitune-buffer-" + std::to_string(::GetCurrentProcessId()) + "-" +
-             std::to_string(g_bufferCounter.fetch_add(1)) + ".bin");
+    _path = randomBufferPath();
     std::unique_lock lock(_mutex);
     ensureCapacityLocked(std::max<int64_t>(initialCapacity, kPieceSize));
 }
@@ -88,13 +104,22 @@ bool ProgressiveBuffer::ensureCapacityLocked(int64_t required) {
     }
 
     if (!_file || _file == INVALID_HANDLE_VALUE) {
-        _file = ::CreateFileW(_path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                              CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-        if (_file == INVALID_HANDLE_VALUE) {
+        HANDLE h = INVALID_HANDLE_VALUE;
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            if (_path.empty()) _path = randomBufferPath();
+            if (_path.empty()) break;
+            h = ::CreateFileW(_path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                              CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+            if (h != INVALID_HANDLE_VALUE) break;
+            if (::GetLastError() != ERROR_FILE_EXISTS && ::GetLastError() != ERROR_ALREADY_EXISTS) break;
+            _path = randomBufferPath();
+        }
+        if (h == INVALID_HANDLE_VALUE) {
             _file = nullptr;
             _capacity = 0;
             return false;
         }
+        _file = h;
     }
 
     LARGE_INTEGER size{};

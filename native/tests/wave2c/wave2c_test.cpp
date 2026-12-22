@@ -418,6 +418,8 @@ void testStorageSync() {
 
     auto rep = ot::core::scanStorageUsage(dlDir, audioDir, coverDir, lyricsDir);
     check(rep.categories.size() == 4 && rep.totalBytes == 6144, "scanStorageUsage sums all 4 categories accurately");
+    auto dupRep = ot::core::scanStorageUsage(audioDir, audioDir, coverDir, lyricsDir);
+    check(dupRep.totalBytes == 6144, "scanStorageUsage deduplicates overlapping/duplicate paths");
 
     auto freed = ot::core::clearStorageCategory(coverDir);
     check(freed == 2048, "clearStorageCategory deletes category files and reports freed bytes");

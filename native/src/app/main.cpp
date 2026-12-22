@@ -12093,9 +12093,7 @@ int runApp(const LaunchOptions& options) {
             state.requestImportLastfmApi = false;
             ensureWave2dStoresLoaded();
             const std::string user = ot::core::toUtf8(state.scrobbleApiUsernameInput);
-            const std::string apiKey = !state.lastfmApiKeyInput.empty()
-                ? ot::core::toUtf8(state.lastfmApiKeyInput)
-                : settings.text("lastfmApiKey");
+            const std::string apiKey = ot::core::toUtf8(state.lastfmApiKeyInput);
             if (user.empty() || apiKey.empty()) {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Enter a Last.fm username and configure your Last.fm API key first."), ot::core::nowUnixMs());
             } else {

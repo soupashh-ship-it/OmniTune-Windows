@@ -6,6 +6,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <bcrypt.h>
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +22,7 @@
 #include <vector>
 
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "bcrypt.lib")
 
 namespace ot::core {
 
@@ -38,11 +40,80 @@ struct UpstreamConfig {
     int port = 0;
     std::string user;
     std::string password;
+    std::string localAuthToken;
 
-    bool operator==(const UpstreamConfig& o) const {
+    bool matchesUpstream(const UpstreamConfig& o) const {
         return host == o.host && port == o.port && user == o.user && password == o.password;
     }
 };
+
+std::string randomHexToken(size_t bytes) {
+    std::vector<uint8_t> raw(bytes);
+    if (!BCRYPT_SUCCESS(::BCryptGenRandom(nullptr, raw.data(), static_cast<ULONG>(raw.size()),
+                                          BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
+        return {};
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(bytes * 2);
+    for (uint8_t b : raw) {
+        out.push_back(kHex[b >> 4]);
+        out.push_back(kHex[b & 0xF]);
+    }
+    ::SecureZeroMemory(raw.data(), raw.size());
+    return out;
+}
+
+std::string base64Encode(std::string_view input) {
+    static constexpr char kAlpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((input.size() + 2) / 3) * 4);
+    for (size_t i = 0; i < input.size(); i += 3) {
+        const uint32_t a = static_cast<unsigned char>(input[i]);
+        const uint32_t b = i + 1 < input.size() ? static_cast<unsigned char>(input[i + 1]) : 0;
+        const uint32_t c = i + 2 < input.size() ? static_cast<unsigned char>(input[i + 2]) : 0;
+        const uint32_t word = (a << 16) | (b << 8) | c;
+        out.push_back(kAlpha[(word >> 18) & 63]);
+        out.push_back(kAlpha[(word >> 12) & 63]);
+        out.push_back(i + 1 < input.size() ? kAlpha[(word >> 6) & 63] : '=');
+        out.push_back(i + 2 < input.size() ? kAlpha[word & 63] : '=');
+    }
+    return out;
+}
+
+bool constTimeEq(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+std::string_view trimSpaces(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+    return s;
+}
+
+bool verifyProxyAuthorization(std::string_view head, size_t lineEnd, size_t headEnd, const std::string& token) {
+    if (token.empty()) return false;
+    const std::string expectedBasic = "Basic " + base64Encode("ot:" + token);
+    const std::string expectedBearer = "Bearer " + token;
+    size_t pos = lineEnd + 2;
+    while (pos < headEnd) {
+        const size_t next = head.find("\r\n", pos);
+        if (next == std::string_view::npos || next > headEnd) break;
+        const std::string_view hline = head.substr(pos, next - pos);
+        pos = next + 2;
+        if (hline.size() <= 20 || _strnicmp(hline.data(), "proxy-authorization:", 20) != 0) continue;
+        const std::string_view value = trimSpaces(hline.substr(20));
+        if (value.size() > 6 && _strnicmp(value.data(), "basic ", 6) == 0) {
+            if (constTimeEq(value.substr(6), std::string_view(expectedBasic).substr(6))) return true;
+        } else if (value.size() > 7 && _strnicmp(value.data(), "bearer ", 7) == 0) {
+            if (constTimeEq(value.substr(7), std::string_view(expectedBearer).substr(7))) return true;
+        }
+    }
+    return false;
+}
 
 struct UniqueSocket {
     SOCKET s = INVALID_SOCKET;
@@ -244,36 +315,48 @@ bool socks5Handshake(SOCKET upstream, const UpstreamConfig& cfg, const std::stri
     return recvExact(upstream, trash.data(), trash.size(), deadline);
 }
 
+bool parsePortStrict(std::string_view s, int& portOut) {
+    if (s.empty() || s.size() > 5) return false;
+    int p = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+        p = p * 10 + (c - '0');
+        if (p > 65535) return false;
+    }
+    if (p <= 0) return false;
+    portOut = p;
+    return true;
+}
+
 bool parseAuthority(std::string_view authority, std::string& host, int& port, int defaultPort) {
+    host.clear();
     port = defaultPort;
     if (authority.empty()) return false;
+    for (unsigned char c : authority) {
+        if (c <= 0x20 || c >= 0x7F || c == '@' || c == '/' || c == '\\' || c == '?' || c == '#') return false;
+    }
     if (authority.front() == '[') {
         const size_t close = authority.find(']');
         if (close == std::string_view::npos || close <= 1) return false;
-        host.assign(authority.substr(1, close - 1));
-        if (close + 1 < authority.size() && authority[close + 1] == ':') {
-            int p = 0;
-            for (char c : authority.substr(close + 2)) {
-                if (c < '0' || c > '9') return false;
-                p = p * 10 + (c - '0');
-                if (p > 65535) return false;
-            }
-            if (p <= 0) return false;
-            port = p;
+        const std::string_view inner = authority.substr(1, close - 1);
+        if (inner.find('[') != std::string_view::npos || inner.find(']') != std::string_view::npos) return false;
+        if (close + 1 < authority.size()) {
+            if (authority[close + 1] != ':') return false;
+            if (!parsePortStrict(authority.substr(close + 2), port)) return false;
         }
+        std::string tmp(inner);
+        IN6_ADDR addr6{};
+        if (::InetPtonA(AF_INET6, tmp.c_str(), &addr6) != 1) return false;
+        host = std::move(tmp);
         return true;
     }
+    if (authority.find('[') != std::string_view::npos || authority.find(']') != std::string_view::npos) return false;
     const size_t colon = authority.rfind(':');
-    if (colon != std::string_view::npos && authority.find(':') == colon) {
-        host.assign(authority.substr(0, colon));
-        int p = 0;
-        for (char c : authority.substr(colon + 1)) {
-            if (c < '0' || c > '9') return false;
-            p = p * 10 + (c - '0');
-            if (p > 65535) return false;
-        }
-        if (p <= 0 || host.empty()) return false;
-        port = p;
+    if (colon != std::string_view::npos) {
+        if (authority.find(':') != colon) return false;
+        const std::string_view h = authority.substr(0, colon);
+        if (h.empty() || !parsePortStrict(authority.substr(colon + 1), port)) return false;
+        host.assign(h);
         return true;
     }
     host.assign(authority);
@@ -347,6 +430,15 @@ void handleClient(SOCKET rawClient, UpstreamConfig cfg, std::shared_ptr<std::ato
     const std::string_view target = reqLine.substr(sp1 + 1, sp2 - sp1 - 1);
     const std::string_view version = reqLine.substr(sp2 + 1);
 
+    if (!verifyProxyAuthorization(head, lineEnd, headEnd, cfg.localAuthToken)) {
+        const char authReq[] =
+            "HTTP/1.1 407 Proxy Authentication Required\r\n"
+            "Proxy-Authenticate: Basic realm=\"OmniTune\"\r\n"
+            "Content-Length: 0\r\nConnection: close\r\n\r\n";
+        (void)sendAll(client.s, authReq, sizeof(authReq) - 1, Clock::now() + std::chrono::milliseconds(3000));
+        return;
+    }
+
     std::string dstHost;
     int dstPort = 0;
     std::string rewritten;
@@ -366,13 +458,15 @@ void handleClient(SOCKET rawClient, UpstreamConfig cfg, std::shared_ptr<std::ato
         rewritten.append(method).push_back(' ');
         rewritten.append(path).push_back(' ');
         rewritten.append(version).append("\r\n");
-        // Strip Proxy-Connection header when forwarding to origin.
+        // Strip Proxy-Connection and Proxy-Authorization headers when forwarding to origin.
         size_t pos = lineEnd + 2;
         while (pos < headEnd) {
             const size_t next = head.find("\r\n", pos);
             if (next == std::string::npos || next > headEnd) break;
             const std::string_view hline(head.data() + pos, next - pos);
-            if (hline.size() < 17 || _strnicmp(hline.data(), "proxy-connection:", 17) != 0) {
+            const bool stripConn = hline.size() >= 17 && _strnicmp(hline.data(), "proxy-connection:", 17) == 0;
+            const bool stripAuth = hline.size() >= 20 && _strnicmp(hline.data(), "proxy-authorization:", 20) == 0;
+            if (!stripConn && !stripAuth) {
                 rewritten.append(hline).append("\r\n");
             }
             pos = next + 2;
@@ -433,6 +527,10 @@ void stopLocked(BridgeState& s) {
         if (s.stop) s.stop->store(true, std::memory_order_release);
         listener = std::exchange(s.listener, nullptr);
         s.localPort = 0;
+        if (!s.config.localAuthToken.empty()) {
+            ::SecureZeroMemory(s.config.localAuthToken.data(), s.config.localAuthToken.size());
+            s.config.localAuthToken.clear();
+        }
         toJoin = std::move(s.acceptThread);
     }
     if (listener && listener->s != INVALID_SOCKET) ::shutdown(listener->s, SD_BOTH);
@@ -442,21 +540,33 @@ void stopLocked(BridgeState& s) {
 }
 } // namespace
 
+std::string Socks5Bridge::proxyAuthToken() const {
+    BridgeState& s = bridgeState();
+    std::lock_guard lock(s.mutex);
+    return s.config.localAuthToken;
+}
+
+bool Socks5Bridge::isValidAuthority(std::string_view authority, std::string& host, int& port, int defaultPort) {
+    return parseAuthority(authority, host, port, defaultPort);
+}
+
 std::string Socks5Bridge::ensureEndpoint(const std::string& host, int port,
                                          const std::string& user, const std::string& password) {
     if (host.empty() || port <= 0 || port > 65535 || !ensureWinsock()) return {};
 
-    UpstreamConfig desired{host, port, user, password};
+    UpstreamConfig desired{host, port, user, password, {}};
     BridgeState& s = bridgeState();
     std::lock_guard lifecycleLock(s.lifecycleMutex);
     {
         std::lock_guard lock(s.mutex);
-        if (s.listener && s.listener->s != INVALID_SOCKET && s.localPort > 0 && s.config == desired) {
+        if (s.listener && s.listener->s != INVALID_SOCKET && s.localPort > 0 && s.config.matchesUpstream(desired)) {
             return "127.0.0.1:" + std::to_string(s.localPort);
         }
     }
 
     stopLocked(s);
+    desired.localAuthToken = randomHexToken(24);
+    if (desired.localAuthToken.empty()) return {};
 
     auto listener = std::make_shared<UniqueSocket>(
         ::WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT));

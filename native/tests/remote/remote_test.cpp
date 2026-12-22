@@ -340,6 +340,10 @@ void testRemoteApiRouterAndEmbeddedAssets() {
     EXPECT(allowedHost("127.0.0.1:48484"));
     EXPECT(allowedHost("192.168.1.42:48484"));
     EXPECT(allowedHost("localhost:48484"));
+    EXPECT(allowedHost("[::1]:48484"));
+    EXPECT(!allowedHost("[::1]junk"));
+    EXPECT(!allowedHost("127.0.0.1:0"));
+    EXPECT(!allowedHost("127.0.0.1:70000"));
     EXPECT(!allowedHost("evil.com:48484"));
     EXPECT(!allowedHost("attacker.localhost:48484"));
     EXPECT(!allowedHost("192.168.1.42.evil.com:48484"));
@@ -460,11 +464,27 @@ void testRemoteApiRouterAndEmbeddedAssets() {
         authState.headers.push_back({"authorization", "Bearer " + token});
         EXPECT_EQ(router.handle(authState, "192.168.1.60", 2100, 1002, {}).response.status, 200);
 
+        // Paired bearer token stays usable even when the same peer IP is throttled from bad /api/pair guesses,
+        // and valid bearer requests must not clear the pairing throttle lockout.
+        EXPECT_EQ(router.handle(badPair, "192.168.1.60", 2110, 1002, {}).response.status, 403);
+        EXPECT_EQ(router.handle(badPair, "192.168.1.60", 2120, 1002, {}).response.status, 403);
+        EXPECT_EQ(router.handle(badPair, "192.168.1.60", 2130, 1002, {}).response.status, 429);
+        EXPECT_EQ(router.handle(authState, "192.168.1.60", 2140, 1002, {}).response.status, 200);
+        EXPECT_EQ(router.handle(badPair, "192.168.1.60", 2150, 1002, {}).response.status, 429);
+
+        // 8-char manual pairing code is strictly single-use.
+        const std::string oneTimeCode = store.rotatePairingCode(1002, 600);
+        EXPECT(!oneTimeCode.empty());
+        EXPECT(store.pair(oneTimeCode, "FirstCodePhone", 1002).has_value());
+        EXPECT(!store.pair(oneTimeCode, "ReplayedCodePhone", 1002).has_value());
+
         Request unpair = makeGet("/api/unpair");
         unpair.method = "POST";
         unpair.headers.push_back({"authorization", "Bearer " + token});
         EXPECT_EQ(router.handle(unpair, "192.168.1.60", 2200, 1003, {}).response.status, 200);
-        EXPECT_EQ(router.handle(authState, "192.168.1.60", 2300, 1004, {}).response.status, 401);
+        // Revoked token is unauthenticated, so while the peer is still throttled it receives 429; after expiry, 401.
+        EXPECT_EQ(router.handle(authState, "192.168.1.60", 2300, 1004, {}).response.status, 429);
+        EXPECT_EQ(router.handle(authState, "192.168.1.60", 8000, 1010, {}).response.status, 401);
     }
 }
 

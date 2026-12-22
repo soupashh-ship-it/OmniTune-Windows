@@ -120,21 +120,50 @@ void secureZeroWString(std::wstring& s) {
     s.shrink_to_fit();
 }
 
+static bool isReparsePoint(const fs::path& p) {
+    const DWORD attrs = ::GetFileAttributesW(p.c_str());
+    return attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+static std::wstring canonicalLowerPath(const fs::path& p) {
+    std::error_code ec;
+    fs::path c = fs::weakly_canonical(p, ec);
+    if (ec) {
+        ec.clear();
+        c = fs::absolute(p, ec).lexically_normal();
+    }
+    std::wstring s = c.make_preferred().wstring();
+    std::transform(s.begin(), s.end(), s.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+    while (s.size() > 3 && s.back() == L'\\') s.pop_back();
+    return s;
+}
+
+static bool isSameOrSubpath(const std::wstring& child, const std::wstring& parent) {
+    if (child == parent) return true;
+    return child.size() > parent.size() && child.starts_with(parent) &&
+           (parent.back() == L'\\' || child[parent.size()] == L'\\');
+}
+
 uint64_t directorySizeBytes(const fs::path& dir, int* fileCountOut) {
     if (fileCountOut) *fileCountOut = 0;
     std::error_code ec;
-    if (dir.empty() || !fs::exists(dir, ec)) return 0;
+    if (dir.empty() || !fs::exists(dir, ec) || isReparsePoint(dir)) return 0;
     uint64_t total = 0;
     int count = 0;
     for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
          it != end && !ec; it.increment(ec)) {
+        const DWORD attrs = ::GetFileAttributesW(it->path().c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) continue;
+        if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) it.disable_recursion_pending();
+            continue;
+        }
+        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
         std::error_code fec;
-        if (it->is_regular_file(fec)) {
-            const auto sz = it->file_size(fec);
-            if (!fec) {
-                total += static_cast<uint64_t>(sz);
-                ++count;
-            }
+        const auto sz = it->file_size(fec);
+        if (!fec) {
+            total += static_cast<uint64_t>(sz);
+            ++count;
         }
     }
     if (fileCountOut) *fileCountOut = count;
@@ -152,16 +181,41 @@ StorageSummary computeStorageSummary(const fs::path& dataRoot,
     s.audioCacheBytes = directorySizeBytes(audioCacheDir);
     s.crashReportsBytes = directorySizeBytes(crashReportsDir, &s.crashReportCount);
     s.totalDataBytes = directorySizeBytes(dataRoot);
+    // Avoid double-counting overlapping directories if any cache dir lives outside dataRoot.
+    std::vector<std::wstring> countedRoots;
+    if (!dataRoot.empty()) countedRoots.push_back(canonicalLowerPath(dataRoot));
+    const std::pair<const fs::path*, uint64_t> extras[] = {
+        {&imageCacheDir, s.imageCacheBytes},
+        {&catalogCacheDir, s.catalogCacheBytes},
+        {&audioCacheDir, s.audioCacheBytes},
+        {&crashReportsDir, s.crashReportsBytes},
+    };
+    for (const auto& [dir, bytes] : extras) {
+        if (!dir || dir->empty() || bytes == 0) continue;
+        const std::wstring norm = canonicalLowerPath(*dir);
+        bool covered = false;
+        for (const auto& root : countedRoots) {
+            if (isSameOrSubpath(norm, root)) {
+                covered = true;
+                break;
+            }
+        }
+        if (!covered) {
+            s.totalDataBytes += bytes;
+            countedRoots.push_back(norm);
+        }
+    }
     return s;
 }
 
 uint64_t clearDirectoryContents(const fs::path& dir) {
     std::error_code ec;
-    if (dir.empty() || !fs::exists(dir, ec)) return 0;
+    if (dir.empty() || !fs::exists(dir, ec) || isReparsePoint(dir)) return 0;
     uint64_t freed = 0;
     for (fs::directory_iterator it(dir, ec), end; it != end && !ec; it.increment(ec)) {
         std::error_code sec;
         const fs::path p = it->path();
+        if (isReparsePoint(p)) continue;
         if (it->is_directory(sec)) {
             freed += directorySizeBytes(p);
             fs::remove_all(p, sec);

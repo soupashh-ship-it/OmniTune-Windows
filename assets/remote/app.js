@@ -221,9 +221,12 @@
   let webAudioKey = '';
   let webAudioBlobUrl = '';
 
+  function isSafeStreamUrl(u) {
+    return typeof u === 'string' && u.startsWith('/api/') && !u.startsWith('//') && !/[\r\n\\]/.test(u);
+  }
   function syncWebAudio() {
     if (!webAudio) return;
-    if (!state || !state.webPlayer || !state.streamUrl || !token) {
+    if (!state || !state.webPlayer || !isSafeStreamUrl(state.streamUrl) || !token) {
       if (!webAudio.paused) webAudio.pause();
       if (webAudioBlobUrl) { URL.revokeObjectURL(webAudioBlobUrl); webAudioBlobUrl = ''; }
       webAudio.removeAttribute('src');
