@@ -226,17 +226,27 @@ bool VideoPlayer::convert(ot::gfx::Renderer& renderer, const VideoDecoder::Frame
         if (slot.pixels.empty()) return true;
         ID2D1DeviceContext* dc = renderer.d2dContext();
         if (!dc) return false;
+        const int tw = f.texWidth > 0 ? f.texWidth : format_.texWidth;
+        const int th = f.texHeight > 0 ? f.texHeight : format_.texHeight;
+        if (tw <= 0 || th <= 0 || tw > 4096 || th > 4096) return false;
+        const uint64_t rowBytes64 = static_cast<uint64_t>(tw) * 4ULL;
+        const uint64_t needed64 = rowBytes64 * static_cast<uint64_t>(th);
+        if (slot.pixels.size() < needed64) return false;
+        if (bitmap_) {
+            const D2D1_SIZE_U sz = bitmap_->GetPixelSize();
+            if (sz.width != static_cast<UINT32>(tw) || sz.height != static_cast<UINT32>(th)) {
+                bitmap_.Reset();
+            }
+        }
         if (!bitmap_) {
             const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
                 D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
             const HRESULT hr =
-                dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(format_.texWidth),
-                                             static_cast<UINT32>(format_.texHeight)),
+                dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(tw), static_cast<UINT32>(th)),
                                  nullptr, 0, &props, &bitmap_);
             if (FAILED(hr)) return false;
         }
-        return SUCCEEDED(
-            bitmap_->CopyFromMemory(nullptr, slot.pixels.data(), static_cast<UINT32>(format_.texWidth) * 4));
+        return SUCCEEDED(bitmap_->CopyFromMemory(nullptr, slot.pixels.data(), static_cast<UINT32>(rowBytes64)));
     }
 
     if (!slot.texture || !ensureProcessor(renderer)) return false;

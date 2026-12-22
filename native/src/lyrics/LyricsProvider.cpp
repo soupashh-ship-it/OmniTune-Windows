@@ -152,9 +152,22 @@ std::string decodeXmlEntities(std::string_view s) {
             bool hex = (ent[1] == 'x' || ent[1] == 'X');
             const std::string_view num = ent.substr(hex ? 2 : 1);
             const auto res = std::from_chars(num.data(), num.data() + num.size(), cp, hex ? 16 : 10);
-            if (res.ec == std::errc{} && cp > 0) {
-                wchar_t wc = cp <= 0xFFFF ? static_cast<wchar_t>(cp) : L'?';
-                out += ot::core::toUtf8(std::wstring_view(&wc, 1));
+            if (res.ec == std::errc{} && cp > 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)) {
+                if (cp <= 0x7F) {
+                    out.push_back(static_cast<char>(cp));
+                } else if (cp <= 0x7FF) {
+                    out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                } else if (cp <= 0xFFFF) {
+                    out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                } else {
+                    out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                }
             } else {
                 out.append(s.substr(i, semi - i + 1));
             }
@@ -596,7 +609,9 @@ std::optional<RichLyrics> parseRichLrc(std::string_view utf8, std::string source
 }
 
 std::optional<RichLyrics> parseTtml(std::string_view xml, std::string source, int* durationMs) {
-    if (xml.empty()) return std::nullopt;
+    constexpr std::size_t kMaxTtmlBytes = 4 * 1024 * 1024;
+    constexpr std::size_t kMaxTtmlLines = 10000;
+    if (xml.empty() || xml.size() > kMaxTtmlBytes) return std::nullopt;
     RichLyrics out;
     out.source = std::move(source);
 
@@ -755,11 +770,15 @@ std::optional<RichLyrics> parseTtml(std::string_view xml, std::string source, in
                     currentLine.bgText = trimWide(
                         std::wstring_view(currentLine.bgText).substr(1, currentLine.bgText.size() - 2));
                 }
-                if (currentLine.endMs > 0 && durationMs && currentLine.endMs > *durationMs) {
+                if (currentLine.endMs > 0 && currentLine.endMs <= (std::numeric_limits<int>::max)() &&
+                    durationMs && currentLine.endMs > *durationMs) {
                     *durationMs = static_cast<int>(currentLine.endMs);
                 }
                 if (!currentLine.words.empty()) wordTiming = true;
-                if (!currentLine.text.empty() || currentLine.timeMs >= 0) out.lines.push_back(std::move(currentLine));
+                if ((!currentLine.text.empty() || currentLine.timeMs >= 0) && out.lines.size() < kMaxTtmlLines) {
+                    out.lines.push_back(std::move(currentLine));
+                    if (out.lines.size() >= kMaxTtmlLines) break;
+                }
             } else if (inP && name == "span") {
                 if (activeWord) {
                     activeWord = false;

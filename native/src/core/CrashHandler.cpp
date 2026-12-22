@@ -8,8 +8,10 @@
 #include <dbghelp.h>
 
 #include <algorithm>
+#include <atomic>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <vector>
 
@@ -17,7 +19,12 @@ namespace ot::core {
 
 namespace {
 
-bool g_installed = false;
+std::atomic<bool> g_installed{false};
+std::atomic<bool> g_dumpInProgress{false};
+
+constexpr size_t kPathBufChars = MAX_PATH * 2;
+wchar_t g_crashesDir[kPathBufChars]{};
+wchar_t g_markerPath[kPathBufChars]{};
 
 struct DumpRequest {
     EXCEPTION_POINTERS* exceptionPointers = nullptr;
@@ -25,15 +32,63 @@ struct DumpRequest {
     const wchar_t* kind = L"Native SEH crash";
 };
 
-void writeDumpImpl(const DumpRequest& req) {
-    const auto& paths = AppPaths::get();
-    std::error_code ec;
-    fs::create_directories(paths.crashes, ec);
+DumpRequest g_dumpReq{};
 
-    const std::wstring stamp = isoLocalTimestamp();
-    const fs::path dmp = paths.crashes / (L"crash-native-" + stamp + L".dmp");
+void appendCharsW(wchar_t* dst, size_t cap, size_t& pos, const wchar_t* src) noexcept {
+    while (*src && pos + 1 < cap) dst[pos++] = *src++;
+    dst[pos] = L'\0';
+}
 
-    HANDLE file = ::CreateFileW(dmp.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+void appendDigitsW(wchar_t* dst, size_t cap, size_t& pos, unsigned value, int width) noexcept {
+    wchar_t tmp[16]{};
+    for (int i = width - 1; i >= 0; --i) {
+        tmp[i] = static_cast<wchar_t>(L'0' + (value % 10));
+        value /= 10;
+    }
+    for (int i = 0; i < width && pos + 1 < cap; ++i) dst[pos++] = tmp[i];
+    dst[pos] = L'\0';
+}
+
+void appendAscii(char* dst, size_t cap, size_t& pos, const wchar_t* src) noexcept {
+    while (*src && pos + 1 < cap) {
+        const wchar_t ch = *src++;
+        dst[pos++] = (ch >= 0 && ch < 0x80) ? static_cast<char>(ch) : '?';
+    }
+    dst[pos] = '\0';
+}
+
+void appendAscii(char* dst, size_t cap, size_t& pos, const char* src) noexcept {
+    while (*src && pos + 1 < cap) dst[pos++] = *src++;
+    dst[pos] = '\0';
+}
+
+void writeDumpImpl(const DumpRequest& req) noexcept {
+    if (g_crashesDir[0] == L'\0') return;
+    ::CreateDirectoryW(g_crashesDir, nullptr);
+
+    SYSTEMTIME st{};
+    ::GetLocalTime(&st);
+    wchar_t filename[128]{};
+    size_t fnPos = 0;
+    appendCharsW(filename, 128, fnPos, L"crash-native-");
+    appendDigitsW(filename, 128, fnPos, st.wYear, 4);
+    appendDigitsW(filename, 128, fnPos, st.wMonth, 2);
+    appendDigitsW(filename, 128, fnPos, st.wDay, 2);
+    appendCharsW(filename, 128, fnPos, L"-");
+    appendDigitsW(filename, 128, fnPos, st.wHour, 2);
+    appendDigitsW(filename, 128, fnPos, st.wMinute, 2);
+    appendDigitsW(filename, 128, fnPos, st.wSecond, 2);
+    appendCharsW(filename, 128, fnPos, L"-");
+    appendDigitsW(filename, 128, fnPos, st.wMilliseconds, 3);
+    appendCharsW(filename, 128, fnPos, L".dmp");
+
+    wchar_t dmpPath[kPathBufChars]{};
+    size_t dp = 0;
+    appendCharsW(dmpPath, kPathBufChars, dp, g_crashesDir);
+    if (dp > 0 && dmpPath[dp - 1] != L'\\' && dmpPath[dp - 1] != L'/') appendCharsW(dmpPath, kPathBufChars, dp, L"\\");
+    appendCharsW(dmpPath, kPathBufChars, dp, filename);
+
+    HANDLE file = ::CreateFileW(dmpPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                 FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return;
 
@@ -48,11 +103,22 @@ void writeDumpImpl(const DumpRequest& req) {
                         req.exceptionPointers ? &info : nullptr, nullptr, nullptr);
     ::CloseHandle(file);
 
-    const std::string marker = toUtf8(req.kind) + " (" + toUtf8(dmp.filename().wstring()) + ")";
-    writeFileUtf8(CrashHandler::unreportedMarkerPath(), marker, /*withBom=*/false);
-    Log::error("Crash", marker);
-    Log::crashFlush();
-    CrashHandler::prune();
+    // Zero heap allocations and zero mutex acquisitions inside the crash path.
+    if (g_markerPath[0] != L'\0') {
+        char marker[512]{};
+        size_t mp = 0;
+        appendAscii(marker, sizeof(marker), mp, req.kind ? req.kind : L"Native SEH crash");
+        appendAscii(marker, sizeof(marker), mp, " (");
+        appendAscii(marker, sizeof(marker), mp, filename);
+        appendAscii(marker, sizeof(marker), mp, ")");
+        HANDLE mf = ::CreateFileW(g_markerPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (mf != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            ::WriteFile(mf, marker, static_cast<DWORD>(mp), &written, nullptr);
+            ::CloseHandle(mf);
+        }
+    }
 }
 
 DWORD WINAPI dumpThreadProc(LPVOID param) {
@@ -60,15 +126,19 @@ DWORD WINAPI dumpThreadProc(LPVOID param) {
     return 0;
 }
 
-void writeDumpOnDedicatedThread(EXCEPTION_POINTERS* exceptionPointers, const wchar_t* kind) {
-    DumpRequest req{exceptionPointers, ::GetCurrentThreadId(), kind};
+void writeDumpOnDedicatedThread(EXCEPTION_POINTERS* exceptionPointers, const wchar_t* kind) noexcept {
+    // Only one crash writes to static g_dumpReq; never pass stack pointers across a timed WaitForSingleObject.
+    if (g_dumpInProgress.exchange(true, std::memory_order_acq_rel)) return;
+    g_dumpReq.exceptionPointers = exceptionPointers;
+    g_dumpReq.crashingThreadId = ::GetCurrentThreadId();
+    g_dumpReq.kind = kind;
     // Stack-overflow-safe: run MiniDumpWriteDump on a fresh thread with its own stack.
-    HANDLE hThread = ::CreateThread(nullptr, 256 * 1024, dumpThreadProc, &req, 0, nullptr);
+    HANDLE hThread = ::CreateThread(nullptr, 256 * 1024, dumpThreadProc, &g_dumpReq, 0, nullptr);
     if (hThread) {
         ::WaitForSingleObject(hThread, 8000);
         ::CloseHandle(hThread);
     } else {
-        writeDumpImpl(req);
+        writeDumpImpl(g_dumpReq);
     }
 }
 
@@ -103,10 +173,15 @@ std::wstring CrashHandler::unreportedMarkerPath() {
 }
 
 void CrashHandler::install() {
-    if (g_installed) return;
-    g_installed = true;
+    if (g_installed.exchange(true, std::memory_order_acq_rel)) return;
     std::error_code ec;
-    fs::create_directories(AppPaths::get().crashes, ec);
+    const fs::path crashes = AppPaths::get().crashes;
+    fs::create_directories(crashes, ec);
+    const std::wstring dir = crashes.wstring();
+    const std::wstring marker = unreportedMarkerPath();
+    if (dir.size() + 1 <= kPathBufChars) std::wmemcpy(g_crashesDir, dir.c_str(), dir.size() + 1);
+    if (marker.size() + 1 <= kPathBufChars) std::wmemcpy(g_markerPath, marker.c_str(), marker.size() + 1);
+    prune();
     ::SetUnhandledExceptionFilter(filter);
     ::_set_purecall_handler(purecallHandler);
     ::_set_invalid_parameter_handler(invalidParamHandler);

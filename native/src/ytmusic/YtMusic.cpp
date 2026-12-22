@@ -57,6 +57,11 @@ std::mutex& activeSearchMutex() {
     static auto* m = new std::mutex();
     return *m;
 }
+std::condition_variable& activeSearchCv() {
+    static auto* cv = new std::condition_variable();
+    return *cv;
+}
+std::atomic<int> g_activeSearchWorkers{0};
 std::deque<std::shared_ptr<yte::CancellationTokenSource>>& activeSearchCts() {
     static auto* q = new std::deque<std::shared_ptr<yte::CancellationTokenSource>>();
     return *q;
@@ -327,20 +332,20 @@ private:
 };
 
 TtlCache<catalog::Album>& albums() {
-    static TtlCache<catalog::Album> c(30min, 48);
-    return c;
+    static auto* c = new TtlCache<catalog::Album>(30min, 48);
+    return *c;
 }
 TtlCache<ArtistResult>& artists() {
-    static TtlCache<ArtistResult> c(15min, 32);
-    return c;
+    static auto* c = new TtlCache<ArtistResult>(15min, 32);
+    return *c;
 }
 TtlCache<PlaylistPage>& playlists() {
-    static TtlCache<PlaylistPage> c(15min, 24);
-    return c;
+    static auto* c = new TtlCache<PlaylistPage>(15min, 24);
+    return *c;
 }
 TtlCache<catalog::SearchResults>& searches() {
-    static TtlCache<catalog::SearchResults> c(10min, 24);
-    return c;
+    static auto* c = new TtlCache<catalog::SearchResults>(10min, 24);
+    return *c;
 }
 
 constexpr std::chrono::seconds kAlbumTtl{7 * 24 * 3600}, kArtistTtl{24 * 3600}, kPlaylistTtl{6 * 3600}, kMoodsTtl{24 * 3600};
@@ -352,8 +357,8 @@ struct KindList {
     int phase = 0;   // playlists: 0 featured, 1 community
 };
 TtlCache<KindList>& kindLists() {
-    static TtlCache<KindList> c(10min, 48);
-    return c;
+    static auto* c = new TtlCache<KindList>(10min, 48);
+    return *c;
 }
 
 size_t countOf(const catalog::SearchResults& r, SearchKind kind) {
@@ -497,24 +502,32 @@ void setDiskCacheDir(const std::filesystem::path& dir) {
 }
 
 void shutdown() {
+    std::unique_lock searchLock(activeSearchMutex());
     g_shuttingDown.store(true, std::memory_order_release);
-    std::lock_guard searchLock(activeSearchMutex());
     for (const auto& cts : activeSearchCts()) {
         if (cts) cts->cancel();
     }
     activeSearchCts().clear();
+    activeSearchCv().wait_for(searchLock, std::chrono::milliseconds(2500),
+                              [] { return g_activeSearchWorkers.load(std::memory_order_acquire) == 0; });
 }
 
 catalog::SearchResults searchQuick(const std::string& query, int limit, const CT& ct) {
+    if (g_shuttingDown.load(std::memory_order_acquire)) {
+        throw yte::Exceptions::OperationCanceledException();
+    }
     const std::string key = "quick|" + std::to_string(limit) + "|" + query;
     if (auto hit = searches().get(key)) return std::move(*hit);
     catalog::SearchResults r = parseSearch(send("search", {{"query", query}}, ct));
     trimTo(r, limit > 0 ? static_cast<size_t>(limit) : 20);
-    searches().put(key, r);
+    if (!g_shuttingDown.load(std::memory_order_acquire)) searches().put(key, r);
     return r;
 }
 
 SearchBatch searchMore(const std::string& query, SearchKind kind, int offset, int count, const CT& ct) {
+    if (g_shuttingDown.load(std::memory_order_acquire)) {
+        throw yte::Exceptions::OperationCanceledException();
+    }
     const std::string key = std::to_string(static_cast<int>(kind)) + "|" + query;
     KindList l = kindLists().get(key).value_or(KindList{});
     const size_t want = static_cast<size_t>(std::max(0, offset)) + static_cast<size_t>(std::max(1, count));
@@ -616,6 +629,9 @@ bool hasAnyResults(const catalog::SearchResults& r) {
 catalog::SearchResults search(const std::string& query, int limit, const CT& ct,
                               std::chrono::milliseconds timeout, SearchProgressCallback onPartial) {
     ct.throwIfCancellationRequested();
+    if (g_shuttingDown.load(std::memory_order_acquire)) {
+        throw yte::Exceptions::OperationCanceledException();
+    }
     const std::string key = std::to_string(limit) + "|" + query;
     if (auto hit = searches().get(key)) return std::move(*hit);
     const int n = limit > 0 ? limit : 20;
@@ -626,6 +642,9 @@ catalog::SearchResults search(const std::string& query, int limit, const CT& ct,
     {
         constexpr std::size_t kMaxActiveSearches = 2;
         std::lock_guard searchLock(activeSearchMutex());
+        if (g_shuttingDown.load(std::memory_order_acquire)) {
+            throw yte::Exceptions::OperationCanceledException();
+        }
         auto& q = activeSearchCts();
         while (q.size() >= kMaxActiveSearches) {
             if (auto oldest = q.front()) oldest->cancel();
@@ -663,8 +682,37 @@ catalog::SearchResults search(const std::string& query, int limit, const CT& ct,
         if (!coord->closed.load(std::memory_order_acquire)) (*progressCb)(*snap);
     };
 
+    auto spawnWorker = [&](auto fn) {
+        {
+            std::lock_guard searchLock(activeSearchMutex());
+            if (g_shuttingDown.load(std::memory_order_acquire)) {
+                throw yte::Exceptions::OperationCanceledException();
+            }
+            g_activeSearchWorkers.fetch_add(1, std::memory_order_acq_rel);
+        }
+        try {
+            std::thread([f = std::move(fn)]() mutable {
+                struct WorkerDone {
+                    ~WorkerDone() {
+                        if (g_activeSearchWorkers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                            std::lock_guard searchLock(activeSearchMutex());
+                            activeSearchCv().notify_all();
+                        }
+                    }
+                } done;
+                if (!g_shuttingDown.load(std::memory_order_acquire)) f();
+            }).detach();
+        } catch (...) {
+            if (g_activeSearchWorkers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                std::lock_guard searchLock(activeSearchMutex());
+                activeSearchCv().notify_all();
+            }
+            throw;
+        }
+    };
+
     try {
-        std::thread([coord, query, workerCt, maybeNotifyPartial] {
+        spawnWorker([coord, query, workerCt, maybeNotifyPartial] {
             bool emit = false;
             try {
                 auto ov = parseSearch(send("search", {{"query", query}}, workerCt));
@@ -688,12 +736,12 @@ catalog::SearchResults search(const std::string& query, int limit, const CT& ct,
                 core::Log::warn("ytmusic", std::string("unfiltered search failed: ") + e.what());
             }
             coord->cv.notify_all();
-            maybeNotifyPartial(emit);
-        }).detach();
+            if (!g_shuttingDown.load(std::memory_order_acquire)) maybeNotifyPartial(emit);
+        });
 
         for (std::size_t i = 0; i < kinds.size(); ++i) {
             const SearchKind kind = kinds[i];
-            std::thread([coord, i, kind, query, n, workerCt, maybeNotifyPartial] {
+            spawnWorker([coord, i, kind, query, n, workerCt, maybeNotifyPartial] {
                 bool emit = false;
                 try {
                     SearchBatch b = searchMore(query, kind, 0, n, workerCt);
@@ -717,8 +765,8 @@ catalog::SearchResults search(const std::string& query, int limit, const CT& ct,
                     core::Log::warn("ytmusic", "search of kind " + std::to_string(i) + " failed: " + e.what());
                 }
                 coord->cv.notify_all();
-                maybeNotifyPartial(emit);
-            }).detach();
+                if (!g_shuttingDown.load(std::memory_order_acquire)) maybeNotifyPartial(emit);
+            });
         }
     } catch (...) {
         closeCallbacks();

@@ -8,11 +8,16 @@
 #include <WebView2.h>
 #include <WebView2EnvironmentOptions.h>
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace ot::app {
 namespace {
@@ -60,28 +65,98 @@ public:
     Impl(HWND parent, std::wstring userDataDirectory, std::function<void(std::string)> onComplete)
         : parent_(parent), userDataDirectory_(std::move(userDataDirectory)), onComplete_(std::move(onComplete)) {}
 
+    static std::mutex& registryMutex() {
+        static auto* m = new std::mutex();
+        return *m;
+    }
+
+    static std::vector<std::weak_ptr<Impl>>& activeWindows() {
+        static auto* list = new std::vector<std::weak_ptr<Impl>>();
+        return *list;
+    }
+
     static void open(HWND parent, std::wstring userDataDirectory, std::function<void(std::string)> onComplete) {
         std::shared_ptr<Impl> self;
         const auto fallback = onComplete;
         try {
             self = std::make_shared<Impl>(parent, std::move(userDataDirectory), std::move(onComplete));
+            {
+                std::lock_guard lock(registryMutex());
+                std::erase_if(activeWindows(), [](const std::weak_ptr<Impl>& w) { return w.expired(); });
+                activeWindows().push_back(self);
+            }
             std::thread([self] { self->run(); }).detach();
         } catch (...) {
+            if (self) {
+                std::lock_guard lock(registryMutex());
+                std::erase_if(activeWindows(), [&](const std::weak_ptr<Impl>& w) {
+                    const auto sp = w.lock();
+                    return !sp || sp == self;
+                });
+            }
             if (fallback) fallback({});
         }
     }
 
+    static void closeAllActive() {
+        std::vector<std::shared_ptr<Impl>> snapshot;
+        {
+            std::lock_guard lock(registryMutex());
+            for (const auto& weak : activeWindows()) {
+                if (auto sp = weak.lock()) snapshot.push_back(std::move(sp));
+            }
+        }
+        for (const auto& inst : snapshot) {
+            inst->requestShutdownClose();
+        }
+        for (const auto& inst : snapshot) {
+            inst->waitDone(std::chrono::milliseconds(2000));
+        }
+    }
+
 private:
+    void requestShutdownClose() {
+        shutdownRequested_.store(true, std::memory_order_release);
+        HWND hwnd = nullptr;
+        {
+            std::lock_guard lock(stateMutex_);
+            hwnd = hwnd_;
+        }
+        if (hwnd && ::IsWindow(hwnd)) {
+            ::PostMessageW(hwnd, kCloseAfterCapture, 0, 0);
+        }
+    }
+
+    void waitDone(std::chrono::milliseconds timeout) {
+        std::unique_lock lock(stateMutex_);
+        doneCv_.wait_for(lock, timeout, [&] { return threadDone_; });
+    }
+
+    void markDone() {
+        {
+            std::lock_guard lock(stateMutex_);
+            threadDone_ = true;
+            hwnd_ = nullptr;
+        }
+        doneCv_.notify_all();
+        std::lock_guard lock(registryMutex());
+        std::erase_if(activeWindows(), [this](const std::weak_ptr<Impl>& w) {
+            const auto sp = w.lock();
+            return !sp || sp.get() == this;
+        });
+    }
+
     void run() {
         const HRESULT apartment = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         if (FAILED(apartment)) {
             closeAndComplete({});
+            markDone();
             return;
         }
         const HRESULT initResult = ::CoInitializeSecurity(nullptr, -1, nullptr, nullptr, RPC_C_AUTHN_LEVEL_DEFAULT,
                                                            RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE, nullptr);
         (void)initResult; // S_FALSE/RPC_E_TOO_LATE are normal when another COM client initialized security first.
-        if (createWindow()) {
+        if (!shutdownRequested_.load(std::memory_order_acquire) && createWindow()) {
             MSG message{};
             while (::GetMessageW(&message, nullptr, 0, 0) > 0) {
                 ::TranslateMessage(&message);
@@ -91,6 +166,7 @@ private:
             closeAndComplete({});
         }
         ::CoUninitialize();
+        markDone();
     }
 
     bool createWindow() {
@@ -107,7 +183,8 @@ private:
         if (!atom && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
 
         RECT anchor{};
-        if (!parent_ || !::GetWindowRect(parent_, &anchor)) ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &anchor, 0);
+        const bool parentAlive = parent_ && ::IsWindow(parent_);
+        if (!parentAlive || !::GetWindowRect(parent_, &anchor)) ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &anchor, 0);
         RECT bounds{0, 0, 560, 780};
         constexpr DWORD style = WS_OVERLAPPEDWINDOW;
         ::AdjustWindowRectEx(&bounds, style, FALSE, 0);
@@ -115,15 +192,23 @@ private:
         const int height = bounds.bottom - bounds.top;
         const int x = anchor.left + ((anchor.right - anchor.left) - width) / 2;
         const int y = anchor.top + ((anchor.bottom - anchor.top) - height) / 2;
-        hwnd_ = ::CreateWindowExW(WS_EX_DLGMODALFRAME, kClassName, L"Connect to Spotify", style, x, y, width, height,
-                                  parent_, nullptr, ::GetModuleHandleW(nullptr), this);
-        if (!hwnd_) return false;
+        HWND created = ::CreateWindowExW(WS_EX_DLGMODALFRAME, kClassName, L"Connect to Spotify", style, x, y, width,
+                                         height, parentAlive ? parent_ : nullptr, nullptr, ::GetModuleHandleW(nullptr),
+                                         this);
+        {
+            std::lock_guard lock(stateMutex_);
+            hwnd_ = created;
+        }
+        if (!created) return false;
+        if (shutdownRequested_.load(std::memory_order_acquire)) {
+            ::PostMessageW(created, kCloseAfterCapture, 0, 0);
+            return true;
+        }
 
         std::error_code ec;
         std::filesystem::create_directories(userDataDirectory_, ec);
-        if (parent_) ::EnableWindow(parent_, FALSE);
-        ::ShowWindow(hwnd_, SW_SHOWNORMAL);
-        ::UpdateWindow(hwnd_);
+        ::ShowWindow(created, SW_SHOWNORMAL);
+        ::UpdateWindow(created);
         createWebView();
         return true;
     }
@@ -242,28 +327,37 @@ private:
         if (finished_) return;
         finished_ = true;
         cookie_ = std::move(cookie);
-        if (hwnd_) {
-            ::PostMessageW(hwnd_, kCloseAfterCapture, 0, 0);
+        HWND hwnd = nullptr;
+        {
+            std::lock_guard lock(stateMutex_);
+            hwnd = hwnd_;
+        }
+        if (hwnd && ::IsWindow(hwnd)) {
+            ::PostMessageW(hwnd, kCloseAfterCapture, 0, 0);
         } else {
             closeAndComplete({});
         }
     }
 
     void closeAndComplete(std::string cookie) {
+        finished_ = true;
         if (navigationToken_.value && webview_) webview_->remove_NavigationCompleted(navigationToken_);
         if (newWindowToken_.value && webview_) webview_->remove_NewWindowRequested(newWindowToken_);
         if (controller_) controller_->Close();
         controller_.Reset();
         webview_.Reset();
         environment_.Reset();
-        if (hwnd_) {
-            HWND closing = hwnd_;
+        HWND closing = nullptr;
+        {
+            std::lock_guard lock(stateMutex_);
+            closing = hwnd_;
             hwnd_ = nullptr;
+        }
+        if (closing && ::IsWindow(closing)) {
             ::SetWindowLongPtrW(closing, GWLP_USERDATA, 0);
             ::DestroyWindow(closing);
         }
-        if (parent_) {
-            ::EnableWindow(parent_, TRUE);
+        if (parent_ && ::IsWindow(parent_)) {
             ::SetForegroundWindow(parent_);
         }
         std::error_code ec;
@@ -289,7 +383,10 @@ private:
                 return 0;
             }
             if (message == WM_DESTROY) {
-                self->hwnd_ = nullptr;
+                {
+                    std::lock_guard lock(self->stateMutex_);
+                    self->hwnd_ = nullptr;
+                }
                 ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 if (!self->finished_) {
                     self->finished_ = true;
@@ -307,6 +404,10 @@ private:
         return ::DefWindowProcW(hwnd, message, wparam, lparam);
     }
 
+    std::mutex stateMutex_;
+    std::condition_variable doneCv_;
+    std::atomic<bool> shutdownRequested_{false};
+    bool threadDone_ = false;
     HWND parent_ = nullptr;
     HWND hwnd_ = nullptr;
     std::wstring userDataDirectory_;
@@ -325,6 +426,10 @@ private:
 void SpotifyLoginWindow::open(HWND parent, std::wstring userDataDirectory,
                               std::function<void(std::string)> onComplete) {
     Impl::open(parent, std::move(userDataDirectory), std::move(onComplete));
+}
+
+void SpotifyLoginWindow::closeActive() {
+    Impl::closeAllActive();
 }
 
 } // namespace ot::app

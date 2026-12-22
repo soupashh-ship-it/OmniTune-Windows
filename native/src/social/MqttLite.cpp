@@ -186,8 +186,11 @@ bool MqttClient::connect(const ConnectOptions& opt, std::string* errorOut) {
     pushUtf8(pl, opt.clientId);
     if (!opt.willTopic.empty()) {
         pushUtf8(pl, opt.willTopic);
-        pushU16(pl, static_cast<uint16_t>(opt.willPayload.size()));
-        pl.insert(pl.end(), opt.willPayload.begin(), opt.willPayload.end());
+        const std::size_t willLen = (std::min<std::size_t>)(opt.willPayload.size(), 65535);
+        pushU16(pl, static_cast<uint16_t>(willLen));
+        if (willLen > 0) {
+            pl.insert(pl.end(), opt.willPayload.begin(), opt.willPayload.begin() + static_cast<std::ptrdiff_t>(willLen));
+        }
     }
 
     const std::vector<uint8_t> rem = encodeRemainingLength(vh.size() + pl.size());
@@ -211,7 +214,8 @@ bool MqttClient::connect(const ConnectOptions& opt, std::string* errorOut) {
     }
 
     _connected = true;
-    _reader = std::thread([this, ka = opt.keepAliveSec] { readerLoop(ka); });
+    const std::uintptr_t readerSock = static_cast<std::uintptr_t>(s);
+    _reader = std::thread([this, readerSock, ka = opt.keepAliveSec] { readerLoop(readerSock, ka); });
     return true;
 }
 
@@ -250,23 +254,25 @@ void MqttClient::disconnect() {
         const std::vector<uint8_t> disc = {0xE0, 0x00};
         (void)sendPacket(disc);
     }
+    SOCKET toClose = INVALID_SOCKET;
     {
         std::scoped_lock lock(_sendMu);
         if (_sock != ~std::uintptr_t{0}) {
-            ::shutdown(sockOf(_sock), SD_BOTH);
-            ::closesocket(sockOf(_sock));
+            toClose = sockOf(_sock);
             _sock = ~std::uintptr_t{0};
+            ::shutdown(toClose, SD_BOTH);
         }
     }
     if (_reader.joinable()) _reader.join();
+    if (toClose != INVALID_SOCKET) ::closesocket(toClose);
     if (_wsa) {
         ::WSACleanup();
         _wsa = false;
     }
 }
 
-void MqttClient::readerLoop(int keepAliveSec) {
-    const SOCKET s = sockOf(_sock);
+void MqttClient::readerLoop(std::uintptr_t sock, int keepAliveSec) {
+    const SOCKET s = sockOf(sock);
     auto lastPing = std::chrono::steady_clock::now();
     const auto pingEvery = std::chrono::milliseconds((std::max)(5, keepAliveSec / 2) * 1000);
 

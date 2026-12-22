@@ -25,16 +25,22 @@ constexpr wchar_t kUserAgent[] =
     L"Safari/537.36 OmniTune/0.2.1";
 
 struct RequestContext {
+    std::atomic<LONG> refs{1};
     HANDLE done = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE closed = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    DWORD bytes = 0;
-    DWORD error = 0;
+    std::atomic<DWORD> bytes{0};
+    std::atomic<DWORD> error{0};
     RequestContext() = default;
     RequestContext(const RequestContext&) = delete;
     RequestContext& operator=(const RequestContext&) = delete;
+    void addRef() noexcept { refs.fetch_add(1, std::memory_order_relaxed); }
+    void release() noexcept {
+        if (refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete this;
+    }
+private:
     ~RequestContext() {
-        ::CloseHandle(done);
-        ::CloseHandle(closed);
+        if (done) ::CloseHandle(done);
+        if (closed) ::CloseHandle(closed);
     }
 };
 
@@ -44,22 +50,23 @@ void CALLBACK onWinHttpStatus(HINTERNET, DWORD_PTR context, DWORD status, LPVOID
     switch (status) {
     case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
     case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
-        ctx->error = 0;
-        ::SetEvent(ctx->done);
+        ctx->error.store(0, std::memory_order_relaxed);
+        if (ctx->done) ::SetEvent(ctx->done);
         break;
     case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
-        ctx->bytes = length;
-        ctx->error = 0;
-        ::SetEvent(ctx->done);
+        ctx->bytes.store(length, std::memory_order_relaxed);
+        ctx->error.store(0, std::memory_order_relaxed);
+        if (ctx->done) ::SetEvent(ctx->done);
         break;
     case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR: {
         const auto* r = static_cast<const WINHTTP_ASYNC_RESULT*>(info);
-        ctx->error = (r && r->dwError) ? r->dwError : ERROR_WINHTTP_INTERNAL_ERROR;
-        ::SetEvent(ctx->done);
+        ctx->error.store((r && r->dwError) ? r->dwError : ERROR_WINHTTP_INTERNAL_ERROR, std::memory_order_relaxed);
+        if (ctx->done) ::SetEvent(ctx->done);
         break;
     }
     case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING:
-        ::SetEvent(ctx->closed);
+        if (ctx->closed) ::SetEvent(ctx->closed);
+        ctx->release();
         break;
     default:
         break;
@@ -321,10 +328,16 @@ HttpMediaBuffer::Fetch HttpMediaBuffer::fetch(HttpState& http, int64_t start, in
         headers = L"Range: bytes=" + std::to_wstring(start) + L"-" + std::to_wstring(last) + L"\r\n";
     }
 
-    RequestContext ctx;
+    auto* ctx = new RequestContext();
+    if (!ctx->done || !ctx->closed) {
+        ctx->release();
+        error = "CreateEventW failed for HTTP stream";
+        return Fetch::Retry;
+    }
     HINTERNET req = ::WinHttpOpenRequest(http.connection.h, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                          WINHTTP_DEFAULT_ACCEPT_TYPES, http.secure ? WINHTTP_FLAG_SECURE : 0);
     if (!req) {
+        ctx->release();
         error = winHttpError("WinHttpOpenRequest", ::GetLastError());
         return Fetch::Retry;
     }
@@ -332,17 +345,29 @@ HttpMediaBuffer::Fetch HttpMediaBuffer::fetch(HttpState& http, int64_t start, in
     if (!::WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof redirectPolicy)) {
         error = "could not disable automatic HTTP redirects";
         ::WinHttpCloseHandle(req);
+        ctx->release();
         return Fetch::Fatal;
     }
     ot::core::HttpClient::get().applyProxyCredentials(req);
-    auto ctxValue = reinterpret_cast<DWORD_PTR>(&ctx);
-    ::WinHttpSetOption(req, WINHTTP_OPTION_CONTEXT_VALUE, &ctxValue, sizeof ctxValue);
-    auto closeReq = [&] {
+    auto ctxValue = reinterpret_cast<DWORD_PTR>(ctx);
+    ctx->addRef(); // Owned by WinHTTP until WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING.
+    if (!::WinHttpSetOption(req, WINHTTP_OPTION_CONTEXT_VALUE, &ctxValue, sizeof ctxValue)) {
+        error = winHttpError("WinHttpSetOption", ::GetLastError());
+        ctx->release(); // callback ref not attached
         ::WinHttpCloseHandle(req);
-        ::WaitForSingleObject(ctx.closed, 10000);
+        ctx->release(); // caller ref
+        return Fetch::Retry;
+    }
+    bool reqClosed = false;
+    auto closeReq = [&] {
+        if (reqClosed) return;
+        reqClosed = true;
+        ::WinHttpCloseHandle(req);
+        ::WaitForSingleObject(ctx->closed, 10000);
+        ctx->release(); // Safe even if HANDLE_CLOSING arrives after the 10s timeout.
     };
     auto finishWait = [&](const char* what) -> Fetch {
-        switch (waitOp(ctx.done, side)) {
+        switch (waitOp(ctx->done, side)) {
         case 1:
             closeReq();
             return Fetch::Cancelled;
@@ -352,8 +377,9 @@ HttpMediaBuffer::Fetch HttpMediaBuffer::fetch(HttpState& http, int64_t start, in
         default:
             break;
         }
-        if (ctx.error) {
-            error = winHttpError(what, ctx.error);
+        const DWORD err = ctx->error.load(std::memory_order_relaxed);
+        if (err) {
+            error = winHttpError(what, err);
             closeReq();
             return Fetch::Retry;
         }
@@ -431,14 +457,15 @@ HttpMediaBuffer::Fetch HttpMediaBuffer::fetch(HttpState& http, int64_t start, in
         }
         if (pos >= stop) break;
         const DWORD want = static_cast<DWORD>(std::min<int64_t>(kPiece, stop - pos));
-        ctx.bytes = 0;
+        ctx->bytes.store(0, std::memory_order_relaxed);
         if (!::WinHttpReadData(req, _data + pos, want, nullptr)) {
             error = winHttpError("WinHttpReadData", ::GetLastError());
             result = Fetch::Retry;
             break;
         }
         if (auto r = finishWait("read"); r != Fetch::Ok) return r;
-        if (ctx.bytes == 0) {
+        const DWORD bytesRead = ctx->bytes.load(std::memory_order_relaxed);
+        if (bytesRead == 0) {
             if (pos < stop) {
                 error = "connection closed early";
                 result = Fetch::Retry;
@@ -447,12 +474,12 @@ HttpMediaBuffer::Fetch HttpMediaBuffer::fetch(HttpState& http, int64_t start, in
         }
         {
             std::lock_guard lock(_mutex);
-            addRangeLocked(pos, pos + ctx.bytes);
-            if (!side) _reqPos = pos + ctx.bytes;
+            addRangeLocked(pos, pos + bytesRead);
+            if (!side) _reqPos = pos + bytesRead;
         }
-        pos += ctx.bytes;
-        got += ctx.bytes;
-        _downloaded.fetch_add(ctx.bytes);
+        pos += bytesRead;
+        got += bytesRead;
+        _downloaded.fetch_add(bytesRead);
         _cv.notify_all();
         if (_cancelled.load()) {
             result = Fetch::Cancelled;

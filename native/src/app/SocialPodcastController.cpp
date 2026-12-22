@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdio>
 #include <ctime>
 #include <mutex>
@@ -28,6 +29,9 @@ struct CastTrustRequest {
     std::wstring fingerprint;
     bool changed = false;
     bool accepted = false;
+    bool done = false;
+    std::mutex mu;
+    std::condition_variable cv;
 };
 
 bool copyTextToClipboard(HWND hwnd, std::wstring_view text) {
@@ -252,6 +256,8 @@ struct SharedServices {
 
     std::mutex jamActionMu;
     std::mutex podcastProgressMu;
+    std::mutex trustMu;
+    std::vector<std::shared_ptr<CastTrustRequest>> pendingTrustRequests;
     std::mutex bgMu;
     std::vector<std::thread> bgWorkers;
 
@@ -555,10 +561,34 @@ SocialPodcastController::SocialPodcastController(HWND hwnd, const ot::core::AppP
 
     shared->cast.onTrustCertificate = [shared, target](const ot::cast::CastDevice& device,
                                                         std::string_view fingerprint, bool changed) {
-        if (!target || shared->shuttingDown.load(std::memory_order_acquire)) return false;
-        CastTrustRequest request{ot::core::toWide(device.name), ot::core::toWide(fingerprint), changed, false};
-        ::SendMessageW(target, kCastMessage, 1, reinterpret_cast<LPARAM>(&request));
-        return request.accepted;
+        if (!target || !::IsWindow(target) || shared->shuttingDown.load(std::memory_order_acquire)) return false;
+        auto req = std::make_shared<CastTrustRequest>();
+        req->name = ot::core::toWide(device.name);
+        req->fingerprint = ot::core::toWide(fingerprint);
+        req->changed = changed;
+        {
+            std::lock_guard<std::mutex> lock(shared->trustMu);
+            if (shared->shuttingDown.load(std::memory_order_acquire)) return false;
+            shared->pendingTrustRequests.push_back(req);
+        }
+        auto* carrier = new std::shared_ptr<CastTrustRequest>(req);
+        if (!::PostMessageW(target, kCastMessage, 1, reinterpret_cast<LPARAM>(carrier))) {
+            delete carrier;
+            std::lock_guard<std::mutex> lock(shared->trustMu);
+            std::erase(shared->pendingTrustRequests, req);
+            return false;
+        }
+        bool accepted = false;
+        {
+            std::unique_lock<std::mutex> lock(req->mu);
+            req->cv.wait(lock, [&] {
+                return req->done || shared->shuttingDown.load(std::memory_order_acquire);
+            });
+            accepted = !shared->shuttingDown.load(std::memory_order_acquire) && req->accepted;
+        }
+        std::lock_guard<std::mutex> lock(shared->trustMu);
+        std::erase(shared->pendingTrustRequests, req);
+        return accepted;
     };
 
     shared->cast.onChanged = [shared, target] {
@@ -686,7 +716,20 @@ void SocialPodcastController::initialize(ot::ui::ShellState& state, bool allowBa
 
 void SocialPodcastController::stop() {
     if (!_impl || !_impl->svc) return;
-    _impl->svc->shuttingDown.store(true, std::memory_order_relaxed);
+    _impl->svc->shuttingDown.store(true, std::memory_order_release);
+    std::vector<std::shared_ptr<CastTrustRequest>> pending;
+    {
+        std::lock_guard<std::mutex> lock(_impl->svc->trustMu);
+        pending.swap(_impl->svc->pendingTrustRequests);
+    }
+    for (const auto& req : pending) {
+        {
+            std::lock_guard<std::mutex> lock(req->mu);
+            req->accepted = false;
+            req->done = true;
+        }
+        req->cv.notify_all();
+    }
     _impl->svc->cast.disconnect(false);
 }
 
@@ -740,20 +783,32 @@ void SocialPodcastController::onLocalTrackStarted(const ot::ui::ShellState& stat
 bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM wparam, LPARAM lparam, ot::ui::ShellState& state,
                                                   const SocialPlaybackActions& actions) {
     if (message == kCastMessage && wparam == 1) {
-        auto* request = reinterpret_cast<CastTrustRequest*>(lparam);
-        if (!request || _impl->svc->shuttingDown.load(std::memory_order_acquire)) return true;
-        const std::wstring body = L"Receiver: " + request->name + L"\n\nVerify this SHA-256 certificate fingerprint with the receiver before trusting it.\n\n" +
-                                  request->fingerprint + L"\n\nA changed certificate requires re-pairing.";
-        TASKDIALOGCONFIG config{};
-        config.cbSize = sizeof(config);
-        config.hwndParent = _impl->hwnd;
-        config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
-        config.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
-        config.pszWindowTitle = L"Cast certificate trust";
-        config.pszMainInstruction = request->changed ? L"Re-pair this Cast receiver?" : L"Trust this Cast receiver?";
-        config.pszContent = body.c_str();
-        int button = IDNO;
-        request->accepted = SUCCEEDED(::TaskDialogIndirect(&config, &button, nullptr, nullptr)) && button == IDYES;
+        std::unique_ptr<std::shared_ptr<CastTrustRequest>> carrier(
+            reinterpret_cast<std::shared_ptr<CastTrustRequest>*>(lparam));
+        if (!carrier || !*carrier) return true;
+        auto request = *carrier;
+        bool accepted = false;
+        if (!_impl->svc->shuttingDown.load(std::memory_order_acquire) && _impl->hwnd && ::IsWindow(_impl->hwnd)) {
+            const std::wstring body = L"Receiver: " + request->name +
+                                      L"\n\nVerify this SHA-256 certificate fingerprint with the receiver before trusting it.\n\n" +
+                                      request->fingerprint + L"\n\nA changed certificate requires re-pairing.";
+            TASKDIALOGCONFIG config{};
+            config.cbSize = sizeof(config);
+            config.hwndParent = _impl->hwnd;
+            config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
+            config.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
+            config.pszWindowTitle = L"Cast certificate trust";
+            config.pszMainInstruction = request->changed ? L"Re-pair this Cast receiver?" : L"Trust this Cast receiver?";
+            config.pszContent = body.c_str();
+            int button = IDNO;
+            accepted = SUCCEEDED(::TaskDialogIndirect(&config, &button, nullptr, nullptr)) && button == IDYES;
+        }
+        {
+            std::lock_guard<std::mutex> lock(request->mu);
+            request->accepted = accepted;
+            request->done = true;
+        }
+        request->cv.notify_all();
         return true;
     }
     if (message == kCastMessage) {

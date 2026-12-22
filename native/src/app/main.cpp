@@ -3762,7 +3762,7 @@ int runApp(const LaunchOptions& options) {
     state.windowCornerRadiusDip = window.cornerRadius();
     state.windowWidth = static_cast<int>(window.renderer().width() / window.renderer().dpiScale());
     state.windowHeight = static_cast<int>(window.renderer().height() / window.renderer().dpiScale());
-    std::unique_ptr<ot::audio::AudioCacheStore> downloadCache;
+    std::shared_ptr<ot::audio::AudioCacheStore> downloadCache;
     std::shared_ptr<ot::audio::StreamResolver> streamResolver;
     std::unique_ptr<ot::audio::downloads::DownloadQueue> downloadQueue;
     std::unique_ptr<ot::audio::YouTubeCatalogSearch> catalogSearch;
@@ -3785,7 +3785,7 @@ int runApp(const LaunchOptions& options) {
             window.hwnd(), appPaths, settings, history, likedTracks, queueStore);
     }
     if (options.screenshot.empty() && !options.perf) {
-        downloadCache = std::make_unique<ot::audio::AudioCacheStore>(ot::core::AppPaths::get().audioCache);
+        downloadCache = std::make_shared<ot::audio::AudioCacheStore>(ot::core::AppPaths::get().audioCache);
         downloadCache->setMaxBytes(static_cast<uint64_t>((std::max)(64, state.audioCacheMb)) * 1024ULL * 1024ULL);
         streamResolver = std::make_shared<ot::audio::StreamResolver>();
         if (ot::app::qa::fixtureRoot().empty() &&
@@ -3825,7 +3825,7 @@ int runApp(const LaunchOptions& options) {
         refreshDownloadRows(state, *downloadQueue);
         catalogSearch = std::make_unique<ot::audio::YouTubeCatalogSearch>();
         playback = std::make_unique<ot::audio::PlaybackController>();
-        playback->setStreamDependencies(streamResolver, downloadCache.get());
+        playback->setStreamDependencies(streamResolver, downloadCache);
         playback->setEqualizer(makeEqSettings());
         playback->setSpeech(makeSpeechSettings());
         autoEqCatalog = &ot::audio::AutoEqCatalog::current();
@@ -16302,6 +16302,7 @@ int runApp(const LaunchOptions& options) {
     const int exitCode = window.run();
     wave4Async->shuttingDown.store(true, std::memory_order_release);
     ot::ytm::shutdown();
+    ot::app::SpotifyLoginWindow::closeActive();
     ot::winshell::shutdownWinShell();
     if (socialPodcastController) socialPodcastController->stop();
     if (remoteController) remoteController->stop();

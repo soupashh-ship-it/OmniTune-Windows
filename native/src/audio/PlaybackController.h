@@ -92,7 +92,7 @@ public:
     PlaybackController(const PlaybackController&) = delete;
     PlaybackController& operator=(const PlaybackController&) = delete;
 
-    void setStreamDependencies(std::shared_ptr<StreamResolver> resolver, AudioCacheStore* cache);
+    void setStreamDependencies(std::shared_ptr<StreamResolver> resolver, std::shared_ptr<AudioCacheStore> cache);
 
     bool playFile(const std::filesystem::path& file, std::string title, std::string artist,
                   int64_t durationHintMs, std::wstring_view outputDeviceId, bool exclusive, float volume,
@@ -148,7 +148,7 @@ private:
     radio::RadioPlayback _radio;
     WasapiOutput _output;
     std::shared_ptr<StreamResolver> _resolver;
-    AudioCacheStore* _cache = nullptr;
+    std::shared_ptr<AudioCacheStore> _cache;
     std::shared_ptr<HttpMediaBuffer> _activeStreamBuffer;
 
     std::thread _radioStartThread;

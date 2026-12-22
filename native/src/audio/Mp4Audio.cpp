@@ -181,6 +181,7 @@ struct Mp4AudioSource::Impl {
     ComPtr<IMFByteStream> byteStream;
     bool mfStarted = false;
     bool coInitialized = false;
+    DWORD ownerThreadId = 0;
     bool eof = false;
     uint32_t rate = 48000;
     uint32_t channels = 2;
@@ -193,6 +194,7 @@ struct Mp4AudioSource::Impl {
         rate = outputSampleRate;
         channels = outputChannels;
         // MF works inside an apartment; tolerate one already being set up with another model.
+        ownerThreadId = ::GetCurrentThreadId();
         const HRESULT co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         coInitialized = SUCCEEDED(co);   // S_FALSE also requires a matching CoUninitialize.
         if (FAILED(co) && co != RPC_E_CHANGED_MODE) {
@@ -201,6 +203,10 @@ struct Mp4AudioSource::Impl {
         }
         const HRESULT mf = ::MFStartup(MF_VERSION, MFSTARTUP_FULL);
         if (FAILED(mf)) {
+            if (coInitialized) {
+                ::CoUninitialize();
+                coInitialized = false;
+            }
             error = "MFStartup failed";
             return false;
         }
@@ -324,7 +330,7 @@ Mp4AudioSource::~Mp4AudioSource() {
         _impl->reader.Reset();
         _impl->byteStream.Reset();
         if (_impl->mfStarted) ::MFShutdown();
-        if (_impl->coInitialized) ::CoUninitialize();
+        if (_impl->coInitialized && ::GetCurrentThreadId() == _impl->ownerThreadId) ::CoUninitialize();
     }
 }
 

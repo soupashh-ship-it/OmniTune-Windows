@@ -37,6 +37,11 @@ struct Element {
     size_t headerSize = 0;
 };
 
+size_t advanceClamped(size_t base, uint64_t delta, size_t limit) {
+    if (base >= limit) return limit;
+    return delta > static_cast<uint64_t>(limit - base) ? limit : base + static_cast<size_t>(delta);
+}
+
 bool readId(const uint8_t* data, size_t size, size_t& pos, uint32_t& id) {
     if (pos >= size) return false;
     const uint8_t first = data[pos];
@@ -47,7 +52,7 @@ bool readId(const uint8_t* data, size_t size, size_t& pos, uint32_t& id) {
             break;
         }
     }
-    if (length < 1 || length > 4 || pos + static_cast<size_t>(length) > size) return false;
+    if (length < 1 || length > 4 || static_cast<size_t>(length) > size - pos) return false;
     uint32_t value = 0;
     for (int i = 0; i < length; ++i) value = (value << 8) | data[pos + static_cast<size_t>(i)];
     id = value;
@@ -65,7 +70,7 @@ bool readSize(const uint8_t* data, size_t size, size_t& pos, uint64_t& value) {
             break;
         }
     }
-    if (length < 1 || length > 8 || pos + static_cast<size_t>(length) > size) return false;
+    if (length < 1 || length > 8 || static_cast<size_t>(length) > size - pos) return false;
 
     uint64_t result = static_cast<uint64_t>(first) & ((1u << (8 - length)) - 1u);
     bool allOnes = result == ((1u << (8 - length)) - 1u);
@@ -119,8 +124,8 @@ bool parseBlockPayload(const uint8_t* data, size_t size, uint8_t flags, std::vec
 
     // The track number uses the same vint form as a size but never "unknown".
     (void)trackBytes;
+    if (pos > size || size - pos < 3) return false;
     pos += 2;   // int16 timecode relative to the cluster
-    if (pos >= size) return false;
     pos += 1;   // flags byte already given by the caller
     (void)flags;
 
@@ -189,7 +194,7 @@ bool parseBlockPayload(const uint8_t* data, size_t size, uint8_t flags, std::vec
                 break;
             }
         }
-        if (vintLength < 1 || vintLength > 8 || pos + static_cast<size_t>(vintLength) > size) return false;
+        if (vintLength < 1 || vintLength > 8 || static_cast<size_t>(vintLength) > size - pos) return false;
         uint64_t raw = firstByte & ((1u << (8 - vintLength)) - 1u);
         for (int k = 1; k < vintLength; ++k) raw = (raw << 8) | data[pos + static_cast<size_t>(k)];
         const uint64_t bias = (1ull << (7 * vintLength - 1)) - 1;
@@ -202,7 +207,7 @@ bool parseBlockPayload(const uint8_t* data, size_t size, uint8_t flags, std::vec
     size_t used = pos;
     const uint8_t* cursor = data + pos;
     for (const size_t frameSize : sizes) {
-        if (used + frameSize > size) return false;
+        if (used > size || frameSize > size - used) return false;
         frames.emplace_back(cursor, frameSize);
         cursor += frameSize;
         used += frameSize;
@@ -257,12 +262,12 @@ bool WebmOpusReader::parseTracks() {
         }
         if (element.id != kTracks) {
             if (element.size == ~0ull) continue;   // unknown size container: keep walking
-            _pos = std::min(_data.size(), _pos + static_cast<size_t>(element.size));
+            _pos = advanceClamped(_pos, element.size, _data.size());
             continue;
         }
-        const size_t end = std::min(_data.size(), _pos + static_cast<size_t>(element.size));
+        const size_t end = element.size == ~0ull ? _data.size() : advanceClamped(_pos, element.size, _data.size());
         size_t cursor = _pos;
-        while (cursor + 2 <= end) {
+        while (cursor <= end && end - cursor >= 2) {
             Element entry;
             size_t probe = cursor;
             if (!readElement(_data.data(), end, probe, entry)) {
@@ -270,21 +275,21 @@ bool WebmOpusReader::parseTracks() {
                 continue;
             }
             if (entry.id != kTrackEntry) {
-                cursor = entry.size == ~0ull ? probe : std::min(end, probe + static_cast<size_t>(entry.size));
+                cursor = entry.size == ~0ull ? probe : advanceClamped(probe, entry.size, end);
                 continue;
             }
-            const size_t trackEnd = std::min(end, probe + static_cast<size_t>(entry.size));
+            const size_t trackEnd = entry.size == ~0ull ? end : advanceClamped(probe, entry.size, end);
             size_t inner = probe;
             std::string codec;
             std::vector<uint8_t> privateData;
             uint64_t trackNumber = 1;
             uint64_t channels = 0;
-            while (inner + 2 <= trackEnd) {
+            while (inner <= trackEnd && trackEnd - inner >= 2) {
                 Element field;
                 size_t fieldPos = inner;
                 if (!readElement(_data.data(), trackEnd, fieldPos, field)) break;
                 const size_t payloadEnd = field.size == ~0ull ? trackEnd
-                                                              : std::min(trackEnd, fieldPos + static_cast<size_t>(field.size));
+                                                              : advanceClamped(fieldPos, field.size, trackEnd);
                 if (field.id == kTrackNumber) {
                     const uint64_t num = readUnsigned(_data.data() + fieldPos, payloadEnd - fieldPos);
                     if (num > 0) trackNumber = num;
@@ -298,13 +303,13 @@ bool WebmOpusReader::parseTracks() {
                 } else if (field.id == kAudio) {
                     // Nested: read Channels / SamplingFrequency.
                     size_t audioPos = fieldPos;
-                    while (audioPos + 2 <= payloadEnd) {
+                    while (audioPos <= payloadEnd && payloadEnd - audioPos >= 2) {
                         Element audioField;
                         size_t probe2 = audioPos;
                         if (!readElement(_data.data(), payloadEnd, probe2, audioField)) break;
                         const size_t audioEnd = audioField.size == ~0ull
                                                     ? payloadEnd
-                                                    : std::min(payloadEnd, probe2 + static_cast<size_t>(audioField.size));
+                                                    : advanceClamped(probe2, audioField.size, payloadEnd);
                         if (audioField.id == kChannels) {
                             channels = readUnsigned(_data.data() + probe2, audioEnd - probe2);
                         } else if (audioField.id == kSamplingFrequency) {
@@ -350,8 +355,8 @@ bool WebmOpusReader::readBlock(const uint8_t* payload, size_t size, int64_t clus
     uint64_t trackNumber = 0;
     if (!readSize(payload, size, pos, trackNumber)) return true;
     if (trackNumber != _trackNumber) return true;   // skip non-selected tracks
+    if (pos > size || size - pos < 3) return true;
     pos += 2;
-    if (pos >= size) return true;
     const uint8_t flags = payload[pos++];
     const int16_t relative = static_cast<int16_t>(
         (static_cast<uint16_t>(payload[pos - 3]) << 8) | static_cast<uint16_t>(payload[pos - 2]));
@@ -411,7 +416,7 @@ bool WebmOpusReader::readBlock(const uint8_t* payload, size_t size, int64_t clus
                 break;
             }
         }
-        if (length < 1 || pos + static_cast<size_t>(length) > size) return true;
+        if (length < 1 || length > 8 || static_cast<size_t>(length) > size - pos) return true;
         uint64_t raw = firstByte & ((1u << (8 - length)) - 1u);
         for (int k = 1; k < length; ++k) raw = (raw << 8) | payload[pos + static_cast<size_t>(k)];
         pos += static_cast<size_t>(length);

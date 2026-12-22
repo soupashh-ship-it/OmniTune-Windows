@@ -34,7 +34,12 @@ OggDecodeResult decodeOggFile(const std::filesystem::path& file, size_t maxFrame
     if (OggOpusFile* opus = op_open_file(narrow.c_str(), nullptr)) {
         result.isOpus = true;
         const OpusHead* head = op_head(opus, 0);
-        result.channels = head ? static_cast<uint32_t>(head->channel_count) : 2;
+        if (!head || head->channel_count <= 0 || head->channel_count > 8) {
+            op_free(opus);
+            result.error = "unsupported Ogg Opus channel count";
+            return result;
+        }
+        result.channels = static_cast<uint32_t>(head->channel_count);
         result.sampleRate = 48000;
 
         const int chunk = 5760;
@@ -64,14 +69,26 @@ OggDecodeResult decodeOggFile(const std::filesystem::path& file, size_t maxFrame
     OggVorbis_File vorbis;
     if (ov_fopen(narrow.c_str(), &vorbis) == 0) {
         vorbis_info* info = ov_info(&vorbis, -1);
-        result.channels = info ? static_cast<uint32_t>(info->channels) : 2;
-        result.sampleRate = info ? static_cast<uint32_t>(info->rate) : 44100;
+        if (!info || info->channels <= 0 || info->channels > 8 || info->rate <= 0) {
+            ov_clear(&vorbis);
+            result.error = "unsupported Ogg Vorbis format";
+            return result;
+        }
+        result.channels = static_cast<uint32_t>(info->channels);
+        result.sampleRate = static_cast<uint32_t>(info->rate);
 
         float** pcm = nullptr;
         int section = 0;
         while (maxFrames == 0 || result.frames < maxFrames) {
             const long read = ov_read_float(&vorbis, &pcm, 4096, &section);
+            if (read == OV_HOLE) continue;
             if (read <= 0) break;
+            const vorbis_info* curInfo = ov_info(&vorbis, section);
+            if (!curInfo || curInfo->channels <= 0 || curInfo->rate <= 0 ||
+                static_cast<uint32_t>(curInfo->channels) != result.channels ||
+                static_cast<uint32_t>(curInfo->rate) != result.sampleRate) {
+                break;
+            }
             const size_t channels = result.channels;
             for (long i = 0; i < read; ++i) {
                 for (size_t c = 0; c < channels; ++c) {

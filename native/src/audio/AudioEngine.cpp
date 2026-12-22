@@ -12,6 +12,7 @@
 #include "audio/WebmOpus.h"
 
 #include <mferror.h>
+#include <objbase.h>
 #include <opus.h>
 #include <opusfile.h>
 #include <vorbis/vorbisfile.h>
@@ -165,11 +166,17 @@ std::shared_ptr<AudioEngine::Slot> AudioEngine::openSlot(const std::filesystem::
             if (ov_fopen(narrow.c_str(), slot->vorbis) == 0) {
                 slot->container = Slot::Container::OggVorbis;
                 const vorbis_info* info = ov_info(slot->vorbis, -1);
-                slot->channels = info ? static_cast<uint32_t>(info->channels) : 2;
-                slot->rate = info ? static_cast<uint32_t>(info->rate) : 44100;
+                if (!info || info->channels <= 0 || info->channels > 8 || info->rate <= 0) {
+                    if (error) *error = "unsupported Ogg Vorbis format";
+                    return nullptr;
+                }
+                slot->channels = static_cast<uint32_t>(info->channels);
+                slot->rate = static_cast<uint32_t>(info->rate);
                 const ogg_int64_t total = ov_pcm_total(slot->vorbis, -1);
                 slot->durationMs = total > 0 ? static_cast<int64_t>(total) * 1000 / slot->rate : -1;
             } else {
+                delete slot->vorbis;
+                slot->vorbis = nullptr;
                 if (error) *error = "not a readable Ogg Opus or Vorbis file";
                 return nullptr;
             }
@@ -211,14 +218,24 @@ void AudioEngine::close() {
     _playing.store(false);
     _cv.notify_all();
     if (_thread.joinable()) _thread.join();
-    std::lock_guard lock(_slotMutex);
-    _main.reset();
-    _fade.reset();
-    _preview.reset();
-    _crossfading.store(false);
-    _previewActive.store(false);
-    _durationMs.store(-1);
-    _stop.store(false);
+    SlotSet old;
+    SlotSet oldCached;
+    {
+        std::lock_guard lock(_slotMutex);
+        old.main = std::move(_main);
+        old.fade = std::move(_fade);
+        old.preview = std::move(_preview);
+        oldCached.main = std::move(_cachedRenderSlots.main);
+        oldCached.fade = std::move(_cachedRenderSlots.fade);
+        oldCached.preview = std::move(_cachedRenderSlots.preview);
+        _crossfading.store(false);
+        _previewActive.store(false);
+        _durationMs.store(-1);
+        _stop.store(false);
+    }
+    drainRetiredSlots();
+    old = {};
+    oldCached = {};
 }
 
 bool AudioEngine::openStream(std::shared_ptr<HttpMediaBuffer> buffer, const std::string& mimeType,
@@ -272,13 +289,16 @@ bool AudioEngine::openStream(std::shared_ptr<HttpMediaBuffer> buffer, const std:
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.reserve(8192 * slot->channels);
 
-    _sampleRate = slot->rate;
-    _channels = slot->channels;
-    _spectrum.setSampleRate(_sampleRate);
+    _sampleRate.store(slot->rate, std::memory_order_release);
+    _channels.store(slot->channels, std::memory_order_release);
+    _spectrum.setSampleRate(slot->rate);
+    std::shared_ptr<Slot> oldMain;
+    std::shared_ptr<Slot> oldFade;
     {
         std::lock_guard lock(_slotMutex);
+        oldMain = std::move(_main);
+        oldFade = std::move(_fade);
         _main = slot;
-        _fade.reset();
     }
     _durationMs.store(slot->durationMs);
     _crossfading.store(false);
@@ -302,14 +322,17 @@ bool AudioEngine::open(const std::filesystem::path& webmOpus, std::string* error
     auto slot = openSlot(webmOpus, error);
     if (!slot) return false;
 
-    _sampleRate = slot->rate;
-    _channels = slot->channels;
-    _spectrum.setSampleRate(_sampleRate);
+    _sampleRate.store(slot->rate, std::memory_order_release);
+    _channels.store(slot->channels, std::memory_order_release);
+    _spectrum.setSampleRate(slot->rate);
 
+    std::shared_ptr<Slot> oldMain;
+    std::shared_ptr<Slot> oldFade;
     {
         std::lock_guard lock(_slotMutex);
+        oldMain = std::move(_main);
+        oldFade = std::move(_fade);
         _main = slot;
-        _fade.reset();
     }
     _durationMs.store(slot->durationMs);
     _crossfading.store(false);
@@ -358,13 +381,16 @@ bool AudioEngine::openLiveOggOpus(std::shared_ptr<radio::RadioByteStream> stream
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.assign(5760 * slot->channels, 0.0f);
 
-    _sampleRate = slot->rate;
-    _channels = slot->channels;
-    _spectrum.setSampleRate(_sampleRate);
+    _sampleRate.store(slot->rate, std::memory_order_release);
+    _channels.store(slot->channels, std::memory_order_release);
+    _spectrum.setSampleRate(slot->rate);
+    std::shared_ptr<Slot> oldMain;
+    std::shared_ptr<Slot> oldFade;
     {
         std::lock_guard lock(_slotMutex);
+        oldMain = std::move(_main);
+        oldFade = std::move(_fade);
         _main = slot;
-        _fade.reset();
     }
     _durationMs.store(-1);
     _crossfading.store(false);
@@ -412,13 +438,16 @@ bool AudioEngine::openLiveOggVorbis(std::shared_ptr<radio::RadioByteStream> stre
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.assign(5760 * slot->channels, 0.0f);
 
-    _sampleRate = slot->rate;
-    _channels = slot->channels;
-    _spectrum.setSampleRate(_sampleRate);
+    _sampleRate.store(slot->rate, std::memory_order_release);
+    _channels.store(slot->channels, std::memory_order_release);
+    _spectrum.setSampleRate(slot->rate);
+    std::shared_ptr<Slot> oldMain;
+    std::shared_ptr<Slot> oldFade;
     {
         std::lock_guard lock(_slotMutex);
+        oldMain = std::move(_main);
+        oldFade = std::move(_fade);
         _main = slot;
-        _fade.reset();
     }
     _durationMs.store(-1);
     _crossfading.store(false);
@@ -454,13 +483,16 @@ bool AudioEngine::openLiveMediaFoundation(std::shared_ptr<radio::RadioByteStream
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.assign(5760 * slot->channels, 0.0f);
 
-    _sampleRate = slot->rate;
-    _channels = slot->channels;
-    _spectrum.setSampleRate(_sampleRate);
+    _sampleRate.store(slot->rate, std::memory_order_release);
+    _channels.store(slot->channels, std::memory_order_release);
+    _spectrum.setSampleRate(slot->rate);
+    std::shared_ptr<Slot> oldMain;
+    std::shared_ptr<Slot> oldFade;
     {
         std::lock_guard lock(_slotMutex);
+        oldMain = std::move(_main);
+        oldFade = std::move(_fade);
         _main = slot;
-        _fade.reset();
     }
     _durationMs.store(-1);
     _crossfading.store(false);
@@ -496,13 +528,16 @@ bool AudioEngine::openLiveAdtsAac(std::shared_ptr<radio::RadioByteStream> stream
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.assign(5760 * slot->channels, 0.0f);
 
-    _sampleRate = slot->rate;
-    _channels = slot->channels;
-    _spectrum.setSampleRate(_sampleRate);
+    _sampleRate.store(slot->rate, std::memory_order_release);
+    _channels.store(slot->channels, std::memory_order_release);
+    _spectrum.setSampleRate(slot->rate);
+    std::shared_ptr<Slot> oldMain;
+    std::shared_ptr<Slot> oldFade;
     {
         std::lock_guard lock(_slotMutex);
+        oldMain = std::move(_main);
+        oldFade = std::move(_fade);
         _main = slot;
-        _fade.reset();
     }
     _durationMs.store(-1);
     _crossfading.store(false);
@@ -527,22 +562,26 @@ bool AudioEngine::beginCrossfade(const std::filesystem::path& webmOpus, int64_t 
 
     auto slot = openSlot(webmOpus, error);
     if (!slot) return false;
-    if (slot->channels != _channels || slot->rate != _sampleRate) {
+    const uint32_t curRate = _sampleRate.load(std::memory_order_acquire);
+    const uint32_t curChannels = _channels.load(std::memory_order_acquire);
+    if (slot->channels != curChannels || slot->rate != curRate) {
         if (error) *error = "crossfade source must match the current mix sample rate and channel count";
         return false;
     }
     slot->playing.store(_playing.load());
-    slot->ring.configure(kRingFrames, _channels);
+    slot->ring.configure(kRingFrames, curChannels);
     slot->fadeStartFrames = current.main->positionFrames.load(std::memory_order_relaxed);
     slot->fadeDurationFrames = std::max<int64_t>(
-        1, durationMs * static_cast<int64_t>(_sampleRate) / 1000);
+        1, durationMs * static_cast<int64_t>(curRate) / 1000);
 
+    std::shared_ptr<Slot> oldFade;
     {
         std::lock_guard lock(_slotMutex);
         if (_main != current.main) {
             if (error) *error = "the current track changed while the crossfade was being prepared";
             return false;
         }
+        oldFade = std::move(_fade);
         _fade = slot;
         _crossfading.store(true);
         _autoMixing.store(false);
@@ -555,7 +594,9 @@ bool AudioEngine::beginAutoMixCrossfade(const std::filesystem::path& incomingFil
                                         std::string* error) {
     SlotSet current = slots();
     if (!current.main) return open(incomingFile, error);
-    if (current.main->rate != _sampleRate || current.main->channels != _channels) {
+    const uint32_t curRate = _sampleRate.load(std::memory_order_acquire);
+    const uint32_t curChannels = _channels.load(std::memory_order_acquire);
+    if (current.main->rate != curRate || current.main->channels != curChannels) {
         if (error) *error = "the current track format does not match the engine mix format";
         return false;
     }
@@ -576,7 +617,7 @@ bool AudioEngine::beginAutoMixCrossfade(const std::filesystem::path& incomingFil
         if (error) *error = "AutoMix requires the incoming track to match the current mix sample rate and channel count";
         return false;
     }
-    incoming->ring.configure(kRingFrames, _channels);
+    incoming->ring.configure(kRingFrames, curChannels);
     incoming->playing.store(_playing.load());
 
     const auto mime = [](const std::filesystem::path& file) {
@@ -620,7 +661,7 @@ bool AudioEngine::beginAutoMixCrossfade(const std::filesystem::path& incomingFil
     incoming->fadeDurationFrames = std::max<int64_t>(1, static_cast<int64_t>(std::llround(
         std::max(0.25, plan.overlapSec) * current.main->rate)));
     incoming->autoMix = true;
-    incoming->crossover.reset(_sampleRate, 160.0);
+    incoming->crossover.reset(curRate, 160.0);
     incoming->stretching = outgoingGrid.isValid() && incomingGrid.isValid();
     incoming->stretchTempo = incoming->stretching
                                  ? std::clamp(plan.initialTempoRatio, TimeStretch::kMinTempo, TimeStretch::kMaxTempo)
@@ -628,25 +669,27 @@ bool AudioEngine::beginAutoMixCrossfade(const std::filesystem::path& incomingFil
     incoming->initialStretchTempo = incoming->stretchTempo;
     incoming->recoveryRatePerSec = plan.recoveryRatePerSec;
     if (incoming->stretching) {
-        incoming->stretchAnchors = AutoMixPlanner::beatAnchorsFrames(incomingGrid, plan.inEntrySec, _sampleRate);
-        incoming->stretch.configure(_sampleRate, _channels);
+        incoming->stretchAnchors = AutoMixPlanner::beatAnchorsFrames(incomingGrid, plan.inEntrySec, curRate);
+        incoming->stretch.configure(curRate, curChannels);
         incoming->stretch.setTempo(incoming->stretchTempo);
         incoming->stretch.setAnchors(incoming->stretchAnchors);
         incoming->stretch.reserveForRealtime(incoming->stretchAnchors.size());
         incoming->stretchReset.store(true, std::memory_order_relaxed);
-        const double earlyStart = std::max(0.0, plan.inEntrySec - incoming->stretch.meanLead() / _sampleRate);
+        const double earlyStart = std::max(0.0, plan.inEntrySec - incoming->stretch.meanLead() / curRate);
         incoming->seekRequest.store(static_cast<int64_t>(std::llround(earlyStart * 1000.0)));
     } else if (plan.inEntrySec > 0) {
         incoming->seekRequest.store(static_cast<int64_t>(std::llround(plan.inEntrySec * 1000.0)));
     }
     if (incomingDuration > 0) incoming->durationMs = static_cast<int64_t>(std::llround(incomingDuration * 1000.0));
 
+    std::shared_ptr<Slot> oldFade;
     {
         std::lock_guard lock(_slotMutex);
         if (_main != current.main) {
             if (error) *error = "the current track changed while AutoMix was analyzing the transition";
             return false;
         }
+        oldFade = std::move(_fade);
         _fade = incoming;
         _crossfading.store(true);
         _autoMixing.store(incoming->autoMix && incoming->stretching);
@@ -662,17 +705,24 @@ bool AudioEngine::startPreview(const std::filesystem::path& webmOpus, int64_t st
     slot->seekRequest.store(std::max<int64_t>(0, startMs));
     _previewGain.store(std::clamp(gain, 0.0f, 4.0f));
 
-    std::lock_guard lock(_slotMutex);
-    _preview = slot;
-    _previewActive.store(true);
+    std::shared_ptr<Slot> oldPreview;
+    {
+        std::lock_guard lock(_slotMutex);
+        oldPreview = std::move(_preview);
+        _preview = slot;
+        _previewActive.store(true);
+    }
     _cv.notify_all();
     return true;
 }
 
 void AudioEngine::stopPreview() {
-    std::lock_guard lock(_slotMutex);
-    _preview.reset();
-    _previewActive.store(false);
+    std::shared_ptr<Slot> oldPreview;
+    {
+        std::lock_guard lock(_slotMutex);
+        oldPreview = std::move(_preview);
+        _previewActive.store(false);
+    }
 }
 
 void AudioEngine::play() {
@@ -694,11 +744,13 @@ void AudioEngine::pause() {
 
 void AudioEngine::seekMs(int64_t ms) {
     std::shared_ptr<Slot> main;
+    std::shared_ptr<Slot> oldFade;
+    std::shared_ptr<Slot> oldPreview;
     {
         std::lock_guard lock(_slotMutex);
         main = _main;
-        _fade.reset();   // a seek abandons an unfinished crossfade
-        _preview.reset();
+        oldFade = std::move(_fade);   // a seek abandons an unfinished crossfade
+        oldPreview = std::move(_preview);
         _crossfading.store(false);
         _autoMixing.store(false);
         _previewActive.store(false);
@@ -717,9 +769,10 @@ int64_t AudioEngine::positionMs() const {
         std::lock_guard lock(_slotMutex);
         main = _main;
     }
-    if (!main || _sampleRate == 0) return 0;
+    const uint32_t rate = _sampleRate.load(std::memory_order_acquire);
+    if (!main || rate == 0) return 0;
     const int64_t frames = main->positionFrames.load(std::memory_order_relaxed);
-    return frames * 1000 / static_cast<int64_t>(_sampleRate);
+    return frames * 1000 / static_cast<int64_t>(rate);
 }
 
 void AudioEngine::setVolume(float slider01) { _volume.store(std::clamp(slider01, 0.0f, 1.0f)); }
@@ -883,7 +936,15 @@ bool AudioEngine::decodeOnePacket(Slot& slot) {
     } else if (slot.container == Slot::Container::OggVorbis) {
         float** channels = nullptr;
         const long frames = ov_read_float(slot.vorbis, &channels, 5760, &slot.vorbisLink);
+        if (frames == OV_HOLE) return true;
         if (frames <= 0) {
+            slot.eof.store(true);
+            return false;
+        }
+        const vorbis_info* info = ov_info(slot.vorbis, slot.vorbisLink);
+        if (!info || info->channels <= 0 || info->rate <= 0 ||
+            static_cast<uint32_t>(info->channels) != slot.channels ||
+            static_cast<uint32_t>(info->rate) != slot.rate) {
             slot.eof.store(true);
             return false;
         }
@@ -972,8 +1033,38 @@ bool AudioEngine::decodeOnePacket(Slot& slot) {
     return true;
 }
 
+bool AudioEngine::canRetireFromRt(size_t count) const {
+    const size_t head = _retiredHead.load(std::memory_order_relaxed);
+    const size_t tail = _retiredTail.load(std::memory_order_acquire);
+    const size_t used = (head >= tail) ? (head - tail) : (kRetiredRingSize - tail + head);
+    return (kRetiredRingSize - 1 - used) >= count;
+}
+
+void AudioEngine::retireFromRt(std::shared_ptr<Slot>& slot) {
+    if (!slot) return;
+    const size_t head = _retiredHead.load(std::memory_order_relaxed);
+    const size_t next = (head + 1) % kRetiredRingSize;
+    if (next == _retiredTail.load(std::memory_order_acquire)) return;
+    _retiredRing[head] = std::move(slot);
+    _retiredHead.store(next, std::memory_order_release);
+}
+
+void AudioEngine::drainRetiredSlots() {
+    std::vector<std::shared_ptr<Slot>> garbage;
+    size_t tail = _retiredTail.load(std::memory_order_relaxed);
+    const size_t head = _retiredHead.load(std::memory_order_acquire);
+    while (tail != head) {
+        garbage.push_back(std::move(_retiredRing[tail]));
+        tail = (tail + 1) % kRetiredRingSize;
+    }
+    _retiredTail.store(tail, std::memory_order_release);
+    garbage.clear();
+}
+
 void AudioEngine::worker() {
+    const HRESULT com = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     while (!_stop.load()) {
+        drainRetiredSlots();
         SlotSet set = slots();
         bool didWork = false;
 
@@ -994,16 +1085,23 @@ void AudioEngine::worker() {
         if (set.main) pump(set.main);
         if (set.fade) pump(set.fade);
         if (set.preview) pump(set.preview);
+        set = {};
 
+        auto hasRetired = [this] {
+            return _retiredHead.load(std::memory_order_acquire) != _retiredTail.load(std::memory_order_relaxed);
+        };
         if (!_playing.load()) {
             std::unique_lock lock(_mutex);
             _cv.wait_for(lock, std::chrono::milliseconds(20),
-                         [this] { return _stop.load() || _playing.load(); });
+                         [&] { return _stop.load() || _playing.load() || hasRetired(); });
         } else if (!didWork) {
             std::unique_lock lock(_mutex);
-            _cv.wait_for(lock, std::chrono::milliseconds(4), [this] { return _stop.load(); });
+            _cv.wait_for(lock, std::chrono::milliseconds(4),
+                         [&] { return _stop.load() || hasRetired(); });
         }
     }
+    drainRetiredSlots();
+    if (SUCCEEDED(com)) ::CoUninitialize();
 }
 
 AudioEngine::SlotSet AudioEngine::slots() const {
@@ -1123,8 +1221,10 @@ size_t AudioEngine::readSlot(Slot& slot, float* out, size_t frames, bool allowSp
 }
 
 size_t AudioEngine::read(float* out, size_t frames) {
-    if (!out || frames == 0 || _channels == 0) return 0;
-    const size_t channels = _channels;
+    const uint32_t sampleRate = _sampleRate.load(std::memory_order_acquire);
+    const uint32_t rawChannels = _channels.load(std::memory_order_acquire);
+    if (!out || frames == 0 || rawChannels == 0) return 0;
+    const size_t channels = rawChannels;
     const size_t rawSamples = frames * channels;
     std::fill(out, out + rawSamples, 0.0f);
     if (!_playing.load()) return 0;
@@ -1135,23 +1235,32 @@ size_t AudioEngine::read(float* out, size_t frames) {
     frames = std::min(frames, maxBufFrames);
     const size_t samples = frames * channels;
 
-    SlotSet set;
+    // Keep slot refs owned by _cachedRenderSlots; retire replaced slots to _retiredRing so ~Slot never runs on RT.
     {
         std::unique_lock lock(_slotMutex, std::try_to_lock);
         if (lock.owns_lock()) {
-            set = {_main, _fade, _preview};
-            _cachedRenderSlots = set;
-        } else {
-            set = _cachedRenderSlots;
+            if (_cachedRenderSlots.main != _main && (!_cachedRenderSlots.main || canRetireFromRt(1))) {
+                retireFromRt(_cachedRenderSlots.main);
+                _cachedRenderSlots.main = _main;
+            }
+            if (_cachedRenderSlots.fade != _fade && (!_cachedRenderSlots.fade || canRetireFromRt(1))) {
+                retireFromRt(_cachedRenderSlots.fade);
+                _cachedRenderSlots.fade = _fade;
+            }
+            if (_cachedRenderSlots.preview != _preview && (!_cachedRenderSlots.preview || canRetireFromRt(1))) {
+                retireFromRt(_cachedRenderSlots.preview);
+                _cachedRenderSlots.preview = _preview;
+            }
         }
     }
+    SlotSet& set = _cachedRenderSlots;
     SpeechDsp speech;
     {
         std::unique_lock lock(_dspMutex, std::try_to_lock);
         if (lock.owns_lock()) _cachedSpeech = _speech;
         speech = _cachedSpeech;
     }
-    configureDsp(_sampleRate, _channels);
+    configureDsp(sampleRate, rawChannels);
 
     std::fill_n(_mainBuf.data(), samples, 0.0f);
 
@@ -1167,8 +1276,8 @@ size_t AudioEngine::read(float* out, size_t frames) {
             gotMain = readSlot(*set.main, _mainBuf.data(), frames, true, speech);
         } else {
             if (!_userStretch) {
-                _userStretch = std::make_unique<WsolaTimeStretch>(static_cast<int>(_sampleRate),
-                                                                  static_cast<int>(_channels));
+                _userStretch = std::make_unique<WsolaTimeStretch>(static_cast<int>(sampleRate),
+                                                                  static_cast<int>(rawChannels));
             }
             if (_userStretchReset.exchange(false, std::memory_order_acq_rel)) {
                 _userStretch->reset();
@@ -1260,7 +1369,7 @@ size_t AudioEngine::read(float* out, size_t frames) {
     const bool previewOn = set.preview && _previewActive.load();
     const float duckTarget = previewOn ? 1.0f : 0.0f;
     const float fullDuckGain = previewGains(true, 1.0f).duckedMain;
-    const float rampStep = 1.0f / std::max(1.0f, static_cast<float>(_sampleRate) * 0.025f);
+    const float rampStep = 1.0f / std::max(1.0f, static_cast<float>(sampleRate) * 0.025f);
     const float replayGain = _gain.load();
     const float fadeOut = _fadeOutGain.load(std::memory_order_relaxed);
     const float volume = _muted.load() ? 0.0f : cubicVolume(_volume.load()) * replayGain * fadeOut;
@@ -1273,9 +1382,9 @@ size_t AudioEngine::read(float* out, size_t frames) {
     }
     // Engage soft look-ahead limiter when loudness normalization boosts above unity (e.g. Loud -11 / Very loud -7 LUFS).
     if (replayGain > 1.001f && !_muted.load() && mixed > 0) {
-        if (!_loudnessLimiter || _limiterRate != static_cast<int>(_sampleRate)) {
-            _loudnessLimiter = std::make_unique<LookAheadLimiter>(static_cast<int>(_sampleRate));
-            _limiterRate = static_cast<int>(_sampleRate);
+        if (!_loudnessLimiter || _limiterRate != static_cast<int>(sampleRate)) {
+            _loudnessLimiter = std::make_unique<LookAheadLimiter>(static_cast<int>(sampleRate));
+            _limiterRate = static_cast<int>(sampleRate);
         }
         _loudnessLimiter->process(std::span<float>(out, mixed * channels));
     }
@@ -1292,14 +1401,16 @@ size_t AudioEngine::read(float* out, size_t frames) {
     // A finished crossfade hands the ring over to the incoming track.
     if (complete) {
         std::unique_lock lock(_slotMutex, std::try_to_lock);
-        if (lock.owns_lock() && _fade == set.fade) {
+        if (lock.owns_lock() && _main == set.main && _fade == set.fade && canRetireFromRt(2)) {
             _main = _fade;
             _fade.reset();
-            _cachedRenderSlots = {_main, _fade, _preview};
+            retireFromRt(set.main);
+            set.main = _main;
+            retireFromRt(set.fade);
             _crossfading.store(false);
             _autoMixing.store(false);
             if (_main) {
-                _main->trimmer.reset();
+                _main->speechReset.store(true, std::memory_order_release);
                 _durationMs.store(_main->durationMs);
                 if (_main->autoMix && _main->stretching &&
                     std::fabs(_main->stretchTempo - 1.0) >= 1e-5) {
@@ -1312,9 +1423,9 @@ size_t AudioEngine::read(float* out, size_t frames) {
     // A preview that ran out stops ducking the main slot.
     if (set.preview && _previewActive.load() && set.preview->eof.load() && gotPreview == 0) {
         std::unique_lock lock(_slotMutex, std::try_to_lock);
-        if (lock.owns_lock() && _preview == set.preview) {
+        if (lock.owns_lock() && _preview == set.preview && canRetireFromRt(1)) {
+            retireFromRt(set.preview);
             _preview.reset();
-            _cachedRenderSlots = {_main, _fade, _preview};
             _previewActive.store(false);
         }
     }

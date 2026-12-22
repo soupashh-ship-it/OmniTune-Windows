@@ -44,29 +44,6 @@ struct UpstreamConfig {
     }
 };
 
-struct BridgeState {
-    std::mutex mutex;
-    UpstreamConfig config;
-    SOCKET listenSock = INVALID_SOCKET;
-    int localPort = 0;
-    std::shared_ptr<std::atomic<bool>> stop = std::make_shared<std::atomic<bool>>(false);
-    std::shared_ptr<std::atomic<int>> activeClients = std::make_shared<std::atomic<int>>(0);
-    std::thread acceptThread;
-};
-
-BridgeState& bridgeState() {
-    static BridgeState s;
-    return s;
-}
-
-bool ensureWinsock() {
-    static const bool ok = [] {
-        WSADATA d{};
-        return ::WSAStartup(MAKEWORD(2, 2), &d) == 0;
-    }();
-    return ok;
-}
-
 struct UniqueSocket {
     SOCKET s = INVALID_SOCKET;
     UniqueSocket() = default;
@@ -88,6 +65,30 @@ struct UniqueSocket {
     }
     explicit operator bool() const { return s != INVALID_SOCKET; }
 };
+
+struct BridgeState {
+    std::mutex lifecycleMutex;
+    std::mutex mutex;
+    UpstreamConfig config;
+    std::shared_ptr<UniqueSocket> listener;
+    int localPort = 0;
+    std::shared_ptr<std::atomic<bool>> stop = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<std::atomic<int>> activeClients = std::make_shared<std::atomic<int>>(0);
+    std::thread acceptThread;
+};
+
+BridgeState& bridgeState() {
+    static BridgeState s;
+    return s;
+}
+
+bool ensureWinsock() {
+    static const bool ok = [] {
+        WSADATA d{};
+        return ::WSAStartup(MAKEWORD(2, 2), &d) == 0;
+    }();
+    return ok;
+}
 
 int waitReady(SOCKET s, bool write, Clock::time_point deadline) {
     for (;;) {
@@ -409,17 +410,37 @@ Socks5Bridge& Socks5Bridge::get() {
 
 Socks5Bridge::~Socks5Bridge() {
     // Avoid blocking in std::thread::join() during Windows static teardown / loader lock.
+    // The accept thread holds a shared_ptr to the listener socket so it cannot be recycled early.
     BridgeState& s = bridgeState();
-    SOCKET ls = INVALID_SOCKET;
+    std::shared_ptr<UniqueSocket> listener;
     {
         std::lock_guard lock(s.mutex);
         if (s.stop) s.stop->store(true, std::memory_order_release);
-        ls = std::exchange(s.listenSock, INVALID_SOCKET);
+        listener = std::exchange(s.listener, nullptr);
         s.localPort = 0;
         if (s.acceptThread.joinable()) s.acceptThread.detach();
     }
-    if (ls != INVALID_SOCKET) ::closesocket(ls);
+    if (listener && listener->s != INVALID_SOCKET) ::shutdown(listener->s, SD_BOTH);
 }
+
+namespace {
+void stopLocked(BridgeState& s) {
+    std::shared_ptr<UniqueSocket> listener;
+    std::thread toJoin;
+    {
+        std::lock_guard lock(s.mutex);
+        if (!s.listener && !s.acceptThread.joinable()) return;
+        if (s.stop) s.stop->store(true, std::memory_order_release);
+        listener = std::exchange(s.listener, nullptr);
+        s.localPort = 0;
+        toJoin = std::move(s.acceptThread);
+    }
+    if (listener && listener->s != INVALID_SOCKET) ::shutdown(listener->s, SD_BOTH);
+    if (toJoin.joinable()) toJoin.join();
+    // Listener closes only after acceptThread has joined (or on thread exit if detached in dtor).
+    listener.reset();
+}
+} // namespace
 
 std::string Socks5Bridge::ensureEndpoint(const std::string& host, int port,
                                          const std::string& user, const std::string& password) {
@@ -427,41 +448,42 @@ std::string Socks5Bridge::ensureEndpoint(const std::string& host, int port,
 
     UpstreamConfig desired{host, port, user, password};
     BridgeState& s = bridgeState();
+    std::lock_guard lifecycleLock(s.lifecycleMutex);
     {
         std::lock_guard lock(s.mutex);
-        if (s.listenSock != INVALID_SOCKET && s.localPort > 0 && s.config == desired) {
+        if (s.listener && s.listener->s != INVALID_SOCKET && s.localPort > 0 && s.config == desired) {
             return "127.0.0.1:" + std::to_string(s.localPort);
         }
     }
 
-    stop();
+    stopLocked(s);
 
-    UniqueSocket listener(::WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT));
-    if (!listener) return {};
+    auto listener = std::make_shared<UniqueSocket>(
+        ::WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT));
+    if (!*listener) return {};
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
     addr.sin_port = 0;
-    if (::bind(listener.s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) return {};
-    if (::listen(listener.s, 32) == SOCKET_ERROR) return {};
+    if (::bind(listener->s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) return {};
+    if (::listen(listener->s, 32) == SOCKET_ERROR) return {};
 
     sockaddr_in bound{};
     int boundLen = sizeof(bound);
-    if (::getsockname(listener.s, reinterpret_cast<sockaddr*>(&bound), &boundLen) == SOCKET_ERROR) return {};
+    if (::getsockname(listener->s, reinterpret_cast<sockaddr*>(&bound), &boundLen) == SOCKET_ERROR) return {};
     const int localPort = ::ntohs(bound.sin_port);
     if (localPort <= 0) return {};
 
     std::lock_guard lock(s.mutex);
     s.config = std::move(desired);
-    s.listenSock = listener.s;
-    listener.s = INVALID_SOCKET;
+    s.listener = listener;
     s.localPort = localPort;
     auto stopFlag = std::make_shared<std::atomic<bool>>(false);
     auto activeClients = s.activeClients;
     s.stop = stopFlag;
-    SOCKET ls = s.listenSock;
     UpstreamConfig cfg = s.config;
-    s.acceptThread = std::thread([ls, cfg = std::move(cfg), stopFlag, activeClients] {
+    s.acceptThread = std::thread([listener, cfg = std::move(cfg), stopFlag, activeClients] {
+        const SOCKET ls = listener->s;
         while (!stopFlag->load(std::memory_order_acquire)) {
             fd_set rd;
             FD_ZERO(&rd);
@@ -490,18 +512,8 @@ std::string Socks5Bridge::ensureEndpoint(const std::string& host, int port,
 
 void Socks5Bridge::stop() {
     BridgeState& s = bridgeState();
-    SOCKET ls = INVALID_SOCKET;
-    std::thread toJoin;
-    {
-        std::lock_guard lock(s.mutex);
-        if (s.listenSock == INVALID_SOCKET && !s.acceptThread.joinable()) return;
-        if (s.stop) s.stop->store(true, std::memory_order_release);
-        ls = std::exchange(s.listenSock, INVALID_SOCKET);
-        s.localPort = 0;
-        toJoin = std::move(s.acceptThread);
-    }
-    if (ls != INVALID_SOCKET) ::closesocket(ls);
-    if (toJoin.joinable()) toJoin.join();
+    std::lock_guard lifecycleLock(s.lifecycleMutex);
+    stopLocked(s);
 }
 
 } // namespace ot::core

@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -21,6 +23,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr int64_t kChunkBytes = 512LL * 1024;
+constexpr GUID kReadResultIid = {0x4f7c8a21, 0x3b6e, 0x4d92, {0xa5, 0x17, 0x9c, 0x2e, 0x6b, 0x84, 0xd1, 0x0f}};
 std::atomic<int> g_videoBufferSeq{0};
 
 class ComScope {
@@ -40,7 +43,7 @@ public:
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
-        if (iid == __uuidof(IUnknown)) {
+        if (iid == __uuidof(IUnknown) || iid == kReadResultIid) {
             *out = static_cast<IUnknown*>(this);
             AddRef();
             return S_OK;
@@ -138,6 +141,15 @@ public:
         if (!pb && cb > 0) return E_POINTER;
         if (closed_) return MF_E_INVALIDREQUEST;
         if (cb == 0) return S_OK;
+        {
+            std::lock_guard lock(activeMutex_);
+            if (closed_) return MF_E_INVALIDREQUEST;
+            ++activeReads_;
+        }
+        struct ActiveReadGuard {
+            VideoByteStreamImpl* self;
+            ~ActiveReadGuard() { self->finishActiveRead(); }
+        } guard{this};
         QWORD at = 0;
         {
             std::lock_guard lock(posMutex_);
@@ -156,7 +168,11 @@ public:
     HRESULT STDMETHODCALLTYPE BeginRead(BYTE* pb, ULONG cb, IMFAsyncCallback* cbFn, IUnknown* state) override {
         if (!pb && cb > 0) return E_POINTER;
         if (!cbFn) return E_POINTER;
-        if (closed_) return MF_E_INVALIDREQUEST;
+        {
+            std::lock_guard lock(activeMutex_);
+            if (closed_) return MF_E_INVALIDREQUEST;
+            ++activeReads_;
+        }
         QWORD at = 0;
         {
             std::lock_guard lock(posMutex_);
@@ -169,6 +185,10 @@ public:
         ComPtr<IUnknown> callerState(state);
         ComPtr<IMFAsyncCallback> workItem;
         workItem.Attach(makeWorkItem([self, pb, cb, at, callback, callerState]() mutable {
+            struct ActiveReadGuard {
+                VideoByteStreamImpl* s;
+                ~ActiveReadGuard() { s->finishActiveRead(); }
+            } guard{self.Get()};
             ULONG got = 0;
             const HRESULT hr = self->closed_ ? E_ABORT : self->readAt(at, pb, cb, &got);
             ComPtr<ReadResult> res;
@@ -178,7 +198,9 @@ public:
                 ::MFInvokeCallback(async.Get());
             }
         }));
-        return ::MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_LONG_FUNCTION, workItem.Get(), nullptr);
+        const HRESULT hr = ::MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_LONG_FUNCTION, workItem.Get(), nullptr);
+        if (FAILED(hr)) finishActiveRead();
+        return hr;
     }
 
     HRESULT STDMETHODCALLTYPE EndRead(IMFAsyncResult* async, ULONG* pcbRead) override {
@@ -187,7 +209,11 @@ public:
         ComPtr<IUnknown> obj;
         const HRESULT hr = async->GetObject(&obj);
         if (FAILED(hr) || !obj) return FAILED(hr) ? hr : E_FAIL;
-        auto* res = static_cast<ReadResult*>(obj.Get());
+        void* raw = nullptr;
+        if (FAILED(obj->QueryInterface(kReadResultIid, &raw)) || !raw) return E_INVALIDARG;
+        ComPtr<IUnknown> holder;
+        holder.Attach(static_cast<IUnknown*>(raw));
+        auto* res = static_cast<ReadResult*>(raw);
         if (pcbRead) *pcbRead = res->bytes();
         return res->status();
     }
@@ -204,19 +230,30 @@ public:
     HRESULT STDMETHODCALLTYPE Seek(MFBYTESTREAM_SEEK_ORIGIN origin, LONGLONG offset, DWORD, QWORD* current) override {
         QWORD len = 0;
         GetLength(&len);
+        const uint64_t ulen = static_cast<uint64_t>(len);
         std::lock_guard lock(posMutex_);
-        int64_t next = 0;
-        if (origin == msoBegin) next = offset;
-        else next = static_cast<int64_t>(position_) + offset;
-        next = std::clamp<int64_t>(next, 0, static_cast<int64_t>(len));
-        position_ = static_cast<QWORD>(next);
+        uint64_t next = 0;
+        if (origin == msoBegin) {
+            next = offset <= 0 ? 0 : (std::min)(static_cast<uint64_t>(offset), ulen);
+        } else {
+            if (offset < 0) {
+                const uint64_t dist = static_cast<uint64_t>(-(offset + 1)) + 1;
+                next = dist > position_ ? 0 : position_ - dist;
+            } else {
+                const uint64_t dist = static_cast<uint64_t>(offset);
+                next = dist > ulen - position_ ? ulen : position_ + dist;
+            }
+        }
+        position_ = next;
         if (current) *current = position_;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Flush() override { return S_OK; }
     HRESULT STDMETHODCALLTYPE Close() override {
-        closed_ = true;
+        closed_.store(true, std::memory_order_release);
         buffer_->interruptWaiters();
+        std::unique_lock lock(activeMutex_);
+        activeCv_.wait_for(lock, std::chrono::seconds(2), [&] { return activeReads_ == 0; });
         return S_OK;
     }
 
@@ -337,11 +374,20 @@ private:
         return S_OK;
     }
 
+    void finishActiveRead() {
+        std::lock_guard lock(activeMutex_);
+        if (activeReads_ > 0) --activeReads_;
+        if (activeReads_ == 0) activeCv_.notify_all();
+    }
+
     std::shared_ptr<VideoRangeBuffer> buffer_;
     std::shared_ptr<const ByteStreamView> view_;
     ComPtr<IMFAttributes> attrs_;
     std::mutex posMutex_;
     QWORD position_ = 0;
+    std::mutex activeMutex_;
+    std::condition_variable activeCv_;
+    int activeReads_ = 0;
     std::atomic<bool> closed_{false};
     std::atomic<ULONG> refs_{1};
 };
@@ -521,8 +567,9 @@ VideoRangeBuffer::ReadStatus VideoRangeBuffer::read(int64_t offset, void* dst, s
     if (failed_.load(std::memory_order_acquire)) return ReadStatus::Failed;
     const int64_t total = length_.load(std::memory_order_acquire);
     if (total < 0 || offset < 0 || offset >= total) return ReadStatus::Failed;
-    const int64_t end = (std::min)(total, offset + static_cast<int64_t>(size));
-    const std::size_t need = static_cast<std::size_t>(end - offset);
+    const uint64_t maxAvail = static_cast<uint64_t>(total - offset);
+    const std::size_t need = static_cast<std::size_t>((std::min<uint64_t>)(static_cast<uint64_t>(size), maxAvail));
+    const int64_t end = offset + static_cast<int64_t>(need);
 
     lastReadEnd_ = end;
     desiredOffset_ = offset;
@@ -531,10 +578,7 @@ VideoRangeBuffer::ReadStatus VideoRangeBuffer::read(int64_t offset, void* dst, s
     for (;;) {
         if (cancelled_.load(std::memory_order_acquire)) return ReadStatus::Cancelled;
         if (failed_.load(std::memory_order_acquire)) return ReadStatus::Failed;
-        if (interrupt_) {
-            interrupt_ = false;
-            return ReadStatus::Interrupted;
-        }
+        if (interrupt_) return ReadStatus::Interrupted;
         if (hasRangeLocked(offset, end)) break;
         desiredOffset_ = offset;
         cv_.notify_all();
@@ -617,6 +661,7 @@ void VideoRangeBuffer::runHttp() {
             [&](const ot::core::HttpStreamInfo& info) {
                 httpStatus = info.status;
                 if (info.status != 200 && info.status != 206) return false;
+                if (info.status == 200 && fetchStart != 0) return false;
                 int64_t discoveredLen = -1;
                 if (info.contentRangeTotal > 0) discoveredLen = info.contentRangeTotal;
                 else if (info.status == 200 && info.contentLength > 0) discoveredLen = info.contentLength;
@@ -629,6 +674,15 @@ void VideoRangeBuffer::runHttp() {
             [&](std::span<const uint8_t> chunk) {
                 if (cancelled_.load(std::memory_order_acquire)) return false;
                 if (chunk.empty()) return true;
+                constexpr auto kMaxInt64 = (std::numeric_limits<int64_t>::max)();
+                if (chunk.size() > static_cast<std::size_t>(kMaxInt64) ||
+                    cursor > kMaxInt64 - static_cast<int64_t>(chunk.size())) {
+                    std::lock_guard lock(mutex_);
+                    error_ = "video stream offset overflow";
+                    failed_.store(true, std::memory_order_release);
+                    cv_.notify_all();
+                    return false;
+                }
                 std::lock_guard lock(mutex_);
                 if (!writeTempAtLocked(cursor, chunk.data(), chunk.size())) {
                     error_ = "temporary file write failed";

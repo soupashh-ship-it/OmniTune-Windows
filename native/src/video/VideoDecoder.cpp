@@ -71,8 +71,9 @@ void VideoDecoder::releaseSlots() {
         s.texture.Reset();
         s.pixels.clear();
         s.pixels.shrink_to_fit();
+        s.bytes = 0;
     }
-    slotBytes_ = 0;
+    slotBytes_.store(0, std::memory_order_release);
     device_.Reset();
     d2dLock_.Reset();
 }
@@ -292,9 +293,15 @@ bool VideoDecoder::openReader(bool hardware, int64_t atUs) {
             mf_->stride = SUCCEEDED(current->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride)) ? static_cast<LONG>(stride)
                                                                                      : static_cast<LONG>(w * 4);
         }
-        if (f.texWidth <= 0 || f.texHeight <= 0) {
-            fail("decoded video has zero dimensions");
+        if (f.texWidth <= 0 || f.texHeight <= 0 || f.texWidth > 4096 || f.texHeight > 4096) {
+            fail("decoded video has unsupported dimensions");
             return false;
+        }
+        if (!hw) {
+            const int64_t minStride = static_cast<int64_t>(f.texWidth) * 4;
+            if (std::llabs(static_cast<int64_t>(mf_->stride)) < minStride) {
+                mf_->stride = static_cast<LONG>(minStride);
+            }
         }
         {
             std::lock_guard lock(mutex_);
@@ -384,6 +391,7 @@ bool VideoDecoder::decodeOne() {
 
     Slot& s = slots_[slotIdx];
     bool ok = false;
+    int frameW = 0, frameH = 0, frameTexW = 0, frameTexH = 0;
     ComPtr<IMFMediaBuffer> mb;
     if (SUCCEEDED(sample->GetBufferByIndex(0, &mb))) {
         if (mf_->hardware) {
@@ -394,6 +402,15 @@ bool VideoDecoder::decodeOne() {
                 SUCCEEDED(dxgi->GetSubresourceIndex(&sub))) {
                 D3D11_TEXTURE2D_DESC src{};
                 tex->GetDesc(&src);
+                if (src.Width == 0 || src.Height == 0 || src.Width > 4096 || src.Height > 4096) {
+                    fail("hardware video texture dimensions out of range");
+                    return false;
+                }
+                const VideoFormat f = format();
+                frameTexW = static_cast<int>(src.Width);
+                frameTexH = static_cast<int>(src.Height);
+                frameW = (f.width > 0 && f.width <= frameTexW) ? f.width : frameTexW;
+                frameH = (f.height > 0 && f.height <= frameTexH) ? f.height : frameTexH;
                 D3D11_TEXTURE2D_DESC have{};
                 if (s.texture) s.texture->GetDesc(&have);
                 if (!s.texture || have.Width != src.Width || have.Height != src.Height || have.Format != src.Format) {
@@ -416,7 +433,11 @@ bool VideoDecoder::decodeOne() {
                     }
                     if (SUCCEEDED(ch)) {
                         if (have.Width) slotGen_.fetch_add(1, std::memory_order_acq_rel);
-                        slotBytes_ += static_cast<std::size_t>(src.Width) * src.Height * 3 / 2;
+                        const std::size_t newBytes =
+                            static_cast<std::size_t>(src.Width) * static_cast<std::size_t>(src.Height) * 3 / 2;
+                        if (newBytes >= s.bytes) slotBytes_.fetch_add(newBytes - s.bytes, std::memory_order_acq_rel);
+                        else slotBytes_.fetch_sub(s.bytes - newBytes, std::memory_order_acq_rel);
+                        s.bytes = newBytes;
                     } else {
                         fail("slot texture allocation failed " + hexHr(ch));
                         return false;
@@ -439,29 +460,49 @@ bool VideoDecoder::decodeOne() {
             }
         } else {
             const VideoFormat f = format();
-            const std::size_t rowBytes = static_cast<std::size_t>(f.texWidth) * 4;
-            const std::size_t needed = rowBytes * static_cast<std::size_t>(f.texHeight);
+            if (f.texWidth <= 0 || f.texHeight <= 0 || f.texWidth > 4096 || f.texHeight > 4096) {
+                fail("software video frame dimensions out of range");
+                return false;
+            }
+            frameW = f.width;
+            frameH = f.height;
+            frameTexW = f.texWidth;
+            frameTexH = f.texHeight;
+            const uint64_t rowBytes64 = static_cast<uint64_t>(f.texWidth) * 4ULL;
+            const uint64_t needed64 = rowBytes64 * static_cast<uint64_t>(f.texHeight);
+            const std::size_t rowBytes = static_cast<std::size_t>(rowBytes64);
+            const std::size_t needed = static_cast<std::size_t>(needed64);
             if (s.pixels.size() != needed) {
                 if (!s.pixels.empty()) slotGen_.fetch_add(1, std::memory_order_acq_rel);
-                slotBytes_ += needed - s.pixels.size();
+                if (needed >= s.bytes) slotBytes_.fetch_add(needed - s.bytes, std::memory_order_acq_rel);
+                else slotBytes_.fetch_sub(s.bytes - needed, std::memory_order_acq_rel);
+                s.bytes = needed;
                 s.pixels.assign(needed, 0);
             }
             ComPtr<IMF2DBuffer> b2;
             BYTE* scan0 = nullptr;
             LONG pitch = 0;
             if (SUCCEEDED(mb.As(&b2)) && SUCCEEDED(b2->Lock2D(&scan0, &pitch))) {
-                for (int y = 0; y < f.texHeight; ++y) {
-                    std::memcpy(s.pixels.data() + rowBytes * y, scan0 + static_cast<std::ptrdiff_t>(pitch) * y, rowBytes);
+                const uint64_t absPitch = static_cast<uint64_t>(std::llabs(static_cast<int64_t>(pitch)));
+                if (absPitch >= rowBytes64) {
+                    for (int y = 0; y < f.texHeight; ++y) {
+                        std::memcpy(s.pixels.data() + rowBytes * y, scan0 + static_cast<std::ptrdiff_t>(pitch) * y,
+                                    rowBytes);
+                    }
+                    ok = true;
                 }
                 b2->Unlock2D();
-                ok = true;
             } else {
                 BYTE* data = nullptr;
                 DWORD len = 0;
                 if (SUCCEEDED(mb->Lock(&data, nullptr, &len))) {
-                    const LONG stride = mf_->stride;
-                    const BYTE* first = stride < 0 ? data + static_cast<std::size_t>(-stride) * (f.texHeight - 1) : data;
-                    if (len >= static_cast<DWORD>(std::abs(stride)) * static_cast<DWORD>(f.texHeight)) {
+                    const int64_t stride = static_cast<int64_t>(mf_->stride);
+                    const uint64_t absStride = static_cast<uint64_t>(std::llabs(stride));
+                    if (absStride >= rowBytes64 &&
+                        static_cast<uint64_t>(len) >= absStride * static_cast<uint64_t>(f.texHeight)) {
+                        const BYTE* first =
+                            stride < 0 ? data + static_cast<std::size_t>(absStride) * static_cast<std::size_t>(f.texHeight - 1)
+                                       : data;
                         for (int y = 0; y < f.texHeight; ++y) {
                             std::memcpy(s.pixels.data() + rowBytes * y, first + static_cast<std::ptrdiff_t>(stride) * y,
                                         rowBytes);
@@ -479,7 +520,7 @@ bool VideoDecoder::decodeOne() {
         free_.push_back(slotIdx);
         return true;
     }
-    ready_.push_back({ptsUs, durUs, slotIdx});
+    ready_.push_back({ptsUs, durUs, slotIdx, frameW, frameH, frameTexW, frameTexH});
     if (seekStartedAt_ > 0) {
         seekLatencyMs_.store(static_cast<double>(::GetTickCount64() - seekStartedAt_), std::memory_order_relaxed);
         seekStartedAt_ = 0;

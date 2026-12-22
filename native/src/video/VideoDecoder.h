@@ -40,11 +40,16 @@ public:
         int64_t ptsUs = 0;
         int64_t durUs = 0;
         int slot = -1;
+        int width = 0;
+        int height = 0;
+        int texWidth = 0;
+        int texHeight = 0;
     };
 
     struct Slot {
         Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
         std::vector<uint8_t> pixels;
+        std::size_t bytes = 0;
     };
 
     VideoDecoder(VideoSource source, ID3D11Device* device, ID2D1Multithread* d2dLock, int64_t startUs);
@@ -59,7 +64,7 @@ public:
     DecoderState state() const { return state_.load(std::memory_order_acquire); }
     bool expired() const { return buffer_ && buffer_->expired(); }
     float bufferedFraction() const { return buffer_ ? buffer_->fraction() : 0.0f; }
-    std::size_t bufferedBytes() const { return slotBytes_; }
+    std::size_t bufferedBytes() const { return slotBytes_.load(std::memory_order_acquire); }
     double lastSeekLatencyMs() const { return seekLatencyMs_.load(std::memory_order_relaxed); }
     uint64_t slotGeneration() const { return slotGen_.load(std::memory_order_acquire); }
 
@@ -98,7 +103,7 @@ private:
     std::vector<int> free_;
     std::vector<Frame> ready_;
     Slot slots_[kSlots];
-    std::size_t slotBytes_ = 0;
+    std::atomic<std::size_t> slotBytes_{0};
     VideoFormat format_{};
     std::string error_;
 

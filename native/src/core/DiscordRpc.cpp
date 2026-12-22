@@ -132,8 +132,7 @@ bool DiscordRpcClient::ensureConnectedLocked() {
             _pipe = h;
             const Json hs = {{"v", 1}, {"client_id", _appId}};
             if (!writeFrameLocked(DiscordIpcOp::Handshake, hs.dump())) {
-                ::CloseHandle(h);
-                _pipe = nullptr;
+                // writeFrameLocked() already closed and cleared _pipe on failure.
                 continue;
             }
             return true;

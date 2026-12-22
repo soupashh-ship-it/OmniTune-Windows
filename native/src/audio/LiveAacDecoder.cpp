@@ -65,6 +65,7 @@ public:
         }
         _inputRate = firstFrame.sampleRate;
         _inputTime = 0;
+        _ownerThreadId = ::GetCurrentThreadId();
         const HRESULT co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         _coInitialized = SUCCEEDED(co);
         if (FAILED(co) && co != RPC_E_CHANGED_MODE) {
@@ -73,6 +74,10 @@ public:
         }
         const HRESULT mf = ::MFStartup(MF_VERSION, MFSTARTUP_FULL);
         if (FAILED(mf)) {
+            if (_coInitialized) {
+                ::CoUninitialize();
+                _coInitialized = false;
+            }
             error = "MFStartup failed for the live AAC decoder";
             return false;
         }
@@ -139,7 +144,7 @@ public:
         _activate.Reset();
         if (_mfStarted) ::MFShutdown();
         _mfStarted = false;
-        if (_coInitialized) ::CoUninitialize();
+        if (_coInitialized && ::GetCurrentThreadId() == _ownerThreadId) ::CoUninitialize();
         _coInitialized = false;
     }
 
@@ -320,6 +325,7 @@ private:
     ComPtr<IMFSample> _outputSample;
     bool _coInitialized = false;
     bool _mfStarted = false;
+    DWORD _ownerThreadId = 0;
     bool _floatOutput = false;
     bool _mftAllocatesSamples = false;
     uint32_t _inputRate = 0;

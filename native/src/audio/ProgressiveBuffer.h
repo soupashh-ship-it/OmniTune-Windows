@@ -2,9 +2,11 @@
 // the same publish granularity and seek-restart threshold so prefetch/seek behaviour matches.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
 #include <filesystem>
+#include <shared_mutex>
 #include <span>
 
 namespace ot::audio {
@@ -25,10 +27,10 @@ public:
     ProgressiveBuffer(const ProgressiveBuffer&) = delete;
     ProgressiveBuffer& operator=(const ProgressiveBuffer&) = delete;
 
-    bool valid() const { return _view != nullptr; }
-    bool mapped() const { return _view != nullptr; }
-    int64_t size() const { return _size; }
-    int64_t capacity() const { return _capacity; }
+    bool valid() const;
+    bool mapped() const;
+    int64_t size() const;
+    int64_t capacity() const;
     const fs::path& backingFile() const { return _path; }
 
     // Appends at the current end, growing the mapping as needed.
@@ -36,23 +38,24 @@ public:
     std::size_t readAt(int64_t offset, std::span<std::byte> destination) const;
 
     // Remote experiment hooks (no dependencies yet): where the next range request should start.
-    void publish(int64_t bytesAvailable) { _published = bytesAvailable; }
-    int64_t published() const { return _published; }
+    void publish(int64_t bytesAvailable) { _published.store(bytesAvailable, std::memory_order_release); }
+    int64_t published() const { return _published.load(std::memory_order_acquire); }
     bool shouldRestartActiveRequest(int64_t seekTarget) const {
-        return seekTarget - _published > kRestartDistance;
+        return seekTarget - _published.load(std::memory_order_acquire) > kRestartDistance;
     }
 
 private:
-    bool ensureCapacity(int64_t required);
-    void release();
+    bool ensureCapacityLocked(int64_t required);
+    void releaseLocked();
 
+    mutable std::shared_mutex _mutex;
     fs::path _path;
     void* _file = nullptr;   // HANDLE
     void* _mapping = nullptr;
     unsigned char* _view = nullptr;
     int64_t _capacity = 0;
     int64_t _size = 0;
-    int64_t _published = 0;
+    std::atomic<int64_t> _published{0};
 };
 
 } // namespace ot::audio

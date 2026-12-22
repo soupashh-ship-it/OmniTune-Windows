@@ -46,7 +46,7 @@ public:
 
 private:
     bool sendPacket(const std::vector<uint8_t>& pkt);
-    void readerLoop(int keepAliveSec);
+    void readerLoop(std::uintptr_t sock, int keepAliveSec);
 
     std::uintptr_t _sock = ~std::uintptr_t{0};
     bool _wsa = false;

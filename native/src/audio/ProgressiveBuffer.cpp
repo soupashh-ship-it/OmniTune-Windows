@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <limits>
+#include <mutex>
 
 namespace ot::audio {
 
@@ -16,12 +18,36 @@ ProgressiveBuffer::ProgressiveBuffer(int64_t initialCapacity) {
     _path = fs::temp_directory_path() /
             ("omnitune-buffer-" + std::to_string(::GetCurrentProcessId()) + "-" +
              std::to_string(g_bufferCounter.fetch_add(1)) + ".bin");
-    ensureCapacity(std::max<int64_t>(initialCapacity, kPieceSize));
+    std::unique_lock lock(_mutex);
+    ensureCapacityLocked(std::max<int64_t>(initialCapacity, kPieceSize));
 }
 
-ProgressiveBuffer::~ProgressiveBuffer() { release(); }
+ProgressiveBuffer::~ProgressiveBuffer() {
+    std::unique_lock lock(_mutex);
+    releaseLocked();
+}
 
-void ProgressiveBuffer::release() {
+bool ProgressiveBuffer::valid() const {
+    std::shared_lock lock(_mutex);
+    return _view != nullptr;
+}
+
+bool ProgressiveBuffer::mapped() const {
+    std::shared_lock lock(_mutex);
+    return _view != nullptr;
+}
+
+int64_t ProgressiveBuffer::size() const {
+    std::shared_lock lock(_mutex);
+    return _size;
+}
+
+int64_t ProgressiveBuffer::capacity() const {
+    std::shared_lock lock(_mutex);
+    return _capacity;
+}
+
+void ProgressiveBuffer::releaseLocked() {
     if (_view) {
         ::UnmapViewOfFile(_view);
         _view = nullptr;
@@ -34,13 +60,22 @@ void ProgressiveBuffer::release() {
         ::CloseHandle(static_cast<HANDLE>(_file));
         _file = nullptr;
     }
+    _capacity = 0;
 }
 
-bool ProgressiveBuffer::ensureCapacity(int64_t required) {
+bool ProgressiveBuffer::ensureCapacityLocked(int64_t required) {
+    if (required <= 0) return false;
     if (required <= _capacity && _view) return true;
 
+    constexpr int64_t kMaxInt64 = (std::numeric_limits<int64_t>::max)();
     int64_t next = std::max<int64_t>(_capacity > 0 ? _capacity : kPieceSize, kPieceSize);
-    while (next < required) next *= 2;
+    while (next < required) {
+        if (next > kMaxInt64 / 2) {
+            next = required;
+            break;
+        }
+        next *= 2;
+    }
 
     // Growing a file mapping means: unmap, extend the file, remap.
     if (_view) {
@@ -57,6 +92,7 @@ bool ProgressiveBuffer::ensureCapacity(int64_t required) {
                               CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
         if (_file == INVALID_HANDLE_VALUE) {
             _file = nullptr;
+            _capacity = 0;
             return false;
         }
     }
@@ -65,19 +101,24 @@ bool ProgressiveBuffer::ensureCapacity(int64_t required) {
     size.QuadPart = next;
     if (!::SetFilePointerEx(static_cast<HANDLE>(_file), size, nullptr, FILE_BEGIN) ||
         !::SetEndOfFile(static_cast<HANDLE>(_file))) {
+        _capacity = 0;
         return false;
     }
 
-    _mapping = ::CreateFileMappingW(static_cast<HANDLE>(_file), nullptr, PAGE_READWRITE, 0,
-                                    static_cast<DWORD>(next), nullptr);
+    const uint64_t mapBytes = static_cast<uint64_t>(next);
+    _mapping = ::CreateFileMappingW(static_cast<HANDLE>(_file), nullptr, PAGE_READWRITE,
+                                    static_cast<DWORD>(mapBytes >> 32),
+                                    static_cast<DWORD>(mapBytes & 0xFFFFFFFFULL), nullptr);
     if (!_mapping) {
         _mapping = nullptr;
+        _capacity = 0;
         return false;
     }
     _view = static_cast<unsigned char*>(::MapViewOfFile(static_cast<HANDLE>(_mapping), FILE_MAP_ALL_ACCESS, 0, 0, 0));
     if (!_view) {
         ::CloseHandle(static_cast<HANDLE>(_mapping));
         _mapping = nullptr;
+        _capacity = 0;
         return false;
     }
     _capacity = next;
@@ -86,13 +127,19 @@ bool ProgressiveBuffer::ensureCapacity(int64_t required) {
 
 bool ProgressiveBuffer::append(std::span<const std::byte> data) {
     if (data.empty()) return true;
-    if (!ensureCapacity(_size + static_cast<int64_t>(data.size()))) return false;
+    constexpr auto kMaxInt64 = (std::numeric_limits<int64_t>::max)();
+    if (data.size() > static_cast<std::size_t>(kMaxInt64)) return false;
+    const int64_t addBytes = static_cast<int64_t>(data.size());
+    std::unique_lock lock(_mutex);
+    if (_size > kMaxInt64 - addBytes) return false;
+    if (!ensureCapacityLocked(_size + addBytes)) return false;
     std::memcpy(_view + _size, data.data(), data.size());
-    _size += static_cast<int64_t>(data.size());
+    _size += addBytes;
     return true;
 }
 
 std::size_t ProgressiveBuffer::readAt(int64_t offset, std::span<std::byte> destination) const {
+    std::shared_lock lock(_mutex);
     if (!_view || offset < 0 || offset >= _size || destination.empty()) return 0;
     const int64_t available = _size - offset;
     const std::size_t count = static_cast<std::size_t>(std::min<int64_t>(available, static_cast<int64_t>(destination.size())));

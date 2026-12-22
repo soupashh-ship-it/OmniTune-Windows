@@ -153,7 +153,7 @@ struct ListenTogetherService::Impl {
     std::string customBroker;
 
     mutable std::mutex mu;
-    std::unique_ptr<MqttClient> client;
+    std::shared_ptr<MqttClient> client;
     std::vector<uint8_t> roomId;
     std::vector<uint8_t> roomKey;
     std::string topicBase;
@@ -262,11 +262,11 @@ struct ListenTogetherService::Impl {
     }
 
     bool publishEnvelope(std::string_view topic, std::string_view type, const json& body, bool retain = false) {
-        MqttClient* c = nullptr;
+        std::shared_ptr<MqttClient> c;
         std::vector<uint8_t> sealed;
         {
             std::scoped_lock lock(mu);
-            c = client.get();
+            c = client;
             if (!c || !c->connected()) return false;
             sealed = sealLocked(topic, type, body, false);
         }
@@ -1010,7 +1010,7 @@ std::string ListenTogetherService::rotateInvite(const ot::catalog::Track* curren
     }
     (void)_impl->publishEnvelope(oldHTopic, "move", moveBody);
 
-    MqttClient* rawClient = nullptr;
+    std::shared_ptr<MqttClient> rawClient;
     {
         std::scoped_lock lock(_impl->mu);
         _impl->roomId = std::move(nextId);
@@ -1022,7 +1022,7 @@ std::string ListenTogetherService::rotateInvite(const ot::catalog::Track* curren
         _impl->updateTopicsLocked();
         subAll = _impl->topicBase + "/#";
         _impl->saveResumeStateLocked();
-        rawClient = _impl->client.get();
+        rawClient = _impl->client;
     }
     if (rawClient && rawClient->connected()) (void)rawClient->subscribe(subAll);
     broadcastHostState(current, queue, posMs, playing, false);
@@ -1071,7 +1071,7 @@ void ListenTogetherService::leaveSession(bool notifyEnd) {
         }
     }
     _impl->stopTimers();
-    std::unique_ptr<MqttClient> oldClient;
+    std::shared_ptr<MqttClient> oldClient;
     {
         std::scoped_lock lock(_impl->mu);
         _impl->active = false;

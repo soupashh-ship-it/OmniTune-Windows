@@ -180,10 +180,11 @@ PlaybackController::~PlaybackController() {
     stop();
 }
 
-void PlaybackController::setStreamDependencies(std::shared_ptr<StreamResolver> resolver, AudioCacheStore* cache) {
+void PlaybackController::setStreamDependencies(std::shared_ptr<StreamResolver> resolver,
+                                               std::shared_ptr<AudioCacheStore> cache) {
     std::lock_guard lock(_settingsMutex);
     _resolver = std::move(resolver);
-    _cache = cache;
+    _cache = std::move(cache);
 }
 
 bool PlaybackController::playFile(const std::filesystem::path& file, std::string title, std::string artist,
@@ -192,38 +193,51 @@ bool PlaybackController::playFile(const std::filesystem::path& file, std::string
     stop();
     const uint64_t gen = _generation.fetch_add(1, std::memory_order_acq_rel) + 1;
     (void)gen;
-    _error.clear();
+    {
+        std::lock_guard lock(_settingsMutex);
+        _error.clear();
+    }
     std::string engineError;
     if (!_engine.open(file, &engineError)) {
-        _error = engineError.empty() ? "could not open the audio file" : std::move(engineError);
-        if (error) *error = _error;
+        std::string msg = engineError.empty() ? "could not open the audio file" : std::move(engineError);
+        {
+            std::lock_guard lock(_settingsMutex);
+            _error = msg;
+        }
+        if (error) *error = msg;
         return false;
     }
     _engine.setOutputDeviceId(outputDeviceId);
 
     if (!_output.open(outputDeviceId, static_cast<int>(_engine.sampleRate()), 2, exclusive)) {
-        _error = ot::core::toUtf8(_output.lastError());
+        std::string msg = ot::core::toUtf8(_output.lastError());
+        {
+            std::lock_guard lock(_settingsMutex);
+            _error = msg;
+        }
         _engine.close();
-        if (error) *error = _error;
+        if (error) *error = msg;
         return false;
     }
 
-    _file = file;
-    _title = std::move(title);
-    _artist = std::move(artist);
-    _trackId.clear();
-    _videoId.clear();
-    _coverSource.clear();
-    _durationHintMs = durationHintMs;
-    _streamIsWebm = false;
-    _fromCache = false;
-    _audioCodec = detectLocalCodec(file);
+    const std::string codec = detectLocalCodec(file);
     const int64_t durForRate = _engine.durationMs() > 0 ? _engine.durationMs() : durationHintMs;
-    _audioBitrateKbps = estimateLocalBitrateKbps(file, durForRate);
-    _audioSource = "local";
-    _audioItag = 0;
+    const int bitrate = estimateLocalBitrateKbps(file, durForRate);
     {
         std::lock_guard lock(_settingsMutex);
+        _file = file;
+        _title = std::move(title);
+        _artist = std::move(artist);
+        _trackId.clear();
+        _videoId.clear();
+        _coverSource.clear();
+        _durationHintMs = durationHintMs;
+        _streamIsWebm = false;
+        _fromCache = false;
+        _audioCodec = codec;
+        _audioBitrateKbps = bitrate;
+        _audioSource = "local";
+        _audioItag = 0;
         _volume = volume;
         _engine.setSpeech(_speech);
         _engine.setEqualizer(_equalizer);
@@ -236,13 +250,17 @@ bool PlaybackController::playFile(const std::filesystem::path& file, std::string
         _hasTrackLoudness = false;
     }
     if (!_output.startRender([this](float* out, std::size_t frames) { return render(out, frames); })) {
-        _error = "could not start the audio output thread";
+        const std::string msg = "could not start the audio output thread";
         _output.close();
         _engine.close();
-        _file.clear();
-        _title.clear();
-        _artist.clear();
-        if (error) *error = _error;
+        {
+            std::lock_guard lock(_settingsMutex);
+            _error = msg;
+            _file.clear();
+            _title.clear();
+            _artist.clear();
+        }
+        if (error) *error = msg;
         return false;
     }
     _engine.play();
@@ -254,12 +272,12 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
                                         float volume, std::string* error) {
     stop();
     _generation.fetch_add(1, std::memory_order_acq_rel);
-    _error.clear();
 
     std::shared_ptr<StreamResolver> resolver;
-    AudioCacheStore* cache = nullptr;
+    std::shared_ptr<AudioCacheStore> cache;
     {
         std::lock_guard lock(_settingsMutex);
+        _error.clear();
         if (!_resolver) _resolver = std::make_shared<StreamResolver>();
         resolver = _resolver;
         cache = _cache;
@@ -490,9 +508,12 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
                     std::string vid = resolved.videoId;
                     int itag = resolved.itag;
                     std::string ext = resolved.extension;
-                    buffer->setOnComplete([cache, vid = std::move(vid), itag, ext = std::move(ext)](
+                    std::weak_ptr<AudioCacheStore> weakCache = cache;
+                    buffer->setOnComplete([weakCache, vid = std::move(vid), itag, ext = std::move(ext)](
                                               const uint8_t* data, int64_t length) {
-                        cache->storeBytes(vid, itag, ext, data, length, nullptr);
+                        if (auto lockedCache = weakCache.lock()) {
+                            lockedCache->storeBytes(vid, itag, ext, data, length, nullptr);
+                        }
                     });
                 }
                 {
@@ -560,10 +581,17 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
             _cloudActive.store(true, std::memory_order_release);
             const bool autoplay = _pendingAutoplay.load(std::memory_order_acquire);
             if (autoplay) _engine.play();
+            std::string logVid;
+            bool logFromCache = false;
+            {
+                std::lock_guard lock(_settingsMutex);
+                logVid = _videoId;
+                logFromCache = _fromCache;
+            }
             ot::core::Log::info("Playback",
-                                "playCloudTrack ready vid=" + _videoId + " autoplay=" + (autoplay ? "1" : "0") +
+                                "playCloudTrack ready vid=" + logVid + " autoplay=" + (autoplay ? "1" : "0") +
                                     " playing=" + (_engine.playing() ? "1" : "0") +
-                                    " fromCache=" + (_fromCache ? "1" : "0"));
+                                    " fromCache=" + (logFromCache ? "1" : "0"));
             ::CoUninitialize();
             _cloudStarting.store(false, std::memory_order_release);
         });
@@ -571,8 +599,12 @@ bool PlaybackController::playCloudTrack(CloudTrackRequest request, std::wstring_
         _cloudStarting.store(false, std::memory_order_release);
         _cloudFailed.store(true, std::memory_order_release);
         _cloudErrorKind.store(EngineErrorKind::Other, std::memory_order_release);
-        _error = "could not start stream resolution worker";
-        if (error) *error = _error;
+        const std::string msg = "could not start stream resolution worker";
+        {
+            std::lock_guard lock(_settingsMutex);
+            _error = msg;
+        }
+        if (error) *error = msg;
         return false;
     }
     if (error) error->clear();
@@ -585,9 +617,9 @@ bool PlaybackController::playRadio(std::string stationId, std::string stationUrl
                                    std::string* error) {
     stop();
     const uint64_t radioGen = _generation.fetch_add(1, std::memory_order_acq_rel) + 1;
-    _error.clear();
     {
         std::lock_guard lock(_settingsMutex);
+        _error.clear();
         _radioTrackId = std::move(stationId);
         _radioCoverSource = std::move(coverSource);
         _radioStationName = title;
@@ -605,6 +637,7 @@ bool PlaybackController::playRadio(std::string stationId, std::string stationUrl
         _radioStartThread = std::thread([this, radioGen, stationUrl = std::move(stationUrl), deviceId, exclusive] {
             const HRESULT com = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             if (FAILED(com)) {
+                std::lock_guard lock(_settingsMutex);
                 _error = "COM could not be initialized for radio playback";
             } else {
                 std::string startError;
@@ -634,8 +667,10 @@ bool PlaybackController::playRadio(std::string stationId, std::string stationUrl
                 };
                 const bool streamStarted = _radio.start(_engine, stationUrl, onIcyTitle, &startError, &_radioCancel);
                 if (!streamStarted) {
+                    std::lock_guard lock(_settingsMutex);
                     _error = std::move(startError);
                 } else if (_radioCancel.load(std::memory_order_relaxed)) {
+                    std::lock_guard lock(_settingsMutex);
                     _error = "radio playback cancelled";
                 } else {
                     {
@@ -646,19 +681,24 @@ bool PlaybackController::playRadio(std::string stationId, std::string stationUrl
                         _engine.setVolume(_volume);
                     }
                     if (!_output.open(deviceId, static_cast<int>(_engine.sampleRate()), 2, exclusive)) {
+                        std::lock_guard lock(_settingsMutex);
                         _error = ot::core::toUtf8(_output.lastError());
                     } else if (!_output.startRender([this](float* out, std::size_t frames) {
                                    return render(out, frames);
                                })) {
+                        std::lock_guard lock(_settingsMutex);
                         _error = "could not start the radio audio output thread";
                     } else {
+                        {
+                            std::lock_guard lock(_settingsMutex);
+                            _audioCodec.clear();
+                            _audioBitrateKbps = 0;
+                            _audioSource.clear();
+                            _audioItag = 0;
+                            _previewTrackId.clear();
+                            _error.clear();
+                        }
                         _radioActive.store(true, std::memory_order_release);
-                        _audioCodec.clear();
-        _audioBitrateKbps = 0;
-        _audioSource.clear();
-        _audioItag = 0;
-        _previewTrackId.clear();
-        _error.clear();
                     }
                 }
                 if (!_radioActive.load(std::memory_order_acquire)) {
@@ -672,12 +712,16 @@ bool PlaybackController::playRadio(std::string stationId, std::string stationUrl
         });
     } catch (const std::exception&) {
         _radioStarting.store(false, std::memory_order_release);
-        _radioTrackId.clear();
-        _radioCoverSource.clear();
-        _title.clear();
-        _artist.clear();
-        _error = "could not start the radio connection worker";
-        if (error) *error = _error;
+        const std::string msg = "could not start the radio connection worker";
+        {
+            std::lock_guard lock(_settingsMutex);
+            _radioTrackId.clear();
+            _radioCoverSource.clear();
+            _title.clear();
+            _artist.clear();
+            _error = msg;
+        }
+        if (error) *error = msg;
         return false;
     }
     if (error) error->clear();
@@ -691,45 +735,73 @@ void PlaybackController::toggle() {
         _pendingAutoplay.store(next, std::memory_order_release);
         return;
     }
-    if (_file.empty() && !_radioActive.load(std::memory_order_acquire) &&
+    bool hasFile = false;
+    std::string logVid;
+    int64_t durationHint = -1;
+    {
+        std::lock_guard lock(_settingsMutex);
+        hasFile = !_file.empty();
+        logVid = _videoId;
+        durationHint = _durationHintMs;
+    }
+    if (!hasFile && !_radioActive.load(std::memory_order_acquire) &&
         !_cloudActive.load(std::memory_order_acquire))
         return;
     if (_engine.playing()) {
-        ot::core::Log::info("Playback", "toggle -> pause vid=" + _videoId);
+        ot::core::Log::info("Playback", "toggle -> pause vid=" + logVid);
         _engine.pause();
         return;
     }
     const int64_t duration = _radioActive.load(std::memory_order_acquire)
                                  ? -1
-                                 : _engine.durationMs() > 0 ? _engine.durationMs() : _durationHintMs;
+                                 : _engine.durationMs() > 0 ? _engine.durationMs() : durationHint;
     if (duration > 0 && _engine.positionMs() >= duration) _engine.seekMs(0);
-    ot::core::Log::info("Playback", "toggle -> play vid=" + _videoId);
+    ot::core::Log::info("Playback", "toggle -> play vid=" + logVid);
     _engine.play();
 }
 
 void PlaybackController::pause() {
     if (_cloudStarting.load(std::memory_order_acquire)) {
-        ot::core::Log::info("Playback", "pause while starting -> autoplay=0 vid=" + _videoId);
+        std::string logVid;
+        {
+            std::lock_guard lock(_settingsMutex);
+            logVid = _videoId;
+        }
+        ot::core::Log::info("Playback", "pause while starting -> autoplay=0 vid=" + logVid);
         _pendingAutoplay.store(false, std::memory_order_release);
         return;
     }
     if (!_radioStarting.load(std::memory_order_acquire)) {
-        if (_engine.playing()) ot::core::Log::info("Playback", "pause vid=" + _videoId);
+        if (_engine.playing()) {
+            std::string logVid;
+            {
+                std::lock_guard lock(_settingsMutex);
+                logVid = _videoId;
+            }
+            ot::core::Log::info("Playback", "pause vid=" + logVid);
+        }
         _engine.pause();
     }
 }
 
 void PlaybackController::seekMs(int64_t positionMs) {
     if (positionMs < 0) positionMs = 0;
+    bool hasFile = false;
+    int64_t durationHint = -1;
+    {
+        std::lock_guard lock(_settingsMutex);
+        hasFile = !_file.empty();
+        durationHint = _durationHintMs;
+    }
     if (_cloudStarting.load(std::memory_order_acquire)) {
-        if (_durationHintMs > 0) positionMs = (std::min)(positionMs, _durationHintMs);
+        if (durationHint > 0) positionMs = (std::min)(positionMs, durationHint);
         _pendingSeekMs.store(positionMs, std::memory_order_release);
         return;
     }
-    if ((_file.empty() && !_cloudActive.load(std::memory_order_acquire)) ||
+    if ((!hasFile && !_cloudActive.load(std::memory_order_acquire)) ||
         _radioStarting.load(std::memory_order_acquire))
         return;
-    const int64_t duration = _engine.durationMs() > 0 ? _engine.durationMs() : _durationHintMs;
+    const int64_t duration = _engine.durationMs() > 0 ? _engine.durationMs() : durationHint;
     if (duration > 0) positionMs = (std::min)(positionMs, duration);
     _engine.seekMs(positionMs);
 }
@@ -904,7 +976,7 @@ void PlaybackController::cancelPreviewResolve() {
 bool PlaybackController::startPreviewOnline(CloudTrackRequest request, int64_t startMs, float gain,
                                             std::string* error) {
     std::shared_ptr<StreamResolver> resolver;
-    AudioCacheStore* cache = nullptr;
+    std::shared_ptr<AudioCacheStore> cache;
     {
         std::lock_guard lock(_settingsMutex);
         resolver = _resolver;
@@ -1121,6 +1193,7 @@ PlaybackSnapshot PlaybackController::snapshot() {
     const EngineErrorKind errKind =
         cloudFailed ? _cloudErrorKind.load(std::memory_order_acquire) : stats.errorKind;
 
+    std::lock_guard lock(_settingsMutex);
     const int64_t duration = radio ? -1 : (_engine.durationMs() > 0 ? _engine.durationMs() : _durationHintMs);
     const int64_t position = radio ? 0 : (std::max<int64_t>)(0, _engine.positionMs());
     const bool active = radio || cloud || !_file.empty();
@@ -1128,7 +1201,6 @@ PlaybackSnapshot PlaybackController::snapshot() {
     if (drained && _engine.playing()) _engine.pause();
     if (streamFailed && _engine.playing()) _engine.pause();
 
-    std::lock_guard lock(_settingsMutex);
     std::string error;
     if (radio && _error.empty()) error = _radio.lastError();
     else if (streamFailed && _error.empty()) error = _engine.streamError();

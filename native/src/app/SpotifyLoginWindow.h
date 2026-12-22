@@ -13,6 +13,7 @@ inline constexpr UINT kSpotifyAuthFinishedMessage = WM_APP + 0x62;
 class SpotifyLoginWindow {
 public:
     static void open(HWND parent, std::wstring userDataDirectory, std::function<void(std::string)> onComplete);
+    static void closeActive();
 };
 
 } // namespace ot::app

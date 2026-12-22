@@ -21,6 +21,7 @@
 #include "audio/Spectrum.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -101,8 +102,8 @@ public:
     void pause();
     bool playing() const { return _playing.load(); }
 
-    uint32_t sampleRate() const { return _sampleRate; }
-    uint32_t channels() const { return _channels; }
+    uint32_t sampleRate() const { return _sampleRate.load(std::memory_order_acquire); }
+    uint32_t channels() const { return _channels.load(std::memory_order_acquire); }
 
     void seekMs(int64_t ms);
     int64_t positionMs() const;
@@ -148,6 +149,9 @@ private:
     };
 
     SlotSet slots() const;
+    bool canRetireFromRt(size_t count = 1) const;
+    void retireFromRt(std::shared_ptr<Slot>& slot);
+    void drainRetiredSlots();
     std::shared_ptr<Slot> openSlot(const std::filesystem::path& file, std::string* error);
     void worker();
     static bool decodeOnePacket(Slot& slot);
@@ -159,6 +163,10 @@ private:
     std::shared_ptr<Slot> _main;
     std::shared_ptr<Slot> _fade;
     std::shared_ptr<Slot> _preview;
+    static constexpr size_t kRetiredRingSize = 64;
+    std::array<std::shared_ptr<Slot>, kRetiredRingSize> _retiredRing{};
+    std::atomic<size_t> _retiredHead{0};
+    std::atomic<size_t> _retiredTail{0};
 
     std::thread _thread;
     mutable std::mutex _mutex;
@@ -206,8 +214,8 @@ private:
     std::atomic<float> _previewGain{1.0f};
     float _previewDuckEnv = 0.0f;   // render-thread only smooth ducking envelope (0..1)
 
-    uint32_t _sampleRate = 48000;
-    uint32_t _channels = 2;
+    std::atomic<uint32_t> _sampleRate{48000};
+    std::atomic<uint32_t> _channels{2};
     std::atomic<int64_t> _durationMs{-1};
     std::string _error;
 };

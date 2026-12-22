@@ -16,9 +16,9 @@ bool is(const uint8_t* type, const char* name) { return std::equal(type, type + 
 // Child boxes of [off, end) in `b`: calls fn(offset, size, type, headerSize) for each; stops at a malformed one.
 template <class Fn>
 void children(const std::vector<uint8_t>& b, size_t off, size_t end, Fn fn) {
-    while (off + 8 <= end) {
+    while (off <= end && end - off >= 8) {
         const uint32_t size = be32(b.data() + off);
-        if (size < 8 || off + size > end) return;
+        if (size < 8 || size > end - off) return;
         fn(off, size, b.data() + off + 4);
         off += size;
     }
@@ -67,33 +67,35 @@ size_t Fmp4Index::segmentAt(int64_t us) const {
 }
 
 Fmp4Index parseFmp4Index(std::span<const uint8_t> head, int64_t fileLength) {
+    if (fileLength < 0) return {};
     Fmp4Index index;
     const size_t n = head.size();
     size_t pos = 0;
     size_t initEnd = 0;
     bool sawMoov = false;
-    while (pos + 8 <= n) {
+    while (pos <= n && n - pos >= 8) {
         uint64_t size = be32(head.data() + pos);
         const uint8_t* type = head.data() + pos + 4;
         size_t header = 8;
         if (size == 1) {
-            if (pos + 16 > n) break;
+            if (n - pos < 16) break;
             size = be64(head.data() + pos + 8);
             header = 16;
         } else if (size == 0) {
+            if (static_cast<uint64_t>(pos) > static_cast<uint64_t>(fileLength)) return {};
             size = static_cast<uint64_t>(fileLength) - pos;
         }
         if (size < header) return {};
         if (is(type, "moov")) sawMoov = true;
         if (is(type, "moof")) break;   // no sidx before the media
         if (!is(type, "sidx")) {
-            if (pos + size > n) return {};   // the init boxes must be in `head`
+            if (size > n - pos) return {};   // the init boxes must be in `head`
             initEnd = pos + static_cast<size_t>(size);
             pos += static_cast<size_t>(size);
             continue;
         }
         // sidx (ISO/IEC 14496-12 8.16.3)
-        if (pos + size > n || !sawMoov) return {};
+        if (size > n - pos || !sawMoov) return {};
         const uint8_t* p = head.data() + pos + header;
         const uint8_t* end = head.data() + pos + size;
         if (end - p < 4 + 4 + 4) return {};
@@ -119,11 +121,12 @@ Fmp4Index parseFmp4Index(std::span<const uint8_t> head, int64_t fileLength) {
         const uint16_t count = static_cast<uint16_t>(p[2] << 8 | p[3]);
         p += 4;                         // reserved + reference_count
         if (end - p < static_cast<ptrdiff_t>(count) * 12) return {};
-        const uint64_t baseOffset = pos + size + firstOffset;
-        if (baseOffset > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()) ||
-            baseOffset > static_cast<uint64_t>(fileLength)) {
+        const uint64_t sidxEnd = static_cast<uint64_t>(pos) + size;
+        if (sidxEnd > static_cast<uint64_t>(fileLength) ||
+            firstOffset > static_cast<uint64_t>(fileLength) - sidxEnd) {
             return {};
         }
+        const uint64_t baseOffset = sidxEnd + firstOffset;
         int64_t offset = static_cast<int64_t>(baseOffset);
         uint64_t t = earliest;
         for (uint16_t i = 0; i < count; ++i, p += 12) {
@@ -151,14 +154,14 @@ std::optional<Fmp4EditFix> freeFragmentedEditList(std::span<const uint8_t> head)
     // The top-level boxes up to the end of moov must be in `head`; moov must say "fragmented" (mvex).
     const size_t n = head.size();
     size_t pos = 0;
-    while (pos + 8 <= n) {
+    while (pos <= n && n - pos >= 8) {
         uint64_t size = be32(head.data() + pos);
         const uint8_t* type = head.data() + pos + 4;
         if (size == 1) {
-            if (pos + 16 > n) return std::nullopt;
+            if (n - pos < 16) return std::nullopt;
             size = be64(head.data() + pos + 8);
         }
-        if (size < 8 || pos + size > n) return std::nullopt;
+        if (size < 8 || size > n - pos) return std::nullopt;
         if (is(type, "moof") || is(type, "mdat")) return std::nullopt;   // no moov before the media
         if (!is(type, "moov")) {
             pos += static_cast<size_t>(size);
