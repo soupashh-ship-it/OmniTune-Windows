@@ -58,8 +58,8 @@ Download either edition from the [latest release](https://github.com/soupashh-sh
 ### Verify Checksums
 Each release includes `.sha256` files and release-note hashes:
 ```powershell
-Get-FileHash .\OmniTune-0.4.5-setup.exe -Algorithm SHA256
-Get-FileHash .\OmniTune-0.4.5-win64.zip -Algorithm SHA256
+Get-FileHash .\OmniTune-0.4.6-setup.exe -Algorithm SHA256
+Get-FileHash .\OmniTune-0.4.6-win64.zip -Algorithm SHA256
 ```
 
 ### Data & Uninstall

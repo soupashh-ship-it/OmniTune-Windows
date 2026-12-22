@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(OmniTune VERSION 0.4.5 LANGUAGES CXX C)
+project(OmniTune VERSION 0.4.6 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
