@@ -29,8 +29,8 @@ target_compile_options(ot_options INTERFACE /W4 /utf-8 /permissive- /Zc:__cplusp
 target_compile_definitions(ot_options INTERFACE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
     _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A00000B)
-target_compile_options(ot_options INTERFACE $<$<CONFIG:Release,RelWithDebInfo>:/GL /Gy /Gw /O2>)
-target_link_options(ot_options INTERFACE $<$<CONFIG:Release,RelWithDebInfo>:/LTCG /OPT:REF /OPT:ICF>)
+target_compile_options(ot_options INTERFACE $<$<CONFIG:Release,RelWithDebInfo>:/GL /Gy /Gw /O2 /GS /guard:cf>)
+target_link_options(ot_options INTERFACE $<$<CONFIG:Release,RelWithDebInfo>:/LTCG /OPT:REF /OPT:ICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT /PDBALTPATH:%_PDB% /BREPRO>)
 
 # ---- Vendored third-party (mirrors ShadeTube 0.14.5/external) ------------------------------------
 # YoutubeExplode is the user's own C++ port: metadata, signature deciphering and n-parameter resolution over

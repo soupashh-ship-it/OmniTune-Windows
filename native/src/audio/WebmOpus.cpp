@@ -569,7 +569,7 @@ OpusDecodeResult decodeOpusWebm(const std::filesystem::path& file, size_t maxPac
     std::vector<float> pcm(5760 * 8);
     std::vector<uint8_t> packet;
     int64_t timestamp = 0;
-    int skip = reader.track().preSkip;
+    int skip = static_cast<int>(std::clamp<int64_t>(reader.track().preSkip, 0, 65535));
     double sumSquares = 0.0;
     size_t counted = 0;
 

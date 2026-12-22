@@ -124,7 +124,7 @@ void paintPillButton(ot::gfx::Renderer& r, const ShellState& s, const Rect& boun
         else if (hovered) fill = s.theme.bgElevated;
     }
     r.fillRect(bounds, fill, radius);
-    if (!primary || hovered) r.strokeRect(bounds, border, primary ? 1.0f : 1.0f, radius);
+    if (!primary || hovered) r.strokeRect(bounds, border, 1.0f, radius);
     float textLeft = bounds.left + 16.0f;
     if (!iconRes.empty()) {
         const float icSize = 15.0f;

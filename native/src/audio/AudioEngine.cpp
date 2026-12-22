@@ -1045,7 +1045,7 @@ bool AudioEngine::decodeOnePacket(Slot& slot) {
         // The first packet's pre-skip is discarded so positions match the container timestamps.
         size_t offset = 0;
         if (!slot.started.load()) {
-            const int skip = slot.reader.track().preSkip;
+            const int skip = static_cast<int>(std::clamp<int64_t>(slot.reader.track().preSkip, 0, 65535));
             offset = std::min<size_t>(static_cast<size_t>(std::max(0, skip)), static_cast<size_t>(frames));
             slot.started.store(true);
         }

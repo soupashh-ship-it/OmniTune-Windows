@@ -254,6 +254,19 @@ std::string resolvePinnedPublicBroker(std::string_view broker, std::string& orig
     return pinnedIp + ":" + std::to_string(port);
 }
 
+std::string sanitizeBrokerForLog(std::string_view broker) {
+    if (const std::size_t at = broker.rfind('@'); at != std::string_view::npos) {
+        broker.remove_prefix(at + 1);
+    }
+    std::string out;
+    out.reserve((std::min<std::size_t>)(broker.size(), 128));
+    for (unsigned char c : broker) {
+        if (out.size() >= 128) break;
+        out.push_back((c >= 0x20u && c != 0x7Fu) ? static_cast<char>(c) : '?');
+    }
+    return out;
+}
+
 std::string replaceFirst(std::string s, std::string_view from, std::string_view to) {
     if (const std::size_t pos = s.find(from); pos != std::string::npos) {
         s.replace(pos, from.size(), to);
@@ -318,7 +331,7 @@ struct BlendService::Impl {
             bool pinnedTls = true;
             connectTarget = resolvePinnedPublicBroker(broker, tlsServerName, pinnedTls);
             if (connectTarget.empty()) {
-                ot::core::Log::warn(kTag, "Blend broker rejected by PublicHostGuard (" + broker + ")");
+                ot::core::Log::warn(kTag, "Blend broker rejected by PublicHostGuard (" + sanitizeBrokerForLog(broker) + ")");
                 return;
             }
             useTls = pinnedTls;
@@ -332,7 +345,7 @@ struct BlendService::Impl {
         opt.timeoutMs = 4000;
         std::string err;
         if (!client.connect(opt, &err)) {
-            ot::core::Log::warn(kTag, "Blend broker connect failed (" + broker + "): " + err);
+            ot::core::Log::warn(kTag, "Blend broker connect failed (" + sanitizeBrokerForLog(broker) + "): " + err);
             return;
         }
         (void)client.subscribe(baseTopic + "/p/+");

@@ -203,8 +203,12 @@ struct YearReviewSpotifyCompletion {
     bool ok = false;
 };
 
-void postSpotifyAuthCompletion(HWND target, ot::spotify::AuthResult result,
-                               const std::shared_ptr<ot::app::AsyncDispatcher>& dispatcher = nullptr) {
+void postSpotifyAuthCompletion(ot::spotify::AuthResult result,
+                               const std::shared_ptr<ot::app::AsyncDispatcher>& dispatcher) {
+    if (!dispatcher) {
+        ot::core::Log::warn("SpotifyAuth", "Dropping auth completion because dispatcher is unavailable");
+        return;
+    }
     auto completion = std::make_unique<SpotifyAuthCompletion>();
     if (result.ok) {
         completion->account = std::move(result.account);
@@ -213,13 +217,7 @@ void postSpotifyAuthCompletion(HWND target, ot::spotify::AuthResult result,
     } else {
         completion->error = ot::core::toWide(result.error);
     }
-    if (dispatcher) {
-        dispatcher->postCompletion(ot::app::kSpotifyAuthFinishedMessage, std::move(completion));
-        return;
-    }
-    if (::PostMessageW(target, ot::app::kSpotifyAuthFinishedMessage, 0,
-                       reinterpret_cast<LPARAM>(completion.get())))
-        completion.release();
+    dispatcher->postCompletion(ot::app::kSpotifyAuthFinishedMessage, std::move(completion));
 }
 
 int printUsage() {
@@ -759,7 +757,6 @@ constexpr UINT kPaletteSearchLoadedMessage = WM_APP + 0x264;
 constexpr UINT kArtistFollowFinishedMessage = WM_APP + 0x265;
 constexpr UINT kMatchCandidatesLoadedMessage = WM_APP + 0x270;
 constexpr UINT kWave1BImportFinishedMessage = WM_APP + 0x271;
-constexpr UINT kWave1BImportProgressMessage = WM_APP + 0x272;
 constexpr UINT kWave1BDropFinishedMessage = WM_APP + 0x273;
 constexpr UINT kAudiobooksBrowseLoadedMessage = WM_APP + 0x274;
 constexpr UINT kAudiobooksSearchLoadedMessage = WM_APP + 0x275;
@@ -2132,11 +2129,6 @@ struct MatchCandidatesCompletion {
     std::string currentVideoId;
     std::vector<ot::audio::MatchCandidate> candidates;
     std::string error;
-};
-
-struct Wave1BImportProgress {
-    double progress = 0.0;
-    std::wstring detail;
 };
 
 struct Wave1BImportCompletion {
@@ -8560,14 +8552,6 @@ int runApp(const LaunchOptions& options) {
             }
             return true;
         }
-        if (message == kWave1BImportProgressMessage) {
-            std::unique_ptr<Wave1BImportProgress> p(reinterpret_cast<Wave1BImportProgress*>(lparam));
-            if (p) {
-                state.importDialogProgress = p->progress;
-                state.importDialogDetail = p->detail;
-            }
-            return true;
-        }
         if (message == kWave1BImportFinishedMessage) {
             std::unique_ptr<Wave1BImportCompletion> c(reinterpret_cast<Wave1BImportCompletion*>(lparam));
             state.importDialogBusy = false;
@@ -9836,17 +9820,17 @@ int runApp(const LaunchOptions& options) {
             const fs::path profileDirectory = ot::core::AppPaths::get().accounts /
                 (L"wv_" + std::to_wstring(::GetCurrentProcessId()) + L"_" + std::to_wstring(::GetTickCount64()));
             const HWND parent = window.hwnd();
-            ot::app::SpotifyLoginWindow::open(parent, profileDirectory.wstring(), [asyncDispatcher, parent](std::string cookie) {
+            ot::app::SpotifyLoginWindow::open(parent, profileDirectory.wstring(), [asyncDispatcher](std::string cookie) {
                 if (cookie.empty()) {
-                    postSpotifyAuthCompletion(parent, {false, {}, "Spotify sign-in was canceled or WebView2 could not start."}, asyncDispatcher);
+                    postSpotifyAuthCompletion({false, {}, "Spotify sign-in was canceled or WebView2 could not start."}, asyncDispatcher);
                     return;
                 }
                 try {
-                    if (!asyncDispatcher->dispatch([asyncDispatcher, parent, cookie = std::move(cookie)]() mutable {
-                        postSpotifyAuthCompletion(parent, ot::spotify::SpotifyAuth::authenticate(cookie), asyncDispatcher);
+                    if (!asyncDispatcher->dispatch([asyncDispatcher, cookie = std::move(cookie)]() mutable {
+                        postSpotifyAuthCompletion(ot::spotify::SpotifyAuth::authenticate(cookie), asyncDispatcher);
                     })) throw std::runtime_error("Background dispatcher unavailable.");
                 } catch (...) {
-                    postSpotifyAuthCompletion(parent, {false, {}, "Could not start Spotify account validation."}, asyncDispatcher);
+                    postSpotifyAuthCompletion({false, {}, "Could not start Spotify account validation."}, asyncDispatcher);
                 }
             });
             handled = true;
@@ -9861,10 +9845,9 @@ int runApp(const LaunchOptions& options) {
                 state.spotifySwitchBusy = false;
                 state.spotifyLoginError = L"That saved Spotify account is no longer available.";
             } else {
-                const HWND parent = window.hwnd();
                 try {
-                    if (!asyncDispatcher->dispatch([asyncDispatcher, parent, account = std::move(*account)]() mutable {
-                        postSpotifyAuthCompletion(parent, ot::spotify::SpotifyAuth::validateExistingAccount(account), asyncDispatcher);
+                    if (!asyncDispatcher->dispatch([asyncDispatcher, account = std::move(*account)]() mutable {
+                        postSpotifyAuthCompletion(ot::spotify::SpotifyAuth::validateExistingAccount(account), asyncDispatcher);
                     })) throw std::runtime_error("Background dispatcher unavailable.");
                 } catch (...) {
                     state.spotifySwitchBusy = false;

@@ -272,6 +272,10 @@ std::optional<BpmEntry> readBpmEntry(const std::filesystem::path& file, std::str
         const int parsed = key::parse(result.camelot);
         if (key::valid(parsed)) result.musicalKey = key::name(parsed);
     }
+    if (result.camelot.empty() && !result.musicalKey.empty()) {
+        const int parsed = key::parse(result.musicalKey);
+        if (key::valid(parsed)) result.camelot = key::camelot(parsed);
+    }
     if (result.bpm <= 0.0) return std::nullopt;
     return result;
 }

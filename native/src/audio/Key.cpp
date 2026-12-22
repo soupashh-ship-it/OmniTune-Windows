@@ -19,7 +19,6 @@ constexpr double kLoHz = 50, kHiHz = 3500;
 constexpr double kBassHz = 250;
 constexpr int kMaxPeaks = 60;
 constexpr int kHarmonics = 4;
-constexpr double kHarmonicSlope = 0.6;
 constexpr double kWindowHalf = 2.0 / 3.0;
 constexpr double kBassBonus = 0.08;
 constexpr size_t kMaxAnalyzeSec = 600;   // Cap analysis on very long mixes/audiobooks to a centered 10 min excerpt.
