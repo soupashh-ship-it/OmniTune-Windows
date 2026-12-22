@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <thread>
 #include <unordered_map>
@@ -354,8 +355,8 @@ struct ListenTogetherService::Impl {
             });
             MqttClient::ConnectOptions opt;
             opt.broker = broker;
-            const auto rnd = randomBytes(2);
-            if (rnd.size() != 2 || willPayload.empty()) continue;
+            const auto rnd = randomBytes(4);
+            if (rnd.size() != 4 || willPayload.empty()) continue;
             opt.clientId = "ot_" + deviceId.substr(0, (std::min<std::size_t>)(10, deviceId.size())) + "_" +
                            hexLower(rnd.data(), rnd.size());
             opt.willTopic = willTopic;
@@ -497,6 +498,8 @@ struct ListenTogetherService::Impl {
             if (owner->onChanged) owner->onChanged();
         } else if (endsWith(topic, "/h") && !currentlyHost) {
             if (type == "pong" && body.contains("t")) {
+                const std::string to = body.value("to", std::string{});
+                if (!to.empty() && to != deviceId) return;
                 const int64_t rtt = nowMs - body.value("t", nowMs);
                 if (rtt >= 0 && rtt < 3000) {
                     {
@@ -601,6 +604,7 @@ struct ListenTogetherService::Impl {
             } else if (type == "bye") {
                 {
                     std::scoped_lock lock(mu);
+                    replay.erase(sender);
                     for (auto& m : members) {
                         if (m.deviceId == sender) {
                             m.online = false;
@@ -854,6 +858,7 @@ bool ListenTogetherService::tryResumeSession() {
 }
 
 float ListenTogetherService::normalizePlaybackSpeed(float speed) {
+    if (!std::isfinite(speed)) return 1.0f;
     if (speed < 0.5f) return 0.5f;
     if (speed > 3.0f) return 3.0f;
     return speed;
@@ -955,6 +960,7 @@ void ListenTogetherService::removeMember(std::string_view memberDeviceId) {
         if (!_impl->isHost || memberDeviceId.empty() || memberDeviceId == _impl->deviceId) return;
         _impl->bans.insert(std::string(memberDeviceId));
         _impl->guestPubKeys.erase(std::string(memberDeviceId));
+        _impl->replay.erase(std::string(memberDeviceId));
         _impl->members.erase(
             std::remove_if(_impl->members.begin(), _impl->members.end(),
                            [&](const JamMember& m) { return m.deviceId == memberDeviceId; }),

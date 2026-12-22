@@ -34,6 +34,9 @@ constexpr const char* kUserAgent = "OmniTune/0.2.1 ( https://github.com/soupashh
 constexpr size_t kLruMaxEntries = 100;
 constexpr size_t kLruMaxBytes = 4u * 1024 * 1024;
 constexpr size_t kLruMaxBody = 256u * 1024;
+constexpr size_t kDiskMaxEntries = 512;
+constexpr uint64_t kDiskMaxBytes = 16ull * 1024 * 1024;
+constexpr uint64_t kDiskMaxFileBytes = 4ull * 1024 * 1024;
 
 std::atomic<int> g_netRequests{0}, g_memHits{0}, g_diskHits{0};
 
@@ -136,7 +139,12 @@ std::shared_ptr<const std::string> lruGet(const std::string& key, std::chrono::s
     std::lock_guard lock(g_lruMutex);
     auto it = g_lruIndex.find(key);
     if (it == g_lruIndex.end()) return nullptr;
-    if (SysClock::now() - it->second->storedAt > ttl) return nullptr;
+    if (SysClock::now() - it->second->storedAt > ttl) {
+        g_lruBytes = g_lruBytes >= it->second->body->size() ? g_lruBytes - it->second->body->size() : 0;
+        g_lru.erase(it->second);
+        g_lruIndex.erase(it);
+        return nullptr;
+    }
     g_lru.splice(g_lru.begin(), g_lru, it->second);
     return it->second->body;
 }
@@ -163,6 +171,9 @@ struct DiskEntry {
 std::optional<DiskEntry> diskGet(const std::string& key) {
     const fs::path p = cacheFile(key);
     std::error_code ec;
+    if (!fs::is_regular_file(p, ec) || ec) return std::nullopt;
+    const auto sz = fs::file_size(p, ec);
+    if (ec || sz == 0 || sz > kDiskMaxFileBytes) return std::nullopt;
     const auto ftime = fs::last_write_time(p, ec);
     if (ec) return std::nullopt;
     std::ifstream in(p, std::ios::binary);
@@ -177,7 +188,52 @@ std::optional<DiskEntry> diskGet(const std::string& key) {
     return e;
 }
 
+void pruneDiskCache(const fs::path& dir) {
+    static std::mutex pruneMu;
+    static SteadyClock::time_point lastPrune{};
+    static std::atomic<uint32_t> writeCount{0};
+    const uint32_t wc = writeCount.fetch_add(1, std::memory_order_relaxed) + 1;
+    std::unique_lock lock(pruneMu, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    const auto now = SteadyClock::now();
+    if (lastPrune.time_since_epoch().count() != 0 && (now - lastPrune) < 30s && wc < 32) return;
+    writeCount.store(0, std::memory_order_relaxed);
+    lastPrune = now;
+
+    struct DiskItem {
+        fs::file_time_type mtime{};
+        uint64_t size = 0;
+        fs::path path;
+    };
+    std::error_code dirEc;
+    std::vector<DiskItem> cachedFiles;
+    uint64_t totalBytes = 0;
+    for (const auto& entry : fs::directory_iterator(dir, dirEc)) {
+        std::error_code itemEc;
+        if (!entry.is_regular_file(itemEc) || itemEc || entry.path().extension() != L".json") continue;
+        const uint64_t sz = entry.file_size(itemEc);
+        if (itemEc) continue;
+        const auto mtime = entry.last_write_time(itemEc);
+        if (itemEc) continue;
+        totalBytes += sz;
+        cachedFiles.push_back({mtime, sz, entry.path()});
+    }
+    if (cachedFiles.size() <= kDiskMaxEntries && totalBytes <= kDiskMaxBytes) return;
+    std::sort(cachedFiles.begin(), cachedFiles.end(),
+              [](const auto& a, const auto& b) { return a.mtime < b.mtime; });
+    std::size_t remaining = cachedFiles.size();
+    for (const auto& item : cachedFiles) {
+        if (remaining <= kDiskMaxEntries && totalBytes <= kDiskMaxBytes) break;
+        std::error_code rmEc;
+        if (fs::remove(item.path, rmEc) && !rmEc) {
+            --remaining;
+            totalBytes = totalBytes >= item.size ? totalBytes - item.size : 0;
+        }
+    }
+}
+
 void diskPut(const std::string& key, const std::string& body) {
+    if (body.size() > kDiskMaxFileBytes) return;
     static std::atomic<uint64_t> counter{0};
     const fs::path finalPath = cacheFile(key);
     fs::path tmp = finalPath;
@@ -186,6 +242,7 @@ void diskPut(const std::string& key, const std::string& body) {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out) return;
         out << key << '\n' << body;
+        out.flush();
         if (!out) {
             out.close();
             std::error_code ec;
@@ -200,16 +257,7 @@ void diskPut(const std::string& key, const std::string& body) {
         fs::remove(tmp, ec);
         return;
     }
-    std::vector<std::pair<fs::file_time_type, fs::path>> cachedFiles;
-    for (const auto& entry : fs::directory_iterator(finalPath.parent_path(), ec)) {
-        if (!entry.is_regular_file(ec) || entry.path().extension() != L".json") continue;
-        cachedFiles.emplace_back(entry.last_write_time(ec), entry.path());
-    }
-    if (cachedFiles.size() > 512) {
-        std::sort(cachedFiles.begin(), cachedFiles.end(),
-                  [](const auto& a, const auto& b) { return a.first < b.first; });
-        for (std::size_t idx = 0; idx + 512 < cachedFiles.size(); ++idx) fs::remove(cachedFiles[idx].second, ec);
-    }
+    pruneDiskCache(finalPath.parent_path());
 }
 
 std::string requestKey(const Request& r) {
@@ -260,7 +308,18 @@ core::HttpResponse sendWithPolicy(const Request& r, const CT& ct) {
             std::lock_guard lock(g_configMutex);
             baseMs = std::max(0, g_backoffBaseMs);
         }
-        const auto backoff = std::chrono::milliseconds(baseMs << attempt);
+        const int64_t baseMs64 = static_cast<int64_t>(baseMs);
+        const int64_t mult = int64_t{1} << std::min(attempt, 10);
+        const int64_t maxBackoffMs = 60'000;
+        int64_t backoffMs = (baseMs64 > 0 && mult > maxBackoffMs / baseMs64) ? maxBackoffMs : (baseMs64 * mult);
+        if (backoffMs > 0) {
+            const int64_t jitterSpan = std::min<int64_t>(250, backoffMs / 4);
+            if (jitterSpan > 0) {
+                const int64_t tick = static_cast<int64_t>(SteadyClock::now().time_since_epoch().count() & 0x7fffffff);
+                backoffMs = std::min<int64_t>(maxBackoffMs, backoffMs + (tick % (jitterSpan + 1)));
+            }
+        }
+        const auto backoff = std::chrono::milliseconds(backoffMs);
         core::Log::warn("mb", "HTTP " + std::to_string(resp.status) + " for " + r.url + " (attempt " +
                                   std::to_string(attempt + 1) + "), backing off");
         if (r.service == Service::MusicBrainz) {

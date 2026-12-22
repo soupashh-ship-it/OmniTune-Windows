@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -519,6 +520,82 @@ void testLrclibAndGeniusNullableJsonFields() {
     }
 }
 
+void testBatchH2BoundsAndValidation() {
+    // 1. BetterLyrics falls through to 2nd host when 1st host returns empty ttml.
+    ot::lyrics::LyricsQuery q;
+    q.title = "Track";
+    q.artist = "Artist";
+    q.durationSec = 180;
+    int blCalls = 0;
+    auto blTransport = [&](std::string_view, const std::vector<std::pair<std::string, std::string>>&) {
+        ++blCalls;
+        ot::core::HttpResponse resp;
+        resp.status = 200;
+        resp.body = (blCalls == 1)
+                        ? R"({"ttml":""})"
+                        : R"({"ttml":"<tt><body><div><p begin=\"1s\" end=\"3s\">Hello</p></div></body></tt>"})";
+        return resp;
+    };
+    const auto bl = ot::lyrics::fetchOnlineProvider("betterlyrics", q, blTransport);
+    EXPECT_EQ(blCalls, 2);
+    EXPECT(bl.status == ot::lyrics::ProviderStatus::Found);
+
+    // 2. NetEase candidate loop is capped at 5 download attempts.
+    int neDlCalls = 0;
+    auto neTransport = [&](std::string_view url, const std::vector<std::pair<std::string, std::string>>&) {
+        ot::core::HttpResponse resp;
+        resp.status = 200;
+        if (url.find("cloudsearch") != std::string_view::npos) {
+            std::string songs = "[";
+            for (int i = 1; i <= 12; ++i) {
+                if (i > 1) songs += ",";
+                songs += R"({"id":)" + std::to_string(i) + R"(,"name":"Other","dt":180000,"ar":[{"name":"X"}]})";
+            }
+            songs += "]";
+            resp.body = R"({"result":{"songs":)" + songs + "}}";
+        } else {
+            ++neDlCalls;
+            resp.body = R"({})";
+        }
+        return resp;
+    };
+    const auto ne = ot::lyrics::fetchOnlineProvider("netease", q, neTransport);
+    EXPECT_EQ(neDlCalls, 5);
+    EXPECT(ne.status == ot::lyrics::ProviderStatus::NotFound);
+
+    // 3. Saturating timestamp math in KRC / YRC prevents int64 overflow wrap.
+    const auto krcSat = ot::lyrics::parseKrc("[9223372036854775000,5000]<0,5000,0>Hi");
+    EXPECT(krcSat.has_value() && !krcSat->lines.empty());
+    if (krcSat && !krcSat->lines.empty()) {
+        EXPECT_EQ(krcSat->lines[0].endMs, (std::numeric_limits<int64_t>::max)());
+    }
+    const auto yrcSat = ot::lyrics::parseYrc("[9223372036854775000,5000](9223372036854775000,5000,0)Hi");
+    EXPECT(yrcSat.has_value() && !yrcSat->lines.empty());
+    if (yrcSat && !yrcSat->lines.empty()) {
+        EXPECT_EQ(yrcSat->lines[0].endMs, (std::numeric_limits<int64_t>::max)());
+    }
+
+    // 4. ID3v2.2 and overflowing extended header size are rejected safely.
+    std::vector<uint8_t> id3v22{'I', 'D', '3', 2, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    EXPECT(!ot::lyrics::readId3v2Lyrics(id3v22).has_value());
+    std::vector<uint8_t> id3ExtOverflow{'I', 'D', '3', 3, 0, 0x40, 0, 0, 0, 10, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0};
+    EXPECT(!ot::lyrics::readId3v2Lyrics(id3ExtOverflow).has_value());
+
+    // 5. LyricsDiskCache rejects key mismatch and does not short-circuit exhausted for a new provider.
+    ScopedTempDir tmp(L"ot_lyrics_h2");
+    ot::lyrics::LyricsDiskCache cache(tmp.path);
+    const std::vector<std::string> tried{"lrclib"};
+    EXPECT(cache.saveNegative("track:a", tried, /*exhausted=*/true, 1000));
+    EXPECT(cache.isSourceKnownNegative("track:a", "lrclib", 1010));
+    EXPECT(!cache.isSourceKnownNegative("track:a", "new_provider", 1010));
+
+    const fs::path p = cache.pathForKey("track:b");
+    ot::core::writeFileUtf8(
+        p, R"({"version":1,"key":"other:track","found":true,"updatedAt":1000,"lyrics":{"lines":[{"timeMs":0,"text":"Wrong"}]}})",
+        false);
+    EXPECT(!cache.loadPositive("track:b").has_value());
+}
+
 } // namespace
 
 int main() {
@@ -530,5 +607,6 @@ int main() {
     testDiskCacheNegativeTtlOffsetsAndRomanization();
     testKaraokeCharProgressAndReduceMotion();
     testLrclibAndGeniusNullableJsonFields();
+    testBatchH2BoundsAndValidation();
     return ottest::report("lyrics_provider_test");
 }

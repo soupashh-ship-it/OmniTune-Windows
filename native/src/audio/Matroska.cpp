@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace ot::audio {
 
@@ -129,7 +131,10 @@ Result Demuxer::parseInfo(const Element& info) {
         }
         p = e.end(end);
     }
-    if (duration > 0 && duration < 1e15) durationNs_ = static_cast<int64_t>(duration * static_cast<double>(scale_));
+    if (std::isfinite(duration) && duration > 0.0) {
+        const long double ns = static_cast<long double>(duration) * static_cast<long double>(scale_);
+        if (ns > 0.0L && ns < 9.0e18L) durationNs_ = static_cast<int64_t>(ns);
+    }
     return Result::Ok;
 }
 
@@ -340,7 +345,9 @@ Result Demuxer::open(ByteReader& reader) {
         p = seg.end(fileSize_);
     }
     segData_ = seg.content;
-    segEnd_ = seg.size < 0 ? fileSize_ : seg.content + seg.size;
+    segEnd_ = (seg.size < 0 || seg.content > fileSize_ || seg.size > fileSize_ - seg.content)
+                  ? fileSize_
+                  : seg.content + seg.size;
 
     // Top-level elements up to the first cluster.
     bool haveTracks = false;

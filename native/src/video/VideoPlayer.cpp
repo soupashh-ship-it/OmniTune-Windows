@@ -6,13 +6,21 @@
 #include <d3d10.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace ot::video {
 
 using Microsoft::WRL::ComPtr;
 
 namespace {
+
+int64_t satMsToUs(int64_t ms) {
+    constexpr int64_t kMaxMs = (std::numeric_limits<int64_t>::max)() / 1000LL;
+    constexpr int64_t kMinMs = (std::numeric_limits<int64_t>::min)() / 1000LL;
+    return std::clamp<int64_t>(ms, kMinMs, kMaxMs) * 1000LL;
+}
 
 std::string hexHr(HRESULT hr) {
     char buf[16]{};
@@ -39,7 +47,7 @@ VideoPlayer::VideoPlayer(VideoSource source, ot::gfx::Renderer& renderer, int64_
             d3d = nullptr;
         }
     }
-    const int64_t startUs = sync_.targetVideoTimeMs(startAudioMs) * 1000LL;
+    const int64_t startUs = satMsToUs(sync_.targetVideoTimeMs(startAudioMs));
     decoder_ = std::make_unique<VideoDecoder>(std::move(source), d3d, lock, startUs);
     sched_.restart(startUs);
 }
@@ -76,8 +84,8 @@ double VideoPlayer::nextFrameInMs(int64_t audioClockMs, double rate) const {
     if (sched_.waitingForFirst() || queue_.empty()) {
         return (state() == DecoderState::Ended && !sched_.waitingForFirst()) ? 1e9 : 30.0;
     }
-    if (rate <= 0.0) return 1e9;
-    const int64_t clockUs = sync_.targetVideoTimeMs(audioClockMs) * 1000LL;
+    if (!std::isfinite(rate) || rate <= 0.0) return 1e9;
+    const int64_t clockUs = satMsToUs(sync_.targetVideoTimeMs(audioClockMs));
     const double ms = static_cast<double>(queue_.front().ptsUs - clockUs) / 1000.0 / rate;
     return std::clamp(ms, 1.0, 250.0);
 }
@@ -91,7 +99,7 @@ VideoPicture VideoPlayer::frame(ot::gfx::Renderer& renderer, int64_t audioClockM
         return pic;
     }
 
-    const int64_t clockUs = sync_.targetVideoTimeMs(audioClockMs) * 1000LL;
+    const int64_t clockUs = satMsToUs(sync_.targetVideoTimeMs(audioClockMs));
     const DecoderState st = decoder_->state();
     if (st == DecoderState::Opening || st == DecoderState::Failed) {
         pic.bitmap = bitmap_.Get();

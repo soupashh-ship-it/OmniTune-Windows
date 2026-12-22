@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <thread>
 
 namespace ot::audio {
@@ -86,8 +87,12 @@ void Spectrum::compute(float* bands, int count) const {
     fft::forward(re_.data(), im_.data());
 
     const float rate = static_cast<float>(rate_.load(std::memory_order_relaxed));
+    if (!std::isfinite(rate) || rate <= 60.f) {
+        std::fill_n(bands, count, 0.f);
+        return;
+    }
     const float binHz = rate / N;
-    const float fMin = 30.f, fMax = std::min(16000.f, rate * 0.5f);
+    const float fMin = 30.f, fMax = std::max(fMin + 1.f, std::min(16000.f, rate * 0.5f));
     // Full-scale sine through a Hann window peaks at N/4.
     constexpr float kNorm = 4.0f / N;
     constexpr float kFloorDb = -70.f, kCeilDb = -10.f;

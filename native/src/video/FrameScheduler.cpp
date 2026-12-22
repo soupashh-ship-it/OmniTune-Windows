@@ -2,8 +2,26 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace ot::video {
+namespace {
+
+double safeRate(double rate) {
+    if (!std::isfinite(rate)) return 1.0;
+    return std::clamp(rate, 0.0, 3.0);
+}
+
+int64_t addSatUs(int64_t base, double delta) {
+    if (!std::isfinite(delta)) return (std::max<int64_t>)(0, base);
+    const double clamped = std::clamp(delta, -1.0e15, 1.0e15);
+    const int64_t d = static_cast<int64_t>(clamped);
+    if (d > 0 && base > (std::numeric_limits<int64_t>::max)() - d) return (std::numeric_limits<int64_t>::max)();
+    if (d < 0 && base < (std::numeric_limits<int64_t>::min)() - d) return 0;
+    return (std::max<int64_t>)(0, base + d);
+}
+
+} // namespace
 
 void FrameScheduler::restart(int64_t targetUs) {
     awaitFirst_ = true;
@@ -11,12 +29,15 @@ void FrameScheduler::restart(int64_t targetUs) {
 }
 
 FrameScheduler::Pick FrameScheduler::resyncTo(int64_t clockUs, double rate, double nowMs, int queued) {
-    lastResyncMs_ = nowMs;
+    const double r = safeRate(rate);
+    lastResyncMs_ = std::isfinite(nowMs) ? nowMs : lastNowMs_;
     ++stats_.resyncs;
     Pick p;
     p.resync = true;
-    const double leadUs = std::clamp(seekLatencyMs_ * 1000.0 * 1.2, static_cast<double>(kSeekLeadUs), 3'000'000.0);
-    p.resyncUs = (std::max<int64_t>)(0, clockUs + static_cast<int64_t>(leadUs * std::clamp(rate, 0.0, 3.0)));
+    const double leadUs = std::isfinite(seekLatencyMs_)
+                              ? std::clamp(seekLatencyMs_ * 1000.0 * 1.2, static_cast<double>(kSeekLeadUs), 3'000'000.0)
+                              : static_cast<double>(kSeekLeadUs);
+    p.resyncUs = addSatUs(clockUs, leadUs * r);
     p.consume = queued;
     restart(p.resyncUs);
     return p;
@@ -24,6 +45,8 @@ FrameScheduler::Pick FrameScheduler::resyncTo(int64_t clockUs, double rate, doub
 
 FrameScheduler::Pick FrameScheduler::pick(const std::vector<FrameTime>& q, int64_t clockUs, double rate, double nowMs,
                                           bool decoderEnded) {
+    rate = safeRate(rate);
+    if (!std::isfinite(nowMs)) nowMs = lastNowMs_;
     const int n = static_cast<int>(q.size());
     if (haveClock_) {
         const double elapsedUs = (std::max)(0.0, nowMs - lastNowMs_) * 1000.0;
@@ -59,7 +82,7 @@ FrameScheduler::Pick FrameScheduler::pick(const std::vector<FrameTime>& q, int64
     const bool farBehind =
         cooled && (n > 0 || (!awaitFirst_ && shownPts_ != kNone)) && behind > static_cast<int64_t>(kFarBehindUs * scale);
     const int64_t catchUp =
-        behind > static_cast<int64_t>(kCatchUpUs * scale) ? clockUs + static_cast<int64_t>(kCatchUpLeadUs * scale) : -1;
+        behind > static_cast<int64_t>(kCatchUpUs * scale) ? addSatUs(clockUs, kCatchUpLeadUs * scale) : -1;
 
     if (awaitFirst_) {
         int first = 0;

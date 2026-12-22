@@ -139,17 +139,27 @@ void OfficialVideoCache::load() {
         d.decidedAt = ot::core::jsonInt64(val, "decidedAt", 0);
         if (const auto rej = val.find("rejected"); rej != val.end() && rej->is_array()) {
             for (const auto& r : *rej) {
+                if (d.rejected.size() >= 64) break;
                 if (r.is_string()) d.rejected.push_back(r.get<std::string>());
             }
         }
         if (const auto anc = val.find("anchors"); anc != val.end() && anc->is_array()) {
             for (const auto& a : *anc) {
+                if (d.anchors.size() >= 256) break;
                 if (a.is_object()) {
                     d.anchors.push_back({ot::core::jsonInt64(a, "s", 0), ot::core::jsonInt64(a, "t", 0)});
                 }
             }
         }
         entries_.emplace(key, std::move(d));
+        while (entries_.size() > kMaxEntries) {
+            auto oldest = entries_.begin();
+            for (auto iter = entries_.begin(); iter != entries_.end(); ++iter) {
+                if (iter->second.decidedAt < oldest->second.decidedAt) oldest = iter;
+            }
+            if (oldest == entries_.end()) break;
+            entries_.erase(oldest);
+        }
     }
 }
 
@@ -204,14 +214,16 @@ const OfficialDecision* OfficialVideoCache::raw(std::string_view trackKey) const
 }
 
 void OfficialVideoCache::put(std::string_view trackKey, OfficialDecision decision) {
-    if (entries_.size() >= kMaxEntries && !entries_.contains(std::string(trackKey))) {
+    const std::string key(trackKey);
+    while (entries_.size() >= kMaxEntries && !entries_.contains(key)) {
         auto oldest = entries_.begin();
         for (auto it = entries_.begin(); it != entries_.end(); ++it) {
             if (it->second.decidedAt < oldest->second.decidedAt) oldest = it;
         }
-        if (oldest != entries_.end()) entries_.erase(oldest);
+        if (oldest == entries_.end()) break;
+        entries_.erase(oldest);
     }
-    entries_[std::string(trackKey)] = std::move(decision);
+    entries_[key] = std::move(decision);
     dirty_ = true;
 }
 
@@ -220,7 +232,7 @@ void OfficialVideoCache::rejectVideo(std::string_view trackKey, std::string_view
     OfficialDecision updated;
     if (const OfficialDecision* existing = raw(trackKey)) updated = *existing;
     updated.audioVideoId = std::string(audioVideoId);
-    if (!rejectedId.empty() &&
+    if (!rejectedId.empty() && updated.rejected.size() < 64 &&
         std::find(updated.rejected.begin(), updated.rejected.end(), rejectedId) == updated.rejected.end()) {
         updated.rejected.emplace_back(rejectedId);
     }
@@ -240,7 +252,8 @@ void OfficialVideoCache::erase(std::string_view trackKey) {
 }
 
 std::vector<float> decodeSoundtrackMono12k(const fs::path& audioFile, std::size_t maxSamples) {
-    if (audioFile.empty() || !fs::exists(audioFile)) return {};
+    std::error_code ec;
+    if (audioFile.empty() || !fs::exists(audioFile, ec) || ec) return {};
     const std::string ext = lowerAscii(audioFile.extension().string());
     if (ext == ".webm") {
         std::vector<float> pcm;

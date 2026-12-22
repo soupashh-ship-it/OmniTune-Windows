@@ -27,8 +27,16 @@ int64_t contentLengthFromUrl(const std::string& url) {
         const auto p = url.find(key);
         if (p == std::string::npos) continue;
         int64_t v = 0;
-        for (size_t i = p + 6; i < url.size() && url[i] >= '0' && url[i] <= '9'; ++i) v = v * 10 + (url[i] - '0');
-        if (v > 0) return v;
+        bool overflow = false;
+        for (size_t i = p + 6; i < url.size() && url[i] >= '0' && url[i] <= '9'; ++i) {
+            const int64_t d = url[i] - '0';
+            if (v > ((std::numeric_limits<int64_t>::max)() - d) / 10) {
+                overflow = true;
+                break;
+            }
+            v = v * 10 + d;
+        }
+        if (!overflow && v > 0) return v;
     }
     return -1;
 }

@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 
 namespace ot::audio {
 
@@ -222,12 +224,25 @@ bool parseBlockPayload(const uint8_t* data, size_t size, uint8_t flags, std::vec
 // ---- reader --------------------------------------------------------------------------------------
 
 bool WebmOpusReader::open(const std::filesystem::path& file, std::string* error) {
+    constexpr uintmax_t kMaxWebmFileBytes = 256ULL * 1024 * 1024;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(file, ec) || ec) {
+        if (error) *error = "cannot open " + file.string();
+        return false;
+    }
+    const auto fsize = std::filesystem::file_size(file, ec);
+    if (ec || fsize < 4 || fsize > kMaxWebmFileBytes) {
+        if (error) *error = fsize > kMaxWebmFileBytes ? "file exceeds size limit" : "file too small";
+        return false;
+    }
     std::ifstream in(file, std::ios::binary);
     if (!in) {
         if (error) *error = "cannot open " + file.string();
         return false;
     }
-    _data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    _data.resize(static_cast<size_t>(fsize));
+    in.read(reinterpret_cast<char*>(_data.data()), static_cast<std::streamsize>(fsize));
+    _data.resize(static_cast<size_t>((std::max<std::streamsize>)(0, in.gcount())));
     if (_data.size() < 4) {
         if (error) *error = "file too small";
         return false;
@@ -294,10 +309,14 @@ bool WebmOpusReader::parseTracks() {
                     const uint64_t num = readUnsigned(_data.data() + fieldPos, payloadEnd - fieldPos);
                     if (num > 0) trackNumber = num;
                 } else if (field.id == kCodecId) {
-                    codec.assign(reinterpret_cast<const char*>(_data.data() + fieldPos), payloadEnd - fieldPos);
+                    const size_t len = (std::min<size_t>)(payloadEnd - fieldPos, 128);
+                    codec.assign(reinterpret_cast<const char*>(_data.data() + fieldPos), len);
                 } else if (field.id == kCodecPrivate) {
-                    privateData.assign(_data.begin() + static_cast<std::ptrdiff_t>(fieldPos),
-                                       _data.begin() + static_cast<std::ptrdiff_t>(payloadEnd));
+                    constexpr size_t kMaxCodecPrivateBytes = 64 * 1024;
+                    if (payloadEnd - fieldPos <= kMaxCodecPrivateBytes) {
+                        privateData.assign(_data.begin() + static_cast<std::ptrdiff_t>(fieldPos),
+                                           _data.begin() + static_cast<std::ptrdiff_t>(payloadEnd));
+                    }
                 } else if (field.id == kCodecDelay) {
                     _track.codecDelayNs = static_cast<int64_t>(readUnsigned(_data.data() + fieldPos, payloadEnd - fieldPos));
                 } else if (field.id == kAudio) {
@@ -326,8 +345,10 @@ bool WebmOpusReader::parseTracks() {
                 _track.sampleRate = 48000;
                 // OpusHead: "OpusHead", version, channels, pre-skip (LE16), input rate...
                 if (privateData.size() >= 12 && std::memcmp(privateData.data(), "OpusHead", 8) == 0) {
-                    _track.channels = privateData[9] == 0 ? _track.channels : privateData[9];
-                    _track.preSkip = static_cast<int16_t>(privateData[10] | (privateData[11] << 8));
+                    const uint8_t headCh = privateData[9];
+                    if (headCh >= 1 && headCh <= 8) _track.channels = headCh;
+                    _track.preSkip = static_cast<int64_t>(
+                        static_cast<uint16_t>(privateData[10] | (privateData[11] << 8)));
                 }
                 _track.valid = true;
                 _trackNumber = trackNumber;
@@ -377,6 +398,7 @@ bool WebmOpusReader::readBlock(const uint8_t* payload, size_t size, int64_t clus
             size_t frameSize = 0;
             while (pos < size) {
                 const uint8_t byte = payload[pos++];
+                if (frameSize > size || byte > size - frameSize) return true;
                 frameSize += byte;
                 if (byte != 255) break;
             }
@@ -404,7 +426,7 @@ bool WebmOpusReader::readBlock(const uint8_t* payload, size_t size, int64_t clus
     // EBML lacing
     std::vector<size_t> sizes;
     uint64_t first = 0;
-    if (!readSize(payload, size, pos, first)) return true;
+    if (!readSize(payload, size, pos, first) || first > size) return true;
     sizes.push_back(static_cast<size_t>(first));
     for (size_t i = 1; i + 1 < count; ++i) {
         if (pos >= size) return true;
@@ -421,8 +443,11 @@ bool WebmOpusReader::readBlock(const uint8_t* payload, size_t size, int64_t clus
         for (int k = 1; k < length; ++k) raw = (raw << 8) | payload[pos + static_cast<size_t>(k)];
         pos += static_cast<size_t>(length);
         const int64_t bias = static_cast<int64_t>((1ull << (7 * length - 1)) - 1);
-        const int64_t next = static_cast<int64_t>(sizes.back()) + (static_cast<int64_t>(raw) - bias);
-        if (next < 0) return true;
+        const int64_t delta = static_cast<int64_t>(raw) - bias;
+        const int64_t prev = static_cast<int64_t>(sizes.back());
+        if (delta > 0 && prev > static_cast<int64_t>(size) - delta) return true;
+        const int64_t next = prev + delta;
+        if (next < 0 || static_cast<uint64_t>(next) > size) return true;
         sizes.push_back(static_cast<size_t>(next));
     }
     size_t used = pos;

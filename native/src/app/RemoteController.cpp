@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -440,13 +441,28 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                 }
                 const std::filesystem::path p = std::filesystem::path(ot::core::toWide(pathUtf8));
                 std::error_code ec;
-                const auto size = std::filesystem::file_size(p, ec);
-                constexpr uintmax_t kMaxStreamFileBytes = 512ULL * 1024ULL * 1024ULL;
-                constexpr uintmax_t kMaxChunkBytes = 4ULL * 1024ULL * 1024ULL;
-                if (ec || size == 0 || size > kMaxStreamFileBytes || !std::filesystem::is_regular_file(p, ec)) {
+                if (!std::filesystem::is_regular_file(p, ec) || ec) {
                     reply(Response::error(404));
                     return;
                 }
+                const auto size = std::filesystem::file_size(p, ec);
+                constexpr uintmax_t kMaxStreamFileBytes = 512ULL * 1024ULL * 1024ULL;
+                constexpr uintmax_t kMaxChunkBytes = 4ULL * 1024ULL * 1024ULL;
+                if (ec || size == 0 || size > kMaxStreamFileBytes) {
+                    reply(Response::error(404));
+                    return;
+                }
+                auto parseStrictUint = [](std::string_view s, uintmax_t& out) -> bool {
+                    if (s.empty()) return false;
+                    for (unsigned char c : s) {
+                        if (c < '0' || c > '9') return false;
+                    }
+                    uint64_t val = 0;
+                    const auto [ptr, pec] = std::from_chars(s.data(), s.data() + s.size(), val);
+                    if (pec != std::errc{} || ptr != s.data() + s.size()) return false;
+                    out = val;
+                    return true;
+                };
                 uintmax_t start = 0;
                 uintmax_t end = size - 1;
                 bool partial = false;
@@ -454,21 +470,30 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                     const std::string spec = rangeHdr.substr(6);
                     const std::size_t dash = spec.find('-');
                     if (dash != std::string::npos) {
-                        const std::string a = spec.substr(0, dash);
-                        const std::string b = spec.substr(dash + 1);
-                        try {
-                            if (a.empty() && !b.empty()) {
-                                const uintmax_t suffix = std::stoull(b);
-                                start = suffix >= size ? 0 : (size - suffix);
-                                partial = true;
-                            } else if (!a.empty()) {
-                                start = std::stoull(a);
-                                if (!b.empty()) end = (std::min)(size - 1, static_cast<uintmax_t>(std::stoull(b)));
-                                partial = true;
+                        const std::string_view a(spec.data(), dash);
+                        const std::string_view b(spec.data() + dash + 1, spec.size() - dash - 1);
+                        if (a.empty() && !b.empty()) {
+                            uintmax_t suffix = 0;
+                            if (!parseStrictUint(b, suffix)) {
+                                reply(Response::error(416));
+                                return;
                             }
-                        } catch (...) {
-                            reply(Response::error(416));
-                            return;
+                            start = suffix >= size ? 0 : (size - suffix);
+                            partial = true;
+                        } else if (!a.empty()) {
+                            if (!parseStrictUint(a, start)) {
+                                reply(Response::error(416));
+                                return;
+                            }
+                            if (!b.empty()) {
+                                uintmax_t endParsed = 0;
+                                if (!parseStrictUint(b, endParsed)) {
+                                    reply(Response::error(416));
+                                    return;
+                                }
+                                end = (std::min)(size - 1, endParsed);
+                            }
+                            partial = true;
                         }
                     }
                 }

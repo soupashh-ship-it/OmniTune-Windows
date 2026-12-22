@@ -81,7 +81,10 @@ bool isHttpUrl(std::string_view url) {
     if (startsWithInsensitive("https://")) prefixLength = 8;
     else if (startsWithInsensitive("http://")) prefixLength = 7;
     if (prefixLength == 0) return false;
-    const std::string_view authority = url.substr(prefixLength, url.find_first_of("/?#", prefixLength) - prefixLength);
+    const std::size_t authEnd = url.find_first_of("/?#", prefixLength);
+    const std::string_view authority = authEnd == std::string_view::npos
+                                           ? url.substr(prefixLength)
+                                           : url.substr(prefixLength, authEnd - prefixLength);
     return !authority.empty() && authority.find('@') == std::string_view::npos;
 }
 
@@ -248,7 +251,7 @@ std::vector<Json> parseId3Chapters(std::span<const uint8_t> bytes) {
         const std::string_view frameId(reinterpret_cast<const char*>(bytes.data() + pos), 4);
         const uint32_t frameSize = (major == 4) ? readSynchsafe32(bytes, pos + 4) : readBE32(bytes, pos + 4);
         pos += 10;
-        if (frameSize == 0 || pos + frameSize > tagEnd) break;
+        if (frameSize == 0 || frameSize > tagEnd - pos) break;
         const auto body = bytes.subspan(pos, frameSize);
         pos += frameSize;
 
@@ -269,7 +272,7 @@ std::vector<Json> parseId3Chapters(std::span<const uint8_t> bytes) {
             const std::string_view subId(reinterpret_cast<const char*>(body.data() + sub), 4);
             const uint32_t subSize = (major == 4) ? readSynchsafe32(body, sub + 4) : readBE32(body, sub + 4);
             sub += 10;
-            if (subSize == 0 || sub + subSize > body.size()) break;
+            if (subSize == 0 || subSize > body.size() - sub) break;
             if (subId == "TIT2") {
                 title = decodeId3Text(body.subspan(sub, subSize));
             }
@@ -291,7 +294,7 @@ std::vector<Json> parseMp4Chapters(std::span<const uint8_t> bytes) {
     for (std::size_t i = 4; i + 12 <= limit; ++i) {
         if (bytes[i] == 'c' && bytes[i + 1] == 'h' && bytes[i + 2] == 'p' && bytes[i + 3] == 'l') {
             const uint32_t atomSize = readBE32(bytes, i - 4);
-            if (atomSize < 16 || (i - 4) + atomSize > bytes.size()) continue;
+            if (atomSize < 16 || atomSize > bytes.size() - (i - 4)) continue;
             const auto payload = bytes.subspan(i + 4, atomSize - 8);
             if (payload.size() < 9) continue;
             // FullBox: version(1) + flags(3) + reserved(4) + count(1) [v1] or version(1)+flags(3)+count(1) [v0]
@@ -361,6 +364,7 @@ int64_t parsePodcastDurationMs(std::string_view text) {
     while (start <= text.size()) {
         const std::size_t colon = text.find(':', start);
         parts.push_back(text.substr(start, colon == std::string_view::npos ? text.size() - start : colon - start));
+        if (parts.size() > 3) return 0;
         if (colon == std::string_view::npos) break;
         start = colon + 1;
     }
@@ -419,14 +423,17 @@ std::vector<TranscriptCue> parsePodcastTranscriptVtt(std::string_view vtt) {
         const int64_t endMs = parseCueTimestampMs(right);
         if (startMs < 0) continue;
 
+        constexpr std::size_t kMaxCueTextBytes = 16 * 1024;
         std::string rawText;
         while (pos < vtt.size()) {
             const std::size_t nextEol = vtt.find('\n', pos);
             const std::string_view tLine = trim(nextEol == std::string_view::npos ? vtt.substr(pos) : vtt.substr(pos, nextEol - pos));
             pos = (nextEol == std::string_view::npos) ? vtt.size() : nextEol + 1;
             if (tLine.empty()) break;
+            if (rawText.size() >= kMaxCueTextBytes) continue;
             if (!rawText.empty()) rawText.push_back(' ');
-            rawText.append(tLine);
+            const std::size_t take = (std::min)(tLine.size(), kMaxCueTextBytes - rawText.size());
+            rawText.append(tLine.substr(0, take));
         }
         std::string speaker;
         std::string clean = stripVttTags(rawText, speaker);

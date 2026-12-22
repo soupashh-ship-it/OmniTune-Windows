@@ -18,11 +18,14 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwctype>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <unordered_set>
 
@@ -36,6 +39,129 @@ namespace {
 
 constexpr const char* kTag = "Podcasts";
 constexpr int64_t kMaxEpisodeBytes = 1024LL * 1024LL * 1024LL; // 1 GiB cap per episode
+constexpr std::size_t kMaxXmlBytes = 8u * 1024 * 1024;
+constexpr std::size_t kMaxOpmlBytes = 4u * 1024 * 1024;
+constexpr std::size_t kMaxOpmlFeeds = 512;
+constexpr std::size_t kMaxXmlDepth = 64;
+constexpr std::size_t kMaxXmlElements = 50'000;
+constexpr std::size_t kMaxXmlAttrs = 64;
+constexpr std::size_t kMaxXmlTextBytes = 512u * 1024;
+constexpr std::size_t kMaxFeedCacheFiles = 256;
+constexpr uint64_t kMaxFeedCacheBytes = 32ull * 1024 * 1024;
+constexpr std::size_t kMaxTranscriptCacheFiles = 128;
+constexpr uint64_t kMaxTranscriptCacheBytes = 32ull * 1024 * 1024;
+
+void appendUtf8Codepoint(std::string& out, uint32_t cp) {
+    if (cp == 0 || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) return;
+    if (cp < 0x80u) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+bool isHttpOrHttpsUrl(std::string_view url) {
+    while (!url.empty() && std::isspace(static_cast<unsigned char>(url.front()))) url.remove_prefix(1);
+    while (!url.empty() && std::isspace(static_cast<unsigned char>(url.back()))) url.remove_suffix(1);
+    if (url.size() < 8 || url.size() > 2048) return false;
+    auto eqCi = [](std::string_view a, std::string_view b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i])))
+                return false;
+        }
+        return true;
+    };
+    const bool ok = (url.size() > 8 && eqCi(url.substr(0, 8), "https://")) ||
+                    (url.size() > 7 && eqCi(url.substr(0, 7), "http://"));
+    if (!ok) return false;
+    for (unsigned char c : url) {
+        if (c < 0x20u || c == 0x7Fu) return false;
+    }
+    return true;
+}
+
+int parseIntClamped(std::string_view s, int fallback = 0) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+    int64_t v = fallback;
+    const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || ptr != s.data() + s.size()) return fallback;
+    return static_cast<int>(std::clamp<int64_t>(v, (std::numeric_limits<int>::min)(), (std::numeric_limits<int>::max)()));
+}
+
+void prunePodcastCacheDir(const fs::path& dir, std::wstring_view ext, std::size_t maxFiles, uint64_t maxBytes) {
+    if (dir.empty()) return;
+    static std::mutex pruneMu;
+    static std::unordered_map<std::wstring, std::chrono::steady_clock::time_point> lastPrune;
+    static std::unordered_map<std::wstring, uint32_t> writeCounts;
+    std::unique_lock lock(pruneMu, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    const std::wstring key = dir.wstring();
+    const uint32_t wc = ++writeCounts[key];
+    const auto now = std::chrono::steady_clock::now();
+    if (auto it = lastPrune.find(key);
+        it != lastPrune.end() && (now - it->second) < std::chrono::seconds(30) && wc < 16) {
+        return;
+    }
+    writeCounts[key] = 0;
+    lastPrune[key] = now;
+
+    std::error_code dirEc;
+    if (!fs::exists(dir, dirEc) || dirEc) return;
+    struct CacheItem {
+        fs::file_time_type mtime{};
+        uint64_t size = 0;
+        fs::path path;
+    };
+    std::vector<CacheItem> items;
+    uint64_t total = 0;
+    for (const auto& entry : fs::directory_iterator(dir, dirEc)) {
+        std::error_code itemEc;
+        if (!entry.is_regular_file(itemEc) || itemEc) continue;
+        if (entry.path().extension().wstring() != ext) continue;
+        const uint64_t sz = entry.file_size(itemEc);
+        if (itemEc) continue;
+        const auto mtime = entry.last_write_time(itemEc);
+        if (itemEc) continue;
+        total += sz;
+        items.push_back({mtime, sz, entry.path()});
+    }
+    if (items.size() <= maxFiles && total <= maxBytes) return;
+    std::sort(items.begin(), items.end(), [](const CacheItem& a, const CacheItem& b) { return a.mtime < b.mtime; });
+    std::size_t remaining = items.size();
+    for (const auto& item : items) {
+        if (remaining <= maxFiles && total <= maxBytes) break;
+        std::error_code rmEc;
+        if (fs::remove(item.path, rmEc) && !rmEc) {
+            --remaining;
+            total = total >= item.size ? total - item.size : 0;
+        }
+    }
+}
+
+std::optional<std::string> readBoundedFile(const fs::path& p, std::size_t maxBytes) {
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec) || ec) return std::nullopt;
+    const auto sz = fs::file_size(p, ec);
+    if (ec || sz == 0 || sz > maxBytes) return std::nullopt;
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return std::nullopt;
+    std::string out(static_cast<std::size_t>(sz), '\0');
+    in.read(out.data(), static_cast<std::streamsize>(sz));
+    out.resize(static_cast<std::size_t>((std::max<std::streamsize>)(0, in.gcount())));
+    return out.empty() ? std::nullopt : std::optional<std::string>(std::move(out));
+}
 
 std::wstring episodeKeySuffix(std::string_view episodeId) {
     uint64_t h = 14695981039346656037ULL;
@@ -150,10 +276,13 @@ std::string htmlToText(std::string_view html) {
                 else if (ent == "apos" || ent == "#39") out += '\'';
                 else if (ent == "nbsp") out += ' ';
                 else if (!ent.empty() && ent[0] == '#') {
-                    unsigned long cp = 0;
-                    if (ent.size() > 1 && (ent[1] == 'x' || ent[1] == 'X')) cp = std::strtoul(ent.c_str() + 2, nullptr, 16);
-                    else cp = std::strtoul(ent.c_str() + 1, nullptr, 10);
-                    if (cp >= 32 && cp < 127) out.push_back(static_cast<char>(cp));
+                    uint32_t cp = 0;
+                    const bool isHex = ent.size() > 1 && (ent[1] == 'x' || ent[1] == 'X');
+                    const std::string_view digits = std::string_view(ent).substr(isHex ? 2 : 1);
+                    const auto [endPtr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), cp, isHex ? 16 : 10);
+                    if (ec == std::errc{} && endPtr == digits.data() + digits.size() && cp >= 32) {
+                        appendUtf8Codepoint(out, cp);
+                    }
                 }
                 i = semi;
                 continue;
@@ -266,7 +395,7 @@ struct XmlEl {
 };
 
 std::optional<XmlEl> parseXmlDocument(std::string_view xml) {
-    if (xml.empty() || xml.size() > 8 * 1024 * 1024) return std::nullopt;
+    if (xml.empty() || xml.size() > kMaxXmlBytes) return std::nullopt;
     ComPtr<IStream> stream;
     stream.Attach(::SHCreateMemStream(reinterpret_cast<const BYTE*>(xml.data()), static_cast<UINT>(xml.size())));
     if (!stream) return std::nullopt;
@@ -274,11 +403,14 @@ std::optional<XmlEl> parseXmlDocument(std::string_view xml) {
     if (FAILED(::CreateXmlReader(__uuidof(IXmlReader), reinterpret_cast<void**>(reader.GetAddressOf()), nullptr))) {
         return std::nullopt;
     }
+    (void)reader->SetProperty(XmlReaderProperty_DtdProcessing, DtdProcessing_Prohibit);
+    (void)reader->SetProperty(XmlReaderProperty_MaxElementDepth, static_cast<LONG_PTR>(kMaxXmlDepth));
     if (FAILED(reader->SetInput(stream.Get()))) return std::nullopt;
 
     XmlEl root;
     root.local = "#root";
     std::vector<std::size_t> path;
+    std::size_t elementCount = 0;
     auto tip = [&]() -> XmlEl* {
         XmlEl* cur = &root;
         for (std::size_t idx : path) cur = &cur->children[idx];
@@ -287,6 +419,8 @@ std::optional<XmlEl> parseXmlDocument(std::string_view xml) {
     XmlNodeType node = XmlNodeType_None;
     while (reader->Read(&node) == S_OK) {
         if (node == XmlNodeType_Element) {
+            if (++elementCount > kMaxXmlElements) return std::nullopt;
+            if (path.size() >= kMaxXmlDepth) return std::nullopt;
             const wchar_t* loc = nullptr;
             const wchar_t* uri = nullptr;
             UINT locLen = 0;
@@ -299,6 +433,7 @@ std::optional<XmlEl> parseXmlDocument(std::string_view xml) {
                 const bool empty = reader->IsEmptyElement() != FALSE;
                 if (reader->MoveToFirstAttribute() == S_OK) {
                     do {
+                        if (el.attrs.size() >= kMaxXmlAttrs) break;
                         const wchar_t* aLoc = nullptr;
                         const wchar_t* aVal = nullptr;
                         UINT aLocLen = 0;
@@ -321,7 +456,13 @@ std::optional<XmlEl> parseXmlDocument(std::string_view xml) {
             const wchar_t* val = nullptr;
             UINT len = 0;
             if (SUCCEEDED(reader->GetValue(&val, &len)) && val && !path.empty()) {
-                tip()->text += ot::core::toUtf8(std::wstring_view(val, len));
+                XmlEl* cur = tip();
+                if (cur->text.size() < kMaxXmlTextBytes) {
+                    std::string chunk = ot::core::toUtf8(std::wstring_view(val, len));
+                    const std::size_t room = kMaxXmlTextBytes - cur->text.size();
+                    if (chunk.size() > room) chunk.resize(room);
+                    cur->text += chunk;
+                }
             }
         }
     }
@@ -338,7 +479,15 @@ std::string strVal(const json& obj, std::string_view key, std::string_view fallb
 int64_t intVal(const json& obj, std::string_view key, int64_t fallback = 0) {
     if (!obj.is_object()) return fallback;
     const auto it = obj.find(std::string(key));
-    return (it != obj.end() && it->is_number()) ? it->get<int64_t>() : fallback;
+    if (it == obj.end()) return fallback;
+    if (it->is_number_integer()) return it->get<int64_t>();
+    if (it->is_number_unsigned()) {
+        const uint64_t u = it->get<uint64_t>();
+        return u > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())
+                   ? (std::numeric_limits<int64_t>::max)()
+                   : static_cast<int64_t>(u);
+    }
+    return fallback;
 }
 
 bool boolVal(const json& obj, std::string_view key, bool fallback = false) {
@@ -415,6 +564,7 @@ PodcastShow showFromStoreJson(const json& j) {
     }
     if (const auto eps = j.find("episodes"); eps != j.end() && eps->is_array()) {
         for (const auto& ej : *eps) {
+            if (sh.episodes.size() >= 500) break;
             if (!ej.is_object()) continue;
             PodcastEpisode ep;
             ep.id = strVal(ej, "id");
@@ -443,6 +593,7 @@ PodcastShow showFromStoreJson(const json& j) {
             if (ep.imageUrl.empty()) ep.imageUrl = sh.imageUrl;
             if (const auto chs = ej.find("chapters"); chs != ej.end() && chs->is_array()) {
                 for (const auto& c : *chs) {
+                    if (ep.chapters.size() >= 1000) break;
                     if (!c.is_object()) continue;
                     ep.chapters.push_back({strVal(c, "title"), intVal(c, "startMs", 0), intVal(c, "endMs", 0),
                                            strVal(c, "imageUrl"), strVal(c, "url")});
@@ -451,6 +602,7 @@ PodcastShow showFromStoreJson(const json& j) {
             ep.chaptersUrl = strVal(ej, "chaptersUrl");
             if (const auto trs = ej.find("transcripts"); trs != ej.end() && trs->is_array()) {
                 for (const auto& t : *trs) {
+                    if (ep.transcripts.size() >= 8) break;
                     if (!t.is_object()) continue;
                     ep.transcripts.push_back({strVal(t, "url"), strVal(t, "mimeType"), strVal(t, "language")});
                 }
@@ -544,7 +696,7 @@ struct PodcastService::Impl {
         if (!j.is_object() || !j.contains("results") || !j["results"].is_array() || j["results"].empty()) {
             return std::nullopt;
         }
-        const std::string f = j["results"][0].value("feedUrl", std::string{});
+        const std::string f = strVal(j["results"][0], "feedUrl");
         return f.empty() ? std::nullopt : std::optional<std::string>(f);
     }
 };
@@ -617,14 +769,14 @@ std::vector<PodcastShow> PodcastService::topCharts(std::string_view region) cons
             doc["feed"]["results"].is_array()) {
             for (const auto& item : doc["feed"]["results"]) {
                 if (!item.is_object()) continue;
-                const std::string aid = item.value("id", std::string{});
+                const std::string aid = strVal(item, "id");
                 if (aid.empty()) continue;
                 PodcastShow sh;
                 sh.id = "apple:" + aid;
                 sh.feedUrl = sh.id;
-                sh.name = item.value("name", std::string{});
-                sh.publisher = item.value("artistName", std::string{});
-                sh.imageUrl = item.value("artworkUrl100", std::string{});
+                sh.name = strVal(item, "name");
+                sh.publisher = strVal(item, "artistName");
+                sh.imageUrl = strVal(item, "artworkUrl100");
                 if (const auto pos = sh.imageUrl.find("100x100bb"); pos != std::string::npos) {
                     sh.imageUrl.replace(pos, 9, "600x600bb");
                 }
@@ -669,8 +821,8 @@ std::optional<PodcastShow> PodcastService::parseRssFeedXml(std::string_view xml,
 
         const XmlEl* enc = item.findChild("enclosure");
         if (!enc) continue;
-        const std::string audioUrl = enc->attr("url");
-        if (audioUrl.empty()) continue;
+        const std::string audioUrl = trimAscii(enc->attr("url"));
+        if (!isHttpOrHttpsUrl(audioUrl)) continue;
 
         std::string guid = item.childText("guid");
         if (guid.empty()) guid = audioUrl;
@@ -687,13 +839,15 @@ std::optional<PodcastShow> PodcastService::parseRssFeedXml(std::string_view xml,
         std::vector<nlohmann::json> rawChapters;
         if (const auto* psc = item.findChild("chapters", "simple-chapters")) {
             for (const auto& ch : psc->children) {
-                if (ch.local != "chapter") continue;
+                if (ch.local != "chapter" || rawChapters.size() >= 1000) continue;
+                const std::string chImg = ch.attr("image");
+                const std::string chHref = ch.attr("href");
                 rawChapters.push_back({
                     {"title", ch.attr("title")},
                     {"startMs", ot::core::parsePodcastChapterTimeMs(ch.attr("start"))},
                     {"endMs", int64_t{0}},
-                    {"imageUrl", ch.attr("image")},
-                    {"url", ch.attr("href")},
+                    {"imageUrl", isHttpOrHttpsUrl(chImg) ? chImg : std::string{}},
+                    {"url", isHttpOrHttpsUrl(chHref) ? chHref : std::string{}},
                 });
             }
             ot::core::finishPodcastChapters(rawChapters, durMs);
@@ -707,13 +861,16 @@ std::optional<PodcastShow> PodcastService::parseRssFeedXml(std::string_view xml,
         }
 
         std::string chaptersUrl;
-        if (const auto* p2Ch = item.findChild("chapters", "podcastindex")) chaptersUrl = p2Ch->attr("url");
+        if (const auto* p2Ch = item.findChild("chapters", "podcastindex")) {
+            const std::string candidate = trimAscii(p2Ch->attr("url"));
+            if (isHttpOrHttpsUrl(candidate)) chaptersUrl = candidate;
+        }
 
         std::vector<TranscriptLink> transcripts;
         for (const auto& child : item.children) {
             if (child.local == "transcript" && icontains(child.ns, "podcastindex") && transcripts.size() < 4) {
-                const std::string u = child.attr("url");
-                if (!u.empty()) {
+                const std::string u = trimAscii(child.attr("url"));
+                if (isHttpOrHttpsUrl(u)) {
                     transcripts.push_back({u, child.attr("type"), child.attr("language")});
                 }
             }
@@ -733,8 +890,8 @@ std::optional<PodcastShow> PodcastService::parseRssFeedXml(std::string_view xml,
         ep.audioUrl = audioUrl;
         ep.mimeType = enc->attr("type");
         ep.publishedAt = pubAt;
-        ep.seasonNumber = std::atoi(item.childText("season", "itunes").c_str());
-        ep.episodeNumber = std::atoi(item.childText("episode", "itunes").c_str());
+        ep.seasonNumber = parseIntClamped(item.childText("season", "itunes"), 0);
+        ep.episodeNumber = parseIntClamped(item.childText("episode", "itunes"), 0);
         ep.explicitContent = (expStr == "yes" || expStr == "true");
         ep.durationMs = durMs;
         ep.imageUrl = epImg;
@@ -775,8 +932,7 @@ std::optional<PodcastShow> PodcastService::fetchFeed(std::string_view feedUrlOrA
             if (!ec) {
                 const auto age = fs::file_time_type::clock::now() - lwt;
                 if (age < std::chrono::minutes(30)) {
-                    std::ifstream in(cachePath, std::ios::binary);
-                    if (in) xml = std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    xml = readBoundedFile(cachePath, kMaxXmlBytes);
                 }
             }
         }
@@ -784,19 +940,11 @@ std::optional<PodcastShow> PodcastService::fetchFeed(std::string_view feedUrlOrA
 
     if (!xml || xml->empty()) {
         xml = _impl->fetchText(feedUrl);
-        if (!xml || xml->empty()) return std::nullopt;
+        if (!xml || xml->empty() || xml->size() > kMaxXmlBytes) return std::nullopt;
         std::error_code ec;
         fs::create_directories(cachePath.parent_path(), ec);
         (void)ot::core::writeFileUtf8(cachePath, *xml, false);
-        std::vector<std::pair<fs::file_time_type, fs::path>> entries;
-        for (const auto& entry : fs::directory_iterator(cachePath.parent_path(), ec)) {
-            if (!entry.is_regular_file(ec)) continue;
-            entries.emplace_back(entry.last_write_time(ec), entry.path());
-        }
-        if (entries.size() > 256) {
-            std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-            for (std::size_t idx = 0; idx + 256 < entries.size(); ++idx) fs::remove(entries[idx].second, ec);
-        }
+        prunePodcastCacheDir(cachePath.parent_path(), L".xml", kMaxFeedCacheFiles, kMaxFeedCacheBytes);
     }
 
     std::scoped_lock lock(_impl->mu);
@@ -1065,15 +1213,7 @@ std::vector<ot::core::TranscriptCue> PodcastService::loadTranscript(const Podcas
             std::error_code ec;
             fs::create_directories(cachePath.parent_path(), ec);
             (void)ot::core::writeFileUtf8(cachePath, raw, false);
-            std::vector<std::pair<fs::file_time_type, fs::path>> entries;
-            for (const auto& entry : fs::directory_iterator(cachePath.parent_path(), ec)) {
-                if (!entry.is_regular_file(ec)) continue;
-                entries.emplace_back(entry.last_write_time(ec), entry.path());
-            }
-            if (entries.size() > 128) {
-                std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-                for (std::size_t idx = 0; idx + 128 < entries.size(); ++idx) fs::remove(entries[idx].second, ec);
-            }
+            prunePodcastCacheDir(cachePath.parent_path(), L".txt", kMaxTranscriptCacheFiles, kMaxTranscriptCacheBytes);
         }
         if (selectedUrlOut) *selectedUrlOut = link.url;
         return cues;
@@ -1084,15 +1224,16 @@ std::vector<ot::core::TranscriptCue> PodcastService::loadTranscript(const Podcas
 
 std::vector<std::string> PodcastService::parseOpmlFeedUrls(std::string_view opmlXml) {
     std::vector<std::string> urls;
+    if (opmlXml.size() > kMaxOpmlBytes) return urls;
     const auto tree = parseXmlDocument(opmlXml);
     if (!tree) return urls;
     std::vector<const XmlEl*> stack{&(*tree)};
-    while (!stack.empty()) {
+    while (!stack.empty() && urls.size() < kMaxOpmlFeeds) {
         const XmlEl* el = stack.back();
         stack.pop_back();
         if (el->local == "outline") {
-            const std::string xmlUrl = el->attr("xmlUrl");
-            if (!xmlUrl.empty()) urls.push_back(xmlUrl);
+            const std::string xmlUrl = trimAscii(el->attr("xmlUrl"));
+            if (isHttpOrHttpsUrl(xmlUrl)) urls.push_back(xmlUrl);
         }
         for (auto it = el->children.rbegin(); it != el->children.rend(); ++it) stack.push_back(&(*it));
     }
@@ -1100,14 +1241,13 @@ std::vector<std::string> PodcastService::parseOpmlFeedUrls(std::string_view opml
 }
 
 int PodcastService::importOpml(const fs::path& opmlPath, std::string* errorOut) {
-    std::ifstream in(opmlPath, std::ios::binary);
-    if (!in) {
-        if (errorOut) *errorOut = "Could not open OPML file";
+    const auto xml = readBoundedFile(opmlPath, kMaxOpmlBytes);
+    if (!xml) {
+        if (errorOut) *errorOut = "Could not open OPML file or file exceeds 4 MiB limit";
         return 0;
     }
-    const std::string xml((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     int count = 0;
-    for (const auto& feed : parseOpmlFeedUrls(xml)) {
+    for (const auto& feed : parseOpmlFeedUrls(*xml)) {
         if (const auto show = fetchFeed(feed, false)) {
             if (subscribe(*show)) ++count;
         }

@@ -238,8 +238,14 @@ StreamDecoder::Status StreamDecoder::read(std::vector<float>& out, int64_t& time
             int64_t p = ts - _editHns;
             if (p < 0 && _sampleRate && _channels) {
                 const size_t frames = count / _channels;
-                const size_t drop = std::min<size_t>(
-                    frames, static_cast<size_t>((-p * static_cast<int64_t>(_sampleRate) + 5'000'000) / 10'000'000));
+                const long double dropFrames =
+                    (static_cast<long double>(p == (std::numeric_limits<int64_t>::min)() ? (std::numeric_limits<int64_t>::max)() : -p) *
+                         static_cast<long double>(_sampleRate) +
+                     5'000'000.0L) /
+                    10'000'000.0L;
+                const size_t drop = dropFrames >= static_cast<long double>(frames)
+                                        ? frames
+                                        : static_cast<size_t>(std::max<long double>(0.0L, dropFrames));
                 out.erase(out.begin() + static_cast<ptrdiff_t>(old),
                           out.begin() + static_cast<ptrdiff_t>(old + drop * _channels));
                 p = drop < frames ? 0 : -1;

@@ -392,7 +392,8 @@ bool Mp4AudioSource::seekMs(int64_t ms) {
     PROPVARIANT position;
     PropVariantInit(&position);
     position.vt = VT_I8;
-    position.hVal.QuadPart = static_cast<LONGLONG>(ms) * 10000;
+    const int64_t clampedMs = std::clamp<int64_t>(ms, 0, (std::numeric_limits<int64_t>::max)() / 10000);
+    position.hVal.QuadPart = static_cast<LONGLONG>(clampedMs) * 10000;
     const HRESULT hr = _impl->reader->SetCurrentPosition(GUID_NULL, position);
     PropVariantClear(&position);
     if (FAILED(hr)) return false;

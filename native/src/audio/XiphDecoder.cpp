@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace ot::audio {
 
@@ -52,6 +53,10 @@ public:
     }
     bool seekTo(int64_t offset, int whence) {
         const int64_t base = whence == SEEK_CUR ? pos : whence == SEEK_END ? size_ : 0;
+        if ((offset > 0 && base > (std::numeric_limits<int64_t>::max)() - offset) ||
+            (offset < 0 && base < (std::numeric_limits<int64_t>::min)() - offset)) {
+            return false;
+        }
         const int64_t p = base + offset;
         if (p < 0 || p > size_) return false;
         pos = p;
@@ -80,7 +85,11 @@ opus_int64 opTell(void* s) { return static_cast<BufferReader*>(s)->pos; }
 
 size_t ovRead(void* ptr, size_t size, size_t nmemb, void* s) {
     size_t got = 0;
-    if (size == 0) return 0;
+    if (size == 0 || nmemb == 0) return 0;
+    if (nmemb > (std::numeric_limits<size_t>::max)() / size) {
+        errno = EINVAL;
+        return 0;
+    }
     if (!static_cast<BufferReader*>(s)->readSome(ptr, size * nmemb, got)) {
         errno = EIO;
         return 0;
@@ -281,12 +290,16 @@ HRESULT XiphDecoder::open(const std::shared_ptr<HttpMediaBuffer>& buffer, Kind k
 }
 
 HRESULT XiphDecoder::seek(int64_t hns) {
-    if (!_impl) return MF_E_NOT_INITIALIZED;
+    if (!_impl || _srcRate <= 0) return MF_E_NOT_INITIALIZED;
     Impl& m = *_impl;
     m.reader.clearFlags();
     hns = std::max<int64_t>(0, hns);
     const int64_t margin = m.resampler.passthrough() ? 0 : kSeekMargin;
-    const int64_t target = std::max<int64_t>(0, hns * _srcRate / 10'000'000 - margin);
+    const long double targetFloat = static_cast<long double>(hns) * static_cast<long double>(_srcRate) / 10'000'000.0L;
+    const int64_t targetRaw = targetFloat >= static_cast<long double>((std::numeric_limits<int64_t>::max)())
+                                  ? (std::numeric_limits<int64_t>::max)()
+                                  : static_cast<int64_t>(targetFloat);
+    const int64_t target = std::max<int64_t>(0, targetRaw - margin);
     switch (m.mode) {
     case Impl::Mode::OggOpus:
         if (op_pcm_seek(m.of, target) != 0) return readFailure();
@@ -295,7 +308,11 @@ HRESULT XiphDecoder::seek(int64_t hns) {
         if (ov_pcm_seek(&m.vf, target) != 0) return readFailure();
         break;
     case Impl::Mode::Mkv: {
-        const int64_t ns = std::max<int64_t>(0, target * 1'000'000'000 / _srcRate - m.preRollNs);
+        const long double nsFloat = static_cast<long double>(target) * 1'000'000'000.0L / static_cast<long double>(_srcRate);
+        const int64_t nsRaw = nsFloat >= static_cast<long double>((std::numeric_limits<int64_t>::max)())
+                                  ? (std::numeric_limits<int64_t>::max)()
+                                  : static_cast<int64_t>(nsFloat);
+        const int64_t ns = std::max<int64_t>(0, nsRaw - m.preRollNs);
         const mkv::Result r = m.demux.seek(ns);
         if (r == mkv::Result::Interrupted) return E_ABORT;
         if (r == mkv::Result::Failed) return MF_E_NET_READ;

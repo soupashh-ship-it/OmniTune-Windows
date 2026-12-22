@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <new>
 
@@ -161,7 +162,14 @@ public:
     STDMETHODIMP Seek(MFBYTESTREAM_SEEK_ORIGIN origin, LONGLONG offset, DWORD, QWORD* newPosition) override {
         std::lock_guard lock(mutex_);
         if (closed_) return MF_E_SHUTDOWN;
-        const int64_t target = origin == msoCurrent ? position_ + offset : offset;
+        int64_t target = offset;
+        if (origin == msoCurrent) {
+            if ((offset > 0 && position_ > (std::numeric_limits<int64_t>::max)() - offset) ||
+                (offset < 0 && position_ < (std::numeric_limits<int64_t>::min)() - offset)) {
+                return E_INVALIDARG;
+            }
+            target = position_ + offset;
+        }
         if (target < 0 || target > length_) return E_INVALIDARG;
         position_ = target;
         if (newPosition) *newPosition = static_cast<QWORD>(target);

@@ -24,7 +24,7 @@ public:
     explicit LyricsOffsetStore(std::filesystem::path file = {});
 
     void setPath(std::filesystem::path file);
-    const std::filesystem::path& path() const noexcept { return _path; }
+    std::filesystem::path path() const;
 
     bool load();
     bool save() const;
@@ -44,6 +44,7 @@ private:
     };
 
     mutable std::mutex _mutex;
+    mutable std::mutex _writeMutex;
     std::filesystem::path _path;
     std::unordered_map<std::string, Entry> _entries;
 };
@@ -63,7 +64,7 @@ public:
     explicit LyricsDiskCache(std::filesystem::path cacheDir = {});
 
     void setDirectory(std::filesystem::path cacheDir);
-    const std::filesystem::path& directory() const noexcept { return _dir; }
+    std::filesystem::path directory() const;
 
     std::filesystem::path pathForKey(std::string_view key) const;
     std::optional<CachedEntry> loadEntry(std::string_view key) const;
@@ -77,6 +78,7 @@ public:
     void erase(std::string_view key) const;
 
 private:
+    mutable std::mutex _mutex;
     std::filesystem::path _dir;
 };
 
@@ -92,7 +94,7 @@ public:
     explicit RomanizationCache(std::filesystem::path cacheDir = {});
 
     void setDirectory(std::filesystem::path cacheDir);
-    const std::filesystem::path& directory() const noexcept { return _dir; }
+    std::filesystem::path directory() const;
 
     std::filesystem::path pathForKey(std::string_view key) const;
     std::optional<RomanizationResult> load(std::string_view key) const;
@@ -100,6 +102,7 @@ public:
     void erase(std::string_view key) const;
 
 private:
+    mutable std::mutex _mutex;
     std::filesystem::path _dir;
 };
 

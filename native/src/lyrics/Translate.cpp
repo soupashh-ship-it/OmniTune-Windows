@@ -19,6 +19,9 @@ using Json = nlohmann::json;
 
 constexpr std::size_t kMaxChunkBytes = 3000;
 constexpr std::size_t kMaxTranslateResponseBytes = 2 * 1024 * 1024;
+constexpr std::size_t kMaxTranslateCacheBytes = 8 * 1024 * 1024;
+constexpr std::size_t kMaxTranslateCacheLines = 5'000;
+constexpr int kMaxTranslateRequests = 24;
 
 std::string toLowerAscii(std::string_view s) {
     std::string out;
@@ -70,8 +73,14 @@ bool translateChunkRecursive(std::span<const std::wstring> chunk,
                              std::vector<std::wstring>& outLines,
                              std::string& detectedOut,
                              std::string& errorOut,
-                             int depth) {
+                             int depth,
+                             int& requestBudget) {
     if (chunk.empty()) return true;
+    if (requestBudget <= 0) {
+        errorOut = "Translate request budget exceeded";
+        return false;
+    }
+    --requestBudget;
 
     std::string joinedUtf8;
     for (std::size_t i = 0; i < chunk.size(); ++i) {
@@ -127,10 +136,10 @@ bool translateChunkRecursive(std::span<const std::wstring> chunk,
     }
 
     // Binary-split chunk when Google merges or splits lines.
-    if (chunk.size() > 1 && depth < 8) {
+    if (chunk.size() > 1 && depth < 8 && requestBudget > 0) {
         const std::size_t mid = chunk.size() / 2;
-        if (translateChunkRecursive(chunk.subspan(0, mid), targetLang, transport, outLines, detectedOut, errorOut, depth + 1) &&
-            translateChunkRecursive(chunk.subspan(mid), targetLang, transport, outLines, detectedOut, errorOut, depth + 1)) {
+        if (translateChunkRecursive(chunk.subspan(0, mid), targetLang, transport, outLines, detectedOut, errorOut, depth + 1, requestBudget) &&
+            translateChunkRecursive(chunk.subspan(mid), targetLang, transport, outLines, detectedOut, errorOut, depth + 1, requestBudget)) {
             return true;
         }
         return false;
@@ -252,6 +261,7 @@ TranslateResult translateLines(std::span<const std::wstring> lines,
         return res;
     }
 
+    int requestBudget = kMaxTranslateRequests;
     res.lines.reserve(lines.size());
     std::size_t idx = 0;
     while (idx < lines.size()) {
@@ -265,7 +275,7 @@ TranslateResult translateLines(std::span<const std::wstring> lines,
         }
         std::string err;
         if (!translateChunkRecursive(lines.subspan(idx, end - idx), res.targetLanguage, transport,
-                                     res.lines, res.detectedLanguage, err, 0)) {
+                                     res.lines, res.detectedLanguage, err, 0, requestBudget)) {
             res.ok = false;
             res.error = std::move(err);
             return res;
@@ -361,12 +371,18 @@ std::string TranslateCache::makeKey(std::string_view cacheKey, std::string_view 
 void TranslateCache::ensureLoadedLocked() {
     if (_loaded) return;
     _loaded = true;
-    if (_path.empty() || !std::filesystem::exists(_path)) return;
+    if (_path.empty()) return;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(_path, ec) || ec) return;
+    const auto sz = std::filesystem::file_size(_path, ec);
+    if (ec || sz == 0 || sz > kMaxTranslateCacheBytes) return;
 
     std::ifstream in(_path, std::ios::binary);
     if (!in) return;
-    std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (raw.size() > 8 * 1024 * 1024) return;
+    std::string raw(static_cast<std::size_t>(sz), '\0');
+    in.read(raw.data(), static_cast<std::streamsize>(sz));
+    raw.resize(static_cast<std::size_t>((std::max<std::streamsize>)(0, in.gcount())));
+    if (raw.empty()) return;
     const Json root = Json::parse(raw, nullptr, false);
     if (root.is_discarded() || !root.is_object() || !root.contains("entries") || !root["entries"].is_array()) return;
 
@@ -382,6 +398,7 @@ void TranslateCache::ensureLoadedLocked() {
         r.targetLanguage = ot::core::jsonStr(item, "target");
         if (item.contains("lines") && item["lines"].is_array()) {
             for (const auto& l : item["lines"]) {
+                if (r.lines.size() >= kMaxTranslateCacheLines) break;
                 if (l.is_string()) r.lines.push_back(ot::core::toWide(l.get<std::string>()));
             }
         }
@@ -439,18 +456,7 @@ bool TranslateCache::save() {
         });
     }
     root["entries"] = std::move(arr);
-
-    std::error_code ec;
-    std::filesystem::create_directories(_path.parent_path(), ec);
-    const std::filesystem::path tmp = _path.wstring() + L".tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) return false;
-        const std::string serialized = root.dump();
-        out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
-        if (!out.good()) return false;
-    }
-    return MoveFileExW(tmp.c_str(), _path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    return ot::core::writeFileUtf8(_path, root.dump(), false);
 }
 
 void TranslateCache::clear() {

@@ -172,27 +172,38 @@ std::string keyOf(std::string_view s) {
     return buf;
 }
 
-void prune(Json& j) {
+void prune(Json& root) {
     static const std::unordered_set<std::string> noise = {
         "trackingParams", "clickTrackingParams", "loggingDirectives", "accessibility", "accessibilityData",
         "frameworkUpdates", "menu", "commandMetadata", "webCommandMetadata", "serviceEndpoint", "serviceEndpoints",
         "loggingContext", "contextualMenuHeaderRenderer", "toggledAccessibilityData", "accessibilityPlayData",
         "accessibilityPauseData", "responseContext", "shareEntityEndpoint", "feedbackEndpoint"};
-    if (j.is_object()) {
-        for (auto it = j.begin(); it != j.end();) {
-            if (noise.contains(it.key())) it = j.erase(it);
-            else {
-                prune(*it);
-                ++it;
+    constexpr int kMaxJsonDepth = 64;
+    std::vector<std::pair<Json*, int>> stack;
+    stack.emplace_back(&root, 0);
+    while (!stack.empty()) {
+        auto [node, depth] = stack.back();
+        stack.pop_back();
+        if (!node || depth >= kMaxJsonDepth) continue;
+        if (node->is_object()) {
+            for (auto it = node->begin(); it != node->end();) {
+                if (noise.contains(it.key())) it = node->erase(it);
+                else {
+                    stack.emplace_back(&(*it), depth + 1);
+                    ++it;
+                }
             }
+        } else if (node->is_array()) {
+            for (auto& v : *node) stack.emplace_back(&v, depth + 1);
         }
-    } else if (j.is_array()) {
-        for (auto& v : j) prune(v);
     }
 }
 
 void trim() {
     namespace fs = std::filesystem;
+    static std::mutex trimMu;
+    std::unique_lock lock(trimMu, std::try_to_lock);
+    if (!lock.owns_lock()) return;
     std::error_code ec;
     struct File {
         fs::path path;
@@ -202,8 +213,13 @@ void trim() {
     std::vector<File> files;
     uint64_t total = 0;
     for (const auto& e : fs::directory_iterator(dir(), ec)) {
-        if (!e.is_regular_file(ec)) continue;
-        File f{e.path(), e.last_write_time(ec), e.file_size(ec)};
+        std::error_code itemEc;
+        if (!e.is_regular_file(itemEc) || itemEc || e.path().extension() != L".json") continue;
+        const auto mtime = e.last_write_time(itemEc);
+        if (itemEc) continue;
+        const uint64_t sz = e.file_size(itemEc);
+        if (itemEc) continue;
+        File f{e.path(), mtime, sz};
         total += f.size;
         files.push_back(std::move(f));
     }
@@ -211,7 +227,8 @@ void trim() {
     std::sort(files.begin(), files.end(), [](const File& a, const File& b) { return a.at < b.at; });
     for (const auto& f : files) {
         if (total <= kDiskMax * 3 / 4) break;
-        if (fs::remove(f.path, ec)) total -= std::min(total, f.size);
+        std::error_code rmEc;
+        if (fs::remove(f.path, rmEc) && !rmEc) total -= std::min(total, f.size);
     }
 }
 
@@ -240,7 +257,13 @@ void put(const std::string& key, Json j) {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out) return;
         out << j.dump();
-        if (!out) return;
+        out.flush();
+        if (!out) {
+            out.close();
+            std::error_code rmEc;
+            fs::remove(tmp, rmEc);
+            return;
+        }
     }
     fs::rename(tmp, root / (key + ".json"), ec);
     if (ec) fs::remove(tmp, ec);
@@ -446,7 +469,9 @@ std::vector<catalog::Track> watchQueue(const std::string& videoId, const std::st
     std::vector<catalog::Track> out = std::move(page.tracks);
     std::unordered_set<std::string> seen;
     for (const auto& t : out) seen.insert(t.id);
+    std::unordered_set<std::string> seenCont;
     for (int i = 0; i < 4 && out.size() < max && !page.continuation.empty(); ++i) {
+        if (!seenCont.insert(page.continuation).second) break;
         try {
             page = parseWatchContinuation(send("next", body, ct, Lang::Parse, continuationQuery(page.continuation)));
         } catch (const yte::Exceptions::OperationCanceledException&) {
@@ -829,7 +854,9 @@ std::vector<catalog::Album> artistReleases(const std::string& id, catalog::Relea
     const catalog::ArtistRef owner{a.page.artist.id, a.page.artist.name};
     ReleasesPage page = parseReleases(browse(ref.id, ct, ref.params, Lang::Parse, kArtistTtl), owner);
     std::vector<catalog::Album> out = std::move(page.releases);
+    std::unordered_set<std::string> seenCont;
     for (int i = 0; i < 10 && !page.continuation.empty(); ++i) {
+        if (!seenCont.insert(page.continuation).second) break;
         page = parseReleases(send("browse", Json::object(), ct, Lang::Parse, continuationQuery(page.continuation)), owner);
         const size_t before = out.size();
         for (auto& r : page.releases)

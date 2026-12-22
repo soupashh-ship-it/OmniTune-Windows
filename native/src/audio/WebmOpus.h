@@ -13,7 +13,7 @@ namespace ot::audio {
 struct OpusTrackInfo {
     uint32_t sampleRate = 48000;   // Opus always outputs 48 kHz
     uint8_t channels = 2;
-    int16_t preSkip = 0;           // from OpusHead; must be discarded at the start
+    int64_t preSkip = 0;           // from OpusHead (0..65535); must be discarded at the start
     int64_t codecDelayNs = 0;
     bool valid = false;
 };

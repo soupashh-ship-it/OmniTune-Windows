@@ -39,6 +39,22 @@ namespace {
 
 constexpr const char* kLrclibAgent = "OmniTune/0.2.1 (https://github.com/soupashh-ship-it/OmniTune-Windows)";
 constexpr int kMatchDurationToleranceSec = 4;
+constexpr std::size_t kMaxLyricsLinesCap = 5'000;
+constexpr std::size_t kMaxWordsPerLineCap = 500;
+constexpr std::size_t kMaxProviderCandidates = 5;
+constexpr int64_t kMaxLyricsOffsetMs = 3'600'000;
+
+int64_t addSatInt64(int64_t a, int64_t b) {
+    if (b > 0 && a > (std::numeric_limits<int64_t>::max)() - b) return (std::numeric_limits<int64_t>::max)();
+    if (b < 0 && a < (std::numeric_limits<int64_t>::min)() - b) return (std::numeric_limits<int64_t>::min)();
+    return a + b;
+}
+
+int64_t subSatInt64(int64_t a, int64_t b) {
+    if (b < 0 && a > (std::numeric_limits<int64_t>::max)() + b) return (std::numeric_limits<int64_t>::max)();
+    if (b > 0 && a < (std::numeric_limits<int64_t>::min)() + b) return (std::numeric_limits<int64_t>::min)();
+    return a - b;
+}
 
 std::string_view trimAscii(std::string_view s) {
     while (!s.empty() && static_cast<unsigned char>(s.front()) <= ' ') s.remove_prefix(1);
@@ -559,7 +575,8 @@ std::optional<RichLyrics> parseRichLrc(std::string_view utf8, std::string source
                 int64_t val = 0;
                 std::string_view num = trimAscii(tag.substr(7));
                 if (num.starts_with('+')) num.remove_prefix(1);
-                if (std::from_chars(num.data(), num.data() + num.size(), val).ec == std::errc{}) offsetMs = val;
+                if (std::from_chars(num.data(), num.data() + num.size(), val).ec == std::errc{})
+                    offsetMs = std::clamp<int64_t>(val, -kMaxLyricsOffsetMs, kMaxLyricsOffsetMs);
                 skippedMeta = true;
                 cursor = close + 1;
                 break;
@@ -574,7 +591,7 @@ std::optional<RichLyrics> parseRichLrc(std::string_view utf8, std::string source
         }
         const std::string_view body = trimAscii(line.substr(cursor));
         if (times.empty()) {
-            if (!skippedMeta) {
+            if (!skippedMeta && plainLines.size() < kMaxLyricsLinesCap) {
                 RichLine pl;
                 pl.text = ot::core::toWide(body);
                 plainLines.push_back(std::move(pl));
@@ -582,13 +599,15 @@ std::optional<RichLyrics> parseRichLrc(std::string_view utf8, std::string source
             continue;
         }
         for (int64_t rawT : times) {
+            if (out.lines.size() >= kMaxLyricsLinesCap) break;
             RichLine rl;
-            rl.timeMs = (std::max<int64_t>)(0, rawT - offsetMs);
+            rl.timeMs = (std::max<int64_t>)(0, subSatInt64(rawT, offsetMs));
             if (decodeEnhancedLrcLine(body, rl.timeMs, rl.text, rl.words)) {
                 out.wordSynced = true;
+                if (rl.words.size() > kMaxWordsPerLineCap) rl.words.resize(kMaxWordsPerLineCap);
                 for (auto& w : rl.words) {
-                    w.timeMs = (std::max<int64_t>)(0, w.timeMs - offsetMs);
-                    if (w.endMs >= 0) w.endMs = (std::max<int64_t>)(w.timeMs, w.endMs - offsetMs);
+                    w.timeMs = (std::max<int64_t>)(0, subSatInt64(w.timeMs, offsetMs));
+                    if (w.endMs >= 0) w.endMs = (std::max<int64_t>)(w.timeMs, subSatInt64(w.endMs, offsetMs));
                 }
             }
             out.lines.push_back(std::move(rl));
@@ -865,7 +884,9 @@ std::optional<RichLyrics> parseKrc(std::string_view text) {
         if (close == std::string_view::npos) continue;
         const std::string_view tag = line.substr(1, close - 1);
         if (tag.starts_with("offset:") || tag.starts_with("OFFSET:")) {
-            std::from_chars(tag.data() + 7, tag.data() + tag.size(), offsetMs);
+            int64_t val = 0;
+            if (std::from_chars(tag.data() + 7, tag.data() + tag.size(), val).ec == std::errc{})
+                offsetMs = std::clamp<int64_t>(val, -kMaxLyricsOffsetMs, kMaxLyricsOffsetMs);
             continue;
         }
         const auto comma = tag.find(',');
@@ -873,10 +894,11 @@ std::optional<RichLyrics> parseKrc(std::string_view text) {
         int64_t startMs = 0, durMs = 0;
         if (std::from_chars(tag.data(), tag.data() + comma, startMs).ec != std::errc{}) continue;
         std::from_chars(tag.data() + comma + 1, tag.data() + tag.size(), durMs);
+        if (out.lines.size() >= kMaxLyricsLinesCap) break;
 
         RichLine rl;
-        rl.timeMs = (std::max<int64_t>)(0, startMs + offsetMs);
-        rl.endMs = durMs > 0 ? rl.timeMs + durMs : -1;
+        rl.timeMs = (std::max<int64_t>)(0, addSatInt64(startMs, offsetMs));
+        rl.endMs = durMs > 0 ? addSatInt64(rl.timeMs, durMs) : -1;
         const std::string_view body = line.substr(close + 1);
         std::size_t b = 0;
         while (b < body.size()) {
@@ -897,7 +919,10 @@ std::optional<RichLyrics> parseKrc(std::string_view text) {
                     body.substr(gt + 1, (nextLt == std::string_view::npos ? body.size() : nextLt) - (gt + 1));
                 const std::wstring wText = ot::core::toWide(decodeXmlEntities(wRaw));
                 rl.text += wText;
-                rl.words.push_back({rl.timeMs + wOff, wDur > 0 ? rl.timeMs + wOff + wDur : -1, wText});
+                if (rl.words.size() < kMaxWordsPerLineCap) {
+                    const int64_t wTime = (std::max<int64_t>)(0, addSatInt64(rl.timeMs, wOff));
+                    rl.words.push_back({wTime, wDur > 0 ? addSatInt64(wTime, wDur) : -1, wText});
+                }
                 out.wordSynced = true;
                 b = nextLt == std::string_view::npos ? body.size() : nextLt;
             } else {
@@ -932,10 +957,11 @@ std::optional<RichLyrics> parseYrc(std::string_view text) {
         int64_t startMs = 0, durMs = 0;
         if (std::from_chars(tag.data(), tag.data() + comma, startMs).ec != std::errc{}) continue;
         std::from_chars(tag.data() + comma + 1, tag.data() + tag.size(), durMs);
+        if (out.lines.size() >= kMaxLyricsLinesCap) break;
 
         RichLine rl;
-        rl.timeMs = startMs;
-        rl.endMs = durMs > 0 ? startMs + durMs : -1;
+        rl.timeMs = (std::max<int64_t>)(0, startMs);
+        rl.endMs = durMs > 0 ? addSatInt64(rl.timeMs, durMs) : -1;
         const std::string_view body = line.substr(close + 1);
         std::size_t b = 0;
         while (b < body.size()) {
@@ -956,7 +982,10 @@ std::optional<RichLyrics> parseYrc(std::string_view text) {
                     body.substr(rp + 1, (nextLp == std::string_view::npos ? body.size() : nextLp) - (rp + 1));
                 const std::wstring wText = ot::core::toWide(wRaw);
                 rl.text += wText;
-                rl.words.push_back({wStart, wDur > 0 ? wStart + wDur : -1, wText});
+                if (rl.words.size() < kMaxWordsPerLineCap) {
+                    const int64_t wTime = (std::max<int64_t>)(0, wStart);
+                    rl.words.push_back({wTime, wDur > 0 ? addSatInt64(wTime, wDur) : -1, wText});
+                }
                 out.wordSynced = true;
                 b = nextLp == std::string_view::npos ? body.size() : nextLp;
             } else {
@@ -1038,22 +1067,25 @@ std::string serializeRichLrc(const RichLyrics& lyrics, std::string_view title, s
 std::optional<RichLyrics> readId3v2Lyrics(std::span<const uint8_t> bytes) {
     if (bytes.size() < 10 || bytes[0] != 'I' || bytes[1] != 'D' || bytes[2] != '3') return std::nullopt;
     const uint8_t verMajor = bytes[3];
+    if (verMajor != 3 && verMajor != 4) return std::nullopt;
     const uint8_t flags = bytes[5];
     const uint32_t tagSize = readSynchsafe(&bytes[6]);
-    const std::size_t limit = (std::min<std::size_t>)(bytes.size(), 10u + tagSize);
+    const std::size_t limit = (std::min<std::size_t>)(bytes.size(), 10u + static_cast<std::size_t>(tagSize));
     std::size_t pos = 10;
-    if ((flags & 0x40) != 0 && pos + 4 <= limit) { // extended header
+    if ((flags & 0x40) != 0 && limit - pos >= 4) { // extended header
         const uint32_t extSize = (verMajor >= 4) ? readSynchsafe(&bytes[pos]) : readBeU32(&bytes[pos]);
-        pos += (verMajor >= 4 ? extSize : extSize + 4);
+        const uint64_t extSkip = (verMajor >= 4) ? static_cast<uint64_t>(extSize) : (static_cast<uint64_t>(extSize) + 4u);
+        if (extSkip > limit - pos) return std::nullopt;
+        pos += static_cast<std::size_t>(extSkip);
     }
 
     std::optional<RichLyrics> syltFound;
     std::optional<RichLyrics> usltFound;
-    while (pos + 10 <= limit && bytes[pos] != 0) {
+    while (pos <= limit && limit - pos >= 10 && bytes[pos] != 0) {
         const std::string id(reinterpret_cast<const char*>(&bytes[pos]), 4);
         const uint32_t frameSize = (verMajor >= 4) ? readSynchsafe(&bytes[pos + 4]) : readBeU32(&bytes[pos + 4]);
         pos += 10;
-        if (frameSize == 0 || pos + frameSize > limit) break;
+        if (frameSize == 0 || frameSize > limit - pos) break;
         const std::span<const uint8_t> payload = bytes.subspan(pos, frameSize);
         pos += frameSize;
 
@@ -1086,7 +1118,7 @@ std::optional<RichLyrics> readId3v2Lyrics(std::span<const uint8_t> bytes) {
             RichLyrics res;
             res.source = kSourceTag;
             res.synced = (timeFmt == 2);
-            while (p < payload.size()) {
+            while (p < payload.size() && res.lines.size() < kMaxLyricsLinesCap) {
                 const std::size_t start = p;
                 if (enc == 1 || enc == 2) {
                     while (p + 1 < payload.size() && (payload[p] != 0 || payload[p + 1] != 0)) p += 2;
@@ -1121,10 +1153,11 @@ std::optional<RichLyrics> readMp4Lyrics(std::span<const uint8_t> bytes) {
             continue;
         }
         const uint32_t atomSize = readBeU32(&bytes[i - 4]);
-        if (atomSize < 24 || i - 4 + atomSize > bytes.size()) continue;
-        if (i + 12 + 4 < bytes.size() && std::memcmp(&bytes[i + 8], "data", 4) == 0) {
+        if (atomSize < 24 || atomSize > bytes.size() - (i - 4)) continue;
+        if (bytes.size() - i > 16 && std::memcmp(&bytes[i + 8], "data", 4) == 0) {
             const uint32_t dataSize = readBeU32(&bytes[i + 4]);
-            if (dataSize > 16 && i + 4 + dataSize <= bytes.size()) {
+            const uint32_t dataType = readBeU32(&bytes[i + 12]);
+            if (dataType == 1 && dataSize > 16 && dataSize <= bytes.size() - (i + 4)) {
                 const std::string_view txt(reinterpret_cast<const char*>(&bytes[i + 20]), dataSize - 16);
                 if (auto parsed = parseRichLrc(txt, kSourceTag)) return parsed;
             }
@@ -1541,7 +1574,7 @@ ProviderReply fetchBetterLyrics(const LyricsQuery& q, const HttpGetFn& transport
         }
         const json j = json::parse(resp.body, nullptr, false);
         const std::string ttml = jsonStr(j, "ttml");
-        if (ttml.empty()) return {ProviderStatus::NotFound, {}};
+        if (ttml.empty()) continue;
         if (auto l = parseTtml(ttml, kSourceBetterLyrics)) return {ProviderStatus::Found, std::move(*l)};
     }
     return {hadTransientFailure ? ProviderStatus::Failed : ProviderStatus::NotFound, {}};
@@ -1591,13 +1624,28 @@ ProviderReply fetchKugouProvider(const LyricsQuery& q, const HttpGetFn& transpor
     const auto cands = j.find("candidates");
     if (!j.is_object() || cands == j.end() || !cands->is_array() || cands->empty())
         return {ProviderStatus::NotFound, {}};
-    bool hadTransientFailure = false;
+    struct ScoredCand {
+        int score = 0;
+        std::string id;
+        std::string key;
+    };
+    std::vector<ScoredCand> ranked;
     for (const auto& c : *cands) {
+        if (!c.is_object()) continue;
         const std::string id = jsonStr(c, "id");
         const std::string key = jsonStr(c, "accesskey");
         if (id.empty() || key.empty()) continue;
-        const auto dl = performGet("https://lyrics.kugou.com/download?ver=1&client=pc&id=" + ot::core::urlEncode(id) +
-                                       "&accesskey=" + ot::core::urlEncode(key) + "&fmt=krc&charset=utf8",
+        const int score = scoreCandidateMatch(q, jsonStr(c, "song"), jsonStr(c, "singer"), jsonInt(c, "duration"));
+        ranked.push_back({score, id, key});
+    }
+    std::stable_sort(ranked.begin(), ranked.end(), [](const ScoredCand& a, const ScoredCand& b) {
+        return a.score > b.score;
+    });
+    if (ranked.size() > kMaxProviderCandidates) ranked.resize(kMaxProviderCandidates);
+    bool hadTransientFailure = false;
+    for (const auto& rc : ranked) {
+        const auto dl = performGet("https://lyrics.kugou.com/download?ver=1&client=pc&id=" + ot::core::urlEncode(rc.id) +
+                                       "&accesskey=" + ot::core::urlEncode(rc.key) + "&fmt=krc&charset=utf8",
                                    {{"Accept", "application/json"}}, transport);
         if (!dl.ok()) {
             if (dl.status != 404) hadTransientFailure = true;
@@ -1628,12 +1676,30 @@ ProviderReply fetchNeteaseProvider(const LyricsQuery& q, const HttpGetFn& transp
     if (resIt == sj.end() || !resIt->is_object()) return {ProviderStatus::NotFound, {}};
     const auto songs = resIt->find("songs");
     if (songs == resIt->end() || !songs->is_array()) return {ProviderStatus::NotFound, {}};
-    bool hadTransientFailure = false;
+    struct ScoredSong {
+        int score = 0;
+        int64_t id = 0;
+    };
+    std::vector<ScoredSong> ranked;
     for (const auto& s : *songs) {
+        if (!s.is_object()) continue;
         const int64_t id = jsonInt(s, "id");
         if (id <= 0) continue;
+        std::string artistName;
+        if (const auto ar = s.find("ar"); ar != s.end() && ar->is_array() && !ar->empty() && (*ar)[0].is_object()) {
+            artistName = jsonStr((*ar)[0], "name");
+        }
+        const int score = scoreCandidateMatch(q, jsonStr(s, "name"), artistName, jsonInt(s, "dt"));
+        ranked.push_back({score, id});
+    }
+    std::stable_sort(ranked.begin(), ranked.end(), [](const ScoredSong& a, const ScoredSong& b) {
+        return a.score > b.score;
+    });
+    if (ranked.size() > kMaxProviderCandidates) ranked.resize(kMaxProviderCandidates);
+    bool hadTransientFailure = false;
+    for (const auto& rs : ranked) {
         const auto lResp = performGet(
-            "https://music.163.com/api/song/lyric/v1?id=" + std::to_string(id) + "&cp=false&yv=1&lv=1&tv=0",
+            "https://music.163.com/api/song/lyric/v1?id=" + std::to_string(rs.id) + "&cp=false&yv=1&lv=1&tv=0",
             {{"Referer", "https://music.163.com/"}}, transport);
         if (!lResp.ok()) {
             if (lResp.status != 404) hadTransientFailure = true;

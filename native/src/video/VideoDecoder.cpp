@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 namespace ot::video {
 
@@ -344,7 +345,8 @@ bool VideoDecoder::decodeOne() {
             if (!ahead && !openReader(mf_->hardware, seekTarget)) return false;
         } else {
             PROPVARIANT pos{};
-            ::InitPropVariantFromInt64(seekTarget * 10, &pos);
+            const int64_t clampedUs = std::clamp<int64_t>(seekTarget, 0, (std::numeric_limits<int64_t>::max)() / 10);
+            ::InitPropVariantFromInt64(clampedUs * 10, &pos);
             mf_->reader->SetCurrentPosition(GUID_NULL, pos);
             ::PropVariantClear(&pos);
         }

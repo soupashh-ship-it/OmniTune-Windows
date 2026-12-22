@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <system_error>
 
@@ -18,6 +19,72 @@ namespace {
 
 constexpr int kMinOffsetMs = -30'000;
 constexpr int kMaxOffsetMs = 30'000;
+constexpr std::size_t kMaxOffsetEntries = 10'000;
+constexpr std::size_t kMaxCacheFileBytes = 2u * 1024 * 1024;
+constexpr std::size_t kMaxOffsetFileBytes = 4u * 1024 * 1024;
+constexpr std::size_t kMaxLyricsLines = 5'000;
+constexpr std::size_t kMaxWordsPerLine = 500;
+constexpr std::size_t kMaxDiskFiles = 1024;
+constexpr uint64_t kMaxLyricsDiskBytes = 16ull * 1024 * 1024;
+constexpr uint64_t kMaxRomDiskBytes = 8ull * 1024 * 1024;
+
+void pruneJsonDiskCache(const std::filesystem::path& dir, std::size_t maxFiles, uint64_t maxBytes) {
+    if (dir.empty()) return;
+    static std::mutex pruneMu;
+    static std::unordered_map<std::wstring, std::chrono::steady_clock::time_point> lastPrune;
+    static std::unordered_map<std::wstring, uint32_t> writeCounts;
+    std::unique_lock lock(pruneMu, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    const std::wstring key = dir.wstring();
+    const uint32_t wc = ++writeCounts[key];
+    const auto now = std::chrono::steady_clock::now();
+    if (auto it = lastPrune.find(key);
+        it != lastPrune.end() && (now - it->second) < std::chrono::seconds(30) && wc < 32) {
+        return;
+    }
+    writeCounts[key] = 0;
+    lastPrune[key] = now;
+
+    std::error_code ec;
+    if (!std::filesystem::exists(dir, ec) || ec) return;
+    struct Item {
+        std::filesystem::path path;
+        uint64_t size = 0;
+        std::filesystem::file_time_type mtime{};
+    };
+    std::vector<Item> items;
+    uint64_t total = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        std::error_code itemEc;
+        if (!entry.is_regular_file(itemEc) || itemEc) continue;
+        if (entry.path().extension() != L".json") continue;
+        const uint64_t sz = entry.file_size(itemEc);
+        if (itemEc) continue;
+        const auto mtime = entry.last_write_time(itemEc);
+        if (itemEc) continue;
+        total += sz;
+        items.push_back({entry.path(), sz, mtime});
+    }
+    if (items.size() <= maxFiles && total <= maxBytes) return;
+    std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.mtime < b.mtime; });
+    std::size_t remaining = items.size();
+    for (const auto& item : items) {
+        if (remaining <= maxFiles && total <= maxBytes) break;
+        std::error_code rmEc;
+        if (std::filesystem::remove(item.path, rmEc) && !rmEc) {
+            --remaining;
+            total = total >= item.size ? total - item.size : 0;
+        }
+    }
+}
+
+bool isFileWithinLimit(const std::filesystem::path& path, std::size_t maxBytes) {
+    if (path.empty()) return false;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) return false;
+    const auto sz = std::filesystem::file_size(path, ec);
+    return !ec && sz > 0 && sz <= maxBytes;
+}
 
 int64_t resolveEpochSec(int64_t nowEpochSec) {
     return nowEpochSec > 0 ? nowEpochSec : ot::core::nowUnixSeconds();
@@ -57,8 +124,9 @@ json wordsToJson(std::span<const WordSpan> words) {
 std::vector<WordSpan> wordsFromJson(const json& arr) {
     std::vector<WordSpan> out;
     if (!arr.is_array()) return out;
-    out.reserve(arr.size());
+    out.reserve((std::min)(arr.size(), kMaxWordsPerLine));
     for (const auto& item : arr) {
+        if (out.size() >= kMaxWordsPerLine) break;
         if (!item.is_object()) continue;
         WordSpan w;
         w.timeMs = ot::core::jsonInt64(item, "timeMs", 0);
@@ -106,8 +174,9 @@ std::optional<RichLyrics> richLyricsFromJson(const json& j) {
     out.lrclibId = ot::core::jsonInt64(j, "lrclibId", 0);
     out.language = ot::core::jsonStr(j, "language");
     if (const auto it = j.find("lines"); it != j.end() && it->is_array()) {
-        out.lines.reserve(it->size());
+        out.lines.reserve((std::min)(it->size(), kMaxLyricsLines));
         for (const auto& item : *it) {
+            if (out.lines.size() >= kMaxLyricsLines) break;
             if (!item.is_object()) continue;
             RichLine line;
             line.timeMs = ot::core::jsonInt64(item, "timeMs", -1);
@@ -197,10 +266,15 @@ void LyricsOffsetStore::setPath(std::filesystem::path file) {
     _entries.clear();
 }
 
+std::filesystem::path LyricsOffsetStore::path() const {
+    std::scoped_lock lock(_mutex);
+    return _path;
+}
+
 bool LyricsOffsetStore::load() {
     std::scoped_lock lock(_mutex);
     _entries.clear();
-    if (_path.empty()) return false;
+    if (!isFileWithinLimit(_path, kMaxOffsetFileBytes)) return false;
     const auto text = ot::core::readFileUtf8(_path);
     if (!text) return false;
 
@@ -208,6 +282,7 @@ bool LyricsOffsetStore::load() {
     if (!doc.is_object()) return false;
 
     for (const auto& [k, v] : doc.items()) {
+        if (_entries.size() >= kMaxOffsetEntries) break;
         Entry e;
         if (v.is_number_integer()) {
             e.offsetMs = std::clamp(v.get<int>(), kMinOffsetMs, kMaxOffsetMs);
@@ -227,6 +302,7 @@ bool LyricsOffsetStore::load() {
 }
 
 bool LyricsOffsetStore::save() const {
+    std::scoped_lock writeLock(_writeMutex);
     std::filesystem::path targetPath;
     json root = json::object();
     {
@@ -297,21 +373,39 @@ void LyricsOffsetStore::clear(std::string_view key) {
 
 LyricsDiskCache::LyricsDiskCache(std::filesystem::path cacheDir) : _dir(std::move(cacheDir)) {}
 
-void LyricsDiskCache::setDirectory(std::filesystem::path cacheDir) { _dir = std::move(cacheDir); }
+void LyricsDiskCache::setDirectory(std::filesystem::path cacheDir) {
+    std::scoped_lock lock(_mutex);
+    _dir = std::move(cacheDir);
+}
+
+std::filesystem::path LyricsDiskCache::directory() const {
+    std::scoped_lock lock(_mutex);
+    return _dir;
+}
 
 std::filesystem::path LyricsDiskCache::pathForKey(std::string_view key) const {
-    if (_dir.empty() || key.empty()) return {};
-    return _dir / (sanitizeCacheKey(key) + ".json");
+    if (key.empty()) return {};
+    std::filesystem::path dir;
+    {
+        std::scoped_lock lock(_mutex);
+        dir = _dir;
+    }
+    if (dir.empty()) return {};
+    return dir / (sanitizeCacheKey(key) + ".json");
 }
 
 std::optional<LyricsDiskCache::CachedEntry> LyricsDiskCache::loadEntry(std::string_view key) const {
     const auto path = pathForKey(key);
-    if (path.empty()) return std::nullopt;
+    if (!isFileWithinLimit(path, kMaxCacheFileBytes)) return std::nullopt;
     const auto text = ot::core::readFileUtf8(path);
     if (!text) return std::nullopt;
 
     const json doc = json::parse(*text, nullptr, false);
     if (!doc.is_object()) return std::nullopt;
+    if (const auto kit = doc.find("key"); kit != doc.end() && kit->is_string() &&
+        kit->get_ref<const std::string&>() != key) {
+        return std::nullopt;
+    }
 
     CachedEntry out;
     out.found = ot::core::jsonBool(doc, "found", false);
@@ -346,7 +440,6 @@ bool LyricsDiskCache::isSourceKnownNegative(std::string_view key, std::string_vi
     if (!entry || entry->found) return false;
     const int64_t now = resolveEpochSec(nowEpochSec);
     if (now < entry->updatedEpochSec || now - entry->updatedEpochSec >= kNegativeTtlSec) return false;
-    if (entry->exhausted) return true;
     return containsSource(entry->triedSources, sourceId);
 }
 
@@ -356,36 +449,56 @@ bool LyricsDiskCache::savePositive(std::string_view key, const RichLyrics& lyric
     if (path.empty()) return false;
     json doc{
         {"version", 1},
+        {"key", std::string(key)},
         {"found", true},
         {"exhausted", false},
         {"updatedAt", resolveEpochSec(nowEpochSec)},
         {"tried", triedSources},
         {"lyrics", richLyricsToJson(lyrics)},
     };
-    return ot::core::writeFileUtf8(path, doc.dump(2), false);
+    const bool ok = ot::core::writeFileUtf8(path, doc.dump(2), false);
+    if (ok) pruneJsonDiskCache(path.parent_path(), kMaxDiskFiles, kMaxLyricsDiskBytes);
+    return ok;
 }
 
 bool LyricsDiskCache::saveNegative(std::string_view key, std::span<const std::string> triedSources, bool exhausted,
                                    int64_t nowEpochSec) const {
     const auto path = pathForKey(key);
     if (path.empty()) return false;
+    std::scoped_lock lock(_mutex);
     const int64_t now = resolveEpochSec(nowEpochSec);
 
     std::vector<std::string> merged;
-    if (auto existing = loadEntry(key); existing && !existing->found && now >= existing->updatedEpochSec &&
-                                        now - existing->updatedEpochSec < kNegativeTtlSec) {
-        merged = std::move(existing->triedSources);
+    if (isFileWithinLimit(path, kMaxCacheFileBytes)) {
+        if (const auto text = ot::core::readFileUtf8(path)) {
+            const json prev = json::parse(*text, nullptr, false);
+            if (prev.is_object() && !ot::core::jsonBool(prev, "found", false)) {
+                const bool keyMatches = !prev.contains("key") || !prev["key"].is_string() ||
+                                        prev["key"].get_ref<const std::string&>() == key;
+                const int64_t prevAt = ot::core::jsonInt64(prev, "updatedAt", 0);
+                if (keyMatches && now >= prevAt && now - prevAt < kNegativeTtlSec) {
+                    if (const auto it = prev.find("tried"); it != prev.end() && it->is_array()) {
+                        for (const auto& s : *it) {
+                            if (s.is_string()) merged.push_back(s.get<std::string>());
+                        }
+                    }
+                }
+            }
+        }
     }
     mergeSources(merged, triedSources);
 
     json doc{
         {"version", 1},
+        {"key", std::string(key)},
         {"found", false},
         {"exhausted", exhausted},
         {"updatedAt", now},
         {"tried", std::move(merged)},
     };
-    return ot::core::writeFileUtf8(path, doc.dump(2), false);
+    const bool ok = ot::core::writeFileUtf8(path, doc.dump(2), false);
+    if (ok) pruneJsonDiskCache(path.parent_path(), kMaxDiskFiles, kMaxLyricsDiskBytes);
+    return ok;
 }
 
 void LyricsDiskCache::erase(std::string_view key) const {
@@ -397,21 +510,39 @@ void LyricsDiskCache::erase(std::string_view key) const {
 
 RomanizationCache::RomanizationCache(std::filesystem::path cacheDir) : _dir(std::move(cacheDir)) {}
 
-void RomanizationCache::setDirectory(std::filesystem::path cacheDir) { _dir = std::move(cacheDir); }
+void RomanizationCache::setDirectory(std::filesystem::path cacheDir) {
+    std::scoped_lock lock(_mutex);
+    _dir = std::move(cacheDir);
+}
+
+std::filesystem::path RomanizationCache::directory() const {
+    std::scoped_lock lock(_mutex);
+    return _dir;
+}
 
 std::filesystem::path RomanizationCache::pathForKey(std::string_view key) const {
-    if (_dir.empty() || key.empty()) return {};
-    return _dir / (sanitizeCacheKey(key) + ".json");
+    if (key.empty()) return {};
+    std::filesystem::path dir;
+    {
+        std::scoped_lock lock(_mutex);
+        dir = _dir;
+    }
+    if (dir.empty()) return {};
+    return dir / (sanitizeCacheKey(key) + ".json");
 }
 
 std::optional<RomanizationResult> RomanizationCache::load(std::string_view key) const {
     const auto path = pathForKey(key);
-    if (path.empty()) return std::nullopt;
+    if (!isFileWithinLimit(path, kMaxCacheFileBytes)) return std::nullopt;
     const auto text = ot::core::readFileUtf8(path);
     if (!text) return std::nullopt;
 
     const json doc = json::parse(*text, nullptr, false);
     if (!doc.is_object()) return std::nullopt;
+    if (const auto kit = doc.find("key"); kit != doc.end() && kit->is_string() &&
+        kit->get_ref<const std::string&>() != key) {
+        return std::nullopt;
+    }
 
     RomanizationResult out;
     out.language = ot::core::jsonStr(doc, "language");
@@ -421,8 +552,9 @@ std::optional<RomanizationResult> RomanizationCache::load(std::string_view key) 
     }
     out.source = ot::core::jsonStr(doc, "source");
     if (const auto it = doc.find("lines"); it != doc.end() && it->is_array()) {
-        out.lines.reserve(it->size());
+        out.lines.reserve((std::min)(it->size(), kMaxLyricsLines));
         for (const auto& s : *it) {
+            if (out.lines.size() >= kMaxLyricsLines) break;
             out.lines.push_back(s.is_string() ? ot::core::toWide(s.get<std::string>()) : std::wstring{});
         }
     }
@@ -435,12 +567,15 @@ bool RomanizationCache::save(std::string_view key, const RomanizationResult& res
     json arr = json::array();
     for (const auto& line : result.lines) arr.push_back(ot::core::toUtf8(line));
     json doc{
+        {"key", std::string(key)},
         {"language", result.language},
         {"script", static_cast<int>(result.script)},
         {"source", result.source},
         {"lines", std::move(arr)},
     };
-    return ot::core::writeFileUtf8(path, doc.dump(2), false);
+    const bool ok = ot::core::writeFileUtf8(path, doc.dump(2), false);
+    if (ok) pruneJsonDiskCache(path.parent_path(), kMaxDiskFiles, kMaxRomDiskBytes);
+    return ok;
 }
 
 void RomanizationCache::erase(std::string_view key) const {

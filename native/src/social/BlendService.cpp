@@ -307,7 +307,7 @@ struct BlendService::Impl {
             BlendProfile prof = profileFromJson(pj);
             if (!prof.memberId.empty() && prof.memberId != recCopy.myMemberId && prof.usable()) {
                 std::scoped_lock lk(rxMu);
-                received.push_back(std::move(prof));
+                if (received.size() < 64) received.push_back(std::move(prof));
             }
         });
 
@@ -359,6 +359,9 @@ struct BlendService::Impl {
                                    [&](const BlendProfile& ex) { return ex.memberId == prof.memberId; }),
                     b.others.end());
                 b.others.push_back(prof);
+                if (b.others.size() > 32) {
+                    b.others.erase(b.others.begin(), b.others.begin() + static_cast<std::ptrdiff_t>(b.others.size() - 32));
+                }
                 b.syncedAt = ot::core::nowUnixSeconds();
             }
             recCopy = b;
@@ -380,7 +383,10 @@ void BlendService::load() {
     if (const auto raw = ot::core::Secret::read(_impl->blendsPath)) {
         const json arr = json::parse(*raw, nullptr, false);
         if (arr.is_array()) {
-            for (const auto& item : arr) _impl->blends.push_back(recordFromJson(item));
+            for (const auto& item : arr) {
+                if (_impl->blends.size() >= 64) break;
+                _impl->blends.push_back(recordFromJson(item));
+            }
         }
     }
 }

@@ -52,7 +52,12 @@ int64_t takeEditList(std::vector<uint8_t>& init) {
                     std::copy_n("free", 4, init.begin() + static_cast<ptrdiff_t>(box + 4));
                 }
             });
-            if (timescale > 0 && mediaTime > 0 && editUs == 0) editUs = mediaTime * 1'000'000 / timescale;
+            if (timescale > 0 && mediaTime > 0 && editUs == 0) {
+                const long double scaled = static_cast<long double>(mediaTime) * 1'000'000.0L / static_cast<long double>(timescale);
+                editUs = scaled >= static_cast<long double>((std::numeric_limits<int64_t>::max)())
+                             ? (std::numeric_limits<int64_t>::max)()
+                             : static_cast<int64_t>(scaled);
+            }
         });
     });
     return editUs;
@@ -135,12 +140,20 @@ Fmp4Index parseFmp4Index(std::span<const uint8_t> head, int64_t fileLength) {
             Fmp4Segment segment;
             segment.offset = offset;
             segment.size = ref & 0x7FFFFFFFu;
-            segment.startUs = static_cast<int64_t>(t * 1'000'000 / timescale);
+            const long double startScaled = static_cast<long double>(t) * 1'000'000.0L / static_cast<long double>(timescale);
+            segment.startUs = startScaled >= static_cast<long double>((std::numeric_limits<int64_t>::max)())
+                                  ? (std::numeric_limits<int64_t>::max)()
+                                  : static_cast<int64_t>(startScaled);
             const uint32_t dur = be32(p + 4);
-            segment.durationUs = static_cast<int64_t>(uint64_t(dur) * 1'000'000 / timescale);
+            const long double durScaled = static_cast<long double>(dur) * 1'000'000.0L / static_cast<long double>(timescale);
+            segment.durationUs = durScaled >= static_cast<long double>((std::numeric_limits<int64_t>::max)())
+                                     ? (std::numeric_limits<int64_t>::max)()
+                                     : static_cast<int64_t>(durScaled);
             if (segment.size > fileLength || segment.offset > fileLength - segment.size) return {};
             index.segments.push_back(segment);
+            if (offset > fileLength - segment.size) return {};
             offset += segment.size;
+            if (t > (std::numeric_limits<uint64_t>::max)() - dur) return {};
             t += dur;
         }
         index.init.assign(head.begin(), head.begin() + static_cast<ptrdiff_t>(initEnd));

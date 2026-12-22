@@ -462,6 +462,47 @@ void testTranscriptAutoDetectionActiveCueAndCacheRoundTrip() {
     fs::remove_all(root, ec);
 }
 
+void testBatchH2PodcastBoundsAndValidation() {
+    // 1. OPML filters non-HTTP(S) schemes and caps feed count at 512.
+    std::string opml = "<opml version=\"2.0\"><body>";
+    opml += "<outline xmlUrl=\"file:///C:/Windows/win.ini\"/>";
+    opml += "<outline xmlUrl=\"javascript:alert(1)\"/>";
+    for (int i = 0; i < 600; ++i) {
+        opml += "<outline xmlUrl=\"https://example.test/feed/" + std::to_string(i) + ".xml\"/>";
+    }
+    opml += "</body></opml>";
+    const auto urls = ot::podcasts::PodcastService::parseOpmlFeedUrls(opml);
+    EXPECT_EQ(urls.size(), static_cast<std::size_t>(512));
+    EXPECT_EQ(urls.front(), std::string("https://example.test/feed/0.xml"));
+
+    // 2. RSS filters non-HTTP enclosure URLs, decodes non-ASCII HTML entities, and clamps season/episode safely.
+    const std::string rss =
+        "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\"><channel>"
+        "<title>Test</title><description>Caf&#233; &#x1F3A7;</description>"
+        "<item><title>Bad</title><enclosure url=\"file:///C:/bad.mp3\" type=\"audio/mpeg\"/></item>"
+        "<item><title>Good</title><guid>g1</guid><enclosure url=\"https://cdn.example.test/ep.mp3\" type=\"audio/mpeg\"/>"
+        "<itunes:season>9999999999999999999999</itunes:season><itunes:episode>42</itunes:episode></item>"
+        "</channel></rss>";
+    const auto parsed = ot::podcasts::PodcastService::parseRssFeedXml(rss, "https://example.test/rss.xml");
+    EXPECT(parsed.has_value());
+    if (parsed) {
+        EXPECT_EQ(parsed->episodes.size(), static_cast<std::size_t>(1));
+        EXPECT_EQ(parsed->episodes[0].episodeNumber, 42);
+        EXPECT_EQ(parsed->episodes[0].seasonNumber, 0);
+        EXPECT(parsed->description.find("Caf\xC3\xA9") != std::string::npos);
+        EXPECT(parsed->description.find("\xF0\x9F\x8E\xA7") != std::string::npos);
+    }
+
+    // 3. Deeply nested XML (> 64 levels) is rejected safely.
+    std::string deepXml;
+    for (int i = 0; i < 80; ++i) deepXml += "<a>";
+    for (int i = 0; i < 80; ++i) deepXml += "</a>";
+    EXPECT(!ot::podcasts::PodcastService::parseRssFeedXml(deepXml, "https://example.test/deep.xml").has_value());
+
+    // 4. Malformed duration with excessive colons returns 0.
+    EXPECT_EQ(parsePodcastDurationMs("1:2:3:4:5"), static_cast<int64_t>(0));
+}
+
 } // namespace
 
 int main() {
@@ -470,5 +511,6 @@ int main() {
     testPodcastChapterJsonAndTiming();
     testPodcastServiceFeedCacheChaptersOpmlAndSearch();
     testTranscriptAutoDetectionActiveCueAndCacheRoundTrip();
+    testBatchH2PodcastBoundsAndValidation();
     return ottest::report("podcasts_test");
 }
