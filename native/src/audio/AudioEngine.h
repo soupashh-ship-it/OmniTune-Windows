@@ -204,6 +204,7 @@ private:
     std::atomic<bool> _crossfading{false};
     std::atomic<bool> _previewActive{false};
     std::atomic<float> _previewGain{1.0f};
+    float _previewDuckEnv = 0.0f;   // render-thread only smooth ducking envelope (0..1)
 
     uint32_t _sampleRate = 48000;
     uint32_t _channels = 2;

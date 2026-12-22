@@ -122,9 +122,12 @@ public:
     void preloadTrack(CloudTrackRequest request);
     void cancelPreload();
     bool isTrackPreloaded(std::string_view trackId) const;
-    // Wave 2A (D2-17): 20-second song preview (local file or cached/resolved).
+    // Wave 2A (D2-17) + Wave 10C: 20-second song preview (local file or async online track via StreamResolver).
     bool startPreviewFile(const std::filesystem::path& file, std::string trackId, int64_t startMs, float gain = 1.0f,
                           std::string* error = nullptr);
+    bool startPreviewOnline(CloudTrackRequest request, int64_t startMs, float gain = 1.0f,
+                            std::string* error = nullptr);
+    void cancelPreviewResolve();
     void stopPreview();
     bool previewActive() const { return _engine.previewActive(); }
     const Spectrum& spectrum() const { return _engine.spectrum(); }
@@ -182,6 +185,20 @@ private:
     std::string _audioSource;
     int _audioItag = 0;
     std::string _previewTrackId;
+    int64_t _previewStartedMs = 0;
+    struct PreviewResolveJob {
+        uint64_t gen = 0;
+        std::string trackId;
+        int64_t startMs = 0;
+        float gain = 1.0f;
+        std::atomic<bool> cancel{false};
+        std::atomic<bool> done{false};
+        bool ok = false;
+        std::filesystem::path file;
+        std::string error;
+    };
+    std::atomic<uint64_t> _previewGen{0};
+    std::shared_ptr<PreviewResolveJob> _previewJob;
     std::string _radioTrackId;
     std::wstring _radioCoverSource;
     std::string _radioStationName;

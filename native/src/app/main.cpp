@@ -7113,8 +7113,29 @@ int runApp(const LaunchOptions& options) {
                     return true;
                 }
             }
+            if (playback && (!state.currentTrackId.empty() || !state.nowPlayingTitle.empty())) {
+                ot::audio::CloudTrackRequest req;
+                req.trackId = state.currentTrackId;
+                req.videoId = extractTrackVideoId(state.currentTrackPath);
+                if (req.videoId.empty() && state.currentTrackId.starts_with("yt:"))
+                    req.videoId = state.currentTrackId.substr(3);
+                else if (req.videoId.empty() && state.currentTrackId.size() == 11)
+                    req.videoId = state.currentTrackId;
+                req.title = ot::core::toUtf8(state.nowPlayingTitle);
+                req.artist = ot::core::toUtf8(state.nowPlayingArtist);
+                req.album = ot::core::toUtf8(state.nowPlayingAlbum);
+                req.durationHintMs = state.playbackDurationMs;
+                const int64_t startMs = ot::audio::computePreviewStartMs(state.playbackDurationMs, {});
+                std::string err;
+                if (playback->startPreviewOnline(std::move(req), startMs, 1.0f, &err)) {
+                    state.previewActive = true;
+                    state.previewTrackId = state.currentTrackId;
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Buffering 20s preview…", ot::core::nowUnixMs());
+                    return true;
+                }
+            }
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              L"Select a local or cached track to preview 20s.", ot::core::nowUnixMs());
+                              L"Select a track to preview 20s.", ot::core::nowUnixMs());
             return true;
         });
         commands::setHandler("recognize-song", [&] {
@@ -13101,11 +13122,32 @@ int runApp(const LaunchOptions& options) {
                     state.previewActive = true;
                     state.previewTrackId = previewId;
                     ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"20s preview: " + previewLabel, ot::core::nowUnixMs());
+                } else if (playback && (!previewId.empty() || !previewLabel.empty())) {
+                    ot::audio::CloudTrackRequest req;
+                    req.trackId = previewId;
+                    if (previewId.starts_with("yt:")) req.videoId = previewId.substr(3);
+                    else if (previewId.size() == 11) req.videoId = previewId;
+                    req.title = ot::core::toUtf8(previewLabel);
+                    req.artist = ot::core::toUtf8(state.requestHoldPreviewArtist);
+                    req.durationHintMs = durationHint;
+                    if (playback->startPreviewOnline(std::move(req), startMs, 1.0f, &err)) {
+                        state.previewActive = true;
+                        state.previewTrackId = previewId;
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                          L"Buffering 20s preview: " + previewLabel, ot::core::nowUnixMs());
+                    } else {
+                        state.previewActive = false;
+                        state.previewTrackId.clear();
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                          err.empty() ? (L"Preview unavailable for " + previewLabel + L".")
+                                                      : ot::core::toWide(err),
+                                          ot::core::nowUnixMs());
+                    }
                 } else {
                     state.previewActive = false;
                     state.previewTrackId.clear();
                     ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                                      err.empty() ? (L"Preview unavailable (no local or cached audio for " + previewLabel + L").")
+                                      err.empty() ? (L"Preview unavailable for " + previewLabel + L".")
                                                   : ot::core::toWide(err),
                                       ot::core::nowUnixMs());
                 }
@@ -13168,7 +13210,7 @@ int runApp(const LaunchOptions& options) {
         if (state.requestMenuPreview) {
             state.requestMenuPreview = false;
             const auto tr = state.requestMenuTrack;
-            if (!tr.localPath.empty() && playback) {
+            if (playback && !tr.localPath.empty()) {
                 const int64_t startMs = ot::audio::computePreviewStartMs(tr.durationMs, {});
                 std::string err;
                 if (playback->startPreviewFile(tr.localPath, tr.id, startMs, 1.0f, &err)) {
@@ -13179,9 +13221,29 @@ int runApp(const LaunchOptions& options) {
                     ot::ui::pushToast(state, ot::ui::ToastKind::Error,
                                       L"Preview unavailable: " + ot::core::toWide(err), ot::core::nowUnixMs());
                 }
+            } else if (playback && (!tr.id.empty() || !tr.title.empty())) {
+                ot::audio::CloudTrackRequest req;
+                req.trackId = tr.id;
+                if (tr.id.starts_with("yt:")) req.videoId = tr.id.substr(3);
+                else if (tr.id.size() == 11) req.videoId = tr.id;
+                req.title = ot::core::toUtf8(tr.title);
+                req.artist = ot::core::toUtf8(tr.artist);
+                req.album = ot::core::toUtf8(tr.album);
+                req.durationHintMs = tr.durationMs;
+                const int64_t startMs = ot::audio::computePreviewStartMs(tr.durationMs, {});
+                std::string err;
+                if (playback->startPreviewOnline(std::move(req), startMs, 1.0f, &err)) {
+                    state.previewActive = true;
+                    state.previewTrackId = tr.id;
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                                      L"Buffering 20s preview: " + tr.title, ot::core::nowUnixMs());
+                } else {
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error,
+                                      L"Preview unavailable: " + ot::core::toWide(err), ot::core::nowUnixMs());
+                }
             } else {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                                  L"Preview needs a local or cached audio file.", ot::core::nowUnixMs());
+                                  L"Select a track to preview 20s.", ot::core::nowUnixMs());
             }
             handled = true;
         }

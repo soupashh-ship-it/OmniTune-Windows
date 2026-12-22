@@ -1257,12 +1257,20 @@ size_t AudioEngine::read(float* out, size_t frames) {
     // Spectrum tap before the volume stage.
     if (mixed > 0) _spectrum.push(out, mixed, static_cast<uint32_t>(channels));
 
-    const float duckedMain = previewGains(_previewActive.load(), 1.0f).duckedMain;
+    const bool previewOn = set.preview && _previewActive.load();
+    const float duckTarget = previewOn ? 1.0f : 0.0f;
+    const float fullDuckGain = previewGains(true, 1.0f).duckedMain;
+    const float rampStep = 1.0f / std::max(1.0f, static_cast<float>(_sampleRate) * 0.025f);
     const float replayGain = _gain.load();
     const float fadeOut = _fadeOutGain.load(std::memory_order_relaxed);
     const float volume = _muted.load() ? 0.0f : cubicVolume(_volume.load()) * replayGain * fadeOut;
-    const float mainGain = volume * duckedMain;
-    for (size_t i = 0; i < samples; ++i) out[i] *= mainGain;
+    for (size_t frame = 0; frame < frames; ++frame) {
+        if (_previewDuckEnv < duckTarget) _previewDuckEnv = std::min(duckTarget, _previewDuckEnv + rampStep);
+        else if (_previewDuckEnv > duckTarget) _previewDuckEnv = std::max(duckTarget, _previewDuckEnv - rampStep);
+        const float mainGain = volume * (1.0f - (1.0f - fullDuckGain) * _previewDuckEnv);
+        const size_t base = frame * channels;
+        for (size_t ch = 0; ch < channels; ++ch) out[base + ch] *= mainGain;
+    }
     // Engage soft look-ahead limiter when loudness normalization boosts above unity (e.g. Loud -11 / Very loud -7 LUFS).
     if (replayGain > 1.001f && !_muted.load() && mixed > 0) {
         if (!_loudnessLimiter || _limiterRate != static_cast<int>(_sampleRate)) {
@@ -1272,9 +1280,9 @@ size_t AudioEngine::read(float* out, size_t frames) {
         _loudnessLimiter->process(std::span<float>(out, mixed * channels));
     }
 
-    // Preview: its own gain, unaffected by the main volume / mute; the main slot is already ducked.
+    // Preview: its own gain, unaffected by the main volume / mute; the main slot is smoothly ducked above.
     size_t gotPreview = 0;
-    if (set.preview && _previewActive.load()) {
+    if (previewOn) {
         std::fill_n(_previewBuf.data(), samples, 0.0f);
         gotPreview = readSlot(*set.preview, _previewBuf.data(), frames, false, {});
         const PreviewGains preview = previewGains(true, _previewGain.load());

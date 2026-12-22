@@ -37,6 +37,7 @@ add_library(ot_audio STATIC
     PlaybackController.cpp
     ParametricEq.cpp
     PcmRing.cpp
+    PreviewSession.cpp
     ProgressiveBuffer.cpp
     QuickJsEngine.cpp
     RadioPlayback.cpp
